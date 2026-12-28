@@ -29,7 +29,10 @@ func (state *State) openAIRename(index int) {
 		return
 	}
 	conversation := ai.conversations[index]
-	ai.rename = aiRenameDialog{id: conversation.ID}
+	if conversation.id() == 0 {
+		return
+	}
+	ai.rename = aiRenameDialog{id: conversation.id()}
 	ai.rename.editor.Insert(conversation.Title)
 	ai.rename.editor.SetSelection(text.Range{End: ai.rename.editor.RuneCount()})
 	state.dialogError = ""
@@ -42,6 +45,7 @@ func (state *State) clickAIRenameDialog(id gfx.ID) {
 		state.modal = modalNone
 		state.dialogError = ""
 	case hitAIRenameSubmit:
+		state.settleGroupAIHistory()
 		title := strings.TrimSpace(state.ai.rename.editor.String())
 		if title == "" {
 			state.dialogError = state.messages.AIPanel.RenameRequired
@@ -56,8 +60,8 @@ func (state *State) clickAIRenameDialog(id gfx.ID) {
 			state.dialogError = err.Error()
 			return
 		}
-		if state.ai.conv == state.ai.rename.id {
-			state.ai.convTitle = title
+		if c := state.ai.byID(state.ai.rename.id); c != nil {
+			c.convTitle = title
 		}
 		targets := state.conversationSessionTitleTargets(state.ai.rename.id)
 		state.modal = modalNone

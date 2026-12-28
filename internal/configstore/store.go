@@ -511,8 +511,11 @@ func (s *Store) Format() int { return s.format }
 func (s *Store) Load() (entries []Entry, local map[string][]byte, err error) {
 	if s.mem != nil {
 		if memoryRelay != nil {
-			records, err := memoryRelay.Load()
+			records, grants, err := memoryRelay.Load()
 			if err != nil {
+				return nil, nil, err
+			}
+			if err := s.mem.installGrants(grants); err != nil {
 				return nil, nil, err
 			}
 			s.mem.replaceRecords(records)
@@ -610,7 +613,11 @@ func openReadOnly(ctx context.Context, path string, format int) (*sql.DB, error)
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("config store: %w", err)
 	}
-	slashed := filepath.ToSlash(path)
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("config store: resolve database path: %w", err)
+	}
+	slashed := filepath.ToSlash(absolute)
 	if !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed // C:/dir becomes /C:/dir
 	}

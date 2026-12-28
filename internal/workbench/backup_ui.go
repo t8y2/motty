@@ -210,16 +210,19 @@ func (state *State) backupDocument() (backup.Document, error) {
 		return backup.Document{}, errAppLocked
 	}
 	if !state.flushNoteDraft() {
-		return backup.Document{}, errors.New(state.noteText("Finish composing or resolve the note save error before backing up.", "请完成输入法输入或处理笔记保存错误后再备份。"))
+		return backup.Document{}, errors.New(state.noteText("Finish composing or resolve the note save error before backing up.", "请完成输入法输入或处理笔记保存错误后再备份。", "Перед резервным копированием завершите ввод текста или устраните ошибку сохранения заметки."))
 	}
 	state.save()
 	if state.hasUnsavedNotes() {
+		if state.notes.saveDetail != "" {
+			return backup.Document{}, errors.New(state.noteSaveFailure())
+		}
 		return backup.Document{}, errors.New(state.notes.error)
 	}
-	if state.config == nil {
+	if !state.hasStore() {
 		return backup.Document{}, errors.New(state.messages.Tools.SyncErrNoStore)
 	}
-	records, err := state.config.Records()
+	records, err := state.store().Records()
 	if err != nil {
 		return backup.Document{}, err
 	}
@@ -241,7 +244,7 @@ func (state *State) backupDocument() (backup.Document, error) {
 		if err != nil {
 			return backup.Document{}, err
 		}
-		stamp, err := state.config.NextStamp()
+		stamp, err := state.store().NextStamp()
 		if err != nil {
 			return backup.Document{}, err
 		}
@@ -252,7 +255,7 @@ func (state *State) backupDocument() (backup.Document, error) {
 			records[toolbarIndex] = record
 		}
 	}
-	document := backup.Document{Created: state.options.WallNow().UTC(), Device: state.config.Device(), Format: configFormat, Writer: configWriter(), Records: records}
+	document := backup.Document{Created: state.options.WallNow().UTC(), Device: state.store().Device(), Format: configFormat, Writer: configWriter(), Records: records}
 	document.ShortcutPreferences = &backup.ShortcutPreferences{DefaultsGeneration: snapshot.ShortcutDefaultsGeneration, Shortcuts: make([]backup.Shortcut, 0, len(snapshot.Shortcuts))}
 	for _, entry := range snapshot.Shortcuts {
 		document.ShortcutPreferences.Shortcuts = append(document.ShortcutPreferences.Shortcuts, backup.Shortcut{Action: entry.Action, Key: entry.Key, Modifiers: entry.Modifiers})
@@ -357,7 +360,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	if len(state.sessions) > 0 {
 		return 0, errors.New(m.BackupErrSessions)
 	}
-	if state.config == nil {
+	if !state.hasStore() {
 		return 0, errors.New(m.SyncErrNoStore)
 	}
 	if document.Format > configFormat {
@@ -394,11 +397,11 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			applied = append(applied, entry)
 		}
 	}
-	_, _, err = joinState(entries, state.configBase.local)
+	_, _, err = joinState(entries, state.base().local)
 	if err != nil {
 		return 0, backup.ErrNotBackup
 	}
-	current, _, err := state.config.Load()
+	current, _, err := state.store().Load()
 	if err != nil {
 		return 0, err
 	}
@@ -435,7 +438,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			}
 		}
 	}
-	if _, err := state.config.Restore(change); err != nil {
+	if _, err := state.store().Restore(change); err != nil {
 		return 0, err
 	}
 	if err := state.reloadShared(); err != nil {
@@ -514,7 +517,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 // backup's versions, so a restored old snapshot stamped afterwards outranks
 // them on every computer.
 func (state *State) observeRemoteStamps(document backup.Document) {
-	if state.config == nil {
+	if !state.hasStore() {
 		return
 	}
 	stamps := make([]configstore.Stamp, 0, len(document.Records)+len(document.Secrets))
@@ -527,7 +530,7 @@ func (state *State) observeRemoteStamps(document backup.Document) {
 		stamps = append(stamps, configstore.Stamp(secret.Stamp))
 	}
 	if len(stamps) > 0 {
-		_ = state.config.Observe(stamps...)
+		_ = state.store().Observe(stamps...)
 	}
 }
 
@@ -571,7 +574,7 @@ func (state *State) runExportBackup(form *formDialog) string {
 		Title:            m.BackupSaveTitle,
 		SuggestedName:    "motty-" + state.options.WallNow().Format("20060102") + ".mottybak",
 		DefaultExtension: "mottybak",
-		Filters:          []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Motty backup", "Motty 备份", "Резервная копия Motty"), Pattern: "*.mottybak"}},
 	}
 	if state.options.SaveTo != nil {
 		// A page's save dialog answers through a Promise, so the form closes
@@ -645,7 +648,7 @@ func (state *State) openRestoreBackup() {
 	}
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:   m.BackupPickerTitle,
-		Filters: []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
+		Filters: []app.FileFilter{{Name: state.noteText("Motty backup", "Motty 备份", "Резервная копия Motty"), Pattern: "*.mottybak"}},
 	}, backup.MaxSize, func(_ string, data []byte, tooLarge bool, err error) {
 		switch {
 		case errors.Is(err, app.ErrCanceled):

@@ -7,9 +7,9 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-// editorSelect is the setting that picks the editor a folder is handed to.
+// editorSelect chooses the editor for files and folders.
 type editorSelect struct {
-	// choices is the system default followed by every editor this build knows.
+	// choices starts with Motty, followed by the system app and other editors on desktop.
 	// Known editors stay visible so a URL scheme that registers on first launch
 	// does not make the editor appear unsupported.
 	choices []ExternalEditor
@@ -21,7 +21,11 @@ type editorSelect struct {
 // hiding them until then makes a supported editor look unavailable.
 func (state *State) refreshEditors() {
 	menu := &state.editorMenu
-	menu.choices, menu.loaded = []ExternalEditor{editorNone}, true
+	menu.choices, menu.loaded = []ExternalEditor{editorMotty}, true
+	if browserPlatform() {
+		return
+	}
+	menu.choices = append(menu.choices, editorNone)
 	for _, info := range editors {
 		menu.choices = append(menu.choices, info.id)
 	}
@@ -31,7 +35,7 @@ func (state *State) refreshEditors() {
 }
 
 func (state *State) editorSelected() int {
-	if _, known := editorByID(state.defaultEditor); !known && state.defaultEditor != editorNone && state.defaultEditor != editorCustom {
+	if _, known := editorByID(state.defaultEditor); !known && state.defaultEditor != editorNone && state.defaultEditor != editorCustom && state.defaultEditor != editorMotty {
 		return -1
 	}
 	return slices.Index(state.editorMenu.choices, state.defaultEditor)
@@ -41,6 +45,9 @@ func (state *State) editorSelected() int {
 func (state *State) editorChoiceName(editor ExternalEditor) string {
 	if editor == editorNone {
 		return state.messages.Tools.FilesEditorNone
+	}
+	if editor == editorMotty {
+		return state.messages.Tools.FilesEditorMotty
 	}
 	return editor.name(state.messages.Tools)
 }
@@ -57,10 +64,14 @@ func (state *State) editorInstalled(editor ExternalEditor) bool {
 }
 
 func (state *State) settingsEditorDescription() string {
+	_, known := editorByID(state.defaultEditor)
+	if !state.defaultEditorOpensFiles && (known || state.defaultEditor == editorCustom) {
+		return state.messages.Tools.FilesEditorReselect
+	}
 	if state.defaultEditor == editorCustom {
 		return state.messages.Tools.FilesEditorCustomDescription
 	}
-	if _, known := editorByID(state.defaultEditor); known || state.defaultEditor == editorNone {
+	if known || state.defaultEditor == editorNone || state.defaultEditor == editorMotty {
 		return state.messages.Tools.FilesEditorDescription
 	}
 	return fmt.Sprintf(state.messages.Tools.FilesEditorUnknownFmt, state.defaultEditor)
@@ -71,29 +82,37 @@ func (state *State) paintEditorSetting(page *settingsPage) {
 	if !menu.loaded {
 		state.refreshEditors()
 	}
-	previous, previousPath := state.defaultEditor, state.customEditorPath
+	previous, previousPath, previousOpens := state.defaultEditor, state.customEditorPath, state.defaultEditorOpensFiles
 	hint := ""
 	if state.editorSelected() >= 0 && !state.editorInstalled(state.defaultEditor) {
 		hint = m.FilesEditorNotFound
 	}
-	settingsSelectRow(page, m.FilesEditor, state.settingsEditorDescription(), &state.defaultEditor, menu.choices, state.editorChoiceName,
-		func(selector ui.Box) ui.Box {
-			if state.editorSelected() < 0 {
-				selector = selector.Placeholder(string(state.defaultEditor))
-			}
-			return selector.Hint(hint)
-		},
-		func() {
-			// The custom editor asks for a program first; without one the choice is undone.
-			if state.defaultEditor == editorCustom && previous != editorCustom {
-				state.chooseCustomEditor()
-				if state.defaultEditor != editorCustom {
-					state.defaultEditor, state.customEditorPath = previous, previousPath
-				}
-				return
-			}
-			if state.defaultEditor != previous {
-				state.save()
-			}
-		})
+	controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), 0)
+	controlWidth = min(controlWidth, max(page.width-60, 0))
+	page.lineWith(m.FilesEditor, state.settingsEditorDescription(), controlWidth, func() {
+		selector := ui.Select(&state.defaultEditor, menu.choices, state.editorChoiceName).Label(m.FilesEditor).Width(controlWidth)
+		if state.editorSelected() < 0 {
+			selector = selector.Placeholder(string(state.defaultEditor))
+		}
+		selector = selector.Hint(hint)
+		// A click on the editor already shown is still a choice: a migrated
+		// profile keeps Motty for double-clicks until the user confirms this row.
+		if _, picked := selector.Picked(); picked {
+			ui.After(func() { state.confirmDefaultEditor(previous, previousPath, previousOpens) })
+		}
+	})
+}
+
+func (state *State) confirmDefaultEditor(previous ExternalEditor, previousPath string, previousOpens bool) {
+	// The custom editor asks for a program first; without one the choice is undone.
+	if state.defaultEditor == editorCustom && previous != editorCustom {
+		if !state.chooseCustomEditor() {
+			state.defaultEditor, state.customEditorPath, state.defaultEditorOpensFiles = previous, previousPath, previousOpens
+		}
+		return
+	}
+	if state.defaultEditor != previous || !state.defaultEditorOpensFiles {
+		state.defaultEditorOpensFiles = true
+		state.save()
+	}
 }

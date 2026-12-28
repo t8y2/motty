@@ -25,11 +25,13 @@ func (state *State) startSFTPEditCopy(view *sftpView) {
 	}
 	view.busy = true
 	view.operation = sftpclient.OperationOpenDocument
+	view.editCopyEditor = state.configuredFileEditor()
 	view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, view.displayFilename(entry.Name))
 	view.errorText = ""
 }
 
 func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte) {
+	editor := view.editCopyEditor
 	m := &state.messages.Tools
 	name, extension := state.editCopyNames.Suggest(remote, state.wallNow().Local())
 	local, err := state.options.SaveFile(app.SaveFileOptions{
@@ -77,7 +79,7 @@ func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte)
 			}
 			state.refreshLocalViewsForDownload(local)
 			view.status = fmt.Sprintf(m.ExtEditCopySavedFmt, local)
-			if err := state.openWithConfiguredEditor(local, view.detached); err != nil {
+			if err := state.openWithEditor(editor, local, view.detached); err != nil {
 				reason := err.Error()
 				if isExecutablePathError(err) {
 					reason = m.ExtEditRefused

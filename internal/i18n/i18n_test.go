@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -11,7 +12,7 @@ import (
 // A language that forgot a string would paint blank labels. Reflection is fine
 // here: it runs in tests, never on a paint path.
 func TestEveryLanguageFillsEveryMessage(t *testing.T) {
-	for _, language := range []Language{English, Chinese, TraditionalChinese} {
+	for _, language := range []Language{English, Chinese, TraditionalChinese, Russian} {
 		checkFilled(t, reflect.ValueOf(For(language)), language.String())
 	}
 }
@@ -71,6 +72,10 @@ func checkFilled(t *testing.T, value reflect.Value, path string) {
 	case reflect.String:
 		if strings.TrimSpace(value.String()) == "" {
 			t.Errorf("%s is empty", path)
+		}
+	case reflect.Array:
+		for i := range value.Len() {
+			checkFilled(t, value.Index(i), fmt.Sprintf("%s[%d]", path, i))
 		}
 	case reflect.Struct:
 		for index := 0; index < value.NumField(); index++ {

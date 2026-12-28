@@ -831,3 +831,42 @@ func TestSFTPDetachedWorkspaceClearsTransientUI(t *testing.T) {
 		}
 	})
 }
+
+func TestSFTPDetachedCloseDiscardsOnlyIdleUnlockedTabs(t *testing.T) {
+	state, _, w, local, remote, _, _ := openSFTPWorkspaceFixture(t)
+	w.detached = true
+	cfg := w.detachedConfig(1100, 720, nil)
+	allowed := 0
+	closeWindow := func() { cfg.OnCloseRequest(func() { allowed++ }) }
+	expectQuestion := func() {
+		t.Helper()
+		closeWindow()
+		if !w.closeConfirm || allowed != 0 {
+			t.Fatal("window closed without confirming")
+		}
+		w.click(hitSFTPWindowCloseCancel)
+		if w.totalTabCount() != 2 || allowed != 0 {
+			t.Fatal("cancel did not keep both tabs")
+		}
+	}
+
+	state.keepWindows = keepWindowsAsk
+	expectQuestion()
+	state.keepWindows = keepWindowsNever
+	remote.locked = true
+	expectQuestion()
+	remote.locked = false
+	local.view.extracting = true
+	expectQuestion()
+	local.view.extracting = false
+	local.view.localBusy = true
+	expectQuestion()
+	local.view.localBusy = false
+	remote.view.deleteTotal = 2
+	expectQuestion()
+	remote.view.deleteTotal = 0
+	closeWindow()
+	if allowed != 1 || w.closeConfirm || w.totalTabCount() != 0 {
+		t.Fatalf("idle close: allowed=%d confirm=%v tabs=%d", allowed, w.closeConfirm, w.totalTabCount())
+	}
+}

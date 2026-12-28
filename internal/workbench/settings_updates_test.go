@@ -11,6 +11,16 @@ import (
 	"motty/internal/update"
 )
 
+func TestRussianChangelogUsesInternationalSiteAndLocalDate(t *testing.T) {
+	state := newTestState(t, withSystemLanguages(freshOptions(t), "ru"))
+	if got := state.changelogWebsiteURL(); got != changelogWebsiteEN {
+		t.Errorf("Russian release notes link = %q", got)
+	}
+	if got := state.changelogDateLabel("2026-03-09"); !strings.HasSuffix(got, " 09.03.2026") {
+		t.Errorf("Russian release date = %q", got)
+	}
+}
+
 func TestUpdatesPageShowsTheChangelog(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)

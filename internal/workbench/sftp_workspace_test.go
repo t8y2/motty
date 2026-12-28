@@ -429,6 +429,102 @@ func TestSFTPWorkspaceTerminalEntryReuseAndNoDuplicateTopTabs(t *testing.T) {
 	}
 }
 
+func TestSFTPWorkspaceDeleteRefreshesReturningFilesPanel(t *testing.T) {
+	state, source, w, _, tab, _, _ := openSFTPWorkspaceFixture(t)
+	panel := source.files
+	panel.selectRow(sftpRowIndex(t, panel, "docs"), 0)
+	tab.view.selectRow(sftpRowIndex(t, tab.view, "notes.txt"), 0)
+	w.fileAction(1, hitSFTPDelete)
+	w.click(hitSFTPDialogSubmit)
+	waitSFTPWorkspace(t, state, func() bool { return !tab.view.deletingRemote() && !tab.view.hasEntry("notes.txt") })
+
+	if !state.activateTopTab(0) {
+		t.Fatal("could not return to the terminal")
+	}
+	waitSFTPWorkspace(t, state, func() bool { return len(panel.prefetching) == 0 })
+	if panel.hasEntry("notes.txt") {
+		t.Fatal("the terminal files panel still shows the file deleted in the transfer workspace")
+	}
+	if !panel.rows[sftpRowIndex(t, panel, "docs")].selected {
+		t.Fatal("refreshing the files panel lost the selection")
+	}
+}
+
+func TestSFTPPinnedTabReturnReadsPanelOnce(t *testing.T) {
+	state, source, _, remote := openTestSFTP(t)
+	panel := source.files
+	state.sftpPinnedTab = true
+	state.Click(hitPinnedSFTP)
+	if state.activeSection != sectionSFTP || panel.worker != nil {
+		t.Fatal("the pinned transfer tab did not suspend the idle files panel")
+	}
+	before := remote.readCount(panel.path)
+	if !state.activateTopTab(0) {
+		t.Fatal("could not return to the terminal")
+	}
+	waitSFTPWorkspace(t, state, func() bool { return panel.worker != nil && len(panel.prefetching) == 0 })
+	if reads := remote.readCount(panel.path) - before; reads != 1 {
+		t.Fatalf("returning to the terminal listed %q %d times, want once", panel.path, reads)
+	}
+}
+
+func TestSFTPConfirmCloseRefreshesFilesPanel(t *testing.T) {
+	confirmClose := func(t *testing.T, state *State) {
+		t.Helper()
+		state.Click(hitPinnedSFTPClose)
+		if state.modal != modalForm {
+			t.Fatal("closing File transfer did not ask for confirmation")
+		}
+		state.Click(hitFormSubmit)
+		if state.activeSection != sectionTerminal || state.modal != modalNone {
+			t.Fatal("confirming close did not return to the terminal")
+		}
+	}
+
+	t.Run("local", func(t *testing.T) {
+		state, source, _, _ := openTestSFTP(t)
+		dir := localFixture(t)
+		panel := openLocalPane(t, state, source, dir)
+		state.sftpPinnedTab = true
+		state.Click(hitPinnedSFTP)
+		if err := os.Remove(filepath.Join(dir, "report.txt")); err != nil {
+			t.Fatal(err)
+		}
+		before := panel.localSeq
+		confirmClose(t, state)
+		if panel.localSeq != before+1 || panel.lfolder.hasEntry("report.txt") {
+			t.Fatal("the local panel should refresh once after confirmation")
+		}
+	})
+
+	for _, name := range []string{"live", "suspended"} {
+		t.Run(name, func(t *testing.T) {
+			state, source, _, remote := openTestSFTP(t)
+			panel := source.files
+			if name == "suspended" {
+				state.sftpPinnedTab = true
+				state.Click(hitPinnedSFTP)
+			} else {
+				state.openSFTPWindow(source)
+				tab := state.sftpWorkspace.visibleTabOn(1)
+				waitSFTPWorkspace(t, state, func() bool { return !tab.view.busy && tab.view.hasEntry("notes.txt") })
+			}
+			if (panel.worker == nil) != (name == "suspended") {
+				t.Fatal("unexpected panel worker state before close")
+			}
+			if err := remote.Remove(path.Join(panel.path, "notes.txt")); err != nil {
+				t.Fatal(err)
+			}
+			before := remote.readCount(panel.path)
+			confirmClose(t, state)
+			waitSFTPWorkspace(t, state, func() bool { return panel.worker != nil && len(panel.prefetching) == 0 })
+			if reads := remote.readCount(panel.path) - before; reads != 1 || panel.hasEntry("notes.txt") {
+				t.Fatalf("after confirmation: reads=%d, deleted file visible=%v", reads, panel.hasEntry("notes.txt"))
+			}
+		})
+	}
+}
+
 func TestSFTPWorkspaceDismissUnsupportedPreview(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1)
 	view := host.windows[0].view
@@ -620,7 +716,6 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 	waitSFTPWorkspace(t, state, func() bool {
 		return state.editForRemoteView(tabA.view, tabA.session.ID, "/etc/app.conf") != nil
 	})
-	editA := state.editForRemoteView(tabA.view, tabA.session.ID, "/etc/app.conf")
 
 	// Start external edit on Server B (/etc/app.conf) — same remote path, different host!
 	tabB.folder().selectRow(0, 0)
@@ -628,6 +723,7 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 	waitSFTPWorkspace(t, state, func() bool {
 		return state.editForRemoteView(tabB.view, tabB.session.ID, "/etc/app.conf") != nil
 	})
+	editA := state.editForRemoteView(tabA.view, tabA.session.ID, "/etc/app.conf")
 	editB := state.editForRemoteView(tabB.view, tabB.session.ID, "/etc/app.conf")
 	if editA.id == editB.id {
 		t.Fatal("same remote path on two different servers collided into one externalEdit")
@@ -639,11 +735,20 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 		t.Fatal("switching sub-tab dropped background external edit")
 	}
 
+	// The editor writes its local copy before the upload. Otherwise a recheck
+	// after the save can send the original file back.
+	save := func(edit *externalEdit, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(edit.local, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.sendExternalEdit(edit, data)
+	}
 	// Save modified content for editB — must write ONLY to remoteB, never remoteA!
-	state.sendExternalEdit(editB, []byte("server=B-updated\n"))
+	save(editB, []byte("server=B-updated\n"))
 	waitSFTPWorkspace(t, state, func() bool {
 		remoteB.mu.Lock()
-		ok := bytes.Equal(remoteB.files["/etc/app.conf"], []byte("server=B-updated\n"))
+		ok := !editB.saving && bytes.Equal(remoteB.files["/etc/app.conf"], []byte("server=B-updated\n"))
 		remoteB.mu.Unlock()
 		return ok
 	})
@@ -661,10 +766,10 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 	}
 	// Cancel confirmation, then save editA — must write ONLY to remoteA.
 	w.click(hitSFTPWindowCloseCancel)
-	state.sendExternalEdit(editA, []byte("server=A-updated\n"))
+	save(editA, []byte("server=A-updated\n"))
 	waitSFTPWorkspace(t, state, func() bool {
 		remoteA.mu.Lock()
-		ok := bytes.Equal(remoteA.files["/etc/app.conf"], []byte("server=A-updated\n"))
+		ok := !editA.saving && bytes.Equal(remoteA.files["/etc/app.conf"], []byte("server=A-updated\n"))
 		remoteA.mu.Unlock()
 		return ok
 	})

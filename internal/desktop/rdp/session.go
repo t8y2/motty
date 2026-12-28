@@ -221,6 +221,9 @@ func applyAudio(config *rdpcore.Options, opts desktop.Options) {
 // returns ErrAuthFailed when the server refused the account, and
 // ErrAuthRequired when there is no password to try.
 func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop.Options) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("rdp: address %q: %w", address, err)
@@ -505,16 +508,6 @@ func (t *sessionTransport) connected() {
 	}
 }
 
-// close shuts the connection the library dialed last: when the library ends
-// a connection on its own account it leaves the socket open.
-func (t *sessionTransport) close() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.current != nil {
-		t.current.Close()
-	}
-}
-
 // clampSize holds a requested desktop to what the server's display channel
 // accepts: an even width, and sides between minSize and maxSize.
 func clampSize(width, height int) (int, int) {
@@ -643,7 +636,6 @@ func (session *Session) finish(err error) {
 	session.pointerVersion++
 	close(session.done)
 	session.mu.Unlock()
-	session.transport.close()
 	session.wake()
 }
 
@@ -1347,7 +1339,10 @@ func (session *Session) SendText(text string) error {
 
 func (session *Session) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
 	status := session.client.ClipboardOfferStatus()
-	return desktop.ClipboardOfferStatus{Version: status.Version, Ready: status.Ready, Pending: status.Pending, Accepted: status.Accepted, Rejected: status.Rejected}
+	return desktop.ClipboardOfferStatus{
+		Version: status.Version, Ready: status.Ready, Pending: status.Pending, Accepted: status.Accepted, Rejected: status.Rejected,
+		FileListPending: status.FileListPending,
+	}
 }
 
 func (session *Session) InvalidateClipboardReads() { session.client.InvalidateClipboardReads() }

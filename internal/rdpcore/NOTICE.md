@@ -24,6 +24,15 @@ serial, parallel and smartcard devices), with the changes listed below.
 
 Changed:
 
+* `Client.Close` cancels a pending dial and interrupts a handshake, including
+  retries and server redirections. A socket returned after cancellation is
+  closed without sending a request. The attempt that builds the channel
+  handlers releases them if the connection does not come up. A graphics
+  channel opened during shutdown cannot leave an acknowledgement goroutine
+  running. EGFX writes belong to the dynamic channel instance. Closing the
+  channel finishes an ongoing write and retires its sender before the close
+  response, so pending frame acknowledgements cannot reach a reused ID.
+  Reconnecting also retires the old senders before installing a new transport.
 * After CredSSP, leave `INFO_AUTOLOGON` clear in the Client Info PDU.
   Requesting automatic logon again can leave an existing Windows session
   locked at "Please wait" on reconnect. Keep `INFO_LOGONNOTIFY` and the
@@ -220,7 +229,8 @@ Changed:
     read is taken from the name's leading ASCII letters, digits, spaces, `_`,
     `-` and `.` (`motty` when there are none). Upstream sent ASCII only and
     could put forbidden or non-ASCII bytes in `PreferredDosName`, which makes
-    Windows refuse the drive.
+    Windows refuse the drive. A colliding short name gets a numeric suffix
+    so a redirected drive letter and a folder keep distinct short names.
   * A search pattern longer than a file name (255 characters) is refused;
     I/O requests waiting for the worker are bounded in number as well as in
     bytes; every completion carries the body its request's response has

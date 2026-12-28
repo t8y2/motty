@@ -54,12 +54,12 @@ func (s *State) paintNoteCodeCopies(c *gfx.Canvas, n *notesUI, origin gfx.Point,
 		if visible.Width < button.Width || visible.Height < button.Height {
 			continue
 		}
-		label := s.noteText("Copy code", "复制代码")
+		label := s.noteText("Copy code", "复制代码", "Копировать код")
 		icon := iconCopy
 		copied := copies.copied == id && s.now()-copies.copiedAt < noteCodeCopiedFor
 		if copied {
 			icon = iconCheck
-			label = s.noteText("Copied", "已复制")
+			label = s.noteText("Copied", "已复制", "Скопировано")
 			c.RequestFrameIn(noteCodeCopiedFor - (s.now() - copies.copiedAt))
 		}
 		hovered := v.pointerValid && pointInRect(v.pointer.X, v.pointer.Y, b) && pointInRect(v.pointer.X, v.pointer.Y, clip)
@@ -87,7 +87,7 @@ func (s *State) clickNoteCodeCopy(id gfx.ID, n *notesUI) bool {
 		}
 		v.copied = gfx.ID{}
 		if s.options.SetClipboardText == nil {
-			n.error = s.noteText("Clipboard unavailable", "剪贴板不可用")
+			n.error = s.noteText("Clipboard unavailable", "剪贴板不可用", "Буфер обмена недоступен")
 		} else if err := s.options.SetClipboardText(target.text); err != nil {
 			v.copied = gfx.ID{}
 			n.error = err.Error()

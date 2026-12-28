@@ -632,8 +632,8 @@ func (state *State) declareAISectionPanel(size gfx.Size) {
 	bounds := section.card
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
-	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
+	dockPanelBody(sidePanelAssistant, bounds).
+		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Children(func() {
 		state.declareAIPanelBody()
 	})
 	state.declareDockDivider(sidePanelAssistant, state.messages.AIPanel.ResizePanel, section.gap, gfx.Point{}, false)
@@ -647,7 +647,7 @@ func (state *State) declareAIDockedPanel(size gfx.Size) {
 	bounds := placement.Panel
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
-	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
+	dockPanelBody(sidePanelAssistant, bounds).
 		Background(state.wallpaperSurface(state.pal.workspace)).Children(func() {
 		state.declareAIPanelBody()
 	})
@@ -706,6 +706,11 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 	if !state.aiPanelVisible() || !panel.declared {
 		return
 	}
+	// Apply the intra-message offset after the page has recorded the List's
+	// row scroll. Changing it in DrawOver lets a pending ListStart undo it.
+	if panel.find.reveal && panel.messageScroll != nil {
+		panel.revealAIFind(canvas, panel.body.messageContent.Rect())
+	}
 	if panel.resizeAnchor > 0 && panel.messageScroll != nil && !panel.history {
 		anchor := panel.resizeAnchor - 1
 		first, last := panel.messageList.Visible()
@@ -718,10 +723,15 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	switch panel.mode {
 	case aiPanelDrawer:
-		// A zero drawer scope does not take focus when it opens; ask for the
-		// composer explicitly so typing reaches the assistant. The runtime applies
-		// one request once, so later frames leave the focus the user chose alone.
-		canvas.RequestFocus(hitAIInput)
+		// Preserve the search field when narrowing turns the dock into a drawer.
+		switch {
+		case panel.history:
+			canvas.RequestFocus(hitAIHistorySearch)
+		case panel.find.open:
+			canvas.RequestFocus(hitAIFindField)
+		default:
+			canvas.RequestFocus(hitAIInput)
+		}
 	case aiPanelDocked:
 		state.paintPanelOuterEdge(canvas, sidePanelAssistant, state.ai.panel.rect)
 		state.paintAIDrop(canvas)
@@ -900,6 +910,7 @@ func (state *State) declareAIPanelBody() {
 			ui.Row().Height(aiTitleRow).PadX(aiPad).Gap(4).Items(ui.Center).Children(func() {
 				ui.Icon(lucideIcons[iconBot]).Color(pal.accent).MarginSides(0, 4, 0, 0)
 				ui.Text(m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
+				state.declareAIFindButton(barToolSize)
 				panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 				panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
 				panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
@@ -953,10 +964,18 @@ func (state *State) declareAIPanelBody() {
 		switch {
 		case canvas.Clicked(hitAIClose):
 			state.after(state.closeAIPanel)
+		case canvas.Clicked(hitAIFind):
+			state.after(state.openAISearch)
+		case canvas.Clicked(hitAIFindClose):
+			state.after(state.closeAIFind)
+		case canvas.Clicked(hitAIFindNext):
+			state.after(func() { state.stepAIFind(1) })
+		case canvas.Clicked(hitAIFindPrevious):
+			state.after(func() { state.stepAIFind(-1) })
 		case canvas.Clicked(hitAIHistory):
 			state.after(state.toggleAIHistory)
 		case canvas.Clicked(hitAINew):
-			state.after(state.newAIConversationFromPanel)
+			state.after(state.aiNewConversation)
 		}
 	}
 }
@@ -1062,26 +1081,21 @@ func (state *State) aiEmptyTexts() (title, hint string, examples [aiExamples]str
 	return m.EmptyTitle, m.EmptyHint, [aiExamples]string{m.Example1, m.Example2, m.Example3}
 }
 
-// The history list: a title above rows of aiHistoryRow, two pixels of which are the
-// gap between neighbours.
-const (
-	aiHistoryHeader = float32(34)
-	aiHistoryRow    = float32(46)
-)
-
-// declareAIHistory lists the saved conversations in place of the messages: a
-// title above a page List of rows, so Viva keeps only the rows on screen, their
-// heights and their offset.
+// declareAIHistory keeps the search field outside the scrolling list.
 func (state *State) declareAIHistory() {
 	ai, panel, pal := &state.ai, &state.ai.panel, state.pal
 	m := state.messages.AIPanel
-	ui.Column().Height(aiHistoryHeader).Shrink(0).PadSides(8, aiPad, 0, aiPad).Children(func() {
-		ui.Text(m.HistoryTitle).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22)
-	})
+	state.declareAIHistorySearch()
 	if len(ai.conversations) == 0 {
 		panel.maxTop = 0
 		ui.Column().Grow(1).PadSides(24, aiPad, 0, aiPad).Children(func() {
-			ui.Text(m.HistoryEmpty).FontSize(aiSizes.small).Color(pal.muted).LineHeight(22).TextCenter()
+			label := m.HistoryEmpty
+			if panel.historySearch.cancel != nil {
+				label = state.messages.Tools.FilesSearchSearching
+			} else if panel.historySearch.query != "" {
+				label = state.messages.TerminalFindNoMatches
+			}
+			ui.Text(label).FontSize(aiSizes.small).Color(pal.muted).LineHeight(22).TextCenter()
 		})
 		return
 	}
@@ -1108,7 +1122,7 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 			background = pal.surfaceHot
 		case canvas.Hovered() == openID || canvas.Hovered() == deleteID || canvas.Hovered() == renameID:
 			background = pal.surfaceSoft
-		case conversation.ID == ai.conv:
+		case conversation.live == ai.selected || conversation.id() != 0 && conversation.id() == ai.conv:
 			background = pal.accentSoft
 		}
 	}
@@ -1117,12 +1131,15 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 			HitWith(openID, conversation.Title, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.HistoryOpen}).Children(func() {
 			ui.Column().Grow(1).Children(func() {
 				ui.Text(conversation.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Ellipsis()
-				if index < len(panel.historyDates) {
+				if c := conversation.live; c.busy() {
+					label, _ := state.aiRunLabel(c, c.runStats())
+					ui.Text(label).FontSize(metrics.FontSizeS).Color(pal.accent).LineHeight(16).Ellipsis()
+				} else if index < len(panel.historyDates) {
 					ui.Text(panel.historyDates[index]).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
 				}
 			})
-			state.declareIconButton(renameID, iconPencil, m.HistoryRename, false, iconButtonQuiet).Size(aiButton, aiButton)
-			state.declareIconButton(deleteID, iconTrash, m.HistoryDelete, false, iconButtonQuiet).Size(aiButton, aiButton)
+			state.declareIconButton(renameID, iconPencil, m.HistoryRename, conversation.id() == 0, iconButtonQuiet).Size(aiButton, aiButton)
+			state.declareIconButton(deleteID, iconTrash, m.HistoryDelete, conversation.live.busy(), iconButtonQuiet).Size(aiButton, aiButton)
 		})
 	})
 }
@@ -1259,6 +1276,12 @@ func (state *State) declareAIMessages() {
 			}
 		}
 	}
+	if panel.find.open {
+		if canvas := ui.Canvas(); canvas != nil && prevRowWidth != panel.rowWidth && panel.find.query != nil && canvas.Focused() == hitAIFindField {
+			panel.find.reveal = true
+		}
+		state.declareAIFind()
+	}
 	ui.Row().Fill().DrawOver(panel.messageChrome).Children(func() {
 		list := ui.List(&panel.messageList, count, panel.messageRow).Grow(1).MinWidth(0).FillHeight().Label(m.ListLabel)
 		panel.body.messageContent = list
@@ -1349,16 +1372,9 @@ func (panel *aiPanel) selectsIn(row int) bool {
 	return false
 }
 
-// declareAIMessageRow declares one message into the room the List gave it. Its
-// height is measured by the page from what it declares; only the Markdown body
-// keeps the height its own layout measured, because it is painted into a slot.
-func (state *State) declareAIMessageRow(row ui.ListRow) {
-	if row.Index >= len(state.ai.items) {
-		state.declareAIRunStatusRow(row)
-		return
-	}
+// ensureAIMessageRow reports whether a row's selectable text or layout was rebuilt.
+func (state *State) ensureAIMessageRow(index int) bool {
 	ai, panel := &state.ai, &state.ai.panel
-	index := row.Index
 	item, view := &ai.items[index], &panel.rows[index]
 	title, lastAnswer := state.aiMessageRowLabels(index, item)
 	if !view.current(item, panel.rowWidth, panel.cell, title) || view.actions != lastAnswer {
@@ -1369,7 +1385,23 @@ func (state *State) declareAIMessageRow(row ui.ListRow) {
 			view.height += aiAnswerAction
 		}
 		panel.keepSelectionEnds(index, ends)
+		return true
 	}
+	return false
+}
+
+// declareAIMessageRow declares one message into the room the List gave it. Its
+// height is measured by the page from what it declares; only the Markdown body
+// keeps the height its own layout measured, because it is painted into a slot.
+func (state *State) declareAIMessageRow(row ui.ListRow) {
+	if row.Index >= len(state.ai.items) {
+		state.declareAIRunStatusRow(row)
+		return
+	}
+	panel := &state.ai.panel
+	index := row.Index
+	state.ensureAIMessageRow(index)
+	item, view := &state.ai.items[index], &panel.rows[index]
 	topGap := float32(0)
 	if index == 0 {
 		topGap = aiGap
@@ -1442,6 +1474,14 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			panel.followSuppressed = false
 		}
 	}
+	// Code buttons and links are numbered in view order. A new page can
+	// reuse a focused ID for different code or a different run of links.
+	firstLinkRow := panel.linkTable[0].row
+	copyIndex, onCopy := canvas.Focused().In(hitAICopies)
+	var focusedCode string
+	if onCopy {
+		focusedCode = panel.copyTargets[copyIndex]
+	}
 	panel.textFirst, panel.textLast = panel.messageList.Visible()
 	if len(ai.items) == 0 || panel.textFirst > len(ai.items)-1 {
 		panel.textFirst, panel.textLast = -1, -1
@@ -1462,14 +1502,18 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 	// a tall answer scrolled under the title must not intercept its buttons.
 	content := panel.body.messageContent.Rect()
 	canvas.Clip(content)
-	if !panel.textSelect.Empty() {
+	if _, finding := panel.find.active(); finding || !panel.textSelect.Empty() {
 		for index := range panel.paintedRows {
 			painted := &panel.paintedRows[index]
 			for part := range aiTextPartCount {
 				if !painted.plainSet[part] {
 					continue
 				}
-				if selected := panel.textSelect.In(aiTextSurface(painted.index, part)); selected.Anchor != selected.Focus {
+				surface := aiTextSurface(painted.index, part)
+				if match := panel.find.highlight(surface); match.Anchor != match.Focus {
+					painted.view.plain[part].paintSelection(canvas, match, withAlpha(state.pal.warning, 0.42))
+				}
+				if selected := panel.textSelect.In(surface); selected.Anchor != selected.Focus {
 					painted.view.plain[part].paintSelection(canvas, selected, withAlpha(state.pal.text, 0.25))
 				}
 			}
@@ -1497,6 +1541,11 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			Buttons(gfx.ID{}, "", hitAIToEnd, m.ScrollToEnd)
 		panel.scrollbar.geometry = scroller.EndContent()
 		state.dragAIScrollbar(canvas, scroll, hitAIMessageBar, panel.scrollbar.geometry, false)
+		if scroll.Max() > 0 {
+			reused := onCopy && panel.copyTargets[copyIndex] != focusedCode ||
+				canvas.Focused().Scope() == hitAILinks && panel.linkTable[0].row != firstLinkRow
+			state.keepAIMessageFocus(canvas, reused)
+		}
 		state.paintAIMessageNavigation(canvas, d.Rect, panel.scrollbar.geometry)
 		// Only the unreserved width can decide whether a lane is needed. The
 		// visible list may wrap more with the lane and is not a valid probe.
@@ -1507,6 +1556,34 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 		panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
 		panel.navTouchIndex, panel.navTouchSet = -1, false
 	}
+}
+
+// A focused message or its controls can scroll out of the list. Give another
+// visible text block the page and copy keys, or let the scrollbar handle paging.
+func (state *State) keepAIMessageFocus(canvas *gfx.Canvas, reused bool) {
+	focused := canvas.Focused()
+	switch focused.Scope() {
+	case hitAICopies, hitAILinks, hitAIEdit, hitAIRows, hitAIToolCommandCopy, hitAIToolOutputCopy:
+	default:
+		if _, _, onText := aiTextTarget(focused); !onText && focused != hitAICopyAnswer && focused != hitAIRunStatus {
+			return
+		}
+	}
+	if state.modalBlocksPanel() || state.aiMenuShown() || !canvas.FocusOnce().IsZero() || canvas.FocusRelease() == focused {
+		return
+	}
+	if _, ok := canvas.HitBounds(focused); ok && !reused {
+		return
+	}
+	hits := canvas.Hits()
+	for i := len(hits) - 1; i >= 0; i-- {
+		hit := &hits[i]
+		if _, _, onText := aiTextTarget(hit.ID); onText && !hit.Offscreen {
+			canvas.RequestFocusOnce(hit.ID)
+			return
+		}
+	}
+	canvas.RequestFocusOnce(hitAIMessageBar)
 }
 
 // aiThinking reports whether row index is a thought the model is still writing:
@@ -1796,7 +1873,7 @@ func (state *State) paintAIAssistant(canvas *gfx.Canvas, bounds, list gfx.Rect, 
 		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
 		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
 	}
-	if panel.linkRows < len(panel.linkTable) {
+	if view.md.LinkCount() > 0 && panel.linkRows < len(panel.linkTable) {
 		panel.linkTable[panel.linkRows] = aiLinkRow{base: panel.linkBase, row: index}
 		panel.linkRows++
 	}
@@ -1805,9 +1882,14 @@ func (state *State) paintAIAssistant(canvas *gfx.Canvas, bounds, list gfx.Rect, 
 	if index < aiMaxRowHits {
 		canvas.HitWithOptions(hitAIAnswerText.At(index), text, m.AnswerText, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
 	}
+	selection := panel.selectionFor(index)
+	if selection.Anchor == selection.Focus {
+		selection = panel.find.highlight(aiTextSurface(index, aiTextPrimary))
+		look.Selection = withAlpha(pal.warning, 0.42)
+	}
 	view.md.Paint(canvas, components.MarkdownPaint{
 		Look: look, X: bounds.X, Y: bounds.Y, Clip: list, Links: hitAILinks, Base: panel.linkBase,
-		Selection: panel.selectionFor(index),
+		Selection: selection,
 	})
 	panel.linkBase += view.md.LinkCount()
 	for _, copy := range copies {

@@ -693,6 +693,10 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	// The language changes the row's own words, so it goes last.
 	rove(settingsGeneral, m.SettingsLanguage, state.settingsLanguageLabel(i18n.English), state.settingsLanguageLabel(i18n.Chinese),
 		func() bool { return state.language == i18n.Chinese })
+	rove(settingsGeneral, state.messages.SettingsLanguage, state.settingsLanguageLabel(i18n.Chinese), state.settingsLanguageLabel(i18n.TraditionalChinese),
+		func() bool { return state.language == i18n.TraditionalChinese })
+	rove(settingsGeneral, state.messages.SettingsLanguage, state.settingsLanguageLabel(i18n.TraditionalChinese), state.settingsLanguageLabel(i18n.Russian),
+		func() bool { return state.language == i18n.Russian && state.languageChosen })
 }
 
 func TestSettingsWorkspacePaintSchedulesNoIdleFrame(t *testing.T) {
@@ -1036,6 +1040,34 @@ func settingsTabStripHit(state *State, hit gfx.Hit) bool {
 	return false
 }
 
+func TestSettingsNavWidthFollowsLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	var canvas gfx.Canvas
+	width := func(language i18n.Language, windowWidth float32) float32 {
+		state.setLanguage(language)
+		canvas.Reset()
+		state.Paint(&canvas, gfx.Size{Width: windowWidth, Height: 760})
+		return state.settings.navRect.Width
+	}
+
+	// Switch languages in the same window so a wider list cannot stick.
+	const wide = 1280
+	ru := width(i18n.Russian, wide)
+	zh := width(i18n.Chinese, wide)
+	en := width(i18n.English, wide)
+	tw := width(i18n.TraditionalChinese, wide)
+	if !(0 < zh && zh == tw && zh < en && en < ru) {
+		t.Fatalf("settings navigation widths: zh-CN %v, zh-TW %v, en %v, ru %v", zh, tw, en, ru)
+	}
+	// A narrow window has no spare room for a language-specific expansion.
+	const narrow = 640
+	compact := width(i18n.Chinese, narrow)
+	if got := width(i18n.Russian, narrow); compact <= 0 || compact >= zh || got != compact {
+		t.Fatalf("narrow settings navigation: zh-CN %v (wide %v), ru %v", compact, zh, got)
+	}
+}
+
 func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
@@ -1262,7 +1294,11 @@ func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
 			if b.Y+b.Height > list.Y+list.Height+0.5 {
 				t.Fatalf("query %q: %v reaches under the list's end %v", query, b, list.Y+list.Height)
 			}
-			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < settingsNavEntryHeight-0.5 {
+			whole := settingsNavEntryHeight
+			if hit.ID.Scope() == hitSettingsResultList {
+				whole = settingsNavResultHeight()
+			}
+			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < whole-0.5 {
 				crossing = true // a row the list's end cut short
 			}
 		}

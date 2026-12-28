@@ -1,6 +1,7 @@
 package sftpclient
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -140,6 +141,72 @@ func TestTransfersKeepModificationTimesUnlessTold(t *testing.T) {
 	queueResult(t, id, queued, worker)
 	if info, _ := os.Stat(plain); info.ModTime().Equal(stamp) {
 		t.Fatal("the time was kept though it was turned off")
+	}
+}
+
+func TestFolderUploadReplaceKeepsRemoteOnlyFiles(t *testing.T) {
+	for _, mode := range []string{"ordinary", "compressed", "automatic fallback", "bundle"} {
+		t.Run(mode, func(t *testing.T) {
+			var worker *Worker
+			var parent string
+			var run ArchiveCommand
+			if mode == "ordinary" {
+				worker, parent = newProtocolWorker(t)
+			} else {
+				worker, parent, run = archiveTestServer(t)
+			}
+			local := t.TempDir()
+			src, dst := filepath.Join(local, "site"), filepath.Join(parent, "site")
+			write := func(root, name, data string) {
+				t.Helper()
+				file := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(src, "assets/app.js", "updated")
+			write(src, "index.html", "new")
+			write(dst, "assets/app.js", "old")
+			write(dst, "assets/old.js", "cached")
+			write(dst, ".env", "config")
+			write(dst, "uploads/photo.jpg", "photo")
+
+			var id uint64
+			var ok bool
+			switch mode {
+			case "ordinary":
+				id, ok = worker.QueueUpload(src, "site", true, ExistingFail)
+			case "compressed":
+				id, ok = worker.QueueCompressedUpload(src, dst, true, run)
+			case "automatic fallback":
+				id, ok = worker.QueueCompressedUploadWithFallback(src, dst, true, func(context.Context, string, int) ([]byte, error) {
+					return nil, ErrArchiveUnavailable
+				})
+			case "bundle":
+				write(local, "readme", "extra")
+				id, ok = worker.QueueCompressedUploads([]string{src, filepath.Join(local, "readme")}, parent, true, run)
+			}
+			if result := queueResult(t, id, ok, worker); !errors.Is(result.Err, ErrDestinationExists) {
+				t.Fatalf("expected a conflict before merging: %+v", result)
+			}
+			if details := snapshotOf(worker, id).UploadConflict; details == nil || !details.MergeDirectory {
+				t.Fatalf("missing folder merge decision: %+v", details)
+			}
+			if result := queueResult(t, id, worker.Retry(id, ExistingReplace), worker); result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			for name, want := range map[string]string{
+				"assets/app.js": "updated", "index.html": "new",
+				"assets/old.js": "cached", ".env": "config", "uploads/photo.jpg": "photo",
+			} {
+				if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != want {
+					t.Errorf("%s after merge = %q, %v, want %q", name, data, err, want)
+				}
+			}
+		})
 	}
 }
 

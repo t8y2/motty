@@ -23,7 +23,7 @@ type dashboardRow struct {
 	simplePage                                      int
 	chartIDs                                        [4]gfx.ID
 	snapshot                                        monitoring.Snapshot
-	width                                           int
+	buckets                                         int
 	x                                               []float32
 	values                                          [5][]float32
 	charts                                          [4]dashboardChart
@@ -67,6 +67,14 @@ var dashboardBlue = gfx.RGB(99, 180, 248)
 var dashboardAmber = gfx.RGB(239, 180, 64)
 
 func (s *State) dashboardRow(p *monitoring.Panel, id string, width int) *dashboardRow {
+	return s.readDashboardRow(p, id, max(1, width/8))
+}
+
+func (s *State) dashboardSummary(p *monitoring.Panel, id string) *dashboardRow {
+	return s.readDashboardRow(p, id, 0)
+}
+
+func (s *State) readDashboardRow(p *monitoring.Panel, id string, buckets int) *dashboardRow {
 	d := &s.dashboard
 	if d.rows == nil {
 		d.rows = make(map[string]*dashboardRow)
@@ -81,13 +89,22 @@ func (s *State) dashboardRow(p *monitoring.Panel, id string, width int) *dashboa
 		d.rows[key] = r
 	}
 	version := r.snapshot.Version
-	if width != r.width {
-		version = 0
+	var snap monitoring.Snapshot
+	var changed bool
+	if buckets == 0 {
+		// A chart snapshot already contains its summary. Keep its points until
+		// the sample changes, even across multiple layout passes.
+		snap, changed = d.engine.Summary(p.ID, id, version)
+	} else {
+		if buckets != r.buckets {
+			version = 0
+		}
+		snap, changed = d.engine.Read(p.ID, id, buckets, version)
 	}
-	if snap, changed := d.engine.Read(p.ID, id, max(1, width/8), version); changed {
+	if changed {
 		r.snapshot = snap
 		r.gpuPrepared = ""
-		r.width = width
+		r.buckets = buckets
 		r.cpu = "—"
 		r.memory = "—"
 		r.capacity = ""

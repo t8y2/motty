@@ -140,12 +140,12 @@ func runHasSession(run *aiRun, id string) bool {
 
 // aiDeliverSteer marks the oldest steer the agent has just read as delivered:
 // it is now part of the conversation the model answers from.
-func (state *State) aiDeliverSteer(run *aiRun) {
+func (ai *aiConversation) aiDeliverSteer(run *aiRun) {
 	run.open = -1
-	for index := range state.ai.items {
-		if state.ai.items[index].pending == aiSteerPending {
-			state.ai.items[index].pending = aiSent
-			state.ai.items[index].steerEnd = len(state.ai.items)
+	for index := range ai.items {
+		if ai.items[index].pending == aiSteerPending {
+			ai.items[index].pending = aiSent
+			ai.items[index].steerEnd = len(ai.items)
 			return
 		}
 	}
@@ -257,6 +257,6 @@ func (state *State) aiFinishPending(messages []aiPendingMessage, completed bool)
 	}
 	state.aiSetDraft(question)
 	if changed {
-		state.ai.notice = state.noteText("The connection selection or tab numbers changed. Check the targets and resend the queued message.", "连接选择或标签编号已变更。请核对目标后重新发送排队消息。")
+		state.ai.notice = state.noteText("The connection selection or tab numbers changed. Check the targets and resend the queued message.", "连接选择或标签编号已变更。请核对目标后重新发送排队消息。", "Выбранные подключения или номера вкладок изменились. Проверьте получателей и повторно отправьте сообщение из очереди.")
 	}
 }

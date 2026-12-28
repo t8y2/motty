@@ -32,7 +32,8 @@ func registerState(mux *http.ServeMux, store *configstore.Store, token string) {
 
 // stateDocument is the body of GET /state.
 type stateDocument struct {
-	Records []configstore.Record `json:"records"`
+	Grants  configstore.WebGrants `json:"grants"`
+	Records []configstore.Record  `json:"records"`
 }
 
 // stateCommitDocument is the answer of POST /state/commit.
@@ -88,7 +89,12 @@ func (service *stateServer) serveState(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot read state", http.StatusInternalServerError)
 		return
 	}
-	writeStateJSON(w, stateDocument{Records: records})
+	grants, err := service.store.WebGrants(r.Context())
+	if err != nil {
+		http.Error(w, "cannot read MCP grants", http.StatusInternalServerError)
+		return
+	}
+	writeStateJSON(w, stateDocument{Records: records, Grants: grants})
 }
 
 // serveCommit applies one change from the browser workbench to the relay's

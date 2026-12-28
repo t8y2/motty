@@ -154,8 +154,8 @@ func TestFirstRunHasNoInventedHosts(t *testing.T) {
 		invite = invite || (hit.ID == hitAddHostEmpty && !hit.Disabled)
 		if hit.ID == hitConnect {
 			connect = true
-			if !hit.Disabled {
-				t.Fatal("Connect is enabled with no host to connect to")
+			if hit.Disabled {
+				t.Fatal("Connect should stay clickable to open quick-connect syntax hint")
 			}
 		}
 	}
@@ -166,6 +166,9 @@ func TestFirstRunHasNoInventedHosts(t *testing.T) {
 	state.Click(hitConnect)
 	if len(state.sessions) != 0 {
 		t.Fatal("Connect dialed with no host selected")
+	}
+	if !state.chrome.quickConnectHintOpen {
+		t.Fatal("clicking Connect with empty search did not open quick-connect syntax hint")
 	}
 	state.Click(hitAddHostEmpty)
 	if state.modal != modalNewHost {

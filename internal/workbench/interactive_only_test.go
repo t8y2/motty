@@ -1,12 +1,15 @@
 package workbench
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"golang.org/x/crypto/ssh"
+	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
 
@@ -101,5 +104,74 @@ func TestSFTPPanelExplainsInteractiveOnlyMode(t *testing.T) {
 	want := strings.Replace(state.messages.SFTPErrorFmt, "%s", state.messages.SFTPErrInteractiveOnly, 1)
 	if session.files.errorText != want {
 		t.Fatalf("file panel error = %q, want %q", session.files.errorText, want)
+	}
+}
+
+type interactiveSFTPConn struct{ *fakeConn }
+
+func (interactiveSFTPConn) InteractiveSFTP() bool { return true }
+
+func TestInteractiveSFTPRefusalDoesNotTrySCPOrRedial(t *testing.T) {
+	refused := errors.New("subsystem request failed")
+	for _, mode := range []transferMode{transferAuto, transferSCP, transferSFTP} {
+		conn := interactiveSFTPConn{&fakeConn{sftpErr: refused}}
+		if _, err := openRemoteFiles(conn, mode); err != refused || conn.sftpOpens != 1 || conn.scpOpens != 0 {
+			t.Fatalf("mode %v: error %v, SFTP opens %d, SCP opens %d", mode, err, conn.sftpOpens, conn.scpOpens)
+		}
+	}
+	state, world, _ := launchTestState(t)
+	s := &Session{interactiveOnly: true, interactiveSFTP: true}
+	view := &sftpView{transport: &filesTransport{}}
+	result := sftpclient.Result{Operation: sftpclient.OperationList, Err: &ssh.OpenChannelError{Reason: ssh.Prohibited}}
+	if !needsSeparateFileConnection(result) || state.separateFileConnection(s, view, result) || len(world.configs) != 0 {
+		t.Fatal("a refused file channel on the gateway must not trigger a separate login")
+	}
+}
+
+func TestInteractiveSFTPLaunchIsManualAndSessionScoped(t *testing.T) {
+	for _, args := range [][]string{
+		{"--interactive-only=sftp", "deploy@prod.example.com"},
+		{"/SSH2", "prod.example.com", "/L", "deploy", "--interactive-only=sftp"},
+		{"--interactive-only=sftp", "ssh://deploy@prod.example.com"},
+	} {
+		state, world, _ := launchTestState(t)
+		state.sftpPanelAutoOpen = true
+		state.Launch(args)
+		state.Wake()
+		if state.modal == modalOpenLink {
+			state.Click(hitLaunchConnect)
+			state.Wake()
+		}
+		if len(world.configs) != 1 || !world.configs[0].InteractiveOnly || !world.configs[0].InteractiveSFTP || !world.configs[0].KeepAlive.UseTCP {
+			t.Fatalf("%v did not start an interactive SFTP session with TCP keepalive", args)
+		}
+		session := &state.sessions[0]
+		if state.filesPanelShown() || session.needsFilePanelWorker() || state.pathCompletionFor(session) != nil {
+			t.Fatal("an automatic panel or path completion could open the gateway's SFTP channel")
+		}
+		if state.hosts[0].InteractiveOnly || state.hosts[0].InteractiveSFTP || session.matchesFileHost(state.hosts[0]) {
+			t.Fatal("temporary file policy leaked into the saved host or its connection pool")
+		}
+	}
+}
+
+func TestInteractiveSFTPHostRoundTripAndStrictOverride(t *testing.T) {
+	state, world, _ := launchTestState(t)
+	state.editor.load(state.hosts[0])
+	state.clickHostProtocol(hitDialogInteractiveOnly)
+	state.clickHostProtocol(hitDialogInteractiveSFTP)
+	saved := state.editor.host(state.hosts[0].ID).transport()
+	host := &state.hosts[0]
+	if !host.applyTransport(saved) || !host.InteractiveOnly || !host.InteractiveSFTP {
+		t.Fatal("saved interactive SFTP host lost its policy")
+	}
+	state.Launch([]string{"--interactive-only", "deploy@prod.example.com"})
+	state.Wake()
+	if len(world.configs) != 1 || !world.configs[0].InteractiveOnly || world.configs[0].InteractiveSFTP || !host.InteractiveSFTP {
+		t.Fatal("a strict launch must override saved SFTP access for this session only")
+	}
+	saved.DeviceConsole = true
+	if !host.applyTransport(saved) || host.InteractiveSFTP {
+		t.Fatal("a device console must never opt into SFTP")
 	}
 }

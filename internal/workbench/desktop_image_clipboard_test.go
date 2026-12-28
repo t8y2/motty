@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -259,8 +260,9 @@ func TestDesktopClipboardOffersFilesAndImageTogether(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nscreenshot")
 	remote := newFileImageDesktop()
 	state, session := fileDesktopState(t, remote, true, Options{
-		ClipboardFiles:    func() ([]string, error) { return paths, nil },
-		ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+		ClipboardFiles:      func() ([]string, error) { return paths, nil },
+		ClipboardFilesImage: func() bool { return true },
+		ClipboardImagePNG:   func() ([]byte, error) { return png, nil },
 	})
 
 	state.ClipboardChanged()
@@ -322,8 +324,9 @@ func TestDesktopDualOfferFallsBackToImageOnFileError(t *testing.T) {
 	remote := newFileImageDesktop()
 	remote.bothErr = desktop.ErrFilesUnsupported
 	state, session := fileDesktopState(t, remote, true, Options{
-		ClipboardFiles:    func() ([]string, error) { return paths, nil },
-		ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+		ClipboardFiles:      func() ([]string, error) { return paths, nil },
+		ClipboardFilesImage: func() bool { return true },
+		ClipboardImagePNG:   func() ([]byte, error) { return png, nil },
 	})
 
 	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
@@ -343,8 +346,9 @@ func TestDesktopDualOfferFallsBackToImageOnFileError(t *testing.T) {
 		retryRemote.bothErr = desktop.ErrFilesUnsupported
 		retryRemote.imageErr = errors.New("channel busy")
 		retryState, retrySession := fileDesktopState(t, retryRemote, true, Options{
-			ClipboardFiles:    func() ([]string, error) { return paths, nil },
-			ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+			ClipboardFiles:      func() ([]string, error) { return paths, nil },
+			ClipboardFilesImage: func() bool { return true },
+			ClipboardImagePNG:   func() ([]byte, error) { return png, nil },
 		})
 
 		retryState.pasteDesktop(retrySession.desk, pasteEvent(app.TextPasteNoText, ""))
@@ -371,8 +375,9 @@ func TestDesktopFileOnlyClipboardDoesNotUseDualOffer(t *testing.T) {
 	paths := copiedFiles(t, "notes.txt")
 	remote := newFileImageDesktop()
 	state, session := fileDesktopState(t, remote, true, Options{
-		ClipboardFiles:    func() ([]string, error) { return paths, nil },
-		ClipboardImagePNG: func() ([]byte, error) { return nil, app.ErrNoImage },
+		ClipboardFiles:      func() ([]string, error) { return paths, nil },
+		ClipboardFilesImage: func() bool { return true },
+		ClipboardImagePNG:   func() ([]byte, error) { return nil, app.ErrNoImage },
 	})
 
 	state.ClipboardChanged()
@@ -387,6 +392,133 @@ func TestDesktopFileOnlyClipboardDoesNotUseDualOffer(t *testing.T) {
 	}
 }
 
+// Finder advertises an icon for a file copy, but it is not a second clipboard
+// offer. The same picture must still be offered when it is copied on its own.
+func TestDesktopFileCopyDoesNotOfferFinderIcon(t *testing.T) {
+	paths := copiedFiles(t, "report.txt")
+	icon := []byte("\x89PNG\r\n\x1a\nFinder icon")
+	reads := 0
+	remote := newFileImageDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles:      func() ([]string, error) { return paths, nil },
+		ClipboardFilesImage: func() bool { return false },
+		ClipboardText:       func() (string, error) { return "", nil },
+		ClipboardImagePNG: func() ([]byte, error) {
+			reads++
+			return icon, nil
+		},
+	})
+	state.options.ClipboardSequence = func() uint32 { return 1 }
+	state.clipboardImageCache = desktopClipboardImageCache{}
+	reads = 0
+
+	state.ClipboardChanged()
+	state.Wake()
+	waitUntil(t, state, "file-only offer", func() bool {
+		return !session.desk.files.busy() && session.desk.files.offeredKey != ""
+	})
+	got := remote.offered()
+	if len(got) == 0 {
+		t.Fatal("no file offer")
+	}
+	for _, pathsOffered := range got {
+		if len(pathsOffered) != 1 || pathsOffered[0] != paths[0] {
+			t.Fatalf("file offers = %v, want %v", got, paths)
+		}
+	}
+	if reads != 0 {
+		t.Fatalf("read Finder's icon %d times, want none", reads)
+	}
+	beforePaste := len(got)
+	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
+	state.syncClipboardFiles(session.desk)
+	if got := remote.offered(); len(got) != beforePaste {
+		t.Fatalf("repeated paste re-offered files: %v", got)
+	}
+	remote.mu.Lock()
+	both := len(remote.bothOffers)
+	remote.mu.Unlock()
+	if both != 0 || len(remote.offeredImages()) != 0 || reads != 0 {
+		t.Fatalf("file copy offered icon: dual=%d image=%q reads=%d", both, remote.offeredImages(), reads)
+	}
+
+	state.dropDesktopFiles(session.desk, copiedFiles(t, "other.txt"))
+	if reads != 0 || session.desk.sentImage != (imageDigest{}) {
+		t.Fatalf("file drop read the icon: reads=%d sentImage=%x", reads, session.desk.sentImage)
+	}
+	state.syncClipboardImage(session.desk)
+	if got := remote.offeredImages(); reads != 1 || len(got) != 1 || !bytes.Equal(got[0], icon) {
+		t.Fatalf("standalone image = %q after %d reads, want %q", got, reads, icon)
+	}
+}
+
+func TestDesktopClipboardImageCacheRetainsOnlyStableReads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "success"},
+		{name: "no image", err: app.ErrNoImage},
+		{name: "too large", err: app.ErrTooLarge},
+		{name: "wrapped no image", err: fmt.Errorf("read: %w", app.ErrNoImage)},
+		{name: "wrapped too large", err: fmt.Errorf("read: %w", app.ErrTooLarge)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			state, _ := fileDesktopState(t, newFileImageDesktop(), true, Options{
+				ClipboardImagePNG: func() ([]byte, error) { reads++; return nil, tc.err },
+			})
+			state.options.ClipboardSequence = func() uint32 { return 1 }
+			state.clipboardImageCache = desktopClipboardImageCache{}
+			reads = 0
+			for range 2 {
+				if png, _, ok := state.cachedClipboardImage(); ok || len(png) != 0 {
+					t.Fatalf("cached image = %q, %t; want none", png, ok)
+				}
+			}
+			if reads != 1 || !state.clipboardImageCache.valid {
+				t.Fatalf("stable result read %d times, cache valid=%t", reads, state.clipboardImageCache.valid)
+			}
+		})
+	}
+
+	t.Run("temporary error retries and can recover at the same revision", func(t *testing.T) {
+		reads := 0
+		readErr := errors.New("clipboard temporarily locked")
+		png := []byte("\x89PNG\r\n\x1a\nrecovered")
+		state, _ := fileDesktopState(t, newFileImageDesktop(), true, Options{
+			ClipboardImagePNG: func() ([]byte, error) {
+				reads++
+				if readErr != nil {
+					return nil, readErr
+				}
+				return png, nil
+			},
+		})
+		state.options.ClipboardSequence = func() uint32 { return 1 }
+		state.clipboardImageCache = desktopClipboardImageCache{}
+		reads = 0
+		for range 2 {
+			if got, _, ok := state.cachedClipboardImage(); ok || len(got) != 0 || state.clipboardImageCache.valid {
+				t.Fatalf("temporary failure cached: image=%q ok=%t cache valid=%t", got, ok, state.clipboardImageCache.valid)
+			}
+		}
+		if reads != 2 {
+			t.Fatalf("temporary failure read %d times, want 2", reads)
+		}
+		readErr = nil
+		for range 2 {
+			got, digest, ok := state.cachedClipboardImage()
+			if !ok || !bytes.Equal(got, png) || digest != imageDigest(sha256.Sum256(png)) {
+				t.Fatalf("recovered image = %q, %x, %t", got, digest, ok)
+			}
+		}
+		if reads != 3 || !state.clipboardImageCache.valid {
+			t.Fatalf("recovered result read %d times, cache valid=%t", reads, state.clipboardImageCache.valid)
+		}
+	})
+}
+
 // Dropping files onto a dual-format clipboard reads the local image at most once.
 func TestDesktopDropFilesReadsClipboardImageOnce(t *testing.T) {
 	paths := copiedFiles(t, "screenshot.png")
@@ -394,8 +526,9 @@ func TestDesktopDropFilesReadsClipboardImageOnce(t *testing.T) {
 	reads := 0
 	remote := newFileImageDesktop()
 	state, session := fileDesktopState(t, remote, true, Options{
-		ClipboardText:  func() (string, error) { return "", nil },
-		ClipboardFiles: func() ([]string, error) { return paths, nil },
+		ClipboardText:       func() (string, error) { return "", nil },
+		ClipboardFiles:      func() ([]string, error) { return paths, nil },
+		ClipboardFilesImage: func() bool { return true },
 		ClipboardImagePNG: func() ([]byte, error) {
 			reads++
 			return png, nil
@@ -453,8 +586,9 @@ func TestDesktopSupersededDualOfferDoesNotFallbackOverNewerDrop(t *testing.T) {
 	}
 	remote.bothErr = desktop.ErrFilesUnsupported
 	state, session := fileDesktopState(t, remote, true, Options{
-		ClipboardFiles:    func() ([]string, error) { return screenshot, nil },
-		ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+		ClipboardFiles:      func() ([]string, error) { return screenshot, nil },
+		ClipboardFilesImage: func() bool { return true },
+		ClipboardImagePNG:   func() ([]byte, error) { return png, nil },
 	})
 
 	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
@@ -484,7 +618,8 @@ func TestDesktopDualOfferReusesCachedImageForSameRevision(t *testing.T) {
 	reads := 0
 	remote := newFileImageDesktop()
 	state, session := fileDesktopState(t, remote, true, Options{
-		ClipboardFiles: func() ([]string, error) { return paths, nil },
+		ClipboardFiles:      func() ([]string, error) { return paths, nil },
+		ClipboardFilesImage: func() bool { return true },
 		ClipboardImagePNG: func() ([]byte, error) {
 			reads++
 			return png, nil

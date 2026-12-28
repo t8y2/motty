@@ -2,13 +2,16 @@
 // plain data: the state carries one Messages value and every paint reads
 // from it, so switching languages is one assignment plus a repaint.
 //
-// The catalogs live one per language: english.go, chinese.go, and the
-// generated traditional.go (see tools/zhtw/gen.py). The message structs stay
+// The catalogs live one per language: english.go, chinese.go, russian.go and
+// the generated traditional.go (see tools/zhtw/gen.py). The message structs stay
 // with the area they describe (terminal_tools.go, ai_panel.go, and so on);
 // adding a string touches its struct and every catalog.
 package i18n
 
-import "strings"
+import (
+	"runtime"
+	"strings"
+)
 
 type HostGroupMessages struct {
 	ExpandAll, CollapseAll                        string
@@ -20,6 +23,23 @@ type HostGroupMessages struct {
 	KeepParentFmt, KeepUngrouped                  string
 }
 
+// QuickConnectHintMessages holds copy for the host search bar's quick-connect
+// syntax popover and empty-state direct-connect prompt.
+type QuickConnectHintMessages struct {
+	Trigger        string
+	Title          string
+	Subtitle       string
+	EmptyTitle     string
+	EmptySubFmt    string
+	EmptyActionFmt string
+	DescSSH        string
+	DescSSHPort    string
+	DescSFTP       string
+	DescTelnet     string
+	DescRDP        string
+	DescVNC        string
+}
+
 // Language selects one catalog entry.
 type Language uint8
 
@@ -27,6 +47,7 @@ const (
 	English Language = iota
 	Chinese
 	TraditionalChinese
+	Russian
 )
 
 // String returns the BCP-ish tag for persistence or debugging.
@@ -36,6 +57,8 @@ func (language Language) String() string {
 		return "zh-CN"
 	case TraditionalChinese:
 		return "zh-TW"
+	case Russian:
+		return "ru"
 	default:
 		return "en"
 	}
@@ -67,6 +90,7 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
+	ACL               ACLMessages
 	ConnectionTimings ConnectionTimingsMessages
 	Themes            ThemeMessages
 	AppLock           AppLockMessages
@@ -143,7 +167,10 @@ type Messages struct {
 	NavDebug                  string
 	NavSearch                 string
 	SearchPlaceholder         string
+	SearchPlaceholderCompact  string
 	SearchClear               string
+	ConnectWithProtocolFmt    string
+	QuickConnectHint          QuickConnectHintMessages
 	CommandPaletteTitle       string
 	CommandPalettePlaceholder string
 	CommandPaletteEmpty       string
@@ -291,11 +318,13 @@ type Messages struct {
 	SettingsLanguageEnglish                   string
 	SettingsLanguageChinese                   string
 	SettingsLanguageTraditionalChinese        string
+	SettingsLanguageRussian                   string
 	SettingsAppearance                        string
 	SettingsAppearanceSystem                  string
 	SettingsAppearanceDark                    string
 	SettingsAppearanceLight                   string
 	SettingsAppearanceFollowTerminal          string
+	SettingsAnimations                        string
 	SettingsAnimationsOff                     string
 	SettingsTerminalScrollbarSize             string
 	SettingsTerminalScrollbarThin             string
@@ -665,6 +694,7 @@ type Messages struct {
 	SSHUsernameNeededTitle                   string
 	SSHUsernameNeededBody                    string
 	SSHUsernamePromptDescription             string
+	SSHUsernameOnceDescription               string
 	SSHUsernamePromptTitleFmt                string
 	ErrSSHUsernameRequired                   string
 	TipSFTPClose                             string
@@ -683,6 +713,7 @@ type Messages struct {
 	CopyConnectionName                       string
 	CopyCommandBlock                         string
 	CopySessionID                            string
+	CopySSHConnectionInfo                    string
 	CopyConnectionInfoWithPassword           string
 	CopyPassword                             string
 	CopyInfoFieldName                        string
@@ -860,6 +891,7 @@ type Messages struct {
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
 	FieldUserAskedOnConnect string
+	HostPromptUsername      string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
@@ -898,6 +930,7 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	HostAppearanceDetails                string
 	FieldHostNotes                       string
 	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string
@@ -1870,7 +1903,17 @@ type Messages struct {
 // Chinese catalog.
 // For returns the catalog for one language.
 func For(language Language) Messages {
+	m := catalogFor(language)
+	if runtime.GOOS == "js" {
+		m.AISettings.webMCP(language)
+	}
+	return m
+}
+
+func catalogFor(language Language) Messages {
 	switch language {
+	case Russian:
+		return russianMessages
 	case Chinese:
 		messages := ChineseMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools

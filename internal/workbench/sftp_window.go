@@ -57,6 +57,7 @@ type sftpWindow struct {
 	// Only the wake target crosses threads. The UI owns detached and the
 	// rest of the host state; workers must not query the native window.
 	detached         bool
+	detachedInactive bool // UI thread only; set by the detached window's activation callbacks
 	detachedWindow   atomic.Pointer[app.ContentWindow]
 	detachedPage     *ui.Page
 	detachedRoot     string
@@ -428,6 +429,8 @@ func (w *sftpWindow) activateEntry(side, index int, doubleClick bool) {
 	location := path.Join(folder.path, entry.Name)
 	if entry.IsDir() {
 		w.navigateTab(tab, location)
+	} else if doubleClick && w.owner.remoteDoubleClickOpensExternally() {
+		w.owner.startExternalEdit(&tab.session, tab.view)
 	} else {
 		w.owner.openFileWindow(tab.view, location, false)
 	}

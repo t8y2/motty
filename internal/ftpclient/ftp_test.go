@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -39,7 +40,7 @@ type fakeServer struct {
 	deleted   []string
 	made      []string
 	renamed   [][2]string
-	quit      bool
+	quit      chan struct{}
 	noMLSD    bool
 	noTLS     bool // leave AUTH TLS out of FEAT
 	refuseTLS bool // advertise it in FEAT, then answer AUTH TLS with 500
@@ -170,11 +171,9 @@ func (server *fakeServer) handle(conn net.Conn) {
 			server.mu.Unlock()
 			say("200 ok")
 		case "QUIT":
-			// The flag goes up before the reply, so a client that reads the 221
-			// and closes sees the session it ended.
-			server.mu.Lock()
-			server.quit = true
-			server.mu.Unlock()
+			if server.quit != nil {
+				close(server.quit)
+			}
 			say("221 bye")
 			return
 		case "PWD":
@@ -534,6 +533,7 @@ func TestClientFallsBackToPASVWhenEPSVIsRefused(t *testing.T) {
 
 func TestClientListsReadsWritesAndEdits(t *testing.T) {
 	server := newFakeServer(t)
+	server.quit = make(chan struct{})
 	client := server.dial(t, Config{TLS: TLSOff})
 
 	if cwd, err := client.Getwd(); err != nil || cwd != "/" {
@@ -645,11 +645,15 @@ func TestClientListsReadsWritesAndEdits(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	server.mu.Lock()
-	quit := server.quit
-	server.mu.Unlock()
-	if !quit {
+	if !client.Done() {
 		t.Fatal("Close left the session open")
+	}
+	// Close writes QUIT without waiting for 221. The pipe can return from
+	// Write before the server goroutine has handled the command.
+	select {
+	case <-server.quit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive QUIT on idle close")
 	}
 }
 
@@ -716,6 +720,39 @@ func TestClientRequiredRefusesAdvertisedTLSThatIsRefused(t *testing.T) {
 		},
 	}); !errors.Is(err, ErrNoTLS) {
 		t.Fatalf("a refused AUTH TLS was accepted as secure: %v", err)
+	}
+}
+
+func TestRejectMultilineFileStatusReplies(t *testing.T) {
+	for _, reply := range []string{"213-\r\n213 42", "213-ok\r\n213 42", "213-12\r\n213 42", "213-20240203040506\r\n213 20250101120000", "213-213 12\r\n213 42"} {
+		t.Run(reply, func(t *testing.T) {
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "NOOP":
+					say("200 ok")
+				case "SIZE", "MDTM":
+					say(reply)
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			if size, err := client.sizeLocked("/file.bin"); err == nil {
+				t.Errorf("size = %d, want an error", size)
+			}
+			if stamp, err := client.modTimeLocked("/file.bin"); err == nil {
+				t.Errorf("time = %v, want an error", stamp)
+			}
+			if code, _, err := client.commandLocked("NOOP"); err != nil || code != 200 {
+				t.Fatalf("next reply = %d, %v", code, err)
+			}
+		})
 	}
 }
 
@@ -1257,6 +1294,31 @@ func TestListingParsers(t *testing.T) {
 	}
 }
 
+// TestListingKeepsExactNames covers names a server only answers to when every
+// space is sent back as it was listed.
+func TestListingKeepsExactNames(t *testing.T) {
+	for _, tc := range []struct {
+		line, name, target string
+		link               bool
+	}{
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03 04:05 a  b.txt", name: "a  b.txt"},
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03  2024 报告　终版.txt\r", name: "报告　终版.txt"},
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03 04:05 tab\there ", name: "tab\there "},
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03 04:05 a -> b", name: "a -> b"},
+		{line: "lrwxrwxrwx    1 1000     1000            5 Feb 03 04:05 my  link -> a  b.txt", name: "my  link", target: "a  b.txt", link: true},
+		{line: "11-02-24  04:13PM               140000 a  b.txt", name: "a  b.txt"},
+		{line: "11-02-24  04:13PM       <DIR>          my  dir", name: "my  dir"},
+	} {
+		entry, ok := parseListLine(tc.line)
+		if !ok || entry.Name != tc.name || entry.Target != tc.target || entry.Link != tc.link {
+			t.Errorf("%q = %+v, %v", tc.line, entry, ok)
+		}
+	}
+	if entry, ok := parseListLine("-rw-r--r-- 1 u g 5 Feb 03 04:05    "); ok {
+		t.Errorf("a line without a name was read as %+v", entry)
+	}
+}
+
 func TestTransferInterrupted_DataDroppedMidRead(t *testing.T) {
 	server := newFakeServer(t)
 	server.dropDataAfterBytes = 2
@@ -1361,5 +1423,692 @@ func TestIsNotFoundFTP_PureFTPd(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("isNotFoundFTP(%d %q) = %v, want %v", tc.code, tc.text, got, tc.want)
 		}
+	}
+}
+
+func startScriptedFTPServer(t *testing.T, handler func(cmd, arg string, say func(string), openData func() net.Conn)) (string, *[]string, *sync.Mutex) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var cmds []string
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				var dataLn net.Listener
+				defer func() {
+					if dataLn != nil {
+						_ = dataLn.Close()
+					}
+				}()
+				say := func(s string) { _, _ = c.Write([]byte(s + "\r\n")) }
+				listenData := func() int {
+					if dataLn != nil {
+						_ = dataLn.Close()
+					}
+					var lerr error
+					dataLn, lerr = net.Listen("tcp4", "127.0.0.1:0")
+					if lerr != nil {
+						return 0
+					}
+					return dataLn.Addr().(*net.TCPAddr).Port
+				}
+				openData := func() net.Conn {
+					if dataLn == nil {
+						return nil
+					}
+					dc, lerr := dataLn.Accept()
+					if lerr != nil {
+						return nil
+					}
+					return dc
+				}
+				say("220 test")
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					cmd, arg, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+					cmd = strings.ToUpper(cmd)
+					mu.Lock()
+					cmds = append(cmds, cmd)
+					mu.Unlock()
+					switch cmd {
+					case "USER":
+						say("331 pass")
+					case "PASS":
+						say("230 ok")
+					case "TYPE", "OPTS":
+						say("200 ok")
+					case "PWD":
+						say(`257 "/"`)
+					case "PASV":
+						port := listenData()
+						say(fmt.Sprintf("227 Entering Passive Mode (127,0,0,1,%d,%d)", port>>8, port&255))
+					case "QUIT":
+						say("221 bye")
+						return
+					default:
+						if cmd == "EPSV" {
+							port := listenData()
+							arg = fmt.Sprintf("%d", port)
+						}
+						handler(cmd, arg, say, openData)
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), &cmds, &mu
+}
+
+func TestClientCachesMLSDAndEPSVFallback(t *testing.T) {
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLST type*;size*;modify*;\n UTF8\n EPSV\n211 End")
+		case "EPSV":
+			say("502 EPSV not implemented")
+		case "MLSD":
+			say("502 MLSD not implemented")
+		case "LIST":
+			dc := openData()
+			if dc == nil {
+				say("425 no data")
+				return
+			}
+			say("150 Opening")
+			_, _ = dc.Write([]byte("drwxr-xr-x 2 u g 4096 Jan 01 00:00 sub\r\n"))
+			_ = dc.Close()
+			say("226 Complete")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	for i := 0; i < 3; i++ {
+		entries, err := client.ReadDir(fmt.Sprintf("/dir%d", i))
+		if err != nil || len(entries) != 1 || entries[0].Name != "sub" {
+			t.Fatalf("ReadDir %d = %+v, %v", i, entries, err)
+		}
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{"EPSV", "PASV", "MLSD", "PASV", "LIST", "PASV", "LIST", "PASV", "LIST"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestClientDisablesEPSVOnBad229AndMLSD502Not550(t *testing.T) {
+	mlsdCode := "550"
+	var codeMu sync.Mutex
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 bad reply without port")
+		case "MLSD":
+			codeMu.Lock()
+			c := mlsdCode
+			codeMu.Unlock()
+			say(c + " rejected")
+		case "LIST":
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	if _, err := client.ReadDir("/one"); err != nil {
+		t.Fatal(err)
+	}
+	if !client.noEPSV {
+		t.Fatal("expected malformed 229 EPSV reply to disable EPSV")
+	}
+	if !client.feat["mlsd"] {
+		t.Fatal("expected per-directory 550 MLSD reply to keep MLSD enabled")
+	}
+	codeMu.Lock()
+	mlsdCode = "502"
+	codeMu.Unlock()
+	if _, err := client.ReadDir("/two"); err != nil {
+		t.Fatal(err)
+	}
+	if client.feat["mlsd"] {
+		t.Fatal("expected 502 MLSD reply to disable MLSD")
+	}
+	if _, err := client.ReadDir("/three"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{
+		"EPSV", "PASV", "MLSD", "PASV", "LIST",
+		"PASV", "MLSD", "PASV", "LIST",
+		"PASV", "LIST",
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func sendScriptedListing(say func(string), openData func() net.Conn, listing string) {
+	dc := openData()
+	if dc == nil {
+		say("425 no data")
+		return
+	}
+	say("150 Opening")
+	_, _ = dc.Write([]byte(listing))
+	_ = dc.Close()
+	say("226 Complete")
+}
+
+func TestClientRetriesEPSVAfterPASVDialFails(t *testing.T) {
+	first := true
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n EPSV\n211 End")
+		case "EPSV":
+			if first {
+				first = false
+				say("229 bad reply without port")
+				return
+			}
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "LIST":
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	failData := true
+	declined := errors.New("PASV port unreachable")
+	var dialer net.Dialer
+	client, err := Dial(context.Background(), Config{
+		Address: addr, User: "u", Password: "p", TLS: TLSOff,
+		Dialer: func(ctx context.Context, target string) (net.Conn, error) {
+			if target != addr && failData {
+				failData = false
+				return nil, declined
+			}
+			return dialer.DialContext(ctx, "tcp4", target)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+	if _, err := client.ReadDir("/one"); !errors.Is(err, declined) {
+		t.Fatalf("first listing = %v, want PASV dial failure", err)
+	}
+	if entries, err := client.ReadDir("/two"); err != nil || len(entries) != 1 || entries[0].Name != "a.txt" {
+		t.Fatalf("second listing = %+v, %v", entries, err)
+	}
+	mu.Lock()
+	got := strings.Join(*cmds, ",")
+	mu.Unlock()
+	if got != "EPSV,PASV,EPSV,LIST" {
+		t.Fatalf("commands = %s, want EPSV retry after failed PASV", got)
+	}
+}
+
+func TestClientStatDisablesMLSDOn502(t *testing.T) {
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "MLSD":
+			say("502 MLSD not implemented")
+		case "SIZE":
+			say("550 not a file")
+		case "LIST":
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	if _, err := client.Stat("/dir"); err != nil {
+		t.Fatal(err)
+	}
+	if client.feat["mlsd"] {
+		t.Fatal("expected Stat 502 MLSD reply to disable MLSD")
+	}
+	if _, err := client.ReadDir("/dir"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{"EPSV", "MLSD", "SIZE", "EPSV", "LIST", "EPSV", "LIST"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestClientMLSDPdirOnlyEmptyDirDoesNotFallbackToList(t *testing.T) {
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "MLSD":
+			listing := "type=pdir;modify=20250101000000; ..\r\n"
+			if arg == "/mixed" {
+				// A tab instead of the separator space makes the child unparseable.
+				listing += "type=file;size=5;\ta.txt\r\n"
+			}
+			sendScriptedListing(say, openData, listing)
+		case "LIST":
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	entries, err := client.ReadDir("/empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries = %+v, want empty", entries)
+	}
+	if entries, err := client.ReadDir("/mixed"); err != nil || len(entries) != 1 || entries[0].Name != "a.txt" {
+		t.Fatalf("mixed listing = %+v, %v, want LIST child", entries, err)
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{"EPSV", "MLSD", "EPSV", "MLSD", "EPSV", "LIST"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestClientDataHostReusesResolvedControlIP(t *testing.T) {
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "MLSD":
+			dc := openData()
+			if dc == nil {
+				say("425 no data")
+				return
+			}
+			say("150 Opening")
+			_, _ = dc.Write([]byte("type=file;size=1;modify=20250101000000; x\r\n"))
+			_ = dc.Close()
+			say("226 Complete")
+		default:
+			say("502 unsupported")
+		}
+	})
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostAddr := net.JoinHostPort("localhost", port)
+
+	direct, err := Dial(context.Background(), Config{Address: hostAddr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	if got := direct.dataHost(); got != "127.0.0.1" {
+		t.Fatalf("direct dataHost() = %q, want %q", got, "127.0.0.1")
+	}
+	if _, err := direct.ReadDir("/"); err != nil {
+		t.Fatal(err)
+	}
+
+	var dialedData string
+	d := net.Dialer{Timeout: 5 * time.Second}
+	proxied, err := Dial(context.Background(), Config{
+		Address:  hostAddr,
+		User:     "u",
+		Password: "p",
+		TLS:      TLSOff,
+		Dialer: func(ctx context.Context, target string) (net.Conn, error) {
+			if target != hostAddr {
+				dialedData = target
+			}
+			return d.DialContext(ctx, "tcp4", target)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxied.Close()
+	if got := proxied.dataHost(); got != "localhost" {
+		t.Fatalf("proxied dataHost() = %q, want %q", got, "localhost")
+	}
+	if _, err := proxied.ReadDir("/"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(dialedData, "localhost:") {
+		t.Fatalf("proxied data dial target = %q, want localhost:<port>", dialedData)
+	}
+}
+
+func TestStatEmptyLISTConfirmsWithCWD(t *testing.T) {
+	var stateMu sync.Mutex
+	var lastSize, lastCWD string
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n SIZE\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "SIZE":
+			stateMu.Lock()
+			rep := lastSize
+			stateMu.Unlock()
+			say(rep)
+		case "LIST":
+			sendScriptedListing(say, openData, "")
+		case "CWD":
+			stateMu.Lock()
+			rep := lastCWD
+			stateMu.Unlock()
+			say(rep)
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	setReplies := func(sizeRep, cwdRep string) {
+		stateMu.Lock()
+		lastSize, lastCWD = sizeRep, cwdRep
+		stateMu.Unlock()
+		mu.Lock()
+		*cmds = nil
+		mu.Unlock()
+	}
+
+	// 1. vsftpd-style missing file: SIZE 550 Could not get file size, empty LIST 226, CWD 550 Failed.
+	setReplies("550 Could not get file size.", "550 Failed to change directory.")
+	if _, err := client.Stat("/empty/missing.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file Stat = %v, want os.ErrNotExist", err)
+	}
+	mu.Lock()
+	got := strings.Join(*cmds, ",")
+	mu.Unlock()
+	if got != "SIZE,EPSV,LIST,PWD,CWD" {
+		t.Fatalf("missing file commands = %s, want SIZE,EPSV,LIST,PWD,CWD", got)
+	}
+
+	// 2. Existing empty directory: empty LIST 226, CWD 250 restores previous PWD.
+	setReplies("550 Could not get file size.", "250 Directory successfully changed.")
+	entry, err := client.Stat("/empty")
+	if err != nil || !entry.IsDir || entry.Name != "empty" {
+		t.Fatalf("empty dir Stat = %+v, %v, want dir empty", entry, err)
+	}
+	mu.Lock()
+	got = strings.Join(*cmds, ",")
+	mu.Unlock()
+	if got != "SIZE,EPSV,LIST,PWD,CWD,CWD" {
+		t.Fatalf("empty dir commands = %s, want SIZE,EPSV,LIST,PWD,CWD,CWD", got)
+	}
+
+	// 3. Server without SIZE (502), empty LIST 226, CWD 550 -> os.ErrNotExist.
+	setReplies("502 Command not implemented.", "550 Failed to change directory.")
+	if _, err := client.Stat("/empty/no-size.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no-SIZE missing file Stat = %v, want os.ErrNotExist", err)
+	}
+
+	// Explicit absence and Pure-FTPd's missing-file reply still work.
+	setReplies("550 Can't check for file existence", "550 No such directory")
+	if _, err := client.Stat("/absent"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("explicit missing file Stat = %v, want os.ErrNotExist", err)
+	}
+
+	// Generic 550 replies alone are not evidence that a file can be created.
+	for _, tc := range []struct {
+		size, cwd, want string
+	}{
+		{"550 Could not get file size.", "550 Permission denied.", "Permission denied"},
+		{"550 Could not get file size.", "550 Not allowed", "Not allowed"},
+		{"550 Could not get file size.", "550 Policy restriction", "Policy restriction"},
+		{"550 Could not get file size.", "550 Failed to change directory. Read-only", "Read-only"},
+		{"550 Could not get file size.", "500 CWD broken", "CWD broken"},
+		{"550 Read only", "550 Failed to change directory.", "Read only"},
+		{"550 Not allowed", "550 No such directory", "Not allowed"},
+		{"550 File unavailable", "550 Failed to change directory.", "File unavailable"},
+		{"550 Permission denied or not found", "550 No such file", "Permission denied"},
+		{"502 Not allowed", "550 No such file", "Not allowed"},
+		{"553 forbidden", "550 Failed to change directory.", "553"},
+	} {
+		setReplies(tc.size, tc.cwd)
+		if _, err := client.Stat("/restricted"); err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("SIZE %q, CWD %q: Stat = %v, want refusal containing %q", tc.size, tc.cwd, err, tc.want)
+		}
+	}
+
+	// Restoring a non-root session directory after CWD probe succeeds.
+	fs := newFakeServer(t)
+	fs.noMLSD = true
+	fs.dirs["/work"] = true
+	fs.dirs["/empty"] = true
+	fc := fs.dial(t, Config{TLS: TLSOff})
+	if err := fc.Chdir("/work"); err != nil {
+		t.Fatal(err)
+	}
+	if entry, err := fc.Stat("/empty"); err != nil || !entry.IsDir || entry.Name != "empty" {
+		t.Fatalf("fakeServer empty dir Stat = %+v, %v", entry, err)
+	}
+	if gotCWD, err := fc.Getwd(); err != nil || gotCWD != "/work" {
+		t.Fatalf("CWD after Stat(/empty) = %q, %v, want /work", gotCWD, err)
+	}
+
+	// Failure to restore previous PWD after CWD 250 must be reported.
+	var restoreAttempted atomic.Bool
+	failCWD := func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n SIZE\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "SIZE":
+			say("550 Could not get file size.")
+		case "LIST":
+			sendScriptedListing(say, openData, "")
+		case "CWD":
+			if arg == "/" {
+				restoreAttempted.Store(true)
+				say("550 No such directory.")
+				return
+			}
+			say("250 Directory successfully changed.")
+		default:
+			say("502 unsupported")
+		}
+	}
+	failAddr, _, _ := startScriptedFTPServer(t, failCWD)
+	rc, err := Dial(context.Background(), Config{Address: failAddr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if _, err := rc.Stat("/empty"); !errors.Is(err, ErrDirectoryState) || errors.Is(err, os.ErrNotExist) || !restoreAttempted.Load() {
+		t.Fatalf("restore failure Stat = %v (restoreAttempted=%v), want ErrDirectoryState", err, restoreAttempted.Load())
+	}
+	if !rc.Done() {
+		t.Fatal("session with unknown working directory is still open")
+	}
+	if err := rc.Remove("relative.txt"); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("relative command after failed restore = %v, want net.ErrClosed", err)
+	}
+}
+
+// resumeServer answers RETR from the offset REST gave. One that forgets drops
+// the offset at any command between the two; the other keeps it for the next
+// RETR, whenever that comes.
+func resumeServer(t *testing.T, body string, forgets, refuseREST bool) string {
+	t.Helper()
+	offset := 0 // the one connection's goroutine is its only user
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n REST STREAM\n EPSV\n211 End")
+		case "EPSV":
+			if forgets {
+				offset = 0
+			}
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "REST":
+			if refuseREST {
+				say("502 no resume")
+				return
+			}
+			offset, _ = strconv.Atoi(arg)
+			say("350 restarting at " + arg)
+		case "RETR":
+			data := openData()
+			if data == nil {
+				say("425 no data")
+				return
+			}
+			say("150 opening")
+			_, _ = io.WriteString(data, body[offset:])
+			offset = 0
+			_ = data.Close()
+			say("226 done")
+		default:
+			say("502 unsupported")
+		}
+	})
+	return addr
+}
+
+func readFrom(t *testing.T, client *Client, offset int64) string {
+	t.Helper()
+	stream, err := client.OpenRead("/big.bin", offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+// RFC 959 4.1.3: REST is followed immediately by the command that starts the
+// transfer, so the passive port is asked for before it.
+func TestResumeSendsOffsetRightBeforeTransfer(t *testing.T) {
+	client, err := Dial(context.Background(), Config{Address: resumeServer(t, "0123456789abcdef", true, false), User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if got := readFrom(t, client, 10); got != "abcdef" {
+		t.Fatalf("resumed at 10 = %q, want %q", got, "abcdef")
+	}
+}
+
+// A resume whose data connection fails must not leave its offset with the
+// server, which would start the next download in the middle of the file.
+func TestFailedResumeLeavesNoOffsetForNextDownload(t *testing.T) {
+	dials := 0
+	dialer := func(ctx context.Context, address string) (net.Conn, error) {
+		if dials++; dials == 2 {
+			return nil, errors.New("data port unreachable")
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", address)
+	}
+	client, err := Dial(context.Background(), Config{Address: resumeServer(t, "0123456789abcdef", false, false), User: "u", Password: "p", TLS: TLSOff, Dialer: dialer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.OpenRead("/big.bin", 10); err == nil {
+		t.Fatal("resume succeeded without a data connection")
+	}
+	if got := readFrom(t, client, 0); got != "0123456789abcdef" {
+		t.Fatalf("download after a failed resume = %q, want the whole file", got)
+	}
+}
+
+func TestRefusedResumeLeavesSessionUsable(t *testing.T) {
+	client, err := Dial(context.Background(), Config{Address: resumeServer(t, "0123456789abcdef", true, true), User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.OpenRead("/big.bin", 10); err == nil || !strings.Contains(err.Error(), "resume") {
+		t.Fatalf("error = %v, want the refused resume", err)
+	}
+	if got := readFrom(t, client, 0); got != "0123456789abcdef" {
+		t.Fatalf("download after a refused resume = %q, want the whole file", got)
 	}
 }

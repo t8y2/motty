@@ -128,3 +128,84 @@ func TestPackedHistoryGlyphBounds(t *testing.T) {
 		t.Fatal("an attribute outside the glyph must keep the full cells")
 	}
 }
+
+func TestReflowPackedAndExpandedHistoryAgree(t *testing.T) {
+	for _, text := range []string{
+		strings.Repeat("a 0123456789", 19),
+		strings.Repeat("a", 84) + "\x1b[31;44m" + strings.Repeat("界", 85) + "\x1b[m" + strings.Repeat("z", 84),
+		strings.Repeat("\x1b[1;32m彩色\x1b[m text ", 32),
+		strings.Repeat("\x1b[34ma\x1b[35mb\x1b[m", 12) + strings.Repeat("q", 150),
+		strings.Repeat("界ab", 62), strings.Repeat("c\u0301", 180),
+		strings.Repeat("\x1b[31mred\x1b[m world", 20), strings.Repeat("a", 120) + "\x1b]8;;https://example.org\x1b\\here\x1b]8;;\x1b\\",
+	} {
+		grid := New(84, 4, UnlimitedScrollback)
+		grid.Write([]byte(strings.Repeat(text+"\r\n", 14)))
+		ref := grid.Clone()
+		for _, width := range []int{75, 110, 37, 119, 80} {
+			for i := 0; i < ref.histCount; i++ {
+				ref.histAt(i).unpack()
+			}
+			grid.Resize(width, 4)
+			ref.Resize(width, 4)
+			checkInvariants(t, grid)
+			if grid.histBytes != grid.historyBytes() || grid.RetainedLines() != ref.RetainedLines() || grid.Cursor() != ref.Cursor() {
+				t.Fatalf("reflow at %d lost cursor, rows or history accounting", width)
+			}
+			for i := range grid.RetainedLines() {
+				a, _ := grid.RetainedRow(i)
+				b, _ := ref.RetainedRow(i)
+				if a.ID != b.ID || a.Wrapped != b.Wrapped || a.Used != b.Used || !slices.Equal(a.Cells, b.Cells) || !slices.Equal(a.Marks, b.Marks) {
+					t.Fatalf("reflow at %d changed row %d", width, i)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkReflowWrappedHistory(b *testing.B) {
+	s := New(142, 48, 5000)
+	s.Write([]byte(strings.Repeat(strings.Repeat("x", 220)+"\r\n", 2500)))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		s.Resize(140+2*(i%2), 48)
+	}
+}
+
+func TestPackedWideChecksSurviveRowReuse(t *testing.T) {
+	var l line
+	chars := make([]historyGlyph, 64)
+	chars[2] = historyGlyph(WideHead) << runeBits
+	chars[3] = historyGlyph(WideTail) << runeBits
+	if !completeGlyphPairs(chars) {
+		t.Fatal("pair rejected")
+	}
+	l.setHistoryGlyphs(chars, nil)
+	if !l.packedPairs {
+		t.Fatal("verified row lost")
+	}
+	cells := make([]Cell, 64)
+	cells[63].Attr = WideHead
+	if !l.pack(cells) || l.packedPairs || completeGlyphPairs(l.packed.chars) {
+		t.Fatal("stale pair metadata on ring eviction")
+	}
+	cells[63].Attr = WideTail
+	if !l.pack(cells) || completeGlyphPairs(l.packed.chars) {
+		t.Fatal("missing head")
+	}
+}
+
+func BenchmarkReflowStyledHistory(b *testing.B) {
+	for name, text := range map[string]string{
+		"ansi": "\x1b[31m" + strings.Repeat("x", 110) + "\x1b[34m" + strings.Repeat("x", 110) + "\x1b[m",
+		"wide": strings.Repeat("汉字", 55),
+	} {
+		b.Run(name, func(b *testing.B) {
+			s := New(142, 48, 5000)
+			s.Write([]byte(strings.Repeat(text+"\r\n", 2500)))
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				s.Resize(139+3*(i%2), 48)
+			}
+		})
+	}
+}

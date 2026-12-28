@@ -17,6 +17,7 @@ import (
 	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
+	"motty/internal/desktop/rdp"
 	"motty/internal/memlimit"
 	"motty/internal/sessionlog"
 	"motty/internal/sshconn"
@@ -106,6 +107,7 @@ type desktopView struct {
 	inactiveClipboardKnown bool
 	pasteVersion           uint64
 	pasteGeneration        uint64
+	pasteSequence          uint32
 	pasteDeadline          time.Time
 	pasteStop              func()
 	sentClip               string
@@ -299,10 +301,23 @@ func (view *desktopView) follows() bool {
 	return view.resizer != nil && view.resizer.CanResize()
 }
 
-// following reports whether the picture is the pane's own: Fit mode on a server
-// that follows the pane. It is shown at its own scale from the pane's top left.
+// following reports whether Fit mode can ask the server to follow the pane.
 func (view *desktopView) following() bool {
 	return view.fit && view.follows()
+}
+
+// followingIn keeps the picture at its native scale while a resize is pending.
+// If the pane is smaller than RDP allows, the server's picture will stay too
+// large, so Fit must scale it locally even with display control available.
+func (view *desktopView) followingIn(area gfx.Rect) bool {
+	if !view.following() {
+		return false
+	}
+	target := desktopTargetFor(area, view.remoteScale())
+	if view.width <= target.width && view.height <= target.height {
+		return true
+	}
+	return rdp.ValidSize(target.width, target.height) || !view.isRDP()
 }
 
 // displayScale is the device pixels per logical pixel as last painted.
@@ -333,7 +348,7 @@ func (view *desktopView) logicalPerPixel() float32 {
 // follows the display). On a scaled display a picture at 100% is the pane's
 // logical size, and is drawn scaled up to it.
 func (view *desktopView) oneToOne() bool {
-	return !view.fit || (view.follows() && view.remoteScale() == view.displayScale())
+	return !view.fit || (view.followingIn(view.area) && view.remoteScale() == view.displayScale())
 }
 
 // pointerScale is the image pixels per logical pixel of the remote's pointer
@@ -571,11 +586,11 @@ func (view *desktopView) place(area gfx.Rect) (origin gfx.Point, scale float32) 
 	if width <= 0 || height <= 0 || area.Width <= 0 || area.Height <= 0 {
 		return gfx.Point{X: area.X, Y: area.Y}, 1
 	}
-	oneToOne, following := view.oneToOne(), view.following()
+	following := view.followingIn(area)
 	switch {
 	case following:
 		scale = 1 / view.remoteScale()
-	case oneToOne:
+	case !view.fit:
 		scale = view.logicalPerPixel()
 	default:
 		scale = min(area.Width/width, area.Height/height, desktopMaxScale)
@@ -597,7 +612,7 @@ func (view *desktopView) place(area gfx.Rect) (origin gfx.Point, scale float32) 
 		X: axis(area.X, area.Width, shownWidth, view.pointer.X),
 		Y: axis(area.Y, area.Height, shownHeight, view.pointer.Y),
 	}
-	if (oneToOne || following) && view.pixelScale > 0 {
+	if (!view.fit || following) && view.pixelScale > 0 {
 		snap := func(value float32) float32 {
 			return float32(math.Floor(float64(value)*float64(view.pixelScale)+0.5)) / view.pixelScale
 		}
@@ -867,17 +882,23 @@ func (state *State) offerClipboard() {
 					// is being offered does not replace what is being pasted.
 					samePromise = true
 				}
-				if !samePromise {
-					if session.desk.files.busy() {
+				// A native paste may have started preparing files before the
+				// watcher reported that same copy. Keep its offer alive.
+				view := session.desk
+				samePaste := view.files.pasteAfter && view.pasteSequence != 0 && state.pasteClipboardCurrent(view)
+				if !samePromise && !samePaste {
+					if view.files.busy() {
 						// The offer in flight is abandoned by the epoch bump;
 						// clear sentKey so syncClipboard offers it again.
-						session.desk.files.sentKey = ""
+						view.files.sentKey = ""
 					}
-					session.desk.files.epoch.Add(1)
+					view.files.epoch.Add(1)
 				}
 			}
 			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && session.desk.sharedGeneration != state.clipboardGeneration.Load() {
-				confirmer.InvalidateClipboardReads()
+				if !state.keepPendingFileList(session.desk, confirmer) {
+					confirmer.InvalidateClipboardReads()
+				}
 			}
 			state.syncClipboard(session.desk)
 			session.desk.sharedGeneration = state.clipboardGeneration.Load()
@@ -951,11 +972,16 @@ func (state *State) syncClipboardImage(view *desktopView) {
 
 // clipboardImage reads the picture on the system clipboard, if one is there.
 func (state *State) clipboardImage() (png []byte, digest imageDigest, ok bool) {
-	png, err := state.options.ClipboardImagePNG()
+	png, digest, ok, _ = state.readClipboardImage()
+	return png, digest, ok
+}
+
+func (state *State) readClipboardImage() (png []byte, digest imageDigest, ok bool, err error) {
+	png, err = state.options.ClipboardImagePNG()
 	if err != nil || len(png) == 0 {
-		return nil, imageDigest{}, false
+		return nil, imageDigest{}, false, err
 	}
-	return png, imageDigest(sha256.Sum256(png)), true
+	return png, imageDigest(sha256.Sum256(png)), true, nil
 }
 
 // heldKey is a key the remote side has down: the local key that is holding it
@@ -971,8 +997,10 @@ func remoteModifier(key gfx.Key) (desktop.Key, bool) {
 	switch key {
 	case gfx.KeyShiftLeft, gfx.KeyShiftRight:
 		return desktop.KeyShift, true
-	case gfx.KeyControlLeft, gfx.KeyControlRight:
+	case gfx.KeyControlLeft:
 		return desktop.KeyControl, true
+	case gfx.KeyControlRight:
+		return desktop.KeyControlRight, true
 	case gfx.KeyAltLeft:
 		return desktop.KeyAlt, true
 	case gfx.KeyAltRight:
@@ -1192,15 +1220,16 @@ func desktopControlRune(text string) (rune, bool) {
 	return 0, false
 }
 
-// releaseMetaBeforeTyping lets go of a held Meta/Command key before SendText
-// runs, masking the release with Control so the remote does not open its Start
+// releaseMetaBeforeTyping lets go of a held Meta/Command key before typing
+// or pasting, masking the release with Control so the remote does not open its Start
 // menu or overview and so Enter keys inside SendText are not received as
 // Win+Enter / Super+Enter.
 func (view *desktopView) releaseMetaBeforeTyping() {
 	if view.readOnly || !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
 		return
 	}
-	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1)
+	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1) ||
+		view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControlRight}, -1)
 	if !controlHeld {
 		_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl, Down: true})
 	}
@@ -1653,7 +1682,7 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 		// Typing the paste as key events: Ctrl+V and Shift+Insert may already
 		// have sent their modifier to the server. Keep it in view.held for the
 		// next chord and the physical key-up.
-		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
+		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyControlRight, desktop.KeyShift} {
 			if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
 				continue
 			}
@@ -1686,6 +1715,16 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 	}
 	state.syncDesktopSharing(view)
 	state.cancelDesktopPaste(view)
+	if view.isRDP() {
+		// Command is already down as the Windows key. Mask its release
+		// now, before file preparation or format confirmation can outlast
+		// the physical key press and open Start over the paste target.
+		view.releaseMetaBeforeTyping()
+		view.pasteSequence = 0
+		if sequence := state.options.ClipboardSequence; sequence != nil {
+			view.pasteSequence = sequence()
+		}
+	}
 	// A refused offer never reached the remote, so it is made again. An
 	// offer that is not accepted because the remote copied since is not:
 	// the remote's newer copy is what Ctrl+V pastes there.
@@ -2014,7 +2053,7 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 					if state.notesPanelOpen() {
 						notesStyle = iconButtonActive
 					}
-					state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
+					state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记", "Заметки"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
 				if !view.readOnly {
 					s.capture, _ = state.declareDesktopKeyboardSwitch(session, view, view.area.Width >= desktopKeyboardLabelMinWidth)

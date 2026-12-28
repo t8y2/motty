@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/components"
@@ -19,6 +20,11 @@ func newSyntaxTestDocument(t *testing.T, name, source string) *fileDocument {
 	options.Invalidate = func() {}
 	state := New(options)
 	t.Cleanup(state.Close)
+	return syntaxDocumentForState(t, state, name, source)
+}
+
+func syntaxDocumentForState(t *testing.T, state *State, name, source string) *fileDocument {
+	t.Helper()
 	d := &fileDocument{
 		owner:     state,
 		cacheKey:  "syntax:" + name,
@@ -83,6 +89,81 @@ func openSyntaxTestWindow(t *testing.T, d *fileDocument, width, height int, scal
 		t.Fatal(err)
 	}
 	return window
+}
+
+func TestRussianEncodingFitsNarrowWebTab(t *testing.T) {
+	d := newSyntaxTestDocument(t, "config.yaml", "key: value\n")
+	d.owner.setLanguage(i18n.Russian)
+	d.owner.options.OpenContentWindow = nil
+	d.inMainTab = true
+	const width = 220
+	view := openSyntaxTestWindow(t, d, width, 640, 1)
+	for _, hit := range view.Snapshot().Hits {
+		if hit.Role == gfx.RoleCombobox && hit.Label == d.owner.messages.FileWindow.Encoding {
+			if b := hit.Bounds; b.Width <= 0 || b.X < 0 || b.X+b.Width > width {
+				t.Fatalf("encoding selector outside tab: %+v", b)
+			}
+			return
+		}
+	}
+	t.Fatal("missing encoding selector")
+}
+
+func TestOpenDocumentFollowsLanguage(t *testing.T) {
+	d := newSyntaxTestDocument(t, "config.yaml", "key: value\n")
+	d.local = true
+	d.owner.setLanguage(i18n.English)
+	d.owner.fileWindows.documents = map[string]*fileDocument{d.cacheKey: d}
+	view := openSyntaxTestWindow(t, d, 1000, 760, 1)
+	d.pending = d.original
+	d.apply(fileDocumentEvent{data: []byte(d.pending)})
+	old := d.owner.messages.FileWindow.Saved
+	d.owner.setLanguage(i18n.Russian)
+	view.refresh(t)
+	saved := false
+	for _, line := range view.Snapshot().Texts {
+		if line.Value == old {
+			t.Fatalf("stale save notification: %q", old)
+		}
+		if line.Value == d.owner.messages.FileWindow.Saved {
+			saved = true
+		}
+	}
+	if !saved {
+		t.Fatal("missing translated save notification")
+	}
+	if d.source != d.owner.messages.FileWindow.Local || strings.Contains(d.footerStatus(), "Ready") {
+		t.Fatalf("stale document labels: %q, %q", d.source, d.footerStatus())
+	}
+	d.setText(filecontent.Text{}, filecontent.ErrChooseEncoding)
+	d.owner.setLanguage(i18n.English)
+	if got := d.footerStatus(); got != d.owner.messages.FileWindow.ChooseEncoding {
+		t.Fatalf("encoding prompt after switch: %q", got)
+	}
+}
+
+func TestEndpointWarningFollowsLanguage(t *testing.T) {
+	d := newSyntaxTestDocument(t, "remote.yaml", "key: value\n")
+	d.source = "server"
+	d.owner.setLanguage(i18n.English)
+	d.owner.fileWindows.documents = map[string]*fileDocument{d.cacheKey: d}
+	view := openSyntaxTestWindow(t, d, 1000, 760, 1)
+	d.markEndpointStale()
+	view.refresh(t)
+	for _, lang := range []i18n.Language{i18n.Russian, i18n.English} {
+		old := d.owner.messages.FileWindow.EndpointStale
+		d.owner.setLanguage(lang)
+		view.refresh(t)
+		want := d.owner.messages.FileWindow.EndpointStale
+		var lines []string
+		for _, line := range view.Snapshot().Texts {
+			lines = append(lines, line.Value)
+		}
+		painted := strings.Join(lines, " ")
+		if !strings.Contains(painted, want) || strings.Contains(painted, old) || !strings.Contains(d.footerStatus(), want) {
+			t.Fatalf("%v: warning and footer must follow the catalog: %q, %q", lang, painted, d.footerStatus())
+		}
+	}
 }
 
 func TestDocumentSyntaxSelectionPreservesBufferUndoAndLivesInFooter(t *testing.T) {
@@ -310,11 +391,13 @@ func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 		{"config.yaml", true, "server:\n  host: localhost\n", false},
 	}
 	for _, tc := range cases {
-		for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
+			owner := newTestState(t, freshOptions(t))
+			owner.options.Invalidate = func() {}
+			owner.setLanguage(language)
 			for _, scale := range []float64{1, 1.5, 2} {
 				for _, size := range []gfx.Size{{Width: fileWindowMinWidth, Height: fileWindowMinHeight}, {Width: 1000, Height: 760}} {
-					d := newSyntaxTestDocument(t, tc.name, tc.src)
-					d.owner.setLanguage(language)
+					d := syntaxDocumentForState(t, owner, tc.name, tc.src)
 					d.local = tc.local
 					d.location = "/etc/motty/" + tc.name
 					if tc.mdSrc {
@@ -386,14 +469,16 @@ func TestDocumentFooterFitsAcrossWidthsAndStates(t *testing.T) {
 		{name: "markdown-preview", file: "README.md", src: "# Title\n\nBody\n", mode: fileMarkdownPreview},
 		{name: "undecoded", file: "config.yaml", src: "server:\n  host: localhost\n", undecoded: true},
 	}
-	widths := []float32{640, 700, 760, 800, 850, 900, 950, 1000, 1040, 1060, 1080, 1100, 1300}
+	widths := []float32{640, 700, 760, 800, 850, 900, 944, 950, 1000, 1040, 1060, 1080, 1100, 1300, 1464}
 	const height = fileWindowMinHeight
 	for _, state := range states {
-		for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
+			owner := newTestState(t, freshOptions(t))
+			owner.options.Invalidate = func() {}
+			owner.setLanguage(language)
 			for _, scale := range []float64{1, 1.5, 2} {
 				for _, width := range widths {
-					d := newSyntaxTestDocument(t, state.file, state.src)
-					d.owner.setLanguage(language)
+					d := syntaxDocumentForState(t, owner, state.file, state.src)
 					d.local = state.local
 					d.location = "/etc/motty/" + state.file
 					if state.mode != 0 {
@@ -405,7 +490,7 @@ func TestDocumentFooterFitsAcrossWidthsAndStates(t *testing.T) {
 						d.sourceFormat = filecontent.Format{}
 						d.editor = text.Editor{}
 						d.ui.code = components.CodeEditor{}
-						d.status = d.owner.messages.FileWindow.ChooseEncoding
+						d.status = &d.owner.messages.FileWindow.ChooseEncoding
 					}
 					config := d.config()
 					config.Width, config.Height = int(width), height

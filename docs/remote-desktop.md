@@ -872,13 +872,23 @@ Servers that support v10.x still negotiate H.264 and AVC444 there.
 
 ### Shared folder
 
-An RDP host's **Local folder shared as a drive** names a directory on this
-computer; the remote system sees it as a drive, named after the directory, for
-as long as the session lasts (MS-RDPEFS over the `rdpdr` channel,
-`internal/rdpcore/protocol/rdpdr`). The server reads and writes it with the
-local user's rights, confined to the directory by an `os.Root`: a path or a
-symbolic link leading out of it is refused, absolute links included. Empty
-shares nothing, and a host that shares nothing keeps the channel as before
+An RDP host's **Local folder shared as a drive** shares one directory under
+its own name. On Windows, **Share drives** also lets you select individual
+drive letters. Both are off by default. Select a drive only if you trust the
+server with read and write access to the entire drive under your local
+account. The selection follows the letter, including when another disk takes
+that letter. A drive unavailable at connection time is skipped.
+
+In a Windows session, open a redirected D drive at `\\tsclient\D`. The
+server controls which redirected resources are available. Applications
+requiring a local fixed disk may still reject the path. If you also share
+the same root as a folder, it appears once. A separate folder named `D`
+appears as `D-folder` when D is redirected.
+
+Each share lasts for the session (MS-RDPEFS over the `rdpdr` channel,
+`internal/rdpcore/protocol/rdpdr`). An `os.Root` confines access to each
+shared directory or drive, rejecting paths and symlinks leading outside it,
+including absolute links. A host that shares nothing keeps the channel as before
 (joined only for the audio endpoints, its PDUs ignored). The full drive name
 travels in the device announcement's `DeviceData` field as UTF-8, with the
 characters Windows refuses in a drive name replaced by `_`, so Windows shows a

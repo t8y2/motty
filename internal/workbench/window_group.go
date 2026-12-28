@@ -190,7 +190,7 @@ func (group *Group) settingsChanged(origin *State) {
 	copy(members, group.members)
 	group.mu.Unlock()
 	for _, member := range members {
-		if member == origin || member.closed || member.config == nil || member.callbacksClosed.Load() {
+		if member == origin || member.closed || !member.hasStore() || member.callbacksClosed.Load() {
 			continue
 		}
 		if err := member.reloadSettings(); err != nil {

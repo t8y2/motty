@@ -46,7 +46,7 @@ func TestSettingsCategoriesWithSubPagesShowOneAtATime(t *testing.T) {
 		settingsTabAIProviders:      m.AISettings.ProvidersTitle,
 		settingsTabAIBehavior:       m.AISettings.ContextLines,
 		settingsTabAISafety:         m.AISettings.AutoRun,
-		settingsTabAIRoutes:         state.noteText("Failover", "故障转移"),
+		settingsTabAIRoutes:         state.noteText("Failover", "故障转移", "Резервирование"),
 		settingsTabBackupSync:       m.Tools.SyncAuto,
 		settingsTabBackupScope:      m.Tools.SyncScopeHosts,
 		settingsTabBackupFile:       m.Tools.BackupExportRow,
