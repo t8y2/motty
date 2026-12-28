@@ -1211,12 +1211,18 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 // choice is local: closing never deletes anything here or on the server, and
 // opening asks for a sync so that what was held back is exchanged soon.
 func (state *State) toggleSyncCategory(category syncCategory) bool {
-	state.syncScope = state.syncScope.toggled(category)
+	previous, beforeBase := state.syncScope, state.base()
+	state.syncScope = previous.toggled(category)
 	if state.syncScope.allows(category) {
 		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
 	}
 	if !state.saveResult() {
-		state.syncScope = state.syncScope.toggled(category)
+		// Conflict recovery may have already refreshed base and syncScope from
+		// the store before failing to merge; only roll back when base is still
+		// ours so in-memory syncScope stays aligned with the store.
+		if state.base() == beforeBase {
+			state.syncScope = previous
+		}
 		return false
 	}
 	if state.syncScope.allows(category) {

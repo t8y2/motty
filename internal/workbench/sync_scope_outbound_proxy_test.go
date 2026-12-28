@@ -440,4 +440,41 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 			t.Fatalf("cloud restore lost stored exclusions: excluded=%v err=%v", saved.SyncExcluded, err)
 		}
 	})
+
+	t.Run("failed-toggle-conflict-keeps-refreshed-store-scope", func(t *testing.T) {
+		optionsA := freshOptions(t)
+		optionsA.StatePath = filepath.Join(filepath.Dir(optionsA.KnownHostsPath), "config.db")
+		optionsB := optionsA
+		optionsB.WindowID = 2
+
+		sessionA := newTestState(t, optionsA)
+		if !sessionA.toggleSyncCategory(syncCategoryOutboundProxy) {
+			t.Fatal(sessionA.status)
+		}
+		// Session B starts seeing ["outbound-proxy"] in both store and memory.
+		sessionB := newTestState(t, optionsB)
+		// Session A concurrently excludes Notes as well -> ["notes", "outbound-proxy"].
+		if !sessionA.toggleSyncCategory(syncCategoryNotes) {
+			t.Fatal(sessionA.status)
+		}
+		// Session B tries to re-enable Outbound proxy against a stale base:
+		// save fails with conflict, and B's in-memory scope must match the
+		// refreshed store scope rather than inverting it back to allowed.
+		if sessionB.toggleSyncCategory(syncCategoryOutboundProxy) {
+			t.Fatal("expected concurrent sync_excluded edit to report conflict")
+		}
+		want := []syncCategory{syncCategoryNotes, syncCategoryOutboundProxy}
+		if !slices.Equal(sessionB.syncScope.excluded, want) {
+			t.Fatalf("session B exclusions after failed toggle = %v, want %v", sessionB.syncScope.excluded, want)
+		}
+		// A subsequent unrelated save on B must preserve A's stored exclusions.
+		sessionB.hosts = append(sessionB.hosts, Host{ID: 1, CatalogID: "h1", Label: "H1", Address: "one.example", User: "root", Port: 22})
+		if err := sessionB.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		saved, _, err := loadState(optionsA.StatePath)
+		if err != nil || !slices.Equal(saved.SyncExcluded, want) {
+			t.Fatalf("stored exclusions after B host save = %v (err=%v), want %v", saved.SyncExcluded, err, want)
+		}
+	})
 }
