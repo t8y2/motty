@@ -1083,6 +1083,7 @@ func (t *terminal) resetFolderSync() {
 	t.adbRecordingTail = nil
 	t.adbPromptID = ""
 	t.login = loginCommand{}
+	t.injection.abandonUpload()
 	t.injection = terminalInjection{}
 	t.recorder.Reset()
 	t.inputGuard = terminalInputGuard{}
@@ -2048,7 +2049,7 @@ func (state *State) openShell(session *Session) {
 	// A container shell is not the host's shell: it has no folder or prompt to
 	// report, whether it runs over SSH or in a distribution.
 	config.IntegrateShell = session.mcpDuplicate == nil && !session.usesLoginSteps() && session.containerCommand == "" && (session.isLocal() || (!state.shellIntegrationOff && !session.host.NoShellIntegration && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
-		(state.terminalCommandBlocks || session.host.LoginCommand != "" || state.globalLoginFor(session) != "" || session.pendingSnippet != nil || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
+		(state.terminalCommandBlocks || session.host.LoginCommand != "" || session.host.LoginSnippet != "" || state.globalLoginFor(session) != "" || session.pendingSnippet != nil || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
 			!state.history.suggestOff && !session.host.NoHistory)))
 	config.IntegrationToken = t.folderToken
 	if !session.isLocal() {
@@ -2772,6 +2773,7 @@ func (state *State) shellEnded(session *Session) {
 	t.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
+	t.injection.abandonUpload()
 	t.injection = terminalInjection{}
 	t.endExecWithShell(shellExit)
 	t.releasePromptWait()

@@ -4311,7 +4311,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 	form.passwordControl = ui.Box{}
 	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox, form.localShellBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
-	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
+	form.encodingBox, form.snippetBox, form.iconBox = ui.Box{}, ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
 	for index := range form.colorSwatchBoxes {
 		form.colorSwatchBoxes[index] = ui.Box{}
@@ -4581,6 +4581,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	if form.encodingBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.encodingBox, hitDialogEncoding)
+	}
+	if form.layoutAdvancedOpen && form.snippetBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.snippetBox, hitDialogLoginSnippet)
 	}
 	if form.iconBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.iconBox, hitDialogIcon)

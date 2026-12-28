@@ -133,6 +133,9 @@ type Host struct {
 	PromptUsername     bool // Ask before each new SSH login, independent of the global default.
 	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
+	// LoginSnippet is the record ID of the snippet loaded into each new Bash or
+	// Zsh of an SSH host, unseen and before LoginCommand. Empty for none.
+	LoginSnippet string
 	// LoginPrompt is the pattern of the shell prompt the login command waits
 	// for before typing each line, where the shell does not report its prompt
 	// itself. Empty keeps the quiet-output rule.

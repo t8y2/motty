@@ -1828,6 +1828,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	}
 	// The shell is gone: an injection can never finish, and a command the
 	// assistant started can never report.
+	terminal.injection.abandonUpload()
 	terminal.injection = terminalInjection{}
 	terminal.finishExec(endShell)
 	releaseShell(terminal.shell)

@@ -313,10 +313,17 @@ func cleanSnippetText(value string, limit int) string {
 // become the newline the editor shows, and a control character is dropped
 // because sending it would be a key the user never meant. It keeps the
 // surrounding space: "cd " or "ssh " is sent to be finished by hand, and a
-// leading space keeps a command out of the shell's history.
+// leading space keeps a command out of the shell's history. A tab would be a
+// completion key: one that indents a line is dropped, and one between words
+// becomes the space that keeps them apart.
 func sanitizeSnippetCommand(value string) string {
 	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	lineStart := true
 	return strings.Map(func(character rune) rune {
+		if character == '\t' && !lineStart {
+			return ' '
+		}
+		lineStart = character == '\n' || lineStart && character == '\t'
 		if character < 0x20 && character != '\n' || character == 0x7f {
 			return -1
 		}
