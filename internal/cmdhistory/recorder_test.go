@@ -124,6 +124,26 @@ func TestAPromptThatAsksForASecretIsNeverRecordedEvenIfEchoed(t *testing.T) {
 	s.wantNothing()
 }
 
+func TestAWrappedSecretPromptIsJoinedInOrderWithoutExtraSpaces(t *testing.T) {
+	// At 31 columns, the space after "verification" falls at the end of row 0.
+	s := newShell(t, 31)
+	s.prompt("Please enter your verification code: ")
+	s.typeEchoed("123456")
+	if line, ok := s.line(); ok {
+		t.Fatalf("line = %q, want nothing", line)
+	}
+	s.wantNothing()
+
+	// Wrapping across three rows must keep rows in screen order with no extra spaces.
+	s = newShell(t, 12)
+	s.prompt("Please enter verification code: ")
+	s.typeEchoed("123456")
+	if line, ok := s.line(); ok {
+		t.Fatalf("line = %q, want nothing", line)
+	}
+	s.wantNothing()
+}
+
 // The first command after a password prompt is a command, not an answer: su,
 // sudo -i and ssh leave their question on the row above the child shell's own
 // prompt, and that prompt is no continuation of it (#799).
