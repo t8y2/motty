@@ -36,7 +36,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("ai store: prepare database: %w", err)
 	}
 	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(sqliteDriverName, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("ai store: open: %w", err)
 	}
@@ -63,7 +63,7 @@ func openReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
 	}
 	uri := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path), RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := sql.Open(sqliteDriverName, uri.String())
 	if err != nil {
 		return nil, fmt.Errorf("ai store: open read-only: %w", err)
 	}
