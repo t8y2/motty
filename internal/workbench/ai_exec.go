@@ -20,6 +20,7 @@ import (
 // aiExec is one command the assistant typed into a visible terminal and is
 // waiting to see finish. A terminal has at most one.
 type aiExec struct {
+	run  *aiRun // only this conversation waits for the command
 	t    *terminal
 	tap  *capture.Tap
 	done chan gate.ExecResult // buffered; receives exactly once

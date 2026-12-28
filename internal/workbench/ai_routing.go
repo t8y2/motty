@@ -51,17 +51,21 @@ type routePrompt struct {
 	reply                 chan routeReply
 	run                   *aiRun
 }
+type aiConversationRoutes struct {
+	session    routeSession
+	retry      *aiPendingRun
+	retryAfter time.Time
+	pending    *routePrompt
+	unbound    map[int64]bool
+}
+
 type aiRouting struct {
 	routeData
-	session         routeSession
-	retry           *aiPendingRun
-	retryAfter      time.Time
-	pending         *routePrompt
+	*aiConversationRoutes
 	loaded          bool
 	raw             string
 	revision        uint64
 	nextRefresh     time.Time
-	unbound         map[int64]bool
 	probing         map[routeModel]bool
 	unavailable     map[routeModel]bool
 	probeGeneration int
@@ -299,7 +303,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 		src := current
 
 		result := make(chan routeReply, 1)
-		if !s.aiPost(func(st *State) {
+		if !s.aiPostRun(run, func(st *State) {
 			st.loadRoutes()
 			a := &st.ai
 			r := &a.routes
@@ -386,7 +390,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 }
 func (s *State) routeStartCountdown(q *routePrompt) {
 	a := &s.ai
-	if !s.aiPanelVisible() || a.panel.history {
+	if a.aiConversation != a.selected || !s.aiPanelVisible() || a.panel.history {
 		q.manualReason = s.noteText("Panel not active", "对话面板未显示，请手动确认", "Панель чата неактивна")
 	} else if q.manualReason = s.routeAutoBlock(); q.manualReason == "" {
 		q.remaining = max(1, a.routes.Policy.Delay)
