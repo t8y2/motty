@@ -447,6 +447,11 @@ func (state *State) refreshOpenHostPalette() {
 	palette.follow()
 }
 
+func connectPickerRowControl(id gfx.ID) bool {
+	return id.Scope() == hitConnectPickEdit || id == hitConnectPickShellPicker ||
+		id == hitConnectPickLocalElevated || id.Scope() == hitConnectPickShellElevated
+}
+
 // connectPickEdit is the pencil of a host row, named by the host: zero for the
 // rows that are not a saved host.
 func connectPickEdit(target gfx.ID) gfx.ID {
