@@ -20,12 +20,16 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"motty/internal/ai/gate"
+	"motty/internal/ai/mcp"
+	aistore "motty/internal/ai/store"
 	"motty/internal/appconfig"
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/configstore"
 	"motty/internal/sftpsync"
 	"motty/internal/vault"
+	"motty/internal/workbench"
 )
 
 func TestRelaySFTPServerRoundTrip(t *testing.T) {
@@ -192,6 +196,13 @@ func TestRelaySFTPServerRoundTrip(t *testing.T) {
 	}
 	if localState.AgentHostMode != "all" || len(localState.AgentHosts) != 1 || localState.AgentHosts[0] != "host_peer1" {
 		t.Fatalf("expected host_peer1 auto-authorized in local state, got %+v", localState)
+	}
+	grants, err := store.WebGrants(ctx)
+	if err != nil {
+		t.Fatalf("store.WebGrants: %v", err)
+	}
+	if grants.Mode != "all" || !slices.Equal(grants.Hosts, []string{"host_peer1"}) {
+		t.Fatalf("expected host_peer1 auto-authorized in web.mcp.grants, got %+v", grants)
 	}
 
 	// Verify secret merged into relay vault.
@@ -790,5 +801,234 @@ func TestRelayAgentHostsExclusionMatchesBrowserForPortOverrideAndMergedID(t *tes
 	got = readAuthorized()
 	if slices.Contains(got, "host_kept_new") {
 		t.Fatalf("reconcileRelayAgentHosts re-added merged outbound sync target host_kept_new: %v", got)
+	}
+	grants, err := store.WebGrants(context.Background())
+	if err != nil {
+		t.Fatalf("WebGrants: %v", err)
+	}
+	if !slices.Equal(grants.Hosts, got) {
+		t.Fatalf("web.mcp.grants (%v) diverged from local state agent_hosts (%v)", grants.Hosts, got)
+	}
+}
+
+func TestRelayWebMCPAllModeSyncsNewHostIntoWebGrantsAndState(t *testing.T) {
+	const (
+		loginPW  = "RelayPass123!"
+		backupPW = "BackupSecret123!"
+		token    = "secret-token"
+	)
+	dir := t.TempDir()
+	store, err := configstore.Open(filepath.Join(dir, "config.db"), appconfig.ConfigFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	aiDB, err := aistore.Open(filepath.Join(dir, "ai.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aiDB.Close()
+	mcpToken := mcp.GenerateToken()
+	if err := aiDB.SetSetting("ai.mcp.web.token", mcpToken); err != nil {
+		t.Fatal(err)
+	}
+
+	vaultReader := &relayVault{
+		path: filepath.Join(dir, "vault.json"),
+		keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
+	}
+	opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Set(relaySFTPServerPasswordSecret, loginPW); err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Set(relayBackupPasswordSecret, backupPW); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start relay with an initial SSH host and enabled embedded SFTP server.
+	initHostRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_initial", "label": "Initial Box", "address": "10.0.0.10", "port": 22, "user": "ops"},
+	})
+	srvCfgRaw, _ := json.Marshal(map[string]any{
+		"d": relaySavedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: "motty-sync"},
+	})
+	if _, err := store.Commit(configstore.Change{
+		Put: []configstore.Entry{
+			{Kind: "host", ID: "host_initial", Payload: initHostRaw},
+			{Kind: relayKindDeviceSetting, ID: relaySFTPServerRecordID, Payload: srvCfgRaw},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, token)
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	registerRelaySFTPServer(mux, srv)
+	stateSvc := registerState(mux, store, token)
+	stateSvc.onChange = srv.OnStateChange
+	stateSvc.onGrantsChange = srv.OnGrantsChange
+
+	srv.Reconcile()
+	st := srv.Status()
+	if !st.Running {
+		t.Fatalf("relay SFTP server not running: %+v", st)
+	}
+	_, portStr, err := net.SplitHostPort(st.ListenAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenPort, _ := strconv.Atoi(portStr)
+
+	// 1. Browser selects "All hosts" via /state/commit (writing web.mcp.grants).
+	commitDoc := configstore.ChangeDocument{
+		Grants: &configstore.WebGrantsChange{
+			After: configstore.WebGrants{Mode: "all", Hosts: []string{"host_initial"}},
+		},
+	}
+	commitBody, err := json.Marshal(commitDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitReq := httptest.NewRequest(http.MethodPost, "/state/commit?token="+token, strings.NewReader(string(commitBody)))
+	commitRec := httptest.NewRecorder()
+	mux.ServeHTTP(commitRec, commitReq)
+	if commitRec.Code != http.StatusOK {
+		t.Fatalf("POST /state/commit status=%d body=%s", commitRec.Code, commitRec.Body.String())
+	}
+
+	// Start real Web MCP handler against the same relay data directory.
+	webMCP := workbench.NewWebMCP(dir, aiDB, func(context.Context, gate.Request) (bool, string, error) {
+		return false, "", nil
+	})
+	defer webMCP.Close()
+
+	callListHosts := func() string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "https://relay.example/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_hosts","arguments":{}}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+mcpToken)
+		rec := httptest.NewRecorder()
+		webMCP.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Web MCP list_hosts status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	if got := callListHosts(); !strings.Contains(got, "host_initial") {
+		t.Fatalf("Web MCP did not see host_initial before sync: %s", got)
+	}
+
+	// 2. Peer pushes a backup containing BOTH a brand-new normal SSH host AND
+	// an internal sync entry pointing at relay's own embedded SFTP server.
+	live, err := sftpsync.NewLiveStore(sftpsync.DefaultPath, dialRelayTestSFTP(st.ListenAddr, "motty-sync", loginPW))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	stamp1, err := store.NextStamp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp2, err := store.NextStamp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncedHostRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_synced_app", "label": "Synced App", "address": "10.0.0.99", "port": 22, "user": "ops"},
+	})
+	selfSyncRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_self_sync", "label": "Relay Sync", "address": "127.0.0.1", "port": listenPort, "user": "motty-sync"},
+	})
+	peerDoc := backup.Document{
+		Created: time.Now().UTC(),
+		Device:  "peer-device",
+		Format:  appconfig.ConfigFormat,
+		Writer:  "motty-test",
+		Records: []configstore.Record{
+			{Kind: "host", ID: "host_synced_app", Stamp: stamp1, Payload: syncedHostRaw},
+			{Kind: "host", ID: "host_self_sync", Stamp: stamp2, Payload: selfSyncRaw},
+		},
+	}
+	sealed, err := backup.Seal(peerDoc, backupPW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.Put(ctx, sealed, cloudsync.NoVersion); err != nil {
+		t.Fatalf("LiveStore.Put: %v", err)
+	}
+
+	// Wait for relay to merge the peer upload and advance revision.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.Status().Revision > st.Revision {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if srv.Status().Revision <= st.Revision {
+		t.Fatalf("expected revision to advance after peer sync; status=%+v", srv.Status())
+	}
+
+	wantHosts := []string{"host_initial", "host_synced_app"}
+
+	// 3a. Verify web.mcp.grants (used by Web MCP and GET /state).
+	grants, err := store.WebGrants(ctx)
+	if err != nil {
+		t.Fatalf("store.WebGrants: %v", err)
+	}
+	if grants.Mode != "all" || !slices.Equal(grants.Hosts, wantHosts) {
+		t.Fatalf("web.mcp.grants = %+v, want mode=all hosts=%v", grants, wantHosts)
+	}
+
+	// 3b. Verify local["state"] (used by standalone motty mcp-serve).
+	_, localMap, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var localState struct {
+		AgentHostMode string   `json:"agent_host_mode"`
+		AgentHosts    []string `json:"agent_hosts"`
+	}
+	if err := json.Unmarshal(localMap[relayLocalStateKey], &localState); err != nil {
+		t.Fatalf("unmarshal local state: %v", err)
+	}
+	if localState.AgentHostMode != "all" || !slices.Equal(localState.AgentHosts, wantHosts) {
+		t.Fatalf("local[state] = %+v, want mode=all hosts=%v", localState, wantHosts)
+	}
+
+	// 3c. Verify GET /state returns the exact same grants for browser reload.
+	stateReq := httptest.NewRequest(http.MethodGet, "/state?token="+token, nil)
+	stateRec := httptest.NewRecorder()
+	mux.ServeHTTP(stateRec, stateReq)
+	if stateRec.Code != http.StatusOK {
+		t.Fatalf("GET /state status=%d body=%s", stateRec.Code, stateRec.Body.String())
+	}
+	var doc stateDocument
+	if err := json.NewDecoder(stateRec.Body).Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Grants.Mode != "all" || !slices.Equal(doc.Grants.Hosts, wantHosts) {
+		t.Fatalf("GET /state grants = %+v, want mode=all hosts=%v", doc.Grants, wantHosts)
+	}
+
+	// 3d. Verify real Web MCP list_hosts immediately sees host_synced_app and
+	// excludes host_self_sync!
+	mcpResp := callListHosts()
+	if !strings.Contains(mcpResp, "host_initial") || !strings.Contains(mcpResp, "host_synced_app") {
+		t.Fatalf("Web MCP list_hosts missing synced host: %s", mcpResp)
+	}
+	if strings.Contains(mcpResp, "host_self_sync") {
+		t.Fatalf("Web MCP list_hosts exposed internal sync host: %s", mcpResp)
 	}
 }

@@ -112,6 +112,8 @@ type LiveStore struct {
 	// the temp file and before acquiring the remote lock, allowing deterministic
 	// interleaved-commit concurrency tests.
 	beforeLockHook func()
+	// lockTimeout overrides lockAcquireTimeout in tests when > 0.
+	lockTimeout time.Duration
 }
 
 // NewLiveStore constructs an SFTP sync store targeting remotePath via dial.
@@ -516,7 +518,11 @@ func (s *LiveStore) Put(ctx context.Context, data []byte, previous string) (stri
 		}
 
 		lockPath := lockSiblingPath(s.remotePath)
-		releaseLock, err := acquireRemoteLock(opCtx, cli, lockPath, tmpName)
+		timeout := s.lockTimeout
+		if timeout <= 0 {
+			timeout = lockAcquireTimeout
+		}
+		releaseLock, err := acquireRemoteLock(opCtx, cli, lockPath, timeout)
 		if err != nil {
 			return err
 		}
@@ -564,14 +570,13 @@ func (s *LiveStore) Put(ctx context.Context, data []byte, previous string) (stri
 	return newTag, nil
 }
 
-func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath, tmpName string) (func(), error) {
+func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath string, timeout time.Duration) (func(), error) {
 	var tokenRaw [16]byte
 	_, _ = rand.Read(tokenRaw[:])
 	token := []byte(hex.EncodeToString(tokenRaw[:]))
 
-	deadline := time.Now().Add(lockAcquireTimeout)
+	deadline := time.Now().Add(timeout)
 	backoff := 25 * time.Millisecond
-	reclaimedStale := false
 	missingLockRetries := 0
 
 	for {
@@ -600,7 +605,7 @@ func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath, tmpName 
 			return nil, fmt.Errorf("%w: %v", ErrLockUnsupported, err)
 		}
 
-		lockInfo, statErr := cli.Stat(lockPath)
+		_, statErr := cli.Stat(lockPath)
 		if statErr != nil {
 			if isSFTPNotExist(statErr) {
 				// A previous holder may have just released the lock between
@@ -623,23 +628,12 @@ func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath, tmpName 
 		}
 		missingLockRetries = 0
 
-		// Reclaim an abandoned lock only when its server-side ModTime is
-		// strictly older than our freshly written temp file by lockStaleAge.
-		// Move the stale lock aside via Rename before Remove so two concurrent
-		// reclaimers cannot delete each other's newly created lock.
-		if !reclaimedStale {
-			if tmpInfo, tmpErr := cli.Stat(tmpName); tmpErr == nil && tmpInfo.ModTime().Sub(lockInfo.ModTime()) >= lockStaleAge {
-				reclaimedStale = true
-				staleTmp := tempSiblingPath(lockPath) + ".stale"
-				if renErr := cli.Rename(lockPath, staleTmp); renErr == nil {
-					_ = cli.Remove(staleTmp)
-				} else if isSFTPOpUnsupported(renErr) {
-					_ = cli.Remove(lockPath)
-				}
-				continue
-			}
-		}
-
+		// SFTP v3 has no atomic compare-and-remove/rename by lock identity:
+		// never automatically steal a stale lockfile on a generic server,
+		// because two clients acting on stale Stat results could move away each
+		// other's newly created lock and both pass the version check. (Motty's
+		// embedded SFTP server atomically reclaims expired locks inside
+		// O_CREATE|O_EXCL itself under its mutex.)
 		if time.Now().After(deadline) {
 			return nil, ErrLockBusy
 		}

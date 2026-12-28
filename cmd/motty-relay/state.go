@@ -15,9 +15,10 @@ import (
 // from it and send every change, merge and clock update here before their
 // stores report success.
 type stateServer struct {
-	store    *configstore.Store
-	token    string
-	onChange func()
+	store          *configstore.Store
+	token          string
+	onChange       func()
+	onGrantsChange func()
 }
 
 func registerState(mux *http.ServeMux, store *configstore.Store, token string) *stateServer {
@@ -145,6 +146,9 @@ func (service *stateServer) serveChange(w http.ResponseWriter, r *http.Request, 
 		log.Printf("state: read after commit: %v", err)
 		http.Error(w, "cannot read state", http.StatusInternalServerError)
 		return
+	}
+	if document.Grants != nil && service.onGrantsChange != nil {
+		service.onGrantsChange()
 	}
 	if written > 0 && service.onChange != nil {
 		service.onChange()

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -833,5 +834,152 @@ func TestSFTPInternalAgentHostPortOverrideAndFoldMergedHostID(t *testing.T) {
 	mgr.mu.Unlock()
 	if !state.isSyncInternalAgentHost(lanEntry) {
 		t.Fatal("local embedded SFTP server alias host from copyAddr not excluded")
+	}
+}
+
+func TestSFTPServerWrongPasswordTwiceRestartThenRecoverPeerUpload(t *testing.T) {
+	const (
+		serverUser = "motty-sync"
+		serverPass = "pw-recovery-server-123"
+		wrongPass1 = "wrong-backup-pass-111"
+		wrongPass2 = "wrong-backup-pass-222"
+		rightPass  = "right-backup-pass-333"
+	)
+
+	// Use an explicit shared directory and keystore so we can simulate a full
+	// process restart against the same config.db, vault, and sftp-sync-pending spool.
+	dirA := t.TempDir()
+	baseOpts := testOptions(t)
+	baseOpts.StatePath = filepath.Join(dirA, "config.db")
+	baseOpts.KnownHostsPath = filepath.Join(dirA, "known_hosts")
+	openHostA := func() *State {
+		t.Helper()
+		opts := baseOpts
+		opts.Group = NewGroup()
+		s := newTestState(t, opts)
+		s.syncDelay = 20 * time.Millisecond
+		return s
+	}
+
+	hostA := openHostA()
+	if err := hostA.secrets.vault.Set(sftpServerPasswordSecret, serverPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, wrongPass1); err != nil {
+		t.Fatal(err)
+	}
+	hostA.sftpServer = savedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: serverUser}
+	hostA.save()
+	hostA.reconcileSFTPServer()
+
+	mgrA := hostA.sftpServerManager()
+	_, portStr, err := net.SplitHostPort(mgrA.addr)
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+	serverPort, _ := strconv.Atoi(portStr)
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		_, _, ok := mgrA.server.CurrentData()
+		return ok
+	})
+
+	// Peer B uploads a valid backup sealed with rightPass directly to Host A.
+	hostB := newIsolatedSyncState(t, NewGroup())
+	hostB.acceptNewHostKeys = true
+	peerA := addTestSSHHost(t, hostB, "peer-a", "Peer A", "127.0.0.1", uint16(serverPort), serverUser, serverPass)
+	fromB := addTestSSHHost(t, hostB, "from-b-unmerged", "From B Unmerged", "10.0.0.88", 22, "ops", "secret-from-b")
+	hostB.save()
+	docB, err := hostB.backupDocument()
+	if err != nil {
+		t.Fatalf("backupDocument: %v", err)
+	}
+	sealedB, err := backup.Seal(docB, rightPass)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	hostB.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: peerA.CatalogID, pollIntervalSec: -1}})
+	storeB, err := hostB.sftpLiveStore()
+	if err != nil {
+		t.Fatalf("sftpLiveStore: %v", err)
+	}
+	if _, err := storeB.Put(context.Background(), sealedB, "*"); err != nil {
+		t.Fatalf("Put sealedB: %v", err)
+	}
+
+	pendingDir := filepath.Join(dirA, sftpServerPendingDir)
+	countPending := func() int {
+		entries, err := os.ReadDir(pendingDir)
+		if err != nil {
+			return 0
+		}
+		return len(entries)
+	}
+
+	// 1. First wrong password fails and keeps the peer upload spooled on disk.
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		mgrA.mu.Lock()
+		errMsg := mgrA.err
+		merging := mgrA.merging
+		mgrA.mu.Unlock()
+		return errMsg != "" && !merging
+	})
+	if hasHostID(hostA, fromB.CatalogID) {
+		t.Fatal("Host A should not have merged under wrongPass1")
+	}
+	if countPending() != 1 {
+		t.Fatalf("pending spool count after wrongPass1 = %d, want 1", countPending())
+	}
+
+	// 2. User enters a SECOND wrong password (wrongPass2) and reconciles:
+	// MUST NOT take the local password rotation fallback or discard the spooled peer upload!
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, wrongPass2); err != nil {
+		t.Fatal(err)
+	}
+	mgrA.mu.Lock()
+	mgrA.err = ""
+	mgrA.mu.Unlock()
+	hostA.reconcileSFTPServer()
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		mgrA.mu.Lock()
+		errMsg := mgrA.err
+		merging := mgrA.merging
+		mgrA.mu.Unlock()
+		return errMsg != "" && !merging
+	})
+	if hasHostID(hostA, fromB.CatalogID) {
+		t.Fatal("Host A should not have merged under wrongPass2")
+	}
+	if countPending() != 1 {
+		t.Fatalf("second wrong password discarded unmerged peer upload; pending count = %d, want 1", countPending())
+	}
+
+	// 3. Simulate full process restart while wrongPass2 is still stored.
+	hostA.Close()
+	hostA2 := openHostA()
+	defer hostA2.Close()
+	hostA2.reconcileSFTPServer()
+	mgrA2 := hostA2.sftpServerManager()
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA2}, func() bool {
+		mgrA2.mu.Lock()
+		errMsg := mgrA2.err
+		merging := mgrA2.merging
+		mgrA2.mu.Unlock()
+		return errMsg != "" && !merging
+	})
+	if countPending() != 1 {
+		t.Fatalf("restart with wrongPass2 lost pending peer upload; pending count = %d, want 1", countPending())
+	}
+
+	// 4. User finally enters the correct backup password and reconciles:
+	// Host A2 MUST recover and merge the peer's upload from the durable spool!
+	if err := hostA2.secrets.vault.Set(backupPasswordSecret, rightPass); err != nil {
+		t.Fatal(err)
+	}
+	hostA2.reconcileSFTPServer()
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA2}, func() bool {
+		return hasHostID(hostA2, fromB.CatalogID) && countPending() == 0
+	})
+	if !hasHostID(hostA2, fromB.CatalogID) {
+		t.Fatal("Host A2 failed to recover peer upload after wrongPass1 -> wrongPass2 -> restart -> rightPass")
 	}
 }

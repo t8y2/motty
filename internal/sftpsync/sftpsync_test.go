@@ -1128,3 +1128,157 @@ func TestEmbeddedServerInterleavedConditionalCommitsAndBackpressure(t *testing.T
 		t.Fatalf("backpressured Put mutated server snapshot: got %q, want %q", afterData, beforeData)
 	}
 }
+
+func TestLiveStoreConcurrentStaleLockReclaimSafety(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// 1. Generic SFTP server: cannot verify lock identity atomically when
+	// reclaiming a stale lockfile, so automatic lock stealing MUST be disabled.
+	// Two clients encountering an expired lockfile must both fail with
+	// ErrLockBusy and leave both the lockfile and target untouched.
+	rootDir := t.TempDir()
+	addr, hostPub, stop := startGenericOSSFTPServer(t, rootDir)
+	defer stop()
+
+	remotePath := filepath.ToSlash(filepath.Join(rootDir, "motty", "backup.mottybak"))
+	genA, err := NewLiveStore(remotePath, dialPassword(addr, DefaultUser, "generic-pass", hostPub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer genA.Close()
+	genB, err := NewLiveStore(remotePath, dialPassword(addr, DefaultUser, "generic-pass", hostPub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer genB.Close()
+	genA.lockTimeout = 250 * time.Millisecond
+	genB.lockTimeout = 250 * time.Millisecond
+
+	baseData := []byte(`{"format":"motty-backup","version":1,"seq":0}`)
+	baseTag, err := genA.Put(ctx, baseData, "")
+	if err != nil {
+		t.Fatalf("initial generic Put: %v", err)
+	}
+	// Plant an expired sibling lockfile (10 minutes old) from a crashed peer.
+	localLockPath := filepath.Join(rootDir, "motty", ".backup.mottybak.mottylock")
+	if err := os.WriteFile(localLockPath, []byte("crashed-owner-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(localLockPath, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+
+	var genBarrier sync.WaitGroup
+	genBarrier.Add(2)
+	genHook := func() {
+		genBarrier.Done()
+		genBarrier.Wait()
+	}
+	genA.beforeLockHook = genHook
+	genB.beforeLockHook = genHook
+
+	errA := make(chan error, 1)
+	errB := make(chan error, 1)
+	go func() {
+		_, e := genA.Put(ctx, []byte(`{"format":"motty-backup","version":1,"who":"A"}`), baseTag)
+		errA <- e
+	}()
+	go func() {
+		_, e := genB.Put(ctx, []byte(`{"format":"motty-backup","version":1,"who":"B"}`), baseTag)
+		errB <- e
+	}()
+	eA, eB := <-errA, <-errB
+	if !errors.Is(eA, ErrLockBusy) || !errors.Is(eB, ErrLockBusy) {
+		t.Fatalf("generic stale lock must not be auto-stolen: A=%v B=%v, want both ErrLockBusy", eA, eB)
+	}
+	gotData, _, err := genA.Get(ctx)
+	if err != nil || !bytes.Equal(gotData, baseData) {
+		t.Fatalf("target changed despite stale lock: got (%q, %v), want %q", gotData, err, baseData)
+	}
+	if _, err := os.Stat(localLockPath); err != nil {
+		t.Fatalf("stale lockfile should remain intact on generic server: %v", err)
+	}
+
+	// 2. Embedded sftpsync.Server: atomic server-side takeover inside
+	// O_CREATE|O_EXCL under s.mu allows safe reclamation of an expired lock.
+	// Two clients concurrently attempting to reclaim the same expired lock
+	// must yield EXACTLY ONE winner and ONE cloudsync.ErrChanged.
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	if err := srv.Publish(baseData); err != nil {
+		t.Fatal(err)
+	}
+
+	embA, err := NewLiveStore(DefaultPath, dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer embA.Close()
+	embB, err := NewLiveStore(DefaultPath, dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer embB.Close()
+
+	_, embTag, err := embA.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject an expired lock held by a stalled session directly on the server.
+	stalled := newVirtualFSHandler(srv)
+	srv.mu.Lock()
+	srv.lockHolder = stalled
+	srv.lockData = []byte("stalled-owner")
+	srv.lockModTime = time.Now().Add(-10 * time.Minute)
+	srv.mu.Unlock()
+
+	var embBarrier sync.WaitGroup
+	embBarrier.Add(2)
+	embHook := func() {
+		embBarrier.Done()
+		embBarrier.Wait()
+	}
+	embA.beforeLockHook = embHook
+	embB.beforeLockHook = embHook
+
+	embPayA := []byte(`{"format":"motty-backup","version":2,"who":"A"}`)
+	embPayB := []byte(`{"format":"motty-backup","version":2,"who":"B"}`)
+	go func() { _, e := embA.Put(ctx, embPayA, embTag); errA <- e }()
+	go func() { _, e := embB.Put(ctx, embPayB, embTag); errB <- e }()
+	eA, eB = <-errA, <-errB
+	if (eA == nil) == (eB == nil) {
+		t.Fatalf("embedded concurrent stale-lock reclaim must have exactly 1 winner: A=%v B=%v", eA, eB)
+	}
+	var wantEmb []byte
+	if eA == nil {
+		wantEmb = embPayA
+		if !errors.Is(eB, cloudsync.ErrChanged) {
+			t.Fatalf("embedded loser B got %v, want ErrChanged", eB)
+		}
+	} else {
+		wantEmb = embPayB
+		if !errors.Is(eA, cloudsync.ErrChanged) {
+			t.Fatalf("embedded loser A got %v, want ErrChanged", eA)
+		}
+	}
+	finalEmb, _, ok := srv.CurrentData()
+	if !ok || !bytes.Equal(finalEmb, wantEmb) {
+		t.Fatalf("embedded final bytes = %q, want winner %q", finalEmb, wantEmb)
+	}
+}

@@ -236,9 +236,10 @@ type sftpServerRuntimeKey struct {
 }
 
 type queuedServerWrite struct {
-	data []byte
-	path string
-	stat sftpsync.RemoteStat
+	data        []byte
+	path        string
+	stat        sftpsync.RemoteStat
+	localRotate bool // true only when probing our own published snapshot during local password rotation
 }
 
 // sftpSyncServerManager owns the process-wide embedded SFTP sync server.
@@ -567,29 +568,31 @@ func (state *State) reconcileSFTPServer() {
 		return
 	}
 	if sameTransport {
-		// Only the backup encryption password changed: try merging any existing
-		// pending/disk snapshot under the new password first so correcting a
-		// wrong password merges pending peer uploads instead of wiping them;
-		// only if opening fails with ErrWrongPassword will forceRepublish
-		// re-seal local state under the rotated password.
+		// Only the backup encryption password changed:
+		// - If any unmerged peer upload is queued or in flight, never treat
+		//   the change as a local password rotation: retry decrypting the
+		//   spooled peer upload under the new password and keep it durable on
+		//   disk if the new password is also wrong.
+		// - Only when no unmerged peer upload is pending do we probe our own
+		//   published snapshot (localRotate=true) so an explicit local password
+		//   rotation can re-seal local state under the new password.
 		mgr.mu.Lock()
 		mgr.runtimeKey = key
-		mgr.forceRepublish = true
 		srv := mgr.server
 		gen := mgr.generation
-		hasQueued := len(mgr.mergeQueue) > 0
+		hasPendingPeer := mgr.merging || len(mgr.mergeQueue) > 0
 		if mgr.mergeRetryTimer != nil {
 			mgr.mergeRetryTimer.Stop()
 			mgr.mergeRetryTimer = nil
 		}
 		mgr.mu.Unlock()
-		if hasQueued {
+		if hasPendingPeer {
 			state.resumeSFTPServerPendingMerges()
 			return
 		}
 		if srv != nil {
 			if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
-				mgr.enqueueUnspooledWrite(gen, existing, st)
+				mgr.enqueueUnspooledWrite(gen, existing, st, true)
 				return
 			}
 		}
@@ -665,7 +668,7 @@ func (state *State) reconcileSFTPServer() {
 	if hasRecovered {
 		mgr.wakeMergeDrain(gen)
 	} else if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
-		mgr.enqueueUnspooledWrite(gen, existing, st)
+		mgr.enqueueUnspooledWrite(gen, existing, st, false)
 	} else {
 		state.scheduleSFTPServerPublishNow()
 	}
@@ -739,8 +742,12 @@ func (mgr *sftpSyncServerManager) stageRemoteWrite(gen uint64, data []byte, stat
 	return rollback, nil
 }
 
-func (mgr *sftpSyncServerManager) enqueueUnspooledWrite(gen uint64, data []byte, stat sftpsync.RemoteStat) {
-	item := queuedServerWrite{data: append([]byte(nil), data...), stat: stat}
+func (mgr *sftpSyncServerManager) enqueueUnspooledWrite(gen uint64, data []byte, stat sftpsync.RemoteStat, localRotate bool) {
+	item := queuedServerWrite{
+		data:        append([]byte(nil), data...),
+		stat:        stat,
+		localRotate: localRotate,
+	}
 	mgr.mu.Lock()
 	if gen != mgr.generation {
 		mgr.mu.Unlock()
@@ -960,19 +967,16 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 		return
 	}
 	if openErr != nil {
-		var rotateFallback bool
-		if errors.Is(openErr, backup.ErrWrongPassword) {
+		if item.localRotate && item.path == "" && errors.Is(openErr, backup.ErrWrongPassword) {
+			// Explicit local backup password rotation with no unmerged peer
+			// upload pending: re-seal local state under the rotated password.
 			mgr.mu.Lock()
-			if gen == mgr.generation && opID == mgr.mergeOpID && mgr.forceRepublish {
+			if gen == mgr.generation && opID == mgr.mergeOpID {
 				mgr.pendingPublish = true
-				rotateFallback = true
+				mgr.forceRepublish = true
 			}
 			mgr.mu.Unlock()
-		}
-		if rotateFallback {
-			// Explicit backup password rotation onto existing ciphertext: fall
-			// through to publishSFTPServerSnapshot which re-seals local state.
-			finish(state, "", true)
+			finish(state, "", false)
 			return
 		}
 		if errors.Is(openErr, os.ErrNotExist) {
@@ -989,6 +993,7 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 		}
 		// Keep retryable failures (wrong password before correction, transient
 		// I/O errors) in the pending queue instead of silently losing them.
+		var retryImmediately bool
 		mgr.mu.Lock()
 		if gen == mgr.generation && opID == mgr.mergeOpID {
 			mgr.merging = false
@@ -997,10 +1002,17 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 			mgr.pendingMerge = true
 			mgr.err = state.backupErrorText(openErr)
 			mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
-			mgr.scheduleMergeRetry(gen)
+			if mgr.runtimeKey.backupPasswordHash != sha256.Sum256([]byte(backupPassword)) {
+				retryImmediately = true
+			} else {
+				mgr.scheduleMergeRetry(gen)
+			}
 		}
 		mgr.mu.Unlock()
 		mgr.notifyAllWindows()
+		if retryImmediately {
+			state.drainSFTPServerMerges()
+		}
 		return
 	}
 	mgr.mu.Lock()

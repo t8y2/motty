@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -727,6 +728,21 @@ func (r *relaySFTPServer) drainMerges(gen uint64) {
 	}
 }
 
+// OnGrantsChange mirrors explicit browser MCP grant edits (committed to
+// web.mcp.grants via /state/commit) through the shared exclusion policy into
+// both web.mcp.grants and local["state"] so Web MCP and standalone mcp-serve
+// always observe the exact same authorized host set.
+func (r *relaySFTPServer) OnGrantsChange() {
+	grants, err := r.store.WebGrants(context.Background())
+	if err != nil {
+		log.Printf("sftp sync server: read web grants: %v", err)
+		return
+	}
+	if err := r.saveRelayAgentHosts(grants.Mode, grants.Hosts); err != nil {
+		log.Printf("sftp sync server: sync web grants: %v", err)
+	}
+}
+
 // OnStateChange is called after browser mutations commit to the relay's SQLite
 // store: it keeps local MCP agent_hosts aligned with updated hosts or sync
 // settings and debounces publishing the updated snapshot.
@@ -1342,35 +1358,41 @@ func (r *relaySFTPServer) saveRelayAgentHosts(mode string, hosts []string) error
 		rawHosts, _ := json.Marshal(hosts)
 		stateObj["agent_hosts"] = rawHosts
 	}
-	encoded, err := json.Marshal(stateObj)
+	encodedState, err := json.Marshal(stateObj)
 	if err != nil {
 		return err
 	}
+	grants := configstore.WebGrants{Mode: mode, Hosts: hosts}
+	var encodedGrants []byte
+	if grants.Mode != "" || len(grants.Hosts) > 0 {
+		encodedGrants, err = json.Marshal(grants)
+		if err != nil {
+			return err
+		}
+	}
 	_, err = r.store.Commit(configstore.Change{
-		Local: map[string][]byte{relayLocalStateKey: encoded},
+		Local: map[string][]byte{
+			relayLocalStateKey:       encodedState,
+			configstore.WebGrantsKey: encodedGrants,
+		},
 	})
 	return err
 }
 
-// reconcileRelayAgentHosts keeps the relay's local agent_hosts in sync with
-// merged SSH hosts whenever agent_host_mode is "all", and prunes deleted hosts.
+// reconcileRelayAgentHosts keeps both web.mcp.grants (used by Web MCP and
+// browser reloads) and local["state"] (used by standalone `motty mcp-serve`)
+// aligned with merged SSH hosts whenever Web MCP grants are configured.
 func (r *relaySFTPServer) reconcileRelayAgentHosts() error {
-	_, localMap, err := r.store.Load()
+	grants, err := r.store.WebGrants(context.Background())
 	if err != nil {
 		return err
 	}
-	raw := localMap[relayLocalStateKey]
-	if len(raw) == 0 {
+	// Never inherit a desktop profile's local["state"] grants into Web MCP
+	// when no Web grants have been configured on this deployment.
+	if grants.Mode == "" && len(grants.Hosts) == 0 {
 		return nil
 	}
-	var current relayAgentHostsRequest
-	if err := json.Unmarshal(raw, &current); err != nil {
-		return nil
-	}
-	if current.AgentHostMode != "all" && len(current.AgentHosts) == 0 {
-		return nil
-	}
-	return r.saveRelayAgentHosts(current.AgentHostMode, current.AgentHosts)
+	return r.saveRelayAgentHosts(grants.Mode, grants.Hosts)
 }
 
 func relaySystemUser() string {

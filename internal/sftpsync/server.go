@@ -404,21 +404,6 @@ func (s *Server) tryAcquireLock(h *virtualFSHandler) bool {
 	return true
 }
 
-func (s *Server) reclaimStaleLock() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.lockHolder == nil {
-		return sftp.ErrSSHFxNoSuchFile
-	}
-	if time.Since(s.lockModTime) < lockStaleAge {
-		return sftp.ErrSSHFxPermissionDenied
-	}
-	s.lockHolder = nil
-	s.lockData = nil
-	s.lockModTime = time.Time{}
-	return nil
-}
-
 func (s *Server) setLockData(h *virtualFSHandler, data []byte) {
 	s.mu.Lock()
 	if s.lockHolder == h {
@@ -429,7 +414,7 @@ func (s *Server) setLockData(h *virtualFSHandler, data []byte) {
 
 func (s *Server) releaseLock(h *virtualFSHandler) {
 	s.mu.Lock()
-	if s.lockHolder == h || (s.lockHolder != nil && time.Since(s.lockModTime) >= lockStaleAge) {
+	if s.lockHolder == h {
 		s.lockHolder = nil
 		s.lockData = nil
 		s.lockModTime = time.Time{}
@@ -860,9 +845,6 @@ func (h *virtualFSHandler) PosixRename(r *sftp.Request) error {
 func (h *virtualFSHandler) rename(r *sftp.Request, overwrite bool) error {
 	srcPath, srcKind := classifyVirtualPath(r.Filepath)
 	_, dstKind := classifyVirtualPath(r.Target)
-	if srcKind == vpathLock && dstKind == vpathTemp {
-		return h.server.reclaimStaleLock()
-	}
 	if srcKind != vpathTemp || dstKind != vpathCanonical {
 		return sftp.ErrSSHFxPermissionDenied
 	}

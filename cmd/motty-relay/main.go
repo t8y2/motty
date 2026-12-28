@@ -179,6 +179,7 @@ func main() {
 
 	stateSvc := registerState(http.DefaultServeMux, state, tokenValue)
 	stateSvc.onChange = relaySFTP.OnStateChange
+	stateSvc.onGrantsChange = relaySFTP.OnGrantsChange
 	relaySFTP.Reconcile()
 
 	http.HandleFunc("/known-hosts", func(w http.ResponseWriter, r *http.Request) {
