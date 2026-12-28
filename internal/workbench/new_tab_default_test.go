@@ -26,6 +26,40 @@ func TestNewTabOnlyLocalTerminal(t *testing.T) {
 	}
 }
 
+func TestNewTabPickerSearchFocus(t *testing.T) {
+	for _, method := range []string{"search", "row", "click"} {
+		t.Run(method, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.newTabHostID = state.hosts[0].CatalogID
+			state.openCommandPalette()
+			setCommandPaletteQuery(state, "choose a connection")
+			row := state.commandPalette.rowID(0)
+			switch method {
+			case "search":
+				state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+			case "row":
+				state.Key(gfx.KeyEvent{Target: row, Key: gfx.KeyEnter})
+			case "click":
+				state.Click(row)
+			}
+			if state.modal != modalCommandPalette || !state.commandPalette.connect {
+				t.Fatal("expected the connection picker")
+			}
+			var canvas gfx.Canvas
+			size := gfx.Size{Width: 1400, Height: 900}
+			state.Paint(&canvas, size)
+			if got := canvas.TakeFocusOnce(); got != hitCommandPaletteSearch {
+				t.Fatalf("picker focus = %v, want search", got)
+			}
+			canvas.Reset()
+			state.Paint(&canvas, size)
+			if canvas.FocusOnce() == hitCommandPaletteSearch {
+				t.Fatal("a later paint must not reclaim search focus")
+			}
+		})
+	}
+}
+
 func TestNewTabKeyboardPickerBypassesDefaultHost(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.newTabHostID = state.hosts[0].CatalogID
