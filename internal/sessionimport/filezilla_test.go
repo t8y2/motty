@@ -376,3 +376,50 @@ func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
 	}
 
 }
+
+func TestParseFileZillaReadsTheKeyFileOfASite(t *testing.T) {
+	const sites = `<FileZilla3 version="3.69.1" platform="windows">
+	<Servers>
+		<Server>
+			<Host>shell.example.com</Host>
+			<Port>22</Port>
+			<Protocol>1</Protocol>
+			<User>deploy</User>
+			<Keyfile>C:\Users\me\My Keys\deploy.ppk</Keyfile>
+			<Logontype>5</Logontype>
+		</Server>
+		<Server>
+			<Host>agent.example.com</Host>
+			<Port>22</Port>
+			<Protocol>1</Protocol>
+			<User>deploy</User>
+			<Logontype>5</Logontype>
+		</Server>
+		<Server>
+			<Host>password.example.com</Host>
+			<Port>22</Port>
+			<Protocol>1</Protocol>
+			<User>deploy</User>
+			<Keyfile>C:\Users\me\old.ppk</Keyfile>
+			<Logontype>2</Logontype>
+		</Server>
+	</Servers>
+</FileZilla3>`
+	result, err := ParseFileZilla(writeFileZilla(t, "sitemanager.xml", sites))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []*SSHSettings{
+		{IdentityFiles: []string{`C:\Users\me\My Keys\deploy.ppk`}},
+		{Auth: "agent"},
+		nil, // the site asks for a password, so its old key is not used
+	}
+	if len(result.Entries) != len(want) {
+		t.Fatalf("entries = %+v", result.Entries)
+	}
+	for index, entry := range result.Entries {
+		if !reflect.DeepEqual(entry.SSHSettings, want[index]) {
+			t.Errorf("%s: settings = %+v, want %+v", entry.Host, entry.SSHSettings, want[index])
+		}
+	}
+}
