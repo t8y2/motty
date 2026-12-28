@@ -76,6 +76,49 @@ var quickConnectExamples = [...]quickConnectExampleSpec{
 	},
 }
 
+// Keep the search filters separate: an explicit protocol replaces only the
+// type filter. The sidebar has its own type and no group or tag filter.
+type quickConnectScope struct {
+	kind    hostConnectionType
+	tag     string
+	group   string
+	groupOn bool
+}
+
+func (state *State) hostsPageConnectionScope() quickConnectScope {
+	return quickConnectScope{kind: state.hostSearchType, tag: state.hostSearchTag, group: state.hostFilter, groupOn: state.hostFilterOn}
+}
+
+func (scope quickConnectScope) matches(host Host) bool {
+	return scope.kind.matches(host) && matchesHostTag(host.Tags, scope.tag) &&
+		(!scope.groupOn || hostGroupWithin(strings.TrimSpace(host.Group), scope.group))
+}
+
+// applyProtocol resolves an explicit protocol or a toolbar default once for
+// both preview and submission. Only an explicit choice relaxes the type filter.
+func (scope *quickConnectScope) applyProtocol(parsed *connection) {
+	parsed.quickConnect = true
+	if parsed.explicitProtocol {
+		scope.kind = connectionAll
+		return
+	}
+	if scope.kind == connectionAll {
+		return
+	}
+	protocol, terminal, ok := scope.kind.quickConnectTarget()
+	if !ok {
+		parsed.quickConnect = false
+		return
+	}
+	parsed.protocol = protocol
+	parsed.files = protocol == protocolFTP
+	parsed.terminal = terminal
+	parsed.explicitProtocol = true
+	if !parsed.explicitPort {
+		parsed.port = Host{Protocol: protocol}.defaultPort()
+	}
+}
+
 // inspectQuickConnectQuery mirrors connectQuery and connectParsedInScope so
 // that preview state and actual connection submission agree on saved-host
 // filtering, hidden matches, and single-label hostnames.
@@ -85,7 +128,7 @@ var quickConnectExamples = [...]quickConnectExampleSpec{
 // accepts is treated as a temporary connection target. When allowBareHost is
 // false, plain search words stay filters unless they name a visible saved host
 // or look like a network endpoint.
-func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType, scope func(Host) bool, tag string, allowBareHost bool) quickConnectPreview {
+func (state *State) inspectQuickConnectQuery(raw string, scope quickConnectScope, allowBareHost bool) quickConnectPreview {
 	query := strings.TrimSpace(raw)
 	if query == "" {
 		return quickConnectPreview{}
@@ -93,7 +136,7 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			if (scope != nil && !scope(host)) || (tag != "" && !matchesHostTag(host.Tags, tag)) {
+			if !scope.matches(host) {
 				hiddenMatch = true
 				continue
 			}
@@ -112,21 +155,11 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 	if err != nil || (!allowBareHost && !looksLikeConnectionTarget(query, parsed)) {
 		return quickConnectPreview{}
 	}
-	allowed := state.parsedConnectionScope(kind, scope, tag, parsed.explicitProtocol)
-	if kind != connectionAll && !parsed.explicitProtocol {
-		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
-			parsed.protocol = protocol
-			parsed.terminal = terminal
-			parsed.explicitProtocol = true
-			if !parsed.explicitPort {
-				parsed.port = Host{Protocol: protocol}.defaultPort()
-			}
-		}
-	}
+	scope.applyProtocol(&parsed)
 	endpointHidden := false
 	for _, host := range state.hosts {
 		if targetNamesHost(host, parsed) {
-			if allowed != nil && !allowed(host) {
+			if !scope.matches(host) {
 				endpointHidden = true
 				continue
 			}
@@ -141,7 +174,7 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 	if !parsed.explicitProtocol {
 		for _, host := range state.hosts {
 			if targetNamesEndpoint(host, parsed) {
-				if allowed != nil && !allowed(host) {
+				if !scope.matches(host) {
 					endpointHidden = true
 					continue
 				}
@@ -163,20 +196,6 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 		protocolLabel: state.connectPickerQuickProtocolLabel(parsed),
 		displayTarget: redactLaunchText(query),
 	}
-}
-
-// parsedConnectionScope returns the host filter applied when matching a parsed
-// target against saved hosts. When the user named an explicit protocol under a
-// specific connection-type filter, the explicit protocol overrides the type
-// filter while keeping tag/group scope intact; otherwise the full scope applies.
-func (state *State) parsedConnectionScope(kind hostConnectionType, scope func(Host) bool, tag string, explicitProtocol bool) func(Host) bool {
-	if !explicitProtocol || kind == connectionAll {
-		return scope
-	}
-	if tag != "" {
-		return func(host Host) bool { return matchesHostTag(host.Tags, tag) }
-	}
-	return nil
 }
 
 // hostsPageVisibleHostCount returns how many saved hosts pass both the search
@@ -214,9 +233,7 @@ func (state *State) submitHostsPageSearch() {
 func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
 	return state.inspectQuickConnectQuery(
 		state.typedQuery(),
-		state.hostSearchType,
-		state.matchesSearchScope,
-		state.hostSearchTag,
+		state.hostsPageConnectionScope(),
 		state.hostsPageVisibleHostCount() == 0,
 	)
 }
@@ -226,12 +243,9 @@ func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
 // as the hosts page.
 func (state *State) hostsPanelQuickConnectPreview() quickConnectPreview {
 	panel := &state.hostsPanel
-	kind := panel.kind
 	return state.inspectQuickConnectQuery(
 		panel.search.Text(),
-		kind,
-		func(host Host) bool { return kind.matches(host) },
-		"",
+		quickConnectScope{kind: panel.kind},
 		len(panel.hosts) == 0,
 	)
 }
@@ -458,9 +472,8 @@ func (state *State) clickQuickConnectHint(id gfx.ID) bool {
 		}
 		query := strings.TrimSpace(panel.search.Text())
 		if query != "" && state.hostsPanelQuickConnectPreview().canConnect {
-			kind := panel.kind
 			state.pendingWorkspace, state.pendingPane = 0, 0
-			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")
+			state.connectQuery(query, quickConnectScope{kind: panel.kind})
 		}
 		return true
 	}

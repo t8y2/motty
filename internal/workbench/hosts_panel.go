@@ -980,12 +980,9 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 // search word stays a filter.
 func (state *State) hostsPanelQueryConnects(query string) bool {
 	panel := &state.hostsPanel
-	kind := panel.kind
 	return state.inspectQuickConnectQuery(
 		query,
-		kind,
-		func(host Host) bool { return kind.matches(host) },
-		"",
+		quickConnectScope{kind: panel.kind},
 		len(panel.hosts) == 0,
 	).canConnect
 }
@@ -1006,7 +1003,7 @@ func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
 		kind := panel.kind
 		ui.After(func() {
 			state.pendingWorkspace, state.pendingPane = 0, 0
-			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")
+			state.connectQuery(query, quickConnectScope{kind: kind})
 		})
 		return
 	}

@@ -358,8 +358,8 @@ var TraditionalMessages = Messages{
 	NavSettings:              "設定",
 	NavDebug:                 "除錯",
 	NavSearch:                "搜尋",
-	SearchPlaceholder:        "搜尋主機，或直接輸入 user@host 臨時連線",
-	SearchPlaceholderCompact: "搜尋或輸入 user@host",
+	SearchPlaceholder:        "搜尋或連線",
+	SearchPlaceholderCompact: "搜尋或連線",
 	SearchClear:              "清空搜尋",
 	ConnectWithProtocolFmt:   "連線 %s",
 	QuickConnectHint: QuickConnectHintMessages{

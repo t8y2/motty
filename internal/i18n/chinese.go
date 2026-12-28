@@ -358,8 +358,8 @@ var ChineseMessages = Messages{
 	NavSettings:              "设置",
 	NavDebug:                 "调试",
 	NavSearch:                "搜索",
-	SearchPlaceholder:        "搜索主机，或直接输入 user@host 临时连接",
-	SearchPlaceholderCompact: "搜索或输入 user@host",
+	SearchPlaceholder:        "搜索或连接",
+	SearchPlaceholderCompact: "搜索或连接",
 	SearchClear:              "清空搜索",
 	ConnectWithProtocolFmt:   "连接 %s",
 	QuickConnectHint: QuickConnectHintMessages{

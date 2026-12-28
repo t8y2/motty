@@ -3653,16 +3653,15 @@ func (state *State) typedQuery() string {
 // [user@]host[:port]. Text that is neither shows a warning and
 // connects nowhere.
 func (state *State) connectTyped() {
-	state.connectQuery(state.typedQuery(), state.hostSearchType, state.matchesSearchScope, state.hostSearchTag)
+	state.connectQuery(state.typedQuery(), state.hostsPageConnectionScope())
 }
 
 // connectQuery connects to what a search box holds for a host list narrowed by
-// kind, scope and tag: a saved host named exactly by its label or address, or
+// type, group and tag: a saved host named exactly by its label or address, or
 // else a target the text spells out (see parseConnection). Text that is neither
 // shows a warning and connects nowhere. The hosts page and the session manager
-// share it so their search boxes open a typed target the same way; tag is the
-// hosts page's exact tag filter, empty elsewhere.
-func (state *State) connectQuery(query string, kind hostConnectionType, scope func(Host) bool, tag string) {
+// share it so their search boxes open a typed target the same way.
+func (state *State) connectQuery(query string, scope quickConnectScope) {
 	if query == "" {
 		return
 	}
@@ -3670,7 +3669,7 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			if (scope != nil && !scope(host)) || !matchesHostTag(host.Tags, tag) {
+			if !scope.matches(host) {
 				hiddenMatch = true
 				continue
 			}
@@ -3697,32 +3696,12 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 		state.showActionWarning(state.messages.Connect, state.messages.ActionFeedback.InvalidConnection)
 		return
 	}
-	allowed := state.parsedConnectionScope(kind, scope, tag, parsed.explicitProtocol)
-	if kind != connectionAll && !parsed.explicitProtocol {
-		parsed.quickConnect = false
-		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
-			parsed.protocol = protocol
-			parsed.files = protocol == protocolFTP
-			parsed.terminal = terminal
-			parsed.explicitProtocol = true
-			if !parsed.explicitPort {
-				parsed.port = Host{Protocol: protocol}.defaultPort()
-			}
-			parsed.quickConnect = true
-		}
-		state.connectParsedInScope(parsed, allowed, false)
-		return
-	}
-	parsed.quickConnect = true
-	if allowed != nil {
-		state.connectParsedInScope(parsed, allowed, false)
-		return
-	}
-	state.connectParsed(parsed)
+	scope.applyProtocol(&parsed)
+	state.connectParsedInScope(parsed, scope.matches, false)
 }
 
 func (state *State) matchesSearchScope(host Host) bool {
-	return state.hostSearchType.matches(host) && matchesHostTag(host.Tags, state.hostSearchTag) && state.inHostFilter(host)
+	return state.hostsPageConnectionScope().matches(host)
 }
 
 // connectParsed opens a target that was typed or came from outside: the saved
@@ -5246,11 +5225,11 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{}, false
 }
 
-// connectSelectedHost connects the selected host unless the search box hides
-// it, and reports whether a session started.
+// connectSelectedHost connects the selected host unless a search or group filter
+// hides it, and reports whether a session started.
 func (state *State) connectSelectedHost() bool {
 	host, ok := state.selectedHost()
-	if !ok || !state.hostIsVisible(host.ID) {
+	if !ok || !state.hostIsVisible(host.ID) || !state.inHostFilter(host) {
 		return false
 	}
 	state.openHostSession(host)

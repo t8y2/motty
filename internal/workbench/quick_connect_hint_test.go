@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+
+	"motty/internal/i18n"
 )
 
 func TestQuickConnectHintHostsPagePopoverKeyboardAndDismissFocus(t *testing.T) {
@@ -445,5 +447,102 @@ func TestQuickConnectHintHostsPanelPopoverAndEmptyConnect(t *testing.T) {
 	got := state.sessions[1].host
 	if got.Protocol != protocolTelnet || got.Address != "192.168.1.10" || got.Port != 23 {
 		t.Fatalf("sidebar connected host = %+v, want telnet 192.168.1.10:23", got)
+	}
+}
+
+func TestQuickConnectHintRespectsGroupAfterProtocolOverride(t *testing.T) {
+	setup := func(t *testing.T) *State {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		state.hosts = []Host{
+			{ID: 1, Label: "Prod A", Address: "192.0.2.10", Port: 22, User: "ops", Protocol: protocolSSH, Group: "TeamA/Edge", Tags: "prod"},
+			{ID: 2, Label: "Prod B", Address: "192.0.2.20", Port: 22, User: "ops", Protocol: protocolSSH, Group: "TeamB", Tags: "prod"},
+		}
+		state.indexHosts()
+		state.refreshHostGroups()
+		state.visible = nil
+		state.syncVisible()
+		return state
+	}
+	for _, tag := range []string{"", "prod"} {
+		t.Run(fmt.Sprintf("hidden with tag %q", tag), func(t *testing.T) {
+			state := setup(t)
+			state.setHostFilter(true, "TeamA")
+			state.hostSearchType, state.hostSearchTag = connectionSSH, tag
+			typeSearch(state, "ssh://ops@192.0.2.20")
+			if preview := state.hostsPageQuickConnectPreview(); preview.canConnect {
+				t.Errorf("out-of-group target preview = %+v", preview)
+			}
+			state.Click(hitConnect)
+			if len(state.sessions) != 0 || state.status != state.messages.NoMatches {
+				t.Fatalf("out-of-group target opened %d sessions, status %q", len(state.sessions), state.status)
+			}
+		})
+	}
+	t.Run("explicit protocol still overrides type in a subgroup", func(t *testing.T) {
+		state := setup(t)
+		state.setHostFilter(true, "TeamA")
+		state.hostSearchType, state.hostSearchTag = connectionTelnet, "prod"
+		typeSearch(state, "ssh://ops@192.0.2.10")
+		if preview := state.hostsPageQuickConnectPreview(); !preview.canConnect || preview.isTemporary {
+			t.Fatalf("in-group target preview = %+v", preview)
+		}
+		state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSearch})
+		if len(state.sessions) != 1 || state.sessions[0].host.ID != 1 {
+			t.Fatal("explicit SSH did not open the saved host in the selected subgroup")
+		}
+	})
+	for _, submit := range []string{"Enter", "Connect"} {
+		t.Run("stale selection "+submit, func(t *testing.T) {
+			state := setup(t)
+			typeSearch(state, "Prod")
+			state.selectedHostID = 2
+			state.setHostFilter(true, "TeamA")
+			if submit == "Enter" {
+				state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSearch})
+			} else {
+				state.Click(hitConnect)
+			}
+			if len(state.sessions) != 0 {
+				t.Fatalf("partial search opened hidden host %v", state.sessions[0].host.ID)
+			}
+		})
+	}
+}
+
+func TestQuickConnectHintChinesePlaceholderFits(t *testing.T) {
+	for _, lang := range []i18n.Language{i18n.Chinese, i18n.TraditionalChinese} {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		state.setLanguage(lang)
+		for _, width := range []float32{800, 960, 1024, 1200} {
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: width, Height: 760})
+			found := false
+			for _, text := range canvas.Texts() {
+				if text.Value == state.messages.SearchPlaceholder {
+					found = true
+					used := canvas.TextWidthStyle(text.Value, text.Style)
+					if used > text.Bounds.Width {
+						t.Errorf("%q at %v needs %v, have %v", text.Value, width, used, text.Bounds.Width)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("missing full placeholder %q at %v", state.messages.SearchPlaceholder, width)
+			}
+		}
+	}
+}
+
+func TestQuickConnectFTPFilterOpensFiles(t *testing.T) {
+	parsed, err := parseConnection("ops@192.0.2.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := quickConnectScope{kind: connectionFTP}
+	scope.applyProtocol(&parsed)
+	if parsed.protocol != protocolFTP || !parsed.files || parsed.port != 21 {
+		t.Fatalf("FTP target: protocol=%v files=%v port=%v", parsed.protocol, parsed.files, parsed.port)
 	}
 }
