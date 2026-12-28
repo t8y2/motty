@@ -121,6 +121,27 @@ func proxmoxHost(t proxmoxTarget, label string) Host {
 	return Host{Label: label, Address: fmt.Sprintf("vm-%d.%s.invalid", t.id, t.server), Protocol: protocol, Clipboard: true, SpiceTLS: protocol == protocolSPICE, pve: t}
 }
 
+// Restore only display preferences. The PVE target owns the endpoint, route
+// and TLS settings even when a tab contains other transport fields.
+func restoreProxmoxHost(entry savedSession) Host {
+	host := proxmoxHost(proxmoxTarget{entry.PVEServer, entry.PVEVM, entry.PVEMode}, entry.Label)
+	// Tabs predating saved transports used the default clipboard setting.
+	if entry.Protocol != "" {
+		host.Clipboard = entry.Clipboard
+	}
+	host.Chromeless = entry.Chromeless
+	if host.Protocol == protocolVNC {
+		host.ReadOnly = entry.ReadOnly
+		var prefs Host
+		if entry.Protocol == "vnc" && prefs.applyTransport(entry.savedTransport) {
+			host.ShowLocalPointer = prefs.ShowLocalPointer
+			host.ColorDepth, host.PreferredEncoding = prefs.ColorDepth, prefs.PreferredEncoding
+			host.DesktopScreen, host.DesktopRegion = prefs.DesktopScreen, prefs.DesktopRegion
+		}
+	}
+	return host
+}
+
 // Resolve the current credential on the UI thread on every dial. Only the
 // client, never a vault or mutable workbench state, crosses to the worker.
 func (state *State) prepareProxmox(t proxmoxTarget) *proxmoxDesktop {

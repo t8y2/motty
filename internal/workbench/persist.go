@@ -2242,15 +2242,7 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		if entry.PVEVM > 0 && (entry.PVEMode == "vnc" || entry.PVEMode == "spice") {
 			for _, server := range state.proxmoxServers {
 				if server.ID == entry.PVEServer && server.ID != "" {
-					host := proxmoxHost(proxmoxTarget{server.ID, entry.PVEVM, entry.PVEMode}, entry.Label)
-					// Older Proxmox tabs without a saved transport used the default
-					// clipboard setting. A desktop transport records the choice,
-					// including false, even when its clipboard field is omitted.
-					if entry.Protocol == "vnc" || entry.Protocol == "spice" {
-						host.Clipboard = entry.Clipboard
-					}
-					host.ReadOnly = host.Protocol == protocolVNC && entry.ReadOnly
-					return host, true
+					return restoreProxmoxHost(entry), true
 				}
 			}
 		}
