@@ -2885,6 +2885,176 @@ func TestSFTPLocateTerminalAfterErasingInput(t *testing.T) {
 	}
 }
 
+func TestSFTPLocateWithRightPrompt(t *testing.T) {
+	// Zsh writes the right prompt up to the penultimate column.
+	const right = "\x1b7\x1b[999C\x1b[5DRIGHT\x1b8"
+	for _, tc := range []struct {
+		name, echo, erase, output string
+		want                      bool
+	}{
+		{"backspace", "x", "\x7f", "\b \b", true},
+		{"delayed ctrl-u", "", "\x15", "x\b \b", true},
+		{"redraw only", "", "\x7f", right, false},
+		{"wrong echo", "y", "\x7f", "\b \b", false},
+		{"changed right", "x", "\x7f", "\b \b" + strings.Replace(right, "RIGHT", "OTHER", 1), false},
+		{"missing right", "x", "\x7f", "\b\x1b[K", false},
+		{"remaining text", "x", "\x7f", "\bZ\b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, session, fake, _ := openTestSFTP(t)
+			shell := fake.shell(t)
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			seedIdlePrompt(t, state, session, shell)
+			shell.say(right)
+			state.Wake()
+			state.typed(session, []byte("x"))
+			if tc.echo != "" {
+				shell.say(tc.echo)
+				state.Wake()
+			}
+			state.typed(session, []byte(tc.erase))
+			shell.say(tc.output)
+			state.Wake()
+			now += time.Second
+			if state.terminalDirectoryReady(session) || state.terminalExecuteReady(session) {
+				t.Fatal("erasing enabled an automatic action")
+			}
+			if got := state.terminalLocateReady(session); got != tc.want {
+				t.Fatalf("ready = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSFTPLocateAfterZLELineInit(t *testing.T) {
+	// When the theme replaces PS1, Zsh's zle-line-init sends the input
+	// marker after both sides of the prompt have already been painted.
+	const right = "\x1b7\x1b[999C\x1b[5DRIGHT\x1b8"
+	for _, tc := range []struct {
+		name, suffix string
+		want         bool
+	}{
+		{"first prompt", right, true},
+		{"changed theme", right, true},
+		{"prefilled input", "\x1b7pending\x1b8" + right, false},
+		{"short suffix", "\x1b7\x1b[5Ctext\x1b8", false},
+		{"new input marker", right, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, session, fake, _ := openTestSFTP(t)
+			shell := fake.shell(t)
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			if tc.name == "changed theme" {
+				seedIdlePrompt(t, state, session, shell)
+			}
+			ready := folderSyncMarker(session, "B")
+			shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") +
+				"\r\x1b[2Ktheme% " + tc.suffix + ready)
+			state.Wake()
+			if session.term.pasteInputEmpty() {
+				t.Fatal("an existing suffix must still block queued paste")
+			}
+			state.typed(session, []byte("x"))
+			shell.say("x")
+			state.Wake()
+			state.typed(session, []byte("\x7f"))
+			shell.say("\b \b")
+			state.Wake()
+			if tc.name == "new input marker" {
+				shell.say(ready)
+				state.Wake()
+			}
+			now += time.Second
+			if got := state.terminalLocateReady(session); got != tc.want {
+				t.Fatalf("ready = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSFTPLocateWaitsForErasedPrompt(t *testing.T) {
+	for _, change := range []string{
+		"none", "moved window", "resize redraw", "new input", "queued output", "new prompt", "new listing",
+		"switch tab", "path edit", "menu", "bookmarks", "drop",
+	} {
+		t.Run(change, func(t *testing.T) {
+			state, session, fake, remote := openTestSFTP(t)
+			shell := fake.shell(t)
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			seedIdlePrompt(t, state, session, shell)
+			state.typed(session, []byte("x"))
+			shell.say("x")
+			state.Wake()
+			state.typed(session, []byte("\x15"))
+			shell.say("\b\x1b[K")
+			state.Wake()
+			switch change {
+			case "moved window":
+				now = 0 // The destination window's clock just started.
+				state.configureTerminal(session)
+			case "resize redraw":
+				size := state.viewport
+				size.Width -= 100
+				state.Resize(size)
+				shell.say("\r\x1b[2Kuser@host:~$ " + folderSyncMarker(session, "B"))
+				state.Wake()
+			}
+			// The web event loop schedules timers in whole milliseconds.
+			now += 100*time.Millisecond + 500*time.Microsecond
+			var retry func()
+			state.options.PostAfter = func(delay time.Duration, fn func()) func() {
+				if delay != aiPromptQuiet-100*time.Millisecond {
+					t.Fatalf("unexpected delay %v", delay)
+				}
+				retry = fn
+				return func() {}
+			}
+			before := folderSyncInput(shell)
+			state.Click(hitSFTPLocateTerminal)
+			if retry == nil || session.files.busy || folderSyncInput(shell) != before {
+				t.Fatal("quick locate did not wait for the quiet deadline")
+			}
+			switch change {
+			case "new input":
+				state.typed(session, []byte("z"))
+			case "queued output":
+				shell.say("z")
+			case "new prompt":
+				shell.say(folderSyncMarker(session, "A") + "other$ " + folderSyncMarker(session, "B"))
+				state.Wake()
+			case "new listing":
+				state.refreshSFTPDirectory(session.files, session.files.path)
+				waitSFTP(t, state, session, func(v *sftpView) bool { return len(v.prefetching) == 0 })
+			case "switch tab":
+				state.activeSessionID = 0
+			case "path edit":
+				session.files.pathEditing = true
+			case "menu":
+				state.sftpMenu = sftpMenu{open: true, session: session.ID}
+			case "bookmarks":
+				session.files.bookmarksOpen = true
+			case "drop":
+				session.files.dropping = true
+			}
+			before = folderSyncInput(shell)
+			reads := remote.readCount(session.files.path)
+			now += aiPromptQuiet - 100*time.Millisecond
+			retry()
+			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+			if change == "none" || change == "moved window" || change == "resize redraw" {
+				before += "builtin cd -- '/home/test'\r"
+				reads++
+			}
+			if folderSyncInput(shell) != before || remote.readCount(session.files.path) != reads {
+				t.Fatalf("input %q, reads %d, want %q and %d", folderSyncInput(shell), remote.readCount(session.files.path), before, reads)
+			}
+		})
+	}
+}
+
 func TestSFTPLocateFromLocalTerminal(t *testing.T) {
 	firstDir := t.TempDir()
 	secondDir := t.TempDir()
