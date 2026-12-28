@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -260,6 +261,26 @@ func TestDefaultEditorMigrationKeepsMottyDoubleClick(t *testing.T) {
 			doubleClickPanelFile(t, state, session.files, "notes.txt")
 			waitBuiltInEditor(t, state)
 		})
+	}
+}
+
+func TestCancelCustomEditorSelectionRollsBack(t *testing.T) {
+	previousChoice := customEditorChoice
+	customEditorChoice = func() bool { return true }
+	t.Cleanup(func() { customEditorChoice = previousChoice })
+
+	state, _, _, _ := openTestSFTP(t)
+	state.restoreDefaultEditor(savedState{DefaultEditor: "vscode"})
+	state.customEditorPath = ""
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) {
+		return nil, app.ErrCanceled
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsFiles)
+	clickPageLabel(t, state, gfx.RoleCombobox, state.messages.Tools.FilesEditor)
+	clickPageLabel(t, state, gfx.RoleOption, state.messages.Tools.FilesEditorCustom)
+	if state.defaultEditor != editorVSCode || state.customEditorPath != "" || state.defaultEditorOpensFiles {
+		t.Fatalf("canceled custom editor left editor=%q path=%q opens=%v", state.defaultEditor, state.customEditorPath, state.defaultEditorOpensFiles)
 	}
 }
 

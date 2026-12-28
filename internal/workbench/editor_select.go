@@ -102,8 +102,7 @@ func (state *State) paintEditorSetting(page *settingsPage) {
 func (state *State) confirmDefaultEditor(previous ExternalEditor, previousPath string, previousOpens bool) {
 	// The custom editor asks for a program first; without one the choice is undone.
 	if state.defaultEditor == editorCustom && previous != editorCustom {
-		state.chooseCustomEditor()
-		if state.defaultEditor != editorCustom {
+		if !state.chooseCustomEditor() {
 			state.defaultEditor, state.customEditorPath, state.defaultEditorOpensFiles = previous, previousPath, previousOpens
 		}
 		return
