@@ -1,10 +1,149 @@
 package workbench
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 )
+
+func TestSFTPColumnFitTracksFilteredRowsAndFont(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.sftpColumns = restoreSFTPColumnPreferences("name,permissions,size,modified")
+	view := &sftpView{}
+	folder := view.active()
+	entries := sftpTestEntries(1001)
+	entries[1000].Name = "widest.txt"
+	entries[1000].Size = 1023 << 40
+	entries[1000].ModTime = time.Date(2026, 8, 28, 11, 22, 0, 0, time.Local)
+	entries[1000].Mode = 0o777
+	folder.setListingRows(prepareSFTPRows(nil, entries))
+	folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
+
+	// Model a proportional font where the widest strings come after row 1000.
+	var canvas gfx.Canvas
+	measured := 0
+	canvas.SetMeasurer(func(text string, size, weight float32) float32 {
+		switch text {
+		case "1023.0 TB":
+			measured++
+			return 118
+		case "2026/08/28 11:22":
+			return 165
+		case "0777":
+			return 44
+		default:
+			return 24
+		}
+	})
+	paint := func() sftpColumnMetrics {
+		state.measureSFTPColumnText(&canvas)
+		return state.pendingSFTPColumnMetrics(view, folder, &canvas, 750, 0)
+	}
+	first := paint()
+	if first[sftpColumnSize] < 118 || first[sftpColumnModified] < 165 || first[sftpColumnPermissions] < 44 || first[sftpColumnPermissions] > 54 {
+		t.Fatalf("columns did not fit the widest displayed text: %v", first)
+	}
+	measured = 0
+	if second := paint(); second != first || measured != 0 {
+		t.Fatalf("repaint changed widths or remeasured file sizes: %v, measurements=%d", second, measured)
+	}
+	if got := state.sftpColumnFitWidthFor(state.sftpColumns, folder, &canvas, 2); got != first[sftpColumnSize] {
+		t.Errorf("double-click fit missed the widest size after row 1000: %v, want %v", got, first[sftpColumnSize])
+	}
+	if folder.rows[999].columns != nil {
+		t.Fatal("fitting eagerly retained all metadata for an off-screen row")
+	}
+
+	folder.setFilter("file-")
+	folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
+	filtered := paint()
+	if filtered[sftpColumnSize] >= first[sftpColumnSize] || filtered[sftpColumnModified] >= first[sftpColumnModified] {
+		t.Fatalf("filtering out widest row did not release its space: %v -> %v", first, filtered)
+	}
+	// Both fitted columns are at their drag limit. An immovable divider must
+	// not turn those temporary widths into permanent manual choices.
+	for _, delta := range []float32{0, 20, -20} {
+		got := state.applySFTPColumnResizeFor(state.sftpColumns, filtered, 2, filtered[sftpColumnSize]+delta, 750, 0)
+		if got != filtered || state.sftpColumnWidthsChosen {
+			t.Errorf("blocked drag with delta %v changed automatic widths: %v, manual=%v", delta, got, state.sftpColumnDraggedWidths)
+		}
+	}
+	state.applySFTPColumnFitFor(state.sftpColumns, filtered, 0, filtered[sftpColumnName]-30)
+	folder.setFilter("")
+	folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
+	after := paint()
+	if after[sftpColumnPermissions] != filtered[sftpColumnPermissions]+30 || after[sftpColumnSize] != first[sftpColumnSize] || after[sftpColumnModified] != first[sftpColumnModified] {
+		t.Fatalf("dragging Permissions must preserve automatic sizing of Size and Modified: %v -> %v", filtered, after)
+	}
+	got := state.applySFTPColumnResizeFor(state.sftpColumns, after, 2, after[sftpColumnSize]+20, 750, 0)
+	if got[sftpColumnSize] != after[sftpColumnSize]+20 || got[sftpColumnModified] != after[sftpColumnModified]-20 || paint() != got {
+		t.Fatalf("movable divider did not preserve a real drag: %v -> %v", after, got)
+	}
+}
+
+func TestSFTPColumnFitRefreshesAfterDirectorySize(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	posted := make(chan func(), 1)
+	state.SetPost(func(fn func()) { posted <- fn })
+	view := &sftpView{local: true}
+	folder := view.active()
+	folder.path = t.TempDir()
+	entries := sftpTestEntries(1)
+	entries[0].Name, entries[0].Mode = "docs", os.ModeDir|0755
+	dir := filepath.Join(folder.path, entries[0].Name)
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	folder.setListingRows(prepareSFTPRows(nil, entries))
+	folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
+	var canvas gfx.Canvas
+	canvas.SetMeasurer(func(text string, size, weight float32) float32 {
+		switch text {
+		case state.messages.SFTPWindow.CalculatingSize:
+			return 120
+		case "4 B":
+			return 40
+		}
+		return 10
+	})
+	width := func() float32 { return folder.fitColumns(&canvas, sftpModifiedLayout)[sftpColumnSize] }
+	before := width()
+	state.calculateSFTPDirectorySize(view)
+	defer folder.stopSizeCalculation()
+	during := width()
+	select {
+	case reply := <-posted:
+		reply()
+	case <-time.After(waitBudget()):
+		t.Fatal("directory size did not arrive")
+	}
+	if after := width(); before != 10+sftpColumnNameGap || during != 120+sftpColumnNameGap || after != 40+sftpColumnNameGap {
+		t.Fatalf("widths before, during and after size calculation: %v, %v, %v", before, during, after)
+	}
+	folder.setListingRows(nil)
+	folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
+	if empty := width(); empty != sftpColumnNameGap {
+		t.Fatalf("empty directory retained the previous listing's width: %v", empty)
+	}
+}
+
+func TestSFTPColumnDateWhileFilterChanges(t *testing.T) {
+	const stamp = "2026/08/28 11:22"
+	for layout, want := range map[string]string{
+		"": stamp, sftpModifiedLayout: stamp,
+		sftpModifiedLayout[5:]: "08/28 11:22", sftpModifiedLayout[5:10]: "08/28",
+	} {
+		if got := sftpDateText(stamp, layout); got != want {
+			t.Errorf("date with layout %q = %q, want %q", layout, got, want)
+		}
+	}
+}
 
 func TestSFTPColumnResizeNameWhenHorizontalScrollActive(t *testing.T) {
 	t.Run("overflowing wide pane widens and narrows name without crushing size", func(t *testing.T) {

@@ -5,6 +5,7 @@ package workbench
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,30 @@ func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 	}
 	if fitted[sftpColumnSize] != beforeWidths[sftpColumnSize] {
 		t.Fatalf("size changed during overflow double-click fit: got %v, want %v", fitted[sftpColumnSize], beforeWidths[sftpColumnSize])
+	}
+}
+
+func TestSFTPColumnNarrowedDateRetainsTime(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	state.sftpColumns = restoreSFTPColumnPreferences("name,modified,size")
+	if err := view.Driver().Resize(1440, 720); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	full := w.testRemoteView().rows[0].columnText(sftpColumnModified)
+	if !slices.Contains(view.Texts(), full) {
+		t.Fatalf("missing unmodified date %q", full)
+	}
+	state.sftpColumnWidthsChosen = true
+	state.sftpColumnDraggedWidths[sftpColumnModified] = w.ui.columnWidths[1][sftpColumnModified] * 0.8
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(view.Texts(), full[5:]) {
+		t.Errorf("narrowed date column should show %q", full[5:])
 	}
 }
 
