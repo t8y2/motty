@@ -156,7 +156,7 @@ values and preserve any saved password.
 | PuTTY | On Windows, a registry export: `reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`. On Linux and macOS, the files in `~/.putty/sessions`. |
 | Xshell | The `.xsh` session files or the `.xts` archive Xshell exports, or the **Xshell Sessions folder** to import every `.xsh` under it as a tree. |
 | Xftp | Select `.xfp` session files, an exported `.xts` archive or the **Xftp Sessions folder**. SFTP sessions become SSH hosts and FTP sessions use plain FTP. Groups are preserved. Passwords and private keys are skipped. |
-| MobaXterm | The `.mxtsessions` file exported from the sessions panel, or `MobaXterm.ini`. |
+| MobaXterm | The `.mxtsessions` file exported from the sessions panel, or `MobaXterm.ini`. SSH, Telnet, RDP and VNC sessions are imported; other types are not. |
 | WindTerm | `user.sessions` in the `terminal` folder of WindTerm's profile. |
 | Electerm | The bookmarks JSON exported from Electerm's bookmark manager. |
 | Netcatty | The CSV from the **Export** button on Netcatty's hosts page. Netcatty keeps its own vault encrypted, so only this export can be read. |

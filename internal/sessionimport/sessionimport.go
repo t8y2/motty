@@ -1103,8 +1103,9 @@ func netSarangGroup(relativeDir string) (string, bool) {
 
 // ParseMobaXterm reads an exported MobaXterm sessions file (.mxtsessions), or the
 // [Bookmarks] sections of MobaXterm.ini. A session is a line
-// Name=#icon#type%host%port%user%...; type 0 is SSH. Folders are the SubRep of
-// each [Bookmarks] section.
+// Name=#icon#type%host%port%user%...; type 0 is SSH, 1 Telnet, 4 RDP and 5 VNC,
+// and the other types are counted as skipped. Folders are the SubRep of each
+// [Bookmarks] section.
 func ParseMobaXterm(path string) (Result, error) {
 	return ParseMobaXtermWithEncoding(path, MobaAuto)
 }
@@ -1122,12 +1123,12 @@ func ParseMobaXtermWithEncoding(path string, encoding MobaEncoding) (Result, err
 			continue
 		}
 		found = true
-		group := strings.Trim(strings.ReplaceAll(section.values["subrep"], `\`, "/"), "/")
+		group := mobaEscapes.Replace(strings.Trim(strings.ReplaceAll(section.values["subrep"], `\`, "/"), "/"))
 		for _, key := range section.order {
 			if strings.EqualFold(key, "SubRep") || strings.EqualFold(key, "ImgNum") {
 				continue
 			}
-			parseMobaSession(&result, key, strings.TrimSpace(section.raw[key]), group, filepath.Base(path))
+			parseMobaSession(&result, mobaEscapes.Replace(key), strings.TrimSpace(section.raw[key]), group, filepath.Base(path))
 		}
 	}
 	if !found {
@@ -1135,6 +1136,13 @@ func ParseMobaXtermWithEncoding(path string, encoding MobaEncoding) (Result, err
 	}
 	return result, nil
 }
+
+// mobaEscapes undoes the words MobaXterm writes for the characters that would
+// break up a session line.
+var mobaEscapes = strings.NewReplacer(
+	"__PTVIRG__", ";", "__DBLQUO__", `"`, "__PIPE__", "|",
+	"__PERCENT__", "%", "__DIEZE__", "#", "__EQUAL__", "=",
+)
 
 func parseMobaSession(result *Result, name, value, group, source string) {
 	if !strings.HasPrefix(value, "#") {
@@ -1150,14 +1158,23 @@ func parseMobaSession(result *Result, name, value, group, source string) {
 		return
 	}
 	port, _ := strconv.Atoi(fields[2])
+	entry := Entry{Name: name, Group: group, Host: mobaEscapes.Replace(fields[1]), Port: port, Source: source}
+	user := mobaUsername(mobaEscapes.Replace(fields[3]))
 	switch fields[0] {
 	case "0":
-		result.add(Entry{Name: name, Group: group, Host: fields[1], Port: port, User: mobaUsername(fields[3]), Source: source})
+		entry.User = user
 	case "1":
-		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: fields[1], Port: port, Source: source})
+		entry.Protocol = Telnet
+	case "4":
+		entry.Protocol, entry.User = RDP, user
+	case "5":
+		// A VNC line has no login name: its fourth field is another setting.
+		entry.Protocol = VNC
 	default:
 		result.Skipped++
+		return
 	}
+	result.add(entry)
 }
 
 // mobaUsername returns the login of a MobaXterm session. MobaXterm shows a
