@@ -716,7 +716,6 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 	waitSFTPWorkspace(t, state, func() bool {
 		return state.editForRemoteView(tabA.view, tabA.session.ID, "/etc/app.conf") != nil
 	})
-	editA := state.editForRemoteView(tabA.view, tabA.session.ID, "/etc/app.conf")
 
 	// Start external edit on Server B (/etc/app.conf) — same remote path, different host!
 	tabB.folder().selectRow(0, 0)
@@ -724,6 +723,7 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 	waitSFTPWorkspace(t, state, func() bool {
 		return state.editForRemoteView(tabB.view, tabB.session.ID, "/etc/app.conf") != nil
 	})
+	editA := state.editForRemoteView(tabA.view, tabA.session.ID, "/etc/app.conf")
 	editB := state.editForRemoteView(tabB.view, tabB.session.ID, "/etc/app.conf")
 	if editA.id == editB.id {
 		t.Fatal("same remote path on two different servers collided into one externalEdit")
@@ -735,11 +735,20 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 		t.Fatal("switching sub-tab dropped background external edit")
 	}
 
+	// The editor writes its local copy before the upload. Otherwise a recheck
+	// after the save can send the original file back.
+	save := func(edit *externalEdit, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(edit.local, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.sendExternalEdit(edit, data)
+	}
 	// Save modified content for editB — must write ONLY to remoteB, never remoteA!
-	state.sendExternalEdit(editB, []byte("server=B-updated\n"))
+	save(editB, []byte("server=B-updated\n"))
 	waitSFTPWorkspace(t, state, func() bool {
 		remoteB.mu.Lock()
-		ok := bytes.Equal(remoteB.files["/etc/app.conf"], []byte("server=B-updated\n"))
+		ok := !editB.saving && bytes.Equal(remoteB.files["/etc/app.conf"], []byte("server=B-updated\n"))
 		remoteB.mu.Unlock()
 		return ok
 	})
@@ -757,10 +766,10 @@ func TestSFTPWorkspaceMultiHostSamePathExternalEditIsolation(t *testing.T) {
 	}
 	// Cancel confirmation, then save editA — must write ONLY to remoteA.
 	w.click(hitSFTPWindowCloseCancel)
-	state.sendExternalEdit(editA, []byte("server=A-updated\n"))
+	save(editA, []byte("server=A-updated\n"))
 	waitSFTPWorkspace(t, state, func() bool {
 		remoteA.mu.Lock()
-		ok := bytes.Equal(remoteA.files["/etc/app.conf"], []byte("server=A-updated\n"))
+		ok := !editA.saving && bytes.Equal(remoteA.files["/etc/app.conf"], []byte("server=A-updated\n"))
 		remoteA.mu.Unlock()
 		return ok
 	})

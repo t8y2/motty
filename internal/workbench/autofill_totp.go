@@ -59,15 +59,10 @@ type totpWait struct {
 	stop         func()
 }
 
-// A settings reload rebuilds every rule. Recheck the approved action and
-// its scope against the live configuration, even if only the name changed.
 func (state *State) currentTOTPRule(session *Session, original *autofill.Rule) *autofill.Rule {
-	for _, rule := range state.autofillRules.rules {
-		if rule.ID == original.ID && rule.ApprovalKey() == original.ApprovalKey() &&
-			rule.Enabled && rule.AppliesTo(session.host.Label, session.host.Group) &&
-			(rule.SkipConfirm || session.term.autofill.Allowed(rule.ApprovalKey())) {
-			return rule
-		}
+	rule := state.currentAutofillRule(session, original)
+	if rule != nil && (rule.SkipConfirm || session.term.autofill.Allowed(rule.ApprovalKey())) {
+		return rule
 	}
 	return nil
 }

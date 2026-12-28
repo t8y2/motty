@@ -972,6 +972,7 @@ type ToolsMessages struct {
 	UpdateInstall                        string
 	UpdateInstallDescriptionFmt          string
 	UpdateDebDescriptionFmt              string
+	UpdateRPMDescriptionFmt              string
 	UpdateWhyNotUserInstall              string
 	UpdateWhyNotWritable                 string
 	UpdateWhyTranslocated                string

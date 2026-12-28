@@ -132,7 +132,7 @@ func (state *State) queueReconnect(session *Session) bool {
 }
 
 func (state *State) updateReconnect(session *Session, status sshconn.Status) {
-	if !session.redialable() && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
+	if (session.host.PromptUsername || !session.redialable()) && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
 		session.established = false
 		state.cancelReconnect(session)
 		return

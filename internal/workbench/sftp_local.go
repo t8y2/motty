@@ -678,8 +678,47 @@ func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.Archiv
 	if remoteDir == "" {
 		return
 	}
+	selected := selectedSFTPRows(view)
 	var batch []uint64
-	for _, row := range selectedSFTPRows(view) {
+	if run != nil && len(selected) > 1 {
+		type localEntry struct {
+			path      string
+			recursive bool
+		}
+		var bundle []localEntry
+		var single []localEntry
+		anyDir := false
+		for _, row := range selected {
+			entry := localEntry{path: filepath.Join(view.lfolder.path, row.entry.Name), recursive: row.entry.IsDir() && !row.entry.IsLink()}
+			if row.entry.LinkBroken || row.entry.IsLink() {
+				single = append(single, entry)
+				continue
+			}
+			bundle = append(bundle, entry)
+			if entry.recursive {
+				anyDir = true
+			}
+		}
+		if len(bundle) > 1 {
+			locals := make([]string, len(bundle))
+			for index := range bundle {
+				locals[index] = bundle[index].path
+			}
+			if id := state.queueCompressedUploadBundle(view, locals, anyDir, remoteDir, run); id != 0 {
+				batch = append(batch, id)
+			}
+		} else {
+			single = append(single, bundle...)
+		}
+		for _, entry := range single {
+			if id := state.queueUploadPath(view, entry.path, entry.recursive, remoteDir, run); id != 0 {
+				batch = append(batch, id)
+			}
+		}
+		view.recordUploadBatch(batch)
+		return
+	}
+	for _, row := range selected {
 		if id := state.queueUploadPath(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir, run); id != 0 {
 			batch = append(batch, id)
 		}

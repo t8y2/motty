@@ -33,7 +33,7 @@ func (state *State) sessionLogTargetChanged(record sessionlog.Record, host Host)
 // computer that was used before the prompt was turned on, so it is offered,
 // never used unasked.
 func (state *State) openSessionLogHost(record sessionlog.Record, host Host) {
-	if state.asksSSHUsername(host) {
+	if !host.PromptUsername && state.asksSSHUsername(host) {
 		state.pendingUsername = record.Account
 	}
 	state.newHostSession(host)

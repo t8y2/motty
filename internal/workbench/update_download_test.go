@@ -25,6 +25,7 @@ import (
 // replace the running program.
 type fakeUpdateUpdater struct {
 	reason    selfupdate.Reason
+	pkg       update.Package
 	download  func(ctx context.Context, client *http.Client, release update.Release, progress func(selfupdate.Progress), phase func(selfupdate.Phase)) (string, error)
 	prepare   func(ctx context.Context, client *http.Client, release update.Release, progress func(selfupdate.Progress), phase func(selfupdate.Phase)) (selfupdate.Staged, error)
 	launch    func(staged selfupdate.Staged, quit func()) error
@@ -34,7 +35,7 @@ type fakeUpdateUpdater struct {
 }
 
 func (fake *fakeUpdateUpdater) Support() selfupdate.Reason { return fake.reason }
-func (fake *fakeUpdateUpdater) Package() update.Package    { return update.PackageArchive }
+func (fake *fakeUpdateUpdater) Package() update.Package    { return fake.pkg }
 func (fake *fakeUpdateUpdater) TakeFailure() string        { return "" }
 
 func (fake *fakeUpdateUpdater) Prepare(ctx context.Context, client *http.Client, release update.Release, progress func(selfupdate.Progress), phase func(selfupdate.Phase)) (selfupdate.Staged, error) {
@@ -460,6 +461,19 @@ func TestUpdateInstallDownloadsInTheBackgroundThenInstallsOnRequest(t *testing.T
 	receive(t, "quit", quit)
 	if len(saveRequests) != 0 {
 		t.Fatal("installing asked where to save the package")
+	}
+}
+
+func TestUpdateDialogDescribesTheRpmPackageManager(t *testing.T) {
+	options := testOptions(t)
+	options.Quit = func() {}
+	updater := &fakeUpdateUpdater{reason: selfupdate.ReasonNone, pkg: update.PackageRPM}
+	options.Updater = updater
+	state := updateOfferState(t, options, downloadableAsset())
+	state.update.run = &updateRun{version: "9.9.9", phase: updateReady, staged: readyStaged()}
+	_, texts := paintedTexts(state)
+	if !contains(texts, "install the RPM with rpm") || !contains(texts, fmt.Sprintf("You are on %s.", update.Current)) {
+		t.Fatalf("the dialog does not explain the RPM package update: %q", texts)
 	}
 }
 

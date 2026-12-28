@@ -103,7 +103,7 @@ func TestSFTPNFSACLDialog(t *testing.T) {
 	}
 	clickPaintedHit(t, driver, hitACLAdd)
 	state.submitSFTPDialog(view)
-	if view.acl.problem == "" || view.acl.edit == nil {
+	if view.acl.edit == nil || view.acl.edit.warning != nfsACEBadName {
 		t.Fatal("empty principal was accepted")
 	}
 	view.dialogEditor2.Insert("1000")
@@ -150,7 +150,10 @@ func TestSFTPNFSACLFailurePreservesChmod(t *testing.T) {
 	replaceSFTPDialogText(t, state, "750")
 	state.Click(hitSFTPChmodRecursive)
 	state.Click(hitSFTPACL)
-	waitSFTP(t, state, session, func(v *sftpView) bool { return v.acl != nil && v.acl.problem != "" })
+	waitSFTP(t, state, session, func(v *sftpView) bool { return v.acl != nil && v.acl.pending == nil })
+	if view.acl.failure != nfsACLRead {
+		t.Fatal("missing ACL read failure")
+	}
 	state.Key(gfx.KeyEvent{Key: gfx.KeyEscape})
 	if view.acl != nil || view.dialog != sftpDialogChmod || view.dialogEditor.String() != "750" || !view.chmodRecursive || view.busy {
 		t.Fatal("ACL read failure lost the chmod draft or submitted it")

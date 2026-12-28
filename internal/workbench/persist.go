@@ -42,7 +42,8 @@ type savedState struct {
 	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
-	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
+	LocalShellsExpanded   bool     `json:"local_shells_expanded,omitempty"`
+	ConnectExpandedGroups []string `json:"connect_expanded_groups,omitempty"`
 
 	MonitorPanels              []monitoring.Panel      `json:"monitor_panels,omitempty"`
 	MonitorActive              string                  `json:"monitor_active,omitempty"`
@@ -1160,7 +1161,15 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		saved.SFTPBookmarks = append(saved.SFTPBookmarks, savedBookmark{Host: bookmark.host, Path: bookmark.path, Name: bookmark.name, Local: bookmark.local, Shared: bookmark.shared, Sync: bookmark.sync})
 	}
 	saved.SFTPLocalBookmarks = slices.Clone(state.sftpLocalBookmarks)
+	// The unnamed bucket has no group record. A startup migration can save
+	// before refreshHostGroups rebuilds it from the hosts.
+	if state.commandPalette.connectGroupExpanded(connectPickerUngroupedGroupKey) {
+		saved.ConnectExpandedGroups = append(saved.ConnectExpandedGroups, "")
+	}
 	for _, group := range state.hostGroups {
+		if group.Name != "" && state.commandPalette.connectGroupExpanded(group.Name) {
+			saved.ConnectExpandedGroups = append(saved.ConnectExpandedGroups, group.Name)
+		}
 		saved.HostGroups = append(saved.HostGroups, savedHostGroup{Name: group.Name, Collapsed: !group.Expanded, Explicit: group.Explicit, Pinned: group.Pinned, Order: group.Order, HostGap: group.HostGap})
 	}
 	for _, identity := range state.identities {
@@ -1213,6 +1222,9 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 				WorkspaceCommand: session.workspaceCommand,
 				savedTransport:   session.host.transport(),
 			}
+		}
+		if session.host.PromptUsername {
+			entry.User = ""
 		}
 		entry.RemoteLogPaths = slices.Clone(entry.RemoteLogPaths)
 		if entry.Effects != nil {
@@ -1627,6 +1639,10 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenShells = cleanShellPaths(saved.HiddenShells)
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
+	state.commandPalette.connectExpanded = make(map[string]bool, len(saved.ConnectExpandedGroups))
+	for _, name := range saved.ConnectExpandedGroups {
+		state.commandPalette.connectExpanded[connectPickerTreeGroupKey(name)] = true
+	}
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
 	state.applyAutoLog(saved.AutoLog)
@@ -2193,7 +2209,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		if !ok {
 			continue
 		}
-		if entry.SavedHost && entry.User != "" && state.asksSSHUsername(host) {
+		if entry.SavedHost && !host.PromptUsername && entry.User != "" && state.asksSSHUsername(host) {
 			// The login this tab was asked for comes back with it, so
 			// reconnecting the restored tab does not ask again.
 			host = hostWithAskedUser(host, entry.User)

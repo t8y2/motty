@@ -115,6 +115,49 @@ func TestEncodingRejectsInvalidAndUnrepresentableInput(t *testing.T) {
 	}
 }
 
+// Terminal logs keep SGR color sequences, so ESC is text; opening, editing and
+// saving must preserve it byte for byte while other control characters still
+// identify binary content.
+func TestTerminalEscapeSequencesRoundTripAsText(t *testing.T) {
+	data := []byte("PLAY [coin_monitor_ct] *********************************************************\n\n" +
+		"TASK [渲染服务脚本] **************\n" +
+		"\x1b[0;33mchanged: [172.30.129.223]\x1b[0m\n")
+	doc, err := Decode(data, "", testTextLimit)
+	if err != nil {
+		t.Fatalf("decode ANSI log: %v", err)
+	}
+	if doc.Value != string(data) {
+		t.Fatalf("decoded value = %q", doc.Value)
+	}
+	again, err := Encode(doc.Value, doc.Format, testTextLimit)
+	if err != nil || !bytes.Equal(again, data) {
+		t.Fatalf("unchanged save = %q, %v", again, err)
+	}
+	edited := strings.Replace(doc.Value, "changed", "ok", 1)
+	saved, err := Encode(edited, doc.Format, testTextLimit)
+	if err != nil || string(saved) != strings.Replace(string(data), "changed", "ok", 1) {
+		t.Fatalf("edited save = %q, %v", saved, err)
+	}
+	for _, name := range []string{"UTF-16LE", "GBK"} {
+		encoded, err := Encode(doc.Value, Format{Encoding: name, LineEnding: "\n"}, testTextLimit)
+		if err != nil {
+			t.Fatalf("%s encode: %v", name, err)
+		}
+		legacy, err := Decode(encoded, name, testTextLimit)
+		if err != nil || legacy.Value != doc.Value {
+			t.Fatalf("%s ANSI round trip = %q, %v", name, legacy.Value, err)
+		}
+	}
+	for _, control := range []string{"a\x07b", "a\x08b", "a\x00b"} {
+		if _, err := Decode([]byte(control), "UTF-8", testTextLimit); !errors.Is(err, ErrControlCharacter) {
+			t.Errorf("Decode(%q) err = %v, want ErrControlCharacter", control, err)
+		}
+		if _, err := Encode(control, Format{Encoding: "UTF-8"}, testTextLimit); !errors.Is(err, ErrControlCharacter) {
+			t.Errorf("Encode(%q) err = %v, want ErrControlCharacter", control, err)
+		}
+	}
+}
+
 func TestWindowsPasteKeepsOriginalLineEnding(t *testing.T) {
 	data, err := Encode("a\r\nb\r\n", Format{Encoding: "UTF-8", LineEnding: "\n"}, testTextLimit)
 	if err != nil || string(data) != "a\nb\n" {

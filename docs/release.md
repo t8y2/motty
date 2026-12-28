@@ -440,7 +440,7 @@ anything and refuses a release without a signature.
 What the app downloads is chosen by name, so these must stay as they are:
 
 - the stable asset names in `update.StableNamePackage` (`motty-darwin-<arch>.zip`,
-  `motty-linux-<arch>.tar.gz`, `motty_<arch>.deb`,
+  `motty-linux-<arch>.tar.gz`, `motty_<arch>.deb`, `motty-<rpm-arch>.rpm`,
   `motty-windows-<arch>-setup.exe`, `motty-windows-<arch>.zip`) match what
   `viva package` produces, after the mirror takes the version out;
 - each Linux architecture also carries `motty-<version>-linux-<arch>.PKGBUILD`
@@ -464,17 +464,19 @@ Only a user-owned installation replaces its own files (an app bundle in a writab
 the per-user Windows installer, a self-managed portable ZIP, a Linux `install.sh` prefix). On Windows, custom
 directories are recognised from the application's per-user uninstall registration
 and still require the uninstaller and write access. The helper passes that exact
-directory to the installer. A dpkg-registered `/usr/bin/motty` selects the signed
-DEB for the installed architecture. After checksum and release-signature checks,
-Motty quits and its unprivileged helper requests administrator authorization via
-`pkexec /usr/bin/motty install-deb`. The privileged entrypoint copies the user-owned
-package to a private root-owned directory and verifies the copy against the embedded
-release key before invoking `dpkg --install`. The helper starts Motty again as the
-original user, even after authorization is cancelled or installation fails. Failed
-attempts keep the downloaded package for a checked retry. This does not make dpkg
-transactional: a failure during package unpacking or maintainer scripts may require
-repair with the system package manager. Missing Polkit, unregistered system installs,
-Snap, Flatpak, and all-users Windows installations use the manual update path.
+directory to the installer. A dpkg- or rpm-registered `/usr/bin/motty` selects the
+signed DEB or RPM for the installed architecture. After checksum and
+release-signature checks, Motty quits and its unprivileged helper requests
+administrator authorization via `pkexec /usr/bin/motty install-deb` or
+`install-rpm`. The privileged entrypoint copies the user-owned package to a
+private root-owned directory and verifies the copy against the embedded release
+key before invoking `dpkg --install` or `rpm --upgrade`. The helper starts Motty
+again as the original user, even after authorization is cancelled or installation
+fails. Failed attempts keep the downloaded package for a checked retry. This does
+not make the package managers transactional: a failure during package unpacking
+or maintainer scripts may require repair with the system package manager. Missing
+Polkit, unregistered system installs, Snap, Flatpak, and all-users Windows
+installations use the manual update path.
 An unregistered writable Windows copy with a writable `motty-data` marker selects
 the signed portable ZIP. The updater extracts and checks its executable before
 the helper replaces `motty.exe` and the `conpty` runtime folder; the data folder,

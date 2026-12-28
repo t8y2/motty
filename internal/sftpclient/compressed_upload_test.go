@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -310,6 +311,182 @@ func TestCompressedMergeRejectsDestinationLinkAndRestoresPermissions(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(outside, "file")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("wrote through a destination link: %v", err)
+	}
+	checkArchiveCleanup(t, parent)
+}
+
+func TestCompressedUploadBundlePacksOneArchive(t *testing.T) {
+	worker, parent, run := archiveTestServer(t)
+	dest := filepath.Join(parent, "target")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	first := filepath.Join(src, "a ' $HOME.txt")
+	if err := os.WriteFile(first, []byte("alpha"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(src, "dir with space")
+	if err := os.MkdirAll(filepath.Join(folder, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "sub", "nested.txt"), []byte("nested"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/nested.txt", filepath.Join(folder, "link")); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(src, "b.txt")
+	if err := os.WriteFile(second, []byte("beta"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extracts := 0
+	tracked := func(ctx context.Context, cmd string, limit int) ([]byte, error) {
+		if strings.Contains(cmd, "&& tar ") {
+			extracts++
+		}
+		return run(ctx, cmd, limit)
+	}
+	sources := []string{first, folder, second}
+	id, ok := worker.QueueCompressedUploads(sources, dest, true, tracked)
+	if !ok {
+		t.Fatal("bundle not queued")
+	}
+	result := archiveResult(t, worker, id)
+	if result.Err != nil || result.Files != 3 || result.Bytes != 15 {
+		t.Fatalf("bundle upload: %+v", result)
+	}
+	if extracts != 1 {
+		t.Fatalf("extractions = %d, want one archive", extracts)
+	}
+	rows := worker.Transfers(nil)
+	if len(rows) != 1 || rows[0].ArchiveStage == 0 || rows[0].Archive == nil || !slices.Equal(rows[0].Archive.Sources, sources) {
+		t.Fatalf("transfer rows: %+v", rows)
+	}
+	for name, want := range map[string]string{
+		"a ' $HOME.txt":                 "alpha",
+		"b.txt":                         "beta",
+		"dir with space/sub/nested.txt": "nested",
+	} {
+		data, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || string(data) != want {
+			t.Fatalf("file %q = %q, %v", name, data, err)
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(dest, "dir with space", "link")); err != nil || target != "sub/nested.txt" {
+		t.Fatalf("link %q: %v", target, err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "b.txt")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode: %v, %v", info, err)
+	}
+	checkArchiveCleanup(t, parent)
+}
+
+func TestCompressedUploadBundleConflictPolicies(t *testing.T) {
+	worker, parent, run := archiveTestServer(t)
+	dest := filepath.Join(parent, "out")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "a.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	a := filepath.Join(src, "a.txt")
+	if err := os.WriteFile(a, []byte("new-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := filepath.Join(src, "b.txt")
+	if err := os.WriteFile(b, []byte("fresh"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := worker.QueueCompressedUploads([]string{a, b}, dest, false, run)
+	if !ok || !errors.Is(archiveResult(t, worker, id).Err, ErrDestinationExists) {
+		t.Fatal("missing conflict")
+	}
+	rows := worker.Transfers(nil)
+	if len(rows) != 1 || rows[0].ConflictPath != filepath.Join(dest, "a.txt") || rows[0].UploadConflict == nil ||
+		rows[0].UploadConflict.LocalSize != 11 || rows[0].UploadConflict.RemoteSize != 3 {
+		t.Fatalf("conflict attribution: %+v", rows)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "b.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("conflict published another selection first: %v", err)
+	}
+	if !worker.Retry(id, ExistingSkip) {
+		t.Fatal("conflict not retryable")
+	}
+	result := archiveResult(t, worker, id)
+	if result.Err != nil || result.Skipped.Files != 1 || result.Skipped.Bytes != 11 {
+		t.Fatalf("skip retry: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(data) != "old" {
+		t.Fatalf("skipped file changed: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "b.txt")); err != nil || string(data) != "fresh" {
+		t.Fatalf("fresh file missing: %q, %v", data, err)
+	}
+	// A reconnect keeps the agreed skip decision and the selected roots.
+	snapshot := worker.Transfers(nil)[0]
+	continued, ok := worker.ContinueCompressedUpload(snapshot, run)
+	if !ok {
+		t.Fatal("bundle not continued")
+	}
+	result = archiveResult(t, worker, continued)
+	if result.Err != nil || result.Skipped.Files != 2 {
+		t.Fatalf("continued bundle: %+v", result)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "a.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	id, ok = worker.QueueCompressedUploads([]string{a, b}, dest, false, run)
+	if !ok || !errors.Is(archiveResult(t, worker, id).Err, ErrDestinationExists) || !worker.Retry(id, ExistingReplace) {
+		t.Fatal("replace not offered")
+	}
+	if result := archiveResult(t, worker, id); result.Err != nil {
+		t.Fatalf("replace retry: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(data) != "new-content" {
+		t.Fatalf("replaced file: %q, %v", data, err)
+	}
+	checkArchiveCleanup(t, parent)
+}
+
+func TestCompressedUploadBundleKeepBoth(t *testing.T) {
+	worker, parent, run := archiveTestServer(t)
+	dest := filepath.Join(parent, "out")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "a.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	a := filepath.Join(src, "a.txt")
+	if err := os.WriteFile(a, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := filepath.Join(src, "b.txt")
+	if err := os.WriteFile(b, []byte("fresh"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := worker.QueueCompressedUploads([]string{a, b}, dest, false, run)
+	if !ok || !errors.Is(archiveResult(t, worker, id).Err, ErrDestinationExists) || !worker.Retry(id, ExistingKeepBoth) {
+		t.Fatal("keep both not offered")
+	}
+	if result := archiveResult(t, worker, id); result.Err != nil {
+		t.Fatalf("keep both retry: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(data) != "old" {
+		t.Fatalf("original changed: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "a (1).txt")); err != nil || string(data) != "new" {
+		t.Fatalf("numbered copy: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "b.txt")); err != nil || string(data) != "fresh" {
+		t.Fatalf("fresh file: %q, %v", data, err)
 	}
 	checkArchiveCleanup(t, parent)
 }

@@ -717,11 +717,28 @@ func TestHostSixelChoiceShowsExplicitOverrideAcrossGlobalChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	size := gfx.Size{Width: 1400, Height: 1600}
+	size := gfx.Size{Width: 1400, Height: 1500}
+	openAtSixel := func() *gfx.Canvas {
+		t.Helper()
+		state.openEditHostID(original.ID)
+		form := &state.editor.form
+		for {
+			canvas, _ := paintAt(state, size)
+			for _, hit := range canvas.Hits() {
+				if hit.Role == gfx.RoleRadio && hit.Label == state.messages.HostSixelDefault {
+					return canvas
+				}
+			}
+			before := form.offset
+			form.scrollBy(form.viewport.Height / 2)
+			if form.offset <= before {
+				t.Fatal("Sixel choices missing after scrolling through the host form")
+			}
+		}
+	}
 	for _, compatible := range []bool{false, true} {
 		state.setTerminalSixelCompatMode(compatible)
-		state.openEditHostID(original.ID)
-		canvas, _ := paintAt(state, size)
+		canvas := openAtSixel()
 		for _, label := range []string{state.messages.HostSixelDefault, state.messages.HostSixelOn, state.messages.HostSixelOff} {
 			found := false
 			for _, hit := range canvas.Hits() {
@@ -740,8 +757,7 @@ func TestHostSixelChoiceShowsExplicitOverrideAcrossGlobalChanges(t *testing.T) {
 		}
 		state.Click(hitDialogCancel)
 	}
-	state.openEditHostID(original.ID)
-	canvas, _ := paintAt(state, size)
+	canvas := openAtSixel()
 	for _, hit := range canvas.Hits() {
 		if hit.Role == gfx.RoleRadio && hit.Label == state.messages.HostSixelDefault {
 			clickInEventPass(t, state, size, hit.ID)

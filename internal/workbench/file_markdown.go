@@ -167,6 +167,9 @@ func (d *fileDocument) declareMarkdownContent(mode fileMarkdownMode) {
 	default:
 		d.ui.sourceBox = ui.Slot().FillWidth().FillHeight()
 	}
+	if d.ui.sourceBox.Valid() {
+		d.declareCodeMenu(d.ui.sourceBox)
+	}
 }
 
 // declareMarkdownModeSwitch declares the Markdown view choices in the footer.

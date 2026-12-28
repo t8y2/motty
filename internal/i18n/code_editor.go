@@ -3,6 +3,7 @@ package i18n
 // CodeEditorMessages is the text of the code editor of the file window: its
 // find and replace bar, the line jump and the status line.
 type CodeEditorMessages struct {
+	Undo, Redo, ToggleComment, Indent, Outdent                   string
 	FindLabel, FindPlaceholder, ReplaceLabel, ReplacePlaceholder string
 	FindPrevious, FindNext, FindClose                            string
 	FindMatchCase, FindWholeWord, FindRegexp, FindToggleReplace  string
@@ -28,6 +29,7 @@ type CodeEditorMessages struct {
 }
 
 var englishCodeEditor = CodeEditorMessages{
+	Undo: "Undo", Redo: "Redo", ToggleComment: "Toggle Line Comment", Indent: "Indent", Outdent: "Outdent",
 	FindLabel: "Find in file", FindPlaceholder: "Find", ReplaceLabel: "Replace with", ReplacePlaceholder: "Replace",
 	FindPrevious: "Previous match", FindNext: "Next match", FindClose: "Close find",
 	FindMatchCase: "Match case", FindWholeWord: "Whole word", FindRegexp: "Regular expression", FindToggleReplace: "Show replace",
@@ -46,6 +48,7 @@ var englishCodeEditor = CodeEditorMessages{
 }
 
 var chineseCodeEditor = CodeEditorMessages{
+	Undo: "撤销", Redo: "重做", ToggleComment: "注释 / 取消注释", Indent: "增加缩进", Outdent: "减少缩进",
 	FindLabel: "在文件中查找", FindPlaceholder: "查找", ReplaceLabel: "替换为", ReplacePlaceholder: "替换",
 	FindPrevious: "上一个匹配", FindNext: "下一个匹配", FindClose: "关闭查找",
 	FindMatchCase: "区分大小写", FindWholeWord: "全字匹配", FindRegexp: "正则表达式", FindToggleReplace: "显示替换",

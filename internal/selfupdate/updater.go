@@ -164,7 +164,7 @@ func (updater *Updater) Prepare(ctx context.Context, client *http.Client, releas
 	}
 
 	dir := filepath.Join(updater.Dir, release.Version)
-	if install.Kind != KindLinuxDeb {
+	if install.Kind != KindLinuxDeb && install.Kind != KindLinuxRPM {
 		updater.clean(release.Version)
 	}
 	archive, err := fetchPackage(ctx, client, release, dir, progress, phase)
@@ -221,7 +221,7 @@ func (updater *Updater) Prepare(ctx context.Context, client *http.Client, releas
 			return Staged{}, fmt.Errorf("selfupdate: the package does not hold %s", filepath.Base(install.Exe))
 		}
 		staged.Path = script
-	case KindLinuxDeb:
+	case KindLinuxDeb, KindLinuxRPM:
 		staged.Path = archive
 	}
 	return staged, nil

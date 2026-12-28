@@ -90,6 +90,9 @@ func TestSplitPaneTypingDoesNotWaitForStalledShellProbe(t *testing.T) {
 // probe's multi-second timeout.
 func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
 	state, left, right := twoLivePanes(t)
+	waitUntil(t, state, "both rz probes", func() bool {
+		return state.sessions[0].shellRZ != sshconn.RZNotProbed && state.sessions[1].shellRZ != sshconn.RZNotProbed
+	})
 	session := &state.sessions[1]
 	tr := session.term
 	tr.integrated = true

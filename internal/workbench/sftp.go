@@ -419,8 +419,7 @@ func (state *State) openSFTP(session *Session) {
 			// The view keeps the file connection it settled on, which is one of its
 			// own when the host refused files on the session's transport.
 			session.files.resetSharedFiles()
-			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
-			session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
+			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer, state.notifyFor(session))
 			if session.files.path != "" {
 				state.refreshSFTPDirectory(session.files, session.files.path)
 			}
@@ -481,8 +480,7 @@ func (state *State) openSFTP(session *Session) {
 		} else {
 			if session.files.worker == nil {
 				session.files.resetSharedFiles()
-				session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
-				session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
+				session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer, state.notifyFor(session))
 				session.files.adoptSFTPFilenameEncoding(session.host.Encoding)
 				state.configureSFTPWorker(session.files)
 				state.rebindSharedFiles(session.files)
@@ -522,8 +520,7 @@ func (state *State) openSFTP(session *Session) {
 	if view.ownConnection() {
 		connection = view.dedicated.conn
 	}
-	view.attachFilesTransport(connection, session.host.Transfer)
-	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
+	view.attachFilesTransport(connection, session.host.Transfer, state.notifyFor(session))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
 	session.files = view
@@ -883,6 +880,13 @@ func (state *State) clickSFTP(id gfx.ID) {
 	}
 	if view.dialog != sftpDialogNone {
 		state.clickSFTPDialog(view, id)
+		return
+	}
+	// The favorite editor the panel's star opened shares the window's hit
+	// identities, so the panel routes its buttons to the editor (issue #4302:
+	// without this branch the detached panel window's buttons did nothing).
+	if view.bookmark.open {
+		sftpPlaceBrowser{owner: state, session: session, view: view}.clickBookmarkEditor(id)
 		return
 	}
 	if view.bookmarksOpen {
@@ -2434,11 +2438,43 @@ func (state *State) pickNativeUpload(view *sftpView, recursive bool, run sftpcli
 	}
 	var firstError string
 	var batch []uint64
-	for _, localPath := range localPaths {
-		if id := state.queueUploadPath(view, localPath, recursive, view.path, run); id == 0 && firstError == "" {
-			firstError = view.errorText
-		} else if id != 0 {
-			batch = append(batch, id)
+	if run != nil && len(localPaths) > 1 {
+		var bundle, singles []string
+		anyDir := recursive
+		for _, localPath := range localPaths {
+			info, statErr := os.Lstat(localPath)
+			if statErr != nil || info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+				singles = append(singles, localPath)
+				continue
+			}
+			bundle = append(bundle, localPath)
+			if info.IsDir() {
+				anyDir = true
+			}
+		}
+		if len(bundle) > 1 {
+			if id := state.queueCompressedUploadBundle(view, bundle, anyDir, view.path, run); id != 0 {
+				batch = append(batch, id)
+			} else if firstError == "" {
+				firstError = view.errorText
+			}
+		} else {
+			singles = append(singles, bundle...)
+		}
+		for _, localPath := range singles {
+			if id := state.queueUploadPath(view, localPath, recursive, view.path, run); id == 0 && firstError == "" {
+				firstError = view.errorText
+			} else if id != 0 {
+				batch = append(batch, id)
+			}
+		}
+	} else {
+		for _, localPath := range localPaths {
+			if id := state.queueUploadPath(view, localPath, recursive, view.path, run); id == 0 && firstError == "" {
+				firstError = view.errorText
+			} else if id != 0 {
+				batch = append(batch, id)
+			}
 		}
 	}
 	view.recordUploadBatch(batch)
@@ -3906,6 +3942,9 @@ func (state *State) pumpSFTP(session *Session) {
 				}
 			}
 			if result.FollowUp {
+				if result.Err != nil {
+					continue // the listing on show stands, with its links unresolved
+				}
 				if result.ListID != 0 {
 					shown := result.ListID == view.acceptedListID && result.Path == view.path && !view.busy
 					preparing := result.ListID == view.preparingID && result.Path == view.preparingPath
