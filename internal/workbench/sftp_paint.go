@@ -213,8 +213,6 @@ func (state *State) declareSFTPPanel(session *Session) {
 	addHeader(hitSFTPFollowToggle, iconFollowFolder, messages.Tools.FilesFollow, false, followStyle)
 	if !local || view.localOnly {
 		addHeader(hitSFTPLocateFromTerminal, iconLocateFromTerminal, messages.Tools.FilesLocateFromTerminal, !state.canLocateSFTPFromTerminal(view))
-	}
-	if !local && !view.localOnly {
 		addHeader(hitSFTPLocateTerminal, iconTerminal, messages.Tools.FilesLocateTerminal, !state.canLocateSFTPTerminal(view))
 	}
 	headerTools = state.orderToolbarTools(toolbarSFTP, headerTools, false)
