@@ -3896,6 +3896,9 @@ func (state *State) shortcutBound(event gfx.KeyEvent) bool {
 	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
 		return false
 	}
+	if action == shortcutDisconnect && state.modal == modalNone && state.disconnectShortcutSession(event.Target) == nil {
+		return false
+	}
 	return action != shortcutNone && (state.shortcutStaysInTerminal(action) || !state.terminalTakesShortcuts(event.Target))
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 type shortcutAction uint8
@@ -59,6 +60,7 @@ const (
 	shortcutPaneResizeRight
 	shortcutPaneResizeUp
 	shortcutPaneResizeDown
+	shortcutDisconnect
 	shortcutActionCount
 )
 
@@ -430,6 +432,8 @@ func (action shortcutAction) String() string {
 		return "local_terminal"
 	case shortcutCloseTab:
 		return "close_tab"
+	case shortcutDisconnect:
+		return "disconnect"
 	case shortcutNextTab:
 		return "next_tab"
 	case shortcutPreviousTab:
@@ -635,6 +639,62 @@ func (state *State) canToggleWordWrap(target gfx.ID) bool {
 	return session != nil && !session.term.programOwnsGrid()
 }
 
+// disconnectShortcutSession returns the live session in the active workspace
+// that the disconnect shortcut targets, yielding outside the session page,
+// while popup menus are open, in text inputs, on captured remote desktops, or
+// when the target is not a live session in the active workspace.
+func (state *State) disconnectShortcutSession(target gfx.ID) *Session {
+	if !state.terminalPage() || state.popupMenuOpen() {
+		return nil
+	}
+	rawTarget := target
+	if _, local, embedded := state.decodePaneHit(target); embedded {
+		target = local
+	}
+	if state.shortcutTextInput(rawTarget) || state.shortcutTextInput(target) {
+		return nil
+	}
+	workspaceID := state.deck.ActiveWorkspace()
+	session := state.terminalSession(target)
+	if session == nil {
+		session = state.terminalPageSession(target)
+	}
+	if session == nil {
+		switch {
+		case target.IsZero(), target == hitTabList.At(int(workspaceID)):
+			session, _ = state.sessionByIDPointer(state.activeSessionID)
+		case target.Scope() == hitWorkspaceFocusTab:
+			if pane, ok := state.deck.Pane(workspaceID, layoutcore.PaneID(item(target))); ok {
+				session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
+			}
+		default:
+			if pane, ok := state.workspacePaneTabByHit(target); ok {
+				session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
+			}
+		}
+	}
+	if !state.canDisconnect(session) {
+		return nil
+	}
+	if session.desk != nil && !session.desk.ended && !session.desk.readOnly && !session.desk.released {
+		return nil
+	}
+	ownerWorkspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok || ownerWorkspace != workspaceID {
+		return nil
+	}
+	return session
+}
+
+func (state *State) disconnectShortcut(target gfx.ID) gfx.EventResult {
+	session := state.disconnectShortcutSession(target)
+	if session == nil {
+		return gfx.EventResult{}
+	}
+	state.askSessionLink(session, true)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
@@ -689,6 +749,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// A program that owns the grid gets the whole chord, including repeats
 	// and releases, just as the terminal menu disables wrapping for it.
 	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
+		return gfx.EventResult{}
+	}
+	if action == shortcutDisconnect && state.modal == modalNone && state.disconnectShortcutSession(event.Target) == nil {
+		if _, view := state.focusedDesktop(event.Target); view != nil && (isEscapeChord(event) || !view.released) {
+			return state.desktopShortcut(view, event)
+		}
 		return gfx.EventResult{}
 	}
 	if event.Release {
@@ -840,6 +906,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	}
 	if action == shortcutDuplicateTerminal {
 		return state.duplicateTerminal(event.Target)
+	}
+	if action == shortcutDisconnect {
+		return state.disconnectShortcut(event.Target)
 	}
 	return state.executeShortcut(action)
 }
@@ -1159,6 +1228,8 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		result.Focus = state.activeTerminalFocusHit()
 	case shortcutCloseTab:
 		state.closeActivePaneOrTab()
+	case shortcutDisconnect:
+		return state.disconnectShortcut(gfx.ID{})
 	case shortcutNextTab:
 		if state.cycleWindowTabs(1) {
 			result.Focus = state.activeTopTabFocusHit()
