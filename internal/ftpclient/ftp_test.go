@@ -723,6 +723,39 @@ func TestClientRequiredRefusesAdvertisedTLSThatIsRefused(t *testing.T) {
 	}
 }
 
+func TestRejectMultilineFileStatusReplies(t *testing.T) {
+	for _, reply := range []string{"213-\r\n213 42", "213-ok\r\n213 42", "213-12\r\n213 42", "213-20240203040506\r\n213 20250101120000", "213-213 12\r\n213 42"} {
+		t.Run(reply, func(t *testing.T) {
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "NOOP":
+					say("200 ok")
+				case "SIZE", "MDTM":
+					say(reply)
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			if size, err := client.sizeLocked("/file.bin"); err == nil {
+				t.Errorf("size = %d, want an error", size)
+			}
+			if stamp, err := client.modTimeLocked("/file.bin"); err == nil {
+				t.Errorf("time = %v, want an error", stamp)
+			}
+			if code, _, err := client.commandLocked("NOOP"); err != nil || code != 200 {
+				t.Fatalf("next reply = %d, %v", code, err)
+			}
+		})
+	}
+}
+
 func TestStatMLST(t *testing.T) {
 	s := newFakeServer(t)
 	c := s.dial(t, Config{TLS: TLSOff})

@@ -193,7 +193,7 @@ func (client *Client) login(ctx context.Context) error {
 			return err
 		}
 	}
-	if greet, banner, err := client.replyLocked(); err != nil {
+	if greet, banner, err := client.replyLocked(""); err != nil {
 		return err
 	} else if greet/100 != 2 {
 		return fmt.Errorf("ftp: %s", banner)
@@ -376,7 +376,8 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 	if _, err := client.conn.Write([]byte(line + "\r\n")); err != nil {
 		return 0, "", err
 	}
-	code, text, err := client.replyLocked()
+	verb, _, _ := strings.Cut(line, " ")
+	code, text, err := client.replyLocked(verb)
 	if client.closed.Load() {
 		return code, text, err
 	}
@@ -387,7 +388,7 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 }
 
 // replyLocked reads one reply, which a server may spread over several lines.
-func (client *Client) replyLocked() (int, string, error) {
+func (client *Client) replyLocked(verb string) (int, string, error) {
 	if err := client.ctx.Err(); err != nil {
 		return 0, "", err
 	}
@@ -420,6 +421,12 @@ func (client *Client) replyLocked() (int, string, error) {
 			return code, strings.Join(lines, "\n"), errors.New("ftp: reply too long")
 		}
 		if strings.HasPrefix(line, fmt.Sprintf("%d ", code)) {
+			// RFC 3659 requires single-line SIZE and MDTM results. Drain the
+			// entire reply before rejecting it to keep the next command aligned.
+			if code == 213 && (verb == "SIZE" || verb == "MDTM") {
+				return code, "", fmt.Errorf("ftp: unexpected multiline %s reply", verb)
+			}
+
 			return code, strings.Join(lines, "\n"), nil
 		}
 		lines = append(lines, strings.TrimSpace(strings.TrimPrefix(line, fmt.Sprintf("%d-", code))))
@@ -705,6 +712,15 @@ func (client *Client) Stat(name string) (Entry, error) {
 	return Entry{}, sizeErr
 }
 
+// RFC 3659 file status replies begin with a three-digit code and a space.
+func fileStatusValue(text string) string {
+	value, ok := strings.CutPrefix(text, "213 ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
 func (client *Client) sizeLocked(name string) (int64, error) {
 	code, text, err := client.commandLocked("SIZE " + name)
 	if err != nil {
@@ -713,7 +729,7 @@ func (client *Client) sizeLocked(name string) (int64, error) {
 	if code != 213 {
 		return 0, &ftpError{code: code, text: text}
 	}
-	return strconv.ParseInt(strings.TrimSpace(text[3:]), 10, 64)
+	return strconv.ParseInt(fileStatusValue(text), 10, 64)
 }
 
 // modTimeLocked is MDTM's timestamp, which the RFC defines as UTC.
@@ -722,7 +738,7 @@ func (client *Client) modTimeLocked(name string) (time.Time, error) {
 	if err != nil || code != 213 {
 		return time.Time{}, ErrNoTime
 	}
-	stamp := strings.TrimSpace(text[3:])
+	stamp := fileStatusValue(text)
 	if len(stamp) < 14 {
 		return time.Time{}, ErrNoTime
 	}
@@ -1151,7 +1167,7 @@ func (client *Client) replyLockedAfterTransfer() (int, string, error) {
 		return 0, "", net.ErrClosed
 	}
 	_ = client.conn.SetDeadline(time.Now().Add(client.timeout))
-	return client.replyLocked()
+	return client.replyLocked("")
 }
 
 // ftpError is a server reply that refused a command.
