@@ -2020,6 +2020,8 @@ var traditionalAIPanel = AIPanelMessages{
 
 	NewConversation:       "新對話",
 	HistoryTitle:          "歷史對話",
+	HistorySearch:         "搜尋標題或訊息",
+	FindConversation:      "在對話中尋找",
 	HistoryEmpty:          "還沒有儲存的對話。",
 	HistoryOpen:           "開啟對話",
 	HistoryDelete:         "刪除對話",

@@ -968,6 +968,8 @@ var russianMessages = Messages{
 		Close:                       "Закрыть помощника",
 		NewConversation:             "Новый диалог",
 		HistoryTitle:                "История диалогов",
+		HistorySearch:               "Поиск по названию или сообщениям",
+		FindConversation:            "Найти в диалоге",
 		HistoryEmpty:                "Сохранённых диалогов пока нет.",
 		HistoryOpen:                 "Открыть диалог",
 		HistoryDelete:               "Удалить диалог",

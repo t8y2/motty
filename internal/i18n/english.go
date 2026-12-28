@@ -2020,6 +2020,8 @@ var englishAIPanel = AIPanelMessages{
 
 	NewConversation:       "New conversation",
 	HistoryTitle:          "History",
+	HistorySearch:         "Search titles or messages",
+	FindConversation:      "Find in conversation",
 	HistoryEmpty:          "No saved conversations yet.",
 	HistoryOpen:           "Open conversation",
 	HistoryDelete:         "Delete conversation",
