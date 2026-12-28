@@ -11,7 +11,6 @@ import (
 // pointer on one shows what it means in the interface language.
 func TestFileFindBarOptionsShowTooltips(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	state.options.Invalidate = func() {}
 	doc := &fileDocument{
 		owner: state, cacheKey: "file-find-tooltip", location: "/tmp/sample.txt", name: "sample.txt",
 		source: state.messages.FileWindow.Local, local: true, ready: true, previewMB: 10,

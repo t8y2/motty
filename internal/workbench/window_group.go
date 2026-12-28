@@ -30,6 +30,9 @@ type Group struct {
 	// system clipboard cannot name a server path, so the process keeps them.
 	remoteClip    sftpClipboard
 	clipboardHold desktopClipboardHold
+	// desktopPromise is the remote desktop file promise on the system
+	// clipboard, shared so another window's desktop can paste it.
+	desktopPromise desktopPromisedClipboard
 	// primaryOwner is the terminal that last claimed the process-wide selection.
 	primaryOwner terminalPrimaryOwner
 	// reportProgress is what the desktop is told about the work the windows are
@@ -44,6 +47,13 @@ type Group struct {
 	// autoStartForwardsClaimed is set by the first window that loads the saved
 	// forwards, so later windows do not start the same listeners again.
 	autoStartForwardsClaimed bool
+	// forwardShares are the active port forwards of this process, keyed by the
+	// saved forward's ID. They belong to the group because a listener or remote
+	// bind can only exist once, whichever window holds the tab.
+	forwardShares map[uint32]*forwardShare
+	// updateRun is the process's background update download and install. Its
+	// directory and installation are shared, so every window works with one run.
+	updateRun *updateRun
 }
 
 // NewGroup returns an empty group.
@@ -70,6 +80,40 @@ func (group *Group) empty() bool {
 	group.mu.Lock()
 	defer group.mu.Unlock()
 	return len(group.members) == 0
+}
+
+// sharedUpdateRun is the one background update run of the process.
+func (group *Group) sharedUpdateRun() *updateRun {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if group.updateRun == nil {
+		group.updateRun = &updateRun{}
+	}
+	return group.updateRun
+}
+
+// updateWindows lists the windows still able to show the shared update state.
+func (group *Group) updateWindows() []*State {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	windows := make([]*State, 0, len(group.members))
+	for _, member := range group.members {
+		if member != nil && !member.closed && !member.callbacksClosed.Load() {
+			windows = append(windows, member)
+		}
+	}
+	return windows
+}
+
+// hasOtherUpdateWindow reports whether another open window would carry on this
+// window's background update work when it closes.
+func (group *Group) hasOtherUpdateWindow(state *State) bool {
+	for _, member := range group.updateWindows() {
+		if member != state {
+			return true
+		}
+	}
+	return false
 }
 
 // remoteClipboard returns the server files the user copied last.
@@ -146,7 +190,7 @@ func (group *Group) settingsChanged(origin *State) {
 	copy(members, group.members)
 	group.mu.Unlock()
 	for _, member := range members {
-		if member == origin || member.closed || member.config == nil || member.callbacksClosed.Load() {
+		if member == origin || member.closed || !member.hasStore() || member.callbacksClosed.Load() {
 			continue
 		}
 		if err := member.reloadSettings(); err != nil {
@@ -205,7 +249,7 @@ func (state *State) liveSessionCount() int {
 		case workspacePaneSettled:
 			// The shell ended, but a file panel may still be transferring over
 			// the same connection; a restart ends that work too.
-			if session.keptAfterShell {
+			if session.keptAfterShell || state.connectionInUse(session) {
 				count++
 			}
 		}
@@ -230,6 +274,7 @@ func (group *Group) join(state *State) {
 	if job != nil {
 		job.subscribe(state.options.Invalidate)
 	}
+	state.syncSharedForwards()
 }
 
 func (group *Group) leave(state *State) {
@@ -242,7 +287,29 @@ func (group *Group) leave(state *State) {
 			break
 		}
 	}
+	removedShare := false
+	for id, share := range group.forwardShares {
+		if share != nil && share.owner == state {
+			delete(group.forwardShares, id)
+			removedShare = true
+		}
+	}
+	var members []*State
+	if removedShare {
+		members = append(members, group.members...)
+	}
 	group.mu.Unlock()
+	if removedShare {
+		for _, member := range members {
+			if member == nil || member == state || member.closed || member.callbacksClosed.Load() {
+				continue
+			}
+			member.syncSharedForwards()
+			if member.options.Invalidate != nil {
+				member.options.Invalidate()
+			}
+		}
+	}
 	if left {
 		// The work the window was doing left with it: the icon stands for the
 		// windows that remain.
@@ -396,9 +463,15 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 	if !ok {
 		return nil, false
 	}
-	// A transfer in progress owns that terminal's stream and cannot follow the tab.
 	for _, pane := range dto.Panes {
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+		// The HTTP caller is still waiting for a handle in this window.
+		// Moving the tab would renumber the session before delivery.
+		if ok && session.mcpDuplicate != nil {
+			state.status = state.messages.Tools.TabMoveOpening
+			return nil, false
+		}
+		// A transfer in progress owns the stream and cannot follow the tab.
 		if ok && session.transferBusy() {
 			state.status = state.messages.Tools.TabMoveBusy
 			return nil, false

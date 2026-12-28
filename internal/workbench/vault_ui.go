@@ -92,6 +92,8 @@ func hostSecretName(catalogID, part string) string { return "host:" + catalogID 
 func quickConnectCredentialName(protocol hostProtocol, address string) string {
 	kind := "ssh"
 	switch protocol {
+	case protocolFTP:
+		kind = "ftp"
 	case protocolTelnet:
 		kind = "telnet"
 	case protocolVNC:
@@ -315,6 +317,12 @@ func (state *State) autofill(session *Session) autofillResult {
 		return autofillNone
 	}
 	name, kind := state.promptSecret(session, totpName)
+	if session.phase == sshconn.PhasePasswordPrompt && session.role == sshconn.EndpointTarget && session.redialPassword.id != "" {
+		if !state.resumeSSHPassword(session, totpName) || kind != secretPassword {
+			return autofillNone
+		}
+		name = credentialSecretName(state.passwordCredential)
+	}
 	var value string
 	_, redirected := rdpRedirectAccount(session.host, session.endpoint)
 	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" && !redirected {
@@ -356,6 +364,9 @@ func (state *State) autofill(session *Session) autofillResult {
 		}
 		if isCombinedOTPQuestion(session.questions) {
 			session.recordOTPSent()
+		}
+		if state.passwordCredential != "" {
+			state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
 		}
 		// Refusal of a combined answer does not tell us which factor failed.
 		if totpName != "" {

@@ -427,14 +427,21 @@ func (d *decoder) copyPicture(idx int32, pts int64) (*codec.Frame, error) {
 	defer sys.CuvidUnmapVideoFrame(d.dec, devPtr)
 
 	codedW, codedH := int(d.format.CodedWidth), int(d.format.CodedHeight)
-	area := d.format.DisplayArea
-	left, top := int(area.Left), int(area.Top)
-	width, height := int(area.Right)-left, int(area.Bottom)-top
-	if left < 0 || top < 0 || width <= 0 || height <= 0 || left+width > codedW || top+height > codedH {
-		left, top, width, height = 0, 0, codedW, codedH
+	var left, top, width, height int
+	if d.cfg.CodedFrame {
+		// AVC444 reads chroma from the coded padding, so keep the whole
+		// decoded picture instead of the display area.
+		width, height = codedW, codedH
+	} else {
+		area := d.format.DisplayArea
+		left, top = int(area.Left), int(area.Top)
+		width, height = int(area.Right)-left, int(area.Bottom)-top
+		if left < 0 || top < 0 || width <= 0 || height <= 0 || left+width > codedW || top+height > codedH {
+			left, top, width, height = 0, 0, codedW, codedH
+		}
+		left &^= 1
+		top &^= 1
 	}
-	left &^= 1
-	top &^= 1
 
 	rows0, rowBytes0 := codec.NV12.PlaneLayout(0, width, height)
 	rows1, rowBytes1 := codec.NV12.PlaneLayout(1, width, height)

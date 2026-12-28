@@ -84,6 +84,9 @@ func (state *State) aiRunStatusText() (status, usage string) {
 	if active && phase != aiRunStopping && state.aiAwaitingPasswordInput() {
 		label = messages.RunAwaitingPassword
 	}
+	if q := ai.routes.pending; q != nil && q.kind == "fail" && q.run == ai.run && phase != aiRunStopping {
+		label = messages.StatusFailed
+	}
 	durationFormat := messages.RunTotalTimeFmt
 	if active {
 		durationFormat = messages.RunElapsedFmt

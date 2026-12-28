@@ -5,8 +5,8 @@ package i18n
 type AboutMessages struct {
 	Title string // the settings category, and the page's title
 
-	// NewVersion tags the category in the settings list while a newer version
-	// is out and the user has not asked to skip it.
+	// NewVersion tags the Updates category in the settings list while a newer
+	// version is out and the user has not asked to skip it.
 	NewVersion string
 
 	Tagline string
@@ -19,10 +19,6 @@ type AboutMessages struct {
 	Build            string
 	BuildUnavailable string
 	Runtime          string
-
-	// The update controls sit beside those facts, because they act on the copy
-	// the facts describe.
-	UpdateTitle string
 
 	// Copying those facts for a bug report.
 	CopyRow      string

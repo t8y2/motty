@@ -163,7 +163,8 @@ func loadPseudoConsole(path string) (pseudoConsole, error) {
 
 // createPseudoConsole uses the bundled ConPTY and falls back to the inbox one
 // if the DLL cannot create a console, so a broken install still opens a
-// terminal (without the modern forwarding).
+// terminal (without the modern forwarding). When the system exports no inbox
+// ConPTY either, the Windows version itself is too old for a local terminal.
 func createPseudoConsole(size windows.Coord, in, out windows.Handle) (windows.Handle, pseudoConsole, error) {
 	var console windows.Handle
 	var bundledErr error
@@ -177,9 +178,9 @@ func createPseudoConsole(size windows.Coord, in, out windows.Handle) (windows.Ha
 	system, err := systemPseudoConsole()
 	if err != nil {
 		if bundledErr != nil {
-			return 0, pseudoConsole{}, errors.Join(bundledErr, err)
+			return 0, pseudoConsole{}, errors.Join(ErrPseudoConsoleUnsupported, bundledErr, err)
 		}
-		return 0, pseudoConsole{}, err
+		return 0, pseudoConsole{}, errors.Join(ErrPseudoConsoleUnsupported, err)
 	}
 	if err := system.create(size, in, out, 0, &console); err != nil {
 		if bundledErr != nil {

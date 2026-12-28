@@ -8,14 +8,18 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
+	"motty/internal/workbench/icons"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
-func (state *State) isRemoteChinese() bool {
-	return state.language == i18n.Chinese || state.language == i18n.TraditionalChinese
+func (state *State) remoteText(en, zh, ru string) string {
+	if state.language == i18n.TraditionalChinese {
+		return zh
+	}
+	return state.noteText(en, zh, ru)
 }
 
 // remoteVisualColors holds the semantic accent & surface tokens used to render
@@ -744,10 +748,7 @@ func (state *State) paintRemoteSingleCell(
 						cursorX += pw + 8
 					}
 				} else {
-					hostLbl := "Host"
-					if state.isRemoteChinese() {
-						hostLbl = "宿主机"
-					}
+					hostLbl := state.remoteText("Host", "宿主机", "Хост")
 					pw := paintRemotePill(canvas, cursorX, cell.Y+(cell.Height-20)/2, 20, hostLbl,
 						gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: rp.muted},
 						rp.card, gfx.Color{}, gfx.Color{}, false, 72)
@@ -889,16 +890,56 @@ func paintRemoteCellText(canvas *gfx.Canvas, cell gfx.Rect, value string, style 
 	}
 }
 
+// Keep the full action and warning in the confirmation panel. The two-column
+// chooser has room for only a short title beside the risk badge.
+func (state *State) pruneCardText(opt pruneOptionCard) (string, string) {
+	m := &state.messages.Tools
+	switch opt.target {
+	case remotetools.PruneDanglingImages:
+		return m.RemoteCardDangling, m.RemoteCardDanglingHint
+	case remotetools.PruneStoppedContainers:
+		return m.RemoteCardStopped, m.RemoteCardStoppedHint
+	case remotetools.PruneUnusedNetworks:
+		return m.RemoteCardNetworks, m.RemoteCardNetworksHint
+	case remotetools.PruneBuildCache:
+		return m.RemoteBuildCache, m.RemoteCardCacheHint
+	case remotetools.PruneUnusedImages:
+		return m.RemoteCardImages, m.RemoteCardImagesHint
+	case remotetools.PruneUnusedVolumes:
+		return m.RemoteCardVolumes, m.RemoteCardVolumesHint
+	}
+	return opt.label, opt.desc
+}
+
+// Localize only known categories. Keep unknown engine output verbatim.
+func (state *State) diskUsageLabel(label string) string {
+	m := &state.messages.Tools
+	switch label {
+	case "Images":
+		return m.RemoteTabImages
+	case "Containers":
+		return m.RemoteTabContainers
+	case "Local Volumes":
+		return m.RemoteLocalVolumes
+	case "Build Cache":
+		return m.RemoteBuildCache
+	}
+	return label
+}
+
 func (state *State) remoteStatusLabel(rawState, fallback string) string {
 	m := state.messages.Tools
+	if state.language == i18n.Russian {
+		// Filter names are plural; a badge describes a single container.
+		if label := remoteContainerStateText(rawState, m); label != rawState {
+			return label
+		}
+	}
 	switch rawState {
 	case "running":
 		return m.RemoteFilterRunning
 	case "paused":
-		if state.isRemoteChinese() {
-			return "已暂停"
-		}
-		return "Paused"
+		return state.remoteText("Paused", "已暂停", "Приостановлен")
 	case "exited", "dead", "created":
 		return m.RemoteFilterStopped
 	}
@@ -912,21 +953,19 @@ func (state *State) remoteStatusLabel(rawState, fallback string) string {
 // 1:1 Prototype Titlebar, Primary Tab Bar, Secondary Filter Bar & Footer Bar
 // =============================================================================
 
-func (w *remoteToolsWindow) declarePrototypeTitlebar() {
-	rp := w.ui.remoteColors()
-	leading, trailing := ui.TitlebarInsets()
-
-	iconGlyph := lucideIcons[iconDocker]
-	iconColor := rp.blue
-	badgeText := ""
-	badgeBg, badgeFg := rp.card, rp.muted
+func (w *remoteToolsWindow) remoteTitlebarMeta(rp remoteVisualColors) (iconGlyph gfx.Icon, iconColor gfx.Color, badgeText string, badgeBg, badgeFg gfx.Color) {
+	iconGlyph = lucideIcons[iconDocker]
+	iconColor = rp.blue
+	badgeBg, badgeFg = rp.card, rp.muted
 	if w.mode == remoteModeProcesses {
 		iconGlyph = lucideIcons[iconProcess]
 		iconColor = rp.green
 		if sys := commandSystem(&w.session).String(); sys != "" {
 			badgeText = strings.ToUpper(sys[:1]) + sys[1:]
 		}
-	} else if w.ui.remote.runtimeKnown {
+		return
+	}
+	if w.ui.remote.runtimeKnown {
 		switch w.ui.remote.runtime {
 		case remotetools.RuntimePodman:
 			iconGlyph = lucideIcons[iconPodman]
@@ -948,23 +987,76 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar() {
 			badgeBg, badgeFg = rp.blueSoft, rp.blue
 		}
 	}
+	return
+}
 
-	ui.Row().Height(standaloneTitlebarHeight).Shrink(0).Background(rp.shell).
-		PadSides(0, trailing+12, 0, leading+14).
-		Items(ui.Center).Gap(8).MovesWindow().Children(func() {
-		ui.Icon(iconGlyph).Size(16, 16).Color(iconColor).Shrink(0)
-		ui.Text(w.windowTitle()).FontSize(13).Weight(gfx.WeightSemibold).Color(rp.text).Shrink(0)
-		sub := "· " + w.session.Title
-		if w.session.Address != "" && w.session.Address != w.session.Title {
-			sub += " · " + w.session.Address
-		}
-		ui.Text(sub).FontSize(12).Color(rp.muted).Ellipsis().Shrink(1)
-		if badgeText != "" {
-			ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
-				ui.Text(badgeText).FontSize(11).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
+func (w *remoteToolsWindow) declarePrototypeTitlebar() {
+	rp := w.ui.remoteColors()
+	pal := w.ui.pal
+	leading, trailing := ui.TitlebarInsets()
+	iconGlyph, iconColor, badgeText, badgeBg, badgeFg := w.remoteTitlebarMeta(rp)
+	canDock := w.owner != nil && !w.owner.terminalOnly
+
+	hoveredChip := canDock && ui.Canvas().Hovered() == hitRemoteToolsDetachedChip
+	chipBg := gfx.Color{}
+	if hoveredChip {
+		chipBg = pal.tabHover
+	}
+
+	ui.Row().Height(standaloneTitlebarHeight-1).Shrink(0).Background(rp.shell).
+		PadSides(0, trailing+8, 0, leading+10).
+		Items(ui.Center).Gap(8).Children(func() {
+		chip := ui.Row().Height(24).Shrink(0).PadSides(0, 8, 0, 6).Gap(6).
+			Items(ui.Center).Radius(radius.item).Background(chipBg)
+		if canDock {
+			chip.HitWith(hitRemoteToolsDetachedChip, w.windowTitle(), gfx.HitOptions{
+				Role:      gfx.RoleButton,
+				SkipFocus: true,
+				Hint:      w.ui.messages.ModuleWindows.DragChipHint,
 			})
+		} else {
+			chip.MovesWindow()
 		}
-		ui.Spacer()
+		chip.Children(func() {
+			ui.Icon(iconGlyph).Size(15, 15).Color(iconColor).Shrink(0)
+			ui.Text(w.windowTitle()).FontSize(13).Weight(gfx.WeightSemibold).Color(rp.text).Shrink(0)
+		})
+		ui.Row().Grow(1).Shrink(1).MinWidth(0).FillHeight().Items(ui.Center).Gap(8).MovesWindow().Children(func() {
+			if sub := w.subtitle(); sub != "" {
+				ui.Text("· " + sub).FontSize(12).Color(rp.muted).Ellipsis().Shrink(1)
+			}
+			if badgeText != "" {
+				ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
+					ui.Text(badgeText).FontSize(11).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
+				})
+			}
+			ui.Spacer()
+		})
+		// The pin is offered regardless of canDock: it does not depend on docking,
+		// and this titlebar only renders in the standalone window. Its state is
+		// read from the window itself, so a host that cannot keep the level, such
+		// as the headless host, leaves the button showing the granted (unpinned)
+		// state instead of the requested one.
+		pinIcon, pinHint := icons.Pin, w.ui.messages.ModuleWindows.Pin
+		if pinnedContentWindow(w.window) {
+			pinIcon, pinHint = icons.PinOff, w.ui.messages.ModuleWindows.Unpin
+		}
+		pin := ui.Button(pinHint).Icon(pinIcon).IconOnly().Ghost().
+			Size(24, 24).Shrink(0).Hit(hitRemoteToolsTitlebarPin, pinHint).
+			Tooltip(pinHint)
+		if pin.Clicked() {
+			ui.After(func() { toggleContentWindowPinned(w.window) })
+		}
+		if canDock {
+			dockHint := w.ui.messages.ModuleWindows.DockBack
+			btn := ui.Button(dockHint).Icon(icons.PanelsTopLeft).IconOnly().Ghost().
+				Size(24, 24).Shrink(0).Hit(hitRemoteToolsTitlebarDock, dockHint).
+				Tooltip(dockHint)
+			if btn.Clicked() {
+				owner := w.owner
+				ui.After(func() { owner.dockRemoteToolToPanel(w, nil) })
+			}
+		}
 	})
 	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 }
@@ -1029,16 +1121,16 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 	m := w.ui.messages.Tools
 	tab := view.tab
 	dangling := w.ui.remoteCachedDanglingCount()
-	inlineWidth := float32(760)
-	if w.mode == remoteModeProcesses {
-		inlineWidth = 540
-	}
-	inline := w.ui.viewport.Width >= inlineWidth
-
-	declareControls := func() {
-		ui.Row().Height(34).Grow(1).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
-			ui.Spacer()
-			// Global controls right side (1:1 prototype): Context, Disk & Prune, Refresh, Auto-refresh, Sudo.
+	// Wrap the two groups by their measured widths, including counts, the
+	// selected Docker context and the localized auto-refresh label.
+	ui.Flow().Gap(10).LineGap(8).Items(ui.Center).Shrink(0).FillWidth().Background(rp.recessed).
+		PadSides(8, 16, 8, 16).Children(func() {
+		if w.mode == remoteModeProcesses {
+			w.declareProcessScopeStrip(rp)
+		} else {
+			w.declareContainerTabStrip(rp, dangling)
+		}
+		ui.Flow().Grow(1).Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
 			if w.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
 				activeCtx := w.ui.activeDockerContext()
 				ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)
@@ -1072,39 +1164,14 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 			w.declareRefreshControls()
 			w.declarePrototypeSudo(rp)
 		})
-	}
-
-	if inline {
-		ui.Row().Shrink(0).FillWidth().Background(rp.recessed).
-			PadSides(8, 16, 8, 16).Items(ui.Center).Gap(10).Children(func() {
-			if w.mode == remoteModeProcesses {
-				w.declareProcessScopeStrip(rp)
-			} else {
-				w.declareContainerTabStrip(rp, dangling)
-			}
-			declareControls()
-		})
-	} else {
-		ui.Column().Shrink(0).FillWidth().Background(rp.recessed).
-			PadSides(8, 16, 8, 16).Gap(8).Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Children(func() {
-				if w.mode == remoteModeProcesses {
-					w.declareProcessScopeStrip(rp)
-				} else {
-					w.declareContainerTabStrip(rp, dangling)
-				}
-				ui.Spacer()
-			})
-			declareControls()
-		})
-	}
+	})
 	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 	return tab
 }
 
 func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dangling int) {
 	view := &w.ui.remote
-	ui.Row().Height(34).PadSides(2, 3, 2, 3).Radius(9).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
+	ui.Flow().Gap(2).Items(ui.Center).PadSides(2, 3, 2, 3).Radius(9).Background(rp.shell).
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 9, 1, rp.border, rp.shell)
 		}).Children(func() {
@@ -1131,10 +1198,7 @@ func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dang
 					ui.Text(strconv.Itoa(count)).FontSize(11).Color(rp.faint).Shrink(0)
 				}
 				if candidate == remoteImages && dangling > 0 {
-					warnTxt := fmt.Sprintf("%d dangling", dangling)
-					if w.ui.isRemoteChinese() {
-						warnTxt = fmt.Sprintf("%d 悬空", dangling)
-					}
+					warnTxt := fmt.Sprintf(w.ui.remoteText("%d dangling", "%d 悬空", "Без тегов: %d"), dangling)
 					ui.Row().Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
 						ui.Text(warnTxt).FontSize(10.5).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
 					})
@@ -1219,7 +1283,7 @@ func (w *remoteToolsWindow) declarePrototypeSudo(rp remoteVisualColors) {
 		label = w.ui.messages.SudoCommandsDisable
 	}
 	btn := ui.ButtonBase(label).Height(32).PadX(9).Gap(5).Radius(7).Ghost().Shrink(0).
-		Tooltip(label).Hit(hitRemoteSudo, label)
+		Tooltip(label).Hit(w.ui.remoteSudoID(), label)
 	if active {
 		btn = btn.Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.amberBorder, rp.amberSoft)
@@ -1244,19 +1308,17 @@ func (w *remoteToolsWindow) declarePrototypeSudo(rp remoteVisualColors) {
 
 func (state *State) remoteSearchPlaceholder(tab remoteTab) string {
 	m := state.messages.Tools
-	if state.isRemoteChinese() {
-		switch tab {
-		case remoteContainers:
-			return "搜索容器名、镜像、端口、Compose 项目"
-		case remoteCompose:
-			return "搜索 Compose 项目名、服务名、配置文件路径"
-		case remoteImages:
-			return "搜索镜像仓库、标签、ID"
-		case remoteVolumes, remoteNetworks:
-			return "搜索名称、ID、网段或驱动"
-		case remoteProcesses:
-			return "搜索 PID、用户、命令行或所属容器"
-		}
+	switch tab {
+	case remoteContainers:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索容器名、镜像、端口、Compose 项目", "Контейнер, образ, порт, проект Compose")
+	case remoteCompose:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索 Compose 项目名、服务名、配置文件路径", "Проект Compose, сервис, путь к файлу")
+	case remoteImages:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索镜像仓库、标签、ID", "Репозиторий, тег или ID образа")
+	case remoteVolumes, remoteNetworks:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索名称、ID、网段或驱动", "Имя, ID, подсеть или драйвер")
+	case remoteProcesses:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索 PID、用户、命令行或所属容器", "PID, пользователь, команда, контейнер")
 	}
 	return m.RemoteSearchPlaceholder
 }
@@ -1275,10 +1337,10 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 	}
 	query := search.queryEditor().String()
 
-	ui.Row().Height(46).Shrink(0).FillWidth().Background(rp.shell).
-		PadSides(0, 16, 0, 16).Items(ui.Center).Gap(10).Children(func() {
+	ui.Flow().Shrink(0).FillWidth().Background(rp.shell).
+		PadSides(8, 16, 8, 16).Items(ui.Center).Gap(10).Children(func() {
 		// Compact search field (260-340px)
-		field := ui.TextField(&search.field, m.RemoteSearch, w.ui.remoteSearchPlaceholder(tab), ui.WithID(hitRemoteSearch)).
+		field := ui.TextField(&search.field, m.RemoteSearch, w.ui.remoteSearchPlaceholder(tab), ui.WithID(w.ui.remoteSearchID())).
 			Width(310).Height(30).Shrink(1).Icon(lucideIcons[iconSearch]).NavigationKeys()
 		if query != "" {
 			field = field.Action(lucideIcons[iconClose], m.RemoteSearchClear)
@@ -1302,7 +1364,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 			}
 			stoppedCount := len(view.containers) - runningCount
 			counts := [3]int{len(view.containers), runningCount, stoppedCount}
-			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).
 				Draw(func(d *ui.DrawContext) {
 					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
@@ -1390,7 +1452,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 		case remoteImages:
 			dangling := w.ui.danglingImageCount()
 			counts := [2]int{len(view.resources), dangling}
-			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).
 				Draw(func(d *ui.DrawContext) {
 					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
@@ -1447,7 +1509,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 			ui.Spacer()
 			if view.searchSummary != "" {
 				ui.Text(view.searchSummary).FontSize(11.5).Color(rp.muted).Ellipsis().Shrink(1).
-					HitWith(hitRemoteSearchScope, view.searchSummary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
+					HitWith(w.ui.remoteSearchScopeID(), view.searchSummary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
 			}
 		}
 	})
@@ -1644,8 +1706,8 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 	if checked > 0 {
 		actions, count := w.ui.remoteToolActions()
 		ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.blueBorder)
-		ui.Row().Height(46).Shrink(0).FillWidth().Background(rp.blueSoft).
-			PadSides(0, 16, 0, 16).Items(ui.Center).Gap(8).Children(func() {
+		ui.Flow().Gap(remoteToolsActionGap).Items(ui.Center).Shrink(0).FillWidth().Background(rp.blueSoft).
+			PadSides(9, 16, 9, 16).Children(func() {
 			// Primary solid pill: "已选 N 项"
 			ui.Row().Height(24).PadSides(0, 10, 0, 10).Radius(12).Background(rp.blue).Items(ui.Center).Shrink(0).Children(func() {
 				ui.Text(fmt.Sprintf(m.RemoteSelectedCountFmt, checked)).FontSize(11.5).Weight(gfx.WeightSemibold).Color(rp.onPrimary).Shrink(0)
@@ -1654,7 +1716,7 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 				ui.After(func() { w.act(hitRemoteClearSelection) })
 			}
 			ui.Spacer()
-			// Skip action 0 (clear selection), render the batch action buttons cleanly on the right.
+			// The selection count and clear button replace action 0.
 			for i := 1; i < count; i++ {
 				action := actions[i]
 				btn := remoteToolsButton(ui.Button(action.Label).Small().Shrink(0), action.Variant)
@@ -1680,18 +1742,10 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 		status = ""
 	}
 	if status == "" && !view.failed && !view.loading && len(view.rows) > 0 {
-		if w.ui.isRemoteChinese() {
-			if tab == remoteProcesses {
-				status = "点击行可直接查看进程详情；勾选复选框可批量终止（StartIdentity 防 PID 复用保护）"
-			} else {
-				status = "双击行可查看详情；勾选左侧复选框触发批量操作，悬停操作图标可查看提示"
-			}
+		if tab == remoteProcesses {
+			status = w.ui.remoteText("Click a row to inspect details · Check rows to signal in batch (StartIdentity guarded)", "点击行可直接查看进程详情；勾选复选框可批量终止（StartIdentity 防 PID 复用保护）", "Нажмите на строку для просмотра. Отметьте процессы для отправки сигнала с проверкой StartIdentity.")
 		} else {
-			if tab == remoteProcesses {
-				status = "Click a row to inspect details · Check rows to signal in batch (StartIdentity guarded)"
-			} else {
-				status = "Double-click a row for details · Check rows for batch actions"
-			}
+			status = w.ui.remoteText("Double-click a row for details · Check rows for batch actions", "双击行可查看详情；勾选左侧复选框触发批量操作，悬停操作图标可查看提示", "Дважды нажмите на строку для просмотра. Отметьте строки для групповых действий.")
 		}
 	}
 	statusColor := rp.muted
@@ -1711,7 +1765,7 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 		ui.Text(status).FontSize(11.5).Color(statusColor).Ellipsis().Grow(1).Shrink(1)
 		if rightText != "" {
 			ui.Text(rightText).FontSize(11.5).Color(rp.faint).Shrink(0).
-				HitWith(hitRemoteSnapshotStatus, rightText, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
+				HitWith(w.ui.remoteSnapshotStatusID(), rightText, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
 		}
 	})
 }

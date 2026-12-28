@@ -708,6 +708,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsRightClickPaste:
 		state.terminalRightClickPaste = !state.terminalRightClickPaste
 		state.save()
+	case id == hitSettingsMiddleClickPaste:
+		state.terminalMiddleClickPasteOff = !state.terminalMiddleClickPasteOff
+		state.save()
 	case id == hitSettingsCtrlVPaste:
 		state.terminalCtrlVPasteOff = !state.terminalCtrlVPasteOff
 		state.save()
@@ -716,8 +719,15 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsWordWrap:
 		state.toggleTerminalWordWrap()
+	case id == hitSettingsKeepMargins:
+		state.terminalKeepMargins = !state.terminalKeepMargins
+		state.applyTerminalPadding()
+		state.save()
 	case id == hitSettingsLigatures:
 		state.terminalLigaturesOff = !state.terminalLigaturesOff
+		state.save()
+	case id == hitSettingsTerminalWheelZoom:
+		state.terminalWheelZoomOff = !state.terminalWheelZoomOff
 		state.save()
 	case id == hitSettingsCommandBlocks:
 		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
@@ -730,7 +740,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.terminalBellOff = !state.terminalBellOff
 		state.save()
 	case id == hitSettingsLinkDetect:
-		if state.setTerminalLinkDetection(!state.terminalLinkDetectionOff) {
+		if state.setTerminalLinkDetection(state.terminalLinkDetectionOff) {
 			state.save()
 		}
 	case id == hitSettingsLinkPlainClick:

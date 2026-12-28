@@ -417,6 +417,12 @@ const settingsModelsAnchor = "\x00models"
 // narrow page puts it on a row of its own, which has no name.
 const settingsModelFilterAnchor = "\x00model-filter"
 
+// cliHasDeviceLogin reports whether the CLI's sign-in offers a device-code
+// flow, as shown by the sign-in row and included in settings search.
+func cliHasDeviceLogin(kind string) bool {
+	return kind == store.KindCodexCLI || kind == store.KindKiroCLI
+}
+
 func (s *State) paintAICLIAuth(page *settingsPage) {
 	p, ok := s.aiSelectedProvider()
 	if !ok || !store.IsCLIKind(p.Kind) {
@@ -450,7 +456,7 @@ func (s *State) paintAICLIAuth(page *settingsPage) {
 			// status words wrap instead.
 			ui.Row().Gap(8).Shrink(0).Children(func() {
 				page.button(hitAICLIRecheck, m.CLIAuthRecheck, aiButtonOutline, s.ai.auth[p.ID] == cli.AuthChecking)
-				if p.Kind == store.KindCodexCLI {
+				if cliHasDeviceLogin(p.Kind) {
 					page.button(hitAICLIDevice, m.CLIAuthDevice, aiButtonOutline, s.ai.login != nil)
 				}
 				page.button(hitAICLILogin, m.CLIAuthLogin, aiButtonPrimary, s.ai.login != nil)
@@ -490,6 +496,10 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrVersion
 	case "login_required":
 		return m.CLIErrLogin
+	case "start_timeout":
+		return m.CLIErrStartTimeout
+	case "mcp_start_failed":
+		return m.CLIErrMCPStart
 	case "images_unsupported":
 		return m.CLIErrImagesUnsupported
 	case "model_discovery_failed":

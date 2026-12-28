@@ -14,8 +14,10 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
+	"motty/internal/desktop/rdp"
 	"motty/internal/memlimit"
 	"motty/internal/sessionlog"
 	"motty/internal/sshconn"
@@ -46,6 +48,8 @@ var (
 	hitDesktopDisplay    = tree.ID(desktopHits, "display")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
 	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
+	hitDesktopReadOnly   = tree.ID(desktopHits, "read-only")
+	hitDesktopHideBars   = tree.ID(desktopHits, "hide-bars")
 )
 
 const (
@@ -62,6 +66,10 @@ const (
 	// that follows it is asked for a desktop of that size: a window being dragged
 	// would otherwise ask for a new desktop at every step.
 	desktopResizeDelay = 250 * time.Millisecond
+	// desktopKeyboardLabelMinWidth is the narrowest desktop bar that names the
+	// keyboard's owner in words on its switch. A narrower bar keeps the compact
+	// icon so its title and other tools still have room.
+	desktopKeyboardLabelMinWidth = float32(900)
 )
 
 // desktopEscapeKeys is the escape chord as the menus show it, one keycap a key.
@@ -99,6 +107,7 @@ type desktopView struct {
 	inactiveClipboardKnown bool
 	pasteVersion           uint64
 	pasteGeneration        uint64
+	pasteSequence          uint32
 	pasteDeadline          time.Time
 	pasteStop              func()
 	sentClip               string
@@ -292,10 +301,23 @@ func (view *desktopView) follows() bool {
 	return view.resizer != nil && view.resizer.CanResize()
 }
 
-// following reports whether the picture is the pane's own: Fit mode on a server
-// that follows the pane. It is shown at its own scale from the pane's top left.
+// following reports whether Fit mode can ask the server to follow the pane.
 func (view *desktopView) following() bool {
 	return view.fit && view.follows()
+}
+
+// followingIn keeps the picture at its native scale while a resize is pending.
+// If the pane is smaller than RDP allows, the server's picture will stay too
+// large, so Fit must scale it locally even with display control available.
+func (view *desktopView) followingIn(area gfx.Rect) bool {
+	if !view.following() {
+		return false
+	}
+	target := desktopTargetFor(area, view.remoteScale())
+	if view.width <= target.width && view.height <= target.height {
+		return true
+	}
+	return rdp.ValidSize(target.width, target.height) || !view.isRDP()
 }
 
 // displayScale is the device pixels per logical pixel as last painted.
@@ -326,7 +348,7 @@ func (view *desktopView) logicalPerPixel() float32 {
 // follows the display). On a scaled display a picture at 100% is the pane's
 // logical size, and is drawn scaled up to it.
 func (view *desktopView) oneToOne() bool {
-	return !view.fit || (view.follows() && view.remoteScale() == view.displayScale())
+	return !view.fit || (view.followingIn(view.area) && view.remoteScale() == view.displayScale())
 }
 
 // pointerScale is the image pixels per logical pixel of the remote's pointer
@@ -564,11 +586,11 @@ func (view *desktopView) place(area gfx.Rect) (origin gfx.Point, scale float32) 
 	if width <= 0 || height <= 0 || area.Width <= 0 || area.Height <= 0 {
 		return gfx.Point{X: area.X, Y: area.Y}, 1
 	}
-	oneToOne, following := view.oneToOne(), view.following()
+	following := view.followingIn(area)
 	switch {
 	case following:
 		scale = 1 / view.remoteScale()
-	case oneToOne:
+	case !view.fit:
 		scale = view.logicalPerPixel()
 	default:
 		scale = min(area.Width/width, area.Height/height, desktopMaxScale)
@@ -590,7 +612,7 @@ func (view *desktopView) place(area gfx.Rect) (origin gfx.Point, scale float32) 
 		X: axis(area.X, area.Width, shownWidth, view.pointer.X),
 		Y: axis(area.Y, area.Height, shownHeight, view.pointer.Y),
 	}
-	if (oneToOne || following) && view.pixelScale > 0 {
+	if (!view.fit || following) && view.pixelScale > 0 {
 		snap := func(value float32) float32 {
 			return float32(math.Floor(float64(value)*float64(view.pixelScale)+0.5)) / view.pixelScale
 		}
@@ -853,10 +875,24 @@ func (state *State) offerClipboard() {
 		}
 		if state.clipboardDirty.CompareAndSwap(true, false) {
 			if session.desk.sharedGeneration != state.clipboardGeneration.Load() {
-				session.desk.files.epoch.Add(1)
+				samePromise := false
+				if _, seq, ok := state.livePromisedFiles(); ok && session.desk.files.sentKey == promiseFilesKey(seq) {
+					// Our own promise reaching the clipboard while a paste of it
+					// is being offered does not replace what is being pasted.
+					samePromise = true
+				}
+				// A native paste may have started preparing files before the
+				// watcher reported that same copy. Keep its offer alive.
+				view := session.desk
+				samePaste := view.files.pasteAfter && view.pasteSequence != 0 && state.pasteClipboardCurrent(view)
+				if !samePromise && !samePaste {
+					view.files.epoch.Add(1)
+				}
 			}
 			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && session.desk.sharedGeneration != state.clipboardGeneration.Load() {
-				confirmer.InvalidateClipboardReads()
+				if !state.keepPendingFileList(session.desk, confirmer) {
+					confirmer.InvalidateClipboardReads()
+				}
 			}
 			state.syncClipboard(session.desk)
 			session.desk.sharedGeneration = state.clipboardGeneration.Load()
@@ -950,10 +986,14 @@ func remoteModifier(key gfx.Key) (desktop.Key, bool) {
 	switch key {
 	case gfx.KeyShiftLeft, gfx.KeyShiftRight:
 		return desktop.KeyShift, true
-	case gfx.KeyControlLeft, gfx.KeyControlRight:
+	case gfx.KeyControlLeft:
 		return desktop.KeyControl, true
-	case gfx.KeyAltLeft, gfx.KeyAltRight:
+	case gfx.KeyControlRight:
+		return desktop.KeyControlRight, true
+	case gfx.KeyAltLeft:
 		return desktop.KeyAlt, true
+	case gfx.KeyAltRight:
+		return desktop.KeyAltRight, true
 	case gfx.KeyMetaLeft, gfx.KeyMetaRight:
 		return desktop.KeyMeta, true
 	}
@@ -1169,15 +1209,16 @@ func desktopControlRune(text string) (rune, bool) {
 	return 0, false
 }
 
-// releaseMetaBeforeTyping lets go of a held Meta/Command key before SendText
-// runs, masking the release with Control so the remote does not open its Start
+// releaseMetaBeforeTyping lets go of a held Meta/Command key before typing
+// or pasting, masking the release with Control so the remote does not open its Start
 // menu or overview and so Enter keys inside SendText are not received as
 // Win+Enter / Super+Enter.
 func (view *desktopView) releaseMetaBeforeTyping() {
 	if view.readOnly || !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
 		return
 	}
-	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1)
+	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1) ||
+		view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControlRight}, -1)
 	if !controlHeld {
 		_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl, Down: true})
 	}
@@ -1523,14 +1564,20 @@ func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.E
 	area := state.desktopGeometryAtSize(session, event.Viewport).area
 	view.wheel.X += event.StepXIn(desktopWheelStep, area.Width)
 	view.wheel.Y += event.StepYIn(desktopWheelStep, area.Height)
+	notchStep := desktopWheelStep
+	if scaler, ok := view.session.(desktop.WheelScaler); ok {
+		if step := scaler.WheelPixelsPerNotch(); step > 0 {
+			notchStep = step
+		}
+	}
 	notches := func(accumulated *float32) int {
-		whole := int(*accumulated / desktopWheelStep)
-		*accumulated -= float32(whole) * desktopWheelStep
+		whole := int(*accumulated / notchStep)
+		*accumulated -= float32(whole) * notchStep
 		return whole
 	}
 	wheel := desktop.Wheel{X: notches(&view.wheel.X), Y: notches(&view.wheel.Y)}
 	if wheel != (desktop.Wheel{}) {
-		x, y := view.remote(state.desktopGeometryAtSize(session, event.Viewport).area, event.X, event.Y)
+		x, y := view.remote(area, event.X, event.Y)
 		_ = view.session.SendWheel(x, y, wheel, view.buttons)
 	}
 	return gfx.EventResult{Handled: true}
@@ -1573,6 +1620,7 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	}
 	typing := !view.released && !view.ended
 	if typing && (event.Kind == app.TextInsert || event.Kind == app.TextPaste || event.Kind == app.TextPasteNoText) {
+		state.tabHover = windowTabHover{}
 		view.desktopUserInput()
 	}
 	switch event.Kind {
@@ -1623,7 +1671,7 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 		// Typing the paste as key events: Ctrl+V and Shift+Insert may already
 		// have sent their modifier to the server. Keep it in view.held for the
 		// next chord and the physical key-up.
-		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
+		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyControlRight, desktop.KeyShift} {
 			if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
 				continue
 			}
@@ -1656,6 +1704,16 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 	}
 	state.syncDesktopSharing(view)
 	state.cancelDesktopPaste(view)
+	if view.isRDP() {
+		// Command is already down as the Windows key. Mask its release
+		// now, before file preparation or format confirmation can outlast
+		// the physical key press and open Start over the paste target.
+		view.releaseMetaBeforeTyping()
+		view.pasteSequence = 0
+		if sequence := state.options.ClipboardSequence; sequence != nil {
+			view.pasteSequence = sequence()
+		}
+	}
 	// A refused offer never reached the remote, so it is made again. An
 	// offer that is not accepted because the remote copied since is not:
 	// the remote's newer copy is what Ctrl+V pastes there.
@@ -1741,6 +1799,12 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		state.toggleCapture(view)
 	case hitDesktopClipboard:
 		state.toggleDesktopClipboard(session)
+	case hitDesktopReadOnly:
+		if !view.ended && session.host.Protocol == protocolVNC {
+			state.setDesktopReadOnly(session, !view.readOnly)
+		}
+	case hitDesktopHideBars:
+		state.setDesktopChromeless(session, true)
 	case hitDesktopAIStop:
 		if view.ai != nil {
 			inApp := view.ai.inApp
@@ -1773,8 +1837,30 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	if view == nil || view.ended || view.readOnly {
 		return
 	}
-	state.cancelDesktopPaste(view)
 	shared := !view.clipboard
+	state.setDesktopClipboard(view, shared)
+	if index := state.hostIndex(session.HostID); index >= 0 {
+		saved := state.hosts[index]
+		if saved.Clipboard != shared {
+			updated := saved
+			updated.Clipboard = shared
+			state.replaceHost(index, saved, updated)
+			state.save()
+		}
+	} else {
+		session.host.Clipboard = shared
+	}
+	session.reusePolicy.clipboard = shared
+}
+
+// setDesktopClipboard turns the view's clipboard exchange on or off for the
+// running session, without touching the host's saved preference: the status
+// line's switch saves it, while read-only mode forces it off and back.
+func (state *State) setDesktopClipboard(view *desktopView, shared bool) {
+	if view.clipboard == shared {
+		return
+	}
+	state.cancelDesktopPaste(view)
 	view.clipboard = shared
 	keepLocal := false
 	if view.isVNC() {
@@ -1803,18 +1889,44 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	} else if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
 		sharer.SetClipboardSharing(shared)
 	}
+}
+
+// setDesktopReadOnly turns a VNC session's read-only mode on or off while it
+// runs and saves the choice with its host, as the host editor's switch does.
+// Turning it on lets go of everything the remote holds, stops the assistant
+// and forces the clipboard exchange off without changing the host's clipboard
+// preference; turning it off restores that preference and the keyboard.
+func (state *State) setDesktopReadOnly(session *Session, readOnly bool) {
+	view := session.desk
+	if view == nil || view.ended || session.host.Protocol != protocolVNC || view.readOnly == readOnly {
+		return
+	}
+	if readOnly {
+		view.releaseInput()
+		view.readOnly = true
+		view.released = false
+		view.desktopUserInput()
+		state.setDesktopClipboard(view, false)
+	} else {
+		view.readOnly = false
+		view.released = false
+		state.setDesktopClipboard(view, session.host.Clipboard)
+	}
+	host := session.host
+	host.ReadOnly = readOnly
 	if index := state.hostIndex(session.HostID); index >= 0 {
 		saved := state.hosts[index]
-		if saved.Clipboard != shared {
+		if saved.ReadOnly != readOnly {
 			updated := saved
-			updated.Clipboard = shared
+			updated.ReadOnly = readOnly
 			state.replaceHost(index, saved, updated)
 			state.save()
 		}
 	} else {
-		session.host.Clipboard = shared
+		session.host = host
 	}
-	session.reusePolicy.clipboard = shared
+	session.reusePolicy.clipboard = session.host.Clipboard && !session.host.desktopReadOnly()
+	state.syncShortcutCapture()
 }
 
 // typeLoginPassword types the password of the system account the session's
@@ -1874,11 +1986,12 @@ func (state *State) declareDesktopBody(session *Session, bounds gfx.Rect) {
 		}
 	}
 	if view.chromeless || view.fullscreen {
+		// The picture fills the pane or the whole window: a view that shows the
+		// picture alone drops the bars, and a fullscreen view keeps only its
+		// floating bar over the picture. Absolute children paint after the
+		// picture, so declaring the bars here would lay them over it.
 		ui.Stack().Fill().Background(pal.workspace).Children(func() {
-			state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus, false)
-			state.declareDesktopStrip(session, view, s, true)
-			ui.Slot().Absolute().Left(0).Right(0).Top(infoBarHeight).Bottom(desktopStripHeight).
-				Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
+			ui.Slot().Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(session, view.area.X-bounds.X, view.area.Y-bounds.Y)
 			state.declareDesktopAI(session, view.area.X-bounds.X, view.area.Y-bounds.Y)
 			if view.fullscreen {
@@ -1888,31 +2001,28 @@ func (state *State) declareDesktopBody(session *Session, bounds gfx.Rect) {
 		return
 	}
 	ui.Column().Fill().Background(pal.workspace).Children(func() {
-		state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus, true)
+		state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus)
 		ui.Stack().Grow(1).Children(func() {
 			ui.Slot().Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(session, 0, 0)
 			state.declareDesktopAI(session, 0, 0)
 		})
-		state.declareDesktopStrip(session, view, s, false)
+		state.declareDesktopStrip(session, view, s)
 	})
 }
 
 // declareDesktopInfoBar declares the line over the picture: the light, the
 // title and state, the controls that act on the desktop, and the keyboard
-// switch. withTools is off where the view shows the picture alone.
-func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s *sessionPaneUI, bounds gfx.Rect, title, status string, showStatus, withTools bool) {
+// switch. Only a windowed view with its bars shows it.
+func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s *sessionPaneUI, bounds gfx.Rect, title, status string, showStatus bool) {
 	pal, m := state.pal, state.messages
 	canvas := ui.Canvas()
 	bar := ui.Stack().Height(infoBarHeight).Shrink(0).Background(pal.workspace)
-	if !withTools {
-		bar = bar.Absolute().Left(0).Right(0).Top(0)
-	}
 	bar.Children(func() {
 		ui.Row().Fill().PadSides(0, termPadX, 0, termPadX-2).Items(ui.Center).Children(func() {
 			ui.Row().Grow(1).Gap(8).MarginSides(0, 10, 0, 0).Items(ui.Center).Children(func() {
 				s.light = ui.Slot().Size(16, 16)
-				if withTools && session.busy {
+				if session.busy {
 					// The page's spinner paints the light's place while the
 					// connection is busy and asks for frames itself.
 					s.light = s.light.Children(func() { ui.Spinner().Size(16, 16) })
@@ -1925,27 +2035,22 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 				}
 			})
 			ui.Row().Gap(barToolGap).Shrink(0).Items(ui.Center).Children(func() {
-				if withTools {
-					state.declareDesktopTools(session, view, bounds)
-					if state.desktopOwnsNotesToggle(session) && state.toolbarVisible(toolbarTerminal, hitNotesPanel) {
-						notesStyle := iconButtonQuiet
-						if state.notesPanelOpen() {
-							notesStyle = iconButtonActive
-						}
-						state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
+				state.declareDesktopTools(session, view, bounds)
+				state.declareIconButton(state.paneIdentity(session, hitDesktopHideBars), iconEyeOff, m.Desktop.HideBars, false, iconButtonQuiet).Size(barToolSize, barToolSize).Shrink(0)
+				if state.desktopOwnsNotesToggle(session) && state.toolbarVisible(toolbarTerminal, hitNotesPanel) {
+					notesStyle := iconButtonQuiet
+					if state.notesPanelOpen() {
+						notesStyle = iconButtonActive
 					}
-					if !view.readOnly {
-						captureStyle, captureHint := iconButtonActive, fmt.Sprintf(m.Desktop.TipCapture, desktopEscapeChord)
-						if view.released {
-							captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
-						}
-						s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
-					}
+					state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记", "Заметки"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
-				if withTools && state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
+				if !view.readOnly {
+					s.capture, _ = state.declareDesktopKeyboardSwitch(session, view, view.area.Width >= desktopKeyboardLabelMinWidth)
+				}
+				if state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
 					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
 				}
-				if withTools && state.paneInSplit(session.ID) {
+				if state.paneInSplit(session.ID) {
 					state.declareSessionMaximizeButton(session)
 					state.declarePaneBarClose(session)
 				}
@@ -1974,6 +2079,47 @@ func (state *State) desktopInfoBarSession() *Session {
 // terminal gets the toggle from that rail instead, so the action has one place.
 func (state *State) desktopOwnsNotesToggle(session *Session) bool {
 	return session != nil && session.ID == state.activeSessionID && (toolbarLayout{State: state}).desktopHasNotesToggle()
+}
+
+// declareDesktopKeyboardSwitch declares the keyboard switch of a desktop bar.
+// Where the bar has room it names the keyboard's owner in words beside the
+// keyboard icon, like the bar's other tools; on a narrow bar it stays a compact
+// icon. While Motty keeps the keyboard the switch takes the warning treatment,
+// as broadcast does, because keystrokes no longer go to the remote desktop. It
+// returns the control and the width it takes so a bar laid out by hand can
+// reserve its room.
+func (state *State) declareDesktopKeyboardSwitch(session *Session, view *desktopView, named bool) (ui.Box, float32) {
+	m := state.messages.Desktop
+	hint := fmt.Sprintf(m.TipCapture, desktopEscapeChord)
+	if view.released {
+		hint = fmt.Sprintf(m.TipRelease, desktopEscapeChord)
+	}
+	id := state.paneIdentity(session, hitDesktopCapture)
+	if !named {
+		style := iconButtonActive
+		if view.released {
+			style = iconButtonWarning
+		}
+		return state.declareIconButton(id, iconKeyboard, hint, view.ended, style).Size(barToolSize, barToolSize), barToolSize
+	}
+	label, variant := m.CaptureOwnerDesktop, ui.ButtonSecondary
+	if view.released {
+		label, variant = m.CaptureOwnerMotty, ui.ButtonWarning
+	}
+	button := ui.Button(label).XSmall().Icon(lucideIcons[iconKeyboard]).Variant(variant).
+		HitWith(id, label, gfx.HitOptions{Hint: hint}).Shrink(0)
+	if view.ended {
+		button = button.Disabled(true)
+	}
+	return button, state.desktopKeyboardLabelWidth(ui.Canvas(), label)
+}
+
+// desktopKeyboardLabelWidth is the width the named keyboard switch takes: an
+// XSmall button with its leading icon and label, measured as ui.Button fits it.
+func (state *State) desktopKeyboardLabelWidth(canvas *gfx.Canvas, label string) float32 {
+	height, padding, fontSize, _ := style.ButtonGeometry(state.theme.Metrics, style.SizeXSmall)
+	return canvas.TextWidthWeight(label, fontSize, gfx.WeightMedium) + 2*padding +
+		style.ButtonIconExtent(height) + style.ButtonIconGap
 }
 
 // declareDesktopTools declares the scaling choice, Ctrl+Alt+Del where the pane
@@ -2025,6 +2171,15 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 				display = display.Disabled(true)
 			}
 			state.declareDesktopDisplayMenu(session, view, display)
+		}
+		if session.host.Protocol == protocolVNC {
+			readOnly := ui.Button(m.StripReadOnly).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopReadOnly), m.StripReadOnly)
+			if view.readOnly {
+				readOnly = readOnly.Secondary()
+			}
+			if view.ended {
+				readOnly = readOnly.Disabled(true)
+			}
 		}
 		if rdpBar {
 			state.declareDesktopResolutionMenu(session, view, resolution)
@@ -2133,15 +2288,12 @@ func (state *State) paintDesktopAI(canvas *gfx.Canvas, view *desktopView, area g
 }
 
 // declareDesktopStrip declares the status line under the picture: what the
-// picture shows, the escape chord, and the latency badge. absolute puts it on
-// the bottom edge of the stack that holds the picture, for a fullscreen view.
-func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *sessionPaneUI, absolute bool) {
+// picture shows, the escape chord, and the latency badge. Only a windowed view
+// with its bars shows it.
+func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *sessionPaneUI) {
 	pal, m := state.pal, state.messages
 	canvas := ui.Canvas()
 	strip := ui.Stack().Height(desktopStripHeight).Shrink(0).Background(pal.workspace)
-	if absolute {
-		strip = strip.Absolute().Left(0).Right(0).Bottom(0)
-	}
 	strip.Children(func() {
 		ui.Row().FillWidth().Height(1).Self(ui.Start).Background(pal.line)
 		ui.Row().Fill().PadX(termPadX).Items(ui.Center).Children(func() {
@@ -2168,7 +2320,7 @@ func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *
 				chordText, colour = m.Desktop.StripReadOnly, pal.faint
 			} else {
 				if view.released {
-					chordText, colour = m.Desktop.StripReleased, pal.accent
+					chordText, colour = m.Desktop.StripReleased, pal.warning
 				}
 				chordText = fmt.Sprintf(chordText, desktopEscapeChord)
 			}
@@ -2568,6 +2720,8 @@ func (state *State) hostSubtitle(host Host) string {
 		return state.messages.Tools.ProtocolADB
 	case host.Protocol == protocolWeb:
 		return state.messages.Tools.ProtocolWeb
+	case host.Protocol == protocolLocal:
+		return state.messages.Tools.ProtocolLocal
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
 			return state.messages.Desktop.ProtocolRDP

@@ -82,6 +82,33 @@ func TestPuTTYUnixSessionFile(t *testing.T) {
 	}
 }
 
+// PuTTY escapes the bytes of a session name, and on a Chinese Windows those are
+// GBK: %D6%D0%CE%C4 is 中文. A Unix PuTTY writes the same name in UTF-8.
+func TestPuTTYSessionNameInTheSystemCodePage(t *testing.T) {
+	dir := t.TempDir()
+	key := func(name string) string {
+		return "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\" + name + "]\r\n\"HostName\"=\"10.0.0.5\"\r\n\"Protocol\"=\"ssh\"\r\n\r\n"
+	}
+	export := "Windows Registry Editor Version 5.00\r\n\r\n" + key("%D6%D0%CE%C4%20web") + key("%E4%B8%AD%E6%96%87%20web")
+	result, err := ParsePuTTY(write(t, dir, "putty.reg", utf16le(export)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 2 {
+		t.Fatalf("entries = %#v", result.Entries)
+	}
+	for _, entry := range result.Entries {
+		if entry.Name != "中文 web" {
+			t.Errorf("registry name = %q, want %q", entry.Name, "中文 web")
+		}
+	}
+
+	result, err = ParsePuTTY(write(t, dir, "%D6%D0%CE%C4", []byte("HostName=10.0.0.5\nProtocol=ssh\n")))
+	if err != nil || len(result.Entries) != 1 || result.Entries[0].Name != "中文" {
+		t.Fatalf("file: %#v, %v", result.Entries, err)
+	}
+}
+
 // PuTTY takes the part before the last '@' of the address as the login even when
 // the session also saves an auto-login name, and does so for Telnet too.
 func TestPuTTYAddressUserWinsOverUserName(t *testing.T) {

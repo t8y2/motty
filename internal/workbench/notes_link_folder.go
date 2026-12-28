@@ -374,9 +374,9 @@ func (s *State) noteFolderAdopt(root string, scan folderScan, full bool) {
 	}
 	switch {
 	case scan.truncated:
-		s.notes.error = s.noteText("The folder has more Markdown files than Motty reads; the rest are left out.", "文件夹中的 Markdown 文件超过 Motty 的读取上限，其余文件未导入。")
+		s.notes.error = s.noteText("The folder has more Markdown files than Motty reads; the rest are left out.", "文件夹中的 Markdown 文件超过 Motty 的读取上限，其余文件未导入。", "В папке слишком много файлов Markdown. Motty прочитал только часть из них.")
 	case skipped > 0 && full:
-		s.notes.error = s.noteText("Some Markdown files were left out: not UTF-8, over 1 MiB or unreadable.", "部分 Markdown 文件未导入：不是 UTF-8、超过 1 MiB 或无法读取。")
+		s.notes.error = s.noteText("Some Markdown files were left out: not UTF-8, over 1 MiB or unreadable.", "部分 Markdown 文件未导入：不是 UTF-8、超过 1 MiB 或无法读取。", "Некоторые файлы Markdown пропущены: кодировка не UTF-8, размер больше 1 МиБ или файл не удалось прочитать.")
 	}
 }
 
@@ -425,7 +425,7 @@ func (s *State) linkFolder() {
 	if !s.flushNoteDraft() {
 		return
 	}
-	dir, err := s.options.OpenDirectory(app.OpenDirectoryOptions{Title: s.noteText("Link Markdown folder", "链接 Markdown 文件夹")})
+	dir, err := s.options.OpenDirectory(app.OpenDirectoryOptions{Title: s.noteText("Link Markdown folder", "链接 Markdown 文件夹", "Связать с папкой Markdown")})
 	if errors.Is(err, app.ErrCanceled) {
 		return
 	}
@@ -440,7 +440,7 @@ func (s *State) linkFolder() {
 	}
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		if err == nil {
-			err = errors.New("not a directory")
+			err = errors.New(s.noteText("not a directory", "不是文件夹", "Указанный путь не ведёт к папке."))
 		}
 		s.notes.error = err.Error()
 		return
@@ -450,7 +450,7 @@ func (s *State) linkFolder() {
 			continue
 		}
 		if f.Link.Path == root || strings.HasPrefix(root, f.Link.Path+string(filepath.Separator)) || strings.HasPrefix(f.Link.Path, root+string(filepath.Separator)) {
-			s.notes.error = s.noteText("This folder overlaps a folder that is already linked.", "该文件夹与已链接的文件夹重叠。")
+			s.notes.error = s.noteText("This folder overlaps a folder that is already linked.", "该文件夹与已链接的文件夹重叠。", "Эта папка совпадает с уже связанной папкой, содержит её или находится внутри неё.")
 			return
 		}
 	}
@@ -552,7 +552,7 @@ func (s *State) newLinkedNote(note *savedNote) {
 	}
 	file := filepath.Join(dir, name)
 	if err := writeLinkedFile(file, "", false); err != nil {
-		s.notes.error = s.noteText("Could not create the file: ", "无法创建文件：") + err.Error()
+		s.notes.error = s.noteText("Could not create the file: ", "无法创建文件：", "Не удалось создать файл: ") + err.Error()
 		return
 	}
 	note.Link = &noteLink{Path: file, Tree: root}

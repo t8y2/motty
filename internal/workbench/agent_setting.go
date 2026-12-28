@@ -197,7 +197,7 @@ func (state *State) openSSHAgentPathForm() {
 			}
 			return ""
 		},
-	}, formField{label: m.SettingsSSHAgentPathLabel, placeholder: m.SettingsSSHAgentPathPlaceholder})
+	}, formField{label: m.SettingsSSHAgentPathLabel, placeholder: m.SettingsSSHAgentPathPlaceholder, path: true})
 	if state.sshAgent.kind == agentKindCustom {
 		form.set(0, state.sshAgent.path)
 	}

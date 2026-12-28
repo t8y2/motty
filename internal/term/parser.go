@@ -706,13 +706,13 @@ func (t *Terminal) endOSC() {
 					t.commandFinishedFn(code)
 				}
 				if own {
-					// Record the block against the rows the command actually
-					// left behind, before the prompt break moves the cursor.
-					t.commandMarker(commandMarkerDone)
+					// End an unterminated last row first: the prompt then starts
+					// below it, so the block can include that row as output.
 					if t.commandRunning {
 						t.commandRunning = false
 						t.finishCommandLine()
 					}
+					t.commandMarker(commandMarkerDone)
 				}
 			}
 		}

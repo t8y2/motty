@@ -1052,7 +1052,7 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 		return
 	}
 	for _, entry := range state.snippets.list {
-		if snippetHintCandidate(line, entry.Command) {
+		if entry.BoundHost == "" && snippetHintCandidate(line, entry.Command) {
 			add(completion.Candidate{
 				Text:         entry.Command,
 				Insert:       entry.Command[len(line):],
@@ -1070,7 +1070,7 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 	for tier := 0; tier < 3; tier++ {
 		for index := range state.snippets.list {
 			entry := &state.snippets.list[index]
-			if snippetHintCandidate(line, entry.Command) {
+			if entry.BoundHost != "" || snippetHintCandidate(line, entry.Command) {
 				continue
 			}
 			var matched bool

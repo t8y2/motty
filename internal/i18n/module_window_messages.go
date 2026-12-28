@@ -23,8 +23,14 @@ type ModuleWindowsMessages struct {
 	AssistantPanelDesc string
 	Documents          string
 	DocumentsDesc      string
+	Processes          string
+	ProcessesDesc      string
+	Containers         string
+	ContainersDesc     string
 	PopOut             string
 	DockBack           string
+	Pin                string
+	Unpin              string
 	DragChipHint       string
 	DragOutHint        string
 	DragBackHint       string

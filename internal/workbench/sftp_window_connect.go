@@ -12,7 +12,7 @@ import (
 // opens a new tab (reusing any live terminal connection to that host when
 // present, or dialing an owned SSH connection).
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || state.terminalOnly {
+	if !host.fileEndpoint() || state.terminalOnly {
 		return
 	}
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
@@ -43,10 +43,35 @@ func (tab *sftpPaneTab) connect() {
 	tab.dialOwned(false)
 }
 
+func (state *State) ownedSFTPTab(id uint32) *sftpPaneTab {
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.ownsConnection && tab.session.ID == id {
+				return tab
+			}
+		}
+	}
+	return nil
+}
+
 func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	if tab == nil || tab.closed || tab.isLocal() || !tab.ownsConnection {
 		return
 	}
+	s := &tab.session
+	if !automatic && s.host.PromptUsername {
+		if s.conn != nil {
+			s.conn.Cancel()
+			s.conn = nil
+		}
+		if state := tab.owner.owner; state.waitForSSHUsername(s, s.host.forNewLogin()) {
+			return
+		}
+	}
+	tab.dialResolved(automatic)
+}
+
+func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	w := tab.owner
 	state, s := w.owner, &tab.session
 	if !automatic {
@@ -74,6 +99,16 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
+	if s.host.Protocol == protocolFTP {
+		s.conn = state.newFTPConn(s.host, state.notifyFor(s))
+		s.relay.set(w.invalidate)
+		state.pumpSFTPConnections()
+		w.invalidate()
+		return
+	}
+	// This tab's own transport carries files only: OS TCP keepalive keeps it
+	// alive without global requests a file gateway may not answer.
+	s.host.tcpKeepAlive = true
 	s.freezeDialedSSHPolicy(s.host)
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {
@@ -227,6 +262,11 @@ func (state *State) connectionSessions() func(func(*Session) bool) {
 		}
 		for _, tunnel := range state.forwardTunnels {
 			if !yield(&tunnel.session) {
+				return
+			}
+		}
+		for _, web := range state.webBrowsers {
+			if !web.closed && !yield(&web.session) {
 				return
 			}
 		}

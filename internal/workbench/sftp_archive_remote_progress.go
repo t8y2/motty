@@ -15,7 +15,7 @@ import (
 
 // runSFTPRemoteCompression reads GNU tar's own write checkpoints. Other tar
 // implementations and existing user-supplied TAR_OPTIONS keep their defaults.
-func runSFTPRemoteCompression(ctx context.Context, commands archiveCommands, target, command string, report func(int64)) ([]byte, error) {
+func runSFTPRemoteCompression(ctx context.Context, commands sftpCommands, target, command string, report func(int64)) ([]byte, error) {
 	if suffix := compressSuffix(target); suffix != ".tar.gz" && suffix != ".tgz" {
 		return commands.RunCommand(ctx, command, maxExtractOutput)
 	}

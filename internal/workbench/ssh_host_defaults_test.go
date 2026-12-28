@@ -20,6 +20,7 @@ func TestNewSSHHostDefaultsSeedOnlyNewHosts(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
 	state.Click(hitAddHost)
+	chooseNewHostType(state, connectionSSH)
 	state.editor.label.Insert("Existing")
 	state.editor.address.Insert("existing.example")
 	state.Click(hitDialogSubmit)

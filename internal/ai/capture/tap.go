@@ -273,7 +273,7 @@ func (t *Tap) display(b []byte) {
 			return
 		}
 		line := terminalLine(rest[:i])
-		if t.echoIndex >= len(t.echoLines) || !matchDisplayEcho(line, t.echoLines[t.echoIndex], t.echoIndex > 0) {
+		if t.echoIndex >= len(t.echoLines) || !t.matchesEchoLine(rest[:i], line) {
 			// A prompt redraw can be printed before the wrapper echo. It is not
 			// part of the wrapper, so show it and keep looking for the first echo
 			// line instead of flushing the whole raw wrapper.
@@ -317,6 +317,199 @@ func terminalLine(raw []byte) []byte {
 	var r recorder
 	r.write(raw)
 	return r.cur
+}
+
+// visibleLine returns the text a terminal row shows after the line editor's
+// redraws are applied as the terminal applies them: carriage returns, cursor
+// moves and erases move or cut the text the way they do on screen. That is the
+// visible window a line editor leaves behind after scrolling a long line
+// sideways, which terminalLine's single-row recorder view cannot show.
+func visibleLine(raw []byte) []byte {
+	line := make([]byte, 0, len(raw))
+	col, state := 0, stGround
+	var params []byte
+	write := func(b byte) {
+		for col > len(line) {
+			line = append(line, ' ')
+		}
+		if col < len(line) {
+			line[col] = b
+		} else {
+			line = append(line, b)
+		}
+		col++
+	}
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		switch state {
+		case stGround:
+			switch {
+			case b == 0x1b:
+				state = stEsc
+			case b == '\r':
+				col = 0
+			case b == '\b':
+				if col > 0 {
+					col--
+				}
+			case b == '\t' || b >= 0x20 && b != 0x7f:
+				write(b)
+			}
+		case stEsc:
+			switch {
+			case b == '[':
+				state, params = stCSI, params[:0]
+			case b == ']' || b == 'P' || b == 'X' || b == '^' || b == '_':
+				state = stOSC
+			case b >= 0x20 && b <= 0x2f:
+				state = stEscInter
+			case b == 0x1b:
+				// stay
+			default:
+				state = stGround
+			}
+		case stEscInter:
+			if b < 0x20 || b > 0x2f {
+				state = stGround
+			}
+		case stCSI:
+			switch {
+			case b >= 0x40 && b <= 0x7e:
+				line, col = displayCSI(line, col, params, b)
+				state = stGround
+			case b == 0x1b:
+				state = stEsc
+			case b == 0x18 || b == 0x1a:
+				state = stGround
+			case len(params) < 16:
+				params = append(params, b)
+			}
+		case stOSC:
+			switch b {
+			case 0x07, 0x18, 0x1a:
+				state = stGround
+			case 0x1b:
+				state = stOSCEsc
+			}
+		case stOSCEsc:
+			if b == '\\' {
+				state = stGround
+			} else {
+				state = stEsc
+				i--
+			}
+		}
+	}
+	return line
+}
+
+// displayCSI applies the cursor and erase sequences a line editor uses to
+// redraw its row; any other sequence leaves the row as it was.
+func displayCSI(line []byte, col int, params []byte, final byte) ([]byte, int) {
+	n := 0
+	for _, c := range params {
+		if c < '0' || c > '9' {
+			return line, col
+		}
+		n = min(n*10+int(c-'0'), maxLineBytes)
+	}
+	switch final {
+	case 'K':
+		// Erase in line: default 0 cuts from the cursor to the end; 2 clears the row.
+		switch string(params) {
+		case "", "0":
+			line = line[:min(col, len(line))]
+		case "2":
+			line, col = line[:0], 0
+		}
+	case 'J':
+		// Erase in display: default 0 cuts from the cursor to the end of the
+		// screen, which for this row is the rest of the line; 2 clears it.
+		switch string(params) {
+		case "", "0":
+			line = line[:min(col, len(line))]
+		case "2":
+			line, col = line[:0], 0
+		}
+	case 'C':
+		n = max(n, 1)
+		col = min(col+n, len(line))
+	case 'D':
+		n = max(n, 1)
+		col = max(col-n, 0)
+	}
+	return line, col
+}
+
+// matchesEchoLine reports whether the raw echo line, shown as line, is the
+// wrapper line the display filter is waiting for.
+func (t *Tap) matchesEchoLine(raw, line []byte) bool {
+	exp := t.echoLines[t.echoIndex]
+	if matchDisplayEcho(line, exp, t.echoIndex > 0) {
+		return true
+	}
+	return matchScrolledEcho(raw, bytes.TrimSpace(line), exp) ||
+		matchScrolledEcho(raw, bytes.TrimSpace(visibleLine(raw)), exp)
+}
+
+// matchScrolledEcho reports whether a line editor redrew the echoed line exp
+// scrolled sideways, as zsh's single-line editor does when the wrapper line is
+// wider than the terminal: it keeps the line on one row, scrolls it to keep the
+// end in view and marks hidden text on the left with '<'. The visible row is
+// then a suffix of exp, not the whole line. A '<' (or '>') marker identifies
+// such a window; an unmarked suffix is accepted only when the raw bytes still
+// carry the echoed line's opening text, because a shell that echoes nothing
+// must not have its first output line taken for the wrapper.
+func matchScrolledEcho(raw, line, exp []byte) bool {
+	if len(exp) < minScrolledEcho {
+		return false
+	}
+	window := line
+	marked := len(window) > 0 && (window[0] == '<' || window[0] == '>')
+	if marked {
+		window = bytes.TrimSpace(window[1:])
+	}
+	if len(window) < minScrolledEcho || !bytes.HasSuffix(exp, window) {
+		return false
+	}
+	return marked || echoStarted(raw, exp)
+}
+
+// echoStarted reports whether raw carries the opening text of the echoed line
+// once its escape sequences and redraws are set aside. The opening is long
+// enough that ordinary output cannot contain it by accident.
+func echoStarted(raw, exp []byte) bool {
+	const probe = 24
+	want := exp[:min(len(exp), probe)]
+	if len(want) < minScrolledEcho {
+		return false
+	}
+	plain := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		switch {
+		case b == 0x1b && i+1 < len(raw) && raw[i+1] == '[':
+			for i += 2; i < len(raw); i++ {
+				if raw[i] >= 0x40 && raw[i] <= 0x7e {
+					break
+				}
+			}
+		case b == 0x1b && i+1 < len(raw) && raw[i+1] == ']':
+			for i += 2; i < len(raw); i++ {
+				if raw[i] == 0x07 || raw[i] == 0x1b {
+					break
+				}
+			}
+			if i < len(raw) && raw[i] == 0x1b {
+				i++
+			}
+		case b == 0x1b:
+			i++
+		case b >= 0x20 && b != 0x7f:
+			plain = append(plain, b)
+		}
+	}
+	return bytes.Contains(plain, want)
 }
 
 // minScrolledEcho is the shortest visible tail of an echoed line that still

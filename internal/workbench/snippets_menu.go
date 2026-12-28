@@ -98,6 +98,12 @@ func (state *State) snippetActionRows(rows *menuRows, moves bool) {
 	if !state.snippetMenu.fromPicker {
 		rows.add(components.ContextMenuItem{ID: hitSnippetMenuSend, Label: m.SnippetSend, Icon: icon(iconPlay)})
 	}
+	if state.snippetMenu.fromBar {
+		entry := state.snippets.list[state.snippetMenu.index]
+		if entry.BoundHost == "" && !entry.Background {
+			rows.add(components.ContextMenuItem{ID: hitSnippetCompose, Label: m.EditAndRun, Icon: icon(iconFilePen)})
+		}
+	}
 	neighbor := state.snippetNeighbor
 	if state.snippetMenu.fromPicker {
 		neighbor = state.snippetPickerNeighbor
@@ -142,6 +148,10 @@ func (state *State) chooseSnippetMenu(id gfx.ID) {
 			}
 		} else {
 			state.sendSnippetFromPage(index, menu.at)
+		}
+	case hitSnippetCompose:
+		if menu.fromBar {
+			state.composeSnippet(index)
 		}
 	case hitSnippetMenuEdit:
 		if menu.fromPicker {

@@ -148,6 +148,24 @@ func EncodeKey(key gfx.Key, modifiers gfx.Modifiers, text string, appCursorKeys 
 	return prefix([]byte(string(character)))
 }
 
+// controlCharacter maps a Control+Shift chord's base Text character to the
+// shifted character whose C0 byte xterm sends. It is the US-layout fallback
+// for platforms that leave Typed empty (see keyTextForEncoding); Ctrl+_ is
+// 0x1f, the chord nano binds to "Go To Line".
+func controlCharacter(character rune, shift bool) rune {
+	if shift {
+		switch character {
+		case '-':
+			return '_'
+		case '`':
+			return '~'
+		case '/':
+			return '?'
+		}
+	}
+	return character
+}
+
 // CommandLineEdit is the letter of the Control chord that Command+Left,
 // Command+Right and Command+Backspace stand for at a shell prompt: Ctrl+A and
 // Ctrl+E move to the start and the end of the line, Ctrl+U deletes back to its

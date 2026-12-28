@@ -15,6 +15,9 @@ type forwardSectionUI struct {
 	addWidth   float32
 	addIcon    uint8
 	condensed  bool
+	// The release pass keeps the captured row for the list's after-paint
+	// reorder. Keyboard reorders have no pointer source.
+	dropSource gfx.ID
 	// listScroll is the page list's scroll area, so a long list can be moved
 	// from elsewhere.
 	listScroll *ui.ScrollState
@@ -43,7 +46,11 @@ func (state *State) declareForwardsWorkspace() {
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	state.syncForwardBrowsers()
-	state.syncForwardList()
+	// A key can move the list selection between paints. Let the list
+	// deliver that change before syncing from the previous selection.
+	if !state.forwardList.Changed() {
+		state.syncForwardList()
+	}
 	selected, hasSelection := state.forwardByID(state.selectedForwardID)
 	// The title keeps a readable column beside the button; a card too narrow for
 	// both shows the button as its icon, whose tooltip names it.
@@ -62,6 +69,9 @@ func (state *State) declareForwardsWorkspace() {
 	view := &state.sectionBodies.forwards
 	draw := view.draw
 	*view = forwardSectionUI{addWidth: addWidth, addIcon: addIcon, condensed: condensed}
+	if event, _, ok := canvas.PointerPass(); ok && event.Kind == gfx.PointerUp {
+		view.dropSource = event.Target
+	}
 	if draw == nil {
 		draw = func(d *ui.DrawContext) { state.paintForwardsWorkspace(d.Canvas) }
 	}
@@ -129,6 +139,12 @@ func (state *State) declareForwardList(bounds gfx.Rect) {
 		if state.forwardList.Changed() {
 			state.takeForwardListSelection()
 		}
+		if row, ok := state.forwardList.Submitted(); ok && row >= 0 && row < len(state.forwards) {
+			if click, ok := canvas.ClickInfo(); ok && click.DoubleClick() {
+				id := state.forwards[row].ID
+				ui.After(func() { state.toggleForwardByID(id) })
+			}
+		}
 	})
 	state.sectionBodies.forwards.listBox = listColumn
 }
@@ -188,7 +204,7 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 				continue
 			}
 			if column == 2 {
-				if target := forward.listenerURL(); target != "" {
+				if target := state.forwardListenerURL(forward); target != "" {
 					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
 						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
 						Tooltip(target).Children(func() {
@@ -201,7 +217,7 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		}
 		label, color := forward.status.badge(messages, state.pal)
 		state.declareForwardBadge(pad, label, color)
-		running := forward.runner != nil || forward.pending || forward.starting
+		running := state.forwardActive(forward)
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
 		if running {
 			toggleIcon, toggleLabel = iconStop, messages.ForwardStop
@@ -215,7 +231,6 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		})
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
-	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
 }
 
 // declareForwardBadge declares a row's status column: its badge in color.
@@ -284,11 +299,12 @@ func (state *State) declareForwardDialog() {
 		bodyHeight += 38
 	}
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 560, messages.ForwardDialogDescription, bodyHeight)
+	width := state.forwardDialogWidth()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, messages.ForwardDialogDescription, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: dialogTitle, Description: messages.ForwardDialogDescription,
-		Width: 560, Height: height, Layer: dialogLayer,
+		Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitForwardDialogClose, InitialFocusID: hitForwardDialogLabel,
 	})
 	dialog.Body(func() { state.declareForwardDialogBody() })
@@ -310,8 +326,11 @@ func (state *State) declareForwardDialogBody() {
 	b := &editor.dialogBody
 	*b = forwardDialogBody{}
 	hint := messages.ForwardSOCKS5Hint
-	if mode == portforward.ModeHTTPConnect {
+	switch mode {
+	case portforward.ModeHTTPConnect:
 		hint = messages.ForwardHTTPConnectHint
+	case portforward.ModeRemoteSOCKS5:
+		hint = messages.ForwardRemoteSOCKS5Hint
 	}
 	rowHeight := dialogRowHeight(ui.PageTheme())
 	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
@@ -330,7 +349,7 @@ func (state *State) declareForwardDialogBody() {
 		ui.Column().Height(rowHeight).Children(func() { state.declareForwardMode() })
 		ui.Row().Height(rowHeight).Children(func() {
 			portTitle := messages.ForwardFieldLocalPort
-			if mode == portforward.ModeRemote {
+			if portforward.ListensRemotely(mode) {
 				portTitle = messages.ForwardFieldRemotePort
 			}
 			state.declareForwardDialogField(hitForwardDialogBindAddress, forwardFieldBindAddress, messages.ForwardFieldBindAddress, messages.ForwardBindPlaceholder).Grow(30)
@@ -382,9 +401,9 @@ func (state *State) paintForwardDialogFields(canvas *gfx.Canvas, mode portforwar
 	state.paintHelpIcon(canvas, hitForwardDialogResumeHelp, messages.ForwardResumeHelp, b.resumeHelp.Rect())
 }
 
-// forwardModeChoices are the four kinds of forward the dialog offers.
+// forwardModeChoices are the kinds of forward the dialog offers.
 var forwardModeChoices = [...]portforward.Mode{
-	portforward.ModeLocal, portforward.ModeRemote, portforward.ModeSOCKS5, portforward.ModeHTTPConnect,
+	portforward.ModeLocal, portforward.ModeRemote, portforward.ModeSOCKS5, portforward.ModeHTTPConnect, portforward.ModeRemoteSOCKS5,
 }
 
 func (state *State) forwardModeLabel(mode portforward.Mode) string {
@@ -396,8 +415,26 @@ func (state *State) forwardModeLabel(mode portforward.Mode) string {
 		return m.ForwardModeSOCKS5
 	case portforward.ModeHTTPConnect:
 		return m.ForwardModeHTTPConnect
+	case portforward.ModeRemoteSOCKS5:
+		return m.ForwardModeRemoteSOCKS5
 	}
 	return m.ForwardModeLocal
+}
+
+// forwardDialogWidth is the editor's width: the narrowest the type switch's
+// labels are whole at, inside the dialog's padding and the body's field inset,
+// and never narrower than the dialog the editor has always opened at.
+func (state *State) forwardDialogWidth() float32 {
+	metrics := ui.PageTheme().Metrics
+	var options [len(forwardModeChoices)]components.SegmentOption
+	for index, mode := range forwardModeChoices {
+		options[index] = components.SegmentOption{Label: state.forwardModeLabel(mode)}
+	}
+	// The body is inset by the dialog's surface and item padding on both sides,
+	// and its field column by four pixels on each side.
+	const fieldInset = 8
+	width := components.SegmentedControlWidth(ui.Canvas(), *ui.PageTheme(), options[:]) + fieldInset + 2*(metrics.PadSurface+metrics.GapItem)
+	return max(float32(560), width)
 }
 
 // declareForwardMode declares the forward type switch in the dialog body. It is

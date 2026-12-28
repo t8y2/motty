@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/leaks"
 	"io"
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"strings"
 	"sync"
@@ -122,6 +123,11 @@ type ExitError struct{ Code int }
 
 func (err *ExitError) Error() string   { return fmt.Sprintf("shell exited with status %d", err.Code) }
 func (err *ExitError) ExitStatus() int { return err.Code }
+
+// ErrPseudoConsoleUnsupported reports that this Windows installation has no
+// pseudo console to run a local shell on: Windows 10 1809 added the inbox one,
+// and the bundled modern ConPTY supports the same version and later.
+var ErrPseudoConsoleUnsupported = errors.New("localshell: pseudo console requires Windows 10 1809 or newer")
 
 // Shell is a running local shell.
 type Shell struct {
@@ -355,11 +361,7 @@ func (shell *Shell) wait() {
 func (shell *Shell) Drain(dst []byte) []byte {
 	shell.mu.Lock()
 	dst = append(dst, shell.data...)
-	if cap(shell.data) > 4*maxPendingOutput {
-		shell.data = nil
-	} else {
-		shell.data = shell.data[:0]
-	}
+	shell.data = termoutput.AfterDrain(shell.data)
 	shell.mu.Unlock()
 	shell.space.Broadcast()
 	return dst

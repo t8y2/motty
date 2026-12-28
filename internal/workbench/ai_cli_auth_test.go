@@ -147,6 +147,22 @@ func TestCodexLoginConfirmsWhenSignedOutStatusIsStale(t *testing.T) {
 	state.aiSettingsClick(hitAISetConfirmCancel)
 }
 
+func TestCLIErrorMapsStartFailures(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	m := state.messages.AISettings
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{"cli: start_timeout", m.CLIErrStartTimeout},
+		{"cli: mcp_start_failed", m.CLIErrMCPStart},
+	} {
+		if got := state.aiCLIError(tc.code); got != tc.want {
+			t.Errorf("aiCLIError(%q) = %q, want %q", tc.code, got, tc.want)
+		}
+	}
+}
+
 // TestCLILoginStartsWithoutConfirmationWhenSafe guards both directions: a
 // signed-out Codex user and providers whose login keeps credentials must go
 // straight to the login terminal.

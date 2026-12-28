@@ -649,13 +649,19 @@ func (state *State) clickRunningTransfer(id gfx.ID) bool {
 	if session == nil || session.transfer.engine == nil {
 		return false
 	}
+	state.cancelTransfer(session)
+	return true
+}
+
+// cancelTransfer stops a started transfer. It ends on its own, at once or when
+// the other end has answered what it had already been sent.
+func (state *State) cancelTransfer(session *Session) {
 	if loop := session.transfer.loop; loop != nil {
 		loop.cancel()
-		return true
+		return
 	}
 	session.transfer.engine.Cancel()
 	state.afterTransferFeed(session)
-	return true
 }
 
 func (state *State) runningTransferByHit(id gfx.ID) *Session {

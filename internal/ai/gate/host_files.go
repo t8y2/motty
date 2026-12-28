@@ -235,7 +235,7 @@ func (g Gate) runHostTool(ctx context.Context, name string, raw []byte) (Result,
 		}
 		text := result.Data
 		if result.Truncated {
-			text += "\n[truncated]"
+			text += fmt.Sprintf("\n[truncated: next_offset=%d]", result.NextOffset)
 		}
 		reply := structured(result, text)
 		reply.Text = text

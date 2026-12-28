@@ -1,0 +1,70 @@
+# Keeps the Docker Hub repository page in step with docker/README.md.
+name: Docker Hub description
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/README.md
+      - .github/workflows/dockerhub-description.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update Docker Hub description
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check Docker Hub is configured
+        id: dockerhub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::DOCKERHUB_USERNAME/DOCKERHUB_TOKEN are not set; skipping the Docker Hub description"
+          fi
+      - name: Update Docker Hub description
+        if: steps.dockerhub.outputs.value == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPOSITORY: t8y2/motty-web
+        run: |
+          auth_body=$(jq -n --arg identifier "$DOCKERHUB_USERNAME" --arg secret "$DOCKERHUB_TOKEN" \
+            '{identifier: $identifier, secret: $secret}')
+          auth_code=$(curl -sS -o "$RUNNER_TEMP/auth.json" -w '%{http_code}' \
+            -X POST https://hub.docker.com/v2/auth/token \
+            -H 'content-type: application/json' --data "$auth_body")
+          echo "Docker Hub auth: HTTP $auth_code"
+          if [ "$auth_code" != "200" ]; then
+            jq -r '.message // .detail // empty' "$RUNNER_TEMP/auth.json" 2>/dev/null || true
+            exit 1
+          fi
+
+          access=$(jq -er .access_token "$RUNNER_TEMP/auth.json")
+          payload=$(jq -n --rawfile full_description docker/README.md \
+            --arg description 'Motty browser build: SSH, SFTP, port forwarding, VNC/RDP and an AI assistant in one workspace.' \
+            '{description: $description, full_description: $full_description}')
+          endpoint="https://hub.docker.com/v2/repositories/${DOCKERHUB_REPOSITORY}/"
+          for scheme in Bearer JWT; do
+            code=$(curl -sS -o "$RUNNER_TEMP/repository.json" -w '%{http_code}' \
+              -X PATCH "$endpoint" \
+              -H "Authorization: $scheme $access" \
+              -H 'content-type: application/json' \
+              --data "$payload")
+            echo "Docker Hub repository PATCH ($scheme): HTTP $code"
+            if [ "$code" = "200" ] || [ "$code" = "204" ]; then
+              echo "Docker Hub description updated"
+              exit 0
+            fi
+          done
+
+          jq -r '.message // .detail // empty' "$RUNNER_TEMP/repository.json" 2>/dev/null || true
+          exit 1

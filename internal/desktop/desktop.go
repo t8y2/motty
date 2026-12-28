@@ -8,6 +8,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"time"
 )
@@ -100,8 +101,14 @@ const (
 	KeyF11
 	KeyF12
 	KeyShift
+	// KeyControl is the left Control key. Some applications, including
+	// VirtualBox, use the right one as a separate shortcut.
 	KeyControl
+	KeyControlRight
+	// KeyAlt is the left Alt key; KeyAltRight is the right one, which Windows
+	// reports as a key of its own (AltGr shares the physical key).
 	KeyAlt
+	KeyAltRight
 	KeyMeta
 	KeyCapsLock
 	KeyMenu
@@ -296,6 +303,27 @@ type FileClipboard interface {
 	// Err values below or a failure of the connection; the FileOffer comes back
 	// with it so the path that caused it can be named.
 	SetClipboardFiles(paths []string) (FileOffer, error)
+	// SetClipboardFileSources makes files whose bytes come from somewhere other
+	// than a path on this computer, such as the files another remote desktop
+	// copied, what the remote clipboard holds. The list is made before it
+	// returns; Open is called for a file's bytes only when the remote pastes it,
+	// so nothing is read from the source until then. The error is one of the Err
+	// values below or a failure of the connection.
+	SetClipboardFileSources(files []FileSource) (FileOffer, error)
+}
+
+// FileSource is one file or folder to offer to a remote clipboard whose bytes
+// are not at a path on this computer: Name is its path inside the selection,
+// `\` separated, and Open returns the file's contents when the remote pastes
+// it. It is how the files one remote desktop copied are offered to another.
+type FileSource struct {
+	Name string
+	// Size is the file's length; -1 when the remote did not name it, and
+	// ignored for a folder.
+	Size int64
+	Dir  bool
+	// Open returns the file's contents; nil for a folder.
+	Open func() (io.ReadCloser, error)
 }
 
 // ImageClipboard is a Session that can give the picture on this computer's
@@ -336,6 +364,16 @@ type ClipboardSharer interface {
 type CommandPaste interface {
 	Session
 	CommandPastes() bool
+}
+
+// WheelScaler is a Session whose server scrolls a different distance per wheel
+// notch than the workbench's default. VNC reports it for macOS Screen Sharing,
+// which scrolls one point per notch rather than whole lines.
+type WheelScaler interface {
+	Session
+	// WheelPixelsPerNotch reports how many logical pixels of a scroll gesture
+	// one wheel notch moves on this server. Zero keeps the workbench's default.
+	WheelPixelsPerNotch() float32
 }
 
 // SetClipboardSharing resumes VNC without asking for the server's previous
@@ -657,6 +695,14 @@ type Options struct {
 	// backend neither sends the local clipboard nor keeps the remote's; a
 	// backend that implements ClipboardSharer can turn it on while it runs.
 	Clipboard bool
+	// ShowLocalPointer keeps the local system pointer visible when a VNC
+	// server sends no visible pointer shape: an empty (0x0) shape or a mask
+	// with no opaque pixel. A server on a headless X display, such as
+	// x0vncserver without a physical mouse, may send such a shape and the
+	// remote desktop shows no pointer to aim with; this shows the local one.
+	// Off keeps the server's pointer hidden, so a pointer the server paints
+	// into the picture is not doubled. RDP and SPICE ignore it.
+	ShowLocalPointer bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
 	// the remote clipboard's file list without its content, so the caller reads
 	// the content later (see FileLister): when a local paste asks for it, or
@@ -840,6 +886,7 @@ type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 type ClipboardOfferStatus struct {
 	Version                            uint64
 	Ready, Pending, Accepted, Rejected bool
+	FileListPending                    bool // waiting for the current remote file descriptors
 }
 type ClipboardConfirmer interface {
 	ClipboardOfferStatus() ClipboardOfferStatus

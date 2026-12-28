@@ -84,7 +84,9 @@ func TestHTTPAgentClients(t *testing.T) {
 	read.HostSelectors = []string{"host_web"}
 	read.AllowedTools = []string{tools.NameListHosts}
 	readToken := issue("monitor", read)
-	client := &http.Client{Timeout: 5 * time.Second}
+	// The final reconfiguration restarts the server on the same address.
+	// Keep the next POST from reusing a connection to the previous server.
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	request := func(token, sid, method, params string, want int) (string, string) {
 		t.Helper()
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)

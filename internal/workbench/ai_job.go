@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"time"
+	"weak"
 
 	"motty/internal/ai/capture"
 	"motty/internal/ai/gate"
@@ -28,14 +29,17 @@ type aiJob struct {
 	id, owner string
 	// calls is the calls of the HTTP service that asked for the job, nil for a
 	// job another door started.
-	calls    context.Context
-	session  string
-	t        *terminal
-	exec     *aiExec
-	tap      *capture.Tap
-	state    gate.JobState
-	exitCode int
-	finished time.Time
+	calls   context.Context
+	session string
+	// A completed result can outlive its terminal. Only the running
+	// execution owns the terminal; polling may still observe a live prompt.
+	t              weak.Pointer[terminal]
+	scheduleExpiry func(time.Time)
+	exec           *aiExec
+	tap            *capture.Tap
+	state          gate.JobState
+	exitCode       int
+	finished       time.Time
 }
 
 // finish records how the command ended. It runs from finishExec.
@@ -51,13 +55,16 @@ func (j *aiJob) finish(end execEnd, exitCode int) {
 		j.state = gate.JobInterrupted
 	}
 	j.finished = time.Now()
+	j.exec, j.calls = nil, nil
+	j.scheduleExpiry(j.finished.Add(jobTTL))
+	j.scheduleExpiry = nil
 }
 
 // terminalState says whether the next command typed would reach a prompt.
 func (j *aiJob) terminalState() string {
-	t := j.t
+	t := j.t.Value()
 	switch {
-	case t.shell == nil || t.ended:
+	case t == nil || t.shell == nil || t.ended:
 		return gate.TerminalClosed
 	case t.exec != nil:
 		return gate.TerminalBusy
@@ -111,7 +118,7 @@ func (state *State) startJob(owner string, args tools.TerminalExecArgs, calls co
 	}
 	job := &aiJob{
 		id: base64.RawURLEncoding.EncodeToString(random[:]), owner: owner, calls: calls, session: args.Session,
-		t: exec.t, exec: exec, tap: exec.tap, state: gate.JobRunning,
+		t: weak.Make(exec.t), scheduleExpiry: state.scheduleJobExpiry, exec: exec, tap: exec.tap, state: gate.JobRunning,
 	}
 	exec.job = job
 	state.pruneJobs()
@@ -122,15 +129,43 @@ func (state *State) startJob(owner string, args tools.TerminalExecArgs, calls co
 	return job.status(0, 4), nil
 }
 
-// pruneJobs drops finished jobs that expired and, when the table is full, the
-// oldest finished ones. A running job is never dropped.
-func (state *State) pruneJobs() {
-	now := time.Now()
+// Completion times are ordered on the window thread. A later completion
+// cannot move the first deadline forward. An earlier eviction may cause
+// one harmless wake, but never a permanent timer or a per-job goroutine.
+func (state *State) scheduleJobExpiry(deadline time.Time) {
+	if state.ai.jobExpiry != nil || state.closed {
+		return
+	}
+	state.ai.jobExpiry = time.AfterFunc(time.Until(deadline), func() {
+		state.aiPost(func(s *State) {
+			s.ai.jobExpiry = nil
+			if next := s.expireJobs(time.Now()); !next.IsZero() {
+				s.scheduleJobExpiry(next)
+			}
+		})
+	})
+}
+
+func (state *State) expireJobs(now time.Time) time.Time {
+	var next time.Time
 	for id, job := range state.ai.jobs {
-		if job.state != gate.JobRunning && now.Sub(job.finished) >= jobTTL {
+		if job.state == gate.JobRunning {
+			continue
+		}
+		deadline := job.finished.Add(jobTTL)
+		if !now.Before(deadline) {
 			delete(state.ai.jobs, id)
+		} else if next.IsZero() || deadline.Before(next) {
+			next = deadline
 		}
 	}
+	return next
+}
+
+// Make room only on admission. An expiry wake must never evict a result
+// before its deadline just because the table happens to be full.
+func (state *State) pruneJobs() {
+	state.expireJobs(time.Now())
 	for len(state.ai.jobs) >= maxJobs {
 		var oldest *aiJob
 		for _, job := range state.ai.jobs {
@@ -173,8 +208,8 @@ func (state *State) stopJob(owner, id string) (gate.JobStatus, <-chan struct{}, 
 	if err != nil {
 		return gate.JobStatus{}, nil, err
 	}
-	t := job.t
-	if job.state != gate.JobRunning || t.exec != job.exec {
+	t := job.t.Value()
+	if job.state != gate.JobRunning || t == nil || t.exec != job.exec {
 		return job.stopped(false), nil, nil
 	}
 	var wait chan struct{}

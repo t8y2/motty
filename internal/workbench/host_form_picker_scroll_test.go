@@ -21,6 +21,22 @@ func paintedHit(t *testing.T, driver *app.Driver, id gfx.ID) gfx.Hit {
 	return best
 }
 
+// In a short dialog the row shared by Group and Tags may start below
+// the viewport. Bring the full row into view before opening either picker.
+func revealHostPickerRow(t *testing.T, state *State, driver *app.Driver) {
+	t.Helper()
+	form := &state.editor.form
+	row, view := form.body.tags.Rect(), form.viewport
+	if dy := row.Y + row.Height - (view.Y + view.Height); dy > 0 {
+		if err := driver.Scroll(gfx.ScrollEvent{X: view.X + view.Width/2, Y: view.Y + view.Height/2, DeltaY: dy, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The host form's tags picker hangs off its field. A wheel over the form, clear
 // of the open list, scrolls the form: while any of the field can be seen the
 // list moves with it, and once the field is scrolled out of the form's view it
@@ -33,6 +49,7 @@ func TestHostFormTagsPickerFollowsItsFieldAndClosesOutOfSight(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
+	revealHostPickerRow(t, state, driver)
 	tags := paintedHit(t, driver, hitDialogTags)
 	if err := driver.Click(tags.Bounds.X+tags.Bounds.Width/2, tags.Bounds.Y+tags.Bounds.Height/2); err != nil {
 		t.Fatal(err)
@@ -126,8 +143,8 @@ func TestHostFormTagsPickerFollowsItsFieldAndClosesOutOfSight(t *testing.T) {
 		t.Fatalf("the list chose %v on its way out", values)
 	}
 
-	// Back at the top the list stays closed, until the field is pressed again.
-	wheel(-state.editor.form.offset)
+	// Returning the field to its starting position must not reopen the list.
+	wheel(before - state.editor.form.offset)
 	if picker.control.Open || picker.control.OpenPainted() {
 		t.Fatalf("the list came back with its field: open=%v", picker.control.Open)
 	}
@@ -158,6 +175,7 @@ func TestHostFormPickerWheelStaysWithItsListOrForm(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
+	revealHostPickerRow(t, state, driver)
 	tags := paintedHit(t, driver, hitDialogTags)
 	if err := driver.Click(tags.Bounds.X+tags.Bounds.Width/2, tags.Bounds.Y+tags.Bounds.Height/2); err != nil {
 		t.Fatal(err)
@@ -223,6 +241,7 @@ func TestHostFormGroupPickerClosesOutOfSightAndKeepsItsText(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
+	revealHostPickerRow(t, state, driver)
 	group := paintedHit(t, driver, hitDialogGroup)
 	if err := driver.Click(group.Bounds.X+group.Bounds.Width/2, group.Bounds.Y+group.Bounds.Height/2); err != nil {
 		t.Fatal(err)

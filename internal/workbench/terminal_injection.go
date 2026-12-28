@@ -52,7 +52,7 @@ const (
 
 type subshellIntegrationProber interface {
 	ProbeUserShell(context.Context, string) string
-	UploadIntegration(context.Context, string, string, string) (string, error)
+	UploadIntegration(context.Context, string, string, string, string) (string, error)
 }
 
 // subshellInjection tracks a command that switches to a new
@@ -99,6 +99,10 @@ type shellProbe struct {
 	// with OSC 7 but not the OSC 133 command and prompt markers the uploaded
 	// integration adds, so the shell must not be taken as prompt-reporting.
 	directoryOnly bool
+	// discard removes the integration file, and with it the host's login
+	// snippet, from a server that took it. It is nil once the activation line,
+	// which removes the file itself, has run.
+	discard func()
 }
 
 // terminalInjection is one shell's integration installation.
@@ -109,6 +113,9 @@ type terminalInjection struct {
 	result chan shellProbe
 	probe  shellProbe
 	probed bool
+	// snippet marks a login shell whose host names a snippet to load, so that
+	// a shell that cannot load it is reported.
+	snippet bool
 	// Only the initial shell lookup can yield to typing. An upload may
 	// already have created the file its activation line will remove.
 	cancelProbe context.CancelFunc
@@ -163,6 +170,103 @@ type terminalInjection struct {
 	sourcePrompt   string
 }
 
+// manualShellSwitchLine returns the command line being submitted on Enter.
+// When the user typed the line directly without editing/completion keys, the
+// tracked inputGuard prefix is used. When Tab completion, history recall, or
+// cursor movement cleared inputGuard.known, read the wrapped logical line from
+// the live screen, trimming only trailing grey shell suggestions past the
+// cursor, and strip the shell's own known prompt.
+func (t *terminal) manualShellSwitchLine() (string, bool) {
+	if t.inputGuard.known {
+		return t.inputGuard.prefix, true
+	}
+	sourcePrompt := t.knownPrompt
+	if t.injection.childDirectory && t.inputGuard.trackChild {
+		sourcePrompt = t.inputGuard.childPrompt
+	}
+	if sourcePrompt == "" || cmdhistory.PasswordPrompt(sourcePrompt) || t.screen == nil {
+		return "", false
+	}
+	screen := cmdhistory.TermScreen{Term: t.screen}
+	if screen.Alt() || screen.Scrolled() {
+		return "", false
+	}
+	x, y := screen.Cursor()
+	if x <= 0 {
+		return "", false
+	}
+	const maxRows = 8
+	first := y
+	for first > 0 && screen.Wrapped(first-1) && y-first < maxRows {
+		first--
+	}
+	last := y
+	_, rows := t.screen.Size()
+	for last+1 < rows && screen.Wrapped(last) && last-first < maxRows {
+		last++
+	}
+	// If a long PS1 itself soft-wrapped across rows, knownPrompt/childPrompt
+	// only holds the row where the prompt ended. Start from the first wrapped
+	// row that begins with sourcePrompt.
+	start := first
+	for row := first; row <= y; row++ {
+		if strings.HasPrefix(strings.TrimLeft(screen.Span(row, 0, -1, false), " "), sourcePrompt) {
+			start = row
+			break
+		}
+	}
+	type cellRef struct {
+		row, col int
+		cell     term.Cell
+	}
+	var cells []cellRef
+	cursorIdx := 0
+	for row := start; row <= last; row++ {
+		tr := t.screen.Row(row)
+		for col, c := range tr.Cells {
+			if row == y && col == x {
+				cursorIdx = len(cells)
+			}
+			cells = append(cells, cellRef{row: row, col: col, cell: c})
+		}
+		if row == y && x >= len(tr.Cells) {
+			cursorIdx = len(cells)
+		}
+	}
+	// Trim trailing blanks and grey shell suggestions, but never past the cursor
+	// so genuinely typed text styled dim/grey is preserved.
+	end := len(cells)
+	for end > cursorIdx && (cells[end-1].cell.R == 0 || cells[end-1].cell.R == ' ' || term.GreySuggestion(cells[end-1].cell)) {
+		end--
+	}
+	var line strings.Builder
+	for _, ref := range cells[:end] {
+		c := ref.cell
+		if c.Attr&term.WideTail != 0 {
+			continue
+		}
+		if c.R == 0 || c.Attr&term.Hidden != 0 {
+			line.WriteByte(' ')
+		} else {
+			line.WriteRune(c.R)
+		}
+		for _, mark := range t.screen.Row(ref.row).Marks {
+			if int(mark.Col) == ref.col && c.Attr&term.Hidden == 0 {
+				line.WriteRune(mark.R)
+			}
+		}
+	}
+	full := strings.TrimSpace(line.String())
+	if !strings.HasPrefix(full, sourcePrompt) {
+		return "", false
+	}
+	rest := strings.TrimSpace(full[len(sourcePrompt):])
+	if rest == "" {
+		return "", false
+	}
+	return rest, true
+}
+
 // noteManualShellSwitch observes only an accepted Enter on a known user
 // input line. Never infer a command from output, history or a password prompt.
 // Restrict this to interactive su forms: su -c, su -s and compound lines can
@@ -171,7 +275,7 @@ func (t *terminal) noteManualShellSwitch(line string) {
 	// A directory-only child owns its prompt without reporting command
 	// markers, so the parent's command debt is still outstanding when the
 	// user switches again. Its own prompt proves the line is a shell command.
-	childPrompt := t.injection.childDirectory && t.inputGuard.trackChild && t.inputGuard.known
+	childPrompt := t.injection.childDirectory && t.inputGuard.trackChild
 	if !t.integrated || t.folderToken == "" ||
 		(!childPrompt && (t.commandActive || t.submittedLines != 0)) ||
 		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {
@@ -376,6 +480,65 @@ func (state *State) armSubshellInjection(session *Session, sw interactiveShellSw
 	}
 }
 
+// uploadTimeout bounds an upload nobody waits for any more, so that one that
+// finishes late can still be removed.
+const uploadTimeout = 30 * time.Second
+
+// uploadIntegration runs upload and adds the line it returns to probe. ctx bounds
+// the wait, not the upload: canceling the upload would lose the name of a file the
+// server may already have.
+func (probe *shellProbe) uploadIntegration(ctx context.Context, conn Connection, upload func(context.Context) (string, error)) (string, error) {
+	done := make(chan shellProbe, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadTimeout)
+		defer cancel()
+		line, err := upload(ctx)
+		result := shellProbe{line: line, err: err}
+		if err == nil {
+			result.discard = func() {
+				command := sshconn.IntegrationCleanup(line)
+				if command == "" {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), uploadTimeout)
+				defer cancel()
+				_, _ = conn.RunCommand(ctx, command, 4096)
+			}
+		}
+		done <- result
+	}()
+	select {
+	case result := <-done:
+		probe.discard = result.discard
+		return result.line, result.err
+	case <-ctx.Done():
+		discardUpload(done)
+		return "", ctx.Err()
+	}
+}
+
+// discardUpload removes the upload a pending result turns out to hold.
+func discardUpload(result <-chan shellProbe) {
+	go func() {
+		if probe := <-result; probe.discard != nil {
+			probe.discard()
+		}
+	}()
+}
+
+// abandonUpload removes an integration file whose activation line will not run,
+// also when its upload has yet to finish.
+func (injection *terminalInjection) abandonUpload() {
+	if injection.result != nil {
+		discardUpload(injection.result)
+		injection.result = nil
+	}
+	if injection.probe.discard != nil {
+		go injection.probe.discard()
+		injection.probe.discard = nil
+	}
+}
+
 func (state *State) startSubshellInjection(session *Session, sub subshellInjection) {
 	t := session.term
 	if t == nil || t.shell == nil || t.ended || t.folderToken == "" {
@@ -385,7 +548,8 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 	if !ok {
 		return
 	}
-	token := t.folderToken
+	token, conn := t.folderToken, session.conn
+	t.injection.abandonUpload()
 	parentProbe := t.injection.probe
 	result := make(chan shellProbe, 1)
 	// Preserve lastOutput/outputSeen so once probe + upload finish,
@@ -405,6 +569,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		manual:         sub.manual,
 		sourcePrompt:   sub.sourcePrompt,
 	}
+	script, _ := state.loginSnippet(session.host)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
@@ -422,7 +587,9 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 				probe.directoryOnly = true
 			}
 		} else if shellPath != "" {
-			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
+			probe.line, probe.err = probe.uploadIntegration(ctx, conn, func(ctx context.Context) (string, error) {
+				return prober.UploadIntegration(ctx, shellPath, token, "", script)
+			})
 		}
 		result <- probe
 		if state.options.Invalidate != nil {
@@ -528,7 +695,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	}
 	prober, ok := session.conn.(interface {
 		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
-		UploadIntegration(context.Context, string, string, string) (string, error)
+		UploadIntegration(context.Context, string, string, string, string) (string, error)
 		PtyShellIntegration(string, string) (string, bool)
 	})
 	if !ok {
@@ -543,13 +710,17 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		t.integrated = false
 		return
 	}
-	token, directory := t.folderToken, session.startDirectory
+	token, directory, conn := t.folderToken, session.startDirectory, session.conn
+	script, problem := state.loginSnippet(session.host)
+	if problem != "" {
+		state.showActionWarning(state.messages.Tools.LoginSnippetField, problem)
+	}
 	result := make(chan shellProbe, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	probeCtx, cancelProbe := context.WithCancel(ctx)
 	t.injection = terminalInjection{
 		phase: injectionWaiting, result: result, cancelProbe: cancelProbe,
-		token: token, directory: directory, since: state.now(),
+		token: token, directory: directory, since: state.now(), snippet: script != "",
 	}
 	go func() {
 		defer cancel()
@@ -557,7 +728,9 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		cancelProbe()
 		probe := shellProbe{path: path, kind: kind}
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
-			return prober.UploadIntegration(ctx, path, token, directory)
+			return probe.uploadIntegration(ctx, conn, func(ctx context.Context) (string, error) {
+				return prober.UploadIntegration(ctx, path, token, directory, script)
+			})
 		})
 		// The uploaded integration needs a command session. A bastion that permits
 		// only the interactive shell refuses it (or the host is kept to that
@@ -609,6 +782,9 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			injection.result = nil
 			injection.cancelProbe = nil
 			injection.probe, injection.probed = probe, true
+			if injection.snippet && probe.discard == nil {
+				state.showActionWarning(state.messages.Tools.LoginSnippetField, state.messages.Tools.LoginSnippetNotLoaded)
+			}
 		default:
 		}
 	}
@@ -617,7 +793,6 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		// The parent may have returned while the SSH probe was in flight.
 		// Its own prompt must never receive the child's activation line.
 		if injection.subshellActive && t.promptStarted {
-			injection.result = nil
 			state.failInjection(session)
 			return
 		}
@@ -625,10 +800,17 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			// A split can have a responsive pty while its separate exec
 			// request stalls. Once startup output has settled, let typing
 			// take the usual probe failure path, including the pty hook
-			// where safe. The activation still owns the input queue.
+			// where safe.
 			if injection.typingBehindProbe() && now-injection.lastOutput >= injectionQuiet {
 				injection.cancelProbe()
 				injection.cancelProbe = nil
+				// The lookup may already have finished and started an upload.
+				// A startup question rules out activation even if that upload
+				// succeeds. A bare ">" still needs the POSIX probe result.
+				row := t.screen.RowText(t.screen.Cursor().Y)
+				if strings.TrimSpace(row) != ">" && shellAwaitsAnswer(row) {
+					state.failInjection(session)
+				}
 			}
 			return
 		}
@@ -656,7 +838,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			}
 			return
 		}
-		if shellAwaitsAnswer(row) {
+		if shellAwaitsAnswer(row) && !isPOSIXBareGTPrompt(t.screen, row, injection.probe) {
 			// The shell is waiting for the user to answer something it printed —
 			// a startup question such as oh-my-zsh's update prompt, a secret
 			// prompt, or a REPL. The activation line would be read as that answer
@@ -783,16 +965,21 @@ func (state *State) beginInjection(session *Session) {
 		// screen row the prompt is on, which the startup output has moved.
 		injection.probe.line = sshconn.PowerShellActivation(injection.token, injection.directory, t.screen.Cursor().Y)
 	}
+	// Typed directly: this is not the user's input and must not be recorded,
+	// predicted or queued behind itself. The activation line is short enough
+	// for the pty's canonical input buffer.
+	if !t.shell.Write([]byte(injection.probe.line)) {
+		// Nothing was queued, so no late activation can need the upload.
+		state.failInjection(session)
+		return
+	}
 	injection.marker = sshconn.IntegrationReadyMarker(injection.token)
 	injection.echoTag = sshconn.IntegrationEchoTag(injection.token)
 	injection.phase = injectionSuppressing
 	injection.started = state.now()
 	injection.rejectedShell = shellkind.Unknown
 	injection.buf = injection.buf[:0]
-	// Typed directly: this is not the user's input and must not be recorded,
-	// predicted or queued behind itself. The activation line is short enough
-	// for the pty's canonical input buffer.
-	if t.shell.Write([]byte(injection.probe.line)) && injection.subshellActive {
+	if injection.subshellActive {
 		// Even a late activation can leave two shells using the same token.
 		injection.sharedToken = true
 	}
@@ -828,6 +1015,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		}
 		injection.buf = injection.buf[:0]
 		injection.phase = injectionDone
+		injection.probe.discard = nil // the line removed the file
 		// The echo arrived, however late: the shell is integrated after all.
 		injection.echoTag = nil
 		injection.lateEcho = false
@@ -898,6 +1086,47 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
+var (
+	bareGTREPLBanners = [][]byte{
+		[]byte("Welcome to Node.js"),
+		[]byte("exit using ctrl+d"),
+		[]byte("Lua "),
+	}
+	bareGTShellHeader = regexp.MustCompile(`^(?:~(?:/|\s|$)|/(?:[^\s]|$)|[\w.-]+@[\w.-]+|\[[^\]]*[\s@/~][^\]]*\])`)
+)
+
+// isPOSIXBareGTPrompt allows a bare ">" command prompt from a two-line ASCII
+// shell theme (such as Powerlevel10k lean, issue #4046) to receive the uploaded
+// POSIX integration. cmdhistory.ProgramPrompt stays conservative for completion
+// and history callers because bash PS2 and several REPLs use ">" too; initial
+// login injection only proceeds when the probe confirmed a POSIX shell, no
+// common REPL banner is on screen, and the row right above looks like a shell
+// prompt header rather than a startup question or bare REPL prompt.
+func isPOSIXBareGTPrompt(screen *term.Terminal, row string, probe shellProbe) bool {
+	if screen == nil || probe.kind != shellkind.POSIX || probe.directoryOnly || strings.TrimSpace(row) != ">" {
+		return false
+	}
+	retained := screen.AppendRetainedText(nil)
+	for _, banner := range bareGTREPLBanners {
+		if bytes.Contains(retained, banner) {
+			return false
+		}
+	}
+	cursor := screen.Cursor()
+	if cursor.Y == 0 {
+		return false
+	}
+	prev, _, ok := screen.LogicalLineText(cursor.Y-1, 4096)
+	if !ok {
+		return false
+	}
+	prev = strings.TrimSpace(prev)
+	if prev == "" || shellAwaitsAnswer(prev) {
+		return false
+	}
+	return bareGTShellHeader.MatchString(prev)
+}
+
 // awaitsReplyPrompt matches a yes/no question a program ends its line with,
 // such as a startup tool's "[Y/n]" or "[y/N]".
 var awaitsReplyPrompt = regexp.MustCompile(`(?i)\[(?:y/n|n/y|yes/no)\]|\((?:y/n|n/y|yes/no)\)`)
@@ -912,11 +1141,12 @@ var awaitsReplyPrompt = regexp.MustCompile(`(?i)\[(?:y/n|n/y|yes/no)\]|\((?:y/n|
 // last character as `$`, `#`, `%`, `>` or a theme symbol, never a bare `:`/`?`,
 // so the question shapes below do not catch it.
 func shellAwaitsAnswer(row string) bool {
-	line := strings.TrimRight(row, " \t")
+	line := strings.TrimSpace(row)
 	if line == "" {
 		return false
 	}
-	if cmdhistory.ProgramPrompt(line) || awaitsReplyPrompt.MatchString(line) {
+	if menuPrompt.MatchString(line) || assetPrompt.MatchString(line) ||
+		cmdhistory.ProgramPrompt(line) || awaitsReplyPrompt.MatchString(line) {
 		return true
 	}
 	if strings.HasSuffix(line, ":") || strings.HasSuffix(line, "?") ||
@@ -1117,6 +1347,11 @@ func (state *State) failInjection(session *Session) {
 	if !injection.holding() && injection.phase != injectionSuppressing {
 		return
 	}
+	// A line that was typed and not rejected may still run, on a slow link, and
+	// needs its file until the shell ends.
+	if injection.phase != injectionSuppressing || injection.rejectedShell != shellkind.Unknown {
+		injection.abandonUpload()
+	}
 	subshell := injection.subshellActive
 	injection.phase = injectionFailed
 	injection.buf = injection.buf[:0]
@@ -1130,6 +1365,7 @@ func (state *State) failInjection(session *Session) {
 		injection.lateEcho = false
 	}
 	if subshell {
+		injection.parentProbe.discard = injection.probe.discard
 		injection.probe = injection.parentProbe
 		injection.parentProbe = shellProbe{}
 	} else {

@@ -8,6 +8,15 @@ import "fmt"
 // saved host without one is dropped on the next start (see decodeHosts), so a
 // host left unnamed is named after where it goes rather than refused.
 func autoHostLabel(host Host) string {
+	if host.Protocol == protocolLocal {
+		if name := localShellBaseName(host.Address); name != "" {
+			return name
+		}
+		if name, _ := localMachineName(); name != "" {
+			return name
+		}
+		return "Local"
+	}
 	if host.Port == 0 || host.Port == host.defaultPort() {
 		return host.Address
 	}

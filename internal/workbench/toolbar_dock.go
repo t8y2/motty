@@ -293,7 +293,7 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 		}
 	} else if state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) {
 		// Restored/disconnected sessions still need the action that closes the browser.
-		terminalTools = append(terminal[:0], barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: iconButtonActive})
+		terminalTools = append(terminal[:0], barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记", "Заметки"), style: iconButtonActive})
 	}
 	tools := dst[:0]
 	// Connection progress is a transient navigation action, not a customizable
@@ -311,7 +311,7 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 	if zone == state.defaultToolbarDockZone(toolbarWindow) && state.updateIndicatorVisible() {
 		tools = append(tools, barTool{
 			id: hitUpdateToolbar, icon: iconDownload, style: iconButtonUpdate,
-			hint: fmt.Sprintf(state.messages.Tools.UpdateAvailableFmt, state.update.release.Version),
+			hint: state.updateToolbarHint(state.update.release.Version),
 		})
 	}
 	appendEntry := func(group toolbarGroup, key string) {

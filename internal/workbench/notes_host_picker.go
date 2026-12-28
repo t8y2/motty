@@ -295,7 +295,7 @@ func (s *State) declareNoteHostPopup(n *notesUI) {
 	}, func() {
 		ui.Column().Children(func() {
 			p.picker.Bind(&v.picker)
-			ui.TextField(&p.picker, s.noteText("Search hosts", "搜索主机"), s.noteText("Search hosts", "搜索主机"), ui.WithID(hitNotePicker)).
+			ui.TextField(&p.picker, s.noteText("Search hosts", "搜索主机", "Поиск хостов"), s.noteText("Search hosts", "搜索主机", "Поиск хостов"), ui.WithID(hitNotePicker)).
 				Height(30).Grow(1)
 		})
 		listHeight := max(0, contentHeight-2*pad-38)
@@ -318,9 +318,9 @@ func (s *State) declareNoteHostPopup(n *notesUI) {
 		}
 		ui.List(&picker.list, len(picker.rows), func(row ui.ListRow) {
 			s.declareNoteHostPickerRow(row, picker, n)
-		}).Height(listHeight).FillWidth().Scrollbars().Label(s.noteText("Hosts", "主机"))
+		}).Height(listHeight).FillWidth().Scrollbars().Label(s.noteText("Hosts", "主机", "Хосты"))
 		if len(picker.rows) == 0 {
-			ui.Text(s.noteText("No hosts", "暂无主机")).FontSize(12).Color(s.pal.muted)
+			ui.Text(s.noteText("No hosts", "暂无主机", "Нет хостов")).FontSize(12).Color(s.pal.muted)
 		}
 	})
 	if !open {

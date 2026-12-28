@@ -61,7 +61,7 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 		if !s.canSetTerminalTransparency() || row.id == "terminal_blur" && !s.options.WindowBlur {
 			return "window transparency or blur is unavailable on this platform"
 		}
-	case "background_enabled", "background_hide_application", "background_visibility", "background_blur",
+	case "background_enabled", "background_global", "background_hide_application", "background_visibility", "background_blur",
 		"auto_output_log", "auto_log_retention_days":
 		if browserPlatform() {
 			return "unavailable in the browser"
@@ -228,6 +228,10 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 				row.setBool(before)
 				return false
 			}
+			if row.id == "update_auto_download" && on {
+				s.currentUpdateRun().autoTried = ""
+				s.maybeAutoDownloadUpdate()
+			}
 			return true
 		}, nil
 	}
@@ -261,7 +265,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.max_targets", strconv.Itoa(num))
 	case "mcp_enabled":
-		return put("ai.mcp.enabled", onOff(on))
+		return func() bool { return s.setMCPEnabled(on) }, nil
 	case "mcp_port":
 		if num == 0 {
 			return put("ai.mcp.fixed_port", "")
@@ -271,7 +275,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.mcp.fixed_port", strconv.Itoa(num))
 	case "mcp_mode", "agent_mode":
-		key, modes := "ai.mcp.mode", aiMCPModeChoices[:]
+		key, modes := mcpModeKey(), aiMCPModeChoices[:]
 		if row.id == "agent_mode" {
 			key, modes = agentModeSetting, aiAgentModeChoices[:]
 		}
@@ -656,6 +660,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.setTerminalWordWrap(!on) }
 	case "linux_ssh_bottom_rows":
 		change = func() { s.terminalBottomRows = num; s.applyTerminalPadding() }
+	case "terminal_keep_margins":
+		change = func() { s.terminalKeepMargins = on; s.applyTerminalPadding() }
 	case "background_enabled":
 		if !s.bg.set {
 			return nil, fmt.Errorf("choose a background image first")
@@ -771,7 +777,10 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "sftp_columns":
 		columns := restoreSFTPColumnPreferences(str)
-		if columns.String() != str {
+		// A customized layout is persisted with the "custom," marker; callers
+		// may pass the canonical layout with or without it.
+		if strings.TrimPrefix(columns.String(), sftpColumnCustomizedPrefix) !=
+			strings.TrimPrefix(str, sftpColumnCustomizedPrefix) {
 			return nil, invalid
 		}
 		change = func() { s.sftpColumns = columns; s.sftpColumnNameMinWidth = 0 }

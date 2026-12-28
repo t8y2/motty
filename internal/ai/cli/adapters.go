@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -81,7 +80,7 @@ var adapters = map[string]adapter{
 	store.KindCodexCLI: {
 		program: "codex", required: []string{"--ephemeral", "--json", "--sandbox"},
 		help:   []string{"exec", "--help"},
-		checks: []capabilityCheck{{label: "features list", args: withOverrides([]string{"features", "list"}, codexControls), validate: validateCodexControls}},
+		checks: []capabilityCheck{{label: "features list", args: withOverrides([]string{"features", "list"}, codexControls), validate: validateCodexControls, observe: observeCodexFeatures}},
 	},
 	store.KindOpenCodeCLI: {
 		program: "opencode", flavor: openCodeV1, required: []string{"--pure"},
@@ -128,6 +127,56 @@ var adapters = map[string]adapter{
 		required: []string{"--print", "--output-format", "--stream-partial-output", "--approve-mcps",
 			"--trust", "--workspace"},
 	},
+	// Antigravity reads its settings, MCP servers, plugins, hooks, skills and
+	// rules from one Gemini directory, which has no environment override. A
+	// private --gemini_dir keeps the user's other customizations out; only the
+	// login file and model selection are shared. The custom agent exposes no
+	// built-in tools, so the model can only call Motty's eager MCP tools.
+	// Kiro runs as an ACP agent in the run's private directory, with a private
+	// agent there that offers only Motty's MCP server; see runKiroACP.
+	store.KindKiroCLI: {
+		program:  "kiro-cli",
+		help:     []string{"acp", "--help"},
+		required: []string{"--agent", "--model"},
+	},
+	// omp (oh-my-pi) runs as an ACP agent with its built-in tools, other MCP
+	// servers, extensions, skills, rules and context files switched off, and
+	// Motty's MCP server given to its session; see ompArgs.
+	store.KindOmpCLI: {
+		program: "omp",
+		required: []string{"--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files",
+			"--no-lsp", "--no-title", "--offline", "--only-mcp", "--session-dir", "--approval-mode", "--model"},
+		checks: []capabilityCheck{{label: "acp --help", args: []string{"acp", "--help"}, validate: validateOmpACP}},
+	},
+	store.KindAntigravityCLI: {
+		program: "agy",
+		required: []string{"--input-format", "--output-format", "--settings", "--agent",
+			"--disable-slash-commands", "--no-server", "--model"},
+		checks: []capabilityCheck{{
+			label:    "--gemini_dir",
+			args:     []string{"--gemini_dir=.", "--version"},
+			validate: validateVersionOutput,
+		}},
+	},
+}
+
+// observeCodexFeatures records which Codex features the installed build knows.
+// The MCP server placement depends on a feature older builds reject as an
+// unknown config field.
+func observeCodexFeatures(c *command, raw []byte) {
+	c.features = make(map[string]bool)
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || headerRow(fields) {
+			continue
+		}
+		switch fields[len(fields)-1] {
+		case "true":
+			c.features[fields[0]] = true
+		case "false":
+			c.features[fields[0]] = false
+		}
+	}
 }
 
 // validateVersionOutput accepts a --version banner after the settings flags
@@ -608,15 +657,13 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 			c.args = append(c.args, "--model", req.Model)
 		}
 	case store.KindCodexCLI:
-		// Root tables merge with user layers. Explicitly disable each inherited
-		// server rather than assuming mcp_servers={} replaces the lower table.
-		entries := make([]string, 0, len(foreign)+1)
-		for _, n := range foreign {
-			entries = append(entries, strconv.Quote(n)+"={enabled=false}")
+		defaultNamespace := codexDefaultNamespace(c, foreign)
+		codexServer := server
+		if defaultNamespace {
+			codexServer = codexDefaultNamespaceServer
 		}
-		entries = append(entries, strconv.Quote(server)+"={url="+strconv.Quote(url)+`,bearer_token_env_var="MOTTY_CLI_TOKEN",required=true,default_tools_approval_mode="approve",enabled_tools=`+jsonString(names)+",tool_timeout_sec=900}")
 		c.args = append(c.args, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only")
-		c.args = withOverrides(c.args, append(append([]string{}, codexControls...), "mcp_servers={"+strings.Join(entries, ",")+"}"))
+		c.args = withOverrides(c.args, codexMCPOverrides(foreign, url, codexServer, names, defaultNamespace))
 		// --image takes any number of values, so each is joined to its flag and
 		// cannot swallow the prompt placeholder that ends the arguments.
 		for _, file := range images {
@@ -758,6 +805,27 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 		c.env = append(c.env, "CURSOR_CONFIG_DIR="+configDir, "CURSOR_DATA_DIR="+dataDir)
 		c.args = append(c.args, "-p", "--output-format", "stream-json", "--stream-partial-output",
 			"--approve-mcps", "--trust", "--workspace", dir)
+		if req.Model != "" && req.Model != "default" {
+			c.args = append(c.args, "--model", req.Model)
+		}
+	case store.KindAntigravityCLI:
+		if len(images) > 0 {
+			return command{}, errors.New("cli: images_unsupported")
+		}
+		gemini, err := antigravityGeminiDir(dir)
+		if err != nil {
+			return command{}, err
+		}
+		if err = writeAntigravityAgent(gemini); err != nil {
+			return command{}, err
+		}
+		if err = writeAntigravityMCP(gemini, server, url, token, names); err != nil {
+			return command{}, err
+		}
+		c.env = append(c.env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
+		c.args = append(c.args, "--gemini_dir="+gemini, "--no-server", "--disable-slash-commands",
+			"--input-format", "stream-json", "--output-format", "stream-json",
+			"--agent", antigravityAgent, "--settings", antigravitySettings(server))
 		if req.Model != "" && req.Model != "default" {
 			c.args = append(c.args, "--model", req.Model)
 		}

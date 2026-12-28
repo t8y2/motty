@@ -5,12 +5,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 )
@@ -98,6 +100,21 @@ var (
 	ErrNameTooLong = errors.New("the file's path is too long to offer")
 )
 
+// LocalFile is one file or folder of a selection this side offers to the
+// server's clipboard when its contents are not read from a path on this
+// computer: Open returns a file's bytes when the server pastes it. Name is the
+// path inside the selection, `\` separated, as in a RemoteFile. It is how
+// files another remote desktop copied are offered without saving them here
+// first.
+type LocalFile struct {
+	Name string
+	// Size is the file's length; it is ignored for a folder.
+	Size int64
+	Dir  bool
+	// Open returns the file's contents; nil for a folder.
+	Open func() (io.ReadCloser, error)
+}
+
 // Offer says what a SetLocalFiles put on the clipboard.
 type Offer struct {
 	// Files and Folders count what is offered; Bytes is the total size of the files.
@@ -114,8 +131,9 @@ type Offer struct {
 // fileEntry is one entry of a snapshot: a file or a folder as it was when the
 // list was made.
 type fileEntry struct {
-	name  string // path inside the offer, `\` separated
-	path  string // where it is on this computer
+	name  string                        // path inside the offer, `\` separated
+	path  string                        // where it is on this computer; empty for a promised file
+	open  func() (io.ReadCloser, error) // a file whose bytes are read elsewhere; nil for a path
 	size  uint64
 	mtime time.Time
 	dir   bool
@@ -129,6 +147,25 @@ type fileEntry struct {
 type fileSnapshot struct {
 	entries []fileEntry
 	locks   int // Lock Clipboard Data PDUs holding it
+
+	// streams holds what has been read of promised files between requests,
+	// one sequential read per file, so a paste reading a file in order opens
+	// its source once.
+	mu      sync.Mutex
+	streams map[int]*promisedStream
+}
+
+// promisedStream is one sequential read of a promised file.
+type promisedStream struct {
+	reader io.ReadCloser
+	pos    int64
+}
+
+// promisedContentsTask is one contents request for a promised file, answered
+// in the order the requests arrived: a response carries the stream only.
+type promisedContentsTask struct {
+	snapshot *fileSnapshot
+	request  fileContentsRequest
 }
 
 // buildSnapshot lists the paths the user copied and the folders among them. The
@@ -220,6 +257,73 @@ func buildSnapshot(paths []string, huge bool) (*fileSnapshot, Offer, error) {
 	return snapshot, offer, nil
 }
 
+// buildSourceSnapshot lists files whose contents come from elsewhere (see
+// LocalFile), in the order the source named them: a folder before what is in
+// it. A name that is not a relative `\` path, a file without a known size or
+// content, and a repeated name are left out and counted.
+func buildSourceSnapshot(files []LocalFile, huge bool) (*fileSnapshot, Offer, error) {
+	snapshot := &fileSnapshot{}
+	var offer Offer
+	skip := func(name string) {
+		offer.Skipped++
+		if offer.FirstSkipped == "" {
+			offer.FirstSkipped = name
+		}
+	}
+	seen := make(map[string]bool, len(files))
+	refused := ""
+	for _, file := range files {
+		if len(snapshot.entries) >= offerEntryLimit {
+			refused = file.Name
+			return nil, Offer{FirstSkipped: refused}, ErrTooManyFiles
+		}
+		if !sourceNameValid(file.Name) || seen[file.Name] {
+			skip(file.Name)
+			continue
+		}
+		if len(utf16.Encode([]rune(file.Name))) > maxNameUnits {
+			refused = file.Name
+			return nil, Offer{FirstSkipped: refused}, ErrNameTooLong
+		}
+		seen[file.Name] = true
+		if file.Dir {
+			snapshot.entries = append(snapshot.entries, fileEntry{name: file.Name, dir: true})
+			offer.Folders++
+			continue
+		}
+		if file.Open == nil || file.Size < 0 {
+			skip(file.Name)
+			continue
+		}
+		size := uint64(file.Size)
+		if size >= hugeFileLimit && !huge {
+			skip(file.Name)
+			continue
+		}
+		snapshot.entries = append(snapshot.entries, fileEntry{name: file.Name, size: size, open: file.Open})
+		offer.Files++
+		offer.Bytes += size
+	}
+	if len(snapshot.entries) == 0 {
+		return nil, offer, ErrNothingToOffer
+	}
+	return snapshot, offer, nil
+}
+
+// sourceNameValid reports whether name is a relative path inside an offer, one
+// that cannot name a place outside it.
+func sourceNameValid(name string) bool {
+	if name == "" || strings.HasPrefix(name, `\`) || strings.ContainsAny(name, "/\x00") {
+		return false
+	}
+	for _, part := range strings.Split(name, `\`) {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // windowsName makes one path element something Windows can create: the
 // characters it forbids in a name become underscores, and a backslash, which
 // would otherwise start a new folder, is one of them.
@@ -251,8 +355,11 @@ func encodeFileList(entries []fileEntry) []byte {
 	binary.LittleEndian.PutUint32(list, uint32(len(entries)))
 	for index, entry := range entries {
 		descriptor := list[4+index*fileDescriptorSize : 4+(index+1)*fileDescriptorSize]
-		flags := fdAttributes | fdWriteTime | fdProgressUI
+		flags := fdAttributes | fdProgressUI
 		attributes := attrNormal
+		if !entry.mtime.IsZero() {
+			flags |= fdWriteTime
+		}
 		if entry.dir {
 			attributes = attrDirectory
 		} else {
@@ -262,7 +369,9 @@ func encodeFileList(entries []fileEntry) []byte {
 		// 4..36: clsid, sizel and pointl are unused (reserved1)
 		binary.LittleEndian.PutUint32(descriptor[36:], attributes)
 		// 40..56: creation and access times are unused (reserved2)
-		binary.LittleEndian.PutUint64(descriptor[56:], fileTime(entry.mtime))
+		if !entry.mtime.IsZero() {
+			binary.LittleEndian.PutUint64(descriptor[56:], fileTime(entry.mtime))
+		}
 		binary.LittleEndian.PutUint32(descriptor[64:], uint32(entry.size>>32))
 		binary.LittleEndian.PutUint32(descriptor[68:], uint32(entry.size))
 		for position, unit := range utf16.Encode([]rune(entry.name)) {
@@ -340,9 +449,13 @@ func (s *fileSnapshot) contents(request fileContentsRequest) ([]byte, bool) {
 	if int64(request.index) >= int64(len(s.entries)) {
 		return nil, false
 	}
-	entry := s.entries[request.index]
+	index := int(request.index)
+	entry := s.entries[index]
 	if entry.dir {
 		return nil, false
+	}
+	if entry.open != nil {
+		return s.promisedContents(index, entry, request)
 	}
 	switch request.flags {
 	case FileContentsSize:
@@ -379,6 +492,78 @@ func (s *fileSnapshot) contents(request fileContentsRequest) ([]byte, bool) {
 	return buffer, true
 }
 
+// promised returns whether entry index of the list reads its contents through
+// Open rather than from a path on this computer.
+func (s *fileSnapshot) promised(index uint32) bool {
+	return int64(index) < int64(len(s.entries)) && s.entries[index].open != nil
+}
+
+// promisedContents answers a request for a file whose bytes come from another
+// desktop: its size is the one the list named, and a range is read from the
+// entry's Open. The source is read in order once; a range before the position
+// it reached opens it again. A short read refuses the range rather than answer
+// with bytes that are not the file.
+func (s *fileSnapshot) promisedContents(index int, entry fileEntry, request fileContentsRequest) ([]byte, bool) {
+	switch request.flags {
+	case FileContentsSize:
+		if request.size != 8 {
+			return nil, false
+		}
+		var size [8]byte
+		binary.LittleEndian.PutUint64(size[:], entry.size)
+		return size[:], true
+	case FileContentsRange:
+		if request.size == 0 || request.size > maxContentsRequest || request.position >= entry.size {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	length := min(uint64(request.size), entry.size-request.position)
+	buffer := make([]byte, length)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stream := s.streams[index]
+	if stream != nil && stream.pos > int64(request.position) {
+		s.closeStreamLocked(index)
+		stream = nil
+	}
+	if stream == nil {
+		reader, err := entry.open()
+		if err != nil {
+			return nil, false
+		}
+		if s.streams == nil {
+			s.streams = make(map[int]*promisedStream)
+		}
+		stream = &promisedStream{reader: reader}
+		s.streams[index] = stream
+	}
+	if skip := int64(request.position) - stream.pos; skip > 0 {
+		if _, err := io.CopyN(io.Discard, stream.reader, skip); err != nil {
+			s.closeStreamLocked(index)
+			return nil, false
+		}
+		stream.pos += skip
+	}
+	if _, err := io.ReadFull(stream.reader, buffer); err != nil {
+		s.closeStreamLocked(index)
+		return nil, false
+	}
+	stream.pos += int64(length)
+	if uint64(stream.pos) >= entry.size {
+		s.closeStreamLocked(index)
+	}
+	return buffer, true
+}
+
+func (s *fileSnapshot) closeStreamLocked(index int) {
+	if stream := s.streams[index]; stream != nil {
+		_ = stream.reader.Close()
+		delete(s.streams, index)
+	}
+}
+
 // SetLocalFiles makes the files and folders at paths what this side's clipboard
 // holds, and tells the server. The server pastes them when its user does: it
 // asks for the list, then for the contents, so nothing is read from the files
@@ -391,35 +576,65 @@ func (s *fileSnapshot) contents(request fileContentsRequest) ([]byte, bool) {
 // server did not negotiate it, sharing is off. What was left out of the list
 // is counted in the Offer.
 func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
-	h.mu.Lock()
-	enabled, ready, caps := h.enabled, h.ready, h.serverCaps
-	epoch := h.shareEpoch
-	h.mu.Unlock()
-	switch {
-	case !enabled:
-		return Offer{}, ErrClipboardDisabled
-	case !ready:
-		return Offer{}, ErrNotReady
-	case caps&CBStreamFileclipEnabled == 0:
-		return Offer{}, ErrFileClipUnsupported
+	huge, epoch, err := h.fileOfferReady()
+	if err != nil {
+		return Offer{}, err
 	}
-	snapshot, offer, err := buildSnapshot(paths, caps&CBHugeFileSupportEnabled != 0)
+	snapshot, offer, err := buildSnapshot(paths, huge)
 	if err != nil {
 		return offer, err
 	}
+	return offer, h.installFiles(snapshot, epoch)
+}
+
+// SetLocalFileSources makes files whose contents come from elsewhere (see
+// LocalFile) what this side's clipboard holds, and tells the server. Like
+// SetLocalFiles, the list is sent now and its bytes are read only when the
+// server pastes them: Open is not called before then.
+func (h *Handler) SetLocalFileSources(files []LocalFile) (Offer, error) {
+	huge, epoch, err := h.fileOfferReady()
+	if err != nil {
+		return Offer{}, err
+	}
+	snapshot, offer, err := buildSourceSnapshot(files, huge)
+	if err != nil {
+		return offer, err
+	}
+	return offer, h.installFiles(snapshot, epoch)
+}
+
+// fileOfferReady reports whether an offer can be sent now, whether the server
+// takes files of 4 GiB and more, and the sharing epoch it belongs to.
+func (h *Handler) fileOfferReady() (huge bool, epoch uint64, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case !h.enabled:
+		return false, 0, ErrClipboardDisabled
+	case !h.ready:
+		return false, 0, ErrNotReady
+	case h.serverCaps&CBStreamFileclipEnabled == 0:
+		return false, 0, ErrFileClipUnsupported
+	}
+	return h.serverCaps&CBHugeFileSupportEnabled != 0, h.shareEpoch, nil
+}
+
+// installFiles makes snapshot what this side's clipboard holds and tells the
+// server, unless sharing changed since the list was made.
+func (h *Handler) installFiles(snapshot *fileSnapshot, epoch uint64) error {
 	h.offerMu.Lock()
 	defer h.offerMu.Unlock()
 	h.mu.Lock()
 	if !h.enabled || epoch != h.shareEpoch {
 		h.mu.Unlock()
-		return Offer{}, ErrClipboardDisabled
+		return ErrClipboardDisabled
 	}
 	h.dropFilesLocked()
 	h.shareEpoch++
 	h.files = snapshot
 	pdu := h.encodeFormatListLocked(h.advertisedFormatsLocked())
 	h.mu.Unlock()
-	return offer, h.sendOffer(pdu)
+	return h.sendOffer(pdu)
 }
 
 // FileClipboardInForce reports whether the server negotiated file transfer, so a
@@ -506,7 +721,25 @@ func (h *Handler) handleFileContentsRequest(payload []byte) {
 	if !h.enabled {
 		snapshot = nil
 	}
+	// A promised file's range is read from another desktop and can take as
+	// long as that transfer does: answer off the connection's goroutine so the
+	// remote desktop's updates and input keep flowing while it waits. Its
+	// size is the one the list named and is answered like a local file's.
+	promised := snapshot != nil && request.flags == FileContentsRange && snapshot.promised(request.index)
+	if promised {
+		h.promisedQueue = append(h.promisedQueue, promisedContentsTask{snapshot: snapshot, request: request})
+	}
+	startWorker := promised && !h.promisedBusy
+	if startWorker {
+		h.promisedBusy = true
+	}
 	h.mu.Unlock()
+	if promised {
+		if startWorker {
+			go h.drainPromisedContents()
+		}
+		return
+	}
 	// The read is made outside the handler's lock: it waits for the disk, and
 	// the application's goroutine takes that lock to copy something else.
 	var data []byte
@@ -514,6 +747,43 @@ func (h *Handler) handleFileContentsRequest(payload []byte) {
 		data, ok = snapshot.contents(request)
 	}
 	if snapshot == nil || !ok {
+		h.log.LogAttrs(context.Background(), slog.LevelDebug, "file contents request refused",
+			slog.Int("index", int(request.index)), slog.Int("flags", int(request.flags)))
+		h.sendResponse(encodeFileContentsResponse(request.stream, false, nil))
+		return
+	}
+	h.sendResponse(encodeFileContentsResponse(request.stream, true, data))
+}
+
+// drainPromisedContents answers the queued requests for promised files in
+// the order they arrived, reading each from its source. It runs until the
+// queue is empty.
+func (h *Handler) drainPromisedContents() {
+	for {
+		h.mu.Lock()
+		if len(h.promisedQueue) == 0 {
+			h.promisedBusy = false
+			h.mu.Unlock()
+			return
+		}
+		task := h.promisedQueue[0]
+		h.promisedQueue = h.promisedQueue[1:]
+		h.mu.Unlock()
+		h.answerPromisedContents(task.snapshot, task.request)
+	}
+}
+
+// answerPromisedContents reads a promised file's range, which may come from
+// another remote desktop, then refuses or answers once sharing is still on.
+func (h *Handler) answerPromisedContents(snapshot *fileSnapshot, request fileContentsRequest) {
+	data, ok := snapshot.contents(request)
+	if ok {
+		h.mu.Lock()
+		enabled := h.enabled
+		h.mu.Unlock()
+		ok = enabled
+	}
+	if !ok {
 		h.log.LogAttrs(context.Background(), slog.LevelDebug, "file contents request refused",
 			slog.Int("index", int(request.index)), slog.Int("flags", int(request.flags)))
 		h.sendResponse(encodeFileContentsResponse(request.stream, false, nil))

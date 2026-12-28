@@ -128,6 +128,7 @@ const (
 // settings remain shared in local state.
 type savedWorkspace struct {
 	NoteSidebars     *savedNoteSidebars     `json:"note_sidebars,omitempty"`
+	AssistantPanel   *savedAssistantPanel   `json:"assistant_panel,omitempty"`
 	Workspace        string                 `json:"workspace,omitempty"`
 	Sessions         []savedSession         `json:"sessions,omitempty"`
 	ActiveSession    int                    `json:"active_session,omitempty"`
@@ -142,6 +143,7 @@ func clearSavedWorkspace(saved *savedState) {
 	saved.Deck = nil
 	saved.WorkspaceLayouts = nil
 	saved.NoteSidebars = nil
+	saved.AssistantPanel = nil
 }
 
 func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
@@ -171,6 +173,7 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 	saved.Deck = workspace.Deck
 	saved.WorkspaceLayouts = workspace.WorkspaceLayouts
 	saved.NoteSidebars = workspace.NoteSidebars
+	saved.AssistantPanel = workspace.AssistantPanel
 	return nil
 }
 
@@ -201,7 +204,11 @@ func snippetRecordFits(entry snippet, order int) bool {
 // primary modifier is written as the primary one, not as the key it is on this
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
-	saved := savedSnippet{RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Run: entry.Run, Background: entry.Background, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	saved := savedSnippet{
+		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Note: entry.Note,
+		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
+		Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
+	}
 	if entry.Shortcut.Valid() {
 		saved.Shortcut = entry.Shortcut.Name()
 		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
@@ -249,7 +256,7 @@ var entityFields = []entityField{
 	}},
 	{field: "proxies", kind: "proxy", key: proxyRecordKey},
 	{field: "snippets", kind: kindSnippet, key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
-	{field: "snippet_groups", kind: "snippet-group", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
+	{field: "snippet_groups", kind: kindSnippetGroup, key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "highlights", kind: "highlight", key: func(fields map[string]json.RawMessage) string {
 		if preset := fieldText(fields, "preset"); preset != "" {
 			return joinKey("preset", preset)
@@ -328,39 +335,43 @@ var syncedSettings = map[string]bool{
 	// How the editing chords reach a remote desktop is a preference about the
 	// keys, not about this computer: a second Mac wants the same choice. Where
 	// Command is not the primary modifier the field is never read.
-	"desktop_command_ctrl_off":     true,
-	"terminal_word_separators":     true,
-	"terminal_right_click_paste":   true,
-	"terminal_tab_title":           true, // read legacy shared preference
-	"tab_title_mode":               true,
-	"number_duplicate_tabs":        true,
-	"terminal_show_latency":        true,
-	"toolbars":                     true,
-	"toast_position":               true,
-	"terminal_bell_off":            true,
-	"terminal_link_detection_off":  true,
-	"terminal_link_plain_click":    true,
-	"terminal_input_click_off":     true,
-	"terminal_scheme":              true,
-	"terminal_scheme_dark":         true,
-	"terminal_scheme_light":        true,
-	"appearance_follow_terminal":   true,
-	"animations_off":               true,
-	"custom_schemes":               true,
-	"terminal_padding":             true,
-	"linux_ssh_bottom_rows":        true,
-	"terminal_gutter":              true,
-	"terminal_gutter_millis":       true,
-	"terminal_word_wrap_off":       true,
-	"output_save_time":             true,
-	"output_log_timestamp":         true,
-	"terminal_intense":             true,
-	"terminal_line_height":         true,
-	"terminal_line_height_percent": true,
-	"terminal_scrollbar_size":      true,
-	"terminal_notifications":       true,
-	"terminal_paste_image":         true,
-	"container_prefer_bash":        true,
+	"desktop_command_ctrl_off":        true,
+	"rdp_confirm_files":               true,
+	"terminal_word_separators":        true,
+	"terminal_right_click_paste":      true,
+	"terminal_middle_click_paste_off": true,
+	"terminal_tab_title":              true, // read legacy shared preference
+	"tab_title_mode":                  true,
+	"tab_ip_suffix":                   true,
+	"number_duplicate_tabs":           true,
+	"terminal_show_latency":           true,
+	"toolbars":                        true,
+	"toast_position":                  true,
+	"terminal_bell_off":               true,
+	"terminal_link_detection_off":     true,
+	"terminal_link_plain_click":       true,
+	"terminal_input_click_off":        true,
+	"terminal_scheme":                 true,
+	"terminal_scheme_dark":            true,
+	"terminal_scheme_light":           true,
+	"appearance_follow_terminal":      true,
+	"animations_off":                  true,
+	"custom_schemes":                  true,
+	"terminal_padding":                true,
+	"linux_ssh_bottom_rows":           true,
+	"terminal_keep_margins":           true,
+	"terminal_gutter":                 true,
+	"terminal_gutter_millis":          true,
+	"terminal_word_wrap_off":          true,
+	"output_save_time":                true,
+	"output_log_timestamp":            true,
+	"terminal_intense":                true,
+	"terminal_line_height":            true,
+	"terminal_line_height_percent":    true,
+	"terminal_scrollbar_size":         true,
+	"terminal_notifications":          true,
+	"terminal_paste_image":            true,
+	"container_prefer_bash":           true,
 	// The container shell replaces container_prefer_bash, which every device
 	// shares: the choice it migrates from keeps travelling with the user.
 	"container_shell_mode":    true,
@@ -419,7 +430,7 @@ var stateVersionFields = map[string]bool{"version": true, "host_catalog_version"
 // live in that window's own local value rather than in this device's document,
 // so two windows of one process never write each other's tabs.
 var windowStateFields = map[string]bool{
-	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true,
+	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true, "assistant_panel": true,
 	"workspace": true, "workspace_layouts": true,
 	"window_x": true, "window_y": true, "window_width": true, "window_height": true, "window_maximized": true,
 }
@@ -695,8 +706,29 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 	}
 
 	for _, entity := range entityFields {
+		if entity.kind == "forward" {
+			entries, base.maxOrd, err = appendEntityEntries(entries, base, defaults, entity, saved.Forwards, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
 		if entity.kind == kindHost && uniqueHostIDs(saved.Hosts) {
 			entries, base.maxOrd, err = appendHostEntries(entries, base, defaults, saved.Hosts, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == kindSnippetGroup {
+			entries, base.maxOrd, err = appendEntityEntries(entries, base, defaults, entity, saved.SnippetGroups, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == kindWorkspaceTemplate {
+			entries, base.maxOrd, err = appendEntityEntries(entries, base, defaults, entity, saved.WorkspaceTemplates, base.maxOrd)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -796,6 +828,7 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 }
 
 const kindSnippet = "snippet"
+const kindSnippetGroup = "snippet-group"
 
 // Existing snippets keep their record keys even after a rename or reorder.
 // A legacy state file has only names, so use its original key assignment on import.
@@ -1293,18 +1326,17 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 	for _, entry := range entries {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		payloads[key] = entry.Payload
-		// A host's ordinal is the catalog position the user can change, so it has
-		// to be read back from the record that was just written. Every other kind
-		// keeps the ordinal this base already knows: their payloads do not carry a
-		// meaningful one (recordPayload.Ord is omitted when it is zero, and synced
-		// settings never set it), so decoding would replace a known ordinal with 0.
-		var payload recordPayload
-		decoded := json.Unmarshal(entry.Payload, &payload) == nil
-		if ord, known := base.ords[key]; known && !(decoded && entry.Kind == kindHost) {
+		// Keep known positions for unchanged records and for settings,
+		// which have no ordinal. A moved item carries its new position in
+		// the payload we just wrote, even when its data is unchanged.
+		if ord, known := base.ords[key]; known {
 			ords[key] = ord
-			continue
+			if entry.Kind == kindSetting || entry.Kind == kindDeviceSetting || bytes.Equal(base.payloads[key], entry.Payload) {
+				continue
+			}
 		}
-		if decoded {
+		var payload recordPayload
+		if json.Unmarshal(entry.Payload, &payload) == nil {
 			ords[key] = payload.Ord
 		}
 	}
@@ -1318,6 +1350,10 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 		base.opaque = next
 	}
 	base.payloads, base.ords = payloads, ords
+	base.acceptDeviceValues(local)
+}
+
+func (base *configBase) acceptDeviceValues(local localWrite) {
 	base.local = local.state
 	if local.windowName != "" {
 		base.window = local.window
@@ -1358,7 +1394,7 @@ type localWrite struct {
 
 func isWorkspaceField(name string) bool {
 	switch name {
-	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars":
+	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars", "assistant_panel":
 		return true
 	default:
 		return false
@@ -1571,8 +1607,14 @@ func mergeSFTPLastDirectories(current, next []byte) ([]byte, error) {
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
 func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite, expected ...configstore.Key) (shared bool, err error) {
-	base.stored = false
 	puts, deletes := base.diff(entries)
+	return writeDelta(store, base, entries, puts, deletes, local, expected...)
+}
+
+// Local-only changes have no puts or deletes. Preserve record maps and opaque
+// fields verbatim instead of enumerating the catalog for every tab switch.
+func writeDelta(store *configstore.Store, base *configBase, entries, puts []configstore.Entry, deletes []configstore.Key, local localWrite, expected ...configstore.Key) (shared bool, err error) {
+	base.stored = false
 	change := configstore.Change{Writer: configWriter(), Delete: deletes, Expected: map[configstore.Key][]byte{}}
 	for _, key := range expected {
 		change.Expected[key] = base.payloads[key]
@@ -1701,7 +1743,11 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 			}
 		}
 	}
-	base.acceptLocal(entries, local)
+	if len(puts) == 0 && len(deletes) == 0 {
+		base.acceptDeviceValues(local)
+	} else {
+		base.acceptLocal(entries, local)
+	}
 	base.developmentDamaged = false
 	return changesSyncedRecords(puts, deletes), nil
 }

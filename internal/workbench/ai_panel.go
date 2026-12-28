@@ -35,6 +35,8 @@ var (
 	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
+	hitAIEditCancel               = tree.ID(aiPanelHits, "ai-edit-cancel")
+	hitAIEditSend                 = tree.ID(aiPanelHits, "ai-edit-send")
 	hitAISelectionDismiss         = tree.ID(aiPanelHits, "selection-dismiss")
 	hitAISelectionCopy            = tree.ID(aiPanelHits, "selection-copy")
 	hitAISelectionAdd             = tree.ID(aiPanelHits, "selection-add")
@@ -94,6 +96,7 @@ var (
 	hitAIRows           = tree.Sub(aiPanelHits, tree.Name("ai-rows"))             // collapsible rows of the conversation
 	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
 	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
+	hitAIEdit           = tree.Sub(aiPanelHits, tree.Name("ai-edit"))             // opens a user message for editing in the message box
 	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // model rows inside the unified model popover
 	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
 	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
@@ -466,6 +469,15 @@ type aiPanel struct {
 	pointer    gfx.Point
 	answer     gfx.Rect
 	answerOver bool
+	// userHover is the row of the user message whose edit button was shown
+	// at the last pointer event or paint, or -1.
+	userHover int
+	// editRow is the 1-based row of the user message being edited, or 0.
+	// editDraft and editAttachments are the composer contents set aside until
+	// the edit is sent or canceled.
+	editRow         int
+	editDraft       string
+	editAttachments []aiAttachment
 
 	// textSelect is the conversation text selected with the pointer, and the drag
 	// that is extending it. It may run through several messages and is never
@@ -526,6 +538,7 @@ type aiPanel struct {
 	// menusShown records whether the last paint declared one of them.
 	modelMenu            bool
 	modelPickerView      bool
+	routeOriginalView    bool
 	modelPickerFocus     bool
 	modelPickerIndex     int
 	modelPickerQuery     string
@@ -799,6 +812,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.clearAITextSelection()
 	}
 	state.aiPanelSync()
+	state.save()
 }
 
 // reconcileWorkspacePanels keeps the open workspace panels within what the
@@ -836,6 +850,25 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 		plan := state.workspaceDockPlan(workspace, size)
 		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelMonitor) {
 			state.closeMonitor()
+		}
+	}
+	// Track which panel won the single narrow-viewport drawer slot without
+	// disposing live remote tool instances or cancelling in-flight actions.
+	// Only claim preference when the panel actually overflows into a drawer;
+	// passive resizes (keep == 0) clear stale preferences once the viewport can
+	// dock panels normally so shrinking later uses the deterministic fallback
+	// order (Monitor > Files > Processes > Containers).
+	plan := state.workspaceDockPlan(workspace, size)
+	switch keep {
+	case sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers:
+		if state.workspaceDrawerCandidate(keep, workspace, plan) {
+			state.preferredDrawerPanel = keep
+		} else if state.preferredDrawerPanel == keep {
+			state.preferredDrawerPanel = 0
+		}
+	case 0:
+		if pref := state.preferredDrawerPanel; pref != 0 && !state.workspaceDrawerCandidate(pref, workspace, plan) {
+			state.preferredDrawerPanel = 0
 		}
 	}
 }
@@ -909,6 +942,7 @@ func (state *State) aiPanelReset() {
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.contextMenu.open = false
 	panel.copied = ""
+	panel.userHover = -1
 	panel.clearAITextSelection()
 }
 
@@ -988,6 +1022,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.autoMenu = false
 		panel.addMenu = !panel.addMenu
 	case id == hitAIModelChip:
+		panel.routeOriginalView = false
+		state.routePause()
 		panel.targetOpen = false
 		panel.addMenu = false
 		panel.autoMenu = false
@@ -1019,6 +1055,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.reasoningEffort = ""
 		state.aiSyncReasoningSliderValue()
 		panel.reasoningSlider.Burst()
+	case id == hitRouteOriginal:
+		panel.routeOriginalView = true
+	case id == hitRouteBack:
+		panel.routeOriginalView = false
+		panel.modelPickerFocus = true
+	case id == hitRouteRestore || id == hitRouteHistory || id == hitRouteLock:
+		panel.modelMenu = false
+		panel.modelPickerView = false
+		panel.routeOriginalView = false
+		panel.reasoningSlider.Reset()
+		state.routePickerAction(id)
 	case id == hitAIModelPickerSettings:
 		panel.modelMenu = false
 		panel.modelPickerView = false
@@ -1063,11 +1110,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id == hitAIApprovalCopy:
 		if len(ai.approvals) > 0 {
 			command := ai.approvals[0].request.Summary
-			if err := state.options.SetClipboardText(command); err != nil {
-				ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = command, state.now()
-			}
+			state.aiCopyPanelText(command)
 		}
 	case id == hitAIApprovalSize:
 		panel.approvalLay.expanded = !panel.approvalLay.expanded
@@ -1110,13 +1153,19 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id == hitAICopyAnswer:
 		state.aiCopyAnswer()
+	case id.Scope() == hitAIEdit:
+		if index, ok := id.In(hitAIEdit); ok {
+			state.aiEditMessage(index)
+		}
+	case id == hitAIEditCancel:
+		state.aiCancelEdit()
+	case id == hitAIEditSend:
+		if panel.editRow > 0 {
+			state.aiPanelSend()
+		}
 	case id.Scope() == hitAICopies:
 		if index, _ := id.In(hitAICopies); index < panel.copyCount {
-			if err := state.options.SetClipboardText(panel.copyTargets[index]); err != nil {
-				ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = panel.copyTargets[index], state.now()
-			}
+			state.aiCopyPanelText(panel.copyTargets[index])
 		}
 	case id.Scope() == hitAIToolCommandCopy || id.Scope() == hitAIToolOutputCopy:
 		if index, ok := id.In(id.Scope()); ok {
@@ -1160,6 +1209,7 @@ func (state *State) toggleAIHistory() {
 		panel.restoreOffset = panel.messageScroll.Offset
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
+	state.aiCancelEdit()
 	panel.history = !panel.history
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.navHovering, panel.navKeyboardSet = false, false
@@ -1186,14 +1236,19 @@ func (state *State) aiCopyToolPart(index int, output bool) {
 	if output {
 		value = result
 	}
+	state.aiCopyPanelText(value)
+}
+
+func (state *State) aiCopyFailed(err error) { state.ai.notice = err.Error() }
+
+func (state *State) aiCopyPanelText(value string) {
 	if value == "" {
 		return
 	}
-	if err := state.options.SetClipboardText(value); err != nil {
-		ai.notice = err.Error()
-		return
-	}
-	ai.panel.copied, ai.panel.copiedAt = value, state.now()
+	state.writeClipboardText(value, func() {
+		panel := &state.ai.panel
+		panel.copied, panel.copiedAt = value, state.now()
+	}, state.aiCopyFailed)
 }
 
 // aiCopyAnswer copies the last assistant answer as Markdown.
@@ -1203,12 +1258,7 @@ func (state *State) aiCopyAnswer() {
 		if ai.items[index].kind != aiAssistant {
 			continue
 		}
-		text := ai.items[index].text
-		if err := state.options.SetClipboardText(text); err != nil {
-			ai.notice = err.Error()
-			return
-		}
-		ai.panel.copied, ai.panel.copiedAt = text, state.now()
+		state.aiCopyPanelText(ai.items[index].text)
 		return
 	}
 }
@@ -1224,6 +1274,10 @@ func (state *State) aiCopyAnswer() {
 // assistant sends always continues its conversation.
 func (state *State) aiPanelSend() {
 	ai := &state.ai
+	if ai.panel.editRow > 0 {
+		state.aiSend()
+		return
+	}
 	if !ai.panel.history {
 		state.aiSend()
 		return
@@ -1239,6 +1293,7 @@ func (state *State) aiPanelSend() {
 
 // aiPanelLoadHistory reads the saved conversations for the history list.
 func (state *State) aiPanelLoadHistory() {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	panel := &ai.panel
 	panel.historyTop = 0
@@ -1261,6 +1316,7 @@ func (state *State) aiPanelLoadHistory() {
 }
 
 func (state *State) aiPanelDeleteConversation(index int) {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	st, err := state.aiStore()
 	if err != nil || st == nil {
@@ -1288,6 +1344,9 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 		return false
 	}
 	panel := &state.ai.panel
+	if event.Kind == gfx.PointerDown && event.Target != hitAISend && (event.Target == hitAIInput || event.Target == hitAIModelChip || event.Target == hitRouteTarget || pointInRect(event.X, event.Y, panel.composer)) {
+		state.routePause()
+	}
 	navigationChanged := false
 	previousPointer := panel.pointer
 	switch event.Kind {
@@ -1301,6 +1360,20 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	over := pointInRect(panel.pointer.X, panel.pointer.Y, panel.answer)
 	changed := over != panel.answerOver
 	panel.answerOver = over
+	userHover := -1
+	if event.Kind != gfx.PointerExit && state.aiCanEdit() {
+		for index := range panel.paintedRows {
+			painted := &panel.paintedRows[index]
+			if painted.view.kind == aiUser && pointInRect(panel.pointer.X, panel.pointer.Y, painted.view.userHot) {
+				userHover = painted.index
+				break
+			}
+		}
+	}
+	if userHover != panel.userHover {
+		panel.userHover = userHover
+		changed = true
+	}
 	if event.Kind == gfx.PointerExit {
 		if panel.navHovering || panel.navHoverIndex >= 0 {
 			navigationChanged = true
@@ -1818,6 +1891,13 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if event.Repeat {
 			return handled, true
 		}
+		if ai.panel.editRow > 0 {
+			if _, composing := ai.input.Composition(); composing && event.Target == hitAIInput {
+				return gfx.EventResult{}, false // the input method owns Escape
+			}
+			state.aiCancelEdit()
+			return handled, true
+		}
 		if len(ai.approvals) > 0 {
 			state.aiAnswerApproval(false)
 			return handled, true
@@ -2087,9 +2167,7 @@ func (state *State) aiCopyTextSelection() {
 	if !ok {
 		return
 	}
-	if err := state.options.SetClipboardText(text); err != nil {
-		state.ai.notice = err.Error()
-	}
+	state.writeClipboardText(text, nil, state.aiCopyFailed)
 }
 
 // aiPanelEditor serves the single-line fields of the panel: the word that a
@@ -2125,6 +2203,7 @@ func (state *State) AIPanelInput(context app.TextInputContext) *app.TextInput {
 }
 
 func (state *State) aiPanelText(event app.TextEvent) app.TextState {
+	state.tabHover = windowTabHover{}
 	ai := &state.ai
 	if event.Kind == app.TextPasteNoText || event.Kind == app.TextPaste {
 		// What a file manager copied is attached before anything else is done
@@ -2142,7 +2221,7 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 		result.Redraw = true // the chips changed, not the editor
 		return result
 	}
-	if (event.Kind == app.TextPaste || event.Kind == app.TextInsert) && isLongAIText(event.Text) {
+	if (event.Kind == app.TextPaste || event.Kind == app.TextInsert) && isLongAIText(event.Text) && state.ai.panel.editRow == 0 {
 		// Long text is attached as a file rather than dumped into the message box,
 		// keeping the composer responsive and preventing renderer overflow.
 		state.aiPasteText(event.Text)
@@ -2183,7 +2262,7 @@ func (state *State) addAISelection(value string) {
 	state.setAIPanelOpen(true)
 	ai.panel.history = false
 	ai.panel.focusInput = true
-	if isLongAIText(value) {
+	if isLongAIText(value) && state.ai.panel.editRow == 0 {
 		state.aiPasteText(value)
 		return
 	}
@@ -2263,7 +2342,7 @@ func sftpAskAIPaths(view *sftpView) []string {
 	}
 	var paths []string
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if !row.selected {
 			continue
 		}

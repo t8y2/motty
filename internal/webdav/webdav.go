@@ -1,5 +1,6 @@
-// Package webdav is the small part of WebDAV needed to keep one file on a
-// server: test the connection, upload, and download. It never lists or deletes.
+// Package webdav is the small part of WebDAV needed to keep the backup on a
+// server: test the connection, upload and download it, list the dated copies
+// kept beside it, and read one of those copies. It does not delete.
 package webdav
 
 import (
@@ -160,7 +161,7 @@ func (client *Client) Prepare(ctx context.Context) error {
 func (client *Client) Get(ctx context.Context) (data []byte, tag string, err error) {
 	response, tag, err := client.download(ctx, "")
 	metadataTag := ""
-	if errors.Is(err, errDownloadVersion) {
+	if errors.Is(err, ErrDownloadVersion) {
 		metadataTag, err = client.fileETag(ctx)
 		if err == nil {
 			response, tag, err = client.download(ctx, metadataTag)

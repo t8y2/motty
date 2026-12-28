@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
 )
 
@@ -180,5 +181,99 @@ func TestDesktopFocusChangesLeaveTheRemoteClipboard(t *testing.T) {
 	state.offerClipboard()
 	if got := remote.sentTexts(); !slices.Equal(got, before) {
 		t.Fatalf("released desktop offered %q", got[len(before):])
+	}
+}
+
+// AppKit delivers Command+V as a native paste. The physical Command can
+// go up before the server has accepted the clipboard format list.
+func TestDesktopPasteMasksCommandBeforeConfirmation(t *testing.T) {
+	remote := newConfirmedDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{})
+	driver := desktopDriver(t, state)
+	hit := hitOf(t, driver, hitTerminalList.At(int(session.ID)))
+	if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	driver.SetClipboard("copy")
+	state.options.ClipboardText = func() (string, error) { return driver.Clipboard(), nil }
+	if err := driver.KeyDown(gfx.KeyMetaLeft, ""); err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := driver.Shortcut('v'); err != nil || !handled {
+		t.Fatalf("Command+V handled=%v, err=%v", handled, err)
+	}
+	if err := driver.KeyUp(gfx.KeyMetaLeft, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !remote.status.Pending {
+		t.Fatal("Command+V did not offer the clipboard")
+	}
+	want := []desktop.KeyEvent{
+		{Key: desktop.KeyMeta, Down: true},
+		{Key: desktop.KeyControl, Down: true},
+		{Key: desktop.KeyMeta},
+		{Key: desktop.KeyControl},
+	}
+	if !slices.Equal(remote.keys, want) {
+		t.Fatalf("keys before confirmation = %+v, want only a masked Windows key release", remote.keys)
+	}
+	remote.answer(true)
+	state.pumpDesktop(session)
+	if !remote.pasted() {
+		t.Fatalf("missing Ctrl+V after confirmation: %+v", remote.keys)
+	}
+}
+
+// The macOS pasteboard watcher can report the copy after the native paste.
+// A second copy, even of the same text, can also precede its notification.
+func TestDesktopPasteFollowsClipboardSequence(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		notify, recopy, paste bool
+	}{
+		{name: "delayed notification", notify: true, paste: true},
+		{name: "unreported new copy", recopy: true},
+		{name: "reported new copy", notify: true, recopy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := newConfirmedDesktop()
+			state, session := fileDesktopState(t, remote, true, Options{})
+			sequence := uint32(1)
+			state.options.ClipboardSequence = func() uint32 { return sequence }
+			state.options.ClipboardText = func() (string, error) { return "copy", nil }
+			state.desktopText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "copy"})
+			if tc.recopy {
+				sequence++
+			}
+			if tc.notify {
+				state.ClipboardChanged()
+				state.offerClipboard()
+			}
+			remote.answer(true)
+			state.pumpDesktop(session)
+			if remote.pasted() != tc.paste {
+				t.Fatalf("pasted=%v, want %v", remote.pasted(), tc.paste)
+			}
+		})
+	}
+}
+
+// A delayed notification must not invalidate the file offer that the paste
+// is waiting for before it can even ask for format confirmation.
+func TestDesktopPasteFilesBeforeClipboardNotification(t *testing.T) {
+	remote := newConfirmedDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{})
+	paths := copiedFiles(t, "copy.txt")
+	state.options.ClipboardFiles = func() ([]string, error) { return paths, nil }
+	state.options.ClipboardSequence = func() uint32 { return 1 }
+	remote.hold, remote.release = true, make(chan struct{})
+	state.desktopText(session.ID, app.TextEvent{Kind: app.TextPasteNoText})
+	waitForOffer(t, remote.fileDesktop)
+	state.ClipboardChanged()
+	state.Wake()
+	close(remote.release)
+	waitUntil(t, state, "file offer", func() bool { return !session.desk.files.busy() })
+	if !remote.pasted() || len(remote.offered()) != 1 {
+		t.Fatalf("offers=%v, keys=%+v", remote.offered(), remote.keys)
 	}
 }

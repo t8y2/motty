@@ -289,8 +289,8 @@ func (state *State) paintTabBadge(canvas *gfx.Canvas, session *Session, bounds g
 		}
 	}
 	host := session.host
-	if session.dialedProtocol == protocolWSL {
-		host.Protocol = protocolWSL
+	if session.dialedProtocol == protocolWSL || session.dialedProtocol == protocolLocal {
+		host.Protocol = session.dialedProtocol
 		if conn, ok := session.conn.(*localConn); ok {
 			host.localShell = conn.shell
 		}

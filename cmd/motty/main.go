@@ -81,6 +81,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == selfupdate.DebCommand {
 		os.Exit(runInstallDeb(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == selfupdate.RPMCommand {
+		os.Exit(runInstallRPM(os.Args[2:]))
+	}
 	if os.Getenv("VIVA_HEADLESS") == "" && relaunchWithoutAsyncPreempt() {
 		return
 	}
@@ -689,6 +692,9 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return input
 		}
 		if input := state.DocumentTabInput(context); input != nil {
+			return input
+		}
+		if input := state.RemoteToolPanelInput(context); input != nil {
 			return input
 		}
 		if input := state.RemoteToolsInput(context); input != nil {

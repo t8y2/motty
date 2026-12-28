@@ -36,6 +36,7 @@ const (
 	settingsDemoLigatures
 	settingsDemoClickMove
 	settingsDemoRightPaste
+	settingsDemoMiddlePaste
 	settingsDemoLinkClick
 	settingsDemoCopyOnSelect
 	settingsDemoClipboard
@@ -412,6 +413,8 @@ func (state *State) settingsDemoFor(label string) settingsDemo {
 		return settingsDemoClickMove
 	case m.Tools.RightClickPasteRow:
 		return settingsDemoRightPaste
+	case m.Tools.MiddleClickPasteRow:
+		return settingsDemoMiddlePaste
 	case m.Tools.LinkPlainClickRow:
 		return settingsDemoLinkClick
 	case m.Tools.CopyOnSelectRow:

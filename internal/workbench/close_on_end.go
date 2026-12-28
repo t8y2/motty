@@ -127,7 +127,15 @@ func (state *State) closeEndedSession(id uint32) {
 	state.leaveClosedTerminalOnly()
 	// A container shell opened from a tools window came from that window: an
 	// exit from the shell goes back to it, not to the terminal behind.
-	if shown && tools != nil && !tools.closed && tools.window != nil {
-		tools.window.Show()
+	if shown && tools != nil && !tools.closed {
+		if tools.inMainPanel && tools.owner != nil && !tools.owner.closed {
+			tools.owner.activateWorkspaceForConnection(tools.connection)
+			tools.owner.setActiveSection(sectionTerminal)
+			if tools.owner != state && tools.owner.options.Raise != nil {
+				tools.owner.options.Raise()
+			}
+		} else if tools.window != nil {
+			tools.window.Show()
+		}
 	}
 }

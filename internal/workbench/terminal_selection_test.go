@@ -797,6 +797,58 @@ func TestMiddleClickUsesPlatformPasteSource(t *testing.T) {
 	}
 }
 
+func TestMiddleClickPasteOffDoesNotPaste(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	session.term.screen.Write([]byte("\x1b[?2004h"))
+	state.terminalMiddleClickPasteOff = true
+	clipboardRead, primaryRead := false, false
+	state.options.ClipboardText = func() (string, error) { clipboardRead = true; return "CLIPBOARD_TEST", nil }
+	state.options.PrimarySelection = func() (string, error) { primaryRead = true; return "PRIMARY_TEST", nil }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+
+	result := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	})
+
+	if !result.Handled {
+		t.Fatalf("middle click off = %+v, want handled", result)
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("middle click pasted %q with paste off", got)
+	}
+	if clipboardRead || primaryRead {
+		t.Fatalf("middle click read a paste source with paste off: clipboard=%v primary=%v", clipboardRead, primaryRead)
+	}
+	if state.terminalMenu.open {
+		t.Fatal("middle click opened the terminal menu")
+	}
+}
+
+func TestMiddleClickPasteOffStillReachesMouseReportingProgram(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	state.terminalMiddleClickPasteOff = true
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.options.PrimarySelection = func() (string, error) { return "ls -la", nil }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	hit := terminalTestHit(state, session)
+
+	down := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	up := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonMiddle, Target: hit, X: x, Y: y, Viewport: state.viewport, Captured: true})
+
+	if !down.Handled || !up.Handled {
+		t.Fatalf("middle click = down %+v, up %+v", down, up)
+	}
+	if got, want := shell.typed(), "\x1b[<1;4;1M\x1b[<1;4;1m"; got != want {
+		t.Fatalf("middle click sent %q, want %q", got, want)
+	}
+}
+
 func TestMiddleClickEmptyPrimaryDoesNotPasteClipboard(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("PRIMARY paste is Linux-specific")

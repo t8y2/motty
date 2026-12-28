@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -293,12 +294,21 @@ func mcpModeFromSetting(value string) gate.Mode {
 // can be edited only with full access.
 func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+	for i := range catalog {
+		spec := &catalog[i]
+		switch spec.Name {
+		case tools.NameSFTPList, tools.NameSFTPRead, tools.NameSFTPWrite, tools.NameSFTPRemove:
+			spec.Description = strings.Replace(spec.Description, "over SFTP", "over SFTP or FTP/FTPS", 1)
+			spec.Schema = json.RawMessage(strings.Replace(string(spec.Schema), "Session id from list_sessions.", "Session id from list_sessions or an FTP/FTPS host id from list_hosts.", 1))
+		}
+	}
 	catalog = append(catalog, tools.SettingsSpecs(mode != gate.ModeObserve)...)
 	catalog = append(catalog, desktopHostTools()...)
 	catalog = append(catalog, tools.ForwardSpecs()...)
 	catalog = append(catalog, desktopForwardRuntimeTools()...)
 	catalog = append(catalog, desktopLocalProxyTools()...)
 	catalog = append(catalog, desktopSessionTools()...)
+	catalog = append(catalog, desktopSerialTools()...)
 	if mode == gate.ModeAllowAll {
 		catalog = tools.AppendHostTerminals(catalog, true, true)
 	}
@@ -642,10 +652,10 @@ func (hub *AIHub) externalChange() {
 		return
 	}
 	version, err := aiCall(state, hub.lifetime, func() (int64, error) {
-		if state.config == nil {
+		if !state.hasStore() {
 			return 0, errAIClosed
 		}
-		return state.config.DataVersion()
+		return state.store().DataVersion()
 	})
 	if err != nil {
 		return
@@ -670,7 +680,7 @@ func (hub *AIHub) reloadWindows() {
 	hub.mu.Unlock()
 	for _, window := range windows {
 		window.state.aiPost(func(s *State) {
-			if s.config == nil || s.callbacksClosed.Load() {
+			if !s.hasStore() || s.callbacksClosed.Load() {
 				return
 			}
 			if err := s.reloadSettings(); err != nil {
@@ -790,13 +800,39 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	if isDesktopLocalProxyTool(name) {
 		return hub.runDesktopLocalProxyTool(ctx, name, raw)
 	}
-	if name == mcpSessionReconnect || name == mcpSessionClose {
+	if name == mcpSessionReconnect || name == mcpSessionClose || name == mcpTerminalDuplicate {
 		return hub.runDesktopSessionTool(ctx, name, raw)
+	}
+	if name == mcpSerialClose || name == mcpSerialReopen {
+		return hub.runDesktopSerialTool(ctx, name, raw)
 	}
 	if isDesktopSFTPTool(name) {
 		return hub.runDesktopSFTPTool(ctx, name, raw)
 	}
 	access := hub.gate()
+	switch name {
+	case tools.NameSFTPList, tools.NameSFTPRead, tools.NameSFTPWrite, tools.NameSFTPRemove:
+		var args struct{ Session string }
+		if json.Unmarshal(raw, &args) == nil && savedFileHandle(args.Session) {
+			target, err := hub.desktopFTPTarget(ctx, args.Session)
+			if err != nil {
+				return desktopHostFailure(err)
+			}
+			access.Backend = target.ftp
+			access.Approver = func(ctx context.Context, req gate.Request) (bool, string, error) {
+				req.Session, req.SessionLabel = "", target.title
+				ok, typed, err := hub.approve(ctx, req)
+				if err == nil && ok {
+					current, checkErr := hub.desktopFTPTarget(ctx, args.Session)
+					if checkErr != nil || !target.same(current) {
+						return false, "", errAgentNoHost
+					}
+				}
+				return ok, typed, err
+			}
+			return target.ftp.backend.audited(access, target.ftp.backend.auditLog)(ctx, name, raw)
+		}
+	}
 	if name == tools.NameSettingsSearch || name == tools.NameSettingsSet {
 		window, _, err := hub.resolve(ctx, "")
 		if err != nil {
@@ -942,7 +978,7 @@ func (b hubBackend) Hosts(ctx context.Context) ([]gate.HostInfo, error) {
 			var result []gate.HostInfo
 			for _, host := range window.state.agentHostList() {
 				result = append(result, gate.HostInfo{
-					ID: host.CatalogID, Title: host.Label,
+					ID: host.CatalogID, Title: host.agentTitle(),
 					Address: mcpDisplayAddress(window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port))),
 					Group:   normalizeHostGroupPath(host.Group),
 				})
@@ -980,7 +1016,7 @@ func (b hubBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (string,
 	}
 	var label string
 	value, callErr := aiCall(window.state, ctx, func() (string, error) {
-		label = window.state.noteText("Notes", "笔记")
+		label = window.state.noteText("Notes", "笔记", "Заметки")
 		return window.state.aiEditNote(a)
 	})
 	b.hub.auditNoteEdit(a, label, callErr)

@@ -240,7 +240,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.claimDesktopFocus(canvas)
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
-	state.syncSFTPTabs()
 	state.syncDocumentTabs()
 	state.rebuildFileTabOptions()
 	state.reveal.beginPaint()
@@ -319,6 +318,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.viewport = size
 	state.measureTerminalCell(canvas)
 	state.measureCommandRows(canvas)
+	state.syncComposerHeight(canvas, size)
 	state.requestPasteFrames(canvas)
 	if session := state.fullscreenDesktop(); session != nil {
 		state.beginMenus()
@@ -403,7 +403,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// Assistant popovers may intentionally extend to the window edge; paint
 		// the rail first so they can remain above it and nothing is clipped.
 		state.paintAIPanel(canvas, size)
-		state.paintCommandsDrawer(canvas)
 	} else if fileManager {
 		state.paintSFTPTab(canvas, state.fileManagerPixelBounds(size))
 		state.paintAIPanel(canvas, size)
@@ -570,7 +569,7 @@ type windowBar struct {
 type barTab struct {
 	badge, light ui.Box
 	box          ui.Box // the tab's place, for a file drag looking for a target
-	pathLabel    string
+	keepLabelEnd bool
 	foreground   gfx.Color
 	title        ui.Box
 	output       outputAlertKind
@@ -914,8 +913,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}
-	if state.hostGroupMenu {
-		// The move picker and its backdrop own the wheel over the host list.
+	if state.hostGroupMenu || state.snippetGroupPickerOpen() {
+		// Route hand-painted controls before the page can scroll behind them.
 		return state.Scroll(event)
 	}
 	if state.tabPickerOpen || state.aiMenuShown() || state.ai.panel.contextMenu.open {
@@ -939,9 +938,14 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return state.Scroll(event)
 	}
-	// An open file dialog or monitor process details dialog owns the wheel over
-	// its backdrop. Nothing behind the dialog may scroll under it.
-	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() {
+	// An open file dialog, monitor process details dialog, or docked remote-tool
+	// sub-dialog/menu owns the wheel over its backdrop. Nothing behind it may scroll.
+	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() || state.remoteToolPanelOverlayOpenActive() {
+		if state.remoteToolPanelOverlayOpenActive() {
+			if result, handled := state.remoteToolPanelScroll(event); handled {
+				return result
+			}
+		}
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result
@@ -977,6 +981,7 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 // open over the assistant.
 func (state *State) aiBackgroundScrollBlocked() bool {
 	return state.modal != modalNone || state.monitorProcessDetailsOpen() ||
+		state.remoteToolPanelOverlayOpenActive() ||
 		state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone)
 }
@@ -1075,6 +1080,8 @@ func (state *State) declareShell() {
 		if state.terminalPage() {
 			state.declareWorkspacePanes()
 			state.declareRemoteLogs()
+			state.declareCommandComposer()
+			state.declareCommandsDrawer()
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()
@@ -1093,6 +1100,7 @@ func (state *State) declareShell() {
 	// The connection monitor's panel is part of this page too: a drawer at
 	// narrow widths, otherwise the region the panes leave beside them.
 	state.declareIndependentMonitor()
+	state.declareDockedRemoteToolsPanels()
 	// The bottom strip and each side rail are containers of this page too, at
 	// the outer bands their reserves keep free. Their tools are painted by the
 	// window after the page, into the slots these declarations leave.
@@ -1125,8 +1133,7 @@ func (state *State) declareShell() {
 	state.declareKnownHostsDialog()
 	state.declareNoteExit()
 	state.declareMenus()
-	// The command drawer's filter and order dropdowns are page menus too; the
-	// bar under them is the window's.
+	// The command drawer's filter and order dropdowns are page menus too.
 	state.declareCommandsMenus()
 	// The dashboard's own dialog and its hosts-page add menu are page controls
 	// too: they are open over whatever section asked for them.
@@ -1135,6 +1142,7 @@ func (state *State) declareShell() {
 	state.declareDashboardAddMenu()
 	// The drag overlay is hitless and paints over the page on the drag layer.
 	state.declareTabDragOverlays()
+	state.declareCommandDragOverlay()
 	state.declareWorkspaceFocusDragOverlay()
 	state.declareWorkspaceCardDragOverlay()
 	state.declareToolbarDockDragOverlay()
@@ -1412,15 +1420,12 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	active := state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace.ID
 	hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
 	foreground := pal.muted
-	fill := pal.tab
-	switch {
-	case active:
-		fill, foreground = pal.tabActive, pal.text
-	case hovered:
-		fill, foreground = pal.tabHover, pal.text
+	if active || hovered {
+		foreground = pal.text
 	}
 	color := state.tabColor(workspace)
 	entry.tint = color
+	fill := tabBase(pal, id, active, hovered)
 	entry.base = fill
 	fill = tabFill(pal, fill, color, active)
 	edge := tabBorderColor(pal, color, active)
@@ -1488,10 +1493,10 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			titleColor.Alpha = 0
 		}
 		var title ui.Box
-		if state.tabDirectory(workspace) != "" {
-			// Reserve the same layout space as text, then shorten the path once
-			// the actual width is known. Ordinary names keep tail ellipsis.
-			entry.pathLabel = label
+		if state.tabDirectory(workspace) != "" || state.tabIPSuffix && isTabIPLabel(label) {
+			// Both paths and IP addresses can be shortened from the left once
+			// the actual width is known. Keep the full label for hover and edit.
+			entry.keepLabelEnd = true
 			title = ui.Slot().Size(ui.Canvas().TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium), 20).Shrink(1)
 		} else {
 			title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(titleColor).LineHeight(20).Ellipsis()
@@ -2175,6 +2180,7 @@ type chromeLayout struct {
 	hostDialogSubmitLabel string
 	hostFormViewportDraw  func(*ui.DrawContext)
 	hostFormFieldsDraw    func(*ui.DrawContext)
+	hostTypeChooserDraw   func(*ui.DrawContext)
 	// hostTestButton, hostTestMessage, hostCancelButton and hostSubmitButton are
 	// the host form footer's page controls; the message slot's Draw keeps the
 	// controls in the form's tab ring and paints what the last test found.
@@ -2213,12 +2219,11 @@ type chromeLayout struct {
 	newTabShells ui.Box
 	// hostList is the hosts list: where the wheel is aimed.
 	hostList gfx.Rect
-	// sftpPanel, sftpEditor and sftpEmpty are the slots the docked files panel's
-	// page view declares. The view is part of the workbench page now; the slots
-	// let the hand-painted parts find their rectangles after layout.
-	sftpPanel  sftpPanelScratch
-	sftpEditor sftpEditorScratch
-	sftpEmpty  sftpEmptyScratch
+	// sftpPanel and sftpEmpty are the slots the docked files panel's page view
+	// declares. The view is part of the workbench page now; the slots let the
+	// hand-painted parts find their rectangles after layout.
+	sftpPanel sftpPanelScratch
+	sftpEmpty sftpEmptyScratch
 }
 
 // hostsHeaderAction is one action of the hosts header's checked-row bar.
@@ -2375,7 +2380,7 @@ func (state *State) navigationItem(id gfx.ID, icon uint8, label string, active b
 	ui.Row().Height(navigationItemHeight).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active}).Children(func() {
 		ui.Icon(lucideIcons[icon]).Color(pal.text)
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Grow(1).Ellipsis().EllipsisTooltip(true)
 	})
 }
 
@@ -3747,7 +3752,7 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 		return
 	}
 	if host.Icon == hostIconAuto {
-		if host.isWSL() {
+		if host.isWSL() || host.isLocalShell() {
 			state.paintLocalShellIcon(canvas, host, bounds, background)
 			return
 		}
@@ -4126,6 +4131,8 @@ func (state *State) declareDialogs() {
 		state.declareSnippetDeleteDialog()
 	case modalSnippetGroups:
 		state.declareSnippetGroupsDialog()
+	case modalQuickSave:
+		state.declareQuickSaveDialog()
 	case modalSnippetMoveGroup:
 		state.declareSnippetMoveGroupDialog()
 	case modalSnippetGroupRename:
@@ -4141,11 +4148,33 @@ func (state *State) declareDialogs() {
 	}
 }
 
-// declareHostDialog declares the New/Edit Host form as a dialog of the workbench
-// page.
+// hostDialogWidth fits the form's paired fields and its colour palette.
+const hostDialogWidth = 680
+
+// declareHostDialog declares the New/Edit Host dialog as a dialog of the
+// workbench page: a desktop split view with the grouped connection-type sidebar
+// beside the live form, or a compact form with a grouped chooser on narrow
+// windows.
 func (state *State) declareHostDialog() {
+	if !state.editor.pendingFocus.IsZero() {
+		if canvas := ui.Canvas(); canvas != nil {
+			canvas.RequestFocus(state.editor.pendingFocus)
+		}
+		state.editor.pendingFocus = gfx.ID{}
+	}
+	viewport := dialogViewport()
+	split := state.hostDialogUsesSidebar(viewport)
+	if split {
+		state.editor.choosingType = false
+	} else if state.editor.choosingType {
+		state.declareHostTypeDialog()
+		return
+	}
 	if state.editor.protocol == protocolWSL {
 		state.adoptWSLDistros()
+	}
+	if state.editor.protocol == protocolLocal && !state.localShellMenu.loaded {
+		state.refreshLocalShells()
 	}
 	m := state.messages
 	title, submit := m.DialogTitle, m.AddHost
@@ -4160,14 +4189,51 @@ func (state *State) declareHostDialog() {
 	// Not a menu: a press on the dimmed area beside the form does nothing, so a
 	// half-filled form is not lost by a click beside it. Escape, the close button
 	// and Cancel still cancel it.
-	viewport := dialogViewport()
-	bodyHeight := state.hostFormHeight()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 680, "", bodyHeight)
+	width := state.hostDialogWidthFor(viewport)
+	target := state.editor.sectionTargets()
+	form.sections = state.editor.animateSections(target)
+	bodyHeight := state.hostFormHeight(target)
+	if split {
+		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
+	}
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	body := layout.Body
+	if split {
+		body.X += hostTypeSidebarWidth + hostTypeSidebarGap
+		body.Width = max(body.Width-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
+	}
+	// Compare destinations from the same measurement, never the laid-out
+	// scroller or the moving frame. Otherwise each animation frame or fractional
+	// DPI rounding can pull the user's scroll back to a focused field (#3625).
+	if form.layoutBody != body {
+		form.layoutBody = body
+		form.lastFocus = gfx.ID{}
+	}
+	height := form.dialogHeight(viewport, layout.Content.Height)
+	// A taller protocol can fit at rest yet overflow for a few frames as
+	// the dialog grows. Don't flash a scrollbar over its rightmost fields.
+	growingToFit := height < layout.Content.Height && bodyHeight <= body.Height
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Width: 680, Height: height, Layer: dialogLayer,
+		Title: title, Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: hitDialogLabel,
 	})
-	dialog.Body(func() { state.declareHostFormBody(title) })
+	dialog.Body(func() {
+		if split {
+			ui.Row().Fill().Gap(hostTypeSidebarGap).Children(func() {
+				state.declareHostTypeSidebar()
+				ui.Column().Grow(1).Shrink(1).Basis(0).FillHeight().Children(func() {
+					state.declareHostFormBody(title, true, growingToFit)
+				})
+			})
+			return
+		}
+		form.sidebarScroll = nil
+		form.sidebarBox = ui.Box{}
+		form.sidebarViewport = gfx.Rect{}
+		form.sidebarSearchBox = ui.Box{}
+		form.sidebarItemCount = 0
+		state.declareHostFormBody(title, false, growingToFit)
+	})
 	dialog.Footer(func() { state.declareHostDialogFooter(m.Cancel, submit) })
 }
 
@@ -4245,19 +4311,20 @@ func hostFormChoice[T comparable](title string, height float32, value *T, choice
 	return choice
 }
 
-// declareHostFormBody lays out the host form as one page: the protocol choice,
-// the endpoint fields, the pickers and the sections, all inside the body's own
+// declareHostFormBody lays out the host form as one page: the connection-type
+// entry, the endpoint fields, the pickers and the sections, all inside the body's own
 // scroll area. The fields and selects are page controls; the controls whose
 // popup carries content a page select cannot (the group, tag and icon pickers,
 // the shared-password field) are painted into the slots their rows leave.
-func (state *State) declareHostFormBody(title string) {
+func (state *State) declareHostFormBody(title string, split, growingToFit bool) {
 	editor := &state.editor
 	form := &editor.form
 	b := &editor.form.body
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
-	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl
+	local := editor.protocol == protocolLocal
+	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl || local
+	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl && !local
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -4267,14 +4334,14 @@ func (state *State) declareHostFormBody(title string) {
 	form.layoutAdvancedOpen = editor.advancedOpen
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
-	form.loginPromptLayout = editor.loginPromptShown()
+	form.loginPromptLayout = state.hostLoginPromptShown()
 	*b = hostFormBody{}
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.
 	form.passwordControl = ui.Box{}
-	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
+	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox, form.localShellBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
-	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
+	form.encodingBox, form.snippetBox, form.iconBox = ui.Box{}, ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
 	for index := range form.colorSwatchBoxes {
 		form.colorSwatchBoxes[index] = ui.Box{}
@@ -4287,21 +4354,15 @@ func (state *State) declareHostFormBody(title string) {
 		chrome.hostFormViewportDraw = state.drawHostFormViewport
 		chrome.hostFormFieldsDraw = state.drawHostFormFields
 	}
-	// A focused field is brought into view again only when the dialog itself
-	// changed size. Compare with the size this computation gave last time: the
-	// scroll area's laid-out rect can differ from it by a fraction (a maximized
-	// window at 150% has a fractional size), and comparing the two re-revealed
-	// the field every frame, pulling the form back while it was scrolled (#3625).
-	body := state.hostFormBodyRect()
-	if form.layoutBody != body {
-		form.layoutBody = body
-		form.lastFocus = gfx.ID{}
-	}
+	contentHeight := state.hostFormHeight(form.sections)
 	viewport := ui.Column().Fill()
 	viewport.Children(func() {
-		scroller := ui.Scroll().Fill().AlwaysScrollbars().ScrollbarSize(hostFormBarWidth).
-			ScrollbarIDs(hitHostFormScrollbar, gfx.ID{}).
-			ScrollbarLabels(state.chrome.hostDialogTitle, "")
+		scroller := ui.Scroll().Fill()
+		if !growingToFit {
+			scroller.AlwaysScrollbars().ScrollbarSize(hostFormBarWidth).
+				ScrollbarIDs(hitHostFormScrollbar, gfx.ID{}).
+				ScrollbarLabels(state.chrome.hostDialogTitle, "")
+		}
 		form.pageScroll = scroller.ScrollState()
 		form.scroller = scroller
 		if form.lastError != state.dialogError {
@@ -4312,12 +4373,16 @@ func (state *State) declareHostFormBody(title string) {
 		}
 		scroller.Draw(chrome.hostFormViewportDraw)
 		scroller.Children(func() {
-			content := ui.Column().FillWidth().MinHeight(state.hostFormHeight()).PadSides(2, 4, 0, 4)
-			if state.hostFormHeight() > body.Height {
+			content := ui.Column().FillWidth().MinHeight(contentHeight).PadSides(2, 4, 0, 4)
+			if contentHeight > form.layoutBody.Height {
 				content = content.MarginRight(12)
 			}
 			content.Children(func() {
-				b.protocol = ui.Slot().Height(34).MarginSides(0, 0, 10, 0)
+				if split {
+					state.declareHostProtocolBanner()
+				} else {
+					b.protocol = ui.Slot().Height(34).MarginSides(0, 0, 10, 0)
+				}
 				if editor.bootTerminal() {
 					hint := state.messages.Tools.MoshHint
 					if editor.etTerminal() {
@@ -4326,17 +4391,17 @@ func (state *State) declareHostFormBody(title string) {
 					ui.Paragraph(hint, 2).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(16)
 				}
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
-					b.label = ui.Slot().Grow(1)
+					b.label = ui.Slot().Grow(1).Shrink(1)
 					b.label.Children(func() {
 						form.fieldLabel.declare(state, &editor.label, dialogFieldSpec{
 							ID: hitDialogLabel, Label: state.messages.FieldLabel, Placeholder: state.messages.FieldLabelPlaceholder, Height: rowHeight,
 						})
 					})
 					b.addField(hitDialogLabel, &form.fieldLabel)
-					b.colorField = ui.Slot().Grow(1)
+					b.colorField = ui.Slot().Grow(1).MinWidth(312).Shrink(0)
 					state.declareHostColorChoice(b.colorField, rowHeight)
 				})
-				b.endpoint = ui.Slot().Height(state.hostEndpointHeight())
+				b.endpoint = ui.Slot().Height(state.hostEndpointHeight(form.sections.otp))
 				state.declareHostEndpointSlots(b.endpoint, rowHeight)
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.group = ui.Slot().Grow(1)
@@ -4361,7 +4426,7 @@ func (state *State) declareHostFormBody(title string) {
 					// icon value and the proxy summary on VNC, RDP and Telnet.
 					b.proxy = state.declareHostProxyRow()
 				}
-				if ssh || vncHost {
+				if ssh || vncHost || editor.protocol == protocolWeb {
 					b.jump = state.declareHostJumpRow()
 				}
 				if editor.showsStartFolders() {
@@ -4373,21 +4438,23 @@ func (state *State) declareHostFormBody(title string) {
 					advanced.Children(func() {
 						b.advancedHeader, b.advancedHeaderIcon = state.declareHostSectionHeader(hitDialogAdvanced, state.messages.Tools.AdvancedOptions, editor.advancedOpen)
 						ui.Slot().Height(advancedHeaderGap)
-						if editor.advancedOpen {
+						b.advancedRows = state.declareHostSectionRows(editor.advancedOpen, form.sections.advanced, func() {
 							if ssh {
 								// The rows set the scroll extent. The choice overlays its
 								// slot so its press still takes effect after the declaration.
 								state.declareHostAlgoRows()
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Height(rowHeight).Children(func() {
+								ui.Column().Absolute().Left(0).Right(0).Top(0).Height(rowHeight).Children(func() {
 									b.algo = state.declareHostAlgoChoice()
 								})
 							} else if wsl {
 								state.declareWSLAdvanced(rowHeight)
+							} else if local {
+								state.declareLocalHostAdvanced(rowHeight)
 							} else {
 								state.declareHostEnterKey()
 								state.declareHostIdleKeepAliveRows()
 							}
-						}
+						})
 					})
 				}
 				if vncHost {
@@ -4441,10 +4508,12 @@ func (state *State) declareHostFormBody(title string) {
 						b.transfer = state.declareHostTransferChoice()
 					})
 				}
-				protocol := b.protocol
-				protocol.Children(func() {
-					b.protocol = state.declareHostProtocolChoice()
-				})
+				if !split && b.protocol.Valid() {
+					protocol := b.protocol
+					protocol.Children(func() {
+						b.protocol = state.declareHostConnectionEntry()
+					})
+				}
 			})
 			content.DrawOver(chrome.hostFormFieldsDraw)
 		})
@@ -4470,13 +4539,6 @@ func (state *State) drawHostFormFields(d *ui.DrawContext) {
 // the hosts list's bar.
 const hostFormBarWidth = float32(10)
 
-// hostFormBodyRect is where the dialog lays the form's body, as the dialog
-// declaration lays it out.
-func (state *State) hostFormBodyRect() gfx.Rect {
-	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 680, "", state.hostFormHeight())
-	return layout.Body
-}
-
 // hostDialogTitle is the form's title, by the mode the dialog is open in.
 func (state *State) hostDialogTitle() string {
 	switch state.hostDialogMode {
@@ -4495,6 +4557,29 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	form := &editor.form
 	if form.scroller.Valid() {
 		form.viewport = form.scroller.Rect()
+	}
+	if form.sidebarBox.Valid() {
+		form.sidebarViewport = form.sidebarBox.Rect()
+		if form.sidebarSearchBox.Valid() {
+			form.addSidebarStop(hitHostTypeSearch, form.sidebarSearchBox.Rect())
+		}
+		focused := canvas.Focused()
+		for i := 0; i < form.sidebarItemCount; i++ {
+			if !form.sidebarItemBoxes[i].Valid() {
+				continue
+			}
+			id := hitHostTypeChoice.At(int(form.sidebarItemKinds[i]))
+			rect := form.sidebarItemBoxes[i].Rect()
+			form.addSidebarStop(id, rect)
+			if focused == id && form.lastFocus != id {
+				form.lastFocus = id
+				if form.revealSidebar(rect) {
+					canvas.RequestFrameIn(time.Nanosecond)
+				}
+			}
+		}
+	} else {
+		form.sidebarViewport = gfx.Rect{}
 	}
 	if form.pageScroll != nil {
 		form.offset, form.maxOffset = form.pageScroll.Offset, form.pageScroll.Max()
@@ -4521,20 +4606,27 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if form.wslDistroBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.wslDistroBox, hitDialogWSLDistro)
 	}
+	if form.localShellBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.localShellBox, hitDialogLocalShell)
+	}
 	if form.encodingBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.encodingBox, hitDialogEncoding)
+	}
+	if form.layoutAdvancedOpen && form.snippetBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.snippetBox, hitDialogLoginSnippet)
 	}
 	if form.iconBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.iconBox, hitDialogIcon)
 	}
-	state.rememberHostIdleSelects(canvas)
+	if form.layoutAdvancedOpen {
+		state.rememberHostIdleSelects(canvas)
+	}
 	state.rememberHostColor(canvas)
-	// Which sections this frame's body laid out is fixed before the page's
-	// protocol choice writes the protocol a click chose; paint those sections,
-	// as the hand-painted endpoint rows paint the protocol now in effect.
+	// Paint the sections this frame's body laid out, as the hand-painted
+	// endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL
+	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL && protocol != protocolLocal
 	vncHost := protocol == protocolVNC || protocol == protocolRDP || protocol == protocolSPICE
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
@@ -4543,16 +4635,16 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if networkHost {
 		state.paintHostProxyRow(canvas)
 	}
-	if ssh || vncHost {
+	if ssh || vncHost || protocol == protocolWeb {
 		state.paintHostJumpRow(canvas)
 	}
 	if vncHost {
 		state.paintVNCRows(canvas)
 	}
-	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL {
+	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL || protocol == protocolLocal {
 		if b.startHeader.Valid() {
-			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, editor.startFoldersOpen)
-			if b.startBrowse.Valid() {
+			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, form.sections.folders)
+			if b.startBrowse.Valid() && editor.startFoldersOpen {
 				state.rememberHostControl(hitStartBrowse, b.startBrowse.Rect())
 			}
 		}
@@ -4561,26 +4653,28 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// The checkboxes and the choices are the page's controls: keep them in the form's
 	// stops, by the identity their paint reported.
 	state.rememberDialogChecks()
-	state.rememberHostChoice(canvas, b.protocol.Rect(), &editor.form.choiceIDs.protocol, state.hostProtocolChoiceLabel(editor.protocol))
+	if b.protocol.Valid() {
+		state.rememberHostControl(hitDialogConnectionType, b.protocol.Rect())
+	}
 	if b.flow.Valid() {
 		state.rememberHostChoice(canvas, b.flow.Rect(), &editor.form.choiceIDs.flow, state.hostFlowChoiceLabel(editor.flow))
 	}
 	if b.backspace.Valid() {
 		state.rememberHostChoice(canvas, b.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
 	}
-	if b.enterKey.Valid() {
+	if form.layoutAdvancedOpen && b.enterKey.Valid() {
 		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
 	}
 	if b.transfer.Valid() {
 		state.rememberHostChoice(canvas, b.transfer.Rect(), &editor.form.choiceIDs.transfer, state.hostTransferChoiceLabel(editor.transfer))
 	}
-	if b.algo.Valid() {
+	if form.layoutAdvancedOpen && b.algo.Valid() {
 		state.rememberHostChoice(canvas, b.algo.Rect(), &editor.form.choiceIDs.algo, state.hostAlgoChoiceLabel(editor.algoMode))
 	}
-	if editor.form.algoBody.loginPolicy.Valid() {
+	if form.layoutAdvancedOpen && editor.form.algoBody.loginPolicy.Valid() {
 		state.rememberHostChoice(canvas, editor.form.algoBody.loginPolicy.Rect(), &editor.form.choiceIDs.loginPolicy, state.hostLoginPolicyChoiceLabel(editor.loginFailurePolicy))
 	}
-	if editor.form.algoBody.backspace.Valid() {
+	if form.layoutAdvancedOpen && editor.form.algoBody.backspace.Valid() {
 		state.rememberHostChoice(canvas, editor.form.algoBody.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
 	}
 	editor.form.clipped = false

@@ -6,9 +6,7 @@ package workbench
 type commandsSort uint8
 
 const (
-	// commandsSortCreated keeps the snippet list order: groups appear where their
-	// first command sits and commands keep the order the Snippets page lists them
-	// in.
+	// Creation order uses the original record positions, independent of manual moves.
 	commandsSortCreated commandsSort = iota
 	// commandsSortName orders groups and the commands in them by name,
 	// case-insensitively.
@@ -16,13 +14,16 @@ const (
 	// commandsSortGroup orders the groups by name and leaves the commands in each
 	// in the list order.
 	commandsSortGroup
+	commandsSortCustom
 )
 
 // settingsCommandsSortChoices is the order the picker offers them in.
-var settingsCommandsSortChoices = [...]commandsSort{commandsSortCreated, commandsSortName, commandsSortGroup}
+var settingsCommandsSortChoices = [...]commandsSort{commandsSortCreated, commandsSortName, commandsSortGroup, commandsSortCustom}
 
 func (sort commandsSort) String() string {
 	switch sort {
+	case commandsSortCustom:
+		return "custom"
 	case commandsSortName:
 		return "name"
 	case commandsSortGroup:
@@ -33,6 +34,8 @@ func (sort commandsSort) String() string {
 
 func commandsSortFromString(value string) commandsSort {
 	switch value {
+	case "custom":
+		return commandsSortCustom
 	case "name":
 		return commandsSortName
 	case "group":
@@ -46,6 +49,8 @@ func (state *State) settingsCommandsSortLabel(sort commandsSort) string {
 	switch sort {
 	case commandsSortName:
 		return m.CommandsSortName
+	case commandsSortCustom:
+		return m.CommandsSortCustom
 	case commandsSortGroup:
 		return m.CommandsSortGroup
 	}

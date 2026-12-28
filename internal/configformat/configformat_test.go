@@ -305,3 +305,84 @@ func TestFormatTOMLNeverChangesTheDecodedValue(t *testing.T) {
 		t.Fatal("a string without its trailing blanks counts as the same value")
 	}
 }
+
+// The body of "- run: |" has to be deeper than "run", not just deeper than the
+// dash, and a key in the column of "run" ends the script.
+func TestFormatYAMLBlockScalarOnFirstKeyOfListItem(t *testing.T) {
+	src := strings.Join([]string{
+		"steps:",
+		"    - run: |",
+		"          make",
+		"            indented",
+		"      env:",
+		"            MODE: test",
+		"    - run: >-",
+		"          make test",
+		"    - |",
+		"        plain item",
+		"",
+	}, "\n")
+	for width, want := range map[int]string{
+		2: strings.Join([]string{
+			"steps:",
+			"  - run: |",
+			"      make",
+			"        indented",
+			"    env:",
+			"      MODE: test",
+			"  - run: >-",
+			"      make test",
+			"  - |",
+			"    plain item",
+			"",
+		}, "\n"),
+		4: strings.Join([]string{
+			"steps:",
+			"    - run: |",
+			"          make",
+			"            indented",
+			"      env:",
+			"          MODE: test",
+			"    - run: >-",
+			"          make test",
+			"    - |",
+			"        plain item",
+			"",
+		}, "\n"),
+	} {
+		got, err := Format(KindYAML, src, width)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("Format(YAML, %d) =\n%s\nwant\n%s", width, got, want)
+		}
+	}
+}
+
+// Whatever follows a closing triple quote still counts: here it closes the
+// array, without which no later table header is recognised.
+func TestFoldRangesTOMLArrayClosedAfterMultilineString(t *testing.T) {
+	for _, quote := range []string{`"""`, "'''"} {
+		src := strings.Join([]string{
+			"[build]",              // 0
+			"steps = [" + quote,    // 1
+			"make",                 // 2
+			quote + ", " + quote,   // 3
+			"make test",            // 4
+			quote + "]",            // 5
+			"[deploy]",             // 6
+			"host = 'example.com'", // 7
+		}, "\n")
+		got := FoldRanges(KindTOML, src)
+		want := []FoldRange{
+			{Header: 0, LastLine: 5},
+			{Header: 1, LastLine: 4},
+			{Header: 3, LastLine: 5},
+			{Header: 6, LastLine: 7},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("FoldRanges(TOML) with %s = %+v, want %+v", quote, got, want)
+		}
+	}
+}

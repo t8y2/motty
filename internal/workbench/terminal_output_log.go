@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"motty/internal/termoutput"
 )
 
 // Manual and automatic logs consume the same decoded terminal stream, from
@@ -174,7 +175,7 @@ func (state *State) toggleTerminalOutputLog(session *Session) {
 		Title:            m.OutputLogFileTitle,
 		SuggestedName:    outputLogName(session.Title, time.Now()),
 		DefaultExtension: "txt",
-		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Text", "文本", "Текст"), Pattern: "*.txt"}},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 		return
@@ -246,7 +247,7 @@ func (state *State) flushTerminalOutputLog(t *terminal) {
 	} else {
 		_, err = logger.file.Write(logger.pending)
 	}
-	logger.pending = logger.pending[:0]
+	logger.pending = termoutput.AfterDrain(logger.pending)
 	if err != nil {
 		if logger.auto != nil {
 			state.closeAutoOutputLog(t)

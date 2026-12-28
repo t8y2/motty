@@ -100,11 +100,14 @@ type terminalPrediction struct {
 	// Without a shell marker, only predict erasing back to where typing
 	// began. Unlike anchorX this column stays put as echoes arrive, and it
 	// belongs to the row it was measured on: a reset that leaves the user on
-	// the same input line (a Tab completion redraws that line) keeps the
-	// boundary, while a new prompt on another row starts without one.
-	inputStartX     int
-	inputStartRowID uint64
-	inputStartCols  int
+	// the same input line keeps the boundary. A line editor can also repaint
+	// that line on another row after listing completions below it; the
+	// boundary follows when the new row still begins with the same prompt
+	// text, and is dropped when the input line ends or the prompt differs.
+	inputStartX      int
+	inputStartRowID  uint64
+	inputStartCols   int
+	inputStartPrompt string
 
 	ops     [maxTerminalPredictionOps]predictionOp
 	opCount int
@@ -407,9 +410,7 @@ func (prediction *terminalPrediction) addInput(t *terminal, input []byte, now ti
 		return wasVisible
 	}
 	if prediction.phase == terminalPredictionIdle && prediction.inputStart(screen) == 0 {
-		prediction.inputStartX = prediction.anchorX
-		prediction.inputStartRowID, _ = screen.LiveCursorStamp()
-		prediction.inputStartCols, _ = screen.Size()
+		prediction.recordInputStart(screen, prediction.anchorX)
 	}
 	prevCount := prediction.opCount
 	for offset := 0; offset < len(input); {
@@ -456,25 +457,67 @@ func (prediction *terminalPrediction) rememberInputStart(t *terminal, input []by
 	if _, _, ok := predictionMeasure(input); !ok {
 		return
 	}
-	prediction.inputStartX = t.screen.Cursor().X
-	prediction.inputStartRowID, _ = t.screen.LiveCursorStamp()
-	prediction.inputStartCols, _ = t.screen.Size()
+	prediction.recordInputStart(t.screen, t.screen.Cursor().X)
+}
+
+// recordInputStart sets the erase boundary at column x on the cursor row and
+// remembers the prompt text before it, so a completion redraw on another row
+// can be recognised by that same prompt.
+func (prediction *terminalPrediction) recordInputStart(screen *term.Terminal, x int) {
+	prediction.inputStartX = x
+	prediction.inputStartRowID, _ = screen.LiveCursorStamp()
+	prediction.inputStartCols, _ = screen.Size()
+	prediction.inputStartPrompt = ""
+	if buf, ok := screen.AppendCellText(nil, screen.Cursor().Y, 0, x); ok {
+		prediction.inputStartPrompt = string(buf)
+	}
+}
+
+// forgetInputStart drops the erase boundary when the input line ends (Enter,
+// Ctrl+C), so the next prompt starts without inheriting it even when the
+// prompt text is identical.
+func (prediction *terminalPrediction) forgetInputStart() {
+	prediction.inputStartX = 0
+	prediction.inputStartRowID = 0
+	prediction.inputStartCols = 0
+	prediction.inputStartPrompt = ""
 }
 
 // inputStart is the column where typing on this row began, or zero when the
 // row has no recorded start. The boundary belongs to the row: a reset that
-// stays on the same input line (a Tab completion redraws it) keeps it, while a
-// prompt on another row starts without one.
+// stays on the same input line keeps it. Bash lists completion matches on new
+// rows and repaints the prompt with the same input line below them, so a new
+// row inherits the boundary only when it still begins with the same prompt
+// text; a different prompt starts without one.
 func (prediction *terminalPrediction) inputStart(screen *term.Terminal) int {
 	if prediction.inputStartX <= 0 {
 		return 0
 	}
-	id, _ := screen.LiveCursorStamp()
 	cols, _ := screen.Size()
-	if id != prediction.inputStartRowID || cols != prediction.inputStartCols {
+	if cols != prediction.inputStartCols {
 		return 0
 	}
+	id, _ := screen.LiveCursorStamp()
+	if id != prediction.inputStartRowID {
+		if !prediction.rowStartsWithPrompt(screen) {
+			return 0
+		}
+		prediction.inputStartRowID = id
+	}
 	return prediction.inputStartX
+}
+
+func (prediction *terminalPrediction) rowStartsWithPrompt(screen *term.Terminal) bool {
+	if prediction.inputStartPrompt == "" || prediction.inputStartX <= 0 {
+		return false
+	}
+	var inline [terminalPredictionInlineCols]byte
+	buf := inline[:0]
+	if prediction.inputStartX > len(inline) {
+		buf = make([]byte, 0, prediction.inputStartX)
+	}
+	buf, ok := screen.AppendCellText(buf, screen.Cursor().Y, 0, prediction.inputStartX)
+	return ok && string(buf) == prediction.inputStartPrompt
 }
 
 // A shell marker can also cover recalled text that was already on the line

@@ -29,6 +29,22 @@ func TestParseContainerUsagesReadsDockerStatsFigures(t *testing.T) {
 	}
 }
 
+// The first row is what Docker 29.1.3 printed for a container that
+// was removed while the sample was taken.
+func TestParseContainerUsagesSkipsContainersWithoutAReading(t *testing.T) {
+	output := "" +
+		"|--|-- / --|--|--|--|--\n" +
+		"0f1e2d3c4b5a|--|-- / --|--|--|--|--\n" +
+		"c3c3c3c3c3c3|1.25%|12.5MiB / 7.6GiB|0.16%|1.2kB / 648B|0B / 0B|5\n"
+	usages, err := ParseContainerUsages([]byte(output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usages) != 1 || usages[0].ID != "c3c3c3c3c3c3" || usages[0].CPUPercent != 1.25 {
+		t.Fatalf("usages = %+v, want only c3c3c3c3c3c3", usages)
+	}
+}
+
 func TestParseContainerUsagesRejectsMalformedLines(t *testing.T) {
 	for _, line := range []string{
 		"0f1e2d3c4b5a|1.25%|12.5MiB / 7.6GiB|0.16%|1.2kB / 648B|0B / 0B",      // no PIDs

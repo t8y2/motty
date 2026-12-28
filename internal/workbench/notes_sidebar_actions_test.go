@@ -73,20 +73,20 @@ func TestNotesSidebarMoreActionsDeletesNote(t *testing.T) {
 	deleted := selectSidebarRow(t, state, driver, n, 0)
 	more := hitOf(t, driver, hitNoteRowMore.At(n.view.noteTokens[deleted]))
 	clickSidebarHit(t, driver, more)
-	row := sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记"))
+	row := sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记", "Удалить заметку"))
 	clickSidebarHit(t, driver, row)
 	if n.confirm != "note" {
 		t.Fatalf("confirm = %q after choosing delete", n.confirm)
 	}
-	clickSidebarButton(t, driver, hitNoteCancel, state.noteText("Cancel", "取消"))
+	clickSidebarButton(t, driver, hitNoteCancel, state.noteText("Cancel", "取消", "Отмена"))
 	if n.confirm != "" || state.noteIndex(deleted) < 0 {
 		t.Fatalf("cancelling the confirmation: confirm=%q noteIndex=%d", n.confirm, state.noteIndex(deleted))
 	}
 	more = hitOf(t, driver, hitNoteRowMore.At(n.view.noteTokens[deleted]))
 	clickSidebarHit(t, driver, more)
-	row = sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记"))
+	row = sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记", "Удалить заметку"))
 	clickSidebarHit(t, driver, row)
-	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认"))
+	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认", "Удалить"))
 	if state.noteIndex(deleted) >= 0 {
 		t.Fatalf("note %q survived deletion", deleted)
 	}
@@ -113,13 +113,13 @@ func TestNotesSidebarRightClickDeletesNote(t *testing.T) {
 	if n.view.menu != "note" {
 		t.Fatalf("menu = %q after right-clicking a note row", n.view.menu)
 	}
-	row := sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记"))
+	row := sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记", "Удалить заметку"))
 	clickSidebarHit(t, driver, row)
 	if n.confirm != "note" {
 		t.Fatalf("confirm = %q after choosing delete", n.confirm)
 	}
 	deleted := n.selected
-	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认"))
+	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认", "Удалить"))
 	if state.noteIndex(deleted) >= 0 {
 		t.Fatalf("note %q survived deletion", deleted)
 	}
@@ -161,12 +161,12 @@ func TestNotesSidebarFolderMenuDeletesFolder(t *testing.T) {
 	if n.view.menu != "folder" {
 		t.Fatalf("menu = %q after right-clicking a folder row", n.view.menu)
 	}
-	row := sidebarMenuRow(t, driver, state.noteText("Delete folder", "删除文件夹"))
+	row := sidebarMenuRow(t, driver, state.noteText("Delete folder", "删除文件夹", "Удалить папку"))
 	clickSidebarHit(t, driver, row)
 	if n.confirm != "folder" {
 		t.Fatalf("confirm = %q after choosing folder delete", n.confirm)
 	}
-	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认"))
+	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认", "Удалить"))
 	if _, ok := state.noteFolder("folder-one"); ok {
 		t.Fatal("folder survived deletion")
 	}
@@ -185,7 +185,7 @@ func TestNotesSidebarRenameTakesKeyboard(t *testing.T) {
 	id := selectSidebarRow(t, state, driver, n, 0)
 	more := hitOf(t, driver, hitNoteRowMore.At(n.view.noteTokens[id]))
 	clickSidebarHit(t, driver, more)
-	row := sidebarMenuRow(t, driver, state.noteText("Rename", "重命名"))
+	row := sidebarMenuRow(t, driver, state.noteText("Rename", "重命名", "Переименовать"))
 	clickSidebarHit(t, driver, row)
 	hitOf(t, driver, hitNoteInline)
 	if got := driver.Snapshot().Focused; got != hitNoteInline {

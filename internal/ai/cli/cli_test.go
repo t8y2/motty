@@ -35,6 +35,9 @@ func TestCLIHelper(t *testing.T) {
 	case "stderr":
 		fmt.Fprint(os.Stderr, strings.Repeat("PRIVATE_TOKEN ", 20000))
 		fmt.Println(`{"type":"turn.completed"}`)
+	case "auth":
+		fmt.Fprint(os.Stderr, "Error: authentication required")
+		os.Exit(1)
 	}
 	os.Exit(0)
 }
@@ -81,6 +84,12 @@ func TestRuntimeEmitsOneDoneAfterSuccessfulExit(t *testing.T) {
 		})
 	}
 }
+func TestRunCommandClassifiesAuthenticationRequired(t *testing.T) {
+	_, err := runCommand(t.Context(), helperCommand(t, "auth"), &strings.Builder{})
+	if err == nil || err.Error() != "cli: login_required" {
+		t.Fatalf("auth failure = %v", err)
+	}
+}
 func TestRuntimeCancellationReapsPromptly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -101,6 +110,7 @@ func TestParsersDeduplicateFinalSnapshotsAndClassifyErrors(t *testing.T) {
 		{"opencode-cli", []string{`{"type":"text","part":{"text":"hello"}}`, `{"type":"step_finish","part":{"reason":"stop","tokens":{"input":3,"output":2}}}`}, "hello"},
 		{"qoder-cli", []string{`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`, `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`, `{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
 		{"codebuddy-cli", []string{`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`, `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`, `{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
+		{"antigravity-cli", []string{`{"event":"init","conversation_id":"c1","init":{"tools":["call_mcp_tool"]}}`, `{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}`, `{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"hel"}}`, `{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"lo","usage":{"input_tokens":3,"output_tokens":2}}}`, `{"event":"result","result":{"status":"SUCCESS","response":"hello","usage":{"input_tokens":3,"output_tokens":2}}}`}, "hello"},
 		{"pi-cli", []string{
 			`{"type":"session","version":3,"id":"s"}`,
 			`{"type":"message_start","message":{"role":"assistant","content":[]}}`,
@@ -152,9 +162,11 @@ func TestClaudeInformationalEventHasItsOwnFieldTypes(t *testing.T) {
 	}
 }
 func TestBuildersNeverPutTokenInArguments(t *testing.T) {
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli", "codebuddy-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli", "codebuddy-cli", "antigravity-cli"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("USERPROFILE", t.TempDir())
 			dir := t.TempDir()
 			req := llm.Request{Model: "default", Tools: []llm.ToolSpec{{Name: "list_sessions", Schema: []byte(`{"type":"object"}`)}}}
 			cmd, err := buildCommand(kind, command{program: "agent"}, req, dir, "http://127.0.0.1:1234/mcp", "PRIVATE_TOKEN_123456789012345678901234", []string{"foreign.server"}, "motty_session")

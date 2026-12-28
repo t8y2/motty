@@ -305,6 +305,13 @@ type Handler struct {
 	lazyContext context.Context
 	lazySerial  uint64
 	onFileList  func(files []RemoteFile, version uint64, err error)
+
+	// promisedQueue holds contents requests for promised files waiting to be
+	// answered off the connection's goroutine, in the order they arrived; a
+	// response names only its stream, so the order is what pairs them.
+	// promisedBusy says one goroutine is working through the queue.
+	promisedQueue []promisedContentsTask
+	promisedBusy  bool
 }
 
 // formatDataRequest is one CB_FORMAT_DATA_REQUEST whose response has not
@@ -1028,7 +1035,9 @@ func (h *Handler) RequestRemoteImage() error {
 // Responses have no wire ID; they are matched in announcement order.
 type OfferStatus struct {
 	// FileOfferStart is the first announcement of the current file selection.
-	FileOfferStart                     uint64
+	FileOfferStart uint64
+	// FileListPending means the current remote selection still awaits its descriptors.
+	FileListPending                    bool
 	Version                            uint64
 	Ready, Pending, Accepted, Rejected bool
 }
@@ -1042,8 +1051,13 @@ func (h *Handler) OfferStatus() OfferStatus {
 	if len(h.remoteFormats) == 0 {
 		first = 0
 	}
+	var fileListPending bool
+	if n := len(h.pendingData); n != 0 {
+		last := h.pendingData[n-1]
+		fileListPending = last.listOnly && last.epoch == h.shareEpoch && last.generation == h.downloadGeneration
+	}
 	return OfferStatus{
-		FileOfferStart: first, Version: h.offerVersion, Ready: h.enabled && h.ready,
+		FileOfferStart: first, FileListPending: fileListPending, Version: h.offerVersion, Ready: h.enabled && h.ready,
 		Pending: h.offerPending, Accepted: h.enabled && h.ready && h.offerAccepted, Rejected: h.offerRejected,
 	}
 }

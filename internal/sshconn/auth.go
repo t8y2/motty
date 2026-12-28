@@ -2,12 +2,14 @@ package sshconn
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -671,15 +673,96 @@ func (conn *Conn) askPassword(attempt, exchange int, question string) (string, b
 // key. A key the user declines is skipped without canceling the connection, so
 // agent and password authentication can still proceed. A key that is present
 // but unusable is skipped too, with the reason in skipped.
+func identityDedupeKey(path string) string {
+	if IsStoredKey(path) {
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	return path
+}
+
+func (conn *Conn) identityHasCertificate(path string) bool {
+	if !IsStoredKey(path) {
+		return CertificateBeside(path)
+	}
+	if conn.config.StoredCertificate == nil {
+		return false
+	}
+	data, err := conn.config.StoredCertificate(path)
+	return err == nil && len(data) > 0
+}
+
+// identityOpaqueDigest identifies a key whose public half cannot be read before
+// its passphrase. Copies at different paths and a stored copy of the same bytes
+// must share one prompt; a companion certificate stays part of the identity.
+func (conn *Conn) identityOpaqueDigest(path string) ([32]byte, bool) {
+	stored := IsStoredKey(path)
+	var key []byte
+	var err error
+	if stored {
+		if conn.config.StoredKey == nil {
+			return [32]byte{}, false
+		}
+		key, err = conn.config.StoredKey(path)
+		if err != nil || len(key) == 0 || len(key) > 1<<20 {
+			clear(key)
+			return [32]byte{}, false
+		}
+	} else {
+		info, statErr := os.Stat(path)
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 1<<20 {
+			return [32]byte{}, false
+		}
+		key, err = os.ReadFile(path)
+		if err != nil || len(key) == 0 || len(key) > 1<<20 {
+			clear(key)
+			return [32]byte{}, false
+		}
+	}
+	defer clear(key)
+	hash := sha256.New()
+	hash.Write(key)
+	if stored {
+		if conn.config.StoredCertificate != nil {
+			if certificate, err := conn.config.StoredCertificate(path); err == nil && len(certificate) > 0 {
+				hash.Write([]byte{1})
+				hash.Write(certificate)
+			}
+		}
+	} else if certificate, err := os.ReadFile(path + "-cert.pub"); err == nil && len(certificate) > 0 {
+		hash.Write([]byte{1})
+		hash.Write(certificate)
+	}
+	var digest [32]byte
+	hash.Sum(digest[:0])
+	return digest, true
+}
+
 func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Signer, offerAgents bool) (signers []ssh.Signer, skipped []string, err error) {
 	paths := identityFiles(authentication)
 	usedAgents := make([]bool, len(agents))
 	usedKeys := make(map[string]bool, len(agents))
+	usedPaths := make(map[string]bool, len(paths))
+	usedOpaque := make(map[[32]byte]bool)
 	var preferred []ssh.Signer
 	for _, path := range paths {
 		if path == "none" {
 			continue
 		}
+		dedupeKey := identityDedupeKey(path)
+		if usedPaths[dedupeKey] {
+			continue
+		}
+		usedPaths[dedupeKey] = true
 		public := conn.identityPublicKey(path)
 		securityKey := keyidentity.IsSecurityKey(public)
 		matched := false
@@ -722,6 +805,17 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 			signers = append(signers, certified)
 			continue
 		}
+		if public != nil && usedKeys[string(public.Marshal())] && !conn.identityHasCertificate(path) {
+			continue
+		}
+		if public == nil {
+			if digest, ok := conn.identityOpaqueDigest(path); ok {
+				if usedOpaque[digest] {
+					continue
+				}
+				usedOpaque[digest] = true
+			}
+		}
 		signer, err := conn.loadKey(path, nil)
 		if err != nil {
 			var passphrase *ssh.PassphraseMissingError
@@ -757,6 +851,18 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 		if err != nil {
 			skipped = append(skipped, err.Error())
 			continue
+		}
+		if certPublic := certified.PublicKey(); certPublic != nil {
+			if _, isCert := certPublic.(*ssh.Certificate); isCert {
+				certKey := string(certPublic.Marshal())
+				if usedKeys[certKey] {
+					continue
+				}
+				usedKeys[certKey] = true
+			}
+		}
+		if signerPublic := signer.PublicKey(); signerPublic != nil {
+			usedKeys[string(signerPublic.Marshal())] = true
 		}
 		signers = append(signers, certified)
 	}

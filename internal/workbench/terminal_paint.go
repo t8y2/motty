@@ -17,6 +17,31 @@ import (
 // spinnerStep is how long a spinner spoke stays lit.
 const spinnerStep = 125 * time.Millisecond
 
+// defaultSelectionTint is the selection fill for a scheme that carries no
+// selection color of its own, as the tint and the strength it is laid over the
+// background. A dark scheme tints its foreground at half strength, which stays
+// legible; on a light scheme the same dark tint lands as a mid gray that
+// swallows the ANSI colors drawn over it, so the selection takes the scheme's
+// own blue at low strength instead. The theme editor derives its default from
+// the same rule so an edited scheme previews and saves the same selection.
+func defaultSelectionTint(dark bool, foreground gfx.Color, blue [3]uint8) (gfx.Color, float32) {
+	if dark {
+		return foreground, 0.50
+	}
+	return gfx.RGB(blue[0], blue[1], blue[2]), 0.25
+}
+
+// terminalSelectionColor is the fill behind selected cells. A scheme that
+// defines its own selection color keeps it; otherwise the fill comes from
+// defaultSelectionTint.
+func terminalSelectionColor(pal *palette) gfx.Color {
+	if pal.customSelection {
+		return pal.selection
+	}
+	tint, alpha := defaultSelectionTint(pal.dark, pal.termFG, pal.ansi[4])
+	return withAlpha(tint, alpha)
+}
+
 func paintBusySpinner(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
 	var phase components.SpinnerPhase
 	if !canvas.ReduceMotion() {
@@ -51,15 +76,14 @@ const (
 )
 
 // paintTerminalPaneDetails paints what the pane declares but the page does not
-// own as elements: the find bar's text surface, the spinner and status light of
-// a split bar, the completion popover and the input notice. It runs after the
-// page painted the pane, clipped to the pane as the old embedded view was.
+// own as elements: the find bar, the spinner and status light of a split bar,
+// the completion popover and the input notice. It runs after the page painted
+// the pane, clipped to the pane as the old embedded view was.
 //
 // Active panes get a configurable tool rail with only connection latency and
 // actions. Every split pane reserves the same bar height and identifies its own
-// session there, so switching focus cannot move or resize a PTY. Find mode puts
-// its search controls in that strip, as a macOS terminal puts its search bar
-// above the text rather than over it, and leaves the shared rail where it is.
+// session there, so switching focus cannot move or resize a PTY. The find bar
+// floats over the terminal's upper-right corner and takes no rows from it.
 func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Session, bounds gfx.Rect) {
 	if session.term == nil {
 		return
@@ -72,7 +96,7 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
-		state.paintFindBarSlots(canvas, session, t.paintFind)
+		state.paintTerminalFindBar(canvas, session)
 	case t.paintInSplit:
 		switch {
 		case session.busy:
@@ -96,7 +120,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if state.notesPanelOpen() {
 		notesStyle = iconButtonActive
 	}
-	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: notesStyle})
+	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记", "Заметки"), style: notesStyle})
 	tools = append(tools, barTool{id: hitSwitchConnection, icon: iconSwitchConnection, hint: state.messages.SwitchConnection, style: iconButtonQuiet})
 	if session.hasServer() {
 		tools = append(tools, barTool{id: hitSFTPDetach, icon: iconSFTPTransfer, hint: state.messages.SFTPWindow.Open, disabled: !session.hasServer() || session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), style: iconButtonQuiet})
@@ -144,9 +168,17 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if hint, style, offered := state.remoteStatsToggle(session); offered {
 		tools = append(tools, barTool{id: hitRemoteStats, icon: iconGauge, hint: hint, style: style})
 	}
+	containerStyle := iconButtonQuiet
+	if state.dockedRemoteToolForSession(session, remoteModeContainers) != nil {
+		containerStyle = iconButtonActive
+	}
+	processStyle := iconButtonQuiet
+	if state.dockedRemoteToolForSession(session, remoteModeProcesses) != nil {
+		processStyle = iconButtonActive
+	}
 	tools = append(tools,
-		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
-		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
+		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: containerStyle},
+		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: processStyle},
 	)
 	if tool, ok := state.serverLogsRailTool(session, true); ok {
 		tools = append(tools, tool)
@@ -167,6 +199,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	verticalDisabled := managed && !state.canSplitActivePane(layoutcore.Vertical)
 	horizontalDisabled := managed && !state.canSplitActivePane(layoutcore.Horizontal)
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
+	if state.terminalToolbarOffers(session, hitComposeToggle) {
+		style := iconButtonQuiet
+		if state.commands.composer.open {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitComposeToggle, icon: iconFilePen, hint: state.messages.Tools.CommandInput, style: style})
+	}
 	tools = append(tools, barTool{id: hitPaneSplitVertical, icon: iconRows2, hint: state.messages.PaneSplitVertical, disabled: verticalDisabled, style: iconButtonQuiet, groupEnd: !inSplit})
 	tools = append(tools, barTool{id: hitPaneSplitHorizontal, icon: iconColumns2, hint: state.messages.PaneSplitHorizontal, disabled: horizontalDisabled, style: iconButtonQuiet})
 	// The broadcast entry follows the toolbar settings in every tab, as the
@@ -440,10 +479,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 				ui.Icon(mark).Size(14, 14).Color(tint)
 			})
 		}
-		titleColor := pal.muted
-		if active {
-			titleColor = pal.text
-		}
+		titleColor := paneTitleColor(session, pal, active)
 		ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
 		state.declareLatencyTag(session)
@@ -529,6 +565,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.expireSync()
 	cols, rows := t.presentedSize()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	pane := geometry
+	if t.presentedClip() > 0 {
+		geometry = t.viewGeometry(geometry, cellHeight)
+		rows++
+	}
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
 	predCaretX, predicting := t.prediction.caretX(state.now())
@@ -576,8 +617,47 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
+	throttleKey := renderThrottleKey{
+		cols: cols, rows: rows,
+		cellWidth: cellWidth, cellHeight: cellHeight,
+		fontSize: state.terminalFontSize, fontFace: state.terminalFontFace,
+		fg: pal.termFG, bg: pal.terminal, cursorColor: pal.cursor,
+		ligaturesOff: state.terminalLigaturesOff,
+		inactive:     inactive, focused: focused,
+		area: geometry.area, left: geometry.left, top: geometry.top,
+		dark: pal.dark, epoch: pal.epoch, hideAppBG: pal.hideApplicationBackground,
+	}
+	_, cursorTrailEnabled := state.cursorTrailSpec()
+	suggesting := focused || state.ghostMenu.open && state.ghostMenu.session == session.ID
+	var ghostRest string
+	ghostChecked := false
+	hasGhost := false
+	throttleEligible := !gutterShown && !t.unwrapActive() && !t.commandBlocksActive() &&
+		!t.presentedAltScreen() && len(t.screen.Images()) == 0 && len(t.aiRows) == 0 &&
+		t.sync == nil && !composing && !predicting && !t.find.open &&
+		!t.selection.selected && !t.selection.dragging && t.screen.ViewOffset() == 0 &&
+		!t.links.hasHover && t.historyHighlightLogical == 0 &&
+		!cursorTrailEnabled
+	if throttleEligible && !sensitive && suggesting {
+		ghostChecked = true
+		ghostRest, hasGhost = state.commandGhost(session)
+		throttleEligible = !hasGhost
+	}
+	if remaining, hold := t.renderThrottle.shouldHold(state.now(), throttleKey, throttleEligible); hold {
+		canvas.RequestFrameIn(remaining)
+		state.paintHeldGrid(canvas, session, geometry, id, sensitive, focused, declareHit, pal, style)
+		return
+	}
+	if throttleEligible {
+		t.renderThrottle.beginCapture(state.now(), throttleKey, rows, cursor, caretX, blinkOn, block, labelWidth)
+	} else {
+		t.renderThrottle.valid = false
+	}
+
 	// A find scan deferred by the refresh interval gets the frame that runs it.
-	if t.find.pending {
+	if t.find.scanning {
+		canvas.RequestFrameIn(0)
+	} else if t.find.pending {
 		delay := terminalFindRefreshInterval
 		if t.find.lastScan > 0 {
 			delay = max(terminalFindRefreshInterval-(state.now()-t.find.lastScan), 0)
@@ -607,7 +687,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		t.rowIDs = t.rowIDs[:rows]
 	}
 	firstMatch := 0
-	finding := t.sync == nil && t.find.open && len(t.find.matches) > 0
+	var matches []term.SearchMatch
+	if t.sync == nil && t.find.open {
+		matches = t.find.paintMatches(t)
+	}
+	finding := len(matches) > 0
 	var findInk, findBackground gfx.Color
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
@@ -680,7 +764,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			if t.commandBlocksActive() {
 				lineIndex = commandRow.retained
 			}
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
+			firstMatch = state.paintTerminalMatches(canvas, matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
 		} else if len(selectionMatches) > 0 {
 			from, to, _ := t.selection.span(t.presentedLineNumber(row), line, cols)
 			lineIndex := baseLine + row
@@ -724,6 +808,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
+		if throttleEligible {
+			t.renderThrottle.captureRow(row, entry)
+		}
 		if gutterShown && row <= lastGutterRow && f.x == 0 {
 			state.paintGutter(canvas, entry, t, grid, row, y, gutterNumberStyle, gutterTimeStyle)
 		}
@@ -740,11 +827,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 		}
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-			selectionColor := withAlpha(pal.termFG, 0.50)
-			if pal.customSelection {
-				selectionColor = pal.selection
-			}
-			canvas.Fill(selected, selectionColor)
+			canvas.Fill(selected, terminalSelectionColor(pal))
 		}
 		if !t.presentedAltScreen() && row <= cursor.Y {
 			if _, ok := t.aiRows[line.ID]; ok {
@@ -765,7 +848,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				if t.commandBlocksActive() {
 					lineIndex = t.presentedRetainedIndex(row)
 				}
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, lineIndex, cols, firstMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, matches, lineIndex, cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
@@ -832,10 +915,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// The suggestion and its badge stay while their own menu has the keyboard,
 	// as the reference keeps them behind the menu; the other overlays still
 	// need the terminal itself focused.
-	suggesting := focused || state.ghostMenu.open && state.ghostMenu.session == session.ID
 	if !sensitive && suggesting && !composing && !predicting && t.sync == nil {
-		if rest, ok := state.commandGhost(session); ok {
-			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, rest, block); painted {
+		if !ghostChecked {
+			ghostRest, hasGhost = state.commandGhost(session)
+		}
+		if hasGhost {
+			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, ghostRest, block); painted {
 				hintRect, hintShown = state.paintGhostHint(canvas, session, geometry, cursor, used, limit)
 			}
 		}
@@ -847,9 +932,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Unclip()
 
 	if declareHit {
-		canvas.HitWithOptions(id, geometry.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
+		canvas.HitWithOptions(id, pane.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Cursor: t.pointerCursor(), Autofocus: session.ID == state.activeSessionID,
-			TextSelection: t.accessibleSelection(geometry, cellWidth, cellHeight, sensitive),
+			TextSelection: t.accessibleSelection(pane, cellWidth, cellHeight, sensitive),
 		})
 	}
 	if hintShown {

@@ -32,6 +32,8 @@ type capabilityCheck struct {
 	env      []string
 	isolate  bool
 	validate func([]byte) checkFailure
+	// observe records query-only capability facts from a validated reply.
+	observe func(*command, []byte)
 }
 
 type checkFailure struct{ reason, detail string }
@@ -101,7 +103,10 @@ func probe(ctx context.Context, kind string, c *command) error {
 // version, help and capability questions before the real run starts.
 var probeCache sync.Map // key -> probeResult
 
-type probeResult struct{ version, flavor string }
+type probeResult struct {
+	version, flavor string
+	features        map[string]bool
+}
 
 func probeCacheKey(a adapter, c command) string {
 	stamp := ""
@@ -115,7 +120,7 @@ func probeAdapter(ctx context.Context, a adapter, c *command) error {
 	key := probeCacheKey(a, *c)
 	if cached, ok := probeCache.Load(key); ok {
 		entry := cached.(probeResult)
-		c.version, c.flavor = entry.version, entry.flavor
+		c.version, c.flavor, c.features = entry.version, entry.flavor, entry.features
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -189,8 +194,11 @@ func probeAdapter(ctx context.Context, a adapter, c *command) error {
 		if failure := check.validate(raw); failure.reason != "" {
 			return compatibilityFailure(a.program, *c, check.label, failure.reason, failure.detail)
 		}
+		if check.observe != nil {
+			check.observe(c, raw)
+		}
 	}
-	probeCache.Store(key, probeResult{version: c.version, flavor: c.flavor})
+	probeCache.Store(key, probeResult{version: c.version, flavor: c.flavor, features: c.features})
 	return nil
 }
 

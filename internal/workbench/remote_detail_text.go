@@ -778,6 +778,12 @@ func (state *State) remoteDetailShortcut(event gfx.KeyEvent) (gfx.EventResult, b
 	if state.remote.containerDetails.open {
 		return state.remoteDetailTextShortcut(event, &state.remote.containerDetails.text)
 	}
+	if state.remote.composeConfig.open {
+		return state.remoteDetailTextShortcut(event, &state.remote.composeConfig.text)
+	}
+	if state.remote.imageHistory.open {
+		return state.remoteDetailTextShortcut(event, &state.remote.imageHistory.text)
+	}
 	return gfx.EventResult{}, false
 }
 

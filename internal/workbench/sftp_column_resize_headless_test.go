@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/keymap"
 	"motty/internal/i18n"
+	"motty/internal/workspace"
 )
 
 func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
@@ -47,7 +49,9 @@ func clickSFTPListBackground(t *testing.T, view *headless.Session) {
 		t.Fatal("file list background is not painted")
 	}
 	x := background.Bounds.X + background.Bounds.Width/2
-	y := background.Bounds.Y + background.Bounds.Height - 2
+	// The bottom strip belongs to the list's scrollbars once extra columns
+	// overflow; click the empty area below the two fixture rows instead.
+	y := background.Bounds.Y + background.Bounds.Height/2
 	if err := view.Driver().Click(x, y); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +141,42 @@ func TestSFTPBackgroundMenuLocateTerminalFromRightClick(t *testing.T) {
 	}
 }
 
+func TestSFTPPanelDetailHeadersFitLargeText(t *testing.T) {
+	for _, lang := range []i18n.Language{i18n.English, i18n.Russian} {
+		for _, width := range []float32{workspace.DefaultContextWidth, 540, workspace.MaxContextWidth} {
+			t.Run(fmt.Sprintf("%s/%g", lang, width), func(t *testing.T) {
+				state, session, _, _ := openTestSFTP(t)
+				state.setLanguage(lang)
+				defer state.setInterfaceTextSize(state.interfaceTextSize)
+				state.setInterfaceTextSize(interfaceTextSizeMax)
+				setSFTPTestPanelWidth(t, state, width)
+				view := openSFTPColumnPreview(t, state)
+				panel := &state.chrome.sftpPanel
+				widths := panel.columnWidths
+				for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+					label := state.sftpColumnHeaderLabel(key)
+					for _, suffix := range []string{"", " ↑", " ↓"} {
+						if suffix != "" {
+							state.Click(hitSFTPColumnList.At(int(key)))
+						}
+						// Scroll past Name to expose the automatic detail columns.
+						session.files.active().scrollX = widths[sftpColumnName]
+						if err := view.Frame(); err != nil {
+							t.Fatal(err)
+						}
+						if err := view.Expect("text", label+suffix); err != nil {
+							t.Error(err)
+						}
+						if panel.columnWidths != widths {
+							t.Fatalf("sorting by %q changed widths from %v to %v", label, widths, panel.columnWidths)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	long := strings.Repeat("long-segment-", 6) + "report.tar.gz"
@@ -206,6 +246,42 @@ func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 	}
 	if fitted[sftpColumnSize] != beforeWidths[sftpColumnSize] {
 		t.Fatalf("size changed during overflow double-click fit: got %v, want %v", fitted[sftpColumnSize], beforeWidths[sftpColumnSize])
+	}
+}
+
+func TestSFTPWindowResolvesColumnsPerPane(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	if err := view.Driver().Resize(1440, 720); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+		if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[0].At(int(key))); ok {
+			t.Fatalf("local pane shows auto-filled column %v", key)
+		}
+		if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[1].At(int(key))); !ok {
+			t.Fatalf("remote pane is missing auto-filled column %v", key)
+		}
+	}
+	w.click(sftpWindowSortHits[1].At(int(sftpColumnOwner)))
+	if tab := w.visibleTabOn(1); tab.sort.column != int(sftpColumnOwner) {
+		t.Fatalf("sorted by %v, want Owner", tab.sort.column)
+	}
+	captureSFTPReviewFrame(t, view, "independent-sftp-window.png")
+
+	for key := sftpColumnSize; key < sftpColumnCount; key++ {
+		state.clickSFTPColumnSettings(hitSFTPColumnSettingsToggles.At(int(key)))
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	for side, pane := range w.ui.panes {
+		if pane.columns.visibleOptional() != 0 {
+			t.Fatalf("pane %d shows columns %s after setting Name only", side, pane.columns)
+		}
 	}
 }
 

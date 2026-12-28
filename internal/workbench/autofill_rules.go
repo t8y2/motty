@@ -10,6 +10,7 @@ import (
 
 	"motty/internal/autofill"
 	"motty/internal/otp"
+	"motty/internal/sshconn"
 	"motty/internal/vault"
 
 	"github.com/vivaui/viva/components"
@@ -99,9 +100,14 @@ var autofillSendKinds = [...]struct {
 
 // autofillAsk is a rule waiting for the user's word before it answers.
 type autofillAsk struct {
-	sessionID uint32
-	rule      *autofill.Rule
-	line      string
+	sessionID    uint32
+	shell        Shell
+	endpoint     sshconn.Endpoint
+	row, version uint64
+	inputSeq     uint64
+	exec         *aiExec
+	rule         *autofill.Rule
+	line         string
 }
 
 func autofillSecretName(rule *autofill.Rule) string { return "autofill:" + rule.ID }
@@ -157,7 +163,7 @@ func (state *State) scanAutofill(session *Session) {
 	}
 	// A gateway may start directly at the asset menu. Protect the pending
 	// login command even while the user is deciding whether to answer.
-	if t.login.line != "" {
+	if t.login.hasNext() {
 		t.login.autofillPrompt = rule
 	}
 	if rule.SkipConfirm || t.autofill.Allowed(rule.ApprovalKey()) {
@@ -170,7 +176,11 @@ func (state *State) scanAutofill(session *Session) {
 		return
 	}
 	t.autofill.Fired(rule.ID, line)
-	state.autofillRules.ask = autofillAsk{sessionID: session.ID, rule: rule, line: line}
+	row, version := screen.LiveCursorStamp()
+	state.autofillRules.ask = autofillAsk{
+		sessionID: session.ID, shell: t.shell, endpoint: session.endpoint,
+		row: row, version: version, inputSeq: t.execInputSeq, exec: t.exec, rule: rule, line: line,
+	}
 	state.modal = modalAutofillConfirm
 	state.modalSession = session.ID
 }
@@ -238,18 +248,58 @@ func (state *State) passwordAssistWantsFrame(session *Session) bool {
 		t.passwordHint != "" && session.endpoint.Host != "" && state.secrets.vault != nil && state.secrets.vault.Len() > 0)
 }
 
+// Reloading settings rebuilds the rules. Approval follows the same compiled
+// action, including its scope, even if the display name changed.
+func (state *State) currentAutofillRule(session *Session, original *autofill.Rule) *autofill.Rule {
+	for _, rule := range state.autofillRules.rules {
+		if rule.Enabled && rule.ID == original.ID && rule.ApprovalKey() == original.ApprovalKey() &&
+			rule.AppliesTo(session.host.Label, session.host.Group) {
+			return rule
+		}
+	}
+	return nil
+}
+
+// A reconnect or a later prompt can display exactly the same text.
+func (ask autofillAsk) stillAtPrompt(session *Session) bool {
+	t := session.term
+	if t == nil || t.screen == nil || t.shell == nil || t.shell != ask.shell || t.ended ||
+		session.disconnected || session.endpoint != ask.endpoint {
+		return false
+	}
+	if t.execInputSeq != ask.inputSeq || t.autofill.HasInput() || t.preedit.Composing || t.injection.holding() ||
+		t.expectGuard || t.telnetLogin != nil || t.telnetLoginHandled {
+		return false
+	}
+	if t.transferHoldsInput || session.transfer.ownsRead || session.transferBusy() {
+		return false
+	}
+	// An interrupt ends the watched command without advancing execInputSeq.
+	// A past interruption must not block a later, unrelated prompt.
+	if t.exec != ask.exec || len(t.rx) != 0 || t.screen.Modes().AltScreen || t.scrolledBack() {
+		return false
+	}
+	select {
+	case <-t.shell.Done():
+		return false
+	default:
+	}
+	row, version := t.screen.LiveCursorStamp()
+	y := t.screen.Cursor().Y
+	_, rows := t.screen.Size()
+	return row == ask.row && version == ask.version && y >= 0 && y < rows && t.screen.RowText(y) == ask.line
+}
+
 func (state *State) clickAutofillConfirm(id gfx.ID) {
 	ask := state.autofillRules.ask
 	switch id {
 	case hitAutofillAllow:
 		session, ok := state.sessionByIDPointer(ask.sessionID)
 		state.closeModal()
-		if ok && session.term != nil && session.term.shell != nil && session.term.screen != nil {
-			// The prompt may be gone by now: only the same line is answered.
-			cursor := session.term.screen.Cursor()
-			if cursor.Y >= 0 && session.term.screen.RowText(cursor.Y) == ask.line && !session.term.screen.Modes().AltScreen {
-				session.term.autofill.Allow(ask.rule.ApprovalKey())
-				state.sendAutofill(session, ask.rule)
+		if ok && ask.rule != nil && !state.appAccessBlocked() && ask.stillAtPrompt(session) {
+			if rule := state.currentAutofillRule(session, ask.rule); rule != nil {
+				session.term.autofill.Allow(rule.ApprovalKey())
+				state.sendAutofill(session, rule)
 			}
 		}
 	case hitAutofillDeny, hitAutofillConfirmClose, hitAutofillConfirmAway:

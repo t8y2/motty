@@ -449,21 +449,24 @@ func (t *Terminal) deleteKitty(params kittyParams) {
 		return
 	}
 	switch params.delete {
-	case 'i':
+	case 'i', 'I':
 		image := t.findKittyImage(params.imageID)
 		if image == nil {
 			return
 		}
 		kept := t.images.placements[:0]
+		remaining := false
 		for _, placement := range t.images.placements {
-			if placement.Image != &image.image {
-				kept = append(kept, placement)
+			if placement.Image == &image.image {
+				if params.placementID == 0 || placement.ProtocolID == params.placementID {
+					continue
+				}
+				remaining = true
 			}
+			kept = append(kept, placement)
 		}
 		t.images.retainPlacements(kept)
-	case 'I':
-		image := t.findKittyImage(params.imageID)
-		if image != nil {
+		if params.delete == 'I' && !remaining {
 			for index := range t.images.images {
 				if t.images.images[index] == image {
 					t.images.deleteAt(index)

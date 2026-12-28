@@ -1,0 +1,304 @@
+package workbench
+
+import (
+	"strings"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+var (
+	hitComposeToggle  = tree.ID(commandsHits, "compose")
+	hitComposeCheck   = tree.ID(commandsHits, "show-input")
+	hitComposeInput   = tree.Sub(commandsHits, tree.Name("draft"))
+	hitComposeSave    = tree.ID(commandsHits, "save-draft")
+	hitComposeSend    = tree.ID(commandsHits, "send")
+	hitComposeResize  = tree.ID(commandsHits, "input-divider")
+	hitSnippetCompose = tree.ID(snippetsHits, "edit-and-run")
+)
+
+// Only layout belongs to the window. Each terminal owns a separate field,
+// including its undo stack, selection and any in-progress composition.
+type commandComposer struct {
+	open                    bool
+	split                   ui.SplitterState
+	height, span, pos, auto float32
+}
+
+const (
+	composerInset     float32 = 12
+	composerPrompt    float32 = 16
+	composerSend      float32 = 28
+	composerGap       float32 = 8
+	composerDivider   float32 = 8 // Reserve the entire splitter hit area.
+	composerPadBottom float32 = 6
+	composerPadTop            = composerPadBottom - composerDivider/2
+	composerMinHeight         = composerDivider + composerPadTop + composerPadBottom + composerSend
+	composerAutoRows          = 5
+)
+
+func (state *State) composerGround() gfx.Color {
+	if state.showsBackground() || state.desktopTransparency() > 0 {
+		return state.workspaceStripGround()
+	}
+	return state.pal.shell
+}
+
+func (state *State) composerSession() *Session {
+	if !state.commandsBarAvailable() {
+		return nil
+	}
+	s, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || s.term == nil || s.desk != nil || s.dialedProtocol.isDesktop() {
+		return nil
+	}
+	return s
+}
+
+func (t *terminal) draftField() *ui.Field {
+	if t.commandDraft == nil {
+		t.commandDraft = new(ui.Field)
+	}
+	return t.commandDraft
+}
+
+func (state *State) toggleComposer() {
+	c := &state.commands.composer
+	c.open = !c.open
+	state.fitTerminals()
+	state.fitSFTP(state.viewport)
+	state.save()
+	if state.modal != modalNone {
+		return
+	}
+	if c.open {
+		state.pendingFocus = hitComposeInput.At(int(state.activeSessionID))
+	} else {
+		state.returnKeyboardToTerminal()
+	}
+}
+
+func (state *State) composerSpan(size gfx.Size) float32 {
+	return max(0, (size.Height-windowBarHeight-state.commandsDrawerHeight())*commandsMaxBarShare)
+}
+
+func (state *State) composerHeight(size gfx.Size) float32 {
+	c := &state.commands.composer
+	if !c.open || state.composerSession() == nil {
+		return 0
+	}
+	span := state.composerSpan(size)
+	if span < composerMinHeight {
+		return 0
+	}
+	preferred := c.height
+	if preferred == 0 {
+		preferred = c.auto
+	}
+	return min(span, max(composerMinHeight, preferred))
+}
+
+// The terminal grid needs its new height before the page is declared.
+// Measure with the same wrapped rows as the native field. A dragged height
+// takes precedence until the splitter returns to the compact position.
+func (state *State) syncComposerHeight(canvas *gfx.Canvas, size gfx.Size) {
+	c := &state.commands.composer
+	if !c.open {
+		return
+	}
+	s := state.composerSession()
+	if s == nil {
+		return
+	}
+	before := state.composerHeight(size)
+	if c.span > 0 && c.split.Pos != c.pos {
+		c.height = c.span - c.split.Pos
+		c.pos = c.split.Pos
+		if c.height <= composerMinHeight {
+			c.height = 0
+		}
+	}
+	if c.height == 0 {
+		field := s.term.draftField()
+		layout := field.GetArea()
+		if layout == nil {
+			layout = &base.TextareaLayout{}
+		}
+		style := gfx.TextStyle{Size: state.Theme().Metrics.FontSizeM, Mono: true}
+		width := size.Width - state.verticalTabsReserve(size) - 2*(composerInset+composerGap) - composerPrompt - 2*composerSend - composerGap
+		rows := layout.RowCountUpToStyle(canvas, field.Text(), style, max(1, width), false, composerAutoRows)
+		c.auto = composerMinHeight + float32(min(composerAutoRows, max(1, rows))-1)*(style.Size+7)
+	}
+	if before != state.composerHeight(size) {
+		state.fitTerminals()
+		state.fitSFTP(size)
+	}
+}
+
+func (s *Session) canSendDraft() bool {
+	return canTakeCommand(s) && !s.term.transferHoldsInput && s.term.pasteQueue.draft == ""
+}
+
+func (state *State) declareCommandComposer() {
+	height := state.composerHeight(state.viewport)
+	if height == 0 {
+		return
+	}
+	s := state.composerSession()
+	c := &state.commands.composer
+	frame := state.fullWorkspacePixelBounds(state.viewport)
+	bottom := state.viewport.Height - state.toolbarDockBottomReserve(true)
+	c.span = state.composerSpan(state.viewport)
+	c.pos = c.span - height
+	c.split.Pos = c.pos
+	field := s.term.draftField()
+	input := hitComposeInput.At(int(s.ID))
+	m := state.messages.Tools
+	pal := state.pal
+	prompt := pal.muted
+	if ui.Canvas().Focused() == input {
+		prompt = pal.success
+	}
+	line := state.Theme().Metrics.FontSizeM + 7
+	pad := (composerSend - line) / 2
+	ui.Slot().Absolute().Left(frame.X).Top(bottom-height).Size(frame.Width, composerDivider).Background(state.composerGround())
+	ui.Part("command-input")
+	ui.Column().Absolute().Left(frame.X).Top(bottom-c.span).Size(frame.Width, c.span).Children(func() {
+		ui.Slot().Height(c.pos).Shrink(0)
+		ui.Splitter(&c.split).SplitterThickness(composerDivider).Mins(0, composerMinHeight-composerDivider).Hit(hitComposeResize, m.ResizeCommandInput)
+		ui.Row().Height(height-composerDivider).FillWidth().Background(state.composerGround()).
+			PadSides(composerPadTop, composerInset, composerPadBottom, composerInset).Items(ui.Start).Gap(composerGap).Children(func() {
+			chevron := lucideIcons[iconChevronRight]
+			chevron.Stroke = 2.6
+			ui.Icon(chevron).Size(composerPrompt, composerPrompt).Color(prompt).MarginTop((composerSend - composerPrompt) / 2).Shrink(0)
+			ui.TextArea(field, m.CommandInput, m.CommandInputHint, ui.WithID(input), ui.ShowScrollbar()).
+				Mono().EnterRouting(true).Grow(1).MinWidth(0).FillHeight().MinHeight(composerSend).
+				Border(0, gfx.Color{}).Background(gfx.Color{}).Shadow(gfx.ShadowNone).Radius(0).
+				PadSides(pad, 0, pad, 0).LineHeight(line)
+			empty := strings.TrimSpace(field.Text()) == "" || field.GetEditor().CompositionActive()
+			if ui.Button(m.SaveAsSnippet).Icon(lucideIcons[iconSnippets]).IconOnly().Ghost().Size(composerSend, composerSend).
+				Self(ui.End).Shrink(0).Tooltip(m.SaveAsSnippet).Hit(hitComposeSave, m.SaveAsSnippet).Disabled(empty).Clicked() {
+				ui.After(func() { state.openQuickSave(s, field.Text(), true) })
+			}
+			disabled := !s.canSendDraft() || empty
+			arrow := lucideIcons[iconArrowUp]
+			arrow.Stroke = 2.6
+			send := ui.Button(m.SendCommandButton).Icon(arrow).IconOnly().Size(composerSend, composerSend).
+				Radius(composerSend/2).Self(ui.End).Shrink(0).Hit(hitComposeSend, m.SendCommandButton).Disabled(disabled)
+			if disabled {
+				send.Secondary()
+			} else {
+				send.Primary()
+			}
+			if send.Clicked() {
+				ui.After(func() { state.submitComposer(s) })
+			}
+		})
+	})
+}
+
+func (state *State) composerKey(event gfx.KeyEvent) gfx.EventResult {
+	if event.Key != gfx.KeyEnter && event.Key != gfx.KeyEscape {
+		return gfx.EventResult{}
+	}
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	s := state.composerSession()
+	if event.Release || event.Repeat || s == nil || !state.commands.composer.open || event.Target != hitComposeInput.At(int(s.ID)) {
+		return result
+	}
+	editor := s.term.draftField().GetEditor()
+	if editor == nil || editor.CompositionActive() {
+		return result
+	}
+	switch {
+	case event.Key == gfx.KeyEscape:
+		state.returnKeyboardToTerminal()
+	case event.Modifiers == gfx.ModifierShift:
+		editor.Insert("\n")
+	case event.Modifiers == 0:
+		state.submitComposer(s)
+	}
+	return result
+}
+
+func (state *State) composeSnippet(index int) {
+	s := state.composerSession()
+	if s == nil || state.modal != modalNone {
+		return
+	}
+	entry := state.snippets.list[index]
+	if entry.BoundHost != "" || entry.Background {
+		return
+	}
+	if snippetHasVariables(entry.Command) {
+		state.openSnippetVariablesDialog(index, s.ID, false)
+		state.snippetPrompt.compose = true
+		return
+	}
+	state.loadCommandDraft(s, entry.Command)
+}
+
+func (state *State) loadCommandDraft(s *Session, value string) {
+	if !state.commands.composer.open {
+		state.toggleComposer()
+	}
+	s.term.draftField().SetText(value)
+	state.pendingFocus = hitComposeInput.At(int(s.ID))
+}
+
+func (state *State) submitComposer(s *Session) {
+	if state.modal != modalNone || !state.commands.composer.open || s != state.composerSession() {
+		return
+	}
+	field := s.term.draftField()
+	value := field.Text()
+	if strings.TrimSpace(value) == "" || field.GetEditor().CompositionActive() {
+		return
+	}
+	if !s.canSendDraft() {
+		state.showActionWarning(state.messages.Tools.CommandInput, state.messages.Tools.SnippetCancelled)
+		return
+	}
+	state.completionFlushPendingCycle(s)
+	if state.reviewTerminalPaste(s, value) {
+		state.pasteReview.compose = true
+		return
+	}
+	state.sendDraft(s, value)
+}
+
+func (state *State) sendDraft(s *Session, value string) {
+	owner, token := s.term, s.term.folderToken
+	if state.guardTerminalText(s, app.TextEvent{Kind: app.TextPaste, Text: value}) {
+		if state.modal == modalTerminalInput {
+			state.inputConfirmation.compose = true
+		}
+		return
+	}
+	if s.term != owner || owner.folderToken != token || !state.writeDraft(s, value) {
+		state.showActionWarning(state.messages.Tools.CommandInput, state.messages.Tools.SnippetCancelled)
+	}
+}
+
+// Submit after the bracketed-paste closing marker. A plain paste ending in
+// CR already submitted the last line. The terminal applies the host's CRLF.
+func (state *State) writeDraft(s *Session, value string) bool {
+	if s != state.composerSession() || !s.canSendDraft() || strings.TrimSpace(value) == "" {
+		return false
+	}
+	input := encodeTerminalPaste(value, s.term)
+	if len(input) == 0 {
+		return false
+	}
+	if input[len(input)-1] != '\r' {
+		input = append(input, '\r')
+	}
+	if !state.sendPasteInput(s, input, true) {
+		return false
+	}
+	s.term.draftField().Wipe()
+	state.pendingFocus = hitComposeInput.At(int(s.ID))
+	return true
+}

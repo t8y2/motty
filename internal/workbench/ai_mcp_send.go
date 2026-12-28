@@ -23,6 +23,29 @@ type desktopSendTarget struct {
 	input, screen uint64
 }
 
+// Check the authorized host against the live SSH transport, including the
+// user chosen at connection time. A saved host edit can change the next dial.
+func (state *State) desktopLiveSSH(s *Session, host Host) error {
+	if !s.hasServer() || s.dialedProtocol != protocolSSH || s.dialedTerminal != terminalSSH || s.containerCommand != "" {
+		return errors.New("this action requires a plain SSH terminal")
+	}
+	if s.disconnected || s.conn == nil || s.phase != sshconn.PhaseConnected || s.conn.Status().Phase != sshconn.PhaseConnected ||
+		s.term == nil || s.term.shell == nil || s.term.ended {
+		return errNoShell
+	}
+	host = state.withAskedUser(s.host, host)
+	dst := sshconn.Endpoint{Host: host.Address, Port: port22(host.Port), User: state.login(host)}
+	if !sameEndpoint(s.host, host) || s.role != sshconn.EndpointTarget || s.endpoint != s.dialedTarget || dst != s.dialedTarget {
+		return errors.New("the saved SSH destination changed")
+	}
+	select {
+	case <-s.term.shell.Done():
+		return errNoShell
+	default:
+		return nil
+	}
+}
+
 func (state *State) desktopSendTarget(local string) (desktopSendTarget, error) {
 	var target desktopSendTarget
 	s, err := state.aiSession(local)
@@ -49,27 +72,12 @@ func (state *State) desktopSendTarget(local string) (desktopSendTarget, error) {
 	if local == "" {
 		return target, errors.New("terminal_send on SSH requires a full session ID from list_sessions")
 	}
-	if !s.hasServer() || s.dialedProtocol != protocolSSH || s.dialedTerminal != terminalSSH || s.containerCommand != "" {
-		return target, errors.New("terminal_send requires a plain SSH, serial or Telnet terminal")
-	}
-	if s.disconnected || s.conn == nil || s.phase != sshconn.PhaseConnected || s.conn.Status().Phase != sshconn.PhaseConnected {
-		return target, errNoShell
-	}
 	host, err := state.desktopMCPHost(s.savedCatalogID())
 	if err != nil {
 		return target, err
 	}
-	// A host edit updates both the catalog and the tab's next dial. Neither
-	// tells us which server and account the live shell actually reached.
-	host = state.withAskedUser(s.host, host)
-	dst := sshconn.Endpoint{Host: host.Address, Port: port22(host.Port), User: state.login(host)}
-	if !sameEndpoint(s.host, host) || s.role != sshconn.EndpointTarget || s.endpoint != s.dialedTarget || dst != s.dialedTarget {
-		return target, errors.New("the saved SSH destination changed")
-	}
-	select {
-	case <-target.done:
-		return target, errNoShell
-	default:
+	if err := state.desktopLiveSSH(s, host); err != nil {
+		return target, err
 	}
 	// Autofill forgets the whole line on Ctrl-U. The line editor may still
 	// have text to the right of the cursor. Only raw input can be continued.

@@ -103,8 +103,9 @@ func (state *State) clickModuleWindowsDialog(id gfx.ID) {
 	case hitModuleWindowsResetAll:
 		changed := false
 		for m := detachableModule(0); m < detachableModuleCount; m++ {
-			if state.moduleWindows.modes[m] != m.defaultMode() {
-				state.moduleWindows.modes[m] = m.defaultMode()
+			want := m.defaultMode()
+			if state.moduleWindows.modes[m] != want {
+				state.moduleWindows.modes[m] = want
 				changed = true
 			}
 		}

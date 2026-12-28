@@ -12,6 +12,7 @@ type Kind string
 const (
 	KindNone Kind = ""
 	KindJSON Kind = "json"
+	KindXML  Kind = "xml"
 	KindYAML Kind = "yaml"
 	KindTOML Kind = "toml"
 )
@@ -46,6 +47,8 @@ type FoldRange struct {
 // DetectKind 根据语言标识识别配置格式。
 func DetectKind(language string) Kind {
 	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "xml":
+		return KindXML
 	case "json":
 		return KindJSON
 	case "yaml", "yml":
@@ -63,6 +66,8 @@ func Format(kind Kind, src string, indentWidth int) (string, error) {
 		indentWidth = 2
 	}
 	switch kind {
+	case KindXML:
+		return formatXML(src, indentWidth)
 	case KindJSON:
 		return formatJSON(src, indentWidth)
 	case KindYAML:

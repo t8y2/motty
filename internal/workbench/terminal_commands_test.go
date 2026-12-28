@@ -745,3 +745,84 @@ func TestSynchronizedViewportIncludesEarlierBytesOfSameWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyCommandBlockFromTextAndFoldedRail(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := commandTestTerminal(t, 20, 5)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	state.terminalCommandBlocks = true
+	var copied string
+	state.options.SetClipboardText = func(value string) error { copied = value; return nil }
+	feedCommandBlock(t, terminal, "build", "a long line of build output\r\nfailed\r\n")
+	block := terminal.screen.CommandBlocks()[0].ID
+	geometry := state.terminalWindowLayout(session.ID)
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	event := gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport}
+	check := func() {
+		t.Helper()
+		copied = ""
+		state.Pointer(event)
+		if !state.terminalMenu.open {
+			t.Fatal("right click did not open the menu")
+		}
+		state.chooseTerminalMenu(hitTerminalMenuCopyBlock)
+		state.terminalMenu.open = false
+		if want := "$ build\na long line of build output\nfailed"; copied != want {
+			t.Fatalf("copied %q, want %q", copied, want)
+		}
+	}
+	check()
+	if !terminal.toggleCommandBlock(block, 5) {
+		t.Fatal("could not fold the first command")
+	}
+	terminal.screen.Write([]byte("pwd\r\n" + commandTestC + "/tmp\r\n" + commandTestD + commandTestA + "$ " + commandTestB))
+	left, width := state.commandRail(terminal, geometry)
+	event.Target, event.X = terminal.commandFoldID(block), left+width/2
+	check()
+	if !terminal.commandView.collapsed[block] {
+		t.Fatal("copy unfolded the output")
+	}
+}
+
+func TestCopyCommandBlockRechecksScrollbackWhenChosen(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := commandTestTerminal(t, 20, 5)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	state.terminalCommandBlocks = true
+	var copied string
+	state.options.SetClipboardText = func(value string) error { copied = value; return nil }
+	feedCommandBlock(t, terminal, "first", "one\r\n")
+	terminal.screen.Write([]byte("second\r\n" + commandTestC + "two\r\nthree\r\n"))
+	if !terminal.commandScrollBy(1, 5) {
+		t.Fatal("expected the first command to be in scrollback")
+	}
+	geometry := state.terminalWindowLayout(session.ID)
+	open := func(row int) {
+		x, y := cellPoint(geometry, row, 2, state.cellWidth, state.cellHeight)
+		state.terminalMenu.open = false
+		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+			Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport})
+		if !state.terminalMenu.open {
+			t.Fatal("menu did not open")
+		}
+	}
+	open(2)
+	if state.terminalMenu.block != 0 {
+		t.Fatal("running command was offered for copying")
+	}
+	open(0)
+	terminal.commandScrollToBottom()
+	state.chooseTerminalMenu(hitTerminalMenuCopyBlock)
+	if copied != "$ first\none" {
+		t.Fatalf("scrolling changed the menu target: %q", copied)
+	}
+	copied = "unchanged"
+	terminal.screen.ClearScrollback()
+	state.chooseTerminalMenu(hitTerminalMenuCopyBlock)
+	if copied != "unchanged" {
+		t.Fatalf("an expired block replaced the clipboard with %q", copied)
+	}
+}

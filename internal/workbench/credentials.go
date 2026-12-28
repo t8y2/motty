@@ -115,7 +115,7 @@ func (catalog *hostCatalog) usesCredential(host Host) bool {
 // the password prompt keeps the host's own.
 func (catalog *hostCatalog) usesPasswordCredential(host Host) bool {
 	entry, ok := catalog.credentialByID(host.Credential)
-	return ok && !entry.usesKey()
+	return ok && !entry.usesKey() && (!host.PromptUsername || !host.askedUser || entry.User == "" || entry.User == host.User)
 }
 
 // passwordSecret is the vault name of the password that answers the password
@@ -600,7 +600,7 @@ func (state *State) hostOffersCredential() bool {
 	switch editor.protocol {
 	case protocolSSH:
 		return editor.auth.usesPassword()
-	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 		return true
 	}
 	return false
@@ -786,6 +786,9 @@ func (state *State) newSSHHostDefaultUser() string {
 }
 
 func (state *State) hostSSHUserHint() string {
+	if state.editor.promptUsername {
+		return ""
+	}
 	if username := state.hostCredentialUsername(); username != "" {
 		return username
 	}

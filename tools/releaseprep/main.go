@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -23,6 +25,7 @@ const (
 	versionFile  = "internal/buildinfo/buildinfo.go"
 	updateFile   = "internal/update/update.go"
 	notesDir     = "docs/releases"
+	datesFile    = "docs/releases/dates.txt"
 )
 
 var (
@@ -31,6 +34,7 @@ var (
 	manifestLine   = regexp.MustCompile(`(?m)^version = "[^"]*"`)
 	buildLine      = regexp.MustCompile(`(?m)^const Version = "[^"]*"`)
 	updateLine     = regexp.MustCompile(`(?m)^const Current = buildinfo\.Version$`)
+	datePattern    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 )
 
 func main() {
@@ -73,6 +77,7 @@ type deps struct {
 	gh    func(args ...string) (string, error)
 	read  func(file string) ([]byte, error)
 	write func(file string, body []byte) error
+	today func() string
 }
 
 func newDeps(root string) deps {
@@ -99,6 +104,7 @@ func newDeps(root string) deps {
 		write: func(file string, body []byte) error {
 			return os.WriteFile(filepath.Join(root, file), body, 0o644)
 		},
+		today: func() string { return time.Now().UTC().Format("2006-01-02") },
 	}
 }
 
@@ -294,8 +300,16 @@ func bump(d deps, o options, manifest, build []byte, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	dates, err := d.read(datesFile)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", datesFile, err)
+	}
+	nextDates, err := setReleaseDate(dates, o.version, d.today())
+	if err != nil {
+		return err
+	}
 	if o.dryRun {
-		fmt.Fprintf(out, "\n== dry run: version files would go to %s (nothing written)\n", o.version)
+		fmt.Fprintf(out, "\n== dry run: version files and %s would go to %s (nothing written)\n", datesFile, o.version)
 		return nil
 	}
 	if err := d.write(manifestFile, nextManifest); err != nil {
@@ -305,25 +319,86 @@ func bump(d deps, o options, manifest, build []byte, out io.Writer) error {
 		_ = d.write(manifestFile, manifest)
 		return err
 	}
+	if err := d.write(datesFile, nextDates); err != nil {
+		_ = d.write(manifestFile, manifest)
+		_ = d.write(versionFile, build)
+		return err
+	}
 	written, err := d.read(manifestFile)
 	if err != nil {
+		_ = d.write(datesFile, dates)
 		_ = d.write(manifestFile, manifest)
 		_ = d.write(versionFile, build)
 		return err
 	}
 	writtenBuild, err := d.read(versionFile)
 	if err != nil {
+		_ = d.write(datesFile, dates)
 		_ = d.write(manifestFile, manifest)
 		_ = d.write(versionFile, build)
 		return err
 	}
-	if string(written) != string(nextManifest) || string(writtenBuild) != string(nextBuild) {
+	writtenDates, err := d.read(datesFile)
+	if err != nil {
+		_ = d.write(datesFile, dates)
 		_ = d.write(manifestFile, manifest)
 		_ = d.write(versionFile, build)
-		return fmt.Errorf("the version files did not keep the change; restored them")
+		return err
 	}
-	fmt.Fprintf(out, "\n== version %s\n  %s\n  %s\n", o.version, manifestFile, versionFile)
+	if string(written) != string(nextManifest) || string(writtenBuild) != string(nextBuild) || string(writtenDates) != string(nextDates) {
+		_ = d.write(datesFile, dates)
+		_ = d.write(manifestFile, manifest)
+		_ = d.write(versionFile, build)
+		return fmt.Errorf("the published files did not keep the change; restored them")
+	}
+	fmt.Fprintf(out, "\n== version %s\n  %s\n  %s\n  %s\n", o.version, manifestFile, versionFile, datesFile)
 	return nil
+}
+
+// setReleaseDate adds or replaces a version's publication date in the embedded
+// dates file, keeping versions newest first and comments intact.
+func setReleaseDate(body []byte, version, date string) ([]byte, error) {
+	if !datePattern.MatchString(date) {
+		return nil, fmt.Errorf("%s date %q is not YYYY-MM-DD", datesFile, date)
+	}
+	var header []string
+	entries := make(map[string]string)
+	for _, line := range strings.Split(string(body), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			header = append(header, trimmed)
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) != 2 || !versionPattern.MatchString(fields[0]) || !datePattern.MatchString(fields[1]) {
+			return nil, fmt.Errorf("%s has an invalid line %q", datesFile, line)
+		}
+		entries[fields[0]] = fields[1]
+	}
+	entries[version] = date
+	if len(header) == 0 {
+		header = []string{
+			"# Release publication dates (UTC), one version per line: version YYYY-MM-DD.",
+			"# The changelog embeds this file; tools/releaseprep adds each new release.",
+		}
+	}
+	versions := make([]string, 0, len(entries))
+	for found := range entries {
+		versions = append(versions, found)
+	}
+	sort.Slice(versions, func(i, j int) bool { return compareVersions(versions[i], versions[j]) > 0 })
+	var out strings.Builder
+	for _, line := range header {
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	for _, found := range versions {
+		fmt.Fprintf(&out, "%s %s\n", found, entries[found])
+	}
+	return []byte(out.String()), nil
 }
 
 func setManifestVersion(body []byte, version string) ([]byte, error) {

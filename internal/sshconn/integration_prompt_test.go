@@ -1,7 +1,9 @@
 package sshconn
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -116,6 +118,70 @@ printf '<<SECOND>>%s\n' "$PS1"
 // TestPtyDirectoryIntegrationSkipsTheThemeLineForTheFirstPrompt keeps the
 // issue #3533 fix on the shared pty hook too: its Zsh branch defines the
 // separator helpers, while the Bash branch defines no-ops for them.
+// TestDirectoryHooksReportWhenPromptCommandIsReadonly guards issue #3636: a
+// site audit hook can make PROMPT_COMMAND readonly. The pty-only directory
+// hook and the manual su child hook both used to assign PROMPT_COMMAND
+// unconditionally, so the assignment failed inside the hidden injection
+// window and the file panel never followed. They must report from PS1's
+// command substitution then, exactly as the uploaded Bash integration does.
+func TestDirectoryHooksReportWhenPromptCommandIsReadonly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{"pty", PtyDirectoryIntegration("issue3636", ""), "\x1b]7;file://host/\a"},
+		{"subshell", SubshellDirectoryIntegration("issue3636"), "\x1b]777;motty-cwd;issue3636;su;file://host/\a"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.line == "" {
+				t.Fatal("empty directory integration line")
+			}
+			if len(tc.line) >= 4096 || strings.Count(tc.line, "\n") != 1 {
+				t.Fatalf("expected one canonical input line, got %d bytes", len(tc.line))
+			}
+			script := "PROMPT_COMMAND='audit_hook'; readonly PROMPT_COMMAND\nPS1='user@host:~$ '\n" + tc.line + `
+eval "printf '%s' \"$PS1\""
+printf '<<NEXT>>'
+cd /tmp
+eval "printf '%s' \"$PS1\""
+`
+			var stderr strings.Builder
+			cmd := exec.Command(bash, "--noprofile", "--norc", "-c", script)
+			cmd.Dir = "/"
+			cmd.Env = append(cmd.Environ(), "HOSTNAME=host")
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("bash failed: %v\nstdout: %q\nstderr: %s", err, out, stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("bash wrote to stderr: %q", stderr.String())
+			}
+			text := string(out)
+			first, second, ok := strings.Cut(text, "<<NEXT>>")
+			if !ok || !strings.Contains(first, tc.want) || !strings.Contains(first, "user@host:~$ ") {
+				t.Fatalf("first prompt did not report through PS1: %q", text)
+			}
+			if !strings.Contains(first, "\x1b]7777;motty-ready;issue3636\x07\r\x1b[2K") {
+				t.Fatalf("hook did not clear the replaced prompt's row: %q", first)
+			}
+			wantDir := strings.Replace(tc.want, "file://host/", "file://host/tmp", 1)
+			if !strings.Contains(second, wantDir) || !strings.Contains(second, "user@host:~$ ") {
+				t.Fatalf("second prompt did not report /tmp through PS1: %q", second)
+			}
+		})
+	}
+}
+
 func TestPtyDirectoryIntegrationSkipsTheThemeLineForTheFirstPrompt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -234,5 +300,53 @@ func TestSubshellDirectoryIntegration(t *testing.T) {
 				t.Fatalf("directory report: %v %q", err, out)
 			}
 		})
+	}
+}
+
+func TestWSLIntegrationChangesToTranslatedDriveDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	root := t.TempDir()
+	mount := filepath.Join(root, "custom mount", "project")
+	if err := os.MkdirAll(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for wslpath, which runs inside the same distribution as the shell.
+	stub := `#!/bin/sh
+[ "$1" = -u ] && [ "$2" = 'C:\some project' ] || exit 1
+printf '%s\n' ` + shellQuote(mount) + "\n"
+	if err := os.WriteFile(filepath.Join(root, "wslpath"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	script := wslReportFunction + `
+__motty_wsl_cd 'C:\some project' || exit 2
+printf '%s\n' "$PWD"
+if __motty_wsl_cd 'D:\unavailable'; then exit 3; fi
+printf '%s\n' "$PWD"
+`
+	command := exec.Command(bash, "-c", script)
+	command.Dir = root
+	command.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("change directory: %v\n%s", err, output)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) != 2 || lines[0] != lines[1] {
+		t.Fatalf("working directories changed after failed translation: %q", output)
+	}
+	got, err := os.Stat(lines[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(mount)
+	if err != nil || !os.SameFile(got, want) {
+		t.Fatalf("working directory = %q, want %q", lines[0], mount)
 	}
 }

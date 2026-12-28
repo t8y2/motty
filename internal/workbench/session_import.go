@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"motty/internal/ftpclient"
 	"slices"
 	"strings"
 
@@ -20,7 +21,7 @@ import (
 	"motty/internal/workbench/icons"
 )
 
-// Importing the saved sessions of PuTTY, Xshell, MobaXterm, WindTerm, Electerm,
+// Importing the saved sessions of PuTTY, Xshell, Xftp, MobaXterm, WindTerm, Electerm,
 // Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, UniTerm and mRemoteNG.
 // The files are read by internal/sessionimport; this file picks them, turns their
 // sessions into hosts and shows what came of it in the same result dialog as
@@ -36,6 +37,8 @@ var (
 	hitImportPuTTY           = tree.ID(sessionImportHits, "import-pu-tty")
 	hitImportXshell          = tree.ID(sessionImportHits, "import-xshell")
 	hitImportXshellFolder    = tree.ID(sessionImportHits, "import-xshell-folder")
+	hitImportXftp            = tree.ID(sessionImportHits, "import-xftp")
+	hitImportXftpFolder      = tree.ID(sessionImportHits, "import-xftp-folder")
 	hitImportMobaXterm       = tree.ID(sessionImportHits, "import-moba-xterm")
 	hitMobaChooseUTF8        = tree.ID(sessionImportHits, "moba-choose-utf8")
 	hitMobaChooseGB18030     = tree.ID(sessionImportHits, "moba-choose-gb18030")
@@ -52,6 +55,7 @@ var (
 	hitImportXterminal       = tree.ID(sessionImportHits, "import-xterminal")
 	hitImportXPipe           = tree.ID(sessionImportHits, "import-xpipe")
 	hitImportTabby           = tree.ID(sessionImportHits, "import-tabby")
+	hitImportFileZilla       = tree.ID(sessionImportHits, "import-file-zilla")
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
 	hitImportUniTerm         = tree.ID(sessionImportHits, "import-uni-term")
@@ -92,6 +96,8 @@ func importClientName(client sessionimport.Client) string {
 		return "PuTTY"
 	case sessionimport.Xshell:
 		return "Xshell"
+	case sessionimport.Xftp:
+		return "Xftp"
 	case sessionimport.WindTerm:
 		return "WindTerm"
 	case sessionimport.Electerm:
@@ -108,6 +114,8 @@ func importClientName(client sessionimport.Client) string {
 		return "XPipe"
 	case sessionimport.Tabby:
 		return "Tabby"
+	case sessionimport.FileZilla:
+		return "FileZilla"
 	case sessionimport.WinSCP:
 		return "WinSCP"
 	case sessionimport.RDM:
@@ -127,7 +135,11 @@ func (state *State) clickImportSessions(id gfx.ID) {
 	case hitImportXshell:
 		state.importSessions(sessionimport.Xshell)
 	case hitImportXshellFolder:
-		state.importXshellSessionsFolder()
+		state.importSessionFolder(sessionimport.Xshell, sessionimport.ParseOptions{})
+	case hitImportXftp:
+		state.importSessions(sessionimport.Xftp)
+	case hitImportXftpFolder:
+		state.importSessionFolder(sessionimport.Xftp, sessionimport.ParseOptions{})
 	case hitImportMobaXterm:
 		state.importSessions(sessionimport.MobaXterm)
 	case hitImportWindTerm:
@@ -146,6 +158,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.XPipe)
 	case hitImportTabby:
 		state.importTabby()
+	case hitImportFileZilla:
+		state.importSessions(sessionimport.FileZilla)
 	case hitImportWinSCP:
 		state.importSessions(sessionimport.WinSCP)
 	case hitImportRDM:
@@ -166,21 +180,13 @@ func (state *State) importSessions(client sessionimport.Client) {
 	state.importSessionsWithOptions(client, sessionimport.ParseOptions{})
 }
 
-// importXshellSessionsFolder asks for the folder that holds an Xshell session
-// tree. Its subfolders become groups, which picking the .xsh files inside would
-// lose; the plain file picker stays available for a single .xsh or .xts export.
-func (state *State) importXshellSessionsFolder() {
-	state.modal = modalNone
-	state.importSessionFolder(sessionimport.Xshell, sessionimport.ParseOptions{})
-}
-
 func (state *State) importSessionsWithOptions(client sessionimport.Client, options sessionimport.ParseOptions) {
 	m := state.messages.Tools
-	state.modal = modalNone
 	if importClientUsesFolder(client) {
 		state.importSessionFolder(client, options)
 		return
 	}
+	state.modal = modalNone
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
 		Title: fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), AllowMultiple: true,
 		ShowHiddenFiles: true,
@@ -206,6 +212,7 @@ func importClientUsesFolder(client sessionimport.Client) bool {
 // importSessionFolder asks for the folder that holds a client's sessions. Each
 // folder inside becomes a group, which picking individual files would lose.
 func (state *State) importSessionFolder(client sessionimport.Client, options sessionimport.ParseOptions) {
+	state.modal = modalNone
 	m := state.messages.Tools
 	name := importClientName(client)
 	title := fmt.Sprintf(m.ImportFolderPickerFmt, name)
@@ -272,7 +279,11 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 		plan.warnings = append(plan.warnings, fmt.Sprintf(m.ImportWarningSkippedFmt, result.Skipped))
 	}
 	if sessionImportHasLoopback(result) {
-		plan.warnings = append(plan.warnings, m.ImportWarningLoopback)
+		warning := m.ImportWarningLoopback
+		if client == sessionimport.Xshell {
+			warning = m.ImportWarningXshellLoopback
+		}
+		plan.warnings = append(plan.warnings, warning)
 	}
 	plan.warnings = append(plan.warnings, result.Warnings...)
 	passwords, conflicts := state.sessionImportPasswords(result, plan)
@@ -288,7 +299,7 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 	connectionsOnly := client == sessionimport.WinSCP
 	if connectionsOnly || tabbyVault || len(passwords) > 0 || client == sessionimport.Tabby && tabbyImportHasKeys(result.Entries) {
 		state.sessionImport = sessionImportPreview{
-			base: state.configBase, plan: plan, summary: summary, passwords: passwords, conflicts: conflicts,
+			base: state.base(), plan: plan, summary: summary, passwords: passwords, conflicts: conflicts,
 			connectionsOnly: connectionsOnly,
 		}
 		if client == sessionimport.Tabby {
@@ -361,6 +372,7 @@ func (state *State) completeSessionImport(plan hostImportPlan, summary string, p
 	state.refreshIdentityCount()
 	state.refreshProxies()
 	state.hostImportResult.set(state.messages, summary, plan.warnings)
+	state.hostImportResult.title = state.messages.Tools.ImportChooserTitle
 	state.status = summary
 	state.modal = modalHostImportResult
 	state.sshSyncFlush()
@@ -400,9 +412,11 @@ func (state *State) declareImportSessions() {
 		label string
 	}{
 		{hitImportPuTTY, "PuTTY"},
+		{hitImportMobaXterm, "MobaXterm"},
 		{hitImportXshell, "Xshell"},
 		{hitImportXshellFolder, fmt.Sprintf(m.ImportFolderEntryFmt, "Xshell")},
-		{hitImportMobaXterm, "MobaXterm"},
+		{hitImportXftp, "Xftp"},
+		{hitImportXftpFolder, fmt.Sprintf(m.ImportFolderEntryFmt, "Xftp")},
 		{hitImportWindTerm, "WindTerm"},
 		{hitImportElecterm, "Electerm"},
 		{hitImportNetcatty, "Netcatty"},
@@ -412,6 +426,7 @@ func (state *State) declareImportSessions() {
 		{hitImportXPipe, "XPipe"},
 		{hitImportTabby, "Tabby"},
 		{hitImportWinSCP, "WinSCP"},
+		{hitImportFileZilla, "FileZilla"},
 		{hitImportRDM, "Remote Desktop Manager"},
 		{hitImportUniTerm, "UniTerm"},
 		{hitImportMRemoteNG, "mRemoteNG"},
@@ -575,11 +590,11 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 			continue
 		}
 		port := uint16(entry.Port)
-		if port == 0 && protocol == protocolRDP {
-			port = defaultRDPPort
+		if port == 0 && (protocol == protocolRDP || protocol == protocolFTP) {
+			port = Host{Protocol: protocol, FTPMode: entry.FTPMode}.defaultPort()
 		}
 		host, ok := hosts[sessionImportHostKeyFor(Host{
-			Label: entry.Name, Protocol: protocol, Address: entry.Host, User: entry.User, Port: port,
+			Label: entry.Name, Protocol: protocol, FTPMode: entry.FTPMode, Address: entry.Host, User: entry.User, Port: port,
 		})]
 		if !ok {
 			continue
@@ -607,6 +622,7 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 // different names are different hosts, and each keeps its own password.
 type sessionImportHostKey struct {
 	protocol   hostProtocol
+	ftpMode    ftpclient.TLSMode
 	label      string
 	connection hostConnection
 	terminal   hostTerminal
@@ -615,7 +631,7 @@ type sessionImportHostKey struct {
 
 func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 	return sessionImportHostKey{
-		protocol:   host.Protocol,
+		protocol: host.Protocol, ftpMode: host.FTPMode,
 		label:      strings.ToLower(strings.TrimSpace(host.Label)),
 		connection: connectionKey(host.Address, host.User, host.Port),
 		terminal:   host.Terminal,
@@ -627,7 +643,7 @@ func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 // keep its saved login password in the vault: an SSH host and an RDP host,
 // whose password always comes from the vault.
 func sessionImportKeepsPassword(host Host) bool {
-	return host.isSSH() || host.Protocol == protocolRDP
+	return host.isSSH() || host.Protocol == protocolRDP || host.Protocol == protocolFTP
 }
 
 // sessionImportPasswordProtocol is the host protocol an imported session's
@@ -637,6 +653,8 @@ func sessionImportPasswordProtocol(protocol sessionimport.Protocol) (hostProtoco
 	switch protocol {
 	case sessionimport.SSH:
 		return protocolSSH, true
+	case sessionimport.FTP:
+		return protocolFTP, true
 	case sessionimport.RDP:
 		return protocolRDP, true
 	}
@@ -676,14 +694,14 @@ func (state *State) clickSessionImportPreview(id gfx.ID) {
 		state.modal = modalNone
 		state.status = state.messages.Tools.ImportCanceled
 	case hitImportConnectionsOnly, hitImportSavePasswords:
-		if state.saveBlocked || state.config == nil || state.pauseSave > 0 {
+		if state.saveBlocked || !state.hasStore() || state.pauseSave > 0 {
 			state.dialogError = state.messages.Tools.ImportHostSaveUnavailable
 			return
 		}
 		pending := state.sessionImport
 		// Another window or sync may have reloaded the catalog while the
 		// dialog was open. Its runtime IDs and credential owners are now stale.
-		if pending.base != state.configBase {
+		if pending.base != state.base() {
 			state.dialogError = state.messages.Tools.ImportPreviewStale
 			return
 		}
@@ -709,7 +727,7 @@ func (state *State) clickSessionImportPreview(id gfx.ID) {
 func (state *State) commitSessionImport(id gfx.ID, pending sessionImportPreview, plan hostImportPlan, changes []vault.Change) {
 	state.sessionImport = sessionImportPreview{}
 	state.dialogError = ""
-	before := state.lastSaved
+	before := *state.lastSaved()
 	commit := func(count int) error {
 		if id == hitImportSavePasswords {
 			saved := state.messages.Tools.ImportPasswordsSavedFmt
@@ -739,7 +757,7 @@ func (state *State) commitSessionImport(id gfx.ID, pending sessionImportPreview,
 	if pending.tabby != nil && applied > 0 {
 		state.reloadStoredIdentities()
 	}
-	state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+	state.configurationSaved(changedSavedFields(before, *state.lastSaved()), false, false)
 	state.completeSessionImport(plan, pending.summary, applied)
 }
 
@@ -846,6 +864,8 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 		host.Protocol = protocolTelnet
 	case sessionimport.VNC:
 		host.Protocol = protocolVNC
+	case sessionimport.FTP:
+		host.Protocol, host.FTPMode = protocolFTP, entry.FTPMode
 	case sessionimport.RDP:
 		host.Protocol = protocolRDP
 	default:
