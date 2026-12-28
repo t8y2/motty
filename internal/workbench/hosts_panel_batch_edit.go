@@ -18,6 +18,7 @@ const (
 	batchColor
 	batchCredential
 	batchKey
+	batchLoginSnippet
 	batchLoginCommand
 	batchForwardX11
 	batchIdleKeepAlive
@@ -43,12 +44,14 @@ var (
 // hostBatchEditState is the part of the batch dialog that is not typed text:
 // the password source, the private key, the tags, X11 forwarding and the idle
 // keepalive. A password and a key are chosen by id and fingerprint, not by the
-// name typed, so two names that differ only in case stay apart.
+// name typed, so two names that differ only in case stay apart. So is a login
+// snippet, by its record ID.
 type hostBatchEditState struct {
-	credential string
-	identity   string
-	tags       base.MultiSelectState
-	tagPicker  *multiselect.Picker
+	credential   string
+	identity     string
+	loginSnippet string
+	tags         base.MultiSelectState
+	tagPicker    *multiselect.Picker
 
 	forwardX11    bool
 	idleKeepAlive idleKeepAlivePreset
@@ -66,7 +69,7 @@ func (state *State) openHostsPanelBatchEdit(ids []uint32) {
 	_ = state.loadVaultIdentities()
 	m := state.messages
 	batch := &state.hostBatch
-	batch.credential, batch.identity = "", ""
+	batch.credential, batch.identity, batch.loginSnippet = "", "", ""
 	batch.forwardX11, batch.idleKeepAlive, batch.idleInput = true, idleKeepAliveOneMinute, idleInputProtocolDefault
 	batch.tags.Query, batch.tags.Open, batch.tags.Active = text.Editor{}, false, 0
 	batch.tags.SetValues(nil)
@@ -90,6 +93,7 @@ func (state *State) openHostsPanelBatchEdit(ids []uint32) {
 		formField{label: m.FieldColor, placeholder: "#RRGGBB"},
 		formField{label: m.Credentials.FieldSource},
 		formField{label: m.FieldIdentity},
+		formField{label: m.Tools.LoginSnippetField},
 		formField{label: m.Tools.LoginCommandField, placeholder: m.Tools.LoginCommandPlaceholder},
 		formField{label: m.Tools.X11Forward},
 		formField{label: m.Tools.IdleKeepAliveField},
@@ -123,6 +127,9 @@ func (state *State) declareHostBatchEditFields() {
 						return
 					case batchKey:
 						state.declareBatchKeySelect(batch, !selected)
+						return
+					case batchLoginSnippet:
+						state.declareLoginSnippetPicker(&batch.loginSnippet, field.label).FillWidth().Disabled(!selected)
 						return
 					case batchForwardX11:
 						ui.Select(&batch.forwardX11, []bool{true, false}, func(enabled bool) string {
@@ -301,6 +308,9 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 		if form.selectedFields[batchKey] {
 			updated.Auth, updated.Identity, updated.AppendTOTP = authPrivateKey, batch.identity, false
 		}
+		if form.selectedFields[batchLoginSnippet] {
+			updated.LoginSnippet = batch.loginSnippet
+		}
 		if form.selectedFields[batchLoginCommand] {
 			updated.LoginCommand = strings.TrimSpace(form.value(batchLoginCommand))
 			if updated.loginSteps.Approval != "" && hasLoginCommand(updated.LoginCommand) {
@@ -344,6 +354,8 @@ func incompatibleBatchHostField(host Host, form *formDialog) int {
 		return batchCredential
 	case form.selectedFields[batchKey] && !host.isSSH():
 		return batchKey
+	case form.selectedFields[batchLoginSnippet] && (!host.isSSH() || host.bootTerminal()):
+		return batchLoginSnippet
 	case form.selectedFields[batchLoginCommand] && !host.isSSH():
 		return batchLoginCommand
 	case form.selectedFields[batchForwardX11] && (!host.isSSH() || host.bootTerminal()):

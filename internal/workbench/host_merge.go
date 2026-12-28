@@ -117,7 +117,7 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 				host := kept
 				// A login the tab was asked for stays with it, as its
 				// secrets do (moveMergedSecrets).
-				if session.host.askedUser && state.storedLogin(kept) == "" {
+				if session.host.askedUser && session.host.PromptUsername == kept.PromptUsername && state.storedLogin(kept) == "" {
 					host = hostWithAskedUser(kept, session.host.User)
 				}
 				session.HostID, session.host = kept.ID, host

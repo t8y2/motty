@@ -130,7 +130,12 @@ type Host struct {
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
+	PromptUsername     bool // Ask before each new SSH login, independent of the global default.
+	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
+	// LoginSnippet is the record ID of the snippet loaded into each new Bash or
+	// Zsh of an SSH host, unseen and before LoginCommand. Empty for none.
+	LoginSnippet string
 	// LoginPrompt is the pattern of the shell prompt the login command waits
 	// for before typing each line, where the shell does not report its prompt
 	// itself. Empty keeps the quiet-output rule.
@@ -399,6 +404,7 @@ type Session struct {
 	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
 	mcpOwner         string
 	remoteLogs       *remoteLogView
+	pendingSnippet   *boundSnippet
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
 	loginAborted     string               // reason remaining post-login commands were aborted
@@ -631,6 +637,7 @@ type Session struct {
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
 	passwordSaveChoice      passwordSaveChoice
+	redialPassword          sshRedialPassword
 	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer

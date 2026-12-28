@@ -786,29 +786,27 @@ func (w *detachedPanelWindow) config(width, height int, origin *gfx.Point) app.C
 		title += " · " + sub
 	}
 	base := app.Config{
-		Title:          title,
-		Icon:           state.WindowIcon(),
-		Width:          width,
-		Height:         height,
-		MinWidth:       minW,
-		MinHeight:      minH,
-		Origin:         origin,
-		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: standaloneTitlebarHeight,
-		WindowControls: state.WindowControlsStyle,
-		ClearColor:     windowClearColor(state.pal.workspace),
-		WindowBorderColor: func() app.Color {
-			return windowClearColor(state.pal.windowStroke)
-		},
-		Tree:       &tree,
-		Paint:      w.paint,
-		OnPointer:  w.bodyPointer,
-		OnKey:      w.bodyKey,
-		OnShortcut: w.shortcut,
-		OnScroll:   w.bodyScroll,
-		OnFileDrop: w.fileDrop,
-		TextInput:  w.bodyTextInput,
-		OnClosed:   w.onClosed,
+		Title:             title,
+		Icon:              state.WindowIcon(),
+		Width:             width,
+		Height:            height,
+		MinWidth:          minW,
+		MinHeight:         minH,
+		Origin:            origin,
+		WindowMode:        app.WindowCustomTitlebar,
+		TitlebarHeight:    standaloneTitlebarHeight,
+		WindowControls:    state.WindowControlsStyle,
+		ClearColor:        windowClearColor(state.pal.workspace),
+		WindowBorderColor: state.WindowBorderColor,
+		Tree:              &tree,
+		Paint:             w.paint,
+		OnPointer:         w.bodyPointer,
+		OnKey:             w.bodyKey,
+		OnShortcut:        w.shortcut,
+		OnScroll:          w.bodyScroll,
+		OnFileDrop:        w.fileDrop,
+		TextInput:         w.bodyTextInput,
+		OnClosed:          w.onClosed,
 		OnFrameChange: func(frame gfx.Rect) {
 			state.rememberModuleWindowFrame(w.module, frame)
 		},
@@ -934,6 +932,7 @@ func (w *detachedPanelWindow) declareAssistantTitlebarActions() {
 	state := w.owner
 	m := state.messages.AIPanel
 	panel := &state.ai.panel
+	state.declareAIFindButton(24)
 	panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(24, 24)
 	panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(24, 24)
 }
@@ -1127,7 +1126,7 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		var handled bool
 		w.withDetachedContext(true, func() {
 			if chord, ok := keymap.FromEvent(event); ok {
-				action := state.workspaceShortcut(chord)
+				action := state.workspaceShortcut(chord, event.Target)
 				if res, handled = state.sftpClipboardShortcut(event, action); handled {
 					return
 				}
@@ -1169,7 +1168,11 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	case sidePanelAssistant:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(false, func() { res, handled = state.aiPanelKey(event) })
+		w.withDetachedContext(false, func() {
+			if res, handled = state.aiPanelShortcut(event); !handled {
+				res, handled = state.aiPanelKey(event)
+			}
+		})
 		if handled {
 			return res
 		}

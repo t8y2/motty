@@ -97,7 +97,9 @@ func (state *State) notePasswordPrompt(session *Session) {
 		t.passwordHint = ""
 	}
 	if t.exec != nil && t.exec.awaitingInput.Swap(waiting) != waiting && waiting {
-		state.handBackToTerminalForPassword(session)
+		if t.exec.run == nil || t.exec.run == state.ai.run {
+			state.handBackToTerminalForPassword(session)
+		}
 	}
 }
 

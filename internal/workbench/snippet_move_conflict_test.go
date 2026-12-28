@@ -79,7 +79,7 @@ func TestConflictingMoveKeepsLegacyDuplicateSnippetsDistinct(t *testing.T) {
 	_, options := newWorld(t)
 	seed := newTestState(t, options)
 	// Older stores key snippets by name and add a suffix to duplicate names.
-	if _, err := seed.config.Commit(configstore.Change{Writer: "test", Put: []configstore.Entry{
+	if _, err := seed.store().Commit(configstore.Change{Writer: "test", Put: []configstore.Entry{
 		{Kind: "snippet", ID: "deploy", Payload: []byte(`{"o":1,"d":{"name":"deploy","command":"echo first","group":"Alpha"}}`)},
 		{Kind: "snippet", ID: "deploy#2", Payload: []byte(`{"o":2,"d":{"name":"deploy","command":"echo second","group":"Beta","order":1}}`)},
 	}}); err != nil {
@@ -135,7 +135,7 @@ func TestMoveSnippetReplacesUnreadableGroupRecord(t *testing.T) {
 	)
 	state := newTestState(t, options)
 	legacy := []byte(`{"ord":1,"data":{}}`)
-	if _, err := state.config.Commit(configstore.Change{
+	if _, err := state.store().Commit(configstore.Change{
 		Writer: "test",
 		Put:    []configstore.Entry{{Kind: "snippet-group", ID: "Dev", Payload: legacy}},
 	}); err != nil {

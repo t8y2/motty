@@ -28,7 +28,7 @@ func TestAutoOutputLogDeviceOptIn(t *testing.T) {
 	}
 	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
 	state.Click(hitAutoLog)
-	records, err := state.config.Records()
+	records, err := state.store().Records()
 	if err != nil {
 		t.Fatal(err)
 	}

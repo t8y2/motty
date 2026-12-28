@@ -212,7 +212,10 @@ func TestOnlyAStandardUserInstallationReplacesItself(t *testing.T) {
 		{"linux deb", "/usr/bin/motty", Env{GOOS: "linux", Writable: func(string) bool { return false }, Exists: existing()}, KindNone, ReasonSystemInstall},
 		{"registered deb", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindLinuxDeb, ReasonNone},
 		{"deb without polkit", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return false }}, KindLinuxDeb, ReasonAuthorizationUnavailable},
+		{"registered rpm", "/usr/bin/motty", Env{GOOS: "linux", RPMInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindLinuxRPM, ReasonNone},
+		{"rpm without polkit", "/usr/bin/motty", Env{GOOS: "linux", RPMInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return false }}, KindLinuxRPM, ReasonAuthorizationUnavailable},
 		{"other dpkg path", "/opt/motty/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindNone, ReasonSystemInstall},
+		{"other rpm path", "/opt/motty/bin/motty", Env{GOOS: "linux", RPMInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindNone, ReasonSystemInstall},
 		{"linux prefix with a space", "/home/my user/.local/bin/motty", Env{GOOS: "linux", Writable: writable, Exists: existing("/home/my user/.local/share/applications/motty.desktop")}, KindNone, ReasonNotUserInstall},
 		{"linux system package", "/usr/bin/motty", Env{GOOS: "linux", Writable: writable}, KindNone, ReasonSystemInstall},
 		{"other system", "/x/motty", Env{GOOS: "plan9"}, KindNone, ReasonNotUserInstall},
@@ -224,6 +227,12 @@ func TestOnlyAStandardUserInstallationReplacesItself(t *testing.T) {
 			install, why := Detect(test.exe, test.env)
 			if install.Kind != test.kind || why != test.why {
 				t.Errorf("%v %v, want %v %v", install.Kind, why, test.kind, test.why)
+			}
+			if install.Kind == KindLinuxDeb && install.Package() != update.PackageDeb {
+				t.Errorf("registered DEB selected %v", install.Package())
+			}
+			if install.Kind == KindLinuxRPM && install.Package() != update.PackageRPM {
+				t.Errorf("registered RPM selected %v", install.Package())
 			}
 		})
 	}
@@ -468,6 +477,22 @@ func TestFailedDebInstallationKeepsTheDownloadAndRestartsAsTheUser(t *testing.T)
 		t.Fatalf("failed installation did not restart: %v, %v", err, started)
 	}
 	if _, err := os.Stat(packageFile); err != nil || TakeFailure(dir) != "authorization cancelled" {
+		t.Fatalf("download or failure reason lost: %v", err)
+	}
+}
+
+func TestFailedRPMInstallationKeepsTheDownloadAndRestartsAsTheUser(t *testing.T) {
+	dir := t.TempDir()
+	packageFile := filepath.Join(dir, "motty-1.2.3-1.x86_64.rpm")
+	if err := os.WriteFile(packageFile, []byte("download"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := false
+	job := Job{Kind: KindLinuxRPM, Dir: dir, Staged: packageFile, starter: func() error { started = true; return nil }}
+	if err := job.fail(errors.New("package manager busy"), true); err == nil || !started {
+		t.Fatalf("failed installation did not restart: %v, %v", err, started)
+	}
+	if _, err := os.Stat(packageFile); err != nil || TakeFailure(dir) != "package manager busy" {
 		t.Fatalf("download or failure reason lost: %v", err)
 	}
 }

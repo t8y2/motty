@@ -1,10 +1,25 @@
 package x11
 
-// Override-redirect top-level windows are client-drawn popups: input method
-// candidate windows, menus, and tooltips. They are composed into the content
-// window of a host top-level window instead of opening a content window of
-// their own. When no host is available they fall back to an ordinary
-// top-level content window so their content is not lost.
+import "encoding/binary"
+
+// A managed transient can be a non-activating popup, e.g. a Swing
+// completion list. Keep its X window and WM frame, but present it inside
+// its explicit owner so showing it cannot take native focus. Input=False
+// alone is insufficient: globally active clients use WM_TAKE_FOCUS.
+func (s *Server) transientPopupHostLocked(p *window) *window {
+	if p.class != 1 || !p.noInputHint || p.takeFocusProtocol || !s.motifUndecoratedLocked(p) {
+		return nil
+	}
+	prop := p.props[s.atomNames["WM_TRANSIENT_FOR"]]
+	if prop.typ != atomWindow || prop.format != 32 || len(prop.data) != 4 {
+		return nil
+	}
+	owner := s.windows[binary.LittleEndian.Uint32(prop.data)]
+	if !s.popupHostEligibleLocked(owner, p) || owner.client != p.client {
+		return nil
+	}
+	return owner
+}
 
 // isOverridePopupLocked reports whether w is an override-redirect top-level
 // window that should be composed into a host.
@@ -39,12 +54,12 @@ func (s *Server) popupHostEligibleLocked(h, p *window) bool {
 	return true
 }
 
-// popupHostForLocked chooses the top-level window that presents popup p:
+// Only override-redirect popups use a heuristic to choose their host:
 // the active window, otherwise the window overlapping the popup the most,
 // otherwise the window under the pointer, otherwise the topmost window.
 func (s *Server) popupHostForLocked(p *window) *window {
-	if p == nil {
-		return nil
+	if !s.isOverridePopupLocked(p) {
+		return s.transientPopupHostLocked(p)
 	}
 	if h := s.windows[s.activeTop]; s.popupHostEligibleLocked(h, p) {
 		return h
@@ -134,7 +149,7 @@ func (s *Server) hostedPopupsLocked(host *window) []*window {
 		if p == nil || p == host || p.host != host {
 			continue
 		}
-		if !s.isOverridePopupLocked(p) || !p.mapped || !s.viewableLocked(p) || p.class != 1 || p.surf == nil {
+		if !p.mapped || !s.viewableLocked(p) || p.class != 1 || p.surf == nil {
 			continue
 		}
 		out = append(out, p)
@@ -152,7 +167,7 @@ func (s *Server) hostedPopupAtLocked(host *window, x, y int) (p *window, lx, ly 
 		if cand == nil || cand == host || cand.host != host {
 			continue
 		}
-		if !s.isOverridePopupLocked(cand) || !cand.mapped || !s.viewableLocked(cand) || cand.class != 1 || cand.surf == nil {
+		if !cand.mapped || !s.viewableLocked(cand) || cand.class != 1 || cand.surf == nil {
 			continue
 		}
 		dx, dy := s.popupDisplayOffsetLocked(cand, host)
@@ -196,7 +211,7 @@ func (s *Server) windowOriginForPointerLocked(w *window) (int, int) {
 	if top == nil {
 		return s.topLevelOriginLocked(w)
 	}
-	if top.host != nil && s.isOverridePopupLocked(top) {
+	if top.host != nil {
 		hx, hy := s.topLevelOriginLocked(top.host)
 		dx, dy := s.popupDisplayOffsetLocked(top, top.host)
 		cx, cy := s.contentOffsetLocked(w, top)
@@ -218,12 +233,9 @@ func (s *Server) invalidateHostLocked(host *window) {
 	s.markPendingDirtyLocked(host, rect{0, 0, host.out.w, host.out.h})
 }
 
-// setPopupHostLocked binds mapped override-redirect popup p to host, or
+// setPopupHostLocked binds mapped popup p to host, or
 // releases it to fall back to an independent content window when host is nil.
 func (s *Server) setPopupHostLocked(p, host *window) {
-	if p == nil || !s.isOverridePopupLocked(p) {
-		return
-	}
 	old := p.host
 	if old == host {
 		if host != nil {
@@ -237,6 +249,8 @@ func (s *Server) setPopupHostLocked(p, host *window) {
 	}
 	if host != nil {
 		if p.out != nil {
+			// A former standalone window can no longer host other popups.
+			s.releaseHostPopupsLocked(p)
 			delete(s.dirtyTops, p)
 			p.out = nil
 			p.presentDirty = nil
@@ -277,7 +291,7 @@ func (s *Server) releaseHostPopupsLocked(host *window) {
 func (s *Server) adoptOrphanPopupsLocked() {
 	for _, child := range s.root.children {
 		p := s.rootTopForChildLocked(child)
-		if p == nil || !s.isOverridePopupLocked(p) || p.host != nil || p.out == nil {
+		if p == nil || p.host != nil || p.out == nil {
 			continue
 		}
 		if !p.mapped || !s.viewableLocked(p) || p.surf == nil {

@@ -106,6 +106,7 @@ func (d *fileDocument) prepareMarkdown() {
 	if source != m.source {
 		m.source = source
 		m.selection.Clear()
+		m.mermaid.sourceChanged(source)
 	}
 	m.view.Source = source
 	if m.mermaidDone == nil {
@@ -166,6 +167,9 @@ func (d *fileDocument) declareMarkdownContent(mode fileMarkdownMode) {
 		})
 	default:
 		d.ui.sourceBox = ui.Slot().FillWidth().FillHeight()
+	}
+	if d.ui.sourceBox.Valid() {
+		d.declareCodeMenu(d.ui.sourceBox)
 	}
 }
 

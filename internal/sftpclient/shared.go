@@ -3,6 +3,7 @@ package sftpclient
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 )
 
 // ErrSharedClosed is what Acquire returns once the pool has been closed: the
@@ -28,14 +29,15 @@ type Sharer interface {
 // before this application's own document limit was reached.
 //
 // The pool hands the same subsystem to every caller and counts the leases. The
-// last Close ends the subsystem, so an idle window holds no channel; the next
-// Acquire opens one again. pkg/sftp multiplexes requests on one client by
+// last Close returns the subsystem to the panel or closes it if the pool
+// opened its own. pkg/sftp multiplexes requests on one client by
 // request id, so documents may read through it concurrently.
 //
 // A backend that cannot be shared, such as SCP whose every operation is a
 // command of its own, is handed out as it is: one per caller, as before.
 type Shared struct {
 	mu         sync.Mutex
+	panel      *Worker
 	open       func() (Remote, error)
 	current    Remote
 	generation uint64
@@ -43,13 +45,72 @@ type Shared struct {
 	closed     bool
 }
 
-// NewShared returns a pool whose subsystem is opened by open on first use.
-func NewShared(open func() (Remote, error)) *Shared {
-	return &Shared{open: open}
+// NewShared lets documents use the panel's live SFTP channel. Opening another
+// one would repeat the SSH session setup and endpoint probes for every file
+// opened after the last editor closed. Keep the independent opener for a busy,
+// stale or non-multiplexed backend.
+func NewShared(panel *Worker, open func() (Remote, error)) *Shared {
+	return &Shared{panel: panel, open: open}
 }
 
-// Acquire returns a lease on the shared subsystem, opening it when no lease
-// holds it. The caller must Close the lease; the last Close ends the subsystem.
+// panelLease belongs to the pool. Each document gets an ordinary Share of
+// the underlying remote, preserving its file, endpoint and transfer methods.
+type panelLease struct {
+	Sharer
+	panel       *Worker
+	sub         *subsystem
+	interrupted atomic.Bool
+}
+
+func (lease *panelLease) Alive() bool { return IsAlive(lease.Sharer) }
+
+func (lease *panelLease) Close() error {
+	panel, sub := lease.panel, lease.sub
+	panel.mu.Lock()
+	sub.documents = false
+	ended := (panel.client != sub || lease.interrupted.Load()) && panel.endLocked(sub)
+	panel.mu.Unlock()
+	if ended {
+		closeDetached(sub.remote)
+	}
+	return nil
+}
+
+func (worker *Worker) borrowForDocuments() Remote {
+	if worker == nil {
+		return nil
+	}
+	worker.mu.Lock()
+	sub := worker.client
+	worker.mu.Unlock()
+	if sub == nil {
+		return nil
+	}
+	client, ok := sub.remote.(Sharer)
+	if !ok || !IsAlive(client) {
+		return nil
+	}
+	if endpoint, ok := client.(EndpointVerifier); ok && endpoint.NeedsReverify(true) {
+		return nil
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if worker.closedLocked() || sub != worker.client || sub.users != 0 || sub.documents {
+		return nil
+	}
+	// A listing may be waiting on a server that stopped answering.
+	// In that case a document must be able to make progress separately.
+	for _, listing := range worker.listings {
+		if listing.on == sub {
+			return nil
+		}
+	}
+	sub.documents = true
+	return &panelLease{Sharer: client, panel: worker, sub: sub}
+}
+
+// Acquire returns a lease on the shared subsystem, opening it on first use.
+// The caller must Close the lease.
 func (shared *Shared) Acquire() (Remote, error) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
@@ -69,9 +130,13 @@ func (shared *Shared) Acquire() (Remote, error) {
 		}
 	}
 	if shared.current == nil {
-		opened, err := shared.open()
-		if err != nil {
-			return nil, err
+		opened := shared.panel.borrowForDocuments()
+		if opened == nil {
+			var err error
+			opened, err = shared.open()
+			if err != nil {
+				return nil, err
+			}
 		}
 		if _, ok := opened.(Sharer); !ok {
 			// This backend has nothing to share: its callers keep the one
@@ -124,6 +189,11 @@ func (shared *Shared) Close() error {
 	shared.mu.Lock()
 	shared.closed = true
 	ending := shared.current
+	// An explicit reset revokes the pool even if a document is still
+	// reading. Its old transport or privileges must not be reused.
+	if lease, ok := ending.(*panelLease); ok {
+		lease.interrupted.Store(true)
+	}
 	shared.current = nil
 	shared.leases = 0
 	shared.mu.Unlock()

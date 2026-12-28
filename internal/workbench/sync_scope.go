@@ -56,7 +56,7 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 		return syncCategorySettings, true
 	case "note", "note-folder":
 		return syncCategoryNotes, true
-	case "snippet", "snippet-group":
+	case kindSnippet, kindSnippetGroup:
 		return syncCategorySnippets, true
 	case "forward":
 		return syncCategoryForwards, true

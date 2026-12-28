@@ -553,31 +553,33 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				})
 			})
 		})
-		page.group(sec.SettingsSecEditor, func() {
-			state.paintEditorSetting(page)
-			if state.customEditorSettingVisible() {
-				path := state.customEditorPath
-				description := m.FilesCustomEditorNotSet
-				if !customEditorChoice() {
-					description = m.FilesCustomEditorUnavailable
+		if !browserPlatform() {
+			page.group(sec.SettingsSecEditor, func() {
+				state.paintEditorSetting(page)
+				if state.customEditorSettingVisible() {
+					path := state.customEditorPath
+					description := m.FilesCustomEditorNotSet
+					if !customEditorChoice() {
+						description = m.FilesCustomEditorUnavailable
+					}
+					if path != "" {
+						description = path
+					}
+					var actions []components.ButtonAction
+					if customEditorChoice() {
+						actions = append(actions, components.ButtonAction{
+							ID: hitSettingsCustomEditorChoose, Label: m.FilesCustomEditorChoose, Variant: components.ButtonDefault,
+						})
+					}
+					if path != "" {
+						actions = append(actions, components.ButtonAction{
+							ID: hitSettingsCustomEditorClear, Label: m.FilesCustomEditorClear, Variant: components.ButtonGhost,
+						})
+					}
+					page.actionRow(m.FilesCustomEditor, description, false, actions...)
 				}
-				if path != "" {
-					description = path
-				}
-				var actions []components.ButtonAction
-				if customEditorChoice() {
-					actions = append(actions, components.ButtonAction{
-						ID: hitSettingsCustomEditorChoose, Label: m.FilesCustomEditorChoose, Variant: components.ButtonDefault,
-					})
-				}
-				if path != "" {
-					actions = append(actions, components.ButtonAction{
-						ID: hitSettingsCustomEditorClear, Label: m.FilesCustomEditorClear, Variant: components.ButtonGhost,
-					})
-				}
-				page.actionRow(m.FilesCustomEditor, description, false, actions...)
-			}
-		})
+			})
+		}
 		page.group(sec.SettingsSecTransfer, func() {
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
 			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
@@ -842,7 +844,8 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.customEditorPath = ""
 	}
 	if state.defaultEditor == editorCustom && state.customEditorPath == "" {
-		state.defaultEditor = editorNone
+		state.defaultEditor = editorMotty
+		state.defaultEditorOpensFiles = true
 	}
 	state.updateAtStart = saved.UpdateCheck != "off"
 	state.updateAutoDownload = saved.UpdateAutoDownload

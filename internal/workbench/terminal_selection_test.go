@@ -28,6 +28,8 @@ func selectionState() (*State, *Session, terminalGeometry) {
 		activeSection: sectionTerminal, pal: &darkPalette,
 		shortcuts: defaultShortcuts(),
 	}
+	// Window pointer dispatch also tracks hover in the AI conversation.
+	state.initAI()
 	live := newTerminal(20, 5)
 	live.live = true // a shell has spoken: the terminal is what the window shows
 	state.sessions = []Session{{ID: 1, Address: "test", term: live}}

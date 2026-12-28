@@ -341,7 +341,11 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 			return errors.New("cli: input_limit")
 		}
 	}
-	if images := conversationImages(req.Messages); len(images) > 0 && (p.kind == store.KindClaudeCLI || p.kind == store.KindCodeBuddyCLI) {
+	images := conversationImages(req.Messages)
+	if len(images) > 0 && p.kind == store.KindCursorCLI {
+		return runCursorACP(ctx, c, serverName, endpoint, token, listed, images, emit)
+	}
+	if len(images) > 0 && (p.kind == store.KindClaudeCLI || p.kind == store.KindCodeBuddyCLI) {
 		// Claude Code and its CodeBuddy fork take pictures only as content
 		// blocks of a stream-json message; the prompt text becomes the last
 		// block of that one message.
@@ -359,6 +363,28 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 		}
 	}
 	return streamProcess(ctx, c, newParser(p.kind), emitEvent)
+}
+
+// runCursorACP sends a picture turn through Cursor's ACP subcommand.
+func runCursorACP(ctx context.Context, c command, serverName, endpoint, token string, listed <-chan struct{}, images []llm.Image, emit func(llm.Event)) error {
+	// Older agents can interpret an unknown subcommand as a prompt.
+	// Check acp itself: it isn't listed in the top-level help.
+	check := c
+	check.input = ""
+	check.args = append(append([]string{}, c.args...), "--help")
+	probeCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	help, probeErr := capture(probeCtx, check, 2<<20)
+	stop()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if probeErr != nil || !strings.Contains(string(help), "Agent Client Protocol") {
+		return errors.New("cli: images_unsupported")
+	}
+	return runACP(ctx, c, c.dir, acpAgent{
+		mcpServers:    []any{acpHTTPServer(serverName, endpoint, token)},
+		listsOnPrompt: true,
+	}, c.input, serverName, listed, images, emit)
 }
 
 // sessionInput is the turn's prompt: the system prompt, then the conversation

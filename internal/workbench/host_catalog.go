@@ -837,7 +837,7 @@ func (state *State) toggleHostGroupForSearch(index int, search *hostSearchGroups
 	}
 	group.Expanded = !group.Expanded
 	state.rebuildHostTreeRows()
-	state.save()
+	state.saveNavigation()
 }
 
 func (state *State) hostGroupLabel(group hostGroup) string {

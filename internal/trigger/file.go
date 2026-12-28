@@ -30,6 +30,12 @@ type Imported struct {
 	Text string
 }
 
+// An exchange file cannot authorize running commands, typing into a shell
+// or injecting terminal output, even if it came from another Motty profile.
+func (a Action) RequiresImportReview() bool {
+	return a == RunCommand || a == SendText || a == InjectData
+}
+
 // ParseFile accepts either an array or one trigger dictionary, as iTerm2 does.
 // Unsupported actions, event/job filters, and non-RE2 patterns are counted and
 // skipped, rather than silently broadening what an imported trigger matches.
@@ -66,7 +72,8 @@ func ParseFile(data []byte) (rules []Imported, skipped int, err error) {
 		if strings.TrimSpace(name) == "" {
 			name = entry.Regex
 		}
-		rule := &Rule{Name: name, Pattern: entry.Regex, Action: action, Enabled: !entry.Disabled, Instant: entry.Partial, Once: entry.Once, DelayMS: entry.DelayMS, Scope: entry.Scope, Enter: enter && action == SendText}
+		enabled := !entry.Disabled && !action.RequiresImportReview()
+		rule := &Rule{Name: name, Pattern: entry.Regex, Action: action, Enabled: enabled, Instant: entry.Partial, Once: entry.Once, DelayMS: entry.DelayMS, Scope: entry.Scope, Enter: enter && action == SendText}
 		if err := rule.Compile(); err != nil {
 			skipped++
 			continue

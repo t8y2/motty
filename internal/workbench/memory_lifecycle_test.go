@@ -3,14 +3,86 @@
 package workbench
 
 import (
+	"errors"
 	"runtime"
 	"testing"
 	"time"
 	"weak"
 
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 )
+
+// A system icon can arrive after the user closed the listing, even while
+// the window is idle. Hold its reply until the old view has been collected.
+func TestFileIconReplyDoesNotRetainListing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bundle bool
+		err    error
+	}{
+		{name: "type"},
+		{name: "missing", err: errors.New("no icon")},
+		{name: "unsupported", err: app.ErrUnsupported},
+		{name: "bundle", bundle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &State{}
+			posted := make(chan func(), 1)
+			state.SetPost(func(fn func()) { posted <- fn })
+			state.options.FileIcon = func(string, int) (gfx.Bitmap, error) {
+				return gfx.Bitmap{Width: 1}, tc.err
+			}
+			view := &sftpView{}
+			ref := weak.Make(view)
+			slot := &fileIconSlot{path: "test"}
+			if tc.bundle {
+				state.loadAppIcons(view, nil, []sftpRow{{appIcon: slot}})
+			} else {
+				slot.loading = true
+				state.loadTypeIconSlots(view, []*fileIconSlot{slot})
+			}
+			select {
+			case reply := <-posted:
+				runtime.GC()
+				if ref.Value() != nil {
+					t.Error("pending icon reply kept the listing alive")
+				}
+				reply()
+				if slot.loading || slot.failed != (tc.err != nil) || slot.ready() != (tc.err == nil) {
+					t.Errorf("icon cache did not settle: %+v", slot)
+				}
+			case <-time.After(waitBudget()):
+				t.Fatal("no icon reply")
+			}
+		})
+	}
+}
+
+func TestFileIconReplyRefreshesDetachedListing(t *testing.T) {
+	state := &State{}
+	posted := make(chan func(), 1)
+	state.SetPost(func(fn func()) { posted <- fn })
+	state.options.FileIcon = func(string, int) (gfx.Bitmap, error) {
+		return gfx.Bitmap{Width: 1}, nil
+	}
+	wakes := 0
+	view := &sftpView{detached: &sftpWindow{owner: state, wakeMain: func() { wakes++ }}}
+	state.loadTypeIconSlots(view, []*fileIconSlot{{path: "test", loading: true}})
+	select {
+	case reply := <-posted:
+		runtime.GC()
+		reply()
+		runtime.KeepAlive(view)
+		if wakes != 1 {
+			t.Errorf("open window got %d refreshes, want one", wakes)
+		}
+	case <-time.After(waitBudget()):
+		t.Fatal("no icon reply")
+	}
+}
 
 func TestClosedFilesPanelReleasesLastListing(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)

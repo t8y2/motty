@@ -12,10 +12,13 @@ import (
 var hostFormMotion = gfx.Motion{Duration: 200 * time.Millisecond, Easing: gfx.EaseSettle}
 
 type hostSections struct {
-	otp, folders, advanced float32
+	otp, details, folders, advanced float32
 }
 
 func (editor *hostEditor) sectionTargets() (target hostSections) {
+	if editor.detailsOpen {
+		target.details = 1
+	}
 	if editor.otpOpen {
 		target.otp = 1
 	}
@@ -30,6 +33,7 @@ func (editor *hostEditor) sectionTargets() (target hostSections) {
 
 func (editor *hostEditor) animateSections(target hostSections) hostSections {
 	c := ui.Canvas()
+	target.details = c.Animate(hitDialogDetails, 0, target.details, hostFormMotion)
 	if editor.protocol == protocolSSH {
 		target.otp = c.Animate(hitDialogOTPSection, 0, target.otp, hostFormMotion)
 	}

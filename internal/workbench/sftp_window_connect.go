@@ -43,10 +43,35 @@ func (tab *sftpPaneTab) connect() {
 	tab.dialOwned(false)
 }
 
+func (state *State) ownedSFTPTab(id uint32) *sftpPaneTab {
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.ownsConnection && tab.session.ID == id {
+				return tab
+			}
+		}
+	}
+	return nil
+}
+
 func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	if tab == nil || tab.closed || tab.isLocal() || !tab.ownsConnection {
 		return
 	}
+	s := &tab.session
+	if !automatic && s.host.PromptUsername {
+		if s.conn != nil {
+			s.conn.Cancel()
+			s.conn = nil
+		}
+		if state := tab.owner.owner; state.waitForSSHUsername(s, s.host.forNewLogin()) {
+			return
+		}
+	}
+	tab.dialResolved(automatic)
+}
+
+func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	w := tab.owner
 	state, s := w.owner, &tab.session
 	if !automatic {

@@ -918,6 +918,7 @@ func TestLoginExpectLegacyPlan(t *testing.T) {
 func TestLoginExpectPromptEditor(t *testing.T) {
 	state, _ := otpState(t)
 	editProduction(t, state)
+	state.Click(hitDialogAdvanced)
 	state.Click(hitExpectEnable)
 	typeInto(state, hitExpectField.At(0), "1")
 	driver := modalEventDriverSize(t, state, 1400, 1050)

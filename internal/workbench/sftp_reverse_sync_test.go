@@ -83,6 +83,71 @@ func seedLocalIdlePrompt(t *testing.T, state *State, session *Session, shell *fa
 	}
 }
 
+func TestSFTPLocateLocalTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native POSIX shell paths")
+	}
+	root := localFixture(t)
+	target := filepath.Join(root, "team's files")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("background menu works with both follow settings off", func(t *testing.T) {
+		state, session, view, shell := openFakeLocalTerminalSFTP(t, root, shellkind.POSIX)
+		state.sftpFollowOff, state.sftpTerminalFollow = true, false
+		seedLocalIdlePrompt(t, state, session, shell)
+		if err := state.navigateLocalDirectory(view, target); err != nil {
+			t.Fatal(err)
+		}
+		if !sftpMenuRowIDs(state.sftpMenuRows(session, view))[hitSFTPMenuLocateTerminal] {
+			t.Fatal("missing locate action on local terminal background")
+		}
+		state.sftpMenu = sftpMenu{open: true, session: session.ID}
+		state.chooseSFTPMenu(hitSFTPMenuLocateTerminal)
+		if got := folderSyncInput(shell); got != "builtin cd -- "+shellQuote(target)+"\r" {
+			t.Fatalf("local locate input = %q", got)
+		}
+	})
+
+	t.Run("toolbar rechecks the displayed directory", func(t *testing.T) {
+		dir := filepath.Join(root, "gone")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		state, session, view, shell := openFakeLocalTerminalSFTP(t, root, shellkind.POSIX)
+		seedLocalIdlePrompt(t, state, session, shell)
+		if err := state.listLocal(view, dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		state.Click(hitSFTPLocateTerminal)
+		if got := folderSyncInput(shell); got != "" || view.errorText == "" {
+			t.Fatalf("missing directory: input %q, error %q", got, view.errorText)
+		}
+	})
+
+	t.Run("typing during a fresh read cancels locate", func(t *testing.T) {
+		state, session, view, shell := openFakeLocalTerminalSFTP(t, root, shellkind.POSIX)
+		seedLocalIdlePrompt(t, state, session, shell)
+		dir := localManyFiles(t, localListingInlineEntries+1)
+		if err := state.listLocal(view, dir); err != nil {
+			t.Fatal(err)
+		}
+		waitLocalRows(t, state, view, localListingInlineEntries+1)
+		state.Click(hitSFTPLocateTerminal)
+		session.term.send([]byte("echo"))
+		waitUntil(t, state, "local locate revalidation", func() bool {
+			return view.lfolder.navigation.id == 0
+		})
+		if got := folderSyncInput(shell); got != "echo" || view.status != state.messages.Tools.FilesLocateTerminalSkipped {
+			t.Fatalf("input %q, status %q", got, view.status)
+		}
+	})
+}
+
 func TestLocalTerminalFollowDirectoryExplicitNavigation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX local paths only")

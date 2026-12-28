@@ -565,7 +565,7 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, nil, err
 		}
-		line, err := session.conn.UploadIntegration(session.ctx, args.ShellPath, args.Token, args.Directory)
+		line, err := session.conn.UploadIntegration(session.ctx, args.ShellPath, args.Token, args.Directory, args.Script)
 		return IntegrationLineResult{Line: line}, nil, err
 	case "pty_integration":
 		var args PtyIntegrationArgs

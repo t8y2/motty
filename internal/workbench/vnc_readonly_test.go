@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"context"
 	"errors"
 	"net"
 	"strconv"
@@ -495,11 +494,28 @@ func TestVNCReadOnlyBlocksFileAndAIActions(t *testing.T) {
 	}
 	state.offerDesktopFiles(view, fileOfferRequest{paths: []string{"/tmp/two"}, explicit: true})
 
-	state.post = func(fn func()) { fn() }
+	// Drive the normal inbox so the session log writer still posts to the window.
+	call := func(run func() error) (err error) {
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		waitUntil(t, state, "the desktop call", func() bool {
+			select {
+			case err = <-done:
+				return true
+			default:
+				return false
+			}
+		})
+		return err
+	}
 	backend := &aiBackend{state: state}
-	_, err := backend.DesktopAct(context.Background(), tools.DesktopActArgs{
-		Session: sessionHandle(session.ID),
-		Actions: []tools.DesktopAction{{Kind: tools.DesktopType, Text: "hello"}},
+	handle := sessionHandle(session.ID)
+	err := call(func() error {
+		_, err := backend.DesktopAct(t.Context(), tools.DesktopActArgs{
+			Session: handle,
+			Actions: []tools.DesktopAction{{Kind: tools.DesktopType, Text: "hello"}},
+		})
+		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Fatalf("DesktopAct on read-only desktop = %v, want read-only error", err)
@@ -510,7 +526,10 @@ func TestVNCReadOnlyBlocksFileAndAIActions(t *testing.T) {
 	if keys != 0 || typed != 0 {
 		t.Fatalf("read-only desktop received AI input: keys=%d typed=%d", keys, typed)
 	}
-	if _, err := backend.DesktopScreenshot(context.Background(), tools.DesktopScreenshotArgs{Session: sessionHandle(session.ID)}); err != nil {
+	if err := call(func() error {
+		_, err := backend.DesktopScreenshot(t.Context(), tools.DesktopScreenshotArgs{Session: handle})
+		return err
+	}); err != nil {
 		t.Fatalf("DesktopScreenshot on read-only desktop: %v", err)
 	}
 }

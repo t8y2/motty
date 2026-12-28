@@ -39,6 +39,7 @@ type hostEditor struct {
 	newSSHPort int
 	// The fallback for the current draft when saving or testing a new SSH host.
 	defaultSSHUsername string
+	promptUsername     bool
 
 	label   text.Editor
 	address text.Editor
@@ -152,7 +153,10 @@ type hostEditor struct {
 	sixelMode hostSixelMode
 	// autoRecord is the host's "Auto-start recording" switch.
 	autoRecord         bool
+	skipGlobalLogin    bool
 	loginFailurePolicy loginFailurePolicy
+	// loginSnippet is the record ID of the snippet loaded at login.
+	loginSnippet string
 	// proxy is nil to inherit the global proxy, ProxyNone to force a direct
 	// connection, or a dedicated proxy. proxyProfile names a saved proxy profile
 	// instead, with proxyBypass as this host's own direct list. proxyPassword is
@@ -170,6 +174,7 @@ type hostEditor struct {
 	// choice and the session switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
 	advancedOpen            bool
+	detailsOpen             bool
 	startFoldersOpen        bool
 	localStart, remoteStart text.Editor
 	// sharedFolder is an RDP host's local directory shared as a drive.
@@ -567,6 +572,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)
+	editor.detailsOpen = host.Notes != "" || host.Color != "" || host.Icon != hostIconAuto
 	editor.color = text.Editor{}
 	editor.color.Insert(host.Color)
 	editor.label = text.Editor{}
@@ -593,7 +599,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.loginPrompt.Insert(host.LoginPrompt)
 	editor.setEnv = text.Editor{}
 	editor.setEnv.Insert(host.SetEnv)
+	editor.promptUsername = host.PromptUsername
+	editor.skipGlobalLogin = host.SkipGlobalLogin
 	editor.loginFailurePolicy = host.LoginCommandPolicy
+	editor.loginSnippet = host.LoginSnippet
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
 	editor.otp, editor.otpSaved, editor.otpRemove, editor.otpOpen = text.Editor{}, false, false, false
@@ -630,8 +639,8 @@ func (editor *hostEditor) load(host Host) {
 		editor.alternateShell.Insert(host.AlternateShell)
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
-	if host.isSSH() && host.ContainerTool != "" {
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.SkipGlobalLogin || host.LoginCommand != "" || host.LoginSnippet != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	if host.isSSH() && (host.ContainerTool != "" || host.Transfer != transferAuto || host.Encoding != "" || host.Proxy != nil || host.ProxyBypass != "" || host.ProxyProfile != "" || host.loginSteps.key() != "") {
 		editor.advancedOpen = true
 	}
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
@@ -735,7 +744,9 @@ func (editor *hostEditor) loadLocalHost(host Host) {
 // host builds the host the form currently describes.
 func (editor *hostEditor) host(id uint32) Host {
 	username := editor.value(fieldUser)
-	if username == "" && editor.protocol == protocolSSH {
+	// Keep a fixed account the user entered earlier when toggling the
+	// prompt, but never manufacture one from the new-host default.
+	if username == "" && editor.protocol == protocolSSH && !editor.promptUsername {
 		username = editor.defaultSSHUsername
 	}
 	tags, _ := parseHostTags(editor.value(fieldTags))
@@ -839,7 +850,10 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoShellIntegration = editor.noShellIntegration
 		host.AutoRecord = editor.autoRecord
 		host.LoginCommand = editor.value(fieldLoginCommand)
+		host.PromptUsername = editor.promptUsername
+		host.SkipGlobalLogin = editor.skipGlobalLogin
 		host.LoginCommandPolicy = editor.loginFailurePolicy
+		host.LoginSnippet = editor.loginSnippet
 		host.LoginPrompt = ""
 		if editor.loginPromptShown() {
 			host.LoginPrompt = editor.value(fieldLoginPrompt)
@@ -929,7 +943,10 @@ func (editor *hostEditor) reset() {
 	editor.loginCommand = text.Editor{}
 	editor.loginPrompt = text.Editor{}
 	editor.setEnv = text.Editor{}
+	editor.promptUsername = false
+	editor.skipGlobalLogin = false
 	editor.loginFailurePolicy = loginFailureStop
+	editor.loginSnippet = ""
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil
 	editor.otp, editor.otpSaved, editor.otpRemove, editor.otpOpen = text.Editor{}, false, false, false
@@ -948,6 +965,7 @@ func (editor *hostEditor) reset() {
 	editor.agentAccess = false
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""
+	editor.detailsOpen = false
 	editor.advancedOpen = false
 	editor.startFoldersOpen = false
 	editor.sharedFolder = text.Editor{}
@@ -1088,6 +1106,9 @@ func (editor *hostEditor) switchPort(previous hostProtocol) {
 // from before the choice replaced it.
 func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
+	if protocol == protocolFTP || previous == protocolFTP {
+		editor.agentAccess, editor.agentAccessChanged = false, false
+	}
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
 	editor.passwordBlink.Rest()

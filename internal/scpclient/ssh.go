@@ -7,10 +7,10 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// SSH starts commands as exec sessions of an authenticated client.
-func SSH(client *ssh.Client) Start {
+// SSH starts commands as exec requests on the sessions open returns.
+func SSH(open func() (*ssh.Session, error)) Start {
 	return func(command string) (Channel, error) {
-		session, err := client.NewSession()
+		session, err := open()
 		if err != nil {
 			return nil, err
 		}
