@@ -1309,3 +1309,205 @@ func TestDirSyncDirToFileReplacementTreatsDescendantsAsUnit(t *testing.T) {
 		t.Fatalf("local x/keep was damaged: %q (%v)", got, err)
 	}
 }
+
+func TestDirSyncSkippedSymlinkProtectsDescendantsInBothDirections(t *testing.T) {
+	t0 := time.Unix(1700008200, 0)
+
+	// Side A has symlink /a/x; Side B has directory /b/x containing /b/x/old
+	// plus an unrelated extra file /b/extra.txt.
+	fsA := newSyncMemFS()
+	fsA.addSymlink("/a/x")
+	fsA.addFile("/a/keep.txt", "same", t0)
+
+	fsB := newSyncMemFS()
+	fsB.addFile("/b/x/old", "precious-b-old", t0)
+	fsB.addFile("/b/extra.txt", "unrelated-extra", t0)
+	fsB.addFile("/b/keep.txt", "same", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: fsA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: fsB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	if !res.PathProtectedBySkip("x") || !res.PathProtectedBySkip("x/old") {
+		t.Fatalf("expected x and x/old to be protected by skipped symlink (SkippedPathsA=%v)", res.SkippedPathsA)
+	}
+	if res.PathProtectedBySkip("extra.txt") {
+		t.Fatal("unrelated extra.txt must not be marked protected by skip")
+	}
+
+	// Direction A -> B with Delete extra enabled: x and x/old MUST NOT be scheduled
+	// for deletion, while unrelated extra.txt can still be deleted.
+	planAB := BuildSyncPlan(res, SyncAToB, true)
+	for _, item := range planAB {
+		switch item.RelPath {
+		case "x", "x/old":
+			if item.Action != SyncActionNone || item.Selected {
+				t.Fatalf("A->B must protect skipped symlink path %+v", item)
+			}
+		case "extra.txt":
+			if item.Action != SyncActionDelete || !item.Selected {
+				t.Fatalf("A->B expected extra.txt scheduled for delete, got %+v", item)
+			}
+		}
+	}
+	sumAB := ExecuteSync(context.Background(), sideA, sideB, planAB, nil)
+	if sumAB.Succeeded != 1 || sumAB.Failed != 0 {
+		t.Fatalf("A->B summary = %+v, want 1 succeeded (extra.txt), 0 failed", sumAB)
+	}
+	if got := fsB.nodes["/b/x/old"]; got == nil || string(got.data) != "precious-b-old" {
+		t.Fatalf("/b/x/old was deleted or modified despite symlink A/x: %+v", got)
+	}
+	if _, exists := fsB.nodes["/b/extra.txt"]; exists {
+		t.Fatal("expected unrelated /b/extra.txt to be deleted")
+	}
+
+	// Direction B -> A: x and x/old must also be non-actionable so B never copies
+	// over or descends through symlink A/x.
+	planBA := BuildSyncPlan(res, SyncBToA, true)
+	for _, item := range planBA {
+		if item.RelPath == "x" || item.RelPath == "x/old" {
+			if item.Action != SyncActionNone || item.Selected {
+				t.Fatalf("B->A must protect skipped symlink path %+v", item)
+			}
+		}
+	}
+
+	// Symmetric check: B/y is a symlink while A/y contains A/y/old.
+	fsA2 := newSyncMemFS()
+	fsA2.addFile("/a/y/old", "precious-a-old", t0)
+	fsB2 := newSyncMemFS()
+	fsB2.addSymlink("/b/y")
+
+	sideA2 := SyncSide{Root: "/a", OpenRemote: fsA2.open}
+	sideB2 := SyncSide{Root: "/b", OpenRemote: fsB2.open}
+	res2, err := CompareDirectories(context.Background(), sideA2, sideB2, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories reverse: %v", err)
+	}
+	for _, dir := range []SyncDirection{SyncAToB, SyncBToA} {
+		for _, item := range BuildSyncPlan(res2, dir, true) {
+			if item.Action != SyncActionNone || item.Selected {
+				t.Fatalf("dir=%v must protect skipped symlink path %+v", dir, item)
+			}
+		}
+	}
+	ExecuteSync(context.Background(), sideB2, sideA2, BuildSyncPlan(res2, SyncBToA, true), nil)
+	if got := fsA2.nodes["/a/y/old"]; got == nil || string(got.data) != "precious-a-old" {
+		t.Fatalf("/a/y/old was damaged despite symlink B/y: %+v", got)
+	}
+}
+
+func TestDirSyncTruncatedOrModifiedSourcePreservesDestinationTree(t *testing.T) {
+	t0 := time.Unix(1700008500, 0)
+	tNew := t0.Add(60 * time.Second)
+
+	// Case 1: 12-byte A/x truncated to zero AFTER Compare must NOT replace B/x
+	// directory (and B/x/old) with an empty file or report any success.
+	srcA := newSyncMemFS()
+	srcA.addFile("/a/x", "0123456789ab", t0)
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/x/old", "precious-old", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+	if len(plan) != 2 {
+		t.Fatalf("expected 2 items (x and x/old), got %+v", plan)
+	}
+
+	// Truncate A/x to 0 bytes (even with same mtime) after Compare.
+	srcA.addFile("/a/x", "", t0)
+	var errs []string
+	sum1 := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		if ev.State == SyncItemFailed {
+			errs = append(errs, ev.Err)
+		}
+	})
+	if sum1.Succeeded != 0 || sum1.Failed != 2 {
+		t.Fatalf("truncated source before copy summary = %+v, want 0 succeeded, 2 failed", sum1)
+	}
+	if len(errs) == 0 || !strings.Contains(errs[0], ErrSyncSourceChanged.Error()) {
+		t.Fatalf("expected ErrSyncSourceChanged, got %v", errs)
+	}
+	if got := dstB.nodes["/b/x"]; got == nil || !got.isDir {
+		t.Fatalf("/b/x directory was destroyed when A/x truncated: %+v", got)
+	}
+	if got := dstB.nodes["/b/x/old"]; got == nil || string(got.data) != "precious-old" {
+		t.Fatalf("/b/x/old was lost when A/x truncated: %+v", got)
+	}
+
+	// Case 2: A/x truncated DURING staging (right before publish) must also abort
+	// and preserve B/x and B/x/old.
+	srcA.addFile("/a/x", "0123456789ab", t0)
+	dstB.onStageClose = func(string) {
+		srcA.addFile("/a/x", "", tNew)
+	}
+	sum2 := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	dstB.onStageClose = nil
+	if sum2.Succeeded != 0 || sum2.Failed != 2 {
+		t.Fatalf("truncated source mid-staging summary = %+v, want 0 succeeded, 2 failed", sum2)
+	}
+	if got := dstB.nodes["/b/x"]; got == nil || !got.isDir {
+		t.Fatalf("/b/x directory was destroyed on mid-staging source change: %+v", got)
+	}
+	if got := dstB.nodes["/b/x/old"]; got == nil || string(got.data) != "precious-old" {
+		t.Fatalf("/b/x/old was lost on mid-staging source change: %+v", got)
+	}
+	for p := range dstB.nodes {
+		if strings.Contains(p, ".part") || strings.Contains(p, ".old") {
+			t.Fatalf("leftover temp entry %q", p)
+		}
+	}
+
+	// Case 3: regular file update where 12-byte source is truncated to zero after
+	// Compare must preserve the existing destination file.
+	srcA3 := newSyncMemFS()
+	srcA3.addFile("/a/doc.txt", "0123456789ab", tNew)
+	dstB3 := newSyncMemFS()
+	dstB3.addFile("/b/doc.txt", "existing-dest-content", t0)
+	sideA3 := SyncSide{Root: "/a", OpenRemote: srcA3.open}
+	sideB3 := SyncSide{Root: "/b", OpenRemote: dstB3.open}
+	res3, err := CompareDirectories(context.Background(), sideA3, sideB3, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories doc.txt: %v", err)
+	}
+	plan3 := BuildSyncPlan(res3, SyncAToB, false)
+	srcA3.addFile("/a/doc.txt", "", tNew)
+	sum3 := ExecuteSync(context.Background(), sideA3, sideB3, plan3, nil)
+	if sum3.Succeeded != 0 || sum3.Failed != 1 {
+		t.Fatalf("regular file truncated source summary = %+v, want 0 succeeded, 1 failed", sum3)
+	}
+	if got := dstB3.nodes["/b/doc.txt"]; got == nil || string(got.data) != "existing-dest-content" {
+		t.Fatalf("/b/doc.txt was overwritten by truncated source: %+v", got)
+	}
+
+	// Case 4: local destination Dir->File replacement with truncated source.
+	localDst := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localDst, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDst, "x", "old"), []byte("local-precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srcA.addFile("/a/x", "0123456789ab", t0)
+	localSide := SyncSide{Root: localDst, Local: true}
+	res4, err := CompareDirectories(context.Background(), sideA, localSide, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories local: %v", err)
+	}
+	plan4 := BuildSyncPlan(res4, SyncAToB, true)
+	srcA.addFile("/a/x", "", t0)
+	sum4 := ExecuteSync(context.Background(), sideA, localSide, plan4, nil)
+	if sum4.Succeeded != 0 || sum4.Failed != 2 {
+		t.Fatalf("local truncated source summary = %+v, want 0 succeeded, 2 failed", sum4)
+	}
+	if got, err := os.ReadFile(filepath.Join(localDst, "x", "old")); err != nil || string(got) != "local-precious" {
+		t.Fatalf("local x/old damaged when source truncated: %q (%v)", got, err)
+	}
+}

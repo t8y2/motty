@@ -1252,3 +1252,96 @@ func TestSFTPDirSyncRejectsLateResultsFromPreviousDialogInstance(t *testing.T) {
 		t.Fatalf("late result from dialog #1 overwrote dialog #2 plan: %+v", w.dirSync.plan)
 	}
 }
+
+func TestSFTPDirSyncUIProtectedSymlinkAndDirectTruncatedSource(t *testing.T) {
+	t0 := time.Unix(1700010500, 0)
+
+	// Part 1: toggling Delete extra in the UI must NOT mark entries under a
+	// skipped symlink (A/x) for deletion on B (B/x/old).
+	fsA := newDirSyncFakeFS()
+	fsA.mkdirAll("/srv/a")
+	fsA.mu.Lock()
+	fsA.nodes["/srv/a/x"] = &dirSyncFakeNode{name: "x", mode: os.ModeSymlink | 0o777, modTime: t0}
+	fsA.mu.Unlock()
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/srv/b/x/old", "keep-me", t0)
+
+	state, w, _, _ := newTwoRemoteSFTPWorkspace(t, fsA, fsB, "/srv/a", "/srv/b")
+	w.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	w.click(hitSFTPDirSyncDeleteExtra)
+	for _, item := range w.dirSync.plan {
+		if item.Action != sftpclient.SyncActionNone || item.Selected {
+			t.Fatalf("UI setDeleteExtra scheduled skipped symlink descendant %+v", item)
+		}
+	}
+	w.click(hitSFTPDirSyncStart)
+	if w.dirSync.syncing {
+		t.Fatal("protected symlink plan should not start sync")
+	}
+	if got := fsB.nodes["/srv/b/x/old"]; got == nil || string(got.data) != "keep-me" {
+		t.Fatalf("/srv/b/x/old was deleted via UI toggle: %+v", got)
+	}
+
+	// Part 2: same-server direct sync rejects a source file truncated after Compare.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	srcTime := time.Unix(1700010600, 0)
+	dstTime := time.Unix(1700010500, 0)
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "app.conf")
+	dstFile := filepath.Join(dstDir, "app.conf")
+	if err := os.WriteFile(srcFile, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(srcFile, srcTime, srcTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dstFile, []byte("original-dst"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dstFile, dstTime, dstTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plan expects 12-byte source, but live srcFile has been truncated to 0 bytes.
+	items := []sftpclient.SyncPlanItem{
+		{
+			RelPath:  "app.conf",
+			Action:   sftpclient.SyncActionUpdate,
+			Selected: true,
+			Source:   &sftpclient.SyncEntry{RelPath: "app.conf", Size: 12, ModTime: srcTime},
+			Dest:     &sftpclient.SyncEntry{RelPath: "app.conf", Size: int64(len("original-dst")), ModTime: dstTime},
+		},
+	}
+	execLocal := func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+		cmd := osexec.Command("sh", "-c", command)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		runErr := cmd.Run()
+		code := 0
+		if exitErr, ok := errors.AsType[*osexec.ExitError](runErr); ok {
+			code = exitErr.ExitCode()
+		} else if runErr != nil {
+			return sshconn.ExecResult{}, runErr
+		}
+		return sshconn.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}, nil
+	}
+	err := runSameServerDirectSync(context.Background(), execLocal, srcDir, dstDir, items)
+	if !errors.Is(err, sftpclient.ErrSyncSourceChanged) {
+		t.Fatalf("expected ErrSyncSourceChanged when source truncated, got %v", err)
+	}
+	if got, err := os.ReadFile(dstFile); err != nil || string(got) != "original-dst" {
+		t.Fatalf("dst app.conf was overwritten by truncated source: %q (%v)", got, err)
+	}
+	entries, _ := os.ReadDir(dstDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-sync.") {
+			t.Fatalf("leftover staging file %q after truncated source abort", e.Name())
+		}
+	}
+}

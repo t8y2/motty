@@ -27,6 +27,11 @@ const (
 // modification time) after comparison, so a destructive operation was aborted.
 var ErrSyncDestChanged = errors.New("sftp: destination changed since comparison")
 
+// ErrSyncSourceChanged reports that a source file changed since comparison
+// (for example, truncated, modified, or replaced) or did not stage the expected
+// byte count, so publication was aborted to preserve the destination.
+var ErrSyncSourceChanged = errors.New("sftp: source changed since comparison")
+
 var syncPrunedSystemDirs = []string{"/proc", "/sys", "/dev"}
 
 // SyncDirection selects which side is the authoritative source of a one-way
@@ -124,6 +129,8 @@ type CompareResult struct {
 	SummaryB        WalkSummary
 	UnreadableDirsA []string
 	UnreadableDirsB []string
+	SkippedPathsA   []string
+	SkippedPathsB   []string
 }
 
 // SyncPlanItem is one actionable (or informational kept) entry in the sync
@@ -363,6 +370,7 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 	type walkSideResult struct {
 		entries    map[string]SyncEntry
 		unreadable []string
+		skipped    []string
 		symlinks   int
 		summary    WalkSummary
 		err        error
@@ -405,6 +413,7 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 
 		tracked.inner = reader
 		entries := make(map[string]SyncEntry)
+		var skipped []string
 		symlinks := 0
 		walkOpts := WalkOptions{
 			Join:       join,
@@ -415,10 +424,13 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 				return matcher.MatchBase(info.Name(), info.Mode().Type() == os.ModeDir)
 			},
 			Prune: func(absDir string) bool {
+				rel := relativeFromRoot(side.Local, root, absDir)
 				if !side.Local && slices.Contains(syncPrunedSystemDirs, path.Clean(absDir)) {
+					if validSyncRelPath(rel) {
+						skipped = append(skipped, rel)
+					}
 					return true
 				}
-				rel := relativeFromRoot(side.Local, root, absDir)
 				return rel != "" && matcher.Match(rel, true)
 			},
 		}
@@ -429,14 +441,6 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 			}
 			added := 0
 			for _, item := range found {
-				if item.Entry.Mode&os.ModeSymlink != 0 {
-					symlinks++
-					continue
-				}
-				isDir := item.Entry.Mode.Type() == os.ModeDir
-				if !isDir && !item.Entry.Mode.IsRegular() {
-					continue
-				}
 				rel := item.Entry.Name
 				if item.Dir != "" {
 					if side.Local {
@@ -444,6 +448,20 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 					} else {
 						rel = path.Join(item.Dir, item.Entry.Name)
 					}
+				}
+				if item.Entry.Mode&os.ModeSymlink != 0 {
+					symlinks++
+					if validSyncRelPath(rel) {
+						skipped = append(skipped, rel)
+					}
+					continue
+				}
+				isDir := item.Entry.Mode.Type() == os.ModeDir
+				if !isDir && !item.Entry.Mode.IsRegular() {
+					if validSyncRelPath(rel) {
+						skipped = append(skipped, rel)
+					}
+					continue
 				}
 				if !validSyncRelPath(rel) || matcher.Match(rel, isDir) {
 					continue
@@ -472,10 +490,14 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 		})
 		summary.Failed += tracked.partialFailedCount()
 		unreadable := tracked.failedDirs()
-		if summary.RootErr != nil {
-			return walkSideResult{entries: entries, unreadable: unreadable, symlinks: symlinks, summary: summary, err: summary.RootErr}
+		if len(skipped) > 0 {
+			slices.Sort(skipped)
+			skipped = slices.Compact(skipped)
 		}
-		return walkSideResult{entries: entries, unreadable: unreadable, symlinks: symlinks, summary: summary}
+		if summary.RootErr != nil {
+			return walkSideResult{entries: entries, unreadable: unreadable, skipped: skipped, symlinks: symlinks, summary: summary, err: summary.RootErr}
+		}
+		return walkSideResult{entries: entries, unreadable: unreadable, skipped: skipped, symlinks: symlinks, summary: summary}
 	}
 
 	var resA, resB walkSideResult
@@ -515,6 +537,8 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 		SummaryB:        resB.summary,
 		UnreadableDirsA: resA.unreadable,
 		UnreadableDirsB: resB.unreadable,
+		SkippedPathsA:   resA.skipped,
+		SkippedPathsB:   resB.skipped,
 	}
 
 	seen := make(map[string]struct{}, len(resA.entries)+len(resB.entries))
@@ -576,6 +600,19 @@ func walkSummaryIncomplete(s WalkSummary) bool {
 	return s.Failed > 0 || s.Truncated || s.Canceled || s.RootErr != nil
 }
 
+func pathMatchesAnyPrefix(rel string, prefixes []string) bool {
+	if len(prefixes) == 0 {
+		return false
+	}
+	rel = path.Clean(rel)
+	for _, p := range prefixes {
+		if p == "" || rel == p || strings.HasPrefix(rel, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // SourceDirUnreadable reports whether rel (or an ancestor directory) failed to
 // read on the authoritative source side during comparison.
 func (r CompareResult) SourceDirUnreadable(direction SyncDirection, rel string) bool {
@@ -583,16 +620,16 @@ func (r CompareResult) SourceDirUnreadable(direction SyncDirection, rel string) 
 	if direction == SyncBToA {
 		dirs = r.UnreadableDirsB
 	}
-	if len(dirs) == 0 {
-		return false
-	}
-	rel = path.Clean(rel)
-	for _, d := range dirs {
-		if d == "" || rel == d || strings.HasPrefix(rel, d+"/") {
-			return true
-		}
-	}
-	return false
+	return pathMatchesAnyPrefix(rel, dirs)
+}
+
+// PathProtectedBySkip reports whether rel equals or descends from any skipped
+// path (such as a symlink, special file, or pruned system directory) on either
+// side of the comparison. Both directions treat such paths as non-actionable so
+// skipping an entry on one side never deletes or overwrites the matching entry
+// or subtree on the other side.
+func (r CompareResult) PathProtectedBySkip(rel string) bool {
+	return pathMatchesAnyPrefix(rel, r.SkippedPathsA) || pathMatchesAnyPrefix(rel, r.SkippedPathsB)
 }
 
 // BuildSyncPlan converts a direction-independent CompareResult into an ordered
@@ -603,7 +640,9 @@ func (r CompareResult) SourceDirUnreadable(direction SyncDirection, rel string) 
 // without risking unintended data loss. Destructive type replacements (such as
 // replacing an existing destination file with a source directory) are also
 // disabled when the source scan is incomplete or the source directory could not
-// be read.
+// be read. Paths equal to or descending from a skipped entry (symlink, special
+// file, or pruned system directory) on either side are protected in both
+// directions.
 func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bool) []SyncPlanItem {
 	sourceIncomplete := result.SourceIncomplete(direction)
 	allowDelete := deleteExtra && !sourceIncomplete
@@ -613,6 +652,7 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 		if direction == SyncBToA {
 			src, dst = rec.SideB, rec.SideA
 		}
+		protectedBySkip := result.PathProtectedBySkip(rec.RelPath)
 		item := SyncPlanItem{
 			RelPath: rec.RelPath,
 			Source:  src,
@@ -622,20 +662,25 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 		switch {
 		case src != nil && dst == nil:
 			item.Status = DiffNew
-			item.Action = SyncActionCopy
 			item.IsDir = src.IsDir
-			item.Selected = true
-			if !src.IsDir {
-				item.BytesTotal = src.Size
+			if protectedBySkip {
+				item.Action = SyncActionNone
+				item.Selected = false
+			} else {
+				item.Action = SyncActionCopy
+				item.Selected = true
+				if !src.IsDir {
+					item.BytesTotal = src.Size
+				}
 			}
 		case src != nil && dst != nil:
 			item.Status = DiffChanged
 			item.IsDir = src.IsDir
 			item.TypeMismatch = src.IsDir != dst.IsDir
-			if item.TypeMismatch && (sourceIncomplete || result.SourceDirUnreadable(direction, rec.RelPath)) {
+			if protectedBySkip || (item.TypeMismatch && (sourceIncomplete || result.SourceDirUnreadable(direction, rec.RelPath))) {
 				// Never destroy an existing destination file/directory when the
-				// source tree is incomplete or the replacing directory could not
-				// be read.
+				// source tree is incomplete, the replacing directory could not
+				// be read, or the path collides with a skipped entry.
 				item.Action = SyncActionNone
 				item.Selected = false
 			} else {
@@ -648,7 +693,7 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 		case src == nil && dst != nil:
 			item.Status = DiffMissing
 			item.IsDir = dst.IsDir
-			if allowDelete {
+			if allowDelete && !protectedBySkip {
 				item.Action = SyncActionDelete
 				item.Selected = true
 			} else {
@@ -1108,6 +1153,110 @@ func verifySourceDirReadable(srcLocal bool, srcRemote Remote, srcRoot, rel strin
 	}
 	_, err = srcRemote.ReadDir(srcPath)
 	return err
+}
+
+func verifySourceFileIdentity(srcLocal bool, srcRemote Remote, srcRoot, rel string, expected *SyncEntry) error {
+	if expected == nil {
+		return nil
+	}
+	var (
+		srcPath string
+		info    os.FileInfo
+		err     error
+	)
+	if srcLocal {
+		srcPath, err = joinLocalSyncPath(srcRoot, rel)
+		if err != nil {
+			return err
+		}
+		info, err = os.Lstat(srcPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncSourceChanged, srcPath)
+			}
+			return err
+		}
+	} else {
+		if srcRemote == nil {
+			return errors.New("sftp: source connection is unavailable")
+		}
+		srcPath, err = joinRemoteWithin(srcRoot, rel)
+		if err != nil {
+			return err
+		}
+		if statter, ok := srcRemote.(interface {
+			Lstat(string) (os.FileInfo, error)
+		}); ok {
+			info, err = statter.Lstat(srcPath)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) {
+					return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncSourceChanged, srcPath)
+				}
+				return err
+			}
+		} else {
+			entries, readErr := srcRemote.ReadDir(path.Dir(srcPath))
+			if readErr != nil {
+				return readErr
+			}
+			base := path.Base(srcPath)
+			for _, e := range entries {
+				if e.Name() == base {
+					info = e
+					break
+				}
+			}
+			if info == nil {
+				return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncSourceChanged, srcPath)
+			}
+		}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, srcPath)
+	}
+	if info.IsDir() != expected.IsDir || (!expected.IsDir && !info.Mode().IsRegular()) {
+		return fmt.Errorf("%w: %s (entry type changed)", ErrSyncSourceChanged, srcPath)
+	}
+	if !expected.IsDir {
+		if info.Size() != expected.Size {
+			return fmt.Errorf("%w: %s (size changed from %d to %d)", ErrSyncSourceChanged, srcPath, expected.Size, info.Size())
+		}
+		if !expected.ModTime.IsZero() && !info.ModTime().IsZero() && !info.ModTime().Equal(expected.ModTime) {
+			return fmt.Errorf("%w: %s (modified since comparison)", ErrSyncSourceChanged, srcPath)
+		}
+	}
+	return nil
+}
+
+func verifyStagedFileBytes(written int64, destLocal bool, dstRemote transferRemote, stagePath string, expected *SyncEntry) error {
+	if expected == nil || expected.IsDir {
+		return nil
+	}
+	if written != expected.Size {
+		return fmt.Errorf("%w: staged %d bytes, expected %d", ErrSyncSourceChanged, written, expected.Size)
+	}
+	if destLocal {
+		info, err := os.Lstat(stagePath)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() != expected.Size {
+			return fmt.Errorf("%w: staged file %s size %d, expected %d", ErrSyncSourceChanged, stagePath, info.Size(), expected.Size)
+		}
+		return nil
+	}
+	info, exists, err := remoteLstat(dstRemote, stagePath)
+	if err != nil {
+		return err
+	}
+	if !exists || !info.Mode().IsRegular() || info.Size() != expected.Size {
+		size := int64(-1)
+		if exists {
+			size = info.Size()
+		}
+		return fmt.Errorf("%w: staged file %s size %d, expected %d", ErrSyncSourceChanged, stagePath, size, expected.Size)
+	}
+	return nil
 }
 
 func verifyDestIdentity(target string, info os.FileInfo, expected *SyncEntry) error {
@@ -1632,6 +1781,9 @@ func stageChildFileInSubtree(
 	destLocal bool, dstRemote transferRemote, stageRoot, childRel string,
 	stagedDirs, stagedFiles *[]string, report func(int64),
 ) (int64, error) {
+	if err := verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, item.RelPath, item.Source); err != nil {
+		return 0, err
+	}
 	var (
 		reader io.ReadCloser
 		err    error
@@ -1690,6 +1842,12 @@ func stageChildFileInSubtree(
 		if closeErr != nil {
 			return written, closeErr
 		}
+		if err := verifyStagedFileBytes(written, true, nil, dstPath, item.Source); err != nil {
+			return written, err
+		}
+		if err := verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, item.RelPath, item.Source); err != nil {
+			return written, err
+		}
 		if !modTime.IsZero() {
 			_ = os.Chtimes(dstPath, modTime, modTime)
 		}
@@ -1717,6 +1875,12 @@ func stageChildFileInSubtree(
 	}
 	if closeErr != nil {
 		return written, closeErr
+	}
+	if err := verifyStagedFileBytes(written, false, dstRemote, dstPath, item.Source); err != nil {
+		return written, err
+	}
+	if err := verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, item.RelPath, item.Source); err != nil {
+		return written, err
 	}
 	if mode != 0 {
 		_ = dstRemote.Chmod(dstPath, mode)
@@ -1796,6 +1960,9 @@ func syncReplaceDirWithFileUnit(
 	}
 
 	openSource := func() (io.ReadCloser, error) {
+		if err := verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, rootItem.RelPath, rootItem.Source); err != nil {
+			return nil, err
+		}
 		if srcLocal {
 			srcPath, err := joinLocalSyncPath(srcRoot, rootItem.RelPath)
 			if err != nil {
@@ -1859,6 +2026,14 @@ func syncReplaceDirWithFileUnit(
 		}
 		if ctx.Err() != nil {
 			return failUnit(ErrCanceled, written)
+		}
+		// Validate staged byte count and source metadata before touching the
+		// existing destination directory tree.
+		if err := verifyStagedFileBytes(written, true, nil, stagePath, rootItem.Source); err != nil {
+			return failUnit(err, written)
+		}
+		if err := verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, rootItem.RelPath, rootItem.Source); err != nil {
+			return failUnit(err, written)
 		}
 		if err := checkLocalDirForFileReplace(target, rootItem.Dest, expected, expectedIsDir); err != nil {
 			return failUnit(err, written)
@@ -1931,6 +2106,14 @@ func syncReplaceDirWithFileUnit(
 		}
 		if ctx.Err() != nil {
 			return failUnit(ErrCanceled, written)
+		}
+		// Validate staged byte count and source metadata before touching the
+		// existing destination directory tree.
+		if err := verifyStagedFileBytes(written, false, dstRemote, stagePath, rootItem.Source); err != nil {
+			return failUnit(err, written)
+		}
+		if err := verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, rootItem.RelPath, rootItem.Source); err != nil {
+			return failUnit(err, written)
 		}
 		if _, _, err := checkRemoteDirForFileReplace(dstRemote, target, rootItem.Dest, expected, expectedIsDir); err != nil {
 			return failUnit(err, written)
@@ -2101,6 +2284,9 @@ func verifyRemoteDirTreeForReplace(dstRemote transferRemote, dirPath, relPrefix 
 }
 
 func syncCopyFile(ctx context.Context, srcLocal bool, srcRemote Remote, srcRoot string, destLocal bool, dstRemote transferRemote, dstRoot string, item SyncPlanItem, report func(int64)) (int64, error) {
+	if err := verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, item.RelPath, item.Source); err != nil {
+		return 0, err
+	}
 	var (
 		reader io.ReadCloser
 		err    error
@@ -2136,14 +2322,21 @@ func syncCopyFile(ctx context.Context, srcLocal bool, srcRemote Remote, srcRoot 
 		modTime = item.Source.ModTime
 	}
 
+	validateSource := func(written int64, stagePath string) error {
+		if err := verifyStagedFileBytes(written, destLocal, dstRemote, stagePath, item.Source); err != nil {
+			return err
+		}
+		return verifySourceFileIdentity(srcLocal, srcRemote, srcRoot, item.RelPath, item.Source)
+	}
+
 	expectAbsent := item.Action == SyncActionCopy && item.Dest == nil
 	if destLocal {
-		return syncWriteLocalFile(ctx, reader, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, expectAbsent, item.Dest, report)
+		return syncWriteLocalFile(ctx, reader, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, expectAbsent, item.Dest, validateSource, report)
 	}
-	return syncWriteRemoteFile(ctx, reader, dstRemote, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, expectAbsent, item.Dest, report)
+	return syncWriteRemoteFile(ctx, reader, dstRemote, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, expectAbsent, item.Dest, validateSource, report)
 }
 
-func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch, expectAbsent bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
+func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch, expectAbsent bool, expectedDest *SyncEntry, validateSource func(written int64, stagePath string) error, report func(int64)) (int64, error) {
 	target, err := joinLocalSyncPath(dstRoot, rel)
 	if err != nil {
 		return 0, err
@@ -2182,6 +2375,11 @@ func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string,
 	}
 	if !modTime.IsZero() {
 		_ = os.Chtimes(stagePath, modTime, modTime)
+	}
+	if validateSource != nil {
+		if err := validateSource(written, stagePath); err != nil {
+			return written, err
+		}
 	}
 
 	// Revalidate the live destination right at the publish boundary so edits or
@@ -2285,7 +2483,7 @@ func checkLocalFileDest(target string, typeMismatch, expectAbsent bool, expected
 	return nil
 }
 
-func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferRemote, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch, expectAbsent bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
+func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferRemote, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch, expectAbsent bool, expectedDest *SyncEntry, validateSource func(written int64, stagePath string) error, report func(int64)) (int64, error) {
 	target, err := joinRemoteWithin(dstRoot, rel)
 	if err != nil {
 		return 0, err
@@ -2327,6 +2525,11 @@ func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferR
 	if !modTime.IsZero() {
 		if timer, ok := dstRemote.(remoteChtimes); ok {
 			_ = timer.Chtimes(stagePath, modTime, modTime)
+		}
+	}
+	if validateSource != nil {
+		if err := validateSource(written, stagePath); err != nil {
+			return written, err
 		}
 	}
 

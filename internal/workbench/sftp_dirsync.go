@@ -490,7 +490,7 @@ func (d *sftpDirSync) setDeleteExtra(enabled bool) {
 		if d.plan[i].Status != sftpclient.DiffMissing {
 			continue
 		}
-		if enabled {
+		if enabled && !d.compareResult.PathProtectedBySkip(d.plan[i].RelPath) {
 			d.plan[i].Action = sftpclient.SyncActionDelete
 			d.plan[i].Selected = true
 		} else {
@@ -651,6 +651,8 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 		} else if !item.Selected || item.Action == sftpclient.SyncActionNone {
 			continue
 		} else if item.Action == sftpclient.SyncActionDelete && d.deleteExtraBlocked() {
+			continue
+		} else if d.compareResult.PathProtectedBySkip(item.RelPath) {
 			continue
 		} else if item.TypeMismatch && d.sourceIncomplete() {
 			continue
@@ -965,14 +967,16 @@ func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient
 		relPath string
 	}
 	type stagedFile struct {
-		itemIdx      int
-		varName      string
-		srcPath      string
-		relPath      string
-		relDir       string
-		expectAbsent bool
-		expectSize   int64
-		expectMtime  int64
+		itemIdx        int
+		varName        string
+		srcPath        string
+		relPath        string
+		relDir         string
+		expectAbsent   bool
+		expectSize     int64
+		expectMtime    int64
+		expectSrcSize  int64
+		expectSrcMtime int64
 	}
 	var dirs []stagedDir
 	var files []stagedFile
@@ -994,20 +998,38 @@ func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient
 				expMtime = item.Dest.ModTime.Unix()
 			}
 		}
+		expSrcSize, expSrcMtime := int64(-1), int64(-1)
+		if item.Source != nil {
+			expSrcSize = item.Source.Size
+			if !item.Source.ModTime.IsZero() {
+				expSrcMtime = item.Source.ModTime.Unix()
+			}
+		}
 		files = append(files, stagedFile{
-			itemIdx:      idx,
-			varName:      fmt.Sprintf("st_%d", len(files)),
-			srcPath:      path.Join(srcRoot, item.RelPath),
-			relPath:      item.RelPath,
-			relDir:       relDir,
-			expectAbsent: expectAbsent,
-			expectSize:   expSize,
-			expectMtime:  expMtime,
+			itemIdx:        idx,
+			varName:        fmt.Sprintf("st_%d", len(files)),
+			srcPath:        path.Join(srcRoot, item.RelPath),
+			relPath:        item.RelPath,
+			relDir:         relDir,
+			expectAbsent:   expectAbsent,
+			expectSize:     expSize,
+			expectMtime:    expMtime,
+			expectSrcSize:  expSrcSize,
+			expectSrcMtime: expSrcMtime,
 		})
 	}
 
 	const pyPublish = `import errno,os,stat,sys
-stage,dst,mode,es,em=sys.argv[1],sys.argv[2],sys.argv[3],int(sys.argv[4]),int(sys.argv[5])
+stage,dst,mode,es,em,src,ss,sm=sys.argv[1],sys.argv[2],sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),sys.argv[6],int(sys.argv[7]),int(sys.argv[8])
+try:
+ sst=os.lstat(src)
+ fst=os.lstat(stage)
+except OSError as e:
+ sys.stderr.write("motty-direct-source-changed: %s\n"%e)
+ sys.exit(4)
+if not stat.S_ISREG(sst.st_mode) or not stat.S_ISREG(fst.st_mode) or fst.st_size!=sst.st_size or (ss>=0 and (sst.st_size!=ss or fst.st_size!=ss)) or (sm>=0 and int(sst.st_mtime)!=sm):
+ sys.stderr.write("motty-direct-source-changed: source or staged bytes changed\n")
+ sys.exit(4)
 if mode=="absent":
  try:
   os.lstat(dst)
@@ -1041,7 +1063,14 @@ else:
  os.replace(stage,dst) if hasattr(os,"replace") else os.rename(stage,dst)`
 
 	const perlPublish = `use Errno qw(ENOENT EEXIST EPERM ENOSYS);
-my ($stage,$dst,$mode,$es,$em)=@ARGV;
+my ($stage,$dst,$mode,$es,$em,$src,$ss,$sm)=@ARGV;
+my @sst=lstat($src);
+my $sreg=@sst && (-f _ && !-l _);
+my @fst=lstat($stage);
+my $freg=@fst && (-f _ && !-l _);
+if (!$sreg || !$freg || $fst[7]!=$sst[7] || ($ss>=0 && ($sst[7]!=$ss || $fst[7]!=$ss)) || ($sm>=0 && int($sst[9])!=$sm)) {
+ print STDERR "motty-direct-source-changed: source or staged bytes changed\n"; exit 4;
+}
 if ($mode eq "absent") {
  if (lstat($dst)) { print STDERR "motty-direct-dest-changed: destination exists\n"; exit 2; }
  if (!link($stage,$dst)) {
@@ -1064,11 +1093,11 @@ if ($mode eq "absent") {
 	// Require a rename-only publisher with publish-boundary destination checks
 	// (literal link+unlink / rename(2), never mv's EXDEV copy fallback).
 	b.WriteString("if command -v python3 >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_checked() { python3 -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; }\n")
+	b.WriteString("  publish_checked() { python3 -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\"; }\n")
 	b.WriteString("elif command -v perl >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_checked() { perl -e " + shellQuote(perlPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; }\n")
+	b.WriteString("  publish_checked() { perl -e " + shellQuote(perlPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\"; }\n")
 	b.WriteString("elif command -v python >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_checked() { python -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; }\n")
+	b.WriteString("  publish_checked() { python -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\"; }\n")
 	b.WriteString("else\n")
 	b.WriteString("  echo motty-direct-no-rename\n")
 	b.WriteString("  exit 1\n")
@@ -1128,8 +1157,8 @@ if ($mode eq "absent") {
 		if f.expectAbsent {
 			mode = "absent"
 		}
-		b.WriteString(fmt.Sprintf("publish_checked \"$%s\" %s %s %d %d || exit $?\n",
-			f.varName, shellQuote(dstRel), mode, f.expectSize, f.expectMtime))
+		b.WriteString(fmt.Sprintf("publish_checked \"$%s\" %s %s %d %d %s %d %d || exit $?\n",
+			f.varName, shellQuote(dstRel), mode, f.expectSize, f.expectMtime, shellQuote(f.srcPath), f.expectSrcSize, f.expectSrcMtime))
 		b.WriteString(f.varName + "=\n")
 		b.WriteString(fmt.Sprintf("printf 'motty-direct-published:%d\\n'\n", f.itemIdx))
 	}
@@ -1191,6 +1220,13 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		return wrapPartial(err)
 	}
 	if result.ExitCode != 0 {
+		if strings.Contains(combined, "motty-direct-source-changed") {
+			detail := strings.TrimSpace(stderr)
+			if detail == "" {
+				detail = strings.TrimSpace(stdout)
+			}
+			return wrapPartial(fmt.Errorf("%w: %s", sftpclient.ErrSyncSourceChanged, detail))
+		}
 		if strings.Contains(combined, "motty-direct-dest-changed") {
 			detail := strings.TrimSpace(stderr)
 			if detail == "" {
