@@ -357,20 +357,13 @@ func explainSecondaryLaunch(w io.Writer) {
 // The system locale is the fallback because a secondary launch exits before it
 // may read the saved language.
 func launchLanguage() i18n.Language {
-	for _, name := range []string{languageVariable, "LC_ALL", "LC_MESSAGES", "LANG"} {
-		tag := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
-		switch {
-		case strings.HasPrefix(tag, "zh"):
-			return i18n.ChineseVariant(tag)
-		case strings.HasPrefix(tag, "en"):
-			return i18n.English
-		}
-	}
-	return i18n.English
+	return workbench.PreferredLanguage(preferredLanguages())
 }
 
 func secondaryLaunchText(language i18n.Language, product string) string {
 	switch language {
+	case i18n.Russian:
+		return fmt.Sprintf("%s: запрос передан уже запущенному приложению. Эта сборка для разработки не запустилась. Закройте приложение и повторите попытку.", product)
 	case i18n.Chinese:
 		return fmt.Sprintf("%s：启动请求已转交给正在运行的副本；本次开发构建未启动。请退出正在运行的副本后重试。", product)
 	case i18n.TraditionalChinese:

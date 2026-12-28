@@ -18,6 +18,12 @@ import (
 var ErrDownloadVersion = errors.New("webdav: the redirected download has no WebDAV file version; in AList or OpenList, select the native proxy WebDAV policy")
 
 func (client *Client) download(ctx context.Context, metadataTag string) (*http.Response, string, error) {
+	return client.downloadPath(ctx, client.config.Path, metadataTag)
+}
+
+// downloadPath is download for any file, so a kept version copy follows the
+// same cross-origin redirect rules as the backup itself.
+func (client *Client) downloadPath(ctx context.Context, filePath, metadataTag string) (*http.Response, string, error) {
 	downloadHTTP := *client.http
 	external, tag := false, metadataTag
 	downloadHTTP.CheckRedirect = func(request *http.Request, via []*http.Request) error {
@@ -56,7 +62,7 @@ func (client *Client) download(ctx context.Context, metadataTag string) (*http.R
 	}
 	download := *client
 	download.http = &downloadHTTP
-	response, err := download.do(ctx, http.MethodGet, client.address(strings.Split(client.config.Path, "/")...), nil, nil)
+	response, err := download.do(ctx, http.MethodGet, client.address(strings.Split(filePath, "/")...), nil, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -74,7 +80,11 @@ func sameOrigin(left, right *url.URL) bool {
 }
 
 func (client *Client) fileETag(ctx context.Context) (string, error) {
-	address := client.address(strings.Split(client.config.Path, "/")...)
+	return client.fileETagPath(ctx, client.config.Path)
+}
+
+func (client *Client) fileETagPath(ctx context.Context, filePath string) (string, error) {
+	address := client.address(strings.Split(filePath, "/")...)
 	body := []byte(`<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`)
 	response, err := client.do(ctx, "PROPFIND", address, body, map[string]string{"Depth": "0", "Content-Type": "application/xml; charset=utf-8"})
 	if err != nil {

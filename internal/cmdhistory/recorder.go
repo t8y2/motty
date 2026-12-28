@@ -32,6 +32,7 @@ type Recorder struct {
 
 	promptX    int    // cursor column at the first key: the end of the prompt
 	promptRows int    // wrapped rows above the cursor's row at that moment
+	rightX     int    // column of the first nonblank cell of the right-hand prompt
 	right      string // text right of the cursor then: a right-hand prompt
 	rightShown string // the same, grey text included, to tell a shell's suggestion from it
 
@@ -161,7 +162,11 @@ func (r *Recorder) begin(screen Screen, now time.Duration) {
 		r.promptRows++
 	}
 	r.right = strings.TrimSpace(screen.Span(y, x, -1, true))
-	r.rightShown = strings.TrimSpace(screen.Span(y, x, -1, false))
+	tail := screen.Span(y, x, -1, false)
+	r.rightShown = strings.TrimSpace(tail)
+	// Only count the padding: each ASCII space occupies one cell, even
+	// when the right prompt contains wide characters or combining marks.
+	r.rightX = x + (len(tail) - len(strings.TrimLeft(tail, " ")))
 	r.armed = true
 }
 
@@ -187,10 +192,12 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", false
 	}
-	context := prompt
+	var full strings.Builder
 	for row := first; row < promptRow; row++ {
-		context = screen.Span(row, 0, -1, false) + " " + context
+		full.WriteString(screen.Span(row, 0, -1, false))
 	}
+	full.WriteString(prompt)
+	context := full.String()
 	// A prompt that reads like a line-editing program's own may be the
 	// continuation of a question on the row above (a token prompt, a bare `>`),
 	// so that wording counts too. A prompt that names a shell is not a
@@ -352,26 +359,28 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 	if !allowSuggestion && (wrapped || untrimmed != r.rightShown) {
 		return "", "", false, false
 	}
-	customSuggestion := allowSuggestion && (wrapped || strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right)
-	// A color reported by the shell can also be used by syntax highlighting
-	// and by text the user accepted, so only trust it while the cursor is
-	// known to rest at the end of the typed line.
-	if customSuggestion && (!r.promptOwned || r.tainted || !screen.ShellSuggestion(y, x, r.right)) {
-		return "", "", false, false
+	checkEcho := allowSuggestion && (wrapped || strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right)
+	if checkEcho {
+		// Span only trims grey at the end. An unchanged right prompt can
+		// follow a default grey suggestion even without shell integration.
+		greyBeforeRight := !wrapped && r.rightShown != "" && x < r.rightX &&
+			strings.TrimRight(screen.Span(y, r.rightX, -1, false), " ") == r.rightShown &&
+			screen.Span(y, x, r.rightX, true) == ""
+		if r.tainted || (!greyBeforeRight && (!r.promptOwned || !screen.ShellSuggestion(y, x, r.right))) {
+			return "", "", false, false
+		}
 	}
-	suggestion = allowSuggestion && (customSuggestion || untrimmed != r.rightShown)
+	suggestion = allowSuggestion && (checkEcho || untrimmed != r.rightShown)
 	prompt := screen.Span(y, 0, r.promptX, true)
 	if strings.TrimSpace(prompt) == "" {
 		return "", "", false, false
 	}
-	context := prompt
 	var full strings.Builder
 	for row := first; row < y; row++ {
-		part := screen.Span(row, 0, -1, false)
-		full.WriteString(part)
-		context = part + " " + context
+		full.WriteString(screen.Span(row, 0, -1, false))
 	}
 	full.WriteString(prompt)
+	context := full.String()
 	// As in finish: the row above belongs to the question only when this
 	// prompt could be the question's continuation (#799).
 	if first > 0 && ProgramPrompt(prompt) {
@@ -381,9 +390,9 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 		return "", "", false, false
 	}
 	line = screen.Span(y, r.promptX, x, false)
-	// A custom suggestion color can also appear in syntax highlighting.
+	// Suggestion colors can also appear in syntax highlighting.
 	// Require the echoed keys to reach exactly to the cursor.
-	if customSuggestion && line != string(r.typed) {
+	if checkEcho && line != string(r.typed) {
 		return "", "", false, false
 	}
 	if strings.TrimSpace(line) == "" || line[0] == ' ' || line[0] == '\t' {

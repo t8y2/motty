@@ -69,15 +69,24 @@ func (state *State) newFTPConn(host Host, notify func()) *ftpConn {
 
 // Freeze the proxy and timeout on the UI thread for control and data sockets.
 func (state *State) ftpDialer(host Host) func(context.Context, Host, string) (*ftpclient.Client, error) {
-	config := ftpclient.Config{
-		Address: net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port))),
-		User:    host.User,
-		TLS:     host.FTPMode,
-		Timeout: state.connectionTimeout,
+	var proxy *sshconn.Proxy
+	if state.options.DialDirect == nil {
+		proxy = state.proxyForHost(host)
 	}
-	if direct := state.options.DialDirect; direct != nil {
+	return state.hostCatalog.ftpDialer(host, proxy, state.options.DialDirect)
+}
+
+func (catalog *hostCatalog) ftpDialer(host Host, proxy *sshconn.Proxy, direct func(context.Context, string, string) (net.Conn, error)) func(context.Context, Host, string) (*ftpclient.Client, error) {
+	config := ftpclient.Config{
+		Address:  net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port))),
+		User:     host.User,
+		TLS:      host.FTPMode,
+		Encoding: host.Encoding,
+		Timeout:  catalog.connectionTimeout,
+	}
+	if direct != nil {
 		config.Dialer = func(ctx context.Context, address string) (net.Conn, error) { return direct(ctx, "tcp", address) }
-	} else if proxy := state.proxyForHost(host); proxy.Uses(config.Address) {
+	} else if proxy.Uses(config.Address) {
 		timeout := config.Timeout
 		config.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
 			return proxy.DialAs(ctx, timeout, address, host.User)
@@ -214,7 +223,7 @@ func (conn *ftpConn) OpenSFTP() (sftpclient.Remote, error) {
 		}
 		return session, nil
 	}
-	return sftpclient.OpenFTP(open), nil
+	return sftpclient.OpenFTP(open, conn.host.Encoding), nil
 }
 
 // track remembers a session so the end of the connection can close what the

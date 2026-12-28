@@ -25,7 +25,7 @@ func TestSFTPAskAIPathsAndFormatting(t *testing.T) {
 			local: false,
 			sftpFolder: sftpFolder{
 				path: "/etc/nginx",
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: "conf.d", Mode: os.ModeDir | 0o755}},
 					{entry: sftpclient.Entry{Name: "nginx.conf", Mode: 0o644}},
 					{entry: sftpclient.Entry{Name: "my `weird` file.conf", Mode: 0o644}},
@@ -80,7 +80,7 @@ func TestSFTPAskAIPathsAndFormatting(t *testing.T) {
 			sftpFolder: sftpFolder{
 				path:             rawDir,
 				filenameEncoding: "GBK",
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: rawName, Mode: 0o644}, selected: true},
 				},
 			},
@@ -97,7 +97,7 @@ func TestSFTPAskAIPathsAndFormatting(t *testing.T) {
 			local: true,
 			lfolder: sftpFolder{
 				path: dir,
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: "report 2026.txt", Mode: 0o644}, selected: true},
 				},
 			},
@@ -228,6 +228,29 @@ func TestSFTPMenuAskAIPreservesDraftWithMidCaretAndSelection(t *testing.T) {
 	}
 }
 
+// Bind the pane without starting a connection. Replacing a running shell would
+// still let queued startup output overwrite the screen used for AI context.
+func addAskAITerminal(t *testing.T, state *State, name, output string) *Session {
+	t.Helper()
+	workspace, pane, err := state.deck.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := localHost(name)
+	session := state.bindWorkspaceSession(workspace, pane, host, host.Address)
+	if session == nil {
+		t.Fatalf("failed to bind terminal %q", name)
+	}
+	session.Title, session.Mention = name, name
+	session.phase = sshconn.PhaseConnected
+	session.term = newTerminal(80, 24)
+	session.term.shell = &fakeShell{}
+	session.term.live = true
+	session.term.screen.Write([]byte(output + "\r\n"))
+	state.rebuildTabOptions()
+	return session
+}
+
 func TestSFTPMenuAskAIRemoteVsLocalMentionIsolation(t *testing.T) {
 	state, sessionB, _, _ := openTestSFTP(t)
 	viewB := sessionB.files
@@ -286,7 +309,7 @@ func TestSFTPMenuAskAIRemoteVsLocalMentionIsolation(t *testing.T) {
 		localOnly: true,
 		lfolder: sftpFolder{
 			path: dir,
-			rows: []sftpRow{
+			rows: []*sftpRow{
 				{entry: sftpclient.Entry{Name: "report.txt", Mode: 0o644}, selected: true},
 			},
 		},
@@ -345,7 +368,7 @@ func TestSFTPMenuAskAIFocusAcrossAllPresentationModes(t *testing.T) {
 				local: false,
 				sftpFolder: sftpFolder{
 					path: "/var/log",
-					rows: []sftpRow{
+					rows: []*sftpRow{
 						{entry: sftpclient.Entry{Name: "syslog", Mode: 0o644}, selected: true},
 					},
 				},
@@ -377,7 +400,7 @@ func TestSFTPMenuAskAIFocusAcrossAllPresentationModes(t *testing.T) {
 				localOnly: true,
 				lfolder: sftpFolder{
 					path: dir,
-					rows: []sftpRow{
+					rows: []*sftpRow{
 						{entry: sftpclient.Entry{Name: "report.txt", Mode: 0o644}, selected: true},
 					},
 				},
@@ -642,27 +665,9 @@ func TestSFTPMenuAskAILiteralPathsKeepRequestReferencesClean(t *testing.T) {
 	state.sessions[0].Title = "primary"
 	state.sessions[0].Mention = "primary"
 
-	addNamedTerminal := func(name, screenLine string) uint32 {
-		t.Helper()
-		state.openLocalTerminal()
-		s, ok := state.sessionByIDPointer(state.activeSessionID)
-		if !ok {
-			t.Fatalf("failed to open terminal %q", name)
-		}
-		s.Title = name
-		s.Mention = name
-		if old := s.term.shell; old != nil {
-			old.Close()
-		}
-		s.term.shell = &fakeShell{}
-		s.term.live = true
-		s.term.ended = false
-		s.term.screen.Write([]byte(screenLine + "\r\n"))
-		return s.ID
-	}
-	prodID := addNamedTerminal("prod", "SECRET_PROD_TERMINAL_OUTPUT")
-	dbID := addNamedTerminal("db", "SECRET_DB_TERMINAL_OUTPUT")
-	stagingID := addNamedTerminal("staging", "STAGING_TERMINAL_OUTPUT")
+	prodID := addAskAITerminal(t, state, "prod", "SECRET_PROD_TERMINAL_OUTPUT").ID
+	dbID := addAskAITerminal(t, state, "db", "SECRET_DB_TERMINAL_OUTPUT").ID
+	stagingID := addAskAITerminal(t, state, "staging", "STAGING_TERMINAL_OUTPUT").ID
 
 	primary, ok := state.sessionByIDPointer(primaryID)
 	if !ok {
@@ -681,7 +686,7 @@ func TestSFTPMenuAskAILiteralPathsKeepRequestReferencesClean(t *testing.T) {
 		local: false,
 		sftpFolder: sftpFolder{
 			path: "/srv/@prod/@note:ops",
-			rows: []sftpRow{
+			rows: []*sftpRow{
 				{entry: sftpclient.Entry{Name: "nginx.conf", Mode: 0o644}, selected: true},
 			},
 		},
@@ -725,7 +730,7 @@ func TestSFTPMenuAskAILiteralPathsKeepRequestReferencesClean(t *testing.T) {
 		local: false,
 		sftpFolder: sftpFolder{
 			path: "/srv",
-			rows: []sftpRow{
+			rows: []*sftpRow{
 				{entry: sftpclient.Entry{Name: "@prod/nginx.conf", Mode: 0o644}, selected: true},
 				{entry: sftpclient.Entry{Name: "@db/my.cnf", Mode: 0o644}, selected: true},
 				{entry: sftpclient.Entry{Name: "`@prod`/override.conf", Mode: 0o644}, selected: true},
@@ -788,24 +793,8 @@ func TestSFTPMenuAskAIPreservedDraftBacktickKeepsRequestReferencesClean(t *testi
 	primaryID := state.sessions[0].ID
 	state.sessions[0].Title = "primary"
 	state.sessions[0].Mention = "primary"
-	addNamedTerminal := func(name, output string) uint32 {
-		t.Helper()
-		state.openLocalTerminal()
-		s, ok := state.sessionByIDPointer(state.activeSessionID)
-		if !ok {
-			t.Fatalf("failed to open terminal %q", name)
-		}
-		s.Title, s.Mention = name, name
-		if old := s.term.shell; old != nil {
-			old.Close()
-		}
-		s.term.shell = &fakeShell{}
-		s.term.live, s.term.ended = true, false
-		s.term.screen.Write([]byte(output + "\r\n"))
-		return s.ID
-	}
-	prodID := addNamedTerminal("prod", "SECRET_PROD_TERMINAL_OUTPUT")
-	stagingID := addNamedTerminal("staging", "STAGING_TERMINAL_OUTPUT")
+	prodID := addAskAITerminal(t, state, "prod", "SECRET_PROD_TERMINAL_OUTPUT").ID
+	stagingID := addAskAITerminal(t, state, "staging", "STAGING_TERMINAL_OUTPUT").ID
 	primary, ok := state.sessionByIDPointer(primaryID)
 	if !ok {
 		t.Fatal("primary session disappeared")
@@ -834,7 +823,7 @@ func TestSFTPMenuAskAIPreservedDraftBacktickKeepsRequestReferencesClean(t *testi
 				local: false,
 				sftpFolder: sftpFolder{
 					path: "/srv",
-					rows: append([]sftpRow(nil), paths...),
+					rows: projectSFTPRows(nil, append([]sftpRow(nil), paths...)),
 				},
 			}
 			for i := 0; i < tc.count; i++ {
@@ -963,45 +952,20 @@ func TestSFTPMenuAskAIDetachedFilesSidebarResolvesPersistentTarget(t *testing.T)
 		state.reloadAI()
 
 		// Create session A (main window) and session B (detached Files sidebar).
-		state.openLocalTerminal()
-		sessionAID := state.activeSessionID
-		state.openLocalTerminal()
-		sessionBID := state.activeSessionID
-		if sessionBID == sessionAID {
+		sessionAID := addAskAITerminal(t, state, "alpha", "ALPHA_TERMINAL_OUTPUT").ID
+		sessionB := addAskAITerminal(t, state, "beta", "BETA_TERMINAL_OUTPUT")
+		if sessionB.ID == sessionAID {
 			t.Fatal("failed to open distinct session B")
 		}
 		sessionA, ok := state.sessionByIDPointer(sessionAID)
 		if !ok {
 			t.Fatal("session A not found")
 		}
-		sessionA.Title = "alpha"
-		sessionA.Mention = "alpha"
-		if old := sessionA.term.shell; old != nil {
-			old.Close()
-		}
-		sessionA.term.shell = &fakeShell{}
-		sessionA.term.live = true
-		sessionA.term.ended = false
-		sessionA.term.screen.Write([]byte("ALPHA_TERMINAL_OUTPUT\r\n"))
-
-		sessionB, ok := state.sessionByIDPointer(sessionBID)
-		if !ok {
-			t.Fatal("session B not found")
-		}
-		sessionB.Title = "beta"
-		sessionB.Mention = "beta"
-		if old := sessionB.term.shell; old != nil {
-			old.Close()
-		}
-		sessionB.term.shell = &fakeShell{}
-		sessionB.term.live = true
-		sessionB.term.ended = false
-		sessionB.term.screen.Write([]byte("BETA_TERMINAL_OUTPUT\r\n"))
 		sessionB.files = &sftpView{
 			local: false,
 			sftpFolder: sftpFolder{
 				path: "/srv/@alpha",
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: "hosts", Mode: 0o644}, selected: true},
 				},
 			},

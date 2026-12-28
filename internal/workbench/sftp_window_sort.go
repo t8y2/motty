@@ -91,8 +91,7 @@ func (folder *sftpFolder) orderedIndexes(order sftpWindowSort) []int {
 }
 
 func (folder *sftpFolder) sortRows(order sftpWindowSort) {
-	folder.rememberSelection()
-	folder.filterRows(order, false)
+	folder.filterRows(order, false, folder.filterPlace())
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
 }
@@ -128,7 +127,7 @@ func (order sftpWindowSort) compare(a, b *sftpRow) int {
 	case sftpColumnGroup:
 		result = compareSFTPOwnership(a.entry.Group, b.entry.Group, a.entry.GID, b.entry.GID, a.entry.HasOwner, b.entry.HasOwner)
 	case sftpColumnPermissions:
-		result = strings.Compare(a.columnText(sftpColumnPermissions), b.columnText(sftpColumnPermissions))
+		result = cmp.Compare(sftpPermissionBits(a.entry.Mode), sftpPermissionBits(b.entry.Mode))
 	default:
 		result = strings.Compare(a.sortName, b.sortName)
 	}

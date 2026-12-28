@@ -31,6 +31,7 @@ const (
 type workspaceDraft struct {
 	commandHost    uint32
 	commandEditors map[string]*text.Editor
+	directories    map[string]string
 	mode           workspaceDraftMode
 	editID         string
 	name, query    text.Editor
@@ -98,6 +99,7 @@ func (state *State) openWorkspaceDraftEdit(templateID string) {
 		selected:      make(map[string]bool, len(template.HostIDs)),
 		layout:        template.Layout,
 		layoutTouched: true,
+		directories:   make(map[string]string),
 	}
 	draft.name.Insert(template.Name)
 	draft.name.SetSelection(text.Range{End: draft.name.RuneCount()})
@@ -108,6 +110,9 @@ func (state *State) openWorkspaceDraftEdit(templateID string) {
 		}
 		draft.selected[key] = true
 		draft.order = append(draft.order, key)
+		if template.localDirectories != nil {
+			draft.directories[key] = template.localDirectories[index]
+		}
 		if command := template.paneCommand(index).Command; command != "" {
 			draft.commandEditor(key).Insert(command)
 		}
@@ -283,6 +288,9 @@ func (state *State) submitWorkspaceDraftEdit(name string, hostIDs []string, comm
 		ID: draft.editID, Name: name, HostIDs: slices.Clone(hostIDs), Layout: draft.layout,
 	}
 	template.setPaneCommands(commands)
+	for i, key := range draft.order {
+		template.setLocalDirectory(i, draft.directories[key])
+	}
 	if err := template.validate(); err != nil {
 		draft.error = state.workspaceSaveTemplateError(err)
 		return
@@ -364,6 +372,9 @@ func (state *State) workspaceDraftRemoveItem(index int) {
 		if draft.copyHosts[copyKey] == key {
 			draft.order[i] = key
 			draft.selected[key] = true
+			if dir := draft.directories[copyKey]; dir != "" {
+				draft.directories[key] = dir
+			}
 			if editor := draft.commandEditors[copyKey]; editor != nil {
 				draft.commandEditors[key] = editor
 			}
@@ -398,6 +409,7 @@ func (draft *workspaceDraft) forgetPane(key string) {
 	delete(draft.copyHosts, key)
 	delete(draft.commandEditors, key)
 	delete(draft.commandFields, key)
+	delete(draft.directories, key)
 }
 
 func (draft *workspaceDraft) addHost(id string) {
@@ -460,6 +472,9 @@ func (state *State) duplicateWorkspaceDraftItem(index int) {
 		return
 	}
 	key := draft.newCopy(id)
+	if dir := draft.directories[keys[index]]; dir != "" {
+		draft.directories[key] = dir
+	}
 	draft.order = keys
 	draft.insertPane(index+1, key)
 	draft.selected[key] = true
@@ -484,6 +499,7 @@ func cloneWorkspaceTemplates(templates []WorkspaceTemplate) []WorkspaceTemplate 
 		cloned[index].HostIDs = slices.Clone(cloned[index].HostIDs)
 		cloned[index].Commands = maps.Clone(cloned[index].Commands)
 		cloned[index].PaneCommands = slices.Clone(cloned[index].PaneCommands)
+		cloned[index].localDirectories = slices.Clone(cloned[index].localDirectories)
 	}
 	return cloned
 }

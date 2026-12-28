@@ -46,7 +46,7 @@ func (service *desktopService) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	upgrader := service.Upgrader
 	if upgrader == nil {
-		upgrader = &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		upgrader = &websocket.Upgrader{}
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {

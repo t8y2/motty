@@ -18,7 +18,7 @@ const maxTriggerImportBytes = 2 << 20
 func (state *State) importTriggers() {
 	m := state.messages.Triggers
 	state.pickFileContentLimited(app.OpenFileOptions{Title: m.Import,
-		Filters: []app.FileFilter{{Name: "iTerm2 triggers", Pattern: "*.it2triggers"}, {Name: "JSON", Pattern: "*.json"}}},
+		Filters: []app.FileFilter{{Name: state.noteText("iTerm2 triggers", "iTerm2 触发器", "Триггеры iTerm2"), Pattern: "*.it2triggers"}, {Name: "JSON", Pattern: "*.json"}}},
 		maxTriggerImportBytes, func(_ string, data []byte, tooLarge bool, err error) {
 			switch {
 			case errors.Is(err, app.ErrCanceled):
@@ -45,6 +45,7 @@ func (state *State) importTriggerContent(data []byte) {
 		return
 	}
 	rules := slices.Clone(state.triggers.rules)
+	needsReview := false
 	var changes []vault.Change
 	for _, entry := range entries {
 		if len(rules) >= trigger.MaxRules {
@@ -60,6 +61,9 @@ func (state *State) importTriggerContent(data []byte) {
 		}
 		rule.ID = "t" + hex.EncodeToString(raw[:])
 		rules = append(rules, rule)
+		if rule.Kind().RequiresImportReview() {
+			needsReview = true
+		}
 		if rule.Kind().NeedsParameter() {
 			changes = append(changes, vault.Change{Name: triggerSecretName(rule), Value: entry.Text})
 		}
@@ -72,6 +76,9 @@ func (state *State) importTriggerContent(data []byte) {
 		}
 	}
 	message := fmt.Sprintf(m.ImportResultFmt, imported, skipped)
+	if needsReview {
+		message = m.ImportReview + " " + message
+	}
 	if skipped > 0 {
 		state.showActionWarning(m.Import, message+" "+m.ImportInvalid)
 	} else {
@@ -106,7 +113,7 @@ func (state *State) exportTriggers() {
 		return
 	}
 	state.saveFileContent(app.SaveFileOptions{Title: m.Export, SuggestedName: "motty.it2triggers", DefaultExtension: "it2triggers",
-		Filters: []app.FileFilter{{Name: "iTerm2 triggers", Pattern: "*.it2triggers"}}}, append(data, '\n'), func(name string, err error) {
+		Filters: []app.FileFilter{{Name: state.noteText("iTerm2 triggers", "iTerm2 触发器", "Триггеры iTerm2"), Pattern: "*.it2triggers"}}}, append(data, '\n'), func(name string, err error) {
 		if err != nil {
 			state.showFileSaveFailure(m.Export, err)
 			return

@@ -132,7 +132,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files == nil || session.files.editPath != "" {
+	if !ok || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files == nil {
 		return gfx.EventResult{}, false
 	}
 	view := session.files
@@ -173,7 +173,7 @@ func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
 		return nil, nil, false
 	}
 	session, ok := state.sessionByIDPointer(state.sftpMenu.session)
-	if !ok || session.files == nil || session.files.dialogOpen() || session.files.editPath != "" {
+	if !ok || session.files == nil || session.files.dialogOpen() {
 		return nil, nil, false
 	}
 	return session, session.files, true
@@ -365,8 +365,6 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 			Icon:     icon(iconLocateFromTerminal),
 			Disabled: !state.canLocateSFTPFromTerminal(view),
 		})
-	}
-	if count == 0 && view.detached == nil && !local && !view.localOnly {
 		rows.add(components.ContextMenuItem{
 			ID:       hitSFTPMenuLocateTerminal,
 			Label:    messages.Tools.FilesLocateTerminal,

@@ -17,6 +17,8 @@ var (
 // Missing keeps the template references this catalog no longer has; a launch
 // may proceed with Hosts when at least one remains.
 type WorkspaceLaunchPlan struct {
+	localDirectories []string
+
 	PaneCommands []WorkspaceCommand
 	Commands     map[string]WorkspaceCommand
 	Hosts        []Host

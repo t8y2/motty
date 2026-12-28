@@ -768,6 +768,13 @@ func (w *sftpWindow) click(id gfx.ID) {
 			}
 			w.externalConflict = 0
 		}
+		if id == hitSFTPWindowExternalReload {
+			if problem := w.owner.reloadOverConflict(w.externalConflict); problem != "" {
+				w.owner.fileOpenNotice(w, w.owner.messages.Tools.ExtEditConflictTitle, problem, components.ToastWarning)
+				return
+			}
+			w.externalConflict = 0
+		}
 		if id == hitSFTPWindowExternalKeep {
 			w.owner.keepAfterConflict(w.externalConflict)
 			w.externalConflict = 0
@@ -936,7 +943,7 @@ func (w *sftpWindow) activate() {
 			continue
 		}
 		folder := tab.folder()
-		if folder == nil || folder.pathEditing || tab.view.editPath != "" {
+		if folder == nil || folder.pathEditing {
 			continue
 		}
 		if tab.isLocal() {
@@ -1153,7 +1160,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			return result
 		}
 		if event.Key == gfx.KeyEscape {
-			w.owner.closeSFTPDialog(dtab.view)
+			w.owner.clickSFTPDialog(dtab.view, hitSFTPDialogCancel)
 			return handled
 		}
 		if event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (dtab.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
@@ -1535,7 +1542,7 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if w.containerMenu.open && w.containerMenu.menuRect.Width > 0 && pointInRect(event.X, event.Y, w.containerMenu.menuRect) {
 		return gfx.EventResult{}
 	}
-	if dtab := w.openDialogTab(); dtab != nil && dtab.view.dialog == sftpDialogPickFolder {
+	if dtab := w.openDialogTab(); dtab != nil && (dtab.view.dialog == sftpDialogPickFolder || dtab.view.acl != nil) {
 		return gfx.EventResult{}
 	}
 	if w.anyModalOpen() {
@@ -1572,7 +1579,11 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		folder := tab.folder()
 		horizontal := event.DeltaX != 0 || event.Modifiers&gfx.ModifierShift != 0
-		if scroll := folder.listScroll; scroll != nil && scroll.MaxX() > 0 && horizontal {
+		if scroll := folder.listScroll; scroll != nil && (horizontal && scroll.MaxX() > 0 || onList && !horizontal && scroll.Max() > 0) {
+			if !horizontal && !event.Precise && event.Pages == 0 {
+				event.DeltaY = event.StepY(sftpRowHeight)
+			}
+			folder.wheel = 0
 			result := scroll.Wheel(event)
 			tab.offset, tab.offsetSynced = scroll.Offset, scroll.Offset
 			w.ui.offset[side], w.ui.offsetSynced[side] = scroll.Offset, scroll.Offset

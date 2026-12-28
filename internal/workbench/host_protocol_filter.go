@@ -55,7 +55,9 @@ func (state *State) declareHostsFilters() {
 			ui.After(state.syncVisible)
 		}
 	}
-	filter(state.hostTypeSelect(&state.hostSearchType).MinWidth(hostFilterWidth))
+	// The select can cache a fallback font's narrower measurement on startup.
+	// Use the width already measured for this frame's toolbar as its minimum.
+	filter(state.hostTypeSelect(&state.hostSearchType).MinWidth(max(hostFilterWidth, state.chrome.hostProtocolWidth)))
 	if len(state.hostTagChoices) > 1 {
 		m := state.messages.HostTags
 		label := func(tag string) string {

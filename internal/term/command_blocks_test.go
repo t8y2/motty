@@ -21,6 +21,61 @@ func commandTerminal() *Terminal {
 	return terminal
 }
 
+// A wrapper can exit on SIGINT while its child is still printing a backtrace.
+// The shell can also print its own notices before it reports the next prompt.
+func TestCommandBlockInterruptedBacktrace(t *testing.T) {
+	const (
+		done  = "\x1b]133;D;130;motty=t\a"
+		first = "app(+0xf853) [0x5500f853]\r\n"
+		head  = first + "\r\n/lib/libc.so.6(+0x45d10) [0x75045d10]\r\n/lib/libc.so.6(+0xa0506) [0x750a0506]\r\n"
+		wait  = "/lib/libc.so.6(epoll_wait+0x5e) [0x75002a81]\r\n"
+		entry = "/lib/libc.so.6(__libc_start_main+0x80) [0x75002a80]\r\n"
+		last  = "app(+0xeef5) [0x5500eef5]\r\n"
+		tail  = wait + "/lib/libsystemd.so.0(sd_event_wait+0x16) [0x70321abc]\r\n" +
+			"/lib/libsystemd.so.0(sd_event_run+0x15b) [0x70325abc]\r\n" +
+			"/lib/libsystemd.so.0(sd_event_loop+0x5f) [0x70326abc]\r\n" +
+			"/lib/libX.so.2(exec+0x15) [0x71002d30]\r\n/lib/libCore.so.7(exec+0x54) [0x72004250]\r\n" +
+			"app(+0xdee7) [0x5500dee7]\r\n/lib/libc.so.6(+0x2a601) [0x7502a601]\r\n" + entry + last
+		notice = "hook notice\r\n"
+	)
+	for _, tc := range []struct {
+		name, before, after, extra string
+	}{
+		{"ten frames", head, tail, tail},
+		{"notice after trace", head, tail + notice, tail},
+		{"notice interrupts trace", head, wait + notice + entry + last, ""},
+		{"notice only", head, notice, ""},
+		{"no preceding trace", "ordinary output\r\n", tail, ""},
+		{"incomplete trace", head, wait + entry, ""},
+		{"different image", head, wait + entry + "app(+0xeef5) [0x6600eef5]\r\n", ""},
+		{"new trace", head, first + tail, ""},
+		{"already at prompt", head, testBlockA + tail, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := commandTerminal()
+			tr.Write([]byte(testBlockA + "$ " + testBlockB + "wrapper\r\n" + testBlockC + "^C\r\n" + tc.before + done))
+			before := tr.CommandBlocks()
+			if len(before) != 1 || !before[0].Finished || !before[0].Foldable {
+				t.Fatalf("at D: %+v", before)
+			}
+			tr.Write([]byte(tc.after + testBlockA + "$ " + testBlockB + "unloading addon\r\n"))
+			for _, cols := range []int{40, 120} {
+				tr.Resize(cols, 8)
+				blocks := tr.CommandBlocks()
+				if len(blocks) != 1 || blocks[0].ID != before[0].ID || !blocks[0].Foldable {
+					t.Fatalf("at A: %+v", blocks)
+				}
+				b := blocks[0]
+				got := tr.SelectedRange(Point{Line: tr.RetainedLine(b.HiddenStart)}, Point{Line: tr.RetainedLine(b.End - 1), Column: cols - 1})
+				want := strings.ReplaceAll(strings.TrimSuffix("^C\r\n"+tc.before+tc.extra, "\r\n"), "\r\n", "\n")
+				if got != want {
+					t.Fatalf("width %d: hidden output = %q, want %q", cols, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestCommandBlocksCaptureTheOutputButNotTheNextPrompt(t *testing.T) {
 	terminal := commandTerminal()
 	terminal.Write([]byte(testBlockA + "$ " + testBlockB + "printf hi\r\n" + testBlockC +

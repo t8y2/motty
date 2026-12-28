@@ -104,19 +104,18 @@ func (state *State) calculateSFTPDirectorySize(view *sftpView) {
 	if len(roots) == 0 {
 		return
 	}
-	for _, rows := range [][]sftpRow{folder.allRows, folder.rows} {
-		for index := range rows {
-			if _, ok := roots[rows[index].entry.Name]; ok {
-				rows[index].cells[2] = state.messages.SFTPWindow.CalculatingSize
-			}
+	for i := range folder.allRows {
+		row := &folder.allRows[i]
+		if _, ok := roots[row.entry.Name]; ok {
+			row.metadata()[sftpColumnSize-1] = state.messages.SFTPWindow.CalculatingSize
 		}
 	}
 	folder.cancelSize = state.calculateSFTPSizes(view, local, roots, func(results map[string]sftpSizeResult) {
-		for _, rows := range [][]sftpRow{folder.allRows, folder.rows} {
-			for index := range rows {
-				if result, ok := results[rows[index].entry.Name]; ok && rows[index].entry.Mode.Type() == os.ModeDir {
-					rows[index].entry.Size, rows[index].cells[2] = result.size, result.text
-				}
+		for i := range folder.allRows {
+			row := &folder.allRows[i]
+			if result, ok := results[row.entry.Name]; ok && row.entry.Mode.Type() == os.ModeDir {
+				row.entry.Size = result.size
+				row.metadata()[sftpColumnSize-1] = result.text
 			}
 		}
 	})
@@ -218,7 +217,7 @@ func (state *State) calculateSFTPPropertiesSize(view *sftpView, folder *sftpFold
 	}
 	roots := make(map[string]string)
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if row.selected && row.entry.Mode.Type() == os.ModeDir {
 			roots[row.entry.Name] = join(folder.path, row.entry.Name)
 		}
@@ -267,7 +266,7 @@ func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
 	}
 	locations := make([]string, 0, len(folder.rows))
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if !row.selected {
 			continue
 		}
@@ -288,7 +287,7 @@ func (state *State) copySFTPNames(folder *sftpFolder) error {
 	}
 	names := make([]string, 0, len(folder.rows))
 	for index := range folder.rows {
-		if row := &folder.rows[index]; row.selected {
+		if row := folder.rows[index]; row.selected {
 			names = append(names, folder.displayFilename(row.entry.Name))
 		}
 	}

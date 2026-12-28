@@ -780,7 +780,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.sftpClipboardShortcut(event, action); handled {
 		return result
 	}
-	if result, handled := state.sftpEditorClipboardShortcut(event, action); handled {
+	if result, handled := state.sftpDialogClipboardShortcut(event, action); handled {
 		return result
 	}
 	if action == shortcutSelectAll {
@@ -869,7 +869,7 @@ func (state *State) shortcutStaysInTerminal(action shortcutAction) bool {
 // stay with Motty while it forwards the application shortcuts. Copy and Paste
 // keep the bindings the settings page shows; Ctrl+Shift+C and Ctrl+Shift+V are
 // the terminal chords that still work where one of those bindings gives the
-// key to the program (Ctrl+C without a selection, Ctrl+V on Linux and macOS).
+// key to the program (Ctrl+C without a selection, Ctrl+V on macOS or with paste disabled).
 // What each chord does is decided by the normal clipboard checks below.
 func terminalClipboardChord(action shortcutAction, chord keymap.Chord) bool {
 	if action == shortcutCopy || action == shortcutPaste {
@@ -1319,6 +1319,27 @@ func (state *State) pasteIntoTerminal(session *Session) {
 	if session.term == nil || session.term.shell == nil || state.modal != modalNone {
 		return
 	}
+	if read := state.options.ClipboardTextAsync; read != nil {
+		// Start the browser request while the key or menu gesture is active.
+		// A permission prompt can outlive the tab, its shell or its focus.
+		id, owner, token := session.ID, session.term, session.term.folderToken
+		finish := func(value string, err error) {
+			current := state.clipboardPasteSession(id, owner, token)
+			if current == nil {
+				return
+			}
+			if err != nil {
+				state.showActionFailure(state.messages.MenuPaste, err, state.messages.ActionFeedback.WebClipboardFailed)
+				return
+			}
+			state.pasteTerminalText(current, value)
+			state.invalidateWindow()
+		}
+		if err := read(finish); err != nil {
+			finish("", err)
+		}
+		return
+	}
 	value, err := state.options.ClipboardText()
 	if err == nil && value != "" {
 		state.pasteTerminalText(session, value)
@@ -1340,6 +1361,16 @@ func (state *State) pasteIntoTerminal(session *Session) {
 		return
 	}
 	state.status = fmt.Sprintf(state.messages.StatusClipboardReadFailedFmt, err)
+}
+
+// clipboardPasteSession resolves a delayed user gesture again instead of
+// retaining a pointer into the session slice across a browser permission prompt.
+func (state *State) clipboardPasteSession(id uint32, owner *terminal, token string) *Session {
+	if state.activeSection != sectionTerminal || state.activeSessionID != id ||
+		state.modal != modalNone || state.appAccessBlocked() || state.notesOverlayOpen() {
+		return nil
+	}
+	return state.livePasteSession(id, owner, token)
 }
 
 // pasteTerminalText sends text through the same review, multiline guard and
@@ -1377,16 +1408,16 @@ func editorSelectedText(editor *text.Editor) string {
 	return editor.String()[editor.ByteOffset(selection.Start):editor.ByteOffset(selection.End)]
 }
 
-// sftpEditorClipboardShortcut handles copy/paste while the docked SFTP editor
-// or dialog is open, keeping non-editor panel focus from leaking to the
-// terminal command line or multi-line paste review modal.
-func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action shortcutAction) (gfx.EventResult, bool) {
+// sftpDialogClipboardShortcut handles copy/paste while an SFTP dialog is open,
+// keeping non-editor panel focus from leaking to the terminal command line or
+// multi-line paste review modal.
+func (state *State) sftpDialogClipboardShortcut(event gfx.KeyEvent, action shortcutAction) (gfx.EventResult, bool) {
 	if (action != shortcutCopy && action != shortcutPaste) ||
 		state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || (session.files.editPath == "" && !session.files.dialogOpen()) {
+	if !ok || session.files == nil || !session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	_, target, embedded := state.decodePaneHit(event.Target)
@@ -1404,11 +1435,7 @@ func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action short
 			if state.options.ClipboardText != nil {
 				value, err := state.options.ClipboardText()
 				if err == nil && value != "" {
-					if target == hitSFTPEditor {
-						value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
-					} else {
-						value = text.SingleLine(value)
-					}
+					value = text.SingleLine(value)
 					app.TextEvent{Kind: app.TextPaste, Text: value}.Apply(editor)
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}

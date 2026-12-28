@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"motty/internal/termoutput"
 )
 
 // InputID identifies one piece of user input. It increases with every call to
@@ -211,11 +213,12 @@ const maxOutputBacklog = 1 << 20
 func (c *Client) Drain(dst []byte) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.output) == 0 {
+	empty := len(c.output) == 0
+	dst = append(dst, c.output...)
+	c.output = termoutput.AfterDrain(c.output)
+	if empty {
 		return dst
 	}
-	dst = append(dst, c.output...)
-	c.output = c.output[:0]
 	if c.room != nil {
 		c.room.Broadcast()
 	}

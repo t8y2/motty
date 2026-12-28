@@ -13,6 +13,7 @@ import (
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
 	"motty/internal/configstore"
+	"motty/internal/i18n"
 )
 
 const (
@@ -111,18 +112,30 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 		return desktopHostFailure(err)
 	}
 	state := window.state
-	host, err := aiCall(state, ctx, func() (Host, error) { return state.desktopMCPHost(a.ID) })
+	var language i18n.Language
+	host, err := aiCall(state, ctx, func() (Host, error) {
+		language = state.language
+		return state.desktopMCPHost(a.ID)
+	})
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	kind, summary := tools.Exec, "Open a new interactive SSH terminal"
+	open, update := "Open a new interactive SSH terminal", "Update the saved SSH profile"
+	label, login := "\nNew label: ", "\nReplace the SSH login name (value hidden)"
+	format := "%s\nHost: %s (%s:%d)"
+	if language == i18n.Russian {
+		open, update = "Открыть новый интерактивный терминал SSH", "Изменить сохранённый профиль SSH"
+		label, login = "\nНовое название: ", "\nЗаменить имя пользователя SSH (значение скрыто)"
+		format = "%s\nХост: %s (%s:%d)"
+	}
+	kind, summary := tools.Exec, open
 	if name == mcpHostUpdate {
-		kind, summary = tools.HostWrite, "Update the saved SSH profile"
+		kind, summary = tools.HostWrite, update
 		if a.Label != nil {
-			summary += "\nNew label: " + *a.Label
+			summary += label + *a.Label
 		}
 		if a.Username != nil {
-			summary += "\nReplace the SSH login name (value hidden)"
+			summary += login
 		}
 	}
 	// Keep any approval in the same window whose authorized host we resolved.
@@ -134,7 +147,7 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 	}
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: kind, SessionLabel: host.Label,
-		Summary:    fmt.Sprintf("%s\nHost: %s (%s:%d)", summary, host.Label, host.Address, host.Port),
+		Summary:    fmt.Sprintf(format, summary, host.Label, host.Address, host.Port),
 		Assessment: risk.Assessment{Level: risk.Medium},
 	}); denied != nil {
 		return *denied

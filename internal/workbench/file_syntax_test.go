@@ -3,8 +3,10 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
@@ -18,6 +20,11 @@ func newSyntaxTestDocument(t *testing.T, name, source string) *fileDocument {
 	options.Invalidate = func() {}
 	state := New(options)
 	t.Cleanup(state.Close)
+	return syntaxDocumentForState(t, state, name, source)
+}
+
+func syntaxDocumentForState(t *testing.T, state *State, name, source string) *fileDocument {
+	t.Helper()
 	d := &fileDocument{
 		owner:     state,
 		cacheKey:  "syntax:" + name,
@@ -82,6 +89,81 @@ func openSyntaxTestWindow(t *testing.T, d *fileDocument, width, height int, scal
 		t.Fatal(err)
 	}
 	return window
+}
+
+func TestRussianEncodingFitsNarrowWebTab(t *testing.T) {
+	d := newSyntaxTestDocument(t, "config.yaml", "key: value\n")
+	d.owner.setLanguage(i18n.Russian)
+	d.owner.options.OpenContentWindow = nil
+	d.inMainTab = true
+	const width = 220
+	view := openSyntaxTestWindow(t, d, width, 640, 1)
+	for _, hit := range view.Snapshot().Hits {
+		if hit.Role == gfx.RoleCombobox && hit.Label == d.owner.messages.FileWindow.Encoding {
+			if b := hit.Bounds; b.Width <= 0 || b.X < 0 || b.X+b.Width > width {
+				t.Fatalf("encoding selector outside tab: %+v", b)
+			}
+			return
+		}
+	}
+	t.Fatal("missing encoding selector")
+}
+
+func TestOpenDocumentFollowsLanguage(t *testing.T) {
+	d := newSyntaxTestDocument(t, "config.yaml", "key: value\n")
+	d.local = true
+	d.owner.setLanguage(i18n.English)
+	d.owner.fileWindows.documents = map[string]*fileDocument{d.cacheKey: d}
+	view := openSyntaxTestWindow(t, d, 1000, 760, 1)
+	d.pending = d.original
+	d.apply(fileDocumentEvent{data: []byte(d.pending)})
+	old := d.owner.messages.FileWindow.Saved
+	d.owner.setLanguage(i18n.Russian)
+	view.refresh(t)
+	saved := false
+	for _, line := range view.Snapshot().Texts {
+		if line.Value == old {
+			t.Fatalf("stale save notification: %q", old)
+		}
+		if line.Value == d.owner.messages.FileWindow.Saved {
+			saved = true
+		}
+	}
+	if !saved {
+		t.Fatal("missing translated save notification")
+	}
+	if d.source != d.owner.messages.FileWindow.Local || strings.Contains(d.footerStatus(), "Ready") {
+		t.Fatalf("stale document labels: %q, %q", d.source, d.footerStatus())
+	}
+	d.setText(filecontent.Text{}, filecontent.ErrChooseEncoding)
+	d.owner.setLanguage(i18n.English)
+	if got := d.footerStatus(); got != d.owner.messages.FileWindow.ChooseEncoding {
+		t.Fatalf("encoding prompt after switch: %q", got)
+	}
+}
+
+func TestEndpointWarningFollowsLanguage(t *testing.T) {
+	d := newSyntaxTestDocument(t, "remote.yaml", "key: value\n")
+	d.source = "server"
+	d.owner.setLanguage(i18n.English)
+	d.owner.fileWindows.documents = map[string]*fileDocument{d.cacheKey: d}
+	view := openSyntaxTestWindow(t, d, 1000, 760, 1)
+	d.markEndpointStale()
+	view.refresh(t)
+	for _, lang := range []i18n.Language{i18n.Russian, i18n.English} {
+		old := d.owner.messages.FileWindow.EndpointStale
+		d.owner.setLanguage(lang)
+		view.refresh(t)
+		want := d.owner.messages.FileWindow.EndpointStale
+		var lines []string
+		for _, line := range view.Snapshot().Texts {
+			lines = append(lines, line.Value)
+		}
+		painted := strings.Join(lines, " ")
+		if !strings.Contains(painted, want) || strings.Contains(painted, old) || !strings.Contains(d.footerStatus(), want) {
+			t.Fatalf("%v: warning and footer must follow the catalog: %q, %q", lang, painted, d.footerStatus())
+		}
+	}
 }
 
 func TestDocumentSyntaxSelectionPreservesBufferUndoAndLivesInFooter(t *testing.T) {
@@ -240,6 +322,63 @@ func TestDocumentSyntaxKotlinNamesUnified(t *testing.T) {
 	}
 }
 
+func TestDocumentSyntaxHighlightsPHP(t *testing.T) {
+	d := newSyntaxTestDocument(t, "index.php", "<?php\n$name = 'motty';\n")
+	if d.syntaxLanguage() != "php" || d.editingLanguage() != "php" {
+		t.Fatalf("index.php languages = %q / %q, want php", d.syntaxLanguage(), d.editingLanguage())
+	}
+	if runs := d.highlight("php", "$name = 'motty'; // greet", nil); len(runs) == 0 {
+		t.Fatal("index.php produced no highlight runs")
+	}
+	foundChoice := false
+	for _, choice := range documentSyntaxChoices {
+		if choice.language == "php" && choice.label == "PHP" {
+			foundChoice = true
+			break
+		}
+	}
+	if !foundChoice {
+		t.Fatal("PHP is missing from the editor's syntax choices")
+	}
+	lines := []struct {
+		line   string
+		expect map[string]components.MarkdownCodeClass
+	}{
+		{"<?php", map[string]components.MarkdownCodeClass{"<?php": components.CodeKeyword}},
+		{"$name = 'motty'; // greet", map[string]components.MarkdownCodeClass{
+			"$name": components.CodeVariable, "'motty'": components.CodeString, "// greet": components.CodeComment,
+		}},
+		{"function hello($who) { return $who; }", map[string]components.MarkdownCodeClass{
+			"function": components.CodeKeyword, "hello": components.CodeFunction, "return": components.CodeKeyword, "$who": components.CodeVariable,
+		}},
+		{"ECHO $name; # done", map[string]components.MarkdownCodeClass{
+			"ECHO": components.CodeKeyword, "$name": components.CodeVariable, "# done": components.CodeComment,
+		}},
+		{"/* block */ $a = 1;", map[string]components.MarkdownCodeClass{
+			"/* block */": components.CodeComment, "$a": components.CodeVariable, "1": components.CodeNumber,
+		}},
+		{"echo greet($name); ?>", map[string]components.MarkdownCodeClass{
+			"echo": components.CodeKeyword, "greet": components.CodeFunction, "?>": components.CodeKeyword,
+		}},
+	}
+	for _, tc := range lines {
+		got := map[string]components.MarkdownCodeClass{}
+		for _, run := range highlightCode("php", tc.line, nil) {
+			got[tc.line[run.Start:run.End]] = run.Class
+		}
+		for token, class := range tc.expect {
+			if got[token] != class {
+				t.Errorf("highlight %q: %q class = %v, want %v (runs=%v)", tc.line, token, got[token], class, got)
+			}
+		}
+	}
+	for _, run := range highlightCode("php", "#[Attr]", nil) {
+		if run.Class == components.CodeComment {
+			t.Fatalf("PHP attribute %q was treated as a comment", "#[Attr]")
+		}
+	}
+}
+
 func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -252,11 +391,13 @@ func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 		{"config.yaml", true, "server:\n  host: localhost\n", false},
 	}
 	for _, tc := range cases {
-		for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
+			owner := newTestState(t, freshOptions(t))
+			owner.options.Invalidate = func() {}
+			owner.setLanguage(language)
 			for _, scale := range []float64{1, 1.5, 2} {
 				for _, size := range []gfx.Size{{Width: fileWindowMinWidth, Height: fileWindowMinHeight}, {Width: 1000, Height: 760}} {
-					d := newSyntaxTestDocument(t, tc.name, tc.src)
-					d.owner.setLanguage(language)
+					d := syntaxDocumentForState(t, owner, tc.name, tc.src)
 					d.local = tc.local
 					d.location = "/etc/motty/" + tc.name
 					if tc.mdSrc {
@@ -304,6 +445,89 @@ func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 					if syntaxBounds.Width <= 0 || !foundEncoding || !foundWrap || !foundReload || !foundSave {
 						t.Fatalf("%s local=%v lang=%v size=%+v: missing footer controls syntax=%v encoding=%v wrap=%v reload=%v save=%v",
 							tc.name, tc.local, language, size, syntaxBounds.Width > 0, foundEncoding, foundWrap, foundReload, foundSave)
+					}
+					view.Close()
+				}
+			}
+		}
+	}
+}
+
+func TestDocumentFooterFitsAcrossWidthsAndStates(t *testing.T) {
+	type footerState struct {
+		name      string
+		file      string
+		src       string
+		mode      fileMarkdownMode
+		local     bool
+		undecoded bool
+	}
+	states := []footerState{
+		{name: "config", file: "config.yaml", src: "server:\n  host: localhost\n"},
+		{name: "config-local", file: "config.yaml", src: "server:\n  host: localhost\n", local: true},
+		{name: "markdown-source", file: "README.md", src: "# Title\n\nBody\n", mode: fileMarkdownSource},
+		{name: "markdown-preview", file: "README.md", src: "# Title\n\nBody\n", mode: fileMarkdownPreview},
+		{name: "undecoded", file: "config.yaml", src: "server:\n  host: localhost\n", undecoded: true},
+	}
+	widths := []float32{640, 700, 760, 800, 850, 900, 944, 950, 1000, 1040, 1060, 1080, 1100, 1300, 1464}
+	const height = fileWindowMinHeight
+	for _, state := range states {
+		for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
+			owner := newTestState(t, freshOptions(t))
+			owner.options.Invalidate = func() {}
+			owner.setLanguage(language)
+			for _, scale := range []float64{1, 1.5, 2} {
+				for _, width := range widths {
+					d := syntaxDocumentForState(t, owner, state.file, state.src)
+					d.local = state.local
+					d.location = "/etc/motty/" + state.file
+					if state.mode != 0 {
+						d.markdown.mode = state.mode
+					}
+					if state.undecoded {
+						d.ready = false
+						d.format = filecontent.Format{}
+						d.sourceFormat = filecontent.Format{}
+						d.editor = text.Editor{}
+						d.ui.code = components.CodeEditor{}
+						d.status = &d.owner.messages.FileWindow.ChooseEncoding
+					}
+					config := d.config()
+					config.Width, config.Height = int(width), height
+					view, err := headless.Open(config, nil, headless.Options{Scale: scale})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Resize(int(width), height); err != nil {
+						view.Close()
+						t.Fatal(err)
+					}
+					if err := view.Rest(); err != nil {
+						view.Close()
+						t.Fatal(err)
+					}
+					found := map[string]bool{}
+					seen := map[string]bool{}
+					for _, hit := range view.Snapshot().Hits {
+						if hit.Role == gfx.RoleCombobox {
+							seen[hit.Label] = true
+						}
+						// Anything placed in the footer band must stay inside the
+						// window: a clipped hit is a control the user cannot reach.
+						if hit.Bounds.Y+hit.Bounds.Height < float32(height)-160 {
+							continue
+						}
+						found[hit.Label] = true
+						b := hit.Bounds
+						if b.X < 0 || b.Y < 0 || b.Width <= 0 || b.Height <= 0 || b.X+b.Width > width+.01 || b.Y+b.Height > float32(height)+.01 {
+							t.Errorf("%s lang=%v scale=%.1f width=%.0f: %s escaped viewport: %+v", state.name, language, scale, width, hit.Label, b)
+						}
+					}
+					messages := d.owner.messages.FileWindow
+					for _, label := range []string{messages.Encoding, messages.LineEnding, messages.Indentation} {
+						if !seen[label] {
+							t.Errorf("%s lang=%v scale=%.1f width=%.0f: footer missing %s select", state.name, language, scale, width, label)
+						}
 					}
 					view.Close()
 				}

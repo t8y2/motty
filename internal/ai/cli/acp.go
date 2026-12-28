@@ -33,6 +33,9 @@ type acpAgent struct {
 	// mcpServers is session/new's list: Motty's server, unless the agent
 	// reads it from its own configuration.
 	mcpServers []any
+	// listsOnPrompt is true for agents that first list tools inside
+	// session/prompt. Withhold their output until Motty sees tools/list.
+	listsOnPrompt bool
 	// failure is the agent's own notification of an MCP server it could not
 	// connect to, if it sends one; its params name the server in serverName.
 	failure string
@@ -259,8 +262,34 @@ func runACP(ctx context.Context, base command, dir string, agent acpAgent, input
 			return err
 		}
 	}
+	var done chan struct{}
+	var result json.RawMessage
+	var promptErr error
+	startPrompt := func() {
+		run.mu.Lock()
+		run.session = session.SessionID
+		run.mu.Unlock()
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			result, promptErr = rpc.request(ctx, "session/prompt", map[string]any{"sessionId": session.SessionID, "prompt": blocks})
+		}()
+	}
+	if agent.listsOnPrompt {
+		startPrompt()
+	}
 	select {
 	case <-listed:
+	case <-done:
+		if promptErr != nil {
+			return acpError(ctx, rpc, promptErr)
+		}
+		// A fast turn may have finished with both channels ready.
+		select {
+		case <-listed:
+		default:
+			return errors.New("cli: mcp_start_failed")
+		}
 	case <-run.failed:
 		return errors.New("cli: mcp_start_failed")
 	case <-rpc.done:
@@ -272,32 +301,22 @@ func runACP(ctx context.Context, base command, dir string, agent acpAgent, input
 		return errors.New("cli: mcp_start_failed")
 	}
 	stopHandshake()
-	run.mu.Lock()
-	run.session = session.SessionID
-	run.mu.Unlock()
-
-	type reply struct {
-		raw json.RawMessage
-		err error
+	if done == nil {
+		startPrompt()
 	}
-	done := make(chan reply, 1)
-	go func() {
-		raw, err := rpc.request(ctx, "session/prompt", map[string]any{"sessionId": session.SessionID, "prompt": blocks})
-		done <- reply{raw, err}
-	}()
 	for {
 		select {
 		case <-run.wake:
 			run.drain(emit)
-		case result := <-done:
+		case <-done:
 			run.drain(emit)
-			if result.err != nil {
-				return acpError(ctx, rpc, result.err)
+			if promptErr != nil {
+				return acpError(ctx, rpc, promptErr)
 			}
 			var stop struct {
 				StopReason string `json:"stopReason"`
 			}
-			if json.Unmarshal(result.raw, &stop) != nil {
+			if json.Unmarshal(result, &stop) != nil {
 				return errors.New("cli: invalid_output")
 			}
 			switch stop.StopReason {

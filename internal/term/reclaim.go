@@ -33,7 +33,7 @@ func (t *Terminal) ReclaimApplicationModes() {
 			t.pend = false
 		}
 	}
-	t.view = 0
+	t.view, t.viewClip = 0, 0
 	// A synchronized update left open would hold the presentation forever.
 	t.setSync(false)
 	// Insert, origin, application cursor keys and the keypad, margins, pen and

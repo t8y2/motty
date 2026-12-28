@@ -1,6 +1,7 @@
 package sshconn
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -108,6 +109,37 @@ func TestServerAliveCountClosesUnresponsiveTransport(t *testing.T) {
 				t.Fatalf("count=%d requests=%d", count, requests.Load())
 			}
 		})
+	}
+}
+
+func TestUseTCPKeepAliveSendsNoGlobalRequestsAndKeepsConnection(t *testing.T) {
+	var requests atomic.Int32
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.request = func(_ *ssh.ServerConn, request *ssh.Request) {
+			if request.Type == keepAliveRequest {
+				requests.Add(1)
+			}
+		}
+	})
+	count := 3
+	harness := dial(t, server, func(config *Config) {
+		config.KeepAlive = KeepAliveConfig{Interval: 30 * time.Millisecond, CountMax: &count, UseTCP: true}
+	})
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	harness.phase(PhasePasswordPrompt)
+	harness.conn.SubmitPassword("secret")
+	harness.phase(PhaseConnected)
+	time.Sleep(200 * time.Millisecond)
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("TCP keepalive transport sent %d keepalive global requests, want none", got)
+	}
+	if status := harness.conn.Status(); status.Phase != PhaseConnected {
+		t.Fatalf("TCP keepalive transport ended while idle: %+v", status)
+	}
+	if _, err := harness.conn.Ping(context.Background()); !errors.Is(err, ErrKeepAliveUnsupported) {
+		t.Fatalf("Ping error = %v, want ErrKeepAliveUnsupported on a TCP-kept-alive transport", err)
 	}
 }
 

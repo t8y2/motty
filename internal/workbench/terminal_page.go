@@ -104,7 +104,6 @@ func (state *State) installTerminalHandlers(session *Session) {
 	// A session can move to another window: its handlers and identity must be
 	// the new window's, naming the session's new number.
 	t.controlDraw = func(d *ui.DrawContext) { state.drawTerminalControl(d, sessionID) }
-	t.findDraw = func(d *ui.DrawContext) { state.drawFindField(d, sessionID) }
 	t.controlID, t.parts = gfx.ID{}, 0
 	t.pageIdentity(sessionID)
 	h := &t.handlers
@@ -288,10 +287,11 @@ func (state *State) terminalPageText(session *Session, context app.TextInputCont
 	return state.terminalControlText(session, context)
 }
 
-// declareTerminalPane is the pane view: the bar, the find bar and the terminal
-// control, laid out in the pane's rectangle. bounds is the pane as the window
-// paints it; the page is one window-sized tree now, so the view keeps window
-// coordinates rather than a pane-local canvas.
+// declareTerminalPane is the pane view: the bar of a split, any notice and the
+// terminal control, laid out in the pane's rectangle. The find bar floats over
+// the terminal and is painted with the pane's details. bounds is the pane as
+// the window paints it; the page is one window-sized tree now, so the view
+// keeps window coordinates rather than a pane-local canvas.
 func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	t := session.term
 	if t == nil {
@@ -304,13 +304,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
-	barBackground, barBorder := state.pal.workspace, state.pal.line
-	if inSplit && !inactive {
-		barBackground = barBackground.Mix(state.pal.accent, .045)
-		barBorder = state.activePaneAccent()
-	}
+	barBackground, barBorder, rule := state.splitPaneHeader(!inactive)
 	finding := !inactive && session.term.find.open
-	showingInputNotice := !inactive && !finding && state.terminalInputNoticeVisible(session)
+	showingInputNotice := !inactive && state.terminalInputNoticeVisible(session)
 	status, _ := state.sessionStatus(session)
 	if inactive {
 		state.clearTerminalRail(session)
@@ -321,26 +317,21 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	}
 
 	t.paintFinding, t.paintInSplit, t.paintInactive = finding, inSplit, inactive
-	t.paintCommandNoticeShown = state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding)
+	t.paintCommandNoticeShown = state.workspaceCommandNoticeInWorkspace(session)
 	t.paintBarBackground = barBackground
 	t.paintGeometry = geometry
-	t.paintFind = findBarSlots{}
 	t.paintSpinner, t.paintLight = ui.Box{}, ui.Box{}
 
 	// Each notice reserves its own strip across a split, including panes that
 	// do not own the notice, so changing focus does not resize the terminal.
-	noticeReserved := state.terminalInputNoticeVisibleInWorkspace(session) && (inSplit || !finding)
+	noticeReserved := state.terminalInputNoticeVisibleInWorkspace(session)
 
 	ui.Part(terminalPanePart)
 	ui.Column().Fill().Children(func() {
-		if inSplit || finding {
+		if inSplit {
 			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
-				if finding {
-					t.paintFind = state.declareFindBar(session, bounds.Width)
-				} else {
-					t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
-				}
-				ui.Row().FillWidth().Height(1).Self(ui.End).Background(barBorder)
+				t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
+				ui.Row().FillWidth().Height(rule).Self(ui.End).Background(barBorder)
 			})
 		}
 		ui.Part(terminalBodyPart)

@@ -3,6 +3,7 @@ package sftpclient
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/charset"
 	"motty/internal/ftpclient"
 )
 
@@ -154,7 +156,7 @@ func (fake *fakeFTP) Close() error {
 
 func TestFTPBackendListsAndReads(t *testing.T) {
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(transferRemote)
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(transferRemote)
 	if !IsFTP(remote) {
 		t.Fatal("OpenFTP did not report itself as the FTP backend")
 	}
@@ -192,7 +194,7 @@ func TestFTPListingWithBackslashes(t *testing.T) {
 	fake.dirs[`/name\1262\`] = true
 	fake.files[`/in\deep.txt`] = "wrong file"
 	fake.files["/in/deep.txt"] = "nested"
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "")
 	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
 	defer worker.Close()
 
@@ -238,12 +240,12 @@ func (account *ftpListing) ReadDir(string) ([]ftpclient.Entry, error) {
 
 func TestFTPListingRejectsInvalidNamesAndPreservesReadErrors(t *testing.T) {
 	account := &ftpListing{fakeFTP: newFakeFTP()}
-	remote := OpenFTP(func() (FTPAccount, error) { return account, nil })
+	remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "")
 	defer remote.Close()
 	worker := &Worker{}
 	for _, name := range []string{"", ".", "..", "../outside", "/abs", "a/b", `..\outside`, "a\x00b", "a\rb", "a\nb"} {
 		account.entries = []ftpclient.Entry{{Name: "a"}, {Name: name}, {Name: "z"}}
-		_, entries, err := worker.list(remote, "/", 0)
+		_, entries, err := worker.list(t.Context(), remote, "/")
 		if err != nil || len(entries) != 2 || entries[0].Name != "a" || entries[1].Name != "z" {
 			t.Fatalf("listing with %q = %+v, %v", name, entries, err)
 		}
@@ -252,13 +254,41 @@ func TestFTPListingRejectsInvalidNamesAndPreservesReadErrors(t *testing.T) {
 		}
 	}
 	account.entries = []ftpclient.Entry{{Name: `bad\name`}}
-	if _, _, err := worker.list(remote, "/", 0); err == nil {
+	if _, _, err := worker.list(t.Context(), remote, "/"); err == nil {
 		t.Fatal("an entirely rejected listing looked like an empty directory")
 	}
 	account.entries = []ftpclient.Entry{{Name: "a"}}
 	account.err = os.ErrPermission
-	if _, _, err := worker.list(remote, "/", 0); !errors.Is(err, os.ErrPermission) {
+	if _, _, err := worker.list(t.Context(), remote, "/"); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("listing error = %v, want permission denied", err)
+	}
+}
+
+func TestFTPListingJudgesLegacyEncodedNamesByTheirText(t *testing.T) {
+	account := &ftpListing{fakeFTP: newFakeFTP()}
+	encoded, err := charset.EncodeFilename("嘰文档.txt", "GBK")
+	if err != nil || !strings.Contains(encoded, `\`) || charset.DecodeFilename(encoded, "GBK") != "嘰文档.txt" {
+		t.Fatalf("GBK name = %q, %v", encoded, err)
+	}
+	remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "GBK")
+	defer remote.Close()
+	account.entries = []ftpclient.Entry{{Name: encoded}}
+	infos, err := remote.ReadDir("/")
+	if err != nil || len(infos) != 1 || infos[0].Name() != encoded {
+		t.Fatalf("legacy name listing = %+v, %v", infos, err)
+	}
+	// A real backslash is still a separator, not a trail byte.
+	account.entries = []ftpclient.Entry{{Name: encoded}, {Name: `..\outside`}}
+	infos, err = remote.ReadDir("/")
+	if !errors.Is(err, errInvalidFTPName) || len(infos) != 1 || infos[0].Name() != encoded {
+		t.Fatalf("listing with a real backslash = %+v, %v", infos, err)
+	}
+	// Without GBK chosen the same bytes stay ambiguous and are refused.
+	utf8Remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "")
+	defer utf8Remote.Close()
+	account.entries = []ftpclient.Entry{{Name: encoded}}
+	if _, err := utf8Remote.ReadDir("/"); !errors.Is(err, errInvalidFTPName) {
+		t.Fatalf("UTF-8 listing accepted GBK trail byte: %v", err)
 	}
 }
 
@@ -276,7 +306,7 @@ func mustOpen(t *testing.T, remote Remote, name string) io.ReadCloser {
 // local file already holds, which FTP answers with REST.
 func TestFTPBackendResumesADownload(t *testing.T) {
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(transferRemote)
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(transferRemote)
 	file, err := remote.OpenTransferFile("/big.bin", os.O_RDONLY)
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +352,7 @@ func TestFTPBackendRenameRefusesInsteadOfReplacing(t *testing.T) {
 	// FTP's rename always replaces, and a Stat before it races another client,
 	// so the backend refuses the operation and leaves the server untouched.
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
 		Remote
 		Rename(string, string) error
 	})
@@ -338,7 +368,7 @@ func TestFTPBackendRenameRefusesInsteadOfReplacing(t *testing.T) {
 
 func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
 		Remote
 		Create(string) (io.WriteCloser, error)
 		MkdirAll(string) error
@@ -382,7 +412,7 @@ func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 
 func TestFTPBackendCreateFileExclusive(t *testing.T) {
 	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
 		Remote
 		CreateFile(string) error
 	})
@@ -410,7 +440,7 @@ func TestFTPBackendRedialsADroppedSession(t *testing.T) {
 			return &droppyFTP{fake: fake}, nil
 		}
 		return fake, nil
-	}).(transferRemote)
+	}, "").(transferRemote)
 	// The server hung up on the session that was open. The panel's next listing
 	// dials another one and answers, rather than showing an error the user
 	// cannot do anything about.
@@ -452,7 +482,7 @@ func (droppy *droppyFTP) ReadDir(string) ([]ftpclient.Entry, error) {
 func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
 	fake := newFakeFTP()
 	fake.statErrs = map[string]error{"/perm.txt": errors.New("ftp: 550 Permission denied")}
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
 		Remote
 		CreateFile(string) error
 	})
@@ -469,7 +499,7 @@ func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
 func TestFTPBackend_PureFTPdFileExistenceMapsToNotExist(t *testing.T) {
 	fake := newFakeFTP()
 	fake.statErrs = map[string]error{"/new.bin": errors.New("ftp: 550 Can't check for file existence")}
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(*ftpRemote)
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
 
 	if _, err := remote.Lstat("/new.bin"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Lstat(/new.bin) = %v, want os.ErrNotExist", err)
@@ -492,5 +522,43 @@ func TestFTPBackend_PureFTPdFileExistenceMapsToNotExist(t *testing.T) {
 	}
 	if got := string(fake.files["/upload.bin"]); got != "payload" {
 		t.Fatalf("uploaded content = %q, want %q", got, "payload")
+	}
+}
+
+func TestFTPBackendDiscardsFailedDirectoryProbe(t *testing.T) {
+	stale, next := newFakeFTP(), newFakeFTP()
+	stale.statErrs = map[string]error{"/empty": fmt.Errorf("%w: ftp: 550 No such file or directory", ftpclient.ErrDirectoryState)}
+	dials := 0
+	remote := OpenFTP(func() (FTPAccount, error) {
+		dials++
+		if dials == 1 {
+			return stale, nil
+		}
+		return next, nil
+	}, "").(*ftpRemote)
+	defer remote.Close()
+	if _, err := remote.Lstat("/empty"); !errors.Is(err, ftpclient.ErrDirectoryState) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed CWD restore was mistaken for a missing target: %v", err)
+	}
+	if dials != 1 || stale.closed != 1 {
+		t.Fatalf("after restore failure: dials=%d, closed=%d, want 1 each", dials, stale.closed)
+	}
+	if err := remote.Mkdir("/new"); err != nil || dials != 2 || stale.dirs["/new"] || !next.dirs["/new"] {
+		t.Fatalf("next command did not use a new session: dials=%d, err=%v", dials, err)
+	}
+}
+
+func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
+	defer remote.Close()
+	for _, msg := range []string{"Not allowed", "Read-only", "Read only", "Permission denied or not found"} {
+		fake.statErrs = map[string]error{"/new": errors.New("ftp: 550 " + msg)}
+		if err := remote.CreateFile("/new"); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("CreateFile after %q = %v, want os.ErrPermission", msg, err)
+		}
+		if _, ok := fake.files["/new"]; ok {
+			t.Fatalf("CreateFile wrote after %q", msg)
+		}
 	}
 }

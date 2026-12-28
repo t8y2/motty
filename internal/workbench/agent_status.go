@@ -258,7 +258,7 @@ func (b *agentBackend) Activity(ctx context.Context, args tools.HostActivityArgs
 	}
 	var scope map[string]bool
 	if b.hostScope != nil || b.options.AllHosts {
-		scope = *b.permitted.Load()
+		scope = b.view.Load().agentHosts
 	}
 	entries, err := b.auditLog.AuditInHostScope(ids, args.Limit, scope)
 	if err != nil {

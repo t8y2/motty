@@ -432,7 +432,7 @@ func (runner Runner) Run(command string) ([]byte, error) {
 		if message == "" {
 			message = strings.TrimSpace(stdout.String())
 		}
-		return nil, fmt.Errorf("adb shell: %w: %s", err, message)
+		return stdout.Bytes(), fmt.Errorf("adb shell: %w: %s", err, message)
 	}
 	return stdout.Bytes(), nil
 }

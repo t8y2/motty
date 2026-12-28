@@ -156,7 +156,7 @@ func (s *State) declareNoteTagArea(n *notesUI, width float32, compact bool) floa
 		if path, ok := parseNoteHostGroup(tag); ok {
 			label := path
 			if !s.noteGroupExists(path) {
-				label += s.noteText(" (group missing)", "（分组不存在）")
+				label += s.noteText(" (group missing)", "（分组不存在）", " (группа не найдена)")
 			}
 			ordered = append(ordered, tag)
 			labels = append(labels, "     "+label)
@@ -169,7 +169,7 @@ func (s *State) declareNoteTagArea(n *notesUI, width float32, compact bool) floa
 		}
 		label := noteHostLabel(h)
 		if _, exists := s.noteHostByID(h.CatalogID); !exists {
-			label += s.noteText(" (host missing)", "（主机不存在）")
+			label += s.noteText(" (host missing)", "（主机不存在）", " (хост не найден)")
 		}
 		ordered = append(ordered, tag)
 		labels = append(labels, "     "+label)
@@ -193,19 +193,19 @@ func (s *State) declareNoteTagArea(n *notesUI, width float32, compact bool) floa
 			if isHost {
 				full = noteHostLabel(host) + "\n" + host.Address + "\n" + host.User
 				if _, exists := s.noteHostByID(host.CatalogID); !exists {
-					full += s.noteText("\nHost missing", "\n主机不存在")
+					full += s.noteText("\nHost missing", "\n主机不存在", "\nХост не найден")
 				}
 			}
 			path, isGroup := parseNoteHostGroup(item.tag)
 			if isGroup {
 				full = path
 				if !s.noteGroupExists(path) {
-					full += s.noteText(" (group missing)", "（分组不存在）")
+					full += s.noteText(" (group missing)", "（分组不存在）", " (группа не найдена)")
 				}
 			}
 			removeID := hitNoteTagRemove.At(s.noteTagToken(item.tag))
 			ui.Slot().Absolute().Left(rect.X+rect.Width-22).Top(rect.Y).Size(22, rect.Height).
-				HitWith(removeID, s.noteText("Remove tag ", "移除标签 ")+full, gfx.HitOptions{Role: gfx.RoleButton})
+				HitWith(removeID, s.noteText("Remove tag ", "移除标签 ", "Удалить метку ")+full, gfx.HitOptions{Role: gfx.RoleButton})
 			labelID := hitNoteTagHints.At(s.noteTagToken(item.tag))
 			hint := ui.Slot().Absolute().Left(rect.X).Top(rect.Y).Size(max(rect.Width-22, 0), rect.Height).
 				HitWith(labelID, full, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
@@ -214,9 +214,9 @@ func (s *State) declareNoteTagArea(n *notesUI, width float32, compact bool) floa
 			}
 		}
 		if compact && overflow {
-			icon, label := icons.ChevronDown, s.noteText("Expand tags", "展开标签")
+			icon, label := icons.ChevronDown, s.noteText("Expand tags", "展开标签", "Развернуть метки")
 			if n.view.tagsExpanded {
-				icon, label = icons.ChevronUp, s.noteText("Collapse tags", "收起标签")
+				icon, label = icons.ChevronUp, s.noteText("Collapse tags", "收起标签", "Свернуть метки")
 			} else {
 				count := strconv.Itoa(len(labels) - len(items))
 				ui.Text(count).FontSize(theme.Metrics.FontSizeS).Color(s.pal.muted).
@@ -321,12 +321,12 @@ func (s *State) declareNoteTagPopup(n *notesUI) {
 	}, func() {
 		ui.Row().Gap(6).Children(func() {
 			p.picker.Bind(&v.picker)
-			field := ui.TextField(&p.picker, s.noteText("Search or add", "搜索或添加"), s.noteText("Search or add", "搜索或添加"), ui.WithID(hitNotePicker)).
+			field := ui.TextField(&p.picker, s.noteText("Search or add", "搜索或添加", "Найти или добавить"), s.noteText("Search or add", "搜索或添加", "Найти или добавить"), ui.WithID(hitNotePicker)).
 				Height(30).Grow(1)
 			if field.Submitted() && hasNew {
 				s.after(func() { s.click(hitNoteTagSubmit, true) })
 			}
-			add := ui.Button(s.noteText("Add", "新增")).Outline().Height(30).Shrink(0).Hit(hitNoteTagSubmit, s.noteText("Add", "新增"))
+			add := ui.Button(s.noteText("Add", "新增", "Добавить")).Outline().Height(30).Shrink(0).Hit(hitNoteTagSubmit, s.noteText("Add", "新增", "Добавить"))
 			if !hasNew {
 				add.Disabled(true)
 			}

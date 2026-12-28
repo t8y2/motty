@@ -161,7 +161,7 @@ func (w *remoteToolsWindow) declareRefreshControls() {
 		Size(36, 30).Shrink(0).Tooltip(w.ui.messages.Tools.RemoteRefresh).Draw(w.refreshDraw)
 	autoLabel := w.ui.remoteAutoAccessibleLabel()
 	auto := ui.Control(autoLabel, &w.autoHandlers).
-		Size(130, 30).Shrink(0).MarginLeft(4).Draw(w.autoDraw)
+		Size(max(130, w.ui.remoteAutoWidth()), 30).Shrink(0).MarginLeft(4).Draw(w.autoDraw)
 	if !w.ui.remote.auto.open {
 		auto.Tooltip(autoLabel)
 	}

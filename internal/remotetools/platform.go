@@ -56,6 +56,27 @@ func posixShellCommand(script string) string {
 	return "exec /bin/sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
 }
 
+// unixInputCommand runs a POSIX script read from standard input so long scripts
+// (such as the container engine discovery chain) never enter the SSH exec
+// command line. Dropbear limits exec commands to 9,000 bytes and drops the
+// entire connection when exceeded.
+const unixInputCommand = "exec /bin/sh -s"
+
+// commandInputRunner is a Runner that can feed a script over stdin.
+type commandInputRunner interface {
+	RunCommandInput(ctx context.Context, command string, input []byte, maxOutputBytes int) ([]byte, error)
+}
+
+func runPosixShell(ctx context.Context, runner Runner, script string, limit int) ([]byte, error) {
+	if input, ok := runner.(commandInputRunner); ok {
+		if !strings.HasSuffix(script, "\n") {
+			script += "\n"
+		}
+		return input.RunCommandInput(ctx, unixInputCommand, []byte(script), limit)
+	}
+	return runner.RunCommand(ctx, posixShellCommand(script), limit)
+}
+
 // probeMarker starts the probe script (inside posixShellCommand on Unix), so a
 // caller (and a test server) can tell the one engine discovery apart from the
 // commands that follow it.
@@ -99,7 +120,7 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 	if isEngine {
 		command = unixToolCommand(r.system, args, probe, r.dockerContext, r.tool)
 	}
-	output, err := r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
+	output, err := runPosixShell(ctx, r.Runner, command, limit)
 	if isEngine && !probe {
 		if program, _, ok := criEngineMarker(output); ok {
 			return runCRICommand(ctx, r.Runner, r.system, program, args, limit)
@@ -193,7 +214,7 @@ func (r *engineRunner) RunCommand(ctx context.Context, command string, limit int
 		}
 		command = r.program + " " + args
 	}
-	return r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
+	return runPosixShell(ctx, r.Runner, command, limit)
 }
 
 // containerEngine is one CLI the tools run: the name it is reached by, and the

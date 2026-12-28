@@ -718,10 +718,27 @@ func TestHostSixelChoiceShowsExplicitOverrideAcrossGlobalChanges(t *testing.T) {
 	}
 
 	size := gfx.Size{Width: 1400, Height: 1500}
+	openAtSixel := func() *gfx.Canvas {
+		t.Helper()
+		state.openEditHostID(original.ID)
+		form := &state.editor.form
+		for {
+			canvas, _ := paintAt(state, size)
+			for _, hit := range canvas.Hits() {
+				if hit.Role == gfx.RoleRadio && hit.Label == state.messages.HostSixelDefault {
+					return canvas
+				}
+			}
+			before := form.offset
+			form.scrollBy(form.viewport.Height / 2)
+			if form.offset <= before {
+				t.Fatal("Sixel choices missing after scrolling through the host form")
+			}
+		}
+	}
 	for _, compatible := range []bool{false, true} {
 		state.setTerminalSixelCompatMode(compatible)
-		state.openEditHostID(original.ID)
-		canvas, _ := paintAt(state, size)
+		canvas := openAtSixel()
 		for _, label := range []string{state.messages.HostSixelDefault, state.messages.HostSixelOn, state.messages.HostSixelOff} {
 			found := false
 			for _, hit := range canvas.Hits() {
@@ -740,8 +757,7 @@ func TestHostSixelChoiceShowsExplicitOverrideAcrossGlobalChanges(t *testing.T) {
 		}
 		state.Click(hitDialogCancel)
 	}
-	state.openEditHostID(original.ID)
-	canvas, _ := paintAt(state, size)
+	canvas := openAtSixel()
 	for _, hit := range canvas.Hits() {
 		if hit.Role == gfx.RoleRadio && hit.Label == state.messages.HostSixelDefault {
 			clickInEventPass(t, state, size, hit.ID)
@@ -853,6 +869,208 @@ func TestCopyHostSavesAsADistinctHostAtTheSameDestination(t *testing.T) {
 	restarted := newTestState(t, options)
 	if len(restarted.hosts) != 4 || restarted.hosts[3].CatalogID != copied.CatalogID || restarted.hosts[0].CatalogID != original.CatalogID {
 		t.Fatalf("hosts at one destination were not persisted apart: %+v", restarted.hosts)
+	}
+}
+
+func TestCopyHostPreservesItsJumpRoute(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	original := state.hosts[0]
+	jump := state.hosts[1]
+	route := proxyRecord{ID: 1, TargetID: original.ID, JumpID: jump.ID, Stopped: true, ViaShell: true, Relay: "ncat %h %p"}
+	state.proxies = []proxyRecord{route}
+	state.nextProxyID = 2
+	state.refreshProxies()
+
+	state.Click(hitHostCheckList.At(int(original.ID)))
+	clickHostAction(state, hitCopyHost)
+	state.Click(hitDialogSubmit)
+
+	if state.modal != modalNone || state.dialogError != "" {
+		t.Fatalf("copy failed: modal=%d error=%q", state.modal, state.dialogError)
+	}
+	if len(state.hosts) != 4 || len(state.proxies) != 2 {
+		t.Fatalf("copy left hosts=%d routes=%d", len(state.hosts), len(state.proxies))
+	}
+	copied := state.hosts[len(state.hosts)-1]
+	originalRoute, originalOK := state.proxyRouteForTarget(original.ID)
+	copiedRoute, copiedOK := state.proxyRouteForTarget(copied.ID)
+	if !originalOK || !copiedOK || originalRoute.ID == copiedRoute.ID {
+		t.Fatalf("copy routes original=%+v copied=%+v", originalRoute, copiedRoute)
+	}
+	if copiedRoute.JumpID != jump.ID || !copiedRoute.Stopped || !copiedRoute.ViaShell || copiedRoute.Relay != route.Relay {
+		t.Fatalf("copied route = %+v, want jump=%d stopped=%v shell=%v relay=%q", copiedRoute, jump.ID, route.Stopped, route.ViaShell, route.Relay)
+	}
+	if state.nextProxyID != copiedRoute.ID+1 {
+		t.Fatalf("next proxy id = %d, want %d", state.nextProxyID, copiedRoute.ID+1)
+	}
+
+	restarted := newTestState(t, options)
+	reloadedOriginal, originalOK := restarted.proxyRouteForTarget(original.ID)
+	reloadedCopy, copiedOK := restarted.proxyRouteForTarget(copied.ID)
+	if !originalOK || !copiedOK || reloadedOriginal.JumpID != jump.ID || reloadedCopy.JumpID != jump.ID {
+		t.Fatalf("routes did not persist: original=%+v (%v) copied=%+v (%v)", reloadedOriginal, originalOK, reloadedCopy, copiedOK)
+	}
+	if !reloadedCopy.Stopped || !reloadedCopy.ViaShell || reloadedCopy.Relay != route.Relay {
+		t.Fatalf("route settings did not persist: %+v", reloadedCopy)
+	}
+}
+
+func TestCopyHostPreviewsAndTestsTheRouteItWillSave(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped=%t", stopped), func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			source, jump, outer := state.hosts[0], state.hosts[1], state.hosts[2]
+			state.proxies = []proxyRecord{
+				{ID: 1, TargetID: source.ID, JumpID: jump.ID, Stopped: stopped, ViaShell: true, Relay: "ncat %h %p"},
+				{ID: 2, TargetID: jump.ID, JumpID: outer.ID},
+			}
+			state.nextProxyID = 3
+			state.refreshProxies()
+			state.openCopyHostID(source.ID)
+			state.editor.address = text.Editor{}
+			state.editor.address.Insert("copy.example.org")
+			want := fmt.Sprintf(state.messages.Tools.HostJumpDescriptionFmt, jump.Label)
+			if state.hostJumpDescription() != want || state.hostJumpConfigureEnabled() {
+				t.Fatalf("copy must preview %q without editing the original route", want)
+			}
+
+			state.Click(hitDialogTest)
+			if len(world.configs) != 1 || world.configs[0].Host != "copy.example.org" {
+				t.Fatalf("test did not dial the draft endpoint: %s", state.hostTest.message)
+			}
+			if state.hostTest.draft.ID != 0 || state.hostTest.draft.CatalogID != "" {
+				t.Fatal("test borrowed a saved host identity")
+			}
+			if state.nextProxyID != 3 || len(state.proxies) != 2 || len(state.hosts) != 3 {
+				t.Fatal("testing a copy changed the catalog")
+			}
+			tested := world.configs[0]
+			if stopped {
+				if len(tested.ProxyJumps) != 0 || len(tested.Relays) != 0 {
+					t.Fatal("a stopped route was used for the test")
+				}
+			} else {
+				if len(tested.ProxyJumps) != 2 || tested.ProxyJumps[0].Host != outer.Address || tested.ProxyJumps[1].Host != jump.Address {
+					t.Fatalf("test jumps = %v", tested.ProxyJumps)
+				}
+				target := sshconn.Endpoint{Host: tested.Host, User: tested.User, Port: tested.Port}
+				if tested.Relays[target].Command != "ncat %h %p" {
+					t.Fatal("missing shell relay for the draft endpoint")
+				}
+			}
+			state.Click(hitDialogSubmit)
+			if state.modal != modalNone || len(state.hosts) != 4 {
+				t.Fatalf("copy failed: %s", state.dialogError)
+			}
+			state.openHostSession(state.hosts[3])
+			if len(world.configs) != 2 || !slices.Equal(tested.ProxyJumps, world.configs[1].ProxyJumps) ||
+				!reflect.DeepEqual(tested.Relays, world.configs[1].Relays) {
+				t.Fatal("test and saved host used different routes")
+			}
+		})
+	}
+}
+
+func TestCopyHostDesktopRouteOwnsTheTunnelSwitch(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	source := addStreamHost(state, Host{Label: "Desktop", Address: "desktop.example.org", Protocol: protocolRDP})
+	jump := state.hosts[0]
+	state.proxies = []proxyRecord{{ID: 1, TargetID: source.ID, JumpID: jump.ID}}
+	state.refreshProxies()
+	state.openCopyHostID(source.ID)
+	if !state.desktopRouteConfigured() || state.hostJumpDescription() != fmt.Sprintf(state.messages.Tools.HostJumpDescriptionFmt, jump.Label) {
+		t.Fatal("desktop copy did not preview the inherited route")
+	}
+	state.Click(hitDialogViaSSH)
+	if state.editor.viaSSH {
+		t.Fatal("a routed desktop copy enabled the same-machine tunnel")
+	}
+	state.editor.setProtocol(protocolFTP)
+	if _, ok := state.hostCopyRoute(state.editor.host(0)); ok {
+		t.Fatal("switching to FTP kept a jump route")
+	}
+	state.editor.setProtocol(protocolVNC)
+	state.proxies = nil
+	state.refreshProxies()
+	state.Click(hitDialogViaSSH)
+	if state.desktopRouteConfigured() || !state.editor.viaSSH {
+		t.Fatal("a desktop without a route cannot enable its own tunnel")
+	}
+}
+
+func TestCopyHostPreservesJumpRouteAcrossCopyEntryPoints(t *testing.T) {
+	tests := []struct {
+		name  string
+		copy  func(*testing.T, *State, Host, string)
+		group string
+	}{
+		{
+			name: "clipboard paste",
+			copy: func(t *testing.T, state *State, host Host, group string) {
+				t.Helper()
+				if state.copyHostsToClipboard([]uint32{host.ID}) != 1 || !state.pasteHostsInto(group) {
+					t.Fatalf("paste failed: %q", state.dialogError)
+				}
+			},
+			group: "Copied",
+		},
+		{
+			name: "copy to group",
+			copy: func(t *testing.T, state *State, host Host, group string) {
+				t.Helper()
+				if !state.copyHostsToGroup([]uint32{host.ID}, group) {
+					t.Fatalf("copy to group failed: %q", state.dialogError)
+				}
+			},
+			group: "Copied",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			original := state.hosts[0]
+			jump := state.hosts[1]
+			state.proxies = []proxyRecord{{ID: 1, TargetID: original.ID, JumpID: jump.ID}}
+			state.nextProxyID = 2
+			state.refreshProxies()
+			tc.copy(t, state, original, tc.group)
+			if len(state.hosts) != 4 || len(state.proxies) != 2 {
+				t.Fatalf("hosts=%d routes=%d", len(state.hosts), len(state.proxies))
+			}
+			copied := state.hosts[len(state.hosts)-1]
+			route, ok := state.proxyRouteForTarget(copied.ID)
+			if !ok || route.JumpID != jump.ID || route.ID == 1 {
+				t.Fatalf("copy route = %+v (found=%v)", route, ok)
+			}
+		})
+	}
+}
+
+func TestCopyHostRouteRollsBackWhenSaveFails(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	original := state.hosts[0]
+	jump := state.hosts[1]
+	state.proxies = []proxyRecord{{ID: 7, TargetID: original.ID, JumpID: jump.ID}}
+	state.nextProxyID = 8
+	state.refreshProxies()
+	previousHosts, previousRoutes := len(state.hosts), len(state.proxies)
+	state.saveBlocked = true
+
+	state.Click(hitHostCheckList.At(int(original.ID)))
+	clickHostAction(state, hitCopyHost)
+	previousSelection := state.selectedHostID
+	state.Click(hitDialogSubmit)
+
+	if state.modal != modalNewHost || len(state.hosts) != previousHosts || len(state.proxies) != previousRoutes {
+		t.Fatalf("failed copy changed state: modal=%d hosts=%d routes=%d", state.modal, len(state.hosts), len(state.proxies))
+	}
+	if state.nextProxyID != 8 || state.selectedHostID != previousSelection {
+		t.Fatalf("failed copy left nextProxyID=%d selection=%d, want 8 and %d", state.nextProxyID, state.selectedHostID, previousSelection)
+	}
+	if _, ok := state.proxyRouteForTarget(state.hosts[previousHosts-1].ID); ok {
+		t.Fatal("failed copy left a route for the discarded host")
 	}
 }
 

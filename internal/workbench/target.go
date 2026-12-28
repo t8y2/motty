@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"motty/internal/desktop/rdp"
 )
@@ -278,6 +279,10 @@ type connection struct {
 	// JumpServer jms:// terminal link) to its interactive shell without sending
 	// background exec channels.
 	interactiveOnly bool
+	// idleKeepAlive is an interval a launch option asked the session's shell
+	// probe to use in place of the host's saved setting. Zero keeps the host's.
+	// It is never written back to a host.
+	idleKeepAlive time.Duration
 	// quickConnect marks a target started from the host search box or the
 	// new-tab picker. When it names no account, a temporary session uses the
 	// saved quick-connect account or the protocol's default login (see

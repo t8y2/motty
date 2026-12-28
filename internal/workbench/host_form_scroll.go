@@ -39,7 +39,9 @@ type hostFormScroll struct {
 	chooserItemKinds [len(hostTypeCatalog)]hostConnectionType
 	chooserItemCount int
 	typeCache        hostTypeFilterCache
-	// layoutBody is the body rect the dialog's declaration computed last frame.
+	// layoutBody tracks the destination, not the intermediate animation frames.
+	dialogViewport    gfx.Rect
+	sections          hostSections
 	layoutBody        gfx.Rect
 	maxOffset         float32
 	dragging, clipped bool
@@ -89,6 +91,10 @@ type hostFormScroll struct {
 	encodingField  ui.FormFieldState
 	encodingBox    ui.Box
 	encodingChoice string
+	// snippetField is the login snippet combobox's form field and snippetBox the
+	// combobox itself.
+	snippetField ui.FormFieldState
+	snippetBox   ui.Box
 	// iconField, iconBox and iconChoice are the icon select, and
 	// iconChoices/iconIcons the options and their art, rebuilt each paint.
 	iconField   ui.FormFieldState
@@ -189,8 +195,8 @@ type hostFormBody struct {
 	otp           hostOTPRowsBody
 	// advancedHeader and advancedHeaderIcon are the row that opens the Advanced
 	// section and the chevron it paints, both declared by the page.
-	advancedHeader, advancedHeaderIcon  ui.Box
-	startHeader, startIcon, startBrowse ui.Box
+	advancedHeader, advancedHeaderIcon, advancedRows ui.Box
+	startHeader, startIcon, startBrowse              ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
 	fields     [20 + 3*maxExpectSteps]hostFormFieldRef
@@ -408,8 +414,11 @@ func (state *State) hostFormPageListOpen() bool {
 			return true
 		}
 	}
-	if f.encodingBox.Valid() {
-		if combo := f.encodingBox.ComboState(); combo != nil && combo.GetList().Open {
+	for _, box := range [...]ui.Box{f.encodingBox, f.snippetBox} {
+		if !box.Valid() {
+			continue
+		}
+		if combo := box.ComboState(); combo != nil && combo.GetList().Open {
 			return true
 		}
 	}

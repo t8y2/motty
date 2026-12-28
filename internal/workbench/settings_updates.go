@@ -99,7 +99,7 @@ func (state *State) changelogEntryFor(version string) (changelog.Entry, bool) {
 		return cached.entry, cached.ok
 	}
 	raw := strings.TrimPrefix(version, "v")
-	entry, ok := changelog.Load(raw, state.language == i18n.English)
+	entry, ok := changelog.Load(raw, state.useEnglishChangelog())
 	if !ok && view.updateVersion != "" && version == view.updateVersion {
 		entry, ok = changelog.Parse(raw, notes), true
 	}
@@ -154,14 +154,22 @@ func (state *State) formatChangelogDate(date string) string {
 		return ""
 	}
 	prefix := state.messages.Tools.ChangelogPublishedOn
-	if state.language == i18n.English {
+	switch state.language {
+	case i18n.Russian:
+		return fmt.Sprintf("%s %02d.%02d.%s", prefix, day, month, date[:4])
+	case i18n.English:
 		return fmt.Sprintf("%s %s %d, %s", prefix, changelogMonths[month-1], day, date[:4])
 	}
 	return fmt.Sprintf("%s %s年%d月%d日", prefix, date[:4], month, day)
 }
 
+// The project publishes its release notes in Chinese and English only.
+func (state *State) useEnglishChangelog() bool {
+	return state.language != i18n.Chinese && state.language != i18n.TraditionalChinese
+}
+
 func (state *State) changelogWebsiteURL() string {
-	if state.language == i18n.English {
+	if state.useEnglishChangelog() {
 		return changelogWebsiteEN
 	}
 	return changelogWebsiteZH
@@ -268,7 +276,11 @@ func (page *settingsPage) changelogRow(index int, version string, open bool) {
 		if index == 0 {
 			badge := ui.Row().Height(18).PadSides(0, 6, 0, 6).Shrink(0).Items(ui.Center).Radius(9).Background(withAlpha(pal.accent, 0.14))
 			badge.Children(func() {
-				ui.Text("NEW").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.accent)
+				label := "NEW"
+				if page.state.language == i18n.Russian {
+					label = "Новая"
+				}
+				ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.accent)
 			})
 		}
 		if dateLabel != "" {

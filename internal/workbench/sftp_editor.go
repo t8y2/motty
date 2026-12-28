@@ -10,6 +10,9 @@ import (
 // editor: its label, and whether it is disabled.
 func (state *State) sftpEditorItem(view *sftpView, folder *sftpFolder) (string, bool) {
 	m := state.messages.Tools
+	if !state.defaultEditor.opensRemoteFolder() {
+		return "", false
+	}
 	name := state.defaultEditor.name(m)
 	if name == "" {
 		return "", false

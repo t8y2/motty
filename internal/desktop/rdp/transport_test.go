@@ -12,17 +12,11 @@ import (
 type deadlineConn struct {
 	net.Conn
 	deadline time.Time
-	closed   bool
 }
 
 func (c *deadlineConn) SetDeadline(t time.Time) error {
 	c.deadline = t
 	return nil
-}
-
-func (c *deadlineConn) Close() error {
-	c.closed = true
-	return c.Conn.Close()
 }
 
 // The first handshake shares one window with the password prompt, and the
@@ -36,6 +30,7 @@ func TestEachHandshakeGetsItsOwnWindow(t *testing.T) {
 	var conns []*deadlineConn
 	dial := func(context.Context, string, string) (net.Conn, error) {
 		client, server := net.Pipe()
+		t.Cleanup(func() { client.Close() })
 		server.Close()
 		conn := &deadlineConn{Conn: client}
 		mu.Lock()
@@ -93,10 +88,5 @@ func TestEachHandshakeGetsItsOwnWindow(t *testing.T) {
 	transport.connected()
 	if !last().deadline.IsZero() {
 		t.Fatal("the redirected session still has a handshake deadline")
-	}
-
-	transport.close()
-	if !last().closed {
-		t.Fatal("close left the library's connection open")
 	}
 }

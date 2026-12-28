@@ -17,6 +17,7 @@ import (
 var (
 	hitRemoteToolsDetachedChip = tree.ID(remoteToolsHits, "detached-chip")
 	hitRemoteToolsTitlebarDock = tree.ID(remoteToolsHits, "titlebar-dock")
+	hitRemoteToolsTitlebarPin  = tree.ID(remoteToolsHits, "titlebar-pin")
 )
 
 // A tool window reuses the remote-tools and form presenters in an isolated
@@ -492,7 +493,7 @@ func (state *State) typeRemoteCommand(session *Session, command string, logStrea
 			return false
 		}
 		if logStream {
-			session.term.muteQueryReplies()
+			session.term.muteQueryReplies(true)
 		}
 		return true
 	}
@@ -506,7 +507,7 @@ func (state *State) typeRemoteCommand(session *Session, command string, logStrea
 		return false
 	}
 	if logStream {
-		session.term.muteQueryReplies()
+		session.term.muteQueryReplies(true)
 	}
 	owner.ActivatePane(session.ID)
 	if owner.options.Raise != nil {

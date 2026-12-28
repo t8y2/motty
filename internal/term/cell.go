@@ -81,6 +81,7 @@ type Mark struct {
 // line is one row of the grid or of the scrollback.
 type line struct {
 	cells      []Cell
+	packed     *packedLine // only for immutable scrollback
 	marks      []Mark
 	hyperlinks *[]uint32 // nil until this line receives OSC 8 text
 	id         uint64
@@ -93,6 +94,9 @@ type line struct {
 	// reflow rather than observed as live output. Its program may still be about
 	// to redraw from that link's continuation row; see startHardLine.
 	reflowed bool
+	// packedPairs is valid only for immutable packed history. A resize
+	// that split verified pairs at safe boundaries need not scan them again.
+	packedPairs bool
 }
 
 // Row is a read-only view of one visible row. Its slices are valid until the

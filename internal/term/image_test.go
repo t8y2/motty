@@ -84,6 +84,46 @@ func TestKittyLowercaseDeleteRetainsDataAndContinuationRejectsConflicts(t *testi
 	}
 }
 
+func TestKittyDeleteByImageAndPlacementID(t *testing.T) {
+	terminal := New(10, 4, 10)
+	raw := base64.StdEncoding.EncodeToString([]byte{255, 0, 0})
+	feed(terminal, "\x1b_Ga=t,f=24,s=1,v=1,i=21,q=2;"+raw+"\x1b\\")
+	feed(terminal, "\x1b_Ga=t,f=24,s=1,v=1,i=22,q=2;"+raw+"\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=21,p=1,q=2\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=21,p=2,q=2\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=21,p=3,q=2\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=22,p=1,q=2\x1b\\")
+	terminal.WaitImages()
+
+	// d=i with p deletes only that placement of that image and retains data.
+	feed(terminal, "\x1b_Ga=d,d=i,i=21,p=1,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 3 || terminal.findKittyImage(21) == nil || terminal.findKittyImage(22) == nil {
+		t.Fatalf("after d=i,i=21,p=1: placements=%+v", terminal.Images())
+	}
+
+	// d=I with p deletes only that placement and retains data while others exist.
+	feed(terminal, "\x1b_Ga=d,d=I,i=21,p=2,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 2 || terminal.findKittyImage(21) == nil {
+		t.Fatalf("after d=I,i=21,p=2: placements=%+v, img21=%v", terminal.Images(), terminal.findKittyImage(21))
+	}
+
+	// d=I with non-matching p keeps remaining placement and data.
+	feed(terminal, "\x1b_Ga=d,d=I,i=21,p=99,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 2 || terminal.findKittyImage(21) == nil {
+		t.Fatalf("after d=I,i=21,p=99: placements=%+v, img21=%v", terminal.Images(), terminal.findKittyImage(21))
+	}
+
+	// d=I with the last placement frees the image data, leaving other images untouched.
+	feed(terminal, "\x1b_Ga=d,d=I,i=21,p=3,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 1 || terminal.findKittyImage(21) != nil || terminal.findKittyImage(22) == nil {
+		t.Fatalf("after d=I,i=21,p=3: placements=%+v, img21=%v, img22=%v", terminal.Images(), terminal.findKittyImage(21), terminal.findKittyImage(22))
+	}
+}
+
 func TestKittyCompressedTransmissionAndQuietReplyPolicy(t *testing.T) {
 	raw := []byte{10, 20, 30}
 	var compressed bytes.Buffer
@@ -308,6 +348,34 @@ func TestImagesFollowScrollbackResizeAlternateScreenAndErase(t *testing.T) {
 		if _, ok := terminal.ImageRow(placement.LineID); ok && placement.LineID == terminal.scr.lines[terminal.cy].id {
 			t.Fatal("line erase retained an overlapping image")
 		}
+	}
+}
+
+func TestScrollDownDropsBottomImageAndKeepsTopImage(t *testing.T) {
+	raw := base64.StdEncoding.EncodeToString([]byte{255, 0, 0})
+	for _, test := range []struct {
+		name string
+		seq  string
+	}{
+		{"CSI T", "\x1b[1T"},
+		{"CSI L", "\x1b[1;1H\x1b[1L"},
+		{"ESC M", "\x1b[1;1H\x1bM"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := New(8, 4, 10)
+			feed(terminal, "\x1b[1;1H\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1,q=2;"+raw+"\x1b\\")
+			feed(terminal, "\x1b[4;1H\x1b_Ga=T,f=24,s=1,v=1,i=2,C=1,q=2;"+raw+"\x1b\\")
+			terminal.WaitImages()
+			topLine := terminal.Images()[0].LineID
+			feed(terminal, test.seq)
+			placements := terminal.Images()
+			if len(placements) != 1 || placements[0].LineID != topLine {
+				t.Fatalf("placements = %+v, want only top image on line %d", placements, topLine)
+			}
+			if row, ok := terminal.ImageRow(placements[0].LineID); !ok || row != 1 {
+				t.Fatalf("top image row = %d,%v, want 1,true", row, ok)
+			}
+		})
 	}
 }
 

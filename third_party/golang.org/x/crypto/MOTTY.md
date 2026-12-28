@@ -90,6 +90,17 @@ Any other `SSH_MSG_UNIMPLEMENTED` is ignored; a malformed one still fails.
 `ssh/mux_unimplemented_test.go` covers it, including an end-to-end connection
 with strict key exchange.
 
+`ssh/client.go`, `ssh/mux.go`, `ssh/channel.go`: `Client.OpenChannelContext`
+opens a channel whose wait for the peer can be canceled and whose local I/O ends
+with `Abort`, without an answer from the peer. The local ID of a channel the peer
+has not answered stays reserved, so at most 16 of them can wait on one
+connection. `Client.ChannelsInUse` counts the channels that are open and not
+given up, and tells when the next one ends, so that a connection can be closed
+once its last transfer is done. `AbortableChannel.Heard` tells when data last
+moved on any channel of the connection, so that a request queued behind it is not
+taken for one the peer ignores. `ssh/mux_contextual_test.go` covers the
+bookkeeping; the tests of `internal/sftpclient` cover silent peers.
+
 ## Removal
 
 Drop this directory and the `replace` line in `go.mod` once `x/crypto` releases
@@ -97,8 +108,9 @@ the upstreamable changes (handling the partial success flag on the key query,
 decrypting the full set of OpenSSH private-key ciphers, handling
 `SSH_MSG_UNIMPLEMENTED` after authentication, preferring `rsa-sha2-512`, and
 retrying a signature returned in another algorithm). The AES-CBC cipher
-additions and the `ssh-dss` host-key implementation are Motty's own, not an
-upstream patch: keep them until `x/crypto` implements `aes192-cbc` and
-`aes256-cbc` itself and DSA host keys are no longer needed. The ML-DSA build can
+additions, the `ssh-dss` host-key implementation and the cancelable channels are
+Motty's own, not an upstream patch: keep them until `x/crypto` implements
+`aes192-cbc` and `aes256-cbc` itself, DSA host keys are no longer needed, and a
+channel can be given up without its peer. The ML-DSA build can
 return to upstream once Motty builds with Go 1.27. Nothing else in this tree
 differs from v0.60.0.

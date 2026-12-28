@@ -240,7 +240,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.claimDesktopFocus(canvas)
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
-	state.syncSFTPTabs()
 	state.syncDocumentTabs()
 	state.rebuildFileTabOptions()
 	state.reveal.beginPaint()
@@ -288,8 +287,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// A dialog opened by the same click (a quick command with variables)
 		// asks for its first field; let it keep the keyboard. The request is
 		// dropped either way so a later paint does not steal it back.
-		// The terminal has to be the page on screen to take the keyboard too.
-		if state.modal == modalNone && state.terminalPage() && !state.tabInlineActive() {
+		// Focus handoff applies on terminal pages and when the hosts page
+		// quick-connect controls return keyboard focus to the hosts search box.
+		if state.modal == modalNone && !state.tabInlineActive() && (state.terminalPage() || (state.pendingFocus == hitSearch && state.paintsHostsPage())) {
 			canvas.RequestFocusOnce(state.pendingFocus)
 		}
 		state.pendingFocus = gfx.ID{}
@@ -317,7 +317,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	// was painted with so a resize can work out the rows and columns.
 	state.viewport = size
 	state.measureTerminalCell(canvas)
+	state.measureCommandPins(canvas, size)
 	state.measureCommandRows(canvas)
+	state.syncComposerHeight(canvas, size)
 	state.requestPasteFrames(canvas)
 	if session := state.fullscreenDesktop(); session != nil {
 		state.beginMenus()
@@ -402,7 +404,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// Assistant popovers may intentionally extend to the window edge; paint
 		// the rail first so they can remain above it and nothing is clipped.
 		state.paintAIPanel(canvas, size)
-		state.paintCommandsDrawer(canvas)
 	} else if fileManager {
 		state.paintSFTPTab(canvas, state.fileManagerPixelBounds(size))
 		state.paintAIPanel(canvas, size)
@@ -913,8 +914,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}
-	if state.hostGroupMenu {
-		// The move picker and its backdrop own the wheel over the host list.
+	if state.hostGroupMenu || state.snippetGroupPickerOpen() {
+		// Route hand-painted controls before the page can scroll behind them.
 		return state.Scroll(event)
 	}
 	if state.tabPickerOpen || state.aiMenuShown() || state.ai.panel.contextMenu.open {
@@ -1080,6 +1081,9 @@ func (state *State) declareShell() {
 		if state.terminalPage() {
 			state.declareWorkspacePanes()
 			state.declareRemoteLogs()
+			state.declareCommandComposer()
+			state.declareCommandsDrawer()
+			state.declareCommandPins()
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()
@@ -1131,8 +1135,7 @@ func (state *State) declareShell() {
 	state.declareKnownHostsDialog()
 	state.declareNoteExit()
 	state.declareMenus()
-	// The command drawer's filter and order dropdowns are page menus too; the
-	// bar under them is the window's.
+	// The command drawer's filter and order dropdowns are page menus too.
 	state.declareCommandsMenus()
 	// The dashboard's own dialog and its hosts-page add menu are page controls
 	// too: they are open over whatever section asked for them.
@@ -1141,6 +1144,7 @@ func (state *State) declareShell() {
 	state.declareDashboardAddMenu()
 	// The drag overlay is hitless and paints over the page on the drag layer.
 	state.declareTabDragOverlays()
+	state.declareCommandDragOverlay()
 	state.declareWorkspaceFocusDragOverlay()
 	state.declareWorkspaceCardDragOverlay()
 	state.declareToolbarDockDragOverlay()
@@ -1418,15 +1422,12 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	active := state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace.ID
 	hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
 	foreground := pal.muted
-	fill := pal.tab
-	switch {
-	case active:
-		fill, foreground = pal.tabActive, pal.text
-	case hovered:
-		fill, foreground = pal.tabHover, pal.text
+	if active || hovered {
+		foreground = pal.text
 	}
 	color := state.tabColor(workspace)
 	entry.tint = color
+	fill := tabBase(pal, id, active, hovered)
 	entry.base = fill
 	fill = tabFill(pal, fill, color, active)
 	edge := tabBorderColor(pal, color, active)
@@ -2169,8 +2170,10 @@ type chromeLayout struct {
 	// flags are the values the page's checkboxes and switches are declared over.
 	flags pageFlags
 	// searchField is the hosts toolbar's page search field over state.search.
-	searchField ui.Field
-	searchBound bool
+	searchField           ui.Field
+	searchBound           bool
+	quickConnectHintOpen  bool
+	quickConnectHintIndex int
 	// hostDialogTitle labels the host form's scroll viewport. The handlers below
 	// are the form's Draw and DrawOver declarations kept once, so a warm repaint
 	// of the form allocates nothing.
@@ -2218,12 +2221,11 @@ type chromeLayout struct {
 	newTabShells ui.Box
 	// hostList is the hosts list: where the wheel is aimed.
 	hostList gfx.Rect
-	// sftpPanel, sftpEditor and sftpEmpty are the slots the docked files panel's
-	// page view declares. The view is part of the workbench page now; the slots
-	// let the hand-painted parts find their rectangles after layout.
-	sftpPanel  sftpPanelScratch
-	sftpEditor sftpEditorScratch
-	sftpEmpty  sftpEmptyScratch
+	// sftpPanel and sftpEmpty are the slots the docked files panel's page view
+	// declares. The view is part of the workbench page now; the slots let the
+	// hand-painted parts find their rectangles after layout.
+	sftpPanel sftpPanelScratch
+	sftpEmpty sftpEmptyScratch
 }
 
 // hostsHeaderAction is one action of the hosts header's checked-row bar.
@@ -2246,6 +2248,9 @@ type hostsHeaderPlan struct {
 	localIcon                    uint8
 	newHostWidth                 float32
 	connectIcon, importIcon      uint8
+	connectLabel                 string
+	connectPrimary               bool
+	quickConnect                 quickConnectPreview
 	newHostIcon                  uint8
 	anySelected                  bool
 	actions                      [7]hostsHeaderAction
@@ -2377,7 +2382,7 @@ func (state *State) navigationItem(id gfx.ID, icon uint8, label string, active b
 	ui.Row().Height(navigationItemHeight).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active}).Children(func() {
 		ui.Icon(lucideIcons[icon]).Color(pal.text)
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Grow(1).Ellipsis().EllipsisTooltip(true)
 	})
 }
 
@@ -2408,9 +2413,12 @@ func (state *State) paintHostsWorkspace(canvas *gfx.Canvas, bounds gfx.Rect) {
 		state.paintHostGridTable(canvas, list)
 	default:
 		state.hostsContent = 0
-		if len(state.hosts) == 0 {
+		switch {
+		case state.chrome.headerPlan.quickConnect.isTemporary:
+			state.paintEmptyPage(canvas, iconPlug)
+		case len(state.hosts) == 0:
 			state.paintEmptyHosts(canvas)
-		} else if len(state.visible) == 0 {
+		case len(state.visible) == 0:
 			state.paintNoMatches(canvas)
 		}
 	}
@@ -2456,15 +2464,20 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
+	preview := state.hostsPageQuickConnectPreview()
+	connectLabel := state.hostsConnectButtonLabel(preview)
+	plan.quickConnect = preview
+	plan.connectLabel = connectLabel
+	plan.connectPrimary = preview.canConnect && !state.hostSort.enabled
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
-	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, connectLabel, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
 	plan.condensed = labeled > layout.pageWidth-2*toolbarMargin
-	plan.connectWidth, plan.connectIcon = toolbarButtonLayout(canvas, m.Connect, 0, iconPlug, plan.condensed)
+	plan.connectWidth, plan.connectIcon = toolbarButtonLayout(canvas, connectLabel, 0, iconPlug, plan.condensed)
 	plan.localWidth, plan.localIcon = toolbarButtonLayout(canvas, m.LocalTerminal, iconTerminal, iconTerminal, plan.condensed)
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
@@ -2570,6 +2583,9 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 			state.chrome.searchField.Disabled = state.hostSort.enabled
 			field := ui.TextField(&state.chrome.searchField, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitSearch)).
 				Icon(lucideIcons[iconSearch]).FillWidth().Height(toolbarHeight).Disabled(state.hostSort.enabled)
+			if state.search.RuneCount() > 0 {
+				state.chrome.quickConnectHintOpen = false
+			}
 			if state.search.RuneCount() > 0 && !state.hostSort.enabled {
 				field = field.Action(lucideIcons[iconClose], m.SearchClear)
 				if field.ActionClicked() {
@@ -2580,12 +2596,25 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 					// clear runs after the paint, as a menu's action does.
 					ui.After(func() { state.clearSearch() })
 				}
+			} else if !state.hostSort.enabled {
+				field = field.Action(lucideIcons[iconHelp], m.QuickConnectHint.Trigger)
+				if field.ActionClicked() {
+					ui.After(func() {
+						state.chrome.quickConnectHintOpen = !state.chrome.quickConnectHintOpen
+						if state.chrome.quickConnectHintOpen {
+							state.chrome.quickConnectHintIndex = 0
+						} else {
+							state.pendingFocus = hitSearch
+						}
+					})
+				}
 			}
 		})
+		state.declareQuickConnectHintPopover(b.search, &state.chrome.quickConnectHintOpen, &state.chrome.quickConnectHintIndex, false)
 		if !state.hostFiltersBelow(width) {
 			state.declareHostsFilters()
 		}
-		b.connect = state.declareButtonSized(hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
+		b.connect = state.declareButtonSized(hitConnect, plan.connectLabel, plan.connectIcon, plan.connectPrimary, false, !state.hostSort.enabled, toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer()
 		state.declareButtonSized(hitHostsLocalTerminal, m.LocalTerminal, plan.localIcon, false, false, true, toolbarFont, plan.condensed).Size(plan.localWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		state.openLocalShellPickerOn(ui.Canvas(), hitHostsLocalTerminal, false)
@@ -4104,6 +4133,8 @@ func (state *State) declareDialogs() {
 		state.declareSnippetDeleteDialog()
 	case modalSnippetGroups:
 		state.declareSnippetGroupsDialog()
+	case modalQuickSave:
+		state.declareQuickSaveDialog()
 	case modalSnippetMoveGroup:
 		state.declareSnippetMoveGroupDialog()
 	case modalSnippetGroupRename:
@@ -4161,11 +4192,29 @@ func (state *State) declareHostDialog() {
 	// half-filled form is not lost by a click beside it. Escape, the close button
 	// and Cancel still cancel it.
 	width := state.hostDialogWidthFor(viewport)
-	bodyHeight := state.hostFormHeight()
+	target := state.editor.sectionTargets()
+	form.sections = state.editor.animateSections(target)
+	bodyHeight := state.hostFormHeight(target)
 	if split {
 		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
 	}
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	body := layout.Body
+	if split {
+		body.X += hostTypeSidebarWidth + hostTypeSidebarGap
+		body.Width = max(body.Width-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
+	}
+	// Compare destinations from the same measurement, never the laid-out
+	// scroller or the moving frame. Otherwise each animation frame or fractional
+	// DPI rounding can pull the user's scroll back to a focused field (#3625).
+	if form.layoutBody != body {
+		form.layoutBody = body
+		form.lastFocus = gfx.ID{}
+	}
+	height := form.dialogHeight(viewport, layout.Content.Height)
+	// A taller protocol can fit at rest yet overflow for a few frames as
+	// the dialog grows. Don't flash a scrollbar over its rightmost fields.
+	growingToFit := height < layout.Content.Height && bodyHeight <= body.Height
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: hitDialogLabel,
@@ -4175,7 +4224,7 @@ func (state *State) declareHostDialog() {
 			ui.Row().Fill().Gap(hostTypeSidebarGap).Children(func() {
 				state.declareHostTypeSidebar()
 				ui.Column().Grow(1).Shrink(1).Basis(0).FillHeight().Children(func() {
-					state.declareHostFormBody(title, true)
+					state.declareHostFormBody(title, true, growingToFit)
 				})
 			})
 			return
@@ -4185,7 +4234,7 @@ func (state *State) declareHostDialog() {
 		form.sidebarViewport = gfx.Rect{}
 		form.sidebarSearchBox = ui.Box{}
 		form.sidebarItemCount = 0
-		state.declareHostFormBody(title, false)
+		state.declareHostFormBody(title, false, growingToFit)
 	})
 	dialog.Footer(func() { state.declareHostDialogFooter(m.Cancel, submit) })
 }
@@ -4269,7 +4318,7 @@ func hostFormChoice[T comparable](title string, height float32, value *T, choice
 // scroll area. The fields and selects are page controls; the controls whose
 // popup carries content a page select cannot (the group, tag and icon pickers,
 // the shared-password field) are painted into the slots their rows leave.
-func (state *State) declareHostFormBody(title string, split bool) {
+func (state *State) declareHostFormBody(title string, split, growingToFit bool) {
 	editor := &state.editor
 	form := &editor.form
 	b := &editor.form.body
@@ -4287,14 +4336,14 @@ func (state *State) declareHostFormBody(title string, split bool) {
 	form.layoutAdvancedOpen = editor.advancedOpen
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
-	form.loginPromptLayout = editor.loginPromptShown()
+	form.loginPromptLayout = state.hostLoginPromptShown()
 	*b = hostFormBody{}
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.
 	form.passwordControl = ui.Box{}
 	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox, form.localShellBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
-	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
+	form.encodingBox, form.snippetBox, form.iconBox = ui.Box{}, ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
 	for index := range form.colorSwatchBoxes {
 		form.colorSwatchBoxes[index] = ui.Box{}
@@ -4307,21 +4356,15 @@ func (state *State) declareHostFormBody(title string, split bool) {
 		chrome.hostFormViewportDraw = state.drawHostFormViewport
 		chrome.hostFormFieldsDraw = state.drawHostFormFields
 	}
-	// A focused field is brought into view again only when the dialog itself
-	// changed size. Compare with the size this computation gave last time: the
-	// scroll area's laid-out rect can differ from it by a fraction (a maximized
-	// window at 150% has a fractional size), and comparing the two re-revealed
-	// the field every frame, pulling the form back while it was scrolled (#3625).
-	body := state.hostFormBodyRect()
-	if form.layoutBody != body {
-		form.layoutBody = body
-		form.lastFocus = gfx.ID{}
-	}
+	contentHeight := state.hostFormHeight(form.sections)
 	viewport := ui.Column().Fill()
 	viewport.Children(func() {
-		scroller := ui.Scroll().Fill().AlwaysScrollbars().ScrollbarSize(hostFormBarWidth).
-			ScrollbarIDs(hitHostFormScrollbar, gfx.ID{}).
-			ScrollbarLabels(state.chrome.hostDialogTitle, "")
+		scroller := ui.Scroll().Fill()
+		if !growingToFit {
+			scroller.AlwaysScrollbars().ScrollbarSize(hostFormBarWidth).
+				ScrollbarIDs(hitHostFormScrollbar, gfx.ID{}).
+				ScrollbarLabels(state.chrome.hostDialogTitle, "")
+		}
 		form.pageScroll = scroller.ScrollState()
 		form.scroller = scroller
 		if form.lastError != state.dialogError {
@@ -4332,8 +4375,8 @@ func (state *State) declareHostFormBody(title string, split bool) {
 		}
 		scroller.Draw(chrome.hostFormViewportDraw)
 		scroller.Children(func() {
-			content := ui.Column().FillWidth().MinHeight(state.hostFormHeight()).PadSides(2, 4, 0, 4)
-			if state.hostFormHeight() > body.Height {
+			content := ui.Column().FillWidth().MinHeight(contentHeight).PadSides(2, 4, 0, 4)
+			if contentHeight > form.layoutBody.Height {
 				content = content.MarginRight(12)
 			}
 			content.Children(func() {
@@ -4360,7 +4403,7 @@ func (state *State) declareHostFormBody(title string, split bool) {
 					b.colorField = ui.Slot().Grow(1).MinWidth(312).Shrink(0)
 					state.declareHostColorChoice(b.colorField, rowHeight)
 				})
-				b.endpoint = ui.Slot().Height(state.hostEndpointHeight())
+				b.endpoint = ui.Slot().Height(state.hostEndpointHeight(form.sections.otp))
 				state.declareHostEndpointSlots(b.endpoint, rowHeight)
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.group = ui.Slot().Grow(1)
@@ -4397,12 +4440,12 @@ func (state *State) declareHostFormBody(title string, split bool) {
 					advanced.Children(func() {
 						b.advancedHeader, b.advancedHeaderIcon = state.declareHostSectionHeader(hitDialogAdvanced, state.messages.Tools.AdvancedOptions, editor.advancedOpen)
 						ui.Slot().Height(advancedHeaderGap)
-						if editor.advancedOpen {
+						b.advancedRows = state.declareHostSectionRows(editor.advancedOpen, form.sections.advanced, func() {
 							if ssh {
 								// The rows set the scroll extent. The choice overlays its
 								// slot so its press still takes effect after the declaration.
 								state.declareHostAlgoRows()
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Height(rowHeight).Children(func() {
+								ui.Column().Absolute().Left(0).Right(0).Top(0).Height(rowHeight).Children(func() {
 									b.algo = state.declareHostAlgoChoice()
 								})
 							} else if wsl {
@@ -4413,7 +4456,7 @@ func (state *State) declareHostFormBody(title string, split bool) {
 								state.declareHostEnterKey()
 								state.declareHostIdleKeepAliveRows()
 							}
-						}
+						})
 					})
 				}
 				if vncHost {
@@ -4498,31 +4541,6 @@ func (state *State) drawHostFormFields(d *ui.DrawContext) {
 // the hosts list's bar.
 const hostFormBarWidth = float32(10)
 
-// hostFormBodyRect is where the dialog lays the form's body, as the dialog
-// declaration lays it out.
-func (state *State) hostFormBodyRect() gfx.Rect {
-	if !state.editor.pendingFocus.IsZero() {
-		if canvas := ui.Canvas(); canvas != nil {
-			canvas.RequestFocus(state.editor.pendingFocus)
-		}
-		state.editor.pendingFocus = gfx.ID{}
-	}
-	viewport := dialogViewport()
-	split := state.hostDialogUsesSidebar(viewport)
-	width := state.hostDialogWidthFor(viewport)
-	bodyHeight := state.hostFormHeight()
-	if split {
-		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
-	}
-	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
-	rect := layout.Body
-	if split {
-		rect.X += hostTypeSidebarWidth + hostTypeSidebarGap
-		rect.Width = max(rect.Width-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
-	}
-	return rect
-}
-
 // hostDialogTitle is the form's title, by the mode the dialog is open in.
 func (state *State) hostDialogTitle() string {
 	switch state.hostDialogMode {
@@ -4596,10 +4614,15 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if form.encodingBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.encodingBox, hitDialogEncoding)
 	}
+	if form.layoutAdvancedOpen && form.snippetBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.snippetBox, hitDialogLoginSnippet)
+	}
 	if form.iconBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.iconBox, hitDialogIcon)
 	}
-	state.rememberHostIdleSelects(canvas)
+	if form.layoutAdvancedOpen {
+		state.rememberHostIdleSelects(canvas)
+	}
 	state.rememberHostColor(canvas)
 	// Paint the sections this frame's body laid out, as the hand-painted
 	// endpoint rows paint the protocol now in effect.
@@ -4622,8 +4645,8 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL || protocol == protocolLocal {
 		if b.startHeader.Valid() {
-			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, editor.startFoldersOpen)
-			if b.startBrowse.Valid() {
+			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, form.sections.folders)
+			if b.startBrowse.Valid() && editor.startFoldersOpen {
 				state.rememberHostControl(hitStartBrowse, b.startBrowse.Rect())
 			}
 		}
@@ -4641,19 +4664,19 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if b.backspace.Valid() {
 		state.rememberHostChoice(canvas, b.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
 	}
-	if b.enterKey.Valid() {
+	if form.layoutAdvancedOpen && b.enterKey.Valid() {
 		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
 	}
 	if b.transfer.Valid() {
 		state.rememberHostChoice(canvas, b.transfer.Rect(), &editor.form.choiceIDs.transfer, state.hostTransferChoiceLabel(editor.transfer))
 	}
-	if b.algo.Valid() {
+	if form.layoutAdvancedOpen && b.algo.Valid() {
 		state.rememberHostChoice(canvas, b.algo.Rect(), &editor.form.choiceIDs.algo, state.hostAlgoChoiceLabel(editor.algoMode))
 	}
-	if editor.form.algoBody.loginPolicy.Valid() {
+	if form.layoutAdvancedOpen && editor.form.algoBody.loginPolicy.Valid() {
 		state.rememberHostChoice(canvas, editor.form.algoBody.loginPolicy.Rect(), &editor.form.choiceIDs.loginPolicy, state.hostLoginPolicyChoiceLabel(editor.loginFailurePolicy))
 	}
-	if editor.form.algoBody.backspace.Valid() {
+	if form.layoutAdvancedOpen && editor.form.algoBody.backspace.Valid() {
 		state.rememberHostChoice(canvas, editor.form.algoBody.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
 	}
 	editor.form.clipped = false

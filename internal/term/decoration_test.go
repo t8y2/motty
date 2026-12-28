@@ -60,7 +60,7 @@ func TestDecorateLogicalScrollbackWholeLineAndHistoryBytes(t *testing.T) {
 	if screen.Scrollback() < 1 {
 		t.Fatalf("expected scrollback line, got %d", screen.Scrollback())
 	}
-	if got := len(screen.bufferLine(0).cells); got >= 20 {
+	if got := screen.bufferLine(0).cellCount(); got >= 20 {
 		t.Fatalf("expected trimmed history line, len(cells) = %d", got)
 	}
 	logical := screen.RetainedLogical(0)
@@ -69,8 +69,8 @@ func TestDecorateLogicalScrollbackWholeLineAndHistoryBytes(t *testing.T) {
 		t.Fatal("scrollback line highlight failed")
 	}
 	row := screen.bufferLine(0)
-	if len(row.cells) < 20 || row.cells[19].BG != bg {
-		t.Fatalf("scrollback whole-line background missing on padded tail: len=%d bg=%v", len(row.cells), row.cells[len(row.cells)-1].BG)
+	if row.cellCount() < 20 || row.cellAt(19).BG != bg {
+		t.Fatalf("scrollback whole-line background missing on padded tail: len=%d bg=%v", row.cellCount(), row.cellAt(row.cellCount()-1).BG)
 	}
 	if screen.histBytes != screen.historyBytes() {
 		t.Fatalf("histBytes drift after WholeLine: got %d, want %d", screen.histBytes, screen.historyBytes())
