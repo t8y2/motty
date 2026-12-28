@@ -1017,7 +1017,15 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 	}
 	mgr.mu.Lock()
 	if gen == mgr.generation && opID == mgr.mergeOpID {
-		mgr.forceRepublish = false
+		if mgr.runtimeKey.backupPasswordHash != sha256.Sum256([]byte(backupPassword)) {
+			// Backup password rotated while this upload was being decrypted
+			// with the old password: force a re-seal publish under the new
+			// password after merging its contents.
+			mgr.pendingPublish = true
+			mgr.forceRepublish = true
+		} else {
+			mgr.forceRepublish = false
+		}
 	}
 	mgr.mu.Unlock()
 	if state.syncScope.empty() {
