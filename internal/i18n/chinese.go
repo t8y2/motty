@@ -2853,6 +2853,8 @@ var chineseTools = ToolsMessages{
 	StatusFontSizeFmt:               "终端字号 %d。",
 	PaddingRow:                      "终端边距",
 	TerminalBottomRows:              "本机与 Linux SSH 底部保留行数",
+	TerminalKeepMargins:             "全屏程序保留终端边距",
+	TerminalKeepMarginsDescription:  "保留行号和时间栏的空间及底部留白，避免 Vim 等程序因终端尺寸变化而清除启动提示。",
 	PaddingCompact:                  "紧凑",
 	PaddingNormal:                   "标准",
 	PaddingRoomy:                    "宽松",

@@ -2853,6 +2853,8 @@ var englishTools = ToolsMessages{
 	StatusFontSizeFmt:               "Terminal font size %d.",
 	PaddingRow:                      "Terminal padding",
 	TerminalBottomRows:              "Rows to leave below local and Linux SSH terminals",
+	TerminalKeepMargins:             "Keep margins in full-screen programs",
+	TerminalKeepMarginsDescription:  "Leave the gutter and bottom rows blank so a resize doesn't clear startup messages in programs like Vim.",
 	PaddingCompact:                  "Compact",
 	PaddingNormal:                   "Normal",
 	PaddingRoomy:                    "Roomy",

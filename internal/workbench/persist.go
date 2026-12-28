@@ -218,6 +218,7 @@ type savedState struct {
 	AnimationsOff                bool         `json:"animations_off,omitempty"`
 	TerminalPadding              string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalKeepMargins          bool         `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
 	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff          bool         `json:"terminal_word_wrap_off,omitempty"`
@@ -979,6 +980,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		AnimationsOff:                state.animationsOff,
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
+		TerminalKeepMargins:          state.terminalKeepMargins,
 		TerminalGutter:               state.terminalGutter.String(),
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
@@ -1533,6 +1535,7 @@ func (state *State) restore(saved savedState) {
 // can be called again to replace them.
 func (state *State) restoreSettings(saved savedState) {
 	previousBottomRows := state.terminalBottomRows
+	previousKeepMargins := state.terminalKeepMargins
 	state.restoreLocal(saved)
 	state.restoreShared(saved)
 	// Restore the global toggle shortcut after both local and shared tables are
@@ -1545,7 +1548,7 @@ func (state *State) restoreSettings(saved savedState) {
 	state.applyTerminalCursorStyle()
 	// restoreShared replaced the hosts: lookups by ID need the new places.
 	state.indexHosts()
-	if previousBottomRows != state.terminalBottomRows {
+	if previousBottomRows != state.terminalBottomRows || previousKeepMargins != state.terminalKeepMargins {
 		state.fitTerminals()
 	}
 	state.applyX11RemoteAccess()
@@ -1910,6 +1913,7 @@ func (state *State) restoreShared(saved savedState) {
 	if slices.Contains(settingsTerminalBottomRows[:], saved.TerminalBottomRows) {
 		state.terminalBottomRows = saved.TerminalBottomRows
 	}
+	state.terminalKeepMargins = saved.TerminalKeepMargins
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
 	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
