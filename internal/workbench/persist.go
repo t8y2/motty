@@ -1223,6 +1223,9 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 				savedTransport:   session.host.transport(),
 			}
 		}
+		if session.host.PromptUsername {
+			entry.User = ""
+		}
 		entry.RemoteLogPaths = slices.Clone(entry.RemoteLogPaths)
 		if entry.Effects != nil {
 			effects := *entry.Effects
@@ -2206,7 +2209,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		if !ok {
 			continue
 		}
-		if entry.SavedHost && entry.User != "" && state.asksSSHUsername(host) {
+		if entry.SavedHost && !host.PromptUsername && entry.User != "" && state.asksSSHUsername(host) {
 			// The login this tab was asked for comes back with it, so
 			// reconnecting the restored tab does not ask again.
 			host = hostWithAskedUser(host, entry.User)

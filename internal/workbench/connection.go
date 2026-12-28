@@ -867,10 +867,14 @@ const maxBannerLines = 8
 // at once; everything after happens on the connection's goroutine. An SSH tab
 // whose host names no login may wait for one first (see waitForSSHUsername).
 func (state *State) startConnection(session *Session, host Host) {
-	host = state.withAskedUser(session.host, host)
+	host = state.withAskedUser(session.host, host).forNewLogin()
 	if state.waitForSSHUsername(session, host) {
 		return
 	}
+	state.startResolvedConnection(session, host)
+}
+
+func (state *State) startResolvedConnection(session *Session, host Host) {
 	session.usernameAsked, session.usernameQueued = false, false
 	session.recordRecent = !session.autoRestore
 	state.cancelReconnect(session)
@@ -2099,7 +2103,16 @@ func (state *State) showNextPrompt() {
 		state.openVaultUnlock(nil, nil)
 		return
 	}
+	// Keep authentication prompts ahead of queued logins. Dashboard
+	// sources are unordered, so serve waiting logins in creation order.
+	var login *Session
 	for session := range state.connectionSessions() {
+		if session.usernameQueued {
+			if login == nil || session.ID < login.ID {
+				login = session
+			}
+			continue
+		}
 		key := promptKey(session.phase, session.prompt)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
@@ -2144,7 +2157,9 @@ func (state *State) showNextPrompt() {
 		state.raiseSFTPAuthentication(session)
 		return
 	}
-	if state.showSSHUsernamePrompt() {
+	if login != nil {
+		state.openSSHUsernamePrompt(login)
+		state.raiseSFTPAuthentication(login)
 		return
 	}
 	if state.clipboardRequest.pending {
@@ -2336,12 +2351,8 @@ func (state *State) promptSession() *Session {
 	if web := state.webRouteBrowserBySession(state.modalSession); web != nil {
 		return &web.session
 	}
-	if w := state.sftpWorkspace; w != nil && !w.closed {
-		for _, tab := range w.allTabs() {
-			if !tab.isLocal() && tab.ownsConnection && tab.session.ID == state.modalSession {
-				return &tab.session
-			}
-		}
+	if tab := state.ownedSFTPTab(state.modalSession); tab != nil {
+		return &tab.session
 	}
 	if session := state.dedicatedFileSession(state.modalSession); session != nil {
 		return session

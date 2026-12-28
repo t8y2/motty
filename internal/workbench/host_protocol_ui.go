@@ -58,6 +58,7 @@ var (
 	hitDialogPortsTrigger         = tree.ID(hostProtocolUiHits, "dialog-ports-trigger")
 	hitDialogADBDevices           = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
 	hitDialogADBDetect            = tree.ID(hostProtocolUiHits, "dialog-adb-detect")
+	hitDialogPromptUsername       = tree.ID(hostProtocolUiHits, "dialog-prompt-username")
 	hitDialogADBAutoMirror        = tree.ID(hostProtocolUiHits, "dialog-adb-auto-mirror")
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
@@ -490,6 +491,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})
+			state.declareDialogCheck(hitDialogPromptUsername, m.HostPromptUsername, editor.promptUsername, 0, dialogRowGap)
 			if state.hostAsksKeyPassphrase() {
 				slots.passphrase = ui.Slot().Height(rowHeight)
 				state.declareHostTextField(slots.passphrase, &form.fieldPassphrase, hitDialogPassphrase, &editor.passphrase, m.KeyPassphraseLabel, state.hostPassphraseHint(), true, rowHeight)
@@ -566,7 +568,8 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 // the page and remembers it for the form's tab ring.
 func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, secret bool, height float32) {
 	parent.Children(func() {
-		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height})
+		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height,
+			Disabled: id == hitDialogUser && state.editor.protocol == protocolSSH && state.editor.promptUsername})
 	})
 	state.editor.form.body.addField(id, field)
 }
@@ -847,6 +850,10 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	switch {
 	case id == hitDialogADBDetect:
 		state.scanADBDevices()
+		return true
+	case id == hitDialogPromptUsername && editor.protocol == protocolSSH:
+		editor.promptUsername = !editor.promptUsername
+		state.dialogError = ""
 		return true
 	case id == hitDialogADBAutoMirror:
 		editor.autoMirror = !editor.autoMirror
@@ -1200,7 +1207,7 @@ func (state *State) hostEndpointHeight(otp float32) float32 {
 	}
 	switch state.editor.protocol {
 	case protocolSSH:
-		height += advancedHeaderHeight
+		height += advancedHeaderHeight + dialogCheckHeight + dialogRowGap
 		if otp > 0 {
 			height += otp * (otpFieldHeight + otpButtonsRow)
 			if state.editor.auth.usesPassword() {

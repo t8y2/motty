@@ -1005,3 +1005,160 @@ func TestDashboardPromptsMultipleHostsInOrderAndHonorsSavedLoginEdit(t *testing.
 		t.Fatalf("saving username while waiting did not close prompt and dial: modal=%v dials=%+v", state.modal, world.configs)
 	}
 }
+
+func TestHostPromptUsernameRequiresFreshLogin(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.defaultSSHUsername = "default-user"
+	state.restoreConnect = restoreConnectAll
+	state.openHostDialog()
+	state.editor.label.Insert("Rotating")
+	state.editor.address.Insert("rotating.example.com")
+	state.Click(hitDialogPromptUsername)
+	state.Click(hitDialogTest)
+	if state.modal != modalSSHUsername || len(world.configs) != 0 {
+		t.Fatal("Test Connection used a default login")
+	}
+	state.Click(hitSSHUsernameCancel)
+	if state.modal != modalNewHost || len(world.configs) != 0 {
+		t.Fatal("cancelling the username prompt lost the draft or dialed")
+	}
+	state.Click(hitDialogTest)
+	answerSSHUsername(t, state, "trial")
+	if state.modal != modalNewHost || len(world.configs) != 1 || world.configs[0].User != "trial" {
+		t.Fatal("Test Connection did not use the temporary login and return to the form")
+	}
+	state.Click(hitDialogSubmit)
+	host := state.hosts[len(state.hosts)-1]
+	if host.User != "" || !host.PromptUsername {
+		t.Fatalf("saved login = %q, prompt = %v", host.User, host.PromptUsername)
+	}
+	s := state.openHostSession(host)
+	if len(world.configs) != 1 {
+		t.Fatal("dialed before the answer")
+	}
+	answerSSHUsername(t, state, "first-temporary")
+	if len(world.configs) != 2 || world.configs[1].User != "first-temporary" {
+		t.Fatal("wrong first login")
+	}
+	first := state.passwordName(s)
+	if strings.Contains(first, "first-temporary") {
+		t.Fatal("the password key contains the temporary login")
+	}
+	world.conns[1].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseFailed })
+	state.Wake()
+	if s.reconnectPending {
+		t.Fatal("scheduled an unattended login")
+	}
+	state.reconnect(s)
+	if state.modal != modalSSHUsername || state.sshUsernamePrompt.editor.String() != "" || len(world.configs) != 2 {
+		t.Fatal("a reconnect reused the first login")
+	}
+	answerSSHUsername(t, state, "second-temporary")
+	if len(world.configs) != 3 || world.configs[2].User != "second-temporary" || state.passwordName(s) == first {
+		t.Fatal("reconnect did not separate the two accounts")
+	}
+	saved := state.snapshot()
+	if len(saved.Sessions) != 1 || saved.Sessions[0].User != "" {
+		t.Fatal("saved a temporary login for restore")
+	}
+	state.save()
+	reopened := newTestState(t, options)
+	reopened.Wake()
+	if len(reopened.sessions) != 1 || !reopened.sessions[0].restored || reopened.modal != modalNone || len(world.configs) != 3 {
+		t.Fatalf("restore did not wait: sessions=%d modal=%v dials=%d", len(reopened.sessions), reopened.modal, len(world.configs))
+	}
+	reopened.reconnect(&reopened.sessions[0])
+	answerSSHUsername(t, reopened, "third-temporary")
+	if len(world.configs) != 4 || world.configs[3].User != "third-temporary" {
+		t.Fatal("restored tab did not use the new login")
+	}
+}
+
+func TestHostPromptUsernameOverridesIdentity(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.credentials = []credential{{ID: "shared", Name: "Team", User: "ops"}}
+	host := addStreamHost(state, Host{Label: "Rotating", Address: "rotating.example.com", Port: 22, Protocol: protocolSSH, PromptUsername: true, Credential: "shared"})
+	if config, _, ok := state.hostCatalog.sshConfigFor(host, host, state.connectionEnv(nil)); ok || config.Host != "" {
+		t.Fatal("an unattended dial can fall back to a stored account")
+	}
+	state.openSessionLogHost(sessionlog.Record{Account: "former"}, host)
+	if state.sshUsernamePrompt.editor.String() != "" {
+		t.Fatal("offered an old account")
+	}
+	answerSSHUsername(t, state, "other")
+	if len(world.configs) != 1 || world.configs[0].User != "other" || state.passwordShared(&state.sessions[0]) {
+		t.Fatal("an unrelated account inherited the identity's password")
+	}
+	startDashboardForHosts(state, "rotating", host)
+	if state.sshUsernamePrompt.editor.String() != "" {
+		t.Fatal("dashboard borrowed the terminal's login")
+	}
+	answerSSHUsername(t, state, "ops")
+	source := state.dashboard.sources[host.CatalogID]
+	if len(world.configs) != 2 || world.configs[1].User != "ops" || !state.passwordShared(&source.session) {
+		t.Fatal("the matching account lost its shared identity")
+	}
+	state.connectDashboardSource(source)
+	state.Click(hitSSHUsernameCancel)
+	if len(world.configs) != 2 || !source.blocked {
+		t.Fatal("dashboard retried without a fresh answer")
+	}
+}
+
+func TestHostPromptUsernamePreservesFixedAccount(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.label.Insert("Operations")
+	state.editor.address.Insert("ops.example.com")
+	state.editor.user.Insert("ops")
+	state.editor.password.Insert("fixed-password")
+	state.Click(hitDialogSubmit)
+	id := state.hosts[len(state.hosts)-1].ID
+	state.openEditHostID(id)
+	state.Click(hitDialogPromptUsername)
+	state.Click(hitDialogSubmit)
+	state = newTestState(t, options)
+	host := state.hosts[len(state.hosts)-1]
+	s := state.openHostSession(host)
+	answerSSHUsername(t, state, "visitor")
+	if len(world.configs) != 1 || world.configs[0].User != "visitor" {
+		t.Fatal("the fixed login overrode the prompt")
+	}
+	if _, found, err := state.secrets.vault.Get(state.passwordName(s)); err != nil || found {
+		t.Fatal("the fixed password was assigned to the visitor")
+	}
+	state.openEditHostID(host.ID)
+	state.Click(hitDialogPromptUsername)
+	state.Click(hitDialogSubmit)
+	state = newTestState(t, options)
+	host = state.hosts[len(state.hosts)-1]
+	if host.User != "ops" || host.PromptUsername {
+		t.Fatal("turning off the prompt did not restore the previous login")
+	}
+	if value, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); err != nil || !found || value != "fixed-password" {
+		t.Fatal("the fixed password was lost")
+	}
+}
+
+func TestHostPromptUsernameForOwnedSFTP(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Files", Address: "files.example.com", Port: 22, Protocol: protocolSSH, PromptUsername: true})
+	w := state.ensureSFTPWorkspace()
+	tab := w.openRemoteTabFromHost(1, host, "", false)
+	if state.modal != modalSSHUsername || len(world.configs) != 0 {
+		t.Fatal("file tab dialed before asking")
+	}
+	state.Click(hitSSHUsernameCancel)
+	if !tab.canReconnectOwned() || len(world.configs) != 0 {
+		t.Fatal("cancelled file tab cannot retry")
+	}
+	tab.dialOwned(false)
+	answerSSHUsername(t, state, "files-user")
+	if len(world.configs) != 1 || world.configs[0].User != "files-user" {
+		t.Fatal("file tab used the wrong account")
+	}
+}
