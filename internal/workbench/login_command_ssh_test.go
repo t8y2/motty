@@ -341,8 +341,35 @@ func TestMultilineLoginCommandKeepsParentActionsDisabledAcrossRemoteShellSwitch(
 }
 
 func TestMultilineLoginCommandWaitsOnSSHHostKeyConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		cols                 int
+		waitOnly, configured bool
+	}{
+		{name: "single row", cols: 100},
+		{name: "wrapped", cols: 55},
+		{name: "wrapped between steps", cols: 55, waitOnly: true},
+		{name: "wrapped with configured prompt", cols: 55, configured: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testSSHHostKeyConfirmation(t, tc.cols, tc.waitOnly, tc.configured)
+		})
+	}
+}
+
+func testSSHHostKeyConfirmation(t *testing.T, cols int, waitOnly, configured bool) {
+	t.Helper()
 	state, shell, now := loginCommandTestSession(t, "ssh root@10.0.0.1\ncd /usr/local/")
 	session := &state.sessions[0]
+	size := state.viewport
+	size.Width += float32(cols-state.layout().cols) * state.cellWidth
+	state.Resize(size)
+	if configured {
+		session.term.login.prompt = compileLoginPrompt(".*[?#]$")
+		if session.term.login.prompt == nil {
+			t.Fatal("invalid test prompt")
+		}
+	}
 	token := session.term.folderToken
 
 	promptMark(shell, token, "A")
@@ -353,11 +380,23 @@ func TestMultilineLoginCommandWaitsOnSSHHostKeyConfirmation(t *testing.T) {
 		t.Fatalf("step 1 typed %q", got)
 	}
 
+	if waitOnly {
+		// The previous step is complete, but its successor still needs a prompt.
+		session.term.login.running = false
+	}
 	promptMark(shell, token, "C")
 	shell.say("ssh root@10.0.0.1\r\nThe authenticity of host '10.0.0.1 (10.0.0.1)' can't be established.\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
 	state.Wake()
 	*now += loginCommandQuiet
 	state.Wake()
+	if cols == 55 {
+		if row := session.term.screen.RowText(session.term.screen.Cursor().Y); row != "ingerprint])?" {
+			t.Fatalf("expected wrapped confirmation, got %q", row)
+		}
+	}
+	if !waitOnly && !session.term.login.running {
+		t.Fatal("host-key confirmation completed the SSH step")
+	}
 	if got := shell.typed(); got != "ssh root@10.0.0.1\r" {
 		t.Fatalf("host-key confirmation received input after quiet delay: %q", got)
 	}

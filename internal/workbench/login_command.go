@@ -392,6 +392,17 @@ func (login *loginCommand) waitsForPrompt(t *terminal) bool {
 	return login.prompt != nil && login.useQuietFallback(t)
 }
 
+// loginPromptLine joins soft wraps under the live cursor. The last screen
+// row alone can omit the question in an SSH host-key confirmation. Ignore
+// oversized lines and preserve RowText's space trimming for host patterns.
+func (t *terminal) loginPromptLine() string {
+	line, _, ok := t.screen.LiveLineText(4096)
+	if !ok {
+		return ""
+	}
+	return strings.TrimRight(line, " ")
+}
+
 // atPrompt reports whether the shell has settled on the host's login prompt:
 // output came, has been quiet long enough to be a whole prompt, and the cursor
 // line matches the pattern without being the echo of the line just typed.
@@ -399,7 +410,10 @@ func (login *loginCommand) atPrompt(t *terminal, now time.Duration) bool {
 	if !login.seen || login.quietWait(now, loginCommandQuiet) > 0 {
 		return false
 	}
-	row := t.screen.RowText(t.screen.Cursor().Y)
+	row := t.loginPromptLine()
+	if login.remoteShell && awaitsConfirmationPrompt(row) {
+		return false
+	}
 	return login.prompt.MatchString(row) && !login.isEchoOfActiveLine(strings.TrimSpace(row))
 }
 
@@ -725,7 +739,7 @@ func (login *loginCommand) snapshotBeforeSend(t *terminal) {
 	} else {
 		login.beforeLines = strings.Split(text, "\n")
 	}
-	login.beforePrompt = strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+	login.beforePrompt = strings.TrimSpace(t.loginPromptLine())
 }
 
 func (login *loginCommand) extractOutput(t *terminal, stripTrailingPrompt bool) string {
@@ -812,7 +826,7 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 		return !(t.promptStarted && !t.promptIdle()) && t.login.atPrompt(t, now)
 	}
 	if t.login.useQuietFallback(t) && !(t.promptStarted && !t.promptIdle()) && t.login.seen && t.login.quietWait(now, loginCommandQuiet) == 0 {
-		rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+		rowText := strings.TrimSpace(t.loginPromptLine())
 		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !awaitsConfirmationPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
 			return true
 		}
@@ -1079,7 +1093,7 @@ func (state *State) runLoginCommand(session *Session) {
 				}
 				// A password prompt nobody answers is not typed into while the
 				// next line waits for the host's prompt: the person can still answer it.
-				if !t.login.waitsForPrompt(t) && cmdhistory.PasswordPrompt(t.screen.RowText(t.screen.Cursor().Y)) && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() {
+				if !t.login.waitsForPrompt(t) && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() && cmdhistory.PasswordPrompt(t.loginPromptLine()) {
 					state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 					return
 				}
@@ -1145,7 +1159,7 @@ func (state *State) runLoginCommand(session *Session) {
 				if !t.login.seen || t.login.quietWait(now, loginCommandQuiet) > 0 {
 					return
 				}
-				rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+				rowText := strings.TrimSpace(t.loginPromptLine())
 				if cmdhistory.PasswordPrompt(rowText) {
 					if t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() {
 						state.abortLoginCommands(session, loginAbortAbnormalPrompt)
