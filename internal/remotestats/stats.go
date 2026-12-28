@@ -86,13 +86,13 @@ func linuxShellCommand(script string) string {
 // figures appear almost immediately. It reads only Linux procfs and sums the
 // non-loopback interfaces. The loop ends when its output is closed. Process
 // rows are bounded by what MaxGPUs cards at MaxGPUProcesses each can carry.
-// gpuQueryTimeoutSeconds bounds the NVIDIA status query and the ROCm fallback
-// in the sampler script; gpuProcessTimeoutSeconds bounds NVIDIA's compute
-// process query. After either deadline timeout waits gpuKillGraceSeconds for
-// the probe to exit before sending KILL, so a tool that ignores TERM cannot
-// hold the sample loop. The script is generated from these constants because
-// the worker's stall budget is worked out from the same numbers: a sample
-// waiting out a probe timeout is slow, not stuck.
+// gpuQueryTimeoutSeconds bounds the NVIDIA, Iluvatar and ROCm status queries
+// in the sampler script; gpuProcessTimeoutSeconds bounds the compute-process
+// queries of NVIDIA and Iluvatar. After either deadline timeout waits
+// gpuKillGraceSeconds for the probe to exit before sending KILL, so a tool
+// that ignores TERM cannot hold the sample loop. The script is generated from
+// these constants because the worker's stall budget is worked out from the
+// same numbers: a sample waiting out a probe timeout is slow, not stuck.
 const (
 	gpuQueryTimeoutSeconds   = 3
 	gpuProcessTimeoutSeconds = 2
@@ -100,6 +100,8 @@ const (
 )
 
 var command = strings.NewReplacer(
+	"@MAX_GPUS@", strconv.Itoa(MaxGPUs),
+	"@MAX_GPU_PROCESSES@", strconv.Itoa(MaxGPUProcesses),
 	"@GPU_QUERY_TIMEOUT@", strconv.Itoa(gpuQueryTimeoutSeconds),
 	"@GPU_PROCESS_TIMEOUT@", strconv.Itoa(gpuProcessTimeoutSeconds),
 	"@GPU_KILL_GRACE@", strconv.Itoa(gpuKillGraceSeconds),
@@ -224,6 +226,68 @@ gpu_probe() {
 			done
 			printf 'gop-gpu-sysfs %s %s %s %s %s\n' "$c" "$b" "$u" "$m" "$t"
 		done
+	fi
+	# Iluvatar reports through ixsmi, whose query has no UUID, power limit or
+	# fan fields; power is gpu.power.draw on current releases and power.draw on
+	# older ones. Its plain table lists each process with the GPU index, which
+	# is the only identity the process has. A non-interactive SSH PATH usually
+	# lacks /usr/local/corex/bin, so the install directories are searched too.
+	ixsmi=$(command -v ixsmi 2>/dev/null)
+	if [ -z "$ixsmi" ]; then
+		for ix in /usr/local/corex/bin/ixsmi /usr/local/corex-*/bin/ixsmi /opt/corex/bin/ixsmi; do
+			if [ -x "$ix" ]; then ixsmi=$ix; break; fi
+		done
+	fi
+	if [ -n "$ixsmi" ]; then
+		ixroot=${ixsmi%/bin/ixsmi}
+		ixlib=${LD_LIBRARY_PATH:-}
+		if [ -d "$ixroot/lib" ] || [ -d "$ixroot/lib64" ]; then
+			ixlib=$ixroot/lib:$ixroot/lib64${ixlib:+:$ixlib}
+		fi
+		iluvatar=$(LD_LIBRARY_PATH=$ixlib $gpu_timeout "$ixsmi" --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,gpu.power.draw --format=csv,noheader,nounits 2>/dev/null)
+		case $iluvatar in [0-9]*) ;; *)
+			iluvatar=$(LD_LIBRARY_PATH=$ixlib $gpu_timeout "$ixsmi" --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null)
+		;; esac
+		case $iluvatar in
+		[0-9]*)
+			printf '%s\n' "$iluvatar" | head -n @MAX_GPUS@ | while IFS= read -r row; do
+				printf 'gop-gpu-iluvatar %s\n' "$row"
+			done
+			iproc=$(LD_LIBRARY_PATH=$ixlib $gpu_proc_timeout "$ixsmi" 2>/dev/null)
+			iproc_status=$?
+			if [ "$iproc_status" -eq 0 ] && [ -n "$iproc" ]; then
+				# Only a complete table can distinguish an idle card from a failed probe.
+				printf '%s\n' "$iproc" | IX_CARDS="$iluvatar" awk '
+				BEGIN {
+					n=split(ENVIRON["IX_CARDS"], cards, "\n")
+					for (i=1; i<=n && i<=@MAX_GPUS@; i++) {
+						split(cards[i], fields, ",")
+						seen[fields[1]]=0
+					}
+				}
+				/^\|[[:space:]]*Processes:/ { proc=1; next }
+				proc && $2=="GPU" && $3=="PID" && $4=="Process" && $5=="name" && $6=="Usage(MiB)" { columns=1; next }
+				columns && /^\|=+\|[[:space:]]*$/ { ready=1; next }
+				ready && /^\+-+\+[[:space:]]*$/ {
+					for (i=1; i<=count; i++) print rows[i]
+					print "gop-gpu-iluvatar-proc-ok"
+					exit
+				}
+				ready && /^\|[[:space:]]*No running processes found[[:space:]]*\|[[:space:]]*$/ { next }
+				ready {
+					if ($0 !~ /^\|.*\|[[:space:]]*$/) exit
+					sub(/^\|/, "")
+					sub(/\|[[:space:]]*$/, "")
+					sub(/\[Not Supported\][[:space:]]*$/, "N/A")
+					if (NF<4 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $2==0) exit
+					if ($NF !~ /^([0-9]+|N\/A|\[N\/A\]|-)$/) exit
+					if (!($1 in seen) || ++seen[$1] > @MAX_GPU_PROCESSES@) next
+					name=$3
+					for (i=4; i<NF; i++) name=name " " $i
+					rows[++count]="gop-gpu-iluvatar-proc " $1 " " $2 " " name " " $NF
+				}'
+			fi
+		;; esac
 	fi
 }
 # gpu-probe-end

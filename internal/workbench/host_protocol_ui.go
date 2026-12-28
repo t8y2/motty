@@ -65,6 +65,7 @@ var (
 	hitDialogSetEnv               = tree.ID(hostProtocolUiHits, "dialog-set-env")
 	hitDialogGlobalLogin          = tree.ID(hostProtocolUiHits, "dialog-global-login")
 	hitDialogLoginCommand         = tree.ID(hostProtocolUiHits, "dialog-login-command")
+	hitDialogLoginSnippet         = tree.ID(hostProtocolUiHits, "dialog-login-snippet")
 	hitDialogLoginCommandPolicy   = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
 	hitDialogNotes                = tree.ID(hostProtocolUiHits, "dialog-notes")
 	hitDialogAdvanced             = tree.ID(hostProtocolUiHits, "dialog-advanced")
@@ -1134,7 +1135,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 		height += state.editor.form.algoPicker.height()
 	}
 	if !state.editor.bootTerminal() {
-		height += loginCommandAreaHeight // SetEnv above the keyboard choices
+		height += loginCommandAreaHeight + hostFormRowHeight // SetEnv above the keyboard choices, and the login snippet
 		if state.showGlobalLoginChoice() {
 			height += dialogCheckHeight + 12
 		}
@@ -1347,6 +1348,9 @@ func (state *State) declareHostAlgoRows() {
 			b.custom = ui.Slot().Height(rowHeight)
 			state.declareHostTextField(b.custom, &form.fieldAlgoCustom, hitDialogAlgorithms, &editor.algorithms, m.AlgoCustomField, m.AlgoCustomPlaceholder, false, rowHeight)
 			state.declareHostAlgorithmPicker()
+		}
+		if !editor.bootTerminal() {
+			state.declareHostLoginSnippet(rowHeight)
 		}
 		if state.showGlobalLoginChoice() {
 			state.declareDialogCheck(hitDialogGlobalLogin, m.UseGlobalLogin, !editor.skipGlobalLogin, 4, 8)

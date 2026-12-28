@@ -260,32 +260,33 @@ type savedState struct {
 	// PanelDocks is the edge each side panel is docked to (ADR 0036). Its
 	// presence, even empty, marks a file written by a build whose panels have
 	// edges of their own; a file without it is migrated once (migratePanelDocks).
-	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
-	ModuleWindows         *savedModuleWindows `json:"module_windows,omitempty"`
-	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
-	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
-	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"` // legacy: ignored
-	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
-	SFTPWorkspace         *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
-	FilePreviewMB         int                 `json:"file_preview_mb,omitempty"`
-	SFTPColumns           string              `json:"sftp_columns,omitempty"`
-	SFTPDownloadDirectory string              `json:"sftp_download_directory,omitempty"`
-	TerminalReceiveQuiet  bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
-	SZOverwrite           bool                `json:"sz_overwrite,omitempty"`
-	SFTPDropRZOff         bool                `json:"sftp_drop_rz_off,omitempty"`
-	SFTPTransferFilter    int                 `json:"sftp_transfer_filter,omitempty"`
-	DefaultEditor         string              `json:"default_editor,omitempty"` // this computer's editor for remote folders
-	CustomEditorPath      string              `json:"custom_editor_path,omitempty"`
-	Toolbars              *savedToolbars      `json:"toolbars,omitempty"`
-	UpdateCheck           string              `json:"update_check,omitempty"`
-	UpdateAutoDownload    bool                `json:"update_auto_download,omitempty"`
-	UpdateSource          string              `json:"update_source,omitempty"`
-	CloseAction           string              `json:"close_action,omitempty"`
-	KeepWindowsOnExit     string              `json:"keep_windows_on_exit,omitempty"`
-	RelaunchAction        string              `json:"relaunch_action,omitempty"`
-	TrayHintShown         bool                `json:"tray_hint_shown,omitempty"`
-	TrayIconOff           bool                `json:"tray_icon_off,omitempty"`
-	JMSHandlerPrevious    string              `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
+	PanelDocks              *savedPanelDocks    `json:"panel_docks,omitempty"`
+	ModuleWindows           *savedModuleWindows `json:"module_windows,omitempty"`
+	SFTPPanelWidth          float32             `json:"sftp_panel_width,omitempty"`
+	SFTPDefaultSort         int                 `json:"sftp_default_sort,omitempty"`
+	SFTPWindowOrder         string              `json:"sftp_window_order,omitempty"` // legacy: ignored
+	SFTPOpenMode            string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
+	SFTPWorkspace           *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
+	FilePreviewMB           int                 `json:"file_preview_mb,omitempty"`
+	SFTPColumns             string              `json:"sftp_columns,omitempty"`
+	SFTPDownloadDirectory   string              `json:"sftp_download_directory,omitempty"`
+	TerminalReceiveQuiet    bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
+	SZOverwrite             bool                `json:"sz_overwrite,omitempty"`
+	SFTPDropRZOff           bool                `json:"sftp_drop_rz_off,omitempty"`
+	SFTPTransferFilter      int                 `json:"sftp_transfer_filter,omitempty"`
+	DefaultEditor           string              `json:"default_editor,omitempty"`             // Motty, system, VS Code, Zed or a custom executable
+	DefaultEditorOpensFiles bool                `json:"default_editor_opens_files,omitempty"` // set once Default editor also chooses remote file opens
+	CustomEditorPath        string              `json:"custom_editor_path,omitempty"`
+	Toolbars                *savedToolbars      `json:"toolbars,omitempty"`
+	UpdateCheck             string              `json:"update_check,omitempty"`
+	UpdateAutoDownload      bool                `json:"update_auto_download,omitempty"`
+	UpdateSource            string              `json:"update_source,omitempty"`
+	CloseAction             string              `json:"close_action,omitempty"`
+	KeepWindowsOnExit       string              `json:"keep_windows_on_exit,omitempty"`
+	RelaunchAction          string              `json:"relaunch_action,omitempty"`
+	TrayHintShown           bool                `json:"tray_hint_shown,omitempty"`
+	TrayIconOff             bool                `json:"tray_icon_off,omitempty"`
+	JMSHandlerPrevious      string              `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
 	// The association jms:// had before a claim the system has not finished, and
 	// the handler it named; see State.jmsHandlerPendingPrevious.
 	JMSHandlerPending        string              `json:"jms_handler_pending,omitempty"`
@@ -405,12 +406,14 @@ type savedState struct {
 	// beside the terminals instead of under them, the snippet groups it filters
 	// out (keyed by lowercased name; "" means ungrouped), and the order of its
 	// chips. A fresh state shows every group in list order.
+	ComposerShown bool `json:"composer_shown,omitempty"`
 	CommandsShown bool `json:"commands_shown,omitempty"`
 	// CommandsSide is the sidebar dock; false is the bottom strip, which is
 	// also what settings written before the sidebar mean.
-	CommandsSide         bool     `json:"commands_side,omitempty"`
-	CommandsSidebarLeft  bool     `json:"commands_sidebar_left,omitempty"`
-	CommandsHiddenGroups []string `json:"commands_hidden_groups,omitempty"`
+	CommandsSide         bool              `json:"commands_side,omitempty"`
+	CommandsSidebarLeft  bool              `json:"commands_sidebar_left,omitempty"`
+	CommandsHostGroups   map[string]string `json:"commands_host_groups,omitempty"`
+	CommandsHiddenGroups []string          `json:"commands_hidden_groups,omitempty"`
 	// CommandsCollapsedGroups are the groups folded to their heading in the bar.
 	CommandsCollapsedGroups []string `json:"commands_collapsed_groups,omitempty"`
 	CommandsSort            string   `json:"commands_sort,omitempty"`
@@ -1038,7 +1041,8 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		SFTPDropRZOff:              state.sftpDropRZOff,
 		SFTPDownloadByHostDate:     state.sftpDownloadByHostDate,
 		SFTPTransferFilter:         state.transfers.filter,
-		DefaultEditor:              string(state.defaultEditor),
+		DefaultEditor:              persistDefaultEditor(state.defaultEditor),
+		DefaultEditorOpensFiles:    state.defaultEditorOpensFiles,
 		CustomEditorPath:           state.customEditorPath,
 		Toolbars:                   state.toolbars.sharedSnapshot(state.terminalToolbarPosition, state.terminalToolbarSize),
 		UpdateCheck:                updateCheckString(state.updateAtStart),
@@ -1106,10 +1110,19 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 			Name: group, Color: state.snippets.groupColor(group), Explicit: &explicit,
 		})
 	}
+	saved.ComposerShown = state.commands.composer.open
 	saved.CommandsShown = state.commands.shown
 	saved.CommandsSide = state.commands.placement == commandsPlacementSide
 	saved.CommandsSidebarLeft = state.commands.sidebarLeft
 	saved.CommandsSort = state.commands.sort.String()
+	for id, group := range state.commands.hostGroups {
+		if _, ok := state.hostByCatalogID(id); ok {
+			if saved.CommandsHostGroups == nil {
+				saved.CommandsHostGroups = make(map[string]string)
+			}
+			saved.CommandsHostGroups[id] = group
+		}
+	}
 	saved.CommandsWidth = state.commands.width
 	saved.CommandsRows = state.commands.rows
 	for key, hidden := range state.commands.hiddenGroups {
@@ -1667,9 +1680,10 @@ func (state *State) restoreLocal(saved savedState) {
 		state.localProxyPort = uint16(saved.LocalProxyPort)
 		state.localProxyPortSet = true
 	}
-	// The saved editor is read as it is: a value this build does not know stays
-	// unknown rather than becoming another editor.
-	state.defaultEditor = ExternalEditor(strings.TrimSpace(saved.DefaultEditor))
+	// A value this build does not know stays unknown rather than becoming
+	// another editor. An empty value from before Motty was a choice becomes
+	// Motty so upgrading does not start opening remote files externally.
+	state.restoreDefaultEditor(saved)
 	state.sshAgent = agentChoiceFromSaved(saved.SSHAgent, saved.SSHAgentPath)
 	state.networkProxy = networkProxyModeFromString(saved.NetworkProxy)
 	state.sshBrowser = sshbrowser.ParseFamily(saved.SSHBrowser)

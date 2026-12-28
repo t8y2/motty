@@ -3,11 +3,13 @@ package workbench
 import (
 	"cmp"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 )
@@ -252,6 +254,8 @@ func (state *State) declareTransferConflict(view *sftpView) {
 	name, details := entry.title, entry.snapshot.UploadConflict
 	if entry.snapshot.Operation == sftpclient.OperationDownload && !entry.snapshot.Recursive {
 		name = filepath.Base(entry.snapshot.Destination)
+	} else if details != nil && details.MergeDirectory {
+		name = view.displayFilename(path.Base(details.RemotePath))
 	} else if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
 	} else if entry.snapshot.Archive != nil && entry.snapshot.ConflictPath != "" {
@@ -271,18 +275,49 @@ func (state *State) declareTransferConflict(view *sftpView) {
 		title = m.DestinationChanged
 		description = fmt.Sprintf(m.ReplaceChangedFmt, name)
 	default:
-		if others > 0 {
-			description = fmt.Sprintf(m.ConflictBatchPromptFmt, name, others)
+		if details != nil && details.MergeDirectory {
+			title, action = m.FolderConflictTitle, m.MergeAndReplace
+			promptFmt := m.FolderMergeFmt
+			if entry.snapshot.Archive != nil {
+				promptFmt = m.BundleMergeFmt
+			}
+			description = fmt.Sprintf(promptFmt, name)
 		}
+		if others > 0 {
+			description = fmt.Sprintf(m.ConflictBatchPromptFmt, description, others)
+		}
+	}
+	actions := []components.ButtonAction{
+		{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+	}
+	if others > 0 {
+		actions = append(actions,
+			components.ButtonAction{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonDefault},
+		)
+	}
+	actions = append(actions, components.ButtonAction{ID: hitTransferConflictReplace, Label: action, Variant: components.ButtonDanger})
+	if canKeepBoth(entry) {
+		actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonPrimary})
+	}
+
+	// Keep the entire conflict choice visible even when the translated
+	// batch actions need more room than the description.
+	theme := ui.PageTheme()
+	metrics := theme.Metrics
+	width := 2*(metrics.PadSurface+metrics.GapItem) + float32(len(actions)-1)*metrics.GapItem
+	button := components.BeginButton(ui.Canvas(), *theme, gfx.ID{}, gfx.Rect{}).Small()
+	for _, item := range actions {
+		width += max(style.DialogButtonMinWidth, button.SizeToFit(item.Label).BoundsWidth())
 	}
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title:       title,
 		Description: description,
-		Width:       560, Layer: dialogLayer + 2, Scope: dialogScope,
-		Header:  components.AlertDialogHeader(ui.PageTheme().Metrics),
+		Width:       max(560, width), Layer: dialogLayer + 2, Scope: dialogScope,
+		Header:  components.AlertDialogHeader(metrics),
 		CloseID: hitTransferConflictCancel, InitialFocusID: hitTransferConflictCancel, NoClose: true,
 	})
-	if details != nil {
+	if details != nil && !details.MergeDirectory {
 		dialog.Body(func() {
 			files := state.messages.SFTPWindow
 			rows := [...][3]string{
@@ -305,19 +340,6 @@ func (state *State) declareTransferConflict(view *sftpView) {
 		})
 	}
 	dialog.Footer(func() {
-		actions := []components.ButtonAction{
-			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-		}
-		if others > 0 {
-			actions = append(actions,
-				components.ButtonAction{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonDefault},
-			)
-		}
-		actions = append(actions, components.ButtonAction{ID: hitTransferConflictReplace, Label: action, Variant: components.ButtonDanger})
-		if canKeepBoth(entry) {
-			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonPrimary})
-		}
 		state.dialogActionFooterSmall(actions...)
 	})
 }

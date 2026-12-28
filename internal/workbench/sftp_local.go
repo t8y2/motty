@@ -626,7 +626,7 @@ func (state *State) doubleClickLocalFile(view *sftpView, entry sftpclient.Entry)
 // application must not download a copy or start remote edit synchronization.
 func (state *State) openLocalExternal(view *sftpView) {
 	state.openLocalWith(view, func(path string) error {
-		return state.openWithConfiguredEditor(path, view.detached)
+		return state.openWithEditor(state.configuredFileEditor(), path, view.detached)
 	})
 }
 

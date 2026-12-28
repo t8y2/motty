@@ -15,7 +15,8 @@ const (
 type pasteOptions struct {
 	// submitLast says whether the last line is submitted too; a paste always
 	// submits it, a snippet leaves that to its Run setting.
-	isolated      bool // a host-bound command may never be broadcast
+	isolated      bool   // bound snippets and drafts never broadcast
+	draft         string // original draft, cleared only after the last accepted line
 	submitLast    bool
 	waitForPrompt bool
 	gap           time.Duration // only used for timed pastes
@@ -113,6 +114,9 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	}
 	q.next++
 	if q.next >= len(q.lines) {
+		if q.draft != "" && t.commandDraft != nil && !t.commandDraft.GetEditor().CompositionActive() && t.commandDraft.Text() == q.draft {
+			t.commandDraft.Wipe()
+		}
 		state.cancelPasteQueue(t)
 	} else if q.waitForPrompt {
 		q.inputSeq = t.execInputSeq

@@ -12,7 +12,7 @@ import (
 // users rely on it, and reaches the foreground program on macOS, where Paste is
 // Command+V.
 func TestCtrlVPastePlatformDefault(t *testing.T) {
-	want := runtime.GOOS == "windows" || runtime.GOOS == "linux"
+	want := runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "js" && keymap.Primary == gfx.ModifierControl
 	if got := defaultPlatformPastesOnCtrlV(); got != want {
 		t.Fatalf("default Ctrl+V paste on %s = %v, want %v", runtime.GOOS, got, want)
 	}

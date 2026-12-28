@@ -250,8 +250,14 @@ type ToolsMessages struct {
 	// CommandsBarShow is the label of the picker's quiet checkbox for that strip;
 	// CommandsBarHidden is that checkbox's tooltip while unticked. Neither names
 	// the strip: the UI uses the language's own word for saved commands.
-	CommandsBarHidden string
-	CommandsBarShow   string
+	CommandsBarHidden  string
+	CommandsBarShow    string
+	CommandInput       string
+	ShowCommandInput   string
+	ResizeCommandInput string
+	EditAndRun         string
+	LoadDraft          string
+	CommandInputHint   string
 	// CommandsPlacement labels the picker's dock control, and
 	// CommandsPlaceBottom / CommandsPlaceSide name its two docks: the strip
 	// under the terminal or the sidebar beside it.
@@ -272,9 +278,14 @@ type ToolsMessages struct {
 	CommandsHideAll string
 	// CommandsNoGroups is the disabled placeholder when no snippet has a group yet.
 	CommandsNoGroups string
-	// The bar's order: the tooltip of its order button, and the three orders that
+	// The bar's order: the tooltip of its order button, and the orders that
 	// button offers.
 	CommandsSortRow     string
+	SaveAsSnippet       string
+	SnippetSaved        string
+	CommandsHostGroup   string
+	CommandsGlobal      string
+	CommandsSortCustom  string
 	CommandsSortCreated string
 	CommandsSortName    string
 	CommandsSortGroup   string
@@ -785,6 +796,8 @@ type ToolsMessages struct {
 	FilesFollowSetupCopied          string
 	FilesEditor                     string
 	FilesEditorDescription          string
+	FilesEditorReselect             string
+	FilesEditorMotty                string
 	FilesEditorNone                 string
 	FilesEditorVSCode               string
 	FilesEditorZed                  string
@@ -1687,6 +1700,13 @@ type ToolsMessages struct {
 	SetEnvField                       string
 	SetEnvPlaceholder                 string
 	ErrSetEnv                         string
+	LoginSnippetField                 string
+	LoginSnippetUnavailable           string
+	LoginSnippetPlaceholder           string
+	LoginSnippetMissing               string
+	LoginSnippetBound                 string
+	LoginSnippetTooLargeFmt           string
+	LoginSnippetNotLoaded             string
 	LoginCommandField                 string
 	LoginCommandPlaceholder           string
 	ErrLoginCommand                   string

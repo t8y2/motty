@@ -425,15 +425,18 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_default_sort", t.FilesDefaultSort, sorts[s.sftpDefaultSort].label, sorts[sort].label, sorts)
 	add("sftp_local_double_click", t.FilesLocalDoubleClick, s.localDoubleClickLabel(s.sftpLocalDoubleClick), s.localDoubleClickLabel(p.SFTPLocalDoubleClick), aiChoiceLabels(settingsLocalDoubleClickChoices[:], s.localDoubleClickLabel))
 	add("file_preview_mb", t.FilesPreviewLimit, s.filePreviewMB, normalizeFilePreviewMB(p.FilePreviewMB))
-	section = m.SettingsSecEditor
-	editorChoices := []aiPreferenceChoice{{"none", s.editorChoiceName(editorNone)}}
-	for _, editor := range editors {
-		editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})
+	if !browserPlatform() {
+		section = m.SettingsSecEditor
+		editorChoices := []aiPreferenceChoice{{string(editorMotty), s.editorChoiceName(editorMotty)}, {"none", s.editorChoiceName(editorNone)}}
+		for _, editor := range editors {
+			editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})
+		}
+		if customEditorChoice() || s.defaultEditor == editorCustom {
+			editorChoices = append(editorChoices, aiPreferenceChoice{string(editorCustom), s.editorChoiceName(editorCustom)})
+		}
+		storedEditor, _ := migrateDefaultEditor(*p)
+		add("default_editor", t.FilesEditor, s.editorChoiceName(s.defaultEditor), s.editorChoiceName(storedEditor), editorChoices)
 	}
-	if customEditorChoice() || s.defaultEditor == editorCustom {
-		editorChoices = append(editorChoices, aiPreferenceChoice{string(editorCustom), s.editorChoiceName(editorCustom)})
-	}
-	add("default_editor", t.FilesEditor, s.editorChoiceName(s.defaultEditor), s.editorChoiceName(ExternalEditor(p.DefaultEditor)), editorChoices)
 	section = m.SettingsSecTransfer
 	addBool("sftp_transfer_auto_open", t.FilesTransferAutoOpen, &s.sftpTransferAutoOpenOff, !p.SFTPTransferAutoOpenOff, true)
 	addBool("sftp_clear_uploads", t.FilesClearCompleted, &s.sftpClearCompleted, p.SFTPClearCompleted, false)

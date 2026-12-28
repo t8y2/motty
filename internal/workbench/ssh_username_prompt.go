@@ -262,7 +262,15 @@ func (state *State) submitSSHUsername() {
 		session.host = host
 		state.dialDashboardSource(source)
 		state.pumpDashboard()
-	} else if tab := state.ownedSFTPTab(session.ID); tab != nil {
+	} else {
+		state.startSSHLogin(session, host)
+	}
+	state.showNextPrompt()
+}
+
+// startSSHLogin starts a terminal or standalone file tab with a resolved account.
+func (state *State) startSSHLogin(session *Session, host Host) {
+	if tab := state.ownedSFTPTab(session.ID); tab != nil {
 		session.host, session.Address = host, state.sessionAddress(host)
 		tab.view.transferAddress = session.Address
 		tab.view.transferHost = transferHostFor(session)
@@ -271,7 +279,6 @@ func (state *State) submitSSHUsername() {
 		state.startResolvedConnection(session, host)
 		state.status = state.messages.StatusOpened + session.Title
 	}
-	state.showNextPrompt()
 }
 
 func (state *State) sshUsernameKey(event gfx.KeyEvent) (gfx.EventResult, bool) {

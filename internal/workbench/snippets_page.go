@@ -34,6 +34,8 @@ const (
 // selection, and the inline editor after the snippet list or language changes.
 func (state *State) refreshSnippets() {
 	form := &state.snippets
+	state.commands.drag.state.Cancel()
+
 	for index := range form.list {
 		entry := &form.list[index]
 		if entry.recordID == "" {
@@ -46,11 +48,41 @@ func (state *State) refreshSnippets() {
 		}
 		entry.cells = [4]string{entry.Name, entry.Group, shortcut, strings.ReplaceAll(command, "\n", " ↵ ")}
 	}
+	form.refreshCreationOrder()
 	form.selected = max(0, min(form.selected, len(form.list)-1))
 	form.refreshSnippetGroups()
+	state.reconcileCommandHostGroups()
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(false)
+}
+
+// Invert the record positions once per catalog change, never in paint.
+// New IDs go at the end. Compact the ranks when entries were removed.
+func (form *snippetsUI) refreshCreationOrder() {
+	if form.created == nil {
+		form.created = make(map[string]int, len(form.list))
+	}
+	form.byCreation = slices.Grow(form.byCreation[:0], max(len(form.list), len(form.created)))[:len(form.created)]
+	for i := range form.byCreation {
+		form.byCreation[i] = -1
+	}
+	for index := range form.list {
+		id := form.list[index].recordID
+		if pos, ok := form.created[id]; ok {
+			form.byCreation[pos] = index
+		} else {
+			form.created[id] = len(form.byCreation)
+			form.byCreation = append(form.byCreation, index)
+		}
+	}
+	if len(form.byCreation) > len(form.list) {
+		form.byCreation = slices.DeleteFunc(form.byCreation, func(i int) bool { return i < 0 })
+		clear(form.created)
+		for i, index := range form.byCreation {
+			form.created[form.list[index].recordID] = i
+		}
+	}
 }
 
 func (state *State) snippetIndexByRecordID(id string) int {
@@ -318,7 +350,46 @@ func (state *State) snippetTreeCanDrop(from, to int, where ui.TreeDrop) bool {
 	return state.canDropSnippetEntries(rows[from], rows[to], where)
 }
 
-// 两个目录树共用移动规则，输入与滚动由 Viva 处理。
+// A drop between siblings only changes their order. Dropping inside a
+// folder still uses the tree's existing reparenting and validation.
+func reorderSnippetSiblings(src, dst snippetTreeEntry, where ui.TreeDrop) bool {
+	return src.folder && dst.folder && (where == ui.TreeDropBefore || where == ui.TreeDropAfter) &&
+		!sameSnippetGroup(src.group, dst.group) && sameSnippetGroup(snippetGroupParent(src.group), snippetGroupParent(dst.group))
+}
+
+// The tree is in pre-order. Move the entire subtree, including any hidden
+// descendants, without rewriting paths, colors, filters or expansion state.
+func (state *State) reorderSnippetGroup(from, target string, after bool) {
+	form := &state.snippets
+	bounds := func(path string) (int, int) {
+		start := slices.IndexFunc(form.groups, func(g string) bool { return sameSnippetGroup(g, path) })
+		end := start
+		for end >= 0 && end < len(form.groups) && snippetGroupWithin(form.groups[end], path) {
+			end++
+		}
+		return start, end
+	}
+	start, end := bounds(from)
+	to, last := bounds(target)
+	if after {
+		to = last
+	}
+	if start < 0 || to < 0 || to >= start && to <= end {
+		return
+	}
+	block := slices.Clone(form.groups[start:end])
+	form.groups = slices.Delete(form.groups, start, end)
+	if to > end {
+		to -= end - start
+	}
+	form.groups = slices.Insert(form.groups, to, block...)
+	state.refreshSnippets()
+	if err := state.saveWithResult(); err != nil {
+		state.reportSnippetSaveFailure(err)
+	}
+}
+
+// The two trees and the command drawer share the same catalog operations.
 func (state *State) canDropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) bool {
 	if !src.folder {
 		switch where {
@@ -331,6 +402,9 @@ func (state *State) canDropSnippetEntries(src, dst snippetTreeEntry, where ui.Tr
 			return true
 		}
 		return false
+	}
+	if reorderSnippetSiblings(src, dst, where) {
+		return true
 	}
 	// Dragging a folder.
 	if !dst.folder {
@@ -398,6 +472,10 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 
 func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) {
 	form := &state.snippets
+	if reorderSnippetSiblings(src, dst, where) {
+		state.reorderSnippetGroup(src.group, dst.group, where == ui.TreeDropAfter)
+		return
+	}
 	if src.folder {
 		if !dst.folder {
 			return

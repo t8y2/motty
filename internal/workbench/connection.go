@@ -513,6 +513,10 @@ type Options struct {
 	// SetClipboardText replaces the system clipboard after the configured OSC
 	// 52 policy permits it. Nil uses app.SetClipboardText.
 	SetClipboardText func(string) error
+	// Async text access is used for user gestures on platforms that cannot
+	// access the clipboard synchronously. A start error skips the callback.
+	SetClipboardTextAsync func(string, func(error)) error
+	ClipboardTextAsync    func(func(string, error)) error
 	// SetSensitiveClipboardText writes a secret to the system clipboard with
 	// platform privacy hints (excluding clipboard history and cloud sync where
 	// supported) and returns a callback that clears the clipboard only when its
@@ -721,6 +725,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetClipboardText == nil {
 		options.SetClipboardText = app.SetClipboardText
+		if !app.Supports(app.CapabilityClipboardText) && options.SetClipboardTextAsync == nil {
+			options.SetClipboardTextAsync = app.SetClipboardTextAsync
+		}
 	}
 	if options.SetSensitiveClipboardText == nil {
 		options.SetSensitiveClipboardText = app.SetSensitiveClipboardText
@@ -739,6 +746,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+		if !app.Supports(app.CapabilityClipboardText) && options.ClipboardTextAsync == nil {
+			options.ClipboardTextAsync = app.ClipboardTextAsync
+		}
 		if options.ClipboardSequence == nil {
 			options.ClipboardSequence = app.ClipboardSequence
 		}
@@ -830,6 +840,7 @@ const (
 	modalSnippetDelete
 	modalSnippetGroups
 	modalSnippetMoveGroup
+	modalQuickSave
 	modalSnippetGroupRename
 	modalSnippetGroupDelete
 	modalSnippetVariables
@@ -1817,6 +1828,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	}
 	// The shell is gone: an injection can never finish, and a command the
 	// assistant started can never report.
+	terminal.injection.abandonUpload()
 	terminal.injection = terminalInjection{}
 	terminal.finishExec(endShell)
 	releaseShell(terminal.shell)
@@ -2099,6 +2111,10 @@ func bannerLines(banner string) []string {
 // as the target's. Prompt is the published question; exchange is the
 // authentication exchange that question belongs to.
 func (state *State) adoptAuthPrompt(session *Session, status sshconn.Status) {
+	switch status.Phase {
+	case sshconn.PhaseConnected, sshconn.PhaseClosed, sshconn.PhaseFailed:
+		session.redialPassword = sshRedialPassword{}
+	}
 	if status.Endpoint.Host != "" && (status.Endpoint != session.endpoint || status.EndpointRole != session.role) {
 		session.factorAccepted = false
 		session.seenExchange = 0
@@ -2248,6 +2264,14 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSnippetGroups {
 		state.snippetGroups = snippetGroupsUI{}
+	}
+	if state.modal == modalQuickSave {
+		if state.snippets.quickSaveDialog.fromDraft && state.activeSessionID == state.modalSession && state.commands.composer.open {
+			state.pendingFocus = hitComposeInput.At(int(state.modalSession))
+		} else {
+			state.returnKeyboardToTerminal()
+		}
+		state.snippets.quickSaveDialog = quickSaveDialog{}
 	}
 	if state.modal == modalSnippetMoveGroup {
 		state.snippets.moveModal = snippetMoveGroupModal{}

@@ -193,7 +193,7 @@ func (client *Client) login(ctx context.Context) error {
 			return err
 		}
 	}
-	if greet, banner, err := client.replyLocked(); err != nil {
+	if greet, banner, err := client.replyLocked(""); err != nil {
 		return err
 	} else if greet/100 != 2 {
 		return fmt.Errorf("ftp: %s", banner)
@@ -376,7 +376,8 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 	if _, err := client.conn.Write([]byte(line + "\r\n")); err != nil {
 		return 0, "", err
 	}
-	code, text, err := client.replyLocked()
+	verb, _, _ := strings.Cut(line, " ")
+	code, text, err := client.replyLocked(verb)
 	if client.closed.Load() {
 		return code, text, err
 	}
@@ -387,7 +388,7 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 }
 
 // replyLocked reads one reply, which a server may spread over several lines.
-func (client *Client) replyLocked() (int, string, error) {
+func (client *Client) replyLocked(verb string) (int, string, error) {
 	if err := client.ctx.Err(); err != nil {
 		return 0, "", err
 	}
@@ -420,6 +421,12 @@ func (client *Client) replyLocked() (int, string, error) {
 			return code, strings.Join(lines, "\n"), errors.New("ftp: reply too long")
 		}
 		if strings.HasPrefix(line, fmt.Sprintf("%d ", code)) {
+			// RFC 3659 requires single-line SIZE and MDTM results. Drain the
+			// entire reply before rejecting it to keep the next command aligned.
+			if code == 213 && (verb == "SIZE" || verb == "MDTM") {
+				return code, "", fmt.Errorf("ftp: unexpected multiline %s reply", verb)
+			}
+
 			return code, strings.Join(lines, "\n"), nil
 		}
 		lines = append(lines, strings.TrimSpace(strings.TrimPrefix(line, fmt.Sprintf("%d-", code))))
@@ -705,6 +712,15 @@ func (client *Client) Stat(name string) (Entry, error) {
 	return Entry{}, sizeErr
 }
 
+// RFC 3659 file status replies begin with a three-digit code and a space.
+func fileStatusValue(text string) string {
+	value, ok := strings.CutPrefix(text, "213 ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
 func (client *Client) sizeLocked(name string) (int64, error) {
 	code, text, err := client.commandLocked("SIZE " + name)
 	if err != nil {
@@ -713,7 +729,7 @@ func (client *Client) sizeLocked(name string) (int64, error) {
 	if code != 213 {
 		return 0, &ftpError{code: code, text: text}
 	}
-	return strconv.ParseInt(strings.TrimSpace(text[3:]), 10, 64)
+	return strconv.ParseInt(fileStatusValue(text), 10, 64)
 }
 
 // modTimeLocked is MDTM's timestamp, which the RFC defines as UTC.
@@ -722,7 +738,7 @@ func (client *Client) modTimeLocked(name string) (time.Time, error) {
 	if err != nil || code != 213 {
 		return time.Time{}, ErrNoTime
 	}
-	stamp := strings.TrimSpace(text[3:])
+	stamp := fileStatusValue(text)
 	if len(stamp) < 14 {
 		return time.Time{}, ErrNoTime
 	}
@@ -794,18 +810,7 @@ func (client *Client) Create(name string) error {
 // The returned stream holds the session until it is closed.
 func (client *Client) OpenRead(name string, offset int64) (io.ReadCloser, error) {
 	client.mu.Lock()
-	if offset > 0 {
-		code, text, err := client.commandLocked(fmt.Sprintf("REST %d", offset))
-		if err != nil {
-			client.mu.Unlock()
-			return nil, err
-		}
-		if code != 350 {
-			client.mu.Unlock()
-			return nil, fmt.Errorf("ftp: resume: %s", text)
-		}
-	}
-	stream, err := client.beginLocked("RETR " + name)
+	stream, err := client.beginLocked("RETR "+name, offset)
 	if err != nil {
 		client.mu.Unlock()
 		return nil, err
@@ -820,7 +825,7 @@ func (client *Client) OpenWrite(name string, appendMode bool) (io.WriteCloser, e
 	if appendMode {
 		line = "APPE " + name
 	}
-	stream, err := client.beginLocked(line)
+	stream, err := client.beginLocked(line, 0)
 	if err != nil {
 		client.mu.Unlock()
 		return nil, err
@@ -830,8 +835,8 @@ func (client *Client) OpenWrite(name string, appendMode bool) (io.WriteCloser, e
 
 // beginLocked starts a transfer and gives back the stream that owns the session
 // lock it holds.
-func (client *Client) beginLocked(line string) (*Stream, error) {
-	data, err := client.startLocked(line)
+func (client *Client) beginLocked(line string, offset int64) (*Stream, error) {
+	data, err := client.startLocked(line, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -841,10 +846,25 @@ func (client *Client) beginLocked(line string) (*Stream, error) {
 // startLocked opens the data connection and sends the command that starts a
 // transfer. The caller holds the session lock and keeps it until the data
 // connection is finished, which is where the server says it is done.
-func (client *Client) startLocked(line string) (net.Conn, error) {
+//
+// An offset above 0 goes out as REST after the data connection is open: RFC 959
+// 4.1.3 wants the transfer command to follow it immediately, and a connection
+// that fails first then leaves no offset for the next transfer.
+func (client *Client) startLocked(line string, offset int64) (net.Conn, error) {
 	data, err := client.openDataLocked()
 	if err != nil {
 		return nil, err
+	}
+	if offset > 0 {
+		code, text, err := client.commandLocked(fmt.Sprintf("REST %d", offset))
+		if err == nil && code != 350 {
+			err = fmt.Errorf("ftp: resume: %s", text)
+		}
+		if err != nil {
+			_ = data.Close()
+			client.clearData(data)
+			return nil, err
+		}
 	}
 	code, text, err := client.commandLocked(line)
 	if err != nil {
@@ -1032,7 +1052,7 @@ func (client *Client) serverName() string {
 
 // listTextLocked runs a command whose data is text and returns its lines.
 func (client *Client) listTextLocked(line string) ([]string, error) {
-	data, err := client.startLocked(line)
+	data, err := client.startLocked(line, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1147,7 +1167,7 @@ func (client *Client) replyLockedAfterTransfer() (int, string, error) {
 		return 0, "", net.ErrClosed
 	}
 	_ = client.conn.SetDeadline(time.Now().Add(client.timeout))
-	return client.replyLocked()
+	return client.replyLocked("")
 }
 
 // ftpError is a server reply that refused a command.

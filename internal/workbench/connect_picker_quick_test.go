@@ -200,6 +200,10 @@ func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
 	if got := state.commandPalette.search.String(); got != query {
 		t.Fatalf("reopened picker query = %q, want %q", got, query)
 	}
+	selection := state.commandPalette.search.Selection()
+	if selection.Start != 0 || selection.End != state.commandPalette.search.RuneCount() {
+		t.Fatalf("reopened picker selection = %+v, want the whole remembered query selected", selection)
+	}
 	if state.commandPalette.selected < 0 || state.commandPalette.selected >= len(state.commandPalette.visible) {
 		t.Fatalf("reopened picker has no selection: %d visible", len(state.commandPalette.visible))
 	}

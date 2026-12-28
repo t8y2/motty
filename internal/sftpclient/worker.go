@@ -99,7 +99,13 @@ func DestinationConflictOf(err error) DestinationConflict {
 }
 
 func (err *ConflictError) uploadDetails() *UploadConflictDetails {
-	if err.source == nil || err.destination == nil || !err.source.Mode().IsRegular() || !err.destination.Mode().IsRegular() {
+	if err.source == nil || err.destination == nil {
+		return nil
+	}
+	if err.source.IsDir() && err.destination.IsDir() {
+		return &UploadConflictDetails{RemotePath: err.Path, MergeDirectory: true}
+	}
+	if !err.source.Mode().IsRegular() || !err.destination.Mode().IsRegular() {
 		return nil
 	}
 	return &UploadConflictDetails{
@@ -191,8 +197,10 @@ type UploadSkips struct {
 	Bytes int64
 }
 
-// UploadConflictDetails compares the two regular files at the time of a conflict.
+// UploadConflictDetails describes a directory merge or compares two regular
+// files. A recursive request can also conflict on an individual file.
 type UploadConflictDetails struct {
+	MergeDirectory              bool
 	RemotePath                  string
 	LocalSize, RemoteSize       int64
 	LocalModTime, RemoteModTime time.Time
@@ -233,7 +241,7 @@ type TransferSnapshot struct {
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
 	SourceModTime time.Time
-	// UploadConflict is a read-only comparison for this attempt, when available.
+	// UploadConflict describes the conflicting pair for this attempt, when known.
 	UploadConflict *UploadConflictDetails
 	// keepBothBase is the original conflicting path, even after Destination
 	// starts showing the numbered copy. A reconnect must keep that choice.
@@ -2732,7 +2740,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 		return 0, 0, 0, errors.New("sftp: isolated upload requires a single file")
 	}
 	details := worker.beginTransferFiles(next.id, localTransferPaths(plan, totalFiles))
-	rootFresh, rootInfo, err := ensureRemoteRootState(advanced, next.remote, next.policy)
+	rootFresh, rootInfo, err := ensureRemoteRootState(advanced, next.remote, info, next.policy)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -3349,7 +3357,7 @@ func (state remoteDirState) lookup(name string) (info os.FileInfo, exists, known
 	return nil, false, true
 }
 
-func ensureRemoteRootState(client transferRemote, remotePath string, policy ExistingPolicy) (fresh bool, info os.FileInfo, err error) {
+func ensureRemoteRootState(client transferRemote, remotePath string, source os.FileInfo, policy ExistingPolicy) (fresh bool, info os.FileInfo, err error) {
 	info, exists, err := remoteLstat(client, remotePath)
 	if err != nil {
 		return false, nil, err
@@ -3359,7 +3367,7 @@ func ensureRemoteRootState(client transferRemote, remotePath string, policy Exis
 			return false, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
 		}
 		if !info.IsDir() || policy == ExistingFail {
-			return false, nil, &ConflictError{Path: remotePath}
+			return false, nil, &ConflictError{Path: remotePath, source: source, destination: info}
 		}
 		return false, info, nil
 	}

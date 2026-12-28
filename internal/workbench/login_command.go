@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/autofill"
 	"motty/internal/cmdhistory"
+	"motty/internal/localshell"
 )
 
 // maxLoginCommand bounds the command text a host types after login.
@@ -273,6 +274,11 @@ type loginCommand struct {
 	// shell's OSC 133 prompt markers. While set, subsequent steps fall back to
 	// quiet prompt detection unless a later OSC 133 prompt arrives.
 	subshellQuiet bool
+	// remoteShell is set once a post-login step starts an interactive ssh
+	// session to another host. While set, parent-host password answering and
+	// subshell integration injection stay disabled until the parent shell's
+	// OSC 133 prompt returns.
+	remoteShell bool
 	// prompt is the host's login prompt, or nil for none. Where the shell does
 	// not report its prompt, a line is typed only once the cursor line matches
 	// it, instead of once the output has merely been quiet.
@@ -386,6 +392,17 @@ func (login *loginCommand) waitsForPrompt(t *terminal) bool {
 	return login.prompt != nil && login.useQuietFallback(t)
 }
 
+// loginPromptLine joins soft wraps under the live cursor. The last screen
+// row alone can omit the question in an SSH host-key confirmation. Ignore
+// oversized lines and preserve RowText's space trimming for host patterns.
+func (t *terminal) loginPromptLine() string {
+	line, _, ok := t.screen.LiveLineText(4096)
+	if !ok {
+		return ""
+	}
+	return strings.TrimRight(line, " ")
+}
+
 // atPrompt reports whether the shell has settled on the host's login prompt:
 // output came, has been quiet long enough to be a whole prompt, and the cursor
 // line matches the pattern without being the echo of the line just typed.
@@ -393,7 +410,10 @@ func (login *loginCommand) atPrompt(t *terminal, now time.Duration) bool {
 	if !login.seen || login.quietWait(now, loginCommandQuiet) > 0 {
 		return false
 	}
-	row := t.screen.RowText(t.screen.Cursor().Y)
+	row := t.loginPromptLine()
+	if login.remoteShell && awaitsConfirmationPrompt(row) {
+		return false
+	}
 	return login.prompt.MatchString(row) && !login.isEchoOfActiveLine(strings.TrimSpace(row))
 }
 
@@ -415,23 +435,29 @@ func isEchoOfLoginLine(rowText, activeLine, beforePrompt string) bool {
 }
 
 // interactiveShellSwitch describes a post-login command that enters a new
-// interactive shell (such as su, sudo su, sudo -i, or sudo -s).
+// interactive shell (such as su, sudo su, sudo -i, sudo -s, or ssh).
 type interactiveShellSwitch struct {
 	targetUser       string
 	explicitShell    string
 	preserveEnvShell bool
+	// remote marks an interactive jump to another host (ssh), where quiet
+	// fallback is needed but parent-host integration must not be re-injected.
+	remote bool
 }
 
 // switchesInteractiveShell reports whether a post-login command line launches
-// an interactive subshell (such as su or sudo -i/-s/su) that may not carry the
-// parent shell's OSC 133 shell integration hooks.
+// an interactive subshell (such as su, sudo -i/-s/su, or ssh) that may not carry
+// the parent shell's OSC 133 shell integration hooks.
 func switchesInteractiveShell(line string) bool {
 	_, ok := parseInteractiveShellSwitch(line)
 	return ok
 }
 
 func parseInteractiveShellSwitch(line string) (interactiveShellSwitch, bool) {
-	fields := strings.Fields(line)
+	fields, err := localshell.ParseUserArgs(line)
+	if err != nil {
+		return interactiveShellSwitch{}, false
+	}
 	for len(fields) > 0 && (fields[0] == "builtin" || fields[0] == "command") {
 		fields = fields[1:]
 	}
@@ -443,9 +469,57 @@ func parseInteractiveShellSwitch(line string) (interactiveShellSwitch, bool) {
 		return parseSuShellSwitch(fields[1:])
 	case "sudo":
 		return parseSudoShellSwitch(fields[1:])
+	case "ssh":
+		return parseSSHShellSwitch(fields[1:])
 	default:
 		return interactiveShellSwitch{}, false
 	}
+}
+
+// parseSSHShellSwitch reports whether an ssh command line opens an interactive
+// remote shell (a destination with no remote command and no non-shell mode flag
+// such as -N, -G, -V, -f, -O, -Q, or -W). It marks the switch remote so the
+// parent host's shell integration is never uploaded or typed into the remote
+// host.
+func parseSSHShellSwitch(args []string) (interactiveShellSwitch, bool) {
+	const valueFlags = "BbcDEeFIiJLlmOoPpQRSWw"
+	hasDest := false
+	takesValue := false
+	positionalOnly := false
+	for _, arg := range args {
+		if takesValue {
+			takesValue = false
+			continue
+		}
+		if !positionalOnly && !hasDest {
+			if arg == "--" {
+				positionalOnly = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+				flags := arg[1:]
+				for at, flag := range flags {
+					switch flag {
+					case 'N', 'G', 'V', 'f', 'O', 'Q', 'W':
+						return interactiveShellSwitch{}, false
+					}
+					if strings.ContainsRune(valueFlags, flag) {
+						takesValue = at == len(flags)-1
+						break
+					}
+				}
+				continue
+			}
+		}
+		if hasDest {
+			return interactiveShellSwitch{}, false
+		}
+		hasDest = true
+	}
+	if takesValue || !hasDest {
+		return interactiveShellSwitch{}, false
+	}
+	return interactiveShellSwitch{remote: true}, true
 }
 
 func parseSuShellSwitch(args []string) (interactiveShellSwitch, bool) {
@@ -615,6 +689,9 @@ func parseSudoShellSwitch(args []string) (interactiveShellSwitch, bool) {
 		if arg == "su" {
 			return parseSuShellSwitch(args[i+1:])
 		}
+		if arg == "ssh" {
+			return parseSSHShellSwitch(args[i+1:])
+		}
 		return interactiveShellSwitch{}, false
 	}
 	if !interactive {
@@ -630,6 +707,12 @@ func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
 	}
 	login.exitCode = code
 	login.hasExitCode = true
+	if login.remoteShell {
+		// Parent shell integration is never injected into remote ssh hosts, so a
+		// token-bound OSC 133;D proves the parent shell has regained control.
+		login.remoteShell = false
+		login.subshellQuiet = false
+	}
 	if !login.outputCaptured {
 		login.capturedOutput = login.extractOutput(t, false)
 		login.outputCaptured = true
@@ -656,7 +739,7 @@ func (login *loginCommand) snapshotBeforeSend(t *terminal) {
 	} else {
 		login.beforeLines = strings.Split(text, "\n")
 	}
-	login.beforePrompt = strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+	login.beforePrompt = strings.TrimSpace(t.loginPromptLine())
 }
 
 func (login *loginCommand) extractOutput(t *terminal, stripTrailingPrompt bool) string {
@@ -720,6 +803,12 @@ func (state *State) loginQuiet(session *Session) time.Duration {
 	return loginCommandQuiet
 }
 
+var sshConfirmationPrompt = regexp.MustCompile(`(?i)\(\s*yes/no(?:/\[fingerprint\])?\s*\)\s*\?\s*$|continue connecting\b|please type\s+'yes'|\byes/no/\[fingerprint\]`)
+
+func awaitsConfirmationPrompt(row string) bool {
+	return awaitsReplyPrompt.MatchString(row) || sshConfirmationPrompt.MatchString(row)
+}
+
 func (state *State) loginStepFinished(session *Session, now time.Duration) bool {
 	t := session.term
 	if !t.login.running {
@@ -727,6 +816,7 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 	}
 	if t.promptIdle() && !t.promptDirty && t.promptVersion > t.login.promptVersion {
 		t.login.subshellQuiet = false
+		t.login.remoteShell = false
 		return true
 	}
 	if t.login.hasExitCode && ((t.login.exitCode != 0 && t.login.policy == loginFailureStop) || (!t.login.hasNext() || t.login.isWorkspaceStep)) {
@@ -736,8 +826,8 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 		return !(t.promptStarted && !t.promptIdle()) && t.login.atPrompt(t, now)
 	}
 	if t.login.useQuietFallback(t) && !(t.promptStarted && !t.promptIdle()) && t.login.seen && t.login.quietWait(now, loginCommandQuiet) == 0 {
-		rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
-		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
+		rowText := strings.TrimSpace(t.loginPromptLine())
+		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !awaitsConfirmationPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
 			return true
 		}
 	}
@@ -1003,7 +1093,7 @@ func (state *State) runLoginCommand(session *Session) {
 				}
 				// A password prompt nobody answers is not typed into while the
 				// next line waits for the host's prompt: the person can still answer it.
-				if !t.login.waitsForPrompt(t) && cmdhistory.PasswordPrompt(t.screen.RowText(t.screen.Cursor().Y)) && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() {
+				if !t.login.waitsForPrompt(t) && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() && cmdhistory.PasswordPrompt(t.loginPromptLine()) {
 					state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 					return
 				}
@@ -1069,16 +1159,19 @@ func (state *State) runLoginCommand(session *Session) {
 				if !t.login.seen || t.login.quietWait(now, loginCommandQuiet) > 0 {
 					return
 				}
-				rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+				rowText := strings.TrimSpace(t.loginPromptLine())
 				if cmdhistory.PasswordPrompt(rowText) {
 					if t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() {
 						state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 					}
 					return
 				}
-				if rowText == "" || t.login.isEchoOfActiveLine(rowText) {
+				if rowText == "" || awaitsConfirmationPrompt(rowText) || t.login.isEchoOfActiveLine(rowText) {
 					return
 				}
+			} else {
+				t.login.subshellQuiet = false
+				t.login.remoteShell = false
 			}
 		}
 		state.sendInitializationCommand(session)
@@ -1276,15 +1369,21 @@ func (state *State) sendInitializationCommand(session *Session) {
 		}
 		return
 	}
-	if !login.local && !login.isWorkspaceStep && login.next >= login.globalCount && asksLoginPassword(login.line) {
-		t.autofill.Forget(loginPasswordRule.ID)
-		t.loginPassword.arm(state.now())
-	}
 	if !login.local && !login.isWorkspaceStep {
 		if sw, ok := parseInteractiveShellSwitch(login.line); ok {
 			t.login.subshellQuiet = true
-			state.armSubshellInjection(session, sw, login.line, beforePrompt)
+			if sw.remote {
+				t.login.remoteShell = true
+				t.loginPassword = loginPasswordWatch{}
+				t.injection.subshell = subshellInjection{}
+			} else if !t.login.remoteShell {
+				state.armSubshellInjection(session, sw, login.line, beforePrompt)
+			}
 		}
+	}
+	if !login.local && !login.isWorkspaceStep && !t.login.remoteShell && login.next >= login.globalCount && asksLoginPassword(login.line) {
+		t.autofill.Forget(loginPasswordRule.ID)
+		t.loginPassword.arm(state.now())
 	}
 	if login.local || login.isWorkspaceStep || singleLine {
 		t.login = loginCommand{results: t.login.results}

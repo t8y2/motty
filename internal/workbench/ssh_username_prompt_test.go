@@ -1162,3 +1162,114 @@ func TestHostPromptUsernameForOwnedSFTP(t *testing.T) {
 		t.Fatal("file tab used the wrong account")
 	}
 }
+
+// The SSH account is fixed before the password dialog opens. A selected
+// identity must never send its password to the system fallback account.
+func TestSSHPasswordSourceReplacesOnlyTheSystemLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, login  string
+		bind, refuse bool
+	}{
+		{name: "terminal", bind: true},
+		{name: "refused", bind: true, refuse: true},
+		{name: "files"},
+		{name: "dashboard"},
+		{name: "explicit", login: "local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.systemUser = "local"
+			host := addStreamHost(state, Host{Label: "Imported", Protocol: protocolSSH, Address: "server.example", User: tc.login, Port: 2222})
+			entry := credential{ID: "lab", Name: "Lab", User: "remote"}
+			state.credentials = []credential{entry}
+			secret := credentialSecretName(entry.ID)
+			if err := state.secrets.vault.Set(secret, "shared"); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.name {
+			case "files":
+				state.ensureSFTPWorkspace().openRemoteTabFromHost(1, host, "", false)
+			case "dashboard":
+				startDashboardForHosts(state, "lab", host)
+			default:
+				state.openHostSession(host)
+			}
+			ask := func(dial, attempt int, jump bool) {
+				c := world.configs[dial]
+				world.conns[dial].set(func(s *sshconn.Status) {
+					s.Phase, s.Attempt, s.Round = sshconn.PhasePasswordPrompt, attempt, 1
+					s.Questions = []sshconn.Question{{Secret: true}}
+					s.Endpoint = sshconn.Endpoint{Host: c.Host, Port: c.Port, User: c.User}
+					s.EndpointRole = sshconn.EndpointTarget
+					if jump {
+						s.Endpoint.Host, s.EndpointRole = "jump.example", sshconn.EndpointProxyJump
+					}
+				})
+				state.Wake()
+			}
+			ask(0, 1, false)
+			first := world.conns[0]
+			before := state.passwordDescription
+			state.Click(hitPasswordCredentialItems.At(0))
+			if tc.login != "" {
+				state.Click(hitPasswordSubmit)
+				if len(world.conns) != 1 || len(first.passwords) != 1 || first.passwords[0] != "shared" {
+					t.Fatal("an explicit host login equal to the system user was replaced")
+				}
+				return
+			}
+			if !strings.Contains(state.passwordDescription, "remote@") || len(world.conns) != 1 {
+				t.Fatal("the dialog must preview the new login without dialing")
+			}
+			state.Click(hitPasswordCredentialOwn)
+			if state.passwordDescription != before || first.canceled != 0 {
+				t.Fatal("clearing the selection did not restore the original login")
+			}
+			state.Click(hitPasswordCredentialItems.At(0))
+			if tc.bind {
+				state.Click(hitPasswordSave)
+			}
+			state.Click(hitPasswordSubmit)
+			if first.canceled != 1 || len(first.answers) != 0 || len(world.configs) != 2 || world.configs[1].User != entry.User {
+				t.Fatal("the original connection was answered or the new login was not dialed exactly once")
+			}
+			second := world.conns[1]
+			if tc.name == "terminal" {
+				ask(1, 1, true)
+				if state.modal != modalPassword || len(second.answers) != 0 {
+					t.Fatal("target identity answered a jump host")
+				}
+				typeInto(state, hitPasswordField, "jump")
+				state.Click(hitPasswordSubmit)
+			}
+			ask(1, 1, false)
+			if state.modal != modalNone || len(second.passwords) == 0 || second.passwords[len(second.passwords)-1] != "shared" {
+				t.Fatal("the new target did not receive the selected password automatically")
+			}
+			if saved, _ := state.hostByID(host.ID); saved.Credential != "" || saved.User != "" {
+				t.Fatal("an identity was saved before authentication")
+			}
+			if tc.refuse {
+				ask(1, 2, false)
+				if state.modal != modalPassword || len(second.passwords) != 1 || len(world.conns) != 2 {
+					t.Fatal("a refusal must offer a manual retry without replaying the identity")
+				}
+				if _, found, err := state.secrets.vault.Get(secret); err != nil || !found {
+					t.Fatal("a refusal removed the shared password")
+				}
+				typeInto(state, hitPasswordField, "replacement")
+				state.Click(hitPasswordSubmit)
+			}
+			if tc.name == "files" || tc.name == "dashboard" {
+				return
+			}
+			second.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			saved, _ := state.hostByID(host.ID)
+			if saved.User != "" || (saved.Credential == entry.ID) != (tc.bind && !tc.refuse) {
+				t.Fatal("only an accepted identity explicitly selected for saving should be bound")
+			}
+		})
+	}
+}
