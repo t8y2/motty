@@ -1078,6 +1078,27 @@ func TestDisconnectShortcutKeepsTab(t *testing.T) {
 	checkDisconnectYields(t, state, event)
 }
 
+func TestDisconnectShortcutPreservesDocumentSave(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	chord := keymap.Chord{Modifiers: keymap.Primary, Char: 's'}
+	if conflict, ok := state.shortcuts.bind(shortcutDisconnect, chord); !ok {
+		t.Fatalf("could not bind disconnect: %v", conflict)
+	}
+	event := gfx.KeyEvent{Modifiers: chord.Modifiers, Text: "s", Target: state.activeTerminalFocusHit()}
+	if !state.Shortcut(event).Handled || state.modal != modalSessionLink || !state.sessionLink.disconnect {
+		t.Fatal("the terminal did not offer to disconnect")
+	}
+	state.Click(hitSessionLinkCancel)
+
+	doc := &fileDocument{owner: state, cacheKey: "doc-1", name: "notes.txt", ready: true}
+	doc.editor.Insert("edited")
+	state.openDocumentInMainTab(doc)
+	event.Target = hitDocumentInput
+	if state.shortcutBound(event) || !state.Shortcut(event).Handled || doc.confirm != "save" || state.modal != modalNone {
+		t.Fatalf("expected the document save prompt, got confirm=%q modal=%v", doc.confirm, state.modal)
+	}
+}
+
 func TestDisconnectShortcutTargetsPane(t *testing.T) {
 	state, _, _ := twoLivePanes(t)
 	event := bindDisconnectShortcut(t, state)

@@ -562,9 +562,14 @@ func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
 
 // Lock is offered before ordinary workspace routing. If it declined the
 // event (including on an unprotected profile), the focused control keeps it.
-func (state *State) workspaceShortcut(chord keymap.Chord) shortcutAction {
+func (state *State) workspaceShortcut(chord keymap.Chord, target gfx.ID) shortcutAction {
 	action := state.shortcuts.actionFor(chord)
 	if action == shortcutAppLock {
+		return shortcutNone
+	}
+	// Outside a live session the chord still belongs to its usual context,
+	// such as Save in a document tab. Keep routing it as an unbound key.
+	if action == shortcutDisconnect && state.modal == modalNone && state.disconnectShortcutSession(target) == nil {
 		return shortcutNone
 	}
 	return action
@@ -617,7 +622,7 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 		event.Modifiers&^(gfx.ModifierShift) != 0 {
 		return gfx.EventResult{}, false
 	}
-	if state.workspaceShortcut(chord) != shortcutNone || state.snippetFor(chord, -1) >= 0 {
+	if state.workspaceShortcut(chord, event.Target) != shortcutNone || state.snippetFor(chord, -1) >= 0 {
 		return gfx.EventResult{}, false
 	}
 	// A field that edits text owns its letters through the text system, and a
@@ -697,7 +702,7 @@ func (state *State) disconnectShortcut(target gfx.ID) gfx.EventResult {
 
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
-	action := state.workspaceShortcut(chord)
+	action := state.workspaceShortcut(chord, event.Target)
 	if !state.shortcutStaysInTerminal(action) && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
 		// Decline both the press and the release. The focused terminal encodes
 		// them according to the shell's keyboard protocol.
@@ -749,12 +754,6 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// A program that owns the grid gets the whole chord, including repeats
 	// and releases, just as the terminal menu disables wrapping for it.
 	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
-		return gfx.EventResult{}
-	}
-	if action == shortcutDisconnect && state.modal == modalNone && state.disconnectShortcutSession(event.Target) == nil {
-		if _, view := state.focusedDesktop(event.Target); view != nil && (isEscapeChord(event) || !view.released) {
-			return state.desktopShortcut(view, event)
-		}
 		return gfx.EventResult{}
 	}
 	if event.Release {

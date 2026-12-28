@@ -1125,7 +1125,7 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		var handled bool
 		w.withDetachedContext(true, func() {
 			if chord, ok := keymap.FromEvent(event); ok {
-				action := state.workspaceShortcut(chord)
+				action := state.workspaceShortcut(chord, event.Target)
 				if res, handled = state.sftpClipboardShortcut(event, action); handled {
 					return
 				}
