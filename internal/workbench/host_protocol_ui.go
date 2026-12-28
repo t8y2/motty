@@ -1072,7 +1072,7 @@ func (state *State) hostFormHeight(sections hostSections, split bool) float32 {
 	}
 	switch editor.protocol {
 	case protocolSSH:
-		height += advancedHeaderHeight + sections.otp*(otpFieldHeight+otpButtonsRow)
+		height += advancedHeaderHeight + sections.otp*(otpFieldHeight+state.otpButtonsHeight())
 		if editor.auth.usesPassword() {
 			height += sections.otp * passwordTOTPRowHeight
 		}
@@ -1216,10 +1216,19 @@ func (state *State) hostDialogExtra(sections hostSections) float32 {
 	return state.advancedSectionHeight(sections.advanced)
 }
 
-// otpButtonsRow is the room of the second row of the one-time code secret: the
-// scan, paste and remove buttons go below the field, which would otherwise be
-// left with too little width for its own placeholder.
+// otpButtonsRow is the room of one row of one-time code buttons below the
+// secret field, which would otherwise be left with too little width for its own
+// placeholder. Scan and paste share the first row; remove/keep takes a second
+// row when a secret is saved, so long localized labels never run out of the
+// form viewport.
 const otpButtonsRow = 38
+
+func (state *State) otpButtonsHeight() float32 {
+	if state.editor.otpSaved {
+		return 2 * otpButtonsRow
+	}
+	return otpButtonsRow
+}
 
 // The preceding field or button row already supplies the gap above the checkbox.
 const (
@@ -1242,7 +1251,7 @@ func (state *State) hostEndpointHeight() float32 {
 	case protocolRDP:
 		height += passwordTOTPRowHeight
 		if state.editor.appendTOTP {
-			height += otpFieldHeight + otpButtonsRow
+			height += otpFieldHeight + state.otpButtonsHeight()
 		}
 	}
 	return height
@@ -1473,14 +1482,16 @@ func (state *State) declareHostOTPRows() {
 	ui.Row().Height(otpButtonsRow).Gap(8).Children(func() {
 		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).MinWidth(algoScanWidth).Height(30).Shrink(0).Self(ui.Start)
 		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).MinWidth(algoPasteWidth).Height(30).Shrink(0).Self(ui.Start)
-		if editor.otpSaved {
+	})
+	if editor.otpSaved {
+		ui.Row().Height(otpButtonsRow).Gap(8).Children(func() {
 			label := m.OTPRemove
 			if editor.otpRemove {
 				label = m.OTPKeep
 			}
 			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).MinWidth(algoRemoveWidth).Height(30).Shrink(0).Self(ui.Start)
-		}
-	})
+		})
+	}
 }
 
 func (state *State) paintOTPRows() {
