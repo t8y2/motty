@@ -3242,6 +3242,7 @@ var chineseTools = ToolsMessages{
 	FilesParallel:                        "并行传输数",
 	FilesPathStyle:                       "路径栏显示方式",
 	FilesLocalDoubleClick:                "双击本地文件",
+	FilesRemoteDoubleClickExternal:       "双击远程文件时用系统编辑器打开",
 	FilesOpenInMotty:                     "在 Motty 中打开",
 	FilesOpenLocally:                     "在本机打开",
 	FilesDoubleClickUpload:               "上传到服务器",

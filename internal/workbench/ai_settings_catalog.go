@@ -423,6 +423,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	}
 	add("sftp_default_sort", t.FilesDefaultSort, sorts[s.sftpDefaultSort].label, sorts[sort].label, sorts)
 	add("sftp_local_double_click", t.FilesLocalDoubleClick, s.localDoubleClickLabel(s.sftpLocalDoubleClick), s.localDoubleClickLabel(p.SFTPLocalDoubleClick), aiChoiceLabels(settingsLocalDoubleClickChoices[:], s.localDoubleClickLabel))
+	addBool("sftp_remote_double_click_external", t.FilesRemoteDoubleClickExternal, &s.sftpRemoteExternal, p.SFTPRemoteExternal, false)
 	add("file_preview_mb", t.FilesPreviewLimit, s.filePreviewMB, normalizeFilePreviewMB(p.FilePreviewMB))
 	section = m.SettingsSecEditor
 	editorChoices := []aiPreferenceChoice{{"none", s.editorChoiceName(editorNone)}}

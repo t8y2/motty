@@ -2145,6 +2145,7 @@ var russianMessages = Messages{
 		FilesPathInput:                            "Поле ввода",
 		FilesPathStyle:                            "Вид строки пути",
 		FilesLocalDoubleClick:                     "Двойной щелчок по локальному файлу",
+		FilesRemoteDoubleClickExternal:            "Открывать удалённые файлы двойным щелчком в системном редакторе",
 		FilesOpenInMotty:                          "Открыть в Motty",
 		FilesOpenLocally:                          "Открыть в системном приложении",
 		FilesDoubleClickUpload:                    "Отправить на сервер",

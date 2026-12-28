@@ -55,6 +55,7 @@ var (
 	hitSettingsPathInput            = tree.ID(sftpHits, "settings-path-input")
 	hitSettingsFollowSetup          = tree.ID(sftpHits, "settings-follow-setup")
 	hitSettingsPanelAutoOpen        = tree.ID(sftpHits, "settings-panel-auto-open")
+	hitSettingsRemoteExternal       = tree.ID(sftpHits, "settings-remote-double-click-external")
 	hitSettingsClearCompleted       = tree.ID(sftpHits, "settings-clear-completed")
 	hitSettingsTransferAutoOpen     = tree.ID(sftpHits, "settings-transfer-auto-open")
 	hitSettingsPinnedSFTPTab        = tree.ID(sftpHits, "settings-pinned-sftp-tab")
@@ -544,6 +545,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
 			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
 			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
+			page.toggleRow(m.FilesRemoteDoubleClickExternal, "", state.sftpRemoteExternal, hitSettingsRemoteExternal)
 			mb := state.filePreviewMB
 			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
 				ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
@@ -611,6 +613,9 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.stepFilePreview(1)
 	case hitSettingsPreviewValue:
 		state.beginFilePreviewEdit()
+	case hitSettingsRemoteExternal:
+		state.sftpRemoteExternal = !state.sftpRemoteExternal
+		state.save()
 	case hitSettingsPanelAutoOpen:
 		state.sftpPanelAutoOpen = !state.sftpPanelAutoOpen
 		state.save()
@@ -806,6 +811,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.sftpLocalDoubleClick = saved.SFTPLocalDoubleClick
 	}
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
+	state.sftpRemoteExternal = saved.SFTPRemoteExternal
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpPinnedTab = saved.SFTPPinnedTab

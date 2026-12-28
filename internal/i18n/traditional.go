@@ -3241,6 +3241,7 @@ var traditionalTools = ToolsMessages{
 	FilesParallel:                        "並行傳輸數",
 	FilesPathStyle:                       "路徑欄顯示方式",
 	FilesLocalDoubleClick:                "雙擊本機檔案",
+	FilesRemoteDoubleClickExternal:       "雙擊遠端檔案時用系統編輯器開啟",
 	FilesOpenInMotty:                     "在 Motty 中開啟",
 	FilesOpenLocally:                     "在本機開啟",
 	FilesDoubleClickUpload:               "上傳至伺服器",

@@ -4816,6 +4816,8 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	folder.selectRow(index, 0)
 	if view.local {
 		state.activateLocalEntry(view, folder.rows[index].entry, true)
+	} else if state.sftpRemoteExternal && !folder.rows[index].entry.IsDir() {
+		state.startExternalEdit(session, view)
 	} else {
 		state.openSelectedSFTP(view)
 	}

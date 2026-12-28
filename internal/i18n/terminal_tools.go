@@ -714,6 +714,7 @@ type ToolsMessages struct {
 	FilesPathInput                                 string
 	FilesPathStyle                                 string
 	FilesLocalDoubleClick                          string
+	FilesRemoteDoubleClickExternal                 string
 	FilesOpenInMotty                               string
 	FilesOpenLocally                               string
 	FilesDoubleClickUpload                         string

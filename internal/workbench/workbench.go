@@ -1172,6 +1172,7 @@ type State struct {
 	sftpTerminalFollow   bool
 	sftpPathInput        bool
 	sftpLocalDoubleClick string
+	sftpRemoteExternal   bool
 	sftpRenameOnClick    bool
 	sftpPanelAutoOpen    bool
 	// sftpPinnedTab shows the top-bar File transfer tab even while no transfer

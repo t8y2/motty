@@ -782,6 +782,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
+	row(settingsFiles, tools.FilesRemoteDoubleClickExternal, tools.ExtEditButton)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
 	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 	row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)

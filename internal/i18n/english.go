@@ -3242,6 +3242,7 @@ var englishTools = ToolsMessages{
 	FilesParallel:                        "Parallel transfers",
 	FilesPathStyle:                       "Path bar style",
 	FilesLocalDoubleClick:                "Double-click a local file",
+	FilesRemoteDoubleClickExternal:       "Double-click remote files to open in the system editor",
 	FilesOpenInMotty:                     "Open in Motty",
 	FilesOpenLocally:                     "System app",
 	FilesDoubleClickUpload:               "Upload to server",
