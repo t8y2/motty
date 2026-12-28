@@ -48,6 +48,28 @@ func TestMainWindowBorderOnLinux(t *testing.T) {
 			if got := borderRects(&fullscreen); len(got) != 0 {
 				t.Fatalf("fullscreen: got %d border rects, want 0", len(got))
 			}
+
+			state.SetWindowFullscreen(false)
+			state.appProtection = &applicationProtection{}
+			state.appProtection.locked.Store(true)
+			var locked gfx.Canvas
+			state.Paint(&locked, size)
+			lockedRects := borderRects(&locked)
+			if len(lockedRects) != 4 {
+				t.Fatalf("locked windowed: got %d border rects, want 4", len(lockedRects))
+			}
+			for i, r := range lockedRects {
+				if r.Color != look.want {
+					t.Fatalf("locked rect[%d].Color = %+v, want %+v", i, r.Color, look.want)
+				}
+			}
+
+			state.SetWindowMaximized(true)
+			var lockedMax gfx.Canvas
+			state.Paint(&lockedMax, size)
+			if got := borderRects(&lockedMax); len(got) != 0 {
+				t.Fatalf("locked maximized: got %d border rects, want 0", len(got))
+			}
 		})
 	}
 }
