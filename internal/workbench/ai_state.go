@@ -2164,15 +2164,31 @@ func (state *State) aiResetConversation() {
 
 // aiOpenConversation shows a saved conversation and continues from it.
 func (state *State) aiOpenConversation(id int64) {
-	state.settleAllAIHistory()
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	if ai.run != nil || ai.store == nil {
 		return
 	}
-	ownerID, owned := state.aiConversationOwner(id)
-	if owned && ownerID != ai.activeSlot {
-		if owner := ai.slots[ownerID]; owner != nil && (owner.run != nil || owner.pendingRun != nil || len(owner.approvals) > 0) {
-			ai.notice = state.noteText("This conversation is currently running in another tab.", "该对话正在其他标签页运行中。", "Этот диалог сейчас выполняется в другой вкладке.")
+	owners := state.aiConversationOwnersInGroup(id)
+	for _, owner := range owners {
+		if owner.window == state && owner.slotID == ai.activeSlot {
+			continue
+		}
+		slot := owner.window.aiOwnerSlotSnapshot(owner.slotID)
+		if aiSlotRunBusy(slot) {
+			if owner.window != state {
+				ai.notice = state.noteText("This conversation is currently running in another window.", "该对话正在其他窗口运行中。", "Этот диалог сейчас выполняется в другом окне.")
+			} else {
+				ai.notice = state.noteText("This conversation is currently running in another tab.", "该对话正在其他标签页运行中。", "Этот диалог сейчас выполняется в другой вкладке.")
+			}
+			return
+		}
+		if aiSlotEditing(slot) {
+			if owner.window != state {
+				ai.notice = state.noteText("This conversation is currently being edited in another window.", "该对话正在其他窗口编辑中。", "Этот диалог сейчас редактируется в другом окне.")
+			} else {
+				ai.notice = state.noteText("This conversation is currently being edited in another tab.", "该对话正在其他标签页编辑中。", "Этот диалог сейчас редактируется в другой вкладке.")
+			}
 			return
 		}
 	}
@@ -2187,8 +2203,11 @@ func (state *State) aiOpenConversation(id int64) {
 		ai.notice = err.Error()
 		return
 	}
-	if owned && ownerID != ai.activeSlot {
-		state.aiReleaseConversationOwner(ownerID, id)
+	for _, owner := range owners {
+		if owner.window == state && owner.slotID == ai.activeSlot {
+			continue
+		}
+		owner.window.aiReleaseSlotConversation(owner.slotID, id)
 	}
 	state.aiCancelEdit()
 	ai.replaceItems(nil)

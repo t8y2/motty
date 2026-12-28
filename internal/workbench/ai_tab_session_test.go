@@ -504,19 +504,59 @@ func TestAITabSessionSavedConversationSingleLiveOwner(t *testing.T) {
 	if convID == 0 {
 		t.Fatal("expected saved conversation ID")
 	}
-	// Start editing the first question on tab A without sending, then leave tab A.
+	// Leave a pre-edit draft and attachment, then enter edit mode and modify
+	// the first question without sending.
+	state.ai.input.Insert("pre-edit draft")
+	draftAttach := filepath.Join(t.TempDir(), "draft.txt")
+	if err := os.WriteFile(draftAttach, []byte("draft attachment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.aiAttachPaths([]string{draftAttach})
+	pumpWindow(t, state, func() bool { return state.ai.attaching == 0 })
+
 	userRow := slices.IndexFunc(state.ai.items, func(it aiItem) bool { return it.kind == aiUser })
 	if userRow < 0 || !state.aiEditMessage(userRow) {
 		t.Fatalf("expected tab A user message to be editable (userRow=%d)", userRow)
 	}
+	state.ai.input.Insert(" (edited)")
 
-	// Open the same saved conversation on tab B: tab B takes sole live ownership.
+	// Opening the same saved conversation on tab B while tab A is editing must
+	// be blocked so tab A's modified unsent question is not lost.
+	state.activateWorkspace(wsB)
+	state.aiOpenConversation(convID)
+	if state.ai.conv == convID {
+		t.Fatal("tab B should not take over a conversation currently being edited in tab A")
+	}
+	if state.ai.notice == "" {
+		t.Fatal("expected notice explaining conversation is being edited in another tab")
+	}
+
+	// Returning to tab A must preserve the modified edit text and editRow.
+	state.activateWorkspace(wsA)
+	if state.ai.panel.editRow == 0 {
+		t.Fatal("tab A lost edit mode after blocked takeover")
+	}
+	if got := state.ai.input.String(); got != "first question (edited)" {
+		t.Fatalf("tab A modified edit text = %q, want %q", got, "first question (edited)")
+	}
+
+	// Canceling edit restores the pre-edit draft and attachment; once out of
+	// edit mode, tab B can take sole live ownership without discarding tab A's draft.
+	if !state.aiCancelEdit() {
+		t.Fatal("expected aiCancelEdit on tab A to succeed")
+	}
+	if got := state.ai.input.String(); got != "pre-edit draft" {
+		t.Fatalf("tab A restored draft = %q, want %q", got, "pre-edit draft")
+	}
+	if len(state.ai.attachments) != 1 || state.ai.attachments[0].path != draftAttach {
+		t.Fatalf("tab A restored attachments = %+v, want [%s]", state.ai.attachments, draftAttach)
+	}
 	state.activateWorkspace(wsB)
 	state.aiOpenConversation(convID)
 	if state.ai.conv != convID {
 		t.Fatalf("tab B conv = %d, want %d", state.ai.conv, convID)
 	}
-	// Tab A must no longer hold a live copy or edit mode for convID.
+	// Tab A must no longer hold a live copy for convID.
 	if owner := state.ai.slots[wsA]; owner != nil && (owner.conv == convID || len(owner.items) > 0 || owner.editRow != 0) {
 		t.Fatalf("tab A still holds stale ownership of conv %d: conv=%d items=%d editRow=%d", convID, owner.conv, len(owner.items), owner.editRow)
 	}
@@ -1416,4 +1456,363 @@ func TestAITabSessionBackgroundHistoryWriteRoutesToOriginTab(t *testing.T) {
 	if len(state.ai.historyStored) != 2 || state.ai.historyStored[0] == 0 || state.ai.historyStored[1] == 0 {
 		t.Fatalf("tab A historyStored = %v, want two non-zero IDs", state.ai.historyStored)
 	}
+}
+
+func TestAITabSessionCrossWindowOwnershipAndStaleSnapshotMove(t *testing.T) {
+	t.Run("cross-window open coordinates sole owner and blocks while editing", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		winA := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-A"})
+		winB := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-B"})
+		withModel(t, winA)
+		withModel(t, winB)
+
+		winA.ai.input.Insert("turn 1 from A")
+		if !winA.aiSend() {
+			t.Fatalf("winA send failed: %s", winA.ai.notice)
+		}
+		pumpWindow(t, winA, func() bool { return winA.ai.run == nil })
+		winA.settleAllAIHistory()
+		convID := winA.ai.conv
+		if convID == 0 {
+			t.Fatal("expected saved conversation ID in winA")
+		}
+
+		// Enter edit mode on winA and modify the question.
+		userRow := slices.IndexFunc(winA.ai.items, func(it aiItem) bool { return it.kind == aiUser })
+		if userRow < 0 || !winA.aiEditMessage(userRow) {
+			t.Fatalf("expected winA message to be editable")
+		}
+		winA.ai.input.Insert(" modified")
+
+		// winB must be blocked while winA is editing.
+		winB.aiOpenConversation(convID)
+		if winB.ai.conv == convID {
+			t.Fatal("winB should not take over conversation while winA is editing")
+		}
+		if winB.ai.notice == "" {
+			t.Fatal("expected notice on winB when blocked by edit in winA")
+		}
+		if got := winA.ai.input.String(); got != "turn 1 from A modified" || winA.ai.panel.editRow == 0 {
+			t.Fatalf("winA edit disturbed: editRow=%d input=%q", winA.ai.panel.editRow, got)
+		}
+
+		// Once winA cancels editing, winB takes sole live ownership and winA releases convID.
+		if !winA.aiCancelEdit() {
+			t.Fatal("expected winA aiCancelEdit to succeed")
+		}
+		winB.aiOpenConversation(convID)
+		if winB.ai.conv != convID {
+			t.Fatalf("winB conv = %d, want %d", winB.ai.conv, convID)
+		}
+		if winA.ai.conv != 0 || len(winA.ai.items) != 0 {
+			t.Fatalf("winA retained stale ownership after winB opened conv %d: conv=%d items=%d", convID, winA.ai.conv, len(winA.ai.items))
+		}
+
+		// Append turn 2 on winB; DB has all 4 messages.
+		winB.ai.input.Insert("turn 2 from B")
+		if !winB.aiSend() {
+			t.Fatalf("winB send failed: %s", winB.ai.notice)
+		}
+		pumpWindow(t, winB, func() bool { return winB.ai.run == nil })
+		winB.settleAllAIHistory()
+		db, err := winB.aiStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := db.Messages(convID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) != 4 {
+			t.Fatalf("persisted messages = %d, want 4", len(msgs))
+		}
+	})
+
+	t.Run("moving older snapshot into window with newer history preserves newer turns", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		// Create winA before joining group so winA and winB can hold an older
+		// snapshot (2 messages) vs a newer conversation (4 messages) for the
+		// same store, then join both windows into the same group for the move.
+		winA := newGroupPanelWindow(t, nil, storePath, quietModel{answer: "reply-1"})
+		winB := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-2"})
+		withModel(t, winA)
+		withModel(t, winB)
+
+		wsA := winA.deck.ActiveWorkspace()
+		_, _ = addSecondTabSession(t, winA, 320, "src-b", "10.0.0.2")
+		wsB := winB.deck.ActiveWorkspace()
+
+		// Turn 1 created on winA (2 messages persisted).
+		winA.activateWorkspace(wsA)
+		winA.ai.input.Insert("turn 1")
+		if !winA.aiSend() {
+			t.Fatalf("winA send failed: %s", winA.ai.notice)
+		}
+		pumpWindow(t, winA, func() bool { return winA.ai.run == nil })
+		winA.settleAllAIHistory()
+		convID := winA.ai.conv
+		if convID == 0 {
+			t.Fatal("expected saved convID")
+		}
+
+		// winB opens convID and appends turn 2 (4 messages persisted).
+		winB.activateWorkspace(wsB)
+		winB.aiOpenConversation(convID)
+		if winB.ai.conv != convID {
+			t.Fatalf("winB conv = %d, want %d", winB.ai.conv, convID)
+		}
+		winB.ai.input.Insert("turn 2 newer")
+		if !winB.aiSend() {
+			t.Fatalf("winB send failed: %s", winB.ai.notice)
+		}
+		pumpWindow(t, winB, func() bool { return winB.ai.run == nil })
+		winB.settleAllAIHistory()
+		if len(winB.ai.history) != 4 {
+			t.Fatalf("winB history len = %d, want 4", len(winB.ai.history))
+		}
+
+		// Now winA joins the shared group while still holding the older 2-message
+		// snapshot plus an unsent draft and attachment, and moves wsA into winB.
+		winA.options.Group = group
+		group.join(winA)
+		t.Cleanup(func() { group.leave(winA) })
+
+		winA.ai.input.Insert("unsent-from-stale-tab")
+		attachPath := filepath.Join(t.TempDir(), "stale-move.txt")
+		if err := os.WriteFile(attachPath, []byte("keep draft"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		winA.aiAttachPaths([]string{attachPath})
+		pumpWindow(t, winA, func() bool { return winA.ai.attaching == 0 })
+
+		winA.moveTabOut(tabDrag{
+			workspace: wsA,
+			outside:   true,
+			peer:      winB,
+			drop:      tabDrop{kind: dropReorder, boundary: len(winB.workspaceTabs)},
+		})
+
+		// Moved tab in winB must NOT hold the stale snapshot (cannot truncate
+		// newer turns), while preserving its unsent draft and attachment.
+		if winB.ai.conv != 0 || len(winB.ai.items) != 0 || winB.ai.panel.editRow != 0 {
+			t.Fatalf("moved tab kept stale conversation snapshot: conv=%d items=%d editRow=%d", winB.ai.conv, len(winB.ai.items), winB.ai.panel.editRow)
+		}
+		if got := winB.ai.input.String(); got != "unsent-from-stale-tab" {
+			t.Fatalf("moved tab draft = %q, want %q", got, "unsent-from-stale-tab")
+		}
+		if len(winB.ai.attachments) != 1 || winB.ai.attachments[0].path != attachPath {
+			t.Fatalf("moved tab attachments = %+v, want [%s]", winB.ai.attachments, attachPath)
+		}
+
+		// winB's original tab wsB must STILL own convID with all 4 newer messages intact.
+		winB.activateWorkspace(wsB)
+		if winB.ai.conv != convID || len(winB.ai.history) != 4 {
+			t.Fatalf("winB original tab lost newer history: conv=%d history=%d, want conv=%d history=4", winB.ai.conv, len(winB.ai.history), convID)
+		}
+		db, err := winB.aiStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := db.Messages(convID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) != 4 {
+			t.Fatalf("persisted messages after stale move = %d, want 4", len(msgs))
+		}
+	})
+}
+
+func TestAITabSessionCannotDeleteBusyConversationInAnotherTabOrWindow(t *testing.T) {
+	t.Run("same-window other tab cannot delete running conversation", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var calls int
+		model := &gatedTestModel{
+			handler: func(ctx context.Context, _ llm.Request) (<-chan llm.Event, error) {
+				calls++
+				out := make(chan llm.Event, 2)
+				if calls == 1 {
+					out <- llm.Event{Kind: llm.EventText, Text: "initial"}
+					out <- llm.Event{Kind: llm.EventDone}
+					close(out)
+					return out, nil
+				}
+				started <- struct{}{}
+				go func() {
+					defer close(out)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return
+					}
+					out <- llm.Event{Kind: llm.EventText, Text: "finished-after-delete-attempt"}
+					out <- llm.Event{Kind: llm.EventDone}
+				}()
+				return out, nil
+			},
+		}
+
+		state, _ := panelState(t, model)
+		withModel(t, state)
+		wsA := state.deck.ActiveWorkspace()
+		wsB, _ := addSecondTabSession(t, state, 321, "prod-b", "10.0.0.2")
+
+		// Create saved conversation on tab A, then start turn 2 and park tab A.
+		state.activateWorkspace(wsA)
+		state.ai.input.Insert("first turn")
+		if !state.aiSend() {
+			t.Fatalf("tab A first send failed: %s", state.ai.notice)
+		}
+		pumpWindow(t, state, func() bool { return state.ai.run == nil })
+		state.settleAllAIHistory()
+		convID := state.ai.conv
+		if convID == 0 {
+			t.Fatal("expected saved convID")
+		}
+
+		state.ai.input.Insert("second turn running")
+		if !state.aiSend() {
+			t.Fatalf("tab A second send failed: %s", state.ai.notice)
+		}
+		<-started
+
+		// Switch to tab B and try to delete tab A's running conversation.
+		state.activateWorkspace(wsB)
+		state.aiPanelLoadHistory()
+		idx := slices.IndexFunc(state.ai.conversations, func(c store.Conversation) bool { return c.ID == convID })
+		if idx < 0 {
+			t.Fatalf("conv %d not found in history list", convID)
+		}
+		state.aiPanelDeleteConversation(idx)
+		if state.ai.notice == "" {
+			t.Fatal("expected notice blocking deletion of running conversation in another tab")
+		}
+
+		db, err := state.aiStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Conversation(convID); err != nil {
+			t.Fatalf("running conversation %d was deleted from store: %v", convID, err)
+		}
+
+		// Finish tab A's run: it must persist cleanly without any save error.
+		close(release)
+		pumpWindow(t, state, func() bool { return !state.aiAnyRunActive() })
+		state.settleAllAIHistory()
+
+		state.activateWorkspace(wsA)
+		if state.ai.notice != "" {
+			t.Fatalf("tab A save produced unexpected notice after blocked delete: %q", state.ai.notice)
+		}
+		msgs, err := db.Messages(convID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) != 4 {
+			t.Fatalf("persisted messages after run finished = %d, want 4", len(msgs))
+		}
+
+		// Once tab A is idle, tab B can delete convID and tab A's parked slot is cleared.
+		state.activateWorkspace(wsB)
+		state.ai.notice = ""
+		state.aiPanelLoadHistory()
+		idx = slices.IndexFunc(state.ai.conversations, func(c store.Conversation) bool { return c.ID == convID })
+		if idx < 0 {
+			t.Fatalf("conv %d missing before idle delete", convID)
+		}
+		state.aiPanelDeleteConversation(idx)
+		if state.ai.notice != "" {
+			t.Fatalf("idle delete failed: %q", state.ai.notice)
+		}
+		if _, err := db.Conversation(convID); err == nil {
+			t.Fatalf("expected conversation %d to be deleted once idle", convID)
+		}
+		state.activateWorkspace(wsA)
+		if state.ai.conv != 0 || len(state.ai.items) != 0 {
+			t.Fatalf("tab A kept deleted conv %d: conv=%d items=%d", convID, state.ai.conv, len(state.ai.items))
+		}
+	})
+
+	t.Run("other window sharing store cannot delete running conversation", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var calls int
+		model := &gatedTestModel{
+			handler: func(ctx context.Context, _ llm.Request) (<-chan llm.Event, error) {
+				calls++
+				out := make(chan llm.Event, 2)
+				if calls == 1 {
+					out <- llm.Event{Kind: llm.EventText, Text: "initial"}
+					out <- llm.Event{Kind: llm.EventDone}
+					close(out)
+					return out, nil
+				}
+				started <- struct{}{}
+				go func() {
+					defer close(out)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return
+					}
+					out <- llm.Event{Kind: llm.EventText, Text: "window-a-done"}
+					out <- llm.Event{Kind: llm.EventDone}
+				}()
+				return out, nil
+			},
+		}
+
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		winA := newGroupPanelWindow(t, group, storePath, model)
+		winB := newGroupPanelWindow(t, group, storePath, quietModel{answer: "ok"})
+		withModel(t, winA)
+		withModel(t, winB)
+
+		winA.ai.input.Insert("first turn")
+		if !winA.aiSend() {
+			t.Fatalf("winA first send failed: %s", winA.ai.notice)
+		}
+		pumpWindow(t, winA, func() bool { return winA.ai.run == nil })
+		winA.settleAllAIHistory()
+		convID := winA.ai.conv
+
+		winA.ai.input.Insert("second turn running")
+		if !winA.aiSend() {
+			t.Fatalf("winA second send failed: %s", winA.ai.notice)
+		}
+		<-started
+
+		winB.aiPanelLoadHistory()
+		idx := slices.IndexFunc(winB.ai.conversations, func(c store.Conversation) bool { return c.ID == convID })
+		if idx < 0 {
+			t.Fatalf("conv %d not found in winB history", convID)
+		}
+		winB.aiPanelDeleteConversation(idx)
+		if winB.ai.notice == "" {
+			t.Fatal("expected notice blocking deletion of conversation running in winA")
+		}
+
+		close(release)
+		pumpWindow(t, winA, func() bool { return !winA.aiAnyRunActive() })
+		winA.settleAllAIHistory()
+		if winA.ai.notice != "" {
+			t.Fatalf("winA save failed after blocked cross-window delete: %q", winA.ai.notice)
+		}
+		db, err := winA.aiStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := db.Messages(convID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) != 4 {
+			t.Fatalf("persisted messages = %d, want 4", len(msgs))
+		}
+	})
 }

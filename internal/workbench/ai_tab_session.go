@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -569,38 +570,199 @@ func (state *State) aiAttachedInSlot(slotUID uint64, loaded []aiLoaded) {
 	})
 }
 
-// aiConversationOwner locates which live slot currently owns saved
-// conversation convID.
-func (state *State) aiConversationOwner(convID int64) (layoutcore.WorkspaceID, bool) {
-	if convID == 0 {
-		return 0, false
-	}
-	if state.ai.conv == convID {
-		return state.ai.activeSlot, true
-	}
-	for id, slot := range state.ai.slots {
-		if slot.conv == convID {
-			return id, true
-		}
-	}
-	return 0, false
+type aiConversationOwnerRef struct {
+	window *State
+	slotID layoutcore.WorkspaceID
 }
 
-// aiReleaseConversationOwner drops live ownership of convID from an idle
-// parked slot before another tab opens it, ensuring each saved conversation
-// has at most one live owner that can append to or truncate it.
-func (state *State) aiReleaseConversationOwner(ownerID layoutcore.WorkspaceID, convID int64) {
-	if ownerID == state.ai.activeSlot {
+func (state *State) aiStorePath() string {
+	if state.options.AIStorePath != "" {
+		return filepath.Clean(state.options.AIStorePath)
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(state.options.StatePath), "ai.db"))
+}
+
+// aiSharedStoreWindows returns all open windows in the process group that share
+// this window's AI store, always including state itself.
+func (state *State) aiSharedStoreWindows() []*State {
+	if state.options.Group == nil {
+		return []*State{state}
+	}
+	want := state.aiStorePath()
+	members := state.options.Group.updateWindows()
+	out := make([]*State, 0, len(members)+1)
+	seenSelf := false
+	for _, member := range members {
+		if member == state {
+			seenSelf = true
+		}
+		if member.aiStorePath() == want {
+			out = append(out, member)
+		}
+	}
+	if !seenSelf {
+		out = append(out, state)
+	}
+	return out
+}
+
+func aiSlotRunBusy(slot *aiConversationSlot) bool {
+	if slot == nil {
+		return false
+	}
+	return slot.run != nil || slot.pendingRun != nil || len(slot.approvals) > 0 || slot.attaching > 0
+}
+
+func aiSlotEditing(slot *aiConversationSlot) bool {
+	return slot != nil && slot.editRow != 0
+}
+
+func (state *State) aiOwnerSlotSnapshot(slotID layoutcore.WorkspaceID) *aiConversationSlot {
+	if state.ai.activeSlot == slotID {
+		return state.captureAISlot(false)
+	}
+	return state.ai.slots[slotID]
+}
+
+// aiConversationOwnersInGroup locates every live slot across windows sharing
+// this window's AI store that currently holds saved conversation convID.
+func (state *State) aiConversationOwnersInGroup(convID int64) []aiConversationOwnerRef {
+	if convID == 0 {
+		return nil
+	}
+	var owners []aiConversationOwnerRef
+	for _, win := range state.aiSharedStoreWindows() {
+		if win.ai.conv == convID {
+			owners = append(owners, aiConversationOwnerRef{window: win, slotID: win.ai.activeSlot})
+		}
+		for id, slot := range win.ai.slots {
+			if slot.conv == convID {
+				owners = append(owners, aiConversationOwnerRef{window: win, slotID: id})
+			}
+		}
+	}
+	return owners
+}
+
+func aiMaxStoredID(stored []int64) int64 {
+	var maxID int64
+	for _, id := range stored {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	return maxID
+}
+
+// aiSlotHistoryNewer reports whether candidate holds strictly newer history for
+// the same saved conversation than existing.
+func aiSlotHistoryNewer(candidate, existing *aiConversationSlot) bool {
+	if candidate == nil {
+		return false
+	}
+	if existing == nil {
+		return true
+	}
+	candMax := aiMaxStoredID(candidate.historyStored)
+	existMax := aiMaxStoredID(existing.historyStored)
+	if candMax != existMax {
+		return candMax > existMax
+	}
+	if len(candidate.history) != len(existing.history) {
+		return len(candidate.history) > len(existing.history)
+	}
+	return len(candidate.items) > len(existing.items)
+}
+
+func aiDetachDuplicateConversation(slot *aiConversationSlot) {
+	if slot == nil {
 		return
 	}
-	state.withBackgroundAISlot(ownerID, func() {
-		if state.ai.conv != convID || state.ai.run != nil || state.ai.pendingRun != nil || len(state.ai.approvals) > 0 {
-			return
+	// Preserve any unsent draft or modified edit text and attachments in the
+	// composer while detaching from the duplicate/stale saved conversation so
+	// it cannot replace or truncate the live owner's history.
+	slot.items, slot.history, slot.historyStored = nil, nil, nil
+	slot.conv, slot.convTitle, slot.session = 0, "", ""
+	slot.editRow, slot.editDraft, slot.editAttachments = 0, "", nil
+}
+
+// aiReleaseSlotConversation drops live ownership of convID from an idle,
+// non-editing slot (active or parked) in state.
+func (state *State) aiReleaseSlotConversation(slotID layoutcore.WorkspaceID, convID int64) bool {
+	release := func() bool {
+		if state.ai.conv != convID ||
+			state.ai.run != nil ||
+			state.ai.pendingRun != nil ||
+			len(state.ai.approvals) > 0 ||
+			state.ai.attaching > 0 ||
+			state.ai.panel.editRow != 0 {
+			return false
 		}
-		state.aiCancelEdit()
 		state.ai.target, state.ai.extras, state.ai.targetSet = gate.SessionInfo{}, nil, false
 		state.aiResetConversation()
+		return true
+	}
+	if state.ai.activeSlot == slotID {
+		released := release()
+		if released && state.options.Invalidate != nil {
+			state.options.Invalidate()
+		}
+		return released
+	}
+	released := false
+	state.withBackgroundAISlot(slotID, func() {
+		released = release()
 	})
+	return released
+}
+
+func (state *State) aiConversationDeleteBlockedNotice(convID int64) string {
+	for _, owner := range state.aiConversationOwnersInGroup(convID) {
+		slot := owner.window.aiOwnerSlotSnapshot(owner.slotID)
+		if aiSlotRunBusy(slot) {
+			if owner.window != state {
+				return state.noteText("This conversation is currently running in another window.", "该对话正在其他窗口运行中。", "Этот диалог сейчас выполняется в другом окне.")
+			}
+			if owner.slotID != state.ai.activeSlot {
+				return state.noteText("This conversation is currently running in another tab.", "该对话正在其他标签页运行中。", "Этот диалог сейчас выполняется в другой вкладке.")
+			}
+			return state.messages.AISettings.ClearHistoryBusy
+		}
+		if aiSlotEditing(slot) {
+			if owner.window != state {
+				return state.noteText("This conversation is currently being edited in another window.", "该对话正在其他窗口编辑中。", "Этот диалог сейчас редактируется в другом окне.")
+			}
+			if owner.slotID != state.ai.activeSlot {
+				return state.noteText("This conversation is currently being edited in another tab.", "该对话正在其他标签页编辑中。", "Этот диалог сейчас редактируется в другой вкладке.")
+			}
+			return state.noteText("Finish or cancel editing this conversation before deleting it.", "请先完成或取消当前编辑后再删除该对话。", "Сначала завершите или отмените редактирование этого диалога перед удалением.")
+		}
+	}
+	return ""
+}
+
+func (state *State) aiClearDeletedConversation(convID int64, keepHistoryOpen bool) {
+	changed := false
+	if state.ai.conv == convID && !aiSlotRunBusy(state.captureAISlot(false)) && state.ai.panel.editRow == 0 {
+		state.aiNewConversation()
+		state.aiPanelReset()
+		if keepHistoryOpen {
+			state.ai.panel.history = true
+		}
+		changed = true
+	}
+	for _, id := range state.aiParkedSlotIDs() {
+		state.withBackgroundAISlot(id, func() {
+			if state.ai.conv == convID && !aiSlotRunBusy(state.captureAISlot(false)) && state.ai.panel.editRow == 0 {
+				state.aiNewConversation()
+				state.aiPanelReset()
+				changed = true
+			}
+		})
+	}
+	if changed && !keepHistoryOpen && state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }
 
 // aiPauseBackgroundRouteCountdown pauses a route failover countdown whose
@@ -647,14 +809,25 @@ func (state *State) aiCancelAllRuns() {
 	}
 }
 
-// aiAnyRunActive reports whether any tab's conversation currently has an
-// in-flight AI request.
+// aiAnyRunActive reports whether any tab's conversation in this window
+// currently has an in-flight AI request.
 func (state *State) aiAnyRunActive() bool {
-	if state.ai.run != nil {
+	if state.ai.run != nil || state.ai.pendingRun != nil || len(state.ai.approvals) > 0 {
 		return true
 	}
 	for _, slot := range state.ai.slots {
-		if slot.run != nil {
+		if slot.run != nil || slot.pendingRun != nil || len(slot.approvals) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// aiAnyRunActiveInGroup reports whether any window sharing this AI store has an
+// in-flight AI request in any tab.
+func (state *State) aiAnyRunActiveInGroup() bool {
+	for _, win := range state.aiSharedStoreWindows() {
+		if win.aiAnyRunActive() {
 			return true
 		}
 	}
@@ -727,17 +900,6 @@ func (state *State) aiRenameConversationInSlots(convID int64, title string) {
 		if slot.conv == convID {
 			slot.convTitle = title
 		}
-	}
-}
-
-func (state *State) aiDeleteConversationInSlots(convID int64) {
-	for _, id := range state.aiParkedSlotIDs() {
-		state.withBackgroundAISlot(id, func() {
-			if state.ai.conv == convID && state.ai.run == nil {
-				state.aiNewConversation()
-				state.aiPanelReset()
-			}
-		})
 	}
 }
 
@@ -995,30 +1157,32 @@ func (state *State) aiAttachSlotForWorkspace(id layoutcore.WorkspaceID, src *aiC
 	if aiSlotEmpty(moved) {
 		return
 	}
-	// Preserve single-live-owner within the destination window if another tab
-	// already has the same saved conversation open.
+	// Coordinate single-live-owner across windows sharing this AI store so
+	// moving a tab with an older snapshot cannot replace a newer, busy, or
+	// editing conversation owner and later truncate newer turns.
 	if moved.conv != 0 {
-		if ownerID, owned := state.aiConversationOwner(moved.conv); owned {
-			busy := false
-			if ownerID == state.ai.activeSlot {
-				busy = state.ai.run != nil || state.ai.pendingRun != nil || len(state.ai.approvals) > 0
-			} else if owner := state.ai.slots[ownerID]; owner != nil {
-				busy = owner.run != nil || owner.pendingRun != nil || len(owner.approvals) > 0
+		state.settleGroupAIHistory()
+		owners := state.aiConversationOwnersInGroup(moved.conv)
+		if len(owners) > 0 {
+			keepExisting := false
+			for _, owner := range owners {
+				slot := owner.window.aiOwnerSlotSnapshot(owner.slotID)
+				if aiSlotRunBusy(slot) || aiSlotEditing(slot) || !aiSlotHistoryNewer(moved, slot) {
+					keepExisting = true
+					break
+				}
 			}
-			if busy {
-				// Keep the moved unsent draft and attachments, but drop the
-				// duplicate saved-conversation snapshot while the other tab runs.
-				moved.items, moved.history, moved.historyStored = nil, nil, nil
-				moved.conv, moved.convTitle, moved.session = 0, "", ""
-				moved.editRow, moved.editDraft, moved.editAttachments = 0, "", nil
-			} else if ownerID == state.ai.activeSlot {
-				state.aiCancelEdit()
-				state.ai.target, state.ai.extras, state.ai.targetSet = gate.SessionInfo{}, nil, false
-				state.aiResetConversation()
+			if keepExisting {
+				aiDetachDuplicateConversation(moved)
 			} else {
-				state.aiReleaseConversationOwner(ownerID, moved.conv)
+				for _, owner := range owners {
+					owner.window.aiReleaseSlotConversation(owner.slotID, moved.conv)
+				}
 			}
 		}
+	}
+	if aiSlotEmpty(moved) {
+		return
 	}
 	if docking {
 		if !state.ai.settings.followTab && state.ai.activeSlot == 0 {

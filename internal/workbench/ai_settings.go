@@ -2055,6 +2055,10 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 func (state *State) aiClearHistory() {
 	state.settleGroupAIHistory()
 	cfg := &state.ai.cfg
+	if state.aiAnyRunActiveInGroup() {
+		cfg.notice = state.messages.AISettings.ClearHistoryBusy
+		return
+	}
 	db, err := state.aiStore()
 	if err == nil {
 		err = db.DeleteAllConversations()
@@ -2063,9 +2067,14 @@ func (state *State) aiClearHistory() {
 		cfg.notice = state.aiScrub(err.Error(), "")
 		return
 	}
-	state.ai.conversations = nil
-	state.aiNewConversation()
-	state.aiClearHistoryInSlots()
+	for _, win := range state.aiSharedStoreWindows() {
+		win.ai.conversations = nil
+		win.aiNewConversation()
+		win.aiClearHistoryInSlots()
+		if win != state && win.options.Invalidate != nil {
+			win.options.Invalidate()
+		}
+	}
 	cfg.clearedDone = true
 	state.aiSettingsChanged()
 }

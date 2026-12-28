@@ -1331,21 +1331,25 @@ func (state *State) aiPanelLoadHistory() {
 func (state *State) aiPanelDeleteConversation(index int) {
 	state.settleGroupAIHistory()
 	ai := &state.ai
+	if index < 0 || index >= len(ai.conversations) {
+		return
+	}
 	st, err := state.aiStore()
 	if err != nil || st == nil {
 		return
 	}
 	id := ai.conversations[index].ID
+	if notice := state.aiConversationDeleteBlockedNotice(id); notice != "" {
+		ai.notice = notice
+		return
+	}
 	if err := st.DeleteConversation(id); err != nil {
 		ai.notice = err.Error()
 		return
 	}
-	if ai.conv == id && ai.run == nil {
-		state.aiNewConversation()
-		state.aiPanelReset()
-		ai.panel.history = true
+	for _, win := range state.aiSharedStoreWindows() {
+		win.aiClearDeletedConversation(id, win == state)
 	}
-	state.aiDeleteConversationInSlots(id)
 	state.aiPanelLoadHistory()
 }
 
