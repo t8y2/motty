@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1789,5 +1790,144 @@ func TestClientDataHostReusesResolvedControlIP(t *testing.T) {
 	}
 	if !strings.HasPrefix(dialedData, "localhost:") {
 		t.Fatalf("proxied data dial target = %q, want localhost:<port>", dialedData)
+	}
+}
+
+func TestStatEmptyLISTConfirmsWithCWD(t *testing.T) {
+	var stateMu sync.Mutex
+	var lastSize, lastCWD string
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n SIZE\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "SIZE":
+			stateMu.Lock()
+			rep := lastSize
+			stateMu.Unlock()
+			say(rep)
+		case "LIST":
+			sendScriptedListing(say, openData, "")
+		case "CWD":
+			stateMu.Lock()
+			rep := lastCWD
+			stateMu.Unlock()
+			say(rep)
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	setReplies := func(sizeRep, cwdRep string) {
+		stateMu.Lock()
+		lastSize, lastCWD = sizeRep, cwdRep
+		stateMu.Unlock()
+		mu.Lock()
+		*cmds = nil
+		mu.Unlock()
+	}
+
+	// 1. vsftpd-style missing file: SIZE 550 Could not get file size, empty LIST 226, CWD 550 Failed.
+	setReplies("550 Could not get file size.", "550 Failed to change directory.")
+	if _, err := client.Stat("/empty/missing.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file Stat = %v, want os.ErrNotExist", err)
+	}
+	mu.Lock()
+	got := strings.Join(*cmds, ",")
+	mu.Unlock()
+	if got != "SIZE,EPSV,LIST,PWD,CWD" {
+		t.Fatalf("missing file commands = %s, want SIZE,EPSV,LIST,PWD,CWD", got)
+	}
+
+	// 2. Existing empty directory: empty LIST 226, CWD 250 restores previous PWD.
+	setReplies("550 Could not get file size.", "250 Directory successfully changed.")
+	entry, err := client.Stat("/empty")
+	if err != nil || !entry.IsDir || entry.Name != "empty" {
+		t.Fatalf("empty dir Stat = %+v, %v, want dir empty", entry, err)
+	}
+	mu.Lock()
+	got = strings.Join(*cmds, ",")
+	mu.Unlock()
+	if got != "SIZE,EPSV,LIST,PWD,CWD,CWD" {
+		t.Fatalf("empty dir commands = %s, want SIZE,EPSV,LIST,PWD,CWD,CWD", got)
+	}
+
+	// 3. Server without SIZE (502), empty LIST 226, CWD 550 -> os.ErrNotExist.
+	setReplies("502 Command not implemented.", "550 Failed to change directory.")
+	if _, err := client.Stat("/empty/no-size.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no-SIZE missing file Stat = %v, want os.ErrNotExist", err)
+	}
+
+	// 4. CWD permission denied must not collapse to os.ErrNotExist.
+	setReplies("550 Could not get file size.", "550 Permission denied.")
+	if _, err := client.Stat("/secret-dir"); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CWD permission error Stat = %v, want non-NotExist error", err)
+	}
+
+	// 5. SIZE 553 with empty LIST and CWD 550 must return the SIZE error.
+	setReplies("553 forbidden", "550 Failed to change directory.")
+	if _, err := client.Stat("/forbidden"); err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "553") {
+		t.Fatalf("SIZE 553 Stat = %v, want 553 error", err)
+	}
+
+	// 6. Non-550 CWD reply (e.g. 500) must not collapse to os.ErrNotExist.
+	setReplies("550 Could not get file size.", "500 CWD broken")
+	if _, err := client.Stat("/cwd-500"); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CWD 500 Stat = %v, want non-NotExist error", err)
+	}
+
+	// 7. Restoring a non-root session directory after CWD probe succeeds.
+	fs := newFakeServer(t)
+	fs.noMLSD = true
+	fs.dirs["/work"] = true
+	fs.dirs["/empty"] = true
+	fc := fs.dial(t, Config{TLS: TLSOff})
+	if err := fc.Chdir("/work"); err != nil {
+		t.Fatal(err)
+	}
+	if entry, err := fc.Stat("/empty"); err != nil || !entry.IsDir || entry.Name != "empty" {
+		t.Fatalf("fakeServer empty dir Stat = %+v, %v", entry, err)
+	}
+	if gotCWD, err := fc.Getwd(); err != nil || gotCWD != "/work" {
+		t.Fatalf("CWD after Stat(/empty) = %q, %v, want /work", gotCWD, err)
+	}
+
+	// 8. Failure to restore previous PWD after CWD 250 must be reported.
+	var restoreAttempted atomic.Bool
+	failCWD := func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n SIZE\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "SIZE":
+			say("550 Could not get file size.")
+		case "LIST":
+			sendScriptedListing(say, openData, "")
+		case "CWD":
+			if arg == "/" {
+				restoreAttempted.Store(true)
+				say("550 Cannot restore directory.")
+				return
+			}
+			say("250 Directory successfully changed.")
+		default:
+			say("502 unsupported")
+		}
+	}
+	failAddr, _, _ := startScriptedFTPServer(t, failCWD)
+	rc, err := Dial(context.Background(), Config{Address: failAddr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if _, err := rc.Stat("/empty"); err == nil || !restoreAttempted.Load() {
+		t.Fatalf("restore failure Stat = %v (restoreAttempted=%v), want error", err, restoreAttempted.Load())
 	}
 }
