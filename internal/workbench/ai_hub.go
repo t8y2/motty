@@ -643,10 +643,10 @@ func (hub *AIHub) externalChange() {
 		return
 	}
 	version, err := aiCall(state, hub.lifetime, func() (int64, error) {
-		if state.config == nil {
+		if !state.hasStore() {
 			return 0, errAIClosed
 		}
-		return state.config.DataVersion()
+		return state.store().DataVersion()
 	})
 	if err != nil {
 		return
@@ -671,7 +671,7 @@ func (hub *AIHub) reloadWindows() {
 	hub.mu.Unlock()
 	for _, window := range windows {
 		window.state.aiPost(func(s *State) {
-			if s.config == nil || s.callbacksClosed.Load() {
+			if !s.hasStore() || s.callbacksClosed.Load() {
 				return
 			}
 			if err := s.reloadSettings(); err != nil {
@@ -984,7 +984,7 @@ func (b hubBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (string,
 	}
 	var label string
 	value, callErr := aiCall(window.state, ctx, func() (string, error) {
-		label = window.state.noteText("Notes", "笔记")
+		label = window.state.noteText("Notes", "笔记", "Заметки")
 		return window.state.aiEditNote(a)
 	})
 	b.hub.auditNoteEdit(a, label, callErr)

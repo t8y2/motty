@@ -2,13 +2,16 @@ package rdp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"motty/internal/rdpcore/protocol/egfx"
@@ -116,12 +119,12 @@ func TestServerEndingReleasesTheConnection(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the ending was not reported")
 	}
-	if err := client.Close(); err != nil {
-		t.Fatalf("closing an ended client: %v", err)
-	}
 	server.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := server.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("the transport of an ended client is still open: %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("closing an ended client: %v", err)
 	}
 	deadline := time.Now().Add(time.Second)
 	for egfxAckGoroutines() > before && time.Now().Before(deadline) {
@@ -129,6 +132,62 @@ func TestServerEndingReleasesTheConnection(t *testing.T) {
 	}
 	if n := egfxAckGoroutines(); n > before {
 		t.Fatalf("%d graphics goroutines outlive the ended client", n-before)
+	}
+}
+
+// A server can stop reading just before the client sends close_notify.
+// Closing again must interrupt the write, not wait for a TLS deadline.
+func TestCloseInterruptsTLSShutdown(t *testing.T) {
+	cert := newRigCertificate(t)
+	for _, redirect := range []bool{false, true} {
+		name := "session"
+		if redirect {
+			name = "redirect"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				local, peer := net.Pipe()
+				defer peer.Close()
+				conn := &lifecycleConn{Conn: local}
+				client := lifecycleClient(t, func(context.Context, string, string) (net.Conn, error) {
+					return conn, nil
+				})
+				client.opts.VerifyCertificate = rigVerifyOnce(t, cert, new(atomic.Int32))
+				if err := client.dialConn("rdp.test:3389"); err != nil {
+					t.Fatal(err)
+				}
+				server := tls.Server(peer, &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12})
+				ready := make(chan error, 1)
+				go func() { ready <- server.Handshake() }()
+				if err := client.upgradeTLS(); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-ready; err != nil {
+					t.Fatal(err)
+				}
+				client.connecting = redirect
+				done := make(chan struct{})
+				go func() {
+					if redirect {
+						client.resetForReconnect()
+					} else {
+						client.Close()
+					}
+					close(done)
+				}()
+				synctest.Wait()
+				client.Close()
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("Close did not interrupt TLS shutdown")
+				}
+				if n := conn.closes.Load(); n != 1 {
+					t.Fatalf("socket closed %d times, want once", n)
+				}
+			})
+		})
 	}
 }
 

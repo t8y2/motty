@@ -294,7 +294,7 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 	connectionsOnly := client == sessionimport.WinSCP
 	if connectionsOnly || tabbyVault || len(passwords) > 0 || client == sessionimport.Tabby && tabbyImportHasKeys(result.Entries) {
 		state.sessionImport = sessionImportPreview{
-			base: state.configBase, plan: plan, summary: summary, passwords: passwords, conflicts: conflicts,
+			base: state.base(), plan: plan, summary: summary, passwords: passwords, conflicts: conflicts,
 			connectionsOnly: connectionsOnly,
 		}
 		if client == sessionimport.Tabby {
@@ -686,14 +686,14 @@ func (state *State) clickSessionImportPreview(id gfx.ID) {
 		state.modal = modalNone
 		state.status = state.messages.Tools.ImportCanceled
 	case hitImportConnectionsOnly, hitImportSavePasswords:
-		if state.saveBlocked || state.config == nil || state.pauseSave > 0 {
+		if state.saveBlocked || !state.hasStore() || state.pauseSave > 0 {
 			state.dialogError = state.messages.Tools.ImportHostSaveUnavailable
 			return
 		}
 		pending := state.sessionImport
 		// Another window or sync may have reloaded the catalog while the
 		// dialog was open. Its runtime IDs and credential owners are now stale.
-		if pending.base != state.configBase {
+		if pending.base != state.base() {
 			state.dialogError = state.messages.Tools.ImportPreviewStale
 			return
 		}
@@ -719,7 +719,7 @@ func (state *State) clickSessionImportPreview(id gfx.ID) {
 func (state *State) commitSessionImport(id gfx.ID, pending sessionImportPreview, plan hostImportPlan, changes []vault.Change) {
 	state.sessionImport = sessionImportPreview{}
 	state.dialogError = ""
-	before := state.lastSaved
+	before := *state.lastSaved()
 	commit := func(count int) error {
 		if id == hitImportSavePasswords {
 			saved := state.messages.Tools.ImportPasswordsSavedFmt
@@ -749,7 +749,7 @@ func (state *State) commitSessionImport(id gfx.ID, pending sessionImportPreview,
 	if pending.tabby != nil && applied > 0 {
 		state.reloadStoredIdentities()
 	}
-	state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+	state.configurationSaved(changedSavedFields(before, *state.lastSaved()), false, false)
 	state.completeSessionImport(plan, pending.summary, applied)
 }
 

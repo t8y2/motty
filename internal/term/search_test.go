@@ -247,3 +247,42 @@ func TestSearchRestartsAfterOverlapAndKeepsNonASCIIFolds(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchRangeLimitsMatchesToTheSelection(t *testing.T) {
+	terminal := New(30, 8, 8)
+	terminal.Write([]byte("needle one\r\nneedle two\r\nneedle three\r\n"))
+	for _, test := range []struct {
+		name  string
+		r     SearchRange
+		lines []int
+	}{
+		{"one line", SearchRange{Start: BufferPosition{Line: 1, Column: 0}, End: BufferPosition{Line: 1, Column: 5}}, []int{1}},
+		{"partial word excluded", SearchRange{Start: BufferPosition{Line: 1, Column: 0}, End: BufferPosition{Line: 1, Column: 4}}, nil},
+		{"across lines", SearchRange{Start: BufferPosition{Line: 0, Column: 7}, End: BufferPosition{Line: 2, Column: 9}}, []int{1, 2}},
+		{"rectangle", SearchRange{Start: BufferPosition{Line: 0, Column: 0}, End: BufferPosition{Line: 1, Column: 9}, Block: true}, []int{0, 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options := SearchOptions{Range: &test.r}
+			matches, truncated := terminal.SearchWith(nil, "needle", options, 8)
+			if truncated {
+				t.Fatal("search was truncated")
+			}
+			if len(matches) != len(test.lines) {
+				t.Fatalf("matches = %+v, want lines %v", matches, test.lines)
+			}
+			for index, line := range test.lines {
+				if matches[index].Start.Line != line {
+					t.Fatalf("match %d = %+v, want line %d", index, matches[index], line)
+				}
+			}
+			from, first, truncated := terminal.SearchFromWith(nil, "needle", options, 8, 0, false)
+			wantFirst := 0
+			if len(test.lines) == 0 {
+				wantFirst = -1
+			}
+			if truncated || first != wantFirst || len(from) != len(test.lines) {
+				t.Fatalf("SearchFromWith = %+v first=%d truncated=%t, want %d matches with first %d", from, first, truncated, len(test.lines), wantFirst)
+			}
+		})
+	}
+}

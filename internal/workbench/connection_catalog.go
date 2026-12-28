@@ -155,6 +155,9 @@ func (policy jumpPolicy) equal(other jumpPolicy) bool {
 
 // login is the account a connection to host signs in as.
 func (catalog *hostCatalog) login(host Host) string {
+	if host.PromptUsername && !host.askedUser {
+		return ""
+	}
 	if host.isWSL() || host.isLocalShell() {
 		return host.User
 	}
@@ -168,8 +171,11 @@ func (catalog *hostCatalog) login(host Host) string {
 }
 
 // storedLogin is the login name the host itself names: its own, else the one of
-// the identity it uses. Empty when neither has one, and the system user applies.
+// the identity it uses. A per-connection prompt overrides both until answered.
 func (catalog *hostCatalog) storedLogin(host Host) string {
+	if host.PromptUsername && !host.askedUser {
+		return ""
+	}
 	if host.User != "" {
 		return host.User
 	}
@@ -647,6 +653,17 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	config.AcceptNewHostKeys = catalog.acceptNewHostKeysFor(host, synced)
 	config.OpenSSHKnownHosts = sshconn.OpenSSHKnownHostsFiles()
 	chain, valid := catalog.proxyChainFor(host)
+	// Non-interactive callers cannot answer a per-host login prompt. Never
+	// let the transport substitute the local account, including on a hop.
+	if host.PromptUsername && !host.askedUser {
+		valid = false
+	}
+	for _, hop := range chain {
+		if hop.PromptUsername && !hop.askedUser {
+			valid = false
+			break
+		}
+	}
 	config.Algorithms = catalog.algorithmsFor(host, chain)
 	disableKeepAliveForTunnel(host, &config)
 	config.TrustTunnelHostKey = loopbackTunnel(host)
@@ -713,9 +730,10 @@ func (catalog *hostCatalog) connectionTimeoutFor(host Host) time.Duration {
 }
 
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
+	useTCP := host.probesDisabled() || host.tcpKeepAlive
 	options := host.SSHOptions
 	if options != nil && (options.ServerAliveInterval != nil || options.ServerAliveCountMax != nil) {
-		config := sshconn.KeepAliveConfig{UseTCP: host.probesDisabled()}
+		config := sshconn.KeepAliveConfig{UseTCP: useTCP}
 		if options.ServerAliveInterval != nil {
 			config.Interval = time.Duration(*options.ServerAliveInterval) * time.Second
 		} else {
@@ -736,7 +754,7 @@ func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 		// dead. An interactive-only host uses the same count for its TCP
 		// keepalive.
 		count := 3
-		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.probesDisabled()}
+		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: useTCP}
 	}
 	return sshconn.KeepAliveConfig{}
 }

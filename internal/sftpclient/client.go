@@ -181,6 +181,16 @@ func (client remote) Alive() bool {
 	return true
 }
 
+// A dead subsystem can still have a live SSH transport. Only its owner can
+// confirm that; a missing liveness check is not permission to reconnect.
+func (client remote) transportAlive() bool {
+	if client.liveness == nil {
+		return false
+	}
+	alive := client.liveness.alive.Load()
+	return alive != nil && (*alive)()
+}
+
 // NeedsReverify reports whether the attached per-subsystem EndpointVerifier asks
 // for this subsystem to be reopened before the next browse/refresh.
 func (client remote) NeedsReverify(atInitialHome bool) bool {

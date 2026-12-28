@@ -15,6 +15,7 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"motty/internal/x11fwd"
 )
@@ -179,9 +180,12 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	// does not implement, before the shell ever starts, so only a standard
 	// implementation is asked, and only when the host has not been confined to
 	// the interactive session. When the local environment names a UTF-8 locale
-	// it is forwarded via LANG; otherwise LANG is omitted so the server keeps
-	// its own configured locale instead of falling back to an uninstalled
-	// en_US.UTF-8 (which causes programs such as Java to drop to ASCII). A
+	// it is forwarded via LANG. Otherwise LANG is omitted so the server keeps
+	// its own configured locale (avoiding an uninstalled en_US.UTF-8 that makes
+	// programs such as Java drop to ASCII), and LC_CTYPE=C.UTF-8 is sent only
+	// when the cached remote system probe confirmed cutf8=1 or the banner names
+	// Ubuntu/Debian (never issuing an exec before the primary shell, per
+	// ADR 0025), unless the host explicitly configures a locale variable. A
 	// refusal is harmless.
 	// COLORTERM is how a program learns this terminal draws 24-bit color:
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
@@ -199,6 +203,8 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 		if !config.SkipUTF8Locale {
 			if locale := utf8Locale(); locale != "" {
 				setDefault("LANG", locale)
+			} else if !hasLocaleOverride(config.SetEnv) && allowsFallbackCUTF8(conn.probeState(), conn.Status().ServerVersion) {
+				setDefault("LC_CTYPE", "C.UTF-8")
 			}
 		}
 		setDefault("COLORTERM", "truecolor")
@@ -293,6 +299,39 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	}
 	go shell.sendLoop(stdin)
 	return shell, nil
+}
+
+// allowsFallbackCUTF8 reports whether LC_CTYPE=C.UTF-8 may be sent when no
+// local UTF-8 locale is set. It prefers the verdict cached by
+// detectRemoteSystem on the transport without issuing an extra exec before the
+// primary shell starts (ADR 0025). When no cached verdict is available yet,
+// only banners known to ship C.UTF-8 (Ubuntu and Debian) allow the fallback,
+// so generic banners for hosts without C.UTF-8 (RHEL/CentOS 7, Amazon Linux 2,
+// macOS) keep their own LANG undisturbed.
+func allowsFallbackCUTF8(probes *auxiliaryProbes, banner string) bool {
+	if probes != nil {
+		probes.mu.Lock()
+		known, supported := probes.cUTF8Known, probes.cUTF8Supported
+		probes.mu.Unlock()
+		if known {
+			return supported
+		}
+	}
+	switch classifyBanner(banner) {
+	case SystemUbuntu, SystemDebian:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasLocaleOverride(env map[string]string) bool {
+	for _, name := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if _, ok := env[name]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func utf8Locale() string {
@@ -461,11 +500,7 @@ func (buffer *outputBuffer) put(p []byte) {
 func (buffer *outputBuffer) drain(dst []byte) []byte {
 	buffer.mu.Lock()
 	dst = append(dst, buffer.data...)
-	if cap(buffer.data) > 4*maxPendingOutput {
-		buffer.data = nil // do not hold on to a spike
-	} else {
-		buffer.data = buffer.data[:0]
-	}
+	buffer.data = termoutput.AfterDrain(buffer.data)
 	buffer.mu.Unlock()
 	buffer.space.Broadcast()
 	return dst

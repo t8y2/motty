@@ -36,7 +36,7 @@ type memoryStore struct {
 // stamps. The browser build installs it with SetWebSync.
 type WebSync interface {
 	// Load returns every record, tombstones included.
-	Load() ([]Record, error)
+	Load() ([]Record, WebGrants, error)
 	// Commit applies the shared-record part of a change and returns the records
 	// after it.
 	Commit(change ChangeDocument) (written int, records []Record, err error)
@@ -232,7 +232,7 @@ func (m *memoryStore) commit(change Change) (int, error) {
 	now := m.now()
 	for _, entry := range change.Put {
 		key := Key{Kind: entry.Kind, ID: entry.ID}
-		if record, found := m.records[key]; found && !record.Deleted && bytes.Equal(record.Payload, entry.Payload) {
+		if record, found := m.records[key]; found && !record.Deleted && bytes.Equal(record.Payload, entry.Payload) && !change.Restamp {
 			continue
 		}
 		m.records[key] = Record{Kind: entry.Kind, ID: entry.ID, Stamp: m.clock.next(now), Payload: entry.Payload}
@@ -240,7 +240,7 @@ func (m *memoryStore) commit(change Change) (int, error) {
 	}
 	for _, key := range change.Delete {
 		record, found := m.records[key]
-		if !found || record.Deleted {
+		if !found && !change.Restamp || found && record.Deleted && !change.Restamp {
 			continue
 		}
 		m.records[key] = Record{Kind: key.Kind, ID: key.ID, Stamp: m.clock.next(now), Deleted: true}
@@ -351,7 +351,12 @@ func (m *memoryStore) observe(stamps ...Stamp) {
 func (s *Store) commitMemory(change Change, restore bool) (int, error) {
 	document, touched := RecordsOnly(change)
 	written := 0
-	if touched || restore {
+	grants, err := s.mem.grantsChange(change)
+	if err != nil {
+		return 0, err
+	}
+	document.Grants = grants
+	if touched || restore || grants != nil {
 		if memoryRelay == nil {
 			return 0, errors.New("config store: no relay is connected")
 		}

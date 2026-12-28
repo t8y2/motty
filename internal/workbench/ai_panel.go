@@ -1301,6 +1301,7 @@ func (state *State) aiPanelSend() {
 
 // aiPanelLoadHistory reads the saved conversations for the history list.
 func (state *State) aiPanelLoadHistory() {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	panel := &ai.panel
 	panel.historyTop = 0
@@ -1323,6 +1324,7 @@ func (state *State) aiPanelLoadHistory() {
 }
 
 func (state *State) aiPanelDeleteConversation(index int) {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	st, err := state.aiStore()
 	if err != nil || st == nil {
@@ -2211,6 +2213,7 @@ func (state *State) AIPanelInput(context app.TextInputContext) *app.TextInput {
 }
 
 func (state *State) aiPanelText(event app.TextEvent) app.TextState {
+	state.tabHover = windowTabHover{}
 	ai := &state.ai
 	if event.Kind == app.TextPasteNoText || event.Kind == app.TextPaste {
 		// What a file manager copied is attached before anything else is done
@@ -2349,7 +2352,7 @@ func sftpAskAIPaths(view *sftpView) []string {
 	}
 	var paths []string
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if !row.selected {
 			continue
 		}

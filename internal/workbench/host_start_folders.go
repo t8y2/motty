@@ -21,33 +21,29 @@ func (editor *hostEditor) showsStartFolders() bool {
 	return editor.protocol == protocolSSH && !editor.bootTerminal() && editor.transfer == transferSFTP
 }
 
-func (state *State) startFoldersHeight() float32 {
+func (state *State) startFoldersHeight(progress float32) float32 {
 	if !state.editor.showsStartFolders() {
 		return 0
 	}
-	if state.editor.startFoldersOpen {
-		return advancedHeaderHeight + 2*hostFormRowHeight
-	}
-	return advancedHeaderHeight
+	return advancedHeaderHeight + progress*2*hostFormRowHeight
 }
 
 func (state *State) declareHostStartFolders() {
 	editor, m := &state.editor, state.messages.Tools
 	form := &editor.form
-	ui.Column().Height(state.startFoldersHeight()).Children(func() {
+	ui.Column().Height(state.startFoldersHeight(form.sections.folders)).Children(func() {
 		form.body.startHeader, form.body.startIcon = state.declareHostSectionHeader(hitStartFolders, m.StartFolders, editor.startFoldersOpen)
-		if !editor.startFoldersOpen {
-			return
-		}
-		ui.Row().Height(hostFormRowHeight).Gap(8).Children(func() {
-			field := ui.Slot().Grow(1)
-			state.declareHostTextField(field, &form.localStartField, hitDialogLocalStartFolder, &editor.localStart, m.LocalStartFolder, "", false, hostFormRowHeight)
-			if !browserPlatform() {
-				form.body.startBrowse = ui.Button(state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitStartBrowse, state.messages.SFTPFolderBrowse)
-			}
+		state.declareHostSectionRows(editor.startFoldersOpen, form.sections.folders, func() {
+			ui.Row().Height(hostFormRowHeight).Gap(8).Children(func() {
+				field := ui.Slot().Grow(1)
+				state.declareHostPathField(field, &form.localStartField, hitDialogLocalStartFolder, &editor.localStart, m.LocalStartFolder, "", hostFormRowHeight)
+				if !browserPlatform() {
+					form.body.startBrowse = ui.Button(state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitStartBrowse, state.messages.SFTPFolderBrowse)
+				}
+			})
+			field := ui.Slot().Height(hostFormRowHeight)
+			state.declareHostPathField(field, &form.remoteStartField, hitDialogRemoteStartFolder, &editor.remoteStart, m.RemoteStartFolder, "", hostFormRowHeight)
 		})
-		field := ui.Slot().Height(hostFormRowHeight)
-		state.declareHostTextField(field, &form.remoteStartField, hitDialogRemoteStartFolder, &editor.remoteStart, m.RemoteStartFolder, "", false, hostFormRowHeight)
 	})
 }
 

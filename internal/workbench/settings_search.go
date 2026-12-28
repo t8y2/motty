@@ -414,7 +414,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// Each page is listed section by section, in the order it is painted, so
 	// the results come in page order.
 	group(settingsGeneral, m.SettingsSecLanguage, m.SettingsSecLanguage, "")
-	row(settingsGeneral, m.SettingsLanguage, "")
+	rowSearch(settingsGeneral, m.SettingsLanguage, "", m.SettingsLanguageEnglish+" "+m.SettingsLanguageChinese+" "+m.SettingsLanguageTraditionalChinese+" "+m.SettingsLanguageRussian)
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	group(settingsGeneral, m.SettingsSecStartExit, m.SettingsSecStartExit, "")
 	if state.options.StartAtLogin != nil {
@@ -586,6 +586,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
 	row(settingsTerminal, tools.BgEnabled, "")
 	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
+	row(settingsTerminal, tools.BgGlobal, "")
 	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
 	row(settingsTerminal, tools.BgVisibility, "")
 	row(settingsTerminal, tools.BgBlur, "")
@@ -628,7 +629,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
 	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
 	if localShellSettingVisible() {
-		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
+		rowSearch(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription, "WSL 自定义 Shell 自訂 Shell custom shell")
 		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
 	}
 	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
@@ -681,8 +682,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// it by still finds it. The alias follows the language, as the rest of the
 	// index does.
 	keepAliveAlias := "SSH keepalive"
-	if state.language != i18n.English {
+	switch state.language {
+	case i18n.Chinese, i18n.TraditionalChinese:
 		keepAliveAlias = "SSH 保活"
+	case i18n.Russian:
+		keepAliveAlias += " проверка активности поддержание соединения"
 	}
 	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, "", keepAliveAlias)
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
@@ -697,6 +701,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		closeOnEndAlias = "关闭标签 自动关闭 退出"
 	case i18n.TraditionalChinese:
 		closeOnEndAlias = "關閉分頁 自動關閉 結束"
+	case i18n.Russian:
+		closeOnEndAlias = "закрыть вкладку автозакрытие выход"
 	}
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
@@ -709,6 +715,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		monitorAutoAlias = "资源监控 自动打开 随连接"
 	case i18n.TraditionalChinese:
 		monitorAutoAlias = "資源監控 自動開啟 隨連線"
+	case i18n.Russian:
+		monitorAutoAlias = "мониторинг ресурсов открывать автоматически при подключении"
 	}
 	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
 	group(settingsConnection, m.SettingsSecProxy, m.SettingsSecProxy, "")
@@ -719,8 +727,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
 		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	group(settingsConnection, m.SettingsSecSSH, m.SettingsSecSSH, "")
+	row(settingsConnection, tools.GlobalLoginCommand, tools.GlobalLoginDescription)
 	row(settingsConnection, m.SettingsSSHSavePasswordByDefault, "")
-	row(settingsConnection, m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription+" accept-new known_hosts")
+	rowSearch(settingsConnection, m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription, "StrictHostKeyChecking accept-new known_hosts")
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
@@ -729,6 +738,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		agentAlias += " 密钥 密码管理器"
 	case i18n.TraditionalChinese:
 		agentAlias += " 金鑰 密碼管理器"
+	case i18n.Russian:
+		agentAlias += " ключи менеджер паролей"
 	}
 	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
 	row(settingsConnection, m.SettingsSSHBrowser, m.SettingsSSHBrowserDescription)
@@ -869,74 +880,84 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		}
 
 		// Failover.
-		routeRow(routeSettingsFailover, t("Failover", "故障转移"), t("Retry failed requests with a backup model.", "请求失败时，使用备用模型继续当前任务。"))
-		sourceModels := t("Source models", "生效范围")
-		sourceDescription := t("Choose which current models can trigger routing.", "选择哪些当前模型可以触发路由。")
+		routeRow(routeSettingsFailover, t("Failover", "故障转移", "Резервирование"), t("Retry failed requests with a backup model.", "请求失败时，使用备用模型继续当前任务。", "Если запрос не удался, повторить его с резервной моделью."))
+		sourceModels := t("Source models", "生效范围", "Исходные модели")
+		sourceDescription := t("Choose which current models can trigger routing.", "选择哪些当前模型可以触发路由。", "Выберите модели, для которых действует маршрутизация.")
 		routeRow(routeSettingsFailover, sourceModels, sourceDescription)
-		routeGroup(routeSettingsFailover, t("Backup priority", "备用模型优先级"))
-		routeRow(routeSettingsFailover, t("Advanced rules", "高级自定义规则"), t("Match HTTP status codes and error messages before using the backup list.", "优先按 HTTP 状态码或错误信息匹配转移目标。"))
-		routeGroup(routeSettingsFailover, t("Recovery", "故障恢复"))
-		routeRow(routeSettingsFailover, t("Cooldown", "启用故障冷却"), t("Temporarily exclude failed targets from automatic routing.", "故障模型暂时不参与自动路由。"))
+		routeGroup(routeSettingsFailover, t("Backup priority", "备用模型优先级", "Приоритет резервных моделей"))
+		routeRow(routeSettingsFailover, t("Advanced rules", "高级自定义规则", "Расширенные правила"), t("Match HTTP status codes and error messages before using the backup list.", "优先按 HTTP 状态码或错误信息匹配转移目标。", "Перед переходом к резервному списку проверять правила для кодов HTTP и сообщений об ошибках."))
+		routeGroup(routeSettingsFailover, t("Recovery", "故障恢复", "Восстановление"))
+		routeRow(routeSettingsFailover, t("Cooldown", "启用故障冷却", "Пауза"), t("Temporarily exclude failed targets from automatic routing.", "故障模型暂时不参与自动路由。", "Временно исключать недоступные модели из автоматической маршрутизации."))
 		if p.Cool {
-			routeRow(routeSettingsFailover, t("Cooldown (min)", "冷却时间（分钟）"), "")
+			routeRow(routeSettingsFailover, t("Cooldown (min)", "冷却时间（分钟）", "Пауза (мин)"), "")
 		}
-		routeRow(routeSettingsFailover, t("Check original model", "检查转移前模型是否恢复"), t("Independent probes may cost tokens. Up to five attempts with increasing delays.", "独立探测可能产生少量费用，逐次延长间隔，最多检查五次。"))
+		routeRow(routeSettingsFailover, t("Check original model", "检查转移前模型是否恢复", "Проверять исходную модель"), t("Independent probes may cost tokens. Up to five attempts with increasing delays.", "独立探测可能产生少量费用，逐次延长间隔，最多检查五次。", "Отдельные проверки могут расходовать токены. До пяти попыток с растущими интервалами."))
 		if p.Probe {
-			routeRow(routeSettingsFailover, t("Interval (min)", "探测间隔（分钟）"), t("First check after cooldown, or after one interval without cooldown. Retry after 1×, 2×, 4× and 8× the interval.", "冷却结束后首次探测，未启用冷却时先等一个间隔。连续失败后依次等待 1、2、4、8 倍间隔，最多探测 5 次。"))
+			routeRow(routeSettingsFailover, t("Interval (min)", "探测间隔（分钟）", "Интервал (мин)"), t("First check after cooldown, or after one interval without cooldown. Retry after 1×, 2×, 4× and 8× the interval.", "冷却结束后首次探测，未启用冷却时先等一个间隔。连续失败后依次等待 1、2、4、8 倍间隔，最多探测 5 次。", "Первая проверка пройдёт после паузы, а если пауза отключена, через один интервал. Задержки перед следующими проверками: 1×, 2×, 4× и 8× от интервала."))
 		}
-		routeRow(routeSettingsFailover, t("Automatically return when idle", "恢复后空闲时自动切回"), t("When idle, start a cancellable countdown. When off, locked or rate-limited, ask first.", "探测通过且等待输入时开始倒计时，可取消。关闭、已锁定或达到切换上限时，仅提示手动切回。"))
+		routeRow(routeSettingsFailover, t("Automatically return when idle", "恢复后空闲时自动切回", "Возвращаться при простое"), t("When idle, start a cancellable countdown. When off, locked or rate-limited, ask first.", "探测通过且等待输入时开始倒计时，可取消。关闭、已锁定或达到切换上限时，仅提示手动切回。", "Пока чат ждёт ввода, начнётся обратный отсчёт. Его можно отменить. Если опция отключена, модель закреплена или достигнут лимит, потребуется подтверждение."))
 
 		// Schedule. The second Source models row shares its painted name with
 		// the Failover one; its result names the inner tab to tell them apart.
-		routeRow(routeSettingsSchedule, t("Schedule", "时段路由"), t("Use the preferred model for each time window.", "在指定时段优先使用对应模型。"))
-		add(settingsEntry{category: settingsAssistant, label: sourceModels + " · " + t("Schedule", "时段路由"), description: sourceDescription, anchor: sourceModels, routeTab: routeSettingsSchedule})
-		routeGroup(routeSettingsSchedule, t("Time windows", "时段优先级"))
+		routeRow(routeSettingsSchedule, t("Schedule", "时段路由", "Расписание"), t("Use the preferred model for each time window.", "在指定时段优先使用对应模型。", "Для каждого интервала использовать выбранную модель."))
+		add(settingsEntry{category: settingsAssistant, label: sourceModels + " · " + t("Schedule", "时段路由", "Расписание"), description: sourceDescription, anchor: sourceModels, routeTab: routeSettingsSchedule})
+		routeGroup(routeSettingsSchedule, t("Time windows", "时段优先级", "Интервалы времени"))
 
 		// General.
-		routeGroup(routeSettingsGeneral, t("Conversation", "会话策略"))
-		routeRow(routeSettingsGeneral, t("Session affinity", "保持会话模型（会话亲和性）"), t("Keep using the new model to reduce switches and extra token costs. Other chats are unaffected.", "模型切换后，当前会话将继续使用新模型，减少重复切换和额外的 Token 费用。其他会话不受影响。"))
-		routeRow(routeSettingsGeneral, t("Countdown (s)", "自动切换倒计时（秒）"), t("Click the input box to require confirmation.", "点击输入框将取消倒计时，改为手动确认。"))
-		routeRow(routeSettingsGeneral, t("Automatic failovers per task", "单次任务最大自动故障转移次数"), "")
-		routeRow(routeSettingsGeneral, t("Switches per chat per hour", "每会话每小时最大自动切换次数"), t("Further switches require confirmation.", "达到上限后，需手动确认切换。"))
-		routeGroup(routeSettingsGeneral, t("History", "路由日志"))
-		routeRow(routeSettingsGeneral, t("Record events", "记录路由事件"), t("Record model changes and recovery checks.", "记录模型切换和恢复探测结果。"))
-		routeRow(routeSettingsGeneral, t("Retention (days)", "保留天数"), "")
+		routeGroup(routeSettingsGeneral, t("Conversation", "会话策略", "Чат"))
+		routeRow(routeSettingsGeneral, t("Session affinity", "保持会话模型（会话亲和性）", "Сохранять модель в чате"), t("Keep using the new model to reduce switches and extra token costs. Other chats are unaffected.", "模型切换后，当前会话将继续使用新模型，减少重复切换和额外的 Token 费用。其他会话不受影响。", "После переключения чат продолжит использовать новую модель. Это сократит число переключений и расход токенов. В других чатах модель не изменится."))
+		routeRow(routeSettingsGeneral, t("Countdown (s)", "自动切换倒计时（秒）", "Отсчёт (с)"), t("Click the input box to require confirmation.", "点击输入框将取消倒计时，改为手动确认。", "Нажмите в поле ввода, чтобы отменить отсчёт и перейти к ручному подтверждению."))
+		routeRow(routeSettingsGeneral, t("Automatic failovers per task", "单次任务最大自动故障转移次数", "Автопереключений при сбоях на задачу"), "")
+		routeRow(routeSettingsGeneral, t("Switches per chat per hour", "每会话每小时最大自动切换次数", "Переключений в час на чат"), t("Further switches require confirmation.", "达到上限后，需手动确认切换。", "Все следующие переключения нужно подтверждать."))
+		routeGroup(routeSettingsGeneral, t("History", "路由日志", "История"))
+		routeRow(routeSettingsGeneral, t("Record events", "记录路由事件", "Записывать события"), t("Record model changes and recovery checks.", "记录模型切换和恢复探测结果。", "Записывать смены модели и результаты проверок доступности."))
+		routeRow(routeSettingsGeneral, t("Retention (days)", "保留天数", "Срок хранения (дни)"), "")
 
 		// History.
-		routeRow(routeSettingsHistory, t("This conversation", "仅当前会话"), t("Filter the history and export by conversation.", "仅显示和导出当前会话的记录。"))
+		routeRow(routeSettingsHistory, t("This conversation", "仅当前会话", "Только этот чат"), t("Filter the history and export by conversation.", "仅显示和导出当前会话的记录。", "Показывать и экспортировать историю только для текущего чата."))
 	}
 	tab = settingsTabNone
 
 	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
 	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
 	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
-	// The two ways a client connects are the choice's options, and what they
-	// were called as sections still finds it.
-	stdioDescription := ai.AgentsDescription
-	if state.ai.cfg.mcpVia == mcpViaStdio {
-		stdioDescription = state.mcpViaDescription(mcpViaStdio)
-	}
-	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+stdioDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
-	// The command a client runs is asked for only when it starts the server.
-	if state.ai.cfg.mcpVia == mcpViaStdio {
-		rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
+	if !browserPlatform() {
+		// The two ways a client connects are the choice's options, and what they
+		// were called as sections still finds it.
+		stdioDescription := ai.AgentsDescription
+		if state.ai.cfg.mcpVia == mcpViaStdio {
+			stdioDescription = state.mcpViaDescription(mcpViaStdio)
+		}
+		rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+stdioDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+		// The command a client runs is asked for only when it starts the server.
+		if state.ai.cfg.mcpVia == mcpViaStdio {
+			rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
+		}
 	}
 	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
+	if !browserPlatform() {
+		row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+		rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
+	}
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
-	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
+	if !browserPlatform() {
+		row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
+	}
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
-	row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
-	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
+	if !browserPlatform() {
+		row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
+		row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
+	}
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	// The folder serves the HTTP server's transfers; its name alone heads the
-	// page's row, and the server's name finds it too.
-	group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
+	if !browserPlatform() {
+		// The folder serves the HTTP server's transfers; its name alone heads the
+		// page's row, and the server's name finds it too.
+		group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
+	}
 	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
@@ -953,6 +974,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
 	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
 	if state.secrets.vault != nil {
+		if m.SettingsGroupSecurity != m.SettingsVault {
+			group(settingsSecurity, m.SettingsGroupSecurity, m.SettingsGroupSecurity, "")
+		}
 		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
 	}
 
@@ -989,6 +1013,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if !updatesManagedByServer() {
 		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
 		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
+		if state.supportsInPlaceUpdate() {
+			row(settingsUpdates, tools.GeneralUpdateAutoDownload, tools.GeneralUpdateAutoDownloadDescription)
+		}
 		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
 	}
 	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")

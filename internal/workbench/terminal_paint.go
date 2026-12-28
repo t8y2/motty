@@ -76,15 +76,14 @@ const (
 )
 
 // paintTerminalPaneDetails paints what the pane declares but the page does not
-// own as elements: the find bar's text surface, the spinner and status light of
-// a split bar, the completion popover and the input notice. It runs after the
-// page painted the pane, clipped to the pane as the old embedded view was.
+// own as elements: the find bar, the spinner and status light of a split bar,
+// the completion popover and the input notice. It runs after the page painted
+// the pane, clipped to the pane as the old embedded view was.
 //
 // Active panes get a configurable tool rail with only connection latency and
 // actions. Every split pane reserves the same bar height and identifies its own
-// session there, so switching focus cannot move or resize a PTY. Find mode puts
-// its search controls in that strip, as a macOS terminal puts its search bar
-// above the text rather than over it, and leaves the shared rail where it is.
+// session there, so switching focus cannot move or resize a PTY. The find bar
+// floats over the terminal's upper-right corner and takes no rows from it.
 func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Session, bounds gfx.Rect) {
 	if session.term == nil {
 		return
@@ -97,7 +96,7 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
-		state.paintFindBarSlots(canvas, session, t.paintFind)
+		state.paintTerminalFindBar(canvas, session)
 	case t.paintInSplit:
 		switch {
 		case session.busy:
@@ -121,7 +120,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if state.notesPanelOpen() {
 		notesStyle = iconButtonActive
 	}
-	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: notesStyle})
+	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记", "Заметки"), style: notesStyle})
 	tools = append(tools, barTool{id: hitSwitchConnection, icon: iconSwitchConnection, hint: state.messages.SwitchConnection, style: iconButtonQuiet})
 	if session.hasServer() {
 		tools = append(tools, barTool{id: hitSFTPDetach, icon: iconSFTPTransfer, hint: state.messages.SFTPWindow.Open, disabled: !session.hasServer() || session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), style: iconButtonQuiet})
@@ -473,10 +472,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 				ui.Icon(mark).Size(14, 14).Color(tint)
 			})
 		}
-		titleColor := pal.muted
-		if active {
-			titleColor = pal.text
-		}
+		titleColor := paneTitleColor(session, pal, active)
 		ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
 		state.declareLatencyTag(session)
@@ -562,6 +558,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.expireSync()
 	cols, rows := t.presentedSize()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	pane := geometry
+	if t.presentedClip() > 0 {
+		geometry = t.viewGeometry(geometry, cellHeight)
+		rows++
+	}
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
 	predCaretX, predicting := t.prediction.caretX(state.now())
@@ -647,7 +648,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 
 	// A find scan deferred by the refresh interval gets the frame that runs it.
-	if t.find.pending {
+	if t.find.scanning {
+		canvas.RequestFrameIn(0)
+	} else if t.find.pending {
 		delay := terminalFindRefreshInterval
 		if t.find.lastScan > 0 {
 			delay = max(terminalFindRefreshInterval-(state.now()-t.find.lastScan), 0)
@@ -677,7 +680,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		t.rowIDs = t.rowIDs[:rows]
 	}
 	firstMatch := 0
-	finding := t.sync == nil && t.find.open && len(t.find.matches) > 0
+	var matches []term.SearchMatch
+	if t.sync == nil && t.find.open {
+		matches = t.find.paintMatches(t)
+	}
+	finding := len(matches) > 0
 	var findInk, findBackground gfx.Color
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
@@ -750,7 +757,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			if t.commandBlocksActive() {
 				lineIndex = commandRow.retained
 			}
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
+			firstMatch = state.paintTerminalMatches(canvas, matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
 		} else if len(selectionMatches) > 0 {
 			from, to, _ := t.selection.span(t.presentedLineNumber(row), line, cols)
 			lineIndex := baseLine + row
@@ -834,7 +841,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				if t.commandBlocksActive() {
 					lineIndex = t.presentedRetainedIndex(row)
 				}
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, lineIndex, cols, firstMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, matches, lineIndex, cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
@@ -918,9 +925,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Unclip()
 
 	if declareHit {
-		canvas.HitWithOptions(id, geometry.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
+		canvas.HitWithOptions(id, pane.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Cursor: t.pointerCursor(), Autofocus: session.ID == state.activeSessionID,
-			TextSelection: t.accessibleSelection(geometry, cellWidth, cellHeight, sensitive),
+			TextSelection: t.accessibleSelection(pane, cellWidth, cellHeight, sensitive),
 		})
 	}
 	if hintShown {

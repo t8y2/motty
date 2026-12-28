@@ -114,6 +114,7 @@ func (state *State) limitToElevatedTerminals() {
 	state.history.on = false
 	state.keepWindows = keepWindowsNever
 	state.updateAtStart = false
+	state.updateAutoDownload = false
 	state.sync = syncState{}
 	state.closeAction = closeQuits
 	// The profile is a file any process of the user's can write, so nothing in it

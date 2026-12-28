@@ -14,6 +14,7 @@ import (
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
+	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
@@ -22,6 +23,7 @@ const desktopTransferRootSetting = "ai.mcp.transfer_root"
 
 type desktopSFTPTarget struct {
 	connection    Connection
+	language      i18n.Language
 	done          <-chan struct{}
 	hostID, title string
 	savedHostID   string // Empty for ad hoc hosts, which still reserve remote paths by hostID.
@@ -93,7 +95,8 @@ func (hub *AIHub) desktopSFTPTarget(ctx context.Context, handle string) (desktop
 		}
 		return desktopSFTPTarget{
 			connection: s.conn, done: s.term.shell.Done(), title: s.Title,
-			hostID: s.host.CatalogID, savedHostID: s.savedCatalogID(),
+			language: state.language,
+			hostID:   s.host.CatalogID, savedHostID: s.savedCatalogID(),
 		}, nil
 	})
 }
@@ -133,17 +136,14 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	direction := "Download"
-	if upload {
-		direction = "Upload"
-	}
-	policy, level := "Existing files will not be overwritten.", risk.Medium
+	level := risk.Medium
 	if args.Existing == "replace" {
-		policy, level = "Replace the existing destination after a successful copy.", risk.High
+		level = risk.High
 	}
+	summary := desktopSFTPApproval(target.language, args, upload)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.Write, Session: args.Session, SessionLabel: target.title,
-		Summary:    fmt.Sprintf("%s one file over SFTP\nLocal: %s\nRemote: %s\n%s", direction, args.LocalPath, args.RemotePath, policy),
+		Summary:    summary,
 		Assessment: risk.Assessment{Level: level},
 	}); denied != nil {
 		return *denied
@@ -160,6 +160,29 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	}
 	value, err := hub.queueDesktopSFTP(ctx, scope, current, args, upload)
 	return desktopSFTPResult(value, err)
+}
+
+func desktopSFTPApproval(lang i18n.Language, args tools.TransferArgs, upload bool) string {
+	if lang == i18n.Russian {
+		direction := "Скачать файл по SFTP"
+		if upload {
+			direction = "Отправить файл по SFTP"
+		}
+		policy := "Существующие файлы не будут перезаписаны."
+		if args.Existing == "replace" {
+			policy = "После успешного копирования существующий файл назначения будет заменён."
+		}
+		return fmt.Sprintf("%s\nНа компьютере: %s\nНа сервере: %s\n%s", direction, args.LocalPath, args.RemotePath, policy)
+	}
+	direction := "Download"
+	if upload {
+		direction = "Upload"
+	}
+	policy := "Existing files will not be overwritten."
+	if args.Existing == "replace" {
+		policy = "Replace the existing destination after a successful copy."
+	}
+	return fmt.Sprintf("%s one file over SFTP\nLocal: %s\nRemote: %s\n%s", direction, args.LocalPath, args.RemotePath, policy)
 }
 
 func desktopSFTPResult(value gate.Transfer, err error) gate.Result {

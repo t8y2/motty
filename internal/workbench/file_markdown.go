@@ -55,6 +55,15 @@ type fileMarkdownState struct {
 	linkIndex   int
 
 	focusPending bool
+
+	// mermaid draws the document's mermaid blocks; mermaidVersion is its
+	// version the preview was last laid out with, and mermaidDone lays the
+	// preview out again when a diagram is ready. pixelScale is the display
+	// scale the preview was last painted at.
+	mermaid        mermaidDiagrams
+	mermaidVersion uint64
+	mermaidDone    func()
+	pixelScale     float32
 }
 
 func (d *fileDocument) hasMarkdownView() bool {
@@ -99,12 +108,28 @@ func (d *fileDocument) prepareMarkdown() {
 		m.selection.Clear()
 	}
 	m.view.Source = source
+	if m.mermaidDone == nil {
+		m.mermaidDone = func() {
+			d.markdown.view.Relayout()
+			d.invalidateWindows()
+		}
+	}
+	scale := m.pixelScale
+	if scale <= 0 {
+		scale = d.owner.pixelScale
+	}
+	codeImage := m.mermaid.prepare(d.owner, "", scale, m.mermaidDone)
+	if m.mermaid.version != m.mermaidVersion {
+		m.mermaidVersion = m.mermaid.version
+		m.view.Relayout()
+	}
 	m.view.Style = components.MarkdownStyle{
 		Size:       d.owner.terminalFontSize,
 		LineHeight: max(20, d.owner.terminalFontSize+7),
 		MonoFace:   d.owner.terminalFontFace,
 		CodeInset:  28,
 		Highlight:  highlightCode,
+		CodeImage:  codeImage,
 	}
 	look := components.MarkdownLookFor(d.owner.Theme())
 	look.Code = d.codeColors()
@@ -409,6 +434,10 @@ func (d *fileDocument) finishMarkdownPaint(canvas *gfx.Canvas) {
 		return
 	}
 	m := &d.markdown
+	if scale := canvas.PixelScale(); scale > 0 && scale != m.pixelScale && len(m.mermaid.diagrams) > 0 {
+		m.pixelScale = scale
+		d.invalidateWindows()
+	}
 	scrollBounds := d.ui.markdownBox.Rect()
 	m.previewBounds = scrollBounds
 	for _, hit := range canvas.Hits() {

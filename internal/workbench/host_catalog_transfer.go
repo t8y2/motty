@@ -135,7 +135,7 @@ func (state *State) hostCatalogExportFile(name string) hostExportFile {
 		title:         state.messages.ExportHosts,
 		suggestedName: name,
 		extension:     "json",
-		filterName:    "Motty host catalog",
+		filterName:    state.noteText("Motty host catalog", "Motty 主机目录", "Каталог хостов Motty"),
 		filterPattern: "*.json",
 	}
 }
@@ -296,7 +296,7 @@ func (state *State) importHostCatalog() {
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:           title,
 		ShowHiddenFiles: true,
-		Filters:         []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
+		Filters:         []app.FileFilter{{Name: state.noteText("Motty host catalog", "Motty 主机目录", "Каталог хостов Motty"), Pattern: "*.json"}},
 	}, backup.MaxSize+1<<16, func(_ string, data []byte, tooLarge bool, err error) {
 		switch {
 		case errors.Is(err, app.ErrCanceled):

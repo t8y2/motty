@@ -44,13 +44,13 @@ func (t *Terminal) logicalLineText(index, maxBytes int, preserveSpaces bool) (te
 	data := scratch[:0]
 	for index := first; index <= last; index++ {
 		line := t.bufferLine(index)
-		end := min(line.used, len(line.cells), t.cols)
+		end := min(line.used, line.cellCount(), t.cols)
 		marked := 0
 		if len(line.marks) > 0 {
 			marked = int(line.marks[len(line.marks)-1].Col) + 1
 		}
 		for end > marked {
-			cell := line.cells[end-1]
+			cell := line.cellAt(end - 1)
 			if cell.Attr&WideTail != 0 || cell.R != 0 && (preserveSpaces || index != last || cell.R != ' ') {
 				break
 			}
@@ -58,7 +58,7 @@ func (t *Terminal) logicalLineText(index, maxBytes int, preserveSpaces bool) (te
 		}
 		mark := 0
 		for x := 0; x < end; x++ {
-			cell := line.cells[x]
+			cell := line.cellAt(x)
 			if cell.Attr&WideTail != 0 {
 				continue
 			}
@@ -221,13 +221,14 @@ func (t *Terminal) logicalLineNumber(i int) uint64 {
 // where the numbers are not meaningful, every row is numbered as LineNumber
 // numbers it.
 func (t *Terminal) LogicalLineNumbers(numbers []uint64, heads []bool) ([]uint64, []bool) {
-	if len(numbers) < t.rows {
-		numbers = make([]uint64, t.rows)
+	rows := t.ViewRows()
+	if len(numbers) < rows {
+		numbers = make([]uint64, rows)
 	}
-	if len(heads) < t.rows {
-		heads = make([]bool, t.rows)
+	if len(heads) < rows {
+		heads = make([]bool, rows)
 	}
-	numbers, heads = numbers[:t.rows], heads[:t.rows]
+	numbers, heads = numbers[:rows], heads[:rows]
 	if t.onAlt {
 		for row := range numbers {
 			numbers[row], heads[row] = t.LineNumber(row), true
@@ -236,7 +237,7 @@ func (t *Terminal) LogicalLineNumbers(numbers []uint64, heads []bool) ([]uint64,
 	}
 	top := t.histCount - t.view
 	count := t.logicalLineNumber(top)
-	for i := top; i < top+t.rows; i++ {
+	for i := top; i < top+rows; i++ {
 		head := t.lineHead(i)
 		if i > top && head {
 			count++

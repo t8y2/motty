@@ -121,6 +121,33 @@ func StartDetails(runner DetailRunner, notify func()) *DetailsWorker {
 	return StartDetailsWithInterval(runner, notify, 5)
 }
 
+// linuxInputCommand runs a POSIX monitor script read from standard input so the
+// script never enters the SSH exec command line or a login shell's quoting.
+// Dropbear limits exec commands to 9,000 bytes and drops the whole connection
+// when exceeded.
+const linuxInputCommand = "exec /bin/sh -s"
+
+// detailInputRunner is a DetailRunner that can feed a script over stdin.
+type detailInputRunner interface {
+	RunCommandInput(ctx context.Context, command string, input []byte, maxOutputBytes int) ([]byte, error)
+}
+
+type detailScriptRunner struct {
+	input  detailInputRunner
+	script []byte
+}
+
+func (runner detailScriptRunner) RunCommand(ctx context.Context, command string, maxOutputBytes int) ([]byte, error) {
+	return runner.input.RunCommandInput(ctx, command, runner.script, maxOutputBytes)
+}
+
+func posixScriptInput(script string) []byte {
+	if !strings.HasSuffix(script, "\n") {
+		return []byte(script + "\n")
+	}
+	return []byte(script)
+}
+
 // StartDetailsWithInterval keeps slow metadata independent of fast streaming.
 // An explicit selection without disks or network needs no details worker.
 func StartDetailsWithInterval(runner DetailRunner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
@@ -130,6 +157,9 @@ func StartDetailsWithInterval(runner DetailRunner, notify func(), seconds int, s
 			return nil
 		}
 		script = selectedDetails(script, false, selection(selected))
+	}
+	if input, ok := runner.(detailInputRunner); ok {
+		return startDetails(detailScriptRunner{input: input, script: posixScriptInput(script)}, notify, seconds, linuxInputCommand, selected...)
 	}
 	return startDetails(runner, notify, seconds, linuxShellCommand(script), selected...)
 }

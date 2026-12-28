@@ -94,9 +94,9 @@ func TestInitialLocalRestorePublishesTextInputBeforeTheFirstWindowWake(t *testin
 		t.Fatal(err)
 	}
 	var input strings.Builder
-	for _, e := range session.term.recording.events {
+	for i, e := range session.term.recording.events {
 		if e.direction == terminalRecordingInput {
-			input.Write(e.data)
+			input.Write(session.term.recording.eventData(i))
 		}
 	}
 	if got := input.String(); got != "你" {
@@ -324,7 +324,7 @@ func TestLocalFilePanelRefreshesAfterPageSwitch(t *testing.T) {
 	if !state.activatePane(workspaceID, paneID) {
 		t.Fatal("the local tab did not come back")
 	}
-	if session.files != view || !slices.ContainsFunc(view.lfolder.rows, func(row sftpRow) bool { return row.entry.Name == "arrived.txt" }) {
+	if session.files != view || !slices.ContainsFunc(view.lfolder.rows, func(row *sftpRow) bool { return row.entry.Name == "arrived.txt" }) {
 		t.Fatalf("the retained local panel did not refresh its listing: same view=%t rows=%v", session.files == view, view.lfolder.rows)
 	}
 }

@@ -4,21 +4,26 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html/template"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/text/language"
+	"motty/internal/ai/mcp"
 )
 
 // The relay's browser login. A deployment with MOTTY_PASSWORD serves the
 // page only after the password is entered; the session cookie then authorizes
-// the page's API calls and its WebSockets. Without a password the relay keeps
-// the development mode: a loopback listener, or a shared token in the query.
+// the page's API calls and its WebSockets. Without a password, the relay requires
+// a shared token on the API and WebSocket endpoints, even on loopback.
 const (
 	sessionCookie    = "motty_session"
 	sessionTTL       = 7 * 24 * time.Hour
@@ -28,8 +33,10 @@ const (
 )
 
 type auth struct {
-	password string
-	secure   bool
+	password   string
+	secure     bool
+	local      bool
+	publicHost string
 
 	mu       sync.Mutex
 	sessions map[string]time.Time
@@ -49,14 +56,44 @@ type captchaEntry struct {
 	expires time.Time
 }
 
-func newAuth(password string) *auth {
-	return &auth{
-		password: password,
-		secure:   envOr("MOTTY_SECURE_COOKIES", "MOTTY_RELAY_SECURE_COOKIES") == "1",
-		sessions: map[string]time.Time{},
-		attempts: map[string]*loginAttempt{},
-		captchas: map[string]captchaEntry{},
+func newAuth(listen, password, token string) (*auth, error) {
+	if password == "" && token == "" {
+		return nil, errors.New("refusing to serve without credentials, even on loopback: set MOTTY_PASSWORD or supply -token/MOTTY_TOKEN")
 	}
+	return &auth{
+		password:   password,
+		local:      loopbackHost(listen),
+		publicHost: os.Getenv("MOTTY_PUBLIC_HOST"),
+		secure:     envOr("MOTTY_SECURE_COOKIES", "MOTTY_RELAY_SECURE_COOKIES") == "1",
+		sessions:   map[string]time.Time{},
+		attempts:   map[string]*loginAttempt{},
+		captchas:   map[string]captchaEntry{},
+	}, nil
+}
+
+func loopbackHost(addr string) bool {
+	host := (&url.URL{Host: addr}).Hostname()
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
+// A browser can send matching Host and Origin for a DNS name that resolves
+// to loopback. Only accept local names there unless a proxy host is pinned.
+func (a *auth) allowedHost(host string) bool {
+	if a.publicHost != "" {
+		return strings.EqualFold(host, a.publicHost)
+	}
+	return host != "" && (!a.local || loopbackHost(host))
+}
+
+// Compare the complete serialized origin, including the port. A TLS proxy
+// preserves Host and sets secure mode in the relay configuration.
+func (a *auth) sameOrigin(r *http.Request) bool {
+	scheme := "http://"
+	if a.secure || r.TLS != nil {
+		scheme = "https://"
+	}
+	origins := r.Header.Values("Origin")
+	return len(origins) == 1 && r.Host != "" && strings.EqualFold(origins[0], scheme+r.Host)
 }
 
 func (a *auth) enabled() bool { return a.password != "" }
@@ -65,11 +102,28 @@ func (a *auth) enabled() bool { return a.password != "" }
 // the health check. A page request is sent to the login page; an API or
 // WebSocket call that is not authenticated gets 401 and the page reports it.
 func (a *auth) wrap(next http.Handler) http.Handler {
-	if !a.enabled() {
-		return next
-	}
+	return a.routes(next, nil)
+}
+
+// Only the exact MCP endpoint uses bearer authentication in place of
+// browser credentials. Never forward that exception to the general mux.
+func (a *auth) routes(next, agents http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/login") || r.URL.Path == "/healthz" {
+		// Normal HTTP requests can omit Origin. The WebSocket upgrader
+		// requires it even when the caller has a valid session or token.
+		if !a.allowedHost(r.Host) || (len(r.Header.Values("Origin")) != 0 && !a.sameOrigin(r)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == mcp.Path && agents != nil {
+			if len(r.Header.Values("Origin")) != 0 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			agents.ServeHTTP(w, r)
+			return
+		}
+		if !a.enabled() || strings.HasPrefix(r.URL.Path, "/login") || r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -138,7 +192,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	next := safeNext(r.PostForm.Get("next"))
 	client := clientIP(r)
 	if wait := a.blocked(client); wait > 0 {
-		a.renderLogin(w, r, http.StatusTooManyRequests, loginText(r, "tooMany"), next)
+		a.renderLogin(w, r, http.StatusTooManyRequests, "tooMany", next)
 		return
 	}
 	// After a few failures the login asks for a code as well. The code is
@@ -147,7 +201,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	if a.needsCaptcha(client) && !a.checkCaptcha(r.PostForm.Get("captcha_id"), r.PostForm.Get("captcha")) {
 		a.failed(client)
 		time.Sleep(400 * time.Millisecond)
-		a.renderLogin(w, r, http.StatusUnauthorized, loginText(r, "wrongCaptcha"), next)
+		a.renderLogin(w, r, http.StatusUnauthorized, "wrongCaptcha", next)
 		return
 	}
 	given := r.PostForm.Get("password")
@@ -155,7 +209,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 		a.failed(client)
 		// A short pause makes the page feel deliberate and slows guessing.
 		time.Sleep(400 * time.Millisecond)
-		a.renderLogin(w, r, http.StatusUnauthorized, loginText(r, "wrong"), next)
+		a.renderLogin(w, r, http.StatusUnauthorized, "wrong", next)
 		return
 	}
 	a.succeeded(client)
@@ -317,41 +371,40 @@ func safeNext(next string) string {
 	return next
 }
 
-func loginText(r *http.Request, key string) string {
-	chinese := strings.Contains(r.Header.Get("Accept-Language"), "zh")
-	switch key {
-	case "wrong":
-		if chinese {
-			return "密码错误"
+// Login precedes access to saved settings. Respect the browser's preference
+// order and quality weights, matching only languages with a login page.
+func loginLanguage(header string) string {
+	tags, _, _ := language.ParseAcceptLanguage(header)
+	for _, tag := range tags {
+		base, _, _ := tag.Raw()
+		switch base.String() {
+		case "zh":
+			return "zh-CN"
+		case "ru":
+			return "ru"
+		case "en":
+			return "en"
 		}
-		return "Wrong password"
-	case "wrongCaptcha":
-		if chinese {
-			return "验证码错误"
-		}
-		return "Incorrect code"
-	case "tooMany":
-		if chinese {
-			return "尝试次数过多，请稍后再试"
-		}
-		return "Too many attempts; try again later"
-	case "submit":
-		if chinese {
-			return "登录"
-		}
-		return "Sign in"
-	case "placeholder":
-		if chinese {
-			return "密码"
-		}
-		return "Password"
-	case "captcha":
-		if chinese {
-			return "验证码"
-		}
-		return "Code"
 	}
-	return ""
+	return "en"
+}
+
+var loginText = map[string]map[string]string{
+	"en": {
+		"wrong": "Wrong password", "wrongCaptcha": "Incorrect code",
+		"tooMany": "Too many attempts; try again later",
+		"submit":  "Sign in", "placeholder": "Password", "captcha": "Code",
+	},
+	"zh-CN": {
+		"wrong": "密码错误", "wrongCaptcha": "验证码错误",
+		"tooMany": "尝试次数过多，请稍后再试",
+		"submit":  "登录", "placeholder": "密码", "captcha": "验证码",
+	},
+	"ru": {
+		"wrong": "Неверный пароль", "wrongCaptcha": "Неверный код",
+		"tooMany": "Слишком много попыток. Попробуйте позже.",
+		"submit":  "Войти", "placeholder": "Пароль", "captcha": "Код",
+	},
 }
 
 // randomDigit draws one decimal digit: the code is short-lived and only has to
@@ -413,7 +466,7 @@ func renderCaptchaSVG(code string) string {
 }
 
 var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
-<html lang="zh-CN">
+<html lang="{{.Language}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -454,7 +507,7 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
 </body>
 </html>`))
 
-func (a *auth) renderLogin(w http.ResponseWriter, r *http.Request, status int, message, next string) {
+func (a *auth) renderLogin(w http.ResponseWriter, r *http.Request, status int, messageKey, next string) {
 	captchaID := ""
 	if a.needsCaptcha(clientIP(r)) {
 		captchaID = a.newCaptcha()
@@ -462,14 +515,17 @@ func (a *auth) renderLogin(w http.ResponseWriter, r *http.Request, status int, m
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
+	lang := loginLanguage(r.Header.Get("Accept-Language"))
+	text := loginText[lang]
 	_ = loginTemplate.Execute(w, struct {
-		Placeholder, CaptchaPlaceholder, Submit, Error, Next, CaptchaID string
-		HasCaptcha                                                      bool
+		Language, Placeholder, CaptchaPlaceholder, Submit, Error, Next, CaptchaID string
+		HasCaptcha                                                                bool
 	}{
-		Placeholder:        loginText(r, "placeholder"),
-		CaptchaPlaceholder: loginText(r, "captcha"),
-		Submit:             loginText(r, "submit"),
-		Error:              message,
+		Language:           lang,
+		Placeholder:        text["placeholder"],
+		CaptchaPlaceholder: text["captcha"],
+		Submit:             text["submit"],
+		Error:              text[messageKey],
 		Next:               next,
 		CaptchaID:          captchaID,
 		HasCaptcha:         captchaID != "",

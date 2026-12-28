@@ -140,7 +140,11 @@ func (h *history) readGPUs(buckets int) []GPUHistory {
 	}
 	out := make([]GPUHistory, 0, len(h.gpus))
 	for _, g := range h.gpus {
-		out = append(out, GPUHistory{Device: g.device, Present: g.present, Points: reduce(g.series.count, g.series.at, buckets)})
+		gpu := GPUHistory{Device: g.device, Present: g.present}
+		if buckets > 0 {
+			gpu.Points = reduce(g.series.count, g.series.at, buckets)
+		}
+		out = append(out, gpu)
 	}
 	slices.SortFunc(out, func(a, b GPUHistory) int {
 		if a.Device.Index < b.Device.Index {

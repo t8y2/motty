@@ -298,6 +298,7 @@ const (
 	atomCardinal = 6
 	atomString   = 31
 	atomWindow   = 33
+	atomWMHints  = 35
 	atomWMName   = 39
 	atomWMClass  = 67
 )

@@ -91,7 +91,7 @@ func (state *State) hostTestSignature() [sha256.Size]byte {
 	}
 	return sha256.Sum256([]byte(fmt.Sprint(
 		editor.value(fieldAddress), "\x00", editor.value(fieldPort), "\x00", username, "\x00",
-		editor.auth, editor.identity, "\x00", editor.credential, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
+		editor.promptUsername, editor.auth, editor.identity, "\x00", editor.credential, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
 		proxy, editor.proxyProfile, editor.proxyBypass, editor.proxyPassword, "\x00",
 		editor.supportsPasswordTOTP() && editor.appendTOTP, editor.otpRemove, editor.value(fieldOTP))))
 }
@@ -121,6 +121,10 @@ func (state *State) hostTestAvailable() bool {
 
 // startHostTest dials the host in the form.
 func (state *State) startHostTest() {
+	state.startHostTestWithUsername("")
+}
+
+func (state *State) startHostTestWithUsername(user string) {
 	test := &state.hostTest
 	if !state.hostTestAvailable() || test.outcome == hostTestRunning {
 		return
@@ -152,7 +156,14 @@ func (state *State) startHostTest() {
 	draft.CatalogID = catalogID
 	// A host that names no login is asked for one when it connects; a test
 	// would otherwise sign in as the account of this computer.
-	if state.sshPromptUsername && state.storedLogin(draft) == "" {
+	if draft.PromptUsername {
+		if user == "" {
+			state.sshUsernamePrompt = sshUsernamePrompt{testHost: draft.Address}
+			state.modal, state.modalSession = modalSSHUsername, 0
+			return
+		}
+		draft = hostWithAskedUser(draft, user)
+	} else if state.sshPromptUsername && state.storedLogin(draft) == "" {
 		test.finish(hostTestFailed, m.HostTestNoUser)
 		return
 	}
@@ -172,6 +183,12 @@ func (state *State) startHostTest() {
 		return
 	}
 	test.password, test.passphrase = state.editor.password.String(), state.editor.passphrase.String()
+	if draft.PromptUsername {
+		fixed := state.editor.value(fieldUser)
+		if fixed != "" && fixed != user || state.hostTakesCredential() {
+			test.password = ""
+		}
+	}
 	test.draft = draft
 	test.otpSeed = state.editor.value(fieldOTP)
 	test.otpRemoved = state.editor.otpRemove && test.otpSeed == ""

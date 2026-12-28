@@ -28,6 +28,66 @@ func workspacePickerWindows(t testing.TB) (*world, *State, *State) {
 	return world, state, other
 }
 
+func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	host := state.hosts[1]
+	state.Click(hitNewTab)
+	if state.modal != modalCommandPalette || !state.commandPalette.connect {
+		t.Fatal("clicking New Tab did not open the connect picker")
+	}
+	const query = "example.com"
+	setCommandPaletteQuery(state, query)
+	palette := &state.commandPalette
+	target := hitConnectPickList.At(int(host.ID))
+	row := -1
+	for at, index := range palette.visible {
+		if palette.entries[index].target == target {
+			row = at
+			break
+		}
+	}
+	if row < 0 || row == palette.selected {
+		t.Fatalf("host %s should be a non-default match for %q", host.Label, query)
+	}
+	palette.selected = row
+	state.closeCommandPalette()
+
+	state.openConnectPicker()
+	if got := state.commandPalette.search.String(); got != query {
+		t.Fatalf("reopened picker query = %q, want %q", got, query)
+	}
+	if state.commandPalette.selected < 0 || state.commandPalette.selected >= len(state.commandPalette.visible) {
+		t.Fatalf("reopened picker has no selection: %d visible", len(state.commandPalette.visible))
+	}
+	selected := state.commandPalette.entries[state.commandPalette.visible[state.commandPalette.selected]]
+	if selected.target != target {
+		t.Fatalf("reopened picker selected %q, want host %q", selected.label, host.Label)
+	}
+}
+
+func TestConnectPickerDoesNotRestoreCredentialLinks(t *testing.T) {
+	for _, tt := range []struct {
+		name, query string
+	}{
+		{"URI password", "ssh://deploy:temporary-secret@prod.example.com"},
+		{"redaction marker as password", "ssh://deploy:***@prod.example.com"},
+		{"RDP shell credential", "rdp://prod.example.com?shell=one-time-credential"},
+		{"unrecognized bastion payload", "jms://one-time-credential"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.Click(hitNewTab)
+			setCommandPaletteQuery(state, tt.query)
+			state.dismissCommandPalette()
+			state.Click(hitNewTab)
+			if got := state.commandPalette.search.String(); got != "" {
+				t.Fatal("the new-tab picker restored a credential-bearing query")
+			}
+		})
+	}
+}
+
 func TestConnectPickerFindsHostAddedInAnotherWindow(t *testing.T) {
 	for _, view := range []string{"default", "recent", "workspaces"} {
 		t.Run(view, func(t *testing.T) {
@@ -901,6 +961,60 @@ func TestConnectPickerTreeFoldPersistsAndHostConnects(t *testing.T) {
 	}
 }
 
+func TestConnectPickerTreeRemembersFoldsAfterRestart(t *testing.T) {
+	state := newConnectPickerTreeState(t)
+	group := state.hostGroupIndex("prod")
+	if group < 0 {
+		t.Fatal("missing prod group")
+	}
+	state.hostGroups[group].Expanded = false
+	state.save()
+	state.foldConnectGroup("prod", true)
+	state.foldConnectGroup("prod/web", true)
+
+	reopened := newTestState(t, state.options)
+	reopened.openConnectPicker()
+	if !connectPickerVisibleLabelShown(reopened, "prod-web-1") {
+		t.Fatal("restarting did not restore the open prod/web folder")
+	}
+	if connectPickerVisibleLabelShown(reopened, "prod-db") {
+		t.Fatal("restarting opened a folder that was closed")
+	}
+	if index := reopened.hostGroupIndex("prod"); index < 0 || reopened.hostGroups[index].Expanded {
+		t.Fatal("opening a picker folder changed the hosts page")
+	}
+
+	reopened.foldConnectGroup("prod/web", false)
+	again := newTestState(t, state.options)
+	again.openConnectPicker()
+	_, web := connectPickerVisibleRowByFoldKey(t, again, "prod/web")
+	if web.expanded || connectPickerVisibleLabelShown(again, "prod-web-1") {
+		t.Fatal("restarting reopened a folder the user had closed")
+	}
+}
+
+func TestConnectPickerTreeKeepsUngroupedFoldThroughStartupSave(t *testing.T) {
+	_, options := newWorld(t)
+	saved := savedState{
+		Theme: "terminal", // Triggers a migration save before the host tree is rebuilt.
+		Hosts: []savedHost{
+			{Label: "grouped", Group: "team", Address: "grouped.example.com", User: "root", Port: 22},
+			{Label: "loose", Address: "loose.example.com", User: "root", Port: 22},
+		},
+		ConnectExpandedGroups: []string{""},
+	}
+	if err := saveState(options.StatePath, saved); err != nil {
+		t.Fatal(err)
+	}
+
+	newTestState(t, options)
+	reopened := newTestState(t, options)
+	reopened.openConnectPicker()
+	if !connectPickerVisibleLabelShown(reopened, "loose") {
+		t.Fatal("saving during startup lost the expanded unnamed bucket")
+	}
+}
+
 func TestConnectPickerTreeUngroupedBucketAndRecentFlat(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
@@ -924,6 +1038,11 @@ func TestConnectPickerTreeUngroupedBucketAndRecentFlat(t *testing.T) {
 	_, loose := connectPickerVisibleRowByLabel(t, state, "loose")
 	if loose.depth != 1 || loose.hostGroup != state.messages.HostGroupDefault {
 		t.Fatalf("loose host row = %+v", loose)
+	}
+	reopened := newTestState(t, options)
+	reopened.openConnectPicker()
+	if !connectPickerVisibleLabelShown(reopened, "loose") {
+		t.Fatal("restarting did not restore the open unnamed bucket")
 	}
 	state.foldConnectGroup(connectPickerUngroupedGroupKey, false)
 	if connectPickerVisibleLabelShown(state, "loose") {

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strings"
 
@@ -8,13 +9,13 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/monitoring"
 	"motty/internal/sshconn"
 )
 
-// The SSH username prompt asks for the login of an SSH tab whose host names
-// none, when Connection settings say to ask rather than fall back to the
-// default username, root or the account of this computer. The answer belongs
-// to the tab: it is never written to the saved host.
+// A host-specific prompt scopes its answer to a connection. The global
+// fallback for missing logins scopes it to a tab, including after restore.
+// Neither answer changes the saved host.
 
 var (
 	hitSSHUsernameField   = tree.ID(shellHits, "ssh-username-field")
@@ -24,29 +25,35 @@ var (
 	hitSSHUsernameDismiss = tree.ID(shellHits, "ssh-username-dismiss")
 )
 
-// sshUsernamePrompt is the dialog that asks one tab for its login. The tab
-// is state.modalSession.
+// The dialog belongs to modalSession, or to the open host form during a test.
 type sshUsernamePrompt struct {
-	editor text.Editor
-	input  dialogField
-	err    string
+	editor   text.Editor
+	input    dialogField
+	err      string
+	testHost string // non-empty when returning to the host form for Test Connection
 }
 
-// asksSSHUsername reports whether connecting to host waits for a login the
-// user types: the setting is on, the host is SSH, a saved host or a target
-// typed into the search box or the new-tab picker, and neither it nor the
-// identity it uses names a login. A link or a launcher's target keeps the
-// account of this computer, as it always has.
+// A host can explicitly require a fresh login. The global preference
+// applies only to saved hosts and typed targets without any stored login.
 func (state *State) asksSSHUsername(host Host) bool {
-	return state.sshPromptUsername && host.isSSH() && !host.isLocal() &&
-		(host.ID != 0 || host.quickConnect) && state.storedLogin(host) == ""
+	return host.isSSH() && !host.isLocal() && !host.askedUser &&
+		(host.PromptUsername || state.sshPromptUsername && (host.ID != 0 || host.quickConnect) && state.storedLogin(host) == "")
+}
+
+// A user-initiated connection starts with no answer. Channels opened on an
+// existing transport and internal retries of the same attempt keep its login.
+func (host Host) forNewLogin() Host {
+	if host.PromptUsername {
+		host.User, host.askedUser = "", false
+	}
+	return host
 }
 
 // withAskedUser is host as a tab dialed it: a login the tab was given stays
 // while the host still names none, so an edit of the host does not make the
 // tab ask again.
 func (state *State) withAskedUser(tab, host Host) Host {
-	if !tab.askedUser || tab.ID != host.ID || state.storedLogin(host) != "" {
+	if !tab.askedUser || tab.PromptUsername != host.PromptUsername || tab.ID != host.ID || state.storedLogin(host) != "" {
 		return host
 	}
 	return hostWithAskedUser(host, tab.User)
@@ -79,6 +86,11 @@ func askedUserPasswordPart(target Host, role sshconn.EndpointRole, part string) 
 	if role != sshconn.EndpointTarget || !target.askedUser || target.ID == 0 {
 		return part
 	}
+	if target.PromptUsername {
+		// Account-specific secrets still need distinct keys. Do not put the
+		// transient login in the vault's persistent list of secret names.
+		return fmt.Sprintf("%s:%x", part, sha256.Sum256([]byte(target.User)))
+	}
 	return part + ":" + target.User
 }
 
@@ -96,6 +108,14 @@ func (state *State) claimHostPassword(host Host) {
 	if host.ID == 0 || !host.askedUser || vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() ||
 		state.hostCatalog.usesPasswordCredential(host) {
 		return
+	}
+	if host.PromptUsername {
+		// An existing host may have a password for its fixed login. Enabling
+		// the prompt must not assign that password to a different account.
+		saved, ok := state.hostByID(host.ID)
+		if !ok || saved.User != "" && saved.User != host.User || state.usesPasswordCredential(saved) {
+			return
+		}
 	}
 	plain := hostSecretName(host.CatalogID, hostPasswordPart)
 	asked := hostSecretName(host.CatalogID, askedUserPasswordPart(host, sshconn.EndpointTarget, hostPasswordPart))
@@ -118,7 +138,7 @@ func (state *State) waitForSSHUsername(session *Session, host Host) bool {
 	session.host = host
 	session.Address = state.sessionAddress(host)
 	session.usernameAsked = true
-	if state.pendingUsername != "" {
+	if !host.PromptUsername && state.pendingUsername != "" {
 		session.usernameSuggested, state.pendingUsername = state.pendingUsername, ""
 	}
 	if session.term == nil {
@@ -139,23 +159,49 @@ func (state *State) waitForSSHUsername(session *Session, host Host) bool {
 	return true
 }
 
-// showSSHUsernamePrompt opens the dialog for the first tab waiting for a
-// login, and reports whether there was one.
-func (state *State) showSSHUsernamePrompt() bool {
+// dashboardSourceBySessionID returns the dashboard source owning session id.
+func (state *State) dashboardSourceBySessionID(id uint32) *dashboardSource {
+	for _, source := range state.dashboard.sources {
+		if source.session.ID == id {
+			return source
+		}
+	}
+	return nil
+}
+
+// askedUserSuggestion returns the login an open tab was given for host,
+// preferring the active connected tab and otherwise the newest connected tab.
+func (state *State) askedUserSuggestion(host Host) string {
+	if host.CatalogID == "" {
+		return ""
+	}
+	suggested := ""
+	connected := false
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if !session.usernameQueued {
+		if !session.host.askedUser || session.host.CatalogID != host.CatalogID || session.host.User == "" {
 			continue
 		}
-		state.sshUsernamePrompt.editor = text.Editor{}
-		state.sshUsernamePrompt.editor.Insert(session.usernameSuggested)
-		session.usernameSuggested = ""
-		state.sshUsernamePrompt.err = ""
-		state.modalSession = session.ID
-		state.modal = modalSSHUsername
-		return true
+		if session.ID == state.activeSessionID && session.phase == sshconn.PhaseConnected {
+			return session.host.User
+		}
+		if session.phase == sshconn.PhaseConnected {
+			suggested, connected = session.host.User, true
+		} else if !connected {
+			suggested = session.host.User
+		}
 	}
-	return false
+	return suggested
+}
+
+func (state *State) openSSHUsernamePrompt(session *Session) {
+	state.sshUsernamePrompt.testHost = ""
+	state.sshUsernamePrompt.editor = text.Editor{}
+	state.sshUsernamePrompt.editor.Insert(session.usernameSuggested)
+	session.usernameSuggested = ""
+	state.sshUsernamePrompt.err = ""
+	state.modalSession = session.ID
+	state.modal = modalSSHUsername
 }
 
 func (state *State) clickSSHUsername(id gfx.ID) {
@@ -163,33 +209,68 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 	case hitSSHUsernameSubmit:
 		state.submitSSHUsername()
 	case hitSSHUsernameCancel, hitSSHUsernameClose, hitSSHUsernameDismiss:
-		// The tab stays on its page; Connect there asks again.
-		if session, ok := state.sessionByIDPointer(state.modalSession); ok {
+		if state.sshUsernamePrompt.testHost != "" {
+			state.sshUsernamePrompt.testHost = ""
+			state.modal = modalNewHost
+			return
+		}
+		// A cancelled login leaves the caller ready for an explicit retry.
+		if source := state.dashboardSourceBySessionID(state.modalSession); source != nil {
+			source.session.usernameQueued, source.session.usernameAsked = false, false
+			source.session.usernameSuggested = ""
+			source.blocked = true
+			source.session.phase = sshconn.PhaseFailed
+			state.dashboard.engine.SetStatus(source.session.host.CatalogID, monitoring.Failed)
+		} else if tab := state.ownedSFTPTab(state.modalSession); tab != nil {
+			tab.session.usernameQueued, tab.session.usernameAsked = false, false
+			tab.session.phase = sshconn.PhaseClosed
+			tab.view.busy = false
+			tab.view.status = state.messages.SSHUsernameNeededBody
+			tab.owner.invalidate()
+		} else if session, ok := state.sessionByIDPointer(state.modalSession); ok {
 			session.usernameQueued = false
+			session.pendingSnippet = nil
 		}
 		state.closeModal()
 		state.showNextPrompt()
 	}
 }
 
-// submitSSHUsername connects the waiting tab as the login typed.
+// submitSSHUsername resumes only the connection that requested this login.
 func (state *State) submitSSHUsername() {
 	user := strings.TrimSpace(state.sshUsernamePrompt.editor.String())
 	if user == "" {
 		state.sshUsernamePrompt.err = state.messages.ErrSSHUsernameRequired
 		return
 	}
-	session, ok := state.sessionByIDPointer(state.modalSession)
+	if state.sshUsernamePrompt.testHost != "" {
+		state.sshUsernamePrompt.testHost = ""
+		state.modal = modalNewHost
+		state.startHostTestWithUsername(user)
+		return
+	}
+	session := state.promptSession()
 	state.closeModal()
-	if !ok {
+	if session == nil || !session.usernameQueued {
 		state.showNextPrompt()
 		return
 	}
 	session.usernameQueued, session.usernameAsked = false, false
 	host := hostWithAskedUser(session.host, user)
 	state.claimHostPassword(host)
-	state.startConnection(session, host)
-	state.status = state.messages.StatusOpened + session.Title
+	if source := state.dashboardSourceBySessionID(session.ID); source != nil {
+		session.host = host
+		state.dialDashboardSource(source)
+		state.pumpDashboard()
+	} else if tab := state.ownedSFTPTab(session.ID); tab != nil {
+		session.host, session.Address = host, state.sessionAddress(host)
+		tab.view.transferAddress = session.Address
+		tab.view.transferHost = transferHostFor(session)
+		tab.dialResolved(false)
+	} else {
+		state.startResolvedConnection(session, host)
+		state.status = state.messages.StatusOpened + session.Title
+	}
 	state.showNextPrompt()
 }
 
@@ -204,17 +285,22 @@ func (state *State) sshUsernameKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 func (state *State) declareSSHUsernameDialog() {
 	m := state.messages
 	prompt := &state.sshUsernamePrompt
-	target := ""
-	if session, ok := state.sessionByIDPointer(state.modalSession); ok {
+	target := prompt.testHost
+	description, action := m.SSHUsernameOnceDescription, m.HostTest
+	if session := state.promptSession(); session != nil && target == "" {
+		action = m.Connect
+		if !session.host.PromptUsername {
+			description = m.SSHUsernamePromptDescription
+		}
 		target = session.host.Address
 		if session.host.ID != 0 && session.host.Label != "" {
 			target = session.host.Label
 		}
 	}
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, m.SSHUsernamePromptDescription, withError(90, prompt.err))
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, description, withError(90, prompt.err))
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: fmt.Sprintf(m.SSHUsernamePromptTitleFmt, target), Description: m.SSHUsernamePromptDescription,
+		Title: fmt.Sprintf(m.SSHUsernamePromptTitleFmt, target), Description: description,
 		Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSSHUsernameDismiss, CloseID: hitSSHUsernameClose,
 		InitialFocusID: hitSSHUsernameField,
@@ -230,7 +316,7 @@ func (state *State) declareSSHUsernameDialog() {
 	dialog.Footer(func() {
 		state.dialogActionFooter(
 			components.ButtonAction{ID: hitSSHUsernameCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSSHUsernameSubmit, Label: m.Connect},
+			components.ButtonAction{ID: hitSSHUsernameSubmit, Label: action},
 		)
 	})
 }
