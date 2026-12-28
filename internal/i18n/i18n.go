@@ -910,6 +910,7 @@ type Messages struct {
 	BitwardenNoItemFmt         string
 	BitwardenAmbiguousFmt      string
 	BitwardenUnlockTitle       string
+	BitwardenMasterPassword    string
 	BitwardenUnlockDescription string
 	BitwardenUnlockSubmit      string
 	BitwardenUnlockRequired    string

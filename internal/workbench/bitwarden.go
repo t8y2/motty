@@ -28,6 +28,9 @@ import (
 // bitwardenTimeout bounds one `bw` invocation.
 const bitwardenTimeout = 20 * time.Second
 
+// Bound the wait for output pipes inherited by a bw child process (notably bw.cmd).
+const bitwardenWaitDelay = time.Second
+
 // bitwardenState is this window's in-memory Bitwarden session and the lookups
 // its prompts wait for. The window thread owns it; a worker's result arrives
 // through aiPost.
@@ -118,8 +121,7 @@ var bitwardenListItems = func(ctx context.Context, session string) ([]byte, erro
 	if _, err := exec.LookPath("bw"); err != nil {
 		return nil, fmt.Errorf("%w: %v", errBitwardenMissing, err)
 	}
-	command := exec.CommandContext(ctx, "bw", "--nointeraction", "list", "items")
-	hideBitwardenWindow(command)
+	command := bitwardenCommand(ctx, "--nointeraction", "list", "items")
 	command.Stdin = nil
 	command.Env = bitwardenEnv(os.Environ(), "BW_SESSION", session)
 	var stdout, stderr bytes.Buffer
@@ -132,6 +134,14 @@ var bitwardenListItems = func(ctx context.Context, session string) ([]byte, erro
 		return nil, fmt.Errorf("%w: %s", errBitwardenQuery, detail)
 	}
 	return stdout.Bytes(), nil
+}
+
+// bitwardenCommand keeps a bw.cmd child from holding its output pipes open.
+func bitwardenCommand(ctx context.Context, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "bw", args...)
+	hideBitwardenWindow(command)
+	command.WaitDelay = bitwardenWaitDelay
+	return command
 }
 
 // bitwardenURIAddress returns the hostname a stored URI points at, lowercased.
@@ -325,6 +335,18 @@ func (state *State) stopBitwardenLookup(id uint32) {
 	}
 }
 
+// closeBitwardenSession drops all work and the unlock form for a connection
+// that has gone away; another connection's dialog is never touched.
+func (state *State) closeBitwardenSession(id uint32) {
+	state.stopBitwardenLookup(id)
+	if state.bitwarden.unlockSession == id {
+		state.stopBitwardenUnlock()
+	}
+	if state.modalSession == id && state.modal == modalForm && state.bitwarden.unlockFormOpen {
+		state.closeModal()
+	}
+}
+
 // startHostTestBitwardenLookup answers the Test connection password prompt of
 // a Bitwarden host from the vault, on a goroutine: the test asks nobody
 // anything, so a locked vault only ends it as unverified. A result is applied
@@ -402,8 +424,7 @@ const bitwardenUnlockEnv = "MOTTY_BW_MASTER_PASSWORD"
 // session key. The password travels in the child-process environment only.
 // It blocks: callers run it on a goroutine, never on the window thread.
 var bitwardenUnlockCLI = func(ctx context.Context, masterPassword string) (string, error) {
-	command := exec.CommandContext(ctx, "bw", "--nointeraction", "unlock", "--passwordenv", bitwardenUnlockEnv, "--raw")
-	hideBitwardenWindow(command)
+	command := bitwardenCommand(ctx, "--nointeraction", "unlock", "--passwordenv", bitwardenUnlockEnv, "--raw")
 	command.Stdin = nil
 	command.Env = bitwardenEnv(os.Environ(), bitwardenUnlockEnv, masterPassword)
 	var stdout, stderr bytes.Buffer
@@ -504,6 +525,15 @@ func (state *State) bitwardenUnlockApplies() bool {
 // the form cancels the waiting connection, as the password dialog does, so
 // the same prompt is not asked again.
 func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
+	id, conn := session.ID, session.conn
+	find := func(state *State) *Session {
+		current := state.bitwardenSessionByID(id)
+		if current == nil || current.conn != conn {
+			state.closeBitwardenSession(id)
+			return nil
+		}
+		return current
+	}
 	message := state.bitwarden.unlockError
 	state.bitwarden.unlockError = ""
 	form := state.openForm(formDialog{
@@ -511,15 +541,21 @@ func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
 		description: state.messages.BitwardenUnlockDescription,
 		submit:      state.messages.BitwardenUnlockSubmit,
 		cancel: func(state *State) {
-			state.stopBitwardenLookup(session.ID)
-			if session != nil && session.conn != nil {
-				session.conn.Cancel()
-				state.answered(session)
-			} else {
-				state.closeModal()
+			state.stopBitwardenLookup(id)
+			if session := find(state); session != nil {
+				if conn != nil {
+					conn.Cancel()
+					state.answered(session)
+				} else {
+					state.closeModal()
+				}
 			}
 		},
 		run: func(state *State, form *formDialog) string {
+			session := find(state)
+			if session == nil {
+				return ""
+			}
 			password := form.value(0)
 			if password == "" {
 				return state.messages.BitwardenUnlockRequired
@@ -527,7 +563,7 @@ func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
 			state.startBitwardenUnlock(session, password)
 			return ""
 		},
-	}, formField{label: state.messages.FieldPassword, secure: true})
+	}, formField{label: state.messages.BitwardenMasterPassword, secure: true})
 	form.dialogError = message
 	state.bitwarden.unlockFormOpen = true
 	return form

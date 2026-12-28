@@ -604,3 +604,155 @@ func TestHostTestWithBitwardenUsesTheVaultNotTheHiddenPassword(t *testing.T) {
 		t.Fatalf("passwords = %v, want [from-bitwarden]", conn.passwords)
 	}
 }
+
+func TestBitwardenUnlockFormSurvivesEarlierTabRemoval(t *testing.T) {
+	for _, action := range []string{"cancel", "unlock"} {
+		t.Run(action, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			setBitwardenTestHost(t, state)
+			state.bitwarden.envRead = true
+			first := connect(t, state, world)
+			for range 2 {
+				state.newHostSession(state.hosts[0])
+			}
+			if len(world.conns) != 3 {
+				t.Fatalf("dials=%d, want 3", len(world.conns))
+			}
+			second, third := world.conns[1], world.conns[2]
+			ids := []uint32{state.sessions[0].ID, state.sessions[1].ID, state.sessions[2].ID}
+			askForPassword(state, second, 1)
+			if state.modal != modalForm || state.modalSession != ids[1] || !state.bitwarden.unlockFormOpen {
+				t.Fatalf("unlock modal=%d session=%d, want second tab %d", state.modal, state.modalSession, ids[1])
+			}
+			if state.form.fields[0].label != state.messages.BitwardenMasterPassword || state.form.fields[0].label == state.messages.FieldPassword {
+				t.Fatalf("unlock field label = %q", state.form.fields[0].label)
+			}
+			originalList, originalUnlock := bitwardenListItems, bitwardenUnlockCLI
+			t.Cleanup(func() { bitwardenListItems, bitwardenUnlockCLI = originalList, originalUnlock })
+			bitwardenUnlockCLI = func(_ context.Context, password string) (string, error) {
+				if password != "master" {
+					t.Errorf("master password = %q", password)
+				}
+				return "unlocked-key", nil
+			}
+			bitwardenListItems = func(_ context.Context, key string) ([]byte, error) {
+				if key != "unlocked-key" {
+					t.Errorf("vault key = %q", key)
+				}
+				return []byte(`[{"name":"Production","login":{"username":"deploy","password":"from-bitwarden","uris":[{"uri":"prod.example.com"}]}}]`), nil
+			}
+			state.closeSession(ids[0])
+			if state.bitwardenSessionByID(ids[1]) == nil || state.bitwardenSessionByID(ids[2]) == nil || state.modal != modalForm || state.modalSession != ids[1] {
+				t.Fatalf("closing first tab lost the second tab's form: modal=%d session=%d", state.modal, state.modalSession)
+			}
+			if action == "cancel" {
+				state.Click(hitFormCancel)
+				if first.canceled != 1 || second.canceled != 1 || third.canceled != 0 {
+					t.Fatalf("cancels first=%d second=%d third=%d", first.canceled, second.canceled, third.canceled)
+				}
+				if state.modal != modalNone {
+					t.Fatalf("cancel reopened modal %d", state.modal)
+				}
+				state.Wake()
+				if state.modal != modalNone {
+					t.Fatalf("pump reopened modal %d", state.modal)
+				}
+				return
+			}
+			state.form.set(0, "master")
+			state.submitForm()
+			deadline := time.Now().Add(3 * time.Second)
+			for len(second.passwords) == 0 {
+				state.drainAI()
+				if time.Now().After(deadline) {
+					t.Fatal("the second tab did not receive the unlocked password")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if len(second.passwords) != 1 || second.passwords[0] != "from-bitwarden" || len(first.passwords) != 0 || len(third.passwords) != 0 || first.canceled != 1 || second.canceled != 0 || third.canceled != 0 {
+				t.Fatalf("passwords first=%v second=%v third=%v; cancels %d/%d/%d", first.passwords, second.passwords, third.passwords, first.canceled, second.canceled, third.canceled)
+			}
+		})
+	}
+}
+
+func TestBitwardenUnlockFormDropsGoneConnection(t *testing.T) {
+	for _, action := range []string{"cancel", "run"} {
+		t.Run(action, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			setBitwardenTestHost(t, state)
+			state.bitwarden.envRead = true
+			fake := connect(t, state, world)
+			askForPassword(state, fake, 1)
+			id := state.sessions[0].ID
+			cancel, run := state.form.cancel, state.form.run
+			state.form.set(0, "master")
+			state.closeSession(id)
+			if action == "cancel" {
+				cancel(state)
+			} else {
+				run(state, &state.form)
+			}
+			if state.modal != modalNone || state.bitwarden.unlockFormOpen || state.bitwarden.unlockBusy || state.bitwarden.lookups[id] != nil || fake.canceled != 1 {
+				t.Fatalf("gone prompt modal=%d open=%v busy=%v lookup=%v canceled=%d", state.modal, state.bitwarden.unlockFormOpen, state.bitwarden.unlockBusy, state.bitwarden.lookups[id], fake.canceled)
+			}
+			state.Wake()
+			if state.modal != modalNone {
+				t.Fatalf("gone prompt reopened modal %d", state.modal)
+			}
+		})
+	}
+}
+
+func TestBitwardenBackgroundConnectionRemovalsClearUnlock(t *testing.T) {
+	for _, kind := range []string{"forward", "web"} {
+		t.Run(kind, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			setBitwardenTestHost(t, state)
+			state.bitwarden.envRead = true
+			var id uint32
+			var closeConnection func()
+			if kind == "forward" {
+				host := state.hosts[0]
+				tunnel := state.newForwardTunnel(host)
+				id = tunnel.id
+				state.dialForwardTunnel(tunnel)
+				closeConnection = func() { state.closeForwardTunnel(tunnel) }
+			} else {
+				jump := state.hosts[0]
+				web := Host{ID: 102, CatalogID: "host_web", Label: "Panel", Protocol: protocolWeb, Address: "https://panel.internal/login"}
+				state.startWebRouteBrowser(web, jump, proxyRecord{})
+				id = state.webBrowsers[0].session.ID
+				closeConnection = func() { state.closeWebRouteBrowser(state.webBrowsers[0]) }
+			}
+			fake := world.conns[0]
+			askForPassword(state, fake, 1)
+			if state.modal != modalForm || state.modalSession != id || !state.bitwarden.unlockFormOpen {
+				t.Fatalf("modal=%d session=%d, want unlock for %d", state.modal, state.modalSession, id)
+			}
+			closeConnection()
+			if state.modal != modalNone || state.bitwarden.unlockFormOpen || state.bitwarden.lookups[id] != nil || fake.canceled != 1 {
+				t.Fatalf("after removal modal=%d open=%v lookup=%v canceled=%d", state.modal, state.bitwarden.unlockFormOpen, state.bitwarden.lookups[id], fake.canceled)
+			}
+			state.Wake()
+			if state.modal != modalNone {
+				t.Fatalf("removed connection reopened modal %d", state.modal)
+			}
+		})
+	}
+}
+
+func TestBitwardenCommandsBoundInheritedPipes(t *testing.T) {
+	for _, args := range [][]string{
+		{"--nointeraction", "list", "items"},
+		{"--nointeraction", "unlock", "--passwordenv", bitwardenUnlockEnv, "--raw"},
+	} {
+		command := bitwardenCommand(context.Background(), args...)
+		if command.WaitDelay <= 0 || command.WaitDelay >= bitwardenTimeout {
+			t.Fatalf("%v: inherited pipes can wait %v, want a positive delay shorter than the command timeout", args, command.WaitDelay)
+		}
+	}
+}
