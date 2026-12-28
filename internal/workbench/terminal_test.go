@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"motty/internal/highlight"
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/termsize"
@@ -134,6 +135,38 @@ func TestShellOutputReachesTheScreenWithItsColors(t *testing.T) {
 	if len(fileRuns) != 2 || fileRuns[0].Color != gfx.RGB(240, 120, 120) || fileRuns[0].Bytes != 9 ||
 		fileRuns[1].Column != 9 || fileRuns[1].Color != state.pal.text {
 		t.Errorf("file runs = %+v, want red \"red.txt\" (and the blanks after it) then plain at column 9", fileRuns)
+	}
+}
+
+// A color boundary inside [INFO] prevents the font from seeing its context.
+// Check the text delivered to the renderer without requiring a specific font.
+func TestTerminalLogLevelLigatures(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("[INFO]\r\n\x1b[31m[DEBUG]\x1b[0m\r\n")
+	state.Wake()
+	for _, enabled := range []bool{true, false} {
+		if !enabled {
+			state.Click(hitSettingsLigatures)
+		}
+		canvas, _ := paintedTexts(state)
+		want := map[string]gfx.Color{
+			"[INFO]":  state.termPal.highlightColor(highlight.Green, false),
+			"[DEBUG]": state.termPal.termColor(term.Indexed(1), state.termPal.termFG),
+		}
+		for _, text := range canvas.Texts() {
+			color, ok := want[text.Value]
+			if !ok {
+				continue
+			}
+			runs := canvas.TextRuns(text)
+			if len(runs) != 1 || runs[0].Color != color || runs[0].Ligatures != enabled || int(runs[0].Cells) != len(text.Value) {
+				t.Errorf("%q with ligatures=%v: got %+v, want one run in %v spanning the tag", text.Value, enabled, runs, color)
+			}
+			delete(want, text.Value)
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing log level tags: %v", want)
+		}
 	}
 }
 

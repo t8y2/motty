@@ -234,7 +234,7 @@ func TestAIRouteFastFailure(t *testing.T) {
 }
 
 func TestAIRouteProbeSchedule(t *testing.T) {
-	r := aiRouting{}
+	r := aiRouting{aiConversationRoutes: &aiConversationRoutes{}}
 	r.Policy.Fail = routing.Auto
 	r.Policy.Probe = true
 	next := time.Now().Add(time.Minute)

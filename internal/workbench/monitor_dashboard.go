@@ -257,7 +257,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 		source.session.conn = nil
 	}
 	if host, ok := s.dashboardHost(source.session.host.CatalogID); ok {
-		source.session.host = s.withAskedUser(source.session.host, host)
+		source.session.host = s.withAskedUser(source.session.host, host).forNewLogin()
 		source.session.HostID = host.ID
 		source.session.Title = host.Label
 		source.session.Address = s.sessionAddress(source.session.host)
@@ -282,7 +282,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.pendingSecretName = ""
 	v.pendingSecretValue = ""
 	if s.asksSSHUsername(v.host) {
-		if s.pendingUsername == "" {
+		if !v.host.PromptUsername && s.pendingUsername == "" {
 			v.usernameSuggested = s.askedUserSuggestion(v.host)
 		}
 		source.blocked = true
@@ -291,6 +291,13 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 		s.waitForSSHUsername(v, v.host)
 		return
 	}
+	s.dialDashboardSource(source)
+}
+
+func (s *State) dialDashboardSource(source *dashboardSource) {
+	v := &source.session
+	v.phase = sshconn.PhaseConnecting
+	v.Address = s.sessionAddress(v.host)
 	v.endpoint = sshconn.Endpoint{Host: v.host.Address, Port: v.host.Port, User: s.login(v.host)}
 	v.role = sshconn.EndpointTarget
 	v.freezeDialedSSHPolicy(v.host)
@@ -400,7 +407,7 @@ func (s *State) pumpDashboard() {
 					source.collecting = 0
 				}
 				s.dashboard.engine.SetStatus(id, monitoring.Failed)
-				if source.connected && (errors.Is(status.Err, sshconn.ErrDisconnected) || source.retry > 0) && !reconnectTerminalError(status.Err) && s.connectionReconnect.permits(source.retry+1) {
+				if !v.host.PromptUsername && source.connected && (errors.Is(status.Err, sshconn.ErrDisconnected) || source.retry > 0) && !reconnectTerminalError(status.Err) && s.connectionReconnect.permits(source.retry+1) {
 					source.retry++
 					delay := reconnectDelay(source.retry)
 					source.retryAt = s.now() + delay

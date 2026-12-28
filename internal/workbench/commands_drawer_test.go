@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -79,5 +80,49 @@ func TestCommandBarWrappedRootDivider(t *testing.T) {
 	})
 	if line != 1 || left != commandsSectionGapX {
 		t.Fatalf("first root command at row %d, x %g, want a divider on the second row", line, left)
+	}
+}
+
+func TestCommandBarChosenIconFollowsPinAndPlacement(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.commands.shown = true
+	state.snippets.list = []snippet{{Name: "Disk usage", Command: "df", Group: "Ops"}}
+	state.refreshSnippets()
+	driver := paneDriver(t, state, gfx.Size{Width: 940, Height: 620})
+	check := func(id gfx.ID, want bool) float32 {
+		t.Helper()
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		bounds := hitOf(t, driver, id).Bounds
+		// A command's only vector artwork is its leading glyph. Check
+		// inside the hit area to exclude the pin and folder chevrons.
+		painted := slices.ContainsFunc(driver.Snapshot().Primitives, func(p app.Primitive) bool {
+			return p.Kind == app.TrianglePrimitive && pointInRect(p.Points[0].X, p.Points[0].Y, bounds)
+		})
+		if painted != want {
+			t.Fatalf("icon in %v = %v, want %v", id, painted, want)
+		}
+		return bounds.Width
+	}
+	tag, pin := hitCommandsTag.At(0), hitCommandPin.At(0)
+	plain := check(tag, false)
+	state.setInlineSnippetIcon(snippetIconServer)
+	chosen := check(tag, true)
+	if chosen != plain+commandsTagIconSize+commandsTagIconGap {
+		t.Fatalf("text width %g, width with icon %g", plain, chosen)
+	}
+	state.toggleCommandPin(0)
+	if got := check(pin, true); got != chosen {
+		t.Fatalf("pin width %g, strip width %g", got, chosen)
+	}
+	state.setCommandsPlacement(commandsPlacementSide)
+	state.setAppearance(appearanceLight)
+	check(tag, true)
+	check(pin, true)
+	state.setInlineSnippetIcon(snippetIconAuto)
+	check(tag, false)
+	if got := check(pin, false); got != plain {
+		t.Fatalf("reset icon left the pin at width %g, want %g", got, plain)
 	}
 }

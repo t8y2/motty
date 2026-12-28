@@ -3,11 +3,13 @@
 package workbench
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/sessionlog"
 )
 
@@ -234,4 +236,149 @@ func TestSessionLogsStackedFiltersSpacingAndColumnWidths(t *testing.T) {
 	if compact[1] < 120 {
 		t.Fatalf("compact width 560: start time column too narrow (%g)", compact[1])
 	}
+}
+
+func TestSessionLogsPinnedHeaderOpaque(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode appearance
+	}{
+		{name: "dark", mode: appearanceDark},
+		{name: "light", mode: appearanceLight},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Duration(0)
+			_, options := sessionLogTestOptions(t, &now)
+			state := newTestState(t, options)
+			state.setAppearance(tc.mode)
+			if state.sessionLogs.store == nil {
+				t.Fatal("the session log store is not open")
+			}
+			base := state.wallNow().Add(-72 * time.Hour)
+			const total = 30
+			for i := 0; i < total; i++ {
+				id := string(makeRecordID(i))
+				record := sessionlog.Record{
+					ID: id, RunID: state.sessionLogs.runID,
+					Host: "WWWWWWWWWWWWWWWWWWWW", Address: "10.0.0.1", Account: "root", Port: 22,
+					Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+					StartedAt: base.Add(-time.Duration(i) * time.Minute),
+					EndedAt:   base.Add(-time.Duration(i)*time.Minute + 30*time.Second),
+				}
+				if err := state.sessionLogs.store.Start(record); err != nil {
+					t.Fatalf("seed session log %d: %v", i, err)
+				}
+				if err := state.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
+					t.Fatalf("finish session log %d: %v", i, err)
+				}
+			}
+			state.openSessionLogs()
+			deadline := time.Now().Add(5 * time.Second)
+			for (len(state.sessionLogs.view.page) < total || state.sessionLogs.view.loading) && time.Now().Before(deadline) {
+				state.Wake()
+				time.Sleep(10 * time.Millisecond)
+			}
+			if len(state.sessionLogs.view.page) < total {
+				t.Fatalf("expected %d loaded session log records, got %d", total, len(state.sessionLogs.view.page))
+			}
+
+			view := gridPageWindow(t, state, gfx.Size{Width: 1253, Height: 727})
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Keep a scrolled-under record selected so even blank gaps between
+			// its cells carry a surface color distinct from pal.workspace.
+			state.sessionLogs.view.selected = state.sessionLogs.view.page[3].id
+			state.sessionLogs.view.detailOpen = false
+
+			var whenBounds, dateBounds gfx.Rect
+			for _, text := range view.Snapshot().Texts {
+				if text.Value == state.messages.SessionLogs.ColumnWhen && whenBounds.Width == 0 {
+					whenBounds = text.Bounds
+				}
+				if text.Value == state.messages.SessionLogs.DateEarlier && dateBounds.Width == 0 {
+					dateBounds = text.Bounds
+				}
+			}
+			if whenBounds.Width == 0 || dateBounds.Width == 0 {
+				t.Fatalf("missing header texts: when=%v date=%v", whenBounds, dateBounds)
+			}
+
+			// Scroll down so the DateEarlier header is pinned and row 3 passes
+			// directly behind it (showing both its selected fill and cell text).
+			rowHeight := state.Theme().Metrics.ControlHeight + 4
+			targetOffset := sessionLogGroupHeight + 3*rowHeight + rowHeight/2
+			if err := view.Driver().Scroll(gfx.ScrollEvent{
+				X:      whenBounds.X + 20,
+				Y:      whenBounds.Y + whenBounds.Height + 60,
+				DeltaY: targetOffset,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			if state.sessionLogs.view.scrollRows < sessionLogGroupHeight {
+				t.Fatalf("list did not scroll enough to pin header: offset=%g", state.sessionLogs.view.scrollRows)
+			}
+
+			img, err := view.Image()
+			if errors.Is(err, headless.ErrNoRenderer) {
+				t.Skip("headless offscreen renderer unavailable on this platform")
+			}
+			if err != nil {
+				t.Fatalf("capture image: %v", err)
+			}
+
+			// Sample across the pinned header band to the right of the heading
+			// label (spanning the scrolled record's target and Start Time cells).
+			want := state.pal.workspace
+			wantR := int(math.Round(float64(want.Red * 255)))
+			wantG := int(math.Round(float64(want.Green * 255)))
+			wantB := int(math.Round(float64(want.Blue * 255)))
+
+			bandTop := int(math.Ceil(float64(whenBounds.Y+whenBounds.Height))) + 2
+			bandBottom := int(math.Floor(float64(whenBounds.Y+whenBounds.Height+sessionLogGroupHeight))) - 2
+			xStart := int(math.Ceil(float64(dateBounds.X+dateBounds.Width))) + 24
+			xEnd := int(math.Floor(float64(whenBounds.X + 80)))
+			if xEnd <= xStart || bandBottom <= bandTop {
+				t.Fatalf("invalid sample rect: x=[%d,%d] y=[%d,%d] (when=%v date=%v)", xStart, xEnd, bandTop, bandBottom, whenBounds, dateBounds)
+			}
+
+			mismatches := 0
+			var sampleX, sampleY int
+			var sampleR, sampleG, sampleB uint8
+			for y := bandTop; y <= bandBottom; y++ {
+				for x := xStart; x <= xEnd; x++ {
+					c := img.RGBAAt(x, y)
+					dr := int(c.R) - wantR
+					dg := int(c.G) - wantG
+					db := int(c.B) - wantB
+					if dr < -2 || dr > 2 || dg < -2 || dg > 2 || db < -2 || db > 2 {
+						if mismatches == 0 {
+							sampleX, sampleY = x, y
+							sampleR, sampleG, sampleB = c.R, c.G, c.B
+						}
+						mismatches++
+					}
+				}
+			}
+			if mismatches > 0 {
+				t.Fatalf("pinned header leaked %d non-workspace pixels (first at %d,%d: got rgb(%d,%d,%d), want rgb(%d,%d,%d))",
+					mismatches, sampleX, sampleY, sampleR, sampleG, sampleB, wantR, wantG, wantB)
+			}
+		})
+	}
+}
+
+func makeRecordID(i int) []byte {
+	const hexDigits = "0123456789abcdef"
+	buf := make([]byte, 32)
+	for j := range buf {
+		buf[j] = '0'
+	}
+	buf[30] = hexDigits[(i>>4)&0xf]
+	buf[31] = hexDigits[i&0xf]
+	return buf
 }

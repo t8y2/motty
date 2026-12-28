@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -20,10 +21,19 @@ type filesTransport struct {
 
 // A desktop drop may ask for files after the panel closes or reconnects.
 // Bind its opener to this transport, which can switch to a dedicated connection.
-func (view *sftpView) attachFilesTransport(connection Connection, mode transferMode) {
+func (view *sftpView) attachFilesTransport(connection Connection, mode transferMode, notify func()) {
 	transport := &filesTransport{conn: connection}
 	view.transport = transport
-	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(transport.connection(), mode) }
+	view.startFileWorker(func(ctx context.Context) (sftpclient.Remote, error) {
+		return openRemoteFilesContext(ctx, transport.connection(), mode)
+	}, notify)
+}
+
+// startFileWorker reads the view's files through open: the worker's queue, which
+// can stop waiting for a subsystem, and everything that works beside it.
+func (view *sftpView) startFileWorker(open func(context.Context) (sftpclient.Remote, error), notify func()) {
+	view.openFiles = func() (sftpclient.Remote, error) { return open(context.Background()) }
+	view.worker = sftpclient.NewWorkerContext(open, notify)
 }
 
 func (transport *filesTransport) connection() Connection {
@@ -127,7 +137,7 @@ func needsSeparateFileConnection(result sftpclient.Result) bool {
 // reports that the error was handled; the listing is asked for again once that
 // connection is up.
 func (state *State) separateFileConnection(session *Session, view *sftpView, result sftpclient.Result) bool {
-	if !needsSeparateFileConnection(result) {
+	if session.interactiveSFTP || session.host.InteractiveSFTP || !needsSeparateFileConnection(result) {
 		return false
 	}
 	if tab := view.paneTab; tab != nil && tab.ownsConnection && session.shared &&

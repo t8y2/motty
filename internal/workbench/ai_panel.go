@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -97,7 +98,7 @@ var (
 	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
 	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
 	hitAIEdit           = tree.Sub(aiPanelHits, tree.Name("ai-edit"))             // opens a user message for editing in the message box
-	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // model rows inside the unified model popover
+	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // rows of the unified model popover's list: provider headers and models
 	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
 	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
 	hitAILinks          = tree.Sub(aiPanelHits, tree.Name("ai-links"))            // links in the assistant's answers
@@ -376,8 +377,10 @@ type aiPanel struct {
 	rows                        []aiRowView
 
 	// history shows the saved conversations in place of the messages.
-	history      bool
-	historyDates []string
+	history       bool
+	historyDates  []string
+	historySearch aiHistorySearch
+	find          aiMessageFind
 
 	// The conversation and the saved-conversation history are page Lists: Viva
 	// measures and places their rows, keeps which are on screen and owns their
@@ -560,6 +563,14 @@ type aiPanel struct {
 	approvalLay          aiApprovalLayout
 	approvalPopupRect    gfx.Rect
 	approvalPopupOver    func(*ui.DrawContext)
+
+	// modelPickerCollapsed holds the providers, by ID, whose models the
+	// model picker folds under their header; it lasts while the app runs. A
+	// search opens a folded provider that has a match, and it stays open
+	// after the search. modelPickerSearchFolded holds the ones the user
+	// folded during the current search, which that search leaves folded.
+	modelPickerCollapsed    map[string]bool
+	modelPickerSearchFolded map[string]bool
 
 	// mode is how the workbench page placed the panel in its last paint, and
 	// declared whether it declared it at all.
@@ -802,7 +813,8 @@ func (state *State) setAIPanelOpen(open bool) {
 			ai.panel.restoreMessage = !ai.panel.messageScroll.AtEnd()
 		}
 		ai.panel.targetOpen = false
-		ai.panel.history = false
+		ai.panel.find = aiMessageFind{}
+		ai.panel.leaveHistory()
 		ai.panel.modelMenu = false
 		ai.panel.modelPickerView = false
 		ai.panel.addMenu = false
@@ -898,7 +910,7 @@ func (state *State) openAIPanelWith(prompt string) {
 	} else if state.sidePanelDetached(sidePanelAssistant) {
 		state.detachSidePanelAt(sidePanelAssistant, nil)
 	}
-	ai.panel.history = false
+	ai.panel.leaveHistory()
 	ai.panel.focusInput = true
 	if existing := ai.input.String(); strings.TrimSpace(existing) != "" {
 		ai.input.MoveTo(utf8.RuneCountInString(existing), false)
@@ -932,7 +944,8 @@ func (state *State) aiPanelReset() {
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
 	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-	panel.history = false
+	panel.leaveHistory()
+	panel.find = aiMessageFind{}
 	panel.navCacheValid = false
 	panel.navLane, panel.navFullRows = 0, nil
 	panel.navScrollOffset = 0
@@ -963,6 +976,9 @@ func (state *State) aiPanelResetMessages() {
 // aiMessagesToEnd puts the conversation at its newest row, and makes it follow
 // the rows that arrive after it.
 func (state *State) aiMessagesToEnd() {
+	if state.ai.aiConversation != state.ai.selected {
+		return
+	}
 	panel := &state.ai.panel
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
@@ -1034,6 +1050,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			panel.modelPickerView = !ok || len(levels) == 0
 			panel.modelPickerIndex = -1
 			panel.modelPickerQuery = ""
+			clear(panel.modelPickerSearchFolded)
 			panel.modelSearch = text.Editor{}
 			panel.reasoningSlider.Reset()
 			panel.reasoningSliderFocus = !panel.modelPickerView
@@ -1045,6 +1062,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.modelPickerFocus = true
 		panel.modelPickerIndex = -1
 		panel.modelPickerQuery = ""
+		clear(panel.modelPickerSearchFolded)
 		panel.modelSearch = text.Editor{}
 	case id == hitAIModelPickerBack:
 		panel.modelPickerView = false
@@ -1110,11 +1128,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id == hitAIApprovalCopy:
 		if len(ai.approvals) > 0 {
 			command := ai.approvals[0].request.Summary
-			if err := state.options.SetClipboardText(command); err != nil {
-				ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = command, state.now()
-			}
+			state.aiCopyPanelText(command)
 		}
 	case id == hitAIApprovalSize:
 		panel.approvalLay.expanded = !panel.approvalLay.expanded
@@ -1134,9 +1148,18 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			state.acceptMention(panel.mentions[index].name)
 		}
 	case id.Scope() == hitAIHistoryOpen:
-		if index, _ := id.In(hitAIHistoryOpen); index < len(ai.conversations) && ai.run == nil {
-			state.aiPanelReset()
-			state.aiOpenConversation(ai.conversations[index].ID)
+		if index, _ := id.In(hitAIHistoryOpen); index < len(ai.conversations) {
+			row := ai.conversations[index]
+			query := panel.historySearch.query
+			if row.live != nil && (row.live == ai.selected || slices.Contains(ai.background, row.live)) {
+				state.aiSwitchConversation(row.live)
+			} else {
+				state.aiOpenConversation(row.id())
+			}
+			if !panel.history && query != "" && !strings.Contains(strings.ToLower(row.Title), strings.ToLower(query)) {
+				state.openAISearch()
+				panel.find.input.editor.Insert(query)
+			}
 		}
 	case id.Scope() == hitAIHistoryRename:
 		if index, ok := id.In(hitAIHistoryRename); ok && index < len(ai.conversations) {
@@ -1169,11 +1192,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id.Scope() == hitAICopies:
 		if index, _ := id.In(hitAICopies); index < panel.copyCount {
-			if err := state.options.SetClipboardText(panel.copyTargets[index]); err != nil {
-				ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = panel.copyTargets[index], state.now()
-			}
+			state.aiCopyPanelText(panel.copyTargets[index])
 		}
 	case id.Scope() == hitAIToolCommandCopy || id.Scope() == hitAIToolOutputCopy:
 		if index, ok := id.In(id.Scope()); ok {
@@ -1190,23 +1209,6 @@ func (state *State) closeAIPanel() {
 	state.setAIPanelOpen(false)
 }
 
-// newAIConversationFromPanel is the title row's New button: it starts a new
-// conversation, and forgets the layout of the old one when nothing is running.
-// While a request is in flight it stops it first: the run's messages still
-// belong to the old conversation, so the new one begins when the run has
-// finished (aiFinished).
-func (state *State) newAIConversationFromPanel() {
-	if run := state.ai.run; run != nil {
-		state.ai.newAfterRun = true
-		state.aiCancelRun(run)
-		return
-	}
-	state.aiNewConversation()
-	if state.ai.run == nil {
-		state.aiPanelReset()
-	}
-}
-
 // toggleAIHistory shows the saved conversations in place of the messages, or
 // the messages again. The conversation's List is not declared while its history
 // is, so the page drops its scroll state; the panel remembers where the reader
@@ -1218,7 +1220,12 @@ func (state *State) toggleAIHistory() {
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
 	state.aiCancelEdit()
-	panel.history = !panel.history
+	panel.find = aiMessageFind{}
+	if panel.history {
+		panel.leaveHistory()
+	} else {
+		panel.history = true
+	}
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.navHovering, panel.navKeyboardSet = false, false
 	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
@@ -1226,6 +1233,8 @@ func (state *State) toggleAIHistory() {
 	panel.contextMenu.open = false
 	panel.clearAITextSelection()
 	if panel.history {
+		panel.focusInput = false
+		panel.focusTarget = hitAIHistorySearch
 		state.aiPanelLoadHistory()
 	}
 }
@@ -1244,14 +1253,19 @@ func (state *State) aiCopyToolPart(index int, output bool) {
 	if output {
 		value = result
 	}
+	state.aiCopyPanelText(value)
+}
+
+func (state *State) aiCopyFailed(err error) { state.ai.notice = err.Error() }
+
+func (state *State) aiCopyPanelText(value string) {
 	if value == "" {
 		return
 	}
-	if err := state.options.SetClipboardText(value); err != nil {
-		ai.notice = err.Error()
-		return
-	}
-	ai.panel.copied, ai.panel.copiedAt = value, state.now()
+	state.writeClipboardText(value, func() {
+		panel := &state.ai.panel
+		panel.copied, panel.copiedAt = value, state.now()
+	}, state.aiCopyFailed)
 }
 
 // aiCopyAnswer copies the last assistant answer as Markdown.
@@ -1261,12 +1275,7 @@ func (state *State) aiCopyAnswer() {
 		if ai.items[index].kind != aiAssistant {
 			continue
 		}
-		text := ai.items[index].text
-		if err := state.options.SetClipboardText(text); err != nil {
-			ai.notice = err.Error()
-			return
-		}
-		ai.panel.copied, ai.panel.copiedAt = text, state.now()
+		state.aiCopyPanelText(ai.items[index].text)
 		return
 	}
 }
@@ -1292,7 +1301,7 @@ func (state *State) aiPanelSend() {
 	}
 	if ai.run != nil {
 		if state.aiInterject() {
-			ai.panel.history = false
+			ai.panel.leaveHistory()
 		}
 		return
 	}
@@ -1303,12 +1312,14 @@ func (state *State) aiPanelSend() {
 func (state *State) aiPanelLoadHistory() {
 	state.settleGroupAIHistory()
 	ai := &state.ai
-	panel := &ai.panel
-	panel.historyTop = 0
-	panel.historyList = ui.ListState{}
+	query := ai.panel.historySearch.query
 	st, err := state.aiStore()
 	if err != nil || st == nil {
-		ai.conversations, panel.historyDates = nil, panel.historyDates[:0]
+		state.setAIHistory(nil, query)
+		return
+	}
+	if query != "" {
+		state.searchAIHistory(query)
 		return
 	}
 	list, err := st.Conversations("", aiMaxHistory)
@@ -1316,11 +1327,7 @@ func (state *State) aiPanelLoadHistory() {
 		ai.notice = err.Error()
 		return
 	}
-	ai.conversations = list
-	panel.historyDates = panel.historyDates[:0]
-	for _, conversation := range list {
-		panel.historyDates = append(panel.historyDates, conversation.Updated.Local().Format("2006-01-02 15:04"))
-	}
+	state.setAIHistory(list, "")
 }
 
 func (state *State) aiPanelDeleteConversation(index int) {
@@ -1330,15 +1337,24 @@ func (state *State) aiPanelDeleteConversation(index int) {
 	if err != nil || st == nil {
 		return
 	}
-	id := ai.conversations[index].ID
-	if err := st.DeleteConversation(id); err != nil {
-		ai.notice = err.Error()
+	row := ai.conversations[index]
+	id := row.id()
+	if row.live.busy() {
 		return
 	}
-	if ai.conv == id && ai.run == nil {
+	if id != 0 {
+		if err := st.DeleteConversation(id); err != nil {
+			ai.notice = err.Error()
+			return
+		}
+	}
+	ai.background = slices.DeleteFunc(ai.background, func(c *aiConversation) bool { return c == row.live })
+	if row.live == ai.selected || id != 0 && ai.conv == id {
+		query := ai.panel.historySearch.query
 		state.aiNewConversation()
-		state.aiPanelReset()
 		ai.panel.history = true
+		ai.panel.historySearch.input.editor.Insert(query)
+		ai.panel.historySearch.query = query
 	}
 	state.aiPanelLoadHistory()
 }
@@ -1835,9 +1851,11 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 				return gfx.EventResult{}, false
 			}
 			// Only the search box uses Enter to accept the highlighted search
-			// result; Back, Manage models, and focused model rows activate
-			// themselves via Viva's standard Enter/Space click delivery.
-			if rowIdx, ok := event.Target.In(hitAIModelPickerRow); ok && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
+			// result; Back, Manage models, and focused rows activate themselves
+			// via Viva's standard Enter/Space click delivery, which folds and
+			// opens a provider's header. Left and Right fold and open it too.
+			if rowIdx, ok := event.Target.In(hitAIModelPickerRow); ok && !event.Release &&
+				(event.Key == gfx.KeyDown || event.Key == gfx.KeyUp || event.Key == gfx.KeyLeft || event.Key == gfx.KeyRight) {
 				return state.aiModelPickerRowArrowKey(rowIdx, event.Key), true
 			}
 		}
@@ -1849,6 +1867,10 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 	}
 	if !state.inAIPanel(event.Target) {
 		return gfx.EventResult{}, false
+	}
+	if event.Target == hitAIFindField || event.Target == hitAIHistorySearch {
+		result := state.aiSearchKey(event)
+		return result, result.Handled
 	}
 	if result, handled := state.aiMessageNavigationKey(event); handled {
 		return result, true
@@ -1899,6 +1921,10 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if event.Repeat {
 			return handled, true
 		}
+		if panel.find.open {
+			state.closeAIFind()
+			return handled, true
+		}
 		if ai.panel.editRow > 0 {
 			if _, composing := ai.input.Composition(); composing && event.Target == hitAIInput {
 				return gfx.EventResult{}, false // the input method owns Escape
@@ -1911,7 +1937,8 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 			return handled, true
 		}
 		if panel.history {
-			panel.history = false
+			state.toggleAIHistory()
+			handled.Focus = hitAIInput
 			return handled, true
 		}
 		if _, _, onText := aiTextTarget(event.Target); onText && panel.hasAITextSelection() {
@@ -1985,6 +2012,12 @@ func (state *State) aiPanelEnter() {
 // aiPanelText). On selectable conversation text it owns the copy chord, so a
 // selection never falls through to the terminal's copy.
 func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.inAIPanel(event.Target) && !state.modalBlocksPanel() && !state.aiMenuShown() {
+		if chord, ok := keymap.FromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutFind {
+			state.openAISearch()
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+	}
 	// Native windows deliver printable menu keys through OnShortcut.
 	if state.ai.panel.autoMenu && state.aiMenuShown() {
 		if result, handled := state.aiAutoPopoverKey(event); handled {
@@ -2175,9 +2208,7 @@ func (state *State) aiCopyTextSelection() {
 	if !ok {
 		return
 	}
-	if err := state.options.SetClipboardText(text); err != nil {
-		state.ai.notice = err.Error()
-	}
+	state.writeClipboardText(text, nil, state.aiCopyFailed)
 }
 
 // aiPanelEditor serves the single-line fields of the panel: the word that a
@@ -2186,6 +2217,12 @@ func (state *State) aiCopyTextSelection() {
 func (state *State) aiPanelEditor(hit gfx.ID) *text.Editor {
 	if hit == hitAIConfirm && len(state.ai.approvals) > 0 && state.ai.approvals[0].request.NeedsText {
 		return &state.ai.confirm
+	}
+	if hit == hitAIHistorySearch && state.ai.panel.history {
+		return &state.ai.panel.historySearch.input.editor
+	}
+	if hit == hitAIFindField && state.ai.panel.find.open {
+		return &state.ai.panel.find.input.editor
 	}
 	if hit == hitAIModelPickerSearch && state.ai.panel.modelMenu {
 		return &state.ai.panel.modelSearch
@@ -2270,7 +2307,7 @@ func (state *State) addAISelection(value string) {
 	}
 	ai := &state.ai
 	state.setAIPanelOpen(true)
-	ai.panel.history = false
+	ai.panel.leaveHistory()
 	ai.panel.focusInput = true
 	if isLongAIText(value) && state.ai.panel.editRow == 0 {
 		state.aiPasteText(value)

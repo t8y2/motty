@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"motty/internal/charset"
+	"motty/internal/cmdhistory"
 	"motty/internal/localshell"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
@@ -288,7 +290,7 @@ func localTerminalDirectoryArgument(session *Session, directory string) (string,
 func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	session, local, ok := state.terminalDirectorySession(view)
-	if !ok || locate && local {
+	if !ok {
 		return
 	}
 	t := session.term
@@ -300,7 +302,9 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 		t.takeOutput()
 	}
 	ready := state.terminalDirectoryReady(session)
-	if locate {
+	// Only remote shells have a fallback for unmarked prompts. Local
+	// commands require the same integrated idle prompt as automatic sync.
+	if locate && !local {
 		ready = state.terminalLocateReady(session)
 	}
 	var target string
@@ -339,6 +343,12 @@ var familiarShellPrompt = regexp.MustCompile(
 	`^(?:\([^\r\n()]+\)[ \t]+)*(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\s@\[\]]+@[^\s\[\]:]+(?:(?:[ \t]+|:)[^\r\n\[\]#$]*)?\][ \t]?|[A-Za-z][A-Za-z0-9._-]*:(?:~(?:/[^\s:#$]+)*|/(?:[^/\s:#$][^\s:#$]*)?)[ \t]?|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+[ \t]+|[A-Za-z][A-Za-z0-9._-]*)[%#])[ \t]*$`)
 
 func (state *State) terminalLocateReady(session *Session) bool {
+	return state.terminalLocateAllowed(session) && (!session.term.promptDirty || session.term.execQuiet(false))
+}
+
+// Check the prompt separately from the quiet interval so an early click
+// can wait for time, never for a different edit or a missing echo.
+func (state *State) terminalLocateAllowed(session *Session) bool {
 	if !session.hasServer() {
 		return false
 	}
@@ -359,10 +369,10 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	// An explicit retry can use the same integrated prompt after the shell
 	// echoed an erase. Automatic following still needs a fresh prompt.
 	if t.folderIntegrationSeen || t.commandReporting {
-		return t.commandReporting && !t.injection.sharedToken && !t.preedit.Composing &&
+		return t.promptDirty && t.commandReporting && !t.injection.sharedToken && !t.preedit.Composing &&
 			t.inputGuard.active && t.inputGuard.eraseRequested && t.inputGuard.pendingEcho == 0 &&
 			t.execEditedAtPrompt && t.execRowEchoed && t.submittedLines == 0 &&
-			t.settledIntegratedPrompt() && t.atCleanKnownPrompt() && !t.screen.InputContinuesBelow()
+			t.erasedPromptRestored() && !t.screen.InputContinuesBelow()
 	}
 	// Input without a subsequent remote echo must not reuse the old prompt.
 	if t.promptDirty || t.screen.Version() <= t.inputScreenVersion {
@@ -372,6 +382,21 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	prompt, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
 	return ok && strings.TrimSpace(t.screen.RowText(cursor.Y)) == strings.TrimSpace(string(prompt)) &&
 		familiarShellPrompt.Match(prompt)
+}
+
+func (t *terminal) erasedPromptRestored() bool {
+	if t.execUnsettled || t.initializing() || t.commandActive || t.execPendingText {
+		return false
+	}
+	if t.inputGuard.promptRow == "" {
+		return !t.execInputPending && t.screen.InputEmpty() && t.screenAtKnownPrompt()
+	}
+	// A right prompt keeps the general input check pending. Only an
+	// explicit Locate with a matching echo may use the saved row instead.
+	before, full, ok := t.screen.LiveCursorRow()
+	return ok && t.folderIntegrationSeen && t.promptReturned && strings.TrimSpace(before) != "" &&
+		full == t.inputGuard.promptRow && before == t.inputGuard.promptLeft &&
+		!cmdhistory.PasswordPrompt(full) && t.screen.AtInputStart()
 }
 
 // terminalDirectoryForLocate returns the live directory reported by the
@@ -475,34 +500,86 @@ func (state *State) locateSFTPFromTerminal(view *sftpView) {
 	state.openSFTPDirectoryNavigation(view, dir, nav)
 }
 
-// The toolbar targets the displayed remote folder, not a selected child or an
-// unfinished path draft. A fresh read validates even a previously cached path.
+// The toolbar targets the displayed folder, never a selected child or a
+// path draft. A fresh read validates even a previously cached path.
 func (state *State) canLocateSFTPTerminal(view *sftpView) bool {
-	if view == nil || view.local || view.container || view.localOnly || view.detached != nil || view.worker == nil || view.busy || !validSyncDirectory(view.path) {
+	session, local, ok := state.terminalDirectorySession(view)
+	if !ok || session.phase != sshconn.PhaseConnected || session.term.shell == nil || session.term.ended || view.busy {
 		return false
 	}
-	session, ok := state.sftpSession(view)
-	return ok && session.hasServer() && session.host.System != sshconn.SystemWindows &&
-		session.containerCommand == "" && session.phase == sshconn.PhaseConnected &&
-		session.term != nil && session.term.shell != nil && !session.term.ended
+	if local {
+		if view.localBusy || view.lfolder.navigation.id != 0 || view.dropping || view.dialog != sftpDialogNone {
+			return false
+		}
+		if kind := session.term.shellKind(); kind != shellkind.Unknown && kind != shellkind.POSIX {
+			return false
+		}
+		_, valid := localTerminalDirectoryArgument(session, view.lfolder.path)
+		return valid
+	}
+	return view.worker != nil && session.host.System != sshconn.SystemWindows && validSyncDirectory(view.path)
 }
 
 func (state *State) locateSFTPTerminal(view *sftpView) {
 	if !state.canLocateSFTPTerminal(view) {
 		return
 	}
-	state.prepareTerminalDirectory(view, view.path, true, false)
+	state.prepareTerminalDirectory(view, view.active().path, true, false)
 	if view.terminalPath == "" {
 		view.terminalSyncSkipped = false
-		view.status = state.messages.Tools.FilesLocateTerminalSkipped
+		if view.local || !state.waitForErasedLocate(view) {
+			view.status = state.messages.Tools.FilesLocateTerminalSkipped
+		}
 		return
 	}
-	nav := state.beginSFTPNavigation(view, false, view.terminalPath, sftpNavigationPassive, 0)
+	nav := state.beginSFTPNavigation(view, view.local, view.terminalPath, sftpNavigationPassive, 0)
+	if view.local {
+		_ = state.readLocalNavigation(view, nav, true)
+		return
+	}
 	state.queueSFTPListing(view, view.terminalPath, nav)
 	if !view.busy {
 		view.terminalPath, view.terminalLocate = "", false
 		view.status = state.messages.Tools.FilesLocateTerminalSkipped
 	}
+}
+
+// A click just after an acknowledged erase need only wait out the quiet
+// interval. Recheck the same edit and folder before starting the fresh read.
+func (state *State) waitForErasedLocate(view *sftpView) bool {
+	session, ok := state.sftpSession(view)
+	if !ok || state.options.PostAfter == nil || !state.terminalLocateAllowed(session) {
+		return false
+	}
+	t := session.term
+	wait := max(t.lastShellOutput, t.idleLastInput) + aiPromptQuiet - t.recordingNow()
+	if !t.promptDirty || wait <= 0 {
+		return false
+	}
+	// The web host truncates timers to whole milliseconds. Never wake
+	// just before the quiet deadline and discard the click.
+	wait = (wait + time.Millisecond - 1).Truncate(time.Millisecond)
+	prompt, screen := t.promptVersion, t.screen.Version()
+	dir, nav, worker := view.path, view.navigationID, view.worker
+	state.options.PostAfter(wait, func() {
+		if state.callbacksClosed.Load() || state.appAccessBlocked() || state.modalBlocksPanel() ||
+			state.activeSection != sectionTerminal || !state.filesPanelShown() {
+			return
+		}
+		current, ok := state.sftpSession(view)
+		if !ok || current.ID != state.activeSessionID || current.term != t ||
+			view.path != dir || view.navigationID != nav || view.worker != worker ||
+			view.dialogOpen() || !state.canRefreshDockedSFTPView(current, view) {
+			return
+		}
+		if t.takeOutput != nil {
+			t.takeOutput()
+		}
+		if t.promptVersion == prompt && t.screen.Version() == screen && t.execQuiet(false) {
+			state.locateSFTPTerminal(view)
+		}
+	})
+	return true
 }
 
 func (state *State) terminalDirectoryReady(session *Session) bool {
@@ -545,7 +622,7 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 		return
 	}
 	session, local, ok := state.terminalDirectorySession(view)
-	if !ok || locate && local {
+	if !ok {
 		return
 	}
 	if session.term.takeOutput != nil {

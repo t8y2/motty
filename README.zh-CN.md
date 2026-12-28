@@ -137,7 +137,7 @@ AUR 暂不提供。
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
+  -e 'MOTTY_PASSWORD=change-me' \
   -v motty-data:/data \
   t8y2/motty-web:latest
 ```
@@ -201,6 +201,10 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 `/SSH2 ...` 命令行一起使用。链接或 SecureCRT `/PASSWORD` 携带的一次性密码会直接使用，
 不先尝试密钥或 agent。
 
+如果堡垒机允许额外的 SFTP 通道，可在「仅交互会话」下勾选「允许 SFTP」，或用
+`--interactive-only=sftp` 启动（也支持 SecureCRT）。手动打开文件时只在当前连接上请求 SFTP，
+不发送探测命令，也不回退到 SCP。单通道堡垒机请保持关闭，以免断线。
+
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
 | 命令面板 | Command+Shift+P | Control+Shift+P |
@@ -258,7 +262,7 @@ win32-input-mode。连字在固定网格内按单元格整形。标签可以重�
 agent，用 `ssh-add` 载入密钥，并在窗口里显示 PIN 或口令提示；密钥列表会把它标为
 「安全密钥」。要求与限制见 [安全密钥](docs/security-keys.md)。
 
-主机可以分组、打标签、搜索，也可以从 OpenSSH config、PuTTY、Xshell、MobaXterm、
+主机可以分组、打标签、搜索，也可以从 OpenSSH config、PuTTY、Xshell、Xftp、MobaXterm、
 WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG 导入。TOTP/HOTP 种子可以存入保险库并自动填充。密码和私钥口令
 进入 AES-256-GCM 保险库，跟随各自的主机；密钥放在系统密钥存储，没有时（以及便携版）放在保险库旁的密钥文件里。
 Electerm 和 Netcatty 的明文 SSH 密码可在明确确认后导入；重新导入只补齐缺失密码。

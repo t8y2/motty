@@ -19,17 +19,18 @@ var (
 )
 
 type snippetPromptState struct {
-	snippetIndex         int
-	original             snippet
-	targetSessionID      uint32
-	fromPage             bool
-	defs                 []snippetVariableDef
-	editors              []text.Editor
-	fields               []ui.Field
-	fieldBound           []bool
-	rows                 []ui.FormFieldState
-	dialogError          string
-	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
+	compose, insert, fillSend bool
+	snippetIndex              int
+	original                  snippet
+	targetSessionID           uint32
+	fromPage                  bool
+	defs                      []snippetVariableDef
+	editors                   []text.Editor
+	fields                    []ui.Field
+	fieldBound                []bool
+	rows                      []ui.FormFieldState
+	dialogError               string
+	dialogErrorSelection      ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// list is the fields' scroll area, and preview the box the resolved
 	// command is shown in; both are what the last paint laid out, so the
 	// wheel handler and the tests read them between paints.
@@ -101,6 +102,11 @@ func (state *State) declareSnippetVariablesDialog() {
 
 	title := m.SnippetVarTitle
 	description := fmt.Sprintf(m.SnippetVarDescFmt, entry.Name)
+	submit := m.SnippetVarRun
+	if prompt.compose || prompt.fillSend {
+		description = entry.Name
+		submit = m.LoadDraft
+	}
 
 	values := make(map[string]string, len(prompt.defs))
 	for i, def := range prompt.defs {
@@ -139,7 +145,7 @@ func (state *State) declareSnippetVariablesDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarCancel) })
 		}
-		if dialogButton(m.SnippetVarRun, components.ButtonPrimary, false).Clicked() {
+		if dialogButton(submit, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarSubmit) })
 		}
 	})
@@ -220,12 +226,10 @@ func (state *State) scrollSnippetVariables(event gfx.ScrollEvent) gfx.EventResul
 func (state *State) clickSnippetVariablesDialog(id gfx.ID) {
 	switch id {
 	case hitSnippetVarCancel, hitSnippetVarClose:
-		fromPage := state.snippetPrompt.fromPage
+		returnToTerminal := !state.snippetPrompt.fromPage && !state.snippetPrompt.fillSend
 		state.closeModal()
-		// Opened from the command bar, the dialog sat over the terminal; the
-		// keyboard belongs back there once it is gone. From the snippets page
-		// the user stays on that page.
-		if !fromPage {
+		// Only a prompt opened over the terminal restores terminal focus.
+		if returnToTerminal {
 			state.returnKeyboardToTerminal()
 		}
 	case hitSnippetVarSubmit:
@@ -270,7 +274,7 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	entry := state.snippets.list[prompt.snippetIndex]
-	if (entry.BoundHost != "" || prompt.original.BoundHost != "") &&
+	if (prompt.compose || prompt.fillSend || entry.BoundHost != "" || prompt.original.BoundHost != "") &&
 		(entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original)) {
 		prompt.dialogError = m.SnippetCancelled
 		return
@@ -286,9 +290,23 @@ func (state *State) submitSnippetVariables() {
 	}
 	state.snippetVarValues[entry.Name] = values
 
+	if prompt.fillSend {
+		index := prompt.snippetIndex
+		state.closeModal()
+		state.applySendSnippet(index, resolved)
+		return
+	}
 	sessionID := prompt.targetSessionID
-	fromPage := prompt.fromPage
+	fromPage, compose, insert := prompt.fromPage, prompt.compose, prompt.insert
 	state.closeModal()
+	if compose {
+		if s := state.composerSession(); s != nil && s.ID == sessionID {
+			state.applyCommandDraft(s, resolved, insert)
+		} else {
+			state.showActionWarning(m.CommandInput, m.SnippetCancelled)
+		}
+		return
+	}
 
 	if entry.BoundHost != "" {
 		state.openBoundSnippet(entry, resolved)

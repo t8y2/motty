@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -442,7 +443,12 @@ func (state *State) declareHostsWorkspace() {
 		// The page owns the empty state too: the window paints only its icon and
 		// action after the page has laid them out.
 		m := state.messages
+		preview := state.chrome.headerPlan.quickConnect
 		switch {
+		case preview.isTemporary:
+			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
+			action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)
+			state.declareEmptyPageRegion(layout.list, m.QuickConnectHint.EmptyTitle, sub, action, state.pal.muted, hitConnectEmpty, iconPlug, true)
 		case len(state.hosts) == 0:
 			state.declareEmptyPageRegion(layout.list, m.HostsEmpty, m.HostsEmptySub, m.NewHost, state.pal.muted, hitAddHostEmpty, iconHosts, true)
 		case len(state.visible) == 0:

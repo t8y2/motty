@@ -148,7 +148,7 @@ Windows のビルドは、証明書が設定されている場合に署名され
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
+  -e 'MOTTY_PASSWORD=change-me' \
   -v motty-data:/data \
   t8y2/motty-web:latest
 ```
@@ -225,6 +225,11 @@ Motty が起動していない場合は通常どおりウィンドウを開き�
 `/SSH2 ...` コマンドラインと併用できます。リンクや SecureCRT の `/PASSWORD` が運ぶ
 使い捨てパスワードは、鍵や agent を先に試さずに直接使用されます。
 
+踏み台が追加の SFTP チャネルを許可する場合は、対話セッションの設定で SFTP を許可するか、
+`--interactive-only=sftp` を指定して起動できます（SecureCRT 形式にも対応）。ファイルを開くと、
+現在の接続で SFTP のみを要求し、探索コマンドの送信や SCP への切り替えは行いません。
+単一チャネルの踏み台では切断を避けるため、この設定をオフにしてください。
+
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
 | コマンドパレット | Command+Shift+P | Control+Shift+P |
@@ -292,7 +297,7 @@ Kitty/iTerm2/SIXEL の画像の表示、スニペットの送信、分割タブ�
 デフォルトではオフです）。
 
 ホストは、グループ化、タグ付け、検索ができ、OpenSSH の設定、PuTTY、
-Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG からインポートできます。TOTP/HOTP のシードは
+Xshell、Xftp、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG からインポートできます。TOTP/HOTP のシードは
 保管庫に保存して、自動で入力できます。保存したパスワードと鍵のパスフレーズは、
 AES-256-GCM の保管庫に、対応するホストの下に保存されます。保管庫の鍵は
 システムのシークレットストアに保存され、それがない場合は保管庫の隣の鍵ファイルに保存されます

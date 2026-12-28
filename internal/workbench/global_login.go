@@ -3,13 +3,23 @@ package workbench
 var hitSettingsGlobalLogin = tree.ID(settingsHits, "global-login-command")
 
 func (state *State) openGlobalLoginForm() {
-	m := state.messages.Tools
+	var validationMessage string
 	form := state.openForm(formDialog{
-		title: m.GlobalLoginCommand, description: m.GlobalLoginDescription, submit: state.messages.KeySavePassphraseSubmit,
+		refreshLabels: func(form *formDialog) {
+			m := &state.messages.Tools
+			form.title, form.description, form.submit = m.GlobalLoginCommand, m.GlobalLoginDescription, state.messages.KeySavePassphraseSubmit
+			form.fields[0].label, form.fields[0].placeholder = m.LoginCommandField, m.LoginCommandPlaceholder
+			// Only refresh our own validation result if it hasn't been replaced.
+			if validationMessage != "" && form.dialogError == validationMessage {
+				validationMessage = m.ErrLoginCommand
+				form.dialogError = validationMessage
+			}
+		},
 		run: func(state *State, form *formDialog) string {
 			value := normalizeLoginCommand(form.value(0))
 			if !validLoginCommand(value) {
-				return state.messages.Tools.ErrLoginCommand
+				validationMessage = state.messages.Tools.ErrLoginCommand
+				return validationMessage
 			}
 			if value != state.globalLoginCommand {
 				state.globalLoginCommand = value
@@ -17,7 +27,8 @@ func (state *State) openGlobalLoginForm() {
 			}
 			return ""
 		},
-	}, formField{label: m.LoginCommandField, placeholder: m.LoginCommandPlaceholder, multiline: true})
+	}, formField{multiline: true})
+	form.refreshLabels(form)
 	form.set(0, state.globalLoginCommand)
 }
 

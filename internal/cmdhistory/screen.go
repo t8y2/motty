@@ -18,8 +18,9 @@ type Screen interface {
 	// Wrapped reports that row y continues on row y+1 (the line was too long).
 	Wrapped(y int) bool
 	// Span is the text of columns [from, to) of row y; to < 0 means the end of
-	// the row. With trim, blanks and the grey suggestion text some shells draw
-	// after the cursor are dropped from its end.
+	// the row, without the cell a wide character that did not fit left unwritten
+	// before the wrap. With trim, blanks and the grey suggestion text some shells
+	// draw after the cursor are dropped from its end.
 	Span(y, from, to int, trim bool) string
 	// ShellSuggestion reports whether the tail at the given cursor is drawn
 	// in the foreground color reported by the owning shell.
@@ -54,6 +55,12 @@ func (s TermScreen) Span(y, from, to int, trim bool) string {
 		to = len(cells)
 	}
 	from = max(from, 0)
+	if to == len(cells) && row.Wrapped {
+		// A space the program wrote is in its cell; an unwritten one is padding.
+		for to > from && cells[to-1].R == 0 && cells[to-1].Attr&term.WideTail == 0 {
+			to--
+		}
+	}
 	if trim {
 		for to > from && (cells[to-1].R == 0 || cells[to-1].R == ' ' || term.GreySuggestion(cells[to-1])) {
 			to--

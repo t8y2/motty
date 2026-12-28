@@ -13,6 +13,7 @@ import (
 	"log"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // debugMux, if set, causes messages in the connection protocol to be
@@ -40,6 +41,9 @@ type chanList struct {
 
 	// closed is set by dropAll.
 	closed bool
+
+	// ended is closed when the next channel ends, and nil until someone asks.
+	ended chan struct{}
 }
 
 // add stores the given channel and assigns its localId while holding the
@@ -97,16 +101,41 @@ func (c *chanList) confirm(id uint32) {
 }
 
 // abandon counts a channel whose local ID stays allocated until the peer
-// answers its close, even when the open itself had already been confirmed.
-func (c *chanList) abandon(id uint32) {
-	id -= c.offset
+// answers its close, even when the open itself had already been confirmed. The
+// peer may have closed ch first, and another channel may have its ID by now.
+func (c *chanList) abandon(ch *channel) {
+	id := ch.localId - c.offset
 	c.Lock()
 	defer c.Unlock()
-	if id < uint32(len(c.chans)) {
-		if ch := c.chans[id]; ch != nil && !ch.contextual {
-			ch.contextual = true
-			c.contextual++
+	if id < uint32(len(c.chans)) && c.chans[id] == ch && !ch.contextual {
+		ch.contextual = true
+		c.contextual++
+		c.tellEnded()
+	}
+}
+
+// inUse counts the channels the peer has confirmed and nobody has abandoned. What
+// it returns with the count is closed when the next channel ends.
+func (c *chanList) inUse() (int, <-chan struct{}) {
+	c.Lock()
+	defer c.Unlock()
+	n := 0
+	for _, ch := range c.chans {
+		if ch != nil && !ch.contextual && ch.established.Load() {
+			n++
 		}
+	}
+	if c.ended == nil {
+		c.ended = make(chan struct{})
+	}
+	return n, c.ended
+}
+
+// tellEnded is called with the lock held.
+func (c *chanList) tellEnded() {
+	if c.ended != nil {
+		close(c.ended)
+		c.ended = nil
 	}
 }
 
@@ -118,6 +147,7 @@ func (c *chanList) remove(id uint32) {
 			c.contextual--
 		}
 		c.chans[id] = nil
+		c.tellEnded()
 	}
 	c.Unlock()
 }
@@ -138,6 +168,7 @@ func (c *chanList) dropAll() []*channel {
 	c.chans = nil
 	c.contextual = 0
 	c.closed = true
+	c.tellEnded()
 	return r
 }
 
@@ -156,6 +187,11 @@ type mux struct {
 
 	errCond *sync.Cond
 	err     error
+
+	// heard is when the peer last sent data, or made room for ours, on any
+	// channel, as the time since the connection started.
+	started time.Time
+	heard   atomic.Int64
 }
 
 // When debugging, each new chanList instantiation has a different
@@ -179,6 +215,7 @@ func newMux(p packetConn) *mux {
 		globalResponses:  make(chan interface{}, 1),
 		incomingRequests: make(chan *Request, chanSize),
 		errCond:          newCond(),
+		started:          time.Now(),
 	}
 	if debugMux {
 		m.chanList.offset = atomic.AddUint32(&globalOff, 1)
@@ -329,6 +366,10 @@ func (m *mux) onePacket() error {
 	ch := m.chanList.getChan(id)
 	if ch == nil {
 		return m.handleUnknownChannelPacket(id, packet)
+	}
+	switch packet[0] {
+	case msgChannelData, msgChannelExtendedData, msgChannelWindowAdjust:
+		m.heard.Store(int64(time.Since(m.started)))
 	}
 
 	return ch.handlePacket(packet)

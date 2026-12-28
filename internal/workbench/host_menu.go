@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -19,6 +20,7 @@ var (
 	hitHostMenuMirror       = tree.ID(hostMenuHits, "host-menu-mirror")
 	hitHostMenuAddress      = tree.ID(hostMenuHits, "host-menu-copy-address")
 	hitHostMenuName         = tree.ID(hostMenuHits, "host-menu-copy-name")
+	hitHostMenuCopySSH      = tree.ID(hostMenuHits, "host-menu-copy-ssh")
 	hitHostMenuCopyInfo     = tree.ID(hostMenuHits, "host-menu-copy-info")
 	hitHostMenuCopyPassword = tree.ID(hostMenuHits, "host-menu-copy-password")
 	hitHostMenuEdit         = tree.ID(hostMenuHits, "host-menu-edit")
@@ -140,6 +142,9 @@ func (state *State) declareHostMenu() {
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: addressLabel, Icon: icon(iconCopy), Disabled: several || address == ""})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
+	if state.hostMenu.newTab && host.isSSH() {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuCopySSH, Label: messages.CopySSHConnectionInfo, Icon: icon(iconCopy), Disabled: several || address == ""})
+	}
 	if state.hostSupportsPasswordCopy(host) {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey), Disabled: several})
 		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey), Disabled: several})
@@ -193,6 +198,14 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		state.copyConnectionText(connectionAddressAndPort(host))
 	case hitHostMenuName:
 		state.copyConnectionText(host.Label)
+	case hitHostMenuCopySSH:
+		if state.hostMenu.newTab && host.isSSH() && host.Address != "" && host.Port != 0 {
+			destination := host.Address
+			if login := state.login(host); login != "" {
+				destination = login + "@" + destination
+			}
+			state.copyConnectionText(shellWord(destination) + " -p " + strconv.Itoa(int(host.Port)))
+		}
 	case hitHostMenuCopyInfo:
 		if state.hostSupportsPasswordCopy(host) {
 			state.askCopyCredentialConfirm(host, credentialCopyInfo)

@@ -288,6 +288,16 @@ func (state *State) queueDesktopPaste(view *desktopView) {
 	state.finishDesktopPaste(view)
 }
 
+// The pasteboard can change before its notification, and a notification
+// after Paste can describe the very copy being pasted. Check the native
+// sequence at the point of use, falling back to notifications without one.
+func (state *State) pasteClipboardCurrent(view *desktopView) bool {
+	if view.pasteSequence != 0 {
+		return state.options.ClipboardSequence() == view.pasteSequence
+	}
+	return view.pasteGeneration == state.clipboardGeneration.Load()
+}
+
 func (state *State) finishDesktopPaste(view *desktopView) {
 	if view.files.pasteAfter {
 		drop := !state.ownsDesktopClipboard(view)
@@ -297,7 +307,8 @@ func (state *State) finishDesktopPaste(view *desktopView) {
 			if _, seq, ok := state.livePromisedFiles(); !ok || promiseFilesKey(seq) != view.files.sentKey {
 				drop = true
 			}
-		} else if !drop && (view.pasteGeneration != state.clipboardGeneration.Load() || time.Now().After(view.pasteDeadline)) {
+		} else if !drop && (time.Now().After(view.pasteDeadline) ||
+			view.pasteSequence == 0 && !state.pasteClipboardCurrent(view)) {
 			drop = true
 		}
 		if drop {
@@ -318,7 +329,8 @@ func (state *State) finishDesktopPaste(view *desktopView) {
 	}
 	// A newer copy on either side, or the user moving away, ends the wait. The
 	// remote's own copy is newer than ours, so ours is not offered again.
-	if !state.ownsDesktopClipboard(view) || view.pasteGeneration != state.clipboardGeneration.Load() || status.Version != view.pasteVersion {
+	if !state.ownsDesktopClipboard(view) || status.Version != view.pasteVersion ||
+		(status.Accepted || view.pasteSequence == 0) && !state.pasteClipboardCurrent(view) {
 		state.cancelDesktopPaste(view)
 		return
 	}

@@ -378,6 +378,9 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 	if remotePath == "" {
 		return nil, fmt.Errorf("sftp: remote text path is empty")
 	}
+	const packetSize = 32 << 10
+	capacity := min(limit, packetSize)
+	var singlePacket bool
 	if advanced, ok := client.(transferRemote); ok {
 		// Stat follows a symbolic link to the regular file it names: opening a
 		// selected link reads its target, as the system's editor does.
@@ -394,13 +397,19 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		if info.Size() > int64(limit) {
 			return nil, editSizeError(limit)
 		}
+		// WriteTo stats the path again just to choose sequential reads for
+		// files that fit in one packet. We already have that hint. Still
+		// read to EOF and enforce the limit in case the file has grown.
+		if size := info.Size(); size >= 0 && size <= packetSize {
+			capacity, singlePacket = int(size), true
+		}
 	}
 	source, err := client.Open(remotePath)
 	if err != nil {
 		return nil, err
 	}
 	defer source.Close()
-	if writerTo, ok := source.(io.WriterTo); ok {
+	if writerTo, ok := source.(io.WriterTo); ok && !singlePacket {
 		// One request at a time costs a round trip per 32 KiB, which a distant
 		// server turns into seconds for a few megabytes. WriteTo keeps a window
 		// of reads in flight and delivers them in order, as downloads do.
@@ -420,7 +429,7 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 	pair := bufferPool.Get().(*[2][32 * 1024]byte)
 	defer bufferPool.Put(pair)
 	buffer := pair[0][:]
-	content := make([]byte, 0, min(limit, 32*1024))
+	content := make([]byte, 0, capacity)
 	for {
 		if worker.canceled(generation) {
 			return nil, ErrCanceled

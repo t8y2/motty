@@ -250,6 +250,7 @@ func (state *State) declareTabMenu() {
 	}
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
+		rows.chord(state.shortcuts.chords.Chord(shortcutDisconnect))
 	}
 	if reconnectAll {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuReconnectAll, Label: messages.MenuReconnectAll, Icon: icon(iconRefresh)})

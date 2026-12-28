@@ -96,7 +96,7 @@ func (state *State) declareSnippetPickerTree() {
 	picker.state.SelectedForeground = state.pal.onAccent
 	ui.Tree(&picker.state, len(picker.rows), picker.label, picker.content).
 		Width(palette.bodyWidth+commandPaletteBarGap+commandPaletteBarWidth).
-		Height(commandPaletteListHeight).Shrink(0).MarginSides(12, 0, 0, 0).
+		Height(commandPaletteListHeight).Shrink(1).MinHeight(0).MarginSides(12, 0, 0, 0).
 		PadSides(0, commandPaletteBarGap+commandPaletteBarWidth, 0, 0).
 		Scrollbars().Label(state.messages.Tools.SnippetListScroll).DrawOver(palette.listOver)
 	palette.scrollState = picker.state.Scroll

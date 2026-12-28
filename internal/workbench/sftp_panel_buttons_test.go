@@ -37,23 +37,32 @@ func TestSFTPPanelWideSelectionDoesNotOverflowButtons(t *testing.T) {
 		fileName   string
 		filterOpen bool
 		wantIDs    []gfx.ID
+		// wantButtons is how many buttons the frame declares, measured rather than
+		// assumed. The roster these went into was [32]sftpIconButton, so a case that
+		// fills it exactly is one button away from the crash and a case above it
+		// reached that far. A frame that quietly loses a control no longer tests
+		// anything, and the count says so instead of passing on its own.
+		wantButtons int
 	}{
 		{
-			name:     "archive_selected",
-			fileName: "app.tgz",
-			wantIDs:  []gfx.ID{hitSFTPExtract, hitSFTPDelete},
+			name:        "archive_selected",
+			fileName:    "app.tgz",
+			wantIDs:     []gfx.ID{hitSFTPExtract, hitSFTPDelete},
+			wantButtons: 32,
 		},
 		{
-			name:       "filter_open_regular_file",
-			fileName:   "notes.txt",
-			filterOpen: true,
-			wantIDs:    []gfx.ID{hitSFTPSearchToggle, hitSFTPDelete},
+			name:        "filter_open_regular_file",
+			fileName:    "notes.txt",
+			filterOpen:  true,
+			wantIDs:     []gfx.ID{hitSFTPSearchToggle, hitSFTPDelete},
+			wantButtons: 32,
 		},
 		{
-			name:       "filter_open_archive_selected",
-			fileName:   "app.tgz",
-			filterOpen: true,
-			wantIDs:    []gfx.ID{hitSFTPSearchToggle, hitSFTPExtract, hitSFTPDelete},
+			name:        "filter_open_archive_selected",
+			fileName:    "app.tgz",
+			filterOpen:  true,
+			wantIDs:     []gfx.ID{hitSFTPSearchToggle, hitSFTPExtract, hitSFTPDelete},
+			wantButtons: 33,
 		},
 	}
 
@@ -70,6 +79,9 @@ func TestSFTPPanelWideSelectionDoesNotOverflowButtons(t *testing.T) {
 
 			_ = openSFTPColumnPreview(t, state)
 			s := &state.chrome.sftpPanel
+			if len(s.buttons) < tc.wantButtons {
+				t.Fatalf("the panel declared %d buttons, want %d: this frame is no longer wide enough to reach the old roster's end", len(s.buttons), tc.wantButtons)
+			}
 			for _, id := range tc.wantIDs {
 				if !hasSFTPPanelButton(s, id) {
 					t.Fatalf("expected button %v to be recorded (buttons=%d)", id, len(s.buttons))
