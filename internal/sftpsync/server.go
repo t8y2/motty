@@ -73,18 +73,21 @@ type Server struct {
 
 	commitMu sync.Mutex // serializes remote commits & publishes with StageRemoteWrite
 
-	mu          sync.Mutex
-	closed      bool
-	closedCh    chan struct{}
-	data        []byte
-	hasData     bool
-	mtime       int64 // monotonic Unix seconds
-	conns       map[net.Conn]string
-	connsPerIP  map[string]int
-	authFails   map[string]*authRateEntry
-	lockHolder  *virtualFSHandler
-	lockData    []byte
-	lockModTime time.Time
+	mu              sync.Mutex
+	closed          bool
+	closedCh        chan struct{}
+	data            []byte
+	hasData         bool
+	mtime           int64 // monotonic Unix seconds
+	conns           map[net.Conn]string
+	connsPerIP      map[string]int
+	authFails       map[string]*authRateEntry
+	lockHolder      *virtualFSHandler
+	lockSeq         uint64
+	lockBaseHasData bool
+	lockBaseMtime   int64
+	lockData        []byte
+	lockModTime     time.Time
 
 	wg sync.WaitGroup
 }
@@ -221,8 +224,9 @@ func (s *Server) Publish(data []byte) error {
 }
 
 // PublishIfMatch atomically publishes data only if the server's current
-// snapshot still has (expectHasData, expectedMtime). It returns applied=false
-// without overwriting if a remote upload arrived in the meantime.
+// snapshot still has (expectHasData, expectedMtime) and no peer currently
+// holds an active commit lock against that version. It returns applied=false
+// without overwriting if a remote upload is in progress or arrived meanwhile.
 func (s *Server) PublishIfMatch(expectHasData bool, expectedMtime int64, data []byte) (applied bool, err error) {
 	if int64(len(data)) > MaxBytes {
 		return false, ErrTooLarge
@@ -234,6 +238,9 @@ func (s *Server) PublishIfMatch(expectHasData bool, expectedMtime int64, data []
 	defer s.mu.Unlock()
 	if s.closed {
 		return false, ErrServerClosed
+	}
+	if s.lockHolder != nil && time.Since(s.lockModTime) < lockStaleAge {
+		return false, nil
 	}
 	if s.hasData != expectHasData || (expectHasData && s.mtime != expectedMtime) {
 		return false, nil
@@ -327,9 +334,15 @@ func (s *Server) persistLocked(data []byte) error {
 	return nil
 }
 
-func (s *Server) commitRemoteUpload(data []byte) error {
+func (s *Server) commitRemoteUpload(h *virtualFSHandler, data []byte) error {
 	if len(data) == 0 || int64(len(data)) > MaxBytes {
 		return sftp.ErrSSHFxFailure
+	}
+	var heldSeq uint64
+	if h != nil {
+		h.mu.Lock()
+		heldSeq = h.heldLockSeq
+		h.mu.Unlock()
 	}
 	if s.config.ValidateUpload != nil {
 		if err := s.config.ValidateUpload(data); err != nil {
@@ -341,6 +354,11 @@ func (s *Server) commitRemoteUpload(data []byte) error {
 	s.commitMu.Lock()
 	s.mu.Lock()
 	if s.closed {
+		s.mu.Unlock()
+		s.commitMu.Unlock()
+		return sftp.ErrSSHFxFailure
+	}
+	if !s.canCommitUploadLocked(h, heldSeq) {
 		s.mu.Unlock()
 		s.commitMu.Unlock()
 		return sftp.ErrSSHFxFailure
@@ -360,7 +378,7 @@ func (s *Server) commitRemoteUpload(data []byte) error {
 	}
 
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || !s.canCommitUploadLocked(h, heldSeq) {
 		s.mu.Unlock()
 		if rollback != nil {
 			rollback()
@@ -389,18 +407,46 @@ func (s *Server) commitRemoteUpload(data []byte) error {
 	return nil
 }
 
+// canCommitUploadLocked verifies that no other active lock holder blocks this
+// commit and that if h acquired a commit lock, it still owns that exact lock
+// generation and the server's snapshot version has not drifted since locking.
+func (s *Server) canCommitUploadLocked(h *virtualFSHandler, heldSeq uint64) bool {
+	if s.lockHolder != nil && s.lockHolder != h && time.Since(s.lockModTime) < lockStaleAge {
+		return false
+	}
+	if heldSeq != 0 {
+		if s.lockHolder != h || s.lockSeq != heldSeq {
+			return false
+		}
+		if s.hasData != s.lockBaseHasData || (s.hasData && s.mtime != s.lockBaseMtime) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) tryAcquireLock(h *virtualFSHandler) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return false
 	}
 	if s.lockHolder != nil && time.Since(s.lockModTime) < lockStaleAge {
+		s.mu.Unlock()
 		return false
 	}
+	s.lockSeq++
+	seq := s.lockSeq
 	s.lockHolder = h
+	s.lockBaseHasData = s.hasData
+	s.lockBaseMtime = s.mtime
 	s.lockData = nil
 	s.lockModTime = time.Now()
+	s.mu.Unlock()
+
+	h.mu.Lock()
+	h.heldLockSeq = seq
+	h.mu.Unlock()
 	return true
 }
 
@@ -416,20 +462,21 @@ func (s *Server) releaseLock(h *virtualFSHandler) {
 	s.mu.Lock()
 	if s.lockHolder == h {
 		s.lockHolder = nil
+		s.lockBaseHasData = false
+		s.lockBaseMtime = 0
 		s.lockData = nil
 		s.lockModTime = time.Time{}
 	}
 	s.mu.Unlock()
+	if h != nil {
+		h.mu.Lock()
+		h.heldLockSeq = 0
+		h.mu.Unlock()
+	}
 }
 
 func (s *Server) releaseSessionLocks(h *virtualFSHandler) {
-	s.mu.Lock()
-	if s.lockHolder == h {
-		s.lockHolder = nil
-		s.lockData = nil
-		s.lockModTime = time.Time{}
-	}
-	s.mu.Unlock()
+	s.releaseLock(h)
 }
 
 func (s *Server) readLock() ([]byte, time.Time, bool) {
@@ -685,6 +732,7 @@ type virtualFSHandler struct {
 	tempsBytes    int64
 	openWriters   int
 	inFlightBytes int64
+	heldLockSeq   uint64
 }
 
 var (
@@ -863,7 +911,7 @@ func (h *virtualFSHandler) rename(r *sftp.Request, overwrite bool) error {
 	if !ok {
 		return sftp.ErrSSHFxNoSuchFile
 	}
-	return h.server.commitRemoteUpload(buf)
+	return h.server.commitRemoteUpload(h, buf)
 }
 
 func (h *virtualFSHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {

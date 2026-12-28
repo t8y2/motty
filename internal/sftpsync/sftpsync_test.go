@@ -1282,3 +1282,178 @@ func TestLiveStoreConcurrentStaleLockReclaimSafety(t *testing.T) {
 		t.Fatalf("embedded final bytes = %q, want winner %q", finalEmb, wantEmb)
 	}
 }
+
+func TestEmbeddedServerLocalPublishIfMatchAndPeerPutSerialized(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var hookMu sync.Mutex
+	var validateHook func([]byte) error
+
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+		ValidateUpload: func(data []byte) error {
+			hookMu.Lock()
+			fn := validateHook
+			hookMu.Unlock()
+			if fn != nil {
+				return fn(data)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	basePayload := []byte(`{"format":"motty-backup","version":1,"seq":0}`)
+	if err := srv.Publish(basePayload); err != nil {
+		t.Fatal(err)
+	}
+	_, baseStat, ok := srv.CurrentData()
+	if !ok {
+		t.Fatal("missing initial snapshot")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	peer, err := NewLiveStore(DefaultPath, dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+
+	_, baseTag, err := peer.Get(ctx)
+	if err != nil {
+		t.Fatalf("peer.Get: %v", err)
+	}
+
+	// 1. Interleaving: Peer Put enters ValidateUpload (holding the commit lock),
+	// and Local calls PublishIfMatch against the same base version during
+	// ValidateUpload. Both writers MUST NOT succeed against one version:
+	// PublishIfMatch must return applied=false while Peer Put succeeds.
+	inValidate := make(chan struct{})
+	allowValidate := make(chan struct{})
+	hookMu.Lock()
+	validateHook = func(_ []byte) error {
+		close(inValidate)
+		<-allowValidate
+		return nil
+	}
+	hookMu.Unlock()
+
+	peerPayload := []byte(`{"format":"motty-backup","version":1,"from":"peer-1"}`)
+	localPayload := []byte(`{"format":"motty-backup","version":1,"from":"local-1"}`)
+	putDone := make(chan error, 1)
+	go func() {
+		_, putErr := peer.Put(ctx, peerPayload, baseTag)
+		putDone <- putErr
+	}()
+
+	<-inValidate
+	applied, pubErr := srv.PublishIfMatch(true, baseStat.ModTime, localPayload)
+	close(allowValidate)
+	putErr := <-putDone
+
+	if pubErr != nil {
+		t.Fatalf("PublishIfMatch error: %v", pubErr)
+	}
+	if applied {
+		t.Fatal("PublishIfMatch succeeded while peer Put held commit lock during ValidateUpload (two writers succeeded against one version)")
+	}
+	if putErr != nil {
+		t.Fatalf("peer Put failed: %v", putErr)
+	}
+	got, stat1, ok := srv.CurrentData()
+	if !ok || !bytes.Equal(got, peerPayload) {
+		t.Fatalf("after peer-wins interleaving: data=%q, want %q", got, peerPayload)
+	}
+
+	// 2. Reverse interleaving: Local PublishIfMatch commits BEFORE Peer acquires
+	// the lock (Peer paused at beforeLockHook). Local succeeds and Peer MUST get
+	// cloudsync.ErrChanged without overwriting Local.
+	hookMu.Lock()
+	validateHook = nil
+	hookMu.Unlock()
+
+	_, tag1, err := peer.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atBeforeLock := make(chan struct{})
+	allowLock := make(chan struct{})
+	peer.beforeLockHook = func() {
+		close(atBeforeLock)
+		<-allowLock
+	}
+	peerPayload2 := []byte(`{"format":"motty-backup","version":1,"from":"peer-2"}`)
+	localPayload2 := []byte(`{"format":"motty-backup","version":1,"from":"local-2"}`)
+	go func() {
+		_, e := peer.Put(ctx, peerPayload2, tag1)
+		putDone <- e
+	}()
+
+	<-atBeforeLock
+	applied2, pubErr2 := srv.PublishIfMatch(true, stat1.ModTime, localPayload2)
+	close(allowLock)
+	putErr2 := <-putDone
+	peer.beforeLockHook = nil
+
+	if pubErr2 != nil || !applied2 {
+		t.Fatalf("local PublishIfMatch before lock = (%v, %v), want (true, nil)", applied2, pubErr2)
+	}
+	if !errors.Is(putErr2, cloudsync.ErrChanged) {
+		t.Fatalf("peer Put after local PublishIfMatch = %v, want cloudsync.ErrChanged", putErr2)
+	}
+	got2, stat2, ok := srv.CurrentData()
+	if !ok || !bytes.Equal(got2, localPayload2) {
+		t.Fatalf("after local-wins interleaving: data=%q, want %q", got2, localPayload2)
+	}
+
+	// 3. Rejected ValidateUpload: PublishIfMatch backs off while ValidateUpload
+	// runs, then succeeds once ValidateUpload rejects and peer releases the lock.
+	_, tag2, err := peer.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inReject := make(chan struct{})
+	allowReject := make(chan struct{})
+	var rejectOnce sync.Once
+	hookMu.Lock()
+	validateHook = func(_ []byte) error {
+		rejectOnce.Do(func() { close(inReject) })
+		<-allowReject
+		return errors.New("invalid upload")
+	}
+	hookMu.Unlock()
+	go func() {
+		_, e := peer.Put(ctx, []byte(`{"format":"motty-backup","version":1,"bad":true}`), tag2)
+		putDone <- e
+	}()
+	<-inReject
+	appliedDuringReject, err := srv.PublishIfMatch(true, stat2.ModTime, []byte(`{"format":"motty-backup","version":1,"from":"local-3"}`))
+	close(allowReject)
+	if err != nil || appliedDuringReject {
+		t.Fatalf("PublishIfMatch during rejected ValidateUpload = (%v, %v), want (false, nil)", appliedDuringReject, err)
+	}
+	if rejectPutErr := <-putDone; rejectPutErr == nil {
+		t.Fatal("expected peer Put with rejected ValidateUpload to fail")
+	}
+	localPayload3 := []byte(`{"format":"motty-backup","version":1,"from":"local-3"}`)
+	appliedAfterReject, err := srv.PublishIfMatch(true, stat2.ModTime, localPayload3)
+	if err != nil || !appliedAfterReject {
+		t.Fatalf("PublishIfMatch after rejected upload released lock = (%v, %v), want (true, nil)", appliedAfterReject, err)
+	}
+	got3, _, ok := srv.CurrentData()
+	if !ok || !bytes.Equal(got3, localPayload3) {
+		t.Fatalf("after rejected upload: data=%q, want %q", got3, localPayload3)
+	}
+}

@@ -203,8 +203,8 @@ func TestSFTPDirectSyncRealtimeBidirectionalAndMCPAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readAgentPermissions: %v", err)
 	}
-	if !permitted[prodDB.CatalogID] {
-		t.Fatalf("headless MCP readAgentPermissions missing newly synced host %q: %v", prodDB.CatalogID, permitted)
+	if !slices.Contains(permitted.SSH, prodDB.CatalogID) {
+		t.Fatalf("headless MCP readAgentPermissions missing newly synced host %q: %+v", prodDB.CatalogID, permitted)
 	}
 
 	// 2. Host B deletes prodDB -> pushes to Host A -> Host A immediately removes
@@ -982,4 +982,115 @@ func TestSFTPServerWrongPasswordTwiceRestartThenRecoverPeerUpload(t *testing.T) 
 	if !hasHostID(hostA2, fromB.CatalogID) {
 		t.Fatal("Host A2 failed to recover peer upload after wrongPass1 -> wrongPass2 -> restart -> rightPass")
 	}
+}
+
+func TestSFTPServerPasswordRotationDuringAsyncSealResealsSnapshot(t *testing.T) {
+	const (
+		serverUser = "motty-sync"
+		serverPass = "seal-rot-server-123"
+		oldPass    = "old-backup-pass-111"
+		newPass    = "new-backup-pass-222"
+	)
+
+	hostA := newIsolatedSyncState(t, NewGroup())
+	addTestSSHHost(t, hostA, "host-a-only", "Host A Only", "10.0.0.10", 22, "ops", "")
+	if err := hostA.secrets.vault.Set(sftpServerPasswordSecret, serverPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, oldPass); err != nil {
+		t.Fatal(err)
+	}
+	hostA.sftpServer = savedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: serverUser}
+	hostA.save()
+	hostA.reconcileSFTPServer()
+
+	mgrA := hostA.sftpServerManager()
+	_, portStr, err := net.SplitHostPort(mgrA.addr)
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+	serverPort, _ := strconv.Atoi(portStr)
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		_, _, ok := mgrA.server.CurrentData()
+		return ok
+	})
+
+	// Pause right after asynchronous backup.Seal(doc, oldPass) inside
+	// applySFTPServerMerge so we can deterministically rotate backupPassword to
+	// newPass before PublishIfMatch + postToOwner finishes.
+	inSeal := make(chan struct{})
+	allowSealDone := make(chan struct{})
+	mgrA.mu.Lock()
+	mgrA.afterSealHook = func() {
+		close(inSeal)
+		<-allowSealDone
+	}
+	mgrA.mu.Unlock()
+
+	hostB := newIsolatedSyncState(t, NewGroup())
+	hostB.acceptNewHostKeys = true
+	peerA := addTestSSHHost(t, hostB, "peer-a", "Peer A", "127.0.0.1", uint16(serverPort), serverUser, serverPass)
+	fromB := addTestSSHHost(t, hostB, "from-b-seal-rot", "From B", "10.0.0.99", 22, "ops", "")
+	hostB.save()
+	docB, err := hostB.backupDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedB, err := backup.Seal(docB, oldPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostB.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: peerA.CatalogID, pollIntervalSec: -1}})
+	storeB, err := hostB.sftpLiveStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeB.Put(context.Background(), sealedB, "*"); err != nil {
+		t.Fatalf("Put sealedB: %v", err)
+	}
+
+	// Wait until Host A has merged fromB and entered async sealing under oldPass.
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		select {
+		case <-inSeal:
+			return true
+		default:
+			return false
+		}
+	})
+
+	// Rotate Host A's backup password to newPass while async sealing is in flight!
+	mgrA.mu.Lock()
+	mgrA.afterSealHook = nil
+	mgrA.mu.Unlock()
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, newPass); err != nil {
+		t.Fatal(err)
+	}
+	hostA.reconcileSFTPServer()
+	close(allowSealDone)
+
+	// Host A must detect the password rotation after async sealing finishes and
+	// re-seal the published snapshot under newPass containing BOTH hosts.
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		raw, _, ok := mgrA.server.CurrentData()
+		if !ok || len(raw) == 0 {
+			return false
+		}
+		doc, err := backup.Open(raw, newPass)
+		if err != nil {
+			return false
+		}
+		var sawA, sawB bool
+		for _, rec := range doc.Records {
+			if rec.Kind == "host" && !rec.Deleted {
+				if rec.ID == "host-a-only" {
+					sawA = true
+				}
+				if rec.ID == fromB.CatalogID {
+					sawB = true
+				}
+			}
+		}
+		return sawA && sawB
+	})
 }

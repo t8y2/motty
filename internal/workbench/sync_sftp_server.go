@@ -275,6 +275,7 @@ type sftpSyncServerManager struct {
 	publishOpID          uint64
 	publishOwner         *State
 	publishAgain         bool
+	afterSealHook        func() // optional test hook run during async seal
 	webDefaultListenAddr string
 	webEpoch             string
 	webRevision          uint64
@@ -1067,8 +1068,15 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 	// is never overwritten.
 	expectMtime := item.stat.ModTime
 	doc := *upload
+	usedPWHash := sha256.Sum256([]byte(backupPassword))
+	mgr.mu.Lock()
+	sealHook := mgr.afterSealHook
+	mgr.mu.Unlock()
 	go func() {
 		sealed, sealErr := backup.Seal(doc, backupPassword)
+		if sealHook != nil {
+			sealHook()
+		}
 		var pubErr error
 		var applied bool
 		if sealErr == nil {
@@ -1093,14 +1101,21 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 				finish(s, pubErr.Error(), true)
 				return
 			}
-			if !applied && pubErr == nil {
-				// Another upload arrived while merging/sealing; let it merge and republish.
-				mgr.mu.Lock()
-				if gen == mgr.generation && opID == mgr.mergeOpID {
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.mergeOpID {
+				if !applied && pubErr == nil {
+					// Another upload arrived while merging/sealing; let it merge and republish.
 					mgr.pendingPublish = true
 				}
-				mgr.mu.Unlock()
+				if mgr.runtimeKey.backupPasswordHash != usedPWHash {
+					// Backup password rotated while asynchronous sealing/publishing
+					// was in flight with the old password: force a re-seal publish
+					// under the new password as soon as this merge completes.
+					mgr.pendingPublish = true
+					mgr.forceRepublish = true
+				}
 			}
+			mgr.mu.Unlock()
 			finish(s, "", true)
 		}) {
 			mgr.mu.Lock()
@@ -1110,6 +1125,10 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 				mgr.inFlightMerge = nil
 				if !applied || pubErr != nil || sealErr != nil {
 					mgr.pendingPublish = true
+				}
+				if mgr.runtimeKey.backupPasswordHash != usedPWHash {
+					mgr.pendingPublish = true
+					mgr.forceRepublish = true
 				}
 			}
 			mgr.mu.Unlock()
@@ -1325,12 +1344,17 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 		done(state, state.backupErrorText(err))
 		return
 	}
+	usedPWHash := sha256.Sum256([]byte(backupPassword))
 	if upload == nil {
 		mgr.mu.Lock()
 		if gen == mgr.generation && opID == mgr.publishOpID {
+			if mgr.runtimeKey.backupPasswordHash != usedPWHash {
+				mgr.pendingPublish = true
+				mgr.forceRepublish = true
+			}
 			mgr.publishing = false
 			mgr.publishOwner = nil
-			again := mgr.publishAgain
+			again := mgr.publishAgain || mgr.pendingPublish
 			mgr.publishAgain = false
 			mgr.mu.Unlock()
 			if again {
@@ -1358,14 +1382,20 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 				done(s, pubErr.Error())
 				return
 			}
-			if !applied && pubErr == nil {
-				// A peer uploaded while we were sealing; re-publish after its merge.
-				mgr.mu.Lock()
-				if gen == mgr.generation && opID == mgr.publishOpID {
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.publishOpID {
+				if !applied && pubErr == nil {
+					// A peer uploaded while we were sealing; re-publish after its merge.
 					mgr.pendingPublish = true
 				}
-				mgr.mu.Unlock()
+				if mgr.runtimeKey.backupPasswordHash != usedPWHash {
+					// Backup password rotated during asynchronous sealing: re-seal
+					// under the new password on the follow-up publish.
+					mgr.pendingPublish = true
+					mgr.forceRepublish = true
+				}
 			}
+			mgr.mu.Unlock()
 			done(s, "")
 		}) {
 			mgr.mu.Lock()
@@ -1373,6 +1403,9 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 				mgr.publishing = false
 				mgr.publishOwner = nil
 				mgr.pendingPublish = true
+				if mgr.runtimeKey.backupPasswordHash != usedPWHash {
+					mgr.forceRepublish = true
+				}
 			}
 			mgr.mu.Unlock()
 		}
