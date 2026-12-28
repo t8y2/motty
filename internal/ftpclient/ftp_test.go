@@ -1864,25 +1864,35 @@ func TestStatEmptyLISTConfirmsWithCWD(t *testing.T) {
 		t.Fatalf("no-SIZE missing file Stat = %v, want os.ErrNotExist", err)
 	}
 
-	// 4. CWD permission denied must not collapse to os.ErrNotExist.
-	setReplies("550 Could not get file size.", "550 Permission denied.")
-	if _, err := client.Stat("/secret-dir"); err == nil || errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("CWD permission error Stat = %v, want non-NotExist error", err)
+	// Explicit absence and Pure-FTPd's missing-file reply still work.
+	setReplies("550 Can't check for file existence", "550 No such directory")
+	if _, err := client.Stat("/absent"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("explicit missing file Stat = %v, want os.ErrNotExist", err)
 	}
 
-	// 5. SIZE 553 with empty LIST and CWD 550 must return the SIZE error.
-	setReplies("553 forbidden", "550 Failed to change directory.")
-	if _, err := client.Stat("/forbidden"); err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "553") {
-		t.Fatalf("SIZE 553 Stat = %v, want 553 error", err)
+	// Generic 550 replies alone are not evidence that a file can be created.
+	for _, tc := range []struct {
+		size, cwd, want string
+	}{
+		{"550 Could not get file size.", "550 Permission denied.", "Permission denied"},
+		{"550 Could not get file size.", "550 Not allowed", "Not allowed"},
+		{"550 Could not get file size.", "550 Policy restriction", "Policy restriction"},
+		{"550 Could not get file size.", "550 Failed to change directory. Read-only", "Read-only"},
+		{"550 Could not get file size.", "500 CWD broken", "CWD broken"},
+		{"550 Read only", "550 Failed to change directory.", "Read only"},
+		{"550 Not allowed", "550 No such directory", "Not allowed"},
+		{"550 File unavailable", "550 Failed to change directory.", "File unavailable"},
+		{"550 Permission denied or not found", "550 No such file", "Permission denied"},
+		{"502 Not allowed", "550 No such file", "Not allowed"},
+		{"553 forbidden", "550 Failed to change directory.", "553"},
+	} {
+		setReplies(tc.size, tc.cwd)
+		if _, err := client.Stat("/restricted"); err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("SIZE %q, CWD %q: Stat = %v, want refusal containing %q", tc.size, tc.cwd, err, tc.want)
+		}
 	}
 
-	// 6. Non-550 CWD reply (e.g. 500) must not collapse to os.ErrNotExist.
-	setReplies("550 Could not get file size.", "500 CWD broken")
-	if _, err := client.Stat("/cwd-500"); err == nil || errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("CWD 500 Stat = %v, want non-NotExist error", err)
-	}
-
-	// 7. Restoring a non-root session directory after CWD probe succeeds.
+	// Restoring a non-root session directory after CWD probe succeeds.
 	fs := newFakeServer(t)
 	fs.noMLSD = true
 	fs.dirs["/work"] = true
@@ -1898,7 +1908,7 @@ func TestStatEmptyLISTConfirmsWithCWD(t *testing.T) {
 		t.Fatalf("CWD after Stat(/empty) = %q, %v, want /work", gotCWD, err)
 	}
 
-	// 8. Failure to restore previous PWD after CWD 250 must be reported.
+	// Failure to restore previous PWD after CWD 250 must be reported.
 	var restoreAttempted atomic.Bool
 	failCWD := func(cmd, arg string, say func(string), openData func() net.Conn) {
 		switch cmd {
@@ -1913,7 +1923,7 @@ func TestStatEmptyLISTConfirmsWithCWD(t *testing.T) {
 		case "CWD":
 			if arg == "/" {
 				restoreAttempted.Store(true)
-				say("550 Cannot restore directory.")
+				say("550 No such directory.")
 				return
 			}
 			say("250 Directory successfully changed.")
@@ -1927,7 +1937,13 @@ func TestStatEmptyLISTConfirmsWithCWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rc.Close()
-	if _, err := rc.Stat("/empty"); err == nil || !restoreAttempted.Load() {
-		t.Fatalf("restore failure Stat = %v (restoreAttempted=%v), want error", err, restoreAttempted.Load())
+	if _, err := rc.Stat("/empty"); !errors.Is(err, ErrDirectoryState) || errors.Is(err, os.ErrNotExist) || !restoreAttempted.Load() {
+		t.Fatalf("restore failure Stat = %v (restoreAttempted=%v), want ErrDirectoryState", err, restoreAttempted.Load())
+	}
+	if !rc.Done() {
+		t.Fatal("session with unknown working directory is still open")
+	}
+	if err := rc.Remove("relative.txt"); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("relative command after failed restore = %v, want net.ErrClosed", err)
 	}
 }
