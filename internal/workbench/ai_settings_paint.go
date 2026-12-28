@@ -1098,10 +1098,11 @@ func (state *State) paintAIHistory(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
 	description, color := m.ClearHistoryDesc, pal.muted
-	busy := state.aiAnyRunActiveInGroup()
+	busyNotice := state.aiClearHistoryBlockedNotice()
+	busy := busyNotice != ""
 	switch {
 	case busy:
-		description = m.ClearHistoryBusy
+		description = busyNotice
 	case state.ai.cfg.clearedDone:
 		description, color = m.ClearHistoryDone, pal.success
 	}

@@ -744,8 +744,7 @@ func (state *State) aiConversationDeleteBlockedNotice(convID int64) string {
 func (state *State) aiClearDeletedConversation(convID int64, keepHistoryOpen bool) {
 	changed := false
 	if state.ai.conv == convID && !aiSlotRunBusy(state.captureAISlot(false)) && state.ai.panel.editRow == 0 {
-		state.aiNewConversation()
-		state.aiPanelReset()
+		state.aiResetConversation()
 		if keepHistoryOpen {
 			state.ai.panel.history = true
 		}
@@ -754,8 +753,7 @@ func (state *State) aiClearDeletedConversation(convID int64, keepHistoryOpen boo
 	for _, id := range state.aiParkedSlotIDs() {
 		state.withBackgroundAISlot(id, func() {
 			if state.ai.conv == convID && !aiSlotRunBusy(state.captureAISlot(false)) && state.ai.panel.editRow == 0 {
-				state.aiNewConversation()
-				state.aiPanelReset()
+				state.aiResetConversation()
 				changed = true
 			}
 		})
@@ -763,6 +761,55 @@ func (state *State) aiClearDeletedConversation(convID int64, keepHistoryOpen boo
 	if changed && !keepHistoryOpen && state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}
+}
+
+// aiClearHistoryBlockedNotice reports why saved history cannot be cleared right
+// now across windows sharing this AI store (an active run, pending attachment
+// read, or active message edit in any tab).
+func (state *State) aiClearHistoryBlockedNotice() string {
+	for _, win := range state.aiSharedStoreWindows() {
+		check := func(slot *aiConversationSlot) string {
+			if aiSlotRunBusy(slot) {
+				return state.messages.AISettings.ClearHistoryBusy
+			}
+			if aiSlotEditing(slot) {
+				if win != state {
+					return state.noteText("Finish or cancel editing in another window before clearing history.", "请先完成或取消其他窗口的编辑后再清空历史记录。", "Сначала завершите или отмените редактирование в другом окне перед очисткой истории.")
+				}
+				return state.noteText("Finish or cancel editing before clearing history.", "请先完成或取消当前编辑后再清空历史记录。", "Сначала завершите или отмените редактирование перед очисткой истории.")
+			}
+			return ""
+		}
+		if notice := check(win.captureAISlot(false)); notice != "" {
+			return notice
+		}
+		for _, slot := range win.ai.slots {
+			if notice := check(slot); notice != "" {
+				return notice
+			}
+		}
+	}
+	return ""
+}
+
+// aiDetachSavedHistory detaches only saved conversations (conv != 0) across
+// this window's active and parked slots, leaving slots with no saved
+// conversation untouched and preserving unsent drafts and attachments.
+func (state *State) aiDetachSavedHistory() bool {
+	changed := false
+	if state.ai.conv != 0 && !aiSlotRunBusy(state.captureAISlot(false)) && state.ai.panel.editRow == 0 {
+		state.aiResetConversation()
+		changed = true
+	}
+	for _, id := range state.aiParkedSlotIDs() {
+		state.withBackgroundAISlot(id, func() {
+			if state.ai.conv != 0 && !aiSlotRunBusy(state.captureAISlot(false)) && state.ai.panel.editRow == 0 {
+				state.aiResetConversation()
+				changed = true
+			}
+		})
+	}
+	return changed
 }
 
 // aiPauseBackgroundRouteCountdown pauses a route failover countdown whose
@@ -900,14 +947,6 @@ func (state *State) aiRenameConversationInSlots(convID int64, title string) {
 		if slot.conv == convID {
 			slot.convTitle = title
 		}
-	}
-}
-
-func (state *State) aiClearHistoryInSlots() {
-	for _, id := range state.aiParkedSlotIDs() {
-		state.withBackgroundAISlot(id, func() {
-			state.aiNewConversation()
-		})
 	}
 }
 

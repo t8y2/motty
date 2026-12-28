@@ -724,7 +724,7 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
-		if !state.aiAnyRunActive() {
+		if state.aiClearHistoryBlockedNotice() == "" {
 			cfg.dialog = aiDialogClear
 		}
 	case id == hitAISetMCPEnabled:
@@ -2051,12 +2051,14 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	state.aiWrote()
 }
 
-// aiClearHistory deletes every saved conversation and starts the panel afresh.
+// aiClearHistory deletes every saved conversation and detaches saved history
+// across windows sharing the store without discarding unsent drafts or
+// attachments.
 func (state *State) aiClearHistory() {
 	state.settleGroupAIHistory()
 	cfg := &state.ai.cfg
-	if state.aiAnyRunActiveInGroup() {
-		cfg.notice = state.messages.AISettings.ClearHistoryBusy
+	if notice := state.aiClearHistoryBlockedNotice(); notice != "" {
+		cfg.notice = notice
 		return
 	}
 	db, err := state.aiStore()
@@ -2068,10 +2070,10 @@ func (state *State) aiClearHistory() {
 		return
 	}
 	for _, win := range state.aiSharedStoreWindows() {
+		hadList := len(win.ai.conversations) > 0
 		win.ai.conversations = nil
-		win.aiNewConversation()
-		win.aiClearHistoryInSlots()
-		if win != state && win.options.Invalidate != nil {
+		detached := win.aiDetachSavedHistory()
+		if win != state && (detached || hadList) && win.options.Invalidate != nil {
 			win.options.Invalidate()
 		}
 	}

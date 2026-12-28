@@ -1816,3 +1816,162 @@ func TestAITabSessionCannotDeleteBusyConversationInAnotherTabOrWindow(t *testing
 		}
 	})
 }
+
+func TestAITabSessionClearHistoryPreservesOtherWindowDraftAndBlocksPendingEditsOrReads(t *testing.T) {
+	t.Run("detaches only saved history and preserves unrelated draft and attachment in second window", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		winA := newGroupPanelWindow(t, group, storePath, quietModel{answer: "saved-reply"})
+		winB := newGroupPanelWindow(t, group, storePath, quietModel{answer: "saved-reply-b"})
+		withModel(t, winA)
+		withModel(t, winB)
+
+		// Window A has a saved conversation.
+		winA.ai.input.Insert("saved in win A")
+		if !winA.aiSend() {
+			t.Fatalf("winA send failed: %s", winA.ai.notice)
+		}
+		pumpWindow(t, winA, func() bool { return winA.ai.run == nil })
+		winA.settleAllAIHistory()
+		if winA.ai.conv == 0 {
+			t.Fatal("expected saved conv in winA")
+		}
+
+		// Window B tab 1 has NO saved conversation, only an unrelated unsent draft + attachment.
+		wsB1 := winB.deck.ActiveWorkspace()
+		wsB2, _ := addSecondTabSession(t, winB, 330, "winb-tab2", "10.0.0.2")
+
+		// Window B tab 2 has a saved conversation PLUS an unsent follow-up draft + attachment.
+		winB.activateWorkspace(wsB2)
+		winB.ai.input.Insert("saved in win B tab 2")
+		if !winB.aiSend() {
+			t.Fatalf("winB tab 2 send failed: %s", winB.ai.notice)
+		}
+		pumpWindow(t, winB, func() bool { return winB.ai.run == nil })
+		winB.settleAllAIHistory()
+		if winB.ai.conv == 0 {
+			t.Fatal("expected saved conv in winB tab 2")
+		}
+		winB.ai.input.Insert("follow-up draft in winB tab 2")
+		attachB2 := filepath.Join(t.TempDir(), "followup.txt")
+		if err := os.WriteFile(attachB2, []byte("keep follow-up attachment"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		winB.aiAttachPaths([]string{attachB2})
+		pumpWindow(t, winB, func() bool { return winB.ai.attaching == 0 })
+
+		// Switch Window B back to tab 1 (no saved conversation) and prepare an unrelated draft + attachment.
+		winB.activateWorkspace(wsB1)
+		winB.ai.input.Insert("unrelated draft in win B")
+		attachB1 := filepath.Join(t.TempDir(), "unrelated.txt")
+		if err := os.WriteFile(attachB1, []byte("keep unrelated attachment"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		winB.aiAttachPaths([]string{attachB1})
+		pumpWindow(t, winB, func() bool { return winB.ai.attaching == 0 })
+		if winB.ai.conv != 0 || len(winB.ai.attachments) != 1 {
+			t.Fatalf("winB tab 1 setup failed: conv=%d attachments=%d", winB.ai.conv, len(winB.ai.attachments))
+		}
+
+		// Clear history from Window A.
+		winA.aiClearHistory()
+		if !winA.ai.cfg.clearedDone {
+			t.Fatalf("expected clear history to succeed, notice=%q", winA.ai.cfg.notice)
+		}
+		if winA.ai.conv != 0 || len(winA.ai.items) != 0 {
+			t.Fatalf("winA saved conversation was not detached: conv=%d items=%d", winA.ai.conv, len(winA.ai.items))
+		}
+
+		// Window B tab 1 (no saved conversation) must keep its unrelated draft and attachment intact.
+		if got := winB.ai.input.String(); got != "unrelated draft in win B" {
+			t.Fatalf("winB tab 1 draft = %q, want %q", got, "unrelated draft in win B")
+		}
+		if len(winB.ai.attachments) != 1 || winB.ai.attachments[0].path != attachB1 {
+			t.Fatalf("winB tab 1 attachments = %+v, want [%s]", winB.ai.attachments, attachB1)
+		}
+
+		// Window B tab 2 must detach its deleted saved conversation while preserving its unsent draft and attachment.
+		winB.activateWorkspace(wsB2)
+		if winB.ai.conv != 0 || len(winB.ai.items) != 0 {
+			t.Fatalf("winB tab 2 saved conversation was not detached: conv=%d items=%d", winB.ai.conv, len(winB.ai.items))
+		}
+		if got := winB.ai.input.String(); got != "follow-up draft in winB tab 2" {
+			t.Fatalf("winB tab 2 draft = %q, want %q", got, "follow-up draft in winB tab 2")
+		}
+		if len(winB.ai.attachments) != 1 || winB.ai.attachments[0].path != attachB2 {
+			t.Fatalf("winB tab 2 attachments = %+v, want [%s]", winB.ai.attachments, attachB2)
+		}
+	})
+
+	t.Run("blocks clear history while another window has a pending edit or attachment read", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		winA := newGroupPanelWindow(t, group, storePath, quietModel{answer: "ok"})
+		winB := newGroupPanelWindow(t, group, storePath, quietModel{answer: "ok"})
+		withModel(t, winA)
+		withModel(t, winB)
+
+		winB.ai.input.Insert("question to edit")
+		if !winB.aiSend() {
+			t.Fatalf("winB send failed: %s", winB.ai.notice)
+		}
+		pumpWindow(t, winB, func() bool { return winB.ai.run == nil })
+		winB.settleAllAIHistory()
+		convID := winB.ai.conv
+		if convID == 0 {
+			t.Fatal("expected saved conv in winB")
+		}
+
+		// 1. Pending edit in Window B blocks clear history in Window A.
+		userRow := slices.IndexFunc(winB.ai.items, func(it aiItem) bool { return it.kind == aiUser })
+		if userRow < 0 || !winB.aiEditMessage(userRow) {
+			t.Fatal("expected winB message to be editable")
+		}
+		winB.ai.input.Insert(" (modified)")
+
+		winA.aiClearHistory()
+		if winA.ai.cfg.clearedDone || winA.ai.cfg.notice == "" {
+			t.Fatalf("clear history should be blocked by pending edit in winB: clearedDone=%v notice=%q", winA.ai.cfg.clearedDone, winA.ai.cfg.notice)
+		}
+		if winB.ai.panel.editRow == 0 || winB.ai.input.String() != "question to edit (modified)" {
+			t.Fatalf("winB pending edit disturbed: editRow=%d input=%q", winB.ai.panel.editRow, winB.ai.input.String())
+		}
+		db, err := winA.aiStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Conversation(convID); err != nil {
+			t.Fatalf("saved conversation was deleted despite pending edit: %v", err)
+		}
+
+		// Cancel edit so we can test pending attachment read next.
+		if !winB.aiCancelEdit() {
+			t.Fatal("expected winB aiCancelEdit to succeed")
+		}
+
+		// 2. Pending attachment read in Window B blocks clear history in Window A.
+		winA.ai.cfg.notice = ""
+		winB.ai.attaching = 1
+		winA.aiClearHistory()
+		if winA.ai.cfg.clearedDone || winA.ai.cfg.notice != winA.messages.AISettings.ClearHistoryBusy {
+			t.Fatalf("clear history should be blocked by pending attachment read: clearedDone=%v notice=%q", winA.ai.cfg.clearedDone, winA.ai.cfg.notice)
+		}
+		if _, err := db.Conversation(convID); err != nil {
+			t.Fatalf("saved conversation was deleted despite pending attachment read: %v", err)
+		}
+
+		// Once the attachment read finishes, clearing history succeeds.
+		winB.ai.attaching = 0
+		winA.ai.cfg.notice = ""
+		winA.aiClearHistory()
+		if !winA.ai.cfg.clearedDone {
+			t.Fatalf("expected clear history to succeed once idle, notice=%q", winA.ai.cfg.notice)
+		}
+		if _, err := db.Conversation(convID); err == nil {
+			t.Fatal("expected conversation to be deleted once idle")
+		}
+		if winB.ai.conv != 0 || len(winB.ai.items) != 0 {
+			t.Fatalf("winB saved conversation was not detached after clear: conv=%d items=%d", winB.ai.conv, len(winB.ai.items))
+		}
+	})
+}
