@@ -2205,7 +2205,9 @@ func (state *State) showNextPrompt() {
 			state.offerToSave()
 			if session.attempt > 1 {
 				state.keyPassphraseError = state.messages.KeyPassphraseRetry
-				if state.forgetRefusedSecret(session, passphraseSecretName(session.identity)) {
+				name := passphraseSecretName(session.identity)
+				if state.secrets.vault != nil && session.takeFilledSecret(name) {
+					_ = state.secrets.vault.Delete(name)
 					state.keyPassphraseError = state.messages.PasswordSavedRefused
 				}
 			}
