@@ -2218,6 +2218,8 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 				return &state.snippets.inline.name
 			case hitSnippetInlineCommand:
 				return &state.snippets.inline.command
+			case hitSnippetInlineNote:
+				return &state.snippets.inline.note
 			case hitSnippetInlineGroup:
 				return &state.snippets.inline.groupPicker.Query
 			}

@@ -446,6 +446,7 @@ type savedSnippet struct {
 	RecordID   string `json:"-"` // stored as the configuration record key
 	Name       string `json:"name"`
 	Command    string `json:"command"`
+	Note       string `json:"note,omitempty"`
 	Run        bool   `json:"run,omitempty"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines,omitempty"`
