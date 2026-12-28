@@ -370,7 +370,12 @@ type savedState struct {
 	// SyncExcluded is this installation's selection of what cloud sync exchanges,
 	// stored as the closed categories. It is device-local: it never becomes a
 	// shared record, and a computer without it syncs everything.
-	SyncExcluded       []syncCategory   `json:"sync_excluded,omitempty"`
+	SyncExcluded []syncCategory `json:"sync_excluded,omitempty"`
+	// SyncScopeGeneration is the sync-category split generation this
+	// installation last reconciled SyncExcluded against. Device-local like
+	// SyncExcluded.
+	SyncScopeGeneration int `json:"sync_scope_generation,omitempty"`
+
 	HostView           string           `json:"host_view,omitempty"`
 	HostOrder          string           `json:"host_order,omitempty"`
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
@@ -1268,6 +1273,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.AICLIProviders = state.savedAICLIProviders()
 	saved.Sync = state.savedSyncValue()
 	saved.SyncExcluded = state.syncScope.excludedCopy()
+	saved.SyncScopeGeneration = syncScopeGeneration
 	saved.HostView = state.hostView.saved()
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
@@ -1527,6 +1533,7 @@ func (state *State) restore(saved savedState) {
 	// table with nothing saved has no stale default to migrate — its defaults are
 	// this build's already, so a first run writes nothing.
 	staleDefaults := saved.ShortcutDefaultsGeneration < shortcutDefaultsGeneration && len(saved.Shortcuts) > 0
+	staleSyncScope := saved.SyncScopeGeneration < syncScopeGeneration && len(saved.SyncExcluded) > 0
 	if staleDefaults {
 		state.shortcuts.migrateChangedDefaults(func(chord keymap.Chord) bool {
 			return state.snippetNamed(chord) != ""
@@ -1545,10 +1552,8 @@ func (state *State) restore(saved savedState) {
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
 	state.restoreAssistantPanel(saved.AssistantPanel)
 	migratedPanels := state.migratePanelDocks(saved)
-	if state.mergedHosts || staleDefaults || migratedPanels || saved.Theme == "terminal" {
-		// What was folded into another host is still in the store, and so is the
-		// generation this table was reconciled against: record both so the next
-		// start, and every other device, need not do it again.
+	if state.mergedHosts || staleDefaults || staleSyncScope || migratedPanels || saved.Theme == "terminal" {
+		// Persist startup migrations so the next start need not repeat them.
 		state.save()
 	}
 }
@@ -1729,8 +1734,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restoreIdentities(saved.IdentityFiles)
 	state.agentHosts = saved.agentPermissions()
 	state.agentHostMode = agentHostModeFromSaved(saved.AgentHostMode)
-	state.restoreSync(saved.Sync)
-	state.syncScope = newSyncScope(saved.SyncExcluded)
+	state.restoreDeviceSettings(saved)
 	state.hostView = hostViewFromString(saved.HostView)
 	if saved.HostSideWidth >= hostSideMinWidth && saved.HostSideWidth <= hostSideMaxWidth {
 		state.hostSide.width = saved.HostSideWidth

@@ -994,6 +994,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	for _, entry := range [...]struct{ label, description string }{
 		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
 		{tools.SyncScopeSettings, tools.SyncScopeSettingsDescription},
+		{tools.SyncScopeOutboundProxy, tools.SyncScopeOutboundProxyDescription},
 		{tools.SyncScopeNotes, tools.SyncScopeNotesDescription},
 		{tools.SyncScopeSnippets, ""},
 		{tools.SyncScopeRoutes, ""},

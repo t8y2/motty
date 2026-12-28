@@ -51,6 +51,7 @@ func (state *State) runSync(quiet bool) {
 	if state.sync.working {
 		return
 	}
+	_ = state.refreshSyncScopeFromStore()
 	if state.syncScope.empty() {
 		if !quiet {
 			state.status = state.messages.Tools.SyncErrNothingSelected
@@ -211,6 +212,9 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	}
 	if remote.Format > configFormat {
 		return nil, backup.ErrTooNew
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return nil, err
 	}
 	opened := state.secrets.vault
 	// The selection is a snapshot of this round: changing it on the settings page
@@ -453,6 +457,7 @@ func (state *State) refreshShared() error {
 	if saved.AICLIProviders == nil && state.recordedProviders(kindAICLIProvider) > 0 {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
+	state.restoreDeviceSettings(saved)
 	state.restoreShared(saved)
 	state.setBase(base)
 	state.hostDataChanged()

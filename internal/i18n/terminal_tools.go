@@ -1140,6 +1140,8 @@ type ToolsMessages struct {
 	SyncScopeHostsDescription            string
 	SyncScopeSettings                    string
 	SyncScopeSettingsDescription         string
+	SyncScopeOutboundProxy               string
+	SyncScopeOutboundProxyDescription    string
 	SyncScopeNotes                       string
 	SyncScopeNotesDescription            string
 	SyncScopeSnippets                    string

@@ -133,6 +133,7 @@ func (state *State) restoreSync(saved *savedSync) {
 	defer func() {
 		state.sync.working, state.sync.again, state.sync.err = work.working, work.again, work.err
 		state.sync.retries, state.sync.waitingForVault, state.sync.holdBack = work.retries, work.waitingForVault, work.holdBack
+		state.sync.retryTag = work.retryTag
 		state.sync.timer = work.timer
 		state.sync.rowText, state.sync.runText, state.sync.runFor = work.rowText, work.runText, work.runFor
 		state.sync.textLanguage = work.textLanguage
@@ -1044,6 +1045,7 @@ func (state *State) openSyncRestoreDialog(store cloudsync.Store, password string
 // the newest backup; otherwise the named older copy is read.
 func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch uint32, versionID string) string {
 	m := state.messages.Tools
+	_ = state.refreshSyncScopeFromStore()
 	switch {
 	case state.syncEpoch != epoch:
 		return m.SyncRestoreChanged
@@ -1118,6 +1120,10 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 	}
 	if len(state.sessions) > 0 {
 		fail(state.messages.Tools.BackupErrSessions)
+		return
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		fail(state.backupErrorText(err))
 		return
 	}
 	if state.syncScope.empty() {
@@ -1303,6 +1309,8 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 		return m.SyncScopeHosts, m.SyncScopeHostsDescription
 	case syncCategorySettings:
 		return m.SyncScopeSettings, m.SyncScopeSettingsDescription
+	case syncCategoryOutboundProxy:
+		return m.SyncScopeOutboundProxy, m.SyncScopeOutboundProxyDescription
 	case syncCategoryNotes:
 		return m.SyncScopeNotes, m.SyncScopeNotesDescription
 	case syncCategorySnippets:

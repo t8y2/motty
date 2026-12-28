@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"bytes"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -15,24 +17,26 @@ import (
 type syncCategory string
 
 const (
-	syncCategoryHosts       syncCategory = "hosts"
-	syncCategorySettings    syncCategory = "settings"
-	syncCategoryNotes       syncCategory = "notes"
-	syncCategorySnippets    syncCategory = "snippets"
-	syncCategoryRoutes      syncCategory = "routes"
-	syncCategoryForwards    syncCategory = "forwards"
-	syncCategoryWorkspaces  syncCategory = "workspaces"
-	syncCategoryCredentials syncCategory = "credentials"
-	syncCategoryKeys        syncCategory = "keys"
-	syncCategoryAI          syncCategory = "ai"
-	syncCategoryRules       syncCategory = "rules"
-	syncCategoryKnownHosts  syncCategory = "known-hosts"
+	syncCategoryHosts         syncCategory = "hosts"
+	syncCategorySettings      syncCategory = "settings"
+	syncCategoryOutboundProxy syncCategory = "outbound-proxy"
+	syncCategoryNotes         syncCategory = "notes"
+	syncCategorySnippets      syncCategory = "snippets"
+	syncCategoryRoutes        syncCategory = "routes"
+	syncCategoryForwards      syncCategory = "forwards"
+	syncCategoryWorkspaces    syncCategory = "workspaces"
+	syncCategoryCredentials   syncCategory = "credentials"
+	syncCategoryKeys          syncCategory = "keys"
+	syncCategoryAI            syncCategory = "ai"
+	syncCategoryRules         syncCategory = "rules"
+	syncCategoryKnownHosts    syncCategory = "known-hosts"
 )
 
 // syncCategories is the selection in the order the settings page offers it.
 var syncCategories = [...]syncCategory{
 	syncCategoryHosts,
 	syncCategorySettings,
+	syncCategoryOutboundProxy,
 	syncCategoryNotes,
 	syncCategorySnippets,
 	syncCategoryRoutes,
@@ -52,8 +56,10 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 	switch kind {
 	case "host", "group":
 		return syncCategoryHosts, true
-	case kindSetting, "outbound-proxy":
+	case kindSetting:
 		return syncCategorySettings, true
+	case "outbound-proxy":
+		return syncCategoryOutboundProxy, true
 	case "note", "note-folder":
 		return syncCategoryNotes, true
 	case kindSnippet, kindSnippetGroup:
@@ -85,7 +91,7 @@ func secretSyncCategory(name string) (syncCategory, bool) {
 	case strings.HasPrefix(name, "host:"), strings.HasPrefix(name, "host-proxy:"), strings.HasPrefix(name, "quick-connect:"):
 		return syncCategoryHosts, true
 	case name == proxyPasswordSecret:
-		return syncCategorySettings, true
+		return syncCategoryOutboundProxy, true
 	case strings.HasPrefix(name, "credential:"):
 		return syncCategoryCredentials, true
 	case strings.HasPrefix(name, "proxy-profile:"):
@@ -106,6 +112,21 @@ func secretSyncCategory(name string) (syncCategory, bool) {
 // allows everything.
 type syncScope struct {
 	excluded []syncCategory // sorted; unknown words kept as they came
+}
+
+// syncScopeGeneration tracks one-time migrations of saved sync_excluded lists
+// when a previously bundled category is split out on its own.
+const syncScopeGeneration = 1
+
+// migrateSyncScope preserves prior exclusions when upgrading from a build
+// before a category was split out. Devices that previously excluded Settings
+// also excluded the global outbound proxy; carry that exclusion over once so
+// upgrading never starts syncing the global proxy or waking an all-off scope.
+func migrateSyncScope(scope syncScope, generation int) syncScope {
+	if generation < 1 && !scope.allows(syncCategorySettings) && scope.allows(syncCategoryOutboundProxy) {
+		scope = scope.toggled(syncCategoryOutboundProxy)
+	}
+	return scope
 }
 
 // newSyncScope builds a scope from saved exclusions. Unknown words are kept so
@@ -219,4 +240,86 @@ func (scope syncScope) filterSecrets(secrets []vault.Secret) []vault.Secret {
 		}
 	}
 	return kept
+}
+
+// restoreDeviceSettings applies installation records kept alongside shared
+// records in the configuration store (sync account and category selection).
+func (state *State) restoreDeviceSettings(saved savedState) {
+	state.restoreSync(saved.Sync)
+	state.syncScope = migrateSyncScope(newSyncScope(saved.SyncExcluded), saved.SyncScopeGeneration)
+}
+
+// refreshSyncScopeFromStore picks up sync_excluded or sync_scope_generation
+// written to the shared store by another session (such as another browser tab
+// connected to the same relay) since this window last read or wrote them.
+// Unsaved in-memory edits stay untouched when the store still matches base.
+func (state *State) refreshSyncScopeFromStore() error {
+	if !state.hasStore() {
+		return nil
+	}
+	base := state.base()
+	entries, _, err := state.store().Load()
+	if err != nil {
+		return err
+	}
+	excludedKey := configstore.Key{Kind: kindDeviceSetting, ID: "sync_excluded"}
+	genKey := configstore.Key{Kind: kindDeviceSetting, ID: "sync_scope_generation"}
+	var excludedPayload, genPayload []byte
+	var hasExcluded, hasGen bool
+	for _, entry := range entries {
+		switch (configstore.Key{Kind: entry.Kind, ID: entry.ID}) {
+		case excludedKey:
+			excludedPayload, hasExcluded = entry.Payload, true
+		case genKey:
+			genPayload, hasGen = entry.Payload, true
+		}
+	}
+	baseExcluded, hadExcluded := base.payloads[excludedKey]
+	baseGen, hadGen := base.payloads[genKey]
+	if hasExcluded == hadExcluded && bytes.Equal(excludedPayload, baseExcluded) &&
+		hasGen == hadGen && bytes.Equal(genPayload, baseGen) {
+		return nil
+	}
+	var excluded []syncCategory
+	if hasExcluded {
+		var envelope recordPayload
+		if err := json.Unmarshal(excludedPayload, &envelope); err != nil {
+			return err
+		}
+		if len(envelope.Data) > 0 {
+			if err := json.Unmarshal(envelope.Data, &excluded); err != nil {
+				return err
+			}
+		}
+	}
+	var generation int
+	if hasGen {
+		var envelope recordPayload
+		if err := json.Unmarshal(genPayload, &envelope); err != nil {
+			return err
+		}
+		if len(envelope.Data) > 0 {
+			if err := json.Unmarshal(envelope.Data, &generation); err != nil {
+				return err
+			}
+		}
+	}
+	rawScope := newSyncScope(excluded)
+	state.syncScope = migrateSyncScope(rawScope, generation)
+	if hasExcluded {
+		base.payloads[excludedKey] = append([]byte(nil), excludedPayload...)
+	} else {
+		delete(base.payloads, excludedKey)
+	}
+	if hasGen {
+		base.payloads[genKey] = append([]byte(nil), genPayload...)
+	} else {
+		delete(base.payloads, genKey)
+	}
+	if state.hasSaved() {
+		last := state.lastSaved()
+		last.SyncExcluded = rawScope.excludedCopy()
+		last.SyncScopeGeneration = generation
+	}
+	return nil
 }

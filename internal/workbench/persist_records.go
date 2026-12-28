@@ -418,8 +418,9 @@ var syncedSettings = map[string]bool{
 // account names the service this installation syncs with; its passwords stay
 // in the vault and are already excluded from backups.
 var deviceSettings = map[string]bool{
-	"sync":          true,
-	"sync_excluded": true,
+	"sync":                  true,
+	"sync_excluded":         true,
+	"sync_scope_generation": true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
@@ -625,6 +626,9 @@ type configDefaults map[configstore.Key]string
 
 // defaultsOf is the defaults a pristine state's records stand for.
 func defaultsOf(pristine savedState) configDefaults {
+	// The generation must be written even when it matches a fresh snapshot.
+	// Its absence means the exclusions still need migration.
+	pristine.SyncScopeGeneration = 0
 	entries, _, _, err := splitState(pristine, newConfigBase(), nil)
 	if err != nil {
 		return nil
@@ -1785,6 +1789,10 @@ func migrateLocalDeviceSettings(store *configstore.Store, base *configBase, loca
 	cleaned := make(map[string]json.RawMessage, len(fields))
 	change := configstore.Change{Writer: configWriter(), Expected: map[configstore.Key][]byte{}}
 	changed := false
+	localSyncGen := 0
+	if raw, ok := fields["sync_scope_generation"]; ok {
+		_ = json.Unmarshal(raw, &localSyncGen)
+	}
 	for name, value := range fields {
 		if !deviceSettings[name] {
 			cleaned[name] = value
@@ -1798,6 +1806,15 @@ func migrateLocalDeviceSettings(store *configstore.Store, base *configBase, loca
 		if trimmed := bytes.TrimSpace(value); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) ||
 			bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}")) {
 			continue
+		}
+		if name == "sync_excluded" && localSyncGen < syncScopeGeneration {
+			var excluded []syncCategory
+			if err := json.Unmarshal(value, &excluded); err == nil {
+				migrated := migrateSyncScope(newSyncScope(excluded), localSyncGen).excludedCopy()
+				if encoded, err := json.Marshal(migrated); err == nil {
+					value = encoded
+				}
+			}
 		}
 		payload, err := json.Marshal(recordPayload{Data: value})
 		if err != nil {
