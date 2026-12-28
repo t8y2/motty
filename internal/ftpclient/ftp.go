@@ -538,7 +538,9 @@ func (client *Client) ReadDir(directory string) ([]Entry, error) {
 			metas = append(metas, meta)
 		}
 	}
-	client.resolveListOffsetLocked(directory, entries, metas)
+	if err := client.resolveListOffsetLocked(directory, entries, metas); err != nil {
+		return nil, err
+	}
 	for i := range entries {
 		client.applyListOffset(&entries[i], metas[i])
 	}
@@ -628,7 +630,9 @@ func (client *Client) Stat(name string) (Entry, error) {
 				if listed.IsDir {
 					listed.Name = base
 					if !listed.Link && meta.hasClock {
-						client.resolveListOffsetForPathLocked(name, listed.ModTime, !meta.isDOS, true)
+						if err := client.resolveListOffsetForStatLocked(name, base, listed.ModTime, !meta.isDOS, true); err != nil {
+							return Entry{}, err
+						}
 					}
 					client.applyListOffset(&listed, meta)
 					return listed, nil
@@ -640,7 +644,9 @@ func (client *Client) Stat(name string) (Entry, error) {
 				if errors.As(sizeErr, &fe) && (fe.code == 502 || fe.code == 500 || fe.code == 504) {
 					listed.Name = base
 					if !listed.Link && meta.hasClock {
-						client.resolveListOffsetForPathLocked(name, listed.ModTime, !meta.isDOS, false)
+						if err := client.resolveListOffsetForStatLocked(name, base, listed.ModTime, !meta.isDOS, false); err != nil {
+							return Entry{}, err
+						}
 					}
 					client.applyListOffset(&listed, meta)
 					return listed, nil
@@ -683,7 +689,7 @@ func (client *Client) modTimeRawLocked(name string) (time.Time, int, error) {
 		return time.Time{}, 0, err
 	}
 	if code != 213 {
-		return time.Time{}, code, ErrNoTime
+		return time.Time{}, code, &ftpError{code: code, text: text}
 	}
 	stamp := strings.TrimSpace(text[3:])
 	if len(stamp) < 14 {
@@ -712,35 +718,41 @@ func (client *Client) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
-func (client *Client) resolveListOffsetLocked(directory string, entries []Entry, metas []listMeta) {
+func (client *Client) resolveListOffsetLocked(directory string, entries []Entry, metas []listMeta) error {
 	if client.listOffsetProbed || !client.feat["mdtm"] {
-		return
+		return nil
 	}
 	// Prefer regular files first since many servers refuse MDTM on directories.
-	if client.probeListOffsetPassLocked(directory, entries, metas, false) {
-		return
+	done, err := client.probeListOffsetPassLocked(directory, entries, metas, false)
+	if err != nil || done {
+		return err
 	}
 	if !client.listOffsetProbed && !client.listDirMDTMRefused {
-		client.probeListOffsetPassLocked(directory, entries, metas, true)
+		_, err = client.probeListOffsetPassLocked(directory, entries, metas, true)
+		return err
 	}
+	return nil
 }
 
-func (client *Client) probeListOffsetPassLocked(directory string, entries []Entry, metas []listMeta, dirsOnly bool) bool {
+func (client *Client) probeListOffsetPassLocked(directory string, entries []Entry, metas []listMeta, dirsOnly bool) (bool, error) {
 	attempts := 0
 	for i, entry := range entries {
-		if entry.IsDir != dirsOnly || entry.Link || entry.ModTime.IsZero() || !metas[i].hasClock || strings.ContainsAny(entry.Name, "/\\\r\n") {
+		if entry.IsDir != dirsOnly || entry.Link || entry.ModTime.IsZero() || !metas[i].hasClock || strings.ContainsAny(entry.Name, "/\\\r\n\x00") {
 			continue
 		}
 		attempts++
 		mdtm, code, err := client.modTimeRawLocked(joinFTPPath(directory, entry.Name))
 		if err != nil {
 			if code == 0 {
-				return true
+				// Retire the control connection so a delayed reply cannot desync
+				// the next command on this session.
+				_ = client.closeLocked()
+				return true, err
 			}
 			if isUnsupportedFTPCode(code) {
 				client.feat["mdtm"] = false
 				client.listOffsetProbed = true
-				return true
+				return true, nil
 			}
 			if attempts >= 3 {
 				if dirsOnly {
@@ -748,7 +760,7 @@ func (client *Client) probeListOffsetPassLocked(directory string, entries []Entr
 				} else {
 					client.listOffsetProbed = true
 				}
-				return true
+				return true, nil
 			}
 			continue
 		}
@@ -756,7 +768,7 @@ func (client *Client) probeListOffsetPassLocked(directory string, entries []Entr
 			client.listOffset = offset
 			client.listOffsetValid = true
 			client.listOffsetProbed = true
-			return true
+			return true, nil
 		}
 		if attempts >= 3 {
 			if dirsOnly {
@@ -764,7 +776,7 @@ func (client *Client) probeListOffsetPassLocked(directory string, entries []Entr
 			} else {
 				client.listOffsetProbed = true
 			}
-			return true
+			return true, nil
 		}
 	}
 	if dirsOnly && attempts > 0 {
@@ -772,25 +784,62 @@ func (client *Client) probeListOffsetPassLocked(directory string, entries []Entr
 		// later listing with regular files can still resolve the offset.
 		client.listDirMDTMRefused = true
 	}
-	return false
+	return false, nil
 }
 
-func (client *Client) resolveListOffsetForPathLocked(fullPath string, listTime time.Time, allowYearRollover, isDir bool) {
+func (client *Client) resolveListOffsetForStatLocked(fullPath, base string, listTime time.Time, allowYearRollover, isDir bool) error {
 	if client.listOffsetProbed || !client.feat["mdtm"] || listTime.IsZero() {
-		return
+		return nil
 	}
 	if isDir && client.listDirMDTMRefused {
-		return
+		return nil
+	}
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(fullPath, "\r\n\x00") {
+		return nil
+	}
+	// LIST on a directory returns its sole child when that child shares the
+	// directory's basename. Confirm no same-named child exists before comparing
+	// the LIST timestamp with MDTM(fullPath).
+	child := joinFTPPath(fullPath, base)
+	_, childCode, childErr := client.modTimeRawLocked(child)
+	if childErr == nil {
+		return nil
+	}
+	if childCode == 0 {
+		_ = client.closeLocked()
+		return childErr
+	}
+	if isUnsupportedFTPCode(childCode) {
+		client.feat["mdtm"] = false
+		client.listOffsetProbed = true
+		return nil
+	}
+	if !isNotFoundFTP(childErr) {
+		return nil
+	}
+	return client.resolveListOffsetForPathLocked(fullPath, listTime, allowYearRollover, isDir)
+}
+
+func (client *Client) resolveListOffsetForPathLocked(fullPath string, listTime time.Time, allowYearRollover, isDir bool) error {
+	if client.listOffsetProbed || !client.feat["mdtm"] || listTime.IsZero() {
+		return nil
+	}
+	if isDir && client.listDirMDTMRefused {
+		return nil
 	}
 	mdtm, code, err := client.modTimeRawLocked(fullPath)
 	if err != nil {
+		if code == 0 {
+			_ = client.closeLocked()
+			return err
+		}
 		if isUnsupportedFTPCode(code) {
 			client.feat["mdtm"] = false
 			client.listOffsetProbed = true
-		} else if isDir && code != 0 {
+		} else if isDir {
 			client.listDirMDTMRefused = true
 		}
-		return
+		return nil
 	}
 	if offset, ok := computeListOffsetForEntry(listTime, mdtm, allowYearRollover); ok {
 		client.listOffset = offset
@@ -799,6 +848,7 @@ func (client *Client) resolveListOffsetForPathLocked(fullPath string, listTime t
 	} else if isDir {
 		client.listDirMDTMRefused = true
 	}
+	return nil
 }
 
 func (client *Client) applyListOffset(entry *Entry, meta listMeta) {

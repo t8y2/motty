@@ -2162,3 +2162,173 @@ func TestReadDirListTimezoneNewYearRollover(t *testing.T) {
 		t.Fatalf("preveve.jpg ModTime = %v, want %v", entries[1].ModTime, prevEveUTC)
 	}
 }
+
+func TestReadDirAndStatDelayedMDTMRetiresConnection(t *testing.T) {
+	now := time.Date(2026, time.December, 28, 0, 15, 0, 0, time.UTC)
+	wantUTC := now.Add(-2 * time.Hour)
+	listLocal := wantUTC.In(time.FixedZone("UTC+8", 8*3600))
+
+	cases := []struct {
+		name string
+		run  func(*Client) error
+	}{
+		{
+			name: "ReadDir",
+			run: func(c *Client) error {
+				_, err := c.ReadDir("/")
+				return err
+			},
+		},
+		{
+			name: "Stat-target",
+			run: func(c *Client) error {
+				_, err := c.Stat("/sub")
+				return err
+			},
+		},
+		{
+			name: "Stat-child-check",
+			run: func(c *Client) error {
+				_, err := c.Stat("/slowchild")
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			released := make(chan struct{})
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "FEAT":
+					say("211-Features:\n MDTM\n SIZE\n211 End")
+				case "SIZE":
+					say("550 not a plain file")
+				case "PWD":
+					say("257 \"/\" is current")
+				case "MDTM":
+					switch arg {
+					case "/sub/sub":
+						say("550 not found")
+					case "/slowchild/slowchild", "/sub", "/a.txt":
+						time.Sleep(180 * time.Millisecond)
+						say("213 " + wantUTC.Format("20060102150405"))
+						close(released)
+					default:
+						say("550 not found")
+					}
+				case "LIST":
+					switch arg {
+					case "/sub":
+						sendScriptedListing(say, openData,
+							"drwxr-xr-x 2 ftp ftp 4096 "+listLocal.Format("Jan 02 15:04")+" sub\r\n")
+					case "/slowchild":
+						sendScriptedListing(say, openData,
+							"drwxr-xr-x 2 ftp ftp 4096 "+listLocal.Format("Jan 02 15:04")+" slowchild\r\n")
+					default:
+						sendScriptedListing(say, openData,
+							"-rw-r--r-- 1 ftp ftp 10 "+listLocal.Format("Jan 02 15:04")+" a.txt\r\n")
+					}
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff, Timeout: 80 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.now = func() time.Time { return now }
+
+			if err := tc.run(client); err == nil {
+				t.Fatal("expected timeout error from delayed MDTM reply")
+			}
+			if !client.Done() {
+				t.Fatal("expected unsynchronized control connection to be closed after MDTM timeout")
+			}
+			// Wait until the server would have sent the late reply, then ensure the
+			// retired client refuses follow-up commands instead of reading it.
+			select {
+			case <-released:
+			case <-time.After(time.Second):
+			}
+			if _, err := client.Getwd(); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("Getwd after MDTM timeout = %v, want net.ErrClosed", err)
+			}
+		})
+	}
+}
+
+func TestStatAmbiguousSameNamedChildSkipsCalibration(t *testing.T) {
+	now := time.Date(2026, time.December, 28, 0, 15, 0, 0, time.UTC)
+	wantUTC := now.Add(-2 * time.Hour)
+	parentUTC := wantUTC.Add(-3 * time.Hour)
+	childLocal := wantUTC.In(time.FixedZone("UTC+8", 8*3600))
+
+	cases := []struct {
+		name      string
+		sizeReply string
+		listLine  string
+	}{
+		{
+			name:      "same-named-dir-child",
+			sizeReply: "550 not a plain file",
+			listLine:  "drwxr-xr-x 2 ftp ftp 4096 " + childLocal.Format("Jan 02 15:04") + " adir\r\n",
+		},
+		{
+			name:      "same-named-file-child-size-502",
+			sizeReply: "502 SIZE unsupported",
+			listLine:  "-rw-r--r-- 1 ftp ftp 12 " + childLocal.Format("Jan 02 15:04") + " adir\r\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "FEAT":
+					say("211-Features:\n MDTM\n SIZE\n211 End")
+				case "SIZE":
+					say(tc.sizeReply)
+				case "MDTM":
+					switch arg {
+					case "/adir":
+						say("213 " + parentUTC.Format("20060102150405"))
+					case "/adir/adir", "/files/photo.jpg":
+						say("213 " + wantUTC.Format("20060102150405"))
+					default:
+						say("550 not found")
+					}
+				case "LIST":
+					if arg == "/adir" {
+						sendScriptedListing(say, openData, tc.listLine)
+					} else {
+						sendScriptedListing(say, openData,
+							"-rw-r--r-- 1 ftp ftp 100 "+childLocal.Format("Jan 02 15:04")+" photo.jpg\r\n")
+					}
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.now = func() time.Time { return now }
+
+			if _, err := client.Stat("/adir"); err != nil {
+				t.Fatal(err)
+			}
+			if client.listOffsetValid || client.listOffsetProbed {
+				t.Fatalf("ambiguous Stat(/adir) cached offset: valid=%v probed=%v offset=%v",
+					client.listOffsetValid, client.listOffsetProbed, client.listOffset)
+			}
+
+			entries, err := client.ReadDir("/files")
+			if err != nil || len(entries) != 1 || !entries[0].ModTime.Equal(wantUTC) {
+				t.Fatalf("ReadDir(/files) = %+v, %v, want ModTime=%v", entries, err, wantUTC)
+			}
+		})
+	}
+}
