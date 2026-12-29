@@ -260,3 +260,34 @@ func TestHostsSearchEnterPreservesExplicitAndNonMatchingTargets(t *testing.T) {
 		}
 	})
 }
+
+func TestHostsSearchBracketedAddressBeatsNotes(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		for _, button := range []bool{false, true} {
+			state, w := hostsSearchConnectState(t, []Host{
+				{ID: 1, Label: "IPv6", Address: "2001:db8::1", Port: 22, User: "ops", Group: "East"},
+				{ID: 2, Label: "Other", Address: "other.example", Notes: "[2001:db8::1]", Port: 22, Group: "West"},
+			})
+			if hidden {
+				state.setHostFilter(true, "West")
+			}
+			state.selectedHostID = 2
+			typeSearch(state, "[2001:db8::1]")
+			if preview := state.hostsPageQuickConnectPreview(); preview.canConnect == hidden || preview.isTemporary {
+				t.Fatalf("hidden=%v: preview=%+v", hidden, preview)
+			}
+			if button {
+				state.Click(hitConnect)
+			} else {
+				pressSearchEnter(state)
+			}
+			if hidden {
+				if len(w.configs) != 0 {
+					t.Fatalf("button=%v: hidden endpoint dialed %+v", button, w.configs)
+				}
+			} else if len(w.configs) != 1 || w.configs[0].Host != "2001:db8::1" || len(state.sessions) != 1 || state.sessions[0].HostID != 1 {
+				t.Fatalf("button=%v: expected saved IPv6 host, got %+v", button, w.configs)
+			}
+		}
+	}
+}

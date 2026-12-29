@@ -225,29 +225,28 @@ func (state *State) filteredHostsPageTarget(query string, scope quickConnectScop
 			return Host{}, false
 		}
 	}
-	if parsed, err := parseConnection(query); err == nil && (parsed.explicitProtocol || parsed.user != "" || parsed.explicitPort) {
+	// A target such as [2001:db8::1] names the unbracketed endpoint.
+	// Let the normal resolver enforce its scope before considering notes.
+	if parsed, err := parseConnection(query); err == nil &&
+		(parsed.explicitProtocol || parsed.user != "" || parsed.explicitPort || !strings.EqualFold(parsed.host, query)) {
 		return Host{}, false
 	}
-	var matches []Host
+	match, count := 0, 0
 	for _, index := range state.visible {
-		host := state.hosts[index]
-		if scope.matches(host) {
-			matches = append(matches, host)
+		host := &state.hosts[index]
+		if !scope.matches(*host) {
+			continue
 		}
-	}
-	switch len(matches) {
-	case 0:
-		return Host{}, false
-	case 1:
-		return matches[0], true
-	default:
-		for _, host := range matches {
-			if host.ID == state.selectedHostID {
-				return host, true
-			}
+		if host.ID == state.selectedHostID {
+			return *host, true
 		}
-		return Host{}, true
+		match = index
+		count++
 	}
+	if count == 1 {
+		return state.hosts[match], true
+	}
+	return Host{}, count > 1
 }
 
 // submitHostsPageSearch executes the hosts page's search/connect action using
