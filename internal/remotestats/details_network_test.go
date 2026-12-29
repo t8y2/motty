@@ -1,7 +1,11 @@
 package remotestats
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -105,8 +109,46 @@ func TestParseDetailsReadsZonedIPv6Gateway(t *testing.T) {
 	}
 }
 
-func TestDetailsFallbackParsesIPv6DefaultRoutes(t *testing.T) {
-	if !strings.Contains(detailsCommand, `$1 == "::/0"`) {
-		t.Fatal("the non-iproute2 fallback must parse IPv6 default routes")
+func TestDetailsFallbackCollectsIPv6DefaultRoutes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell validation runs on Linux/macOS")
+	}
+	start := strings.Index(detailsCommand, "if command -v netstat")
+	if start < 0 {
+		t.Fatal("netstat fallback missing from details command")
+	}
+	end := strings.Index(detailsCommand[start:], "\nfi\n")
+	if end <= 0 {
+		t.Fatal("netstat fallback terminator missing")
+	}
+	script := detailsCommand[start : start+end+4]
+	dir := t.TempDir()
+	netstat := "#!/bin/sh\n" +
+		"case \" $* \" in\n" +
+		"*\" -6 \"*) printf '%s\\n' 'Kernel IPv6 routing table' 'Destination Next Hop Flag Met Ref Use If' '::/0 fe80::1%eth1 UGDAe 1024 0 0 eth1' '::/0 :: U 256 1 0 eth1' ;;\n" +
+		"*) printf '%s\\n' 'Kernel IP routing table' 'Destination Gateway Genmask Flags Metric Ref Use Iface' '0.0.0.0 192.168.1.1 0.0.0.0 UG 100 0 0 eth0' ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "netstat"), []byte(netstat), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("netstat fallback failed: %v: %s", err, output)
+	}
+	data := append([]byte("info\t4\t0.10\t0.20\t0.30\t100.0\tkernel\t4\n"+
+		"net\teth0\t10\t20\n"+
+		"net\teth1\t11\t21\n"), output...)
+	d, err := parseDetails(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateways := map[string]string{}
+	for _, network := range d.Networks {
+		gateways[network.Name] = network.Gateway
+	}
+	if gateways["eth0"] != "192.168.1.1" || gateways["eth1"] != "fe80::1" {
+		t.Fatalf("fallback gateways = %v, output = %s", gateways, output)
 	}
 }

@@ -315,10 +315,11 @@ func imageTransferHostLabel(host Host) string {
 // imageTransferHostTitle is the target's visible name: the host label, or its
 // address when it has no label, following the host privacy switch.
 func (state *State) imageTransferHostTitle(host Host) string {
+	owner := imageTransferWorkbench(state)
 	if strings.TrimSpace(host.Label) != "" {
-		return state.hostPrivacySemanticLabel(host)
+		return owner.hostPrivacySemanticLabel(host)
 	}
-	if state.hostPrivacy.addressHidden() || state.hostPrivacy.nameHidden() {
+	if owner.hostPrivacy.addressHidden() || owner.hostPrivacy.nameHidden() {
 		return hostsPanelHiddenValue
 	}
 	return host.Address
@@ -330,7 +331,8 @@ func (state *State) imageTransferMaskedHostText(value string) string {
 	if value == "" {
 		return ""
 	}
-	if state.hostPrivacy.nameHidden() || state.hostPrivacy.addressHidden() {
+	owner := imageTransferWorkbench(state)
+	if owner.hostPrivacy.nameHidden() || owner.hostPrivacy.addressHidden() {
 		return hostsPanelHiddenValue
 	}
 	return value

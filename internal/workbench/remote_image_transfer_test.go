@@ -456,6 +456,19 @@ func TestImageTransferLabelsFollowHostPrivacy(t *testing.T) {
 	if got := state.imageTransferMaskedHostText("prod-alpha"); got != "prod-alpha" {
 		t.Fatalf("visible history target = %q", got)
 	}
+	owner := &State{messages: state.messages}
+	owner.hostPrivacy = hostPrivacyState{enabled: true, maskName: true}
+	detached := &State{messages: owner.messages, remoteWindow: &remoteToolsWindow{owner: owner}}
+	if got := detached.imageTransferHostTitle(host); got != owner.messages.Tools.HostPrivacyHiddenHost {
+		t.Fatalf("detached hidden target title = %q", got)
+	}
+	if got := detached.imageTransferMaskedHostText("prod-alpha"); got != hostsPanelHiddenValue {
+		t.Fatalf("detached masked history target = %q", got)
+	}
+	owner.hostPrivacy = hostPrivacyState{enabled: true, maskAddress: true}
+	if got := detached.imageTransferHostTitle(Host{Address: "10.0.0.9"}); got != hostsPanelHiddenValue {
+		t.Fatalf("detached hidden target address = %q", got)
+	}
 }
 
 func TestImageTransferUsesOwnerForDetachedWindow(t *testing.T) {

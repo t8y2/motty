@@ -439,7 +439,8 @@ ifconfig -a 2>/dev/null | awk '
     }
 '
 if command -v netstat >/dev/null 2>&1; then
-netstat -rn 2>/dev/null | awk '($1 == "0.0.0.0" && $2 != "0.0.0.0" || ($1 == "::/0" || $1 == "::") && $2 != "::") && NF >= 8 { printf "netroute\t%s\t%s\n", $NF, $2 }'
+netstat -rn 2>/dev/null | awk '$1 == "0.0.0.0" && $2 != "0.0.0.0" && NF >= 8 { printf "netroute\t%s\t%s\n", $NF, $2 }'
+netstat -rn -6 2>/dev/null | awk '$1 == "::/0" && $2 != "::" && NF >= 7 { printf "netroute\t%s\t%s\n", $NF, $2 }'
 fi
 fi
 # The sockets this host listens on: ss where iproute2 is installed, netstat's

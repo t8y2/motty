@@ -28,6 +28,8 @@ Date: 2026-12-29
 
 2026-12-29 pullfrog 审核修复：镜像页勾选批量后底栏补上传输动作并复用批量勾选集合；行上下文菜单与行菜单的传输动作改为只面向当前行（`allowBatch=false` 时不再优先取勾选集合），禁用提示同为行级判断；网络网关解析支持带接口 zone 的 IPv6 链路本地地址（如 `fe80::1%en0`），非 iproute2 的 netstat 回退同时解析 IPv6 默认路由；镜像传输目标卡片标题、批量任务行、进度行与历史记录的目标/来源在主机隐私开关隐藏名称或地址时统一遮蔽。修复后补了对应单元测试，并使用 CI 固定 Viva 提交（`bbfa26f8`）临时 go.work 运行 `gofmt`、`go vet`、`internal/remotestats` 与 `internal/workbench` 镜像传输/网络定向测试，全部通过。
 
+2026-12-29 第二轮 pullfrog 审核修复（非阻塞）：镜像传输的隐私遮蔽 helper 改为先通过 `imageTransferWorkbench(state)` 解析 owner，脱离主窗口的工具窗口也按 owner 的隐私开关遮蔽（补了 detached 窗口单测）；Linux 非 iproute2 回退改为分别执行 `netstat -rn`（IPv4，8 列）与 `netstat -rn -6`（IPv6，`::/0` 7 列），并用假 netstat 在 POSIX shell 中执行回退脚本验证 IPv4/IPv6 网关解析（Windows 本机跳过，CI Linux 执行）。重新运行 `gofmt`、`go vet`、`internal/remotestats` 与 `internal/workbench` 定向测试，全部通过。
+
 `internal/remotetools` 全包测试在本机 Windows 环境另有历史无关失败（真实 CIM 查询超时、缺少 `/bin/sh`），因此上述仅运行新增镜像传输相关测试。
 
 `internal/workbench` 全包测试耗时约 484 秒，失败的 5 个用例均与本次改动无关：
