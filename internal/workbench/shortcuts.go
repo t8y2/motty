@@ -889,6 +889,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if event.Repeat && !action.repeats() {
 		return gfx.EventResult{Handled: true}
 	}
+	if action == shortcutCopy {
+		if host, ok := state.hostsPanelHostFromHit(event.Target); ok && host.ID == state.hostDetail.showing {
+			state.copyHostDetails(host.ID)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	if action == shortcutFind {
 		if result, handled := state.sftpFilterShortcut(event.Target); handled {
 			return result

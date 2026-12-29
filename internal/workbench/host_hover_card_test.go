@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/i18n"
 )
 
@@ -104,8 +105,16 @@ func TestHostDetailCopyFromHoveredCard(t *testing.T) {
 		state.activeSessionID != active || len(state.sessions) != 1 || state.hostsPanel.selected != selected {
 		t.Fatalf("copy changed session or missed feedback: session=%d selected=%d status=%q", state.activeSessionID, state.hostsPanel.selected, state.status)
 	}
-	// Returning from the card to its own row must not start a new hover delay.
-	must(driver.Move(startX, startY))
+	// Even a slow diagonal return to the row's left side must keep the card
+	// open, including after the pointer passes the row's horizontal center.
+	for step := 1; step <= 20; step++ {
+		progress := float32(step) / 20
+		must(driver.Move(x+(startX-x)*progress, y+(startY-y)*progress))
+		advanceHover(t, driver, 100*time.Millisecond)
+		if _, ok := hitByIDInSnapshot(driver.Snapshot(), button.ID); !ok {
+			t.Fatal("card disappeared while returning diagonally to its row")
+		}
+	}
 	advanceHover(t, driver, hostDetailLinger+time.Millisecond)
 	if _, ok := hitByIDInSnapshot(driver.Snapshot(), button.ID); !ok {
 		t.Fatal("card disappeared on returning to its row")
@@ -143,6 +152,64 @@ func TestHostDetailCopyFitsShortFieldsWithLargeText(t *testing.T) {
 	driver := hostDetailDriver(t, state)
 	button := hoverHostDetail(t, state, driver, host.ID)
 	checkButtonLabels(t, driver, hitOf(t, driver, hitHostDetailCard).Bounds, button)
+}
+
+func TestHostDetailCopyFromKeyboard(t *testing.T) {
+	for _, remapped := range []bool{false, true} {
+		name := "default binding"
+		if remapped {
+			name = "remapped binding"
+		}
+		t.Run(name, func(t *testing.T) {
+			state, secret, host := copyCredentialFixture(t)
+			var copied string
+			state.options.SetClipboardText = func(text string) error {
+				copied = text
+				return nil
+			}
+			if remapped {
+				state.shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierAlt, Char: 'c'})
+			}
+			state.openHostSession(state.hosts[0])
+			state.hostsPanel.open = false
+			driver := desktopDriver(t, state)
+			chord := state.shortcuts.chords.Chord(shortcutHostsPanel)
+			if handled, err := driver.ShortcutChord(chord.Modifiers, rune(chord.Char)); !handled || err != nil {
+				t.Fatalf("open session manager: handled=%v error=%v", handled, err)
+			}
+			for step := 0; step < 30; step++ {
+				if _, ok := state.hostsPanelHostFromHit(driver.Snapshot().Focused); ok {
+					break
+				}
+				if err := driver.Key(gfx.KeyTab, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rowID := state.hostsPanel.tree.RowID(state.hostsPanelRowIndex(host.ID))
+			for step := 0; driver.Snapshot().Focused != rowID && step < len(state.hostsPanel.rows); step++ {
+				if err := driver.Key(gfx.KeyDown, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := driver.Snapshot().Focused; got != rowID {
+				t.Fatalf("keyboard focus = %v, want host row %v", got, rowID)
+			}
+			advanceHover(t, driver, hostDetailDelay+150*time.Millisecond)
+			hitOf(t, driver, hitHostDetailCopy.At(int(host.ID)))
+			active, selected := state.activeSessionID, state.hostsPanel.selected
+			chord = state.shortcuts.chords.Chord(shortcutCopy)
+			if handled, err := driver.ShortcutChord(chord.Modifiers, rune(chord.Char)); !handled || err != nil {
+				t.Fatalf("copy details: handled=%v error=%v", handled, err)
+			}
+			const want = "Label: Staging\nProtocol: SSH\nAddress: staging.example.com\nPort: 22\nUser: deploy"
+			if copied != want || secret.sensitiveCalls != 0 {
+				t.Fatalf("copied details = %q, sensitive calls = %d", copied, secret.sensitiveCalls)
+			}
+			if driver.Snapshot().Focused != rowID || state.activeSessionID != active || state.hostsPanel.selected != selected {
+				t.Fatal("copying details changed keyboard focus, the active session or the selected host")
+			}
+		})
+	}
 }
 
 func TestHostDetailCopyUsesCurrentCardAndWaitsForClipboard(t *testing.T) {
@@ -186,6 +253,108 @@ func TestHostDetailCopyUsesCurrentCardAndWaitsForClipboard(t *testing.T) {
 	finish(nil)
 	if state.status != state.messages.HostsPanel.DetailsCopied || state.secretClipboard.active {
 		t.Fatalf("accepted write status=%q", state.status)
+	}
+}
+
+func TestHostDetailRedactsWebPasswordsAfterAddressEdit(t *testing.T) {
+	const originalAddress = "https://viewer:old-secret@example.com/"
+	for _, scenario := range []struct {
+		name        string
+		label       string
+		address     string
+		wantLabel   string
+		wantAddress string
+	}{
+		{
+			name: "rotated password", label: originalAddress,
+			address:     "https://viewer:new-secret@example.com/",
+			wantLabel:   "https://viewer:xxxxx@example.com/",
+			wantAddress: "https://viewer:xxxxx@example.com/",
+		},
+		{
+			name: "removed password", label: originalAddress,
+			address:     "https://viewer@example.com/",
+			wantLabel:   "https://viewer:xxxxx@example.com/",
+			wantAddress: "https://viewer@example.com/",
+		},
+		{
+			name: "removed userinfo", label: originalAddress,
+			address:     "https://example.com/",
+			wantLabel:   "https://viewer:xxxxx@example.com/",
+			wantAddress: "https://example.com/",
+		},
+		{
+			name: "embedded links", label: "Primary (" + originalAddress + ") / http://other:second-secret@backup.example.com/",
+			address:     "https://example.com/",
+			wantLabel:   "Primary (https://viewer:xxxxx@example.com/) / http://other:xxxxx@backup.example.com/",
+			wantAddress: "https://example.com/",
+		},
+		{
+			name: "encoded password", label: "HTTPS://viewer:old%40secret@[::1]:8443/path?q=1#section",
+			address:     "https://viewer:new%3Asecret@example.com/path?q=1#section",
+			wantLabel:   "HTTPS://viewer:xxxxx@[::1]:8443/path?q=1#section",
+			wantAddress: "https://viewer:xxxxx@example.com/path?q=1#section",
+		},
+		{
+			name: "ordinary label", label: "Production portal",
+			address:     "https://viewer:new-secret@example.com/",
+			wantLabel:   "Production portal",
+			wantAddress: "https://viewer:xxxxx@example.com/",
+		},
+		{
+			name: "username containing at", label: "https://viewer@team:old-secret@example.com/",
+			address:     "https://example.com/",
+			wantLabel:   "https://viewer@team:xxxxx@example.com/",
+			wantAddress: "https://example.com/",
+		},
+		{
+			name: "empty password", label: "https://viewer:@example.com/",
+			address:     "https://example.com/",
+			wantLabel:   "https://viewer:xxxxx@example.com/",
+			wantAddress: "https://example.com/",
+		},
+		{
+			name: "username only", label: "https://viewer@example.com/",
+			address:     "https://example.com/path:part?email=viewer@example.com",
+			wantLabel:   "https://viewer@example.com/",
+			wantAddress: "https://example.com/path:part?email=viewer@example.com",
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			host := addStreamHost(state, Host{Protocol: protocolWeb, Address: originalAddress, Label: scenario.label})
+			var copied string
+			state.options.SetClipboardText = func(text string) error {
+				copied = text
+				return nil
+			}
+			driver := hostDetailDriver(t, state)
+			button := hoverHostDetail(t, state, driver, host.ID)
+			for index := range state.hosts {
+				if state.hosts[index].ID == host.ID {
+					state.hosts[index].Address = scenario.address
+					break
+				}
+			}
+			state.hostDataChanged()
+			if err := driver.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			if got := state.hostDetail.fields[0].value; got != scenario.wantLabel {
+				t.Errorf("preview label = %q, want %q", got, scenario.wantLabel)
+			}
+			if got := state.hostDetail.fields[2].value; got != scenario.wantAddress {
+				t.Errorf("preview address = %q, want %q", got, scenario.wantAddress)
+			}
+			if got := hitOf(t, driver, hitHostDetailCard).Label; got != scenario.wantLabel {
+				t.Errorf("accessible card label = %q, want %q", got, scenario.wantLabel)
+			}
+			clickPaintedHit(t, driver, button.ID)
+			want := "Label: " + scenario.wantLabel + "\nProtocol: Web\nAddress: " + scenario.wantAddress
+			if copied != want {
+				t.Errorf("copied details = %q, want %q", copied, want)
+			}
+		})
 	}
 }
 

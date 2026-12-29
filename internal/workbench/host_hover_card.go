@@ -2,7 +2,7 @@ package workbench
 
 import (
 	"math"
-	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,8 +15,9 @@ import (
 var hostDetailHits = tree.Feature("host-detail")
 
 var (
-	hitHostDetailCard = tree.ID(hostDetailHits, "card")
-	hitHostDetailCopy = tree.Sub(hostDetailHits, tree.Name("copy"))
+	hitHostDetailCard     = tree.ID(hostDetailHits, "card")
+	hitHostDetailCopy     = tree.Sub(hostDetailHits, tree.Name("copy"))
+	hostDetailURLPassword = regexp.MustCompile(`(?i)(https?://[^/\s?#:]*:)[^/\s?#]*@`)
 )
 
 // hostDetailDelay and hostDetailLinger match the transfer detail preview: a
@@ -61,7 +62,8 @@ type hostDetailState struct {
 	currentBox     ui.Box
 	showing        uint32
 	panel          gfx.Rect
-	pointerX       float32
+	anchor         gfx.Rect
+	pointer        gfx.Point
 	leftAt         time.Duration
 	intent         components.HoverIntent
 	open           bool
@@ -121,17 +123,27 @@ func (details *hostDetailState) suppressesTooltip() bool {
 	return details.hover.id != 0 && details.hoverBox.Valid()
 }
 
-// A diagonal move to the button crosses other rows. Restart the two timers
-// only while the pointer makes progress toward the visible edge of the card.
+// A diagonal move between the button and its row crosses other rows. Restart
+// the two timers while the pointer makes progress toward either destination.
 func (details *hostDetailState) trackCardApproach() {
 	page := ui.CurrentPage()
-	p, lastX := page.GetPointer(), details.pointerX
-	details.pointerX = p.X
-	card := details.panel
-	if !details.open || details.hover.id == details.showing || !page.GetPointerIn() || p.Y < card.Y || p.Y >= card.Bottom() {
+	pointer, previous := page.GetPointer(), details.pointer
+	details.pointer = pointer
+	if !details.open || details.hover.id == details.showing || !page.GetPointerIn() {
 		return
 	}
-	if lastX < p.X && p.X < card.X || lastX > p.X && p.X >= card.Right() {
+	card, anchor := details.panel, details.anchor
+	distanceToAnchor := func(point gfx.Point) float32 {
+		deltaX := max(anchor.X-point.X, point.X-anchor.Right(), 0)
+		deltaY := max(anchor.Y-point.Y, point.Y-anchor.Bottom(), 0)
+		return deltaX*deltaX + deltaY*deltaY
+	}
+	approachingCard := pointer.Y >= card.Y && pointer.Y < card.Bottom() &&
+		(previous.X < pointer.X && pointer.X < card.X || previous.X > pointer.X && pointer.X >= card.Right())
+	approachingAnchor := pointer.X >= min(anchor.X, card.X) && pointer.X < max(anchor.Right(), card.Right()) &&
+		pointer.Y >= min(anchor.Y, card.Y) && pointer.Y < max(anchor.Bottom(), card.Bottom()) &&
+		distanceToAnchor(pointer) < distanceToAnchor(previous)
+	if approachingCard || approachingAnchor {
 		details.leftAt = 0
 		details.intent.Reset()
 	}
@@ -190,6 +202,7 @@ func (state *State) declareHostDetailPreview() {
 		return
 	}
 	details.showing = ref.id
+	details.currentBox = anchor
 	host := state.hosts[ref.index]
 	details.prepare(canvas, state, host, state.windowRect())
 	details.open = true
@@ -222,13 +235,11 @@ func (state *State) hostDetailFields(host Host, notes string) (fields [maxHostDe
 		fields[count] = hostDetailField{label: label, value: value}
 		count++
 	}
-	// A web link may carry a password, and its default label is the URL.
-	if host.isWeb() && strings.Contains(host.Address, "@") {
-		if link, err := url.Parse(host.Address); err == nil && link.User != nil {
-			address := link.Redacted()
-			host.Label = strings.ReplaceAll(host.Label, host.Address, address)
-			host.Address = address
-		}
+	// Labels can keep an older URL after the address is edited. Redact each
+	// value independently, including URLs embedded in a custom label.
+	if host.isWeb() {
+		host.Label = hostDetailURLPassword.ReplaceAllString(host.Label, "${1}xxxxx@")
+		host.Address = hostDetailURLPassword.ReplaceAllString(host.Address, "${1}xxxxx@")
 	}
 	add(m.FieldLabel, host.Label)
 	add(m.CopyInfoFieldProtocol, state.hostProtocolTagLabel(host))
@@ -339,6 +350,7 @@ func (state *State) drawHostDetailBody(d *ui.DrawContext) {
 	inset := max((details.width-d.Rect.Width)/2, 0)
 	panel := d.Rect.Inset(gfx.All(-inset))
 	details.panel = panel
+	details.anchor = details.currentBox.Rect()
 	canvas.HitWithOptions(hitHostDetailCard, panel, details.fields[0].value,
 		gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	body := d.Rect

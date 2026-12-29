@@ -66,3 +66,25 @@ outside the disposable `MOTTY_DATA_DIR` was used.
 | --- | --- |
 | [assistant-wrapper-echo-before.png](assistant-wrapper-echo-before.png) | Before: the internal wrapper, `GOPAI_` sentinel and a mangled prompt leak into the terminal |
 | [assistant-wrapper-echo-after.png](assistant-wrapper-echo-after.png) | After: only the real command, its output and the normal prompt remain |
+
+## Session Hover Details
+
+Issue: https://github.com/t8y2/motty/issues/2096
+PR: https://github.com/t8y2/motty/pull/4464
+
+The screenshot shows the session manager hover card with its **Copy details**
+button, full field labels, notes, and a masked password in the Web address.
+
+![Session manager hover card with Copy details](2096-session-hover-details.png)
+
+Keyboard users can focus a host row, wait for the card, and use the configured
+Copy shortcut (Command+C on macOS or Ctrl+C on Linux and Windows). Copying keeps
+the keyboard focus, selected host, and active session unchanged.
+
+The regression tests cover a slow diagonal return from the card to its host
+row, default and remapped Copy shortcuts, and independent redaction of Web
+labels after changing or removing credentials in the address:
+
+```sh
+go test ./internal/workbench -run '^TestHostDetail(CopyFromHoveredCard|CopyFromKeyboard|RedactsWebPasswordsAfterAddressEdit)$' -count=1
+```
