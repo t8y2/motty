@@ -1055,6 +1055,11 @@ func (state *State) declareShell() {
 		return
 	}
 	chrome, pal := &state.chrome, state.pal
+	fullBleed := state.sectionFullBleed()
+	cardRadius := radius.surface
+	if fullBleed {
+		cardRadius = 0
+	}
 	root := ui.Column().Fill()
 	if !chrome.shellBackdrop {
 		root.Background(state.windowFrameColor())
@@ -1072,9 +1077,8 @@ func (state *State) declareShell() {
 			} else {
 				cardLeft = sectionCardMargin
 			}
-			ground, edge, corner := pal.workspace, pal.windowStroke, radius.surface
-			if state.sectionFullBleed() {
-				corner = 0
+			ground, edge := pal.workspace, pal.windowStroke
+			if fullBleed {
 				edge = pal.line
 				if pal.dark && !pal.customApplicationColors {
 					ground = gfx.RGB(25, 28, 33)
@@ -1083,7 +1087,7 @@ func (state *State) declareShell() {
 				}
 			}
 			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
-				Radius(corner).Border(workspaceBorder, edge).Background(state.applicationGround(ground))
+				Radius(cardRadius).Border(workspaceBorder, edge).Background(state.applicationGround(ground))
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
 			// rows here rather than in a page of its own.
@@ -1136,7 +1140,7 @@ func (state *State) declareShell() {
 	state.declareToolbarDockSides()
 	state.declareTransferCenter()
 	if !chrome.shellFullPage && state.activeSection == sectionSettings {
-		state.declareSettingsWorkspace()
+		state.declareSettingsWorkspace(cardRadius)
 	}
 	state.declareAIPanel()
 	state.declareAIApprovalPopup()

@@ -209,7 +209,7 @@ func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 // the category list on the left and the scrolling column of groups on the right,
 // inside a container the page names by Part at the workspace slot. The page then
 // owns the scrolls, the Choices and the controls they name.
-func (state *State) declareSettingsWorkspace() {
+func (state *State) declareSettingsWorkspace(cardRadius float32) {
 	view := &state.settings
 	bounds := state.settingsWorkspaceBounds(ui.PageBounds())
 	// The header stands above the scroll, so the scroll has the rest: its own
@@ -250,8 +250,11 @@ func (state *State) declareSettingsWorkspace() {
 	// The wheel in settings.go owns the targets; each area starts at the value
 	// the page shows on the way to one, and the paint clamps the target
 	// afterwards.
+	// Settings is a sibling of the workspace slot. Clip its contents to
+	// the inner edge of the card so the navigation fill respects its corners.
 	ui.Part(settingsWorkspacePart)
-	ui.Stack().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Clip().Children(func() {
+	content := ui.Stack().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height)
+	content.Radius(max(cardRadius-workspaceBorder, 0)).Clip().Children(func() {
 		ui.Row().Fill().Children(func() {
 			page.nav(navWidth)
 			ui.Column().Width(1).FillHeight().Background(withAlpha(pal.line, 0.8))
