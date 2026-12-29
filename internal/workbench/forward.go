@@ -650,11 +650,16 @@ func (state *State) applyForwardHostChoice(id uint32) {
 }
 
 func (state *State) openForwardDialog() {
+	state.openForwardDialogFor(state.selectedHostID)
+}
+
+// openForwardDialogFor opens the dialog for a new forward through a host, or
+// through the first SSH host when that one cannot carry a forward.
+func (state *State) openForwardDialogFor(hostID uint32) {
 	if len(state.hosts) == 0 {
 		state.showActionWarning(state.messages.ForwardDialogTitle, state.messages.ErrForwardHostRequired)
 		return
 	}
-	hostID := state.selectedHostID
 	if host, ok := state.hostByID(hostID); !ok || !host.isSSH() || host.bootTerminal() {
 		hostID = 0
 		for _, host := range state.hosts {
