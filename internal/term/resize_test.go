@@ -112,6 +112,63 @@ func TestResizeDoesNotJoinAProgressLineRewrittenBelowAWrappedRow(t *testing.T) {
 	expectText(t, terminal, "01234567\nNEWB")
 }
 
+// A progress meter that wraps naturally at the narrowed width (such as after
+// opening the Notes sidebar) and then returns with CR must break the live wrap
+// links so widening the terminal later does not splice separate updates
+// together into one line (#4493).
+func TestResizeDoesNotJoinCRProgressLinesAfterLiveWrap(t *testing.T) {
+	terminal := New(100, 10, 100)
+	line1 := "🔄 检查进度: 1386/28701 | 已发现孤儿文件: 1385 (实时统计) | 正在处理: group1/M00/04/00/CoAMx2kMTNCANabcdefghij"
+	line2 := "🔄 检查进度: 1387/28701 | 已发现孤儿文件: 1386 (实时统计) | 正在处理: group1/M00/04/00/CoAMx2kMT0-AYabcdefghij"
+	line3 := "🔄 检查进度: 1388/28701 | 已发现孤儿文件: 1387 (实时统计) | 正在处理: group1/M00/04/00/CoAMx2kMTPeAcabcdefghij"
+	feed(terminal, "\r"+line1)
+	if !terminal.Row(0).Wrapped {
+		t.Fatal("expected row 0 to soft-wrap at 100 cols")
+	}
+	feed(terminal, "\r\x1b[32m"+line2+"\x1b[0m")
+	if terminal.Row(0).Wrapped {
+		t.Fatal("row 0 stayed wrapped after CR rewrite on continuation row 1")
+	}
+	feed(terminal, "\r"+line3)
+	if terminal.Row(1).Wrapped {
+		t.Fatal("row 1 stayed wrapped after CR rewrite on continuation row 2")
+	}
+	terminal.Resize(148, 10)
+	if terminal.Row(0).Wrapped || terminal.Row(1).Wrapped {
+		t.Fatalf("resized progress rows stayed joined: row0=%v row1=%v", terminal.Row(0).Wrapped, terminal.Row(1).Wrapped)
+	}
+	want := "🔄 检查进度: 1386/28701 | 已发现孤儿文件: 1385 (实时统计) | 正在处理: group1/M00/04/00/CoAMx2kMTNCAN\n" +
+		"🔄 检查进度: 1387/28701 | 已发现孤儿文件: 1386 (实时统计) | 正在处理: group1/M00/04/00/CoAMx2kMT0-AY\n" +
+		"🔄 检查进度: 1388/28701 | 已发现孤儿文件: 1387 (实时统计) | 正在处理: group1/M00/04/00/CoAMx2kMTPeAcabcdefghij"
+	expectText(t, terminal, want)
+	checkInvariants(t, terminal)
+}
+
+func TestCRBreaksCurrentRowLiveWrapOnShortRewrite(t *testing.T) {
+	terminal := New(10, 4, 100)
+	feed(terminal, "0123456789tail\x1b[A\rshort")
+	if terminal.Row(0).Wrapped {
+		t.Fatal("row 0 stayed wrapped after CR rewrite from column 0")
+	}
+	logical0, ok0 := terminal.LogicalAt(1)
+	logical1, ok1 := terminal.LogicalAt(2)
+	if !ok0 || !ok1 || logical0 == logical1 {
+		t.Fatalf("expected distinct logical lines after CR split: %d(%v) vs %d(%v)", logical0, ok0, logical1, ok1)
+	}
+	terminal.Resize(30, 4)
+	expectText(t, terminal, "short56789\ntail")
+	checkInvariants(t, terminal)
+}
+
+func TestCRFollowedByCursorAddressingKeepsLiveWrap(t *testing.T) {
+	terminal := New(10, 4, 100)
+	feed(terminal, "\x1b[1;1H0123456789a\r\x1b[2;1Hb")
+	if !terminal.Row(0).Wrapped {
+		t.Fatal("cursor addressing after CR should not break a live soft wrap")
+	}
+	checkInvariants(t, terminal)
+}
+
 func TestResizeReflowsHistory(t *testing.T) {
 	terminal := New(8, 2, 20)
 	feed(terminal, "ABCDEFGHijkl\r\nmn\r\nx")
