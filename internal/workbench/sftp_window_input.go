@@ -734,7 +734,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) click(id gfx.ID) {
-	if conflict := w.presentedTransferConflict(); conflict != nil {
+	if conflict := w.activeTransferConflict(); conflict != nil {
 		w.owner.clickTransferConflict(conflict, id)
 		return
 	}
@@ -968,7 +968,7 @@ func (w *sftpWindow) activate() {
 }
 
 func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
-	if w.fileProperties.open || w.closeConfirm || w.externalConflict != 0 || w.presentedTransferConflict() != nil {
+	if w.fileProperties.open || w.closeConfirm || w.externalConflict != 0 || w.activeTransferConflict() != nil {
 		return nil
 	}
 	if w.sudoSFTPOpen {
@@ -1113,7 +1113,7 @@ func (w *sftpWindow) moveSplitter(event gfx.KeyEvent) (gfx.EventResult, bool) {
 }
 
 func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
-	if conflict := w.presentedTransferConflict(); conflict != nil {
+	if conflict := w.activeTransferConflict(); conflict != nil {
 		result, _ := w.owner.transferConflictKey(conflict, event)
 		return result
 	}

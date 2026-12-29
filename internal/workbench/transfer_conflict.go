@@ -285,6 +285,19 @@ func (w *sftpWindow) presentedTransferConflict() *sftpView {
 	return w.owner.liveTransferConflict(w.presentedConflict, w)
 }
 
+// activeTransferConflict returns the live conflict prompt currently presented
+// on the window hosting w: w's own prompt when detached, or the main window's
+// prompt when docked.
+func (w *sftpWindow) activeTransferConflict() *sftpView {
+	if w == nil || w.owner == nil {
+		return nil
+	}
+	if w.detached {
+		return w.presentedTransferConflict()
+	}
+	return w.owner.presentedTransferConflict()
+}
+
 // Never rescan for a different prompt during dispatch, even if the old one
 // disappeared or the same worker has already started another attempt.
 func (state *State) liveTransferConflict(target transferTarget, detached *sftpWindow) *sftpView {

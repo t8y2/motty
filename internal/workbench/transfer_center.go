@@ -766,7 +766,16 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 	if view == nil || view.worker == nil || view.transferHost == nil {
 		return
 	}
-	center := &state.transfers
+	state.resumeInterruptedTransfersInto(view, state)
+	for _, dst := range state.dropStates() {
+		if dst != nil && dst != state && !dst.closed {
+			state.resumeInterruptedTransfersInto(view, dst)
+		}
+	}
+}
+
+func (state *State) resumeInterruptedTransfersInto(view *sftpView, target *State) {
+	center := &target.transfers
 	if center.interrupted == 0 {
 		return
 	}
@@ -777,6 +786,9 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 			continue
 		}
 		if !sameTransferHost(entry.host, view.transferHost) {
+			continue
+		}
+		if target != state && entry.snapshot.Operation != sftpclient.OperationDownload {
 			continue
 		}
 		snapshot := entry.snapshot
@@ -805,6 +817,9 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		if !queued {
 			continue
 		}
+		if target != state {
+			view.bindDownloadDestination(id, target)
+		}
 		if center.byTask == nil {
 			center.byTask = make(map[transferKey]int)
 		}
@@ -814,7 +829,11 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		resumed = true
 	}
 	if resumed {
-		state.describeTransferSummary()
+		target.describeTransferSummary()
+		if target != state {
+			target.invalidateTransferViews()
+			target.invalidateWindow()
+		}
 	}
 }
 

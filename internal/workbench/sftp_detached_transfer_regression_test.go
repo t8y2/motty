@@ -828,3 +828,143 @@ func TestDetachedSFTPClipboardLateConflictRouting(t *testing.T) {
 		}
 	})
 }
+
+func TestDockedSFTPWorkspaceConflictKeyboardAndTextInput(t *testing.T) {
+	withDetachedTransfers(t, func(f detachedTransferFixture) {
+		s, w := f.state, f.w
+		s.dockSFTPWorkspaceToMain(true)
+
+		// Queue a workspace conflict while the workspace is docked so the main
+		// page owns and paints the conflict dialog over the active SFTP tab.
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		target := queueLatePaste(t, s, f.local.view, f.remote.view, f.server, f.dir, release)
+		unblock()
+		waitSFTPWorkspace(t, s, func() bool { return s.transferConflictView() == f.remote.view })
+
+		mainCanvas, _ := paintedTexts(s)
+		if !hasHit(mainCanvas, hitTransferConflictReplace) {
+			t.Fatal("main window did not paint conflict dialog over docked SFTP tab")
+		}
+		if s.presentedTransferConflict() != f.remote.view {
+			t.Fatal("main window did not publish presentedConflict for docked workspace")
+		}
+		// Text input targeting the docked workspace must stay blocked while the
+		// main-hosted conflict dialog is presented.
+		if input := w.textInput(app.TextInputContext{ID: sftpWindowPath[0]}); input != nil {
+			t.Fatal("docked workspace exposed text input while main-hosted conflict dialog was presented")
+		}
+		// Escape routed through State.Key -> sftpTabKey -> w.key must dismiss the dialog.
+		escRes := s.Key(gfx.KeyEvent{Key: gfx.KeyEscape})
+		if !escRes.Handled || s.transferConflictShowing(f.remote.view) {
+			t.Fatalf("Escape did not dismiss docked conflict dialog: handled=%t showing=%t", escRes.Handled, s.transferConflictShowing(f.remote.view))
+		}
+
+		// Re-show conflict and confirm Enter on focused Replace resolves it.
+		s.showTransferConflict(f.remote.view)
+		mainCanvas, _ = paintedTexts(s)
+		if !hasHit(mainCanvas, hitTransferConflictReplace) {
+			t.Fatal("re-shown conflict dialog not painted")
+		}
+		enterRes := s.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitTransferConflictReplace})
+		if !enterRes.Handled {
+			t.Fatal("Enter on focused Replace button was not handled for docked conflict dialog")
+		}
+		waitSFTPWorkspace(t, s, func() bool {
+			return s.transfers.completed == 1 && !s.transferConflictShowing(f.remote.view)
+		})
+		if got, err := os.ReadFile(target); err != nil || string(got) != "hello world" {
+			t.Fatalf("target after keyboard Replace = %q (err=%v), want %q", got, err, "hello world")
+		}
+	})
+}
+
+func TestDetachedSFTPRoutedDownloadResumesAfterWorkerReplacement(t *testing.T) {
+	withRemoteWindowApplication(t, func(a *app.Application, _ *remoteWindowHost) {
+		src, _, _, _, remote, server, _ := openSFTPWorkspaceFixture(t)
+		dst, _, wb, local, _, _, dir := openSFTPWorkspaceFixture(t)
+		group := NewGroup()
+		for _, s := range []*State{src, dst} {
+			s.options.Group = group
+			group.join(s)
+			useTestApplication(s, a)
+			if !s.detachSFTPWorkspaceAt(nil) {
+				t.Fatal("could not detach workspace")
+			}
+		}
+
+		// Start a gated download routed from window A (src) into window B (dst).
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		remote.view.worker.Close()
+		remote.view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) {
+			<-release
+			return server, nil
+		}, nil)
+		target := filepath.Join(dir, "resumed-notes.txt")
+		req := sftpDownloadRequest{
+			view:      remote.view,
+			remoteDir: "/home/test",
+			entry:     sftpclient.Entry{Name: "notes.txt", Size: 11},
+			localPath: target,
+			policy:    sftpclient.ExistingReplace,
+		}
+		if queued := dst.startSFTPDownloads(local.view, []sftpDownloadRequest{req}); queued != 1 {
+			t.Fatalf("queued = %d, want 1", queued)
+		}
+		if len(dst.transfers.entries) != 1 || len(src.transfers.entries) != 0 {
+			t.Fatalf("routed download stores: dst=%d src=%d, want dst=1 src=0", len(dst.transfers.entries), len(src.transfers.entries))
+		}
+
+		// Interrupt, close, and archive the source worker as happens on disconnect / sudo toggle.
+		oldWorker := remote.view.worker
+		oldWorker.Interrupt()
+		unblock()
+		waitSFTPWorkspace(t, src, func() bool {
+			src.refreshSFTPTransfers(remote.view)
+			return len(dst.transfers.entries) == 1 && dst.transfers.entries[0].snapshot.State == sftpclient.TransferInterrupted
+		})
+		oldWorker.Close()
+		src.archiveTransfers(remote.view)
+		if dst.transfers.entries[0].owner != nil || dst.transfers.interrupted != 1 {
+			t.Fatalf("archived routed download state: owner=%v interrupted=%d", dst.transfers.entries[0].owner, dst.transfers.interrupted)
+		}
+		if len(remote.view.downloadDestinations) != 0 {
+			t.Fatal("archiveTransfers did not clear downloadDestinations")
+		}
+
+		// Attach a replacement worker on window A for the same host and resume.
+		replacement := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return testSFTPRemote(), nil }, nil)
+		defer replacement.Close()
+		remote.view.worker = replacement
+		src.resumeInterruptedTransfers(remote.view)
+
+		if dst.transfers.entries[0].owner != remote.view {
+			t.Fatal("replacement worker in window A did not resume routed interrupted download in window B")
+		}
+		if remote.view.downloadDestinations[dst] == nil {
+			t.Fatal("resumed routed download did not rebind downloadDestinations")
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			src.Wake()
+			src.refreshSFTPTransfers(remote.view)
+			if dst.transfers.completed == 1 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if dst.transfers.completed != 1 {
+			t.Fatalf("routed resume did not complete: completed=%d entry=%+v workerTransfers=%+v dests=%+v",
+				dst.transfers.completed, dst.transfers.entries[0].snapshot, remote.view.transfers, remote.view.downloadDestinations)
+		}
+		if got, err := os.ReadFile(target); err != nil || string(got) != "hello world" {
+			t.Fatalf("resumed routed download content = %q (err=%v), want %q", got, err, "hello world")
+		}
+		if wb.transfers.scopeEnded != 1 {
+			t.Fatalf("window B detached scopeEnded = %d, want 1", wb.transfers.scopeEnded)
+		}
+	})
+}
