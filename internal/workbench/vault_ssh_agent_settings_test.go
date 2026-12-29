@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -145,14 +146,21 @@ func TestVaultSSHAgentChoicesIncludeConfiguredCustomShell(t *testing.T) {
 		state.localCustomShells = []localCustomShell{{Name: "My Zsh", Path: "/opt/custom/zsh"}}
 	}
 	state.rebuildLocalShellMenu()
-	state.vaultSSHAgentChoices()
+	state.rebuildVaultSSHAgentShells()
 	if len(state.vaultSSHAgentShells) != 2 || state.vaultSSHAgentShells[1].choice.Name != state.localCustomShells[0].Name || state.vaultSSHAgentShellPath != state.localShellMenu.shells[0].Path {
 		t.Fatalf("agent shell choices = %+v, selected %q", state.vaultSSHAgentShells, state.vaultSSHAgentShellPath)
 	}
 }
 
-func TestTrimAgentOutputBoundsTerminalBlock(t *testing.T) {
-	got := trimAgentOutput(strings.Repeat("x", (8<<10)+16))
+func TestVaultSSHAgentOutputBoundsTerminalBlock(t *testing.T) {
+	var output vaultSSHAgentOutput
+	chunk := []byte(strings.Repeat("x", 4097))
+	for range 10 {
+		if n, err := output.Write(chunk); err != nil || n != len(chunk) {
+			t.Fatalf("short write: %d, %v", n, err)
+		}
+	}
+	got := output.String()
 	if len(got) > (8<<10)+len("\n…") {
 		t.Fatalf("trimmed terminal output is too long: %d bytes", len(got))
 	}
@@ -164,16 +172,9 @@ func TestTrimAgentOutputBoundsTerminalBlock(t *testing.T) {
 func TestVaultSSHAgentSettingsPaintOneShellSelectorAndVaultActionsFirst(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.localShellMenu.loaded = true
-	state.localShellMenu.shells = []localshell.Choice{
-		{Name: "bash", Path: "/bin/bash", Default: true},
-		{Name: "zsh", Path: "/bin/zsh"},
-	}
+	state.localShellMenu.shells = []localshell.Choice{vaultAgentTestShell()}
 	state.rebuildLocalShellMenu()
-	if !state.startVaultSSHAgent() {
-		t.Fatal("vault SSH agent failed to start")
-	}
-	state.vaultSSHAgentEnabled = true
-	state.vaultSSHAgentChoices()
+	state.toggleVaultSSHAgent()
 
 	var canvas gfx.Canvas
 	canvas.SetTree(&tree)
@@ -207,5 +208,83 @@ func TestVaultSSHAgentSettingsPaintOneShellSelectorAndVaultActionsFirst(t *testi
 	}
 	if forget.ID.IsZero() || toggle.ID.IsZero() || forget.Bounds.Y >= toggle.Bounds.Y {
 		t.Fatalf("vault action should be above agent toggle: forget=%v toggle=%v", forget.Bounds, toggle.Bounds)
+	}
+}
+
+func vaultAgentTestShell() localshell.Choice {
+	if runtime.GOOS == "windows" {
+		return localshell.Choice{Name: "CMD", Path: `C:\Windows\System32\cmd.exe`, Default: true}
+	}
+	return localshell.Choice{Name: "bash", Path: "/bin/bash", Default: true}
+}
+
+func TestVaultSSHAgentSearchAndCustomShellChanges(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.localShellMenu.loaded = true
+	state.localShellMenu.shells = []localshell.Choice{vaultAgentTestShell()}
+	state.rebuildLocalShellMenu()
+	state.settings.search.Insert(state.messages.VaultSSHAgentShellSelect)
+	checkSearch := func(want bool) {
+		t.Helper()
+		state.settingsSearching()
+		found := false
+		for _, result := range state.settings.results[:state.settings.count] {
+			if result.category == settingsSecurity && result.anchor == state.messages.VaultSSHAgentShellSelect {
+				found = true
+			}
+		}
+		if found != want {
+			t.Fatalf("search found agent shell: %v, want %v", found, want)
+		}
+	}
+	checkSearch(false)
+	state.toggleVaultSSHAgent()
+	checkSearch(true)
+	custom := localCustomShell{Name: "New", Path: "/custom/nu"}
+	state.localCustomShells = []localCustomShell{custom}
+	state.rebuildLocalShellMenu()
+	state.vaultSSHAgentShellPath = custom.Path
+	if index := state.selectedVaultSSHAgentShell(); index != 1 {
+		t.Fatalf("added custom shell at %d, want 1", index)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	state.vaultSSHAgentShellRunning = true
+	state.vaultSSHAgentShellTestIndex = 1
+	state.vaultSSHAgentShellCancel = cancel
+	state.localShellMenu.shells = nil
+	state.localCustomShells[0].Name = "Renamed"
+	state.rebuildLocalShellMenu()
+	if !state.vaultSSHAgentShellRunning || state.vaultSSHAgentShellTestIndex != 0 || state.vaultSSHAgentShells[0].choice.Name != "Renamed" {
+		t.Fatalf("running test lost on reorder: %+v", state.vaultSSHAgentShells)
+	}
+	state.localCustomShells = nil
+	state.rebuildLocalShellMenu()
+	if ctx.Err() == nil || state.vaultSSHAgentShellRunning || state.vaultSSHAgentShellPath != "" {
+		t.Fatal("deleted shell retained an active test or selection")
+	}
+	checkSearch(false)
+	state.localShellMenu.shells = []localshell.Choice{vaultAgentTestShell()}
+	state.rebuildLocalShellMenu()
+	checkSearch(true)
+	state.toggleVaultSSHAgent()
+	checkSearch(false)
+}
+
+func TestVaultSSHAgentShellCancelWithInheritedPipes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell and sleep")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 6 & wait")
+	var output vaultSSHAgentOutput
+	cmd.Stdout, cmd.Stderr = &output, &output
+	start := time.Now()
+	if err := runLocalShellCommand(cmd); err == nil || ctx.Err() == nil {
+		t.Fatalf("shell did not run until cancellation: %v", err)
+	}
+	if cmd.WaitDelay <= 0 || time.Since(start) > 4*time.Second {
+		t.Fatal("inherited pipes must not keep the agent test running")
 	}
 }

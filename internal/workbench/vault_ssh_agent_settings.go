@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -32,10 +31,8 @@ type vaultSSHAgentShell struct {
 	output  string
 }
 
-type vaultSSHAgentShellResult struct {
-	index  int
-	output string
-	err    error
+func (state *State) vaultSSHAgentShellVisible() bool {
+	return state.vaultSSHAgentEnabled && state.vaultSSHAgent != nil && len(state.vaultSSHAgentShells) != 0
 }
 
 func (state *State) paintVaultSSHAgentSettingsGroup(page *settingsPage, vaultDescription string, vaultEmpty bool, vaultActions ...components.ButtonAction) {
@@ -47,7 +44,7 @@ func (state *State) paintVaultSSHAgentSettingsGroup(page *settingsPage, vaultDes
 			description = fmt.Sprintf(m.VaultSSHAgentActiveFmt, state.vaultSSHAgent.Address())
 		}
 		page.toggleRow(m.VaultSSHAgentToggle, description, state.vaultSSHAgentEnabled, hitVaultSSHAgentToggle)
-		if !state.vaultSSHAgentEnabled || state.vaultSSHAgent == nil {
+		if !state.vaultSSHAgentShellVisible() {
 			return
 		}
 		selected := state.selectedVaultSSHAgentShell()
@@ -99,13 +96,12 @@ func (state *State) paintVaultSSHAgentSettingsGroup(page *settingsPage, vaultDes
 	})
 }
 
-func (state *State) vaultSSHAgentChoices() {
-	if len(state.vaultSSHAgentShells) > 0 {
-		return
-	}
-	if !state.localShellMenu.loaded {
-		state.refreshLocalShells()
-	}
+// Keep results and any running test with the executable when a custom
+// shell is edited or the asynchronously discovered WSL entries arrive.
+func (state *State) rebuildVaultSSHAgentShells() {
+	previous := state.vaultSSHAgentShells
+	state.vaultSSHAgentShells = nil
+	running := -1
 	for _, choice := range state.localShellMenu.choices {
 		if _, isWSL := localshell.WSLDistro(choice.Path); isWSL {
 			continue // Motty's Windows named pipe is not a Unix socket inside WSL.
@@ -113,12 +109,27 @@ func (state *State) vaultSSHAgentChoices() {
 		if !vaultSSHAgentShellSupported(runtime.GOOS, choice) {
 			continue
 		}
-		state.vaultSSHAgentShells = append(state.vaultSSHAgentShells, vaultSSHAgentShell{
+		shell := vaultSSHAgentShell{
 			choice: choice, command: vaultSSHAgentCommand(choice, state.vaultSSHAgent.Address()),
 			status: state.messages.VaultSSHAgentShellTestReady,
-		})
+		}
+		for index, old := range previous {
+			if old.choice.Path == choice.Path {
+				shell.status, shell.output = old.status, old.output
+				if state.vaultSSHAgentShellRunning && index == state.vaultSSHAgentShellTestIndex {
+					running = len(state.vaultSSHAgentShells)
+				}
+				break
+			}
+		}
+		state.vaultSSHAgentShells = append(state.vaultSSHAgentShells, shell)
 	}
+	if state.vaultSSHAgentShellRunning && running < 0 {
+		state.cancelVaultSSHAgentShellTest()
+	}
+	state.vaultSSHAgentShellTestIndex = running
 	if len(state.vaultSSHAgentShells) == 0 {
+		state.vaultSSHAgentShellPath = ""
 		return
 	}
 	if state.vaultSSHAgentShellPath == "" || state.selectedVaultSSHAgentShell() < 0 {
@@ -142,7 +153,7 @@ func (state *State) selectedVaultSSHAgentShell() int {
 	return -1
 }
 
-func (state *State) refreshVaultSSHAgentShellCommands() {
+func (state *State) cancelVaultSSHAgentShellTest() {
 	state.vaultSSHAgentShellCheck++
 	if state.vaultSSHAgentShellCancel != nil {
 		state.vaultSSHAgentShellCancel()
@@ -150,11 +161,6 @@ func (state *State) refreshVaultSSHAgentShellCommands() {
 	}
 	state.vaultSSHAgentShellRunning = false
 	state.vaultSSHAgentShellTestIndex = -1
-	for index := range state.vaultSSHAgentShells {
-		shell := &state.vaultSSHAgentShells[index]
-		shell.command = vaultSSHAgentCommand(shell.choice, state.vaultSSHAgent.Address())
-		shell.status = state.messages.VaultSSHAgentShellTestReady
-	}
 }
 
 func (state *State) testVaultSSHAgentShell(index int) {
@@ -175,24 +181,24 @@ func (state *State) testVaultSSHAgentShell(index int) {
 		defer cancel()
 		command := vaultSSHAgentExec(ctx, shell, address)
 		command.Env = vaultSSHAgentShellTestEnvironment()
-		var stdout, stderr bytes.Buffer
-		command.Stdout, command.Stderr = &stdout, &stderr
-		err := command.Run()
-		output := append(append([]byte(nil), stdout.Bytes()...), stderr.Bytes()...)
-		result := vaultSSHAgentShellResult{index: index, output: trimAgentOutput(string(output)), err: err}
+		var output vaultSSHAgentOutput
+		command.Stdout, command.Stderr = &output, &output
+		err := runLocalShellCommand(command)
+		text := output.String()
 		state.aiPost(func(current *State) {
-			if current.vaultSSHAgentShellCheck != check || result.index >= len(current.vaultSSHAgentShells) {
+			if current.vaultSSHAgentShellCheck != check {
 				return
 			}
+			shell := &current.vaultSSHAgentShells[current.vaultSSHAgentShellTestIndex]
 			current.vaultSSHAgentShellRunning = false
 			current.vaultSSHAgentShellCancel = nil
-			shell := &current.vaultSSHAgentShells[result.index]
-			shell.output = result.output
+			current.vaultSSHAgentShellTestIndex = -1
+			shell.output = text
 			switch {
 			case shell.output != "":
 				shell.status = ""
-			case result.err != nil:
-				shell.output = result.err.Error()
+			case err != nil:
+				shell.output = err.Error()
 				shell.status = ""
 			default:
 				shell.status = current.messages.VaultSSHAgentShellTestEmpty
@@ -321,13 +327,26 @@ func vaultSSHAgentShellTestEnvironment() []string {
 	return removeEnvironment(environment, "BASH_ENV", "ENV", "ZDOTDIR", "XONSHRC")
 }
 
-func trimAgentOutput(output string) string {
-	output = strings.TrimSpace(output)
-	const maxAgentOutput = 8 << 10
-	if len(output) > maxAgentOutput {
-		output = strings.ToValidUTF8(output[:maxAgentOutput], "�") + "\n…"
+// Drain stdout and stderr together, retaining only the first 8 KiB.
+type vaultSSHAgentOutput struct {
+	data      [8 << 10]byte
+	used      int
+	truncated bool
+}
+
+func (output *vaultSSHAgentOutput) Write(p []byte) (int, error) {
+	n := copy(output.data[output.used:], p)
+	output.used += n
+	output.truncated = output.truncated || n < len(p)
+	return len(p), nil
+}
+
+func (output *vaultSSHAgentOutput) String() string {
+	text := strings.TrimSpace(strings.ToValidUTF8(string(output.data[:output.used]), "�"))
+	if output.truncated {
+		text += "\n…"
 	}
-	return output
+	return text
 }
 
 func replaceEnvironment(environment []string, name, value string) []string {
