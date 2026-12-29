@@ -718,7 +718,12 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel, preview quickConnec
 	panel.hostRow, panel.hostReveal = state.hostsPanelRowMetrics()
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
-	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	tree := ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	// The tree owns the disclosure hit area, so inset the whole hierarchy.
+	// Flat rows already supply this spacing in hostsPanelHostLead.
+	if panel.rows[0].Kind == hostTreeGroup {
+		tree.MarginLeft(hostsPanelSidePad)
+	}
 	if panel.reveal != 0 {
 		if row := state.hostsPanelRowIndex(panel.reveal); row >= 0 {
 			// The scroll is asked for after the tree declared these rows: a
