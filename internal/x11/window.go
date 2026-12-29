@@ -870,8 +870,12 @@ func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
 }
 
 // Decide presentation before queuing the first frame. Both MapWindow and
-// MapSubwindows must avoid opening a native window for a hosted popup.
+// MapSubwindows must avoid opening a native window for a hosted popup or an
+// InputOnly window.
 func (s *Server) mapTopLevelLocked(w *window) {
+	if w == nil || w.class != 1 {
+		return
+	}
 	if host := s.popupHostForLocked(w); host != nil {
 		s.setPopupHostLocked(w, host)
 		return
@@ -885,6 +889,9 @@ func (s *Server) mapTopLevelLocked(w *window) {
 }
 
 func (s *Server) ensureTopSurfaceLocked(w *window) {
+	if w == nil || w.class != 1 {
+		return
+	}
 	if w.host != nil {
 		s.invalidateHostLocked(w.host)
 		return

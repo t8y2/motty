@@ -1727,7 +1727,7 @@ func (s *Server) renderAddGlyphs(c *client, seq uint16, r *requestReader) {
 				for y := 0; y < info.height; y++ {
 					for x := 0; x < info.width; x++ {
 						off := y*pad4(rowBytes) + x/8
-						if off < len(data) && data[off]&(0x80>>uint(x%8)) != 0 {
+						if off < len(data) && data[off]&(1<<uint(x%8)) != 0 {
 							bitmap[y*info.width+x] = 255
 						}
 					}
@@ -1740,9 +1740,9 @@ func (s *Server) renderAddGlyphs(c *client, seq uint16, r *requestReader) {
 						if off < len(data) {
 							v := data[off]
 							if x%2 == 0 {
-								v >>= 4
-							} else {
 								v &= 0x0f
+							} else {
+								v >>= 4
 							}
 							bitmap[y*info.width+x] = v * 17
 						}
