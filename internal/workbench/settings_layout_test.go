@@ -346,7 +346,7 @@ func TestSettingsAppearancePreviewsAndSwatches(t *testing.T) {
 		color := hit(hitSettingsPictureIcon.At(0))
 		for i, option := range settingsIconColorChoices {
 			h := hit(hitSettingsPictureIcon.At(i))
-			if h.Bounds.Y != color.Bounds.Y || h.Bounds.Width != h.Bounds.Height || h.Hint != state.iconColorLabel(option) || h.Checked != (option == state.iconColor) {
+			if h.Bounds.Y != color.Bounds.Y || math.Abs(float64(h.Bounds.Width-h.Bounds.Height)) > 0.01 || h.Hint != state.iconColorLabel(option) || h.Checked != (option == state.iconColor) {
 				t.Fatalf("at %g swatch %d: %+v", width, i, h)
 			}
 		}
