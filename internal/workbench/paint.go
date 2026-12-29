@@ -4245,22 +4245,18 @@ func (state *State) declareHostDialog() {
 	width := state.hostDialogWidthFor(viewport)
 	target := state.editor.sectionTargets()
 	form.sections = state.editor.animateSections(target)
-	bodyWidth := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", 0).Body.Width
-	if split {
-		bodyWidth = max(bodyWidth-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
-	}
-	availWidth := max(bodyWidth-8, 0)
-	bodyHeight := state.hostFormHeight(target, split, availWidth)
-	if split {
-		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
-	}
+	bodyHeight := float32(hostSplitBodyHeight)
 	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
-	if bodyHeight > layout.Body.Height {
-		bodyHeight = state.hostFormHeight(target, split, max(availWidth-12, 0))
-		if split {
-			bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
-		}
+	if !split {
+		// Only the compact form sizes the dialog to its contents. Reserve
+		// scrollbar space when measuring rows that can wrap.
+		availWidth := max(layout.Body.Width-8, 0)
+		bodyHeight = state.hostFormHeight(target, false, availWidth)
 		layout = dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+		if bodyHeight > layout.Body.Height {
+			bodyHeight = state.hostFormHeight(target, false, max(availWidth-12, 0))
+			layout = dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+		}
 	}
 	body := layout.Body
 	if split {

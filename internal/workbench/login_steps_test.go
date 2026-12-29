@@ -928,6 +928,10 @@ func TestLoginExpectPromptEditor(t *testing.T) {
 	if state.EditorFor(hitExpectPrompt.At(0)) != nil {
 		t.Fatal("prompt visible by default")
 	}
+	scrollHostFormToControl(t, state, hitExpectField.At(0))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	clickPaintedHit(t, driver, hitExpectField.At(0))
 	if err := driver.Key(gfx.KeyTab, gfx.ModifierShift); err != nil || driver.Snapshot().Focused != hitExpectPrompts {
 		t.Fatal("prompt toggle missing from tab order", err)

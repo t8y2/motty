@@ -16,13 +16,14 @@ func TestLocalAndWSLFormScrollbarLayout(t *testing.T) {
 		details  bool
 		wantBar  bool
 	}{
-		{"Local_tall_advanced", protocolLocal, 1100, 720, false, false},
-		{"Local_tall_details_advanced", protocolLocal, 1440, 900, true, false},
+		{"Local_split_advanced", protocolLocal, 1100, 720, false, true},
+		{"Local_split_details_advanced", protocolLocal, 1440, 900, true, true},
 		{"Local_short_details_advanced", protocolLocal, 900, 640, true, true},
-		{"WSL_tall_advanced", protocolWSL, 1280, 800, false, false},
-		{"WSL_tall_details_advanced_scroll", protocolWSL, 1440, 900, true, true},
-		{"WSL_tall_details_advanced", protocolWSL, 1440, 1050, true, false},
+		{"Local_compact_details_advanced", protocolLocal, 720, 1050, true, false},
+		{"WSL_split_advanced", protocolWSL, 1280, 800, false, true},
+		{"WSL_split_details_advanced", protocolWSL, 1440, 1050, true, true},
 		{"WSL_short_details_advanced", protocolWSL, 900, 640, true, true},
+		{"WSL_compact_details_advanced", protocolWSL, 720, 1100, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
