@@ -257,7 +257,7 @@ func (state *State) savedSyncValue() *savedSync {
 func excludedFromBackup(name string) bool {
 	switch name {
 	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret,
-		sftpServerHostKeySecret, sftpServerPasswordSecret:
+		sftpServerHostKeySecret, sftpServerPasswordSecret, sftpServerSnapshotPasswordSecret:
 		return true
 	}
 	return false

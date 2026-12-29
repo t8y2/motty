@@ -30,21 +30,24 @@ import (
 )
 
 const (
-	relaySFTPServerHostKeySecret  = "sftpsync:hostkey"
-	relaySFTPServerPasswordSecret = "sftpsync:server_password"
-	relayBackupPasswordSecret     = "backup:password"
-	relaySFTPServerStorageFile    = "sftp-sync-server.mottybak"
-	relaySFTPServerPendingDir     = "sftp-sync-pending"
-	relayKindDeviceSetting        = "device-setting"
-	relaySyncRecordID             = "sync"
-	relaySyncExcludedRecordID     = "sync_excluded"
-	relaySFTPServerRecordID       = "sftp_sync_server"
-	relaySFTPPublishDelay         = 2 * time.Second
-	relayMergeRetryBaseDefault    = 2 * time.Second
-	relayMergeRetryMax            = 30 * time.Second
-	relayMaxQueuedMerges          = 32
-	relayTombstoneKeep            = 30 * 24 * time.Hour
+	relaySFTPServerHostKeySecret          = "sftpsync:hostkey"
+	relaySFTPServerPasswordSecret         = "sftpsync:server_password"
+	relaySFTPServerSnapshotPasswordSecret = "sftpsync:snapshot_password"
+	relayBackupPasswordSecret             = "backup:password"
+	relaySFTPServerStorageFile            = "sftp-sync-server.mottybak"
+	relaySFTPServerPendingDir             = "sftp-sync-pending"
+	relayKindDeviceSetting                = "device-setting"
+	relaySyncRecordID                     = "sync"
+	relaySyncExcludedRecordID             = "sync_excluded"
+	relaySFTPServerRecordID               = "sftp_sync_server"
+	relaySFTPPublishDelay                 = 2 * time.Second
+	relayMergeRetryBaseDefault            = 2 * time.Second
+	relayMergeRetryMax                    = 30 * time.Second
+	relayMaxQueuedMerges                  = 32
+	relayTombstoneKeep                    = 30 * 24 * time.Hour
 )
+
+var errRelaySnapshotRecovery = errors.New("cannot decrypt existing shared snapshot with current backup password; original file preserved to protect unsynced peer data — restore the previous backup password to unlock and re-seal it, or remove sftp-sync-server.mottybak after backing up")
 
 type relaySavedSFTPServer struct {
 	Enabled        bool   `json:"enabled,omitempty"`
@@ -117,20 +120,21 @@ type relaySFTPServer struct {
 	ioMu    sync.Mutex
 	workers sync.WaitGroup
 
-	mu          sync.Mutex
-	server      *sftpsync.Server
-	generation  uint64
-	enabled     bool
-	running     bool
-	listenAddr  string
-	displayAddr string
-	copyAddr    string
-	user        string
-	fingerprint string
-	errMsg      string
-	lastSync    time.Time
-	revision    uint64
-	runtimeKey  relaySFTPRuntimeKey
+	mu                   sync.Mutex
+	server               *sftpsync.Server
+	generation           uint64
+	enabled              bool
+	running              bool
+	listenAddr           string
+	displayAddr          string
+	copyAddr             string
+	user                 string
+	fingerprint          string
+	errMsg               string
+	lastSync             time.Time
+	revision             uint64
+	runtimeKey           relaySFTPRuntimeKey
+	lastSnapshotPassword string
 
 	mergeQueue      []sftpsync.PendingUpload
 	stagingCount    int
@@ -890,25 +894,79 @@ func (r *relaySFTPServer) runPublishLocked(gen uint64) {
 	}
 }
 
-func (r *relaySFTPServer) currentBackupPassword() (string, error) {
+func (r *relaySFTPServer) openPreparedVault() (*vault.Vault, error) {
 	opened, err := r.openVault()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if opened.NeedsConversion() {
-		return "", vault.ErrNeedsConversion
+		return nil, vault.ErrNeedsConversion
 	}
 	if err := opened.Prepare(); err != nil {
-		return "", err
+		return nil, err
+	}
+	return opened, nil
+}
+
+func (r *relaySFTPServer) currentBackupPassword() (string, *vault.Vault, error) {
+	opened, err := r.openPreparedVault()
+	if err != nil {
+		return "", nil, err
 	}
 	pw, found, err := opened.Get(relayBackupPasswordSecret)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !found || pw == "" {
-		return "", errors.New("backup password is required")
+		return "", nil, errors.New("backup password is required")
 	}
-	return pw, nil
+	return pw, opened, nil
+}
+
+func (r *relaySFTPServer) snapshotFallbackPasswords(opened *vault.Vault, currentPW string) []string {
+	var out []string
+	add := func(pw string) {
+		if pw == "" || pw == currentPW {
+			return
+		}
+		for _, existing := range out {
+			if existing == pw {
+				return
+			}
+		}
+		out = append(out, pw)
+	}
+	r.mu.Lock()
+	memPW := r.lastSnapshotPassword
+	r.mu.Unlock()
+	add(memPW)
+	if opened != nil {
+		if stored, found, err := opened.Get(relaySFTPServerSnapshotPasswordSecret); err == nil && found {
+			add(stored)
+		}
+	}
+	return out
+}
+
+func (r *relaySFTPServer) recordSnapshotPassword(opened *vault.Vault, pw string) {
+	if pw == "" {
+		return
+	}
+	r.mu.Lock()
+	r.lastSnapshotPassword = pw
+	r.mu.Unlock()
+	if opened == nil {
+		var err error
+		opened, err = r.openPreparedVault()
+		if err != nil {
+			return
+		}
+	}
+	if existing, found, err := opened.Get(relaySFTPServerSnapshotPasswordSecret); err == nil && (!found || existing != pw) {
+		if err := opened.Set(relaySFTPServerSnapshotPasswordSecret, pw); err == nil && r.vaultReader != nil {
+			r.vaultReader.invalidate()
+		}
+	}
 }
 
 func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, payload []byte, expectHas bool, expectMtime int64) error {
@@ -927,7 +985,7 @@ func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, pa
 			return err
 		}
 	}
-	backupPW, err := r.currentBackupPassword()
+	backupPW, _, err := r.currentBackupPassword()
 	if err != nil {
 		return err
 	}
@@ -935,7 +993,7 @@ func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, pa
 	if err != nil {
 		return err
 	}
-	upload, changed, err := r.mergeDocument(remote, false)
+	upload, changed, err := r.mergeDocument(remote, false, false)
 	if err != nil {
 		return err
 	}
@@ -948,13 +1006,17 @@ func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, pa
 		if err != nil && !errors.Is(err, sftpsync.ErrServerClosed) {
 			return err
 		}
-		if !applied && err == nil {
+		if applied && err == nil {
+			r.recordSnapshotPassword(nil, backupPW)
+		} else if !applied && err == nil {
 			r.mu.Lock()
 			if gen == r.generation {
 				r.pendingPublish = true
 			}
 			r.mu.Unlock()
 		}
+	} else {
+		r.recordSnapshotPassword(nil, backupPW)
 	}
 	r.mu.Lock()
 	if gen == r.generation {
@@ -979,30 +1041,42 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 		return false, nil
 	}
 
-	backupPW, err := r.currentBackupPassword()
+	backupPW, opened, err := r.currentBackupPassword()
 	if err != nil {
 		return false, err
 	}
 	pwHash := sha256.Sum256([]byte(backupPW))
+	prevPasswords := r.snapshotFallbackPasswords(opened, backupPW)
 
 	var existing backup.Document
+	var rotatedFromPrev bool
 	missing := !hasExisting || len(existingBytes) == 0
 	if !missing {
 		existing, err = backup.Open(existingBytes, backupPW)
 		if err != nil {
 			if errors.Is(err, backup.ErrWrongPassword) {
-				// publishSnapshot only runs when the durable pending spool is
-				// empty, so every acknowledged peer upload has already been
-				// merged. If existingBytes cannot be opened under the current
-				// backup password (rotated via Reconcile, restart, or vault
-				// update), re-seal local state under the current password.
-				existing, err, missing = backup.Document{}, nil, true
+				for _, prevPW := range prevPasswords {
+					if doc, prevErr := backup.Open(existingBytes, prevPW); prevErr == nil {
+						existing, err, rotatedFromPrev = doc, nil, true
+						break
+					}
+				}
+				if err != nil {
+					// Cannot decrypt the existing shared snapshot under either
+					// the current backup password or the previously recorded
+					// snapshot password. Preserve the original file untouched
+					// so unsynced peer data (closed categories / newer format)
+					// is never overwritten.
+					return false, errRelaySnapshotRecovery
+				}
 			} else {
 				return false, err
 			}
+		} else {
+			r.recordSnapshotPassword(opened, backupPW)
 		}
 	}
-	upload, changed, err := r.mergeDocument(existing, missing)
+	upload, changed, err := r.mergeDocument(existing, missing, rotatedFromPrev)
 	if err != nil {
 		return false, err
 	}
@@ -1015,7 +1089,9 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 		if err != nil && !errors.Is(err, sftpsync.ErrServerClosed) {
 			return false, err
 		}
-		if !applied && err == nil {
+		if applied && err == nil {
+			r.recordSnapshotPassword(nil, backupPW)
+		} else if !applied && err == nil {
 			deferred = true
 		}
 	}
@@ -1052,7 +1128,7 @@ func (r *relaySFTPServer) loadSyncScope() (workbench.SyncScope, error) {
 	return workbench.SyncScope{}, nil
 }
 
-func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*backup.Document, bool, error) {
+func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing, rotatedFromPrev bool) (*backup.Document, bool, error) {
 	if remote.Format > appconfig.ConfigFormat {
 		return nil, false, backup.ErrTooNew
 	}
@@ -1061,6 +1137,10 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 		return nil, false, err
 	}
 	if scope.Empty() {
+		if rotatedFromPrev {
+			copyDoc := remote
+			return &copyDoc, false, nil
+		}
 		return nil, false, nil
 	}
 	opened, err := r.openVault()
@@ -1190,7 +1270,7 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 	newerShared := scope.FilterRecords(newer)
 	secretsChanged := relaySecretsNewer(scope.FilterSecrets(outSecrets), scope.FilterSecrets(remote.Secrets))
 	hostsChanged := scope.AllowsKnownHosts() && relayHasNewLines(outKnownHosts, remote.KnownHosts)
-	if !missing && len(newerShared) == 0 && !secretsChanged && !hostsChanged {
+	if !missing && !rotatedFromPrev && len(newerShared) == 0 && !secretsChanged && !hostsChanged {
 		return nil, changed, nil
 	}
 

@@ -1249,6 +1249,7 @@ type ToolsMessages struct {
 	SFTPServerErrNoAuth                  string
 	SFTPServerErrAuthorizedKeys          string
 	SFTPServerErrBackupPassword          string
+	SFTPServerErrSnapshotRecovery        string
 	MenuSaveOutput                       string
 	MenuGutterNumbers                    string
 	MenuGutterTime                       string

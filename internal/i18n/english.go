@@ -3879,6 +3879,7 @@ var englishTools = ToolsMessages{
 	SFTPServerErrNoAuth:                  "Set a login password or at least one authorized SSH public key.",
 	SFTPServerErrAuthorizedKeys:          "One or more authorized SSH public keys are invalid.",
 	SFTPServerErrBackupPassword:          "Enter the backup encryption password used to merge synced data.",
+	SFTPServerErrSnapshotRecovery:        "Cannot decrypt the existing shared snapshot with the current backup password. The original file was kept to avoid losing unsynced peer data — restore the previous backup password to unlock and re-seal it, or remove sftp-sync-server.mottybak after backing up.",
 	MenuSaveOutput:                       "Save output as text",
 	MenuGutterNumbers:                    "Show line numbers",
 	MenuGutterTime:                       "Show timestamps",

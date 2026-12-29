@@ -1477,3 +1477,282 @@ func TestRelaySFTPServerHonorsSyncScopeBothDirections(t *testing.T) {
 		t.Fatalf("republished known_hosts = %q, want peer passthrough only", republished.KnownHosts)
 	}
 }
+
+func TestRelaySFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadableSnapshot(t *testing.T) {
+	const (
+		loginPW     = "RelayPass123!"
+		oldPass     = "relay-pt-old-111"
+		newPass1    = "relay-pt-new-222"
+		newPass2    = "relay-pt-new-333"
+		unknownPass = "relay-pt-unknown-444"
+	)
+	dir := t.TempDir()
+	store, err := configstore.Open(filepath.Join(dir, "config.db"), appconfig.ConfigFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	vaultReader := &relayVault{
+		path: filepath.Join(dir, "vault.json"),
+		keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
+	}
+	setBackupPW := func(pw string) {
+		t.Helper()
+		opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Set(relayBackupPasswordSecret, pw); err != nil {
+			t.Fatal(err)
+		}
+		vaultReader.invalidate()
+	}
+	opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Set(relaySFTPServerPasswordSecret, loginPW); err != nil {
+		t.Fatal(err)
+	}
+	setBackupPW(oldPass)
+
+	hostRelayRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_relay_pt", "label": "Relay Host", "address": "10.50.0.1", "port": 22, "user": "ops"},
+	})
+	noteRelayRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "note_relay_private", "title": "Relay Private", "body": "do not sync"},
+	})
+	excludedRaw, _ := json.Marshal(map[string]any{"d": []string{"notes"}})
+	srvCfgRaw, _ := json.Marshal(map[string]any{
+		"d": relaySavedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: "motty-sync"},
+	})
+	if _, err := store.Commit(configstore.Change{
+		Put: []configstore.Entry{
+			{Kind: "host", ID: "host_relay_pt", Payload: hostRelayRaw},
+			{Kind: "note", ID: "note_relay_private", Payload: noteRelayRaw},
+			{Kind: relayKindDeviceSetting, ID: relaySyncExcludedRecordID, Payload: excludedRaw},
+			{Kind: relayKindDeviceSetting, ID: relaySFTPServerRecordID, Payload: srvCfgRaw},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hasRec := func(recs []configstore.Record, kind, id string) bool {
+		for _, r := range recs {
+			if r.Kind == kind && r.ID == id && !r.Deleted {
+				return true
+			}
+		}
+		return false
+	}
+	hasSecret := func(secs []vault.Secret, name string) bool {
+		for _, s := range secs {
+			if s.Name == name && !s.Deleted {
+				return true
+			}
+		}
+		return false
+	}
+	waitOpenWith := func(r *relaySFTPServer, pw string, check func(backup.Document) bool) backup.Document {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			st := r.Status()
+			r.mu.Lock()
+			s := r.server
+			publishing := r.publishing
+			merging := r.merging
+			r.mu.Unlock()
+			if s != nil && st.Running && st.Err == "" && !publishing && !merging {
+				if raw, _, ok := s.CurrentData(); ok && len(raw) > 0 {
+					if doc, err := backup.Open(raw, pw); err == nil {
+						if check == nil || check(doc) {
+							return doc
+						}
+					}
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for relay snapshot sealed with requested password; status=%+v", r.Status())
+		return backup.Document{}
+	}
+
+	// 1. Start relay with notes excluded and publish initial snapshot under oldPass.
+	srv1 := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, "secret-token")
+	srv1.Reconcile()
+	waitOpenWith(srv1, oldPass, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host_relay_pt")
+	})
+
+	// 2. Peer pushes host_peer_pt + note_peer_passthrough sealed with oldPass.
+	live, err := sftpsync.NewLiveStore(sftpsync.DefaultPath, dialRelayTestSFTP(srv1.Status().ListenAddr, "motty-sync", loginPW))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+
+	nextStamp := func() configstore.Stamp {
+		t.Helper()
+		st, err := store.NextStamp()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	hostPeerRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_peer_pt", "label": "Peer Host", "address": "10.50.0.2", "port": 22, "user": "ops"},
+	})
+	notePeerRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "note_peer_passthrough", "title": "Peer Note", "body": "must survive rotation"},
+	})
+	peerDoc := backup.Document{
+		Created: time.Now().UTC(),
+		Device:  "peer-device",
+		Format:  appconfig.ConfigFormat,
+		Writer:  "motty-test",
+		Records: []configstore.Record{
+			{Kind: "host", ID: "host_peer_pt", Stamp: nextStamp(), Payload: hostPeerRaw},
+			{Kind: "note", ID: "note_peer_passthrough", Stamp: nextStamp(), Payload: notePeerRaw},
+		},
+	}
+	sealedPeer, err := backup.Seal(peerDoc, oldPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := live.Put(ctx, sealedPeer, cloudsync.NoVersion); err != nil {
+		t.Fatalf("Put peerDoc: %v", err)
+	}
+
+	pendingDir := filepath.Join(dir, relaySFTPServerPendingDir)
+	pendingEmpty := func() bool {
+		entries, err := os.ReadDir(pendingDir)
+		return err != nil || len(entries) == 0
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, _, _ := store.Load()
+		var gotPeerHost bool
+		for _, e := range entries {
+			if e.Kind == "host" && e.ID == "host_peer_pt" {
+				gotPeerHost = true
+				break
+			}
+		}
+		if gotPeerHost && pendingEmpty() {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	// Verify note_peer_passthrough was NOT stored in relay config.db.
+	entries, _, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Kind == "note" && e.ID == "note_peer_passthrough" {
+			t.Fatal("excluded note_peer_passthrough should not be stored in relay config.db")
+		}
+	}
+
+	// 3. Rotate backup password via Reconcile (oldPass -> newPass1) and verify
+	// note_peer_passthrough is preserved while private note & snapshot password
+	// are never leaked.
+	setBackupPW(newPass1)
+	srv1.Reconcile()
+	afterReconcile := waitOpenWith(srv1, newPass1, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host_relay_pt") && hasRec(doc.Records, "host", "host_peer_pt")
+	})
+	if !hasRec(afterReconcile.Records, "note", "note_peer_passthrough") {
+		t.Fatal("Reconcile password rotation wiped pass-through note_peer_passthrough")
+	}
+	if hasRec(afterReconcile.Records, "note", "note_relay_private") {
+		t.Fatal("Reconcile password rotation leaked excluded note_relay_private")
+	}
+	if hasSecret(afterReconcile.Secrets, relaySFTPServerSnapshotPasswordSecret) {
+		t.Fatal("relay snapshot leaked device-local sftpsync:snapshot_password")
+	}
+
+	// 4. Cold restart password rotation (newPass1 -> newPass2) also preserves
+	// note_peer_passthrough via the persisted vault snapshot password.
+	srv1.Close()
+	setBackupPW(newPass2)
+	srv2 := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, "secret-token")
+	srv2.Reconcile()
+	afterRestart := waitOpenWith(srv2, newPass2, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host_relay_pt") && hasRec(doc.Records, "host", "host_peer_pt")
+	})
+	if !hasRec(afterRestart.Records, "note", "note_peer_passthrough") {
+		t.Fatal("relay restart password rotation wiped pass-through note_peer_passthrough")
+	}
+	if hasRec(afterRestart.Records, "note", "note_relay_private") {
+		t.Fatal("relay restart password rotation leaked excluded note_relay_private")
+	}
+
+	// 5. If the old snapshot cannot be decrypted (e.g. previous snapshot
+	// password removed), relay MUST preserve sftp-sync-server.mottybak
+	// byte-for-byte and report a recovery error.
+	srv2.Close()
+	openedVault, err := vault.Open(vaultReader.path, vaultReader.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := openedVault.Delete(relaySFTPServerSnapshotPasswordSecret); err != nil {
+		t.Fatal(err)
+	}
+	vaultReader.invalidate()
+	setBackupPW(unknownPass)
+
+	storagePath := filepath.Join(dir, relaySFTPServerStorageFile)
+	origBytes, err := os.ReadFile(storagePath)
+	if err != nil {
+		t.Fatalf("read original relay snapshot: %v", err)
+	}
+
+	srv3 := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, "secret-token")
+	defer srv3.Close()
+	srv3.Reconcile()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(srv3.Status().Err, "restore the previous backup password") {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !strings.Contains(srv3.Status().Err, "restore the previous backup password") {
+		t.Fatalf("expected recovery error for unreadable snapshot; status=%+v", srv3.Status())
+	}
+
+	// A local edit while the snapshot is unreadable must still preserve the file.
+	hostAfterRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_relay_after_locked", "label": "Relay After Locked", "address": "10.50.0.3", "port": 22, "user": "ops"},
+	})
+	if _, err := store.Commit(configstore.Change{
+		Put: []configstore.Entry{{Kind: "host", ID: "host_relay_after_locked", Payload: hostAfterRaw}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv3.Reconcile()
+	time.Sleep(150 * time.Millisecond)
+	afterLockedBytes, err := os.ReadFile(storagePath)
+	if err != nil {
+		t.Fatalf("read preserved relay snapshot: %v", err)
+	}
+	if string(afterLockedBytes) != string(origBytes) {
+		t.Fatal("unreadable relay snapshot was overwritten instead of preserved")
+	}
+
+	// 6. Restoring the real previous password unlocks the snapshot, preserves
+	// note_peer_passthrough, and publishes the pending local edit cleanly.
+	setBackupPW(newPass2)
+	srv3.Reconcile()
+	recovered := waitOpenWith(srv3, newPass2, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host_relay_after_locked")
+	})
+	if !hasRec(recovered.Records, "note", "note_peer_passthrough") {
+		t.Fatal("recovered relay snapshot lost pass-through note_peer_passthrough")
+	}
+}

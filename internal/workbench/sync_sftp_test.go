@@ -1233,3 +1233,260 @@ func TestSFTPServerPasswordRotationColdStartResealsOwnSnapshot(t *testing.T) {
 		return hasHostID(hostA2, fromB.CatalogID)
 	})
 }
+
+func TestSFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadableSnapshot(t *testing.T) {
+	const (
+		serverUser  = "motty-sync"
+		serverPass  = "pt-rot-server-123"
+		oldPass     = "pt-backup-old-111"
+		newPass1    = "pt-backup-new-222"
+		newPass2    = "pt-backup-new-333"
+		unknownPass = "pt-backup-unknown-444"
+	)
+
+	dirA := t.TempDir()
+	baseOpts := testOptions(t)
+	baseOpts.StatePath = filepath.Join(dirA, "config.db")
+	baseOpts.KnownHostsPath = filepath.Join(dirA, "known_hosts")
+	openHostA := func() *State {
+		t.Helper()
+		opts := baseOpts
+		opts.Group = NewGroup()
+		s := newTestState(t, opts)
+		s.syncDelay = 20 * time.Millisecond
+		return s
+	}
+
+	hasRec := func(recs []configstore.Record, kind, id string) bool {
+		for _, rec := range recs {
+			if rec.Kind == kind && rec.ID == id && !rec.Deleted {
+				return true
+			}
+		}
+		return false
+	}
+	hasSecret := func(secs []vault.Secret, name string) bool {
+		for _, sec := range secs {
+			if sec.Name == name && !sec.Deleted {
+				return true
+			}
+		}
+		return false
+	}
+	waitOpenWith := func(s *State, password string, check func(backup.Document) bool) backup.Document {
+		t.Helper()
+		mgr := s.sftpServerManager()
+		var opened backup.Document
+		pumpSyncUntil(t, 5*time.Second, []*State{s}, func() bool {
+			mgr.mu.Lock()
+			srv := mgr.server
+			errMsg := mgr.err
+			merging := mgr.merging
+			publishing := mgr.publishing
+			mgr.mu.Unlock()
+			if srv == nil || errMsg != "" || merging || publishing {
+				return false
+			}
+			raw, _, ok := srv.CurrentData()
+			if !ok || len(raw) == 0 {
+				return false
+			}
+			doc, err := backup.Open(raw, password)
+			if err != nil {
+				return false
+			}
+			if check != nil && !check(doc) {
+				return false
+			}
+			opened = doc
+			return true
+		})
+		return opened
+	}
+
+	// 1. Start Host A with notes sync disabled, local host + private note.
+	hostA := openHostA()
+	hostA.syncScope = newSyncScope([]syncCategory{syncCategoryNotes})
+	addTestSSHHost(t, hostA, "host-a-pt", "Host A", "10.0.6.10", 22, "ops", "pw-a")
+	noteAPayload, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "note-a-private", "title": "Private A", "body": "local only"},
+	})
+	if _, err := hostA.store().Commit(configstore.Change{
+		Put: []configstore.Entry{{Kind: "note", ID: "note-a-private", Payload: noteAPayload}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA.secrets.vault.Set(sftpServerPasswordSecret, serverPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, oldPass); err != nil {
+		t.Fatal(err)
+	}
+	hostA.sftpServer = savedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: serverUser}
+	hostA.save()
+	hostA.reconcileSFTPServer()
+	waitOpenWith(hostA, oldPass, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host-a-pt")
+	})
+
+	// 2. Peer B uploads a shared host + a peer note (sealed under oldPass).
+	mgrA := hostA.sftpServerManager()
+	_, portStr, err := net.SplitHostPort(mgrA.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPort, _ := strconv.Atoi(portStr)
+	hostB := newIsolatedSyncState(t, NewGroup())
+	hostB.acceptNewHostKeys = true
+	peerA := addTestSSHHost(t, hostB, "peer-a-pt", "Peer A", "127.0.0.1", uint16(serverPort), serverUser, serverPass)
+	fromB := addTestSSHHost(t, hostB, "host-b-pt", "Host B", "10.0.6.20", 22, "ops", "")
+	noteBPayload, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "note-b-passthrough", "title": "Peer Note", "body": "must survive rotation"},
+	})
+	if _, err := hostB.store().Commit(configstore.Change{
+		Put: []configstore.Entry{{Kind: "note", ID: "note-b-passthrough", Payload: noteBPayload}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hostB.save()
+	docB, err := hostB.backupDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedB, err := backup.Seal(docB, oldPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostB.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: peerA.CatalogID, pollIntervalSec: -1}})
+	storeB, err := hostB.sftpLiveStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeB.Put(context.Background(), sealedB, "*"); err != nil {
+		t.Fatalf("Put sealedB: %v", err)
+	}
+
+	pendingDir := filepath.Join(dirA, sftpServerPendingDir)
+	pendingEmpty := func() bool {
+		entries, err := os.ReadDir(pendingDir)
+		return err != nil || len(entries) == 0
+	}
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		return hasHostID(hostA, fromB.CatalogID) && pendingEmpty()
+	})
+	// Confirm note-b-passthrough was NOT merged into Host A's config.db, and
+	// exists ONLY inside the shared snapshot.
+	entriesA, _, err := hostA.store().Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entriesA {
+		if e.Kind == "note" && e.ID == "note-b-passthrough" {
+			t.Fatal("excluded note-b-passthrough should not have been merged into Host A config.db")
+		}
+	}
+	beforeRot := waitOpenWith(hostA, oldPass, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host-a-pt") && hasRec(doc.Records, "host", fromB.CatalogID)
+	})
+	if !hasRec(beforeRot.Records, "note", "note-b-passthrough") {
+		t.Fatal("shared snapshot missing note-b-passthrough before rotation")
+	}
+
+	// 3. Live password rotation (oldPass -> newPass1) MUST preserve note-b-passthrough
+	// and never leak note-a-private or sftpsync:snapshot_password.
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, newPass1); err != nil {
+		t.Fatal(err)
+	}
+	hostA.reconcileSFTPServer()
+	afterLive := waitOpenWith(hostA, newPass1, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host-a-pt") && hasRec(doc.Records, "host", fromB.CatalogID)
+	})
+	if !hasRec(afterLive.Records, "note", "note-b-passthrough") {
+		t.Fatal("live password rotation wiped pass-through note-b-passthrough")
+	}
+	if hasRec(afterLive.Records, "note", "note-a-private") {
+		t.Fatal("live password rotation leaked excluded local note-a-private")
+	}
+	if hasSecret(afterLive.Secrets, sftpServerSnapshotPasswordSecret) {
+		t.Fatal("shared snapshot leaked device-local sftpsync:snapshot_password")
+	}
+
+	// 4. Cold-start password rotation across restart (newPass1 -> newPass2)
+	// MUST also preserve note-b-passthrough via the stored snapshot password.
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, newPass2); err != nil {
+		t.Fatal(err)
+	}
+	hostA.Close()
+
+	hostA2 := openHostA()
+	hostA2.reconcileSFTPServer()
+	afterRestart := waitOpenWith(hostA2, newPass2, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host-a-pt") && hasRec(doc.Records, "host", fromB.CatalogID)
+	})
+	if !hasRec(afterRestart.Records, "note", "note-b-passthrough") {
+		t.Fatal("cold-start password rotation wiped pass-through note-b-passthrough")
+	}
+	if hasRec(afterRestart.Records, "note", "note-a-private") {
+		t.Fatal("cold-start password rotation leaked excluded local note-a-private")
+	}
+
+	// 5. If the old snapshot cannot be decrypted (e.g. previous snapshot
+	// password unavailable), Host A MUST preserve sftp-sync-server.mottybak
+	// byte-for-byte and report a recovery error instead of overwriting it.
+	if err := hostA2.secrets.vault.Delete(sftpServerSnapshotPasswordSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA2.secrets.vault.Set(backupPasswordSecret, unknownPass); err != nil {
+		t.Fatal(err)
+	}
+	hostA2.Close()
+
+	storagePath := filepath.Join(dirA, sftpServerStorageFile)
+	origBytes, err := os.ReadFile(storagePath)
+	if err != nil {
+		t.Fatalf("read original snapshot: %v", err)
+	}
+
+	hostA3 := openHostA()
+	defer hostA3.Close()
+	hostA3.reconcileSFTPServer()
+	mgrA3 := hostA3.sftpServerManager()
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA3}, func() bool {
+		mgrA3.mu.Lock()
+		errMsg := mgrA3.err
+		publishing := mgrA3.publishing
+		mgrA3.mu.Unlock()
+		return errMsg == hostA3.messages.Tools.SFTPServerErrSnapshotRecovery && !publishing
+	})
+	// Even a subsequent local edit must NOT overwrite the unreadable snapshot.
+	addTestSSHHost(t, hostA3, "host-a-after-locked", "Host A After Locked", "10.0.6.30", 22, "ops", "")
+	hostA3.save()
+	hostA3.scheduleSFTPServerPublishNow()
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA3}, func() bool {
+		mgrA3.mu.Lock()
+		errMsg := mgrA3.err
+		publishing := mgrA3.publishing
+		mgrA3.mu.Unlock()
+		return errMsg == hostA3.messages.Tools.SFTPServerErrSnapshotRecovery && !publishing
+	})
+	afterLockedBytes, err := os.ReadFile(storagePath)
+	if err != nil {
+		t.Fatalf("read preserved snapshot: %v", err)
+	}
+	if string(afterLockedBytes) != string(origBytes) {
+		t.Fatal("unreadable shared snapshot was overwritten instead of preserved")
+	}
+
+	// 6. Restoring the real previous password unlocks the snapshot, preserves
+	// note-b-passthrough, and publishes the pending local edit cleanly.
+	if err := hostA3.secrets.vault.Set(backupPasswordSecret, newPass2); err != nil {
+		t.Fatal(err)
+	}
+	hostA3.reconcileSFTPServer()
+	recovered := waitOpenWith(hostA3, newPass2, func(doc backup.Document) bool {
+		return hasRec(doc.Records, "host", "host-a-after-locked")
+	})
+	if !hasRec(recovered.Records, "note", "note-b-passthrough") {
+		t.Fatal("recovered snapshot lost pass-through note-b-passthrough")
+	}
+}
