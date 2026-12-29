@@ -72,17 +72,17 @@ func TestCachedFileEndpointLifecycle(t *testing.T) {
 	baseWrite := conn.ShellWriteGen()
 
 	// Primary-backed endpoint hits while (primary, client, inputGen, writeGen) match.
-	conn.CacheFileEndpoint(primary, primary, base, baseWrite, true, "host-a")
-	id, usedPrimary, ok := conn.CachedFileEndpoint(primary, primary, base, baseWrite)
-	if !ok || !usedPrimary || id != "host-a" {
-		t.Fatalf("expected cache hit for primary, got id=%q usedPrimary=%v ok=%v", id, usedPrimary, ok)
+	conn.CacheFileEndpoint(primary, primary, base, baseWrite, true, "host-a", "boot-a")
+	id, bootID, usedPrimary, ok := conn.CachedFileEndpoint(primary, primary, base, baseWrite)
+	if !ok || !usedPrimary || id != "host-a" || bootID != "boot-a" {
+		t.Fatalf("expected cache hit for primary, got id=%q bootID=%q usedPrimary=%v ok=%v", id, bootID, usedPrimary, ok)
 	}
 
 	// Mismatched client or primary misses.
-	if _, _, ok := conn.CachedFileEndpoint(primary, other, base, baseWrite); ok {
+	if _, _, _, ok := conn.CachedFileEndpoint(primary, other, base, baseWrite); ok {
 		t.Fatal("expected cache miss for different client")
 	}
-	if _, _, ok := conn.CachedFileEndpoint(other, primary, base, baseWrite); ok {
+	if _, _, _, ok := conn.CachedFileEndpoint(other, primary, base, baseWrite); ok {
 		t.Fatal("expected cache miss for different primary")
 	}
 
@@ -97,51 +97,51 @@ func TestCachedFileEndpointLifecycle(t *testing.T) {
 	if conn.ShellWriteGen() == baseWrite {
 		t.Fatal("single-key write did not bump ShellWriteGen")
 	}
-	if _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen(), conn.ShellWriteGen()); ok {
+	if _, _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen(), conn.ShellWriteGen()); ok {
 		t.Fatal("expected cache miss after single-key shell write without Enter")
 	}
 	// Even passing the pre-write snapshot must miss because CachedFileEndpoint
 	// validates against the live generations.
-	if _, _, ok := conn.CachedFileEndpoint(primary, primary, base, baseWrite); ok {
+	if _, _, _, ok := conn.CachedFileEndpoint(primary, primary, base, baseWrite); ok {
 		t.Fatal("expected cache miss when caller passes stale generation snapshot after shell write")
 	}
 
 	// Submit input bumps both inputGen and writeGen and misses.
 	genBeforeSubmit := conn.ShellInputGen()
 	writeBeforeSubmit := conn.ShellWriteGen()
-	conn.CacheFileEndpoint(primary, primary, genBeforeSubmit, writeBeforeSubmit, true, "host-a")
+	conn.CacheFileEndpoint(primary, primary, genBeforeSubmit, writeBeforeSubmit, true, "host-a", "boot-a")
 	if !shell.Write([]byte("cd /tmp\r")) {
 		t.Fatal("Write failed")
 	}
-	if _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen(), conn.ShellWriteGen()); ok {
+	if _, _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen(), conn.ShellWriteGen()); ok {
 		t.Fatal("expected cache miss after shell submit bumped inputGen/writeGen")
 	}
 
 	// RejectDedicatedFileClient clears the cache.
 	gen := conn.ShellInputGen()
 	writeGen := conn.ShellWriteGen()
-	conn.CacheFileEndpoint(primary, primary, gen, writeGen, true, "host-b")
+	conn.CacheFileEndpoint(primary, primary, gen, writeGen, true, "host-b", "boot-b")
 	conn.RejectDedicatedFileClient(other)
-	if _, _, ok := conn.CachedFileEndpoint(primary, primary, gen, writeGen); ok {
+	if _, _, _, ok := conn.CachedFileEndpoint(primary, primary, gen, writeGen); ok {
 		t.Fatal("expected cache cleared after RejectDedicatedFileClient")
 	}
 
 	// Connections with uncertain endpoint continuity (proxy jumps, relays,
 	// gateway banners) must never cache.
 	proxied := &Conn{config: Config{ProxyJumps: []Endpoint{{Host: "bastion"}}}}
-	proxied.CacheFileEndpoint(primary, primary, 0, 0, true, "host-p")
-	if _, _, ok := proxied.CachedFileEndpoint(primary, primary, 0, 0); ok {
+	proxied.CacheFileEndpoint(primary, primary, 0, 0, true, "host-p", "boot-p")
+	if _, _, _, ok := proxied.CachedFileEndpoint(primary, primary, 0, 0); ok {
 		t.Fatal("expected proxied connection to skip endpoint caching")
 	}
 	relayed := &Conn{config: Config{Relays: map[Endpoint]Relay{{Host: "relay"}: {}}}}
-	relayed.CacheFileEndpoint(primary, primary, 0, 0, true, "host-r")
-	if _, _, ok := relayed.CachedFileEndpoint(primary, primary, 0, 0); ok {
+	relayed.CacheFileEndpoint(primary, primary, 0, 0, true, "host-r", "boot-r")
+	if _, _, _, ok := relayed.CachedFileEndpoint(primary, primary, 0, 0); ok {
 		t.Fatal("expected relayed connection to skip endpoint caching")
 	}
 	gateway := &Conn{}
 	gateway.status.ServerVersion = "SSH-2.0-JumpServer_KoKo"
-	gateway.CacheFileEndpoint(primary, primary, 0, 0, true, "host-g")
-	if _, _, ok := gateway.CachedFileEndpoint(primary, primary, 0, 0); ok {
+	gateway.CacheFileEndpoint(primary, primary, 0, 0, true, "host-g", "boot-g")
+	if _, _, _, ok := gateway.CachedFileEndpoint(primary, primary, 0, 0); ok {
 		t.Fatal("expected gateway banner connection to skip endpoint caching")
 	}
 }

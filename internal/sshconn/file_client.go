@@ -575,6 +575,7 @@ type cachedFileEndpoint struct {
 	writeGen    uint64
 	usedPrimary bool
 	identity    string
+	bootID      string
 }
 
 func (conn *Conn) endpointContinuityUncertain() bool {
@@ -587,12 +588,12 @@ func (conn *Conn) endpointContinuityUncertain() bool {
 	return GatewayBanner(conn.Status().ServerVersion)
 }
 
-// CachedFileEndpoint returns a previously verified endpoint identity for
-// (primary, client, inputGen, writeGen) when it is still valid for this
-// connection.
-func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen, writeGen uint64) (identity string, usedPrimary, ok bool) {
+// CachedFileEndpoint returns a previously verified endpoint identity (and the
+// live boot_id used to confirm cache hits) for (primary, client, inputGen,
+// writeGen) when it is still valid for this connection.
+func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen, writeGen uint64) (identity, bootID string, usedPrimary, ok bool) {
 	if conn == nil || primary == nil || client == nil || conn.endpointContinuityUncertain() {
-		return "", false, false
+		return "", "", false, false
 	}
 	owner := conn.transport()
 	liveInputGen := owner.shellInputGen.Load()
@@ -603,25 +604,28 @@ func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen, writ
 		cached.inputGen != inputGen || cached.writeGen != writeGen ||
 		cached.inputGen != liveInputGen || cached.writeGen != liveWriteGen {
 		owner.fileMu.Unlock()
-		return "", false, false
+		return "", "", false, false
 	}
 	if !cached.usedPrimary && (owner.fileFallback || owner.fileEntry == nil || owner.fileEntry.client != client || !owner.fileEntry.alive()) {
 		owner.fileMu.Unlock()
-		return "", false, false
+		return "", "", false, false
 	}
-	identity, usedPrimary = cached.identity, cached.usedPrimary
+	identity, bootID, usedPrimary = cached.identity, cached.bootID, cached.usedPrimary
 	owner.fileMu.Unlock()
-	return identity, usedPrimary, true
+	return identity, bootID, usedPrimary, true
 }
 
 // CacheFileEndpoint stores a completed endpoint verification result for
 // (primary, client, inputGen, writeGen). Only call this when the probe finished
 // cleanly (not on timeout, cancellation, or primaryUnavailable fallback).
-func (conn *Conn) CacheFileEndpoint(primary, client *ssh.Client, inputGen, writeGen uint64, usedPrimary bool, identity string) {
+func (conn *Conn) CacheFileEndpoint(primary, client *ssh.Client, inputGen, writeGen uint64, usedPrimary bool, identity, bootID string) {
 	if conn == nil || primary == nil || client == nil || conn.endpointContinuityUncertain() {
 		return
 	}
 	owner := conn.transport()
+	if owner.shellInputGen.Load() != inputGen || owner.shellWriteGen.Load() != writeGen {
+		return
+	}
 	owner.fileMu.Lock()
 	defer owner.fileMu.Unlock()
 	if owner.fileClosed {
@@ -637,6 +641,7 @@ func (conn *Conn) CacheFileEndpoint(primary, client *ssh.Client, inputGen, write
 		writeGen:    writeGen,
 		usedPrimary: usedPrimary,
 		identity:    identity,
+		bootID:      bootID,
 	}
 }
 
