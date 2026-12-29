@@ -435,14 +435,20 @@ type agentBackend struct {
 	savedDirs    []agentTransferRoot
 	// Supervised stdio only. Keep the original targets separate from the
 	// currently available directories. Published pin maps are immutable.
-	savedRootPins    map[string]string
-	savedRootUpdates chan struct{}              // settings changed or a directory became available
-	savedRootChecks  map[string]*savedRootCheck // running probes, including removed mounts
-	savedRootQueue   []*savedRootCheck          // pending probes for the current settings
-	probeSavedRoot   func(string) (agentTransferRoot, error)
-	restoreProbeWait time.Duration // overrides savedRootRestoreWait in tests when > 0
-	rootProbeMu      sync.Mutex
-	rootProbes       map[string]*savedRootProbe // deduplicates hung transfer-time root checks
+	savedRootPins         map[string]string
+	savedRootUpdates      chan struct{}              // settings changed or a directory became available
+	savedRootChecks       map[string]*savedRootCheck // active background probes for current settings
+	savedRootChecksActive int                        // running background probe goroutines, including discarded ones
+	savedRootQueue        []*savedRootCheck          // pending probes for the current settings
+	probeSavedRoot        func(string) (agentTransferRoot, error)
+	restoreProbeWait      time.Duration              // overrides savedRootRestoreWait in tests when > 0
+	rootProbeMu           sync.Mutex                 // leaf lock; lock order is accessMu -> rootProbeMu
+	rootProbes            map[string]*savedRootProbe // deduplicates hung transfer-time root checks
+	rootProbesActive      int                        // running transfer probe goroutines, including superseded ones
+	rootProbesTotal       int                        // all running probe goroutines (transfer + background) across all paths
+	rootProbesByPath      map[string]int             // all running probe goroutines (transfer + background) per path
+	rootProbesOrphaned    int                        // running probe goroutines already superseded or discarded
+	rootProbeFreed        chan struct{}              // closed whenever a probe slot is released
 	// accessChanged, when set, is told about an access that offers a
 	// different catalog. It is set before the server serves.
 	accessChanged func(*agentAccess)

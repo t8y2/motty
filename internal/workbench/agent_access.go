@@ -275,6 +275,14 @@ func (b *agentBackend) configureSavedRootsLocked(saved string, first bool) {
 			check.again = false
 			if !seen[path] {
 				check.discard = true
+				delete(b.savedRootChecks, path)
+				b.markRootProbeOrphaned(check.lease)
+				b.clearRootProbe(path)
+			}
+		}
+		for path := range previous {
+			if !seen[path] {
+				b.clearRootProbe(path)
 			}
 		}
 		changed := !maps.Equal(b.savedRootPins, pins)
@@ -316,10 +324,15 @@ func (b *agentBackend) configureSavedRootsLocked(saved string, first bool) {
 }
 
 type savedRootCheck struct {
-	path    string
-	done    chan struct{} // closed after publishing or discarding the result
-	again   bool          // coalesce concurrent refreshes into one follow-up
-	discard bool          // path was removed while this probe was in flight
+	path            string
+	done            chan struct{} // closed after publishing or discarding the result
+	lease           *rootProbeLease
+	startedAt       time.Time
+	retryDelay      time.Duration
+	retryAfter      time.Time
+	alreadyOrphaned bool // replacement check whose prior probe was already counted as orphaned
+	again           bool // coalesce concurrent refreshes into one follow-up
+	discard         bool // path was removed or superseded while this probe was in flight
 }
 
 type savedRootCheckFilter uint8
@@ -371,6 +384,8 @@ func (b *agentBackend) checkSavedRootsLocked(filter savedRootCheckFilter) []*sav
 	if b.savedRoots == nil || b.transferCtx.Err() != nil {
 		return nil
 	}
+	now := time.Now()
+	superseded := false
 	var checks []*savedRootCheck
 	for _, root := range b.savedDirs {
 		switch filter {
@@ -388,6 +403,18 @@ func (b *agentBackend) checkSavedRootsLocked(filter savedRootCheckFilter) []*sav
 			}
 		}
 		if check := b.savedRootChecks[root.configured]; check != nil {
+			if !check.retryAfter.IsZero() && !now.Before(check.retryAfter) && b.canSupersedeRootProbe(root.configured, check.lease) {
+				check.discard = true
+				check.again = false
+				delete(b.savedRootChecks, root.configured)
+				b.markRootProbeOrphaned(check.lease)
+				nextDelay := min(check.retryDelay*3, savedRootProbeRetryMax)
+				if next := b.queueSavedRootWithDelayLocked(root.configured, nextDelay, true); next != nil {
+					checks = append(checks, next)
+				}
+				superseded = true
+				continue
+			}
 			check.again = true
 			checks = append(checks, check)
 			continue
@@ -397,6 +424,9 @@ func (b *agentBackend) checkSavedRootsLocked(filter savedRootCheckFilter) []*sav
 		}
 	}
 	b.startSavedRootChecksLocked()
+	if superseded {
+		b.notifySavedRootWaitersLocked()
+	}
 	return checks
 }
 
@@ -413,19 +443,32 @@ func (b *agentBackend) scheduledSavedRootLocked(path string) *savedRootCheck {
 }
 
 func (b *agentBackend) queueSavedRootLocked(path string) *savedRootCheck {
+	return b.queueSavedRootWithDelayLocked(path, savedRootProbeRetryBase, false)
+}
+
+func (b *agentBackend) queueSavedRootWithDelayLocked(path string, retryDelay time.Duration, alreadyOrphaned bool) *savedRootCheck {
 	if target, bound := b.savedRootPins[path]; bound && target == "" {
 		return nil // first grant could not establish a target
 	}
 	if check := b.scheduledSavedRootLocked(path); check != nil {
 		return check
 	}
-	check := &savedRootCheck{path: path, done: make(chan struct{})}
+	if retryDelay <= 0 {
+		retryDelay = savedRootProbeRetryBase
+	}
+	check := &savedRootCheck{
+		path:            path,
+		done:            make(chan struct{}),
+		retryDelay:      retryDelay,
+		alreadyOrphaned: alreadyOrphaned,
+	}
 	b.savedRootQueue = append(b.savedRootQueue, check)
 	return check
 }
 
 // Bound concurrent probes for the current settings without letting already-
-// removed hung mounts starve replacements. At most one probe runs per path.
+// removed or superseded hung mounts starve replacements or grow without bound.
+// At most one active probe is tracked per path.
 func (b *agentBackend) startSavedRootChecksLocked() {
 	if b.savedRootChecks == nil {
 		b.savedRootChecks = make(map[string]*savedRootCheck)
@@ -444,7 +487,20 @@ func (b *agentBackend) startSavedRootChecksLocked() {
 		i = max(i, 0) // FIFO when every remaining path already has a pin
 		check := b.savedRootQueue[i]
 		b.savedRootQueue = slices.Delete(b.savedRootQueue, i, i+1)
+		lease, ok := b.acquireBackgroundProbeLease(check.path, check.alreadyOrphaned)
+		if !ok {
+			close(check.done)
+			continue
+		}
+		now := time.Now()
+		if check.retryDelay <= 0 {
+			check.retryDelay = savedRootProbeRetryBase
+		}
+		check.lease = lease
+		check.startedAt = now
+		check.retryAfter = now.Add(check.retryDelay)
 		b.savedRootChecks[check.path] = check
+		b.savedRootChecksActive++
 		active++
 		go b.runSavedRootCheck(check)
 	}
@@ -452,10 +508,14 @@ func (b *agentBackend) startSavedRootChecksLocked() {
 
 func (b *agentBackend) runSavedRootCheck(check *savedRootCheck) {
 	root, err := b.probeSavedRoot(check.path)
+	b.finishBackgroundProbe(check.lease, check.path, check.startedAt)
 	b.accessMu.Lock()
 	defer b.accessMu.Unlock()
 	defer close(check.done)
-	delete(b.savedRootChecks, check.path)
+	b.savedRootChecksActive--
+	if b.savedRootChecks[check.path] == check {
+		delete(b.savedRootChecks, check.path)
+	}
 	if b.transferCtx.Err() != nil {
 		return
 	}

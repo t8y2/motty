@@ -22,7 +22,14 @@ import (
 
 const maxAgentTransfers = 32
 const maxActiveAgentTransfers = 4
-const savedRootVerifyTimeout = 3 * time.Second
+const (
+	savedRootVerifyTimeout  = 3 * time.Second
+	savedRootProbeRetryBase = 10 * time.Second
+	savedRootProbeRetryMax  = 30 * time.Minute
+	maxRootProbesPerPath    = 6
+	maxOrphanedRootProbes   = 32
+	maxTotalRootProbes      = 64
+)
 
 var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client session that can check it later")
 var errTransferRootVerifyTimeout = errors.New("transfer directory verification timed out before the transfer started")
@@ -132,23 +139,169 @@ func validateTransferRoot(directory string) (agentTransferRoot, error) {
 	return agentTransferRoot{configured: filepath.Clean(root), resolved: filepath.Clean(resolved)}, nil
 }
 
-type savedRootProbe struct {
-	done chan struct{}
-	root agentTransferRoot
-	err  error
+type rootProbeLease struct {
+	path     string
+	orphaned bool
+	released bool
 }
 
-func (b *agentBackend) acquireRootProbe(path string) (*savedRootProbe, bool) {
+type savedRootProbe struct {
+	done       chan struct{}
+	evicted    chan struct{} // closed if superseded by backoff or cleared by recovery/removal
+	lease      *rootProbeLease
+	startedAt  time.Time
+	retryDelay time.Duration
+	retryAfter time.Time
+	root       agentTransferRoot
+	err        error
+}
+
+func (b *agentBackend) probeSlotFreedLocked() <-chan struct{} {
+	if b.rootProbeFreed == nil {
+		b.rootProbeFreed = make(chan struct{})
+	}
+	return b.rootProbeFreed
+}
+
+func (b *agentBackend) markRootProbeOrphanedLocked(lease *rootProbeLease) {
+	if lease == nil || lease.orphaned || lease.released {
+		return
+	}
+	lease.orphaned = true
+	b.rootProbesOrphaned++
+}
+
+func (b *agentBackend) markRootProbeOrphaned(lease *rootProbeLease) {
+	b.rootProbeMu.Lock()
+	b.markRootProbeOrphanedLocked(lease)
+	b.rootProbeMu.Unlock()
+}
+
+func (b *agentBackend) releaseRootProbeLeaseLocked(lease *rootProbeLease) {
+	if lease == nil || lease.released {
+		return
+	}
+	lease.released = true
+	b.rootProbesTotal--
+	if b.rootProbesByPath[lease.path] <= 1 {
+		delete(b.rootProbesByPath, lease.path)
+	} else {
+		b.rootProbesByPath[lease.path]--
+	}
+	if lease.orphaned {
+		b.rootProbesOrphaned--
+	}
+	if b.rootProbeFreed != nil {
+		close(b.rootProbeFreed)
+		b.rootProbeFreed = nil
+	}
+}
+
+func (b *agentBackend) canSupersedeRootProbeLocked(path string, old *rootProbeLease) bool {
+	if b.rootProbesTotal >= maxTotalRootProbes || b.rootProbesByPath[path] >= maxRootProbesPerPath {
+		return false
+	}
+	extra := 0
+	if old != nil && !old.orphaned && !old.released {
+		extra = 1
+	}
+	return b.rootProbesOrphaned+extra <= maxOrphanedRootProbes
+}
+
+func (b *agentBackend) canSupersedeRootProbe(path string, old *rootProbeLease) bool {
 	b.rootProbeMu.Lock()
 	defer b.rootProbeMu.Unlock()
+	return b.canSupersedeRootProbeLocked(path, old)
+}
+
+func (b *agentBackend) acquireBackgroundProbeLease(path string, alreadyOrphaned bool) (*rootProbeLease, bool) {
+	b.rootProbeMu.Lock()
+	defer b.rootProbeMu.Unlock()
+	if b.rootProbesTotal >= maxTotalRootProbes {
+		return nil, false
+	}
+	inFlight := b.rootProbesByPath[path]
+	if inFlight > 0 {
+		if inFlight >= maxRootProbesPerPath {
+			return nil, false
+		}
+		if alreadyOrphaned {
+			if b.rootProbesOrphaned > maxOrphanedRootProbes {
+				return nil, false
+			}
+		} else if b.rootProbesOrphaned >= maxOrphanedRootProbes {
+			return nil, false
+		}
+	}
+	if b.rootProbesByPath == nil {
+		b.rootProbesByPath = make(map[string]int)
+	}
+	b.rootProbesTotal++
+	b.rootProbesByPath[path]++
+	return &rootProbeLease{path: path}, true
+}
+
+func (b *agentBackend) finishBackgroundProbe(lease *rootProbeLease, path string, completedFrom time.Time) {
+	b.rootProbeMu.Lock()
+	b.releaseRootProbeLeaseLocked(lease)
+	if !completedFrom.IsZero() {
+		if existing := b.rootProbes[path]; existing != nil && !existing.startedAt.After(completedFrom) && b.canSupersedeRootProbeLocked(path, existing.lease) {
+			b.markRootProbeOrphanedLocked(existing.lease)
+			delete(b.rootProbes, path)
+			close(existing.evicted)
+		}
+	}
+	b.rootProbeMu.Unlock()
+}
+
+func (b *agentBackend) clearRootProbe(path string) {
+	b.rootProbeMu.Lock()
 	if existing := b.rootProbes[path]; existing != nil {
-		return existing, false
+		b.markRootProbeOrphanedLocked(existing.lease)
+		delete(b.rootProbes, path)
+		close(existing.evicted)
+	}
+	b.rootProbeMu.Unlock()
+}
+
+func (b *agentBackend) acquireRootProbe(path string) (*savedRootProbe, bool, time.Time, <-chan struct{}) {
+	b.rootProbeMu.Lock()
+	defer b.rootProbeMu.Unlock()
+	now := time.Now()
+	retryDelay := savedRootProbeRetryBase
+	if existing := b.rootProbes[path]; existing != nil {
+		if now.Before(existing.retryAfter) {
+			return existing, false, existing.retryAfter, nil
+		}
+		if !b.canSupersedeRootProbeLocked(path, existing.lease) {
+			return existing, false, time.Time{}, b.probeSlotFreedLocked()
+		}
+		b.markRootProbeOrphanedLocked(existing.lease)
+		delete(b.rootProbes, path)
+		close(existing.evicted)
+		retryDelay = min(existing.retryDelay*3, savedRootProbeRetryMax)
+	} else if inFlight := b.rootProbesByPath[path]; b.rootProbesTotal >= maxTotalRootProbes || inFlight >= maxRootProbesPerPath || (inFlight > 0 && b.rootProbesOrphaned > maxOrphanedRootProbes) {
+		return nil, false, time.Time{}, b.probeSlotFreedLocked()
 	}
 	if b.rootProbes == nil {
 		b.rootProbes = make(map[string]*savedRootProbe)
 	}
-	probe := &savedRootProbe{done: make(chan struct{})}
+	if b.rootProbesByPath == nil {
+		b.rootProbesByPath = make(map[string]int)
+	}
+	lease := &rootProbeLease{path: path}
+	b.rootProbesTotal++
+	b.rootProbesByPath[path]++
+	probe := &savedRootProbe{
+		done:       make(chan struct{}),
+		evicted:    make(chan struct{}),
+		lease:      lease,
+		startedAt:  now,
+		retryDelay: retryDelay,
+		retryAfter: now.Add(retryDelay),
+	}
 	b.rootProbes[path] = probe
+	b.rootProbesActive++
 	probeFn := b.probeSavedRoot
 	if probeFn == nil {
 		probeFn = validateTransferRoot
@@ -157,41 +310,91 @@ func (b *agentBackend) acquireRootProbe(path string) (*savedRootProbe, bool) {
 		root, err := probeFn(path)
 		probe.root, probe.err = root, err
 		b.rootProbeMu.Lock()
+		b.rootProbesActive--
+		b.releaseRootProbeLeaseLocked(lease)
 		if b.rootProbes[path] == probe {
 			delete(b.rootProbes, path)
 		}
 		b.rootProbeMu.Unlock()
 		close(probe.done)
 	}()
-	return probe, true
+	return probe, true, time.Time{}, nil
+}
+
+func verifySavedRootContextError(parentCtx, verifyCtx context.Context) error {
+	if parentCtx.Err() != nil {
+		return parentCtx.Err()
+	}
+	if err := verifyCtx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errTransferRootVerifyTimeout
+		}
+		return err
+	}
+	return nil
 }
 
 // verifySavedRoot confirms that allowed.configured still resolves to
 // allowed.resolved within verifyCtx. Reusing an already-running probe avoids
-// leaking goroutines on a hung mount, while requiring a probe started by this
-// call prevents trusting a target read before a recent retargeting.
+// leaking goroutines on a hung mount, while capped exponential backoff and
+// eviction on background recovery allow transfers to recover if an earlier
+// syscall remains wedged after a mount returns without letting blocked
+// goroutines grow without bound. Requiring a probe started by this call
+// prevents trusting a target read before a recent retargeting.
 func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, allowed agentTransferRoot) (bool, error) {
 	var closed <-chan struct{}
 	if b.transferCtx != nil {
 		closed = b.transferCtx.Done()
 	}
 	for {
-		probe, fresh := b.acquireRootProbe(allowed.configured)
+		if err := verifySavedRootContextError(parentCtx, verifyCtx); err != nil {
+			return false, err
+		}
+		if b.transferCtx != nil && b.transferCtx.Err() != nil {
+			return false, errAgentClosed
+		}
+		probe, fresh, retryAt, slotFreed := b.acquireRootProbe(allowed.configured)
+		var probeDone, probeEvicted <-chan struct{}
+		if probe != nil {
+			probeDone, probeEvicted = probe.done, probe.evicted
+		}
+		var retryCh <-chan time.Time
+		var retryTimer *time.Timer
+		if !fresh && !retryAt.IsZero() {
+			wait := time.Until(retryAt)
+			if wait <= 0 {
+				continue
+			}
+			retryTimer = time.NewTimer(wait)
+			retryCh = retryTimer.C
+		}
 		select {
-		case <-probe.done:
+		case <-probeDone:
+			if retryTimer != nil {
+				retryTimer.Stop()
+			}
 			if !fresh {
 				continue
 			}
 			return probe.err == nil && probe.root.resolved == allowed.resolved, nil
+		case <-probeEvicted:
+			if retryTimer != nil {
+				retryTimer.Stop()
+			}
+		case <-slotFreed:
+			if retryTimer != nil {
+				retryTimer.Stop()
+			}
+		case <-retryCh:
 		case <-verifyCtx.Done():
-			if parentCtx.Err() != nil {
-				return false, parentCtx.Err()
+			if retryTimer != nil {
+				retryTimer.Stop()
 			}
-			if errors.Is(verifyCtx.Err(), context.DeadlineExceeded) {
-				return false, errTransferRootVerifyTimeout
-			}
-			return false, verifyCtx.Err()
+			return false, verifySavedRootContextError(parentCtx, verifyCtx)
 		case <-closed:
+			if retryTimer != nil {
+				retryTimer.Stop()
+			}
 			return false, errAgentClosed
 		}
 	}

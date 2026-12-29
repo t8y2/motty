@@ -370,10 +370,10 @@ func waitSavedRootChecks(t *testing.T, b *agentBackend) {
 	t.Helper()
 	for deadline := time.Now().Add(waitBudget()); ; time.Sleep(time.Millisecond) {
 		b.accessMu.Lock()
-		pending := len(b.savedRootChecks)
+		pending := max(len(b.savedRootChecks), b.savedRootChecksActive) + len(b.savedRootQueue)
 		b.accessMu.Unlock()
 		b.rootProbeMu.Lock()
-		pending += len(b.rootProbes)
+		pending += max(len(b.rootProbes), b.rootProbesActive) + b.rootProbesTotal + len(b.rootProbesByPath) + b.rootProbesOrphaned
 		b.rootProbeMu.Unlock()
 		if pending == 0 {
 			return

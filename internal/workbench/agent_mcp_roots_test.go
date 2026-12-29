@@ -1324,3 +1324,532 @@ func TestAgentReloadHomeRelativeSavedRoots(t *testing.T) {
 		t.Fatal("retargeted ~/link was still accepted")
 	}
 }
+
+// A wedged probe on an old mount must not permanently block recovery once the
+// directory becomes healthy again, whether recovery is observed by a background
+// check, by bounded backoff on transfer retries, or by removing and re-adding
+// the directory.
+func TestAgentReloadHungProbeRecovery(t *testing.T) {
+	t.Run("background check evicts stale hung transfer probe", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(dir, "recover.txt")
+		if err := os.WriteFile(src, []byte("recovered-ok"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w, b := agentWithSavedRoots(t, dir)
+		hungProbe1 := make(chan struct{})
+		releaseHung := sync.OnceFunc(func() { close(hungProbe1) })
+		defer func() {
+			releaseHung()
+			waitSavedRootChecks(t, b)
+		}()
+		var probeCalls atomic.Int32
+		b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+			if path == dir && probeCalls.Add(1) == 1 {
+				<-hungProbe1
+				return agentTransferRoot{}, os.ErrDeadlineExceeded
+			}
+			return validateTransferRoot(path)
+		}
+		// Start a transfer probe that stays wedged on the first call, then let
+		// its 3s caller budget expire without unblocking the stuck probe.
+		ctx := gate.WithOutputOwner(t.Context(), "session-recover-bg")
+		shortCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+		_, err = b.transferPathContext(shortCtx, src, true, false)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("first wedged check = %v, want context deadline exceeded", err)
+		}
+		// Background check (e.g. tools/list) succeeds after mount recovery
+		// while probe #1 is still permanently blocked.
+		b.checkSavedRoots(savedRootsAll)
+		for deadline := time.Now().Add(waitBudget()); ; time.Sleep(time.Millisecond) {
+			b.accessMu.Lock()
+			bgDone := len(b.savedRootChecks) == 0 && len(b.savedRootQueue) == 0
+			b.accessMu.Unlock()
+			if bgDone {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("background check did not complete")
+			}
+		}
+		// Subsequent transfer must recover immediately even while probe #1 is
+		// still blocked on hungProbe1.
+		start := time.Now()
+		tr, err := b.StartTransfer(ctx, tools.TransferArgs{
+			Session:    "host_web",
+			LocalPath:  src,
+			RemotePath: "recover.txt",
+			Wait:       true,
+		}, true)
+		if err != nil || tr.State != "completed" {
+			t.Fatalf("transfer after background recovery failed (%v): %+v (%v)", time.Since(start), tr, err)
+		}
+		if time.Since(start) >= 2*time.Second {
+			t.Fatalf("transfer after background recovery waited %v on stale hung probe", time.Since(start))
+		}
+		if got, err := os.ReadFile(filepath.Join(w.server.root, "recover.txt")); err != nil || string(got) != "recovered-ok" {
+			t.Fatalf("uploaded content = %q, err = %v", got, err)
+		}
+	})
+
+	t.Run("backoff recovers without background check and caps goroutines under permanent hang", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		healthyDir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, "file.txt")
+		healthyFile := filepath.Join(healthyDir, "ok.txt")
+		synctest.Test(t, func(t *testing.T) {
+			releaseFirst := make(chan struct{})
+			unlockFirst := sync.OnceFunc(func() { close(releaseFirst) })
+			releaseRest := make(chan struct{})
+			unlockRest := sync.OnceFunc(func() { close(releaseRest) })
+			var probes atomic.Int32
+			var hangAll atomic.Bool
+			b := &agentBackend{
+				transferCtx: t.Context(),
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					if path == healthyDir {
+						return validateTransferRoot(path)
+					}
+					n := probes.Add(1)
+					if n == 1 {
+						<-releaseFirst
+						return agentTransferRoot{}, os.ErrDeadlineExceeded
+					}
+					if hangAll.Load() {
+						<-releaseRest
+						return agentTransferRoot{}, os.ErrDeadlineExceeded
+					}
+					return validateTransferRoot(path)
+				},
+			}
+			b.access.Store(&agentAccess{
+				mode: gate.ModeAllowAll,
+				roots: []agentTransferRoot{
+					{configured: dir, resolved: dir, verifyTarget: true},
+					{configured: healthyDir, resolved: healthyDir, verifyTarget: true},
+				},
+			})
+			defer func() {
+				unlockFirst()
+				unlockRest()
+				waitSavedRootChecks(t, b)
+			}()
+			// t=0..3s: probe #1 hangs and times out.
+			if _, err := b.transferPathContext(t.Context(), file, false, false); !errors.Is(err, errTransferRootVerifyTimeout) {
+				t.Fatalf("call 1 = %v, want timeout", err)
+			}
+			// t=3..6s: still inside initial 10s retry window -> stays deduplicated.
+			if _, err := b.transferPathContext(t.Context(), file, false, false); !errors.Is(err, errTransferRootVerifyTimeout) {
+				t.Fatalf("call 2 = %v, want timeout", err)
+			}
+			if got := probes.Load(); got != 1 {
+				t.Fatalf("expected 1 probe within retry window, got %d", got)
+			}
+			// t=8s: enter with 3s budget (until t=11s); at t=10s retry timer
+			// supersedes wedged probe #1 with probe #2 and recovers without
+			// waiting for probe #1 or any tools/list call.
+			time.Sleep(2 * time.Second)
+			start := time.Now()
+			if got, err := b.transferPathContext(t.Context(), file, false, false); err != nil || got != file {
+				t.Fatalf("call 3 = %q (%v) after %v, want recovery", got, err, time.Since(start))
+			}
+			if time.Since(start) != 2*time.Second || probes.Load() != 2 {
+				t.Fatalf("recovery took %v with %d probes, want 2s and 2 probes", time.Since(start), probes.Load())
+			}
+
+			// Now simulate a permanent outage over 24 virtual hours: probe #1
+			// is still wedged (inFlight=1), so at most maxRootProbesPerPath-1
+			// additional wedged probes may accumulate before capping strictly
+			// at maxRootProbesPerPath.
+			hangAll.Store(true)
+			for range 48 {
+				if _, err := b.transferPathContext(t.Context(), file, false, false); !errors.Is(err, errTransferRootVerifyTimeout) {
+					t.Fatalf("permanent hang call = %v, want timeout", err)
+				}
+				time.Sleep(30 * time.Minute)
+			}
+			b.rootProbeMu.Lock()
+			inFlight := b.rootProbesByPath[dir]
+			orphaned := b.rootProbesOrphaned
+			b.rootProbeMu.Unlock()
+			if inFlight != maxRootProbesPerPath {
+				t.Fatalf("in-flight probes for %s = %d, want hard cap %d", dir, inFlight, maxRootProbesPerPath)
+			}
+			// Probe #2 succeeded earlier, so total started probes = 1 + maxRootProbesPerPath.
+			if got := probes.Load(); got != maxRootProbesPerPath+1 {
+				t.Fatalf("total probes after 24h permanent hang = %d, want %d", got, maxRootProbesPerPath+1)
+			}
+			if orphaned != maxRootProbesPerPath-1 {
+				t.Fatalf("orphaned probes = %d, want %d", orphaned, maxRootProbesPerPath-1)
+			}
+
+			// A healthy directory must never be starved even when another path
+			// is at its hard cap.
+			start = time.Now()
+			if got, err := b.transferPathContext(t.Context(), healthyFile, false, false); err != nil || got != healthyFile || time.Since(start) != 0 {
+				t.Fatalf("healthy directory = %q (%v) after %v while sibling capped", got, err, time.Since(start))
+			}
+
+			// Once the mount recovers and even one old wedged syscall finally
+			// returns, a waiting transfer immediately uses the freed slot.
+			hangAll.Store(false)
+			time.AfterFunc(250*time.Millisecond, unlockFirst)
+			start = time.Now()
+			if got, err := b.transferPathContext(t.Context(), file, false, false); err != nil || got != file {
+				t.Fatalf("recovery after slot freed = %q (%v) after %v", got, err, time.Since(start))
+			}
+			if time.Since(start) != 250*time.Millisecond {
+				t.Fatalf("recovery after slot freed took %v, want 250ms", time.Since(start))
+			}
+		})
+	})
+
+	t.Run("hung background probe recovers on re-add and backoff without stale overwrite", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, "ok.txt")
+
+		// Subcase 1: removing and re-adding the same directory while its
+		// previous background probe is wedged must start a new probe and ignore
+		// the stale error when the old probe eventually returns.
+		_, b := agentWithSavedRoots(t, dir)
+		hung1 := make(chan struct{})
+		release1 := sync.OnceFunc(func() { close(hung1) })
+		defer func() {
+			release1()
+			waitSavedRootChecks(t, b)
+		}()
+		var calls atomic.Int32
+		b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+			if path == dir && calls.Add(1) == 1 {
+				<-hung1
+				return agentTransferRoot{}, os.ErrNotExist
+			}
+			return validateTransferRoot(path)
+		}
+		b.checkSavedRoots(savedRootsAll)
+		for deadline := time.Now().Add(waitBudget()); ; time.Sleep(time.Millisecond) {
+			if calls.Load() >= 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("initial hung background probe did not start")
+			}
+		}
+		saveAgentRoots(t, b)
+		saveAgentRoots(t, b, dir)
+		for deadline := time.Now().Add(waitBudget()); ; time.Sleep(time.Millisecond) {
+			if _, err := b.transferPath(file, false, false); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("re-added directory did not recover while old background probe stayed hung")
+			}
+		}
+		release1()
+		waitSavedRootChecks(t, b)
+		if _, err := b.transferPath(file, false, false); err != nil {
+			t.Fatalf("stale discarded background probe corrupted recovered directory: %v", err)
+		}
+
+		// Subcase 2: without removing the directory, a wedged background check
+		// is superseded once its backoff expires, and its later error is ignored.
+		synctest.Test(t, func(t *testing.T) {
+			release2 := make(chan struct{})
+			unlock2 := sync.OnceFunc(func() { close(release2) })
+			var bgCalls atomic.Int32
+			saved := `["` + dir + `"]`
+			sb := &agentBackend{
+				transferCtx:   t.Context(),
+				savedRoots:    &saved,
+				savedDirs:     []agentTransferRoot{{configured: dir}},
+				savedRootPins: map[string]string{dir: dir},
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					if bgCalls.Add(1) == 1 {
+						<-release2
+						return agentTransferRoot{}, os.ErrNotExist
+					}
+					return validateTransferRoot(path)
+				},
+			}
+			sb.options.Reload.Supervised = true
+			sb.access.Store(&agentAccess{mode: gate.ModeAllowAll})
+			defer func() {
+				unlock2()
+				waitSavedRootChecks(t, sb)
+			}()
+			sb.checkSavedRoots(savedRootsAll)
+			synctest.Wait()
+			if got := bgCalls.Load(); got != 1 {
+				t.Fatalf("expected 1 background probe, got %d", got)
+			}
+			// Inside the 10s window, refreshing stays deduplicated.
+			time.Sleep(5 * time.Second)
+			sb.checkSavedRoots(savedRootsAll)
+			synctest.Wait()
+			if got := bgCalls.Load(); got != 1 {
+				t.Fatalf("expected background probe to stay deduplicated at 5s, got %d", got)
+			}
+			// Past the 10s window, a refresh supersedes the wedged check and
+			// restores the directory immediately.
+			time.Sleep(5 * time.Second)
+			sb.checkSavedRoots(savedRootsAll)
+			synctest.Wait()
+			if got := bgCalls.Load(); got != 2 {
+				t.Fatalf("expected replacement background probe at 10s, got %d", got)
+			}
+			if _, err := sb.transferPath(file, false, false); err != nil {
+				t.Fatalf("directory did not recover after superseding wedged background probe: %v", err)
+			}
+			// Unblocking the superseded probe with an error must not revoke it.
+			unlock2()
+			synctest.Wait()
+			if _, err := sb.transferPath(file, false, false); err != nil {
+				t.Fatalf("superseded background probe overwrote recovered state: %v", err)
+			}
+		})
+
+		// Subcase 3: under a permanent background hang over 24 hours of
+		// refreshes, background probes also stay strictly capped.
+		synctest.Test(t, func(t *testing.T) {
+			release3 := make(chan struct{})
+			var bgCalls atomic.Int32
+			saved := `["` + dir + `"]`
+			sb := &agentBackend{
+				transferCtx:   t.Context(),
+				savedRoots:    &saved,
+				savedDirs:     []agentTransferRoot{{configured: dir}},
+				savedRootPins: map[string]string{dir: dir},
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					bgCalls.Add(1)
+					<-release3
+					return agentTransferRoot{}, os.ErrDeadlineExceeded
+				},
+			}
+			sb.options.Reload.Supervised = true
+			sb.access.Store(&agentAccess{mode: gate.ModeAllowAll})
+			defer func() {
+				close(release3)
+				waitSavedRootChecks(t, sb)
+			}()
+			for range 48 {
+				sb.checkSavedRoots(savedRootsAll)
+				synctest.Wait()
+				time.Sleep(30 * time.Minute)
+			}
+			if got := bgCalls.Load(); got != maxRootProbesPerPath {
+				t.Fatalf("background probes after 24h permanent hang = %d, want hard cap %d", got, maxRootProbesPerPath)
+			}
+		})
+	})
+
+	t.Run("in-flight transfer waiting on wedged probe wakes immediately on background recovery", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, "wake.txt")
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			var calls atomic.Int32
+			saved := `["` + dir + `"]`
+			b := &agentBackend{
+				transferCtx:   t.Context(),
+				savedRoots:    &saved,
+				savedDirs:     []agentTransferRoot{{configured: dir, resolved: dir, verifyTarget: true}},
+				savedRootPins: map[string]string{dir: dir},
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					if calls.Add(1) == 1 {
+						<-release
+						return agentTransferRoot{}, os.ErrDeadlineExceeded
+					}
+					return validateTransferRoot(path)
+				},
+			}
+			b.options.Reload.Supervised = true
+			b.access.Store(&agentAccess{
+				mode:  gate.ModeAllowAll,
+				roots: []agentTransferRoot{{configured: dir, resolved: dir, verifyTarget: true}},
+			})
+			defer func() {
+				close(release)
+				waitSavedRootChecks(t, b)
+			}()
+			// Seed a wedged transfer probe #1.
+			if _, err := b.transferPathContext(t.Context(), file, false, false); !errors.Is(err, errTransferRootVerifyTimeout) {
+				t.Fatalf("seed call = %v, want timeout", err)
+			}
+			// Start call 2 waiting on wedged probe #1; 500ms later background
+			// recovery runs and must evict probe #1 so call 2 completes at 500ms
+			// instead of timing out at 3s.
+			time.AfterFunc(500*time.Millisecond, func() {
+				b.checkSavedRoots(savedRootsAll)
+			})
+			start := time.Now()
+			if got, err := b.transferPathContext(t.Context(), file, false, false); err != nil || got != file {
+				t.Fatalf("waiting call = %q (%v) after %v, want recovery", got, err, time.Since(start))
+			}
+			if time.Since(start) != 500*time.Millisecond {
+				t.Fatalf("waiting call took %v, want 500ms", time.Since(start))
+			}
+		})
+	})
+
+	t.Run("global orphan cap bounds total wedged probes across all roots without starving healthy roots", func(t *testing.T) {
+		hungDirs := make([]string, maxAgentTransferRoots)
+		for i := range hungDirs {
+			d, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			hungDirs[i] = d
+		}
+		healthyDir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			var totalHungProbes atomic.Int32
+			roots := make([]agentTransferRoot, 0, len(hungDirs)+1)
+			for _, d := range hungDirs {
+				roots = append(roots, agentTransferRoot{configured: d, resolved: d, verifyTarget: true})
+			}
+			roots = append(roots, agentTransferRoot{configured: healthyDir, resolved: healthyDir, verifyTarget: true})
+			b := &agentBackend{
+				transferCtx: t.Context(),
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					if path == healthyDir {
+						return validateTransferRoot(path)
+					}
+					totalHungProbes.Add(1)
+					<-release
+					return agentTransferRoot{}, os.ErrDeadlineExceeded
+				},
+			}
+			b.access.Store(&agentAccess{mode: gate.ModeAllowAll, roots: roots})
+			defer func() {
+				close(release)
+				waitSavedRootChecks(t, b)
+			}()
+			for range 12 {
+				for _, d := range hungDirs {
+					if _, err := b.transferPathContext(t.Context(), filepath.Join(d, "f"), false, false); !errors.Is(err, errTransferRootVerifyTimeout) {
+						t.Fatalf("hung root %s = %v, want timeout", d, err)
+					}
+				}
+				time.Sleep(30 * time.Minute)
+			}
+			b.rootProbeMu.Lock()
+			orphaned := b.rootProbesOrphaned
+			active := b.rootProbesActive
+			b.rootProbeMu.Unlock()
+			if orphaned != maxOrphanedRootProbes {
+				t.Fatalf("global orphaned probes = %d, want hard cap %d", orphaned, maxOrphanedRootProbes)
+			}
+			wantActive := maxOrphanedRootProbes + len(hungDirs)
+			if active != wantActive || int(totalHungProbes.Load()) != wantActive {
+				t.Fatalf("active=%d total=%d, want %d", active, totalHungProbes.Load(), wantActive)
+			}
+			// Even at the global orphan cap, a healthy directory with 0 in-flight probes succeeds immediately.
+			healthyFile := filepath.Join(healthyDir, "ok.txt")
+			start := time.Now()
+			if got, err := b.transferPathContext(t.Context(), healthyFile, false, false); err != nil || got != healthyFile || time.Since(start) != 0 {
+				t.Fatalf("healthy root at global orphan cap = %q (%v) after %v", got, err, time.Since(start))
+			}
+		})
+	})
+
+	t.Run("repeated distinct hung directory replacements cap at maxTotalRootProbes", func(t *testing.T) {
+		rootBase, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		healthyDir := filepath.Join(rootBase, "healthy")
+		if err := os.Mkdir(healthyDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			releaseFirst := make(chan struct{})
+			unlockFirst := sync.OnceFunc(func() { close(releaseFirst) })
+			releaseRest := make(chan struct{})
+			unlockRest := sync.OnceFunc(func() { close(releaseRest) })
+			var started atomic.Int32
+			saved := "[]"
+			b := &agentBackend{
+				transferCtx:   t.Context(),
+				savedRoots:    &saved,
+				savedRootPins: make(map[string]string),
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					if path == healthyDir {
+						return validateTransferRoot(path)
+					}
+					if started.Add(1) == 1 {
+						<-releaseFirst
+					} else {
+						<-releaseRest
+					}
+					return agentTransferRoot{}, os.ErrDeadlineExceeded
+				},
+			}
+			b.options.Reload.Supervised = true
+			b.access.Store(&agentAccess{mode: gate.ModeAllowAll})
+			defer func() {
+				unlockFirst()
+				unlockRest()
+				waitSavedRootChecks(t, b)
+			}()
+			for i := range maxTotalRootProbes + 20 {
+				dir := filepath.Join(rootBase, fmt.Sprintf("hung-%d", i))
+				raw, err := json.Marshal([]string{dir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.accessMu.Lock()
+				s := string(raw)
+				b.savedRoots = &s
+				b.configureSavedRootsLocked(s, false)
+				b.checkSavedRootsLocked(savedRootsAll)
+				b.accessMu.Unlock()
+				synctest.Wait()
+			}
+			b.rootProbeMu.Lock()
+			total := b.rootProbesTotal
+			b.rootProbeMu.Unlock()
+			if total != maxTotalRootProbes || int(started.Load()) != maxTotalRootProbes {
+				t.Fatalf("total=%d started=%d, want hard ceiling %d", total, started.Load(), maxTotalRootProbes)
+			}
+			// Releasing a single wedged probe opens capacity for a healthy replacement.
+			unlockFirst()
+			synctest.Wait()
+			raw, err := json.Marshal([]string{healthyDir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.accessMu.Lock()
+			s := string(raw)
+			b.savedRoots = &s
+			b.configureSavedRootsLocked(s, false)
+			b.checkSavedRootsLocked(savedRootsAll)
+			b.accessMu.Unlock()
+			synctest.Wait()
+			healthyFile := filepath.Join(healthyDir, "ok.txt")
+			if got, err := b.transferPathContext(t.Context(), healthyFile, false, false); err != nil || got != healthyFile {
+				t.Fatalf("healthy directory after freeing one slot = %q (%v)", got, err)
+			}
+		})
+	})
+}
