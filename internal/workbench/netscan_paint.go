@@ -221,8 +221,14 @@ func (state *State) declareNetScanHostRow(row ui.ListRow) {
 	pad := theme.Metrics.GapItem
 
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center).
-		Hover(ui.Look{}.Background(theme.Hover)).
-		Pressed(ui.Look{}.Background(theme.Muted))
+		Focus(ui.Look{}.Ring(1.5, state.pal.focus))
+	if row.Selected() {
+		element = element.Background(theme.Muted)
+	} else {
+		element = element.
+			Hover(ui.Look{}.Background(theme.Hover)).
+			Pressed(ui.Look{}.Background(theme.Muted))
+	}
 	element.Children(func() {
 		cells := [5]string{rec.ipText, rec.hostText, rec.macText, rec.portsText, rec.rttText}
 		for col := 0; col < 5; col++ {
@@ -239,21 +245,20 @@ func (state *State) declareNetScanHostRow(row ui.ListRow) {
 		if actionW := view.hostColumns[5].Width; actionW > 0 {
 			ui.Row().Width(actionW).Height(height).PadX(pad).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
 				if rec.sshPort > 0 {
-					ui.Button("SSH").Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanHostSSH.At(row.Index), rec.sshLabel)
+					ui.Button("SSH").Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanHostSSH.At(rec.id), rec.sshLabel)
 				}
 				if rec.rdpPort > 0 {
-					ui.Button("RDP").Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanHostRDP.At(row.Index), rec.rdpLabel)
+					ui.Button("RDP").Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanHostRDP.At(rec.id), rec.rdpLabel)
 				}
 				if rec.vncPort > 0 {
-					ui.Button("VNC").Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanHostVNC.At(row.Index), rec.vncLabel)
+					ui.Button("VNC").Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanHostVNC.At(rec.id), rec.vncLabel)
 				}
-				ui.Button(m.ScanPorts).Small().PadX(8).Outline().Shrink(0).Hit(hitNetScanHostPorts.At(row.Index), rec.scanLabel)
-				ui.Button(m.AddHost).Small().PadX(8).Outline().Shrink(0).Hit(hitNetScanHostAdd.At(row.Index), rec.addLabel)
+				ui.Button(m.ScanPorts).Small().PadX(8).Outline().Shrink(0).Hit(hitNetScanHostPorts.At(rec.id), rec.scanLabel)
+				ui.Button(m.AddHost).Small().PadX(8).Outline().Shrink(0).Hit(hitNetScanHostAdd.At(rec.id), rec.addLabel)
 			})
 		}
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
-	element.Hit(hitNetScanHostRow.At(row.Index), rec.rowLabel)
 }
 
 func (state *State) declareNetScanPortsTable(tableWidth float32) {
@@ -306,8 +311,14 @@ func (state *State) declareNetScanPortRow(row ui.ListRow) {
 	pad := theme.Metrics.GapItem
 
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center).
-		Hover(ui.Look{}.Background(theme.Hover)).
-		Pressed(ui.Look{}.Background(theme.Muted))
+		Focus(ui.Look{}.Ring(1.5, state.pal.focus))
+	if row.Selected() {
+		element = element.Background(theme.Muted)
+	} else {
+		element = element.
+			Hover(ui.Look{}.Background(theme.Hover)).
+			Pressed(ui.Look{}.Background(theme.Muted))
+	}
 	element.Children(func() {
 		cells := [4]string{rec.portText, rec.serviceText, rec.bannerText, rec.rttText}
 		for col := 0; col < 4; col++ {
@@ -324,14 +335,13 @@ func (state *State) declareNetScanPortRow(row ui.ListRow) {
 		if actionW := view.portColumns[4].Width; actionW > 0 {
 			ui.Row().Width(actionW).Height(height).PadX(pad).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
 				if rec.connectable {
-					ui.Button(m.Connect).Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanPortConnect.At(row.Index), rec.connectLabel)
+					ui.Button(m.Connect).Small().PadX(8).Primary().Shrink(0).Hit(hitNetScanPortConnect.At(rec.id), rec.connectLabel)
 				}
-				ui.Button(m.AddHost).Small().PadX(8).Outline().Shrink(0).Hit(hitNetScanPortAdd.At(row.Index), rec.addLabel)
+				ui.Button(m.AddHost).Small().PadX(8).Outline().Shrink(0).Hit(hitNetScanPortAdd.At(rec.id), rec.addLabel)
 			})
 		}
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
-	element.Hit(hitNetScanPortRow.At(row.Index), rec.rowLabel)
 }
 
 // fitNetScanColumns distributes table width while reserving room for the

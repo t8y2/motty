@@ -159,17 +159,20 @@ func TestNetScanNetworkScanAndOneClickActions(t *testing.T) {
 			t.Errorf("network results missing %q", want)
 		}
 	}
+	host0ID := state.netScan.hosts[0].id
+	host1ID := state.netScan.hosts[1].id
+	host2ID := state.netScan.hosts[2].id
 	for _, check := range []struct {
 		name string
 		id   gfx.ID
 	}{
-		{"host0-ssh", hitNetScanHostSSH.At(0)},
-		{"host0-ports", hitNetScanHostPorts.At(0)},
-		{"host0-add", hitNetScanHostAdd.At(0)},
-		{"host1-rdp", hitNetScanHostRDP.At(1)},
-		{"host1-add", hitNetScanHostAdd.At(1)},
-		{"host2-vnc", hitNetScanHostVNC.At(2)},
-		{"host2-add", hitNetScanHostAdd.At(2)},
+		{"host0-ssh", hitNetScanHostSSH.At(host0ID)},
+		{"host0-ports", hitNetScanHostPorts.At(host0ID)},
+		{"host0-add", hitNetScanHostAdd.At(host0ID)},
+		{"host1-rdp", hitNetScanHostRDP.At(host1ID)},
+		{"host1-add", hitNetScanHostAdd.At(host1ID)},
+		{"host2-vnc", hitNetScanHostVNC.At(host2ID)},
+		{"host2-add", hitNetScanHostAdd.At(host2ID)},
 	} {
 		if _, ok := hitByID(canvas, check.id); !ok {
 			t.Errorf("missing row action hit %s (%v); host2=%+v", check.name, check.id, state.netScan.hosts[2])
@@ -177,7 +180,7 @@ func TestNetScanNetworkScanAndOneClickActions(t *testing.T) {
 	}
 
 	// Add host prefills New Host dialog with discovered endpoint, protocol, and hostname.
-	state.Click(hitNetScanHostAdd.At(0))
+	state.Click(hitNetScanHostAdd.At(host0ID))
 	if state.modal != modalNewHost {
 		t.Fatalf("modal=%v, want modalNewHost", state.modal)
 	}
@@ -197,7 +200,7 @@ func TestNetScanNetworkScanAndOneClickActions(t *testing.T) {
 
 	// One-click RDP connection launches an RDP session tab.
 	beforeSessions := len(state.sessions)
-	state.Click(hitNetScanHostRDP.At(1))
+	state.Click(hitNetScanHostRDP.At(host1ID))
 	if len(state.sessions) != beforeSessions+1 {
 		t.Fatalf("RDP sessions=%d, want %d", len(state.sessions), beforeSessions+1)
 	}
@@ -208,7 +211,7 @@ func TestNetScanNetworkScanAndOneClickActions(t *testing.T) {
 
 	// One-click VNC connection launches a VNC session tab.
 	state.Click(hitNetScan)
-	state.Click(hitNetScanHostVNC.At(2))
+	state.Click(hitNetScanHostVNC.At(host2ID))
 	if len(state.sessions) != beforeSessions+2 {
 		t.Fatalf("VNC sessions=%d, want %d", len(state.sessions), beforeSessions+2)
 	}
@@ -219,7 +222,7 @@ func TestNetScanNetworkScanAndOneClickActions(t *testing.T) {
 
 	// One-click SSH connection launches an SSH session tab.
 	state.Click(hitNetScan)
-	state.Click(hitNetScanHostSSH.At(0))
+	state.Click(hitNetScanHostSSH.At(host0ID))
 	if len(state.sessions) != beforeSessions+3 {
 		t.Fatalf("SSH sessions=%d, want %d", len(state.sessions), beforeSessions+3)
 	}
@@ -230,7 +233,7 @@ func TestNetScanNetworkScanAndOneClickActions(t *testing.T) {
 
 	// Clicking "Ports" on a discovered host switches to Port Scanner prefilled with its IP.
 	state.Click(hitNetScan)
-	state.Click(hitNetScanHostPorts.At(0))
+	state.Click(hitNetScanHostPorts.At(host0ID))
 	if state.netScan.mode != netScanModePorts {
 		t.Fatalf("mode=%d, want netScanModePorts", state.netScan.mode)
 	}
@@ -300,26 +303,28 @@ func TestNetScanPortScanPresetsAndConnect(t *testing.T) {
 			t.Errorf("port results missing %q", want)
 		}
 	}
+	port0ID := state.netScan.ports[0].id
+	port1ID := state.netScan.ports[1].id
 	// Port 80 (HTTP) offers Add Host only; port 2222 (SSH banner) offers Connect + Add Host.
-	if _, ok := hitByID(canvas, hitNetScanPortConnect.At(0)); ok {
+	if _, ok := hitByID(canvas, hitNetScanPortConnect.At(port0ID)); ok {
 		t.Fatal("port 80 should not offer direct terminal/desktop Connect")
 	}
-	if _, ok := hitByID(canvas, hitNetScanPortAdd.At(0)); !ok {
+	if _, ok := hitByID(canvas, hitNetScanPortAdd.At(port0ID)); !ok {
 		t.Fatal("port 80 missing Add Host action")
 	}
-	if _, ok := hitByID(canvas, hitNetScanPortConnect.At(1)); !ok {
+	if _, ok := hitByID(canvas, hitNetScanPortConnect.At(port1ID)); !ok {
 		t.Fatal("port 2222 missing Connect action")
 	}
 
 	// Add Host on port 80 prefills Web host URL.
-	state.Click(hitNetScanPortAdd.At(0))
+	state.Click(hitNetScanPortAdd.At(port0ID))
 	if state.modal != modalNewHost || state.editor.protocol != protocolWeb || state.editor.address.String() != "http://10.20.30.40:80" {
 		t.Fatalf("port 80 add host: modal=%v proto=%v addr=%q", state.modal, state.editor.protocol, state.editor.address.String())
 	}
 	state.Click(hitDialogCancel)
 
 	// Add Host on port 2222 prefills SSH on port 2222.
-	state.Click(hitNetScanPortAdd.At(1))
+	state.Click(hitNetScanPortAdd.At(port1ID))
 	if state.modal != modalNewHost || state.editor.protocol != protocolSSH || state.editor.address.String() != "10.20.30.40" || state.editor.port.String() != "2222" {
 		t.Fatalf("port 2222 add host: modal=%v proto=%v addr=%q port=%q", state.modal, state.editor.protocol, state.editor.address.String(), state.editor.port.String())
 	}
@@ -409,5 +414,301 @@ func TestNetScanWorkspacePersistenceAndPalette(t *testing.T) {
 	}
 	if hidden := hiddenNavPages([]string{"netscan"}); !hidden.has(navPageNetScan) {
 		t.Fatal("hiddenNavPages did not record navPageNetScan")
+	}
+}
+
+func TestNetScanHostInsertionDuringClickAndFocus(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.Click(hitNetScan)
+
+	// Seed a single discovered host at row 0.
+	hostB := netscan.HostResult{
+		IP:       netip.MustParseAddr("192.168.50.20"),
+		Hostname: "beta.lan",
+		OpenPorts: []netscan.PortResult{
+			{Port: 22, Service: "SSH", Protocol: netscan.ProtocolSSH},
+		},
+	}
+	state.upsertNetScanHost(hostB)
+	state.refreshNetScanTexts()
+	idB := state.netScan.hosts[0].id
+	if idB <= 0 {
+		t.Fatalf("expected positive stable host ID, got %d", idB)
+	}
+
+	// Updating the same host in place (e.g. ARP MAC enrichment) preserves its ID.
+	hostB.MAC = "AA:BB:CC:00:00:20"
+	state.upsertNetScanHost(hostB)
+	if state.netScan.hosts[0].id != idB {
+		t.Fatalf("in-place upsert changed host ID from %d to %d", idB, state.netScan.hosts[0].id)
+	}
+
+	view := openWorkbenchHeadless(t, state)
+
+	// Focus and select beta.lan's row, then insert an earlier IP before it.
+	rowHitB, err := view.Locate(state.netScan.hosts[0].rowLabel)
+	if err != nil {
+		t.Fatalf("locate beta row: %v", err)
+	}
+	if err := view.Click(rowHitB.Bounds.X+20, rowHitB.Bounds.Y+rowHitB.Bounds.Height/2); err != nil {
+		t.Fatalf("click beta row: %v", err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	focusedBefore := view.Snapshot().Focused
+	if focusedBefore != rowHitB.ID {
+		t.Fatalf("focused=%v, want beta row %v", focusedBefore, rowHitB.ID)
+	}
+	if state.netScan.hostList.Selected() != 0 || state.netScan.hostList.Key(0) != idB {
+		t.Fatalf("selected=%d key=%d, want 0 / %d", state.netScan.hostList.Selected(), state.netScan.hostList.Key(0), idB)
+	}
+
+	// Inserting an earlier IP keeps focus and selection on beta.lan's stable row ID.
+	hostA := netscan.HostResult{
+		IP:       netip.MustParseAddr("192.168.50.10"),
+		Hostname: "alpha.lan",
+		OpenPorts: []netscan.PortResult{
+			{Port: 22, Service: "SSH", Protocol: netscan.ProtocolSSH},
+		},
+	}
+	state.upsertNetScanHost(hostA)
+	state.refreshNetScanTexts()
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	idA := state.netScan.hosts[0].id
+	if idA == idB || state.netScan.hosts[1].id != idB {
+		t.Fatalf("after insert: hosts[0].id=%d hosts[1].id=%d (want idB=%d at index 1)", idA, state.netScan.hosts[1].id, idB)
+	}
+	if state.netScan.hostList.Selected() != 1 || state.netScan.hostList.Key(1) != idB {
+		t.Fatalf("selection did not follow beta.lan: selected=%d key=%d", state.netScan.hostList.Selected(), state.netScan.hostList.Key(1))
+	}
+	rowHitBAfter, err := view.Locate(state.netScan.hosts[1].rowLabel)
+	if err != nil {
+		t.Fatalf("locate shifted beta row: %v", err)
+	}
+	if rowHitBAfter.ID != focusedBefore || view.Snapshot().Focused != focusedBefore {
+		t.Fatalf("beta row focus did not survive reorder: before=%v rowAfter=%v focusedAfter=%v", focusedBefore, rowHitBAfter.ID, view.Snapshot().Focused)
+	}
+
+	// Pointer-down on beta.lan's SSH button, then insert an earlier IP ahead of it
+	// before releasing at the original coordinates (now occupied by alpha.lan).
+	sshHitB := sessionHit(t, view, hitNetScanHostSSH.At(idB))
+	origX := sshHitB.Bounds.X + sshHitB.Bounds.Width/2
+	origY := sshHitB.Bounds.Y + sshHitB.Bounds.Height/2
+	if err := view.Press(origX, origY); err != nil {
+		t.Fatalf("press beta SSH: %v", err)
+	}
+	state.upsertNetScanHost(netscan.HostResult{
+		IP:       netip.MustParseAddr("192.168.50.8"),
+		Hostname: "early.lan",
+		OpenPorts: []netscan.PortResult{
+			{Port: 22, Service: "SSH", Protocol: netscan.ProtocolSSH},
+		},
+	})
+	state.refreshNetScanTexts()
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeSessions := len(state.sessions)
+	if err := view.Release(origX, origY); err != nil {
+		t.Fatalf("release at original coords: %v", err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.sessions) != beforeSessions {
+		t.Fatalf("release after reorder opened wrong session: sessions=%d (last=%+v)", len(state.sessions), state.sessions[len(state.sessions)-1].host)
+	}
+
+	// Pointer-down on beta.lan's Add Host button, insert an even lower IP before
+	// release at the old coordinates -> ignored; releasing on beta.lan's shifted
+	// Add Host button opens the dialog for beta.lan (never the inserted host).
+	addHitB := sessionHit(t, view, hitNetScanHostAdd.At(idB))
+	addOrigX := addHitB.Bounds.X + addHitB.Bounds.Width/2
+	addOrigY := addHitB.Bounds.Y + addHitB.Bounds.Height/2
+	if err := view.Press(addOrigX, addOrigY); err != nil {
+		t.Fatalf("press beta Add Host: %v", err)
+	}
+	state.upsertNetScanHost(netscan.HostResult{
+		IP:       netip.MustParseAddr("192.168.50.5"),
+		Hostname: "zero.lan",
+		OpenPorts: []netscan.PortResult{
+			{Port: 22, Service: "SSH", Protocol: netscan.ProtocolSSH},
+		},
+	})
+	state.refreshNetScanTexts()
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(addOrigX, addOrigY); err != nil {
+		t.Fatalf("release Add Host at old coords: %v", err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if state.modal != modalNone {
+		t.Fatalf("release on shifted Add Host unexpectedly opened modal for %q", state.editor.address.String())
+	}
+
+	// Clicking beta.lan's stable Add Host ID after reorders still targets beta.lan.
+	shiftedAddHitB := sessionHit(t, view, hitNetScanHostAdd.At(idB))
+	clickRectCenter(t, view, shiftedAddHitB.Bounds)
+	if state.modal != modalNewHost || state.editor.address.String() != "192.168.50.20" {
+		t.Fatalf("stable Add Host targeted wrong host: modal=%v addr=%q", state.modal, state.editor.address.String())
+	}
+	state.Click(hitDialogCancel)
+
+	// Stale host actions (wrong mode or after Clear / fresh scan) are ignored.
+	state.setNetScanMode(netScanModePorts)
+	state.Click(hitNetScanHostSSH.At(idB))
+	state.Click(hitNetScanHostAdd.At(idB))
+	if len(state.sessions) != beforeSessions || state.modal != modalNone {
+		t.Fatalf("host actions were not ignored in Ports mode: sessions=%d modal=%v", len(state.sessions), state.modal)
+	}
+
+	state.setNetScanMode(netScanModeNetwork)
+	state.Click(hitNetScanClear)
+	state.upsertNetScanHost(hostB) // gets a new ID > idB
+	state.Click(hitNetScanHostSSH.At(idB))
+	state.Click(hitNetScanHostAdd.At(idB))
+	if len(state.sessions) != beforeSessions || state.modal != modalNone {
+		t.Fatalf("stale host action after clear was not ignored: sessions=%d modal=%v", len(state.sessions), state.modal)
+	}
+}
+
+func TestNetScanPortInsertionDuringClickAndFocus(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.Click(hitNetScan)
+	state.setNetScanMode(netScanModePorts)
+	state.netScan.portTarget = "10.20.30.40"
+	state.netScan.portResolvedIP = "10.20.30.40"
+
+	// Seed port 3389 (RDP) at row 0.
+	portRDP := netscan.PortResult{Port: 3389, Service: "RDP", Protocol: netscan.ProtocolRDP}
+	state.upsertNetScanPort(portRDP)
+	state.refreshNetScanTexts()
+	idRDP := state.netScan.ports[0].id
+	if idRDP <= 0 {
+		t.Fatalf("expected positive stable port ID, got %d", idRDP)
+	}
+
+	view := openWorkbenchHeadless(t, state)
+
+	// Focus and select port 3389's row.
+	rowHitRDP, err := view.Locate(state.netScan.ports[0].rowLabel)
+	if err != nil {
+		t.Fatalf("locate RDP row: %v", err)
+	}
+	if err := view.Click(rowHitRDP.Bounds.X+20, rowHitRDP.Bounds.Y+rowHitRDP.Bounds.Height/2); err != nil {
+		t.Fatalf("click RDP row: %v", err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	focusedBefore := view.Snapshot().Focused
+	if focusedBefore != rowHitRDP.ID {
+		t.Fatalf("focused=%v, want RDP row %v", focusedBefore, rowHitRDP.ID)
+	}
+	if state.netScan.portList.Selected() != 0 || state.netScan.portList.Key(0) != idRDP {
+		t.Fatalf("selected=%d key=%d, want 0 / %d", state.netScan.portList.Selected(), state.netScan.portList.Key(0), idRDP)
+	}
+
+	// Inserting a lower port keeps focus and selection on port 3389's stable row ID.
+	state.upsertNetScanPort(netscan.PortResult{Port: 22, Service: "SSH", Protocol: netscan.ProtocolSSH})
+	state.refreshNetScanTexts()
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	idSSH := state.netScan.ports[0].id
+	if idSSH == idRDP || state.netScan.ports[1].id != idRDP {
+		t.Fatalf("after insert: ports[0].id=%d ports[1].id=%d (want idRDP=%d at index 1)", idSSH, state.netScan.ports[1].id, idRDP)
+	}
+	if state.netScan.portList.Selected() != 1 || state.netScan.portList.Key(1) != idRDP {
+		t.Fatalf("selection did not follow port 3389: selected=%d key=%d", state.netScan.portList.Selected(), state.netScan.portList.Key(1))
+	}
+	rowHitRDPAfter, err := view.Locate(state.netScan.ports[1].rowLabel)
+	if err != nil {
+		t.Fatalf("locate shifted RDP row: %v", err)
+	}
+	if rowHitRDPAfter.ID != focusedBefore || view.Snapshot().Focused != focusedBefore {
+		t.Fatalf("port 3389 row focus did not survive reorder: before=%v rowAfter=%v focusedAfter=%v", focusedBefore, rowHitRDPAfter.ID, view.Snapshot().Focused)
+	}
+
+	// Pointer-down on port 3389's Connect button, then insert a lower port ahead of it
+	// before releasing at the original coordinates (now occupied by port 22).
+	connectHitRDP := sessionHit(t, view, hitNetScanPortConnect.At(idRDP))
+	origX := connectHitRDP.Bounds.X + connectHitRDP.Bounds.Width/2
+	origY := connectHitRDP.Bounds.Y + connectHitRDP.Bounds.Height/2
+	if err := view.Press(origX, origY); err != nil {
+		t.Fatalf("press RDP Connect: %v", err)
+	}
+	state.upsertNetScanPort(netscan.PortResult{Port: 23, Service: "Telnet", Protocol: netscan.ProtocolTelnet})
+	state.refreshNetScanTexts()
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeSessions := len(state.sessions)
+	if err := view.Release(origX, origY); err != nil {
+		t.Fatalf("release Connect at original coords: %v", err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.sessions) != beforeSessions {
+		t.Fatalf("release after reorder connected wrong port: sessions=%d (last=%+v)", len(state.sessions), state.sessions[len(state.sessions)-1].host)
+	}
+
+	// Pointer-down on port 3389's Add Host button, insert port 21 (FTP) before
+	// release at the old coordinates -> ignored; clicking port 3389's shifted
+	// Add Host button opens New Host for RDP port 3389.
+	addHitRDP := sessionHit(t, view, hitNetScanPortAdd.At(idRDP))
+	addOrigX := addHitRDP.Bounds.X + addHitRDP.Bounds.Width/2
+	addOrigY := addHitRDP.Bounds.Y + addHitRDP.Bounds.Height/2
+	if err := view.Press(addOrigX, addOrigY); err != nil {
+		t.Fatalf("press RDP Add Host: %v", err)
+	}
+	state.upsertNetScanPort(netscan.PortResult{Port: 21, Service: "FTP", Protocol: netscan.ProtocolFTP})
+	state.refreshNetScanTexts()
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(addOrigX, addOrigY); err != nil {
+		t.Fatalf("release Add Host at old coords: %v", err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if state.modal != modalNone {
+		t.Fatalf("release on shifted Add Host unexpectedly opened modal for port %q", state.editor.port.String())
+	}
+
+	shiftedAddHitRDP := sessionHit(t, view, hitNetScanPortAdd.At(idRDP))
+	clickRectCenter(t, view, shiftedAddHitRDP.Bounds)
+	if state.modal != modalNewHost || state.editor.protocol != protocolRDP || state.editor.port.String() != "3389" {
+		t.Fatalf("stable Add Host targeted wrong port: modal=%v proto=%v port=%q", state.modal, state.editor.protocol, state.editor.port.String())
+	}
+	state.Click(hitDialogCancel)
+
+	// Stale port actions (wrong mode or after Clear / fresh scan) are ignored.
+	state.setNetScanMode(netScanModeNetwork)
+	state.Click(hitNetScanPortConnect.At(idRDP))
+	state.Click(hitNetScanPortAdd.At(idRDP))
+	if len(state.sessions) != beforeSessions || state.modal != modalNone {
+		t.Fatalf("port actions were not ignored in Network mode: sessions=%d modal=%v", len(state.sessions), state.modal)
+	}
+
+	state.setNetScanMode(netScanModePorts)
+	state.Click(hitNetScanClear)
+	state.upsertNetScanPort(portRDP) // gets a new ID > idRDP
+	state.Click(hitNetScanPortConnect.At(idRDP))
+	state.Click(hitNetScanPortAdd.At(idRDP))
+	if len(state.sessions) != beforeSessions || state.modal != modalNone {
+		t.Fatalf("stale port action after clear was not ignored: sessions=%d modal=%v", len(state.sessions), state.modal)
 	}
 }

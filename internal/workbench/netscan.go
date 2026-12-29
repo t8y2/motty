@@ -34,14 +34,12 @@ var (
 	hitNetScanPresetRemote = tree.ID(netScanHits, "preset-remote")
 	hitNetScanPresetTop    = tree.ID(netScanHits, "preset-top")
 
-	hitNetScanHostRow   = tree.Sub(netScanHits, tree.Name("host-row"))
 	hitNetScanHostSSH   = tree.Sub(netScanHits, tree.Name("host-ssh"))
 	hitNetScanHostRDP   = tree.Sub(netScanHits, tree.Name("host-rdp"))
 	hitNetScanHostVNC   = tree.Sub(netScanHits, tree.Name("host-vnc"))
 	hitNetScanHostPorts = tree.Sub(netScanHits, tree.Name("host-ports"))
 	hitNetScanHostAdd   = tree.Sub(netScanHits, tree.Name("host-add"))
 
-	hitNetScanPortRow     = tree.Sub(netScanHits, tree.Name("port-row"))
 	hitNetScanPortConnect = tree.Sub(netScanHits, tree.Name("port-connect"))
 	hitNetScanPortAdd     = tree.Sub(netScanHits, tree.Name("port-add"))
 )
@@ -60,6 +58,7 @@ const (
 var netScanModeIndices = [...]int{netScanModeNetwork, netScanModePorts}
 
 type netScanHostRow struct {
+	id        int
 	result    netscan.HostResult
 	ipText    string
 	hostText  string
@@ -80,6 +79,7 @@ type netScanHostRow struct {
 }
 
 type netScanPortRow struct {
+	id           int
 	result       netscan.PortResult
 	portText     string
 	serviceText  string
@@ -137,18 +137,19 @@ type netScanView struct {
 	portsScanned   bool
 
 	// Active scan lifecycle (at most one active scan per window).
-	running    bool
-	runMode    int
-	generation uint64
-	cancel     context.CancelFunc
-	done       int
-	total      int
-	statusText string
-	errorText  string
-	countText  string
-	resolvedTx string
-	statusLang i18n.Language
-	inbox      netScanInbox
+	nextResultID int
+	running      bool
+	runMode      int
+	generation   uint64
+	cancel       context.CancelFunc
+	done         int
+	total        int
+	statusText   string
+	errorText    string
+	countText    string
+	resolvedTx   string
+	statusLang   i18n.Language
+	inbox        netScanInbox
 
 	// Optional hooks used by tests to override dialing/ARP/DNS locally.
 	networkOpts *netscan.NetworkScanOptions
@@ -158,7 +159,12 @@ type netScanView struct {
 func (state *State) initNetScan() {
 	view := &state.netScan
 	view.hostRowDecl = state.declareNetScanHostRow
-	view.hostList.Key = func(row int) int { return row }
+	view.hostList.Key = func(row int) int {
+		if row >= 0 && row < len(view.hosts) {
+			return view.hosts[row].id
+		}
+		return 0
+	}
 	view.hostList.Label = func(row int) string {
 		if row >= 0 && row < len(view.hosts) {
 			return view.hosts[row].rowLabel
@@ -166,7 +172,12 @@ func (state *State) initNetScan() {
 		return ""
 	}
 	view.portRowDecl = state.declareNetScanPortRow
-	view.portList.Key = func(row int) int { return row }
+	view.portList.Key = func(row int) int {
+		if row >= 0 && row < len(view.ports) {
+			return view.ports[row].id
+		}
+		return 0
+	}
 	view.portList.Label = func(row int) string {
 		if row >= 0 && row < len(view.ports) {
 			return view.ports[row].rowLabel
@@ -177,6 +188,11 @@ func (state *State) initNetScan() {
 		view.portRange.Insert(netscan.PresetCommonPorts)
 	}
 	state.refreshNetScanTexts()
+}
+
+func (state *State) allocateNetScanID() int {
+	state.netScan.nextResultID++
+	return state.netScan.nextResultID
 }
 
 func (state *State) openNetScan() {
@@ -539,28 +555,41 @@ func (state *State) pumpNetScan() {
 
 func (state *State) upsertNetScanHost(res netscan.HostResult) {
 	view := &state.netScan
-	row := state.buildNetScanHostRow(res)
 	for i := range view.hosts {
 		if view.hosts[i].result.IP == res.IP {
-			view.hosts[i] = row
+			view.hosts[i] = state.buildNetScanHostRow(view.hosts[i].id, res)
 			return
 		}
 	}
+	var selectedID int
+	if sel := view.hostList.Selected(); sel >= 0 && sel < len(view.hosts) {
+		selectedID = view.hosts[sel].id
+	}
+	row := state.buildNetScanHostRow(state.allocateNetScanID(), res)
 	view.hosts = append(view.hosts, row)
 	slices.SortFunc(view.hosts, func(a, b netScanHostRow) int {
 		return a.result.IP.Compare(b.result.IP)
 	})
+	if selectedID > 0 {
+		if idx, ok := state.netScanHostIndexByID(selectedID); ok {
+			view.hostList.Select(idx)
+		}
+	}
 }
 
 func (state *State) upsertNetScanPort(res netscan.PortResult) {
 	view := &state.netScan
-	row := state.buildNetScanPortRow(res)
 	for i := range view.ports {
 		if view.ports[i].result.Port == res.Port {
-			view.ports[i] = row
+			view.ports[i] = state.buildNetScanPortRow(view.ports[i].id, res)
 			return
 		}
 	}
+	var selectedID int
+	if sel := view.portList.Selected(); sel >= 0 && sel < len(view.ports) {
+		selectedID = view.ports[sel].id
+	}
+	row := state.buildNetScanPortRow(state.allocateNetScanID(), res)
 	view.ports = append(view.ports, row)
 	slices.SortFunc(view.ports, func(a, b netScanPortRow) int {
 		if a.result.Port < b.result.Port {
@@ -571,9 +600,14 @@ func (state *State) upsertNetScanPort(res netscan.PortResult) {
 		}
 		return 0
 	})
+	if selectedID > 0 {
+		if idx, ok := state.netScanPortIndexByID(selectedID); ok {
+			view.portList.Select(idx)
+		}
+	}
 }
 
-func (state *State) buildNetScanHostRow(res netscan.HostResult) netScanHostRow {
+func (state *State) buildNetScanHostRow(id int, res netscan.HostResult) netScanHostRow {
 	m := state.messages.NetScan
 	ipText := res.IP.String()
 	hostText := res.Hostname
@@ -640,6 +674,7 @@ func (state *State) buildNetScanHostRow(res netscan.HostResult) netScanHostRow {
 	}
 
 	return netScanHostRow{
+		id:        id,
 		result:    res,
 		ipText:    ipText,
 		hostText:  hostText,
@@ -660,7 +695,7 @@ func (state *State) buildNetScanHostRow(res netscan.HostResult) netScanHostRow {
 	}
 }
 
-func (state *State) buildNetScanPortRow(res netscan.PortResult) netScanPortRow {
+func (state *State) buildNetScanPortRow(id int, res netscan.PortResult) netScanPortRow {
 	m := state.messages.NetScan
 	portText := strconv.Itoa(int(res.Port))
 	serviceText := res.Service
@@ -686,6 +721,7 @@ func (state *State) buildNetScanPortRow(res netscan.PortResult) netScanPortRow {
 		connectLabel = fmt.Sprintf(m.ConnectProtocolFmt, res.Protocol.Name(), endpoint)
 	}
 	return netScanPortRow{
+		id:           id,
 		result:       res,
 		portText:     portText,
 		serviceText:  serviceText,
@@ -716,10 +752,10 @@ func (state *State) refreshNetScanTexts() {
 	view.statusLang = state.language
 	if langChanged {
 		for i := range view.hosts {
-			view.hosts[i] = state.buildNetScanHostRow(view.hosts[i].result)
+			view.hosts[i] = state.buildNetScanHostRow(view.hosts[i].id, view.hosts[i].result)
 		}
 		for i := range view.ports {
-			view.ports[i] = state.buildNetScanPortRow(view.ports[i].result)
+			view.ports[i] = state.buildNetScanPortRow(view.ports[i].id, view.ports[i].result)
 		}
 		if !view.running && view.errorText == "" {
 			view.statusText = ""
@@ -771,39 +807,53 @@ func (state *State) clickNetScan(id gfx.ID) bool {
 
 	switch id.Scope() {
 	case hitNetScanHostSSH:
-		if row, ok := state.netScanHostAt(item(id)); ok && row.sshPort > 0 {
-			state.connectNetScan(netscan.ProtocolSSH, row.ipText, row.sshPort, row.result.Hostname)
-			return true
+		if view.mode == netScanModeNetwork {
+			if row, ok := state.netScanHostByID(item(id)); ok && row.sshPort > 0 {
+				state.connectNetScan(netscan.ProtocolSSH, row.ipText, row.sshPort, row.result.Hostname)
+				return true
+			}
 		}
 	case hitNetScanHostRDP:
-		if row, ok := state.netScanHostAt(item(id)); ok && row.rdpPort > 0 {
-			state.connectNetScan(netscan.ProtocolRDP, row.ipText, row.rdpPort, row.result.Hostname)
-			return true
+		if view.mode == netScanModeNetwork {
+			if row, ok := state.netScanHostByID(item(id)); ok && row.rdpPort > 0 {
+				state.connectNetScan(netscan.ProtocolRDP, row.ipText, row.rdpPort, row.result.Hostname)
+				return true
+			}
 		}
 	case hitNetScanHostVNC:
-		if row, ok := state.netScanHostAt(item(id)); ok && row.vncPort > 0 {
-			state.connectNetScan(netscan.ProtocolVNC, row.ipText, row.vncPort, row.result.Hostname)
-			return true
+		if view.mode == netScanModeNetwork {
+			if row, ok := state.netScanHostByID(item(id)); ok && row.vncPort > 0 {
+				state.connectNetScan(netscan.ProtocolVNC, row.ipText, row.vncPort, row.result.Hostname)
+				return true
+			}
 		}
 	case hitNetScanHostPorts:
-		if row, ok := state.netScanHostAt(item(id)); ok {
-			state.openPortScanForHost(row.ipText)
-			return true
+		if view.mode == netScanModeNetwork {
+			if row, ok := state.netScanHostByID(item(id)); ok {
+				state.openPortScanForHost(row.ipText)
+				return true
+			}
 		}
 	case hitNetScanHostAdd:
-		if row, ok := state.netScanHostAt(item(id)); ok {
-			state.addNetScanHost(row.addProto, row.ipText, row.addPort, row.result.Hostname)
-			return true
+		if view.mode == netScanModeNetwork {
+			if row, ok := state.netScanHostByID(item(id)); ok {
+				state.addNetScanHost(row.addProto, row.ipText, row.addPort, row.result.Hostname)
+				return true
+			}
 		}
 	case hitNetScanPortConnect:
-		if row, ok := state.netScanPortAt(item(id)); ok && row.connectable {
-			state.connectNetScan(row.result.Protocol, state.netScanPortEndpointIP(), row.result.Port, "")
-			return true
+		if view.mode == netScanModePorts {
+			if row, ok := state.netScanPortByID(item(id)); ok && row.connectable {
+				state.connectNetScan(row.result.Protocol, state.netScanPortEndpointIP(), row.result.Port, "")
+				return true
+			}
 		}
 	case hitNetScanPortAdd:
-		if row, ok := state.netScanPortAt(item(id)); ok {
-			state.addNetScanHost(row.result.Protocol, state.netScanPortEndpointIP(), row.result.Port, "")
-			return true
+		if view.mode == netScanModePorts {
+			if row, ok := state.netScanPortByID(item(id)); ok {
+				state.addNetScanHost(row.result.Protocol, state.netScanPortEndpointIP(), row.result.Port, "")
+				return true
+			}
 		}
 	}
 	return false
@@ -835,18 +885,42 @@ func (state *State) openPortScanForHost(ip string) {
 	state.refreshNetScanTexts()
 }
 
-func (state *State) netScanHostAt(index int) (netScanHostRow, bool) {
-	if index < 0 || index >= len(state.netScan.hosts) {
-		return netScanHostRow{}, false
+func (state *State) netScanHostIndexByID(id int) (int, bool) {
+	if id <= 0 {
+		return -1, false
 	}
-	return state.netScan.hosts[index], true
+	for i := range state.netScan.hosts {
+		if state.netScan.hosts[i].id == id {
+			return i, true
+		}
+	}
+	return -1, false
 }
 
-func (state *State) netScanPortAt(index int) (netScanPortRow, bool) {
-	if index < 0 || index >= len(state.netScan.ports) {
-		return netScanPortRow{}, false
+func (state *State) netScanHostByID(id int) (netScanHostRow, bool) {
+	if idx, ok := state.netScanHostIndexByID(id); ok {
+		return state.netScan.hosts[idx], true
 	}
-	return state.netScan.ports[index], true
+	return netScanHostRow{}, false
+}
+
+func (state *State) netScanPortIndexByID(id int) (int, bool) {
+	if id <= 0 {
+		return -1, false
+	}
+	for i := range state.netScan.ports {
+		if state.netScan.ports[i].id == id {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (state *State) netScanPortByID(id int) (netScanPortRow, bool) {
+	if idx, ok := state.netScanPortIndexByID(id); ok {
+		return state.netScan.ports[idx], true
+	}
+	return netScanPortRow{}, false
 }
 
 func (state *State) connectNetScan(protocol netscan.Protocol, ip string, port uint16, hostname string) {
