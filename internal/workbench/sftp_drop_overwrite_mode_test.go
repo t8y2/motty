@@ -36,6 +36,7 @@ func TestDroppedFileOverwritingRemoteKeepsItsPermissions(t *testing.T) {
 		t.Fatal("the drop on the remote panel was not accepted")
 	}
 	waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+	paintedTexts(state)
 	state.Click(hitTransferConflictReplace)
 	waitSFTP(t, state, session, func(v *sftpView) bool {
 		return len(state.transfers.entries) == 1 && state.transfers.entries[0].snapshot.State == sftpclient.TransferCompleted

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -530,6 +531,147 @@ func (remote *lateDownloadConflictRemote) Lstat(remotePath string) (os.FileInfo,
 		_ = os.WriteFile(remote.localPath, remote.payload, 0o600)
 	}
 	return remote.workbenchSFTPRemote.Lstat(remotePath)
+}
+
+// Hold the source worker until after the destination's preflight check. Each
+// source has its own ID space, so two pastes can have the same task ID.
+func queueLatePaste(t *testing.T, dst *State, local, source *sftpView, server *workbenchSFTPRemote, dir string, wait <-chan struct{}) string {
+	t.Helper()
+	target := filepath.Join(dir, "notes.txt")
+	remote := &lateDownloadConflictRemote{workbenchSFTPRemote: server, localPath: target, payload: []byte("original")}
+	source.worker.Close()
+	source.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) {
+		if wait != nil {
+			<-wait
+		}
+		return remote, nil
+	}, nil)
+	clip := sftpClipboard{view: source, sourceDir: "/home/test", entries: []sftpclient.Entry{{Name: "notes.txt"}}}
+	if !dst.pasteRemoteClipboardToLocal(local, clip, dir) {
+		t.Fatal("paste rejected")
+	}
+	return target
+}
+
+func TestDetachedSFTPMainConflictOutOfOrder(t *testing.T) {
+	withDetachedTransfers(t, func(f detachedTransferFixture) {
+		s := f.state
+		a := f.w.openRemoteTabFromSession(0, f.session, false)
+		waitSFTPWorkspace(t, s, func() bool { return a.ready() && !a.view.busy })
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		first := queueLatePaste(t, s, f.session.files, a.view, f.server, t.TempDir(), release)
+		second := queueLatePaste(t, s, f.session.files, f.remote.view, f.server, t.TempDir(), nil)
+		waitSFTPWorkspace(t, s, func() bool { return s.transferConflictView() == f.remote.view })
+		if canvas, _ := paintedTexts(s); !hasHit(canvas, hitTransferConflictReplace) {
+			t.Fatal("missing Replace button for B")
+		}
+		unblock()
+		waitSFTPWorkspace(t, s, func() bool { return s.transferConflictShowing(a.view) })
+		s.Click(hitTransferConflictReplace)
+		waitSFTPWorkspace(t, s, func() bool { return s.transfers.active == 0 })
+		check := func() {
+			t.Helper()
+			one, errA := os.ReadFile(first)
+			two, errB := os.ReadFile(second)
+			if errA != nil || errB != nil || string(one) != "original" || string(two) != "hello world" || !s.transferConflictShowing(a.view) {
+				t.Fatalf("Replace for B changed the wrong file: A=%q (%v), B=%q (%v)", one, errA, two, errB)
+			}
+		}
+		check()
+		// Neither a repeated click nor a key aimed at B may answer unpainted A.
+		s.Click(hitTransferConflictReplace)
+		s.transferCenterKey(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitTransferConflictReplace})
+		s.transferCenterKey(gfx.KeyEvent{Key: gfx.KeyEscape})
+		check()
+		paintedTexts(s)
+		// A second failure can reuse the owner, worker and ID. The first
+		// attempt's button still must not authorize a retry of the second.
+		old := s.transfers.presentedConflict
+		if old.owner != a.view || !old.worker.Retry(old.id, sftpclient.ExistingFail) {
+			t.Fatal("could not retry A without overwriting")
+		}
+		waitSFTPWorkspace(t, s, func() bool {
+			return s.transferConflictShowing(a.view) && a.view.conflictPrompt.targets[0].attempt != old.attempt
+		})
+		s.transferCenterKey(gfx.KeyEvent{Key: gfx.KeySpace, Target: hitTransferConflictReplace})
+		s.Click(hitTransferConflictReplace)
+		check()
+		paintedTexts(s)
+		s.transferCenterKey(gfx.KeyEvent{Key: gfx.KeyEscape})
+		if s.transferConflictShowing(a.view) {
+			t.Fatal("Escape did not dismiss A after it was presented")
+		}
+	})
+}
+
+func TestDetachedSFTPGroupedClipboardDestination(t *testing.T) {
+	withRemoteWindowApplication(t, func(a *app.Application, _ *remoteWindowHost) {
+		src, _, wa, _, remote, server, _ := openSFTPWorkspaceFixture(t)
+		dst, _, wb, local, _, _, dir := openSFTPWorkspaceFixture(t)
+		group := NewGroup()
+		for _, s := range []*State{src, dst} {
+			s.options.Group = group
+			group.join(s)
+			useTestApplication(s, a)
+			if !s.detachSFTPWorkspaceAt(nil) {
+				t.Fatal("could not detach workspace")
+			}
+		}
+		win := (detachedTransferFixture{w: wb}).window(t, 1160, 740, 1)
+		defer win.Close()
+		wa.transfers.filter, wb.transfers.filter = transferFilterPending, transferFilterPending
+		wa.transfers.details.pinned = 99
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		target := queueLatePaste(t, dst, local.view, remote.view, server, dir, release)
+		if src.transfers.open || dst.transfers.open || wa.transfers.open || !wb.transfers.open || !wb.transfers.compact {
+			t.Fatal("only the receiving detached window should open its progress card")
+		}
+		if wb.transfers.scopeActive != 1 || src.transfers.active != 0 || len(wb.transfers.compactRows) != 1 {
+			t.Fatal("the download must be visible in B and counted exactly once")
+		}
+		unblock()
+		waitSFTPWorkspace(t, src, func() bool { return wb.windowTransferConflict() == remote.view })
+		if wa.windowTransferConflict() != nil || src.transferConflictView() != nil || dst.transferConflictView() != nil {
+			t.Fatal("another window can present the destination's conflict")
+		}
+		if err := win.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if wb.transfers.scopePending != 1 || wa.transfers.scopePending != 0 || wb.presentedConflict.worker != remote.view.worker {
+			t.Fatal("the receiving pane must show the pending download and target the source worker")
+		}
+		if wa.transfers.details.pinned != 99 {
+			t.Fatal("B's conflict dismissed A's details")
+		}
+		// The very same worker can have an unrelated conflict in A.
+		upload := filepath.Join(t.TempDir(), "notes.txt")
+		if err := os.WriteFile(upload, []byte("unrelated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if src.queueSFTPUploadTo(remote.view, upload, false, "/home/test") == 0 {
+			t.Fatal("source upload failed")
+		}
+		waitSFTPWorkspace(t, src, func() bool { return wa.windowTransferConflict() == remote.view })
+		wa.transfers.details.pinned = 99
+		clickPaintedHit(t, win.Driver(), hitTransferConflictReplace)
+		waitSFTPWorkspace(t, src, func() bool { return dst.transfers.completed == 1 })
+		if got, err := os.ReadFile(target); err != nil || string(got) != "hello world" {
+			t.Fatalf("destination after Replace = %q (%v)", got, err)
+		}
+		if wa.windowTransferConflict() != remote.view || wa.transfers.details.pinned != 99 ||
+			wa.transfers.filter != transferFilterPending || wb.transfers.filter != transferFilterAll {
+			t.Fatal("conflict resolution affected the wrong window's controls")
+		}
+		dst.dismissTransfer(0)
+		src.refreshSFTPTransfers(remote.view)
+		if len(remote.view.downloadDestinations) != 0 || len(dst.transfers.entries) != 0 || len(src.transfers.entries) != 1 {
+			t.Fatal("clearing a routed download leaked its binding or recreated the row in A")
+		}
+	})
 }
 
 func TestDetachedSFTPClipboardLateConflictRouting(t *testing.T) {

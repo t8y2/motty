@@ -94,7 +94,7 @@ func (state *State) transferCenterKey(event gfx.KeyEvent) (gfx.EventResult, bool
 
 func (state *State) transferCenterKeyFor(view *transferCenterView, event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if view.detached == nil {
-		if conflict := state.transferConflictView(); conflict != nil {
+		if conflict := state.presentedTransferConflict(); conflict != nil {
 			if result, handled := state.transferConflictKey(conflict, event); handled {
 				return result, true
 			}

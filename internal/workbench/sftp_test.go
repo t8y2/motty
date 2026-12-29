@@ -872,6 +872,7 @@ func TestSFTPFolderReuploadReportsSkippedFiles(t *testing.T) {
 	if len(view.conflictPrompt.targets) != 1 || len(view.conflictPrompt.pending) != 1 {
 		t.Fatalf("expected one conflict and one pending upload: %+v", view.conflictPrompt)
 	}
+	paintedTexts(state)
 	state.Click(hitTransferConflictSkipAll)
 	waitSFTP(t, state, session, func(v *sftpView) bool {
 		return !v.busy && state.transfers.entries[0].snapshot.State == sftpclient.TransferCompleted
@@ -924,10 +925,12 @@ func TestSFTPFolderReuploadReportsSkippedFiles(t *testing.T) {
 	}
 	state.Click(hitSFTPUploadDirectory)
 	waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+	paintedTexts(state)
 	state.Click(hitTransferConflictSkipAll)
 	check(2, 2, fmt.Sprintf(m.UploadMixedFmt, 1, 1), "3 B")
 	state.Click(hitSFTPUploadDirectory)
 	waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+	paintedTexts(state)
 	state.Click(hitTransferConflictReplace)
 	waitSFTP(t, state, session, func(v *sftpView) bool {
 		return !v.busy && state.transfers.entries[3].snapshot.State == sftpclient.TransferCompleted

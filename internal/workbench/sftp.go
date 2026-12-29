@@ -182,10 +182,11 @@ const (
 )
 
 type sftpView struct {
-	conflictPrompt transferBatch
-	conflictAuto   map[uint64]transferAutoDecision
-	uploadBatchSeq uint64
-	uploadBatches  map[uint64]uploadBatchRef
+	conflictPrompt       transferBatch
+	downloadDestinations map[*State]*downloadDestination
+	conflictAuto         map[uint64]transferAutoDecision
+	uploadBatchSeq       uint64
+	uploadBatches        map[uint64]uploadBatchRef
 
 	detached  *sftpWindow  // optional dual-pane workspace owner; transport/navigation stay per view
 	paneTab   *sftpPaneTab // owning sub-tab inside the dual-pane workspace
@@ -2275,10 +2276,9 @@ func (state *State) queueSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 	return state.startSFTPDownloads(view, requests)
 }
 
-// Clipboard paste may originate in a sibling window. As with cross-window
-// drops, the source worker's window owns the queue and all future refreshes.
-// The destination view keeps its own conflict dialog and status line.
-func (state *State) downloadOwner(source *sftpView) *State {
+// A clipboard paste can span two main windows, each with its own workspace.
+// A view with no window attachment falls back to the caller's queue.
+func (state *State) sftpViewOwner(source *sftpView) *State {
 	if source != nil {
 		if source.detached != nil && source.detached.owner != nil {
 			return source.detached.owner
@@ -2293,15 +2293,18 @@ func (state *State) downloadOwner(source *sftpView) *State {
 }
 
 func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRequest) int {
-	owner := state
+	owner, destination := state, state
 	if len(requests) > 0 && requests[0].view != view {
-		owner = state.downloadOwner(requests[0].view)
+		owner = state.sftpViewOwner(requests[0].view)
+		if owner != state {
+			destination = owner.sftpViewOwner(view)
+		}
 	}
 	queued := 0
 	var firstError string
 	refresh := make(map[*sftpView]bool)
 	origin := transferOriginFor(view)
-	report := owner.transfers.downloads.start(requests, origin)
+	report := destination.transfers.downloads.start(requests, origin)
 	// Only a cross-window single download needs an explicit origin binding.
 	var items map[transferKey]downloadItem
 	if report != nil || len(requests) == 1 && origin != transferOriginFor(requests[0].view) {
@@ -2337,6 +2340,9 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 		if items != nil {
 			items[transferKey{request.view, id}] = downloadItem{report: report, index: index}
 		}
+		if destination != owner {
+			request.view.bindDownloadDestination(id, destination)
+		}
 		queued++
 		refresh[request.view] = true
 	}
@@ -2347,7 +2353,7 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, filepath.Dir(requests[0].localPath)))}
 		}
 		view.errorText = ""
-		owner.notifyTransferQueued(view)
+		destination.notifyTransferQueued(view)
 		for source := range refresh {
 			// Bind the selection on the first scan. Fast downloads may already
 			// be finished and disappear during this very refresh.
@@ -2359,8 +2365,8 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 		owner.invalidateWindow()
 	}
 	if queued == 0 && report != nil {
-		owner.describeTransferSummary()
-		owner.invalidateWindow()
+		destination.describeTransferSummary()
+		destination.invalidateWindow()
 	}
 	if firstError != "" {
 		view.errorText = firstError
@@ -4007,8 +4013,9 @@ func (state *State) pumpSFTP(session *Session) {
 						view.status = sftpStatus{text: state.messages.SFTPCanceled}
 					} else if sftpclient.DestinationConflictOf(result.Err) != sftpclient.NoConflict {
 						state.refreshSFTPTransfers(view)
-						if !state.applyPendingTransferConflicts(view, result.TransferID) {
-							state.showTransferConflictFor(view, result.TransferID)
+						destination := view.downloadDestination(result.TransferID, state)
+						if !destination.applyPendingTransferConflicts(view, result.TransferID) {
+							destination.showTransferConflictFor(view, result.TransferID)
 						}
 					} else {
 						view.errorText = state.formatSFTPError(result.Err)

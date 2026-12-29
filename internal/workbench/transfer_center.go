@@ -232,8 +232,9 @@ type transferCenterView struct {
 
 type transferCenter struct {
 	transferCenterView
-	downloads      downloadHistory
-	historyTrimmed bool
+	presentedConflict transferTarget // main page, including the docked workspace
+	downloads         downloadHistory
+	historyTrimmed    bool
 
 	nextID        int
 	entries       []transferEntry
@@ -566,14 +567,78 @@ func (state *State) syncTransfers(view *sftpView) {
 	state.syncQueuedTransfers(view, nil, transferOriginFor(view))
 }
 
+// The worker stays on the source tab. A paste into a sibling window belongs
+// to that window's transfer store, including its report and conflict prompt.
+// Task IDs are local to this worker.
+type downloadDestination struct {
+	ids    map[uint64]bool
+	prompt transferBatch
+}
+
+func (view *sftpView) bindDownloadDestination(id uint64, dst *State) {
+	if view.downloadDestinations == nil {
+		view.downloadDestinations = make(map[*State]*downloadDestination)
+	}
+	route := view.downloadDestinations[dst]
+	if route == nil {
+		route = &downloadDestination{ids: make(map[uint64]bool)}
+		view.downloadDestinations[dst] = route
+	}
+	route.ids[id] = true
+}
+
+func (view *sftpView) downloadDestination(id uint64, source *State) *State {
+	for dst, route := range view.downloadDestinations {
+		if route.ids[id] && !dst.closed {
+			return dst
+		}
+	}
+	return source
+}
+
 func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]downloadItem, queuedOrigin transferOrigin) {
-	center := &state.transfers
+	// Refreshes can also come from a retry or pause in the receiving window.
+	source := state
+	if view.downloadDestinations[state] != nil {
+		source = state.sftpViewOwner(view)
+	}
 	view.transferScan++
+	source.syncTransferEntries(view, source, items, queuedOrigin)
+	for dst, route := range view.downloadDestinations {
+		if dst.closed || dst == source {
+			// The source tab may have moved into the receiving window.
+			if dst == source && len(view.conflictPrompt.targets) == 0 {
+				view.conflictPrompt = route.prompt
+			}
+			delete(view.downloadDestinations, dst)
+			continue
+		}
+		dst.syncTransferEntries(view, source, items, queuedOrigin)
+		for id := range route.ids {
+			if _, live := dst.transfers.byTask[transferKey{view, id}]; !live {
+				delete(route.ids, id)
+			}
+		}
+		if len(route.ids) == 0 {
+			delete(view.downloadDestinations, dst)
+		}
+	}
+}
+
+func (state *State) syncTransferEntries(view *sftpView, source *State, items map[transferKey]downloadItem, queuedOrigin transferOrigin) {
+	center := &state.transfers
 	if len(view.transfers) > 0 && center.byTask == nil {
 		center.byTask = make(map[transferKey]int)
 	}
 	changed := false
+	route := view.downloadDestinations[state]
 	for _, snapshot := range view.transfers {
+		if state == source && len(view.downloadDestinations) > 0 && view.downloadDestination(snapshot.ID, source) != state {
+			continue
+		}
+		if state != source && !route.ids[snapshot.ID] {
+			continue
+		}
 		if snapshot.ArchiveStage != 0 {
 			snapshot.Error = state.sftpErrorText(snapshot.Error)
 		}
@@ -644,7 +709,9 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 			changed = true
 		}
 	}
-	state.settleTerminalUploads(view)
+	if state == source {
+		state.settleTerminalUploads(view)
+	}
 	if state.sftpClearCompleted {
 		for index := len(center.entries) - 1; index >= 0; index-- {
 			entry := &center.entries[index]
@@ -658,10 +725,24 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 	if changed {
 		state.trimTransferHistory()
 		state.describeTransferSummary()
+		if state != source {
+			state.invalidateWindow()
+		}
 	}
 }
 
 func (state *State) archiveTransfers(view *sftpView) {
+	for dst := range view.downloadDestinations {
+		if dst != state && !dst.closed {
+			dst.archiveTransferEntries(view)
+			dst.invalidateWindow()
+		}
+	}
+	view.downloadDestinations = nil
+	state.archiveTransferEntries(view)
+}
+
+func (state *State) archiveTransferEntries(view *sftpView) {
 	for index := range state.transfers.entries {
 		entry := &state.transfers.entries[index]
 		if entry.owner == view {
@@ -1208,7 +1289,7 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 func (state *State) clickTransferCenterFor(view *transferCenterView, id gfx.ID) bool {
 	center := &state.transfers
 	if view.detached == nil {
-		if conflict := state.transferConflictView(); conflict != nil && state.clickTransferConflict(conflict, id) {
+		if conflict := state.presentedTransferConflict(); conflict != nil && state.clickTransferConflict(conflict, id) {
 			return true
 		}
 	} else if conflict := view.detached.presentedTransferConflict(); conflict != nil {
@@ -1583,13 +1664,7 @@ func (state *State) clickTransferTaskFor(view *transferCenterView, id gfx.ID, ow
 			if !state.transferDownloadReviewing(view) && view.filter == transferFilterPending {
 				view.filter, view.scroll = transferFilterAll, 0
 			}
-			if owner.detached != nil && snapshot.Operation == sftpclient.OperationDownload {
-				for _, tab := range owner.detached.allTabs() {
-					if tab.isLocal() {
-						tab.localRefresh = true
-					}
-				}
-			}
+			state.refreshTransferLocalTabs(entry)
 		}
 		state.refreshSFTPTransfers(owner)
 		owner.invalidateDetached()

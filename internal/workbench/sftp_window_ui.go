@@ -183,17 +183,12 @@ func (w *sftpWindow) declarePanes(body gfx.Rect, parts bool) {
 
 func (w *sftpWindow) declareConfirmations() {
 	m := w.owner.messages
-	// The event pass still belongs to the last published prompt. Do not
-	// retarget its button IDs while the pointer is down or being released.
-	if _, clicked := ui.Canvas().ClickTarget(); !clicked && ui.Canvas().Pressed().IsZero() {
-		if view := w.windowTransferConflict(); view != nil {
-			w.presentedConflict = view.conflictPrompt.targets[0]
-		} else {
-			w.presentedConflict = transferTarget{}
+	// A docked workspace shares the main page's prompt and input binding.
+	if w.detached {
+		w.owner.publishTransferConflict(&w.presentedConflict, w.windowTransferConflict)
+		if view := w.presentedTransferConflict(); view != nil {
+			w.owner.declareTransferConflict(view)
 		}
-	}
-	if view := w.presentedTransferConflict(); view != nil {
-		w.owner.declareTransferConflict(view)
 	}
 	if w.closeConfirm {
 		dialog := ui.Dialog(ui.DialogSpec{

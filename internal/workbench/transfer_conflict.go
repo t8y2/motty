@@ -72,13 +72,20 @@ func (state *State) pruneUploadBatches(view *sftpView) {
 	}
 }
 
+func (state *State) transferPrompt(view *sftpView) *transferBatch {
+	if dst := view.downloadDestinations[state]; dst != nil {
+		return &dst.prompt
+	}
+	return &view.conflictPrompt
+}
+
 // A prompt captures a finite set of conflicts from one connection, plus any
 // still-active uploads from the same originating upload batch(es) so a
 // multi-file upload is answered in one click. Unrelated downloads, other
 // batches, new tasks queued afterward, other connections and newer retry
 // attempts cannot inherit its overwrite choice.
 func (state *State) pruneTransferConflict(view *sftpView) bool {
-	prompt := &view.conflictPrompt
+	prompt := state.transferPrompt(view)
 	if len(prompt.pending) > 0 {
 		prompt.pending = slices.DeleteFunc(prompt.pending, func(target transferTarget) bool {
 			entry := state.transfers.capturedEntry(target)
@@ -133,6 +140,10 @@ func (state *State) recordPendingTransferConflict(view *sftpView, pending []tran
 // a conflict prompt.
 func (state *State) applyPendingTransferConflicts(view *sftpView, transferID uint64) bool {
 	if view == nil {
+		return false
+	}
+	// Only the source store may consume the worker's pending upload choices.
+	if view.downloadDestinations[state] != nil {
 		return false
 	}
 	handled := false
@@ -190,11 +201,12 @@ func (state *State) transferConflictOrigin(view *sftpView) transferOrigin {
 	if view == nil {
 		return transferOriginMain
 	}
-	if len(view.conflictPrompt.targets) > 0 {
-		if entry := state.transfers.capturedEntry(view.conflictPrompt.targets[0]); entry != nil {
+	prompt := state.transferPrompt(view)
+	if len(prompt.targets) > 0 {
+		if entry := state.transfers.capturedEntry(prompt.targets[0]); entry != nil {
 			return entry.origin
 		}
-		return view.conflictPrompt.origin
+		return prompt.origin
 	}
 	return transferOriginFor(view)
 }
@@ -209,11 +221,6 @@ func (state *State) transferConflictDetachedWindow(view *sftpView) *sftpWindow {
 	return nil
 }
 
-func (state *State) conflictDeclaredByActiveSFTPWindow(view *sftpView) bool {
-	w := state.activeSFTPWindow()
-	return w != nil && w.ownsTransferConflict(view)
-}
-
 func (w *sftpWindow) ownsTransferConflict(view *sftpView) bool {
 	if w == nil || w.owner == nil || view == nil {
 		return false
@@ -221,28 +228,33 @@ func (w *sftpWindow) ownsTransferConflict(view *sftpView) bool {
 	return w.owner.transferConflictOrigin(view) == transferOriginSFTPWorkspace
 }
 
+func (state *State) mainConflictAvailable() bool {
+	if w := state.activeSFTPWindow(); w != nil && w.openDialogTab() != nil {
+		return false
+	}
+	if state.activeSection == sectionTerminal && state.filesPanelShown() {
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.dialogOpen() {
+			return false
+		}
+	}
+	return state.transferCenterAvailable()
+}
+
 func (state *State) transferConflictView() *sftpView {
-	if !state.transferCenterAvailable() {
+	if !state.mainConflictAvailable() {
 		return nil
 	}
-	// A file tab declares its own prompt; prioritize it so another connection
-	// cannot declare a second dialog over that same page.
+	if v := state.presentedTransferConflict(); v != nil {
+		return v
+	}
 	if w := state.activeSFTPWindow(); w != nil {
-		if w.openDialogTab() != nil {
-			return nil
-		}
 		if conflict := w.windowTransferConflict(); conflict != nil {
 			return conflict
 		}
 	}
-	if state.activeSection == sectionTerminal && state.filesPanelShown() {
-		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.dialogOpen() {
-			return nil
-		}
-	}
 	for index := range state.transfers.entries {
 		view := state.transfers.entries[index].owner
-		if view == nil || len(view.conflictPrompt.targets) == 0 || state.transferConflictDetachedWindow(view) != nil || !state.transferConflictAllowed(view) {
+		if view == nil || len(state.transferPrompt(view).targets) == 0 || state.transferConflictDetachedWindow(view) != nil || !state.transferConflictAllowed(view) {
 			continue
 		}
 		if state.pruneTransferConflict(view) {
@@ -252,13 +264,41 @@ func (state *State) transferConflictView() *sftpView {
 	return nil
 }
 
-// One page has one automatic prompt. Keep its owner and attempt stable
-// until the user answers, even if an earlier tab reports a new conflict.
+// A press or release still belongs to the previous frame. Only a fresh
+// presentation may bind the dialog's shared button IDs to another task.
+func (state *State) publishTransferConflict(target *transferTarget, next func() *sftpView) {
+	if _, clicked := ui.Canvas().ClickTarget(); clicked || !ui.Canvas().Pressed().IsZero() {
+		return
+	}
+	if v := next(); v != nil {
+		*target = state.transferPrompt(v).targets[0]
+	} else {
+		*target = transferTarget{}
+	}
+}
+
+func (state *State) presentedTransferConflict() *sftpView {
+	return state.liveTransferConflict(state.transfers.presentedConflict, nil)
+}
+
 func (w *sftpWindow) presentedTransferConflict() *sftpView {
-	target := w.presentedConflict
+	return w.owner.liveTransferConflict(w.presentedConflict, w)
+}
+
+// Never rescan for a different prompt during dispatch, even if the old one
+// disappeared or the same worker has already started another attempt.
+func (state *State) liveTransferConflict(target transferTarget, detached *sftpWindow) *sftpView {
 	v := target.owner
-	if v == nil || !w.ownsTransferConflict(v) || !w.owner.transferConflictAllowed(v) || !w.owner.pruneTransferConflict(v) ||
-		v.conflictPrompt.targets[0] != target {
+	if v == nil || detached == nil && !state.mainConflictAvailable() {
+		return nil
+	}
+	entry := state.transfers.capturedEntry(target)
+	if entry == nil || entry.snapshot.QueueOrder != target.attempt || !transferRetryEligible(entry, true) {
+		return nil
+	}
+	prompt := state.transferPrompt(v)
+	if len(prompt.targets) == 0 || prompt.targets[0] != target ||
+		state.transferConflictDetachedWindow(v) != detached || !state.transferConflictAllowed(v) {
 		return nil
 	}
 	return v
@@ -273,7 +313,7 @@ func (w *sftpWindow) windowTransferConflict() *sftpView {
 	}
 	for side := range w.panes {
 		for _, tab := range w.panes[side].tabs {
-			if tab == nil || tab.closed || tab.view == nil || len(tab.view.conflictPrompt.targets) == 0 || !w.ownsTransferConflict(tab.view) {
+			if tab == nil || tab.closed || tab.view == nil || len(w.owner.transferPrompt(tab.view).targets) == 0 || !w.ownsTransferConflict(tab.view) {
 				continue
 			}
 			if w.owner.transferConflictAllowed(tab.view) && w.owner.pruneTransferConflict(tab.view) {
@@ -283,7 +323,7 @@ func (w *sftpWindow) windowTransferConflict() *sftpView {
 	}
 	for index := range w.owner.transfers.entries {
 		view := w.owner.transfers.entries[index].owner
-		if view == nil || len(view.conflictPrompt.targets) == 0 || !w.ownsTransferConflict(view) {
+		if view == nil || len(w.owner.transferPrompt(view).targets) == 0 || !w.ownsTransferConflict(view) {
 			continue
 		}
 		if w.owner.transferConflictAllowed(view) && w.owner.pruneTransferConflict(view) {
@@ -312,10 +352,10 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 }
 
 func (state *State) transferConflictShowing(view *sftpView) bool {
-	if view == nil || len(view.conflictPrompt.targets) == 0 || !state.transferConflictAllowed(view) {
+	if view == nil || len(state.transferPrompt(view).targets) == 0 || !state.transferConflictAllowed(view) {
 		return false
 	}
-	for _, target := range view.conflictPrompt.targets {
+	for _, target := range state.transferPrompt(view).targets {
 		entry := state.transfers.capturedEntry(target)
 		if entry != nil && entry.snapshot.QueueOrder == target.attempt && transferRetryEligible(entry, true) {
 			return true
@@ -328,7 +368,7 @@ func (state *State) declareTransferConflict(view *sftpView) {
 	if !state.transferConflictAllowed(view) || !state.pruneTransferConflict(view) {
 		return
 	}
-	prompt, m := &view.conflictPrompt, state.messages.Transfers
+	prompt, m := state.transferPrompt(view), state.messages.Transfers
 	entry := state.transfers.capturedEntry(prompt.targets[0])
 	name, details := entry.title, entry.snapshot.UploadConflict
 	if entry.snapshot.Operation == sftpclient.OperationDownload && !entry.snapshot.Recursive {
@@ -435,40 +475,39 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 	if !state.transferConflictAllowed(view) || !state.pruneTransferConflict(view) {
 		return false
 	}
-	target := view.conflictPrompt.targets[0]
+	prompt := state.transferPrompt(view)
+	target := prompt.targets[0]
 	origin := state.transferConflictOrigin(view)
-	w := state.transferConflictDetachedWindow(view)
-	if w == nil {
-		if active := state.activeSFTPWindow(); active != nil && active.ownsTransferConflict(view) {
-			w = active
-		}
+	presented := state.transfers.presentedConflict
+	if w := state.transferConflictDetachedWindow(view); w != nil {
+		presented = w.presentedConflict
 	}
-	if w != nil && w.presentedConflict.owner != nil && w.presentedConflict != target {
+	if presented != target {
 		// Never apply a late click to the next prompt.
 		return true
 	}
 	switch id {
 	case hitTransferConflictCancel:
-		view.conflictPrompt = transferBatch{}
+		*prompt = transferBatch{}
 		state.invalidateTransferViews()
 	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
-		if len(view.conflictPrompt.pending) > 0 && view.worker != nil {
+		if len(prompt.pending) > 0 && view.worker != nil {
 			state.refreshSFTPTransfers(view)
-			if !state.pruneTransferConflict(view) || view.conflictPrompt.targets[0] != target {
+			if !state.pruneTransferConflict(view) || prompt.targets[0] != target {
 				state.invalidateTransferViews()
 				return true
 			}
 		}
-		batch := view.conflictPrompt
+		batch := *prompt
 		if id == hitTransferConflictKeepBoth && !canKeepBoth(state.transfers.capturedEntry(batch.targets[0])) {
 			return false
 		}
-		view.conflictPrompt = transferBatch{}
+		*prompt = transferBatch{}
 		if id == hitTransferConflictReplace || id == hitTransferConflictKeepBoth {
-			view.conflictPrompt = batch
-			view.conflictPrompt.targets = slices.Clone(batch.targets[1:])
-			if len(view.conflictPrompt.targets) == 0 {
-				view.conflictPrompt.pending = nil
+			*prompt = batch
+			prompt.targets = slices.Clone(batch.targets[1:])
+			if len(prompt.targets) == 0 {
+				prompt.pending = nil
 			}
 			batch.targets = batch.targets[:1]
 			batch.pending = nil
@@ -483,7 +522,10 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 			state.recordPendingTransferConflict(view, batch.pending, batch.policy)
 		}
 		state.dispatchTransferBatchFor(state.transferViewForTransferOrigin(origin), batch)
-		state.applyPendingTransferConflicts(view, 0)
+		if state.transferPrompt(view) != prompt {
+			// A fast retry may already have cleared the last routed row.
+			return true
+		}
 		// Conflicts that arrived after this prompt need their own choice.
 		state.showTransferConflict(view)
 		state.invalidateTransferViews()

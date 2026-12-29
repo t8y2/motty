@@ -195,6 +195,7 @@ func TestSameServerDirectCopyConflictHandsOffToRelayedReplace(t *testing.T) {
 			t.Fatalf("superseded direct copy must leave no failed card behind: %+v conflict=%v", entry.snapshot, entry.conflict)
 		}
 	}
+	paintedTexts(state)
 	state.Click(hitTransferConflictReplace)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
 		if state.transferConflictView() != nil || view.busy {

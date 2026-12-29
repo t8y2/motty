@@ -75,7 +75,8 @@ func (state *State) declareTransferCenterIn(mount transferCenterMount) {
 		state.declareTransferHoverFor(view, mount.area)
 	}
 	if view.detached == nil {
-		if conflict := state.transferConflictView(); conflict != nil && !state.conflictDeclaredByActiveSFTPWindow(conflict) {
+		state.publishTransferConflict(&state.transfers.presentedConflict, state.transferConflictView)
+		if conflict := state.presentedTransferConflict(); conflict != nil {
 			defer state.declareTransferConflict(conflict)
 		}
 	}

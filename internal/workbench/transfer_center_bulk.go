@@ -185,9 +185,10 @@ func (state *State) showTransferConflictFor(view *sftpView, preferredID uint64) 
 		state.invalidateTransferViews()
 		return
 	}
-	view.conflictPrompt = state.captureViewTransferBatchFor(view, sftpclient.ExistingReplace, preferredID)
-	if len(view.conflictPrompt.targets) > 0 {
-		view.conflictPrompt.pending = state.captureViewBatchPending(view, view.conflictPrompt.targets)
+	prompt := state.transferPrompt(view)
+	*prompt = state.captureViewTransferBatchFor(view, sftpclient.ExistingReplace, preferredID)
+	if len(prompt.targets) > 0 {
+		prompt.pending = state.captureViewBatchPending(view, prompt.targets)
 		state.transferViewForTransferOrigin(state.transferConflictOrigin(view)).details.dismiss()
 		state.invalidateTransferViews()
 	}
@@ -620,15 +621,7 @@ func (state *State) dispatchTransferBatchFor(view *transferCenterView, batch tra
 		if target.worker.Retry(target.id, policy) {
 			retried = true
 			target.owner.errorText = ""
-			if entry.snapshot.Operation == sftpclient.OperationDownload {
-				if w := state.sftpWorkspace; w != nil && !w.closed && (entry.origin == transferOriginSFTPWorkspace || target.owner.detached == w) {
-					for _, tab := range w.allTabs() {
-						if tab.isLocal() {
-							tab.localRefresh = true
-						}
-					}
-				}
-			}
+			state.refreshTransferLocalTabs(entry)
 			target.owner.invalidateDetached()
 		}
 	}
@@ -640,6 +633,19 @@ func (state *State) dispatchTransferBatchFor(view *transferCenterView, batch tra
 	}
 	state.describeTransferScope()
 	state.invalidateTransferViews()
+}
+
+func (state *State) refreshTransferLocalTabs(entry *transferEntry) {
+	w := state.sftpWorkspace
+	if entry.snapshot.Operation != sftpclient.OperationDownload || w == nil || w.closed ||
+		(entry.origin != transferOriginSFTPWorkspace && entry.owner.detached != w) {
+		return
+	}
+	for _, tab := range w.allTabs() {
+		if tab.isLocal() {
+			tab.localRefresh = true
+		}
+	}
 }
 
 func (center *transferCenter) capturedEntry(target transferTarget) *transferEntry {
