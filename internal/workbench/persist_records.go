@@ -1855,6 +1855,8 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 			return nil, fresh, newConfigBase(), loadReport{outcome: loadUnreadable, kept: kept}, fmt.Errorf("open %s: %w", path, err)
 		}
 		return store, fresh, newConfigBase(), loadReport{outcome: loadUnreadable, kept: kept}, nil
+	case errors.Is(err, configstore.ErrBusy):
+		return nil, fresh, newConfigBase(), loadReport{outcome: loadBusy, err: err}, fmt.Errorf("open %s: %w", path, err)
 	case err != nil:
 		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("open %s: %w", path, err)
 	}
@@ -1862,16 +1864,28 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 	if err != nil {
 		// A lock or a failed read does not make the profile disposable.
 		store.Close()
-		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read %s: %w", path, err)
+		var report loadReport
+		if errors.Is(err, configstore.ErrBusy) {
+			report = loadReport{outcome: loadBusy, err: err}
+		}
+		return nil, fresh, newConfigBase(), report, fmt.Errorf("read %s: %w", path, err)
 	}
 	if migrated, migrationErr := migrateLocalToolbars(store, entries, local[localKey]); migrationErr != nil {
 		store.Close()
-		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate toolbar preferences: %w", migrationErr)
+		var report loadReport
+		if errors.Is(migrationErr, configstore.ErrBusy) {
+			report = loadReport{outcome: loadBusy, err: migrationErr}
+		}
+		return nil, fresh, newConfigBase(), report, fmt.Errorf("migrate toolbar preferences: %w", migrationErr)
 	} else if migrated {
 		entries, local, err = store.Load()
 		if err != nil {
 			store.Close()
-			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated toolbar preferences: %w", err)
+			var report loadReport
+			if errors.Is(err, configstore.ErrBusy) {
+				report = loadReport{outcome: loadBusy, err: err}
+			}
+			return nil, fresh, newConfigBase(), report, fmt.Errorf("read migrated toolbar preferences: %w", err)
 		}
 	}
 	saved, base, err = joinState(entries, local[localKey])
@@ -1879,13 +1893,21 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 		migrated, migrationErr := migrateLocalDeviceSettings(store, base, local[localKey])
 		if migrationErr != nil {
 			store.Close()
-			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate installation settings: %w", migrationErr)
+			var report loadReport
+			if errors.Is(migrationErr, configstore.ErrBusy) {
+				report = loadReport{outcome: loadBusy, err: migrationErr}
+			}
+			return nil, fresh, newConfigBase(), report, fmt.Errorf("migrate installation settings: %w", migrationErr)
 		}
 		if migrated {
 			entries, local, err = store.Load()
 			if err != nil {
 				store.Close()
-				return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated installation settings: %w", err)
+				var report loadReport
+				if errors.Is(err, configstore.ErrBusy) {
+					report = loadReport{outcome: loadBusy, err: err}
+				}
+				return nil, fresh, newConfigBase(), report, fmt.Errorf("read migrated installation settings: %w", err)
 			}
 			saved, base, err = joinState(entries, local[localKey])
 		}

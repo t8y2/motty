@@ -278,6 +278,9 @@ type Messages struct {
 	StateTooNewBodyFmt                   string
 	StateUnreadableTitle                 string
 	StateUnreadableBodyFmt               string
+	StateBusyTitle                       string
+	StateBusyBodyFmt                     string
+	StateBusyRetry                       string
 	StateNoticeOK                        string
 	DevelopmentWorkspaceRestoreTitle     string
 	DevelopmentWorkspaceRestoreFailedFmt string

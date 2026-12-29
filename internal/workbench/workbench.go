@@ -165,6 +165,7 @@ var (
 	hitStateNoticeClose        = tree.ID(shellHits, "state-notice-close")
 	hitStateNoticeOK           = tree.ID(shellHits, "state-notice-ok")
 	hitStateNoticeReveal       = tree.ID(shellHits, "state-notice-reveal")
+	hitStateNoticeRetry        = tree.ID(shellHits, "state-notice-retry")
 )
 
 // hitShortcutDesktopCtrl is the Settings switch of desktopCommandAsCtrl.
@@ -635,6 +636,7 @@ type State struct {
 	// window's save can replace them.
 	windowID          int
 	stateNotice       stateNotice
+	profileRetry      <-chan *profileLoad
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
@@ -1717,6 +1719,7 @@ func (state *State) Close() {
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
+	state.abandonProfileRetry()
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
 	state.noteActiveLocalDirectory()
@@ -1979,40 +1982,27 @@ func (state *State) loadApplicationProfile() {
 	// state, not capture the shared value as that window's default.
 	state.pristine.ConnectionDebugLog = false
 	state.persisted.defaults = defaultsOf(state.pristine)
-	config, saved, configBase, report, err := state.openProfile()
-	state.persisted.store, state.persisted.base = config, configBase
-	if config != nil && state.secrets.vault != nil {
-		state.secrets.vault.SetStamper(func() (string, error) {
-			stamp, err := config.NextStamp()
-			if err == nil {
-				state.requestSync()
-			}
-			return string(stamp), err
-		})
+	state.finishProfileLoad(state.openProfile())
+}
+
+// finishProfileLoad applies both startup and retry results on the window thread.
+// A retry restores the same settings and starts the same services as a normal
+// open, but the session journal and assistant already belong to this window.
+func (state *State) finishProfileLoad(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.saveBlocked = report.outcome == loadBusy || report.outcome == loadTooNew
+	if report.outcome == loadBusy {
+		// Until we know the saved capture preference, do not record sessions.
+		saved.SessionLogsOff = true
 	}
-	if config != nil {
-		// A deletion is remembered for a sync window; start is the right moment to
-		// let the ones past it go, since sync prunes only when it runs.
-		_ = state.pruneTombstones()
-	}
-	if state.options.Blank {
-		// Settings and hosts, but none of the tabs the last session left.
-		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
-		saved.AssistantPanel = nil
-	}
-	// The user's schemes are part of the choices restore validates saved ids
-	// against, so they are read before the saved state.
-	state.loadDirSchemes()
-	state.restore(saved)
-	state.limitToElevatedTerminals()
-	state.migrateSecretsToHosts(false)
-	if report.outcome == loadOK && err == nil && !state.elevated {
-		backupState(state.options.StatePath, config, saved)
-	}
+	state.applyLoadedProfile(config, saved, configBase, report, err)
 	// The metadata journal opens before the first Wake, which is when restored
 	// tabs are dialed: recovery of a previous run's rows must happen first.
 	if !state.elevated {
-		state.initSessionLogs()
+		if state.sessionLogs.done == nil {
+			state.initSessionLogs()
+		} else {
+			state.setSessionLogsEnabled(!state.sessionLogsOff)
+		}
 	}
 	// Dialing waits for the first Wake: the window does not exist yet, so the
 	// connection's wake-ups would have nowhere to go and its progress would
@@ -2048,6 +2038,38 @@ func (state *State) loadApplicationProfile() {
 	state.starting = false
 	state.sshSyncStart()
 	state.offerDevelopmentImport()
+}
+
+func (state *State) applyLoadedProfile(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.persisted.store, state.persisted.base = config, configBase
+	if config != nil && state.secrets.vault != nil {
+		state.secrets.vault.SetStamper(func() (string, error) {
+			stamp, err := config.NextStamp()
+			if err == nil {
+				state.requestSync()
+			}
+			return string(stamp), err
+		})
+	}
+	if config != nil {
+		// A deletion is remembered for a sync window; start is the right moment to
+		// let the ones past it go, since sync prunes only when it runs.
+		_ = state.pruneTombstones()
+	}
+	if state.options.Blank {
+		// Settings and hosts, but none of the tabs the last session left.
+		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
+		saved.AssistantPanel = nil
+	}
+	// The user's schemes are part of the choices restore validates saved ids
+	// against, so they are read before the saved state.
+	state.loadDirSchemes()
+	state.restore(saved)
+	state.limitToElevatedTerminals()
+	state.migrateSecretsToHosts(false)
+	if report.outcome == loadOK && err == nil && !state.elevated {
+		backupState(state.options.StatePath, config, saved)
+	}
 }
 
 // setAppearance selects the palette and rebuilds the component theme once, so

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,10 @@ func (h *headlessHosts) Close() {
 // the edit that follows it holds the same base; a read-only one costs nothing
 // and creates no file.
 func (h *headlessHosts) load(writable bool) (savedState, *configBase, error) {
+	return h.loadContext(context.Background(), writable)
+}
+
+func (h *headlessHosts) loadContext(ctx context.Context, writable bool) (savedState, *configBase, error) {
 	if writable {
 		store, err := h.writable()
 		if err != nil {
@@ -71,7 +76,7 @@ func (h *headlessHosts) load(writable bool) (savedState, *configBase, error) {
 		}
 		return joinState(entries, local[localKey])
 	}
-	entries, local, err := configstore.ReadOnly(h.path, configFormat)
+	entries, local, err := configstore.ReadOnlyContext(ctx, h.path, configFormat)
 	if err != nil {
 		return savedState{}, nil, err
 	}
@@ -79,8 +84,8 @@ func (h *headlessHosts) load(writable bool) (savedState, *configBase, error) {
 }
 
 // Query reads the catalog: the hosts, the groups, or one host by id.
-func (h *headlessHosts) Query(a tools.HostQueryArgs) (string, error) {
-	saved, _, err := h.load(false)
+func (h *headlessHosts) Query(ctx context.Context, a tools.HostQueryArgs) (string, error) {
+	saved, _, err := h.loadContext(ctx, false)
 	if err != nil {
 		return "", err
 	}
