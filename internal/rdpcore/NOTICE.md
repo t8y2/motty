@@ -229,7 +229,8 @@ Changed:
     read is taken from the name's leading ASCII letters, digits, spaces, `_`,
     `-` and `.` (`motty` when there are none). Upstream sent ASCII only and
     could put forbidden or non-ASCII bytes in `PreferredDosName`, which makes
-    Windows refuse the drive.
+    Windows refuse the drive. A colliding short name gets a numeric suffix
+    so a redirected drive letter and a folder keep distinct short names.
   * A search pattern longer than a file name (255 characters) is refused;
     I/O requests waiting for the worker are bounded in number as well as in
     bytes; every completion carries the body its request's response has

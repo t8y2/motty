@@ -393,25 +393,28 @@ func TestSettingsSidebarRespectsCustomOrder(t *testing.T) {
 	}
 }
 
-func TestSettingsTitlebarDividerSpansNavigation(t *testing.T) {
+func TestTitlebarDividerSpansNavigationOnlyInSettings(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	state.Click(hitSettings)
 	for _, width := range []float32{940, 1280} {
-		var canvas gfx.Canvas
-		state.Paint(&canvas, gfx.Size{Width: width, Height: 800})
-		want := gfx.Rect{Y: windowBarHeight, Width: width, Height: 1}
-		found := false
-		for _, r := range canvas.Rectangles() {
-			if r.Bounds == want && r.Color == state.pal.line {
-				found = true
-				break
+		for _, page := range []gfx.ID{hitHosts, hitWorkspaces, hitSettings, hitHosts} {
+			state.Click(page)
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: width, Height: 800})
+			found := false
+			for _, r := range canvas.Rectangles() {
+				if r.Bounds.Y == windowBarHeight && r.Bounds.Height == 1 && r.Bounds.X == 0 && r.Color == state.pal.line {
+					found = true
+					if r.Bounds.Width != width {
+						t.Errorf("page %v: partial titlebar divider at %+v", page, r.Bounds)
+					}
+				}
 			}
-		}
-		if !found {
-			t.Errorf("missing full-width divider at %+v", want)
-		}
-		if got := state.chrome.workspaceSlot.Rect().Y; got != windowBarHeight {
-			t.Errorf("divider moved workspace to %v", got)
+			if found != (page == hitSettings) {
+				t.Errorf("page %v at width %g: titlebar divider over navigation = %v", page, width, found)
+			}
+			if got := state.chrome.workspaceSlot.Rect().Y; got != windowBarHeight {
+				t.Errorf("page %v: divider moved workspace to %v", page, got)
+			}
 		}
 	}
 }

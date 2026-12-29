@@ -204,7 +204,7 @@ func (state *State) moveSFTPEntriesNow(view *sftpView, sourceDir string, entries
 	view.moveTargetDir = dstDir
 	view.busy = true
 	view.operation = operation
-	view.status = status
+	view.status = sftpStatus{text: status}
 	view.errorText = ""
 	view.invalidateDetached()
 	return true
@@ -237,9 +237,9 @@ func (state *State) moveLocalEntries(view *sftpView, sourceDir string, entries [
 	view.errorText = ""
 	view.localBusy = true
 	if len(cloned) > 1 {
-		view.status = fmt.Sprintf(state.messages.SFTPMovingCountFmt, len(cloned))
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPMovingCountFmt, len(cloned))}
 	} else {
-		view.status = fmt.Sprintf(state.messages.SFTPMovingFmt, cloned[0].Name)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPMovingFmt, cloned[0].Name)}
 	}
 	view.invalidateDetached()
 	go func() {
@@ -293,13 +293,13 @@ func (state *State) finishLocalMove(view *sftpView, result localMoveResult) {
 	}
 	if result.err != nil {
 		detail := fmt.Sprintf(messages.SFTPErrorFmt, result.err)
-		view.status = detail
+		view.status = sftpStatus{text: detail}
 		view.errorText = detail
 		state.fileOpenNotice(view.detached, messages.SFTPMoveTitle, detail, components.ToastError)
 	} else if result.total > 1 {
-		view.status = fmt.Sprintf(messages.SFTPMovedCountFmt, len(result.moved), result.targetDir)
+		view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPMovedCountFmt, len(result.moved), result.targetDir)}
 	} else if len(result.moved) == 1 {
-		view.status = fmt.Sprintf(messages.SFTPMovedFmt, filepath.Join(result.sourceDir, filepath.Base(result.moved[0])), result.moved[0])
+		view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPMovedFmt, filepath.Join(result.sourceDir, filepath.Base(result.moved[0])), result.moved[0])}
 	}
 	view.invalidateDetached()
 }
@@ -490,7 +490,7 @@ func (state *State) sftpPanelDraggedEntries(view *sftpView, source gfx.ID) []sft
 				}
 			}
 			folder.listNeedsSeed = true
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
+			view.setItemCountStatus(sftpItems, selectedSFTPCount(view))
 			drag.restoredFor = source
 		}
 	}

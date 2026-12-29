@@ -90,7 +90,7 @@ func TestOpeningLocalSymlinkImageShowsTheImage(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if doc == nil {
-		t.Fatalf("viewer did not open the link; panel status %q", view.status)
+		t.Fatalf("viewer did not open the link; panel status %q", view.status.text)
 	}
 	if doc.name != "latest.png" || doc.image == nil || !doc.ready || doc.problem != "" {
 		t.Fatalf("document = name %q image %v ready %v problem %q", doc.name, doc.image != nil, doc.ready, doc.problem)

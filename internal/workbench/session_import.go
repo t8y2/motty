@@ -285,7 +285,17 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 		}
 		plan.warnings = append(plan.warnings, warning)
 	}
-	plan.warnings = append(plan.warnings, result.Warnings...)
+	for index, warning := range result.Warnings {
+		if detail, ok := result.XftpWarningAt(index); ok {
+			switch detail.Reason {
+			case sessionimport.XftpMissingHost:
+				warning = fmt.Sprintf(m.ImportXftpMissingHostFmt, detail.Source)
+			case sessionimport.XftpInvalidPort:
+				warning = fmt.Sprintf(m.ImportXftpInvalidPortFmt, detail.Source)
+			}
+		}
+		plan.warnings = append(plan.warnings, warning)
+	}
 	passwords, conflicts := state.sessionImportPasswords(result, plan)
 	if result.PlainSecrets > 0 {
 		plan.warnings = append(plan.warnings, fmt.Sprintf(m.ImportWarningCleartextFmt, result.PlainSecrets))

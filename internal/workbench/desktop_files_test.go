@@ -175,6 +175,9 @@ func fileDesktopState(t *testing.T, remote desktop.Session, clipboard bool, opti
 	if options.ClipboardFiles != nil {
 		state.options.ClipboardFiles = options.ClipboardFiles
 	}
+	if options.ClipboardFilesImage != nil {
+		state.options.ClipboardFilesImage = options.ClipboardFilesImage
+	}
 	if options.ClipboardText != nil {
 		state.options.ClipboardText = options.ClipboardText
 	}
