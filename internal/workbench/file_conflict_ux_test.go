@@ -269,8 +269,8 @@ func TestExternalEditConflictCanReloadServerVersion(t *testing.T) {
 	if len(opened) != 2 || opened[1] != local {
 		t.Fatalf("opened = %v, want the refreshed copy opened again", opened)
 	}
-	if want := fmt.Sprintf(tools.ExtEditReloadedFmt, "notes.txt"); view.status != want {
-		t.Fatalf("status = %q, want %q", view.status, want)
+	if want := fmt.Sprintf(tools.ExtEditReloadedFmt, "notes.txt"); view.status.text != want {
+		t.Fatalf("status = %q, want %q", view.status.text, want)
 	}
 }
 

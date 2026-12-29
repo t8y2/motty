@@ -1787,3 +1787,26 @@ func TestTerminalReleasesBurstStorageAfterPrompt(t *testing.T) {
 		t.Fatal("pending burst storage or missing final prompt")
 	}
 }
+
+func TestInactivePaneTextStaysReadable(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	pal := &state.termPal
+	check := func(name string, active, inactive gfx.Color) {
+		t.Helper()
+		if inactive.Alpha < active.Alpha*0.8 || inactive.Alpha >= active.Alpha {
+			t.Errorf("%s: inactive alpha %v, want at least 80%% of active %v but still distinct", name, inactive.Alpha, active.Alpha)
+		}
+		inactive.Alpha = active.Alpha
+		if inactive != active {
+			t.Errorf("%s: changing pane focus changed the text color", name)
+		}
+	}
+	for name, cell := range map[string]term.Cell{
+		"plain": {}, "ANSI": {FG: term.Indexed(1)}, "faint": {Attr: term.Dim},
+	} {
+		check(name, resolveCell(cell, pal, false).fg, resolveCell(cell, pal, true).fg)
+	}
+	for _, ink := range []highlight.Color{highlight.Green, highlight.RGB(210, 180, 90)} {
+		check("highlight", pal.highlightColor(ink, false), pal.highlightColor(ink, true))
+	}
+}

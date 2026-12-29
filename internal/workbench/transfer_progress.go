@@ -36,12 +36,12 @@ func (state *State) transferProgress() (progress transferProgress) {
 			progress.done += min(transfer.progress.Done, transfer.progress.Size)
 			progress.total += transfer.progress.Size
 		}
-		// So is a remote desktop saving the files its user copied.
-		if session.desk.receivingFiles() && session.desk.files.receiving.Size > 0 {
-			receiving := session.desk.files.receiving
+		// Desktop transfers also report their byte counts.
+		if session.desk.transferringFiles() && session.desk.files.progress.Size > 0 {
+			p := session.desk.files.progress
 			progress.active++
-			progress.done += min(receiving.Done, receiving.Size)
-			progress.total += receiving.Size
+			progress.done += min(p.Done, p.Size)
+			progress.total += p.Size
 		}
 	}
 	return progress

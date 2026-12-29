@@ -545,8 +545,9 @@ type State struct {
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
-	clipboardDirty atomic.Bool
-	clipboardHold  desktopClipboardHold
+	clipboardDirty      atomic.Bool
+	clipboardHold       desktopClipboardHold
+	clipboardImageCache desktopClipboardImageCache
 	// desktopPromise is the clipboard file promise when this window is not in
 	// a group; a grouped window uses the group's copy.
 	desktopPromise desktopPromisedClipboard
@@ -1662,6 +1663,7 @@ type State struct {
 	sshUsernamePrompt           sshUsernamePrompt
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
+	bitwarden                   bitwardenState
 	triggers                    triggerUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI
@@ -2261,7 +2263,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
 			return &state.editor.alternateShell
 		}
-		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
+		if hit == hitDialogAlgorithms && state.editor.protocol.usesSSH() && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
 		if hit == hitDialogSetEnv && state.editor.protocol == protocolSSH && !state.editor.bootTerminal() {
@@ -2613,7 +2615,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickTransferCenter(id) {
 		return
 	}
-	if state.clickRunningTransfer(id) || state.clickDesktopReceiveCancel(id) || state.clickDesktopReceiveAccept(id) {
+	if state.clickRunningTransfer(id) || state.clickDesktopFileCancel(id) || state.clickDesktopReceiveAccept(id) {
 		return
 	}
 	if state.aiClick(id) {
@@ -3264,6 +3266,10 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	// so the terminal PhaseClosed is never observed; the row is finalized here.
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	state.cancelReconnect(session)
+	state.stopBitwardenLookup(session.ID)
+	if state.bitwarden.unlockSession == session.ID {
+		state.stopBitwardenUnlock()
+	}
 	state.stopSessionForwards(session.ID, false)
 	if session.term != nil {
 		// Closing removes the session before the next pump can report shell
@@ -3725,7 +3731,7 @@ func (state *State) setLinkPassword(host *Host, password string) {
 	if password == "" {
 		return
 	}
-	if host.isSSH() {
+	if host.Protocol.usesSSH() {
 		host.Auth = authPassword
 	}
 	state.nextLinkOrigin++
@@ -3760,6 +3766,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
+			chosen.InteractiveSFTP = parsed.interactiveSFTP && !chosen.DeviceConsole
 		}
 		if parsed.idleKeepAlive > 0 {
 			chosen.IdleKeepAlive = parsed.idleKeepAlive
@@ -3769,9 +3776,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		return true
 	}
 	// Typing out a saved host in full is opening that host.
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
-		if host.Protocol == parsed.protocol && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-			(parsed.user == "" || parsed.user == host.User) && open(host) {
+		if targetNamesHost(host, parsed) && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && open(host) {
 			return
 		}
 	}
@@ -3805,7 +3812,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
 		AlternateShell: parsed.alternateShell,
 		DesktopWidth:   parsed.desktopSize.width, DesktopHeight: parsed.desktopSize.height,
-		InteractiveOnly: parsed.interactiveOnly, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
+		InteractiveOnly: parsed.interactiveOnly, InteractiveSFTP: parsed.interactiveSFTP, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
@@ -3836,7 +3843,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
 	}
-	if terminal && protocol == protocolSSH && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
+	if (terminal && protocol == protocolSSH || protocol == protocolSFTP) && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
 		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port
@@ -3848,7 +3855,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 // prompt. Other protocols leave the account empty.
 func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 	switch protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
 			return username
 		}
@@ -3865,7 +3872,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if (files || host.Protocol == protocolFTP) && host.fileEndpoint() && state.sftpManagersAvailable() {
+	if (files || host.Protocol.filesOnly()) && host.fileEndpoint() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -4072,6 +4079,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.paneTitleMenuPointer(event); handled {
+		return result
+	}
+	if result, handled := state.paneTabsDoubleClick(event); handled {
 		return result
 	}
 	if result, handled := state.tabMiddlePointer(event); handled {
@@ -4869,6 +4879,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.Protocol.filesOnly() {
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	if host.isWeb() {
 		state.openWebHost(host)
 		return nil
@@ -4936,7 +4950,7 @@ func (state *State) openHostSession(host Host) *Session {
 			// policy it dialed with, even after the saved host has been edited.
 			algoMode, algoList := host.savedAlgo()
 			if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
-				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.deviceConsole != host.DeviceConsole)) ||
+				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
 				!session.reuseOptions.Equal(host.SSHOptions) ||
 				session.dialedHostAuth != host.Auth ||
 				session.dialedHostIdentity != host.Identity ||
@@ -5019,7 +5033,7 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
-	if host.Protocol == protocolFTP {
+	if host.Protocol.filesOnly() {
 		state.openHostSFTPWindow(host)
 		return nil
 	}
@@ -5062,6 +5076,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.splitFrom = splitFrom
 	session.duplicatePending = duplicate.workspace != 0
 	session.duplicateReturnWorkspace = duplicate.workspace
+	session.duplicateReturnSession = duplicate.source
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	session.pendingSnippet = pending

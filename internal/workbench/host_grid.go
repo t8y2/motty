@@ -38,6 +38,7 @@ const (
 	hostCardMinWidth         = float32(280)
 	hostCardHeight           = float32(64)
 	hostCardGap              = float32(12)
+	hostCardTagPad           = float32(5)
 	hostCardMinSubtitleWidth = float32(60)
 	hostGridHeader           = float32(42)
 	hostGridSectionHeader    = float32(30)
@@ -608,89 +609,71 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, 
 		canvas.RoundedBorder(card, radius.surface, 1.5, pal.focus, gfx.Color{})
 	}
 
-	// The avatar and the two lines of text share the card's vertical center with
-	// the checkbox. The connection's state is a light on the avatar's corner.
+	// The avatar sits beside the two text rows, with the status light on its corner.
 	_, dot := state.hostStatus(host)
 	kind, _ := state.hostLight(host)
-	// Keep the account and the destination on one line, each named once, then
-	// show as many whole tag pills as fit before the checkbox's full interaction
-	// region.
-	subtitle := state.hostCardConnection(host)
 	checkWidth, checkHeight := components.CheckboxHitExtent(state.Theme())
 	left := card.X + 14
-	right := card.X + card.Width - 12
+	right := card.Right() - 12
 	avatar := gfx.Rect{X: left, Y: card.Y + (card.Height-36)/2, Width: 36, Height: 36}
-	check := gfx.Rect{X: right - checkWidth, Y: card.Y + (card.Height-checkHeight)/2, Width: checkWidth, Height: checkHeight}
+	check := gfx.Rect{X: right - checkWidth, Y: card.Bottom() - checkHeight, Width: checkWidth, Height: checkHeight}
 	textX := left + 36 + 12
 	textWidth := max(check.X-12-textX, 0)
-	tagCount := 0
-	var tagList [maxHostTags]string
+	// Keep the protocol and selection control in the same trailing column.
 	protocolLabel := state.hostProtocolTagLabel(host)
-	protocolWidth := canvas.TextWidthWeight(protocolLabel, metrics.FontSizeS, gfx.WeightMedium) + 15
-	fullSubtitleWidth := canvas.TextWidth(subtitle, metrics.FontSizeS) + 1
-	if state.hostPrivacy.enabled {
-		fullSubtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, textWidth)
-	}
-	subtitleLimit := textWidth
-	reservedTags := float32(0)
-	if protocolWidth+8 <= textWidth {
-		// Reserve the protocol tag first, then any user tags that still leave
-		// the connection line readable, so a long account or address truncates
-		// instead of pushing tags off the card.
-		subtitleLimit = textWidth - protocolWidth - 8
-		if host.Tags != "" {
-			minSubtitle := min(fullSubtitleWidth, hostCardMinSubtitleWidth)
-			tagBudget := max(subtitleLimit-minSubtitle-5, 0)
-			if _, width := fitHostCardTags(canvas, host.Tags, tagBudget, &tagList); width > 0 {
-				reservedTags = width
-				subtitleLimit -= reservedTags + 5
-			}
-		}
-	}
-	subtitleWidth := min(fullSubtitleWidth, subtitleLimit)
-	if state.hostPrivacy.enabled {
-		subtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, subtitleLimit)
-	}
-	room := textWidth - subtitleWidth - 8
-	showProtocol := room >= protocolWidth
+	protocolWidth := max(canvas.TextWidthWeight(protocolLabel, metrics.FontSizeS, gfx.WeightMedium)+15, 46)
+	nameWidth := textWidth
+	showProtocol := protocolWidth+8 <= right-textX
 	if showProtocol {
-		tagRoom := max(room-protocolWidth-5, 0)
-		if reservedTags > 0 && subtitleWidth <= subtitleLimit {
-			tagRoom = max(tagRoom, reservedTags)
+		nameWidth = right - protocolWidth - 8 - textX
+		host.target = hostCardTarget(host)
+	}
+	subtitle := state.hostCardConnection(host)
+	var tagList [maxHostTags]string
+	subtitleWidth := textWidth
+	tagCount := 0
+	var tagWidth float32
+	if host.Tags != "" {
+		fullWidth := canvas.TextWidth(subtitle, metrics.FontSizeS) + 1
+		if state.hostPrivacy.enabled {
+			fullWidth = state.hostPrivacyConnectionWidth(canvas, host, textWidth)
 		}
-		tagCount, _ = fitHostCardTags(canvas, host.Tags, tagRoom, &tagList)
-	} else if room >= 40 {
-		tagCount, _ = fitHostCardTags(canvas, host.Tags, room, &tagList)
+		budget := max(textWidth-min(fullWidth, hostCardMinSubtitleWidth)-8, 0)
+		tagCount, tagWidth = fitHostCardTags(canvas, host.Tags, budget, &tagList)
+		if tagCount > 0 {
+			subtitleWidth = min(fullWidth, textWidth-tagWidth-8)
+		}
 	}
 	// The title and the connection line are 22 and 1+19 tall, centered as the
 	// column was in the card's row.
 	columnTop := card.Y + (card.Height-42)/2
-	nameBounds := gfx.Rect{X: textX, Y: columnTop, Width: textWidth, Height: 22}
+	nameBounds := gfx.Rect{X: textX, Y: columnTop, Width: nameWidth, Height: 22}
 	connectionBounds := gfx.Rect{X: textX, Y: columnTop + 23, Width: subtitleWidth, Height: 19}
+	nameStyle := gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: pal.text}
+	if state.hostPrivacy.nameHidden() {
+		state.paintHostPrivacyMask(canvas, nameBounds, host.Label, nameStyle)
+	} else {
+		paintHostGridLine(canvas, host.Label, nameBounds, 22, nameStyle)
+	}
 	if state.hostPrivacy.enabled {
-		if state.hostPrivacy.nameHidden() {
-			state.paintHostPrivacyMask(canvas, nameBounds, host.Label, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: pal.text})
-		} else {
-			paintHostGridLine(canvas, host.Label, nameBounds, 22, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: pal.text})
-		}
 		state.paintHostPrivacyConnection(canvas, connectionBounds, host)
 	} else {
-		paintHostGridLine(canvas, host.Label, nameBounds, 22, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: pal.text})
-		paintHostGridLine(canvas, subtitle, connectionBounds, 19, gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.muted})
+		style := gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.muted}
+		line := fitHostCardConnection(canvas, host, subtitle, subtitleWidth, style)
+		canvas.Label(line, connectionBounds, style)
 	}
-	if showProtocol || tagCount > 0 {
-		pillX := textX + subtitleWidth + 8
+	if showProtocol {
+		pill := gfx.Rect{X: right - protocolWidth, Y: columnTop + 2, Width: protocolWidth, Height: 18}
+		paintHostProtocolTag(canvas, pill, protocolLabel, hostProtocolTagColor(pal, host.Protocol))
+	}
+	if tagCount > 0 {
+		pillX := textX + textWidth - tagWidth
 		pillY := columnTop + 23 + (19-18)/2
-		if showProtocol {
-			pill := gfx.Rect{X: pillX, Y: pillY, Width: protocolWidth, Height: 18}
-			paintHostProtocolTag(canvas, pill, protocolLabel, hostProtocolTagColor(pal, host.Protocol))
-			pillX += pill.Width + 5
-		}
 		for _, tag := range tagList[:tagCount] {
 			width := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium)
-			pill := gfx.Rect{X: pillX, Y: pillY, Width: width + 15, Height: 18}
+			pill := gfx.Rect{X: pillX, Y: pillY, Width: width + 2*hostCardTagPad + 1, Height: 18}
 			canvas.Rounded(pill, 9, pal.surfaceSoft)
-			canvas.Label(tag, gfx.Rect{X: pill.X + 7, Y: pill.Y, Width: width + 1, Height: 18},
+			canvas.Label(tag, gfx.Rect{X: pill.X + hostCardTagPad, Y: pill.Y, Width: width + 1, Height: 18},
 				gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: pal.muted})
 			pillX += pill.Width + 5
 		}
@@ -712,12 +695,23 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, 
 	}
 }
 
-// hostCardConnection is the card's second line: the account and the destination,
-// each named once. A desktop target already spells its protocol, and a VNC host
-// reached over SSH already carries its account, so those take the target as it
-// is; a serial line has no account at all and its target holds the device and
-// its settings. Only a bare destination, an SSH or telnet address, takes the
-// login in front of it.
+// hostCardTarget omits only the scheme identified by the visible badge.
+// Web schemes and SSH tunnels still distinguish otherwise identical targets.
+func hostCardTarget(host Host) string {
+	switch host.Protocol {
+	case protocolRDP, protocolVNC, protocolSPICE, protocolTelnet, protocolFTP:
+		if !host.ViaSSH {
+			if host.Port == host.defaultPort() {
+				return host.Address
+			}
+			return connectionAddressAndPort(host)
+		}
+	}
+	return host.target
+}
+
+// hostCardConnection adds the account only when the target does not already
+// include it. VNC and SPICE tunnels carry the SSH account in their target.
 func (state *State) hostCardConnection(host Host) string {
 	switch {
 	case host.target == "":
@@ -733,13 +727,31 @@ func (state *State) hostCardConnection(host Host) string {
 	return state.hostSubtitle(host) + " · " + host.target
 }
 
+// Reserve the entire port suffix before eliding a long account or address.
+func fitHostCardConnection(canvas *gfx.Canvas, host Host, text string, width float32, style gfx.TextStyle) string {
+	if host.Port == 0 || host.Port == host.defaultPort() {
+		return canvas.FitLine(text, style.Size, style.Weight, width)
+	}
+	if canvas.TextWidthWeight(text, style.Size, style.Weight) <= width {
+		return text
+	}
+	if colon := strings.LastIndexByte(text, ':'); colon >= 0 {
+		port := text[colon:]
+		room := width - canvas.TextWidthWeight(port, style.Size, style.Weight)
+		if room > 0 {
+			return canvas.FitLine(text[:colon], style.Size, style.Weight, room) + port
+		}
+	}
+	return canvas.FitLine(text, style.Size, style.Weight, width)
+}
+
 // fitHostCardTags picks the host tags whose card pills fit whole in width, in
 // order, returning both the count and the exact horizontal span they occupy.
 func fitHostCardTags(canvas *gfx.Canvas, tags string, width float32, shown *[maxHostTags]string) (int, float32) {
 	count, used := 0, float32(0)
 	for remaining := tags; remaining != "" && count < len(shown); {
 		tag, tail, found := strings.Cut(remaining, ", ")
-		pill := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + 15
+		pill := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + 2*hostCardTagPad + 1
 		gap := float32(0)
 		if count > 0 {
 			gap = 5

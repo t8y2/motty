@@ -291,6 +291,15 @@ type AccountSource interface {
 	Account() (username, password string, ok bool)
 }
 
+// GuestFiles separates explicit drops (saved by the guest agent) from
+// clipboard pastes (read on demand until the caller revokes ctx). Unlike
+// FileClipboard, neither operation may run as background clipboard sync.
+type GuestFiles interface {
+	Session
+	SendDroppedFiles(ctx context.Context, paths []string, progress func(FileProgress)) (int, error)
+	OfferPasteFiles(ctx context.Context, paths []string) error
+}
+
 // FileClipboard is a Session that can give files from this computer to the
 // remote system's clipboard, so that the remote user pastes them: RDP does, as
 // a clipboard file transfer; VNC has no such transfer and does not implement it.
@@ -310,6 +319,15 @@ type FileClipboard interface {
 	// so nothing is read from the source until then. The error is one of the Err
 	// values below or a failure of the connection.
 	SetClipboardFileSources(files []FileSource) (FileOffer, error)
+}
+
+// FileImageClipboard is a FileClipboard that can also announce a picture
+// alongside copied files (for screenshot tools that put both file paths and
+// image data on the local clipboard), so a remote file manager can paste the
+// file while a remote chat or image editor can paste the picture.
+type FileImageClipboard interface {
+	FileClipboard
+	SetClipboardFilesWithImage(paths []string, png []byte) (FileOffer, error)
 }
 
 // FileSource is one file or folder to offer to a remote clipboard whose bytes
@@ -450,9 +468,9 @@ type FileLister interface {
 
 // FileProgress is how far files being received have come.
 type FileProgress struct {
-	// Name is the entry being saved, a `/` separated path inside the selection.
+	// Name is the entry being transferred, a `/` separated path inside the selection.
 	Name string
-	// Done is the bytes saved so far out of Size, which is -1 when the remote
+	// Done is the bytes transferred so far out of Size, which is -1 when the remote
 	// did not say how large its files are.
 	Done, Size int64
 }

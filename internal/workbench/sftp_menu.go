@@ -158,10 +158,10 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 	}
 	if background {
 		folder.clearSelection()
-		view.setItemCountStatus(state.messages.SFTPItemsFmt, 0)
+		view.setItemCountStatus(sftpItems, 0)
 	} else if !folder.rows[index].selected {
 		folder.selectRow(index, 0)
-		view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
+		view.setItemCountStatus(sftpItems, selectedSFTPCount(view))
 	}
 	state.sftpMenu = sftpMenu{open: true, session: session.ID, at: state.terminalMenu.pointer}
 	return gfx.EventResult{Handled: true, Repaint: true}, true

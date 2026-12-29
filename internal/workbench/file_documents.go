@@ -273,15 +273,15 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 // external editor does.
 func (d *fileDocument) beginOpening() {
 	d.openingStatus = fmt.Sprintf(d.owner.messages.SFTPEditOpeningFmt, d.name)
-	d.view.status = d.openingStatus
+	d.view.status = sftpStatus{text: d.openingStatus}
 	d.view.errorText = ""
 }
 
 // endOpening takes that status away once the read has answered, unless the
 // panel has said something else since.
 func (d *fileDocument) endOpening() {
-	if d.openingStatus != "" && d.view != nil && d.view.status == d.openingStatus {
-		d.view.status = ""
+	if d.openingStatus != "" && d.view != nil && d.view.status.text == d.openingStatus {
+		d.view.status = sftpStatus{}
 	}
 	d.openingStatus = ""
 }

@@ -143,7 +143,7 @@ func (t *Terminal) fillRun(runes []rune) int {
 	} else {
 		for n < len(runes) && t.cx+n+1 <= t.cols {
 			r := runes[n]
-			if r < 0x300 || Width(r) == 1 {
+			if r < 0x300 || r != KittyPlaceholder && Width(r) == 1 {
 				n++
 				continue
 			}
@@ -266,6 +266,13 @@ func (t *Terminal) print(r rune) {
 	l.dropMarks(x, x+w)
 	cells[0] = t.pen.cell()
 	cells[0].R = r
+	if r == KittyPlaceholder {
+		if l.kitty == nil {
+			cells := make([]kittyCell, len(l.cells))
+			l.kitty = &cells
+		}
+		(*l.kitty)[x] = kittyCell{underline: t.pen.underline}
+	}
 	if w == 2 {
 		cells[0].Attr |= WideHead
 		cells[1] = t.pen.cell()
@@ -291,6 +298,11 @@ func (t *Terminal) print(r rune) {
 // the old row into the history and recycles the row it moves to.
 func (t *Terminal) wrap() {
 	l := t.scr.lines[t.cy]
+	// A projection may already have numbered the blank rows below the
+	// cursor. Joining two of them removes one head before its cached row.
+	if !t.onAlt && !l.wrapped && t.logicalNumbers.valid && t.logicalNumbers.row > t.histCount+t.cy {
+		t.logicalNumbers.number--
+	}
 	l.wrapped, l.reflowed = true, false
 	logical := l.logical
 	t.cx, t.pend = 0, false
@@ -396,6 +408,11 @@ func (t *Terminal) combine(r rune) {
 	l := t.scr.lines[t.cy]
 	if l.cells[x].Attr&WideTail != 0 && x > 0 {
 		x--
+	}
+	if l.cells[x].R == KittyPlaceholder && l.kitty != nil {
+		(*l.kitty)[x].addMark(r)
+		l.version++
+		return
 	}
 	if l.cells[x].R == 0 || len(l.marks) >= maxMarks {
 		return

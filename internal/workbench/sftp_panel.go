@@ -11,6 +11,15 @@ import (
 // rail.
 var hitSFTPDetachPanel = tree.ID(sftpHits, "detach-panel")
 
+// A split can inherit an open panel from another terminal. For an opted-in
+// gateway, only a user action may create its first file view on this dial.
+func (session *Session) needsFilePanelWorker() bool {
+	if session.files == nil {
+		return !session.interactiveSFTP
+	}
+	return !session.files.local && session.files.worker == nil
+}
+
 // Defaults initialize a workspace once. Selecting a tab, reconnecting or adding
 // a split must not overwrite the presentation already chosen for it.
 // A cold restore keeps the open state the workspace was left in, so a panel the
@@ -23,10 +32,10 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	}
 	pane, _ := state.deck.Pane(id, state.deck.ActivePane(id))
 	session, capable := state.sessionByIDPointer(uint32(pane.SessionID))
-	// A host whose server refused command probes is not auto-opened in a file
+	// A host with probes disabled is not auto-opened in a file
 	// channel: opening one may be what a single-channel gateway tears down on.
 	// The user can still open its file panel explicitly.
-	capable = capable && session.canBrowseFiles() && !session.host.ProbesRefused
+	capable = capable && session.canBrowseFiles() && !session.host.probesDisabled() && !session.interactiveOnly
 	if !capable && context.Kind == layoutcore.ContextNone {
 		return // an empty tab can initialize when a file-capable host is bound
 	}

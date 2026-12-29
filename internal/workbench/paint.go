@@ -1097,9 +1097,11 @@ func (state *State) declareShell() {
 			workspace.Children(func() { state.declareCatalogSection() })
 			chrome.workspaceSlot = workspace
 		})
-		// Continue the workspace's top edge across the navigation rail.
-		// Overlay that pixel so the title bar and drag region keep their size.
-		ui.Divider().Absolute().Left(0).Top(windowBarHeight).FillWidth().Background(pal.line)
+		// Only Settings extends the workspace edge across the navigation rail.
+		// Overlay it so the title bar and drag region keep their size.
+		if state.activeSection == sectionSettings {
+			ui.Divider().Absolute().Left(0).Top(windowBarHeight).FillWidth().Background(pal.line)
+		}
 	})
 	if chrome.shellFullPage {
 		if state.terminalPage() {
@@ -4238,11 +4240,23 @@ func (state *State) declareHostDialog() {
 	width := state.hostDialogWidthFor(viewport)
 	target := state.editor.sectionTargets()
 	form.sections = state.editor.animateSections(target)
-	bodyHeight := state.hostFormHeight(target, split)
+	bodyWidth := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", 0).Body.Width
+	if split {
+		bodyWidth = max(bodyWidth-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
+	}
+	availWidth := max(bodyWidth-8, 0)
+	bodyHeight := state.hostFormHeight(target, split, availWidth)
 	if split {
 		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
 	}
 	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	if bodyHeight > layout.Body.Height {
+		bodyHeight = state.hostFormHeight(target, split, max(availWidth-12, 0))
+		if split {
+			bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
+		}
+		layout = dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	}
 	body := layout.Body
 	if split {
 		body.X += hostTypeSidebarWidth + hostTypeSidebarGap
@@ -4366,10 +4380,10 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 	editor := &state.editor
 	form := &editor.form
 	b := &editor.form.body
-	ssh := editor.protocol == protocolSSH
+	ssh := editor.protocol.usesSSH()
 	wsl := editor.protocol == protocolWSL
 	local := editor.protocol == protocolLocal
-	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl || local
+	advancedHost := editor.protocol.hasAdvancedSection()
 	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl && !local
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
@@ -4400,7 +4414,13 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 		chrome.hostFormViewportDraw = state.drawHostFormViewport
 		chrome.hostFormFieldsDraw = state.drawHostFormFields
 	}
-	contentHeight := state.hostFormHeight(form.sections, split)
+	availWidth := max(form.layoutBody.Width-8, 0)
+	contentHeight := state.hostFormHeight(form.sections, split, availWidth)
+	scrolling := contentHeight > form.layoutBody.Height
+	if scrolling {
+		availWidth = max(availWidth-12, 0)
+		contentHeight = state.hostFormHeight(form.sections, split, availWidth)
+	}
 	viewport := ui.Column().Fill()
 	viewport.Children(func() {
 		scroller := ui.Scroll().Fill()
@@ -4420,7 +4440,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 		scroller.Draw(chrome.hostFormViewportDraw)
 		scroller.Children(func() {
 			content := ui.Column().FillWidth().MinHeight(contentHeight).PadSides(2, 4, 0, 4)
-			if contentHeight > form.layoutBody.Height {
+			if scrolling {
 				content = content.MarginRight(12)
 			}
 			content.Children(func() {
@@ -4436,7 +4456,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				}
 				b.label = ui.Slot().Height(rowHeight)
 				state.declareHostTextField(b.label, &form.fieldLabel, hitDialogLabel, &editor.label, state.messages.FieldLabel, state.messages.FieldLabelPlaceholder, false, rowHeight)
-				b.endpoint = ui.Slot().Height(state.hostEndpointHeight())
+				b.endpoint = ui.Slot().Height(state.hostEndpointHeight(availWidth))
 				state.declareHostEndpointSlots(b.endpoint, rowHeight)
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.group = ui.Slot().Grow(1)
@@ -4459,7 +4479,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				})
 				connectionOptions := func() {
 					state.declareLoginSteps()
-					transfer := ssh && !editor.bootTerminal()
+					transfer := editor.protocol == protocolSSH && !editor.bootTerminal()
 					if transfer || state.hostShowsEncoding() {
 						ui.Row().Height(rowHeight).Gap(12).Children(func() {
 							if transfer {
@@ -4484,7 +4504,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				if !ssh {
 					connectionOptions()
 				}
-				if terminalHost {
+				if advancedHost {
 					b.advanced = ui.Column().FillWidth()
 					advanced := b.advanced
 					advanced.Children(func() {
@@ -4688,7 +4708,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	state.paintHostGroupPicker(canvas, b.group.Rect())
 	state.paintHostTags(canvas, b.tags.Rect())
 	state.paintHostSectionHeader(canvas, hitDialogDetails, b.detailsHeader, b.detailsIcon, form.sections.details)
-	if protocol != protocolSSH || form.layoutAdvancedOpen {
+	if !protocol.usesSSH() || form.layoutAdvancedOpen {
 		if b.proxy.Valid() {
 			state.paintHostProxyRow(canvas)
 		}
@@ -4699,7 +4719,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if vncHost {
 		state.paintVNCRows(canvas)
 	}
-	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL || protocol == protocolLocal {
+	if protocol.hasAdvancedSection() {
 		if form.layoutAdvancedOpen && b.startHeader.Valid() {
 			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, form.sections.folders)
 			if b.startBrowse.Valid() && editor.startFoldersOpen {
@@ -5200,6 +5220,11 @@ func (state *State) declarePasswordBody() {
 	state.chrome.passwordSave = ui.Box{}
 	passwordIndex := state.passwordBaseIndex
 	hasCredentials := len(state.credentials) > 0
+	if session := state.promptSession(); session != nil && state.bitwardenAuth(session) {
+		// A Bitwarden host's password comes from Bitwarden: no shared
+		// credential source may bind to this endpoint.
+		hasCredentials = false
+	}
 	column := ui.Column().Fill().PadSides(2, passwordBodyInset/2, 0, passwordBodyInset/2)
 	column.Children(func() {
 		for index, question := range state.passwordQuestions {

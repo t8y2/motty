@@ -47,6 +47,18 @@ type desktopSessionTarget struct {
 	name string
 }
 
+func (state *State) savedPlainSSHHost(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, host := range state.hosts {
+		if host.CatalogID == id && host.isSSH() && !host.mosh() && !host.et() {
+			return true
+		}
+	}
+	return false
+}
+
 func (state *State) desktopSessionTarget(local, owner string, closing bool) (*Session, Host, error) {
 	session, err := state.aiSession(local)
 	if err != nil {
@@ -55,8 +67,12 @@ func (state *State) desktopSessionTarget(local, owner string, closing bool) (*Se
 	if session.containerCommand != "" || !session.host.isSSH() || session.host.mosh() || session.host.et() {
 		return nil, Host{}, errors.New("this action requires an authorized desktop SSH terminal")
 	}
-	host, err := state.desktopMCPHost(session.savedCatalogID())
+	id := session.savedCatalogID()
+	host, err := state.desktopMCPHost(id)
 	if err != nil {
+		if state.savedPlainSSHHost(id) {
+			return nil, Host{}, errors.New("this saved SSH host is not authorized for MCP agents; enable \"Allow MCP agents to connect to this host\" in the host's settings in Motty")
+		}
 		return nil, Host{}, err
 	}
 	if closing {

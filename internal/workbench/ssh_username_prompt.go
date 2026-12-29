@@ -36,7 +36,7 @@ type sshUsernamePrompt struct {
 // A host can explicitly require a fresh login. The global preference
 // applies only to saved hosts and typed targets without any stored login.
 func (state *State) asksSSHUsername(host Host) bool {
-	return host.isSSH() && !host.isLocal() && !host.askedUser &&
+	return host.Protocol.usesSSH() && !host.isLocal() && !host.askedUser &&
 		(host.PromptUsername || state.sshPromptUsername && (host.ID != 0 || host.quickConnect) && state.storedLogin(host) == "")
 }
 
@@ -95,14 +95,14 @@ func askedUserPasswordPart(target Host, role sshconn.EndpointRole, part string) 
 }
 
 // hostPasswordClaimPart records that the host form's password has already
-// been assigned to an asked login. Unlike that login's password, this receipt
-// survives a refusal or deletion. It follows the host through export and merge.
+// been assigned to an asked login. The receipt survives deletion of that
+// login's password and follows the host through export and merge.
 const hostPasswordClaimPart = "password-claim"
 
 // claimHostPassword copies the host form's password to its first asked login,
 // keeping the host's own password available to the form and other callers.
-// Copying and consuming the claim are atomic; deleting a refused per-login
-// password must never make the original password eligible for another account.
+// Copying and consuming the claim are atomic. Deleting a per-login password
+// must never make the original password eligible for another account.
 func (state *State) claimHostPassword(host Host) {
 	vaultFile := state.secrets.vault
 	if host.ID == 0 || !host.askedUser || vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() ||
@@ -225,7 +225,7 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 			tab.session.usernameQueued, tab.session.usernameAsked = false, false
 			tab.session.phase = sshconn.PhaseClosed
 			tab.view.busy = false
-			tab.view.status = state.messages.SSHUsernameNeededBody
+			tab.view.status = sftpStatus{text: state.messages.SSHUsernameNeededBody}
 			tab.owner.invalidate()
 		} else if session, ok := state.sessionByIDPointer(state.modalSession); ok {
 			session.usernameQueued = false

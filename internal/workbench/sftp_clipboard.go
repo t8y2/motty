@@ -442,7 +442,7 @@ func (w *sftpWindow) queueLocalPathsToTabNow(dst *sftpPaneTab, paths []string, t
 	}
 	dst.view.recordUploadBatch(batch)
 	if queued > 0 {
-		dst.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))
+		dst.view.status = sftpStatus{text: fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))}
 		dst.view.errorText = ""
 		w.owner.transfers.host = nil
 		w.owner.openTransferCenterForQueued()

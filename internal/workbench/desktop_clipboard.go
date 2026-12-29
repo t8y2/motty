@@ -204,6 +204,9 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 	state.syncImageReceiveFocus(view, active)
 	view.shareKnown = true
 	view.shareActive = active
+	if !active {
+		view.files.revokePaste()
+	}
 	state.cancelDesktopPaste(view)
 	view.files.pasteAfter = false
 	if view.files.busy() {

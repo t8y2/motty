@@ -545,7 +545,7 @@ func (t *terminal) holdSync(on bool) {
 		// its projection and cells together, including the projected cursor.
 		layout := t.commandLayout(rows)
 		held.cursor = t.presentedCursor()
-		held.commands.snapshot(layout)
+		held.commands.snapshot(t.screen, layout)
 	} else {
 		t.holdRawRows(held, cols, t.screen.ViewRows())
 	}
@@ -633,7 +633,7 @@ func (t *terminal) presentedCursor() term.Cursor {
 	if t.commandBlocksActive() {
 		_, rows := t.presentedSize()
 		cursor := t.screen.Cursor()
-		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
+		return t.commandLayout(rows).cursor(cursor, t.screen.ViewLine(cursor.Y))
 	}
 	return t.screen.Cursor()
 }
@@ -684,7 +684,7 @@ func (t *terminal) scrolledBack() bool {
 func (t *terminal) presentedRow(row int) term.Row {
 	if t.commandBlocksActive() {
 		_, rows := t.presentedSize()
-		return t.commandLayout(rows).rowAt(row).row
+		return t.commandLayout(rows).contentAt(t.screen, row)
 	}
 	if t.sync != nil {
 		if row < -t.sync.visible || row+t.sync.visible >= len(t.sync.lines) {
@@ -2199,6 +2199,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 			session.splitFrom = 0
 			if session.mcpDuplicate == nil {
 				session.duplicateReturnWorkspace = 0
+				session.duplicateReturnSession = 0
 			}
 		}
 		session.duplicatePending = false
@@ -2512,8 +2513,8 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 		// when this one parsed all of rx.
 		state.options.Invalidate()
 	}
-	if !hidden {
-		state.syncAgentIcon(session, hadOutput, finished)
+	if !hidden || finished {
+		state.syncLocalForeground(session, hadOutput, finished)
 	}
 	if !hidden && !finished && len(t.rx) == 0 {
 		state.reconcileSuggestionEcho(session)
@@ -3337,12 +3338,10 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	if t == nil {
 		return nil
 	}
-	geometry := state.layoutForSession(session.ID)
-	cursor := t.screen.Cursor()
+	cursor, geometry := t.caretLayout(state.layoutForSession(session.ID), state.cellWidth, state.cellHeight)
 	if caretX, ok := t.prediction.caretX(state.now()); ok {
 		cursor.X = caretX
 	}
-	geometry = t.caretGeometry(geometry, cursor.Y, state.cellWidth, state.cellHeight)
 	cells := 1
 	if t.preedit.Composing {
 		cells += displayCells(t.preedit.Value)

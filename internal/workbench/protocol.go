@@ -43,6 +43,7 @@ const (
 	protocolWeb
 	protocolSPICE
 	protocolFTP
+	protocolSFTP
 )
 
 const (
@@ -50,8 +51,13 @@ const (
 	defaultImplicitFTPPort = 990
 )
 
+// SFTP shares SSH authentication and routing, but is never a shell or jump host.
+func (p hostProtocol) usesSSH() bool { return p == protocolSSH || p == protocolSFTP }
+
+func (p hostProtocol) filesOnly() bool { return p == protocolFTP || p == protocolSFTP }
+
 func (host Host) fileEndpoint() bool {
-	return (host.isSSH() && !host.bootTerminal() || host.Protocol == protocolFTP) && host.ID != localHostID
+	return (host.isSSH() && !host.bootTerminal() || host.Protocol.filesOnly()) && host.ID != localHostID
 }
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
@@ -80,7 +86,7 @@ const (
 	defaultETPort = 2022
 )
 
-// isSSH reports whether the host is reached over SSH.
+// isSSH reports whether the host is an SSH terminal, including Mosh and ET.
 func (host Host) isSSH() bool { return host.Protocol == protocolSSH }
 
 // isWeb reports whether the host is a web link opened in the system browser
@@ -95,7 +101,9 @@ func (host Host) interactiveOnly() bool { return host.InteractiveOnly || host.De
 // command sessions must not be sent: the host is kept to its interactive
 // session, or its server refused command probes. File transports remain
 // available unless interactiveOnly is set.
-func (host Host) probesDisabled() bool { return host.interactiveOnly() || host.ProbesRefused }
+func (host Host) probesDisabled() bool {
+	return host.Protocol == protocolSFTP || host.interactiveOnly() || host.ProbesRefused
+}
 
 func (host Host) isWSL() bool { return host.Protocol == protocolWSL }
 
@@ -166,7 +174,7 @@ func (protocol hostProtocol) isDesktop() bool {
 }
 
 func (protocol hostProtocol) supportsPasswordTOTP() bool {
-	return protocol == protocolSSH || protocol == protocolRDP
+	return protocol.usesSSH() || protocol == protocolRDP
 }
 
 func (protocol hostProtocol) hasEnterKeyChoice() bool {
@@ -187,7 +195,7 @@ func (host Host) desktopReadOnly() bool {
 // supportsPasswordTOTP reports whether the host authenticates with a password
 // that can carry a TOTP suffix.
 func (host Host) supportsPasswordTOTP() bool {
-	return host.Protocol == protocolRDP || host.Protocol == protocolSSH && host.Auth.usesPassword()
+	return host.Protocol == protocolRDP || host.Protocol.usesSSH() && host.Auth.usesPassword()
 }
 
 // applyNewHostDefaults fills the choices a freshly created host starts with,
@@ -204,7 +212,9 @@ func (host *Host) applyNewHostDefaults() {
 // an SSH host, whose connection the route extends, a remote desktop, whose
 // port the route's jump host forwards, or a web link, which opens in the SSH
 // browser through the route's jump host. A jump itself is always an SSH host.
-func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() || host.isWeb() }
+func (host Host) isRouteTarget() bool {
+	return host.Protocol.usesSSH() || host.isDesktop() || host.isWeb()
+}
 
 // tunneled reports whether the host is reached through an SSH connection of its
 // own: a remote desktop whose server is only listening on the SSH server's own
@@ -223,7 +233,7 @@ func (session *Session) hasServer() bool {
 // over SFTP, this computer's for a local terminal, or the Android device's
 // through adb.
 func (session *Session) canBrowseFiles() bool {
-	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB || session.host.Protocol == protocolFTP
+	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB || session.host.Protocol.filesOnly()
 }
 
 // hostSixelMode is a host's Sixel advertisement override: default follows the
@@ -262,7 +272,7 @@ func parseHostSixelMode(value string) hostSixelMode {
 type savedTransport struct {
 	FTPMode       ftpclient.TLSMode `json:"ftp_mode,omitempty"`
 	ContainerTool string            `json:"container_tool,omitempty"`
-	Protocol      string            `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
+	Protocol      string            `json:"protocol,omitempty"`    // Empty for SSH, otherwise the protocol name in lowercase.
 	AutoMirror    bool              `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory  string            `json:"wsl_directory,omitempty"`
 	WSLNoGUI      bool              `json:"wsl_no_gui,omitempty"`
@@ -322,6 +332,7 @@ type savedTransport struct {
 	// probes is saved this way; a server that merely refused exec requests is
 	// recorded in ProbesRefused instead.
 	InteractiveOnly bool `json:"interactive_only,omitempty"`
+	InteractiveSFTP bool `json:"interactive_sftp,omitempty"`
 	// DeviceConsole is set for an SSH host whose session is a network device's
 	// command line rather than a shell.
 	DeviceConsole bool `json:"device_console,omitempty"`
@@ -387,6 +398,7 @@ type savedTransport struct {
 	Microphone        bool   `json:"microphone,omitempty"`
 	AllMonitors       bool   `json:"all_monitors,omitempty"`
 	SharedFolder      string `json:"shared_folder,omitempty"`
+	SharedDrives      string `json:"shared_drives,omitempty"`
 	AlternateShell    string `json:"alternate_shell,omitempty"`
 	StandardSecurity  bool   `json:"standard_security,omitempty"`
 	StandardFallback  bool   `json:"standard_fallback,omitempty"`
@@ -480,6 +492,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.SharedFolder = host.SharedFolder
+		transport.SharedDrives = host.SharedDrives.letters()
 		transport.AlternateShell = host.AlternateShell
 		transport.StandardSecurity = host.StandardSecurity
 		transport.StandardFallback = host.StandardFallback
@@ -532,11 +545,16 @@ func (host Host) transport() savedTransport {
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
 	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
+	transport.PromptUsername = host.PromptUsername
+	if host.Protocol == protocolSFTP {
+		transport.Protocol = "sftp"
+		return transport
+	}
 	transport.ShareTabs = host.ShareTabs && !host.bootTerminal()
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.Sixel = host.SixelMode.saved()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
-	transport.PromptUsername = host.PromptUsername
+	transport.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP
 	transport.SkipGlobalLogin = host.SkipGlobalLogin
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
@@ -554,6 +572,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Proxy = restoredHostProxy(transport.Proxy)
 	host.Credential = strings.TrimSpace(transport.Credential)
 	host.AppendTOTP = false
+	host.InteractiveSFTP = false
 	host.ProxyProfile = strings.TrimSpace(transport.ProxyProfile)
 	host.ProxyBypass = strings.TrimSpace(transport.ProxyBypass)
 	if host.ProxyProfile != "" {
@@ -576,10 +595,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.ContainerTool = ""
 	host.EnterCRLF = false
 	switch transport.Protocol {
-	case "", "ssh":
-		host.Protocol = protocolSSH
-		host.ContainerTool = transport.ContainerTool
-		host.EnterCRLF = transport.EnterCRLF
+	case "", "ssh", "sftp":
 		if !transport.SSHOptions.Valid() {
 			return false
 		}
@@ -594,6 +610,18 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			host.Identity = ""
 		}
 		host.IdentitiesOnly = transport.IdentitiesOnly
+		host.PromptUsername = transport.PromptUsername
+		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
+		if !host.applyAlgo(transport.Algorithms, transport.AlgorithmList) {
+			return false
+		}
+		if transport.Protocol == "sftp" {
+			host.Protocol, host.Transfer = protocolSFTP, transferSFTP
+			return true
+		}
+		host.Protocol = protocolSSH
+		host.ContainerTool = transport.ContainerTool
+		host.EnterCRLF = transport.EnterCRLF
 		host.ForwardX11 = transport.ForwardX11
 		host.AgentForward = transport.AgentForward
 		host.InteractiveOnly = transport.InteractiveOnly
@@ -602,7 +630,6 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.AutoRecord = transport.AutoRecord
 		host.SixelMode = parseHostSixelMode(transport.Sixel)
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
-		host.PromptUsername = transport.PromptUsername
 		host.SkipGlobalLogin = transport.SkipGlobalLogin
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
 		host.LoginSnippet = transport.LoginSnippet
@@ -611,6 +638,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		switch transport.Terminal {
 		case "", "ssh":
 			host.Terminal = terminalSSH
+			host.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && transport.InteractiveSFTP
 			host.ShareTabs = transport.ShareTabs
 			host.SetEnv = transport.SetEnv
 		case "mosh":
@@ -641,8 +669,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		if !host.bootTerminal() {
 			host.Backspace = restoredBackspace(transport.Backspace)
 		}
-		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
-		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
+		return host.applyTransfer(transport.Transfer)
 	case "ftp":
 		switch transport.FTPMode {
 		case ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff:
@@ -677,6 +704,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.SharedFolder = transport.SharedFolder
+		host.SharedDrives = parseDriveLetters(transport.SharedDrives)
 		host.AlternateShell = transport.AlternateShell
 		host.StandardSecurity = transport.StandardSecurity
 		host.StandardFallback = transport.StandardFallback
@@ -1071,6 +1099,12 @@ func hostTarget(host Host) string {
 		return host.Address
 	case protocolWeb:
 		return host.Address
+	case protocolSFTP:
+		address := host.Address
+		if host.Port != defaultPort || strings.Contains(address, ":") {
+			address = net.JoinHostPort(address, strconv.Itoa(int(host.Port)))
+		}
+		return "sftp://" + address
 	case protocolFTP:
 		scheme := "ftps"
 		if host.FTPMode == ftpclient.TLSOff {

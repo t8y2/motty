@@ -61,6 +61,7 @@ func (t *Terminal) escDispatchInter(inter, b byte) {
 				}
 				l.marks = l.marks[:0]
 				l.hyperlinks = nil
+				l.kitty = nil
 				l.version++
 			}
 		}
@@ -460,6 +461,11 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	// last column.
 	l.touch(t.cols)
 	copy(l.cells[x+n:], l.cells[x:t.cols-n])
+	if l.kitty != nil {
+		cells := *l.kitty
+		copy(cells[x+n:], cells[x:t.cols-n])
+		clear(cells[x : x+n])
+	}
 	if l.hyperlinks != nil {
 		links := *l.hyperlinks
 		copy(links[x+n:], links[x:t.cols-n])
@@ -501,6 +507,11 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 		}
 	}
 	copy(l.cells[x:], l.cells[x+n:])
+	if l.kitty != nil {
+		cells := *l.kitty
+		copy(cells[x:], cells[x+n:])
+		clear(cells[t.cols-n:])
+	}
 	// A deletion can join the prefix of one tab to the matching suffix of
 	// another. The first surviving cell no longer continues its original tab.
 	if x+n < t.cols && l.cells[x].tab < 0 {
@@ -932,7 +943,9 @@ func (t *Terminal) sgr() {
 		case v == 49:
 			p.bg = 0
 		case v == 58:
-			i = t.extendedColor(i, nil)
+			i = t.extendedColor(i, &p.underline)
+		case v == 59:
+			p.underline = 0
 		case v >= 90 && v <= 97:
 			p.fg = Indexed(uint8(v - 90 + 8))
 		case v >= 100 && v <= 107:

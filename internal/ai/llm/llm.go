@@ -155,6 +155,10 @@ const (
 	// EventSession reports the provider-side session a CLI run created or
 	// resumed. SessionID carries it; it may arrive before the first output.
 	EventSession
+	// EventToolBlocked reports a tool call that an external CLI refused or
+	// could not resolve before it reached Motty's MCP server. ToolCall names
+	// the tool without raw arguments, and Text carries a sanitized diagnostic.
+	EventToolBlocked
 )
 
 // Usage is the token accounting reported by the provider, when it reports any.
