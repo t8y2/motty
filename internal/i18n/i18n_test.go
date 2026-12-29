@@ -164,6 +164,24 @@ func checkNoMiddleDot(t *testing.T, value reflect.Value, path string) {
 	}
 }
 
+func TestMenuGutterDateIsTranslated(t *testing.T) {
+	want := map[Language]string{
+		English:            "Show date with timestamps",
+		Chinese:            "显示日期时间戳",
+		TraditionalChinese: "顯示日期時間戳",
+		Russian:            "Показывать дату в метках времени",
+	}
+	for language, text := range want {
+		got := For(language).Tools.MenuGutterDate
+		if got != text {
+			t.Errorf("%s MenuGutterDate = %q, want %q", language, got, text)
+		}
+		if got == For(language).Tools.MenuGutterMillis {
+			t.Errorf("%s date and millisecond menu labels are the same", language)
+		}
+	}
+}
+
 func TestSessionLogUserClosedUsesNaturalChinese(t *testing.T) {
 	if got := For(Chinese).SessionLogs.ReasonUserClosed; got == "由你关闭" || strings.Contains(got, "由你") {
 		t.Errorf("Chinese ReasonUserClosed = %q, want natural wording", got)

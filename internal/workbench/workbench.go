@@ -279,6 +279,7 @@ var (
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
+	hitSettingsGutterDate               = tree.ID(settingsHits, "settings-gutter-date")
 	hitSettingsGutterMillis             = tree.ID(settingsHits, "settings-gutter-millis")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
@@ -1438,6 +1439,7 @@ type State struct {
 	// adds milliseconds to its timestamps; wallClock overrides the unix
 	// millisecond time source it stamps lines with.
 	terminalGutter       terminalGutter
+	terminalGutterDate   bool
 	terminalGutterMillis bool
 	wallClock            func() int64
 	outputSaveTime       bool

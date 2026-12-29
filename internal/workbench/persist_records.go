@@ -362,6 +362,7 @@ var syncedSettings = map[string]bool{
 	"terminal_alternate_scrollback":   true,
 	"terminal_keep_margins":           true,
 	"terminal_gutter":                 true,
+	"terminal_gutter_date":            true,
 	"terminal_gutter_millis":          true,
 	"terminal_word_wrap_off":          true,
 	"output_save_time":                true,

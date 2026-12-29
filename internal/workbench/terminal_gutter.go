@@ -36,19 +36,24 @@ const (
 )
 
 const (
-	gutterMinNumberChars = 4  // 1..9999 without resizing: an ordinary session never crosses it
-	gutterMaxNumberChars = 6  // up to 999999, then the low digits
-	gutterTimeChars      = 8  // HH:MM:SS
-	gutterMillisChars    = 12 // HH:MM:SS.SSS
+	gutterMinNumberChars = 4 // 1..9999 without resizing: an ordinary session never crosses it
+	gutterMaxNumberChars = 6 // up to 999999, then the low digits
 	gutterRuleGap        = float32(16)
 )
 
-// gutterTimeColumns is the gutter's time width in cells for the chosen precision.
-func gutterTimeColumns(millis bool) int {
-	if millis {
-		return gutterMillisChars
+// The layouts use fixed-width fields, so their lengths also give the
+// number of cells to reserve for the timestamp.
+func (state *State) gutterTimeLayout() string {
+	switch {
+	case state.terminalGutterDate && state.terminalGutterMillis:
+		return time.DateTime + ".000"
+	case state.terminalGutterDate:
+		return time.DateTime
+	case state.terminalGutterMillis:
+		return time.TimeOnly + ".000"
+	default:
+		return time.TimeOnly
 	}
-	return gutterTimeChars
 }
 
 func (gutter terminalGutter) String() string {
@@ -109,13 +114,13 @@ func (t *terminal) gutterNumberChars() int {
 }
 
 // chars is the gutter's text width in cells for a number column of numberChars digits.
-func (gutter terminalGutter) chars(numberChars int, millis bool) int {
+func (gutter terminalGutter) chars(numberChars, timeChars int) int {
 	n := 0
 	if gutter.numbers() {
 		n += numberChars
 	}
 	if gutter.times() {
-		n += gutterTimeColumns(millis)
+		n += timeChars
 	}
 	if gutter.numbers() && gutter.times() {
 		n++ // a cell between the two
@@ -123,8 +128,11 @@ func (gutter terminalGutter) chars(numberChars int, millis bool) int {
 	return n
 }
 
-// gutterWidthFor is the pixels the gutter takes from the left of t's grid.
-func (state *State) gutterWidthFor(t *terminal) float32 {
+// gutterWidthFor is the pixels the gutter takes from the left of t's grid in a
+// pane of paneWidth. A paneWidth of 0 leaves the strip at its full size. Narrow
+// panes keep minTerminalCols of the grid, so drawing, hit-testing and the PTY
+// all start from this same width.
+func (state *State) gutterWidthFor(t *terminal, paneWidth float32) float32 {
 	if state.terminalGutter == gutterOff || state.cellWidth <= 0 || state.expandAlternateScreen(t) {
 		return 0
 	}
@@ -132,16 +140,28 @@ func (state *State) gutterWidthFor(t *terminal) float32 {
 	if state.terminalGutter.numbers() {
 		numberChars = t.gutterNumberChars()
 	}
-	chars := state.terminalGutter.chars(numberChars, state.terminalGutterMillis && state.terminalGutter.times())
+	chars := state.terminalGutter.chars(numberChars, len(state.gutterTimeLayout()))
 	if chars == 0 {
 		return 0
 	}
-	return snap(float32(chars)*state.cellWidth) + gutterRuleGap
+	width := snap(float32(chars)*state.cellWidth) + gutterRuleGap
+	if paneWidth <= 0 {
+		return width
+	}
+	pad := state.terminalPad.padding()
+	maxWidth := paneWidth - 2*pad.x - float32(minTerminalCols)*state.cellWidth
+	if maxWidth < 0 {
+		maxWidth = 0
+	}
+	if width > maxWidth {
+		return maxWidth
+	}
+	return width
 }
 
 // gutterWidth is the pixels the gutter takes for a default (minimum-width) terminal.
 func (state *State) gutterWidth() float32 {
-	return state.gutterWidthFor(nil)
+	return state.gutterWidthFor(nil, 0)
 }
 
 func (state *State) wallMillis() int64 {
@@ -167,36 +187,46 @@ func (state *State) setTerminalGutter(gutter terminalGutter) bool {
 	}
 	state.terminalGutter = gutter
 	if !gutter.times() {
+		state.terminalGutterDate = false
 		state.terminalGutterMillis = false
 	}
 	state.applyTerminalGutter()
 	return true
 }
 
-// setTerminalGutterMillis turns millisecond precision on or off for the
-// gutter's timestamps. Turning it on also shows the times when the strip
-// showed only numbers or nothing, so the option always changes what is on
-// screen.
+func (state *State) setTerminalGutterDate(date bool) bool {
+	return state.setGutterTimeOption(&state.terminalGutterDate, date)
+}
+
 func (state *State) setTerminalGutterMillis(millis bool) bool {
-	if millis {
-		if state.terminalGutterMillis && state.terminalGutter.times() {
-			return false
-		}
-		state.terminalGutterMillis = true
+	return state.setGutterTimeOption(&state.terminalGutterMillis, millis)
+}
+
+// Enabling either timestamp option also shows the time, keeping any
+// line numbers already on screen.
+func (state *State) setGutterTimeOption(option *bool, enabled bool) bool {
+	if *option == enabled && (!enabled || state.terminalGutter.times()) {
+		return false
+	}
+	*option = enabled
+	if enabled {
 		switch state.terminalGutter {
 		case gutterOff:
 			state.terminalGutter = gutterTime
 		case gutterNumbers:
 			state.terminalGutter = gutterBoth
 		}
-	} else {
-		if !state.terminalGutterMillis {
-			return false
-		}
-		state.terminalGutterMillis = false
 	}
 	state.applyTerminalGutter()
 	return true
+}
+
+// toggleTerminalGutterDate shows or hides the date in the strip's
+// timestamps, turning the timestamps themselves on if they were hidden.
+func (state *State) toggleTerminalGutterDate() {
+	if state.setTerminalGutterDate(!state.terminalGutterDate) {
+		state.save()
+	}
 }
 
 // toggleTerminalGutterMillis shows or hides the milliseconds in the strip's
@@ -246,8 +276,13 @@ func (state *State) toggleTerminalGutterTime() {
 }
 
 // applyTerminalGutter applies the strip the page's choice already wrote to the
-// terminals that are open and refits them to its width.
+// terminals that are open and refits them to its width. Hiding the timestamps
+// also clears the date and millisecond flags, whichever control wrote the mode.
 func (state *State) applyTerminalGutter() {
+	if !state.terminalGutter.times() {
+		state.terminalGutterDate = false
+		state.terminalGutterMillis = false
+	}
 	for index := range state.sessions {
 		if t := state.sessions[index].term; t != nil {
 			state.stampTerminal(t)
@@ -262,7 +297,7 @@ type gutterEntry struct {
 	number uint64
 	at     int64
 	mode   terminalGutter
-	millis bool
+	layout string
 	// line is the number as digits, written is the time of day; either is empty
 	// when the mode leaves it out or the row has not been written.
 	line    string
@@ -329,37 +364,40 @@ func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, t *terminal
 	}
 
 	mode := state.terminalGutter
-	millis := state.terminalGutterMillis && mode.times()
+	layout := state.gutterTimeLayout()
 	line := t.presentedRow(row)
 	cached := &entry.gutter
-	if cached.mode != mode || cached.millis != millis || cached.number != lineNumber || cached.at != line.WrittenMillis || (cached.line == "" && cached.written == "") {
-		cached.number, cached.at, cached.mode, cached.millis = lineNumber, line.WrittenMillis, mode, millis
-		cached.line, cached.written = formatGutter(mode, millis, lineNumber, line.WrittenMillis)
+	if cached.mode != mode || cached.layout != layout || cached.number != lineNumber || cached.at != line.WrittenMillis || (cached.line == "" && cached.written == "") {
+		cached.number, cached.at, cached.mode, cached.layout = lineNumber, line.WrittenMillis, mode, layout
+		cached.line, cached.written = formatGutter(mode, layout, lineNumber, line.WrittenMillis)
 	}
 	numberChars := t.gutterNumberChars()
-	left := geometry.left - state.gutterWidthFor(t)
+	gutterWidth := state.gutterWidthFor(t, geometry.area.Width)
+	left := geometry.left - gutterWidth
+	clipRight := geometry.left - gutterRuleGap/2
+	if clipRight <= left {
+		return
+	}
+	canvas.Clip(gfx.Rect{X: left, Y: y, Width: clipRight - left, Height: state.cellHeight})
+	defer canvas.Unclip()
 	if cached.line != "" {
 		width := float32(numberChars) * state.cellWidth
 		canvas.LabelAligned(cached.line, gfx.Rect{X: left, Y: y, Width: width, Height: state.cellHeight}, number, gfx.AlignRight)
 		left += width + state.cellWidth
 	}
 	if cached.written != "" {
-		canvas.Label(cached.written, gfx.Rect{X: left, Y: y, Width: float32(gutterTimeColumns(millis))*state.cellWidth + 1, Height: state.cellHeight}, written)
+		canvas.Label(cached.written, gfx.Rect{X: left, Y: y, Width: float32(len(layout))*state.cellWidth + 1, Height: state.cellHeight}, written)
 	}
 }
 
 // formatGutter is the two texts of a gutter: the line number and the time.
-func formatGutter(mode terminalGutter, millis bool, number uint64, written int64) (line, at string) {
+func formatGutter(mode terminalGutter, layout string, number uint64, written int64) (line, at string) {
 	if mode.numbers() {
 		var scratch [gutterMaxNumberChars]byte
 		line = string(strconv.AppendUint(scratch[:0], number%1000000, 10))
 	}
 	if mode.times() && written != 0 {
-		layout := "15:04:05"
-		if millis {
-			layout = "15:04:05.000"
-		}
-		var scratch [gutterMillisChars]byte
+		var scratch [len(time.DateTime + ".000")]byte
 		at = string(time.UnixMilli(written).AppendFormat(scratch[:0], layout))
 	}
 	return line, at

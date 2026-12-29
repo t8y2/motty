@@ -36,6 +36,7 @@ var (
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuGutterDate     = tree.ID(terminalMenuHits, "terminal-menu-gutter-date")
 	hitTerminalMenuGutterMillis   = tree.ID(terminalMenuHits, "terminal-menu-gutter-millis")
 	hitTerminalMenuWordWrap       = tree.ID(terminalMenuHits, "terminal-menu-word-wrap")
 	hitTerminalMenuCollapseBlocks = tree.ID(terminalMenuHits, "terminal-menu-collapse-commands")
@@ -351,11 +352,12 @@ func (state *State) declareTerminalMenu() {
 	})
 	rows.chord(chord(shortcutWordWrap))
 	// The gutter beside the columns is one window-wide choice, and its parts
-	// are checkboxes that keep whatever the others ask for. Milliseconds turns
-	// the timestamps on when they were hidden, so choosing it always shows a
-	// time.
+	// are checkboxes that keep whatever the others ask for. Date and
+	// milliseconds turn the timestamps on when they were hidden, so choosing
+	// either always shows a time.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterDate, Label: messages.Tools.MenuGutterDate, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutterDate})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterMillis, Label: messages.Tools.MenuGutterMillis, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutterMillis})
 	if state.terminalCommandBlocks && session.term.commandBlocksActive() {
 		blocks := session.term.screen.CommandBlocks()
@@ -519,6 +521,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:
 		state.toggleTerminalGutterTime()
+	case hitTerminalMenuGutterDate:
+		state.toggleTerminalGutterDate()
 	case hitTerminalMenuGutterMillis:
 		state.toggleTerminalGutterMillis()
 	case hitTerminalMenuCollapseBlocks:

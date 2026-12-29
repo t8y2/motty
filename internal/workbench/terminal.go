@@ -3109,21 +3109,20 @@ func (state *State) terminalWindowLayout(sessionID uint32) terminalGeometry {
 	if session, ok := state.sessionByIDPointer(sessionID); ok {
 		term = session.term
 	}
-	pad := state.paddingFor(term)
 	chrome, sessionOK := state.terminalChromeForSession(sessionID)
 	if !sessionOK {
 		chrome = terminalChrome{top: infoBarHeight}
 	}
 	workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
 	if !ok {
-		return terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, pad)
+		return terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, state.paddingFor(term, state.viewport.Width))
 	}
 	fraction, _, ok := state.paneFractionBounds(workspaceID, paneID)
 	if !ok {
-		return terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, pad)
+		return terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, state.paddingFor(term, state.viewport.Width))
 	}
 	bounds := pixelBounds(state.workspacePixelBoundsFor(workspaceID, state.viewport), fraction)
-	return terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, pad)
+	return terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(term, bounds.Width))
 }
 
 // fitTerminals gives every session's screen and pty the size the window now

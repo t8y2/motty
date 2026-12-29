@@ -108,7 +108,7 @@ func (state *State) applyTerminalCommandBlocks(enabled bool) {
 // the screen or PTY, because that makes a shell at its prompt redraw the very
 // prompt the first recorded command needs as its anchor.
 func (state *State) commandRail(t *terminal, geometry terminalGeometry) (left, width float32) {
-	right := geometry.left - state.gutterWidthFor(t)
+	right := geometry.left - state.gutterWidthFor(t, geometry.area.Width)
 	left = geometry.area.X
 	width = min(float32(14), max(0, right-left))
 	return left, width
