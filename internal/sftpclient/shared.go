@@ -36,13 +36,15 @@ type Sharer interface {
 // A backend that cannot be shared, such as SCP whose every operation is a
 // command of its own, is handed out as it is: one per caller, as before.
 type Shared struct {
-	mu         sync.Mutex
-	panel      *Worker
-	open       func() (Remote, error)
-	current    Remote
-	generation uint64
-	leases     int
-	closed     bool
+	mu              sync.Mutex
+	panel           *Worker
+	open            func() (Remote, error)
+	current         Remote
+	generation      uint64
+	leases          int
+	closed          bool
+	openedFromPanel bool
+	openedFromEpoch uint64
 }
 
 // NewShared lets documents use the panel's live SFTP channel. Opening another
@@ -130,8 +132,11 @@ func (shared *Shared) Acquire() (Remote, error) {
 		}
 	}
 	if shared.current == nil {
+		var openedFromPanel bool
+		var openedFromEpoch uint64
 		opened := shared.panel.borrowForDocuments()
 		if opened == nil {
+			openedFromEpoch, openedFromPanel = shared.panel.idleEpochForDocuments()
 			var err error
 			opened, err = shared.open()
 			if err != nil {
@@ -144,6 +149,8 @@ func (shared *Shared) Acquire() (Remote, error) {
 			return opened, nil
 		}
 		shared.current = opened
+		shared.openedFromPanel = openedFromPanel
+		shared.openedFromEpoch = openedFromEpoch
 		shared.generation++
 	}
 	shared.leases++
@@ -173,14 +180,104 @@ func (shared *Shared) releaseLocked() error {
 		shared.leases--
 	}
 	var ending Remote
+	var adopt bool
+	var fromEpoch uint64
 	if shared.leases == 0 {
 		ending, shared.current = shared.current, nil
+		adopt, fromEpoch = shared.openedFromPanel && !shared.closed, shared.openedFromEpoch
+		shared.openedFromPanel, shared.openedFromEpoch = false, 0
 	}
 	shared.mu.Unlock()
 	if ending == nil {
 		return nil
 	}
+	if adopt && shared.panel.adoptFromDocuments(ending, fromEpoch) {
+		return nil
+	}
 	return ending.Close()
+}
+
+// idleEpochForDocuments records the panel subsystem epoch before the document
+// pool opens its own verified replacement, so closing the last editor can hand
+// the replacement back only when the panel still holds that same stale client.
+func (worker *Worker) idleEpochForDocuments() (uint64, bool) {
+	if worker == nil {
+		return 0, false
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if worker.closedLocked() || worker.client == nil {
+		return 0, false
+	}
+	return worker.client.epoch, true
+}
+
+// adoptFromDocuments replaces an idle, stale panel subsystem with a freshly
+// verified pool subsystem when both prove the same non-empty endpoint identity.
+// That avoids reopening and reprobing on every editor open/close cycle without
+// keeping an extra idle SSH channel open or weakening bastion checks.
+func (worker *Worker) adoptFromDocuments(ending Remote, fromEpoch uint64) bool {
+	if worker == nil || ending == nil {
+		return false
+	}
+	if _, ok := ending.(*panelLease); ok {
+		return false
+	}
+	if !IsAlive(ending) {
+		return false
+	}
+	newEndpoint, ok := ending.(EndpointVerifier)
+	if !ok || newEndpoint.NeedsReverify(true) {
+		return false
+	}
+	newID := newEndpoint.EndpointIdentity()
+	if newID == "" {
+		return false
+	}
+
+	worker.mu.Lock()
+	sub := worker.client
+	if worker.closedLocked() || sub == nil || sub.epoch != fromEpoch || sub.users != 0 || sub.documents {
+		worker.mu.Unlock()
+		return false
+	}
+	for _, listing := range worker.listings {
+		if listing.on == sub {
+			worker.mu.Unlock()
+			return false
+		}
+	}
+	oldEndpoint, ok := sub.remote.(EndpointVerifier)
+	if !ok || oldEndpoint.EndpointIdentity() != newID {
+		worker.mu.Unlock()
+		return false
+	}
+	worker.mu.Unlock()
+
+	if !oldEndpoint.NeedsReverify(true) {
+		return false
+	}
+
+	worker.mu.Lock()
+	if worker.closedLocked() || worker.client != sub || sub.epoch != fromEpoch || sub.users != 0 || sub.documents {
+		worker.mu.Unlock()
+		return false
+	}
+	for _, listing := range worker.listings {
+		if listing.on == sub {
+			worker.mu.Unlock()
+			return false
+		}
+	}
+	replacement := &subsystem{remote: ending, epoch: nextClientEpoch.Add(1)}
+	worker.subsystems = append(worker.subsystems, replacement)
+	worker.useLocked(replacement)
+	ended := worker.endLocked(sub)
+	worker.mu.Unlock()
+	if ended {
+		closeDetached(sub.remote)
+	}
+	return true
 }
 
 // Close ends the shared subsystem now, because the connection it belongs to is
@@ -195,6 +292,8 @@ func (shared *Shared) Close() error {
 		lease.interrupted.Store(true)
 	}
 	shared.current = nil
+	shared.openedFromPanel = false
+	shared.openedFromEpoch = 0
 	shared.leases = 0
 	shared.mu.Unlock()
 	if ending == nil {
