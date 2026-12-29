@@ -410,3 +410,29 @@ func TestParseFileZillaWithMode(t *testing.T) {
 		}
 	}
 }
+
+// Fixed protocol numbers win over a conflicting <Encryption> marker: a
+// downgrade to plain FTP must never undo an explicitly configured FTPS site.
+func TestParseFileZillaProtocolNumbersWinOverEncryptionField(t *testing.T) {
+	const content = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.66.4"><Servers>
+	<Server><Host>explicit.example.com</Host><Protocol>4</Protocol><Encryption>Use plain FTP</Encryption></Server>
+	<Server><Host>implicit.example.com</Host><Protocol>3</Protocol><Encryption>Use plain FTP</Encryption></Server>
+	<Server><Host>insecure.example.com</Host><Protocol>6</Protocol><Encryption>Require explicit FTP over TLS</Encryption></Server>
+</Servers></FileZilla3>`
+	for _, mode := range []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSOff, ftpclient.TLSImplicit} {
+		result, err := ParseFileZillaWithMode(writeFileZilla(t, "sitemanager.xml", content), mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]ftpclient.TLSMode{}
+		for _, e := range result.Entries {
+			got[e.Host] = e.FTPMode
+		}
+		if got["explicit.example.com"] != ftpclient.TLSRequired ||
+			got["implicit.example.com"] != ftpclient.TLSImplicit ||
+			got["insecure.example.com"] != ftpclient.TLSOff {
+			t.Errorf("default mode %q let <Encryption> override fixed protocols: %+v", mode, got)
+		}
+	}
+}

@@ -42,6 +42,8 @@ var (
 	hitMobaChooseGB18030     = tree.ID(sessionImportHits, "moba-choose-gb18030")
 	hitMobaEncodingCancel    = tree.ID(sessionImportHits, "moba-encoding-cancel")
 	hitFileZillaEncryption   = tree.ID(sessionImportHits, "filezilla-encryption")
+	hitFileZillaCancel       = tree.ID(sessionImportHits, "filezilla-cancel")
+	hitFileZillaClose        = tree.ID(sessionImportHits, "filezilla-close")
 	hitMobaEncodingClose     = tree.ID(sessionImportHits, "moba-encoding-close")
 	hitImportSessionsCancel  = tree.ID(sessionImportHits, "import-sessions-cancel")
 	hitImportSessionsClose   = tree.ID(sessionImportHits, "import-sessions-close")
@@ -510,7 +512,7 @@ func (state *State) declareFileZillaEncryption() {
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportFTPEncryptionTitle, Description: m.ImportFTPEncryptionBody,
 		Width: width, Layer: dialogLayer,
-		Scope: dialogScope, DismissID: hitMobaEncodingCancel, CloseID: hitMobaEncodingClose,
+		Scope: dialogScope, DismissID: hitFileZillaCancel, CloseID: hitFileZillaClose,
 	})
 	dialog.Body(func() {
 		hostFormChoice(m.FTPEncryption, hostFormRowHeight, &state.fileZillaFTPMode.mode,
@@ -527,27 +529,28 @@ func (state *State) declareFileZillaEncryption() {
 	})
 	dialog.Footer(func() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
-			ui.After(func() { state.clickFileZillaEncryption(hitMobaEncodingCancel) })
+			ui.After(func() { state.clickFileZillaEncryption(hitFileZillaCancel) })
 		}
 		if ui.Button(m.ImportFTPEncryptionAction).Primary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.clickFileZillaEncryption(hitFileZillaEncryption) })
 		}
 	})
 	if dialog.Dismissed() {
-		state.clickFileZillaEncryption(hitMobaEncodingCancel)
+		state.clickFileZillaEncryption(hitFileZillaCancel)
 	}
 }
 
 func (state *State) clickFileZillaEncryption(id gfx.ID) {
-	if id == hitMobaEncodingCancel || id == hitMobaEncodingClose {
+	switch id {
+	case hitFileZillaCancel, hitFileZillaClose:
 		state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
 		state.modal = modalNone
-		return
+	case hitFileZillaEncryption:
+		paths, mode := state.fileZillaFTPMode.paths, state.fileZillaFTPMode.mode
+		state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
+		state.modal = modalNone
+		state.readSessionImport(sessionimport.FileZilla, paths, sessionimport.ParseOptions{FTPMode: mode}, false)
 	}
-	paths, mode := state.fileZillaFTPMode.paths, state.fileZillaFTPMode.mode
-	state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
-	state.modal = modalNone
-	state.readSessionImport(sessionimport.FileZilla, paths, sessionimport.ParseOptions{FTPMode: mode}, false)
 }
 
 // declareMobaEncoding declares the MobaXterm encoding question in the window

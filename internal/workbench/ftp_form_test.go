@@ -44,10 +44,11 @@ func TestFTPFormPaintsAPasswordField(t *testing.T) {
 	}
 }
 
+// clickFTPEncryption delivers one complete event pass on an encryption radio,
+// as the runtime does for a pointer or key press.
 func clickFTPEncryption(t *testing.T, state *State, label string) {
 	t.Helper()
-	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	canvas, _ := paintedTexts(state)
 	var hit gfx.Hit
 	for _, h := range canvas.Hits() {
 		if h.Role == gfx.RoleRadio && h.Label == label {
@@ -59,8 +60,30 @@ func clickFTPEncryption(t *testing.T, state *State, label string) {
 		t.Fatal("no encryption choice " + label)
 	}
 	canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	state.Paint(canvas, gfx.Size{Width: 1400, Height: 900})
 	canvas.EndEventPass()
+	canvas.RunAfterPaint()
+}
+
+// clickImportDialogButton delivers one complete event pass on a footer button,
+// so the button's deferred action runs as it does on a pointer or key press.
+func clickImportDialogButton(t *testing.T, state *State, label string) {
+	t.Helper()
+	canvas, _ := paintedTexts(state)
+	var hit gfx.Hit
+	for _, h := range canvas.Hits() {
+		if h.Role == gfx.RoleButton && h.Label == label {
+			hit = h
+			break
+		}
+	}
+	if hit.ID == (gfx.ID{}) {
+		t.Fatal("no dialog button " + label)
+	}
+	canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
+	state.Paint(canvas, gfx.Size{Width: 1400, Height: 900})
+	canvas.EndEventPass()
+	canvas.RunAfterPaint()
 }
 
 func chooseFTPConnection(t *testing.T, state *State) {
@@ -189,13 +212,32 @@ func TestFileZillaEncryptionPromptAppliesChoice(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	baseline := len(state.hosts)
 	state.fileZillaFTPMode = fileZillaEncryptionPrompt{paths: []string{path}, mode: ftpclient.TLSRequired}
 	state.modal = modalFileZillaEncryption
 	clickFTPEncryption(t, state, state.messages.Tools.FTPPlain)
+	if state.modal != modalFileZillaEncryption {
+		t.Fatalf("changing the encryption choice closed the prompt without importing: modal=%v err=%q", state.modal, state.dialogError)
+	}
 	if state.fileZillaFTPMode.mode != ftpclient.TLSOff {
 		t.Fatalf("chosen mode = %q, want plain", state.fileZillaFTPMode.mode)
 	}
-	state.Click(hitFileZillaEncryption)
+	if len(state.hosts) != baseline {
+		t.Fatal("changing the encryption choice imported the file")
+	}
+	clickFTPEncryption(t, state, state.messages.Tools.FTPImplicit)
+	if state.modal != modalFileZillaEncryption || state.fileZillaFTPMode.mode != ftpclient.TLSImplicit {
+		t.Fatalf("second choice closed the prompt: modal=%v mode=%q", state.modal, state.fileZillaFTPMode.mode)
+	}
+	clickFTPEncryption(t, state, state.messages.Tools.FTPPlain)
+	clickImportDialogButton(t, state, state.messages.Cancel)
+	if state.modal != modalNone || state.fileZillaFTPMode.paths != nil || len(state.hosts) != baseline {
+		t.Fatal("cancelling after changing the selection was not honoured")
+	}
+	state.fileZillaFTPMode = fileZillaEncryptionPrompt{paths: []string{path}, mode: ftpclient.TLSRequired}
+	state.modal = modalFileZillaEncryption
+	clickFTPEncryption(t, state, state.messages.Tools.FTPPlain)
+	clickImportDialogButton(t, state, state.messages.Tools.ImportFTPEncryptionAction)
 	if state.modal != modalHostImportResult {
 		t.Fatalf("prompt did not import: modal=%v err=%q", state.modal, state.dialogError)
 	}

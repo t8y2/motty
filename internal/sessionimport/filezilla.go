@@ -264,19 +264,27 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string, 
 	}
 }
 
-// fileZillaFTPMode reads the encryption a site asks for. FileZilla 3.x writes
-// <Protocol> as a number (0 FTP, 3 implicit FTPS, 4 explicit FTPS, 6 plain FTP
-// despite a TLS offer), and older or edited exports spell it in <Encryption>.
-// Sites whose encryption the export does not settle get defaultMode, which the
-// importer lets the user choose before reading the file.
+// fileZillaFTPMode reads the encryption a site asks for. Fixed <Protocol>
+// numbers (3 implicit FTPS, 4 explicit FTPS, 6 plain FTP despite a TLS offer)
+// settle the mode first; older or edited exports spell it in <Encryption>.
+// Only sites whose export says nothing get defaultMode, which the importer lets
+// the user choose before reading the file.
 func fileZillaFTPMode(protocol int, encryption string, defaultMode ftpclient.TLSMode) ftpclient.TLSMode {
+	switch protocol {
+	case fileZillaImplicitFTPS:
+		return ftpclient.TLSImplicit
+	case fileZillaFTPES:
+		return ftpclient.TLSRequired
+	case fileZillaInsecureFTP:
+		return ftpclient.TLSOff
+	}
 	enc := strings.ToLower(strings.TrimSpace(encryption))
 	switch {
-	case protocol == fileZillaImplicitFTPS || strings.Contains(enc, "implicit"):
+	case strings.Contains(enc, "implicit"):
 		return ftpclient.TLSImplicit
-	case protocol == fileZillaInsecureFTP || strings.Contains(enc, "plain"):
+	case strings.Contains(enc, "plain"):
 		return ftpclient.TLSOff
-	case protocol == fileZillaFTPES || protocol == fileZillaFTP && strings.Contains(enc, "require"):
+	case strings.Contains(enc, "require"), strings.Contains(enc, "explicit"):
 		return ftpclient.TLSRequired
 	}
 	return defaultMode
