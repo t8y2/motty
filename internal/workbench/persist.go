@@ -1385,9 +1385,6 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		saveErr = errors.New("configuration store is unavailable")
 	default:
 		snapshot := state.snapshotWithHosts(state.lastSaved().Hosts)
-		// The marks are what the file will hold once this save lands: the pages
-		// read them from this snapshot, not from the last save.
-		state.refreshChangedSettings(snapshot)
 		result := state.persisted.commit(snapshot, expected...)
 		state.persist.catalog = savedCatalog{snapshot.Hosts, snapshot.LoginSteps}
 		saveErr = state.finishCommit(result, flushSync, notify)
@@ -1509,6 +1506,10 @@ func (p *persisted) commit(snapshot savedState, expected ...configstore.Key) sav
 }
 
 func (state *State) finishCommit(result saveOutcome, flushSync, notify bool) error {
+	// The marks say what the store now holds, whichever path wrote it: the
+	// synchronous save and the writer's queued one both finish here, so a window
+	// the application drives marks a change as soon as its save lands.
+	state.refreshChangedSettings(*state.lastSaved())
 	if result.err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, result.err)
 		return result.err

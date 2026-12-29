@@ -309,6 +309,58 @@ func TestChangedSettingsReadEquivalentDefaultsAsNoChange(t *testing.T) {
 	}
 }
 
+// A window the application drives writes its saves off the window thread. The
+// marks follow what that writer put in the store, so a setting changed in a real
+// window shows its stripe once the save lands, and putting it back clears it.
+func TestChangedSettingsMarksFollowAnAsynchronousSave(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	posted := make(chan func(), 64)
+	state.SetPost(func(fn func()) { posted <- fn })
+	t.Cleanup(func() {
+		for {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				return
+			}
+		}
+	})
+	view := settingsView(t, state, settingsAppearance, settingsTabNone)
+	// The writer hands its outcome to the window through a post, as the
+	// application's loop delivers it; until that post runs, the window has not
+	// read the save back.
+	settle := func() {
+		t.Helper()
+		state.settleSaves()
+		for {
+			select {
+			case fn := <-posted:
+				fn()
+				continue
+			default:
+			}
+			break
+		}
+		frame(t, view)
+	}
+
+	// The window saves off its own thread: the change is queued, not written yet.
+	state.animationsOff = true
+	state.save()
+	settle()
+	markedIs(t, state, state.messages.SettingsAnimations)
+	if rows := markedRowsOf(state); len(rows) != 1 || !stripe(t, view, rows[0]) {
+		t.Fatal("the row an asynchronous save changed painted no stripe")
+	}
+
+	// Putting the setting back clears the mark the same way.
+	state.animationsOff = false
+	state.save()
+	settle()
+	markedIs(t, state)
+}
+
 // Putting the page back to the defaults takes the mark off every row it marked,
 // one part of a record or several at once.
 func TestChangedSettingsClearTheMarksOnRestore(t *testing.T) {
