@@ -37,6 +37,14 @@ func rpmInstallCommand(job Job) *exec.Cmd {
 	return polkitInstallCommand(job, RPMCommand)
 }
 
+// Release RPMs are verified against Motty's embedded minisign key in
+// copyVerifiedPackage before rpm runs; they do not carry OpenPGP signatures,
+// so RPM 6+ (for example Fedora 45, where %_pkgverify_level is "all") rejects
+// them unless --nosignature is passed. Header and payload digests stay checked.
+func rpmUpgradeCommand(trusted string) *exec.Cmd {
+	return exec.Command("/usr/bin/rpm", "--upgrade", "--nosignature", trusted)
+}
+
 func rpmInstallError(err error, output []byte) error {
 	return packageInstallError(err, output)
 }
@@ -60,7 +68,7 @@ func RunPrivilegedRPM(path, version, signature string) error {
 	if err := copyVerifiedPackage(path, trusted, update.Release{Version: version, Asset: update.Asset{Name: name, Signature: signature}}); err != nil {
 		return err
 	}
-	output, err := exec.Command("/usr/bin/rpm", "--upgrade", trusted).CombinedOutput()
+	output, err := rpmUpgradeCommand(trusted).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("rpm: %w: %s", err, rpmFailure(output))
 	}

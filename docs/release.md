@@ -470,7 +470,9 @@ release-signature checks, Motty quits and its unprivileged helper requests
 administrator authorization via `pkexec /usr/bin/motty install-deb` or
 `install-rpm`. The privileged entrypoint copies the user-owned package to a
 private root-owned directory and verifies the copy against the embedded release
-key before invoking `dpkg --install` or `rpm --upgrade`. The helper starts Motty
+key before invoking `dpkg --install` or `rpm --upgrade --nosignature`
+(release RPMs are verified by the embedded minisign key rather than OpenPGP
+signatures, while header and payload digests remain checked). The helper starts Motty
 again as the original user, even after authorization is cancelled or installation
 fails. Failed attempts keep the downloaded package for a checked retry. This does
 not make the package managers transactional: a failure during package unpacking
