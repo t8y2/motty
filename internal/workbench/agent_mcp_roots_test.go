@@ -17,6 +17,7 @@ import (
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/mcp"
+	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 )
 
@@ -1405,6 +1406,466 @@ func TestAgentReloadHungAliasWakesOnPublishedDirectGrant(t *testing.T) {
 			}
 			if got := aliasProbes.Load(); got != 1 {
 				t.Fatalf("expected 1 deduplicated alias probe, got %d", got)
+			}
+		})
+	})
+
+	t.Run("retains in-flight alias B when alias A is removed or added", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		aliasA := filepath.Join(t.TempDir(), "aliasA")
+		aliasB := filepath.Join(t.TempDir(), "aliasB")
+		if err := os.Symlink(dir, aliasA); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if err := os.Symlink(dir, aliasB); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		file := filepath.Join(dir, "file.txt")
+		rootA := agentTransferRoot{configured: aliasA, resolved: dir, verifyTarget: true}
+		rootB := agentTransferRoot{configured: aliasB, resolved: dir, verifyTarget: true}
+		rootD := agentTransferRoot{configured: dir, resolved: dir, verifyTarget: true}
+
+		for _, tc := range []struct {
+			name     string
+			initial  []agentTransferRoot
+			updated  []agentTransferRoot
+			bLatency time.Duration
+			wantDur  time.Duration
+			wantErr  error
+		}{
+			{
+				name:     "remove A while B pending",
+				initial:  []agentTransferRoot{rootA, rootB},
+				updated:  []agentTransferRoot{rootB},
+				bLatency: 2 * time.Second,
+				wantDur:  2 * time.Second,
+			},
+			{
+				name:     "add A while B pending",
+				initial:  []agentTransferRoot{rootB},
+				updated:  []agentTransferRoot{rootA, rootB},
+				bLatency: 2 * time.Second,
+				wantDur:  2 * time.Second,
+			},
+			{
+				name:     "direct grant D takes precedence while B pending",
+				initial:  []agentTransferRoot{rootB},
+				updated:  []agentTransferRoot{rootB, rootD},
+				bLatency: 2 * time.Second,
+				wantDur:  400 * time.Millisecond,
+			},
+			{
+				name:     "original 3s deadline kept when B exceeds budget after A removed",
+				initial:  []agentTransferRoot{rootA, rootB},
+				updated:  []agentTransferRoot{rootB},
+				bLatency: 4 * time.Second,
+				wantDur:  savedRootVerifyTimeout,
+				wantErr:  errTransferRootVerifyTimeout,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					releaseA := make(chan struct{})
+					var bProbes atomic.Int32
+					b := &agentBackend{
+						transferCtx: t.Context(),
+						probeSavedRoot: func(path string) (agentTransferRoot, error) {
+							switch path {
+							case aliasA:
+								<-releaseA
+								return agentTransferRoot{}, os.ErrDeadlineExceeded
+							case aliasB:
+								bProbes.Add(1)
+								time.Sleep(tc.bLatency)
+								return validateTransferRoot(path)
+							default:
+								return validateTransferRoot(path)
+							}
+						},
+					}
+					b.access.Store(&agentAccess{mode: gate.ModeAllowAll, roots: tc.initial})
+					defer func() {
+						close(releaseA)
+						waitSavedRootChecks(t, b)
+					}()
+					time.AfterFunc(400*time.Millisecond, func() {
+						b.accessMu.Lock()
+						b.applyAccessLocked(&agentAccess{mode: gate.ModeAllowAll, roots: tc.updated})
+						b.accessMu.Unlock()
+					})
+					start := time.Now()
+					got, err := b.transferPathContext(t.Context(), file, false, false)
+					elapsed := time.Since(start)
+					if tc.wantErr != nil {
+						if !errors.Is(err, tc.wantErr) || elapsed != tc.wantDur {
+							t.Fatalf("got (%q, %v) after %v, want (%v) at %v", got, err, elapsed, tc.wantErr, tc.wantDur)
+						}
+					} else if err != nil || got != file || elapsed != tc.wantDur {
+						t.Fatalf("got (%q, %v) after %v, want %q at %v", got, err, elapsed, file, tc.wantDur)
+					}
+					if n := bProbes.Load(); n != 1 {
+						t.Fatalf("expected B to validate once, got %d", n)
+					}
+				})
+			})
+		}
+	})
+}
+
+// Removing A rechecks the unchanged alias B in the background while the
+// transfer is still validating B against the same pinned directory.
+func TestAgentReloadAliasRecheckDuringTransfer(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasA, aliasB := filepath.Join(t.TempDir(), "aliasA"), filepath.Join(t.TempDir(), "aliasB")
+	for _, alias := range []string{aliasA, aliasB} {
+		if err := os.Symlink(dir, alias); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	file := filepath.Join(dir, "recheck.txt")
+	if err := os.WriteFile(file, []byte("recheck-ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, wedged := range []bool{false, true} {
+		name := "healthy probe finishes within budget"
+		if wedged {
+			name = "wedged probe recovers on next call"
+		}
+		t.Run(name, func(t *testing.T) {
+			log, err := store.Open(filepath.Join(t.TempDir(), "ai.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			if err := log.SetSetting(agentModeSetting, "allow-all"); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				b := &agentBackend{transferCtx: t.Context(), auditLog: log}
+				b.options.Reload.Supervised = true
+				saveAgentRoots(t, b, aliasA, aliasB)
+				release := make(chan struct{})
+				defer func() {
+					close(release)
+					waitSavedRootChecks(t, b)
+				}()
+				var bCalls atomic.Int32
+				b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+					if path == aliasA {
+						<-release
+						return agentTransferRoot{}, os.ErrDeadlineExceeded
+					}
+					n := bCalls.Add(1)
+					switch {
+					case n == 2: // The settings edit starts B's background check.
+						time.Sleep(900 * time.Millisecond)
+					case !wedged:
+						time.Sleep(2 * time.Second)
+					case n == 1:
+						<-release
+						return agentTransferRoot{}, os.ErrDeadlineExceeded
+					}
+					return validateTransferRoot(path)
+				}
+
+				start := time.Now()
+				done := make(chan struct{})
+				var got string
+				var callErr error
+				go func() {
+					got, callErr = b.transferPathContext(t.Context(), file, true, false)
+					close(done)
+				}()
+				time.Sleep(400 * time.Millisecond)
+				b.rootProbeMu.Lock()
+				first := b.rootProbes[aliasB]
+				b.rootProbeMu.Unlock()
+				if first == nil {
+					t.Fatal("B's transfer probe did not start")
+				}
+				saveAgentRoots(t, b, aliasB)
+				b.accessMu.Lock()
+				check := b.savedRootChecks[aliasB]
+				b.accessMu.Unlock()
+				if check == nil {
+					t.Fatal("removing A did not recheck B")
+				}
+				<-check.done
+				if elapsed := time.Since(start); elapsed != 1300*time.Millisecond {
+					t.Fatalf("background check finished at %v, want 1.3s", elapsed)
+				}
+				select {
+				case <-first.evicted:
+					t.Error("background check evicted B before its deadline")
+				default:
+				}
+				<-done
+				if n := bCalls.Load(); n != 2 {
+					t.Fatalf("B ran %d probes, want one transfer and one background check", n)
+				}
+				if !wedged {
+					if got != file || callErr != nil || time.Since(start) != 2*time.Second {
+						t.Fatalf("transfer = %q (%v) at %v, want success at 2s", got, callErr, time.Since(start))
+					}
+					return
+				}
+				if !errors.Is(callErr, errTransferRootVerifyTimeout) || time.Since(start) != 3*time.Second {
+					t.Fatalf("first call = %v at %v, want timeout at 3s", callErr, time.Since(start))
+				}
+				select {
+				case <-first.evicted:
+				default:
+					t.Fatal("timeout did not evict B after the earlier background check")
+				}
+				start = time.Now()
+				got, callErr = b.transferPathContext(t.Context(), file, true, false)
+				if got != file || callErr != nil || time.Since(start) != 0 || bCalls.Load() != 3 {
+					t.Fatalf("retry = %q (%v) after %v with %d total probes, want immediate fresh validation", got, callErr, time.Since(start), bCalls.Load())
+				}
+			})
+		})
+	}
+
+	t.Run("upload completes on the original queue probe", func(t *testing.T) {
+		w, b := agentWithSavedRoots(t, aliasA, aliasB)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer func() {
+			unblock()
+			waitSavedRootChecks(t, b)
+		}()
+		var bCalls atomic.Int32
+		b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+			if path == aliasA {
+				<-release
+				return agentTransferRoot{}, os.ErrDeadlineExceeded
+			}
+			if bCalls.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return validateTransferRoot(path)
+		}
+		ctx := gate.WithOutputOwner(t.Context(), "session-recheck")
+		done := make(chan struct{})
+		var tr gate.Transfer
+		var transferErr error
+		go func() {
+			tr, transferErr = b.StartTransfer(ctx, tools.TransferArgs{
+				Session:    "host_web",
+				LocalPath:  file,
+				RemotePath: "recheck.txt",
+				Wait:       true,
+			}, true)
+			close(done)
+		}()
+		select {
+		case <-started:
+		case <-time.After(waitBudget()):
+			t.Fatal("B's transfer probe did not start")
+		}
+		saveAgentRoots(t, b, aliasB)
+		b.accessMu.Lock()
+		check := b.savedRootChecks[aliasB]
+		b.accessMu.Unlock()
+		if check != nil {
+			select {
+			case <-check.done:
+			case <-time.After(waitBudget()):
+				t.Fatal("background check did not finish")
+			}
+		}
+		unblock()
+		select {
+		case <-done:
+		case <-time.After(waitBudget()):
+			t.Fatal("upload did not finish after B was released")
+		}
+		if transferErr != nil || tr.State != "completed" {
+			t.Fatalf("upload = %+v (%v)", tr, transferErr)
+		}
+		if n := bCalls.Load(); n != 3 {
+			t.Fatalf("B ran %d probes, want one each for queueing, background recheck and post-dial validation", n)
+		}
+		if got, err := os.ReadFile(filepath.Join(w.server.root, "recheck.txt")); err != nil || string(got) != "recheck-ok" {
+			t.Fatalf("uploaded content = %q, err = %v", got, err)
+		}
+	})
+}
+
+// A non-initiator waiter that reaches its own earlier deadline while waiting on
+// another request's healthy in-flight probe must not mark that probe stale or
+// cause it to be evicted—whether a background recheck finishes before or after
+// the waiter times out.
+func TestAgentReloadWaiterTimeoutDoesNotEvictInitiatorProbe(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(parent, "nested")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileOne := filepath.Join(nested, "one.txt")
+	fileTwo := filepath.Join(parent, "two.txt")
+	for _, p := range []string{fileOne, fileTwo} {
+		if err := os.WriteFile(p, []byte("ok"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		bgLatency time.Duration
+	}{
+		{name: "background recheck finishes before waiter timeout", bgLatency: 400 * time.Millisecond},
+		{name: "background recheck finishes after waiter timeout", bgLatency: 1300 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log, err := store.Open(filepath.Join(t.TempDir(), "ai.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			if err := log.SetSetting(agentModeSetting, "allow-all"); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				b := &agentBackend{transferCtx: t.Context(), auditLog: log}
+				b.options.Reload.Supervised = true
+				saveAgentRoots(t, b, nested, parent)
+				releaseNested := make(chan struct{})
+				defer func() {
+					close(releaseNested)
+					waitSavedRootChecks(t, b)
+				}()
+				var parentCalls atomic.Int32
+				b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+					if path == nested {
+						<-releaseNested
+						return agentTransferRoot{}, os.ErrDeadlineExceeded
+					}
+					if parentCalls.Add(1) == 1 {
+						time.Sleep(2 * time.Second)
+					} else {
+						time.Sleep(tc.bgLatency)
+					}
+					return validateTransferRoot(path)
+				}
+
+				start := time.Now()
+				req1Done := make(chan error, 1)
+				go func() {
+					_, err := b.transferPathContext(t.Context(), fileOne, true, false)
+					req1Done <- err
+				}()
+
+				// At t=1.50s, request 2 starts a healthy 2s probe on parent (completes at t=3.50s).
+				time.Sleep(1500 * time.Millisecond)
+				req2Start := time.Now()
+				type req2Result struct {
+					got     string
+					err     error
+					elapsed time.Duration
+				}
+				req2Done := make(chan req2Result, 1)
+				go func() {
+					got, err := b.transferPathContext(t.Context(), fileTwo, true, false)
+					req2Done <- req2Result{got: got, err: err, elapsed: time.Since(req2Start)}
+				}()
+				synctest.Wait()
+				b.rootProbeMu.Lock()
+				parentProbe := b.rootProbes[parent]
+				b.rootProbeMu.Unlock()
+				if parentProbe == nil {
+					t.Fatal("request 2 did not start parent's probe")
+				}
+
+				// At t=1.91s, removing nested redirects request 1 onto parent's
+				// in-flight probe (fresh=false) and starts parent's background recheck.
+				time.Sleep(410 * time.Millisecond)
+				saveAgentRoots(t, b, parent)
+
+				// At t=3.00s, request 1 times out; it must not mark request 2's
+				// 1.5s-old probe stale or evict it.
+				err1 := <-req1Done
+				if !errors.Is(err1, errTransferRootVerifyTimeout) || time.Since(start) != savedRootVerifyTimeout {
+					t.Fatalf("request 1 = %v at %v, want timeout at %v", err1, time.Since(start), savedRootVerifyTimeout)
+				}
+				select {
+				case <-parentProbe.evicted:
+					t.Fatal("waiter timeout evicted initiator's healthy probe")
+				default:
+				}
+
+				// At t=3.50s (2.00s after request 2 started), request 2 finishes on its original probe.
+				res2 := <-req2Done
+				if res2.err != nil || res2.got != fileTwo || res2.elapsed != 2*time.Second {
+					t.Fatalf("request 2 = (%q, %v) after %v, want %q at 2s", res2.got, res2.err, res2.elapsed, fileTwo)
+				}
+				if got := parentCalls.Load(); got != 2 {
+					t.Fatalf("parent ran %d probes, want 1 initiator probe + 1 background recheck", got)
+				}
+			})
+		})
+	}
+
+	// If the initiator was canceled (so it never marked the probe stale) and
+	// a later waiter times out after the probe itself has exceeded 3s while a
+	// background check already completed, eviction still runs so recovery works.
+	t.Run("later waiter still evicts probe aged past verify timeout after canceled initiator", func(t *testing.T) {
+		log, err := store.Open(filepath.Join(t.TempDir(), "ai.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer log.Close()
+		if err := log.SetSetting(agentModeSetting, "allow-all"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			b := &agentBackend{transferCtx: t.Context(), auditLog: log}
+			b.options.Reload.Supervised = true
+			saveAgentRoots(t, b, parent)
+			release := make(chan struct{})
+			defer func() {
+				close(release)
+				waitSavedRootChecks(t, b)
+			}()
+			var calls atomic.Int32
+			b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+				if calls.Add(1) == 1 {
+					<-release
+					return agentTransferRoot{}, os.ErrDeadlineExceeded
+				}
+				return validateTransferRoot(path)
+			}
+			// Initiator starts probe #1 at t=0s and cancels at t=500ms; background check completes at t=200ms.
+			initCtx, cancelInit := context.WithCancel(t.Context())
+			time.AfterFunc(200*time.Millisecond, func() {
+				b.checkSavedRoots(savedRootsAll)
+			})
+			time.AfterFunc(500*time.Millisecond, cancelInit)
+			if _, err := b.transferPathContext(initCtx, fileTwo, true, false); !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled initiator = %v, want context.Canceled", err)
+			}
+			// Later waiter arrives at t=1s and times out at t=4s (probe age = 4s >= 3s):
+			// bgCompleted was recorded at 200ms, so timeout evicts probe #1 immediately.
+			time.Sleep(500 * time.Millisecond)
+			if _, err := b.transferPathContext(t.Context(), fileTwo, true, false); !errors.Is(err, errTransferRootVerifyTimeout) {
+				t.Fatalf("later waiter = %v, want timeout", err)
+			}
+			// Next call recovers immediately at 0s on fresh probe #3.
+			start := time.Now()
+			if got, err := b.transferPathContext(t.Context(), fileTwo, true, false); err != nil || got != fileTwo || time.Since(start) != 0 {
+				t.Fatalf("recovery call = (%q, %v) after %v, want immediate recovery", got, err, time.Since(start))
 			}
 		})
 	})

@@ -155,6 +155,10 @@ type savedRootProbe struct {
 	retryAfter time.Time
 	root       agentTransferRoot
 	err        error
+
+	// Protected by rootProbeMu.
+	stale       bool // a waiter reached its deadline
+	bgCompleted bool // a background check that started no earlier than this probe finished
 }
 
 func (b *agentBackend) probeSlotFreedLocked() <-chan struct{} {
@@ -244,23 +248,40 @@ func (b *agentBackend) acquireBackgroundProbeLease(path string, alreadyOrphaned 
 
 func (b *agentBackend) finishBackgroundProbe(lease *rootProbeLease, path string, completedFrom time.Time) {
 	b.rootProbeMu.Lock()
+	defer b.rootProbeMu.Unlock()
 	b.releaseRootProbeLeaseLocked(lease)
-	if !completedFrom.IsZero() {
-		if existing := b.rootProbes[path]; existing != nil && !existing.startedAt.After(completedFrom) && b.canSupersedeRootProbeLocked(path, existing.lease) {
-			b.markRootProbeOrphanedLocked(existing.lease)
-			delete(b.rootProbes, path)
-			close(existing.evicted)
-		}
+	existing := b.rootProbes[path]
+	if completedFrom.IsZero() || existing == nil || existing.startedAt.After(completedFrom) {
+		return
 	}
-	b.rootProbeMu.Unlock()
+	if (existing.stale || time.Since(existing.startedAt) >= savedRootVerifyTimeout) && b.canSupersedeRootProbeLocked(path, existing.lease) {
+		b.evictRootProbeLocked(path, existing)
+		return
+	}
+	// A faster recheck must not restart a transfer's own validation. Remember
+	// the completion so a later timeout can still bypass the retry backoff.
+	existing.bgCompleted = true
+}
+
+func (b *agentBackend) markRootProbeStale(path string, probe *savedRootProbe) {
+	b.rootProbeMu.Lock()
+	defer b.rootProbeMu.Unlock()
+	probe.stale = true
+	if probe.bgCompleted && b.rootProbes[path] == probe && b.canSupersedeRootProbeLocked(path, probe.lease) {
+		b.evictRootProbeLocked(path, probe)
+	}
+}
+
+func (b *agentBackend) evictRootProbeLocked(path string, probe *savedRootProbe) {
+	b.markRootProbeOrphanedLocked(probe.lease)
+	delete(b.rootProbes, path)
+	close(probe.evicted)
 }
 
 func (b *agentBackend) clearRootProbe(path string) {
 	b.rootProbeMu.Lock()
 	if existing := b.rootProbes[path]; existing != nil {
-		b.markRootProbeOrphanedLocked(existing.lease)
-		delete(b.rootProbes, path)
-		close(existing.evicted)
+		b.evictRootProbeLocked(path, existing)
 	}
 	b.rootProbeMu.Unlock()
 }
@@ -277,9 +298,7 @@ func (b *agentBackend) acquireRootProbe(path string) (*savedRootProbe, bool, tim
 		if !b.canSupersedeRootProbeLocked(path, existing.lease) {
 			return existing, false, time.Time{}, b.probeSlotFreedLocked()
 		}
-		b.markRootProbeOrphanedLocked(existing.lease)
-		delete(b.rootProbes, path)
-		close(existing.evicted)
+		b.evictRootProbeLocked(path, existing)
 		retryDelay = min(existing.retryDelay*3, savedRootProbeRetryMax)
 	} else if inFlight := b.rootProbesByPath[path]; b.rootProbesTotal >= maxTotalRootProbes || inFlight >= maxRootProbesPerPath || (inFlight > 0 && b.rootProbesOrphaned > maxOrphanedRootProbes) {
 		return nil, false, time.Time{}, b.probeSlotFreedLocked()
@@ -335,9 +354,82 @@ func verifySavedRootContextError(parentCtx, verifyCtx context.Context) error {
 	return nil
 }
 
+type rootBinding struct {
+	configured string
+	resolved   string
+}
+
+type requestRootProbes struct {
+	mu     sync.Mutex
+	probes map[rootBinding]*savedRootProbe
+}
+
+func (r *requestRootProbes) get(root agentTransferRoot) *savedRootProbe {
+	if r == nil {
+		return nil
+	}
+	key := rootBinding{configured: root.configured, resolved: root.resolved}
+	r.mu.Lock()
+	probe := r.probes[key]
+	r.mu.Unlock()
+	if probe == nil {
+		return nil
+	}
+	select {
+	case <-probe.evicted:
+		r.delete(root, probe)
+		return nil
+	default:
+		return probe
+	}
+}
+
+func (r *requestRootProbes) set(root agentTransferRoot, probe *savedRootProbe) {
+	if r == nil || probe == nil {
+		return
+	}
+	key := rootBinding{configured: root.configured, resolved: root.resolved}
+	r.mu.Lock()
+	if r.probes == nil {
+		r.probes = make(map[rootBinding]*savedRootProbe)
+	}
+	r.probes[key] = probe
+	r.mu.Unlock()
+}
+
+func (r *requestRootProbes) delete(root agentTransferRoot, probe *savedRootProbe) {
+	if r == nil {
+		return
+	}
+	key := rootBinding{configured: root.configured, resolved: root.resolved}
+	r.mu.Lock()
+	if r.probes[key] == probe {
+		delete(r.probes, key)
+	}
+	r.mu.Unlock()
+}
+
+func (r *requestRootProbes) retain(roots []agentTransferRoot) {
+	if r == nil {
+		return
+	}
+	keep := make(map[rootBinding]bool, len(roots))
+	for _, root := range roots {
+		keep[rootBinding{configured: root.configured, resolved: root.resolved}] = true
+	}
+	r.mu.Lock()
+	for key := range r.probes {
+		if !keep[key] {
+			delete(r.probes, key)
+		}
+	}
+	r.mu.Unlock()
+}
+
 type transferGrantWatch struct {
 	updates <-chan struct{}
 	changed func(*agentAccess) bool
+	owned   *requestRootProbes
 }
 
 func (b *agentBackend) currentAccessWithUpdates() (*agentAccess, <-chan struct{}) {
@@ -405,7 +497,20 @@ func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, all
 			default:
 			}
 		}
-		probe, fresh, retryAt, slotFreed := b.acquireRootProbe(allowed.configured)
+		var (
+			probe     *savedRootProbe
+			fresh     bool
+			retryAt   time.Time
+			slotFreed <-chan struct{}
+		)
+		if probe = watch.owned.get(allowed); probe != nil {
+			fresh = true
+		} else {
+			probe, fresh, retryAt, slotFreed = b.acquireRootProbe(allowed.configured)
+			if fresh && probe != nil {
+				watch.owned.set(allowed, probe)
+			}
+		}
 		var probeDone, probeEvicted <-chan struct{}
 		if probe != nil {
 			probeDone, probeEvicted = probe.done, probe.evicted
@@ -430,10 +535,14 @@ func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, all
 				if !fresh {
 					break waitProbe
 				}
+				watch.owned.delete(allowed, probe)
 				return probe.err == nil && probe.root.resolved == allowed.resolved, nil
 			case <-probeEvicted:
 				if retryTimer != nil {
 					retryTimer.Stop()
+				}
+				if fresh {
+					watch.owned.delete(allowed, probe)
 				}
 				break waitProbe
 			case <-slotFreed:
@@ -455,6 +564,9 @@ func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, all
 			case <-verifyCtx.Done():
 				if retryTimer != nil {
 					retryTimer.Stop()
+				}
+				if probe != nil && errors.Is(verifyCtx.Err(), context.DeadlineExceeded) && (fresh || time.Since(probe.startedAt) >= savedRootVerifyTimeout) {
+					b.markRootProbeStale(allowed.configured, probe)
 				}
 				return false, verifySavedRootContextError(parentCtx, verifyCtx)
 			case <-closed:
@@ -482,15 +594,17 @@ func (b *agentBackend) transferPathLive(parentCtx, verifyCtx context.Context, lo
 	if b.transferRootError != nil {
 		return "", b.currentAccess(), b.transferRootError
 	}
+	owned := &requestRootProbes{}
 	wasWritable := false
 	for {
 		access, updates := b.currentAccessWithUpdates()
+		owned.retain(access.roots)
 		if access.writes() {
 			wasWritable = true
 		} else if wasWritable {
 			return "", access, errAgentLowered
 		}
-		resolved, err := b.resolveTransferPathContext(parentCtx, verifyCtx, access, updates, local, upload, recursive)
+		resolved, err := b.resolveTransferPathContext(parentCtx, verifyCtx, access, updates, owned, local, upload, recursive)
 		if !errors.Is(err, errTransferRootsChanged) {
 			return resolved, access, err
 		}
@@ -693,7 +807,7 @@ func resolveTransferPath(roots []agentTransferRoot, local string, upload, recurs
 // blocked by an unresponsive alias configured earlier. Resolved-only matches
 // (such as canonical paths after dialing) validate concurrently within a
 // bounded timeout so any independent healthy grant can authorize the transfer.
-func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.Context, access *agentAccess, updates <-chan struct{}, local string, upload, recursive bool) (string, error) {
+func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.Context, access *agentAccess, updates <-chan struct{}, owned *requestRootProbes, local string, upload, recursive bool) (string, error) {
 	if !filepath.IsAbs(local) {
 		return "", errors.New("local_path must be absolute")
 	}
@@ -712,6 +826,7 @@ func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.C
 			prefix := configuredPrefixUpTo(roots, local, allowed)
 			watch := transferGrantWatch{
 				updates: updates,
+				owned:   owned,
 				changed: func(latest *agentAccess) bool {
 					if wasWritable && !latest.writes() {
 						return true
@@ -751,6 +866,7 @@ func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.C
 	relevant := relevantTransferRoots(roots, local)
 	resolvedWatch := transferGrantWatch{
 		updates: updates,
+		owned:   owned,
 		changed: func(latest *agentAccess) bool {
 			if wasWritable && !latest.writes() {
 				return true
