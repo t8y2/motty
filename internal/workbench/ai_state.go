@@ -643,8 +643,9 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 		return provider, true
 	}
 	needKey := provider.APIKey == "" && provider.HasKey
+	needHeaders := provider.HasHeaderValues
 	needProxyPassword := provider.ProxyURL != "" && provider.HasProxyPassword
-	if !needKey && !needProxyPassword {
+	if !needKey && !needProxyPassword && !needHeaders {
 		return provider, true
 	}
 	opened := state.secrets.vault
@@ -674,9 +675,32 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 			provider.ProxyPassword = password
 		}
 	}
+	if needHeaders {
+		if raw, found, err := getSecret(aiHeaderValuesSecretName(provider.ID)); err == nil && found {
+			provider.Headers = aiHeaderValuesFromVault(raw, provider.Headers)
+		}
+	}
 	available := (!needKey || provider.APIKey != "") &&
 		(!needProxyPassword || provider.ProxyPassword != "")
 	return provider, retry != nil || available
+}
+
+// aiHeaderValuesFromVault applies the vault's header values to the record's
+// header names, matched by name. A stored value without a name in the record
+// is dropped: the name was the config, and it is gone.
+func aiHeaderValuesFromVault(raw string, headers []store.ProviderHeader) []store.ProviderHeader {
+	var stored []store.ProviderHeader
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		return headers
+	}
+	values := make(map[string]string, len(stored))
+	for _, h := range stored {
+		values[h.Name] = h.Value
+	}
+	for i := range headers {
+		headers[i].Value = values[headers[i].Name]
+	}
+	return headers
 }
 
 // aiModel is the provider and model requests go to, or why there is none. It is
@@ -2383,6 +2407,25 @@ func (state *State) aiReasoningEffortLabel(effort string) string {
 	default:
 		return m.ReasoningAuto
 	}
+}
+
+// aiHeaderNames lists the names of a provider's headers for the sync record.
+func aiHeaderNames(headers []store.ProviderHeader) []string {
+	names := make([]string, 0, len(headers))
+	for _, h := range headers {
+		names = append(names, h.Name)
+	}
+	return names
+}
+
+// aiHeaderRecords rebuilds the provider's header rows from a sync record's
+// names. The values are vault-backed and are filled when a request runs.
+func aiHeaderRecords(names []string) []store.ProviderHeader {
+	headers := make([]store.ProviderHeader, 0, len(names))
+	for _, name := range names {
+		headers = append(headers, store.ProviderHeader{Name: name})
+	}
+	return headers
 }
 
 // aiLLMHeaders converts the store's header records to the llm client's.

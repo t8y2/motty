@@ -2,13 +2,16 @@ package store
 
 import (
 	"errors"
-	"slices"
 	"testing"
 )
 
 func TestProviderCustomHeaderRoundTrip(t *testing.T) {
 	s, _ := openTemp(t)
-	want := Provider{ID: "p1", Name: "Relay", Kind: KindOpenAI, BaseURL: "https://relay.example.com/v1", Headers: []ProviderHeader{{Name: "X-Custom-Header", Value: "tenant-1"}, {Name: "X-Route", Value: "b"}}, HasKey: true, Enabled: true}
+	// The values are vault-backed and never reach the store: the record keeps
+	// the names and the has_header_values flag, whatever the caller passed.
+	want := Provider{ID: "p1", Name: "Relay", Kind: KindOpenAI, BaseURL: "https://relay.example.com/v1",
+		Headers:         []ProviderHeader{{Name: "X-Custom-Header", Value: "tenant-1"}, {Name: "X-Route", Value: "b"}},
+		HasHeaderValues: true, HasKey: true, Enabled: true}
 	if err := s.SaveProvider(want); err != nil {
 		t.Fatalf("save: %v", err)
 	}
@@ -17,17 +20,27 @@ func TestProviderCustomHeaderRoundTrip(t *testing.T) {
 		t.Fatalf("providers: %v", err)
 	}
 	got := byID[0]
-	if !slices.Equal(got.Headers, want.Headers) {
-		t.Fatalf("headers = %v, want %v", got.Headers, want.Headers)
+	if got.ID != want.ID || len(got.Headers) != 2 || got.Headers[0].Name != "X-Custom-Header" || got.Headers[1].Name != "X-Route" {
+		t.Fatalf("headers = %v", got.Headers)
 	}
-	// A value without a name is dropped on save.
-	got.Headers = []ProviderHeader{{Name: "", Value: "orphan"}, {Name: "X-Keep", Value: "v"}}
+	for _, h := range got.Headers {
+		if h.Value != "" {
+			t.Fatalf("header %q carried a value into the record", h.Name)
+		}
+	}
+	if !got.HasHeaderValues {
+		t.Fatalf("has_header_values not stored")
+	}
+
+	// Clearing every header clears the flag too.
+	got.Headers = nil
+	got.HasHeaderValues = false
 	if err := s.SaveProvider(got); err != nil {
 		t.Fatalf("resave: %v", err)
 	}
 	again, _ := s.Providers()
-	if want := []ProviderHeader{{Name: "X-Keep", Value: "v"}}; !slices.Equal(again[0].Headers, want) {
-		t.Fatalf("headers = %v, want %v", again[0].Headers, want)
+	if len(again[0].Headers) != 0 || again[0].HasHeaderValues {
+		t.Fatalf("cleared headers kept: %+v flag=%t", again[0].Headers, again[0].HasHeaderValues)
 	}
 }
 

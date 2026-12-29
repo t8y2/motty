@@ -98,7 +98,7 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	if !cli {
 		// A title row, one row per editor pair, and the add button's row. The
 		// form keeps at least the one blank pair ready for a new header.
-		headerHeight = row + float32(len(cfg.headerName))*metrics.ControlHeight + metrics.ControlHeight
+		headerHeight = row + float32(len(cfg.headers))*metrics.ControlHeight + metrics.ControlHeight
 	}
 	// name, kind, base URL, models URL, proxy and the header rows, then the
 	// key. CLI forms take only their rows.
@@ -225,22 +225,20 @@ func (state *State) declareAIProviderForm(height float32) {
 
 // aiDeclareHeaderRows declares the extra request headers of the form: the
 // section title, one row per header with its remove button, and the add
-// button under the last. The editors live in cfg.headerName/headerValue and
-// their field handles in cfg.formHeaderNames/formHeaderValues; the add and
-// remove buttons mutate those slices and repaint.
+// button under the last. Each row keeps its own editors and field handles,
+// so they never go stale while rows are added or removed.
 func (state *State) aiDeclareHeaderRows(row float32) {
 	cfg, m := &state.ai.cfg, state.messages.AISettings
 	gap := ui.PageTheme().Metrics.GapItem / 2
 	state.aiFormTitle(m.FormHeader, aiFormHelp{hitAISetFormHeaderHelp, m.FormHeaderHelp})
-	for i := range cfg.headerName {
-		nameField, valueField := &cfg.formHeaderNames[i], &cfg.formHeaderValues[i]
+	for i, row := range cfg.headers {
 		// Every element bound to one field needs its own value, so each row's
 		// pair takes a value of its own above the named ones.
 		nameFocus, valueFocus := aiFormFocusHeaderNames(i), aiFormFocusHeaderValues(i)
 		ui.Row().FillWidth().Height(metrics.ControlHeight).Gap(6).Items(ui.Center).Children(func() {
-			box := ui.TextField(nameField, m.FormHeader, m.FormHeaderPH, ui.WithID(hitAISetFormHeader.At(i))).Grow(2)
+			box := ui.TextField(&row.nameField, m.FormHeader, m.FormHeaderPH, ui.WithID(hitAISetFormHeader.At(i))).Grow(2)
 			ui.FocusBind(box, &cfg.formFocus, nameFocus)
-			valueBox := ui.TextField(valueField, m.FormHeaderValue, m.FormHeaderValuePH, ui.WithID(hitAISetFormHeaderValue.At(i))).Grow(3)
+			valueBox := ui.TextField(&row.valueField, m.FormHeaderValue, m.FormHeaderValuePH, ui.WithID(hitAISetFormHeaderValue.At(i))).Grow(3)
 			ui.FocusBind(valueBox, &cfg.formFocus, valueFocus)
 			state.declareIconButton(hitAISetFormHeaderRemove.At(i), iconTrash, m.FormHeaderRemove, false, iconButtonQuiet).Size(26, 26).Shrink(0)
 		})
