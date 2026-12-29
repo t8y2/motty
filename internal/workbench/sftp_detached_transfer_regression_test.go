@@ -901,8 +901,9 @@ func TestDetachedSFTPRoutedDownloadResumesAfterWorkerReplacement(t *testing.T) {
 		remote.view.worker.Close()
 		remote.view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) {
 			<-release
-			return server, nil
+			return nil, os.ErrClosed
 		}, nil)
+		_ = server
 		target := filepath.Join(dir, "resumed-notes.txt")
 		req := sftpDownloadRequest{
 			view:      remote.view,
