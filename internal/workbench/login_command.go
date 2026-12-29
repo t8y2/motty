@@ -1059,6 +1059,9 @@ func (state *State) runLoginCommand(session *Session) {
 	if t == nil || (!t.login.hasNext() && !t.login.running) || t.shell == nil || t.ended {
 		return
 	}
+	if mosh, ok := t.shell.(*moshShell); ok && !mosh.hasRemoteOutput() {
+		return
+	}
 	now := state.now()
 	if t.login.armedAt == 0 {
 		t.login.armedAt = now
@@ -1297,10 +1300,13 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		}
 		return
 	}
-	if !workspaceCommandHost(session.host) || session.containerCommand != "" {
+	if session.host.ID == localHostID || !session.host.isSSH() || session.containerCommand != "" {
 		return
 	}
-	if session.usesLoginSteps() {
+	// LoginCommand applies to all non-local SSH hosts (including mosh and ET);
+	// login steps and workspace commands remain gated by workspaceCommandHost.
+	workspaceAllowed := workspaceCommandHost(session.host)
+	if workspaceAllowed && session.usesLoginSteps() {
 		t.expectGuard = true
 		state.armExpect(session)
 		return
@@ -1312,7 +1318,10 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		lines = append(lines, line)
 		return true
 	})
-	command := session.workspaceCommand
+	var command WorkspaceCommand
+	if workspaceAllowed {
+		command = session.workspaceCommand
+	}
 	switch {
 	case len(lines) > 0:
 		t.login.armLines(lines, session.host.LoginCommandPolicy)
@@ -1328,6 +1337,17 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 	if pending != nil || len(lines) > 0 {
 		t.login.prompt = compileLoginPrompt(session.host.LoginPrompt)
 	}
+}
+
+// takeOverInitialization handles input that can start a command line.
+// Autofill answers and key-state reports must leave a pending host command
+// intact. Once a sequence has started, its own prompt handling takes over.
+func (t *terminal) takeOverInitialization() {
+	if t.login.next == 0 && !t.login.running && t.login.line != "" && !t.login.isWorkspaceStep {
+		t.login = loginCommand{results: t.login.results}
+		return
+	}
+	t.pauseInitialization()
 }
 
 func (t *terminal) pauseInitialization() {
