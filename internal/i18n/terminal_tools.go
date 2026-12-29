@@ -308,6 +308,8 @@ type ToolsMessages struct {
 	StatusFontSizeFmt               string
 	PaddingRow                      string
 	TerminalBottomRows              string
+	AltScrollback                   string
+	AltScrollbackDescription        string
 	TerminalKeepMargins             string
 	TerminalKeepMarginsDescription  string
 	PaddingCompact                  string
@@ -542,6 +544,9 @@ type ToolsMessages struct {
 	ImportEncodingSampleUTF8Fmt  string
 	ImportEncodingSampleGBFmt    string
 	ImportEncodingOneFile        string
+	ImportFTPEncryptionTitle     string
+	ImportFTPEncryptionBody      string
+	ImportFTPEncryptionAction    string
 	ImportGuide                  string // the link to the docs on exporting from each client
 	ImportGuideURL               string
 	ImportPickerFmt              string // the client's name
@@ -731,6 +736,8 @@ type ToolsMessages struct {
 	FilesDirectoryTree                             string
 	FilesPreviewLimit                              string
 	FilesPreviewLimitDescription                   string
+	FilesEditorTabLimit                            string
+	FilesEditorTabLimitDescription                 string
 	PanelMoveLeft, PanelMoveRight, PanelMoveBottom string
 	FilesParallel                                  string
 	FilesPathInput                                 string
@@ -907,6 +914,11 @@ type ToolsMessages struct {
 	DropRZNotStarted                string
 	DropRZNothingSent               string
 	DropDesktopFiles                string
+	DropGuestFiles                  string
+	GuestSendBusy                   string
+	GuestSendUnavailable            string
+	GuestPasteUnavailable           string
+	GuestPathTooLong                string
 	DesktopFilesTitle               string
 	DesktopFilesOfferedFmt          string // count, size
 	DesktopFilesSkippedFmt          string // count, first path

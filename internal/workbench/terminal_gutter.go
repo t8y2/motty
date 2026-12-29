@@ -24,7 +24,7 @@ import (
 // start at geometry.left, so moving that edge keeps every one of them consistent
 // with no overlay and no second coordinate system.
 //
-// The alternate screen has no history to number. Its program normally gets
+// The alternate screen omits line numbers even with local history. It uses
 // the whole width, but with margins preserved the strip stays blank.
 type terminalGutter uint8
 

@@ -137,6 +137,62 @@ func ConfigureTCPKeepAlive(socket net.Conn, config KeepAliveConfig) bool {
 	return tcp.SetKeepAliveConfig(settings) == nil
 }
 
+// idleFileSocket records traffic in either direction on a file-only TCP
+// transport. Use elapsed time so clock changes cannot defer the next packet.
+type idleFileSocket struct {
+	net.Conn
+	started time.Time
+	last    atomic.Int64
+}
+
+func (s *idleFileSocket) Read(p []byte) (int, error) {
+	n, err := s.Conn.Read(p)
+	if n > 0 {
+		s.last.Store(int64(time.Since(s.started)))
+	}
+	return n, err
+}
+
+func (s *idleFileSocket) Write(p []byte) (int, error) {
+	n, err := s.Conn.Write(p)
+	if n > 0 {
+		s.last.Store(int64(time.Since(s.started)))
+	}
+	return n, err
+}
+
+// TCP probes only reach the next TCP peer. Keep the SSH stream active across
+// proxies too, without requiring a reply from a restricted file gateway.
+// The kernel still handles liveness. An ignore packet uses no probe budget.
+func (conn *Conn) startIdleIgnore(client *ssh.Client, socket *idleFileSocket, interval time.Duration) {
+	worker := &keepAliveWorker{stop: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(worker.done)
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-conn.ctx.Done():
+				return
+			case <-worker.stop:
+				return
+			case <-timer.C:
+				idle := time.Since(socket.started.Add(time.Duration(socket.last.Load())))
+				if idle < interval {
+					timer.Reset(interval - idle)
+					continue
+				}
+				if err := client.SendIgnore(); err != nil {
+					_ = client.Close()
+					return
+				}
+				timer.Reset(interval)
+			}
+		}
+	}()
+	conn.addCloser(worker)
+}
+
 // aliveSocket watches the bytes a transport delivers. The count keepalive uses
 // received to postpone a probe while the connection is busy; Verify uses reads
 // to tell an answer queued behind a transfer's data from one that never comes.

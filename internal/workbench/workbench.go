@@ -296,6 +296,7 @@ var (
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
+	hitSettingsAlternateScrollback      = tree.ID(settingsHits, "settings-alternate-scrollback")
 	hitSettingsKeepMargins              = tree.ID(settingsHits, "settings-keep-margins")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkDetect               = tree.ID(settingsHits, "settings-link-detect")
@@ -897,6 +898,7 @@ type State struct {
 	sessionImport      sessionImportPreview
 	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
+	fileZillaFTPMode   fileZillaEncryptionPrompt
 	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
@@ -1204,10 +1206,12 @@ type State struct {
 	directCopies map[directCopyKey]func() bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
-	filePreviewMB   int
-	filePreviewEdit numberStepperEdit
-	sftpColumns     sftpColumnPreferences
-	sftpHeaderTexts [sftpColumnCount]sftpHeaderText
+	filePreviewMB      int
+	filePreviewEdit    numberStepperEdit
+	editorTabLimit     int
+	editorTabLimitEdit numberStepperEdit
+	sftpColumns        sftpColumnPreferences
+	sftpHeaderTexts    [sftpColumnCount]sftpHeaderText
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
@@ -1420,10 +1424,11 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies       sectionBodies
-	terminalPad         terminalPad
-	terminalBottomRows  int
-	terminalKeepMargins bool
+	sectionBodies               sectionBodies
+	terminalPad                 terminalPad
+	terminalBottomRows          int
+	terminalAlternateScrollback bool
+	terminalKeepMargins         bool
 	// terminalGutter is the per-line number/time strip and terminalGutterMillis
 	// adds milliseconds to its timestamps; wallClock overrides the unix
 	// millisecond time source it stamps lines with.
@@ -1873,6 +1878,7 @@ func New(options Options) *State {
 		sftpParallel:            DefaultSFTPParallel,
 		sftpShowHidden:          true,
 		filePreviewMB:           defaultFilePreviewMB,
+		editorTabLimit:          defaultEditorTabLimit,
 		sftpColumns:             defaultSFTPColumnPreferences(),
 		sftpDownloadDirectory:   defaultDownloadDirectory(),
 		defaultEditor:           editorMotty,
@@ -2551,8 +2557,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.tabInlineActive() && id != hitTabInline && id != hitTabList.At(int(state.tabInline.workspace)) {
 		state.commitTabInline()
 	}
-	// A press anywhere but on the preview stepper settles the number being
-	// typed there, as the assistant page's stepper does.
+	// Settle a typed number before handling clicks outside its stepper.
+	if state.editorTabLimitEdit.editing && id != hitSettingsEditorTabLimitValue && id != hitSettingsEditorTabLimitMinus && id != hitSettingsEditorTabLimitPlus {
+		state.commitEditorTabLimitEdit()
+	}
 	if state.filePreviewEdit.editing && id != hitSettingsPreviewValue && id != hitSettingsPreviewMinus && id != hitSettingsPreviewPlus {
 		state.commitFilePreviewEdit()
 	}
@@ -2623,7 +2631,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickTransferCenter(id) {
 		return
 	}
-	if state.clickRunningTransfer(id) || state.clickDesktopReceiveCancel(id) || state.clickDesktopReceiveAccept(id) {
+	if state.clickRunningTransfer(id) || state.clickDesktopFileCancel(id) || state.clickDesktopReceiveAccept(id) {
 		return
 	}
 	if state.aiClick(id) {
@@ -2693,6 +2701,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalMobaEncoding:
 		state.clickMobaEncoding(id)
+		return
+	case modalFileZillaEncryption:
+		state.clickFileZillaEncryption(id)
 		return
 	case modalNewForward:
 		state.clickForwardDialog(id)
@@ -4132,6 +4143,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	// An assistant drawer is painted over the page when the window is too narrow
 	// to dock it. It therefore owns pointer input before a full-page file tab.
 	if result, handled := state.aiPointer(event); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsEditorTabLimitValue, state.beginEditorTabLimitEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsPreviewValue, state.beginFilePreviewEdit); handled {

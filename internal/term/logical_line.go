@@ -15,10 +15,7 @@ func (t *Terminal) LogicalLineText(row, maxBytes int) (text string, id uint64, o
 // scrollback viewing. Written trailing spaces are preserved, so prompt regexes
 // can match them. The identity survives soft wraps and terminal resizing.
 func (t *Terminal) LiveLineText(maxBytes int) (text string, id uint64, ok bool) {
-	index := t.cy
-	if !t.onAlt {
-		index += t.histCount
-	}
+	index := t.cy + t.activeHistory().histCount
 	text, _, ok = t.logicalLineText(index, maxBytes, true)
 	return text, t.scr.lines[t.cy].logical, ok
 }
@@ -256,7 +253,7 @@ func (t *Terminal) LogicalLineNumberAt(index int) (number uint64, head, ok bool)
 		return 0, false, false
 	}
 	if t.onAlt {
-		return t.LineNumber(index), true, true
+		return t.RetainedLine(index), true, true
 	}
 	return t.logicalLineNumber(index), t.lineHead(index), true
 }

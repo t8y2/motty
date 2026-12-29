@@ -645,6 +645,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	targetEndpoint := sshconn.Endpoint{Host: host.Address, Port: host.Port, User: catalog.login(host)}
 	config.Authentication[targetEndpoint] = catalog.authenticationFor(host)
 	config.KeepAlive = catalog.keepAliveFor(host)
+	config.KeepAlive.SendIgnore = host.tcpKeepAlive && config.KeepAlive.Interval > 0
 	var synced syncedHostKeys
 	if catalog.syncedHostKeys != nil {
 		synced = catalog.syncedHostKeys()

@@ -103,7 +103,9 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	q.writing = true
 	var accepted bool
 	if q.waitForPrompt {
-		accepted = t.sendAtPastePrompt(input)
+		accepted = t.sendAtPastePrompt(input, q.draft != "")
+	} else if q.draft != "" {
+		accepted = t.sendDraftInput(input)
 	} else {
 		accepted = state.sendPasteInput(session, input, q.isolated)
 	}
@@ -115,7 +117,7 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	q.next++
 	if q.next >= len(q.lines) {
 		if q.draft != "" && t.commandDraft != nil && !t.commandDraft.GetEditor().CompositionActive() && t.commandDraft.Text() == q.draft {
-			t.commandDraft.Wipe()
+			t.wipeDraft()
 		}
 		state.cancelPasteQueue(t)
 	} else if q.waitForPrompt {
@@ -141,10 +143,10 @@ func (state *State) sendPasteInput(s *Session, input []byte, isolated bool) bool
 // The verified prompt has acknowledged all prior input, including answers
 // consumed by a program. Count this submission from a clean line. Reading
 // more output between the check and the write could change the input owner.
-func (t *terminal) sendAtPastePrompt(input []byte) bool {
+func (t *terminal) sendAtPastePrompt(input []byte, draft bool) bool {
 	dirty, lines := t.promptDirty, t.submittedLines
 	t.promptDirty, t.submittedLines = false, 0
-	if t.sendInput(input, false, true) {
+	if t.deliverLogicalInput(injectionInput{bytes: input, logical: input, typing: true, draft: draft}, false) {
 		return true
 	}
 	t.promptDirty, t.submittedLines = dirty, lines

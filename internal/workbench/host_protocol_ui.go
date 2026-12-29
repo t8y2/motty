@@ -423,18 +423,13 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 			})
 			if editor.protocol == protocolFTP {
 				old := editor.defaultPortText(protocolFTP)
-				choice := hostFormChoice(tools.FTPEncryption, rowHeight, &editor.ftpMode, []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff}, func(mode ftpclient.TLSMode) string {
-					switch mode {
-					case ftpclient.TLSImplicit:
-						return tools.FTPImplicit
-					case ftpclient.TLSOff:
-						return tools.FTPPlain
+				choice := state.ftpEncryptionChoice(rowHeight, &editor.ftpMode)
+				if choice.Changed() {
+					state.dialogError = ""
+					if editor.value(fieldPort) == old || editor.value(fieldPort) == "" {
+						editor.port = text.Editor{}
+						editor.port.Insert(editor.defaultPortText(protocolFTP))
 					}
-					return tools.FTPExplicit
-				})
-				if choice.Changed() && (editor.value(fieldPort) == old || editor.value(fieldPort) == "") {
-					editor.port = text.Editor{}
-					editor.port.Insert(editor.defaultPortText(protocolFTP))
 				}
 				if editor.ftpMode == ftpclient.TLSOff {
 					ui.Text(tools.FTPPlaintext).Color(ui.PageTheme().Warning).Height(24)
@@ -1221,10 +1216,10 @@ func (state *State) advancedSectionHeight(progress float32) float32 {
 		return advancedHeaderHeight + progress*state.sshAdvancedRowsHeight()
 	}
 	if state.editor.protocol == protocolWSL {
-		return advancedHeaderHeight + progress*(2*hostFormRowHeight+64+dialogCheckHeight+6)
+		return advancedHeaderHeight + progress*(2*hostFormRowHeight+3*(dialogCheckHeight+12))
 	}
 	if state.editor.protocol == protocolLocal {
-		return advancedHeaderHeight + progress*(2*hostFormRowHeight+2*dialogCheckHeight+18)
+		return advancedHeaderHeight + progress*(2*hostFormRowHeight+2*(dialogCheckHeight+12))
 	}
 	return advancedHeaderHeight + progress*(hostFormRowHeight+state.sshAdvancedRowsHeight()+state.idleAdvancedRowsHeight())
 }
@@ -1746,4 +1741,17 @@ func hostContainerTools(system sshconn.RemoteSystem) []string {
 		return tools[:len(tools)-1]
 	}
 	return tools
+}
+
+func (state *State) ftpEncryptionChoice(rowHeight float32, value *ftpclient.TLSMode) ui.Box {
+	tools := state.messages.Tools
+	return hostFormChoice(tools.FTPEncryption, rowHeight, value, []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff}, func(mode ftpclient.TLSMode) string {
+		switch mode {
+		case ftpclient.TLSImplicit:
+			return tools.FTPImplicit
+		case ftpclient.TLSOff:
+			return tools.FTPPlain
+		}
+		return tools.FTPExplicit
+	})
 }

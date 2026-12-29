@@ -53,11 +53,11 @@ func (s scrollbarSize) pixels() float32 {
 }
 
 // terminalScrollbarShown reports whether the presented terminal has history to
-// scroll through. The alternate screen has none; during a synchronized update
+// scroll through. During a synchronized update
 // the bar stays visible against the held snapshot so progress bars using DEC
 // mode 2026 do not flicker the scrollbar or drop its fade animation.
 func (t *terminal) terminalScrollbarShown() bool {
-	return !t.presentedAltScreen() && t.presentedScrollback() > 0
+	return t.presentedScrollback() > 0
 }
 
 // paintTerminalScrollbar paints the bar over the right edge of the grid, in the

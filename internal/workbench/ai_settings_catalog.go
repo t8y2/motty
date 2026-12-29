@@ -253,6 +253,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("terminal_scrollbar_size", m.SettingsTerminalScrollbarSize, s.settingsScrollbarSizeLabel(s.terminalScrollbarSize), s.settingsScrollbarSizeLabel(scrollbarSizeFromString(p.TerminalScrollbarSize)), aiChoiceLabels(settingsScrollbarSizeChoices[:], s.settingsScrollbarSizeLabel))
 	add("terminal_word_wrap", t.MenuWordWrap, !s.terminalWordWrapOff, !p.TerminalWordWrapOff)
 	add("linux_ssh_bottom_rows", t.TerminalBottomRows, s.terminalBottomRows, p.TerminalBottomRows, settingsTerminalBottomRows[:])
+	add("terminal_alternate_scrollback", t.AltScrollback, s.terminalAlternateScrollback, p.TerminalAlternateScrollback)
 	add("terminal_keep_margins", t.TerminalKeepMargins, s.terminalKeepMargins, p.TerminalKeepMargins)
 	section = t.BgGroup
 	bg := p.Background
@@ -425,8 +426,9 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_default_sort", t.FilesDefaultSort, sorts[s.sftpDefaultSort].label, sorts[sort].label, sorts)
 	add("sftp_local_double_click", t.FilesLocalDoubleClick, s.localDoubleClickLabel(s.sftpLocalDoubleClick), s.localDoubleClickLabel(p.SFTPLocalDoubleClick), aiChoiceLabels(settingsLocalDoubleClickChoices[:], s.localDoubleClickLabel))
 	add("file_preview_mb", t.FilesPreviewLimit, s.filePreviewMB, normalizeFilePreviewMB(p.FilePreviewMB))
+	section = m.SettingsSecEditor
+	add("editor_tab_limit", t.FilesEditorTabLimit, s.editorTabLimit, normalizeEditorTabLimit(p.EditorTabLimit))
 	if !browserPlatform() {
-		section = m.SettingsSecEditor
 		editorChoices := []aiPreferenceChoice{{string(editorMotty), s.editorChoiceName(editorMotty)}, {"none", s.editorChoiceName(editorNone)}}
 		for _, editor := range editors {
 			editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})

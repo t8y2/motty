@@ -78,7 +78,7 @@ var (
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
 		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
-		"output_save_time", "output_log_timestamp", "auto_output_log", "terminal_find",
+		"terminal_alternate_scrollback", "output_save_time", "output_log_timestamp", "auto_output_log", "terminal_find",
 	}}
 	terminalAssistDefaults = settingsDefaults{fields: []string{
 		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
@@ -98,7 +98,7 @@ var (
 		"sftp_parallel", "sftp_keep_times", "sftp_compress_folders", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
 		"sftp_default_sort", "sftp_local_double_click",
-		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
+		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "editor_tab_limit", "sftp_columns", "sftp_download_directory",
 		"terminal_receive_quiet", "sz_overwrite", "sftp_drop_rz_off", "sftp_download_by_host_date",
 		"default_editor", "default_editor_opens_files", "custom_editor_path",
 	}}

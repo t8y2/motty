@@ -36,6 +36,7 @@ type sftpCrumb struct {
 type sftpRow struct {
 	entry                sftpclient.Entry
 	sortName             string
+	sizeKnown            bool // directory size was calculated; ignored for non-directories
 	selected             bool
 	label                string                       // decoded name, when different from the entry
 	columns              *[sftpColumnCount - 1]string // formatted metadata for displayed entries
@@ -155,11 +156,13 @@ type sftpFolder struct {
 	// reading of them, and searchShown says the list shows its results rather
 	// than rows (see sftp_search.go). reveal is the entry to select in the
 	// folder the next navigation lands in.
-	deep        bool
-	search      *sftpSearch
-	searchShown bool
-	reveal      sftpReveal
-	cancelSize  context.CancelFunc
+	deep           bool
+	search         *sftpSearch
+	searchShown    bool
+	reveal         sftpReveal
+	cancelSize     context.CancelFunc
+	pendingSizes   map[string]sftpSizeResult
+	sizeOrderDirty bool
 }
 
 // A count records what the action reported, not what is selected or visible

@@ -98,6 +98,7 @@ const (
 // through Write, and neither blocks.
 type terminal struct {
 	commandDraft      *ui.Field
+	draftRecall       *draftRecall
 	commandFilter     terminalCommandFilter
 	expect            *expectRun
 	expectResult      string
@@ -536,7 +537,7 @@ func (t *terminal) holdSync(on bool) {
 	cols, rows := t.screen.Size()
 	held := &t.syncBuf
 	held.cols, held.cursor, held.alt = cols, t.screen.Cursor(), t.screen.Modes().AltScreen
-	held.scrollback, held.viewOffset = t.screen.Scrollback(), t.screen.ViewOffset()
+	held.scrollback, held.viewOffset = t.screen.RetainedLines()-rows, t.screen.ViewOffset()
 	held.rows = rows
 	held.clip = t.screen.ViewClip()
 	held.commands.valid = false
@@ -656,7 +657,8 @@ func (t *terminal) presentedScrollback() int {
 	if t.sync != nil {
 		return t.sync.scrollback
 	}
-	return t.screen.Scrollback()
+	_, rows := t.screen.Size()
+	return t.screen.RetainedLines() - rows
 }
 
 // presentedViewOffset reports how far the frame on screen is scrolled
@@ -821,6 +823,7 @@ func (state *State) hostAdvertisesSixel(host Host) bool {
 }
 
 func (state *State) configureTerminal(session *Session) {
+	session.term.screen.SetAlternateScrollback(state.terminalAlternateScrollback)
 	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false
@@ -1465,15 +1468,20 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.expectGuard = false
 		}
 	}
-	feed := t.historyOn != nil && t.historyOn()
+	remember := t.historyOn != nil && t.historyOn()
+	feed := remember
 	if !feed && t.completionFeed != nil {
 		feed = t.completionFeed()
 	}
-	if feed {
+	if feed && !input.draft {
 		promptOwned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
 		t.recorder.SetPromptOwned(promptOwned)
 	}
-	if feed && unknown {
+	if input.draft {
+		// Return is already part of the write. The pre-write screen cannot
+		// establish an echo and may still show a previous command.
+		t.recorder.Reset()
+	} else if feed && unknown {
 		t.recorder.UnknownInput(cmdhistory.TermScreen{Term: t.screen}, t.recordingNow())
 	} else if feed && len(logical) > 0 {
 		if drain && t.takeOutput != nil && bytes.ContainsAny(logical, "\r\n") {
@@ -1497,6 +1505,10 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if input.draft && remember && !t.execInputPending &&
+			(t.screen.InputEmpty() || t.promptCommandPrompt()) {
+			t.recorder.Submitted(logical, t.screen)
+		}
 		if len(logical) == 1 && (logical[0] == '\r' || logical[0] == '\n' || logical[0] == 3) {
 			t.prediction.forgetInputStart()
 		}
@@ -2513,8 +2525,8 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 		// when this one parsed all of rx.
 		state.options.Invalidate()
 	}
-	if !hidden {
-		state.syncAgentIcon(session, hadOutput, finished)
+	if !hidden || finished {
+		state.syncLocalForeground(session, hadOutput, finished)
 	}
 	if !hidden && !finished && len(t.rx) == 0 {
 		state.reconcileSuggestionEcho(session)
@@ -2673,6 +2685,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 		t.markAIBlock(t.exec == nil)
 	}
 	t.recorder.Output(state.now())
+	if command, logical := t.recorder.SubmittedEcho(t.screen); command != "" {
+		state.recordHistoryExecution(session, command, logical, true)
+	}
 	if !hidden && !t.expectGuard && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		t.autofill.Output(state.now())
 	}
@@ -4192,8 +4207,8 @@ func (state *State) scroll(event gfx.ScrollEvent) gfx.EventResult {
 }
 
 // terminalScroll turns the wheel into scrollback, or mouse reports, or arrow
-// keys on the alternate screen, where a pager or editor owns the display and
-// has no scrollback. A primary-modifier wheel instead resizes the terminal's font,
+// keys when the alternate screen has no local history. A primary-modifier
+// wheel instead resizes the terminal font,
 // except where a program is reporting the mouse and has asked for the gesture.
 func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.EventResult {
 	t := session.term
@@ -4217,6 +4232,14 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 	}
 	if zoom && state.terminalWheelZoomAllowed(event.DeltaY) {
 		return state.terminalZoomScroll(session, event)
+	}
+	// The local history owns the wheel even before the first row scrolls
+	// out. Falling through would recall a shell command at the top of history.
+	// Mouse reports above still take precedence unless Shift is held.
+	if modes.AltScreen && t.screen.AlternateScrollback() {
+		_, rows := t.screen.Size()
+		travel := event.StepYIn(state.cellHeight, float32(rows)*state.cellHeight) / state.cellHeight
+		return gfx.EventResult{Handled: true, Repaint: t.screen.ScrollPrecise(-travel)}
 	}
 	if modes.AltScreen {
 		if modes.Mouse != term.MouseOff || !modes.AlternateScroll {

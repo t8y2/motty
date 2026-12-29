@@ -36,7 +36,7 @@ close_on_end close_window_confirm command_accept_hint command_completion_mode co
 command_tab_cycle connection_debug_log connection_keepalive_seconds connection_reconnect connection_timeout_seconds
 container_shell_mode copy_credential_confirm corners d3d11_low_memory_uploads default_editor
 default_ssh_agent_forward default_ssh_auto_record default_ssh_forward_x11 default_ssh_idle_seconds default_ssh_no_history
-default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl file_preview_mb
+default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl editor_tab_limit file_preview_mb
 hide_app_navigation highlight_enabled horizontal_tab_width horizontal_tab_width_mode icon_color
 interface_background_opacity interface_font interface_text_size keep_windows_on_exit language
 linux_ssh_bottom_rows local_start mcp_enabled mcp_mode mcp_port
@@ -48,7 +48,7 @@ sftp_path_input sftp_pinned_tab sftp_rename_on_click sftp_terminal_follow sftp_t
 sftp_transfer_auto_open share_connections shell_integration sidebar_hidden ssh_agent
 startup_enabled startup_reuse sync_auto sz_overwrite tab_double_click
 tab_hover_delay_ms tab_icons tab_ip_suffix tab_number_keys tab_numbers tab_orientation
-tab_title_mode terminal_bell terminal_blur terminal_clipboard terminal_close_confirm
+tab_title_mode terminal_alternate_scrollback terminal_bell terminal_blur terminal_clipboard terminal_close_confirm
 terminal_command_blocks terminal_copy_on_select terminal_ctrl_v_paste terminal_ctrl_w_close_tab terminal_cursor
 terminal_cursor_blink terminal_cursor_override terminal_cursor_thickness terminal_cursor_trail
 terminal_cursor_trail_dwell_ms terminal_cursor_trail_fast_ms terminal_cursor_trail_slow_ms terminal_cursor_trail_threshold terminal_find_background terminal_find_foreground
@@ -128,7 +128,7 @@ func roundTripTarget(s *State, row aiPreference) (any, error) {
 			return 80, nil
 		case "terminal_font_size", "interface_text_size", "horizontal_tab_width",
 			"terminal_blur", "terminal_transparency", "default_ssh_port", "x11_display",
-			"file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
+			"editor_tab_limit", "file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
 			"terminal_paste_line_delay_ms", "background_blur", "background_visibility":
 			return v + 1, nil
 		}

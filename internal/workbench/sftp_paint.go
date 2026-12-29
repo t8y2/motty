@@ -172,6 +172,7 @@ func (state *State) declareSFTPPanel(session *Session) {
 	}
 	pal, messages := state.pal, state.messages
 	folder, local := view.active(), view.local
+	restoreSizeOffset := view.flushDirectorySizes(folder)
 	view.reconcileSFTPRename(ui.Canvas(), state.modalBlocksPanel())
 	state.measureSFTPColumnText(ui.Canvas())
 
@@ -516,7 +517,7 @@ func (state *State) declareSFTPPanel(session *Session) {
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
-		if returning {
+		if returning || restoreSizeOffset {
 			scroll := s.listSlot.ScrollState()
 			// The first layout estimates the viewport from the whole window.
 			// Apply the exact offset, including any partially visible row.

@@ -167,3 +167,67 @@ func TestUnmapBeforeFirstCommitEmitsNoLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestInputOnlyTopLevelDoesNotOpenNativeWindow(t *testing.T) {
+	server, c, log := startNotifyTestServer(t)
+	holdCommits(server)
+
+	const (
+		grabWin   = 1
+		plainWin  = 2
+		visibleIO = 3
+	)
+	createInputOnly := func(id uint32, x, y int, override bool) {
+		var payload []byte
+		put32(&payload, id)
+		put32(&payload, rootWindowID)
+		put16(&payload, uint16(int16(x)))
+		put16(&payload, uint16(int16(y)))
+		put16(&payload, 10)
+		put16(&payload, 10)
+		put16(&payload, 0)
+		put16(&payload, 2) // InputOnly
+		put32(&payload, 0)
+		if override {
+			put32(&payload, cwOverrideRedirect)
+			put32(&payload, 1)
+		} else {
+			put32(&payload, 0)
+		}
+		c.send(opCreateWindow, 0, payload)
+	}
+
+	grabID := c.base | grabWin
+	plainID := c.base | plainWin
+	ioID := c.base | visibleIO
+	createInputOnly(grabID, -100, -100, true)
+	createInputOnly(plainID, 20, 20, false)
+	c.mapTestWindow(grabID)
+	c.mapTestWindow(plainID)
+	c.createTestWindow(ioID, 0, 0, 40, 30, 0, 0x00ff00)
+	c.mapTestWindow(ioID)
+	c.sync()
+
+	releaseCommits(server)
+	log.waitFor(t, Event{Kind: EventMapped, Window: ioID})
+
+	if _, ok := server.WindowInfo(grabID); ok {
+		t.Fatalf("WindowInfo reported InputOnly grab window %#x", grabID)
+	}
+	if _, ok := server.WindowInfo(plainID); ok {
+		t.Fatalf("WindowInfo reported InputOnly window %#x", plainID)
+	}
+	// Focus, unmap, and destroy must still succeed without presenter events.
+	c.send(opSetInputFocus, 1, littleEndianWords(grabID, 0))
+	c.unmapTestWindow(grabID)
+	c.destroyTestWindow(grabID)
+	c.unmapTestWindow(plainID)
+	c.destroyTestWindow(plainID)
+	c.sync()
+
+	for _, e := range log.snapshot() {
+		if e.Window == grabID || e.Window == plainID {
+			t.Fatalf("InputOnly top-level emitted presenter event %+v", e)
+		}
+	}
+}

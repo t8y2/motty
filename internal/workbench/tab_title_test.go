@@ -627,7 +627,7 @@ func TestSplitTabKeepsUserTemplateAndAgentNames(t *testing.T) {
 		t.Fatal("no active session")
 	}
 	session.HostID = localHostID
-	session.agent = agentClaude
+	session.foreground.agent = agentClaude
 	if got := split.tabLabel(activeTab(split)); got != agentName(agentClaude) {
 		t.Fatalf("split tab with an agent in front = %q, want %q", got, agentName(agentClaude))
 	}

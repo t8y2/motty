@@ -27,6 +27,7 @@ type reflow struct {
 	rowStyles []styleRun
 	styleAt   int
 	links     []uint32
+	kitty     []kittyCell
 	marks     []reflowMark
 	run       []*line
 	ends      []int // where each new row of the run ends in the logical line
@@ -496,6 +497,7 @@ func (t *Terminal) paintPromptLine(dst, src *line) {
 	cols := min(t.cols, len(src.cells))
 	copy(dst.cells[:cols], src.cells[:cols])
 	dst.used = min(src.used, cols)
+	dst.kitty = copyKittyCells(src.kitty, t.cols)
 	for _, mark := range src.marks {
 		if int(mark.Col) < cols {
 			dst.marks = append(dst.marks, mark)
@@ -576,7 +578,7 @@ func (t *Terminal) packedRun(first, last int, anchors *reflowAnchors) bool {
 	r.glyphs, r.styles, r.styleAt = r.glyphs[:0], r.styles[:0], 0
 	for i := first; i <= last; i++ {
 		l := t.histAt(i)
-		if l.packed == nil || len(l.marks) != 0 || l.hyperlinks != nil {
+		if l.packed == nil || len(l.marks) != 0 || l.hyperlinks != nil || l.kitty != nil {
 			return false
 		}
 		n := l.contentWidth()
@@ -672,6 +674,7 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 	r.cells, r.links, r.marks, r.run = r.cells[:0], r.links[:0], r.marks[:0], r.run[:0]
 	packed := t.packedRun(first, last, anchors)
 	linked := false
+	r.kitty = r.kitty[:0]
 	for index := first; index <= last; index++ {
 		l := t.mainLine(index)
 		r.run = append(r.run, l)
@@ -696,6 +699,10 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 			}
 		}
 		r.cells = l.appendCells(r.cells, width)
+		if l.kitty != nil {
+			r.kitty = append(r.kitty, make([]kittyCell, base-len(r.kitty))...)
+			r.kitty = append(r.kitty, (*l.kitty)[:width]...)
+		}
 		if l.hyperlinks != nil && !linked {
 			linked = true
 			r.links = append(r.links[:0], make([]uint32, base)...)
@@ -771,6 +778,11 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 				l.cells = append(l.cells[:0], cells...)
 			}
 			l.used = len(cells)
+			l.kitty = nil
+			if from < len(r.kitty) {
+				part := r.kitty[from:min(to, len(r.kitty))]
+				l.kitty = copyKittyCells(&part, len(cells))
+			}
 			l.hyperlinks = nil
 			if linked {
 				links := append([]uint32(nil), r.links[from:to]...)
@@ -819,7 +831,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 			// A reflow can leave more rows than the history holds; the rows it
 			// drops leave from the oldest end in order, like dropOldest's do.
 			for _, l := range lines[:drop] {
-				t.noteDropped(l)
+				t.historyRing.noteDropped(t, l)
 			}
 			lines = lines[drop:]
 		}
@@ -829,7 +841,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 	// numbers they showed before the resize.
 	t.scrolled = t.scrolled - uint64(oldCount) + uint64(rows)
 	if len(lines) > 0 && (t.hist == nil || len(t.hist) < len(lines)) {
-		capacity := t.nextHistoryCapacity(len(lines))
+		capacity := t.historyRing.nextHistoryCapacity(len(lines), t.histMax)
 		t.hist = make([]*line, capacity)
 	}
 	clear(t.hist)
@@ -839,7 +851,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 		t.hist[i] = l
 		t.histBytes += lineHistoryBytes(l)
 	}
-	t.trimHistory()
+	t.historyRing.trimHistory(t)
 	t.view = min(t.view, t.histCount)
 }
 
@@ -862,6 +874,7 @@ func (l *line) trimForHistory() {
 	} else {
 		l.cells = l.cells[:used]
 	}
+	l.kitty = copyKittyCells(l.kitty, used)
 	if len(l.marks) == 0 {
 		l.marks = nil
 	}

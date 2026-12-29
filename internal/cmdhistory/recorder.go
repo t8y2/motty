@@ -36,10 +36,11 @@ type Recorder struct {
 	right      string // text right of the cursor then: a right-hand prompt
 	rightShown string // the same, grey text included, to tell a shell's suggestion from it
 
-	typed   []byte // keys that echo, since the last editing key
-	tainted bool   // an editing key was used: only the screen knows the line
-	inPaste bool
-	last    string
+	typed      []byte // keys that echo, since the last editing key
+	tainted    bool   // an editing key was used: only the screen knows the line
+	inPaste    bool
+	last       string
+	submission *submission
 }
 
 // Output tells the recorder the terminal has just received output.
@@ -53,6 +54,7 @@ func (r *Recorder) SetPromptOwned(owned bool) { r.promptOwned = owned }
 // Reset forgets the line being typed. Call it when recording is turned off or
 // the terminal changes hands, so a half-seen line is not finished later.
 func (r *Recorder) Reset() {
+	r.submission = nil
 	r.armed, r.skip, r.multi, r.tainted, r.inPaste, r.promptOwned = false, false, false, false, false, false
 	r.typed = r.typed[:0]
 }
@@ -60,6 +62,7 @@ func (r *Recorder) Reset() {
 // Typed notes keys sent to the shell. It returns the command line they ended,
 // when there is one that may be remembered.
 func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command string, ok bool) {
+	r.submission = nil
 	if screen.Alt() {
 		r.Reset()
 		return "", false
@@ -128,6 +131,7 @@ func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command st
 }
 
 func (r *Recorder) UnknownInput(screen Screen, now time.Duration) {
+	r.submission = nil
 	if screen.Alt() {
 		r.Reset()
 		return

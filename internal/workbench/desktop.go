@@ -371,6 +371,7 @@ func (view *desktopView) close() {
 		view.pasteStop = nil
 	}
 	view.files.epoch.Add(1)
+	view.files.stopGuestFiles()
 	view.haltAI(desktopDisconnected)
 	untrackDesktopPicture(view)
 	if view.session != nil {
@@ -788,6 +789,7 @@ func (state *State) pumpDesktop(session *Session) {
 	}
 	view.session.Bells() // a bell has no sound to make here
 	state.finishFileOffers(view)
+	state.pumpGuestFiles(view)
 	// Drain the previous download before accepting a newer list. A late
 	// completion must never inherit the newer copy's permission.
 	receivedFiles := false
@@ -915,6 +917,13 @@ func (state *State) syncClipboard(view *desktopView) {
 		return
 	}
 	state.syncDesktopSharing(view)
+	// A file manager can also publish the local paths as plain text.
+	// Keep both local until an explicit paste on a guest-agent desktop.
+	if _, ok := view.session.(desktop.GuestFiles); ok {
+		if paths, err := state.options.ClipboardFiles(); len(paths) > 0 || guestFilesReadFailed(err) {
+			return
+		}
+	}
 	if view.files.remote != nil && state.syncClipboardFiles(view) {
 		return
 	}
@@ -1732,6 +1741,19 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 		view.sentClip, view.sentImage = "", imageDigest{}
 		view.files.sentKey, view.files.offeredKey = "", ""
 	}
+	if guest, ok := view.session.(desktop.GuestFiles); ok {
+		copy := state.desktopClipboardCopy(view)
+		paths, err := state.options.ClipboardFiles()
+		if guestFilesReadFailed(err) {
+			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+			return
+		}
+		view.files.revokePaste()
+		if len(paths) > 0 {
+			state.pasteGuestFiles(view, guest, paths, copy)
+			return
+		}
+	}
 	if state.pasteFiles(view) {
 		return
 	}
@@ -1872,6 +1894,9 @@ func (state *State) setDesktopClipboard(view *desktopView, shared bool) {
 		return
 	}
 	state.cancelDesktopPaste(view)
+	if !shared {
+		view.files.stopGuestFiles()
+	}
 	view.clipboard = shared
 	keepLocal := false
 	if view.isVNC() {
