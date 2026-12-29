@@ -1003,7 +1003,7 @@ func (state *State) windowFrameColor() gfx.Color {
 	if state.chrome.shellFullPage {
 		return state.applicationGround(state.pal.workspace)
 	}
-	if state.sectionFullBleed() && state.pal.dark && !state.pal.customApplicationColors {
+	if state.sectionFullBleed() && state.pal.dark && !state.pal.customApplicationColors && !state.pal.fromTerminalScheme {
 		return state.applicationGround(gfx.RGB(21, 24, 29))
 	}
 	return state.applicationGround(state.pal.shell)
@@ -1080,10 +1080,12 @@ func (state *State) declareShell() {
 			ground, edge := pal.workspace, pal.windowStroke
 			if fullBleed {
 				edge = pal.line
-				if pal.dark && !pal.customApplicationColors {
-					ground = gfx.RGB(25, 28, 33)
-				} else if state.paintsHostsPage() && !pal.customApplicationColors {
-					ground = gfx.RGB(255, 255, 255)
+				if !pal.customApplicationColors && !pal.fromTerminalScheme {
+					if pal.dark {
+						ground = gfx.RGB(25, 28, 33)
+					} else if state.paintsHostsPage() {
+						ground = gfx.RGB(255, 255, 255)
+					}
 				}
 			}
 			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).

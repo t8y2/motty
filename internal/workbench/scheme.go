@@ -288,6 +288,7 @@ func paletteFromScheme(fallback *palette, scheme *colorScheme) palette {
 	} else {
 		pal = lightPalette
 	}
+	pal.fromTerminalScheme = true
 	if fallback != nil {
 		pal.hideApplicationBackground = fallback.hideApplicationBackground
 	}
