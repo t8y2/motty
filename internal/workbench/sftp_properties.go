@@ -149,6 +149,13 @@ func (state *State) applySFTPDirectorySizes(view *sftpView, folder *sftpFolder, 
 	if atTop {
 		folder.resetSFTPListToTop()
 	}
+	if w := view.detached; w != nil && view.paneTab != nil {
+		tab := view.paneTab
+		tab.offset = float32(folder.first) * sftpRowHeight
+		if side, ok := w.sideOfTab(tab); ok && w.activeTabOn(side) == tab {
+			w.ui.offset[side] = tab.offset
+		}
+	}
 }
 
 func (state *State) calculateSFTPFolderSize(view *sftpView, properties *sftpFileProperties) {

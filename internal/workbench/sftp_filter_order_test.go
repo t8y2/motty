@@ -228,11 +228,14 @@ func TestSFTPDirectorySizeSorting(t *testing.T) {
 func TestSFTPDirectorySizeSortingDetachedWindowAndScrollPreserve(t *testing.T) {
 	state, view := &State{}, &sftpView{}
 	tab := &sftpPaneTab{
+		id:   1,
 		kind: sftpPaneLocal,
 		view: view,
 		sort: sftpWindowSort{column: int(sftpColumnSize), descending: true},
 	}
-	view.detached, view.paneTab = &sftpWindow{owner: state}, tab
+	w := &sftpWindow{owner: state}
+	w.panes[0] = sftpWorkspacePane{mode: sftpPaneTabs, tabs: []*sftpPaneTab{tab}, activeTabID: tab.id}
+	view.detached, view.paneTab = w, tab
 	f := &view.lfolder
 	entries := []sftpclient.Entry{
 		{Name: "alpha", Mode: os.ModeDir, Size: 4096},
@@ -247,6 +250,8 @@ func TestSFTPDirectorySizeSortingDetachedWindowAndScrollPreserve(t *testing.T) {
 
 	f.first, f.selected, f.anchor = 1, 2, 2
 	f.rows[2].selected = true
+	tab.offset = sftpRowHeight
+	w.ui.offset[0] = tab.offset
 	state.applySFTPDirectorySizes(view, f, map[string]sftpSizeResult{
 		"gamma": {size: 2048, text: "2.0 KB"},
 		"alpha": {size: 512, text: "512 B"},
@@ -258,6 +263,11 @@ func TestSFTPDirectorySizeSortingDetachedWindowAndScrollPreserve(t *testing.T) {
 	if f.first != 2 || f.selected != 0 || f.anchor != 0 || !f.rows[0].selected {
 		t.Fatalf("scrolled re-sort lost place or selection: first=%d selected=%d anchor=%d row0Selected=%v",
 			f.first, f.selected, f.anchor, f.rows[0].selected)
+	}
+	wantOffset := float32(f.first) * sftpRowHeight
+	if tab.offset != wantOffset || w.ui.offset[0] != wantOffset {
+		t.Fatalf("detached scroll offset not synced after re-sort: tab.offset=%v ui.offset=%v want=%v",
+			tab.offset, w.ui.offset[0], wantOffset)
 	}
 }
 
