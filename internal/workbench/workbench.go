@@ -4081,6 +4081,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.paneTitleMenuPointer(event); handled {
 		return result
 	}
+	if result, handled := state.paneTabsDoubleClick(event); handled {
+		return result
+	}
 	if result, handled := state.tabMiddlePointer(event); handled {
 		return result
 	}
@@ -5069,6 +5072,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.splitFrom = splitFrom
 	session.duplicatePending = duplicate.workspace != 0
 	session.duplicateReturnWorkspace = duplicate.workspace
+	session.duplicateReturnSession = duplicate.source
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	session.pendingSnippet = pending

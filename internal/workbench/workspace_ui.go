@@ -940,10 +940,15 @@ func (state *State) canSplitActivePane(axis layoutcore.Axis) bool {
 }
 
 func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool) {
+	id := state.deck.ActiveWorkspace()
+	return state.paneSplitBounds(id, state.deck.ActivePane(id), axis)
+}
+
+// A maximized strip can name a different pane from the one in front.
+// Check the requested pane at its restored size before changing focus.
+func (state *State) paneSplitBounds(workspaceID layoutcore.WorkspaceID, activePane layoutcore.PaneID, axis layoutcore.Axis) (gfx.Rect, bool) {
 	state.refreshWorkspaceViews()
-	workspaceID := state.deck.ActiveWorkspace()
-	activePane := state.deck.ActivePane(workspaceID)
-	if workspaceID == 0 || activePane == 0 || len(state.panes) >= state.workspacePanes() {
+	if workspaceID == 0 || workspaceID != state.deck.ActiveWorkspace() || activePane == 0 || len(state.panes) >= state.workspacePanes() {
 		return gfx.Rect{}, false
 	}
 	var active Pane
