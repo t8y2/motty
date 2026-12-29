@@ -32,6 +32,14 @@ func TestRPMAuthorizationUsesTheRegisteredProgram(t *testing.T) {
 	}
 }
 
+func TestRPMUpgradeDisablesOnlyOpenPGPSignatureCheck(t *testing.T) {
+	trusted := "/tmp/motty-rpm-123/motty-1.2.3-1.x86_64.rpm"
+	want := []string{"/usr/bin/rpm", "--upgrade", "--nosignature", trusted}
+	if got := rpmUpgradeCommand(trusted).Args; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rpm upgrade command = %q, want %q", got, want)
+	}
+}
+
 func TestRPMFailureReportsThePackageManagersReason(t *testing.T) {
 	output := []byte("error: can't create transaction lock on /var/lib/rpm/.rpm.lock (Resource temporarily unavailable)\n")
 	if got := rpmFailure(output); !strings.Contains(got, "lock") {
