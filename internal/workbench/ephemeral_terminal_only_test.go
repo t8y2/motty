@@ -292,3 +292,25 @@ func TestOpenLaunchMixedDirectoryAndMarkdownBatch(t *testing.T) {
 		t.Fatal("expected ephemeral terminal window to report CanShowNotes()=false")
 	}
 }
+
+func TestCanShowNotesConcurrentWithTerminalOnlyToggle(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	defer state.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 2000 {
+			_ = state.CanShowNotes()
+		}
+	}()
+	for i := range 200 {
+		state.setTerminalOnly(i%2 == 0)
+	}
+	<-done
+	state.setTerminalOnly(false)
+	if !state.CanShowNotes() {
+		t.Fatal("expected CanShowNotes()=true after disabling terminalOnly")
+	}
+}

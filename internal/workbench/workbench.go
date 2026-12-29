@@ -683,9 +683,10 @@ type State struct {
 	// (see terminal_only.go). It covers the other preferences without changing
 	// them, so turning it off brings the window back as it was.
 	terminalOnly          bool
-	savedTerminalOnly     bool // persisted global TerminalOnly preference from config.db
-	temporaryTerminalOnly bool // window-local override active until promoted to full UI
-	ephemeralWindow       bool // external launch window: does not claim/overwrite main window records
+	terminalOnlyAtomic    atomic.Bool // lock-free mirror of terminalOnly for cross-goroutine launch routing
+	savedTerminalOnly     bool        // persisted global TerminalOnly preference from config.db
+	temporaryTerminalOnly bool        // window-local override active until promoted to full UI
+	ephemeralWindow       bool        // external launch window: does not claim/overwrite main window records
 	appNavigation         appNavigationState
 	rdpFloatingHosts      bool
 	rdpConfirmFiles       bool

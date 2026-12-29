@@ -36,6 +36,7 @@ func (state *State) setTerminalOnly(on bool) bool {
 		return false
 	}
 	state.terminalOnly = on
+	state.terminalOnlyAtomic.Store(on)
 	if on {
 		state.closeTerminalOnlyPanels()
 		if !state.sectionInTerminalOnly(state.activeSection) {
@@ -57,8 +58,9 @@ func (state *State) IsEphemeralTerminalOnly() bool {
 
 // CanShowNotes reports whether this window can display the Notes section
 // (regular workbench windows rather than terminal-only or elevated windows).
+// Safe to call from any goroutine (e.g. single-instance launch routing).
 func (state *State) CanShowNotes() bool {
-	return !state.terminalOnly && !state.elevated
+	return !state.terminalOnlyAtomic.Load() && !state.elevated
 }
 
 // isEphemeralTerminalOnly reports whether this window is an external-launch
