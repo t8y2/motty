@@ -208,6 +208,7 @@ type aiConversation struct {
 	// conversation goes back to the setting.
 	autoUpTo      *risk.Level
 	needLogin     string
+	loginCheck    *aiCLIAuthCheck // cleared when a new turn supersedes the failed one
 	items         []aiItem
 	itemsRevision uint64 // changes whenever conversation row structure changes
 	history       []llm.Message
@@ -1232,7 +1233,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		state.aiResetConversation()
 	}
 	ai.notice = ""
-	ai.needLogin = ""
+	ai.needLogin, ai.loginCheck = "", nil
 	questionRow := -1
 	if !retry {
 		ai.input = text.Editor{}
@@ -1442,7 +1443,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 	}
 	if event.Kind == agent.EventError {
 		if event.Text == "cli: login_required" {
-			ai.needLogin = run.providerID
+			state.aiConfirmLoginRequired(ai, run.providerID)
 		}
 		event.Text = state.aiCLIError(event.Text)
 	}
@@ -2107,6 +2108,7 @@ func (state *State) aiTruncateFrom(row int) bool {
 	ai.pendingRun = nil
 	ai.approvals = nil
 	ai.requestNoteReferences = nil
+	ai.needLogin, ai.loginCheck = "", nil
 	ai.notice = ""
 	ai.session = ""
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
