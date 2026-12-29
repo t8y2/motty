@@ -427,6 +427,7 @@ func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool, 
 		clear(folder.rows[len(rows):])
 	}
 	folder.rows = rows
+	folder.columnFit.valid = false
 	if clearSelection || len(rows) == 0 {
 		folder.selected, folder.anchor, folder.first = -1, -1, 0
 		return
@@ -507,7 +508,7 @@ func sftpRowNameIndex(rows []*sftpRow, name string) int {
 
 func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) {
 	if view.detached != nil {
-		view.setItemCountStatus(state.sftpItemsFormat(view), len(folder.rows))
+		view.setItemCountStatus(view.listingCountKind(), len(folder.rows))
 		return
 	}
 	if folder.searching() {
@@ -517,10 +518,10 @@ func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) 
 		return
 	}
 	if folder.filterInputEditor().String() != "" {
-		view.status = fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))}
 		return
 	}
-	view.status = fmt.Sprintf(state.sftpItemsFormat(view), len(folder.rows))
+	view.setItemCountStatus(view.listingCountKind(), len(folder.rows))
 }
 
 func (folder *sftpFolder) hidesRow(row *sftpRow) bool {

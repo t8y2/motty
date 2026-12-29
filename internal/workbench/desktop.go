@@ -371,6 +371,7 @@ func (view *desktopView) close() {
 		view.pasteStop = nil
 	}
 	view.files.epoch.Add(1)
+	view.files.stopGuestFiles()
 	view.haltAI(desktopDisconnected)
 	untrackDesktopPicture(view)
 	if view.session != nil {
@@ -788,6 +789,7 @@ func (state *State) pumpDesktop(session *Session) {
 	}
 	view.session.Bells() // a bell has no sound to make here
 	state.finishFileOffers(view)
+	state.pumpGuestFiles(view)
 	// Drain the previous download before accepting a newer list. A late
 	// completion must never inherit the newer copy's permission.
 	receivedFiles := false
@@ -836,6 +838,7 @@ func (state *State) pumpDesktop(session *Session) {
 // sync that offers the local clipboard to the remote must not send it back.
 func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
 	view.imageReceive.revoke()
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
 	view.sentClip = ""
 	state.dropPendingRemoteFiles(view)
@@ -886,6 +889,11 @@ func (state *State) offerClipboard() {
 				view := session.desk
 				samePaste := view.files.pasteAfter && view.pasteSequence != 0 && state.pasteClipboardCurrent(view)
 				if !samePromise && !samePaste {
+					if view.files.busy() {
+						// The offer in flight is abandoned by the epoch bump;
+						// clear sentKey so syncClipboard offers it again.
+						view.files.sentKey = ""
+					}
 					view.files.epoch.Add(1)
 				}
 			}
@@ -909,6 +917,13 @@ func (state *State) syncClipboard(view *desktopView) {
 		return
 	}
 	state.syncDesktopSharing(view)
+	// A file manager can also publish the local paths as plain text.
+	// Keep both local until an explicit paste on a guest-agent desktop.
+	if _, ok := view.session.(desktop.GuestFiles); ok {
+		if paths, err := state.options.ClipboardFiles(); len(paths) > 0 || guestFilesReadFailed(err) {
+			return
+		}
+	}
 	if view.files.remote != nil && state.syncClipboardFiles(view) {
 		return
 	}
@@ -966,11 +981,16 @@ func (state *State) syncClipboardImage(view *desktopView) {
 
 // clipboardImage reads the picture on the system clipboard, if one is there.
 func (state *State) clipboardImage() (png []byte, digest imageDigest, ok bool) {
-	png, err := state.options.ClipboardImagePNG()
+	png, digest, ok, _ = state.readClipboardImage()
+	return png, digest, ok
+}
+
+func (state *State) readClipboardImage() (png []byte, digest imageDigest, ok bool, err error) {
+	png, err = state.options.ClipboardImagePNG()
 	if err != nil || len(png) == 0 {
-		return nil, imageDigest{}, false
+		return nil, imageDigest{}, false, err
 	}
-	return png, imageDigest(sha256.Sum256(png)), true
+	return png, imageDigest(sha256.Sum256(png)), true, nil
 }
 
 // heldKey is a key the remote side has down: the local key that is holding it
@@ -1721,6 +1741,19 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 		view.sentClip, view.sentImage = "", imageDigest{}
 		view.files.sentKey, view.files.offeredKey = "", ""
 	}
+	if guest, ok := view.session.(desktop.GuestFiles); ok {
+		copy := state.desktopClipboardCopy(view)
+		paths, err := state.options.ClipboardFiles()
+		if guestFilesReadFailed(err) {
+			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+			return
+		}
+		view.files.revokePaste()
+		if len(paths) > 0 {
+			state.pasteGuestFiles(view, guest, paths, copy)
+			return
+		}
+	}
 	if state.pasteFiles(view) {
 		return
 	}
@@ -1861,6 +1894,9 @@ func (state *State) setDesktopClipboard(view *desktopView, shared bool) {
 		return
 	}
 	state.cancelDesktopPaste(view)
+	if !shared {
+		view.files.stopGuestFiles()
+	}
 	view.clipboard = shared
 	keepLocal := false
 	if view.isVNC() {

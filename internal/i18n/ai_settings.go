@@ -343,6 +343,8 @@ type AISettingsMessages struct {
 	MCPTransferDirectoryChoose string
 	TransferPathEnter          string
 	TransferPathDesc           string
+	TransferPathAbsoluteFmt    string
+	TransferPathNotDirFmt      string
 	TransferPathChanged        string
 	TransferPathDuplicate      string
 

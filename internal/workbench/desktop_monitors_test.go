@@ -182,7 +182,10 @@ func TestRDPAllMonitorsSwitchExplainsWhenAndWhereItApplies(t *testing.T) {
 	state := newTestState(t, options)
 	state.openHostDialog()
 	state.editor.setProtocol(protocolRDP)
-	canvas, texts := paintAt(state, gfx.Size{Width: 900, Height: 1400})
+	size := gfx.Size{Width: 900, Height: 1400}
+	paintAt(state, size)
+	scrollHostFormToControl(t, state, hitDialogAllMonitors)
+	canvas, texts := paintAt(state, size)
 	if !contains(texts, state.messages.Desktop.AllMonitors) {
 		t.Fatalf("the switch was not painted: %q", texts)
 	}

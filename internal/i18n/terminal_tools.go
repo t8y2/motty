@@ -255,6 +255,7 @@ type ToolsMessages struct {
 	ResizeCommandInput string
 	EditAndRun         string
 	LoadDraft          string
+	ReplaceDraft       string
 	PinToInput         string
 	UnpinFromInput     string
 	CommandInputHint   string
@@ -304,6 +305,8 @@ type ToolsMessages struct {
 	StatusFontSizeFmt               string
 	PaddingRow                      string
 	TerminalBottomRows              string
+	AltScrollback                   string
+	AltScrollbackDescription        string
 	TerminalKeepMargins             string
 	TerminalKeepMarginsDescription  string
 	PaddingCompact                  string
@@ -311,6 +314,7 @@ type ToolsMessages struct {
 	PaddingRoomy                    string
 	LineHeightRow                   string
 	GutterRow                       string
+	GutterDate                      string
 	GutterMillis                    string
 	OutputSaveTimeRow               string
 	OutputSaveTimeDescription       string
@@ -525,6 +529,9 @@ type ToolsMessages struct {
 	ImportEncodingSampleUTF8Fmt  string
 	ImportEncodingSampleGBFmt    string
 	ImportEncodingOneFile        string
+	ImportFTPEncryptionTitle     string
+	ImportFTPEncryptionBody      string
+	ImportFTPEncryptionAction    string
 	ImportGuide                  string // the link to the docs on exporting from each client
 	ImportGuideURL               string
 	ImportPickerFmt              string // the client's name
@@ -540,6 +547,8 @@ type ToolsMessages struct {
 	ImportWarningPasswords       string
 	ImportWarningCleartextFmt    string // sessions whose file held readable passwords or keys
 	ImportWarningXshellLoopback  string
+	ImportXftpMissingHostFmt     string
+	ImportXftpInvalidPortFmt     string
 	ImportWarningLoopback        string // a session aimed at 127.0.0.1 / localhost
 	ImportPasswordPreviewTitle   string
 	ImportPasswordPreviewBodyFmt string
@@ -711,6 +720,8 @@ type ToolsMessages struct {
 	FilesDirectoryTree                             string
 	FilesPreviewLimit                              string
 	FilesPreviewLimitDescription                   string
+	FilesEditorTabLimit                            string
+	FilesEditorTabLimitDescription                 string
 	PanelMoveLeft, PanelMoveRight, PanelMoveBottom string
 	FilesParallel                                  string
 	FilesPathInput                                 string
@@ -885,6 +896,11 @@ type ToolsMessages struct {
 	DropRZNotStarted                string
 	DropRZNothingSent               string
 	DropDesktopFiles                string
+	DropGuestFiles                  string
+	GuestSendBusy                   string
+	GuestSendUnavailable            string
+	GuestPasteUnavailable           string
+	GuestPathTooLong                string
 	DesktopFilesTitle               string
 	DesktopFilesOfferedFmt          string // count, size
 	DesktopFilesSkippedFmt          string // count, first path
@@ -1178,6 +1194,7 @@ type ToolsMessages struct {
 	MenuSaveOutput                       string
 	MenuGutterNumbers                    string
 	MenuGutterTime                       string
+	MenuGutterDate                       string
 	MenuGutterMillis                     string
 	MenuWordWrap                         string
 	MenuEncoding                         string
@@ -1633,6 +1650,8 @@ type ToolsMessages struct {
 	ShareTabsNote                     string
 	AgentForward                      string
 	InteractiveOnly                   string
+	InteractiveSFTP                   string
+	InteractiveSFTPNote               string
 	DeviceConsole                     string
 	AgentAccess                       string
 	AgentAccessNote                   string

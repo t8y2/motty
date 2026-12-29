@@ -92,6 +92,22 @@ func (state *State) openSnippetVariablesDialog(index int, targetSessionID uint32
 	state.modal = modalSnippetVariables
 }
 
+func (state *State) snippetReplacesDraft() bool {
+	prompt := &state.snippetPrompt
+	if prompt.fillSend {
+		return state.snippetSend.input.RuneCount() > 0
+	}
+	if !prompt.compose || prompt.insert {
+		return false
+	}
+	s := state.composerSession()
+	if s == nil || s.ID != prompt.targetSessionID || s.term.commandDraft == nil {
+		return false
+	}
+	editor := s.term.commandDraft.GetEditor()
+	return editor != nil && editor.RuneCount() > 0
+}
+
 func (state *State) declareSnippetVariablesDialog() {
 	prompt := &state.snippetPrompt
 	if prompt.snippetIndex < 0 || prompt.snippetIndex >= len(state.snippets.list) {
@@ -106,6 +122,9 @@ func (state *State) declareSnippetVariablesDialog() {
 	if prompt.compose || prompt.fillSend {
 		description = entry.Name
 		submit = m.LoadDraft
+		if state.snippetReplacesDraft() {
+			submit = m.ReplaceDraft
+		}
 	}
 
 	values := make(map[string]string, len(prompt.defs))

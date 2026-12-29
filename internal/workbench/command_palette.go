@@ -302,7 +302,9 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.Tools.RemoteContainersMenu, hitContainerToolsOpenOnly)
 			palette.add(messages.Tools.RemoteProcessesMenu, hitProcessToolsOpenOnly)
 		}
-		palette.add(messages.History.Title, hitHistoryOpen)
+		if state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
+			palette.add(messages.History.Title, hitHistoryOpen)
+		}
 		palette.add(messages.Completion.Title, hitCompletionOpen)
 		palette.add(messages.ConnRetry, hitConnRetry)
 		palette.add(messages.ConnExportLog, hitConnExport)
@@ -580,6 +582,7 @@ func (state *State) newHostFallback(rawQuery string) (commandPaletteEntry, bool)
 	if err != nil {
 		return commandPaletteEntry{}, false
 	}
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, typed) || strings.EqualFold(host.Address, typed) {
 			return commandPaletteEntry{}, false
@@ -609,6 +612,9 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 // parsed connection target.
 func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	editor := &state.editor
+	if parsed.files && parsed.protocol == protocolSSH {
+		parsed.protocol = protocolSFTP
+	}
 	if parsed.protocol != editor.protocol {
 		editor.setProtocol(parsed.protocol)
 	}
@@ -963,15 +969,18 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		if len(palette.visible) == 0 {
 			return gfx.EventResult{Handled: true}, true
 		}
-		selected = min(max(selected, 0), len(palette.visible)-1)
 		selected = palette.choiceAt(selected, direction)
 		if selected < 0 {
-			// The move ran past the end of the list: it lands on the last
-			// choice there is, not on nothing.
+			// New-tab arrows continue from the opposite edge. For page jumps
+			// and other palettes, scan back from the edge we just passed.
+			wrap := palette.connect && !palette.switching() && (event.Key == gfx.KeyUp || event.Key == gfx.KeyDown)
+			if !wrap {
+				direction = -direction
+			}
 			if direction > 0 {
-				selected = palette.choiceAt(len(palette.visible)-1, -1)
-			} else {
 				selected = palette.choiceAt(0, 1)
+			} else {
+				selected = palette.choiceAt(len(palette.visible)-1, -1)
 			}
 		}
 		if selected < 0 {

@@ -6,8 +6,61 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 )
+
+func TestGlobalLoginFormFollowsLanguage(t *testing.T) {
+	opts := withSystemLanguages(freshOptions(t), "en")
+	opts.Group = NewGroup()
+	first := newTestState(t, opts)
+	opts.WindowID = 2
+	second := newTestState(t, opts)
+	first.Click(hitSettings)
+	first.selectSettingsCategory(settingsConnection)
+	first.Click(hitSettingsGlobalLogin)
+	draft := strings.Repeat("x", maxLoginCommand+1)
+	first.form.set(0, draft)
+	first.Click(hitFormSubmit)
+	if first.form.dialogError != first.messages.Tools.ErrLoginCommand {
+		t.Fatal("oversized command did not show a validation error")
+	}
+	driver := modalEventDriverSize(t, first, 1400, 900)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	field := hitFormFieldList.At(0)
+	clickPaintedHit(t, driver, field)
+	editor := &first.form.fields[0].editor
+	editor.SetSelection(text.Range{Start: 19, End: 3})
+	selection, caret := editor.Selection(), editor.Caret()
+
+	second.Click(hitSettings)
+	clickSettingsChoice(t, second, "Русский")
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := driver.Snapshot()
+	if first.modal != modalForm || first.form.value(0) != draft || snapshot.Focused != field || editor.Selection() != selection || editor.Caret() != caret {
+		t.Fatal("language change lost the draft, focus or selection")
+	}
+	m := i18n.For(i18n.Russian)
+	if first.form.description != m.Tools.GlobalLoginDescription || first.form.fields[0].placeholder != m.Tools.LoginCommandPlaceholder || first.form.dialogError != m.Tools.ErrLoginCommand {
+		t.Fatal("description, placeholder or validation error did not follow the language change")
+	}
+	labels := make(map[string]bool)
+	for _, label := range snapshot.Labels {
+		if label.Layer >= dialogLayer+4 {
+			labels[label.Value] = true
+		}
+	}
+	for _, want := range []string{m.Tools.GlobalLoginCommand, m.Tools.LoginCommandField, m.KeySavePassphraseSubmit, m.Cancel} {
+		if !labels[want] {
+			t.Errorf("dialog missing %q", want)
+		}
+	}
+}
 
 func TestGlobalLoginAndSnippetBindingPersist(t *testing.T) {
 	_, opts := newWorld(t)

@@ -121,8 +121,8 @@ func TestSFTPSessionUsesTCPKeepAliveWithoutInteractiveOnly(t *testing.T) {
 	if config.InteractiveOnly || config.DeviceConsole {
 		t.Fatalf("sftp session config = %+v, want file transport available", config)
 	}
-	if config.KeepAlive.Interval <= 0 || !config.KeepAlive.UseTCP || config.KeepAlive.CountMax == nil {
-		t.Fatalf("sftp session keepalive = %+v, want TCP keepalive with a retry count", config.KeepAlive)
+	if config.KeepAlive.Interval <= 0 || !config.KeepAlive.UseTCP || !config.KeepAlive.SendIgnore || config.KeepAlive.CountMax == nil {
+		t.Fatalf("sftp session keepalive = %+v, want TCP probes and idle SSH traffic", config.KeepAlive)
 	}
 	after := state.hosts[0]
 	if after.tcpKeepAlive || after.InteractiveOnly != before.InteractiveOnly || after.ProbesRefused != before.ProbesRefused {
@@ -137,7 +137,7 @@ func TestSFTPSessionUsesTCPKeepAliveWithoutInteractiveOnly(t *testing.T) {
 	if len(world.configs) != 1 {
 		t.Fatalf("ordinary terminal dialed %d connections, want 1", len(world.configs))
 	}
-	if world.configs[0].KeepAlive.UseTCP {
+	if world.configs[0].KeepAlive.UseTCP || world.configs[0].KeepAlive.SendIgnore {
 		t.Fatalf("ordinary SSH host keepalive = %+v, want SSH global requests", world.configs[0].KeepAlive)
 	}
 }

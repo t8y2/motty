@@ -430,6 +430,12 @@ func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
 	return entry.client, nil
 }
 
+// InteractiveSFTP permits the SFTP subsystem alone on the primary connection.
+// FileClient remains unavailable to SCP and sudo, which both require exec.
+func (conn *Conn) InteractiveSFTP() bool {
+	return conn.config.InteractiveOnly && conn.config.InteractiveSFTP && !conn.config.DeviceConsole
+}
+
 // FileClientAlive reports whether client is still an active transport owned by
 // this connection. It checks synchronous socket liveness so callers never wait
 // on Wait's goroutine to observe a closed auxiliary connection.

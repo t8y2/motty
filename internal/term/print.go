@@ -143,7 +143,7 @@ func (t *Terminal) fillRun(runes []rune) int {
 	} else {
 		for n < len(runes) && t.cx+n+1 <= t.cols {
 			r := runes[n]
-			if r < 0x300 || Width(r) == 1 {
+			if r < 0x300 || r != KittyPlaceholder && Width(r) == 1 {
 				n++
 				continue
 			}
@@ -266,6 +266,13 @@ func (t *Terminal) print(r rune) {
 	l.dropMarks(x, x+w)
 	cells[0] = t.pen.cell()
 	cells[0].R = r
+	if r == KittyPlaceholder {
+		if l.kitty == nil {
+			cells := make([]kittyCell, len(l.cells))
+			l.kitty = &cells
+		}
+		(*l.kitty)[x] = kittyCell{underline: t.pen.underline}
+	}
 	if w == 2 {
 		cells[0].Attr |= WideHead
 		cells[1] = t.pen.cell()
@@ -291,11 +298,32 @@ func (t *Terminal) print(r rune) {
 // the old row into the history and recycles the row it moves to.
 func (t *Terminal) wrap() {
 	l := t.scr.lines[t.cy]
+	// A projection may already have numbered the blank rows below the
+	// cursor. Joining two of them removes one head before its cached row.
+	if !t.onAlt && !l.wrapped && t.logicalNumbers.valid && t.logicalNumbers.row > t.histCount+t.cy {
+		t.logicalNumbers.number--
+	}
 	l.wrapped, l.reflowed = true, false
 	logical := l.logical
 	t.cx, t.pend = 0, false
+	t.crAtStart = false
 	t.index()
-	t.scr.lines[t.cy].logical = logical
+	t.setLogicalRun(t.cy, logical)
+}
+
+// setLogicalRun assigns the same identity to a row and its soft-wrapped
+// suffix. A rewrite can join a run that already spans several rows. Once
+// joined, wrapping through it again must not rescan the remaining rows.
+func (t *Terminal) setLogicalRun(row int, logical uint64) {
+	for _, l := range t.scr.lines[row:] {
+		if l.logical == logical {
+			break
+		}
+		l.logical = logical
+		if !l.wrapped {
+			break
+		}
+	}
 }
 
 // finishCommandLine begins the next shell prompt on a row of its own when the
@@ -311,6 +339,7 @@ func (t *Terminal) finishCommandLine() {
 		return
 	}
 	t.cx, t.pend = 0, false
+	t.crAtStart = false
 	t.index()
 }
 
@@ -329,13 +358,17 @@ func (t *Terminal) ForgetRunningCommand() { t.commandRunning = false }
 // redraw a progress meter that way, and joining the rows repeats and shifts the
 // output they already replaced (#2393). The row below no longer continues the
 // old line either: whatever it holds was written for the line being replaced.
-// Only a link a reflow inferred is broken. A wrap the terminal observed as live
-// output stays: full-screen programs such as vim wrap by making the terminal
-// wrap, then address the continuation row from its first cell to redraw it, and
+// Only a link a reflow inferred is broken, unless a main-screen carriage
+// return returned to column zero to rewrite the row in place (#4493). A wrap
+// the terminal observed as live output and revisited with cursor addressing
+// stays: full-screen programs such as vim wrap by making the terminal wrap,
+// then address the continuation row from its first cell to redraw it, and
 // those rows are still one line. Rows a wrap itself produced are never reached
 // here, so ordinary long output keeps its one logical line.
 func (t *Terminal) startHardLine() {
-	if t.cx != 0 || t.cy <= 0 || t.cy >= len(t.scr.lines) {
+	cr := t.crAtStart && !t.onAlt
+	t.crAtStart = false
+	if t.cx != 0 || t.cy < 0 || t.cy >= len(t.scr.lines) {
 		return
 	}
 	// The shell owns the rows of its prompt and of the line being edited: its
@@ -347,20 +380,41 @@ func (t *Terminal) startHardLine() {
 			return
 		}
 	}
-	prev := t.scr.lines[t.cy-1]
-	if !prev.wrapped || !prev.reflowed {
-		return
-	}
 	l := t.scr.lines[t.cy]
-	prev.wrapped, prev.reflowed = false, false
-	prev.version++
-	if l.wrapped && l.reflowed {
+	brokePrev := false
+	var prev *line
+	switch {
+	case t.cy > 0:
+		prev = t.scr.lines[t.cy-1]
+	case !t.onAlt && t.histCount > 0:
+		prev = t.histAt(t.histCount - 1)
+	case cr && t.droppedWrapped:
+		// Even with no history left the gutter remembers the incoming wrap.
+		t.droppedWrapped = false
+		brokePrev = true
+	}
+	if prev != nil && prev.wrapped && (prev.reflowed || cr) {
+		prev.wrapped, prev.reflowed = false, false
+		prev.version++
+		brokePrev = true
+	}
+	brokeCur := false
+	if l.wrapped && (l.reflowed && brokePrev || cr) {
 		l.wrapped, l.reflowed = false, false
 		l.version++
+		brokeCur = true
 	}
-	t.nextLogical++
-	l.logical = t.nextLogical
-	t.logicalNumbers.valid = false
+	if brokePrev {
+		t.nextLogical++
+		t.setLogicalRun(t.cy, t.nextLogical)
+	}
+	if brokeCur && t.cy+1 < len(t.scr.lines) {
+		t.nextLogical++
+		t.setLogicalRun(t.cy+1, t.nextLogical)
+	}
+	if brokePrev || brokeCur {
+		t.logicalNumbers.valid = false
+	}
 }
 
 // promptRow is the screen row the shell's current prompt starts on, or -1 when
@@ -396,6 +450,11 @@ func (t *Terminal) combine(r rune) {
 	l := t.scr.lines[t.cy]
 	if l.cells[x].Attr&WideTail != 0 && x > 0 {
 		x--
+	}
+	if l.cells[x].R == KittyPlaceholder && l.kitty != nil {
+		(*l.kitty)[x].addMark(r)
+		l.version++
+		return
 	}
 	if l.cells[x].R == 0 || len(l.marks) >= maxMarks {
 		return

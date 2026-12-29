@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"motty/internal/ftpclient"
 	"slices"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/ftpclient"
 	"motty/internal/sessionimport"
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
@@ -43,6 +43,9 @@ var (
 	hitMobaChooseUTF8        = tree.ID(sessionImportHits, "moba-choose-utf8")
 	hitMobaChooseGB18030     = tree.ID(sessionImportHits, "moba-choose-gb18030")
 	hitMobaEncodingCancel    = tree.ID(sessionImportHits, "moba-encoding-cancel")
+	hitFileZillaEncryption   = tree.ID(sessionImportHits, "filezilla-encryption")
+	hitFileZillaCancel       = tree.ID(sessionImportHits, "filezilla-cancel")
+	hitFileZillaClose        = tree.ID(sessionImportHits, "filezilla-close")
 	hitMobaEncodingClose     = tree.ID(sessionImportHits, "moba-encoding-close")
 	hitImportSessionsCancel  = tree.ID(sessionImportHits, "import-sessions-cancel")
 	hitImportSessionsClose   = tree.ID(sessionImportHits, "import-sessions-close")
@@ -88,6 +91,13 @@ type mobaEncodingPrompt struct {
 	paths []string
 	utf8  string
 	gb    string
+}
+
+// fileZillaEncryptionPrompt holds the parsed export waiting for the user to
+// choose the encryption given to FTP sites whose export left it unspecified.
+type fileZillaEncryptionPrompt struct {
+	result sessionimport.Result
+	mode   ftpclient.TLSMode
 }
 
 func importClientName(client sessionimport.Client) string {
@@ -180,6 +190,14 @@ func (state *State) importSessions(client sessionimport.Client) {
 	state.importSessionsWithOptions(client, sessionimport.ParseOptions{})
 }
 
+// importXshellSessionsFolder asks for the folder that holds an Xshell session
+// tree. Its subfolders become groups, which picking the .xsh files inside would
+// lose; the plain file picker stays available for a single .xsh or .xts export.
+func (state *State) importXshellSessionsFolder() {
+	state.modal = modalNone
+	state.importSessionFolder(sessionimport.Xshell, sessionimport.ParseOptions{})
+}
+
 func (state *State) importSessionsWithOptions(client sessionimport.Client, options sessionimport.ParseOptions) {
 	m := state.messages.Tools
 	if importClientUsesFolder(client) {
@@ -266,6 +284,12 @@ func (state *State) readSessionImport(client sessionimport.Client, paths []strin
 		state.showFileReadFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), err, fallback)
 		return
 	}
+	if client == sessionimport.FileZilla && result.NeedsFTPMode() {
+		state.fileZillaFTPMode = fileZillaEncryptionPrompt{result: result, mode: ftpclient.TLSRequired}
+		state.dialogError = ""
+		state.modal = modalFileZillaEncryption
+		return
+	}
 	state.prepareSessionImport(client, result, false)
 }
 
@@ -285,7 +309,17 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 		}
 		plan.warnings = append(plan.warnings, warning)
 	}
-	plan.warnings = append(plan.warnings, result.Warnings...)
+	for index, warning := range result.Warnings {
+		if detail, ok := result.XftpWarningAt(index); ok {
+			switch detail.Reason {
+			case sessionimport.XftpMissingHost:
+				warning = fmt.Sprintf(m.ImportXftpMissingHostFmt, detail.Source)
+			case sessionimport.XftpInvalidPort:
+				warning = fmt.Sprintf(m.ImportXftpInvalidPortFmt, detail.Source)
+			}
+		}
+		plan.warnings = append(plan.warnings, warning)
+	}
 	passwords, conflicts := state.sessionImportPasswords(result, plan)
 	if result.PlainSecrets > 0 {
 		plan.warnings = append(plan.warnings, fmt.Sprintf(m.ImportWarningCleartextFmt, result.PlainSecrets))
@@ -474,6 +508,53 @@ func (state *State) declareImportSessions() {
 	})
 	if dialog.Dismissed() {
 		state.closeModal()
+	}
+}
+
+// declareFileZillaEncryption asks which encryption FileZilla FTP sites without
+// their own encryption setting should get. Sites that name their encryption in
+// the export keep it.
+func (state *State) declareFileZillaEncryption() {
+	if state.modal != modalFileZillaEncryption {
+		return
+	}
+	m := state.messages.Tools
+	const width float32 = 520
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: m.ImportFTPEncryptionTitle, Description: m.ImportFTPEncryptionBody,
+		Width: width, Layer: dialogLayer,
+		Scope: dialogScope, DismissID: hitFileZillaCancel, CloseID: hitFileZillaClose,
+	})
+	dialog.Body(func() {
+		state.ftpEncryptionChoice(hostFormRowHeight, &state.fileZillaFTPMode.mode)
+		if state.fileZillaFTPMode.mode == ftpclient.TLSOff {
+			ui.Wrap(m.FTPPlaintext).Color(ui.PageTheme().Warning)
+		}
+	})
+	dialog.Footer(func() {
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickFileZillaEncryption(hitFileZillaCancel) })
+		}
+		if ui.Button(m.ImportFTPEncryptionAction).Primary().Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.clickFileZillaEncryption(hitFileZillaEncryption) })
+		}
+	})
+	if dialog.Dismissed() {
+		state.clickFileZillaEncryption(hitFileZillaCancel)
+	}
+}
+
+func (state *State) clickFileZillaEncryption(id gfx.ID) {
+	switch id {
+	case hitFileZillaCancel, hitFileZillaClose:
+		state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
+		state.modal = modalNone
+	case hitFileZillaEncryption:
+		prompt := state.fileZillaFTPMode
+		state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
+		state.modal = modalNone
+		prompt.result.SetDefaultFTPMode(prompt.mode)
+		state.prepareSessionImport(sessionimport.FileZilla, prompt.result, false)
 	}
 }
 
@@ -805,10 +886,13 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 		if settings := entry.SSHSettings; settings != nil {
 			if proxy := settings.Proxy; proxy != nil {
 				kind := sshconn.ProxySOCKS5
-				if proxy.Kind == sessionimport.ProxyHTTPConnect {
+				switch proxy.Kind {
+				case sessionimport.ProxyHTTPConnect:
 					kind = sshconn.ProxyHTTPConnect
+				case sessionimport.ProxyDirect:
+					kind = sshconn.ProxyNone
 				}
-				host.Proxy = &outboundProxy{kind: kind, address: proxy.Address, user: proxy.User}
+				host.Proxy = &outboundProxy{kind: kind, address: proxy.Address, user: proxy.User, bypass: strings.Join(proxy.Bypass, ", ")}
 			}
 		}
 		builder.plan.hosts = append(builder.plan.hosts, host)

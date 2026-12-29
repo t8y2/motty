@@ -25,6 +25,8 @@ type AIPanelMessages struct {
 	NewConversation       string
 	HistoryTitle          string
 	HistoryEmpty          string
+	HistorySearch         string
+	FindConversation      string
 	HistoryOpen           string
 	HistoryDelete         string
 	HistoryRename         string

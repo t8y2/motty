@@ -92,6 +92,18 @@ func (state *State) stopTerminalZoomSave() {
 	}
 }
 
+const (
+	defaultEditorTabLimit = 8
+	maxEditorTabLimit     = 9_999_999 // Seven digits fit in the Files stepper.
+)
+
+func normalizeEditorTabLimit(value int) int {
+	if value < 1 || value > maxEditorTabLimit {
+		return defaultEditorTabLimit
+	}
+	return value
+}
+
 // The preview size is how many megabytes of a file a document window loads at
 // once. It is chosen with a stepper and has no upper bound; only a value too
 // small to open anything is replaced by the default.
@@ -791,6 +803,9 @@ func (state *State) refreshLanguageViews() {
 	state.describeTerminalFinds()
 	state.syncAllWorkspaceAutoTitles()
 	state.rebuildTabOptions()
+	if state.modal == modalForm && state.form.refreshLabels != nil {
+		state.form.refreshLabels(&state.form)
+	}
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}
@@ -799,6 +814,9 @@ func (state *State) refreshLanguageViews() {
 func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
+	}
+	if state.clickVaultSSHAgentShell(id) {
+		return true
 	}
 	if id == hitSettingsGlobalLogin {
 		state.openGlobalLoginForm()
@@ -1003,6 +1021,7 @@ func (state *State) applyTerminalScrollback() {
 	for index := range state.sessions {
 		if terminal := state.sessions[index].term; terminal != nil {
 			terminal.screen.SetScrollbackLimit(limit)
+			terminal.screen.SetAlternateScrollback(state.terminalAlternateScrollback)
 			terminal.selection.trim(terminal.screen)
 			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}
@@ -1349,6 +1368,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return result, true
 	}
 	if state.settingsCategory == settingsFiles {
+		if result, handled := state.stepperKey(event, &state.editorTabLimitEdit, hitSettingsEditorTabLimitValue, state.commitEditorTabLimitEdit); handled {
+			return result, true
+		}
 		if result, handled := state.stepperKey(event, &state.filePreviewEdit, hitSettingsPreviewValue, state.commitFilePreviewEdit); handled {
 			return result, true
 		}

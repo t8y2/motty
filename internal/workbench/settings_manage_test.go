@@ -123,7 +123,7 @@ func TestSettingsConnectionAndFilesAreInSections(t *testing.T) {
 		m.SettingsSecDualPane:      {tools.FilesDirectoryTree, tools.FilesPinnedTab},
 		m.SettingsSecRemoteDesktop: {m.SettingsRDPConfirmFiles},
 		m.SettingsSecFileList:      {m.SettingsFileRenameOnClick, tools.FilesPathStyle, tools.FilesColumns, tools.FilesDefaultSort, tools.FilesPreviewLimit},
-		m.SettingsSecEditor:        {tools.FilesEditor},
+		m.SettingsSecEditor:        {tools.FilesEditor, tools.FilesEditorTabLimit},
 		m.SettingsSecTransfer:      {tools.FilesTransferAutoOpen, tools.FilesParallel, tools.FilesKeepTimes},
 		m.SettingsSecDownload:      {tools.FilesDownloadDirectory, tools.FilesSZOverwrite},
 	})

@@ -558,3 +558,56 @@ func TestTerminalSendAsksWithTheRawInputEscaped(t *testing.T) {
 		t.Fatalf("read-only mode sent raw input: %+v", res)
 	}
 }
+
+type endedExecBackend struct {
+	*fakeBackend
+	result ExecResult
+}
+
+func (b endedExecBackend) Sessions(context.Context) ([]SessionInfo, error) {
+	return []SessionInfo{
+		{ID: "1", Title: "web", Ready: true},
+		{ID: "2", Title: "db", Ready: true},
+	}, nil
+}
+
+func (b endedExecBackend) Exec(context.Context, tools.TerminalExecArgs) (ExecResult, error) {
+	return b.result, nil
+}
+
+func TestSessionEndedMentionsReconnectOnlyWhenEnabled(t *testing.T) {
+	ctx := WithOutputOwner(context.Background(), "client")
+	for _, tc := range []struct {
+		name     string
+		exitCode int
+	}{
+		{name: "with exit status", exitCode: 1},
+		{name: "without exit status", exitCode: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := endedExecBackend{
+				fakeBackend: &fakeBackend{},
+				result:      ExecResult{Output: "rm: Read-only file system", SessionEnded: true, ShellExitCode: tc.exitCode},
+			}
+			plain := Gate{Backend: backend, Mode: ModeAllowAll}
+			plainRes := plain.Run(ctx, tools.NameTerminalExec, []byte(`{"command":"rm /ro"}`))
+			if !plainRes.IsError || !strings.Contains(plainRes.Text, "until the user reconnects") || strings.Contains(plainRes.Text, "session_reconnect") {
+				t.Fatalf("without reconnect capability: %+v", plainRes)
+			}
+
+			desktop := Gate{Backend: backend, Mode: ModeAllowAll, Outputs: &OutputStore{}, SessionReconnectEnabled: true}
+			desktopRes := desktop.Run(ctx, tools.NameTerminalExec, []byte(`{"command":"rm /ro"}`))
+			if !desktopRes.IsError || !strings.Contains(desktopRes.Text, "session_reconnect") || !strings.Contains(string(desktopRes.Structured), `"session_ended":true`) {
+				t.Fatalf("with reconnect capability: %+v", desktopRes)
+			}
+			if tc.exitCode >= 0 && (!strings.Contains(desktopRes.Text, "status 1") || !strings.Contains(desktopRes.Text, "bash -c")) {
+				t.Fatalf("expected exit status and subshell guidance: %+v", desktopRes)
+			}
+
+			manyRes := desktop.Run(ctx, tools.NameTerminalExecMany, []byte(`{"sessions":["1","2"],"command":"rm /ro"}`))
+			if !manyRes.IsError || !strings.Contains(manyRes.Text, "session_reconnect") {
+				t.Fatalf("terminal_exec_many with reconnect capability: %+v", manyRes)
+			}
+		})
+	}
+}

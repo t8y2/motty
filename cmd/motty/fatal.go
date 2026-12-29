@@ -105,10 +105,17 @@ func previousCrash() string {
 // stopLogging ends the run cleanly, so the next one does not take it for a crash.
 func stopLogging() { logSession.Close() }
 
+type failureStage uint8
+
+const (
+	duringStartup failureStage = iota
+	afterStartup
+)
+
 // fatal reports why the program cannot go on, in the log and in a message box,
 // and ends the process. A graphical program that only writes to standard error
 // has no way to say it: its window flickers and is gone.
-func fatal(err error) {
+func fatal(stage failureStage, err error) {
 	log.Print(err)
 	if os.Getenv("VIVA_HEADLESS") == "" {
 		// Only a run that opened the log can say where it is. The claim comes
@@ -118,42 +125,45 @@ func fatal(err error) {
 		if logSession != nil {
 			logDir = logDirectory()
 		}
-		title, body := fatalText(launchLanguage(), err, logDir)
+		title, body := fatalText(launchLanguage(), stage, err, logDir)
 		app.ShowFatalError(title, body)
 	}
 	stopLogging()
 	os.Exit(1)
 }
 
-func fatalText(language i18n.Language, err error, logDir string) (title, body string) {
-	if language == i18n.Russian {
-		title = "Не удалось запустить " + buildinfo.ProductName
-		body = fmt.Sprintf("%v", err)
-		if logDir != "" {
-			body += "\n\nПапка с журналом:\n" + filepath.ToSlash(logDir) + "\nПриложите файл motty.log к сообщению об ошибке."
+func fatalText(language i18n.Language, stage failureStage, err error, logDir string) (title, body string) {
+	product := buildinfo.ProductName
+	var logHint string
+	switch language {
+	case i18n.Russian:
+		title = "Не удалось запустить " + product
+		if stage == afterStartup {
+			title = product + " неожиданно завершил работу"
 		}
-		return title, body
-	}
-	if language == i18n.Chinese {
-		title = buildinfo.ProductName + " 无法启动"
-		body = fmt.Sprintf("%v", err)
-		if logDir != "" {
-			body += "\n\n日志保存在:\n" + filepath.ToSlash(logDir) + "\n反馈问题时请附上其中的 motty.log。"
+		logHint = "\n\nПапка с журналом:\n%s\nПриложите файл motty.log к сообщению об ошибке."
+	case i18n.Chinese:
+		title = product + " 无法启动"
+		if stage == afterStartup {
+			title = product + " 意外退出"
 		}
-		return title, body
-	}
-	if language == i18n.TraditionalChinese {
-		title = buildinfo.ProductName + " 無法啟動"
-		body = fmt.Sprintf("%v", err)
-		if logDir != "" {
-			body += "\n\n記錄儲存在：\n" + filepath.ToSlash(logDir) + "\n回報問題時請附上其中的 motty.log。"
+		logHint = "\n\n日志保存在:\n%s\n反馈问题时请附上其中的 motty.log。"
+	case i18n.TraditionalChinese:
+		title = product + " 無法啟動"
+		if stage == afterStartup {
+			title = product + " 意外結束"
 		}
-		return title, body
+		logHint = "\n\n記錄儲存在：\n%s\n回報問題時請附上其中的 motty.log。"
+	default:
+		title = product + " could not start"
+		if stage == afterStartup {
+			title = product + " quit unexpectedly"
+		}
+		logHint = "\n\nThe log is kept in:\n%s\nPlease attach motty.log to a bug report."
 	}
-	title = buildinfo.ProductName + " could not start"
-	body = fmt.Sprintf("%v", err)
+	body = err.Error()
 	if logDir != "" {
-		body += "\n\nThe log is kept in:\n" + filepath.ToSlash(logDir) + "\nPlease attach motty.log to a bug report."
+		body += fmt.Sprintf(logHint, filepath.ToSlash(logDir))
 	}
 	return title, body
 }

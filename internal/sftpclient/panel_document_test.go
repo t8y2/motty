@@ -1,0 +1,432 @@
+package sftpclient
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+
+	"golang.org/x/crypto/ssh"
+)
+
+func readGuide(t *testing.T, doc *Worker) Result {
+	t.Helper()
+	result := requireQueuedResult(t, doc.OpenDocument("docs/guide.txt", MaxEditFileBytes), doc, OperationOpenDocument)
+	if result.Err != nil || string(result.Data) != "guide" {
+		t.Fatalf("read guide = %q, %v", result.Data, result.Err)
+	}
+	return result
+}
+
+// A server with room only for the listing channel must still be able to
+// open files. Closing the last document leaves the panel ready for the next.
+func TestDocumentsReuseListingChannel(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		peer, client := newScriptedPeer(t, root, func(p *scriptedPeer) { p.maxChannels = 1 })
+		panel := openFilePanel(t, client, OpenWithin)
+		panel.refresh(1)
+		pool := NewShared(panel.Worker, func() (Remote, error) { return Open(client) })
+		for i := range 2 {
+			doc := NewWorker(pool.Acquire, nil)
+			readGuide(t, doc)
+			panel.refresh(uint64(i + 2))
+			doc.Close()
+			synctest.Wait()
+		}
+		panel.Close()
+		peer.requireCounts(t, 1, 1)
+	})
+}
+
+// A panel operation whose cancellation must close its channel cannot
+// interrupt a document, even when the document opened first.
+func TestDocumentSurvivesCanceledPanelTransfer(t *testing.T) {
+	root, _ := fileTree(t)
+	saved := filepath.Join(t.TempDir(), "copy")
+	synctest.Test(t, func(t *testing.T) {
+		var read *heldRequest
+		peer, client := newScriptedPeer(t, root, func(p *scriptedPeer) { read = p.holdFirst("read 131072") })
+		panel := openFilePanel(t, client, OpenWithin)
+		panel.refresh(1)
+		pool := NewShared(panel.Worker, func() (Remote, error) { return Open(client) })
+		doc := NewWorker(pool.Acquire, nil)
+		first := readGuide(t, doc)
+		id, ok := panel.QueueDownload("big.bin", saved, false, ExistingFail)
+		if !ok {
+			t.Fatal("download not queued")
+		}
+		waitSignal(t, "download", read.reached)
+		panel.CancelTransfer(id)
+		if result := panel.next("download", panel.changes); !errors.Is(result.Err, ErrCanceled) {
+			t.Fatal(result.Err)
+		}
+		if readGuide(t, doc).ClientEpoch != first.ClientEpoch {
+			t.Fatal("document lost its original channel")
+		}
+		doc.Close()
+		panel.Close()
+		peer.requireCounts(t, 2, 2)
+	})
+}
+
+// Giving up the only document waiting on a silent channel ends the read.
+// A later listing must not queue behind it.
+func TestCancelStalledDocumentReleasesPanelChannel(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		var read *heldRequest
+		peer, client := newScriptedPeer(t, root, func(p *scriptedPeer) { read = p.holdFirst("read 0") })
+		panel := openFilePanel(t, client, OpenWithin)
+		panel.refresh(1)
+		pool := NewShared(panel.Worker, func() (Remote, error) { return Open(client) })
+		doc := NewWorker(pool.Acquire, nil)
+		doc.OpenDocument("docs/guide.txt", MaxEditFileBytes)
+		waitSignal(t, "document", read.reached)
+		doc.Close()
+		waitSignal(t, "canceled document", doc.Done())
+		panel.refresh(2)
+		panel.Close()
+		peer.requireCounts(t, 2, 2)
+	})
+}
+
+type changedFileEndpoint struct{ endpointVerifierStub }
+
+func (changedFileEndpoint) NeedsReverify(bool) bool { return true }
+
+// A bastion may have switched hosts since the listing. Use the ordinary
+// verified opener so neither the read nor the revision uses the old endpoint.
+func TestDocumentReopensUnverifiedPanelEndpoint(t *testing.T) {
+	root, _ := fileTree(t)
+	_, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+	panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+		r, err := OpenWithin(ctx, c)
+		return WithEndpoint(r, changedFileEndpoint{endpointVerifierStub{"old"}}), err
+	})
+	panel.refresh(1)
+	pool := NewShared(panel.Worker, func() (Remote, error) {
+		r, err := Open(client)
+		return WithEndpoint(r, endpointVerifierStub{"current"}), err
+	})
+	doc := NewWorker(pool.Acquire, nil)
+	defer doc.Close()
+	if got := readGuide(t, doc).EndpointIdentity; got != "current" {
+		t.Fatalf("document bound to %q", got)
+	}
+}
+
+// A stalled listing must not block a new editor behind it on a server that
+// processes one request at a time.
+func TestDocumentBypassesStalledPanel(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		var listing *heldRequest
+		peer, client := newScriptedPeer(t, root, func(p *scriptedPeer) { listing = p.holdFirst("opendir docs") })
+		panel := openFilePanel(t, client, OpenWithin)
+		panel.ListWithID("docs", 1)
+		waitSignal(t, "listing", listing.reached)
+		pool := NewShared(panel.Worker, func() (Remote, error) { return Open(client) })
+		doc := NewWorker(pool.Acquire, nil)
+		readGuide(t, doc)
+		panel.CancelListing(1)
+		panel.requireCanceled(1)
+		doc.Close()
+		panel.Close()
+		peer.requireCounts(t, 2, 2)
+	})
+}
+
+type growingDocumentRemote struct{ remote }
+
+func (g growingDocumentRemote) Stat(name string) (os.FileInfo, error) {
+	return memInfo{name: name, size: 1}, nil
+}
+
+// A size observed before Open is only a hint. A short read would give the
+// editor an incomplete revision, and a growing file still has to fit the limit.
+func TestOpenDocumentThatGrewSinceStat(t *testing.T) {
+	worker, root := newProtocolWorkerOn(t, nil, func(r remote) Remote { return growingDocumentRemote{r} })
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("new data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := requireQueuedResult(t, worker.OpenDocument("file", 8), worker, OperationOpenDocument)
+	if result.Err != nil || string(result.Data) != "new data" {
+		t.Fatalf("open = %q, %v", result.Data, result.Err)
+	}
+	result = requireQueuedResult(t, worker.OpenDocument("file", 7), worker, OperationOpenDocument)
+	if !errors.Is(result.Err, ErrPreviewFileTooLarge) {
+		t.Fatalf("over-limit open = %v", result.Err)
+	}
+}
+
+type shellInputEndpoint struct {
+	id       string
+	inputGen uint64
+	current  *atomic.Uint64
+}
+
+func (e shellInputEndpoint) NeedsReverify(atInitialHome bool) bool {
+	return atInitialHome && e.inputGen != e.current.Load()
+}
+
+func (e shellInputEndpoint) EndpointIdentity() string { return e.id }
+
+// After shell input marks the panel subsystem stale, the first document opens
+// a freshly verified channel. Closing the last editor hands that channel back
+// to the panel when the verified endpoint identity matches, so the next open
+// reuses it instead of reopening and reprobing again.
+func TestClosingDocumentAdoptsVerifiedPanelChannel(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		var shellGen atomic.Uint64
+		var poolOpens int
+		peer, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+		panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+			r, err := OpenWithin(ctx, c)
+			return WithEndpoint(r, shellInputEndpoint{
+				id:       "host-a",
+				inputGen: shellGen.Load(),
+				current:  &shellGen,
+			}), err
+		})
+		panel.refresh(1)
+
+		// User submits a command in the shell.
+		shellGen.Add(1)
+
+		pool := NewShared(panel.Worker, func() (Remote, error) {
+			poolOpens++
+			r, err := Open(client)
+			return WithEndpoint(r, shellInputEndpoint{
+				id:       "host-a",
+				inputGen: shellGen.Load(),
+				current:  &shellGen,
+			}), err
+		})
+
+		doc1 := NewWorker(pool.Acquire, nil)
+		r1 := readGuide(t, doc1)
+		doc2 := NewWorker(pool.Acquire, nil)
+		r2 := readGuide(t, doc2)
+		doc1.Close()
+		doc2.Close()
+		synctest.Wait()
+
+		// Opening again after closing the editor borrows the adopted channel.
+		doc3 := NewWorker(pool.Acquire, nil)
+		r3 := readGuide(t, doc3)
+		doc3.Close()
+		synctest.Wait()
+		panel.Close()
+
+		if poolOpens != 1 {
+			t.Fatalf("poolOpens = %d, want 1 (epochs %d, %d, %d)", poolOpens, r1.ClientEpoch, r2.ClientEpoch, r3.ClientEpoch)
+		}
+		peer.requireCounts(t, 2, 2)
+	})
+}
+
+// A replacement subsystem that landed on a different or unverifiable endpoint,
+// or went stale again before close, must not replace the panel channel.
+func TestClosingDocumentDoesNotAdoptMismatchedOrStaleChannel(t *testing.T) {
+	cases := []struct {
+		name     string
+		oldID    string
+		newID    string
+		bumpLate bool
+	}{
+		{name: "different identity", oldID: "host-a", newID: "host-b"},
+		{name: "empty identity", oldID: "", newID: ""},
+		{name: "stale again before close", oldID: "host-a", newID: "host-a", bumpLate: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := fileTree(t)
+			synctest.Test(t, func(t *testing.T) {
+				var shellGen atomic.Uint64
+				var poolOpens int
+				peer, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+				panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+					r, err := OpenWithin(ctx, c)
+					return WithEndpoint(r, shellInputEndpoint{
+						id:       tc.oldID,
+						inputGen: shellGen.Load(),
+						current:  &shellGen,
+					}), err
+				})
+				panel.refresh(1)
+				shellGen.Add(1)
+
+				pool := NewShared(panel.Worker, func() (Remote, error) {
+					poolOpens++
+					r, err := Open(client)
+					return WithEndpoint(r, shellInputEndpoint{
+						id:       tc.newID,
+						inputGen: shellGen.Load(),
+						current:  &shellGen,
+					}), err
+				})
+
+				doc1 := NewWorker(pool.Acquire, nil)
+				readGuide(t, doc1)
+				if tc.bumpLate {
+					shellGen.Add(1)
+				}
+				doc1.Close()
+				synctest.Wait()
+
+				doc2 := NewWorker(pool.Acquire, nil)
+				readGuide(t, doc2)
+				doc2.Close()
+				synctest.Wait()
+				panel.Close()
+
+				if poolOpens != 2 {
+					t.Fatalf("poolOpens = %d, want 2", poolOpens)
+				}
+				peer.requireCounts(t, 3, 3)
+			})
+		})
+	}
+}
+
+// Once Shared.Close revokes a pool, an in-flight adoption must not install the
+// pool's channel into the panel worker.
+func TestAdoptFromDocumentsSkipsClosedPool(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		var shellGen atomic.Uint64
+		peer, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+		panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+			r, err := OpenWithin(ctx, c)
+			return WithEndpoint(r, shellInputEndpoint{
+				id:       "host-a",
+				inputGen: shellGen.Load(),
+				current:  &shellGen,
+			}), err
+		})
+		panel.refresh(1)
+		fromEpoch, ok := panel.idleEpochForDocuments()
+		if !ok {
+			t.Fatal("expected panel epoch")
+		}
+		shellGen.Add(1)
+
+		pool := NewShared(panel.Worker, func() (Remote, error) { return Open(client) })
+		_ = pool.Close()
+
+		fresh, err := Open(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh = WithEndpoint(fresh, shellInputEndpoint{
+			id:       "host-a",
+			inputGen: shellGen.Load(),
+			current:  &shellGen,
+		})
+		if panel.adoptFromDocuments(pool, fresh, fromEpoch) {
+			t.Fatal("adopted channel from a closed pool")
+		}
+		_ = fresh.Close()
+		if got, _ := panel.idleEpochForDocuments(); got != fromEpoch {
+			t.Fatalf("panel epoch changed from %d to %d", fromEpoch, got)
+		}
+		panel.Close()
+		peer.requireCounts(t, 2, 2)
+	})
+}
+
+// A document that could not borrow the stale panel channel can still get
+// stuck reading its replacement. Cancellation must leave other leases alone,
+// but the last release must close that channel, even if its SSH link is live.
+func TestCancelStalledDocumentDoesNotAdoptReplacement(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		var read *heldRequest
+		peer, client := newScriptedPeer(t, root, func(p *scriptedPeer) { read = p.holdFirst("read 0") })
+		endpoint := endpointVerifierStub{"host-a"}
+		panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+			r, err := OpenWithin(ctx, c)
+			return WithEndpoint(r, changedFileEndpoint{endpoint}), err
+		})
+		panel.refresh(1)
+		before, _ := panel.idleEpochForDocuments()
+		pool := NewShared(panel.Worker, func() (Remote, error) {
+			r, err := Open(client)
+			return WithEndpoint(r, endpoint), err
+		})
+		other, err := pool.Acquire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := NewWorker(pool.Acquire, nil)
+		doc.OpenDocument("docs/guide.txt", MaxEditFileBytes)
+		waitSignal(t, "document", read.reached)
+		doc.Close()
+		peer.requireCounts(t, 2, 0)
+		_ = other.Close()
+		waitSignal(t, "canceled document", doc.Done())
+		if got, _ := panel.idleEpochForDocuments(); got != before {
+			t.Fatal("panel adopted a stalled channel")
+		}
+		panel.refresh(2)
+
+		// Interrupting one generation must not poison a later healthy one.
+		next := NewWorker(pool.Acquire, nil)
+		readGuide(t, next)
+		next.Close()
+		synctest.Wait()
+		if got, ok := panel.idleEpochForDocuments(); !ok || got == before {
+			t.Fatal("panel did not adopt the next healthy channel")
+		}
+		panel.Close()
+		peer.requireCounts(t, 3, 3)
+	})
+}
+
+// A lease on a dead transport may outlive the new channel. Closing that
+// worker must neither release nor disqualify the replacement.
+func TestLateDocumentInterruptDoesNotAffectNewChannel(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		peer, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+		endpoint := endpointVerifierStub{"host-a"}
+		panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+			r, err := OpenWithin(ctx, c)
+			return WithEndpoint(r, changedFileEndpoint{endpoint}), err
+		})
+		panel.refresh(1)
+		before, _ := panel.idleEpochForDocuments()
+		var lost atomic.Bool
+		pool := NewShared(panel.Worker, func() (Remote, error) {
+			r, err := Open(client)
+			if !lost.Load() {
+				r = WithLiveness(r, func() bool { return !lost.Load() })
+			}
+			return WithEndpoint(r, endpoint), err
+		})
+		old, err := pool.Acquire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lost.Store(true)
+		next := NewWorker(pool.Acquire, nil)
+		readGuide(t, next)
+		old.(interface{ interruptLease() }).interruptLease()
+		_ = old.Close()
+		if got, _ := panel.idleEpochForDocuments(); got != before {
+			t.Fatal("late release returned another worker's channel")
+		}
+		next.Close()
+		synctest.Wait()
+		if got, ok := panel.idleEpochForDocuments(); !ok || got == before {
+			t.Fatal("late interrupt prevented adoption of the healthy replacement")
+		}
+		panel.Close()
+		peer.requireCounts(t, 3, 3)
+	})
+}

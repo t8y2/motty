@@ -350,9 +350,9 @@ func incompatibleBatchHostField(host Host, form *formDialog) int {
 		return batchUser
 	case form.selectedFields[batchPort] && (host.Protocol == protocolSerial || host.Protocol == protocolWSL || host.Protocol == protocolWeb || host.Protocol == protocolLocal):
 		return batchPort
-	case form.selectedFields[batchCredential] && !(host.isSSH() && host.Auth.usesPassword() || host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.Protocol.isDesktop()):
+	case form.selectedFields[batchCredential] && !(host.Protocol.usesSSH() && host.Auth.usesPassword() || host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.Protocol.isDesktop()):
 		return batchCredential
-	case form.selectedFields[batchKey] && !host.isSSH():
+	case form.selectedFields[batchKey] && !host.Protocol.usesSSH():
 		return batchKey
 	case form.selectedFields[batchLoginSnippet] && (!host.isSSH() || host.bootTerminal()):
 		return batchLoginSnippet

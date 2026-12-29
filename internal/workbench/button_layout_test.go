@@ -135,6 +135,15 @@ func TestLocalizedDialogButtons(t *testing.T) {
 				checkButtonLabels(t, driver, state.editor.form.viewport, paintedHit(t, driver, hitDialogOTPScan),
 					paintedHit(t, driver, hitDialogOTPPaste), paintedHit(t, driver, hitDialogOTPRemove))
 			}
+			state.editor.setProtocol(protocolRDP)
+			state.editor.otpSaved = true
+			state.editor.appendTOTP = true
+			for _, remove := range []bool{false, true} {
+				state.editor.otpRemove = remove
+				paint()
+				checkButtonLabels(t, driver, state.editor.form.viewport, paintedHit(t, driver, hitDialogOTPScan),
+					paintedHit(t, driver, hitDialogOTPPaste), paintedHit(t, driver, hitDialogOTPRemove))
+			}
 			state.editor.setProtocol(protocolADB)
 			for _, scanning := range []bool{false, true} {
 				state.editor.adbScanning = scanning

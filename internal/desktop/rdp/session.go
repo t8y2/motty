@@ -145,6 +145,7 @@ type Session struct {
 
 var _ desktop.Session = (*Session)(nil)
 var _ desktop.FileReceiver = (*Session)(nil)
+var _ desktop.FileImageClipboard = (*Session)(nil)
 var _ desktop.FileLister = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
 var _ desktop.ImageReceiver = (*Session)(nil)
@@ -1004,6 +1005,17 @@ func (session *Session) SetClipboardFiles(paths []string) (desktop.FileOffer, er
 		return desktop.FileOffer{}, desktop.ErrClipboardOff
 	}
 	offer, err := session.client.SetClipboardFiles(paths)
+	result := desktop.FileOffer{Files: offer.Files, Folders: offer.Folders, Bytes: offer.Bytes, Skipped: offer.Skipped, FirstSkipped: offer.FirstSkipped}
+	return result, translateClipboardError(err)
+}
+
+// SetClipboardFilesWithImage offers files of this computer alongside a PNG
+// picture in the same remote clipboard update (see desktop.FileImageClipboard).
+func (session *Session) SetClipboardFilesWithImage(paths []string, png []byte) (desktop.FileOffer, error) {
+	if !session.clipboardShared() {
+		return desktop.FileOffer{}, desktop.ErrClipboardOff
+	}
+	offer, err := session.client.SetClipboardFilesWithImage(paths, png)
 	result := desktop.FileOffer{Files: offer.Files, Folders: offer.Folders, Bytes: offer.Bytes, Skipped: offer.Skipped, FirstSkipped: offer.FirstSkipped}
 	return result, translateClipboardError(err)
 }

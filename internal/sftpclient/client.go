@@ -151,8 +151,26 @@ type remoteLiveness struct {
 	endpoint atomic.Pointer[EndpointVerifier]
 }
 
+// WithNumericOwners keeps an SFTP listing from reading account databases
+// outside the requested folder. Shared leases inherit this policy.
+func WithNumericOwners(r Remote) Remote {
+	if client, ok := r.(remote); ok {
+		client.numericOwners = true
+		return client
+	}
+	return r
+}
+
+func (client remote) NumericOwnersOnly() bool { return client.numericOwners }
+
+func numericOwnersOnly(client Remote) bool {
+	policy, ok := client.(interface{ NumericOwnersOnly() bool })
+	return ok && policy.NumericOwnersOnly()
+}
+
 type remote struct {
 	*sftp.Client
+	numericOwners bool
 	// liveness tracks whether this SFTP subsystem and its underlying transport
 	// are still open. Kept as a pointer so remote remains comparable.
 	liveness *remoteLiveness
@@ -162,7 +180,7 @@ type remote struct {
 	// shared is the pool this value is a lease on, nil when the value owns the
 	// subsystem it opened. See Shared.
 	shared     *Shared
-	generation uint64
+	generation *leaseGeneration
 }
 
 // Alive reports whether this SFTP subsystem and its underlying transport are
@@ -217,9 +235,19 @@ func (client remote) EndpointIdentity() string {
 // Share returns a copy of this remote that releases pool instead of closing the
 // subsystem when it is closed.
 func (client remote) Share(pool *Shared) Remote {
+	return client.lease(pool)
+}
+
+func (client remote) lease(pool *Shared) remote {
 	client.shared = pool
 	client.generation = pool.generation
 	return client
+}
+
+func (client remote) interruptLease() {
+	if client.generation != nil {
+		client.generation.interrupted.Store(true)
+	}
 }
 
 // Close ends this value's lease on a shared subsystem, or closes the subsystem

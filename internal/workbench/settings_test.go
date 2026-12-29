@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -213,6 +214,58 @@ func TestSettingsContentFillsTheWorkspaceSlot(t *testing.T) {
 		if got := state.settingsWorkspaceBounds(gfx.Rect{Width: size.Width, Height: size.Height}); got != want {
 			t.Fatalf("%v: settings content at %+v, workspace slot %+v", size, got, want)
 		}
+	}
+}
+
+// The category background follows the workspace at its outer corners but
+// meets the divider squarely, even when the workspace is rounded.
+func TestSettingsNavFollowsWorkspaceCorners(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hideRail bool
+		style    cornerStyle
+		rounded  bool
+	}{
+		{"rounded", true, cornersRounded, true},
+		{"square", true, cornersSquare, false},
+		{"full-bleed", false, cornersRounded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.appNavigation.hide = tc.hideRail
+			state.Click(hitSettings)
+			defer applyMetrics(state.interfaceTextSize.factor(), state.cornerStyle)
+			state.cornerStyle = tc.style
+			state.applyMetrics()
+
+			const scale = 1.5
+			view, err := headless.Open(state.WindowConfig(app.Config{
+				Title: "Motty", Width: 1280, Height: 800, Tree: Tree(), Paint: state.Paint,
+			}), nil, headless.Options{Scale: scale})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			img, err := view.Image()
+			if errors.Is(err, headless.ErrNoRenderer) {
+				t.Skip("no offscreen renderer on this platform")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Compare each end of the top and bottom edges with the flat
+			// fill between them, just inside the workspace border.
+			nav := state.settings.declared.navArea.Rect().Inset(gfx.All(workspaceBorder))
+			for _, y := range []float32{nav.Y, nav.Y + nav.Height} {
+				middle := img.RGBAAt(int((nav.X+nav.Width/2)*scale), int(y*scale))
+				left := img.RGBAAt(int(nav.X*scale), int(y*scale))
+				right := img.RGBAAt(int((nav.X+nav.Width)*scale), int(y*scale))
+				if rounded := left != middle; rounded != tc.rounded || right != middle {
+					t.Errorf("navigation edge at y=%g: left %v, middle %v, right %v, want rounded outer corner=%t", y, left, middle, right, tc.rounded)
+				}
+			}
+		})
 	}
 }
 
@@ -1294,7 +1347,11 @@ func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
 			if b.Y+b.Height > list.Y+list.Height+0.5 {
 				t.Fatalf("query %q: %v reaches under the list's end %v", query, b, list.Y+list.Height)
 			}
-			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < settingsNavEntryHeight-0.5 {
+			whole := settingsNavEntryHeight
+			if hit.ID.Scope() == hitSettingsResultList {
+				whole = settingsNavResultHeight()
+			}
+			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < whole-0.5 {
 				crossing = true // a row the list's end cut short
 			}
 		}

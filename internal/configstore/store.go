@@ -260,33 +260,56 @@ func (s *Store) init() error {
 	if result != "ok" {
 		return ErrCorrupt
 	}
-	if _, err := s.db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
-		return openError("set journal mode", err)
+	var journalMode string
+	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		return openError("read journal mode", err)
+	}
+	// Setting journal_mode=DELETE takes a write lock even when the file already
+	// uses the rollback journal; skip it so a concurrent reader (mcp-serve)
+	// does not block startup with SQLITE_BUSY.
+	if !strings.EqualFold(journalMode, "delete") {
+		if _, err := s.db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
+			return openError("set journal mode", err)
+		}
 	}
 	for v := version; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
-			return fmt.Errorf("config store: migrate: %w", err)
+			return storeError("migrate", err)
 		}
 		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("config store: migrate to v%d: %w", v+1, err)
+			return storeError(fmt.Sprintf("migrate to v%d", v+1), err)
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", v+1)); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("config store: migrate to v%d: %w", v+1, err)
+			return storeError(fmt.Sprintf("migrate to v%d", v+1), err)
 		}
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("config store: migrate to v%d: %w", v+1, err)
+			return storeError(fmt.Sprintf("migrate to v%d", v+1), err)
 		}
+	}
+
+	device, stored, last, err := s.readInitMeta(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.checkFormat(stored); err != nil {
+		return err
+	}
+	wantFormat := fmt.Sprint(s.format)
+	if device != "" && stored == wantFormat {
+		s.clock.device = device
+		s.clock.load(last)
+		return nil
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("config store: %w", err)
+		return storeError("init", err)
 	}
 	defer tx.Rollback()
-	device, err := metaValue(ctx, tx, "device")
+	device, err = metaValue(ctx, tx, "device")
 	if err != nil {
 		return err
 	}
@@ -301,31 +324,77 @@ func (s *Store) init() error {
 		}
 	}
 	s.clock.device = device
-	stored, err := metaValue(ctx, tx, "format")
+	stored, err = metaValue(ctx, tx, "format")
 	if err != nil {
 		return err
 	}
-	if stored != "" {
-		var found int
-		if _, err := fmt.Sscanf(stored, "%d", &found); err != nil {
-			return ErrCorrupt
-		}
-		if found > s.format {
-			return &TooNewError{Found: fmt.Sprintf("format %d", found), Supported: fmt.Sprintf("format %d", s.format)}
-		}
+	if err := s.checkFormat(stored); err != nil {
+		return err
 	}
-	if stored != fmt.Sprint(s.format) {
-		if err := setMeta(ctx, tx, "format", fmt.Sprint(s.format)); err != nil {
+	if stored != wantFormat {
+		if err := setMeta(ctx, tx, "format", wantFormat); err != nil {
 			return err
 		}
 	}
-	last, err := metaValue(ctx, tx, "clock")
+	last, err = metaValue(ctx, tx, "clock")
 	if err != nil {
 		return err
 	}
 	s.clock.load(last)
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("config store: %w", err)
+		return storeError("init", err)
+	}
+	return nil
+}
+
+// readInitMeta reads device, format, and clock under a deferred read
+// transaction so opening an already-initialized store does not upgrade to a
+// writer lock while another process holds a shared read lock.
+func (s *Store) readInitMeta(ctx context.Context) (device, format, clock string, err error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return "", "", "", storeError("init", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN DEFERRED`); err != nil {
+		return "", "", "", storeError("init", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+	}()
+	read := func(key string) (string, error) {
+		var value string
+		qErr := conn.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, key).Scan(&value)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return "", nil
+		}
+		if qErr != nil {
+			return "", storeError("read "+key, qErr)
+		}
+		return value, nil
+	}
+	if device, err = read("device"); err != nil {
+		return "", "", "", err
+	}
+	if format, err = read("format"); err != nil {
+		return "", "", "", err
+	}
+	if clock, err = read("clock"); err != nil {
+		return "", "", "", err
+	}
+	return device, format, clock, nil
+}
+
+func (s *Store) checkFormat(stored string) error {
+	if stored == "" {
+		return nil
+	}
+	var found int
+	if _, err := fmt.Sscanf(stored, "%d", &found); err != nil {
+		return ErrCorrupt
+	}
+	if found > s.format {
+		return &TooNewError{Found: fmt.Sprintf("format %d", found), Supported: fmt.Sprintf("format %d", s.format)}
 	}
 	return nil
 }
@@ -337,14 +406,14 @@ func metaValue(ctx context.Context, tx *sql.Tx, key string) (string, error) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("config store: read %s: %w", key, err)
+		return "", storeError("read "+key, err)
 	}
 	return value, nil
 }
 
 func setMeta(ctx context.Context, tx *sql.Tx, key, value string) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value); err != nil {
-		return fmt.Errorf("config store: write %s: %w", key, err)
+		return storeError("write "+key, err)
 	}
 	return nil
 }
@@ -571,15 +640,27 @@ func load(ctx context.Context, db *sql.DB) (entries []Entry, local map[string][]
 // *TooNewError; an older schema is read as it is, and reports an error if it
 // lacks a table this build needs.
 func ReadOnly(path string, format int) (entries []Entry, local map[string][]byte, err error) {
+	return ReadOnlyContext(context.Background(), path, format)
+}
+
+// ReadOnlyContext is ReadOnly with caller cancellation so timed-out requests
+// stop reading and release SQLite's shared lock promptly.
+func ReadOnlyContext(ctx context.Context, path string, format int) (entries []Entry, local map[string][]byte, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if readOnlyMemory != nil {
 		return readOnlyMemory(path, format)
 	}
-	db, err := openReadOnly(context.Background(), path, format)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	db, err := openReadOnly(ctx, path, format)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer db.Close()
-	return load(context.Background(), db)
+	return load(ctx, db)
 }
 
 // ReadLocal reads one device-local value without reading the records: a caller
@@ -631,28 +712,35 @@ func openReadOnly(ctx context.Context, path string, format int) (*sql.DB, error)
 		db.Close()
 		return nil, err
 	}
-	var stored string
-	err = db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='format'`).Scan(&stored)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
+	if err := checkReadOnlyFormat(ctx, db, format); err != nil {
 		db.Close()
-		if isBusyError(err) {
-			return nil, fmt.Errorf("config store: %w", errors.Join(ErrBusy, err))
-		}
-		return nil, ErrCorrupt
-	default:
-		var found int
-		if _, err := fmt.Sscanf(stored, "%d", &found); err != nil {
-			db.Close()
-			return nil, ErrCorrupt
-		}
-		if found > format {
-			db.Close()
-			return nil, &TooNewError{Found: fmt.Sprintf("format %d", found), Supported: fmt.Sprintf("format %d", format)}
-		}
+		return nil, err
 	}
 	return db, nil
+}
+
+func checkReadOnlyFormat(ctx context.Context, db *sql.DB, format int) error {
+	var stored string
+	err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='format'`).Scan(&stored)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	case err != nil:
+		if isBusyError(err) {
+			return fmt.Errorf("config store: %w", errors.Join(ErrBusy, err))
+		}
+		return ErrCorrupt
+	}
+	var found int
+	if _, err := fmt.Sscanf(stored, "%d", &found); err != nil {
+		return ErrCorrupt
+	}
+	if found > format {
+		return &TooNewError{Found: fmt.Sprintf("format %d", found), Supported: fmt.Sprintf("format %d", format)}
+	}
+	return nil
 }
 
 // storeError reports a failed query, keeping a busy store distinct so a caller
@@ -780,7 +868,7 @@ func (s *Store) commit(change Change, restore bool) (written int, err error) {
 	saved := s.clock
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("config store: %w", err)
+		return 0, storeError("commit", err)
 	}
 	defer func() {
 		if err != nil {
@@ -953,7 +1041,7 @@ func (s *Store) commit(change Change, restore bool) (written int, err error) {
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("config store: %w", err)
+		return 0, storeError("commit", err)
 	}
 	return written, nil
 }
@@ -991,7 +1079,7 @@ func (s *Store) Merge(received []Record) (result MergeResult, err error) {
 	saved := s.clock
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return MergeResult{}, fmt.Errorf("config store: %w", err)
+		return MergeResult{}, storeError("merge", err)
 	}
 	defer func() {
 		if err != nil {
@@ -1030,7 +1118,7 @@ func (s *Store) Merge(received []Record) (result MergeResult, err error) {
 		return MergeResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return MergeResult{}, fmt.Errorf("config store: %w", err)
+		return MergeResult{}, storeError("merge", err)
 	}
 	return result, nil
 }
@@ -1080,21 +1168,77 @@ func (s *Store) Prune(keep time.Duration) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
+	cutoff := CutoffStamp(s.now().Add(-keep))
+	// Check writability and expired tombstones under a read lock first, so
+	// startup skips acquiring a writer lock when nothing needs pruning while
+	// still rejecting a store upgraded by a newer build.
+	if hasStale, err := s.checkPruneCandidate(ctx, cutoff); err != nil {
+		return 0, err
+	} else if !hasStale {
+		return 0, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, storeError("prune", err)
 	}
 	defer tx.Rollback()
 	if err := s.checkWritable(ctx, tx); err != nil {
 		return 0, err
 	}
-	cutoff := CutoffStamp(s.now().Add(-keep))
 	result, err := tx.ExecContext(ctx, `DELETE FROM records WHERE deleted=1 AND stamp < ?`, string(cutoff))
 	if err != nil {
-		return 0, fmt.Errorf("config store: prune: %w", err)
+		return 0, storeError("prune", err)
 	}
 	count, _ := result.RowsAffected()
-	return int(count), tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, storeError("prune", err)
+	}
+	return int(count), nil
+}
+
+func (s *Store) checkPruneCandidate(ctx context.Context, cutoff Stamp) (bool, error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return false, storeError("prune", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN DEFERRED`); err != nil {
+		return false, storeError("prune", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+	}()
+	var schema int
+	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&schema); err != nil {
+		return false, storeError("prune", err)
+	}
+	if schema > schemaVersion {
+		return false, &TooNewError{Found: fmt.Sprintf("schema %d", schema), Supported: fmt.Sprintf("schema %d", schemaVersion)}
+	}
+	var text string
+	err = conn.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='format'`).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrCorrupt
+	}
+	if err != nil {
+		return false, storeError("prune", err)
+	}
+	format, err := strconv.Atoi(text)
+	if err != nil || format < 0 {
+		return false, ErrCorrupt
+	}
+	if format > s.format {
+		return false, &TooNewError{Found: fmt.Sprintf("format %d", format), Supported: fmt.Sprintf("format %d", s.format)}
+	}
+	var stale int
+	err = conn.QueryRowContext(ctx, `SELECT 1 FROM records WHERE deleted=1 AND stamp < ? LIMIT 1`, string(cutoff)).Scan(&stale)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, storeError("prune", err)
+	}
+	return true, nil
 }
 
 // NextStamp issues a stamp later than every one this store has issued or seen,
@@ -1115,7 +1259,7 @@ func (s *Store) NextStamp() (Stamp, error) {
 	ctx := context.Background()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return "", storeError("next stamp", err)
 	}
 	defer tx.Rollback()
 	saved := s.clock
@@ -1129,7 +1273,7 @@ func (s *Store) NextStamp() (Stamp, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		s.clock = saved
-		return "", err
+		return "", storeError("next stamp", err)
 	}
 	return stamp, nil
 }
@@ -1176,7 +1320,7 @@ func (s *Store) Observe(stamps ...Stamp) error {
 func (s *Store) saveClock() error {
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
-		return fmt.Errorf("config store: %w", err)
+		return storeError("save clock", err)
 	}
 	defer tx.Rollback()
 	if err := s.prepareWrite(context.Background(), tx); err != nil {
@@ -1186,7 +1330,7 @@ func (s *Store) saveClock() error {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("config store: %w", err)
+		return storeError("save clock", err)
 	}
 	return nil
 }

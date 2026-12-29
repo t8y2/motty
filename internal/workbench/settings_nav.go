@@ -58,12 +58,12 @@ var (
 // The category rows are a fixed height, so what it takes to reveal one is known
 // without laying the list out.
 const (
-	settingsNavEntryHeight = float32(36)
-	settingsNavEntryGap    = float32(4)
+	settingsNavEntryHeight = float32(33)
+	settingsNavEntryGap    = float32(3)
 	// settingsNavDividerRoom is a divider between two groups of the list: a line
 	// with room above and below it, on top of the list's own gaps.
-	settingsNavDividerRoom = float32(9)
-	settingsNavIconSize    = float32(18)
+	settingsNavDividerRoom = float32(15)
+	settingsNavIconSize    = float32(16)
 	// The entry's icon sits a gap from its name; a tag sits closer, and its
 	// words have a little padding of their own.
 	settingsNavEntryIconGap = float32(12)
@@ -124,7 +124,7 @@ func (category settingsCategory) icon() uint8 {
 	case settingsFiles:
 		return iconFolderOpen
 	case settingsSecurity:
-		return iconLock
+		return iconShield
 	case settingsBackup:
 		return iconArchive
 	case settingsAssistant:
@@ -138,7 +138,7 @@ func (category settingsCategory) icon() uint8 {
 	case settingsAbout:
 		return iconInfo
 	}
-	return iconSettings
+	return iconSliders
 }
 
 // settingsCategoryName is a category's name, in the list and as the page's title.
@@ -205,6 +205,7 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if state.settingsCategory == category {
 		return false
 	}
+	state.ai.cfg.loginCheck = nil
 	state.settingsCategory = category
 	state.schemeBrowserOpen = false
 	state.settingsScroll = 0
@@ -228,9 +229,9 @@ func (page *settingsPage) nav(width float32) {
 	pal, m := state.pal, state.messages
 	page.area = areaNav
 	defer func() { page.area = areaPage }()
-	page.navArea = ui.Column().Width(width).FillHeight().EllipsisTooltip(true).EllipsisTooltipOn(ui.TooltipRight)
+	page.navArea = ui.Column().Width(width).FillHeight().Background(state.applicationGround(pal.surface)).EllipsisTooltip(true).EllipsisTooltipOn(ui.TooltipRight)
 	page.navArea.Children(func() {
-		ui.Text(m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0).Ellipsis()
+
 		if !view.searchBound {
 			view.searchField.Bind(&view.search)
 			view.searchBound = true
@@ -251,14 +252,14 @@ func (page *settingsPage) nav(width float32) {
 		}{m.Tools.SearchPlaceholder, m.SearchClear, view.search.RuneCount() > 0}
 		ui.MemoOn(input, func() {
 			field := ui.TextField(&view.searchField, m.Tools.SearchPlaceholder, m.Tools.SearchPlaceholder, ui.WithID(hitSettingsSearch)).
-				Icon(lucideIcons[iconSearch]).FillWidth().Height(38).OnKey(view.searchKey)
+				Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeM - 1).FillWidth().Height(32).OnKey(view.searchKey)
 			if view.search.RuneCount() > 0 {
 				field = field.Action(lucideIcons[iconClose], m.SearchClear)
 				if field.ActionClicked() {
 					state.clearSettingsSearch()
 				}
 			}
-		}).FillWidth().Height(38).MarginSides(0, 12, 12, 12).Shrink(0)
+		}).FillWidth().Height(32).MarginSides(settingsPageTop+1, 14, 13, 14).Shrink(0)
 		// The box may have changed the results above; the list is declared after
 		// it so the scroll can be clamped and laid out against what it holds now.
 		searching := state.settingsSearching()
@@ -287,7 +288,7 @@ func (page *settingsPage) nav(width float32) {
 			ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
 				for group, entries := range settingsNavGroups {
 					if group > 0 {
-						ui.Divider().Background(withAlpha(pal.line, 0.8)).MarginSides(4, 24, 4, 24)
+						ui.Divider().Background(withAlpha(pal.line, 0.8)).MarginSides(7, 21, 7, 21)
 					}
 					for _, category := range entries {
 						id := hitSettingsCategoryList.At(int(category))
@@ -297,7 +298,7 @@ func (page *settingsPage) nav(width float32) {
 							tag = state.messages.About.NewVersion
 							compact = !page.navTagFits(width, label, tag)
 						}
-						page.hitOn(page.navEntry(id, category.icon(), gfx.Bitmap{}, label, tag, compact, category == state.settingsCategory), id,
+						page.hitOn(page.navEntry(id, category.icon(), label, tag, compact, category == state.settingsCategory), id,
 							label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: category == state.settingsCategory, Hint: tag})
 					}
 				}
@@ -307,24 +308,21 @@ func (page *settingsPage) nav(width float32) {
 	})
 }
 
-// navAbout declares About at the foot of the column, under a line and outside
-// the scroll, so it is in reach however long the list is. It shows the
-// application's icon in the color chosen for it. The whole foot is the entry's
+// navAbout declares About at the foot of the column, outside
+// the scroll, so it is in reach however long the list is. The whole foot is the entry's
 // target: the scrolled list ends at its top, and no entry hidden under it takes
 // a press there.
 func (page *settingsPage) navAbout() {
 	state := page.state
-	pal := state.pal
 	id := hitSettingsCategoryList.At(int(settingsAbout))
 	label, active := state.settingsCategoryName(settingsAbout), state.settingsCategory == settingsAbout
-	foot := ui.Column().FillWidth().Shrink(0).PadY(8)
+	foot := ui.Column().FillWidth().Shrink(0).PadY(16)
 	page.navFoot = foot
 	page.area = areaNavFoot
 	defer func() { page.area = areaNav }()
 	page.hitOn(foot, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active})
 	foot.Children(func() {
-		ui.Divider().Background(withAlpha(pal.line, 0.8)).MarginSides(-8, 0, 8, 0)
-		page.navEntry(id, 0, state.iconColor.previewBitmap(), label, "", false, active)
+		page.navEntry(id, iconInfo, label, "", false, active)
 	})
 }
 
@@ -402,24 +400,24 @@ func (page *settingsPage) navTagFits(width float32, label, tag string) bool {
 	// The entry's margins and padding, the picture and its gap, and the
 	// narrower gap before the tag; the tag's own padding is in need.
 	room := width - 24 - 20 - settingsNavIconSize - settingsNavEntryIconGap - settingsNavTagGap
-	need := canvas.TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium) +
+	need := canvas.TextWidthWeight(label, metrics.FontSizeM-1, gfx.WeightRegular) +
 		canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + 2*settingsNavTagPad
 	return need <= room
 }
 
 // navEntry declares one entry of the list and returns it, for the caller to
 // make the target: it fills while it is the one shown or under the pointer, and
-// its icon and name are brighter then. A picture, when it has one, stands in
-// for the icon; a tag, when it has one, sits at the entry's end, as a dot when
+// its icon and name share the selected tint. About shows the user's icon.
+// An update tag sits at the entry's end, as a dot when
 // compact. The caller records the target with the page's controls.
-func (page *settingsPage) navEntry(id gfx.ID, icon uint8, picture gfx.Bitmap, label, tag string, compact, active bool) ui.Box {
+func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label, tag string, compact, active bool) ui.Box {
 	pal := page.state.pal
 	canvas := page.canvas()
 	hovered := canvas != nil && canvas.Hovered() == id
-	foreground, background := pal.muted, gfx.Color{}
+	foreground, background := pal.text, gfx.Color{}
 	switch {
 	case active:
-		foreground, background = pal.text, pal.surfaceHot
+		foreground, background = pal.accent, pal.surfaceHot
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}
@@ -428,12 +426,16 @@ func (page *settingsPage) navEntry(id gfx.ID, icon uint8, picture gfx.Bitmap, la
 		entry = entry.Stroke(1.5, withAlpha(pal.focus, 0.5))
 	}
 	entry.Children(func() {
-		if picture.Width > 0 {
-			ui.Image(picture).Size(settingsNavIconSize, settingsNavIconSize).Shrink(0)
-		} else {
-			ui.Icon(lucideIcons[icon]).Color(foreground)
+		ink := pal.muted
+		if active {
+			ink = foreground
 		}
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(22).Grow(1).Ellipsis()
+		if id == hitSettingsCategoryList.At(int(settingsAbout)) {
+			ui.Image(page.state.iconColor.previewBitmap()).Size(settingsNavIconSize, settingsNavIconSize).Shrink(0)
+		} else {
+			ui.Icon(lucideIcons[icon]).Size(settingsNavIconSize, settingsNavIconSize).Color(ink)
+		}
+		ui.Text(label).FontSize(metrics.FontSizeM - 1).Weight(gfx.WeightRegular).Color(foreground).LineHeight(22).Grow(1).Ellipsis()
 		switch {
 		case tag != "" && compact:
 			// The dot is only a mark: the entry's own hint names the tag, under

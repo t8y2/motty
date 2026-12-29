@@ -930,6 +930,11 @@ func DecodeSFTPRead(raw []byte) (SFTPReadArgs, error) {
 }
 
 func DecodeSFTPWrite(raw []byte) (SFTPWriteArgs, error) {
+	// encoding/json silently replaces invalid bytes with U+FFFD. Reject them
+	// while the original bytes are still available, before a file can be replaced.
+	if !utf8.Valid(raw) {
+		return SFTPWriteArgs{}, errors.New("sftp_write requires UTF-8 text; use a binary file transfer for binary data")
+	}
 	var w struct {
 		Session   *string `json:"session"`
 		Path      *string `json:"path"`

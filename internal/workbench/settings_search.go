@@ -202,7 +202,7 @@ type settingsIndexShape struct {
 	transparent, interfaceFont             bool
 	horizontalTabs, containerCustom        bool
 	customEditor, downloadDirectory        bool
-	vault, aiLoaded, aiFailed              bool
+	agentShell, aiLoaded, aiFailed         bool
 	mcpAsk, agentAsk, contextOff, tabCycle bool
 	routeLoaded, routeCool, routeProbe     bool
 	closeAction, jmsHandler                bool
@@ -239,7 +239,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		containerCustom:   state.containerShellMode == containerShellCustom,
 		customEditor:      !browserPlatform() && state.customEditorSettingVisible(),
 		downloadDirectory: state.sftpDownloadDirectory != "",
-		vault:             state.secrets.vault != nil,
+		agentShell:        state.vaultSSHAgentShellVisible(),
 		aiLoaded:          state.ai.storeTried,
 		mcpAsk:            state.ai.settings.mcpMode == gate.ModeAsk,
 		agentAsk:          state.ai.settings.agentMode == gate.ModeAsk,
@@ -497,10 +497,10 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	rowSearch(settingsAppearance, m.SettingsIconColor, "", "logo icon taskbar dock tray")
 	rowSearch(settingsAppearance, m.SettingsLogoSize, "", "logo wordmark size small standard large compact")
 	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
-	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
+	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
 	}
@@ -583,6 +583,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
+	rowSearch(settingsTerminal, tools.GutterDate, "", "日期 年月日 时间戳 date timestamp")
 	rowSearch(settingsTerminal, tools.GutterMillis, "", "毫秒 时间戳 串口 日志 毫秒级 millisecond milliseconds timestamp time serial ms")
 	rowSearch(settingsTerminal, m.SettingsTerminalScrollback, "", "回滚行数 回捲行數 scrollback 历史输出 歷史輸出")
 	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
@@ -647,6 +648,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
 	}
 	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
+	rowSearch(settingsTerminal, tools.AltScrollback, tools.AltScrollbackDescription, "tmux screen 滚动条 捲軸 scrollbar")
 	if !browserPlatform() {
 		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 串口 自动日志 轮转 分卷 自动儲存 終端日誌 輸出日誌 串列 自動日誌 輪轉 auto save terminal log serial rotation")
 		row(settingsTerminal, tools.AutoLogFolder, "")
@@ -682,11 +684,21 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 
 	// The pages with sections are listed section by section, in the order they
 	// are painted, so the results come in page order.
-	group(settingsConnection, m.SettingsSecHostDefaults, m.SettingsSecHostDefaults, "")
+	// Keep the previous section titles searchable after shortening the headings.
+	hostDefaults, reliability, lifecycle := "New host defaults", "Connection reliability", "Session lifecycle"
+	switch state.language {
+	case i18n.Chinese:
+		hostDefaults, reliability, lifecycle = "新建主机默认值", "连接可靠性", "会话生命周期"
+	case i18n.TraditionalChinese:
+		hostDefaults, reliability, lifecycle = "新增主機預設值", "連線可靠性", "工作階段生命週期"
+	case i18n.Russian:
+		hostDefaults, reliability, lifecycle = "Параметры новых хостов", "Надёжность подключения", "Запуск и завершение сеанса"
+	}
+	rowSearch(settingsConnection, m.SettingsSecHostDefaults, "", hostDefaults)
 	rowSearch(settingsConnection, m.SettingsDefaultSSHUsername, "", "默认 SSH 用户名 預設 SSH 使用者名稱")
 	row(settingsConnection, m.SettingsPromptSSHUsername, "")
 	rowSearch(settingsConnection, m.SettingsDefaultSSHPort, "", "默认 SSH 端口 預設 SSH 連接埠")
-	group(settingsConnection, m.SettingsSecReliability, m.SettingsSecReliability, "")
+	rowSearch(settingsConnection, m.SettingsSecReliability, "", reliability)
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
 	// it by still finds it. The alias follows the language, as the rest of the
@@ -702,7 +714,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
 	rowSearch(settingsConnection, m.SettingsShare, m.SettingsShareDescription, "共享连接 共用連線 share connections")
 	rowSearch(settingsConnection, m.SettingsSSHDebugLog, "", "连接日志 連線日誌 诊断报告 診斷報告 diagnostics")
-	group(settingsConnection, m.SettingsSecLifecycle, m.SettingsSecLifecycle, "")
+	rowSearch(settingsConnection, m.SettingsSecLifecycle, "", lifecycle)
 	// The row is named for when the choice acts; users look for the tab it
 	// closes, so the words for that still find it.
 	closeOnEndAlias := "close tab exit"
@@ -795,8 +807,9 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	rowSearch(settingsFiles, m.SettingsFileRenameOnClick, "", "改名 重命名 重新命名 rename")
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	rowSearch(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription, "文件预览上限 檔案預覽上限 file preview limit")
+	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
+	row(settingsFiles, tools.FilesEditorTabLimit, tools.FilesEditorTabLimitDescription)
 	if !browserPlatform() {
-		group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 		rowSearch(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription, "VS Code Zed")
 		if state.customEditorSettingVisible() {
 			row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
@@ -988,9 +1001,11 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	// words and open that row.
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
+	group(settingsSecurity, m.SettingsVault, m.SettingsVault, "")
+	row(settingsSecurity, m.SettingsVaultContents, m.SettingsVaultEmpty)
 	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
-	if state.secrets.vault != nil {
-		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
+	if state.vaultSSHAgentShellVisible() {
+		row(settingsSecurity, m.VaultSSHAgentShellSelect, m.VaultSSHAgentShellTestReady)
 	}
 
 	tab = settingsTabBackupSync
@@ -1270,7 +1285,7 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	foreground, background := pal.muted, gfx.Color{}
 	switch {
 	case selected:
-		foreground, background = pal.text, pal.surfaceHot
+		foreground, background = pal.accent, pal.surfaceHot
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}

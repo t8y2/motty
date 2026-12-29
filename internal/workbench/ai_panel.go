@@ -377,8 +377,10 @@ type aiPanel struct {
 	rows                        []aiRowView
 
 	// history shows the saved conversations in place of the messages.
-	history      bool
-	historyDates []string
+	history       bool
+	historyDates  []string
+	historySearch aiHistorySearch
+	find          aiMessageFind
 
 	// The conversation and the saved-conversation history are page Lists: Viva
 	// measures and places their rows, keeps which are on screen and owns their
@@ -484,9 +486,12 @@ type aiPanel struct {
 	// that is extending it. It may run through several messages and is never
 	// saved. textFirst and textLast are the rows the last paint put on screen,
 	// the ones a drag can reach; -1 when none was painted.
-	textSelect          ui.TextSelection
-	selectionMenu       bool
-	selectionAt         gfx.Point
+	textSelect    ui.TextSelection
+	selectionMenu bool
+	selectionAt   gfx.Point
+	// Opening the panel resizes the terminal and can clear its selection
+	// before the matching repeat or release reaches the key router.
+	selectionShortcut   keymap.Chord
 	focusInput          bool
 	textFirst, textLast int
 
@@ -810,7 +815,8 @@ func (state *State) setAIPanelOpen(open bool) {
 			ai.panel.restoreMessage = !ai.panel.messageScroll.AtEnd()
 		}
 		ai.panel.targetOpen = false
-		ai.panel.history = false
+		ai.panel.find = aiMessageFind{}
+		ai.panel.leaveHistory()
 		ai.panel.modelMenu = false
 		ai.panel.modelPickerView = false
 		ai.panel.addMenu = false
@@ -906,7 +912,7 @@ func (state *State) openAIPanelWith(prompt string) {
 	} else if state.sidePanelDetached(sidePanelAssistant) {
 		state.detachSidePanelAt(sidePanelAssistant, nil)
 	}
-	ai.panel.history = false
+	ai.panel.leaveHistory()
 	ai.panel.focusInput = true
 	if existing := ai.input.String(); strings.TrimSpace(existing) != "" {
 		ai.input.MoveTo(utf8.RuneCountInString(existing), false)
@@ -940,7 +946,8 @@ func (state *State) aiPanelReset() {
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
 	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-	panel.history = false
+	panel.leaveHistory()
+	panel.find = aiMessageFind{}
 	panel.navCacheValid = false
 	panel.navLane, panel.navFullRows = 0, nil
 	panel.navScrollOffset = 0
@@ -1145,10 +1152,15 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id.Scope() == hitAIHistoryOpen:
 		if index, _ := id.In(hitAIHistoryOpen); index < len(ai.conversations) {
 			row := ai.conversations[index]
+			query := panel.historySearch.query
 			if row.live != nil && (row.live == ai.selected || slices.Contains(ai.background, row.live)) {
 				state.aiSwitchConversation(row.live)
 			} else {
 				state.aiOpenConversation(row.id())
+			}
+			if !panel.history && query != "" && !strings.Contains(strings.ToLower(row.Title), strings.ToLower(query)) {
+				state.openAISearch()
+				panel.find.input.editor.Insert(query)
 			}
 		}
 	case id.Scope() == hitAIHistoryRename:
@@ -1210,7 +1222,12 @@ func (state *State) toggleAIHistory() {
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
 	state.aiCancelEdit()
-	panel.history = !panel.history
+	panel.find = aiMessageFind{}
+	if panel.history {
+		panel.leaveHistory()
+	} else {
+		panel.history = true
+	}
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.navHovering, panel.navKeyboardSet = false, false
 	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
@@ -1218,6 +1235,8 @@ func (state *State) toggleAIHistory() {
 	panel.contextMenu.open = false
 	panel.clearAITextSelection()
 	if panel.history {
+		panel.focusInput = false
+		panel.focusTarget = hitAIHistorySearch
 		state.aiPanelLoadHistory()
 	}
 }
@@ -1284,7 +1303,7 @@ func (state *State) aiPanelSend() {
 	}
 	if ai.run != nil {
 		if state.aiInterject() {
-			ai.panel.history = false
+			ai.panel.leaveHistory()
 		}
 		return
 	}
@@ -1295,12 +1314,14 @@ func (state *State) aiPanelSend() {
 func (state *State) aiPanelLoadHistory() {
 	state.settleGroupAIHistory()
 	ai := &state.ai
-	panel := &ai.panel
-	panel.historyTop = 0
-	panel.historyList = ui.ListState{}
+	query := ai.panel.historySearch.query
 	st, err := state.aiStore()
 	if err != nil || st == nil {
-		ai.conversations, panel.historyDates = nil, panel.historyDates[:0]
+		state.setAIHistory(nil, query)
+		return
+	}
+	if query != "" {
+		state.searchAIHistory(query)
 		return
 	}
 	list, err := st.Conversations("", aiMaxHistory)
@@ -1308,11 +1329,7 @@ func (state *State) aiPanelLoadHistory() {
 		ai.notice = err.Error()
 		return
 	}
-	ai.conversations = ai.historyEntries(list)
-	panel.historyDates = panel.historyDates[:0]
-	for _, conversation := range ai.conversations {
-		panel.historyDates = append(panel.historyDates, conversation.Updated.Local().Format("2006-01-02 15:04"))
-	}
+	state.setAIHistory(list, "")
 }
 
 func (state *State) aiPanelDeleteConversation(index int) {
@@ -1335,8 +1352,11 @@ func (state *State) aiPanelDeleteConversation(index int) {
 	}
 	ai.background = slices.DeleteFunc(ai.background, func(c *aiConversation) bool { return c == row.live })
 	if row.live == ai.selected || id != 0 && ai.conv == id {
-		state.aiNewConversation()
+		query := ai.panel.historySearch.query
+		state.aiDiscardTranscript()
 		ai.panel.history = true
+		ai.panel.historySearch.input.editor.Insert(query)
+		ai.panel.historySearch.query = query
 	}
 	state.aiPanelLoadHistory()
 }
@@ -1850,6 +1870,10 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 	if !state.inAIPanel(event.Target) {
 		return gfx.EventResult{}, false
 	}
+	if event.Target == hitAIFindField || event.Target == hitAIHistorySearch {
+		result := state.aiSearchKey(event)
+		return result, result.Handled
+	}
 	if result, handled := state.aiMessageNavigationKey(event); handled {
 		return result, true
 	}
@@ -1899,6 +1923,10 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if event.Repeat {
 			return handled, true
 		}
+		if panel.find.open {
+			state.closeAIFind()
+			return handled, true
+		}
 		if ai.panel.editRow > 0 {
 			if _, composing := ai.input.Composition(); composing && event.Target == hitAIInput {
 				return gfx.EventResult{}, false // the input method owns Escape
@@ -1911,7 +1939,8 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 			return handled, true
 		}
 		if panel.history {
-			panel.history = false
+			state.toggleAIHistory()
+			handled.Focus = hitAIInput
 			return handled, true
 		}
 		if _, _, onText := aiTextTarget(event.Target); onText && panel.hasAITextSelection() {
@@ -1985,6 +2014,12 @@ func (state *State) aiPanelEnter() {
 // aiPanelText). On selectable conversation text it owns the copy chord, so a
 // selection never falls through to the terminal's copy.
 func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.inAIPanel(event.Target) && !state.modalBlocksPanel() && !state.aiMenuShown() {
+		if chord, ok := keymap.FromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutFind {
+			state.openAISearch()
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+	}
 	// Native windows deliver printable menu keys through OnShortcut.
 	if state.ai.panel.autoMenu && state.aiMenuShown() {
 		if result, handled := state.aiAutoPopoverKey(event); handled {
@@ -2185,6 +2220,12 @@ func (state *State) aiPanelEditor(hit gfx.ID) *text.Editor {
 	if hit == hitAIConfirm && len(state.ai.approvals) > 0 && state.ai.approvals[0].request.NeedsText {
 		return &state.ai.confirm
 	}
+	if hit == hitAIHistorySearch && state.ai.panel.history {
+		return &state.ai.panel.historySearch.input.editor
+	}
+	if hit == hitAIFindField && state.ai.panel.find.open {
+		return &state.ai.panel.find.input.editor
+	}
 	if hit == hitAIModelPickerSearch && state.ai.panel.modelMenu {
 		return &state.ai.panel.modelSearch
 	}
@@ -2260,17 +2301,42 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 	return app.TextStateOf(&ai.input)
 }
 
+// Read the selection before opening the panel can resize the terminal. A
+// right click may name a different split from the one with keyboard focus.
+func (state *State) addTerminalSelectionToAI(session *Session) {
+	if state.elevated || session == nil || session.term == nil || !session.term.selection.selected {
+		return
+	}
+	value := session.term.selection.visibleText(session.term)
+	if strings.TrimSpace(value) == "" {
+		return
+	}
+	state.setAIPanelOpen(true)
+	if state.ai.panel.editRow != 0 {
+		// Switching conversations would cancel a pending edit. Bring the
+		// editor and its existing send/cancel controls back into view.
+		state.ai.panel.focusInput = true
+		return
+	}
+	state.aiSelectTerminalConversation(session)
+	state.appendAISelection(value, strings.ContainsRune(value, '\n') || isLongAIText(value))
+}
+
 // addAISelection appends the selected text without replacing a draft selection,
 // switching mode or changing which connection the user has chosen.
 func (state *State) addAISelection(value string) {
 	if state.elevated || strings.TrimSpace(value) == "" {
 		return
 	}
-	ai := &state.ai
 	state.setAIPanelOpen(true)
-	ai.panel.history = false
+	state.appendAISelection(value, isLongAIText(value) && state.ai.panel.editRow == 0)
+}
+
+func (state *State) appendAISelection(value string, attach bool) {
+	ai := &state.ai
+	ai.panel.leaveHistory()
 	ai.panel.focusInput = true
-	if isLongAIText(value) && state.ai.panel.editRow == 0 {
+	if attach {
 		state.aiPasteText(value)
 		return
 	}

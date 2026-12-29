@@ -556,8 +556,11 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 				all = all && slices.Contains(selected, id)
 			}
 			label := fmt.Sprintf(m.TargetGroupFmt, state.tabLabel(tab), len(ids))
+			// The row elides a long workspace name; the hint keeps the whole
+			// text for the hover tooltip, as a connection row's hint does.
+			hint := numberedAITarget(number, label)
 			options = append(options, components.SelectItem{ID: hitAITargetTabs.At(int(tab.ID)),
-				Label: numberedAITarget(number, label), Selected: all, Icon: lucideIcons[iconTerminal]})
+				Label: hint, Hint: hint, Selected: all, Icon: lucideIcons[iconTerminal]})
 		}
 		panes := state.deck.Panes(tab.ID, scratch[:0])
 		for index, pane := range panes {

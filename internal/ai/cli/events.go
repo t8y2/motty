@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"motty/internal/ai/llm"
 	"strings"
+	"unicode/utf8"
 )
 
 type parser struct {
@@ -22,9 +24,18 @@ type parser struct {
 	// session is the OpenCode session ID reported once on the first event that
 	// carries it, so later events do not repeat EventSession.
 	session string
+	// server is the Motty MCP server name configured for this CLI run, used
+	// to flag server mismatches in Cursor CLI blocked-tool diagnostics.
+	server string
+	// cursorStreamed tracks assistant text deltas streamed in the current
+	// Cursor CLI turn so flushed snapshots before tool calls are not doubled.
+	cursorStreamed string
+	cursorDeltas   int
 }
 
 func newParser(kind string) *parser { return &parser{kind: kind} }
+
+func newSessionParser(kind, server string) *parser { return &parser{kind: kind, server: server} }
 func (p *parser) line(line []byte) ([]llm.Event, error) {
 	if p.kind == "antigravity-cli" {
 		return p.antigravityLine(line)
@@ -68,9 +79,13 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 		// Cursor stamps each partial assistant message; the un-timestamped copy
 		// at the end repeats the whole response and is skipped to avoid doubling
 		// it. Text carries a Cursor thinking delta.
-		TimestampMs    *int   `json:"timestamp_ms"`
-		TimestampMsAlt *int   `json:"timestampMs"`
-		Text           string `json:"text"`
+		TimestampMs    *int            `json:"timestamp_ms"`
+		TimestampMsAlt *int            `json:"timestampMs"`
+		ModelCallID    string          `json:"model_call_id"`
+		ModelCallIDAlt string          `json:"modelCallId"`
+		ToolCall       json.RawMessage `json:"tool_call"`
+		ToolCallAlt    json.RawMessage `json:"toolCall"`
+		Text           string          `json:"text"`
 		Usage          struct {
 			Input  int `json:"input_tokens"`
 			Output int `json:"output_tokens"`
@@ -255,21 +270,57 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 	case "cursor-cli":
 		switch v.Type {
 		case "assistant":
-			// Only timestamped partials are deltas; the un-timestamped buffered
-			// message repeats the whole response.
-			if v.TimestampMs == nil && v.TimestampMsAlt == nil {
-				break
-			}
+			var chunk strings.Builder
 			for _, block := range messageBlocks(v.Message.Content) {
 				if block.Type == "text" {
-					add(llm.EventText, block.Text)
+					chunk.WriteString(block.Text)
 				}
 			}
+			piece := chunk.String()
+			// Cursor emits timestamped deltas and also flushes the accumulated
+			// text right before a tool call (with model_call_id and timestamp_ms),
+			// interaction_query/retry (with timestamp_ms), and at turn end (without
+			// timestamp_ms). Skip snapshots that duplicate already-streamed text.
+			if v.TimestampMs == nil && v.TimestampMsAlt == nil {
+				if !p.text && piece != "" {
+					add(llm.EventText, piece)
+				}
+				p.cursorStreamed, p.cursorDeltas = "", 0
+				break
+			}
+			if piece == "" {
+				break
+			}
+			hasModelCallID := v.ModelCallID != "" || v.ModelCallIDAlt != ""
+			if p.cursorStreamed != "" && piece == p.cursorStreamed && (hasModelCallID || p.cursorDeltas > 1) {
+				p.cursorStreamed, p.cursorDeltas = "", 0
+				break
+			}
+			add(llm.EventText, piece)
+			if hasModelCallID {
+				p.cursorStreamed, p.cursorDeltas = "", 0
+			} else {
+				p.cursorStreamed += piece
+				p.cursorDeltas++
+			}
 		case "thinking":
+			p.cursorStreamed, p.cursorDeltas = "", 0
 			if v.Subtype == "delta" {
 				add(llm.EventReasoning, v.Text)
 			}
+		case "tool_call":
+			p.cursorStreamed, p.cursorDeltas = "", 0
+			if v.Subtype == "completed" {
+				rawCall := v.ToolCall
+				if len(rawCall) == 0 {
+					rawCall = v.ToolCallAlt
+				}
+				if blocked, ok := cursorBlockedMCPCall(rawCall, p.server); ok {
+					out = append(out, blocked)
+				}
+			}
 		case "result":
+			p.cursorStreamed, p.cursorDeltas = "", 0
 			if v.Subtype != "success" || v.IsError {
 				return nil, providerError(line)
 			}
@@ -309,4 +360,227 @@ func classifyProviderError(message string) error {
 		}
 	}
 	return errors.New("cli: provider_failed")
+}
+
+type cursorMCPToolCall struct {
+	Args struct {
+		Name                  string `json:"name"`
+		ToolName              string `json:"toolName"`
+		ToolNameSnake         string `json:"tool_name"`
+		ProviderIdentifier    string `json:"providerIdentifier"`
+		ProviderIdentifierSnk string `json:"provider_identifier"`
+		ServerIdentifier      string `json:"serverIdentifier"`
+		ServerIdentifierSnake string `json:"server_identifier"`
+	} `json:"args"`
+	Result json.RawMessage `json:"result"`
+}
+
+// cursorBlockedMCPCall extracts a sanitized diagnostic event when Cursor CLI
+// refuses or fails to resolve an MCP tool call before it reaches Motty. Raw
+// tool arguments are never decoded or emitted.
+func cursorBlockedMCPCall(raw json.RawMessage, expectedServer string) (llm.Event, bool) {
+	if len(raw) == 0 {
+		return llm.Event{}, false
+	}
+	var wrapper struct {
+		MCP      *cursorMCPToolCall `json:"mcpToolCall"`
+		MCPSnake *cursorMCPToolCall `json:"mcp_tool_call"`
+	}
+	if json.Unmarshal(raw, &wrapper) != nil {
+		return llm.Event{}, false
+	}
+	call := wrapper.MCP
+	if call == nil {
+		call = wrapper.MCPSnake
+	}
+	if call == nil || len(call.Result) == 0 {
+		return llm.Event{}, false
+	}
+	kind, detail := cursorBlockedMCPResult(call.Result)
+	if kind == "" {
+		return llm.Event{}, false
+	}
+	toolName := firstNonEmpty(call.Args.ToolName, call.Args.ToolNameSnake, call.Args.Name)
+	toolName = sanitizeIdentifier(toolName, 64)
+	if toolName == "" {
+		toolName = "mcp_tool"
+	}
+	provider := sanitizeIdentifier(firstNonEmpty(call.Args.ProviderIdentifier, call.Args.ProviderIdentifierSnk), 64)
+	serverID := sanitizeIdentifier(firstNonEmpty(call.Args.ServerIdentifier, call.Args.ServerIdentifierSnake), 64)
+	actualServer := firstNonEmpty(provider, serverID)
+
+	var serverNote string
+	switch {
+	case actualServer == "":
+		serverNote = "server=empty"
+	case expectedServer != "" && strings.EqualFold(actualServer, expectedServer):
+		serverNote = "server=matched"
+	case expectedServer != "":
+		serverNote = fmt.Sprintf("server_mismatch(got=%s, expected=%s)", actualServer, expectedServer)
+	default:
+		serverNote = "server=" + actualServer
+	}
+	if provider != "" && serverID != "" && !strings.EqualFold(provider, serverID) {
+		serverNote += fmt.Sprintf(", server_id=%s", serverID)
+	}
+	summary := fmt.Sprintf("Blocked by Cursor CLI before reaching Motty (%s; %s, tool=%s)", kind, serverNote, toolName)
+	if clean := sanitizeCLIDiagnostic(detail, 240); clean != "" {
+		summary += ": " + clean
+	}
+	return llm.Event{
+		Kind:     llm.EventToolBlocked,
+		ToolCall: &llm.ToolCall{Name: toolName, Arguments: "{}"},
+		Text:     summary,
+	}, true
+}
+
+func cursorBlockedMCPResult(raw json.RawMessage) (kind, detail string) {
+	var flat struct {
+		Rejected *struct {
+			Reason string `json:"reason"`
+		} `json:"rejected"`
+		PermissionDenied *struct {
+			Error string `json:"error"`
+		} `json:"permissionDenied"`
+		PermissionDeniedSnake *struct {
+			Error string `json:"error"`
+		} `json:"permission_denied"`
+		ServerNotFound *struct {
+			Name string `json:"name"`
+		} `json:"serverNotFound"`
+		ServerNotFoundSnake *struct {
+			Name string `json:"name"`
+		} `json:"server_not_found"`
+		ToolNotFound *struct {
+			Name string `json:"name"`
+		} `json:"toolNotFound"`
+		ToolNotFoundSnake *struct {
+			Name string `json:"name"`
+		} `json:"tool_not_found"`
+		Err *struct {
+			Error string `json:"error"`
+		} `json:"error"`
+		Case  string          `json:"case"`
+		Value json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(raw, &flat) != nil {
+		return "", ""
+	}
+	switch {
+	case flat.Rejected != nil:
+		return "rejected", flat.Rejected.Reason
+	case flat.PermissionDenied != nil:
+		return "permission_denied", flat.PermissionDenied.Error
+	case flat.PermissionDeniedSnake != nil:
+		return "permission_denied", flat.PermissionDeniedSnake.Error
+	case flat.ServerNotFound != nil:
+		return "server_not_found", flat.ServerNotFound.Name
+	case flat.ServerNotFoundSnake != nil:
+		return "server_not_found", flat.ServerNotFoundSnake.Name
+	case flat.ToolNotFound != nil:
+		return "tool_not_found", flat.ToolNotFound.Name
+	case flat.ToolNotFoundSnake != nil:
+		return "tool_not_found", flat.ToolNotFoundSnake.Name
+	case flat.Err != nil:
+		if isCursorLocalMCPBlockError(flat.Err.Error) {
+			return "error", flat.Err.Error
+		}
+		return "", ""
+	case flat.Case != "":
+		var payload struct {
+			Reason string `json:"reason"`
+			Error  string `json:"error"`
+			Name   string `json:"name"`
+		}
+		_ = json.Unmarshal(flat.Value, &payload)
+		switch flat.Case {
+		case "rejected":
+			return "rejected", payload.Reason
+		case "permissionDenied", "permission_denied":
+			return "permission_denied", payload.Error
+		case "serverNotFound", "server_not_found":
+			return "server_not_found", payload.Name
+		case "toolNotFound", "tool_not_found":
+			return "tool_not_found", payload.Name
+		case "error":
+			if isCursorLocalMCPBlockError(payload.Error) {
+				return "error", payload.Error
+			}
+		}
+	}
+	return "", ""
+}
+
+func isCursorLocalMCPBlockError(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, hint := range []string{
+		"user rejected mcp",
+		"mcp tool execution blocked",
+		"has no callable tools",
+		"not the tool",
+		"not found",
+	} {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func sanitizeIdentifier(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	for i := 0; i < len(s) && b.Len() < maxBytes; i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+			c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c == ':' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func sanitizeCLIDiagnostic(s string, maxBytes int) string {
+	var b strings.Builder
+	space := false
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			if !space && b.Len() > 0 {
+				b.WriteByte(' ')
+				space = true
+			}
+			continue
+		}
+		if r == ' ' || r == '	' {
+			if !space && b.Len() > 0 {
+				b.WriteByte(' ')
+				space = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		space = false
+	}
+	out := strings.TrimSpace(b.String())
+	lower := strings.ToLower(out)
+	if idx := strings.Index(lower, "bearer "); idx >= 0 {
+		out = strings.TrimSpace(out[:idx]) + " [redacted]"
+	}
+	if len(out) <= maxBytes {
+		return out
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.ValidString(out[:cut]) {
+		cut--
+	}
+	return strings.TrimSpace(out[:cut]) + "..."
 }

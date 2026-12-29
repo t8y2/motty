@@ -956,8 +956,9 @@ func (state *State) openGenerateKeyForm() {
 	state.openForm(formDialog{
 		title: m.KeyGenerateTitle, description: m.KeyGenerateDescription, submit: m.KeyGenerateSubmit,
 		run: func(state *State, form *formDialog) string {
-			return state.generateKey(form.value(0), form.value(1))
+			return state.generateKey(form.value(0), form.value(1), form.checked)
 		},
+		checkLabel: m.KeyGenerateSavePassphrase, checkDescription: m.KeyGenerateSaveDescription,
 	},
 		formField{label: m.KeyNameLabel, placeholder: m.KeyGenerateNamePlaceholder},
 		formField{label: m.KeyGeneratePassphraseLabel, secure: true},
@@ -967,7 +968,7 @@ func (state *State) openGenerateKeyForm() {
 // generateKey makes an Ed25519 key, keeps it in the vault and puts its public
 // key on the clipboard: the next thing anyone does with a new key is to add that
 // line to a server.
-func (state *State) generateKey(name, passphrase string) string {
+func (state *State) generateKey(name, passphrase string, savePassphrase bool) string {
 	m := state.messages
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -979,7 +980,11 @@ func (state *State) generateKey(name, passphrase string) string {
 	if err != nil {
 		return fmt.Sprintf(m.KeyInvalidTextFmt, err)
 	}
-	return state.addStoredKey(name, generated.Private, func(record identityRecord) {
+	savedPassphrase := ""
+	if savePassphrase {
+		savedPassphrase = passphrase
+	}
+	return state.addStoredKeyWithPassphrase(name, generated.Private, savedPassphrase, func(record identityRecord) {
 		if err := state.options.SetClipboardText(generated.Public); err != nil {
 			state.status = fmt.Sprintf(m.KeyGeneratedNotCopiedFmt, record.Name)
 			return

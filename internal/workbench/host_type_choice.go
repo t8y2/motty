@@ -37,26 +37,21 @@ var (
 const (
 	// hostSplitDialogWidth gives the left connection-type sidebar and the right
 	// host form generous room without squeezing paired fields or color swatches.
-	hostSplitDialogWidth = 920
+	hostSplitDialogWidth = 840
 	// hostSplitMinViewport is the window width below which the host dialog folds
 	// its sidebar into a compact entry button at the top of the form.
 	hostSplitMinViewport = 820
 	// hostTypeSidebarWidth is the left navigation panel width in split mode.
-	hostTypeSidebarWidth = 216
+	hostTypeSidebarWidth = 174
 	// hostTypeSidebarGap separates the sidebar from the live host form.
-	hostTypeSidebarGap = 14
-	// hostTypeSidebarMinHeight keeps the sidebar tall enough to display the
-	// default and grouped connection types comfortably even on short forms.
-	hostTypeSidebarMinHeight = 460
-	// hostTypeBannerHeight is the compact active-protocol heading at the top of
-	// the right-hand form in split mode (32px row + 12px bottom gap = 44px,
-	// matching the narrow-mode connection-type row height).
-	hostTypeBannerHeight = 32
-	hostTypeBannerGap    = 12
+	hostTypeSidebarGap = 20
+	// Keep the sidebar and footer stationary as the right pane changes.
+	// The dialog still clamps this preferred body height to the window.
+	hostSplitBodyHeight = 510
 	// hostTypeDialogWidth is the width of the narrow-window grouped chooser.
 	hostTypeDialogWidth = 520
 	// hostTypeRowHeight is one selectable protocol item in the sidebar.
-	hostTypeRowHeight = 39
+	hostTypeRowHeight = 32
 )
 
 type hostTypeGroup uint8
@@ -116,7 +111,7 @@ var hostTypeGroupOrder = [...]hostTypeGroup{
 var hostTypeCatalog = [...]hostTypeSpec{
 	{
 		kind: connectionSSH, group: hostTypeGroupDefault, tone: hostTypeToneSSH,
-		icon: icons.Terminal, port: "22", aliases: "ssh sftp linux server unix",
+		icon: icons.Terminal, port: "22", aliases: "ssh linux server unix",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescSSH },
 	},
 	{
@@ -153,6 +148,11 @@ var hostTypeCatalog = [...]hostTypeSpec{
 		kind: connectionFTP, group: hostTypeGroupFilesWeb, tone: hostTypeToneWeb,
 		icon: icons.FolderOpen, port: "21", aliases: "ftp ftps file transfer",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescFTP },
+	},
+	{
+		kind: connectionSFTP, group: hostTypeGroupFilesWeb, tone: hostTypeToneWeb,
+		icon: icons.FolderOpen, port: "22", aliases: "sftp file transfer",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescSFTP },
 	},
 	{
 		kind: connectionWeb, group: hostTypeGroupFilesWeb, tone: hostTypeToneWeb,
@@ -373,7 +373,7 @@ func (state *State) declareHostTypeSidebar() {
 				}
 				for i, spec := range visible {
 					if i > 0 && spec.sidebarGroup() != visible[i-1].sidebarGroup() {
-						ui.Divider().Background(withAlpha(pal.line, 0.85)).MarginSides(12, 9, 12, 9)
+						ui.Divider().Background(withAlpha(pal.line, 0.85)).MarginSides(8, 9, 8, 9)
 					}
 					form.sidebarItemBoxes[i] = state.declareHostTypeSidebarItem(spec, spec.kind == current)
 					form.sidebarItemKinds[i] = spec.kind
@@ -401,7 +401,7 @@ func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) u
 		weight = gfx.WeightSemibold
 	}
 	selected = canvas.Animate(id, 0, selected, hostFormMotion)
-	selection, ink := hostTypeToneColors(pal, hostTypeToneSSH)
+	selection, ink := pal.surfaceHot, pal.accent
 	bg := withAlpha(selection, 0)
 	if hovered {
 		bg = pal.surfaceSoft
@@ -420,39 +420,20 @@ func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) u
 		row = row.Stroke(1.5, withAlpha(pal.focus, 0.65))
 	}
 	row.Children(func() {
-		_, color := hostTypeToneColors(pal, spec.tone)
+		color := mixColor(pal.muted, ink, selected)
 		icon := spec.icon
 		switch spec.kind {
 		case connectionSerial:
-			icon, color = icons.Plug, pal.danger
+			icon = icons.Plug
 		case connectionADB:
-			icon, color = icons.Smartphone, ink
+			icon = icons.Smartphone
 		}
 		ui.Icon(icon).Size(17, 17).Color(color).Shrink(0)
 		ui.Text(label).FontSize(metrics.FontSizeM).Weight(weight).Color(textColor).
 			LineHeight(18).Grow(1).Shrink(1).Ellipsis()
-		// Only the actual selection has a check, even while two fills crossfade.
-		if active {
-			ui.Icon(icons.Check).Size(15, 15).Color(pal.text).Shrink(0)
-		}
+
 	})
 	return row
-}
-
-// declareHostProtocolBanner declares the minimal active-protocol heading at the
-// top of the right-hand form in split mode: icon tile + protocol name only.
-func (state *State) declareHostProtocolBanner() {
-	pal := state.pal
-	spec := hostTypeSpecFor(state.editor.connectionType())
-	label := state.hostConnectionChoiceLabel(spec.kind)
-
-	ui.Row().FillWidth().Height(hostTypeBannerHeight).Shrink(0).
-		MarginSides(0, 0, hostTypeBannerGap, 0).
-		Gap(9).Items(ui.Center).
-		Children(func() {
-			state.declareHostTypeIconTile(spec, 26, 15, 7)
-			ui.Text(label).FontSize(metrics.FontSizeL).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).Ellipsis()
-		})
 }
 
 // declareHostTypeDialog declares the grouped connection-type chooser page used

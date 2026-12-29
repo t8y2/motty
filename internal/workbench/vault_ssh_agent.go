@@ -77,6 +77,8 @@ func (state *State) stopVaultSSHAgent() {
 	state.vaultSSHAgent, state.vaultSSHAgentBroker = nil, nil
 	state.vaultSSHAgentRequests = nil
 	state.vaultSSHAgentPending = nil
+	state.cancelVaultSSHAgentShellTest()
+	state.vaultSSHAgentShells = nil
 }
 
 func (state *State) toggleVaultSSHAgent() bool {
@@ -87,6 +89,11 @@ func (state *State) toggleVaultSSHAgent() bool {
 	}
 	if state.startVaultSSHAgent() {
 		state.vaultSSHAgentEnabled = true
+		if state.localShellMenu.loaded {
+			state.rebuildVaultSSHAgentShells()
+		} else {
+			state.refreshLocalShells()
+		}
 	}
 	return true
 }

@@ -8,27 +8,21 @@ import (
 
 // The file lists share widths by column key. The name fills the remaining space.
 const (
-	sftpColumnMinName          = float32(120)
-	sftpColumnMinSize          = float32(54)
-	sftpColumnMinModified      = float32(76)
-	sftpColumnIconWidth        = float32(16)
-	sftpColumnNameGap          = float32(8)
-	sftpColumnHeaderInset      = float32(4)
-	sftpColumnOwnerWidth       = float32(74)
-	sftpColumnGroupWidth       = float32(74)
-	sftpColumnPermissionsWidth = float32(88)
+	sftpColumnMinName        = float32(120)
+	sftpColumnMinSize        = float32(54)
+	sftpColumnMinModified    = float32(76)
+	sftpColumnIconWidth      = float32(16)
+	sftpColumnNameGap        = float32(8)
+	sftpColumnHeaderInset    = float32(4)
+	sftpColumnOwnerWidth     = float32(74)
+	sftpColumnGroupWidth     = float32(74)
+	sftpColumnMinPermissions = float32(32)
 
-	// Narrow detached file panels fit the detail columns by tightening the
-	// optional widths and allowing the name column to give up some room. The
-	// English "Permissions" header needs the regular width even here.
-	sftpCompactColumnSize        = float32(52)
-	sftpCompactColumnModified    = float32(78)
-	sftpCompactColumnDetail      = float32(54)
-	sftpCompactColumnPermissions = sftpColumnPermissionsWidth
-	sftpCompactMinName           = float32(90)
+	sftpCompactColumnDetail = float32(54)
+	sftpCompactMinName      = float32(90)
 )
 
-var sftpColumnMinimums = [sftpColumnCount]float32{sftpColumnMinName, sftpColumnMinSize, sftpColumnMinModified, 56, 56, sftpColumnPermissionsWidth}
+var sftpColumnMinimums = [sftpColumnCount]float32{sftpColumnMinName, sftpColumnMinSize, sftpColumnMinModified, 56, 56, sftpColumnMinPermissions}
 
 var sftpColumnResizeHits = tree.Feature("sftp-column-resize")
 
@@ -37,14 +31,13 @@ var (
 	sftpWindowColumnDividers  = tree.Sub(sftpColumnResizeHits, tree.Name("window-divider"))
 )
 
-// measureSFTPColumnText measures the date formats and localized detail headers
-// at the window's current interface font and text size.
-func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
-	state.sftpColumnModifiedText = canvas.TextWidth(sftpModifiedLayout, metrics.FontSizeS)
-	state.sftpColumnShortText = canvas.TextWidth(sftpModifiedLayout[5:], metrics.FontSizeS)
-
+// measureSFTPColumnText measures localized headers at the current interface font.
+func (state *State) measureSFTPColumnText(canvas *gfx.Canvas, prefs sftpColumnPreferences) {
 	// Reserve both sort directions so toggling the arrow never moves a divider.
-	for key := sftpColumnOwner; key <= sftpColumnPermissions; key++ {
+	for key := sftpColumnSize; key <= sftpColumnPermissions; key++ {
+		if !prefs.enabled(key) {
+			continue
+		}
 		header := &state.sftpHeaderTexts[key]
 		label := state.sftpColumnHeaderLabel(key)
 		ascending := canvas.TextWidth(header.sorted(label, false), metrics.FontSizeS)
@@ -55,6 +48,104 @@ func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
 
 // Column widths are indexed by column key. The display order is a separate preference.
 type sftpColumnMetrics [sftpColumnCount]float32
+
+// Keep only numbers for off-screen rows. A zero width means the cell has
+// not been measured in the current font or date layout.
+type sftpRowWidths struct {
+	size, modified, permissions float32
+}
+
+// Filtering changes the maxima, but the matching rows keep their measurements.
+type sftpColumnFit struct {
+	fontSize   float32
+	generation uint32
+	dateLayout string
+	columns    sftpColumnPreferences
+	widths     sftpColumnMetrics
+	valid      bool
+}
+
+func sftpDateText(text, layout string) string {
+	if layout != "" && layout != sftpModifiedLayout && len(text) >= 5+len(layout) {
+		return text[5 : 5+len(layout)]
+	}
+	return text
+}
+
+// Keep the minutes visible when a divider takes space away from the year.
+// Capture this once per paint so a later filter change cannot blank the date.
+func (fit sftpColumnFit) displayDateLayout(width float32) string {
+	if fit.dateLayout == sftpModifiedLayout && width < fit.widths[sftpColumnModified]-sftpColumnNameGap {
+		return sftpModifiedLayout[5:]
+	}
+	return fit.dateLayout
+}
+
+func (folder *sftpFolder) fitColumns(canvas *gfx.Canvas, prefs sftpColumnPreferences, dateLayout string) sftpColumnMetrics {
+	fit := &folder.columnFit
+	size, generation := metrics.FontSizeS, canvas.FontGeneration()
+	if fit.fontSize != size || fit.generation != generation {
+		for i := range folder.allRows {
+			folder.allRows[i].widths = sftpRowWidths{}
+		}
+	} else if fit.dateLayout != dateLayout {
+		for i := range folder.allRows {
+			folder.allRows[i].widths.modified = 0
+		}
+	} else if fit.valid && fit.columns == prefs {
+		return fit.widths
+	}
+	*fit = sftpColumnFit{fontSize: size, generation: generation, dateLayout: dateLayout, columns: prefs, valid: true}
+	widths := &fit.widths
+	showSize := prefs.enabled(sftpColumnSize)
+	showModified := prefs.enabled(sftpColumnModified)
+	showPermissions := prefs.enabled(sftpColumnPermissions)
+	if !showSize && !showModified && !showPermissions {
+		return *widths
+	}
+	if showPermissions {
+		widths[sftpColumnPermissions] = canvas.TextWidth("0000", size)
+	}
+	for _, row := range folder.rows {
+		w := &row.widths
+		if showSize {
+			if w.size == 0 {
+				w.size = canvas.TextWidth(row.sizeText(), size)
+			}
+			widths[sftpColumnSize] = max(widths[sftpColumnSize], w.size)
+		}
+		if showModified {
+			if w.modified == 0 {
+				var text string
+				if row.columns == nil {
+					text = row.entry.ModTime.Local().Format(dateLayout)
+				} else {
+					text = sftpDateText(row.columnText(sftpColumnModified), dateLayout)
+				}
+				w.modified = canvas.TextWidth(text, size)
+			}
+			widths[sftpColumnModified] = max(widths[sftpColumnModified], w.modified)
+		}
+		if showPermissions {
+			if w.permissions == 0 {
+				var text string
+				if row.columns == nil {
+					text = sftpPermissionText(row.entry.Mode)
+				} else {
+					text = row.columnText(sftpColumnPermissions)
+				}
+				w.permissions = canvas.TextWidth(text, size)
+			}
+			widths[sftpColumnPermissions] = max(widths[sftpColumnPermissions], w.permissions)
+		}
+	}
+	for _, key := range [...]sftpColumnKey{sftpColumnSize, sftpColumnModified, sftpColumnPermissions} {
+		if prefs.enabled(key) {
+			widths[key] += sftpColumnNameGap
+		}
+	}
+	return *widths
+}
 
 func (prefs sftpColumnPreferences) visibleKeys() (keys [sftpColumnCount]sftpColumnKey, count int) {
 	for _, entry := range prefs.entries {
@@ -92,11 +183,6 @@ func (state *State) sftpPanelColumnPreferences(area, gap float32, local bool) (p
 	if prefs == state.sftpColumns {
 		return prefs, false
 	}
-	size, modified := state.sftpColumnWidths(area)
-	widths := sftpColumnMetrics{
-		0, size, modified,
-		sftpColumnOwnerWidth, sftpColumnGroupWidth, sftpColumnPermissionsWidth,
-	}
 	keys, count := prefs.visibleKeys()
 	need := float32(0)
 	for index, key := range keys[:count] {
@@ -110,7 +196,7 @@ func (state *State) sftpPanelColumnPreferences(area, gap float32, local bool) (p
 		// Auto-filled columns decide compact from their intrinsic minimums only.
 		// Chosen or dragged widths belong to another layout and must not flip
 		// this pane between regular and compact while its own resize is in flight.
-		need += min(widths[key], sftpColumnMinimums[key])
+		need += sftpColumnMinimums[key]
 	}
 	if area >= need {
 		return prefs, false
@@ -118,14 +204,11 @@ func (state *State) sftpPanelColumnPreferences(area, gap float32, local bool) (p
 	return prefs, true
 }
 
-func (state *State) sftpPanelColumnMetrics(prefs sftpColumnPreferences, area, gap float32, compact bool) sftpColumnMetrics {
+func (state *State) sftpPanelColumnMetrics(prefs sftpColumnPreferences, area, gap float32, compact bool, widths sftpColumnMetrics) sftpColumnMetrics {
 	if !compact {
-		return state.sftpColumnMetricsFor(prefs, area, gap)
+		return state.sftpColumnMetricsFor(prefs, area, gap, widths)
 	}
-	widths := sftpColumnMetrics{
-		0, sftpCompactColumnSize, sftpCompactColumnModified,
-		sftpCompactColumnDetail, sftpCompactColumnDetail, sftpCompactColumnPermissions,
-	}
+	widths[sftpColumnOwner], widths[sftpColumnGroup] = sftpCompactColumnDetail, sftpCompactColumnDetail
 	keys, count := prefs.visibleKeys()
 	space := max(0, area-float32(count-1)*gap)
 	name := space
@@ -153,35 +236,39 @@ func (state *State) sftpPanelColumnMetrics(prefs sftpColumnPreferences, area, ga
 // columns do not fit in a narrow pane, keep readable widths and let the list
 // scroll sideways instead of crushing the columns into ellipses.
 func (state *State) sftpColumnMetrics(area, gap float32) sftpColumnMetrics {
-	return state.sftpColumnMetricsFor(state.sftpColumns, area, gap)
+	return state.sftpColumnMetricsFor(state.sftpColumns, area, gap, sftpColumnMinimums)
 }
 
-func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap float32) sftpColumnMetrics {
-	size, modified := state.sftpColumnWidths(area)
-	widths := sftpColumnMetrics{0, size, modified, sftpColumnOwnerWidth, sftpColumnGroupWidth, sftpColumnPermissionsWidth}
+func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap float32, widths sftpColumnMetrics) sftpColumnMetrics {
+	widths[sftpColumnOwner], widths[sftpColumnGroup] = sftpColumnOwnerWidth, sftpColumnGroupWidth
 	keys, count := prefs.visibleKeys()
 	space := max(0, area-float32(count-1)*gap)
 	name := space
 	minimums := sftpColumnMinimums
+	// Keep the user's widths for layouts that still offer resize handles.
+	manual := state.sftpColumnWidthsChosen && prefs.resizeAvailable()
 	for _, key := range keys[1:count] {
-		if state.sftpColumnWidthsChosen && state.sftpColumnDraggedWidths[key] > 0 {
+		if manual && state.sftpColumnDraggedWidths[key] > 0 {
 			widths[key] = state.sftpColumnDraggedWidths[key]
 		} else {
-			// Keep the full header when contracting columns to fit the pane.
+			// Only Owner and Group can give up space without clipping fitted data.
+			if key != sftpColumnOwner && key != sftpColumnGroup {
+				minimums[key] = widths[key]
+			}
 			minimums[key] = max(minimums[key], state.sftpHeaderTexts[key].width)
 			widths[key] = max(widths[key], minimums[key])
 		}
 		name -= widths[key]
 	}
 	minName := sftpColumnMinName
-	if state.sftpColumnWidthsChosen && state.sftpColumnNameMinWidth > minName {
+	if manual && state.sftpColumnNameMinWidth > minName {
 		minName = state.sftpColumnNameMinWidth
 	}
 	if name < minName {
 		// Only contract unchosen optional columns toward their minimums when
 		// that is enough to avoid horizontal scrolling altogether. Once the
 		// columns overflow anyway, preserve their readable widths.
-		if !state.sftpColumnWidthsChosen {
+		if !manual {
 			slack := float32(0)
 			for _, key := range keys[1:count] {
 				slack += max(widths[key]-minimums[key], 0)
@@ -199,10 +286,6 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 		}
 	}
 	widths[sftpColumnName] = max(0, name)
-	if !state.sftpColumnWidthsChosen {
-		state.sftpColumnDraggedWidths = widths
-		state.sftpColumnNameMinWidth = 0
-	}
 	return widths
 }
 
@@ -237,7 +320,13 @@ func (state *State) applySFTPColumnFitFor(prefs sftpColumnPreferences, widths sf
 	// In a narrow pane the columns may already be below their preferred minimum.
 	low := min(widths[left], sftpColumnMinimums[left])
 	high := total - min(widths[right], sftpColumnMinimums[right])
-	widths[left] = min(max(fit, low), high)
+	// A blocked drag or an already fitted divider must leave both columns
+	// automatic so they can grow again when the filter changes.
+	target := min(max(fit, low), high)
+	if target == widths[left] {
+		return widths
+	}
+	widths[left] = target
 	widths[right] = total - widths[left]
 	state.sftpColumnDraggedWidths[left], state.sftpColumnDraggedWidths[right] = widths[left], widths[right]
 	state.sftpColumnWidthsChosen = true
@@ -265,6 +354,9 @@ func (state *State) applySFTPColumnResizeFor(prefs sftpColumnPreferences, widths
 			right := keys[divider+1]
 			low := min(widths[sftpColumnName], sftpColumnMinName)
 			target := max(fit, low)
+			if target == widths[sftpColumnName] {
+				return widths
+			}
 			if target >= naturalName {
 				widths[sftpColumnName] = target
 				state.sftpColumnDraggedWidths[sftpColumnName] = target
@@ -290,7 +382,7 @@ func (state *State) applySFTPColumnResizeFor(prefs sftpColumnPreferences, widths
 
 func (state *State) resizeSFTPColumns(divider int, x float32, area gfx.Rect, gap float32) bool {
 	prefs := state.sftpColumns
-	return state.resizeSFTPColumnsWithMetrics(prefs, divider, x, area, gap, state.sftpColumnMetricsFor(prefs, area.Width, gap))
+	return state.resizeSFTPColumnsWithMetrics(prefs, divider, x, area, gap, state.sftpColumnMetrics(area.Width, gap))
 }
 
 func (state *State) resizeSFTPColumnsWithMetrics(prefs sftpColumnPreferences, divider int, x float32, area gfx.Rect, gap float32, widths sftpColumnMetrics) bool {
@@ -312,6 +404,11 @@ func (state *State) sftpColumnFitWidthFor(prefs sftpColumnPreferences, folder *s
 		return 0
 	}
 	key := keys[divider]
+	// Both lists measure these columns before applying a pending double-click.
+	switch key {
+	case sftpColumnSize, sftpColumnModified, sftpColumnPermissions:
+		return max(folder.columnFit.widths[key], state.sftpHeaderTexts[key].width)
+	}
 	longest := float32(0)
 	rows := folder.shownRows()
 	for index := range min(len(rows), 1000) {
@@ -335,15 +432,31 @@ func (state *State) sftpColumnFitWidthFor(prefs sftpColumnPreferences, folder *s
 // pendingSFTPColumnMetrics applies a double-click's fit if one is waiting, then
 // returns the widths this paint uses.
 func (state *State) pendingSFTPColumnMetrics(view *sftpView, folder *sftpFolder, canvas *gfx.Canvas, area, gap float32) sftpColumnMetrics {
+	// Recursive search shows only names and paths, without a column header.
+	if folder.searching() {
+		if view != nil {
+			view.columnFitPending = false
+		}
+		return sftpColumnMetrics{}
+	}
 	prefs := state.sftpPanelColumns()
-	metrics := state.sftpPanelColumnMetrics(prefs, area, gap, state.chrome.sftpPanel.compactColumns)
+	compact := state.chrome.sftpPanel.compactColumns
+	dateLayout := sftpModifiedLayout
+	if compact || area < 360 {
+		dateLayout = sftpModifiedLayout[5:]
+	}
+	state.measureSFTPColumnText(canvas, prefs)
+	widths := folder.fitColumns(canvas, prefs, dateLayout)
+	metrics := state.sftpPanelColumnMetrics(prefs, area, gap, compact, widths)
 	if view == nil || !view.columnFitPending {
 		return metrics
 	}
-	fit := state.sftpColumnFitWidthFor(prefs, folder, canvas, view.columnFitDivider)
-	metrics = state.applySFTPColumnResizeFor(prefs, metrics, view.columnFitDivider, fit, area, gap)
 	view.columnFitPending = false
-	return metrics
+	if compact || !prefs.resizeAvailable() {
+		return metrics
+	}
+	fit := state.sftpColumnFitWidthFor(prefs, folder, canvas, view.columnFitDivider)
+	return state.applySFTPColumnResizeFor(prefs, metrics, view.columnFitDivider, fit, area, gap)
 }
 
 // paintSFTPColumnResize places a drag handle between adjacent visible header cells.
@@ -398,8 +511,7 @@ func (state *State) sftpColumnPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	if view.columnDragging {
 		switch event.Kind {
 		case gfx.PointerMove:
-			widths := state.sftpPanelColumnMetrics(prefs, panel.columnArea.Width, 0, panel.compactColumns)
-			state.resizeSFTPColumnsWithMetrics(prefs, view.columnDrag, event.X, panel.columnArea, 0, widths)
+			state.resizeSFTPColumnsWithMetrics(prefs, view.columnDrag, event.X, panel.columnArea, 0, panel.columnWidths)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		case gfx.PointerUp, gfx.PointerExit:
 			view.columnDragging = false

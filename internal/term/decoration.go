@@ -131,7 +131,7 @@ func (t *Terminal) DecorateLogical(logical uint64, expected string, from, to int
 		}
 	}
 	if histGrew {
-		t.trimHistory()
+		t.historyRing.trimHistory(t)
 	}
 	if changed {
 		t.version++

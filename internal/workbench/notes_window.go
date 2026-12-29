@@ -26,20 +26,8 @@ func (s *State) openNoteWindow(id string) {
 	}
 	m := &s.fileWindows
 	key := "note:" + id
-	if d := m.documents[key]; d != nil {
-		if d.inMainTab {
-			s.activateDocumentTab(d.tabID)
-			return
-		}
-		m.activate(key)
+	if !s.beginDocumentOpen(key, nil) {
 		return
-	}
-	if len(m.documents) >= 8 {
-		s.fileOpenNotice(nil, s.messages.FileWindow.CannotOpen, s.messages.FileWindow.TooMany, components.ToastWarning)
-		return
-	}
-	if m.documents == nil {
-		m.documents = make(map[string]*fileDocument)
 	}
 	d := &fileDocument{owner: s, cacheKey: key, ready: true, local: true, note: &noteWindow{id: id}}
 	d.syncNoteWindow()

@@ -670,9 +670,10 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	if !host.applyTransport(entry.savedTransport) {
 		return Host{}, false
 	}
-	// An imported host shares no folder: a file from elsewhere must not hand
+	// An imported host shares no folder or drive: a file from elsewhere must not hand
 	// a directory of this computer to its server. The user sets it here.
 	host.SharedFolder = ""
+	host.SharedDrives = 0
 	// Nor may it name one of this computer's snippets to be sent to its server.
 	host.LoginSnippet = ""
 	// A proxy command from an imported catalog would run locally on this
