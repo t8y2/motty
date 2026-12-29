@@ -1,6 +1,11 @@
 package workbench
 
-import "github.com/vivaui/viva/app"
+import (
+	"context"
+
+	"github.com/vivaui/viva/app"
+	"motty/internal/ai/gate"
+)
 
 // mcpQuietApprovalSetting makes a question from an external agent a system
 // notification while Motty is in the background, not a window over the user's
@@ -13,10 +18,15 @@ func (state *State) inBackground() bool {
 	return state.windowInactive || state.WindowMinimized() || state.windowVisible != nil && !state.windowVisible()
 }
 
+// approve asks the user in this window, for an external agent.
+func (window *hubWindow) approve(ctx context.Context, request gate.Request) (bool, string, error) {
+	return window.state.aiRequestApproval(ctx, request, nil, window.raiseForApproval)
+}
+
 // raiseForApproval brings the window that will ask the user forward, or tells
-// the user that a question waits there. It runs on the window's thread, before
-// the question is added.
-func (window *hubWindow) raiseForApproval() {
+// the user that a question waits there. It runs on the window's thread, just
+// before the question is added.
+func (window *hubWindow) raiseForApproval(approval *aiApproval) {
 	if window.show == nil {
 		return
 	}
@@ -24,7 +34,8 @@ func (window *hubWindow) raiseForApproval() {
 	// A window whose assistant was never opened has not read its settings.
 	_, _ = state.aiStore()
 	if state.ai.settings.mcpQuietApproval && state.inBackground() {
-		if state.externalApprovalWaiting() {
+		approval.notified = true
+		if state.notifiedApprovalWaiting() {
 			return // already told, and the questions wait together
 		}
 		// The text names no command: it can show on a locked screen.
@@ -36,15 +47,16 @@ func (window *hubWindow) raiseForApproval() {
 			return
 		}
 		// Without a notification service the question would go unseen.
+		approval.notified = false
 	}
 	window.show()
 }
 
-func (state *State) externalApprovalWaiting() bool {
+func (state *State) notifiedApprovalWaiting() bool {
 	waiting := false
 	state.ai.eachConversation(func(c *aiConversation) {
 		for _, approval := range c.approvals {
-			waiting = waiting || approval.external
+			waiting = waiting || approval.notified
 		}
 	})
 	return waiting

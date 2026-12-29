@@ -83,20 +83,42 @@ func TestQuietApprovalNotifiesInsteadOfRaisingABackgroundWindow(t *testing.T) {
 	expect("after the questions were answered", 0, 2)
 
 	state.windowInactive = false
-	ask()()
+	inFront := ask()
 	expect("in front", 1, 2)
+	state.windowInactive = true
+	ask()()
+	expect("in the background while one asked in front still waits", 1, 3)
+	inFront()
+
+	// Two agents asking at the same time: both questions are added before the
+	// window handles either.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			_, _, _ = hub.approve(ctx, gate.Request{Tool: "terminal_exec", Summary: "secret command"})
+			done <- struct{}{}
+		}()
+	}
+	waitFor(t, state, func() bool { return len(state.ai.approvals) == 2 })
+	cancel()
+	<-done
+	<-done
+	waitFor(t, state, func() bool { return len(state.ai.approvals) == 0 })
+	expect("two at the same time", 1, 4)
+	state.windowInactive = false
 
 	visible = false
 	ask()()
-	expect("hidden in the tray", 1, 3)
+	expect("hidden in the tray", 1, 5)
 
 	notifyErr = errors.New("no notification service")
 	ask()()
-	expect("when the notification fails", 2, 4)
+	expect("when the notification fails", 2, 6)
 
 	notifyErr = nil
 	set("off")
 	state.reloadAISettings()
 	ask()()
-	expect("switched off", 3, 4)
+	expect("switched off", 3, 6)
 }

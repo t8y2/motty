@@ -869,8 +869,7 @@ func (hub *AIHub) approve(ctx context.Context, request gate.Request) (bool, stri
 	if err != nil {
 		return false, "", err
 	}
-	window.state.aiPost(func(*State) { window.raiseForApproval() })
-	return window.state.aiApprover(ctx, request)
+	return window.approve(ctx, request)
 }
 
 // handle names a session across windows: "w2:5" is session 5 of window 2.

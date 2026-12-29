@@ -139,10 +139,7 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 		}
 	}
 	// Keep any approval in the same window whose authorized host we resolved.
-	access.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
-		state.aiPost(func(*State) { window.raiseForApproval() })
-		return state.aiApprover(ctx, request)
-	}
+	access.Approver = window.approve
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: kind, SessionLabel: host.Label,
 		Summary:    fmt.Sprintf(format, summary, host.Label, host.Address, host.Port),
