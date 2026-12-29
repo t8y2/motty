@@ -1,4 +1,4 @@
-﻿package workbench
+package workbench
 
 import (
 	"errors"
@@ -218,7 +218,7 @@ type savedState struct {
 	AnimationsOff                bool                 `json:"animations_off,omitempty"`
 	TerminalPadding              string               `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int                  `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
-	TerminalKeepMargins         bool                 `json:"terminal_keep_margins,omitempty"`
+	TerminalKeepMargins          bool                 `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string               `json:"terminal_gutter,omitempty"`
 	TerminalGutterMillis         bool                 `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff          bool                 `json:"terminal_word_wrap_off,omitempty"`
@@ -1930,7 +1930,8 @@ func (state *State) restoreShared(saved savedState) {
 		state.terminalSchemes[appearanceDark] = state.normalizeSchemeID(saved.TerminalSchemeDark)
 		state.terminalSchemes[appearanceLight] = state.normalizeSchemeID(saved.TerminalSchemeLight)
 	}
-	// 鏃х増鑷畾涔夊瑙傛病鏈夌粓绔厤鑹插揩鐓э紝寰呯粓绔富棰樻仮澶嶅悗琛ラ綈锛屼繚鐣欐墜鍔ㄨ鐩栥€?	if state.appearanceMode == appearanceCustom && len(state.applicationTheme.BaseColors) == 0 {
+	// 旧版自定义外观没有终端配色快照，待终端主题恢复后补齐，保留手动覆盖。
+	if state.appearanceMode == appearanceCustom && len(state.applicationTheme.BaseColors) == 0 {
 		state.seedApplicationThemeFromTerminal()
 	}
 	if state.appearanceMode == appearanceCustom {
@@ -1954,7 +1955,8 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalScrollbarSize = scrollbarSizeFromString(saved.TerminalScrollbarSize)
 	state.appearanceFollowTerminal = saved.AppearanceFollowTerminal
 	state.setAnimationsOff(saved.AnimationsOff)
-	// 杩佺Щ鏃╂湡 PR 鐨勮澶囨湰鍦拌窡闅忔ā寮忥紝缁熶竴鍐欏洖鍙悓姝ョ殑缁堢閰嶈壊璁剧疆銆?	if saved.Theme == "terminal" {
+	// 迁移早期 PR 的设备本地跟随模式，统一写回可同步的终端配色设置。
+	if saved.Theme == "terminal" {
 		state.appearanceFollowTerminal = true
 		look := appearanceDark
 		if state.applicationTheme.FollowBase == "light" {

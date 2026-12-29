@@ -218,7 +218,9 @@ func (state *State) submitSend() {
 		if accepted {
 			sent++
 		}
-		if state.modal == modalCommandSafety { return }
+		if state.modal == modalCommandSafety {
+			return
+		}
 	})
 	if targets == 0 {
 		if sender.target == sendChosen && len(sender.chosen) == 0 {
@@ -236,26 +238,6 @@ func (state *State) submitSend() {
 	if accepted {
 		sent++
 	}
-<<<<<<< HEAD
-	if state.modal == modalCommandSafety { return }
-=======
-	state.sendReviewedTargets(batch, func(session *Session) []byte {
-		input := term.EncodePaste(command, session.term.screen.Modes().BracketedPaste && strings.Contains(command, "\n"))
-		if run {
-			input = append(input, '\r')
-		}
-		return input
-	}, 0, func(sent int) {
-		if sent == 0 {
-			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
-			return
-		}
-		sender.input = text.Editor{}
-		state.closeCommandPalette()
-		state.returnKeyboardToTerminal()
-		state.status = fmt.Sprintf(m.StatusSendSentFmt, sent)
->>>>>>> a56aeef2 (fix(terminal): make command safety opt-in and address review)
-	})
 	if targets == 0 {
 		if sender.target == sendChosen && len(sender.chosen) == 0 {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSendChooseNone)
