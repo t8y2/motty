@@ -54,7 +54,7 @@ func (view *sftpView) setSudo(password string, elevated bool) {
 }
 
 func sudoSFTPAvailable(session *Session, view *sftpView) bool {
-	return session.hasServer() && !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
+	return session.hasServer() && !view.localOnly && !view.container && !session.interactiveOnly && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
 }
 
 func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {

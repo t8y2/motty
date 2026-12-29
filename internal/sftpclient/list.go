@@ -236,6 +236,9 @@ type questions struct {
 	ask func()
 }
 
+// Retain the subsystem's account lookup policy through the listing wrapper.
+func (client questions) NumericOwnersOnly() bool { return numericOwnersOnly(client.Remote) }
+
 func (client questions) ReadDir(directory string) ([]os.FileInfo, error) {
 	if lister, ok := client.Remote.(interface {
 		ReadDirContext(context.Context, string) ([]os.FileInfo, error)

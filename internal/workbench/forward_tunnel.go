@@ -73,6 +73,7 @@ func (state *State) newForwardTunnel(host Host) *forwardTunnel {
 func (state *State) dialForwardTunnel(tunnel *forwardTunnel) {
 	session := &tunnel.session
 	if session.conn != nil {
+		state.closeBitwardenSession(session.ID)
 		session.conn.Cancel()
 	}
 	session.version, session.phase = 0, sshconn.PhaseConnecting
@@ -159,7 +160,7 @@ func (state *State) adoptForwardTunnelStatus(tunnel *forwardTunnel, status sshco
 	}
 	session.err = status.Err
 	if state.modalSession == session.ID &&
-		(state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword) &&
+		(state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword || (state.modal == modalForm && state.bitwarden.unlockFormOpen)) &&
 		!isPromptPhase(session.phase) {
 		state.closeModal()
 	}
@@ -238,6 +239,7 @@ func (state *State) failForwardTunnel(tunnel *forwardTunnel, err error) {
 		}
 		tunnel.retryStop = state.scheduleWake(delay)
 		if tunnel.session.conn != nil {
+			state.closeBitwardenSession(tunnel.session.ID)
 			tunnel.session.conn.Cancel()
 			tunnel.session.conn = nil
 		}
@@ -297,6 +299,7 @@ func (state *State) closeForwardTunnel(tunnel *forwardTunnel) {
 	}
 	tunnel.retryPending = false
 	tunnel.retryDue = 0
+	state.closeBitwardenSession(tunnel.session.ID)
 	if tunnel.session.conn != nil {
 		tunnel.session.conn.Cancel()
 		tunnel.session.conn = nil

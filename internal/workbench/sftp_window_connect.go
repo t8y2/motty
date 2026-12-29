@@ -19,7 +19,7 @@ func (state *State) openHostSFTPWindow(host Host) {
 	w := state.ensureSFTPWorkspaceOnEntry(false)
 	state.clearBroadcast()
 	if host.ID != 0 {
-		if existing, side := w.findOpenTabForHost(host.ID, host.linkOrigin); existing != nil {
+		if existing, side := w.findOpenTabForHost(host); existing != nil {
 			w.selectPaneTab(side, existing.id)
 			if existing.pendingConnect {
 				w.connectPendingTab(existing, false)

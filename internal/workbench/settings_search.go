@@ -468,7 +468,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// entry finds.
 	row(settingsAppearance, m.SettingsAppearance, "")
 	row(settingsAppearance, m.SettingsAppearanceFollowTerminal, "")
-	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
+	rowSearch(settingsAppearance, m.SettingsAnimations, "", m.SettingsAnimationsOff+" motion animation reduce transition")
 	if state.appearanceMode == appearanceCustom {
 		themes := m.Themes
 		group(settingsAppearance, themes.InterfaceColors, themes.InterfaceColors, "")
@@ -487,10 +487,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
 	rowSearch(settingsAppearance, m.SettingsLogoSize, m.SettingsLogoSizeDescription, "logo wordmark size small standard large compact")
 	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
-	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
+	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
 	}
@@ -1261,7 +1261,7 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	foreground, background := pal.muted, gfx.Color{}
 	switch {
 	case selected:
-		foreground, background = pal.text, pal.surfaceHot
+		foreground, background = pal.accent, pal.surfaceHot
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}

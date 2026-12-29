@@ -279,6 +279,7 @@ type connection struct {
 	// JumpServer jms:// terminal link) to its interactive shell without sending
 	// background exec channels.
 	interactiveOnly bool
+	interactiveSFTP bool
 	// idleKeepAlive is an interval a launch option asked the session's shell
 	// probe to use in place of the host's saved setting. Zero keeps the host's.
 	// It is never written back to a host.

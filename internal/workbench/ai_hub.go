@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -850,14 +851,15 @@ func (hub *AIHub) gate() gate.Gate {
 	mode := hub.mode
 	hub.mu.Unlock()
 	return gate.Gate{
-		Backend:              hubBackend{hub},
-		Outputs:              &hub.outputs,
-		Consent:              &hub.consent,
-		Policy:               risk.Policy{Enabled: true, AutoUpTo: risk.Low},
-		Mode:                 mode,
-		Approver:             hub.approve,
-		NotesEnabled:         true,
-		NotesWriteFullAccess: true,
+		Backend:                 hubBackend{hub},
+		Outputs:                 &hub.outputs,
+		Consent:                 &hub.consent,
+		Policy:                  risk.Policy{Enabled: true, AutoUpTo: risk.Low},
+		Mode:                    mode,
+		Approver:                hub.approve,
+		NotesEnabled:            true,
+		NotesWriteFullAccess:    true,
+		SessionReconnectEnabled: true,
 	}
 }
 
@@ -1087,8 +1089,39 @@ func (b hubBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 	return backend.ReadTerminal(ctx, args)
 }
 
+func (b hubBackend) wrapEndedShellErr(ctx context.Context, handle string, err error) error {
+	if !errors.Is(err, errNoShell) {
+		return err
+	}
+	window, local, resolveErr := b.hub.resolve(ctx, handle)
+	if resolveErr != nil {
+		return err
+	}
+	state := window.state
+	advice, callErr := aiCall(state, ctx, func() (string, error) {
+		session, sessionErr := state.aiSession(local)
+		if sessionErr != nil || !state.canReconnect(session) ||
+			session.containerCommand != "" || !session.host.isSSH() || session.host.mosh() || session.host.et() {
+			return "", nil
+		}
+		id := session.savedCatalogID()
+		if _, authErr := state.desktopMCPHost(id); authErr == nil {
+			return "The session has ended; call session_reconnect with this session_id (or terminal_open with an authorized host_id from list_hosts) before running another command", nil
+		}
+		if state.savedPlainSSHHost(id) {
+			return "The session has ended; enable \"Allow MCP agents to connect to this host\" in the host's settings in Motty to allow session_reconnect, or ask the user to reconnect", nil
+		}
+		return "The session has ended; ask the user to reconnect in Motty", nil
+	})
+	if callErr != nil || advice == "" {
+		return err
+	}
+	return fmt.Errorf("%w. %s", err, advice)
+}
+
 func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate.ExecResult, error) {
-	backend, local, err := b.target(ctx, args.Session)
+	handle := args.Session
+	backend, local, err := b.target(ctx, handle)
 	if err != nil {
 		return gate.ExecResult{}, err
 	}
@@ -1096,6 +1129,8 @@ func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	result, err := backend.Exec(ctx, args)
 	if err == errPromptNotReady || err == errExecBusy {
 		err = fmt.Errorf("%w. Do not reconnect or retry while busy. Wait for a clean prompt and check terminal_ready in list_sessions. If the command is independent of this shell, choose an idle session on the same host or use terminal_open with an authorized host_id from list_hosts", err)
+	} else if errors.Is(err, errNoShell) {
+		err = b.wrapEndedShellErr(ctx, handle, err)
 	}
 	return result, err
 }
@@ -1109,14 +1144,15 @@ func (b hubBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int,
 }
 
 func (b hubBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
-	window, local, err := b.hub.resolve(ctx, args.Session)
+	handle := args.Session
+	window, local, err := b.hub.resolve(ctx, handle)
 	if err != nil {
 		return gate.JobStatus{}, err
 	}
 	args.Session = local
 	status, err := window.state.ai.backend.JobStart(ctx, args)
 	if err != nil {
-		return gate.JobStatus{}, err
+		return gate.JobStatus{}, b.wrapEndedShellErr(ctx, handle, err)
 	}
 	return hubJob(window.id, status), nil
 }

@@ -191,8 +191,9 @@ type hostFormBody struct {
 	proxyRow, jumpRow       ui.Box
 	proxyAction, jumpAction ui.Box
 	// endpointSlots are the rows the endpoint block declared for its fields.
-	endpointSlots hostEndpointSlots
-	otp           hostOTPRowsBody
+	endpointSlots              hostEndpointSlots
+	otp                        hostOTPRowsBody
+	detailsHeader, detailsIcon ui.Box
 	// advancedHeader and advancedHeaderIcon are the row that opens the Advanced
 	// section and the chevron it paints, both declared by the page.
 	advancedHeader, advancedHeaderIcon, advancedRows ui.Box

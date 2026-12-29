@@ -114,7 +114,7 @@ func (s *State) aiSwitchConversation(next *aiConversation) {
 	old := ai.selected
 	if old == next {
 		ai.conversations = nil
-		ai.panel.history = false
+		ai.panel.leaveHistory()
 		return
 	}
 	ai.background = slices.DeleteFunc(ai.background, func(c *aiConversation) bool { return c == next })
@@ -165,13 +165,16 @@ func (ai *aiState) releaseSaved(c *aiConversation) {
 	ai.background = slices.DeleteFunc(ai.background, func(other *aiConversation) bool { return other == c })
 }
 
-func (ai *aiState) historyEntries(saved []store.Conversation) []aiHistoryEntry {
+func (ai *aiState) historyEntries(saved []store.Conversation, query string) []aiHistoryEntry {
 	entries := make([]aiHistoryEntry, 0, len(saved)+len(ai.background)+1)
 	ai.eachConversation(func(c *aiConversation) {
 		if c == ai.selected && !c.busy() && c.conv != 0 {
 			return
 		}
 		if c.convTitle == "" && !c.busy() {
+			return
+		}
+		if query != "" && !c.matchesHistory(query) && !slices.ContainsFunc(saved, func(row store.Conversation) bool { return row.ID == c.conv }) {
 			return
 		}
 		entries = append(entries, aiHistoryEntry{

@@ -1921,7 +1921,7 @@ func (worker *Worker) DropIdleClient() bool {
 		}
 	}
 	sub := worker.client
-	ended := sub != nil && worker.endLocked(sub)
+	ended := sub != nil && worker.retireLocked(sub)
 	worker.mu.Unlock()
 	if ended {
 		closeDetached(sub.remote)
@@ -2499,6 +2499,9 @@ func (worker *Worker) Accounts() IDNames {
 // numeric ids keep working. A listing that was given up halfway through leaves
 // the reading to the next one.
 func (worker *Worker) idNames(ctx context.Context, client Remote) IDNames {
+	if numericOwnersOnly(client) {
+		return IDNames{}
+	}
 	worker.mu.Lock()
 	tried, ids := worker.idsTried, worker.ids
 	worker.mu.Unlock()
@@ -4963,11 +4966,28 @@ func (worker *Worker) download(held *hold, next request, generation uint64) (fil
 		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, next.downloadTarget, generation)
 		return boolInt(fallbackErr == nil), written, 0, fallbackErr
 	}
+	// Ordinary file downloads get one replacement subsystem if the shared
+	// channel ends before the first read as well as during it. Directory and
+	// archive downloads must not start over when a scan or open is lost.
+	var recovery *downloadRecovery
+	if !next.recursive && next.archiveCommand == nil {
+		recovery = &downloadRecovery{held: held}
+	}
 	plan, totalBytes, err := worker.scanRemote(advanced, next.remote, next.recursive, generation, next.id, true)
+	if err != nil && recovery != nil {
+		var fresh remote
+		if fresh, err = recovery.replace(advanced, err, generation, next.id); err == nil {
+			advanced = fresh
+			plan, totalBytes, err = worker.scanRemote(advanced, next.remote, next.recursive, generation, next.id, true)
+		}
+	}
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	rootIsDirectory := plan[0].directory
+	if !rootIsDirectory && recovery == nil {
+		recovery = &downloadRecovery{held: held}
+	}
 	var paths []string
 	totalFiles := 1
 	if rootIsDirectory {
@@ -5056,10 +5076,6 @@ func (worker *Worker) download(held *hold, next request, generation uint64) (fil
 		var extracted string
 		if staged != nil {
 			extracted = staged[index]
-		}
-		var recovery *downloadRecovery
-		if !rootIsDirectory {
-			recovery = &downloadRecovery{held: held}
 		}
 		written, continued, err := worker.downloadFile(advanced, item, localPath, extracted, next.policy, next.downloadTarget, generation, next.id, files, bytes, recovery)
 		err = worker.retryOverlapped(generation, next.id, err, func() {
@@ -5319,6 +5335,49 @@ type downloadRecovery struct {
 	used bool
 }
 
+// replace consumes the single recovery allowance when err lost the subsystem
+// and the underlying SSH transport is still alive. It is used by the initial
+// scan and open and by the read loop, so all three share one allowance.
+func (recovery *downloadRecovery) replace(client transferRemote, err error, generation, transferID uint64) (remote, error) {
+	if recovery == nil || recovery.used || !isSubsystemLost(err) {
+		return remote{}, err
+	}
+	plain, ok := client.(remote)
+	if !ok || !plain.transportAlive() {
+		return remote{}, err
+	}
+	if !recovery.held.worker.holdWhilePaused(generation, transferID) {
+		return remote{}, ErrCanceled
+	}
+	recovery.used = true
+	fresh, openErr := recovery.held.renew(err)
+	if openErr != nil {
+		return remote{}, errors.Join(err, openErr)
+	}
+	reopened, ok := fresh.(remote)
+	if !ok {
+		return remote{}, err
+	}
+	return reopened, nil
+}
+
+// verifyPlanFile confirms that the subsystem still describes the regular file
+// the plan recorded. A replacement may only continue the same file.
+func verifyPlanFile(client remote, item remotePlanItem) error {
+	stat := client.Lstat
+	if item.followedLink {
+		stat = client.Stat // the plan describes the link's target
+	}
+	info, err := stat(item.remote)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != item.size || !info.ModTime().Equal(item.modTime) {
+		return ErrResumeMismatch
+	}
+	return nil
+}
+
 // downloadFile recovers a lost subsystem only when recovery is given.
 func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, localPath, extracted string, policy ExistingPolicy, target *DownloadTarget, generation, transferID uint64, filesDone int, bytesBefore int64, recovery *downloadRecovery) (written, resumed int64, err error) {
 	remotePath, mode, modTime, size := item.remote, item.mode, item.modTime, item.size
@@ -5372,7 +5431,18 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 	}
 	source, releaseHandle, err := worker.openRemoteTransferFile(client, remotePath, os.O_RDONLY, nil, generation, transferID, nil)
 	if err != nil {
-		return 0, 0, err
+		if recovery != nil {
+			var fresh remote
+			if fresh, err = recovery.replace(client, err, generation, transferID); err == nil {
+				client = fresh
+				if err = verifyPlanFile(fresh, item); err == nil {
+					source, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_RDONLY, nil, generation, transferID, nil)
+				}
+			}
+		}
+		if err != nil {
+			return 0, 0, err
+		}
 	}
 	committed := false
 	defer func() {
@@ -5471,16 +5541,8 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 				return written, resumed, err
 			}
 			client = reopened
-			stat := reopened.Lstat
-			if item.followedLink {
-				stat = reopened.Stat // the plan describes the link's target
-			}
-			info, statErr := stat(remotePath)
-			if statErr != nil {
+			if statErr := verifyPlanFile(reopened, item); statErr != nil {
 				return written, resumed, statErr
-			}
-			if !info.Mode().IsRegular() || info.Size() != size || !info.ModTime().Equal(modTime) {
-				return written, resumed, ErrResumeMismatch
 			}
 			if offset == size {
 				// Only the end-of-file reply was lost. Nothing read from the

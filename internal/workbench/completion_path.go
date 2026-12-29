@@ -105,7 +105,7 @@ func (state *State) pathCompletionFor(session *Session) *pathCompletion {
 		pc.distro = session.wslDistro()
 		pc.localReady = make(chan pathLocalResult, 8)
 	} else {
-		if session.conn == nil || !session.hasServer() {
+		if session.conn == nil || !session.hasServer() || session.interactiveOnly || session.host.interactiveOnly() {
 			return nil
 		}
 		conn, transfer := session.conn, session.host.Transfer

@@ -24,9 +24,9 @@ type scriptedPeer struct {
 	//
 	// hold returns the signal to wait for before the peer answers a request, or
 	// nil to answer at once: "open N" for the client's Nth channel, "exec",
-	// "opendir PATH", "readdir", "openfile PATH" or "read OFFSET". The SFTP
-	// requests behind it on the channel wait as well, as with a server that works
-	// on one at a time.
+	// "lstat PATH", "opendir PATH", "readdir", "openfile PATH" or "read OFFSET".
+	// The SFTP requests behind it on the channel wait as well, as with a server
+	// that works on one at a time.
 	hold func(request string) <-chan struct{}
 	// atOnce lets the SFTP requests behind a held one pass it instead.
 	atOnce bool
@@ -440,6 +440,10 @@ func describeSFTP(packet []byte) string {
 		Offset uint64
 		Length uint32
 	}
+	var lstat struct {
+		ID   uint32 `sshtype:"7"`
+		Path string
+	}
 	var opendir struct {
 		ID   uint32 `sshtype:"11"`
 		Path string
@@ -449,6 +453,8 @@ func describeSFTP(packet []byte) string {
 		return "openfile " + open.Path
 	case ssh.Unmarshal(packet, &read) == nil:
 		return fmt.Sprint("read ", read.Offset)
+	case ssh.Unmarshal(packet, &lstat) == nil:
+		return "lstat " + lstat.Path
 	case ssh.Unmarshal(packet, &opendir) == nil:
 		return "opendir " + opendir.Path
 	case packet[0] == 12:

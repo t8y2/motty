@@ -360,3 +360,44 @@ func TestNativeAskCanQueryNotesButCannotEdit(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeSessionBlockedToolEmitsDeniedCardWithoutConsumingStepOrHistory(t *testing.T) {
+	b := &fakeBackend{}
+	cfg := newCfg(&fakeProvider{}, b, true)
+	cfg.MaxSteps = 1
+	cfg.RedactToolResults = true
+	cfg.Provider = &nativeTestProvider{run: func(ctx context.Context, r llm.Request, invoke func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+		emit(llm.Event{
+			Kind:     llm.EventToolBlocked,
+			ToolCall: &llm.ToolCall{Name: tools.NameListSessions, Arguments: `{"ignored":"secret"}`},
+			Text:     "Blocked by Cursor CLI before reaching Motty (rejected; server=matched, tool=list_sessions): password=secret",
+		})
+		if res := invoke(ctx, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: `{"command":"ls"}`}); res.IsError {
+			t.Fatalf("blocked CLI tool consumed step budget: %+v", res)
+		}
+		emit(text("done"))
+		emit(done(1, 2))
+		return nil
+	}}
+	var events []Event
+	msgs, err := Run(t.Context(), cfg, nil, "check", func(e Event) { events = append(events, e) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.execs) != 1 || len(msgs) != 4 {
+		t.Fatalf("blocked event polluted history or exec count: execs=%v msgs=%+v", b.execs, msgs)
+	}
+	var blockedStart, blockedDone bool
+	for _, e := range events {
+		if e.Kind == EventToolStart && e.Call.ID == "cli_blocked_1" && e.Call.Name == tools.NameListSessions && e.Call.Arguments == "{}" {
+			blockedStart = true
+		}
+		if e.Kind == EventToolDone && e.Call.ID == "cli_blocked_1" && e.Result.Denied && e.Result.IsError &&
+			strings.Contains(e.Result.Text, "Blocked by Cursor CLI") && !strings.Contains(e.Result.Text, "secret") {
+			blockedDone = true
+		}
+	}
+	if !blockedStart || !blockedDone {
+		t.Fatalf("missing denied card events: start=%v done=%v events=%+v", blockedStart, blockedDone, events)
+	}
+}

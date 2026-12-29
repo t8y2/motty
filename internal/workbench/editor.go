@@ -138,6 +138,7 @@ type hostEditor struct {
 	// interactiveOnly is the host's "Interactive session only" switch: it keeps
 	// the connection to the pty and shell a gateway permits.
 	interactiveOnly bool
+	interactiveSFTP bool
 	// deviceConsole is the host's "Network device CLI" switch. It implies the
 	// interactive session only, whose switch then shows checked and inert.
 	deviceConsole bool
@@ -174,10 +175,12 @@ type hostEditor struct {
 	// choice and the session switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
 	advancedOpen            bool
+	detailsOpen             bool
 	startFoldersOpen        bool
 	localStart, remoteStart text.Editor
 	// sharedFolder is an RDP host's local directory shared as a drive.
-	sharedFolder text.Editor
+	sharedFolder                  text.Editor
+	availableDrives, sharedDrives driveLetters
 	// alternateShell is an RDP host's startup program instead of the default
 	// desktop shell; bastion hosts carry one-time SSO credentials in it.
 	alternateShell text.Editor
@@ -571,6 +574,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)
+	editor.detailsOpen = host.Notes != "" || host.Color != "" || host.Icon != hostIconAuto
 	editor.color = text.Editor{}
 	editor.color.Insert(host.Color)
 	editor.label = text.Editor{}
@@ -617,6 +621,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.agentForward = host.AgentForward
 	editor.shareTabs = host.ShareTabs
 	editor.interactiveOnly = host.InteractiveOnly
+	editor.interactiveSFTP = host.InteractiveSFTP
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
 	editor.noShellIntegration = host.NoShellIntegration
@@ -629,8 +634,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.localStart.Insert(host.SFTPLocalStart)
 	editor.sharedFolder = text.Editor{}
+	editor.availableDrives, editor.sharedDrives = 0, 0
 	if host.Protocol == protocolRDP {
 		editor.sharedFolder.Insert(host.SharedFolder)
+		editor.availableDrives, editor.sharedDrives = localDriveLetters(), host.SharedDrives
 	}
 	editor.alternateShell = text.Editor{}
 	if host.Protocol == protocolRDP {
@@ -638,7 +645,7 @@ func (editor *hostEditor) load(host Host) {
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.SkipGlobalLogin || host.LoginCommand != "" || host.LoginSnippet != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
-	if host.isSSH() && host.ContainerTool != "" {
+	if host.isSSH() && (host.ContainerTool != "" || host.Transfer != transferAuto || host.Encoding != "" || host.Proxy != nil || host.ProxyBypass != "" || host.ProxyProfile != "" || host.loginSteps.key() != "") {
 		editor.advancedOpen = true
 	}
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
@@ -801,6 +808,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.AllMonitors = editor.allMonitors
 		host.AutoFullscreen = editor.autoFullscreen
 		host.SharedFolder = strings.TrimSpace(editor.sharedFolder.String())
+		host.SharedDrives = editor.sharedDrives
 		host.AlternateShell = strings.TrimSpace(editor.alternateShell.String())
 		host.StandardSecurity = editor.standardSecurity
 		// TLS only is a request not to fall back; standard security already
@@ -843,6 +851,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.AgentForward = editor.agentForward
 		host.ShareTabs = editor.shareTabs && !editor.bootTerminal()
 		host.InteractiveOnly = editor.interactiveOnly
+		host.InteractiveSFTP = editor.interactiveOnly && !editor.deviceConsole && editor.interactiveSFTP
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
 		host.NoShellIntegration = editor.noShellIntegration
@@ -959,13 +968,15 @@ func (editor *hostEditor) reset() {
 	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.sixelMode = hostSixelDefault
-	editor.interactiveOnly, editor.deviceConsole = false, false
+	editor.interactiveOnly, editor.deviceConsole, editor.interactiveSFTP = false, false, false
 	editor.agentAccess = false
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""
+	editor.detailsOpen = false
 	editor.advancedOpen = false
 	editor.startFoldersOpen = false
 	editor.sharedFolder = text.Editor{}
+	editor.availableDrives, editor.sharedDrives = 0, 0
 	editor.alternateShell = text.Editor{}
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.port.Insert(editor.defaultPortText(protocolSSH))
@@ -1113,6 +1124,9 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	editor.otp, editor.otpSaved, editor.otpRemove, editor.otpOpen = text.Editor{}, false, false, false
 	editor.appendTOTP = false
 	editor.switchPort(previous)
+	if protocol == protocolRDP {
+		editor.availableDrives = localDriveLetters()
+	}
 	if previous == protocolSerial {
 		// The device the form offered means nothing to another protocol.
 		for _, port := range editor.ports {

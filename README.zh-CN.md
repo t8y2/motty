@@ -201,6 +201,10 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 `/SSH2 ...` 命令行一起使用。链接或 SecureCRT `/PASSWORD` 携带的一次性密码会直接使用，
 不先尝试密钥或 agent。
 
+如果堡垒机允许额外的 SFTP 通道，可在「仅交互会话」下勾选「允许 SFTP」，或用
+`--interactive-only=sftp` 启动（也支持 SecureCRT）。手动打开文件时只在当前连接上请求 SFTP，
+不发送探测命令，也不回退到 SCP。单通道堡垒机请保持关闭，以免断线。
+
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
 | 命令面板 | Command+Shift+P | Control+Shift+P |

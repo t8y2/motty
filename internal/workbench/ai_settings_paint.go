@@ -664,7 +664,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 			state.ai.cfg.modelsStacked = stacked
 
 			declareFilter := func() {
-				choice := ui.Choice(&cfg.modelFilter, filterChoices, filterName).Width(filterWidth)
+				choice := ui.Choice(&cfg.modelFilter, filterChoices, filterName).Width(filterWidth).SegmentStyle(state.pal.settingsSegments())
 				if choice.Changed() {
 					cfg.modelsExpanded = false
 					state.aiSettingsChanged()
@@ -898,7 +898,7 @@ func (state *State) aiModelControlsLayout(page *settingsPage, providerID string)
 	m := state.messages.AISettings
 	sortName := state.aiModelSortName()
 	availWidth := max(page.width-36, 0)
-	filterWidth = min(settingsChoiceWidth(page, aiModelFilterChoices[:], state.aiModelFilterName(providerID)), availWidth)
+	filterWidth = min(settingsChoiceWidth(page, aiModelFilterChoices[:], state.aiModelFilterName(providerID), metrics.FontSizeM), availWidth)
 	canvas := page.canvas()
 	var widestSort float32
 	for _, s := range aiModelSortChoices {
@@ -1233,10 +1233,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	})
 
 	page.group(m.MCPSecScope, func() {
-		choices := agentHostModeChoices[:]
-		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
-		controlWidth = min(controlWidth, max(page.width-60, 0))
-		page.mcpAgentHostsFrame(controlWidth)
+		page.mcpAgentHostsFrame()
 		if !browserPlatform() {
 			state.paintAgentTransferRoots(page)
 		}

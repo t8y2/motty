@@ -26,7 +26,7 @@ func (state *State) startSFTPEditCopy(view *sftpView) {
 	view.busy = true
 	view.operation = sftpclient.OperationOpenDocument
 	view.editCopyEditor = state.configuredFileEditor()
-	view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, view.displayFilename(entry.Name))
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPEditOpeningFmt, view.displayFilename(entry.Name))}
 	view.errorText = ""
 }
 
@@ -38,11 +38,11 @@ func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte)
 		Title: m.ExtEditCopySaveTitle, SuggestedName: name, DefaultExtension: extension,
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && local == "" {
-		view.status = state.messages.SFTPCanceled
+		view.status = sftpStatus{text: state.messages.SFTPCanceled}
 		return
 	}
 	fail := func(reason string) {
-		view.status = ""
+		view.status = sftpStatus{}
 		view.errorText = fmt.Sprintf(m.ExtEditCopyFailedFmt, safeLocalName(remote), reason)
 		state.fileOpenNotice(view.detached, m.ExtEditCopy, view.errorText, components.ToastError)
 	}
@@ -78,7 +78,7 @@ func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte)
 				return
 			}
 			state.refreshLocalViewsForDownload(local)
-			view.status = fmt.Sprintf(m.ExtEditCopySavedFmt, local)
+			view.status = sftpStatus{text: fmt.Sprintf(m.ExtEditCopySavedFmt, local)}
 			if err := state.openWithEditor(editor, local, view.detached); err != nil {
 				reason := err.Error()
 				if isExecutablePathError(err) {
@@ -88,7 +88,7 @@ func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte)
 				state.fileOpenNotice(view.detached, m.ExtEditCopy, view.errorText, components.ToastError)
 				return
 			}
-			state.fileOpenNotice(view.detached, m.ExtEditCopy, view.status, components.ToastSuccess)
+			state.fileOpenNotice(view.detached, m.ExtEditCopy, view.status.text, components.ToastSuccess)
 		})
 	}()
 }

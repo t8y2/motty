@@ -416,6 +416,9 @@ func (state *State) submitHostDialog() {
 	}
 	proxyNote, proxyChanges, failure := state.hostProxyChanges(candidate, previous, source)
 	if failure != "" {
+		if state.editor.protocol == protocolSSH {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
@@ -432,11 +435,17 @@ func (state *State) submitHostDialog() {
 	}
 	loginPasswordChanges, failure := state.hostLoginPasswordChanges(candidate, source)
 	if failure != "" {
+		if state.editor.protocol == protocolSSH {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
 	steps, failure := state.expectChanges(&candidate, previous)
 	if failure != "" {
+		if state.editor.protocol == protocolSSH {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
