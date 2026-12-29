@@ -652,6 +652,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.terminalPad = settingsPaddingChoices[idx]; s.applyTerminalPadding() }
 	case "terminal_gutter":
 		change = func() { s.setTerminalGutter(settingsGutterChoices[idx]) }
+	case "terminal_gutter_date":
+		change = func() { s.setTerminalGutterDate(on) }
 	case "terminal_gutter_millis":
 		change = func() { s.setTerminalGutterMillis(on) }
 	case "terminal_scrollbar_size":
@@ -660,6 +662,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.setTerminalWordWrap(!on) }
 	case "linux_ssh_bottom_rows":
 		change = func() { s.terminalBottomRows = num; s.applyTerminalPadding() }
+	case "terminal_alternate_scrollback":
+		change = func() { s.terminalAlternateScrollback = on; s.applyTerminalScrollback() }
 	case "terminal_keep_margins":
 		change = func() { s.terminalKeepMargins = on; s.applyTerminalPadding() }
 	case "background_enabled":
@@ -790,6 +794,11 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.sftpDefaultSort = idx }
 	case "sftp_local_double_click":
 		change = func() { s.sftpLocalDoubleClick = settingsLocalDoubleClickChoices[idx] }
+	case "editor_tab_limit":
+		if num != normalizeEditorTabLimit(num) {
+			return nil, invalid
+		}
+		change = func() { s.editorTabLimit = num }
 	case "file_preview_mb":
 		if num < minFilePreviewMB {
 			return nil, invalid

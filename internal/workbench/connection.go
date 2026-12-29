@@ -835,6 +835,7 @@ const (
 	modalHostImportResult
 	modalSessionImportPreview
 	modalMobaEncoding
+	modalFileZillaEncryption
 	modalNewForward
 	modalNewProxy
 	modalProxyBatchAssociate
@@ -951,6 +952,14 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if state.appAccessBlocked() {
 		return
 	}
+	// A terminal may outlive an edit that turned its host into a file account.
+	if host.Protocol == protocolSFTP {
+		state.cancelReconnect(session)
+		if !automatic {
+			state.openHostSFTPWindow(host)
+		}
+		return
+	}
 	if !host.isLocal() && state.connectionNeedsVaultIdentities(host) {
 		if automatic {
 			// A restore or retry runs without the user asking for a key, so it
@@ -1026,7 +1035,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.reusePolicy = reusePolicyFor(host)
 	session.reuseOptions = host.SSHOptions.Clone()
 	session.reuseRoute, session.reuseRouteValid = state.reuseRouteFor(host)
-	session.agent, session.agentWatch = agentNone, agentWatch{}
+	session.foreground = localForeground{}
 	session.Address = state.sessionAddress(host)
 	session.endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port, User: state.login(host)}
 	session.role = sshconn.EndpointTarget
@@ -1481,6 +1490,7 @@ func (state *State) Wake() {
 		}
 		return
 	}
+	state.receiveProfileRetry()
 	defer state.syncDesktopFullscreen()
 	defer state.syncMenuBar()
 	defer state.syncDesktopSleep()
@@ -2290,6 +2300,9 @@ func (state *State) closeModal() {
 		state.clearCommandSafety()
 	}
 	state.modalGeneration++
+	if state.modal == modalStateNotice {
+		state.abandonProfileRetry()
+	}
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}
 	}

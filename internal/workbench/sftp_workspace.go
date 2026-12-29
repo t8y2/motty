@@ -1058,7 +1058,7 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 // A temporary launch can have a different file policy from the saved
 // host it matched. Never borrow a less restricted transport for that host.
 func (session *Session) matchesFileHost(host Host) bool {
-	if session.HostID != host.ID || session.host.linkOrigin != host.linkOrigin {
+	if session.HostID != host.ID || session.host.Protocol != host.Protocol || session.host.linkOrigin != host.linkOrigin {
 		return false
 	}
 	if session.conn == nil {
@@ -1070,6 +1070,10 @@ func (session *Session) matchesFileHost(host Host) bool {
 func (state *State) connectedFileSessionForHost(host Host) *Session {
 	if host.ID == 0 {
 		return nil
+	}
+	if active, ok := state.sessionByIDPointer(state.activeSessionID); ok &&
+		active.matchesFileHost(host) && active.hasServer() && active.conn != nil && active.conn.Status().Phase == sshconn.PhaseConnected {
+		return active
 	}
 	for i := range state.sessions {
 		s := &state.sessions[i]
@@ -1698,7 +1702,9 @@ func (tab *sftpPaneTab) onClosed() {
 		view.worker = nil
 		view.setSudo("", false)
 		view.rows = nil
+		view.columnFit = sftpColumnFit{}
 		view.lfolder.rows = nil
+		view.lfolder.columnFit = sftpColumnFit{}
 		view.forgetListings()
 	}
 	tab.clearDirectoryTreeRequests()
@@ -2250,7 +2256,7 @@ func (w *sftpWindow) targetSideForRemoteEntry() int {
 }
 
 func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) {
-	if w == nil || source == nil {
+	if w == nil || source == nil || source.ID == 0 {
 		return nil, -1
 	}
 	for side := range 2 {
@@ -2258,16 +2264,10 @@ func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) 
 			if tab == nil || tab.closed || tab.isLocal() {
 				continue
 			}
+			// Match strictly by owning terminal session so same-host tabs (and
+			// standalone host tabs) never steal focus or directory updates from
+			// another terminal tab.
 			if tab.sourceSessionID == source.ID {
-				return tab, side
-			}
-			// A link's tab is matched only by its own session, never by host
-			// id, and an ordinary tab never matches a link's session.
-			if source.host.linkOrigin != 0 || tab.session.host.linkOrigin != 0 {
-				continue
-			}
-			// Two interactive sessions may have selected distinct assets.
-			if source.HostID != 0 && !source.interactiveSFTP && !tab.session.interactiveSFTP && tab.session.matchesFileHost(source.host) {
 				return tab, side
 			}
 		}

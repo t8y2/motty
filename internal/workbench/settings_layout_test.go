@@ -346,7 +346,7 @@ func TestSettingsAppearancePreviewsAndSwatches(t *testing.T) {
 		color := hit(hitSettingsPictureIcon.At(0))
 		for i, option := range settingsIconColorChoices {
 			h := hit(hitSettingsPictureIcon.At(i))
-			if h.Bounds.Y != color.Bounds.Y || h.Bounds.Width != h.Bounds.Height || h.Hint != state.iconColorLabel(option) || h.Checked != (option == state.iconColor) {
+			if h.Bounds.Y != color.Bounds.Y || math.Abs(float64(h.Bounds.Width-h.Bounds.Height)) > 0.01 || h.Hint != state.iconColorLabel(option) || h.Checked != (option == state.iconColor) {
 				t.Fatalf("at %g swatch %d: %+v", width, i, h)
 			}
 		}
@@ -359,6 +359,109 @@ func TestSettingsAppearancePreviewsAndSwatches(t *testing.T) {
 			t.Fatal("animation switch must reflect enabled state")
 		}
 		state.Click(hitSettingsAnimationsOff)
+	}
+}
+
+func TestSettingsIconColorSwatchCentered(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsAppearance)
+	selectedID := hitSettingsPictureIcon.At(0)
+	dotColor := pictureRGB(iconSwatch[iconMint])
+	// Measure the painted triangles whose color matches ink inside box.
+	triBounds := func(tris []gfx.Triangle, ink gfx.Color, box gfx.Rect) (gfx.Rect, bool) {
+		var minX, minY, maxX, maxY float32
+		found := false
+		for _, tri := range tris {
+			if tri.Color != ink {
+				continue
+			}
+			for _, p := range tri.Points {
+				if p.X < box.X || p.X > box.X+box.Width || p.Y < box.Y || p.Y > box.Y+box.Height {
+					continue
+				}
+				if !found {
+					minX, maxX, minY, maxY = p.X, p.X, p.Y, p.Y
+					found = true
+					continue
+				}
+				minX, maxX = min(minX, p.X), max(maxX, p.X)
+				minY, maxY = min(minY, p.Y), max(maxY, p.Y)
+			}
+		}
+		if !found {
+			return gfx.Rect{}, false
+		}
+		return gfx.Rect{X: minX, Y: minY, Width: maxX - minX, Height: maxY - minY}, true
+	}
+	for _, scale := range []float32{1, 1.25, 1.5, 1.75, 2} {
+		var canvas gfx.Canvas
+		canvas.SetPixelScale(scale)
+		canvas.SetInteraction(gfx.ID{}, gfx.ID{}, selectedID, true)
+		state.Paint(&canvas, gfx.Size{Width: 1280, Height: 1250})
+		h, ok := hitByID(&canvas, selectedID)
+		if !ok {
+			t.Fatalf("scale %g: missing selected swatch", scale)
+		}
+		target := h.Bounds
+		if math.Abs(float64(target.Width-target.Height)) > 0.01 {
+			t.Fatalf("scale %g: target %+v is not square", scale, target)
+		}
+		var dot gfx.Rectangle
+		foundDot := false
+		for _, r := range canvas.Rectangles() {
+			if r.Color == dotColor && r.Bounds.X >= target.X && r.Bounds.Y >= target.Y && r.Bounds.Bottom() <= target.Bottom() && r.Bounds.X+r.Bounds.Width <= target.X+target.Width {
+				dot = r
+				foundDot = true
+			}
+		}
+		if !foundDot {
+			t.Fatalf("scale %g: missing dot rectangle inside %+v", scale, target)
+		}
+		if dot.Radius*2 != 22 {
+			t.Fatalf("scale %g: dot radius %g does not match half of 22", scale, dot.Radius)
+		}
+		searchRing := gfx.Rect{X: target.X - 1, Y: target.Y - 1, Width: target.Width + 2, Height: target.Height + 2}
+		ring, ok := triBounds(canvas.Triangles(), state.pal.accent, searchRing)
+		if !ok {
+			t.Fatalf("scale %g: missing selection ring triangles", scale)
+		}
+		// Ring draws 1 logical px outside outline; compute its inner gaps around dot in device pixels.
+		bw := canvas.BorderWidth(1)
+		gapL := (dot.Bounds.X - (ring.X + bw)) * scale
+		gapR := ((ring.X + ring.Width - bw) - (dot.Bounds.X + dot.Bounds.Width)) * scale
+		gapT := (dot.Bounds.Y - (ring.Y + bw)) * scale
+		gapB := ((ring.Y + ring.Height - bw) - (dot.Bounds.Y + dot.Bounds.Height)) * scale
+		if math.Abs(float64(gapL-gapR)) > 0.05 || math.Abs(float64(gapT-gapB)) > 0.05 || math.Abs(float64(gapL-gapT)) > 0.05 {
+			t.Fatalf("scale %g: dot/ring gaps (L=%g R=%g T=%g B=%g) px are asymmetric (ring=%+v dot=%+v bw=%g)",
+				scale, gapL, gapR, gapT, gapB, ring, dot.Bounds, bw)
+		}
+		if scale == 1 || scale == 2 {
+			searchFocus := gfx.Rect{X: target.X - 4, Y: target.Y - 4, Width: target.Width + 8, Height: target.Height + 8}
+			focus, ok := triBounds(canvas.Triangles(), state.pal.focus, searchFocus)
+			if !ok {
+				t.Fatalf("scale %g: missing focus ring triangles", scale)
+			}
+			fbw := canvas.BorderWidth(2)
+			fgL := (ring.X - (focus.X + fbw)) * scale
+			fgR := ((focus.X + focus.Width - fbw) - (ring.X + ring.Width)) * scale
+			fgT := (ring.Y - (focus.Y + fbw)) * scale
+			fgB := ((focus.Y + focus.Height - fbw) - (ring.Y + ring.Height)) * scale
+			if math.Abs(float64(fgL-fgR)) > 0.05 || math.Abs(float64(fgT-fgB)) > 0.05 || math.Abs(float64(fgL-fgT)) > 0.05 {
+				t.Fatalf("scale %g: ring/focus gaps (L=%g R=%g T=%g B=%g) px are asymmetric (focus=%+v ring=%+v fbw=%g)",
+					scale, fgL, fgR, fgT, fgB, focus, ring, fbw)
+			}
+		}
+		check, ok := triBounds(canvas.Triangles(), pictureLight, dot.Bounds)
+		if !ok {
+			t.Fatalf("scale %g: missing checkmark triangles inside %+v", scale, dot.Bounds)
+		}
+		chkCenterX := (check.X + check.Width/2) - (dot.Bounds.X + dot.Bounds.Width/2)
+		if math.Abs(float64(chkCenterX*scale)) > 0.05 {
+			t.Fatalf("scale %g: checkmark X center off by %g px (check=%+v dot=%+v)", scale, chkCenterX*scale, check, dot.Bounds)
+		}
+		t.Logf("scale=%g target=%+v dot=%+v gaps=(%.2f,%.2f,%.2f,%.2f)px chkDX=%.2fpx", scale, target, dot.Bounds, gapL, gapR, gapT, gapB, chkCenterX*scale)
 	}
 }
 

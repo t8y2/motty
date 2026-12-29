@@ -177,9 +177,9 @@ func (s *SearchScan) begin(t *Terminal, dst []SearchMatch, query string, options
 			return
 		}
 	}
-	if cache && options.Range == nil && t.histCount > 0 {
+	if cache && options.Range == nil && t.activeHistory().histCount > 0 {
 		// Bound per-open-bar metadata to one MiB, including for unbounded history.
-		n := min(65536, max(1024, t.histCount+t.rows))
+		n := min(65536, max(1024, t.activeHistory().histCount+t.rows))
 		if len(miss) < n {
 			miss = make([]searchStamp, min(65536, n+n/4))
 		}
@@ -225,7 +225,7 @@ func (s *SearchScan) Advance(t *Terminal, rows int) bool {
 	for last < s.last && t.bufferLine(last-1).wrapped {
 		last++
 	}
-	if last >= t.histCount {
+	if last >= t.activeHistory().histCount {
 		last = s.last
 	}
 	start := s.next
@@ -629,20 +629,15 @@ func retainedLineUsedCells(line *line) int {
 }
 
 func (t *Terminal) bufferLineCount() int {
-	if t.onAlt {
-		return len(t.alt.lines)
-	}
-	return t.histCount + len(t.main.lines)
+	return t.activeHistory().histCount + len(t.scr.lines)
 }
 
 func (t *Terminal) bufferLine(index int) *line {
-	if t.onAlt {
-		return t.alt.lines[index]
+	h := t.activeHistory()
+	if index < h.histCount {
+		return h.histAt(index)
 	}
-	if index < t.histCount {
-		return t.histAt(index)
-	}
-	return t.main.lines[index-t.histCount]
+	return t.scr.lines[index-h.histCount]
 }
 
 // ViewLine returns the retained-buffer line displayed at view row, or -1 when
@@ -651,19 +646,17 @@ func (t *Terminal) ViewLine(row int) int {
 	if row < 0 || row >= t.ViewRows() {
 		return -1
 	}
-	if t.onAlt {
-		return row
-	}
-	return t.histCount - t.view + row
+	h := t.activeHistory()
+	return h.histCount - h.view + row
 }
 
-// RevealLine scrolls the main-screen view to include line, centered when the
-// retained history permits it. The alternate screen cannot scroll.
+// RevealLine scrolls the active view to include line, centered when the
+// retained history permits it.
 func (t *Terminal) RevealLine(line int) bool {
-	if line < 0 || line >= t.bufferLineCount() || t.onAlt {
+	if line < 0 || line >= t.bufferLineCount() {
 		return false
 	}
-	top := clampInt(line-t.rows/2, 0, t.histCount)
-	view := t.histCount - top
-	return t.Scroll(view - t.view)
+	h := t.activeHistory()
+	top := clampInt(line-t.rows/2, 0, h.histCount)
+	return t.Scroll(h.histCount - top - h.view)
 }

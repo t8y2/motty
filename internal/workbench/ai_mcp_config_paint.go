@@ -17,22 +17,22 @@ func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, c
 	page.separator()
 
 	if page.width >= 500 {
-		row := ui.Row().FillWidth().MinHeight(settingsRowHeight).Pad(18).Gap(24).Items(ui.Center)
+		row := ui.Row().FillWidth().MinHeight(settingsRowHeight).PadY(18).PadX(settingsRowPadX).Gap(24).Items(ui.Center)
 		page.matchAnchor(label, row, 0)
 		row.Children(func() {
 			ui.Column().Grow(1).Gap(2).Children(func() {
-				ui.Wrap(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
+				ui.Wrap(label).FontSize(metrics.FontSizeM - 1).Weight(gfx.WeightRegular).Color(page.state.pal.text)
 				ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 			})
 			ui.Row().Shrink(0).Children(control)
 		})
 		return
 	}
-	column := ui.Column().Pad(18).Gap(10)
+	column := ui.Column().PadY(18).PadX(settingsRowPadX).Gap(10)
 	page.matchAnchor(label, column, 0)
 	column.Children(func() {
 		ui.Column().Gap(2).Children(func() {
-			ui.Wrap(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
+			ui.Wrap(label).FontSize(metrics.FontSizeM - 1).Weight(gfx.WeightRegular).Color(page.state.pal.text)
 			ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 		})
 		ui.Row().Children(control)
@@ -165,10 +165,10 @@ type aiMCPConfigView struct {
 
 func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView) {
 	pal, m := state.pal, state.messages.AISettings
-	column := ui.Column().Pad(18).Gap(14)
+	column := ui.Column().PadY(18).PadX(settingsRowPadX).Gap(14)
 	page.matchAnchor(view.title, column, 0)
 	column.Children(func() {
-		ui.Text(view.title).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Text(view.title).FontSize(metrics.FontSizeM - 1).Weight(gfx.WeightRegular).Color(pal.text)
 		ui.Wrap(view.description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 		if ui.Select(view.client, aiMCPClients[:], aiMCPClientName).Label(view.title).FillWidth().Height(36).Changed() {
 			agent := view.agent
@@ -202,7 +202,7 @@ func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView
 				}
 				// Wrap by monospace cells, preserving JSON indentation and newlines.
 				cell, _ := ui.Canvas().MonoCellSize(aiSizes.mono, 0)
-				cols := max(1, int((page.width-36-28-2)/max(cell, 1)))
+				cols := max(1, int((page.width-2*settingsRowPadX-28-2)/max(cell, 1)))
 				*view.lines, _ = aiMonoWrap((*view.lines)[:0], view.preview, cols, len(view.preview)+1)
 				for _, line := range *view.lines {
 					ui.Text(line).Mono().FontSize(aiSizes.mono).LineHeight(aiSizes.monoLine).Color(pal.text)

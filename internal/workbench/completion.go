@@ -332,6 +332,9 @@ func (state *State) adoptCompletion() {
 	// is used.
 	if state.history.suggestOff && !state.completion.manual {
 		state.adoptCompletionHistory()
+		if state.commands.composer.open {
+			state.composerHistory(state.composerSession())
+		}
 		return
 	}
 	state.loadCompletionCatalog()
@@ -460,6 +463,11 @@ func (state *State) requestCompletionHistory(session *Session) {
 func (state *State) forgetCompletionHistory() {
 	state.completion.generation++
 	state.history.ghost = nil
+	for i := range state.sessions {
+		if t := state.sessions[i].term; t != nil {
+			t.restoreDraft()
+		}
+	}
 }
 
 // catalogProvenance is the command catalog as the diagnostics report names it:

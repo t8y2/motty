@@ -172,8 +172,8 @@ func (state *State) declareSFTPPanel(session *Session) {
 	}
 	pal, messages := state.pal, state.messages
 	folder, local := view.active(), view.local
+	restoreSizeOffset := view.flushDirectorySizes(folder)
 	view.reconcileSFTPRename(ui.Canvas(), state.modalBlocksPanel())
-	state.measureSFTPColumnText(ui.Canvas())
 
 	// What the page shows decides its parts. The selection bar and the file
 	// actions are as tall as what they hold; the list takes what they leave.
@@ -509,14 +509,15 @@ func (state *State) declareSFTPPanel(session *Session) {
 		// The List fills the panel edge to edge: the panel's padding beside the
 		// rows is the list's background too, so a drag can start anywhere beside
 		// them. The rows keep the same width and origin they had inside it.
+		dateLayout := folder.columnFit.displayDateLayout(s.columnWidths[sftpColumnModified])
 		s.listSlot = ui.List(&folder.list, len(rows), func(row ui.ListRow) {
-			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
+			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths, dateLayout)
 		}).Grow(1).SmoothWheel().Sideways().MinContentWidth(contentRowWidth).
 			MarginSides(0, -sftpPad, 0, -sftpPad).
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
-		if returning {
+		if returning || restoreSizeOffset {
 			scroll := s.listSlot.ScrollState()
 			// The first layout estimates the viewport from the whole window.
 			// Apply the exact offset, including any partially visible row.
@@ -818,23 +819,6 @@ func (state *State) afterSFTPListChoice(view *sftpView, folder *sftpFolder) {
 	}
 }
 
-// sftpColumnWidths is the default size and modification-time widths for a
-// list whose columns have width. They keep the room-based defaults as a floor
-// and grow to the measured date when the interface font or text size needs
-// more, so the modification time is never cut off by default.
-func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
-	modified, size = 82, 54
-	content := state.sftpColumnShortText
-	if width >= 360 {
-		modified, size = 108, 64
-		content = state.sftpColumnModifiedText
-	}
-	if content > 0 {
-		modified = max(modified, content+sftpColumnNameGap)
-	}
-	return
-}
-
 // sftpHeaderText keeps a column's label with its sort arrow appended, so a
 // header painted every frame does not build the string again.
 type sftpHeaderText struct {
@@ -922,7 +906,7 @@ func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bo
 // which takes the room and ends with an ellipsis, and, when there is room, its
 // modification time. A selected row is tinted; the pointer lightens one. A
 // search result has its folder after the name, where the columns would be.
-func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view *sftpView, result bool, rowWidth float32, columns sftpColumnMetrics) {
+func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view *sftpView, result bool, rowWidth float32, columns sftpColumnMetrics, dateLayout string) {
 	rows := folder.shownRows()
 	if row.Index < 0 || row.Index >= len(rows) {
 		return
@@ -998,13 +982,7 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 			}
 			text := entry.columnText(column.Key)
 			if column.Key == sftpColumnModified {
-				full := state.sftpColumnModifiedText
-				if full == 0 {
-					full = 100
-				}
-				if columns[column.Key] < full && len(text) > 5 {
-					text = text[5:]
-				}
+				text = sftpDateText(text, dateLayout)
 			}
 			ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().TextEnd().Shrink(0)
 		}

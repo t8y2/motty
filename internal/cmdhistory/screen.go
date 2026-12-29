@@ -76,17 +76,17 @@ func (s TermScreen) SpanUnbounded(y, from, to int, trim bool) string {
 	if !s.unboundedRowValid(y) {
 		return ""
 	}
-	return spanCells(s.Term.Row(y), from, to, trim)
+	return visibleSpan(s.Term.Row(y), from, to, trim)
 }
 
 func (s TermScreen) Span(y, from, to int, trim bool) string {
 	if _, rows := s.Term.Size(); y < 0 || y >= rows {
 		return ""
 	}
-	return spanCells(s.Term.Row(y), from, to, trim)
+	return visibleSpan(s.Term.Row(y), from, to, trim)
 }
 
-func spanCells(row term.Row, from, to int, trim bool) string {
+func visibleSpan(row term.Row, from, to int, trim bool) string {
 	cells := row.Cells
 	if to < 0 || to > len(cells) {
 		to = len(cells)

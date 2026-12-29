@@ -97,6 +97,7 @@ func (state *State) switchLook(theme gfx.Theme, switchState gfx.State, progress 
 type palette struct {
 	hideApplicationBackground bool
 	customApplicationColors   bool
+	fromTerminalScheme        bool
 	dark                      bool
 
 	shell        gfx.Color // window bar, sidebar and the frame around the workspace
@@ -378,6 +379,9 @@ func (pal *palette) settingsSegments() ui.SegmentStyle {
 		return ui.SegmentStyle{Track: pal.surfaceSoft, Selected: pal.surfaceHot, Borderless: true}
 	}
 	if pal.dark {
+		if pal.fromTerminalScheme {
+			return ui.SegmentStyle{Track: pal.surfaceSoft, Selected: pal.surfaceHot, Borderless: true}
+		}
 		return ui.SegmentStyle{Track: gfx.RGB(36, 39, 46), Selected: gfx.RGB(49, 54, 65), Borderless: true}
 	}
 	return ui.SegmentStyle{Track: pal.surfaceHot, Selected: pal.surface, Borderless: true}

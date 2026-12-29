@@ -166,6 +166,7 @@ var (
 	hitStateNoticeClose        = tree.ID(shellHits, "state-notice-close")
 	hitStateNoticeOK           = tree.ID(shellHits, "state-notice-ok")
 	hitStateNoticeReveal       = tree.ID(shellHits, "state-notice-reveal")
+	hitStateNoticeRetry        = tree.ID(shellHits, "state-notice-retry")
 )
 
 // hitShortcutDesktopCtrl is the Settings switch of desktopCommandAsCtrl.
@@ -279,6 +280,7 @@ var (
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
+	hitSettingsGutterDate               = tree.ID(settingsHits, "settings-gutter-date")
 	hitSettingsGutterMillis             = tree.ID(settingsHits, "settings-gutter-millis")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
@@ -297,6 +299,7 @@ var (
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
+	hitSettingsAlternateScrollback      = tree.ID(settingsHits, "settings-alternate-scrollback")
 	hitSettingsKeepMargins              = tree.ID(settingsHits, "settings-keep-margins")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkDetect               = tree.ID(settingsHits, "settings-link-detect")
@@ -642,6 +645,7 @@ type State struct {
 	// window's save can replace them.
 	windowID          int
 	stateNotice       stateNotice
+	profileRetry      <-chan *profileLoad
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
@@ -902,6 +906,7 @@ type State struct {
 	sessionImport      sessionImportPreview
 	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
+	fileZillaFTPMode   fileZillaEncryptionPrompt
 	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
@@ -1209,10 +1214,12 @@ type State struct {
 	directCopies map[directCopyKey]func() bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
-	filePreviewMB   int
-	filePreviewEdit numberStepperEdit
-	sftpColumns     sftpColumnPreferences
-	sftpHeaderTexts [sftpColumnCount]sftpHeaderText
+	filePreviewMB      int
+	filePreviewEdit    numberStepperEdit
+	editorTabLimit     int
+	editorTabLimitEdit numberStepperEdit
+	sftpColumns        sftpColumnPreferences
+	sftpHeaderTexts    [sftpColumnCount]sftpHeaderText
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
@@ -1220,47 +1227,53 @@ type State struct {
 	// sftpColumnModifiedText and sftpColumnShortText are what the modification
 	// time and its year-less form measure at the current interface font and
 	// text size, refreshed on every paint.
-	sftpColumnDraggedWidths sftpColumnMetrics
-	sftpColumnWidthsChosen  bool
-	sftpColumnNameMinWidth  float32
-	sftpColumnDrag          sftpColumnHeaderDrag
-	sftpColumnModifiedText  float32
-	sftpColumnShortText     float32
-	sftpFilesSettings       sftpFilesSettingsCache
-	sftpDownloadDirectory   string
-	sftpDownloadByHostDate  bool
-	terminalReceiveQuiet    bool // terminal receives skip the offer dialog; needs a default download folder
-	szOverwrite             bool
-	sftpDropRZOff           bool           // dropped terminal files use SFTP instead of rz
-	defaultEditor           ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
-	defaultEditorOpensFiles bool           // false until Default editor also chooses remote double-clicks
-	customEditorPath        string
-	monitorRect             gfx.Rect
-	monitorUI               monitorPageUI
-	monitorMenu             bool
-	monitorMenuSession      uint32
-	monitorWidth            float32
-	monitorPanelAutoOpen    bool
-	sftpPanelWidth          float32
-	sftpDrawerMiddleClick   bool
-	sftpBookmarks           []sftpBookmark
-	sftpLocalBookmarks      []string
-	secrets                 secretsUI
-	vaultSSHAgent           *sshagent.Service
-	vaultSSHAgentBroker     *sshagent.Broker
-	vaultSSHAgentEnabled    bool
-	vaultSSHAgentRequests   chan sshAgentSignRequest
-	vaultSSHAgentPending    *sshAgentSignRequest
-	shareConnections        shareConnectionsPolicy
-	tooltip                 components.HoverTooltip
-	selectTypeahead         selectTypeahead
-	restorePending          bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
-	forwardStartPending     bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
-	savedActiveWorkspace    layoutcore.WorkspaceID // the tab that was active in the saved window
-	preparingInitialLocal   bool                   // local startup sessions use the background shell path
-	startupTextSession      uint32                 // the one terminal holding early input for the focused control
-	terminalClipboard       terminalClipboardPolicy
-	terminalIntense         terminalIntense
+	sftpColumnDraggedWidths     sftpColumnMetrics
+	sftpColumnWidthsChosen      bool
+	sftpColumnNameMinWidth      float32
+	sftpColumnDrag              sftpColumnHeaderDrag
+	sftpColumnModifiedText      float32
+	sftpColumnShortText         float32
+	sftpFilesSettings           sftpFilesSettingsCache
+	sftpDownloadDirectory       string
+	sftpDownloadByHostDate      bool
+	terminalReceiveQuiet        bool // terminal receives skip the offer dialog; needs a default download folder
+	szOverwrite                 bool
+	sftpDropRZOff               bool           // dropped terminal files use SFTP instead of rz
+	defaultEditor               ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
+	defaultEditorOpensFiles     bool           // false until Default editor also chooses remote double-clicks
+	customEditorPath            string
+	monitorRect                 gfx.Rect
+	monitorUI                   monitorPageUI
+	monitorMenu                 bool
+	monitorMenuSession          uint32
+	monitorWidth                float32
+	monitorPanelAutoOpen        bool
+	sftpPanelWidth              float32
+	sftpDrawerMiddleClick       bool
+	sftpBookmarks               []sftpBookmark
+	sftpLocalBookmarks          []string
+	secrets                     secretsUI
+	vaultSSHAgent               *sshagent.Service
+	vaultSSHAgentBroker         *sshagent.Broker
+	vaultSSHAgentEnabled        bool
+	vaultSSHAgentRequests       chan sshAgentSignRequest
+	vaultSSHAgentPending        *sshAgentSignRequest
+	vaultSSHAgentShells         []vaultSSHAgentShell
+	vaultSSHAgentShellPath      string
+	vaultSSHAgentShellCheck     uint64
+	vaultSSHAgentShellRunning   bool
+	vaultSSHAgentShellTestIndex int
+	vaultSSHAgentShellCancel    context.CancelFunc
+	shareConnections            shareConnectionsPolicy
+	tooltip                     components.HoverTooltip
+	selectTypeahead             selectTypeahead
+	restorePending              bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
+	forwardStartPending         bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
+	savedActiveWorkspace        layoutcore.WorkspaceID // the tab that was active in the saved window
+	preparingInitialLocal       bool                   // local startup sessions use the background shell path
+	startupTextSession          uint32                 // the one terminal holding early input for the focused control
+	terminalClipboard           terminalClipboardPolicy
+	terminalIntense             terminalIntense
 
 	terminalDirectoryDirty bool
 	// terminalCursorSteady keeps the terminal cursor from blinking.
@@ -1430,14 +1443,16 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies       sectionBodies
-	terminalPad         terminalPad
-	terminalBottomRows  int
-	terminalKeepMargins bool
+	sectionBodies               sectionBodies
+	terminalPad                 terminalPad
+	terminalBottomRows          int
+	terminalAlternateScrollback bool
+	terminalKeepMargins         bool
 	// terminalGutter is the per-line number/time strip and terminalGutterMillis
 	// adds milliseconds to its timestamps; wallClock overrides the unix
 	// millisecond time source it stamps lines with.
 	terminalGutter       terminalGutter
+	terminalGutterDate   bool
 	terminalGutterMillis bool
 	wallClock            func() int64
 	outputSaveTime       bool
@@ -1719,6 +1734,7 @@ func (state *State) Close() {
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
+	state.abandonProfileRetry()
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
 	state.noteActiveLocalDirectory()
@@ -1881,6 +1897,7 @@ func New(options Options) *State {
 		sftpParallel:            DefaultSFTPParallel,
 		sftpShowHidden:          true,
 		filePreviewMB:           defaultFilePreviewMB,
+		editorTabLimit:          defaultEditorTabLimit,
 		sftpColumns:             defaultSFTPColumnPreferences(),
 		sftpDownloadDirectory:   defaultDownloadDirectory(),
 		defaultEditor:           editorMotty,
@@ -1980,40 +1997,27 @@ func (state *State) loadApplicationProfile() {
 	// state, not capture the shared value as that window's default.
 	state.pristine.ConnectionDebugLog = false
 	state.persisted.defaults = defaultsOf(state.pristine)
-	config, saved, configBase, report, err := state.openProfile()
-	state.persisted.store, state.persisted.base = config, configBase
-	if config != nil && state.secrets.vault != nil {
-		state.secrets.vault.SetStamper(func() (string, error) {
-			stamp, err := config.NextStamp()
-			if err == nil {
-				state.requestSync()
-			}
-			return string(stamp), err
-		})
+	state.finishProfileLoad(state.openProfile())
+}
+
+// finishProfileLoad applies both startup and retry results on the window thread.
+// A retry restores the same settings and starts the same services as a normal
+// open, but the session journal and assistant already belong to this window.
+func (state *State) finishProfileLoad(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.saveBlocked = report.outcome == loadBusy || report.outcome == loadTooNew
+	if report.outcome == loadBusy {
+		// Until we know the saved capture preference, do not record sessions.
+		saved.SessionLogsOff = true
 	}
-	if config != nil {
-		// A deletion is remembered for a sync window; start is the right moment to
-		// let the ones past it go, since sync prunes only when it runs.
-		_ = state.pruneTombstones()
-	}
-	if state.options.Blank {
-		// Settings and hosts, but none of the tabs the last session left.
-		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
-		saved.AssistantPanel = nil
-	}
-	// The user's schemes are part of the choices restore validates saved ids
-	// against, so they are read before the saved state.
-	state.loadDirSchemes()
-	state.restore(saved)
-	state.limitToElevatedTerminals()
-	state.migrateSecretsToHosts(false)
-	if report.outcome == loadOK && err == nil && !state.elevated {
-		backupState(state.options.StatePath, config, saved)
-	}
+	state.applyLoadedProfile(config, saved, configBase, report, err)
 	// The metadata journal opens before the first Wake, which is when restored
 	// tabs are dialed: recovery of a previous run's rows must happen first.
 	if !state.elevated {
-		state.initSessionLogs()
+		if state.sessionLogs.done == nil {
+			state.initSessionLogs()
+		} else {
+			state.setSessionLogsEnabled(!state.sessionLogsOff)
+		}
 	}
 	// Dialing waits for the first Wake: the window does not exist yet, so the
 	// connection's wake-ups would have nowhere to go and its progress would
@@ -2049,6 +2053,38 @@ func (state *State) loadApplicationProfile() {
 	state.starting = false
 	state.sshSyncStart()
 	state.offerDevelopmentImport()
+}
+
+func (state *State) applyLoadedProfile(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.persisted.store, state.persisted.base = config, configBase
+	if config != nil && state.secrets.vault != nil {
+		state.secrets.vault.SetStamper(func() (string, error) {
+			stamp, err := config.NextStamp()
+			if err == nil {
+				state.requestSync()
+			}
+			return string(stamp), err
+		})
+	}
+	if config != nil {
+		// A deletion is remembered for a sync window; start is the right moment to
+		// let the ones past it go, since sync prunes only when it runs.
+		_ = state.pruneTombstones()
+	}
+	if state.options.Blank {
+		// Settings and hosts, but none of the tabs the last session left.
+		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
+		saved.AssistantPanel = nil
+	}
+	// The user's schemes are part of the choices restore validates saved ids
+	// against, so they are read before the saved state.
+	state.loadDirSchemes()
+	state.restore(saved)
+	state.limitToElevatedTerminals()
+	state.migrateSecretsToHosts(false)
+	if report.outcome == loadOK && err == nil && !state.elevated {
+		backupState(state.options.StatePath, config, saved)
+	}
 }
 
 // setAppearance selects the palette and rebuilds the component theme once, so
@@ -2283,7 +2319,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
 			return &state.editor.alternateShell
 		}
-		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
+		if hit == hitDialogAlgorithms && state.editor.protocol.usesSSH() && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
 		if hit == hitDialogSetEnv && state.editor.protocol == protocolSSH && !state.editor.bootTerminal() {
@@ -2567,8 +2603,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.tabInlineActive() && id != hitTabInline && id != hitTabList.At(int(state.tabInline.workspace)) {
 		state.commitTabInline()
 	}
-	// A press anywhere but on the preview stepper settles the number being
-	// typed there, as the assistant page's stepper does.
+	// Settle a typed number before handling clicks outside its stepper.
+	if state.editorTabLimitEdit.editing && id != hitSettingsEditorTabLimitValue && id != hitSettingsEditorTabLimitMinus && id != hitSettingsEditorTabLimitPlus {
+		state.commitEditorTabLimitEdit()
+	}
 	if state.filePreviewEdit.editing && id != hitSettingsPreviewValue && id != hitSettingsPreviewMinus && id != hitSettingsPreviewPlus {
 		state.commitFilePreviewEdit()
 	}
@@ -2639,7 +2677,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickTransferCenter(id) {
 		return
 	}
-	if state.clickRunningTransfer(id) || state.clickDesktopReceiveCancel(id) || state.clickDesktopReceiveAccept(id) {
+	if state.clickRunningTransfer(id) || state.clickDesktopFileCancel(id) || state.clickDesktopReceiveAccept(id) {
 		return
 	}
 	if state.aiClick(id) {
@@ -2712,6 +2750,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalMobaEncoding:
 		state.clickMobaEncoding(id)
+		return
+	case modalFileZillaEncryption:
+		state.clickFileZillaEncryption(id)
 		return
 	case modalNewForward:
 		state.clickForwardDialog(id)
@@ -3685,11 +3726,24 @@ func (state *State) typedQuery() string {
 }
 
 // connectTyped connects to what the search box holds: a saved host named
-// exactly by its label or address, or else a target written as
-// [user@]host[:port]. Text that is neither shows a warning and
-// connects nowhere.
+// exactly by its label or address, the single or selected visible host matching
+// a filter query, or else a target written as [user@]host[:port]. Text that is
+// neither shows a warning and connects nowhere.
 func (state *State) connectTyped() {
-	state.connectQuery(state.typedQuery(), state.hostsPageConnectionScope())
+	query := state.typedQuery()
+	if query == "" {
+		return
+	}
+	state.syncVisible()
+	scope := state.hostsPageConnectionScope()
+	if host, handled := state.filteredHostsPageTarget(query, scope); handled {
+		if host.ID != 0 {
+			state.selectedHostID = host.ID
+			state.openHostSession(host)
+		}
+		return
+	}
+	state.connectQuery(query, scope)
 }
 
 // connectQuery connects to what a search box holds for a host list narrowed by
@@ -3758,7 +3812,7 @@ func (state *State) setLinkPassword(host *Host, password string) {
 	if password == "" {
 		return
 	}
-	if host.isSSH() {
+	if host.Protocol.usesSSH() {
 		host.Auth = authPassword
 	}
 	state.nextLinkOrigin++
@@ -3803,9 +3857,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		return true
 	}
 	// Typing out a saved host in full is opening that host.
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
-		if host.Protocol == parsed.protocol && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-			(parsed.user == "" || parsed.user == host.User) && open(host) {
+		if targetNamesHost(host, parsed) && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && open(host) {
 			return
 		}
 	}
@@ -3870,7 +3924,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
 	}
-	if terminal && protocol == protocolSSH && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
+	if (terminal && protocol == protocolSSH || protocol == protocolSFTP) && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
 		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port
@@ -3882,7 +3936,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 // prompt. Other protocols leave the account empty.
 func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 	switch protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
 			return username
 		}
@@ -3899,7 +3953,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if (files || host.Protocol == protocolFTP) && host.fileEndpoint() && state.sftpManagersAvailable() {
+	if (files || host.Protocol.filesOnly()) && host.fileEndpoint() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -4154,6 +4208,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	// An assistant drawer is painted over the page when the window is too narrow
 	// to dock it. It therefore owns pointer input before a full-page file tab.
 	if result, handled := state.aiPointer(event); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsEditorTabLimitValue, state.beginEditorTabLimitEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsPreviewValue, state.beginFilePreviewEdit); handled {
@@ -4909,6 +4966,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.Protocol.filesOnly() {
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	if host.isWeb() {
 		state.openWebHost(host)
 		return nil
@@ -5059,7 +5120,7 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
-	if host.Protocol == protocolFTP {
+	if host.Protocol.filesOnly() {
 		state.openHostSFTPWindow(host)
 		return nil
 	}

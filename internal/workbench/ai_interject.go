@@ -76,6 +76,7 @@ func (state *State) aiInterject() bool {
 	if state.aiCanSteer(run, question) {
 		kind = aiSteerPending
 	}
+	run.queuedAttachments = len(ai.attachments)
 	ai.input = text.Editor{}
 	ai.notice = ""
 	ai.appendItem(aiItem{
@@ -208,14 +209,18 @@ func (state *State) aiPendingRoute(question string) string {
 // aiSendQueued sends text that waited for a run as the next question. The
 // message box may hold a draft typed since, so it is set aside for the send and
 // restored afterwards: a draft never goes out because a run ended.
-func (state *State) aiSendQueued(question string) {
+func (state *State) aiSendQueued(question string, queuedAttachments int) {
 	ai := &state.ai
-	draft := ai.input
+	draft, files := ai.input, ai.attachments
+	ai.attachments = files[:queuedAttachments:queuedAttachments]
 	ai.input = text.Editor{}
 	ai.input.Insert(question)
 	state.aiSend()
 	ai.input = draft
-	if ai.run == nil {
+	if ai.run != nil {
+		ai.attachments = slices.Clone(files[queuedAttachments:])
+	} else {
+		ai.attachments = files
 		// Not sent (the model is missing, or a file is still being read): the
 		// question goes back in front of the draft, not over it.
 		state.aiSetDraft(question)
@@ -238,7 +243,7 @@ func (state *State) aiSetDraft(question string) {
 // ended. A run that completed sends them as the next question; a stopped,
 // failed or escalated run gives them back to the message box so nothing is
 // lost.
-func (state *State) aiFinishPending(messages []aiPendingMessage, completed bool) {
+func (state *State) aiFinishPending(messages []aiPendingMessage, queuedAttachments int, completed bool) {
 	if len(messages) == 0 {
 		return
 	}
@@ -252,7 +257,7 @@ func (state *State) aiFinishPending(messages []aiPendingMessage, completed bool)
 	}
 	question := strings.Join(texts, "\n")
 	if completed && !changed {
-		state.aiSendQueued(question)
+		state.aiSendQueued(question, queuedAttachments)
 		return
 	}
 	state.aiSetDraft(question)

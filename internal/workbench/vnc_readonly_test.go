@@ -60,7 +60,10 @@ func TestVNCHostReadOnlyOptionRoundTrips(t *testing.T) {
 		t.Fatal("read-only switch did not turn on")
 	}
 
-	canvas, texts := paintAt(state, gfx.Size{Width: 900, Height: 900})
+	size := gfx.Size{Width: 900, Height: 900}
+	paintAt(state, size)
+	scrollHostFormToControl(t, state, hitDialogReadOnly)
+	canvas, texts := paintAt(state, size)
 	if !contains(texts, state.messages.Desktop.ReadOnly) {
 		t.Fatalf("read-only switch was not painted: %q", texts)
 	}
@@ -106,13 +109,15 @@ func TestVNCHostReadOnlyOptionRoundTrips(t *testing.T) {
 	if !state.editor.readOnly {
 		t.Fatal("editing the host did not restore read-only")
 	}
-	canvas, _ = paintAt(state, gfx.Size{Width: 900, Height: 900})
+	paintAt(state, size)
+	scrollHostFormToControl(t, state, hitDialogReadOnly)
+	canvas, _ = paintAt(state, size)
 	readOnly, ok = hitByID(canvas, hitDialogReadOnly)
 	if !ok || !readOnly.Checked {
 		t.Fatalf("reopened read-only checkbox = %+v, painted=%v", readOnly, ok)
 	}
 	state.Click(hitDialogReadOnly)
-	canvas, _ = paintAt(state, gfx.Size{Width: 900, Height: 900})
+	canvas, _ = paintAt(state, size)
 	clipboard, ok = hitByID(canvas, hitDialogClipboard)
 	if !ok || clipboard.Disabled || !clipboard.Checked {
 		t.Fatalf("clipboard checkbox after turning read-only off = %+v, painted=%v; want enabled and checked", clipboard, ok)

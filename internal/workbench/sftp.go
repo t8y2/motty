@@ -36,6 +36,7 @@ type sftpCrumb struct {
 type sftpRow struct {
 	entry                sftpclient.Entry
 	sortName             string
+	sizeKnown            bool // directory size was calculated; ignored for non-directories
 	selected             bool
 	label                string                       // decoded name, when different from the entry
 	columns              *[sftpColumnCount - 1]string // formatted metadata for displayed entries
@@ -44,7 +45,8 @@ type sftpRow struct {
 	appIcon              *fileIconSlot                // the system's icon for a local application bundle, once it has answered
 	typeIcon             *fileIconSlot                // the system's icon for this file type, shared by every row with the extension
 	hidden               bool
-	matchStart, matchEnd int // byte range highlighted by the current folder filter
+	widths               sftpRowWidths // measured labels survive filtering and sorting
+	matchStart, matchEnd int           // byte range highlighted by the current folder filter
 	// where is the folder a search result is in, relative to where the search
 	// began; "" for a row of the folder itself.
 	where string
@@ -104,6 +106,7 @@ type sftpFolder struct {
 	orderedBy        sftpWindowSort
 	visibleAt        []int      // display position by listing index, -1 when filtered out
 	rows             []*sftpRow // visible permutation of allRows, never a copy
+	columnFit        sftpColumnFit
 	crumbs           []sftpCrumb
 	selected         int
 	anchor           int // where a Shift-click range starts: the row last chosen without Shift
@@ -155,11 +158,13 @@ type sftpFolder struct {
 	// reading of them, and searchShown says the list shows its results rather
 	// than rows (see sftp_search.go). reveal is the entry to select in the
 	// folder the next navigation lands in.
-	deep        bool
-	search      *sftpSearch
-	searchShown bool
-	reveal      sftpReveal
-	cancelSize  context.CancelFunc
+	deep           bool
+	search         *sftpSearch
+	searchShown    bool
+	reveal         sftpReveal
+	cancelSize     context.CancelFunc
+	pendingSizes   map[string]sftpSizeResult
+	sizeOrderDirty bool
 }
 
 // A count records what the action reported, not what is selected or visible
@@ -558,8 +563,14 @@ func (state *State) openSFTP(session *Session) {
 	startPath := remoteStart
 	useStartup := remoteStart != ""
 	if !useStartup && fallback == "" {
+		// Only override a host-wide restore. Without one, list the default
+		// home first so a prompt reporting that same folder preserves
+		// endpoint re-verification. Normal following handles a later cd.
 		if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
 			startPath = lastRemote
+			if cwd, ok := state.followedTerminalDirectory(session); ok {
+				startPath = cwd
+			}
 			useStartup = true
 		}
 	}
@@ -4293,9 +4304,7 @@ func sftpTransfersActive(transfers []sftpclient.TransferSnapshot) bool {
 	return false
 }
 
-// sftpModifiedLayout is the modification time both file lists show. The
-// columns measure this same layout, so a wider interface font or text size
-// cannot cut the time off.
+// sftpModifiedLayout is the modification time both file lists show.
 const sftpModifiedLayout = "2006/01/02 15:04"
 
 func prepareSFTPRows(rows []sftpRow, entries []sftpclient.Entry) []sftpRow {
@@ -4340,17 +4349,25 @@ func (row *sftpRow) columnText(key sftpColumnKey) string {
 	return row.metadata()[key-1]
 }
 
-// Format once on first use. Sorting and filtering read the raw entry, so
-// opening a large directory only formats the rows that actually paint.
+// The width pass reads just these labels without populating the metadata
+// cache for every file in a large directory. A calculated folder size lives
+// in the cache and takes precedence over the directory placeholder.
+func (row *sftpRow) sizeText() string {
+	if row.columns != nil {
+		return row.columns[sftpColumnSize-1]
+	}
+	if row.entry.IsDir() {
+		return "—"
+	}
+	return formatBytes(row.entry.Size)
+}
+
+// Retain the complete metadata only for entries that actually paint.
 func (row *sftpRow) metadata() *[sftpColumnCount - 1]string {
 	if row.columns == nil {
 		entry := row.entry
-		size := "—"
-		if !entry.IsDir() {
-			size = formatBytes(entry.Size)
-		}
 		row.columns = &[sftpColumnCount - 1]string{
-			sftpColumnSize - 1:        size,
+			sftpColumnSize - 1:        row.sizeText(),
 			sftpColumnModified - 1:    entry.ModTime.Local().Format(sftpModifiedLayout),
 			sftpColumnOwner - 1:       sftpOwnershipValue(entry.Owner, entry.UID, entry.HasOwner),
 			sftpColumnGroup - 1:       sftpOwnershipValue(entry.Group, entry.GID, entry.HasOwner),

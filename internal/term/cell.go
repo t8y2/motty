@@ -83,6 +83,7 @@ type line struct {
 	cells      []Cell
 	packed     *packedLine // only for immutable scrollback
 	marks      []Mark
+	kitty      *[]kittyCell
 	hyperlinks *[]uint32 // nil until this line receives OSC 8 text
 	id         uint64
 	logical    uint64 // the logical line this row belongs to; see line_identity.go
@@ -105,6 +106,7 @@ type line struct {
 // Version) changes whenever the row's content does, so a renderer can cache
 // what it built from it.
 type Row struct {
+	kitty   *[]kittyCell
 	Cells   []Cell
 	Marks   []Mark
 	ID      uint64

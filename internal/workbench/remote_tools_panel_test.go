@@ -43,6 +43,20 @@ func TestRemoteToolsDefaultSeparateWindowAndLegacyConfig(t *testing.T) {
 				state.dockedRemoteToolForSession(source, remoteModeContainers) != nil {
 				t.Fatal("Processes and Containers must not dock into main window by default")
 			}
+			for _, look := range []appearance{appearanceDark, appearanceLight} {
+				state.setAppearance(look)
+				for _, window := range host.windows {
+					cfg := window.config
+					var canvas gfx.Canvas
+					cfg.Paint(&canvas, gfx.Size{Width: float32(cfg.Width), Height: float32(cfg.Height)})
+					if cfg.WindowBorderColor == nil {
+						t.Fatalf("%s has no window border callback", cfg.Title)
+					}
+					if got, want := cfg.WindowBorderColor(), state.WindowBorderColor(); got != want {
+						t.Fatalf("%s in %s mode: border %v, want main window border %v", cfg.Title, look, got, want)
+					}
+				}
+			}
 		})
 	})
 

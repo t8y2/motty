@@ -170,6 +170,7 @@ type savedState struct {
 	// sessions at launch switches to an existing session in this window. It
 	// is off by default, so a state without this key opens a separate session
 	// each time; the older negated "startup_no_reuse" key is no longer read.
+	StartupReuse                 bool                 `json:"startup_reuse,omitempty"`
 	TerminalClipboard            string               `json:"terminal_clipboard,omitempty"`
 	TerminalCursorSteady         bool                 `json:"terminal_cursor_steady,omitempty"`
 	TerminalCursorThickness      string               `json:"terminal_cursor_thickness,omitempty"`
@@ -218,8 +219,10 @@ type savedState struct {
 	AnimationsOff                bool                 `json:"animations_off,omitempty"`
 	TerminalPadding              string               `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int                  `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalAlternateScrollback  bool                 `json:"terminal_alternate_scrollback,omitempty"`
 	TerminalKeepMargins          bool                 `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string               `json:"terminal_gutter,omitempty"`
+	TerminalGutterDate           bool                 `json:"terminal_gutter_date,omitempty"`
 	TerminalGutterMillis         bool                 `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff          bool                 `json:"terminal_word_wrap_off,omitempty"`
 	OutputSaveTime               bool                 `json:"output_save_time,omitempty"`
@@ -269,6 +272,7 @@ type savedState struct {
 	SFTPOpenMode            string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
 	SFTPWorkspace           *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
 	FilePreviewMB           int                 `json:"file_preview_mb,omitempty"`
+	EditorTabLimit          int                 `json:"editor_tab_limit,omitempty"`
 	SFTPColumns             string              `json:"sftp_columns,omitempty"`
 	SFTPDownloadDirectory   string              `json:"sftp_download_directory,omitempty"`
 	TerminalReceiveQuiet    bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
@@ -646,6 +650,9 @@ const (
 	// and nothing may be saved over it: an older build cannot tell what the newer
 	// one put in it, and dropping that would lose the user's data.
 	loadTooNew
+	// loadBusy means the store is held locked by another process. The file is
+	// left untouched, nothing may save over it, and the user can retry.
+	loadBusy
 )
 
 // loadReport carries the details of a file that was not simply loaded.
@@ -656,6 +663,8 @@ type loadReport struct {
 	// found is the format versions of a file that is too new, and supported the
 	// ones this build reads, as "state.catalog.shortcuts".
 	found, supported string
+	// err is the underlying lock error for loadBusy.
+	err error
 	// workspaceErr is a damaged development workspace. It is local to that
 	// record, so the shared database and release workspace remain usable.
 	workspaceErr error
@@ -668,6 +677,8 @@ func (report loadReport) describe() string {
 		return "newer than this build (" + report.found + ", supports " + report.supported + ")"
 	case loadUnreadable:
 		return "unreadable, set aside"
+	case loadBusy:
+		return "busy or locked"
 	}
 	if report.workspaceErr != nil {
 		return "read, development workspace reset"
@@ -988,8 +999,10 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		AnimationsOff:                state.animationsOff,
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
+		TerminalAlternateScrollback:  state.terminalAlternateScrollback,
 		TerminalKeepMargins:          state.terminalKeepMargins,
 		TerminalGutter:               state.terminalGutter.String(),
+		TerminalGutterDate:           state.terminalGutterDate,
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
 		OutputSaveTime:               state.outputSaveTime,
@@ -1037,6 +1050,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		SFTPDefaultSort:            state.sftpDefaultSort,
 		SFTPWorkspace:              state.savedSFTPWorkspace(),
 		FilePreviewMB:              state.filePreviewMB,
+		EditorTabLimit:             state.editorTabLimit,
 		SFTPColumns:                state.sftpColumns.String(),
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
 		TerminalReceiveQuiet:       state.terminalReceiveQuiet && state.sftpDownloadDirectory != "",
@@ -1362,7 +1376,14 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		if state.modal == modalNone {
 			state.modal = modalStateNotice
 		}
-		saveErr = errors.New("configuration was written by a newer build")
+		switch {
+		case state.stateNotice.busy:
+			saveErr = configstore.ErrBusy
+		case state.stateNotice.openError != "":
+			saveErr = errors.New(state.stateNotice.openError)
+		default:
+			saveErr = errors.New("configuration was written by a newer build")
+		}
 	case !state.hasStore() || state.pauseSave > 0:
 		saveErr = errors.New("configuration store is unavailable")
 	default:
@@ -1834,10 +1855,12 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalOption = terminalOptionModeFromString(saved.TerminalOption)
 	recorded, specified := recordedShortcuts(saved.Shortcuts)
 	state.shortcuts = recorded
+	previousAlt := state.terminalAlternateScrollback
+	state.terminalAlternateScrollback = saved.TerminalAlternateScrollback
 	previousScrollbackUnlimited := state.terminalScrollbackUnlimited
 	state.terminalScrollbackUnlimited = saved.ScrollbackUnlimited
 	scrollbackChanged := state.setTerminalScrollback(normalizeTerminalScrollback(saved.TerminalScrollback))
-	if !scrollbackChanged && previousScrollbackUnlimited != state.terminalScrollbackUnlimited {
+	if !scrollbackChanged && (previousScrollbackUnlimited != state.terminalScrollbackUnlimited || previousAlt != state.terminalAlternateScrollback) {
 		state.applyTerminalScrollback()
 	}
 	state.setWorkspaceMaxPanes(saved.WorkspaceMaxPanes)
@@ -1944,6 +1967,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalKeepMargins = saved.TerminalKeepMargins
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
+	state.terminalGutterDate = saved.TerminalGutterDate && state.terminalGutter.times()
 	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
 	state.outputSaveTime = saved.OutputSaveTime
@@ -2239,7 +2263,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 			continue // a session this build cannot attach to is no shell tab
 		}
 		host, ok := state.restoreSessionHost(entry)
-		if !ok {
+		if !ok || host.Protocol == protocolSFTP {
 			continue
 		}
 		if entry.SavedHost && !host.PromptUsername && entry.User != "" && state.asksSSHUsername(host) {

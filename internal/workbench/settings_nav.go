@@ -205,6 +205,7 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if state.settingsCategory == category {
 		return false
 	}
+	state.ai.cfg.loginCheck = nil
 	state.settingsCategory = category
 	state.schemeBrowserOpen = false
 	state.settingsScroll = 0

@@ -21,6 +21,20 @@ func paintedHit(t *testing.T, driver *app.Driver, id gfx.ID) gfx.Hit {
 	return best
 }
 
+// Scroll the already laid-out form to a row and its neighbours. The caller
+// repaints before interacting with the controls in the new viewport.
+func scrollHostFormToControl(t *testing.T, state *State, id gfx.ID) {
+	t.Helper()
+	form := &state.editor.form
+	for _, stop := range form.stops[:form.count] {
+		if stop.id == id {
+			form.scrollBy(stop.bounds.Y - form.viewport.Y + (stop.bounds.Height-form.viewport.Height)/2)
+			return
+		}
+	}
+	t.Fatalf("host form has no tab stop for %v", id)
+}
+
 // In a short dialog the row shared by Group and Tags may start below
 // the viewport. Bring the full row into view before opening either picker.
 func revealHostPickerRow(t *testing.T, state *State, driver *app.Driver) {

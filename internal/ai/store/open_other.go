@@ -23,8 +23,17 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 	if result != "ok" {
 		return ErrCorrupt
 	}
-	_, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`)
-	return err
+	var journalMode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		return err
+	}
+	// Avoid taking a write lock when the store already uses the rollback journal.
+	if !strings.EqualFold(journalMode, "delete") {
+		if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Open opens or creates the store at path, migrating it forward.

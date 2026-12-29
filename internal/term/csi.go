@@ -54,6 +54,7 @@ func (t *Terminal) escDispatchInter(inter, b byte) {
 		if b == '8' { // DECALN: fill the screen with E
 			t.top, t.bot = 0, t.rows-1
 			t.cx, t.cy, t.pend = 0, 0, false
+			t.crAtStart = false
 			for _, l := range t.scr.lines {
 				cells := l.span(0, len(l.cells))
 				for i := range cells {
@@ -61,6 +62,7 @@ func (t *Terminal) escDispatchInter(inter, b byte) {
 				}
 				l.marks = l.marks[:0]
 				l.hyperlinks = nil
+				l.kitty = nil
 				l.version++
 			}
 		}
@@ -141,12 +143,15 @@ func (t *Terminal) csiStandard(final byte) {
 		t.moveVertical(final, n)
 	case 'e':
 		t.pend = false
+		t.crAtStart = false
 		t.cy = min(t.cy+n, t.rows-1)
 	case 'C':
 		t.pend = false
+		t.crAtStart = false
 		t.cx = min(t.cx+n, t.cols-1)
 	case 'D':
 		t.pend = false
+		t.crAtStart = false
 		t.cx = max(t.cx-n, 0)
 		t.notePromptColumn()
 	case 'E':
@@ -158,10 +163,12 @@ func (t *Terminal) csiStandard(final byte) {
 		t.notePromptColumn()
 	case 'G', '`':
 		t.pend = false
+		t.crAtStart = false
 		t.cx = min(n-1, t.cols-1)
 		t.notePromptColumn()
 	case 'a':
 		t.pend = false
+		t.crAtStart = false
 		t.cx = min(t.cx+n, t.cols-1)
 	case 'H', 'f':
 		t.moveTo(t.arg(0, 1), t.arg(1, 1))
@@ -281,6 +288,7 @@ func (t *Terminal) reportWindowSize() {
 // margin the cursor starts inside of.
 func (t *Terminal) moveVertical(direction byte, n int) {
 	t.pend = false
+	t.crAtStart = false
 	if direction == 'A' {
 		limit := 0
 		if t.cy >= t.top {
@@ -319,6 +327,7 @@ func (t *Terminal) csiPrivate(final byte) {
 func (t *Terminal) moveTo(row, col int) {
 	row, col = max(row, 1), max(col, 1)
 	t.pend = false
+	t.crAtStart = false
 	if t.modes.Origin {
 		t.cy = clampInt(t.top+row-1, t.top, t.bot)
 	} else {
@@ -408,12 +417,7 @@ func (t *Terminal) eraseLineEnd(y, from int) {
 	t.logicalNumbers.valid = false
 	// The remaining suffix stays together, with its own logical identity.
 	t.nextLogical++
-	for _, next := range t.scr.lines[y+1:] {
-		next.logical = t.nextLogical
-		if !next.wrapped {
-			break
-		}
-	}
+	t.setLogicalRun(y+1, t.nextLogical)
 }
 
 func (t *Terminal) eraseLine(mode int) {
@@ -460,6 +464,11 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	// last column.
 	l.touch(t.cols)
 	copy(l.cells[x+n:], l.cells[x:t.cols-n])
+	if l.kitty != nil {
+		cells := *l.kitty
+		copy(cells[x+n:], cells[x:t.cols-n])
+		clear(cells[x : x+n])
+	}
 	if l.hyperlinks != nil {
 		links := *l.hyperlinks
 		copy(links[x+n:], links[x:t.cols-n])
@@ -501,6 +510,11 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 		}
 	}
 	copy(l.cells[x:], l.cells[x+n:])
+	if l.kitty != nil {
+		cells := *l.kitty
+		copy(cells[x:], cells[x+n:])
+		clear(cells[t.cols-n:])
+	}
 	// A deletion can join the prefix of one tab to the matching suffix of
 	// another. The first surviving cell no longer continues its original tab.
 	if x+n < t.cols && l.cells[x].tab < 0 {
@@ -538,6 +552,7 @@ func (t *Terminal) saveCursor() {
 }
 
 func (t *Terminal) restoreCursor() {
+	t.crAtStart = false
 	s := t.scr.saved
 	if !s.valid {
 		t.cx, t.cy, t.pend = 0, 0, false
@@ -554,6 +569,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.altHistory = historyRing{scrolled: t.scrolled}
 	t.altMainX, t.altMainY = t.cx, t.cy
 	t.mainScreenCleared = false
 	t.scrollbackErased = false
@@ -584,6 +600,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	}
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false
+	t.crAtStart = false
 	t.generation++
 	t.version++
 }
@@ -604,9 +621,15 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 			t.alt.lines[i] = t.recycle(l)
 		}
 	}
+	if t.altHistory.hist != nil {
+		t.altHistory.discardHistory(t)
+	}
+	t.altHistory = historyRing{}
+	t.viewClip = 0
 	t.onAlt, t.scr, t.modes.AltScreen = false, &t.main, false
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false
+	t.crAtStart = false
 	t.generation++
 	t.version++
 }
@@ -932,7 +955,9 @@ func (t *Terminal) sgr() {
 		case v == 49:
 			p.bg = 0
 		case v == 58:
-			i = t.extendedColor(i, nil)
+			i = t.extendedColor(i, &p.underline)
+		case v == 59:
+			p.underline = 0
 		case v >= 90 && v <= 97:
 			p.fg = Indexed(uint8(v - 90 + 8))
 		case v >= 100 && v <= 107:

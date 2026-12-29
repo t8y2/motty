@@ -46,12 +46,15 @@ func withUTF8Locale(environment []string) []string {
 // COLORTERM and TERM_PROGRAM describe the terminal the shell runs on, so the
 // values inherited from whatever started this program are dropped: a shell
 // opened from another terminal would otherwise report that terminal's identity,
-// and a duplicate TERM_PROGRAM would keep the inherited one. extra is applied
-// last, so the caller can override any of it.
+// and a duplicate TERM_PROGRAM would keep the inherited one. ARGV0 is dropped
+// too: the AppImage type 2 runtime exports it with the bundle's launch path,
+// and zsh uses an exported ARGV0 as argv[0] for every external command it runs,
+// breaking multicall binaries such as bunx. extra is applied last, so the
+// caller can override any of it.
 func terminalEnvironment(inherited, extra []string) []string {
 	environment := make([]string, 0, len(inherited)+len(extra)+5)
 	for _, entry := range inherited {
-		if name, _, _ := strings.Cut(entry, "="); terminalVariable(name) {
+		if name, _, _ := strings.Cut(entry, "="); terminalVariable(name) || name == "ARGV0" {
 			continue
 		}
 		environment = append(environment, entry)

@@ -19,7 +19,9 @@ const (
 	settingsColumnMax = float32(760)
 	settingsRowHeight = float32(51)
 	settingsRowPadX   = float32(2)
-	settingsGroupGap  = float32(26)
+	settingsGroupGap  = float32(24)
+	// The row's own padding completes the 12px indent below its heading.
+	settingsGroupInset = float32(12) - settingsRowPadX
 	// settingsValueMax caps how wide the value a row names is drawn before it is
 	// cut: a long font family must not push the row's own name out of the card.
 	settingsValueMax = float32(180)
@@ -108,7 +110,7 @@ type settingsPage struct {
 	state *State
 	// scroll is the column of groups, whose content height the wheel clamps to.
 	scroll ui.Box
-	// width is the width of a group's card.
+	// width is the available column width, excluding the indent inside a titled group.
 	width float32
 	// rowHeight is the height of the rows of the groups being declared.
 	rowHeight float32
@@ -117,8 +119,8 @@ type settingsPage struct {
 	// choiceOptions is scratch room for the labels of one choice row, reused
 	// between rows so measuring them allocates nothing.
 	choiceOptions [settingsChoiceMax]components.SegmentOption
-	rows          int // rows declared in the current card
-	opened        int // groups declared so far
+	hasRow        bool // whether the next row needs a divider
+	opened        int  // groups declared so far
 	// navList is the scrolling column of categories, whose height and content
 	// say how far the list can be scrolled.
 	navList ui.Box
@@ -207,7 +209,7 @@ func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 // the category list on the left and the scrolling column of groups on the right,
 // inside a container the page names by Part at the workspace slot. The page then
 // owns the scrolls, the Choices and the controls they name.
-func (state *State) declareSettingsWorkspace() {
+func (state *State) declareSettingsWorkspace(cardRadius float32) {
 	view := &state.settings
 	bounds := state.settingsWorkspaceBounds(ui.PageBounds())
 	// The header stands above the scroll, so the scroll has the rest: its own
@@ -248,8 +250,11 @@ func (state *State) declareSettingsWorkspace() {
 	// The wheel in settings.go owns the targets; each area starts at the value
 	// the page shows on the way to one, and the paint clamps the target
 	// afterwards.
+	// Settings is a sibling of the workspace slot. Clip its contents to
+	// the inner edge of the card so the navigation fill respects its corners.
 	ui.Part(settingsWorkspacePart)
-	ui.Stack().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Clip().Children(func() {
+	content := ui.Stack().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height)
+	content.Radius(max(cardRadius-workspaceBorder, 0)).Clip().Children(func() {
 		ui.Row().Fill().Children(func() {
 			page.nav(navWidth)
 			ui.Column().Width(1).FillHeight().Background(withAlpha(pal.line, 0.8))
@@ -923,6 +928,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 			func() { state.applyTerminalPadding(); state.save() }, nil)
 		settingsPictureRow(page, hitSettingsPictureGutter, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 			settingsPictureCard, state.pictureGutter, func() { state.applyTerminalGutter(); state.save() })
+		page.toggleRow(state.messages.Tools.GutterDate, "", state.terminalGutterDate, hitSettingsGutterDate)
 		page.toggleRow(state.messages.Tools.GutterMillis, "", state.terminalGutterMillis, hitSettingsGutterMillis)
 		state.paintScrollbackSetting(page)
 		state.paintScrollbackUnlimitedSetting(page)
@@ -1010,6 +1016,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 		state.paintContainerShellSetting(page)
 	})
 	page.group(messages.SettingsSecOutputLog, func() {
+		page.toggleRow(messages.Tools.AltScrollback, messages.Tools.AltScrollbackDescription, state.terminalAlternateScrollback, hitSettingsAlternateScrollback)
 		state.paintAutoLog(page)
 		page.toggleRow(messages.Tools.OutputSaveTimeRow, messages.Tools.OutputSaveTimeDescription, state.outputSaveTime, hitSettingsOutputSaveTime)
 		settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,
@@ -1146,7 +1153,7 @@ func (page *settingsPage) groups(children func()) {
 	ui.Column().Gap(settingsGroupGap).Children(children)
 }
 
-// group lays out a section with a single heading and full-width dividers.
+// group lays out a section with dividers between its rows.
 func (page *settingsPage) group(title string, rows func()) {
 	page.groupAt(title, title, rows)
 }
@@ -1161,17 +1168,19 @@ func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 		shift = settingsGroupGap
 	}
 	page.opened++
-	page.rows = 0
+	page.hasRow = false
 	wrapper := ui.Column()
 	page.matchAnchor(anchor, wrapper, shift)
 	wrapper.Children(func() {
-		if title != "" {
-			ui.Paragraph(title, 0).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 0, 8, 0)
+		if title == "" {
+			rows()
+			return
 		}
-		rows()
-		if page.rows > 0 {
-			page.hairline()
-		}
+		ui.Paragraph(title, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 8, 0)
+		width := page.width
+		page.width = max(width-settingsGroupInset, 0)
+		ui.Column().MarginSides(0, 0, 0, settingsGroupInset).Children(rows)
+		page.width = width
 	})
 }
 
@@ -1203,15 +1212,11 @@ func (page *settingsPage) matchAnchor(label string, box ui.Box, shift float32) {
 }
 
 // A divider occupies no layout space. The next row begins on its line.
-func (page *settingsPage) hairline() {
-	ui.Column().Height(1).MarginSides(0, 0, -1, 0).Background(withAlpha(page.state.pal.line, 0.65))
-}
-
 func (page *settingsPage) separator() {
-	if page.rows > 0 {
-		page.hairline()
+	if page.hasRow {
+		ui.Column().Height(1).MarginSides(0, 0, -1, 0).Background(withAlpha(page.state.pal.line, 0.65))
 	}
-	page.rows++
+	page.hasRow = true
 }
 
 // rowOf opens a row of a card of the given height.
@@ -1232,7 +1237,7 @@ func (page *settingsPage) growRow() ui.Box {
 // hintRow is words that explain the rows around them, with no control of their
 // own. It grows with the text rather than clipping it.
 func (page *settingsPage) hintRow(description string) {
-	page.growRow().PadX(18).Children(func() {
+	page.growRow().PadX(settingsRowPadX).Children(func() {
 		ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(page.state.pal.muted)
 	})
 }

@@ -230,8 +230,9 @@ func (w *remoteToolsWindow) configWithBounds(width, height int, origin *gfx.Poin
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
-		ClearColor: app.Color{Red: float64(w.ui.pal.workspace.Red), Green: float64(w.ui.pal.workspace.Green), Blue: float64(w.ui.pal.workspace.Blue), Alpha: 1},
-		Paint:      w.paint, OnKey: w.key, OnPointer: w.pointer,
+		ClearColor:        windowClearColor(w.ui.pal.workspace),
+		WindowBorderColor: w.ui.WindowBorderColor,
+		Paint:             w.paint, OnKey: w.key, OnPointer: w.pointer,
 		OnClosed: func() {
 			if w.docking || w.inMainPanel || w.windowGen != gen {
 				return
@@ -253,9 +254,6 @@ func (w *remoteToolsWindow) configWithBounds(width, height int, origin *gfx.Poin
 			// rows describe the host when they were read, not now.
 			w.ui.refreshRemoteTools()
 		},
-	}
-	base.WindowBorderColor = func() app.Color {
-		return app.Color{Red: float64(w.ui.pal.workspace.Red), Green: float64(w.ui.pal.workspace.Green), Blue: float64(w.ui.pal.workspace.Blue), Alpha: 1}
 	}
 	config := desktop.Configure(w.windowPage(), base)
 	// The page's Config paints the page; the window's paint keeps the presenters

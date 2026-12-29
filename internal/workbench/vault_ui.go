@@ -92,6 +92,8 @@ func hostSecretName(catalogID, part string) string { return "host:" + catalogID 
 func quickConnectCredentialName(protocol hostProtocol, address string) string {
 	kind := "ssh"
 	switch protocol {
+	case protocolSFTP:
+		kind = "sftp"
 	case protocolFTP:
 		kind = "ftp"
 	case protocolTelnet:
@@ -796,17 +798,16 @@ func (state *State) clickVaultSettings(id gfx.ID) bool {
 }
 
 // paintSecuritySettings is the Security category: the local session journal
-// first, then the Saved passwords group when this computer has a vault. The
-// journal group must paint even without a vault, so the two are not guarded
-// together.
+// followed by the Saved passwords card. The card remains available for the
+// session-only SSH agent even when no vault has been created.
 func (state *State) paintSecuritySettings(page *settingsPage) {
 	m := state.messages
 	page.groups(func() {
 		state.paintAppLockSettings(page)
 		state.paintSessionLogSettingsGroup(page)
-		state.paintVaultSSHAgentSettingsGroup(page)
 		vaultFile := state.secrets.vault
 		if vaultFile == nil {
+			state.paintVaultSSHAgentSettingsGroup(page, m.SettingsVaultEmpty, true)
 			return
 		}
 		convert, count := vaultFile.NeedsConversion(), vaultFile.Len()
@@ -822,14 +823,10 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 			actions = append(actions, components.ButtonAction{ID: hitSettingsVaultConvert, Label: m.SettingsVaultConvert})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonDefault})
-		page.group(m.SettingsGroupSecurity, func() {
-			page.actionRow(m.SettingsVault, description, count == 0, actions...)
-		})
+		state.paintVaultSSHAgentSettingsGroup(page, description, count == 0, actions...)
 	})
 }
 
-// withError is a dialog body's height with the one-line error under it, when
-// there is one.
 func withError(height float32, problem string) float32 {
 	if problem != "" {
 		return height + 30

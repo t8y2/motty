@@ -227,7 +227,9 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	}
 	var accepted bool
 	if q.waitForPrompt {
-		accepted = t.sendAtPastePrompt(input)
+		accepted = t.sendAtPastePrompt(input, q.draft != "")
+	} else if q.draft != "" {
+		accepted = t.sendDraftInput(input)
 	} else if q.isolated {
 		// A bound-host row skips keyboard broadcast entirely: the isolated
 		// terminal types the line directly, with no review of other panes.
@@ -260,7 +262,7 @@ func (state *State) finishPasteLine(t *terminal, now time.Duration) {
 	q.next++
 	if q.next >= len(q.lines) {
 		if q.draft != "" && t.commandDraft != nil && !t.commandDraft.GetEditor().CompositionActive() && t.commandDraft.Text() == q.draft {
-			t.commandDraft.Wipe()
+			t.wipeDraft()
 		}
 		state.cancelPasteQueue(t)
 	} else if q.waitForPrompt {
@@ -280,15 +282,10 @@ func (state *State) sendPasteInput(s *Session, input []byte, isolated bool) bool
 // The verified prompt has acknowledged all prior input, including answers
 // consumed by a program. Count this submission from a clean line. Reading
 // more output between the check and the write could change the input owner.
-func (t *terminal) sendAtPastePrompt(input []byte) bool {
-	return t.deliverAtPastePrompt(injectionInput{bytes: input, logical: input, typing: true})
-}
-
-func (t *terminal) deliverAtPastePrompt(input injectionInput) bool {
+func (t *terminal) sendAtPastePrompt(input []byte, draft bool) bool {
 	dirty, lines := t.promptDirty, t.submittedLines
 	t.promptDirty, t.submittedLines = false, 0
-	accepted := t.deliverLogicalInput(input, false)
-	if accepted {
+	if t.deliverLogicalInput(injectionInput{bytes: input, logical: input, typing: true, draft: draft}, false) {
 		return true
 	}
 	// Admission can temporarily invalidate the line's boundary. A refused

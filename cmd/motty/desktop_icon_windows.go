@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"image"
 	"io/fs"
@@ -10,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/vivaui/viva/app"
@@ -25,7 +28,169 @@ import (
 var desktopIcons struct {
 	sync.Mutex
 	paths map[[32]byte]string
-	last  string
+}
+
+var (
+	errShortcutUpdateCanceled = errors.New("shortcut update canceled")
+	shortcutRetryDelays       = []time.Duration{
+		25 * time.Millisecond,
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		200 * time.Millisecond,
+		400 * time.Millisecond,
+		800 * time.Millisecond,
+		800 * time.Millisecond,
+		800 * time.Millisecond,
+	}
+	shortcutFlushTimeout = 5 * time.Second
+	desktopShortcutSync  = desktopShortcutUpdater{run: applyDesktopShortcuts}
+)
+
+type desktopShortcutJob struct {
+	executable string
+	resource   string
+	id         string
+	roots      []shortcutRoot
+}
+
+func (a desktopShortcutJob) equal(b desktopShortcutJob) bool {
+	return a.executable == b.executable &&
+		a.resource == b.resource &&
+		a.id == b.id &&
+		slices.Equal(a.roots, b.roots)
+}
+
+// desktopShortcutUpdater serializes shortcut writes off the UI thread and
+// coalesces rapid color switches so only the latest selection needs to win.
+type desktopShortcutUpdater struct {
+	mu         sync.Mutex
+	running    bool
+	desired    desktopShortcutJob
+	desiredSeq uint64
+	applied    desktopShortcutJob
+	hasApplied bool
+	cancel     chan struct{}
+	idle       chan struct{}
+	run        func(desktopShortcutJob, <-chan struct{}) error
+}
+
+func (u *desktopShortcutUpdater) submit(job desktopShortcutJob) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.hasApplied && !u.running && u.applied.equal(job) {
+		return
+	}
+	if u.running && u.desired.equal(job) {
+		return
+	}
+	u.desired = job
+	u.desiredSeq++
+	if u.cancel != nil {
+		close(u.cancel)
+		u.cancel = nil
+	}
+	if !u.running {
+		u.running = true
+		u.idle = make(chan struct{})
+		go u.loop()
+	}
+}
+
+func (u *desktopShortcutUpdater) loop() {
+	for {
+		u.mu.Lock()
+		job := u.desired
+		seq := u.desiredSeq
+		if u.hasApplied && u.applied.equal(job) {
+			u.finishLocked()
+			u.mu.Unlock()
+			return
+		}
+		// Invalidate before writing: a later failure may happen after a partial
+		// update, so the previously applied shortcut state can no longer be trusted.
+		u.hasApplied = false
+		cancel := make(chan struct{})
+		u.cancel = cancel
+		runFn := u.run
+		u.mu.Unlock()
+
+		err := runFn(job, cancel)
+
+		u.mu.Lock()
+		if u.cancel == cancel {
+			u.cancel = nil
+		}
+		superseded := seq != u.desiredSeq
+		if err == nil {
+			u.applied = job
+			u.hasApplied = true
+		} else if !errors.Is(err, errShortcutUpdateCanceled) {
+			log.Printf("motty: desktop shortcuts: %v", err)
+		}
+		if !superseded {
+			u.finishLocked()
+			u.mu.Unlock()
+			return
+		}
+		u.mu.Unlock()
+	}
+}
+
+func (u *desktopShortcutUpdater) finishLocked() {
+	u.running = false
+	if u.idle != nil {
+		close(u.idle)
+		u.idle = nil
+	}
+}
+
+// wait blocks until any pending shortcut sync finishes or timeout elapses.
+func (u *desktopShortcutUpdater) wait(timeout time.Duration) bool {
+	u.mu.Lock()
+	if !u.running || u.idle == nil {
+		u.mu.Unlock()
+		return true
+	}
+	done := u.idle
+	u.mu.Unlock()
+	if timeout <= 0 {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func flushDesktopShortcuts() {
+	if !desktopShortcutSync.wait(shortcutFlushTimeout) {
+		log.Printf("motty: desktop shortcuts: timed out waiting for final sync on shutdown")
+	}
+}
+
+func applyDesktopShortcuts(job desktopShortcutJob, cancel <-chan struct{}) error {
+	executable := job.executable
+	if executable == "" {
+		var err error
+		executable, err = os.Executable()
+		if err != nil {
+			return err
+		}
+	}
+	roots := job.roots
+	if roots == nil {
+		roots = desktopShortcutRoots()
+	}
+	return updateDesktopShortcutsCancelable(executable, job.resource, job.id, roots, cancel)
 }
 
 func desktopWindowClass() string {
@@ -51,7 +216,6 @@ func desktopWindowIcon(icon app.WindowIcon) app.WindowIcon {
 		return icon
 	}
 	desktopIcons.Lock()
-	defer desktopIcons.Unlock()
 	digest := sha256.Sum256(icon.RGBA)
 	path := desktopIcons.paths[digest]
 	if path == "" {
@@ -60,6 +224,7 @@ func desktopWindowIcon(icon app.WindowIcon) app.WindowIcon {
 			var err error
 			dir, err = defaultDataDir()
 			if err != nil {
+				desktopIcons.Unlock()
 				log.Printf("motty: desktop icon directory: %v", err)
 				return icon
 			}
@@ -67,6 +232,7 @@ func desktopWindowIcon(icon app.WindowIcon) app.WindowIcon {
 		var err error
 		path, err = writeDesktopIcon(filepath.Join(dir, "icons"), icon)
 		if err != nil {
+			desktopIcons.Unlock()
 			log.Printf("motty: desktop icon resource: %v", err)
 			return icon
 		}
@@ -75,20 +241,15 @@ func desktopWindowIcon(icon app.WindowIcon) app.WindowIcon {
 		}
 		desktopIcons.paths[digest] = path
 	}
+	desktopIcons.Unlock()
 	icon.ResourcePath = path
 	// Profiles and portable/dev copies must not take over the installed copy's
 	// shortcuts. Their own window/taskbar still receives its resource and AppID.
-	if desktopIcons.last != path && os.Getenv(datadir.Variable) == "" &&
-		!datadir.Current().Portable && !buildinfo.Development {
-		executable, err := os.Executable()
-		if err == nil {
-			err = updateDesktopShortcuts(executable, path, desktopWindowClass(), desktopShortcutRoots())
-		}
-		if err != nil {
-			log.Printf("motty: desktop shortcuts: %v", err)
-		} else {
-			desktopIcons.last = path
-		}
+	if os.Getenv(datadir.Variable) == "" && !datadir.Current().Portable && !buildinfo.Development {
+		desktopShortcutSync.submit(desktopShortcutJob{
+			resource: path,
+			id:       desktopWindowClass(),
+		})
 	}
 	return icon
 }
@@ -153,17 +314,52 @@ func desktopShortcutRoots() []shortcutRoot {
 }
 
 var (
-	iconOle           = win32.NewLazySystemDLL("ole32.dll")
-	iconShell         = win32.NewLazySystemDLL("shell32.dll")
-	iconCoInit        = iconOle.NewProc("CoInitializeEx")
-	iconCoUninit      = iconOle.NewProc("CoUninitialize")
-	iconCoCreate      = iconOle.NewProc("CoCreateInstance")
-	iconNotify        = iconShell.NewProc("SHChangeNotify")
-	clsidShellLink    = win32.GUID{Data1: 0x00021401, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
-	iidShellLink      = win32.GUID{Data1: 0x000214f9, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
-	iidPersistFile    = win32.GUID{Data1: 0x0000010b, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
-	iidIconProperties = win32.GUID{Data1: 0x886d8eeb, Data2: 0x8cf2, Data3: 0x4446, Data4: [8]byte{0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99}}
+	iconOle              = win32.NewLazySystemDLL("ole32.dll")
+	iconShell            = win32.NewLazySystemDLL("shell32.dll")
+	iconCoInit           = iconOle.NewProc("CoInitializeEx")
+	iconCoUninit         = iconOle.NewProc("CoUninitialize")
+	iconCoCreate         = iconOle.NewProc("CoCreateInstance")
+	iconPropVariantClear = iconOle.NewProc("PropVariantClear")
+	iconNotify           = iconShell.NewProc("SHChangeNotify")
+	clsidShellLink       = win32.GUID{Data1: 0x00021401, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
+	iidShellLink         = win32.GUID{Data1: 0x000214f9, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
+	iidPersistFile       = win32.GUID{Data1: 0x0000010b, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
+	iidIconProperties    = win32.GUID{Data1: 0x886d8eeb, Data2: 0x8cf2, Data3: 0x4446, Data4: [8]byte{0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99}}
+	appUserModelIDKey    = struct {
+		Format win32.GUID
+		ID     uint32
+	}{
+		win32.GUID{Data1: 0x9f4c2855, Data2: 0x9f79, Data3: 0x4b39, Data4: [8]byte{0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3}}, 5,
+	}
 )
+
+type hresultError uint32
+
+func (e hresultError) Error() string {
+	return fmt.Sprintf("shell HRESULT %#x", uint32(e))
+}
+
+func isRetryableShortcutError(err error) bool {
+	var hr hresultError
+	if !errors.As(err, &hr) {
+		return false
+	}
+	switch uint32(hr) {
+	case 0x80030020, // STG_E_SHAREVIOLATION
+		0x80030021, // STG_E_LOCKVIOLATION
+		0x80070020, // HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)
+		0x80070021: // HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION)
+		return true
+	}
+	return false
+}
+
+type shortcutPropVariant struct {
+	Kind     uint16
+	Reserved [3]uint16
+	Text     *uint16
+	Tail     uintptr
+}
 
 //go:uintptrescapes
 func iconCOM(object uintptr, method int, args ...uintptr) error {
@@ -174,7 +370,7 @@ func iconCOM(object uintptr, method int, args ...uintptr) error {
 	function := *(*uintptr)(unsafe.Add(table, uintptr(method)*unsafe.Sizeof(object)))
 	result, _, _ := syscall.SyscallN(function, append([]uintptr{object}, args...)...)
 	if int32(result) < 0 {
-		return fmt.Errorf("shell HRESULT %#x", uint32(result))
+		return hresultError(uint32(result))
 	}
 	return nil
 }
@@ -188,6 +384,10 @@ func iconQuery(object uintptr, iid *win32.GUID) (uintptr, error) {
 // Use a dedicated COM apartment. No Resolve call: inspecting a link must never
 // launch a target, contact a share, or show a shell dialog.
 func updateDesktopShortcuts(executable, resource, id string, roots []shortcutRoot) error {
+	return updateDesktopShortcutsCancelable(executable, resource, id, roots, nil)
+}
+
+func updateDesktopShortcutsCancelable(executable, resource, id string, roots []shortcutRoot, cancel <-chan struct{}) error {
 	result := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
@@ -200,57 +400,185 @@ func updateDesktopShortcuts(executable, resource, id string, roots []shortcutRoo
 		defer iconCoUninit.Call()
 		var firstErr error
 		for _, root := range roots {
-			_ = filepath.WalkDir(root.path, func(path string, entry fs.DirEntry, err error) error {
+			walkErr := filepath.WalkDir(root.path, func(path string, entry fs.DirEntry, err error) error {
+				if shortcutCanceled(cancel) {
+					return errShortcutUpdateCanceled
+				}
 				if err == nil && entry.IsDir() && path != root.path && !root.recursive {
 					return filepath.SkipDir
 				}
 				if err != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.EqualFold(filepath.Ext(path), ".lnk") {
 					return nil
 				}
-				if err := updateDesktopShortcut(path, executable, resource, id); err != nil && firstErr == nil {
-					firstErr = fmt.Errorf("%s: %w", path, err)
+				if err := updateDesktopShortcut(path, executable, resource, id, cancel); err != nil {
+					if errors.Is(err, errShortcutUpdateCanceled) {
+						return err
+					}
+					if firstErr == nil {
+						firstErr = fmt.Errorf("%s: %w", path, err)
+					}
 				}
 				return nil
 			})
+			if errors.Is(walkErr, errShortcutUpdateCanceled) {
+				result <- errShortcutUpdateCanceled
+				return
+			}
 		}
 		result <- firstErr
 	}()
 	return <-result
 }
 
-func updateDesktopShortcut(path, executable, resource, id string) error {
+func shortcutCanceled(cancel <-chan struct{}) bool {
+	if cancel == nil {
+		return false
+	}
+	select {
+	case <-cancel:
+		return true
+	default:
+		return false
+	}
+}
+
+func waitShortcutRetry(delay time.Duration, cancel <-chan struct{}) bool {
+	if cancel == nil {
+		time.Sleep(delay)
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-cancel:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func updateDesktopShortcut(path, executable, resource, id string, cancel <-chan struct{}) error {
+	for attempt := 0; ; attempt++ {
+		if shortcutCanceled(cancel) {
+			return errShortcutUpdateCanceled
+		}
+		err := updateDesktopShortcutAttempt(path, executable, resource, id)
+		if err == nil || !isRetryableShortcutError(err) || attempt >= len(shortcutRetryDelays) {
+			return err
+		}
+		if !waitShortcutRetry(shortcutRetryDelays[attempt], cancel) {
+			return errShortcutUpdateCanceled
+		}
+	}
+}
+
+func sameShortcutFile(a, b string) bool {
+	left, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	right, err := os.Stat(b)
+	return err == nil && os.SameFile(left, right)
+}
+
+func shortcutHasIconLocation(link uintptr, resource string) bool {
+	var text [32768]uint16
+	var index int32
+	if err := iconCOM(link, 16 /* GetIconLocation */, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)), uintptr(unsafe.Pointer(&index))); err != nil {
+		return false
+	}
+	if index != 0 {
+		return false
+	}
+	return shortcutIconPathMatches(win32.UTF16ToString(text[:]), resource)
+}
+
+// Only compare paths. Even a shortcut to our executable can name an icon on
+// a network share. A different spelling can safely be rewritten to our path.
+func shortcutIconPathMatches(current, resource string) bool {
+	return current != "" && strings.EqualFold(filepath.Clean(current), filepath.Clean(resource))
+}
+
+func shortcutHasAppID(store uintptr, id string) bool {
+	var value shortcutPropVariant
+	if err := iconCOM(store, 5 /* GetValue */, uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&value))); err != nil {
+		return false
+	}
+	defer iconPropVariantClear.Call(uintptr(unsafe.Pointer(&value)))
+	return value.Kind == 31 && value.Text != nil && win32.UTF16PtrToString(value.Text) == id
+}
+
+func openShortcut(path string, mode uintptr) (uintptr, uintptr, error) {
 	var link uintptr
 	status, _, _ := iconCoCreate.Call(uintptr(unsafe.Pointer(&clsidShellLink)), 0, 1,
 		uintptr(unsafe.Pointer(&iidShellLink)), uintptr(unsafe.Pointer(&link)))
 	if int32(status) < 0 {
-		return fmt.Errorf("create shell link: %#x", uint32(status))
+		return 0, 0, fmt.Errorf("create shell link: %#x", uint32(status))
 	}
-	defer iconCOM(link, 2)
 	persist, err := iconQuery(link, &iidPersistFile)
 	if err != nil {
-		return err
+		iconCOM(link, 2)
+		return 0, 0, err
 	}
-	defer iconCOM(persist, 2)
 	encodedPath, err := win32.UTF16PtrFromString(path)
 	if err != nil {
-		return err
+		iconCOM(persist, 2)
+		iconCOM(link, 2)
+		return 0, 0, err
 	}
-	if err := iconCOM(persist, 5 /* Load */, uintptr(unsafe.Pointer(encodedPath)), 2 /* STGM_READWRITE */); err != nil {
-		return nil // Unreadable/unrelated shell links are not ours to repair.
+	if err := iconCOM(persist, 5 /* Load */, uintptr(unsafe.Pointer(encodedPath)), mode); err != nil {
+		iconCOM(persist, 2)
+		iconCOM(link, 2)
+		return 0, 0, err
 	}
+	return link, persist, nil
+}
+
+func shortcutTargetsExecutable(link uintptr, executable string) bool {
 	var target [32768]uint16
 	if err := iconCOM(link, 3 /* GetPath */, uintptr(unsafe.Pointer(&target[0])), uintptr(len(target)), 0, 4 /* SLGP_RAWPATH */); err != nil {
-		return nil
+		return false
 	}
 	targetPath := win32.UTF16ToString(target[:])
 	// A shortcut to another volume cannot be this file. Avoid probing remote
 	// targets and unrelated volumes while looking through the Start menu.
 	if strings.HasPrefix(targetPath, `\\`) || !strings.EqualFold(filepath.VolumeName(targetPath), filepath.VolumeName(executable)) {
+		return false
+	}
+	return sameShortcutFile(targetPath, executable)
+}
+
+func updateDesktopShortcutAttempt(path, executable, resource, id string) error {
+	// Load read-only first so unrelated shortcuts are never opened for writing
+	// and Explorer's concurrent read handles do not block target inspection.
+	readLink, readPersist, err := openShortcut(path, 0 /* STGM_READ */)
+	if err != nil {
+		if isRetryableShortcutError(err) {
+			return err
+		}
+		return nil // Unreadable/unrelated shell links are not ours to repair.
+	}
+	owned := shortcutTargetsExecutable(readLink, executable)
+	upToDate := false
+	if owned {
+		if readStore, err := iconQuery(readLink, &iidIconProperties); err == nil {
+			upToDate = shortcutHasIconLocation(readLink, resource) && shortcutHasAppID(readStore, id)
+			iconCOM(readStore, 2)
+		}
+	}
+	iconCOM(readPersist, 2)
+	iconCOM(readLink, 2)
+	if !owned || upToDate {
 		return nil
 	}
-	info, err := os.Stat(targetPath)
-	own, ownErr := os.Stat(executable)
-	if err != nil || ownErr != nil || !os.SameFile(info, own) {
+
+	link, persist, err := openShortcut(path, 2 /* STGM_READWRITE */)
+	if err != nil {
+		return err
+	}
+	defer iconCOM(link, 2)
+	defer iconCOM(persist, 2)
+	if !shortcutTargetsExecutable(link, executable) {
 		return nil
 	}
 	encodedResource, err := win32.UTF16PtrFromString(resource)
@@ -265,31 +593,24 @@ func updateDesktopShortcut(path, executable, resource, id string) error {
 		return err
 	}
 	defer iconCOM(store, 2)
-	key := struct {
-		Format win32.GUID
-		ID     uint32
-	}{
-		win32.GUID{Data1: 0x9f4c2855, Data2: 0x9f79, Data3: 0x4b39, Data4: [8]byte{0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3}}, 5,
-	}
 	encodedID, err := win32.UTF16PtrFromString(id)
 	if err != nil {
 		return err
 	}
-	value := struct {
-		Kind     uint16
-		Reserved [3]uint16
-		Text     *uint16
-		Tail     uintptr
-	}{Kind: 31, Text: encodedID}
-	if err := iconCOM(store, 6 /* SetValue */, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&value))); err != nil {
+	value := shortcutPropVariant{Kind: 31, Text: encodedID}
+	if err := iconCOM(store, 6 /* SetValue */, uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&value))); err != nil {
 		return err
 	}
 	if err := iconCOM(store, 7 /* Commit */); err != nil {
 		return err
 	}
+	encodedPath, err := win32.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
 	if err := iconCOM(persist, 6 /* Save */, uintptr(unsafe.Pointer(encodedPath)), 1); err != nil {
 		return err
 	}
-	iconNotify.Call(0x2000 /* SHCNE_UPDATEITEM */, 0x5 /* SHCNF_PATHW */, uintptr(unsafe.Pointer(encodedPath)), 0)
+	iconNotify.Call(0x2000 /* SHCNE_UPDATEITEM */, 0x3005 /* SHCNF_PATHW | SHCNF_FLUSHNOWAIT */, uintptr(unsafe.Pointer(encodedPath)), 0)
 	return nil
 }

@@ -162,7 +162,7 @@ var settingsSearchStates = []struct {
 	},
 	{
 		name:  "narrow page with the models expanded",
-		width: 900,
+		width: 760, // Stack the filter and sort even with the shorter Chinese labels.
 		prepare: func(t *testing.T, options *Options) {
 			options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
 			options.AIProvider = func(store.Provider) llm.Provider { return quietModel{} }

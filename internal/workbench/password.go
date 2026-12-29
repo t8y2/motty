@@ -92,7 +92,7 @@ func (state *State) preparePassword(session *Session) {
 	choice := session.passwordSaveChoice
 	sameExchange := session.round > 1 && session.attempt == choice.attempt && session.exchange == choice.exchange
 	accountPassword := isAccountPasswordInput(questions, passwordIndex, totpName)
-	sshPassword := session.host.isSSH() && session.round <= 1 && !session.factorAccepted && accountPassword
+	sshPassword := session.host.Protocol.usesSSH() && session.round <= 1 && !session.factorAccepted && accountPassword
 	sshRetry := sshPassword && choice.password && session.attempt > choice.attempt
 	if choice.set && choice.endpoint == session.endpoint && choice.role == session.role && (sameExchange || sshRetry) {
 		state.secrets.save = state.secrets.canSave && choice.save
@@ -111,7 +111,7 @@ func (state *State) preparePassword(session *Session) {
 			if state.passwordShared(session) {
 				state.status = state.messages.Credentials.StatusRefused
 			} else {
-				state.passwordError = state.messages.PasswordRetryFactor
+				state.passwordError = state.messages.PasswordRetryAutofill
 			}
 		}
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0:
@@ -272,7 +272,7 @@ func (state *State) shouldRedialSSHLogin(session *Session, entry credential, tot
 	if entry.User == "" || entry.User == session.endpoint.User || entry.usesKey() {
 		return false
 	}
-	if !host.isSSH() || !host.Auth.usesPassword() || host.PromptUsername || host.askedUser ||
+	if !host.Protocol.usesSSH() || !host.Auth.usesPassword() || host.PromptUsername || host.askedUser ||
 		state.storedLogin(host) != "" || session.endpoint.User != state.systemUser {
 		return false
 	}

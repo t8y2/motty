@@ -84,7 +84,19 @@ func TestHostsPanelGroupedHostKeepsFolderAlignment(t *testing.T) {
 	state.hostsPanel.open = true
 	state.hostsPanel.stale = true
 
-	canvas, _ := paintedTexts(state)
+	canvas, _ := paintAt(state, gfx.Size{Width: 1700, Height: 950})
+	var search, disclosure gfx.Hit
+	for _, hit := range canvas.Hits() {
+		switch hit.ID {
+		case hitHostsPanelSearch:
+			search = hit
+		case state.hostsPanel.tree.DisclosureID(0):
+			disclosure = hit
+		}
+	}
+	if search.Bounds.Width == 0 || disclosure.Bounds.Width == 0 || disclosure.Bounds.X != search.Bounds.X {
+		t.Errorf("group disclosure %v should align with the search box %v", disclosure.Bounds, search.Bounds)
+	}
 	body := state.hostsPanel.body
 	var hostLabelX float32
 	foundHost := false
@@ -101,8 +113,8 @@ func TestHostsPanelGroupedHostKeepsFolderAlignment(t *testing.T) {
 		t.Fatalf("grouped host label text not found in hosts panel body")
 	}
 
-	// Grouped hosts sit at Depth=1: tree indent (20) + grouped lead (4) + badge (16) + gap (8).
-	wantLabelX := body.X + hostsPanelIndent + hostsPanelGroupedHostLead + hostsPanelBadge + 8
+	// Grouped hosts sit at Depth=1: panel inset (8) + tree indent (20) + grouped lead (4) + badge (16) + gap (8).
+	wantLabelX := search.Bounds.X + hostsPanelIndent + hostsPanelGroupedHostLead + hostsPanelBadge + 8
 	if hostLabelX != wantLabelX {
 		t.Fatalf("grouped host label X = %v, want %v (body X=%v)", hostLabelX, wantLabelX, body.X)
 	}

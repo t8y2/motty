@@ -52,9 +52,9 @@ func (p *aiPanel) leaveHistory() {
 }
 
 // Live turns can contain messages that have not been journalled yet.
-func (c *aiConversation) matchesHistory(query string) bool {
+func (c *aiConversation) matchesHistory(title, query string) bool {
 	needle := strings.ToLower(query)
-	if strings.Contains(strings.ToLower(c.convTitle), needle) {
+	if strings.Contains(strings.ToLower(title), needle) {
 		return true
 	}
 	for i := range c.items {

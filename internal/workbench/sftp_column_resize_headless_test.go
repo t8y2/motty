@@ -5,6 +5,7 @@ package workbench
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,83 @@ func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 	}
 	if fitted[sftpColumnSize] != beforeWidths[sftpColumnSize] {
 		t.Fatalf("size changed during overflow double-click fit: got %v, want %v", fitted[sftpColumnSize], beforeWidths[sftpColumnSize])
+	}
+}
+
+func TestSFTPColumnNarrowedDateRetainsTime(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	state.sftpColumns = restoreSFTPColumnPreferences("name,modified,size")
+	if err := view.Driver().Resize(1440, 720); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	full := w.testRemoteView().rows[0].columnText(sftpColumnModified)
+	if !slices.Contains(view.Texts(), full) {
+		t.Fatalf("missing unmodified date %q", full)
+	}
+	fitted := w.ui.columnWidths[1][sftpColumnModified]
+	divider, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowColumnDividers.At(int(sftpColumnCount-1)+1))
+	if !ok {
+		t.Fatal("missing divider between Modified and Size")
+	}
+	x, y := divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+divider.Bounds.Height/2
+	if err := view.Driver().Press(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	x -= fitted * 0.2
+	if err := view.Driver().Move(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Release(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	dragged := w.ui.columnWidths[1][sftpColumnModified]
+	if !slices.Contains(view.Texts(), full[5:]) {
+		t.Fatalf("narrowed date column should show %q", full[5:])
+	}
+	captureSFTPReviewFrame(t, view, "sftp-modified-dragged.png")
+
+	toggleSize := hitSFTPColumnSettingsToggles.At(int(sftpColumnSize))
+	state.clickSFTPColumnSettings(toggleSize)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	captureSFTPReviewFrame(t, view, "sftp-modified-fixed.png")
+	if w.ui.panes[1].columnsResizable() {
+		t.Fatal("Name and Modified should have no resize handles")
+	}
+	if got := w.ui.columnWidths[1][sftpColumnModified]; got != fitted || !slices.Contains(view.Texts(), full) {
+		t.Errorf("after hiding Size, Modified width = %v, want %v to show %q", got, fitted, full)
+	}
+	state.clickSFTPColumnSettings(toggleSize)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.ui.columnWidths[1][sftpColumnModified]; got != dragged || !slices.Contains(view.Texts(), full[5:]) {
+		t.Errorf("after restoring Size, Modified width = %v, want dragged width %v", got, dragged)
+	}
+}
+
+func TestSFTPColumnFixedPanelIgnoresPendingFit(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	setSFTPTestPanelWidth(t, state, workspace.MaxContextWidth)
+	state.sftpColumns = restoreSFTPColumnPreferences("name,modified")
+	view := openSFTPColumnPreview(t, state)
+	panel := &state.chrome.sftpPanel
+	fitted := panel.columnWidths
+	// A double click can be queued just before the layout loses its handles.
+	session.files.columnFitPending, session.files.columnFitDivider = true, 0
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if session.files.columnFitPending || state.sftpColumnWidthsChosen || panel.columnWidths != fitted {
+		t.Fatalf("pending fit changed fixed panel widths from %v to %v", fitted, panel.columnWidths)
 	}
 }
 

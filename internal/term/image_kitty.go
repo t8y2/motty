@@ -27,6 +27,7 @@ type kittyParams struct {
 	quiet        int
 	delete       byte
 	cursor       int
+	virtual      bool
 	present      uint32
 }
 
@@ -50,6 +51,7 @@ const (
 	kittyQuiet
 	kittyDelete
 	kittyCursor
+	kittyVirtual
 )
 
 type kittyTransfer struct {
@@ -175,7 +177,7 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 	placed := false
 	if anchored && params.action == 'T' {
 		placement, placed = t.reserveKittyPlacement(params, lineID, column)
-		if placed && (params.columns <= 0 || params.rows <= 0) && params.format == 100 && params.cursor != 1 {
+		if placed && (params.columns <= 0 || params.rows <= 0) && params.format == 100 && !params.virtual && params.cursor != 1 {
 			// The size of an encoded picture is only known once it decodes;
 			// its header names it already.
 			params.width, params.height = encodedImageSize(chunk)
@@ -273,13 +275,34 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 			}
 			params.delete = value[0]
 			params.present |= kittyDelete
+		case 'U':
+			if len(value) != 1 || value[0] != '0' && value[0] != '1' {
+				return params, false
+			}
+			params.virtual = value[0] == '1'
+			params.present |= kittyVirtual
 		case 'C':
 			if len(value) != 1 || value[0] < '0' || value[0] > '1' {
 				return params, false
 			}
 			params.cursor = int(value[0] - '0')
 			params.present |= kittyCursor
-		case 'f', 's', 'v', 'i', 'p', 'c', 'r', 'x', 'y', 'w', 'h', 'z', 'm', 'q':
+		case 'i', 'p':
+			if len(value) > 10 {
+				return params, false
+			}
+			id, err := strconv.ParseUint(string(value), 10, 32)
+			if err != nil {
+				return params, false
+			}
+			if key == 'i' {
+				params.imageID = uint32(id)
+				params.present |= kittyImageID
+			} else {
+				params.placementID = uint32(id)
+				params.present |= kittyPlacementID
+			}
+		case 'f', 's', 'v', 'c', 'r', 'x', 'y', 'w', 'h', 'z', 'm', 'q':
 			n, valid := number()
 			if !valid || key != 'z' && n < 0 {
 				return params, false
@@ -294,12 +317,6 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 			case 'v':
 				params.height = n
 				params.present |= kittyHeight
-			case 'i':
-				params.imageID = uint32(n)
-				params.present |= kittyImageID
-			case 'p':
-				params.placementID = uint32(n)
-				params.present |= kittyPlacementID
 			case 'c':
 				params.columns = n
 				params.present |= kittyColumns
@@ -342,7 +359,8 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 }
 
 func kittyContinuationMatches(first, next kittyParams) bool {
-	if next.present&kittyAction != 0 && next.action != first.action ||
+	if next.present&kittyVirtual != 0 && next.virtual != first.virtual ||
+		next.present&kittyAction != 0 && next.action != first.action ||
 		next.present&kittyMedium != 0 && next.medium != first.medium ||
 		next.present&kittyCompression != 0 && next.compression != first.compression ||
 		next.present&kittyFormat != 0 && next.format != first.format ||
@@ -397,7 +415,7 @@ func decodeKittyPayload(data []byte, params kittyParams) ([]byte, int, int, erro
 // picture. A placement whose size needs the decoded pixels, such as a put by
 // image id without cells, cannot move it yet.
 func (t *Terminal) kittyCursorAfter(params kittyParams, sourceWidth, sourceHeight int) {
-	if params.cursor == 1 {
+	if params.virtual || params.cursor == 1 {
 		return
 	}
 	columns, rows, ok := t.imageCells(params.columns, params.rows, sourceWidth, sourceHeight)
@@ -419,8 +437,16 @@ func encodedImageSize(data []byte) (width, height int) {
 // reserveKittyPlacement records where a kitty image will go before its pixels
 // are ready; the source rectangle is clamped when the pixels arrive.
 func (t *Terminal) reserveKittyPlacement(params kittyParams, lineID uint64, column int) (uint64, bool) {
-	return t.reserveImagePlacement(lineID, column, params.sourceX, params.sourceY, params.sourceWidth, params.sourceHeight,
-		params.columns, params.rows, 0, 0, params.placementID, params.z)
+	if params.virtual {
+		// A prototype is never tied to a screen line, even while decoding.
+		lineID, column = 0, 0
+	}
+	return t.reservePlacement(ImagePlacement{
+		LineID: lineID, Column: column, Virtual: params.virtual,
+		WidthCells: params.columns, HeightCells: params.rows,
+		SourceX: params.sourceX, SourceY: params.sourceY, SourceWidth: params.sourceWidth, SourceHeight: params.sourceHeight,
+		ProtocolID: params.placementID, Z: params.z,
+	})
 }
 
 // replaceKittyPlacement drops the placement that a put command supersedes.
@@ -480,7 +506,7 @@ func (t *Terminal) deleteKitty(params kittyParams) {
 		}
 		kept := t.images.placements[:0]
 		for _, placement := range t.images.placements {
-			if placement.ProtocolID != params.placementID || !t.isKittyImage(placement.Image) {
+			if placement.Virtual || placement.ProtocolID != params.placementID || !t.isKittyImage(placement.Image) {
 				kept = append(kept, placement)
 			}
 		}
@@ -495,8 +521,8 @@ func (t *Terminal) deleteKitty(params kittyParams) {
 			}
 			candidate := &t.images.images[index].image
 			for _, placement := range t.images.placements {
-				if placement.ProtocolID == params.placementID && placement.Image == candidate {
-					t.images.deleteAt(index)
+				if !placement.Virtual && placement.ProtocolID == params.placementID && placement.Image == candidate {
+					t.images.deletePhysical(index)
 					break
 				}
 			}
@@ -504,13 +530,13 @@ func (t *Terminal) deleteKitty(params kittyParams) {
 	case 'A':
 		for index := len(t.images.images) - 1; index >= 0; index-- {
 			if t.images.images[index].kitty {
-				t.images.deleteAt(index)
+				t.images.deletePhysical(index)
 			}
 		}
 	case 0, 'a':
 		kept := t.images.placements[:0]
 		for _, placement := range t.images.placements {
-			if !t.isKittyImage(placement.Image) {
+			if placement.Virtual || !t.isKittyImage(placement.Image) {
 				kept = append(kept, placement)
 			}
 		}
@@ -523,7 +549,7 @@ func (t *Terminal) findKittyImage(id uint32) *storedImage {
 		return nil
 	}
 	for _, image := range t.images.images {
-		if image.kitty && image.protocolID == id {
+		if image.kitty && image.image.protocolID == id {
 			return image
 		}
 	}
