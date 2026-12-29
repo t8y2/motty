@@ -43,6 +43,9 @@ func (state *State) declareHostBlankMenu() {
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitHostBlankNewHost, Label: messages.NewHost, Icon: lucideIcons[iconPlus]})
 	rows.add(components.ContextMenuItem{ID: hitHostBlankNewGroup, Label: messages.NewGroup, Icon: lucideIcons[iconFolderOpen]})
+	if !browserPlatform() {
+		rows.add(components.ContextMenuItem{ID: hitProxmox, Label: proxmoxTitle})
+	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostBlankPaste, Label: messages.PasteHost, Icon: lucideIcons[iconCopy], Disabled: len(state.hostClipboard) == 0})
 	state.declareRowsMenu(&menu.open, menu.at, hitHostBlankDismiss, &rows, state.chooseHostBlankMenu)
@@ -51,6 +54,8 @@ func (state *State) declareHostBlankMenu() {
 // chooseHostBlankMenu runs a choice of the menu, which closed with it.
 func (state *State) chooseHostBlankMenu(id gfx.ID) {
 	switch id {
+	case hitProxmox:
+		state.openProxmox()
 	case hitHostBlankNewHost:
 		state.openNewHostDialog()
 	case hitHostBlankNewGroup:

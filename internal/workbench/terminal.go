@@ -4043,6 +4043,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalSettingsManage {
 		return state.scrollSettingsManage(event)
 	}
+	if state.modal == modalProxmox {
+		// The guest list and server form are page scroll areas. The dialog keeps
+		// the wheel from the window behind it.
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
 	if state.modal != modalNone || state.monitorProcessDetailsOpen() || state.knownHosts.action != knownHostsActionNone ||

@@ -100,6 +100,11 @@ func (catalog *hostCatalog) credentialUses(id string) int {
 			count++
 		}
 	}
+	for _, server := range catalog.proxmoxServers {
+		if server.Credential == id {
+			count++
+		}
+	}
 	return count
 }
 
@@ -353,6 +358,9 @@ func (state *State) submitCredential() {
 	form.password = text.Editor{}
 	returning := state.credentialReturn
 	state.closeModal()
+	if returning == modalProxmox && !identity.usesKey() {
+		state.proxmox.draft.Credential = id
+	}
 	if returning == modalNewHost {
 		state.editor.credential = id
 		if identity.usesKey() {
@@ -382,6 +390,11 @@ func (state *State) deleteCredential(id string) {
 		}
 	}
 	state.credentials = slices.Delete(state.credentials, index, index+1)
+	for i := range state.proxmoxServers {
+		if state.proxmoxServers[i].Credential == id {
+			state.proxmoxServers[i].Credential = ""
+		}
+	}
 	for hostIndex := range state.hosts {
 		if previous := state.hosts[hostIndex]; previous.Credential == id {
 			updated := previous

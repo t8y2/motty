@@ -1665,6 +1665,7 @@ type State struct {
 	autofillRules               autofillUI
 	bitwarden                   bitwardenState
 	triggers                    triggerUI
+	proxmox                     proxmoxUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI
 	// proxyProfileReturn is the modal the profile dialog returns to when the
@@ -1703,6 +1704,7 @@ func (state *State) Close() {
 	if state.cancelLockAction != nil {
 		state.cancelLockAction()
 	}
+	state.proxmox.reset()
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
@@ -2381,6 +2383,8 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 	case modalForm:
 		return state.formEditor(hit)
+	case modalProxmox:
+		return state.proxmox.editor(hit)
 	case modalCredential:
 		switch hit {
 		case hitCredentialName:
@@ -2736,6 +2740,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalAutofillRule:
 		state.clickAutofillDialog(id)
 		return
+	case modalProxmox:
+		if id == hitProxmoxClose {
+			state.closeModal()
+		}
+		return
 	case modalCredential:
 		state.clickCredentialDialog(id)
 		return
@@ -3037,6 +3046,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		} else {
 			state.submitHostsPageSearch()
 		}
+	case id == hitProxmox:
+		state.openProxmox()
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openNewHostDialog()
 	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:

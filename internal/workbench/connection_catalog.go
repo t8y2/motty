@@ -60,7 +60,8 @@ type hostCatalog struct {
 	proxies       []proxyRecord
 	identities    []identityRecord
 	// credentials are the saved passwords hosts can share; the secrets are in the vault.
-	credentials []credential
+	credentials    []credential
+	proxmoxServers []proxmoxServer
 	// proxyProfiles are the saved outbound proxy routes hosts can share; their
 	// passwords are in the vault.
 	proxyProfiles []proxyProfile

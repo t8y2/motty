@@ -888,6 +888,7 @@ const (
 	modalWorkspaceTemplateDelete
 	modalLocalProxy
 	modalCredential
+	modalProxmox
 	modalProxyProfile
 	modalPasteReview
 	modalThemeEditor
@@ -2293,6 +2294,9 @@ func (state *State) closeModal() {
 	// shows the list again; the list itself closing does not.
 	returnToManage := state.settingsManage.returning && state.modal != modalSettingsManage &&
 		(state.modal == modalProxyProfile || state.modal == modalForm || state.modal == modalDeleteRule)
+	if state.modal == modalProxmox {
+		state.proxmox.reset()
+	}
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone
 	returnToHostFromVault := state.modal == modalVaultForget && state.secrets.forgetReturn != modalNone
 	if state.modal == modalRuleManager {
