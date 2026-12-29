@@ -68,7 +68,8 @@ func (state *State) declareForwardMenu() {
 		return
 	}
 	session, ok := state.sessionByIDPointer(menu.session)
-	if state.modal != modalNone || !state.terminalPage() || !ok || !state.sessionForwardable(session) {
+	// Another session can become the active one while the menu is open.
+	if state.modal != modalNone || !state.terminalPage() || !ok || session.ID != state.activeSessionID || !state.sessionForwardable(session) {
 		menu.open = false
 		return
 	}

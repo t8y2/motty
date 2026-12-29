@@ -61,6 +61,15 @@ func TestForwardMenuTogglesTheForwardsOfTheSessionsHost(t *testing.T) {
 		t.Fatal("choosing the row again did not stop the forward")
 	}
 
+	active := state.activeSessionID
+	state.activeSessionID++
+	state.declareForwardMenu()
+	if state.forwardMenu.open {
+		t.Fatal("the menu stayed open for a session that is no longer the active one")
+	}
+	state.activeSessionID = active
+
+	state.openForwardMenu(&state.sessions[0])
 	state.clickForwardMenu(hitForwardMenuNew)
 	if state.modal != modalNewForward || state.forwardEditor.hostID != state.sessions[0].host.ID {
 		t.Fatalf("modal %d for host %d", state.modal, state.forwardEditor.hostID)
