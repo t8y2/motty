@@ -279,6 +279,7 @@ func (t *Terminal) cursorBelowImage(heightPx int) {
 	}
 	t.cy = min(t.cy+rows, t.bot)
 	t.pend = false
+	t.crAtStart = false
 }
 
 // cursorAfterImage applies the Kitty protocol's default cursor policy: the
@@ -291,6 +292,7 @@ func (t *Terminal) cursorAfterImage(columns, rows, sourceWidth, sourceHeight int
 		return
 	}
 	t.pend = false
+	t.crAtStart = false
 	switch x := t.cx + columns; {
 	case x >= t.cols:
 		t.cx = 0

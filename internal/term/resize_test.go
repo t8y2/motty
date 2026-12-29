@@ -169,6 +169,41 @@ func TestCRFollowedByCursorAddressingKeepsLiveWrap(t *testing.T) {
 	checkInvariants(t, terminal)
 }
 
+func TestCRBreaksIncomingWrapFromHistoryAtRowZero(t *testing.T) {
+	terminal := New(10, 1, 100)
+	feed(terminal, "0123456789abc")
+	if terminal.Scrollback() != 1 || !terminal.histAt(0).wrapped {
+		t.Fatalf("expected wrapped history row before CR rewrite, scrollback=%d", terminal.Scrollback())
+	}
+	feed(terminal, "\rNEW")
+	if terminal.histAt(0).wrapped {
+		t.Fatal("last history row stayed wrapped into CR-rewritten row 0")
+	}
+	terminal.Resize(20, 2)
+	expectText(t, terminal, "0123456789\nNEW")
+	checkInvariants(t, terminal)
+}
+
+func TestImageCursorPlacementClearsCRAtStart(t *testing.T) {
+	terminal := New(10, 4, 100)
+	feed(terminal, "\x1b[1;1H0123456789a\r")
+	if !terminal.crAtStart {
+		t.Fatal("expected crAtStart after main-screen CR")
+	}
+	terminal.cursorAfterImage(10, 1, 100, 20)
+	if terminal.crAtStart {
+		t.Fatal("cursorAfterImage did not clear crAtStart")
+	}
+	feed(terminal, "\x1b[1;1H0123456789a\r")
+	if !terminal.crAtStart {
+		t.Fatal("expected crAtStart after main-screen CR")
+	}
+	terminal.cursorBelowImage(20)
+	if terminal.crAtStart {
+		t.Fatal("cursorBelowImage did not clear crAtStart")
+	}
+}
+
 func TestResizeReflowsHistory(t *testing.T) {
 	terminal := New(8, 2, 20)
 	feed(terminal, "ABCDEFGHijkl\r\nmn\r\nx")

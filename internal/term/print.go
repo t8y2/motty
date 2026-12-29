@@ -367,13 +367,17 @@ func (t *Terminal) startHardLine() {
 	}
 	l := t.scr.lines[t.cy]
 	brokePrev := false
-	if t.cy > 0 {
-		prev := t.scr.lines[t.cy-1]
-		if prev.wrapped && (prev.reflowed || cr) {
-			prev.wrapped, prev.reflowed = false, false
-			prev.version++
-			brokePrev = true
-		}
+	var prev *line
+	switch {
+	case t.cy > 0:
+		prev = t.scr.lines[t.cy-1]
+	case !t.onAlt && t.histCount > 0:
+		prev = t.histAt(t.histCount - 1)
+	}
+	if prev != nil && prev.wrapped && (prev.reflowed || cr) {
+		prev.wrapped, prev.reflowed = false, false
+		prev.version++
+		brokePrev = true
 	}
 	brokeCur := false
 	if l.wrapped && (l.reflowed && brokePrev || cr) {
