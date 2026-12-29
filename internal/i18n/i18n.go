@@ -1897,6 +1897,7 @@ type Messages struct {
 	ConnDetailJumpReadyFmt     string
 	ConnDetailServerFmt        string
 	ConnDetailKnownHost        string
+	ConnDetailAutoTrustedFmt   string
 	ConnDetailKeyAskFmt        string
 	ConnDetailAgent            string
 	ConnDetailKeyPassphraseFmt string

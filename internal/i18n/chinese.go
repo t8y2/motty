@@ -2015,6 +2015,7 @@ var ChineseMessages = Messages{
 	ConnDetailJumpReadyFmt:     "已通过 %s 到达目标主机",
 	ConnDetailServerFmt:        "已连接：%s",
 	ConnDetailKnownHost:        "与 known_hosts 中保存的密钥一致",
+	ConnDetailAutoTrustedFmt:   "首次连接：已自动信任并保存 %s %s",
 	ConnDetailKeyAskFmt:        "%s %s（首次连接）",
 	ConnDetailAgent:            "正在尝试你的密钥与 ssh-agent",
 	ConnDetailKeyPassphraseFmt: "等待解锁 %s",

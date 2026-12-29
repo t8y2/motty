@@ -18,6 +18,7 @@ type connectionEventKind uint8
 const (
 	connectionEventConnectStarted connectionEventKind = iota
 	connectionEventHostKeyPrompt
+	connectionEventHostKeyAutoTrusted
 	connectionEventAuthenticating
 	connectionEventConnected
 	connectionEventClosed
@@ -57,6 +58,15 @@ func (state *State) recordConnectionStatus(session *Session, previous sshconn.Ph
 	case sshconn.PhaseHostKeyPrompt:
 		state.recordConnectionEvent(session, connectionEventHostKeyPrompt, "")
 	case sshconn.PhaseAuthenticating, sshconn.PhaseKeyPassphrasePrompt, sshconn.PhasePasswordPrompt:
+		// accept-new reports the saved key on the first transition out of the
+		// handshake; later authentication phases keep the same status.
+		if status.Phase == sshconn.PhaseAuthenticating && previous == sshconn.PhaseConnecting && status.HostKey.AutoTrusted {
+			detail := status.HostKey.Type + " " + status.HostKey.Fingerprint
+			if status.EndpointRole == sshconn.EndpointProxyJump && status.Endpoint.Host != "" {
+				detail += " · jump " + formatEndpoint(status.Endpoint)
+			}
+			state.recordConnectionEvent(session, connectionEventHostKeyAutoTrusted, detail)
+		}
 		state.recordConnectionEvent(session, connectionEventAuthenticating, "")
 	case sshconn.PhaseConnected:
 		detail := status.Method
@@ -160,6 +170,8 @@ func connectionEventText(event connectionEvent) string {
 		text = "Connection started"
 	case connectionEventHostKeyPrompt:
 		text = "Waiting for host key verification"
+	case connectionEventHostKeyAutoTrusted:
+		text = "Auto-trusted and saved new host key"
 	case connectionEventAuthenticating:
 		text = "Authenticating"
 	case connectionEventConnected:

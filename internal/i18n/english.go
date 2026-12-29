@@ -2015,6 +2015,7 @@ var EnglishMessages = Messages{
 	ConnDetailJumpReadyFmt:     "Reached the target through %s",
 	ConnDetailServerFmt:        "Connected · %s",
 	ConnDetailKnownHost:        "Matches the key saved in known_hosts",
+	ConnDetailAutoTrustedFmt:   "New host: auto-trusted and saved %s %s",
 	ConnDetailKeyAskFmt:        "%s %s · new to this app",
 	ConnDetailAgent:            "Trying your keys and ssh-agent",
 	ConnDetailKeyPassphraseFmt: "Waiting to unlock %s",

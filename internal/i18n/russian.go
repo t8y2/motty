@@ -5854,6 +5854,7 @@ var russianMessages = Messages{
 	ConnDetailJumpReadyFmt:     "Подключение к целевому хосту установлено через %s",
 	ConnDetailServerFmt:        "Подключено · %s",
 	ConnDetailKnownHost:        "Совпадает с ключом, сохранённым в known_hosts",
+	ConnDetailAutoTrustedFmt:   "Новый хост: ключ %s %s автоматически принят и сохранён",
 	ConnDetailKeyAskFmt:        "%s %s · приложение впервые видит этот ключ",
 	ConnDetailAgent:            "Попытка входа с вашими ключами и через ssh-agent",
 	ConnDetailKeyPassphraseFmt: "Ожидание разблокировки %s",

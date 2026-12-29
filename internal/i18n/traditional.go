@@ -2015,6 +2015,7 @@ var TraditionalMessages = Messages{
 	ConnDetailJumpReadyFmt:     "已透過 %s 到達目標主機",
 	ConnDetailServerFmt:        "已連線：%s",
 	ConnDetailKnownHost:        "與 known_hosts 中儲存的金鑰一致",
+	ConnDetailAutoTrustedFmt:   "首次連線：已自動信任並儲存 %s %s",
 	ConnDetailKeyAskFmt:        "%s %s（首次連線）",
 	ConnDetailAgent:            "正在嘗試你的金鑰與 ssh-agent",
 	ConnDetailKeyPassphraseFmt: "等待解鎖 %s",

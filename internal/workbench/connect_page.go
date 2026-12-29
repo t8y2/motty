@@ -323,6 +323,8 @@ func (state *State) describe(session *Session) {
 	switch key := session.hostKey; {
 	case session.phase == sshconn.PhaseHostKeyPrompt:
 		session.details[stageHostKey] = fmt.Sprintf(m.ConnDetailKeyAskFmt, key.Type, key.Fingerprint)
+	case key.AutoTrusted && key.Fingerprint != "":
+		session.details[stageHostKey] = fmt.Sprintf(m.ConnDetailAutoTrustedFmt, key.Type, key.Fingerprint)
 	case key.Fingerprint != "" && session.stage > stageHostKey:
 		session.details[stageHostKey] = key.Type + " " + key.Fingerprint
 	case session.stage > stageHostKey:
