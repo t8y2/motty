@@ -15,7 +15,7 @@ import (
 	"motty/internal/i18n"
 )
 
-var mcpSettingIDs = [...]string{"mcp_enabled", "mcp_mode", "mcp_port"}
+var mcpSettingIDs = [...]string{"mcp_enabled", "mcp_mode", "mcp_port", "mcp_approval_notify"}
 
 const externalMCPSettingsReason = "External MCP clients cannot change MCP settings because doing so may interrupt the current MCP connection. Change this setting in Motty or with the built-in AI assistant."
 
@@ -267,8 +267,8 @@ func desktopSettingsWithApprover(s *State, source *aiBackend, window *hubWindow,
 			if _, err := preparePreference(s, row, a.Value, ctx); err != nil {
 				return gate.Request{}, err
 			}
-			if window != nil && window.show != nil {
-				window.show()
+			if window != nil {
+				window.raiseForApproval()
 			}
 			return gate.Request{Tool: name, Kind: tools.HostWrite, Summary: preferenceSummary(s, row, a.Value)}, nil
 		})

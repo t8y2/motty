@@ -316,9 +316,7 @@ func desktopForwardSummary(lang i18n.Language, tool string, forward forwardRecor
 
 func desktopSetApprover(access *gate.Gate, window *hubWindow, state *State) {
 	access.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
-		if window.show != nil {
-			state.aiPost(func(*State) { window.show() })
-		}
+		state.aiPost(func(*State) { window.raiseForApproval() })
 		return state.aiApprover(ctx, request)
 	}
 }

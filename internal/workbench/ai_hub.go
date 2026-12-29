@@ -869,9 +869,7 @@ func (hub *AIHub) approve(ctx context.Context, request gate.Request) (bool, stri
 	if err != nil {
 		return false, "", err
 	}
-	if window.show != nil {
-		window.state.aiPost(func(*State) { window.show() })
-	}
+	window.state.aiPost(func(*State) { window.raiseForApproval() })
 	return window.state.aiApprover(ctx, request)
 }
 

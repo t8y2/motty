@@ -479,6 +479,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		section = a.MCPSecPermissions
 		add("mcp_mode", a.MCPMode, s.aiMCPModeLabel(live.mcpMode), s.aiMCPModeLabel(defaults.mcpMode), aiChoiceLabels(aiMCPModeChoices[:], s.aiMCPModeLabel))
 		if !browserPlatform() {
+			add("mcp_approval_notify", a.MCPQuietApproval, live.mcpQuietApproval, defaults.mcpQuietApproval)
 			add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
 		}
 		section = a.MCPSecScope

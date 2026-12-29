@@ -175,6 +175,9 @@ type aiSettings struct {
 	mcpPort         int
 	mcpListenHost   string
 	mcpTransferRoot string
+	// mcpQuietApproval announces a waiting approval with a system notification
+	// while Motty is in the background.
+	mcpQuietApproval bool
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
 	// agentCommand is the executable path written into the stdio client
@@ -451,6 +454,7 @@ var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
 	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host",
+	mcpQuietApprovalSetting,
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
 
@@ -515,6 +519,7 @@ func decodeAISettings(values map[string]string) aiSettings {
 		}
 	})
 	read(mcpModeKey(), func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
+	read(mcpQuietApprovalSetting, func(v string) { settings.mcpQuietApproval = v == "on" })
 	read(desktopTransferRootSetting, func(v string) { settings.mcpTransferRoot = v })
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {

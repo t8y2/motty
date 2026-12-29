@@ -93,6 +93,7 @@ var (
 	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
 	hitAISetMCPCopyToken   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
 	hitAISetMCPReset       = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
+	hitAISetMCPQuiet       = tree.ID(aiSettingsHits, "ai-set-mcp-approval-notify")
 )
 
 // Rows of the provider and model lists have a block of identities each.
@@ -727,6 +728,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		}
 	case id == hitAISetMCPEnabled:
 		state.setMCPEnabled(!state.ai.settings.mcpEnabled)
+	case id == hitAISetMCPQuiet:
+		state.aiPut(mcpQuietApprovalSetting, onOff(!state.ai.settings.mcpQuietApproval))
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
 	case id == hitAISetMCPListenHost:
