@@ -345,6 +345,8 @@ var EnglishMessages = Messages{
 		PauseAll: "Pause all", ResumeAll: "Resume all", PauseVisible: "Pause visible", ResumeVisible: "Resume visible",
 		Direction: "Direction", AllDirections: "All directions", Search: "Search file names", Details: "Transfer details", FileName: "File name", Size: "Transferred", Speed: "Speed", Elapsed: "Elapsed", Remaining: "Remaining",
 		LocalPath: "Local path", RemotePath: "Remote path", SourcePath: "Source path", TargetPath: "Target path", QueuedAt: "Queued at", StartedAt: "Started at", FinishedAt: "Finished at", Error: "Error",
+		DockTitle: "Transfer progress", DockRoute: "Source → Target", DockStatus: "Progress / Status", DockTime: "Time", DockActions: "Actions", DockAttention: "Pending / Failed",
+		DockToggle: "Collapse or expand transfer progress", DockResize: "Resize transfer progress panel", DockStatusFilter: "Filter by transfer status", DockLocal: "Local",
 	},
 	LocalProxy: englishLocalProxy,
 	CodeEditor: englishCodeEditor,

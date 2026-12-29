@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -20,6 +21,10 @@ import (
 )
 
 var transferCenterHits = tree.Feature("transfer-center")
+
+// transferEntryIDs allocates process-wide unique IDs so entries from sibling
+// windows never collide when displayed together in a detached transfer dock.
+var transferEntryIDs atomic.Int64
 
 const (
 	transferHoverOpenDelay  = 500 * time.Millisecond
@@ -112,6 +117,11 @@ type transferEntry struct {
 	removed                                                        bool
 	conflict                                                       bool
 	seen                                                           uint64
+	// originWindow binds a transfer to the dual-pane SFTP workspace that
+	// initiated it (nil for main-window side panel or terminal transfers).
+	// Reconnection takeover updates only owner/worker while preserving this
+	// originating window pointer.
+	originWindow *sftpWindow
 	// container marks a transfer that reads or writes a container's files, and
 	// containerName is the container's, so the row never reads as the host's own
 	// filesystem.
@@ -360,6 +370,7 @@ func (state *State) pumpRevealResults() {
 		select {
 		case result := <-state.revealResults:
 			state.revealBusy = false
+			state.invalidateDetachedSFTPWorkspace()
 			if result.err == nil {
 				continue
 			}
@@ -481,12 +492,26 @@ func (state *State) syncTransfers(view *sftpView) {
 }
 
 func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]downloadItem) {
+	state.syncQueuedTransfersWithOrigin(view, items, nil, nil)
+}
+
+func (state *State) syncQueuedTransfersWithOrigin(view *sftpView, items map[transferKey]downloadItem, explicitOrigin *sftpWindow, originTasks map[transferKey]struct{}) {
 	center := &state.transfers
 	view.transferScan++
 	if len(view.transfers) > 0 && center.byTask == nil {
 		center.byTask = make(map[transferKey]int)
 	}
 	changed := false
+	var affectedDetached map[*sftpWindow]struct{}
+	markDetached := func(w *sftpWindow) {
+		if w == nil || w.closed || !w.detached {
+			return
+		}
+		if affectedDetached == nil {
+			affectedDetached = make(map[*sftpWindow]struct{}, 1)
+		}
+		affectedDetached[w] = struct{}{}
+	}
 	for _, snapshot := range view.transfers {
 		if snapshot.ArchiveStage != 0 {
 			snapshot.Error = state.sftpErrorText(snapshot.Error)
@@ -505,25 +530,31 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 			if view.transferHost == nil {
 				view.transferHost = newTransferHost(view.transferServer, view.transferAddress)
 			}
-			center.nextID++
-			entry := transferEntry{download: items[key], id: center.nextID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
+			origin := view.detached
+			if _, ok := originTasks[key]; ok {
+				origin = explicitOrigin
+			}
+			entryID := int(transferEntryIDs.Add(1))
+			entry := transferEntry{download: items[key], id: entryID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress, originWindow: origin}
 			if view.container {
 				entry.container, entry.containerName = true, view.transferServer
 			}
-			if origin, ok := view.remoteCopies[snapshot.ID]; ok {
-				entry.sourceServer, entry.sourceAddress = origin.server, origin.address
-				if !entry.container && origin.source != nil && origin.source.container {
-					entry.container, entry.containerName = true, origin.source.transferServer
+			if originCopy, ok := view.remoteCopies[snapshot.ID]; ok {
+				entry.sourceServer, entry.sourceAddress = originCopy.server, originCopy.address
+				if !entry.container && originCopy.source != nil && originCopy.source.container {
+					entry.container, entry.containerName = true, originCopy.source.transferServer
 				}
 			}
 			center.entries = append(center.entries, entry)
 			index = len(center.entries) - 1
 			center.byTask[key] = index
+			markDetached(entry.originWindow)
 		}
 		entry := &center.entries[index]
 		entry.seen = view.transferScan
 		if entry.removed {
 			if view.worker.ForgetTransfer(snapshot.ID) {
+				markDetached(entry.originWindow)
 				center.drop(index)
 				changed = true
 			}
@@ -532,6 +563,7 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 		if entry.snapshot != snapshot {
 			entry.snapshot = snapshot
 			state.describeTransfer(entry)
+			markDetached(entry.originWindow)
 			changed = true
 		}
 		if !transferActive(snapshot) {
@@ -548,6 +580,7 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 			entry.snapshot.Retryable = false
 			state.describeTransfer(entry)
 			state.releaseRemoteCopySource(view, entry.snapshot.ID)
+			markDetached(entry.originWindow)
 			changed = true
 		}
 	}
@@ -557,6 +590,7 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 			entry := &center.entries[index]
 			if !entry.removed && entry.owner == view && entry.snapshot.State == sftpclient.TransferCompleted &&
 				(entry.snapshot.Operation == sftpclient.OperationUpload || entry.snapshot.Operation == sftpclient.OperationDownload) {
+				markDetached(entry.originWindow)
 				state.removeTransfer(index)
 				changed = true
 			}
@@ -565,10 +599,14 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 	if changed {
 		state.trimTransferHistory()
 		state.describeTransferSummary()
+		for w := range affectedDetached {
+			w.invalidate()
+		}
 	}
 }
 
 func (state *State) archiveTransfers(view *sftpView) {
+	var affectedDetached map[*sftpWindow]struct{}
 	for index := range state.transfers.entries {
 		entry := &state.transfers.entries[index]
 		if entry.owner == view {
@@ -578,9 +616,18 @@ func (state *State) archiveTransfers(view *sftpView) {
 			entry.conflict = false
 			state.releaseRemoteCopySource(view, entry.snapshot.ID)
 			state.describeTransfer(entry)
+			if w := entry.originWindow; w != nil && !w.closed && w.detached {
+				if affectedDetached == nil {
+					affectedDetached = make(map[*sftpWindow]struct{}, 1)
+				}
+				affectedDetached[w] = struct{}{}
+			}
 		}
 	}
 	state.describeTransferSummary()
+	for w := range affectedDetached {
+		w.invalidate()
+	}
 }
 
 // resumeInterruptedTransfers continues the uploads and downloads a lost
@@ -641,6 +688,7 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 	}
 	if resumed {
 		state.describeTransferSummary()
+		state.invalidateDetachedSFTPWorkspace()
 	}
 }
 
@@ -1119,6 +1167,9 @@ func (state *State) removeTransfer(index int) {
 	center.revision++
 	if entry.owner != nil {
 		entry.owner.invalidateDetached()
+	}
+	if w := entry.originWindow; w != nil && !w.closed && w.detached {
+		w.invalidate()
 	}
 	if entry.owner != nil && !entry.owner.worker.ForgetTransfer(entry.snapshot.ID) {
 		entry.removed = true

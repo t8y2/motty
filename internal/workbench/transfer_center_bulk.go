@@ -120,6 +120,33 @@ func (state *State) openTransferCenterForQueued() {
 	center.open, center.compact, center.scroll = true, true, 0
 }
 
+// notifyTransferQueued routes newly queued transfers to the originating window.
+// Transfers started from a detached dual-pane files window are recorded in the
+// main window's transfer center silently (never waking its popup) and shown in
+// the detached window's bottom transfer dock instead.
+func (state *State) notifyTransferQueued(source *sftpView) {
+	var origin *sftpWindow
+	if source != nil {
+		origin = source.detached
+	}
+	state.notifyTransferQueuedFrom(origin)
+}
+
+func (state *State) notifyTransferQueuedFrom(origin *sftpWindow) {
+	if origin != nil && !origin.closed && origin.detached {
+		if origin.transferDock.collapsed {
+			origin.transferDock.collapsed = false
+			if origin.owner != nil {
+				origin.owner.save()
+			}
+		}
+		origin.invalidate()
+		return
+	}
+	state.transfers.host = nil
+	state.openTransferCenterForQueued()
+}
+
 func (state *State) showTransferConflict(view *sftpView) {
 	center := &state.transfers
 	center.details.dismiss()

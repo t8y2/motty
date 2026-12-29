@@ -540,6 +540,13 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Focus: hitSFTPSubtabInline, Repaint: true}
 		}
 	}
+	if event.Kind == gfx.PointerDown && event.Target == hitSFTPTransferDockSplit && event.Button == gfx.PointerButtonPrimary && event.DoubleClick() {
+		w.transferDock.resetHeight(w.owner)
+		return handled
+	}
+	if !(w.drag.armed || w.drag.active) && (w.transferDockHitInside(event.X, event.Y) || tree.Within(event.Target.Scope(), sftpTransferDockHits)) {
+		return gfx.EventResult{}
+	}
 	if event.Kind == gfx.PointerDown {
 		for side, id := range sftpWindowParentRow {
 			if event.Target != id {
@@ -1182,6 +1189,28 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if event.Target == hitSFTPSubtabInline {
 		return gfx.EventResult{}
 	}
+	if event.Key == gfx.KeyEscape && !event.Repeat && (w.transferDock.details.pinned != 0 || w.transferDock.details.showing != 0) {
+		w.transferDock.details.dismiss()
+		return handled
+	}
+	if event.Target == hitSFTPTransferDockSearch {
+		if event.Key == gfx.KeyEscape && !event.Repeat && w.transferDock.query != "" {
+			w.transferDock.search.SetText("")
+			w.transferDock.query = ""
+			w.transferDock.details.dismiss()
+			return handled
+		}
+		return gfx.EventResult{}
+	}
+	if tree.Within(event.Target.Scope(), sftpTransferDockHits) {
+		if event.Target == hitSFTPTransferDockFilter || event.Target == hitSFTPTransferDockSplit || event.Target == hitSFTPTransferDockList {
+			return gfx.EventResult{}
+		}
+		if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat && w.clickTransferDock(event.Target) {
+			return handled
+		}
+		return gfx.EventResult{}
+	}
 	// Escape cancels active sub-tab drag, closes open menus/popovers, or exits host picker.
 	if event.Key == gfx.KeyEscape && !event.Repeat {
 		if dragTabID := w.subtabDrag.tabID; w.cancelSubtabDrag() {
@@ -1426,7 +1455,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
-	if event.Release || event.Target == hitSFTPInlineRename || event.Target == hitSFTPSubtabInline {
+	if event.Release || event.Target == hitSFTPInlineRename || event.Target == hitSFTPSubtabInline ||
+		event.Target == hitSFTPTransferDockSearch || tree.Within(event.Target.Scope(), sftpTransferDockHits) {
 		return gfx.EventResult{}
 	}
 	if event.Modifiers&^gfx.ModifierShift == 0 {
@@ -1548,6 +1578,10 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if w.anyModalOpen() {
 		return gfx.EventResult{Handled: true}
 	}
+	if w.transferDockHitInside(event.X, event.Y) {
+		w.transferDock.details.dismiss()
+		return gfx.EventResult{}
+	}
 	for side := range 2 {
 		pane := &w.panes[side]
 		if pane.mode == sftpPaneTabs && pane.subtabMaxScroll > 0 && pane.subtabStrip.Valid() && pointInRect(event.X, event.Y, pane.subtabStrip.Rect()) {
@@ -1614,6 +1648,10 @@ func (w *sftpWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 		return gfx.EventResult{Repaint: true}
 	}
 	if w.anyModalOpen() {
+		w.cancelDrag()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if w.transferDockHitInside(event.X, event.Y) {
 		w.cancelDrag()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}

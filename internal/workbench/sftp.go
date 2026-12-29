@@ -2308,6 +2308,7 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 	queued := 0
 	var firstError string
 	refresh := make(map[*sftpView]bool)
+	originTasks := make(map[transferKey]struct{}, len(requests))
 	report := owner.transfers.downloads.start(requests)
 	var items map[transferKey]downloadItem
 	if report != nil {
@@ -2343,6 +2344,7 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 		if report != nil {
 			items[transferKey{request.view, id}] = downloadItem{report: report, index: index}
 		}
+		originTasks[transferKey{request.view, id}] = struct{}{}
 		queued++
 		refresh[request.view] = true
 	}
@@ -2353,13 +2355,16 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, filepath.Dir(requests[0].localPath)))}
 		}
 		view.errorText = ""
-		owner.transfers.host = nil
-		owner.openTransferCenterForQueued()
+		var origin *sftpWindow
+		if view != nil {
+			origin = view.detached
+		}
+		owner.notifyTransferQueuedFrom(origin)
 		for source := range refresh {
 			// Bind the selection on the first scan. Fast downloads may already
 			// be finished and disappear during this very refresh.
 			source.transfers = source.worker.Transfers(source.transfers)
-			owner.syncQueuedTransfers(source, items)
+			owner.syncQueuedTransfersWithOrigin(source, items, origin, originTasks)
 		}
 	}
 	if owner != state {
@@ -2542,8 +2547,7 @@ func (state *State) queueUploadPath(view *sftpView, localPath string, recursive 
 	}
 	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, base)}
 	view.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(view)
 	state.refreshSFTPTransfers(view)
 	return id
 }
@@ -2734,8 +2738,7 @@ func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource,
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(dest)
 	state.refreshSFTPTransfers(dest)
 	return len(entries) - rejected, rejected
 }

@@ -345,6 +345,8 @@ var TraditionalMessages = Messages{
 		PauseAll: "全部暫停", ResumeAll: "全部繼續", PauseVisible: "暫停篩選項", ResumeVisible: "繼續篩選項",
 		Direction: "方向", AllDirections: "全部方向", Search: "搜尋檔名", Details: "傳輸詳情", FileName: "檔名", Size: "傳輸量", Speed: "速度", Elapsed: "已用時間", Remaining: "剩餘時間",
 		LocalPath: "本機路徑", RemotePath: "遠端路徑", SourcePath: "來源路徑", TargetPath: "目標路徑", QueuedAt: "入隊時間", StartedAt: "開始時間", FinishedAt: "結束時間", Error: "失敗原因",
+		DockTitle: "傳輸進度", DockRoute: "來源 → 目標", DockStatus: "進度 / 狀態", DockTime: "剩餘 / 用時", DockActions: "操作", DockAttention: "待處理 / 失敗",
+		DockToggle: "折疊或展開傳輸進度", DockResize: "調整傳輸進度面板高度", DockStatusFilter: "按傳輸狀態篩選", DockLocal: "本機",
 	},
 	LocalProxy: traditionalLocalProxy,
 	CodeEditor: traditionalCodeEditor,
