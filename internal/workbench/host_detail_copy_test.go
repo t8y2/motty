@@ -97,14 +97,14 @@ func TestHostDetailSelectAndCopy(t *testing.T) {
 	}
 	must(driver.ClickButton(x+32, y, gfx.PointerButtonSecondary))
 	advanceHover(t, driver, 2*hostDetailLinger)
-	snap("menu")
-	driver.SetClipboard("")
-	copied = ""
-	item := find(state.messages.MenuCopy)
-	must(driver.Click(item.X+item.Width/2, item.Y+item.Height/2))
-	must(driver.Paint())
-	if driver.Clipboard() != host.Address && copied != host.Address {
-		t.Fatalf("menu copied %q / %q", driver.Clipboard(), copied)
+	snap("secondary")
+	if !d.open || d.selection.Text() != host.Address {
+		t.Fatal("secondary press lost the selected address")
+	}
+	for _, text := range driver.Snapshot().Texts {
+		if text.Value == state.messages.MenuCopy || text.Value == state.messages.MenuSelectAll {
+			t.Fatal("secondary press opened an edit menu")
+		}
 	}
 	copied = ""
 	moveToTabHit(t, driver, hitHostDetailCopy.At(int(host.ID)))

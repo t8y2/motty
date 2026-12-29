@@ -164,7 +164,7 @@ func (state *State) declareHostDetailPreview() {
 		return
 	}
 	if details.showing != ref.id {
-		details.selection = ui.TextSelectionState{}
+		details.selection = ui.TextSelectionState{NoContextMenu: true}
 	}
 	details.showing = ref.id
 	host := state.hosts[ref.index]
