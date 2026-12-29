@@ -150,13 +150,14 @@ func (state *State) declareHostDetailPreview() {
 	ref, anchor := details.current, details.currentBox
 	hover, now := details.hover, canvas.Now()
 	details.trackCardApproach()
-	// A click is delivered while the button is still pressed. Keep its card
-	// through the intervening paints, even if the pointer temporarily leaves.
+	// Returning to the same row does not need another hover delay. Keep the
+	// card through a button press too, even if the pointer temporarily leaves.
 	copyID := hitHostDetailCopy.At(int(details.showing))
-	onCard := details.showing != 0 && (canvas.Hovered() == hitHostDetailCard ||
+	onAnchor := hover.id == details.showing && canvas.Pressed().IsZero()
+	keepOpen := details.showing != 0 && (onAnchor || canvas.Hovered() == hitHostDetailCard ||
 		canvas.Hovered() == copyID || canvas.Pressed() == copyID)
 	var candidate gfx.ID
-	if !onCard && hover.id != 0 && canvas.Pressed().IsZero() && details.hoverBox.Valid() {
+	if !keepOpen && hover.id != 0 && canvas.Pressed().IsZero() && details.hoverBox.Valid() {
 		candidate = hover.target
 	}
 	ready, wait := details.intent.Rest(candidate, time.Time{}.Add(now), hostDetailDelay)
@@ -164,7 +165,7 @@ func (state *State) declareHostDetailPreview() {
 	case !ready.IsZero():
 		ref, anchor = hover, details.hoverBox
 		details.leftAt = 0
-	case onCard:
+	case keepOpen:
 		details.leftAt = 0
 	case details.showing != 0 && canvas.Pressed().IsZero():
 		if details.leftAt == 0 {

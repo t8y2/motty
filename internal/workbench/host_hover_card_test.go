@@ -104,11 +104,33 @@ func TestHostDetailCopyFromHoveredCard(t *testing.T) {
 		state.activeSessionID != active || len(state.sessions) != 1 || state.hostsPanel.selected != selected {
 		t.Fatalf("copy changed session or missed feedback: session=%d selected=%d status=%q", state.activeSessionID, state.hostsPanel.selected, state.status)
 	}
+	// Returning from the card to its own row must not start a new hover delay.
+	must(driver.Move(startX, startY))
+	advanceHover(t, driver, hostDetailLinger+time.Millisecond)
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), button.ID); !ok {
+		t.Fatal("card disappeared on returning to its row")
+	}
 	must(driver.Leave())
 	advanceHover(t, driver, hostDetailLinger+20*time.Millisecond)
 	state.Click(button.ID)
 	if _, ok := hitByIDInSnapshot(driver.Snapshot(), button.ID); ok || len(writes) != 1 {
 		t.Fatal("the dismissed card still accepts copies")
+	}
+}
+
+func TestHostDetailCopyIncludesWSLUser(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := addStreamHost(state, Host{Label: "Build", Protocol: protocolWSL, Address: "Ubuntu", User: "builder"})
+	var copied string
+	state.options.SetClipboardText = func(text string) error {
+		copied = text
+		return nil
+	}
+	driver := hostDetailDriver(t, state)
+	button := hoverHostDetail(t, state, driver, host.ID)
+	clickPaintedHit(t, driver, button.ID)
+	if copied != "Label: Build\nProtocol: WSL\nAddress: Ubuntu\nUser: builder" {
+		t.Fatalf("WSL details = %q", copied)
 	}
 }
 

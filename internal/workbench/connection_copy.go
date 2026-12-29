@@ -74,10 +74,10 @@ type secretClipboardState struct {
 // fabricate the local OS user.
 func (state *State) connectionCopyUsername(host Host) string {
 	switch {
-	case host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || host.isLocal():
-		return ""
 	case host.isWSL():
 		return host.User
+	case host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || host.isLocal():
+		return ""
 	case host.isSSH():
 		return state.login(host)
 	default:
