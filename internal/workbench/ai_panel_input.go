@@ -1031,7 +1031,7 @@ func (state *State) declareAIReasoningPopoverView(levels []string) {
 				}
 				ui.Row().PadSides(1, 6, 1, 6).Gap(2).Items(ui.Center).Background(triggerFill).Radius(6).MaxWidth(184).
 					HitWith(hitAIModelPickerOpen, modelLabel, gfx.HitOptions{Role: gfx.RoleButton, Hint: fmt.Sprintf(m.ModelChooseFmt, modelLabel)}).Children(func() {
-					ui.Text(modelLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(triggerColor).Ellipsis().EllipsisTooltip(true).Shrink(1)
+					ui.Text(modelLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(triggerColor).Ellipsis().Shrink(1)
 					ui.Icon(lucideIcons[iconChevronRight]).Size(12, 12).Color(triggerColor).Shrink(0)
 				})
 			})
@@ -1328,7 +1328,7 @@ func (state *State) declareAIModelPickerHeader(id gfx.ID, provider *aiMenuProvid
 		HitWith(id, provider.name, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: !ref.collapsed, Hint: hint}).Children(func() {
 		ui.Icon(lucideIcons[chevron]).Size(12, 12).Color(color).Shrink(0)
 		ui.Icon(provider.icon).Size(12, 12).Color(color).Shrink(0)
-		ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(nameColor).Ellipsis().EllipsisTooltip(true).Grow(1)
+		ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(nameColor).Ellipsis().Grow(1)
 		ui.Text(strconv.Itoa(ref.matches)).FontSize(metrics.FontSizeS - 1).Color(color).Shrink(0)
 	})
 }
