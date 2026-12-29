@@ -238,16 +238,8 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string) 
 	}
 	switch protocol {
 	case fileZillaFTP, fileZillaImplicitFTPS, fileZillaFTPES, fileZillaInsecureFTP:
-		enc := strings.ToLower(strings.TrimSpace(site.Encryption))
-		// A site set to try AUTH TLS must never silently become a plain login.
-		mode := ftpclient.TLSRequired
-		switch {
-		case protocol == fileZillaImplicitFTPS || protocol == fileZillaFTP && strings.Contains(enc, "implicit"):
-			mode = ftpclient.TLSImplicit
-		case protocol == fileZillaInsecureFTP || protocol == fileZillaFTP && strings.Contains(enc, "plain"):
-			mode = ftpclient.TLSOff
-		}
-		result.add(Entry{Protocol: FTP, FTPMode: mode, Name: name, Group: group,
+		mode, specified := fileZillaFTPMode(protocol, site.Encryption)
+		result.add(Entry{Protocol: FTP, FTPMode: mode, needsFTPMode: !specified, Name: name, Group: group,
 			Host: host, Port: port, User: user, Password: password, Source: source})
 	case fileZillaSFTP:
 		entry := Entry{Name: name, Group: group, Host: host, Port: port, User: user,
@@ -269,5 +261,50 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string) 
 		result.Skipped++
 	default:
 		result.Skipped++
+	}
+}
+
+// fileZillaFTPMode reads the encryption a site asks for. Fixed <Protocol>
+// numbers (3 implicit FTPS, 4 explicit FTPS, 6 plain FTP despite a TLS offer)
+// settle the mode first; older or edited exports spell it in <Encryption>.
+func fileZillaFTPMode(protocol int, encryption string) (mode ftpclient.TLSMode, specified bool) {
+	switch protocol {
+	case fileZillaImplicitFTPS:
+		return ftpclient.TLSImplicit, true
+	case fileZillaFTPES:
+		return ftpclient.TLSRequired, true
+	case fileZillaInsecureFTP:
+		return ftpclient.TLSOff, true
+	}
+	enc := strings.ToLower(strings.TrimSpace(encryption))
+	switch {
+	case strings.Contains(enc, "implicit"):
+		return ftpclient.TLSImplicit, true
+	case strings.Contains(enc, "plain"):
+		return ftpclient.TLSOff, true
+	case strings.Contains(enc, "require"), strings.Contains(enc, "explicit"):
+		return ftpclient.TLSRequired, true
+	}
+	return ftpclient.TLSRequired, false
+}
+
+// NeedsFTPMode reports whether an accepted site still needs a default.
+func (result Result) NeedsFTPMode() bool {
+	for i := range result.Entries {
+		if result.Entries[i].needsFTPMode {
+			return true
+		}
+	}
+	return false
+}
+
+// SetDefaultFTPMode fills only missing choices in the already parsed export.
+func (result *Result) SetDefaultFTPMode(mode ftpclient.TLSMode) {
+	for i := range result.Entries {
+		entry := &result.Entries[i]
+		if entry.needsFTPMode {
+			entry.FTPMode = mode
+			entry.needsFTPMode = false
+		}
 	}
 }

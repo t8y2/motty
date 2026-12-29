@@ -74,10 +74,11 @@ const (
 // Entry is one session. A serial one keeps its device in Host and its line in
 // Line ("9600 8N1") with Flow "rtscts", "xonxoff" or empty.
 type Entry struct {
-	Protocol Protocol
-	FTPMode  ftpclient.TLSMode
-	Line     string
-	Flow     string
+	Protocol     Protocol
+	FTPMode      ftpclient.TLSMode
+	needsFTPMode bool // FileZilla omitted the mode; explicit FTPS has the same zero value.
+	Line         string
+	Flow         string
 
 	Name        string
 	Group       string // folders joined with "/", empty at the top
