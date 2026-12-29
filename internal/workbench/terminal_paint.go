@@ -186,11 +186,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if tool, ok := state.muxRailTool(session); ok {
 		tools = append(tools, tool)
 	}
-	historyStyle := iconButtonQuiet
-	if state.historyPanelVisible() {
-		historyStyle = iconButtonActive
+	if state.terminalToolbarOffers(session, hitHistoryOpen) {
+		historyStyle := iconButtonQuiet
+		if state.historyPanelVisible() {
+			historyStyle = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitHistoryOpen, icon: iconHistory, hint: state.messages.History.Title, style: historyStyle})
 	}
-	tools = append(tools, barTool{id: hitHistoryOpen, icon: iconHistory, hint: state.messages.History.Title, style: historyStyle})
 	inSplit := state.paneInSplit(session.ID)
 	if inSplit {
 		tools = append(tools, barTool{id: hitPaneClose, icon: iconClose, hint: state.messages.PaneClose, style: iconButtonQuiet, groupEnd: true})

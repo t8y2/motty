@@ -9,6 +9,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/cmdhistory"
+	layoutcore "motty/internal/workspace"
 )
 
 func TestHistoryPanelListsRunsAndFiltersByHost(t *testing.T) {
@@ -463,5 +464,70 @@ func TestHistoryPanelDropsBeforeExistingPanelsWhenNarrow(t *testing.T) {
 	}
 	if plan.docked(sidePanelHistory) {
 		t.Fatal("history panel took a place from the assistant or monitor in a narrow window")
+	}
+}
+
+func TestHistoryPanelSkipsDesktopWorkspaces(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol hostProtocol
+	}{{"VNC", protocolVNC}, {"RDP", protocolRDP}, {"SPICE", protocolSPICE}} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _ := panelState(t, nil)
+			state.options.HistoryPath = filepath.Join(t.TempDir(), "history.db")
+			terminal := state.activeSessionID
+			workspace := state.deck.ActiveWorkspace()
+			state.toggleHistoryPanel()
+
+			state.chooseHostSection()
+			state.hosts[1].Protocol = tc.protocol
+			state.Click(hitHostList.At(int(state.hosts[1].ID)))
+			openHost(state)
+			if state.deck.ActiveWorkspace() == workspace {
+				t.Fatal("desktop did not open in a new workspace")
+			}
+			// The connection page already determines the initial desktop size.
+			canvas, _ := paintAt(state, panelWide)
+			if state.historyPanelVisible() || !state.workspaceDockPlan(workspace, panelWide).docked(sidePanelHistory) {
+				t.Fatal("history should reserve room only in the background terminal")
+			}
+			for _, id := range []gfx.ID{hitHistoryPanelSearch, hitHistoryOpen, hitHistoryPanelDivider} {
+				if _, ok := hitByID(canvas, id); ok {
+					t.Fatalf("desktop exposes history control %v", id)
+				}
+			}
+			state.rebuildCommandPalette()
+			for _, entry := range state.commandPalette.entries {
+				if entry.target == hitHistoryOpen {
+					t.Fatal("desktop palette offers command history")
+				}
+			}
+			if state.shortcut(gfx.KeyEvent{}, state.shortcuts.chords.Chord(shortcutHistory)).Handled {
+				t.Fatal("desktop consumed the history shortcut")
+			}
+			if !state.RevealSession(terminal) || !state.historyPanelVisible() {
+				t.Fatal("returning to the terminal lost its open history panel")
+			}
+		})
+	}
+}
+
+func TestHistoryPanelKeepsMixedSplitStable(t *testing.T) {
+	state, _, desk, size := desktopNotesState(t)
+	desktopID := desk.ID
+	state.history.panel.open = true
+	if state.historyPanelVisible() {
+		t.Fatal("live desktop reserved room for history")
+	}
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	canvas, _ := paintAt(state, size)
+	before := panelHit(t, canvas, hitHistoryPanelSearch)
+	if !state.ActivatePane(desktopID) {
+		t.Fatal("could not focus desktop")
+	}
+	canvas, _ = paintAt(state, size)
+	after := panelHit(t, canvas, hitHistoryPanelSearch)
+	if before.Bounds != after.Bounds {
+		t.Fatal("moving focus to the desktop changed the history panel layout")
 	}
 }

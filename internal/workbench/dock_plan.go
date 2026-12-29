@@ -1267,7 +1267,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 3
 		level.add(sidePanelNotes, spec)
 	}
-	if state.history.panel.open && !state.terminalOnly && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) {
+	if state.history.panel.open && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) && state.historyPanelAllowed(workspace) {
 		spec := state.dockSpec(sidePanelHistory, state.historyPanelWidth(bounds.Width), bounds)
 		if spec.Edge != components.DockBottom {
 			spec.Min = min(historyPanelMinWidth, spec.Extent)

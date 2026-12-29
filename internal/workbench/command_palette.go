@@ -302,7 +302,9 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.Tools.RemoteContainersMenu, hitContainerToolsOpenOnly)
 			palette.add(messages.Tools.RemoteProcessesMenu, hitProcessToolsOpenOnly)
 		}
-		palette.add(messages.History.Title, hitHistoryOpen)
+		if state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
+			palette.add(messages.History.Title, hitHistoryOpen)
+		}
 		palette.add(messages.Completion.Title, hitCompletionOpen)
 		palette.add(messages.ConnRetry, hitConnRetry)
 		palette.add(messages.ConnExportLog, hitConnExport)
