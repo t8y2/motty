@@ -130,9 +130,10 @@ func (s *State) aiCheckCLIAuthThen(p store.Provider, done func(*State, cli.AuthS
 // aiConfirmLoginRequired handles a run that failed with a login error. A
 // failed turn alone does not mean the CLI is signed out: an expired token the
 // CLI refreshes on its next start, or stderr that only mentions
-// authentication, reports the same error. Offer Sign in only when the CLI's
-// own status check agrees, so the user is not sent to a login the CLI refuses
-// because it is still signed in.
+// authentication, reports the same error. Hide Sign in only when the CLI's
+// own status check says it is signed in, so the user is not sent to a login
+// the CLI refuses. A CLI that cannot report its login (CodeBuddy, Pi, omp)
+// answers unknown and keeps Sign in, its only way to recover.
 func (s *State) aiConfirmLoginRequired(c *aiConversation, providerID string) {
 	p, ok := s.aiProviderByID(providerID)
 	if !ok {
@@ -141,7 +142,7 @@ func (s *State) aiConfirmLoginRequired(c *aiConversation, providerID string) {
 	s.aiCheckCLIAuthThen(p, func(s *State, status cli.AuthState) {
 		// A conversation closed meanwhile is gone from the window: setting its
 		// field would show nothing and keep it from being released.
-		if status == cli.AuthSignedOut && (c == s.ai.selected || slices.Contains(s.ai.background, c)) {
+		if status != cli.AuthConfigured && (c == s.ai.selected || slices.Contains(s.ai.background, c)) {
 			c.needLogin = providerID
 		}
 	})
@@ -159,12 +160,13 @@ func (s *State) aiStartCLILogin(id string, device bool) {
 	if !ok || !store.IsCLIKind(p.Kind) {
 		return
 	}
-	if s.ai.auth[p.ID] == cli.AuthConfigured {
+	if status := s.ai.auth[p.ID]; status == cli.AuthConfigured || status == cli.AuthChecking {
 		// Kiro refuses to log in while signed in, and other CLIs would start a
-		// login nobody needs. The status may be stale, so check it again: a
-		// signed-out answer starts the login; a signed-in one shows as such.
+		// login nobody needs. A signed-in status may be stale, and one being
+		// checked is not known yet, so wait for a fresh answer: any answer but
+		// signed in continues to the login; signed in shows as such.
 		s.aiCheckCLIAuthThen(p, func(s *State, status cli.AuthState) {
-			if status == cli.AuthSignedOut {
+			if status != cli.AuthConfigured {
 				s.aiStartCLILogin(id, device)
 			}
 		})

@@ -207,8 +207,9 @@ func fakeCLIAuth(t *testing.T, status cli.AuthState) *atomic.Int32 {
 // TestLoginErrorOffersSignInOnlyWhenTheCLIIsSignedOut is the regression for a
 // Kiro or Cursor turn that fails with a login error while the CLI is still
 // signed in: after an update, the panel offered Sign in, and Kiro's login
-// then refused because it was already logged in. The CLI's own status decides.
-func TestLoginErrorOffersSignInOnlyWhenTheCLIIsSignedOut(t *testing.T) {
+// then refused because it was already logged in. The CLI's own status decides;
+// a CLI that cannot report one (CodeBuddy, Pi, omp) keeps Sign in.
+func TestLoginErrorOffersSignInUnlessTheCLIIsSignedIn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status cli.AuthState
@@ -216,7 +217,7 @@ func TestLoginErrorOffersSignInOnlyWhenTheCLIIsSignedOut(t *testing.T) {
 	}{
 		{"still signed in", cli.AuthConfigured, false},
 		{"signed out", cli.AuthSignedOut, true},
-		{"status unknown", cli.AuthUnknown, false},
+		{"status unknown", cli.AuthUnknown, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := fakeCLIAuth(t, tc.status)
@@ -272,21 +273,25 @@ func TestLoginErrorSurvivesANewerStatusCheck(t *testing.T) {
 }
 
 // TestSignInChecksAgainBeforeLoggingInWhenSignedIn keeps Sign in from running
-// a login the CLI refuses: a status of signed in is checked again first, and
-// the login starts only if the CLI now reports no login.
+// a login the CLI refuses: a status of signed in, or one still being checked,
+// is checked again first, and the login starts unless the CLI is signed in.
 func TestSignInChecksAgainBeforeLoggingInWhenSignedIn(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status cli.AuthState
-		login  bool
+		name    string
+		initial cli.AuthState
+		status  cli.AuthState
+		login   bool
 	}{
-		{"still signed in", cli.AuthConfigured, false},
-		{"signed out since", cli.AuthSignedOut, true},
+		{"still signed in", cli.AuthConfigured, cli.AuthConfigured, false},
+		{"signed out since", cli.AuthConfigured, cli.AuthSignedOut, true},
+		{"status unknown since", cli.AuthConfigured, cli.AuthUnknown, true},
+		{"clicked while checking, signed in", cli.AuthChecking, cli.AuthConfigured, false},
+		{"clicked while checking, signed out", cli.AuthChecking, cli.AuthSignedOut, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := fakeCLIAuth(t, tc.status)
 			started, start := testCLILoginStart(t)
-			state, id := aiCLILoginTestState(t, store.KindKiroCLI, cli.AuthConfigured, start)
+			state, id := aiCLILoginTestState(t, store.KindKiroCLI, tc.initial, start)
 			state.aiSettingsClick(hitAICLILogin)
 			if state.ai.login != nil {
 				t.Fatal("login started before the status was checked again")
