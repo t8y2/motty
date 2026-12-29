@@ -1213,45 +1213,56 @@ type State struct {
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
 	// Column widths are keyed by their identity, so a reordered column keeps its width.
-	sftpColumnDraggedWidths sftpColumnMetrics
-	sftpColumnWidthsChosen  bool
-	sftpColumnNameMinWidth  float32
-	sftpColumnDrag          sftpColumnHeaderDrag
-	sftpFilesSettings       sftpFilesSettingsCache
-	sftpDownloadDirectory   string
-	sftpDownloadByHostDate  bool
-	terminalReceiveQuiet    bool // terminal receives skip the offer dialog; needs a default download folder
-	szOverwrite             bool
-	sftpDropRZOff           bool           // dropped terminal files use SFTP instead of rz
-	defaultEditor           ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
-	defaultEditorOpensFiles bool           // false until Default editor also chooses remote double-clicks
-	customEditorPath        string
-	monitorRect             gfx.Rect
-	monitorUI               monitorPageUI
-	monitorMenu             bool
-	monitorMenuSession      uint32
-	monitorWidth            float32
-	monitorPanelAutoOpen    bool
-	sftpPanelWidth          float32
-	sftpDrawerMiddleClick   bool
-	sftpBookmarks           []sftpBookmark
-	sftpLocalBookmarks      []string
-	secrets                 secretsUI
-	vaultSSHAgent           *sshagent.Service
-	vaultSSHAgentBroker     *sshagent.Broker
-	vaultSSHAgentEnabled    bool
-	vaultSSHAgentRequests   chan sshAgentSignRequest
-	vaultSSHAgentPending    *sshAgentSignRequest
-	shareConnections        shareConnectionsPolicy
-	tooltip                 components.HoverTooltip
-	selectTypeahead         selectTypeahead
-	restorePending          bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
-	forwardStartPending     bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
-	savedActiveWorkspace    layoutcore.WorkspaceID // the tab that was active in the saved window
-	preparingInitialLocal   bool                   // local startup sessions use the background shell path
-	startupTextSession      uint32                 // the one terminal holding early input for the focused control
-	terminalClipboard       terminalClipboardPolicy
-	terminalIntense         terminalIntense
+	// sftpColumnModifiedText and sftpColumnShortText are what the modification
+	// time and its year-less form measure at the current interface font and
+	// text size, refreshed on every paint.
+	sftpColumnDraggedWidths     sftpColumnMetrics
+	sftpColumnWidthsChosen      bool
+	sftpColumnNameMinWidth      float32
+	sftpColumnDrag              sftpColumnHeaderDrag
+	sftpColumnModifiedText      float32
+	sftpColumnShortText         float32
+	sftpFilesSettings           sftpFilesSettingsCache
+	sftpDownloadDirectory       string
+	sftpDownloadByHostDate      bool
+	terminalReceiveQuiet        bool // terminal receives skip the offer dialog; needs a default download folder
+	szOverwrite                 bool
+	sftpDropRZOff               bool           // dropped terminal files use SFTP instead of rz
+	defaultEditor               ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
+	defaultEditorOpensFiles     bool           // false until Default editor also chooses remote double-clicks
+	customEditorPath            string
+	monitorRect                 gfx.Rect
+	monitorUI                   monitorPageUI
+	monitorMenu                 bool
+	monitorMenuSession          uint32
+	monitorWidth                float32
+	monitorPanelAutoOpen        bool
+	sftpPanelWidth              float32
+	sftpDrawerMiddleClick       bool
+	sftpBookmarks               []sftpBookmark
+	sftpLocalBookmarks          []string
+	secrets                     secretsUI
+	vaultSSHAgent               *sshagent.Service
+	vaultSSHAgentBroker         *sshagent.Broker
+	vaultSSHAgentEnabled        bool
+	vaultSSHAgentRequests       chan sshAgentSignRequest
+	vaultSSHAgentPending        *sshAgentSignRequest
+	vaultSSHAgentShells         []vaultSSHAgentShell
+	vaultSSHAgentShellPath      string
+	vaultSSHAgentShellCheck     uint64
+	vaultSSHAgentShellRunning   bool
+	vaultSSHAgentShellTestIndex int
+	vaultSSHAgentShellCancel    context.CancelFunc
+	shareConnections            shareConnectionsPolicy
+	tooltip                     components.HoverTooltip
+	selectTypeahead             selectTypeahead
+	restorePending              bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
+	forwardStartPending         bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
+	savedActiveWorkspace        layoutcore.WorkspaceID // the tab that was active in the saved window
+	preparingInitialLocal       bool                   // local startup sessions use the background shell path
+	startupTextSession          uint32                 // the one terminal holding early input for the focused control
+	terminalClipboard           terminalClipboardPolicy
+	terminalIntense             terminalIntense
 
 	terminalDirectoryDirty bool
 	// terminalCursorSteady keeps the terminal cursor from blinking.

@@ -815,6 +815,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
+	if state.clickVaultSSHAgentShell(id) {
+		return true
+	}
 	if id == hitSettingsGlobalLogin {
 		state.openGlobalLoginForm()
 		return true

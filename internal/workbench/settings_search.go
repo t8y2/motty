@@ -201,7 +201,7 @@ type settingsIndexShape struct {
 	transparent, interfaceFont         bool
 	horizontalTabs, containerCustom    bool
 	customEditor, downloadDirectory    bool
-	vault, aiLoaded, aiFailed          bool
+	agentShell, aiLoaded, aiFailed     bool
 	routeLoaded, routeCool, routeProbe bool
 	closeAction, jmsHandler            bool
 	providerID, providerName, provider string
@@ -237,7 +237,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		containerCustom:   state.containerShellMode == containerShellCustom,
 		customEditor:      !browserPlatform() && state.customEditorSettingVisible(),
 		downloadDirectory: state.sftpDownloadDirectory != "",
-		vault:             state.secrets.vault != nil,
+		agentShell:        state.vaultSSHAgentShellVisible(),
 		aiLoaded:          state.ai.storeTried,
 		aiFailed:          state.ai.storeErr != nil,
 		routeLoaded:       state.ai.routes.loaded,
@@ -987,12 +987,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// words and open that row.
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
+	group(settingsSecurity, m.SettingsVault, m.SettingsVault, "")
+	row(settingsSecurity, m.SettingsVaultContents, m.SettingsVaultEmpty)
 	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
-	if state.secrets.vault != nil {
-		if m.SettingsGroupSecurity != m.SettingsVault {
-			group(settingsSecurity, m.SettingsGroupSecurity, m.SettingsGroupSecurity, "")
-		}
-		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
+	if state.vaultSSHAgentShellVisible() {
+		row(settingsSecurity, m.VaultSSHAgentShellSelect, m.VaultSSHAgentShellTestReady)
 	}
 
 	tab = settingsTabBackupSync
