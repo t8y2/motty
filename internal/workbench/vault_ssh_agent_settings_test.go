@@ -40,8 +40,11 @@ func TestVaultSSHAgentCMDTestCommandDoesNotQuoteSetName(t *testing.T) {
 	if len(command.Args) != 5 || command.Args[1] != "/d" || command.Args[2] != "/s" || command.Args[3] != "/c" {
 		t.Fatalf("CMD test argv = %#v", command.Args)
 	}
-	if got, want := command.Args[4], `set SSH_AUTH_SOCK=\\.\pipe\motty-agent-a1b2 && ssh-add -l`; got != want {
+	if got, want := command.Args[4], `set SSH_AUTH_SOCK=\\.\pipe\motty-agent-a1b2&& ssh-add -l`; got != want {
 		t.Fatalf("CMD test script = %q, want %q", got, want)
+	}
+	if strings.Contains(command.Args[4], `motty-agent-a1b2 &&`) {
+		t.Fatal("CMD script leaves a space in SSH_AUTH_SOCK before the command separator")
 	}
 }
 

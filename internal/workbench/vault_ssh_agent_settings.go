@@ -286,7 +286,7 @@ func vaultSSHAgentExecFor(goos string, ctx context.Context, shell localshell.Cho
 		// The pipe name Motty generates has no spaces or quotes. Keep this
 		// unquoted so Go's Windows argv quoting does not pass backslash-quotes
 		// through cmd.exe /c, where they do not quote the set variable name.
-		script := "set SSH_AUTH_SOCK=" + strings.ReplaceAll(address, "\"", "") + " && ssh-add -l"
+		script := "set SSH_AUTH_SOCK=" + strings.ReplaceAll(address, "\"", "") + "&& ssh-add -l"
 		return exec.CommandContext(ctx, shell.Path, "/d", "/s", "/c", script)
 	case strings.Contains(base, "fish"):
 		script := "set -lx SSH_AUTH_SOCK '" + fishShellQuote(address) + "'; ssh-add -l"
