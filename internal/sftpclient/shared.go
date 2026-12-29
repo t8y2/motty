@@ -29,22 +29,29 @@ type Sharer interface {
 // before this application's own document limit was reached.
 //
 // The pool hands the same subsystem to every caller and counts the leases. The
-// last Close returns the subsystem to the panel or closes it if the pool
-// opened its own. pkg/sftp multiplexes requests on one client by
-// request id, so documents may read through it concurrently.
+// last Close returns a reusable subsystem to the panel or closes it.
+// pkg/sftp multiplexes requests on one client by request id, so documents
+// may read through it concurrently.
 //
 // A backend that cannot be shared, such as SCP whose every operation is a
 // command of its own, is handed out as it is: one per caller, as before.
 type Shared struct {
-	mu              sync.Mutex
-	panel           *Worker
-	open            func() (Remote, error)
-	current         Remote
-	generation      uint64
-	leases          int
-	closed          bool
-	openedFromPanel bool
-	openedFromEpoch uint64
+	mu         sync.Mutex
+	panel      *Worker
+	open       func() (Remote, error)
+	current    Remote
+	generation *leaseGeneration
+	leases     int
+	closed     bool
+}
+
+// Every lease on one channel shares this token. A worker can interrupt its
+// lease without taking the pool lock (which a dial may hold). Late interrupts
+// and releases cannot touch the next channel, even if it is already in use.
+type leaseGeneration struct {
+	interrupted atomic.Bool
+	canAdopt    bool
+	panelEpoch  uint64
 }
 
 // NewShared lets documents use the panel's live SFTP channel. Opening another
@@ -59,9 +66,9 @@ func NewShared(panel *Worker, open func() (Remote, error)) *Shared {
 // the underlying remote, preserving its file, endpoint and transfer methods.
 type panelLease struct {
 	Sharer
-	panel       *Worker
-	sub         *subsystem
-	interrupted atomic.Bool
+	leaseGeneration
+	panel *Worker
+	sub   *subsystem
 }
 
 func (lease *panelLease) Alive() bool { return IsAlive(lease.Sharer) }
@@ -78,7 +85,7 @@ func (lease *panelLease) Close() error {
 	return nil
 }
 
-func (worker *Worker) borrowForDocuments() Remote {
+func (worker *Worker) borrowForDocuments() *panelLease {
 	if worker == nil {
 		return nil
 	}
@@ -123,7 +130,7 @@ func (shared *Shared) Acquire() (Remote, error) {
 		stale := shared.current
 		shared.current = nil
 		shared.leases = 0
-		shared.generation++
+		shared.generation = nil
 		shared.mu.Unlock()
 		_ = stale.Close()
 		shared.mu.Lock()
@@ -132,26 +139,23 @@ func (shared *Shared) Acquire() (Remote, error) {
 		}
 	}
 	if shared.current == nil {
-		var openedFromPanel bool
-		var openedFromEpoch uint64
-		opened := shared.panel.borrowForDocuments()
-		if opened == nil {
-			openedFromEpoch, openedFromPanel = shared.panel.idleEpochForDocuments()
-			var err error
-			opened, err = shared.open()
+		if lease := shared.panel.borrowForDocuments(); lease != nil {
+			shared.current = lease
+			shared.generation = &lease.leaseGeneration
+		} else {
+			epoch, canAdopt := shared.panel.idleEpochForDocuments()
+			opened, err := shared.open()
 			if err != nil {
 				return nil, err
 			}
+			if _, ok := opened.(Sharer); !ok {
+				// This backend has nothing to share: its callers keep the one
+				// subsystem each, and the pool remembers nothing.
+				return opened, nil
+			}
+			shared.current = opened
+			shared.generation = &leaseGeneration{canAdopt: canAdopt, panelEpoch: epoch}
 		}
-		if _, ok := opened.(Sharer); !ok {
-			// This backend has nothing to share: its callers keep the one
-			// subsystem each, and the pool remembers nothing.
-			return opened, nil
-		}
-		shared.current = opened
-		shared.openedFromPanel = openedFromPanel
-		shared.openedFromEpoch = openedFromEpoch
-		shared.generation++
 	}
 	shared.leases++
 	return shared.current.(Sharer).Share(shared), nil
@@ -166,7 +170,7 @@ func (shared *Shared) Release() error {
 	return shared.releaseLocked()
 }
 
-func (shared *Shared) releaseGeneration(gen uint64) error {
+func (shared *Shared) releaseGeneration(gen *leaseGeneration) error {
 	shared.mu.Lock()
 	if gen != shared.generation {
 		shared.mu.Unlock()
@@ -180,18 +184,16 @@ func (shared *Shared) releaseLocked() error {
 		shared.leases--
 	}
 	var ending Remote
-	var adopt bool
-	var fromEpoch uint64
+	var gen *leaseGeneration
 	if shared.leases == 0 {
 		ending, shared.current = shared.current, nil
-		adopt, fromEpoch = shared.openedFromPanel && !shared.closed, shared.openedFromEpoch
-		shared.openedFromPanel, shared.openedFromEpoch = false, 0
+		gen, shared.generation = shared.generation, nil
 	}
 	shared.mu.Unlock()
 	if ending == nil {
 		return nil
 	}
-	if adopt && shared.panel.adoptFromDocuments(shared, ending, fromEpoch) {
+	if gen.canAdopt && !gen.interrupted.Load() && shared.panel.adoptFromDocuments(shared, ending, gen.panelEpoch) {
 		return nil
 	}
 	return ending.Close()
@@ -311,8 +313,7 @@ func (shared *Shared) Close() error {
 		lease.interrupted.Store(true)
 	}
 	shared.current = nil
-	shared.openedFromPanel = false
-	shared.openedFromEpoch = 0
+	shared.generation = nil
 	shared.leases = 0
 	shared.mu.Unlock()
 	if ending == nil {

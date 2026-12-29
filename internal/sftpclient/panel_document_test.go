@@ -339,3 +339,94 @@ func TestAdoptFromDocumentsSkipsClosedPool(t *testing.T) {
 		peer.requireCounts(t, 2, 2)
 	})
 }
+
+// A document that could not borrow the stale panel channel can still get
+// stuck reading its replacement. Cancellation must leave other leases alone,
+// but the last release must close that channel, even if its SSH link is live.
+func TestCancelStalledDocumentDoesNotAdoptReplacement(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		var read *heldRequest
+		peer, client := newScriptedPeer(t, root, func(p *scriptedPeer) { read = p.holdFirst("read 0") })
+		endpoint := endpointVerifierStub{"host-a"}
+		panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+			r, err := OpenWithin(ctx, c)
+			return WithEndpoint(r, changedFileEndpoint{endpoint}), err
+		})
+		panel.refresh(1)
+		before, _ := panel.idleEpochForDocuments()
+		pool := NewShared(panel.Worker, func() (Remote, error) {
+			r, err := Open(client)
+			return WithEndpoint(r, endpoint), err
+		})
+		other, err := pool.Acquire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := NewWorker(pool.Acquire, nil)
+		doc.OpenDocument("docs/guide.txt", MaxEditFileBytes)
+		waitSignal(t, "document", read.reached)
+		doc.Close()
+		peer.requireCounts(t, 2, 0)
+		_ = other.Close()
+		waitSignal(t, "canceled document", doc.Done())
+		if got, _ := panel.idleEpochForDocuments(); got != before {
+			t.Fatal("panel adopted a stalled channel")
+		}
+		panel.refresh(2)
+
+		// Interrupting one generation must not poison a later healthy one.
+		next := NewWorker(pool.Acquire, nil)
+		readGuide(t, next)
+		next.Close()
+		synctest.Wait()
+		if got, ok := panel.idleEpochForDocuments(); !ok || got == before {
+			t.Fatal("panel did not adopt the next healthy channel")
+		}
+		panel.Close()
+		peer.requireCounts(t, 3, 3)
+	})
+}
+
+// A lease on a dead transport may outlive the new channel. Closing that
+// worker must neither release nor disqualify the replacement.
+func TestLateDocumentInterruptDoesNotAffectNewChannel(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		peer, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+		endpoint := endpointVerifierStub{"host-a"}
+		panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+			r, err := OpenWithin(ctx, c)
+			return WithEndpoint(r, changedFileEndpoint{endpoint}), err
+		})
+		panel.refresh(1)
+		before, _ := panel.idleEpochForDocuments()
+		var lost atomic.Bool
+		pool := NewShared(panel.Worker, func() (Remote, error) {
+			r, err := Open(client)
+			if !lost.Load() {
+				r = WithLiveness(r, func() bool { return !lost.Load() })
+			}
+			return WithEndpoint(r, endpoint), err
+		})
+		old, err := pool.Acquire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lost.Store(true)
+		next := NewWorker(pool.Acquire, nil)
+		readGuide(t, next)
+		old.(interface{ interruptLease() }).interruptLease()
+		_ = old.Close()
+		if got, _ := panel.idleEpochForDocuments(); got != before {
+			t.Fatal("late release returned another worker's channel")
+		}
+		next.Close()
+		synctest.Wait()
+		if got, ok := panel.idleEpochForDocuments(); !ok || got == before {
+			t.Fatal("late interrupt prevented adoption of the healthy replacement")
+		}
+		panel.Close()
+		peer.requireCounts(t, 3, 3)
+	})
+}

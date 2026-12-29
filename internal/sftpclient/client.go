@@ -180,8 +180,7 @@ type remote struct {
 	// shared is the pool this value is a lease on, nil when the value owns the
 	// subsystem it opened. See Shared.
 	shared     *Shared
-	panelLease *panelLease
-	generation uint64
+	generation *leaseGeneration
 }
 
 // Alive reports whether this SFTP subsystem and its underlying transport are
@@ -242,13 +241,12 @@ func (client remote) Share(pool *Shared) Remote {
 func (client remote) lease(pool *Shared) remote {
 	client.shared = pool
 	client.generation = pool.generation
-	client.panelLease, _ = pool.current.(*panelLease)
 	return client
 }
 
 func (client remote) interruptLease() {
-	if client.panelLease != nil {
-		client.panelLease.interrupted.Store(true)
+	if client.generation != nil {
+		client.generation.interrupted.Store(true)
 	}
 }
 
