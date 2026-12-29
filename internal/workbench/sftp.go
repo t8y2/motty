@@ -563,8 +563,14 @@ func (state *State) openSFTP(session *Session) {
 	startPath := remoteStart
 	useStartup := remoteStart != ""
 	if !useStartup && fallback == "" {
+		// Only override a host-wide restore. Without one, list the default
+		// home first so a prompt reporting that same folder preserves
+		// endpoint re-verification. Normal following handles a later cd.
 		if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
 			startPath = lastRemote
+			if cwd, ok := state.followedTerminalDirectory(session); ok {
+				startPath = cwd
+			}
 			useStartup = true
 		}
 	}
