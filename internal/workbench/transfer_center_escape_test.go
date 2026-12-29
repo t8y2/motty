@@ -313,4 +313,23 @@ func TestTransferCenterEscapeClosesOnTerminalPage(t *testing.T) {
 			t.Fatalf("focused after closing transfer center = %v, want desktop %v", got, desktopID)
 		}
 	})
+
+	t.Run("fullscreen desktop still reclaims focus when transfer center flag is open", func(t *testing.T) {
+		state, _, session, size := desktopNotesState(t)
+		driver := desktopNotesDriver(t, state, size)
+		desktopID := hitTerminalList.At(int(session.ID))
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		state.transfers.open = true
+		session.desk.fullscreen = true
+		state.winChrome.fullscreen = true
+		state.winChrome.fullscreenSession = session.ID
+		state.keepKeyboardOnDesktop()
+		var c gfx.Canvas
+		state.Paint(&c, size)
+		if got := c.FocusRequest(); got != desktopID {
+			t.Fatalf("fullscreen desktop FocusRequest = %v, want desktop %v", got, desktopID)
+		}
+	})
 }

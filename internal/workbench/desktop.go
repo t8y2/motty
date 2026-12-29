@@ -2567,7 +2567,7 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 	state.desktopFocus = gfx.ID{}
 	// Do not override the non-modal transfer center popover's focus request or
 	// focus inside it; closing the center re-arms focusPending for the desktop.
-	if state.transfers.open && state.transferCenterAvailable() {
+	if state.transfers.open && state.transferCenterAvailable() && state.fullscreenDesktop() == nil {
 		return
 	}
 	if focused := canvas.Focused(); !focused.IsZero() && focused != claim {
