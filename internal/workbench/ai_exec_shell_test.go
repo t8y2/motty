@@ -349,3 +349,127 @@ func TestAssistantExecTimeoutWaitsForPromptBeforeReturning(t *testing.T) {
 		t.Fatalf("aiExecWait = %+v, %v; want a timeout after the prompt", out.result, out.err)
 	}
 }
+
+func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
+	accepted := []struct {
+		name   string
+		cols   int
+		screen string
+	}{
+		{
+			name:   "brainy default prompt",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ○                                                     [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy local prompt with exit code",
+			cols:   100,
+			screen: "root@host [/opt/cursor] ○                                                         [13:32:23]\r\n130 > ",
+		},
+		{
+			name:   "brainy prompt with battery percent",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ○                                              100% [13:32:23]\r\n> ",
+		},
+		{
+			name:   "p10k lean wrapped header",
+			cols:   40,
+			screen: "~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> ",
+		},
+	}
+	for _, tc := range accepted {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+			term := state.sessions[0].term
+			term.screen.Resize(tc.cols, 24)
+			term.shell = kindShell{shell, shellkind.POSIX}
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			term.integrated = false
+			term.folderIntegrationSeen = false
+			term.promptStarted = false
+			term.promptReady = false
+			term.promptDirty = false
+			term.inputLine = false
+
+			first, err := state.beginExec(tools.TerminalExecArgs{Command: "sleep 60"})
+			if err != nil || first == nil || !first.sent {
+				t.Fatalf("first beginExec = %v, %v; want sent", first, err)
+			}
+			if res, err := awaitAIExec(t, state, first, time.Millisecond, nil); err != nil || !res.TimedOut {
+				t.Fatalf("first wait = %+v, %v; want timeout", res, err)
+			}
+			typedBefore := len(shell.typed())
+			shell.say("^C\r\n" + tc.screen)
+			state.Wake()
+			// Scroll back to verify LiveLogicalLineAbove reads the live screen, not ViewLine.
+			term.screen.Scroll(5)
+
+			second, err := state.beginExec(tools.TerminalExecArgs{Command: "echo PREVIEW_READY"})
+			if err != nil || second == nil {
+				t.Fatalf("second beginExec = %v, %v", second, err)
+			}
+			now += aiPromptQuiet + 100*time.Millisecond
+			state.checkPendingExec(term)
+			if !second.sent || len(second.pending) != 0 || second.startErr != nil {
+				t.Fatalf("second command did not send on %q: sent=%v pending=%d err=%v", tc.name, second.sent, len(second.pending), second.startErr)
+			}
+			if typed := shell.typed()[typedBefore:]; !strings.Contains(typed, "echo PREVIEW_READY") {
+				t.Fatalf("typed %q; want echo PREVIEW_READY", typed)
+			}
+		})
+	}
+
+	t.Run("accept/nested integrated brainy prompt", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.term.shell = kindShell{w.shell, shellkind.POSIX}
+		w.shell.say("sudo -s\r\n[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n> ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo PREVIEW_READY"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("nested brainy beginExec = %v, %v; want sent immediately", exec, err)
+		}
+	})
+
+	rejected := []struct {
+		name   string
+		kind   shellkind.Kind
+		screen string
+	}{
+		{"single-line bash PS2 hash", shellkind.POSIX, "root@host:~# echo \"hello\r\n> "},
+		{"single-line bash PS2 bracket dollar", shellkind.POSIX, "[root@Beelink] $ for x in 1 2; do\r\n> "},
+		{"single-line zsh PS2 percent", shellkind.POSIX, "~ % cat <<EOF\r\n> "},
+		{"single-line custom gt prompt PS2", shellkind.POSIX, "root@host> echo \"hello\r\n> "},
+		{"bare gt without header", shellkind.POSIX, "> "},
+		{"node repl banner", shellkind.POSIX, "Welcome to Node.js v22.0.0.\r\nType \".help\" for more information.\r\n> "},
+		{"log timestamp header", shellkind.POSIX, "[2026-12-29 13:32:23] Enter choice\r\n> "},
+		{"question header", shellkind.POSIX, "[root@host] Continue? [Y/n]:\r\n> "},
+		{"trailing backslash header", shellkind.POSIX, "root@host:/tmp \\\r\n> "},
+		{"zero exit code prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n0 > "},
+		{"exit code without space", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n130> "},
+		{"double gt prompt", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n>> "},
+		{"out of range exit code", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n999 > "},
+		{"non-numeric prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\nfoo > "},
+		{"explicit powershell kind", shellkind.PowerShell, "[root@Beelink] [/opt/cursor]\r\n> "},
+	}
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+			term := state.sessions[0].term
+			term.shell = kindShell{shell, tc.kind}
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			term.integrated = true
+			term.folderIntegrationSeen = true
+			term.commandReporting = true
+			term.execUnsettled = true
+			shell.say(folderSyncMarker(&state.sessions[0], "C") + tc.screen)
+			state.Wake()
+			now += aiPromptQuiet + 100*time.Millisecond
+			if term.execPromptReady() {
+				t.Fatalf("execPromptReady() = true for %q; want false", tc.name)
+			}
+		})
+	}
+}

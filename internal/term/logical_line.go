@@ -20,6 +20,22 @@ func (t *Terminal) LiveLineText(maxBytes int) (text string, id uint64, ok bool) 
 	return text, t.scr.lines[t.cy].logical, ok
 }
 
+// LiveLogicalLineAbove reads the logical line directly above the live cursor's
+// logical line, independently of scrollback viewing. It returns ok == false
+// when the live cursor line is the first line in the buffer or is itself
+// soft-wrapped from the previous row.
+func (t *Terminal) LiveLogicalLineAbove(maxBytes int) (text string, ok bool) {
+	if t == nil || t.cy < 0 || t.cy >= len(t.scr.lines) {
+		return "", false
+	}
+	index := t.cy + t.activeHistory().histCount
+	if index <= 0 || t.bufferLine(index-1).wrapped {
+		return "", false
+	}
+	text, _, ok = t.logicalLineText(index-1, maxBytes, false)
+	return text, ok
+}
+
 func (t *Terminal) logicalLineText(index, maxBytes int, preserveSpaces bool) (text string, id uint64, ok bool) {
 	if index < 0 || maxBytes <= 0 {
 		return "", 0, false

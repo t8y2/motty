@@ -138,3 +138,25 @@ func TestRetainedLogicalRowsAcrossWritesAndEviction(t *testing.T) {
 	screen.Resize(7, 4)
 	check()
 }
+
+func TestLiveLogicalLineAbove(t *testing.T) {
+	screen := newTerm(12, 4)
+	if got, ok := screen.LiveLogicalLineAbove(128); ok || got != "" {
+		t.Fatalf("top line: got %q, %v; want empty, false", got, ok)
+	}
+
+	// Hard newline after a wrapped header line, then scrolled back so ViewLine differs.
+	feed(screen, "old1\r\nold2\r\nold3\r\nroot@host:/opt/cursor\r\n> ")
+	screen.Scroll(3)
+	got, ok := screen.LiveLogicalLineAbove(128)
+	if !ok || got != "root@host:/opt/cursor" {
+		t.Fatalf("scrolled wrapped header: got %q, %v; want %q, true", got, ok, "root@host:/opt/cursor")
+	}
+
+	// A soft-wrapped live cursor row has no hard-break header line directly above it.
+	wrapped := newTerm(6, 4)
+	feed(wrapped, "header\r\nabcdefgh")
+	if got, ok := wrapped.LiveLogicalLineAbove(128); ok || got != "" {
+		t.Fatalf("soft-wrapped cursor row: got %q, %v; want empty, false", got, ok)
+	}
+}

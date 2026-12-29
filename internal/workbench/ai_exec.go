@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -282,10 +283,74 @@ func (t *terminal) cleanNestedPromptNow() bool {
 		return false
 	}
 	prompt := strings.TrimSpace(before)
-	if familiarShellPrompt.MatchString(prompt) {
+	if t.atFamiliarShellPrompt(prompt) {
 		return true
 	}
 	return t.shellKind() == shellkind.PowerShell && windowsPowerShellPrompt.MatchString(prompt)
+}
+
+var (
+	// bareGTShellHeaderStrict matches the header row of a two-line ASCII POSIX
+	// prompt (such as bash-it's brainy theme or Powerlevel10k lean) while
+	// rejecting plain timestamped log lines such as "[2026-12-29 13:32:23]".
+	bareGTShellHeaderStrict = regexp.MustCompile(`^(?:~(?:/|\s|$)|/(?:[^\s]|$)|[\w.-]+@[\w.-]+|\[[^\]]*[@/~][^\]]*\])`)
+	// bareGTCommandHeader rejects a single-line prompt that already carries a
+	// command before a PS2 ">" continuation line (e.g. "root@host:~# echo \"hi",
+	// "[root@host] $ for x in 1 2; do", "~ % cat <<EOF", or "root@host> cmd").
+	bareGTCommandHeader = regexp.MustCompile(`[#$][ \t]+\S|^(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+|~(?:/[^\s]*)?|/[^\s]*)[ \t]*%[ \t]+\S|>[ \t]+\S`)
+)
+
+func isBareGTExitCodePrompt(trimmed string) bool {
+	if trimmed == ">" {
+		return true
+	}
+	if !strings.HasSuffix(trimmed, ">") {
+		return false
+	}
+	prefix := trimmed[:len(trimmed)-1]
+	codeStr := strings.TrimRight(prefix, " \t")
+	if len(codeStr) == len(prefix) || codeStr == "" || len(codeStr) > 3 {
+		return false
+	}
+	for i := 0; i < len(codeStr); i++ {
+		if codeStr[i] < '0' || codeStr[i] > '9' {
+			return false
+		}
+	}
+	code, err := strconv.Atoi(codeStr)
+	return err == nil && code >= 1 && code <= 255
+}
+
+// isTwoLineBareGTPrompt allows a bare ">" (or brainy "<exitcode> >") prompt
+// line from a two-line ASCII POSIX theme to satisfy assistant prompt-readiness
+// checks when the live logical line directly above is a shell prompt header,
+// complementing isPOSIXBareGTPrompt in terminal_injection.go (#4478).
+func (t *terminal) isTwoLineBareGTPrompt(trimmed string) bool {
+	if t == nil || t.screen == nil || !isBareGTExitCodePrompt(trimmed) {
+		return false
+	}
+	if kind := t.shellKind(); kind != shellkind.Unknown && kind != shellkind.POSIX {
+		return false
+	}
+	prev, ok := t.screen.LiveLogicalLineAbove(4096)
+	if !ok {
+		return false
+	}
+	prev = strings.TrimSpace(prev)
+	if prev == "" || shellAwaitsAnswer(prev) || strings.HasSuffix(prev, "\\") {
+		return false
+	}
+	if bareGTCommandHeader.MatchString(prev) {
+		return false
+	}
+	return bareGTShellHeaderStrict.MatchString(prev)
+}
+
+func (t *terminal) atFamiliarShellPrompt(trimmed string) bool {
+	if familiarShellPrompt.MatchString(trimmed) {
+		return true
+	}
+	return t.isTwoLineBareGTPrompt(trimmed)
 }
 
 func (t *terminal) nestedSubmittedOK() bool {
@@ -397,7 +462,7 @@ func (t *terminal) atCleanNestedPrompt() bool {
 	}
 	prompt := strings.TrimSpace(before)
 	return prompt != "" && strings.TrimSpace(full) == prompt &&
-		!cmdhistory.PasswordPrompt(full) && familiarShellPrompt.MatchString(prompt)
+		!cmdhistory.PasswordPrompt(full) && t.atFamiliarShellPrompt(prompt)
 }
 
 func (t *terminal) atCleanKnownOrNestedPrompt() bool {
@@ -433,7 +498,7 @@ func (t *terminal) cleanCtrlLRedrawnPrompt() (string, bool) {
 		return trimmed, true
 	}
 	if (!t.folderIntegrationSeen || t.commandActive || !t.promptReturned) &&
-		!t.inputGuard.active && t.nestedSubmittedOK() && familiarShellPrompt.MatchString(trimmed) {
+		!t.inputGuard.active && t.nestedSubmittedOK() && t.atFamiliarShellPrompt(trimmed) {
 		return trimmed, true
 	}
 	return "", false
@@ -776,7 +841,7 @@ func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, wasDirty, w
 	if t.folderIntegrationSeen && t.promptReturned && !t.commandActive && t.knownPrompt != "" && trimmed == t.knownPrompt {
 		return trimmed, wasPending || (wasDirty && !t.execRowEchoed), true
 	}
-	if !t.inputGuard.active && t.nestedSubmittedOK() && familiarShellPrompt.MatchString(trimmed) {
+	if !t.inputGuard.active && t.nestedSubmittedOK() && t.atFamiliarShellPrompt(trimmed) {
 		return trimmed, wasPending || (wasDirty && !t.execRowEchoed), true
 	}
 	return "", false, false
