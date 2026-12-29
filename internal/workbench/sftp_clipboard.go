@@ -355,8 +355,9 @@ func (w *sftpWindow) pasteClipboard() {
 		}
 		return
 	}
-	target := tab.folder().path
-	if target == "" {
+	folder := tab.folder()
+	target := folder.path
+	if target == "" || folder.searching() || view.busy {
 		return
 	}
 	if clip.local && clip.cut {
@@ -371,6 +372,10 @@ func (w *sftpWindow) pasteClipboard() {
 		}
 	}
 	if err != nil {
+		if clip.empty() && errors.Is(err, app.ErrNoFiles) {
+			m := w.owner.messages.SFTPWindow
+			w.notices.show(m.PasteFiles, m.NoFilesToPaste, components.ToastInfo)
+		}
 		return
 	}
 	w.queueLocalPathsToTab(tab, paths, target)
