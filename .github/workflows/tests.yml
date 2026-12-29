@@ -33,7 +33,7 @@ permissions:
 # Motty tree against exactly one framework tree. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 7f6e0cf964eb7a5e880bf1ba371407f38e6b2653
+  VIVA_REF: e62f6b9e04d657b4890d646bc47a25cabac545c2
 
 # A superseded pull-request run is cancelled; main runs always finish so a
 # release tag can rely on every one of them.
