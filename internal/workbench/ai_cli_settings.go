@@ -72,6 +72,7 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	// a hint under a control adds one more line to its row.
 	theme := ui.PageTheme()
 	row, line := dialogRowHeight(theme), field.TextHeight(theme.Metrics)
+	metrics := theme.Metrics
 	presetHeight := float32(0) // a new provider can start from a preset
 	if cfg.editID == "" {
 		presetHeight = row
@@ -97,7 +98,7 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	if !cli {
 		// A title row, one row per editor pair, and the add button's row. The
 		// form keeps at least the one blank pair ready for a new header.
-		headerHeight = row + float32(len(cfg.headerName))*row + row
+		headerHeight = row + float32(len(cfg.headerName))*metrics.ControlHeight + metrics.ControlHeight
 	}
 	// name, kind, base URL, models URL, proxy and the header rows, then the
 	// key. CLI forms take only their rows.
@@ -142,6 +143,7 @@ func (state *State) declareAIProviderForm(height float32) {
 	kind := cfg.kind
 	theme := ui.PageTheme()
 	row, line := dialogRowHeight(theme), field.TextHeight(theme.Metrics)
+	metrics := theme.Metrics
 	ui.Column().Height(height).PadSides(2, 4, 0, 4).Children(func() {
 		if cfg.editID == "" {
 			state.declareAIPresetField(row)
@@ -235,7 +237,7 @@ func (state *State) aiDeclareHeaderRows(row float32) {
 		// Every element bound to one field needs its own value, so each row's
 		// pair takes a value of its own above the named ones.
 		nameFocus, valueFocus := aiFormFocusHeaderNames(i), aiFormFocusHeaderValues(i)
-		ui.Row().FillWidth().Height(row).Gap(6).Items(ui.Center).Children(func() {
+		ui.Row().FillWidth().Height(metrics.ControlHeight).Gap(6).Items(ui.Center).Children(func() {
 			box := ui.TextField(nameField, m.FormHeader, m.FormHeaderPH, ui.WithID(hitAISetFormHeader.At(i))).Grow(2)
 			ui.FocusBind(box, &cfg.formFocus, nameFocus)
 			valueBox := ui.TextField(valueField, m.FormHeaderValue, m.FormHeaderValuePH, ui.WithID(hitAISetFormHeaderValue.At(i))).Grow(3)
@@ -243,7 +245,7 @@ func (state *State) aiDeclareHeaderRows(row float32) {
 			state.declareIconButton(hitAISetFormHeaderRemove.At(i), iconTrash, m.FormHeaderRemove, false, iconButtonQuiet).Size(26, 26).Shrink(0)
 		})
 	}
-	ui.Row().FillWidth().Height(row).Gap(6).Items(ui.Center).MarginSides(gap, 0, 0, 0).Children(func() {
+	ui.Row().FillWidth().Height(metrics.ControlHeight).Gap(6).Items(ui.Center).MarginSides(gap, 0, 0, 0).Children(func() {
 		ui.Button(m.FormHeaderAdd).Icon(lucideIcons[iconPlus]).Outline().Hit(hitAISetFormHeaderAdd, m.FormHeaderAdd)
 	})
 }
