@@ -78,7 +78,7 @@ func (state *State) connectionCopyUsername(host Host) string {
 		return ""
 	case host.isWSL():
 		return host.User
-	case host.isSSH():
+	case host.Protocol.usesSSH():
 		return state.login(host)
 	default:
 		return state.storedLogin(host)
@@ -93,7 +93,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 		return "", false
 	}
 	switch host.Protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
@@ -135,6 +135,8 @@ func connectionProtocolName(host Host) string {
 			return "Eternal Terminal"
 		}
 		return "SSH"
+	case protocolSFTP:
+		return "SFTP"
 	case protocolFTP:
 		return "FTP"
 	case protocolTelnet:

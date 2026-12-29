@@ -252,6 +252,61 @@ func TestDisplayReplacesAZshRedrawnEcho(t *testing.T) {
 	}
 }
 
+// Zsh 5.9 advances past the right margin with a space, CR and EL. The
+// first character of the next row can then be overwritten by a redraw.
+// At 86 columns with a four-column prompt the last row in #4474 was
+// just three characters, too short to identify the command on its own.
+func TestZshSoftWrappedEcho(t *testing.T) {
+	const command = " unlink /tmp/motty-check.aBcDef0123/sample.txt && rmdir /tmp/motty-check.aBcDef0123"
+	const wrap = " \r\x1b[K"
+	sent := Wrap(command, testNonce)
+	echo := zshEcho(sent)
+	end := strings.Index(echo, "\x1b[?2004l")
+	for _, tc := range []struct{ name, raw string }{
+		{"short redraw", echo[:end-3] + wrap + "1\r" + echo[end-3:]},
+		{"one character", echo[:end-1] + wrap + echo[end-1:]},
+		{"right margin", echo[:end] + wrap + "\x1b[K" + echo[end:]},
+		{"multiple rows", strings.Replace(echo[:end-3], "/sample", "/s"+wrap+"a\rample", 1) + wrap + "1\r" + echo[end-3:]},
+		{"status line", strings.Replace(echo, " $?", " "+wrap+"$\r$?", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := []byte(tc.raw + "out\r\n\r\n" + marker(7) + "\r\nPROMPT% ")
+			for _, size := range []int{1, 13, len(stream)} {
+				tap := NewTap(testNonce, 1000)
+				tap.SetEcho(sent)
+				tap.SetDisplay(command)
+				tap.Retain(1024)
+				var shown []byte
+				for pending := stream; len(pending) > 0; {
+					n := min(size, len(pending))
+					d, _ := tap.Feed(pending[:n])
+					shown = append(shown, d...)
+					pending = pending[n:]
+				}
+				if string(shown) != command+"\r\nout\r\nPROMPT% " {
+					t.Fatalf("chunk %d: display %q", size, shown)
+				}
+				if r := tap.Result(); !r.Done || r.ExitCode != 7 || r.Output != "out" || r.Retained != "out" {
+					t.Fatalf("chunk %d: %+v", size, r)
+				}
+			}
+		})
+	}
+}
+
+func TestZshSoftWrapWithDifferentTextPassesThrough(t *testing.T) {
+	const command = "echo hello123"
+	sent := Wrap(command, testNonce)
+	raw := strings.Replace(zshEcho(sent), "hello123", "other \r\x1b[K1\r123", 1)
+	tap := NewTap(testNonce, 1000)
+	tap.SetEcho(sent)
+	tap.SetDisplay(command)
+	d, done := tap.Feed([]byte(raw + "other123\r\n\r\n" + marker(0) + "\r\n"))
+	if !done || string(d) != raw+"other123\r\n" {
+		t.Fatalf("display = %q, done %v", d, done)
+	}
+}
+
 // On a narrow terminal zsh scrolls a long echoed line horizontally and redraws
 // only its tail. The visible tail is still the end of the wrapper line, so the
 // display filter replaces it rather than falling back to the raw echo.

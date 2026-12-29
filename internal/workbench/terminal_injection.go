@@ -642,6 +642,7 @@ type injectionInput struct {
 	bytes           []byte
 	logical         []byte
 	typing, unknown bool
+	draft           bool // submitted as one command by the command input field
 	encoded         bool // bytes already have the encoding required by the shell
 	verbatim        bool // exact wire bytes: the host Enter line ending does not apply
 }

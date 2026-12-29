@@ -45,9 +45,8 @@ var (
 	// hitTransferCancelFor is one cancel button per session, so two progress
 	// cards do not share a click.
 	hitTransferCancelFor = tree.Sub(transferHits, tree.Name("transfer-cancel-for"))
-	// hitDesktopReceiveCancelFor cancels the files a remote desktop's session
-	// is saving from its clipboard, one per session.
-	hitDesktopReceiveCancelFor = tree.Sub(transferHits, tree.Name("desktop-receive-cancel-for"))
+	// Cancel the current desktop transfer or dismiss a pending download.
+	hitDesktopFileCancelFor = tree.Sub(transferHits, tree.Name("desktop-receive-cancel-for"))
 	// hitDesktopReceiveAcceptFor receives the files a remote desktop's session
 	// copied that were too large to be saved without asking, one per session.
 	hitDesktopReceiveAcceptFor = tree.Sub(transferHits, tree.Name("desktop-receive-accept-for"))
@@ -1115,7 +1114,7 @@ func (state *State) declareTransferProgressCards() {
 	running := 0
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.transfer.phase == transferRunning || session.desk.receivingFiles() || session.desk.pendingRemoteFiles() {
+		if session.transfer.phase == transferRunning || session.desk.transferringFiles() || session.desk.pendingRemoteFiles() {
 			running++
 		}
 	}
@@ -1134,8 +1133,8 @@ func (state *State) declareTransferProgressCards() {
 		switch {
 		case session.transfer.phase == transferRunning:
 			state.declareOneTransferCard(session, slot)
-		case session.desk.receivingFiles():
-			state.declareDesktopReceiveCard(session, slot)
+		case session.desk.transferringFiles():
+			state.declareDesktopFileCard(session, slot)
 		case session.desk.pendingRemoteFiles():
 			state.declareDesktopPendingCard(session, slot)
 		default:

@@ -604,6 +604,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		view.reconcileSFTPRename(ui.Canvas(), blocked)
 	}
 	folder := tab.folder()
+	view.flushDirectorySizes(folder)
 	theme, m := w.owner.Theme(), w.owner.messages
 	bounds := s.bounds
 	compact := bounds.Height < 230

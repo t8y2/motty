@@ -15,10 +15,7 @@ func (t *Terminal) LogicalLineText(row, maxBytes int) (text string, id uint64, o
 // scrollback viewing. Written trailing spaces are preserved, so prompt regexes
 // can match them. The identity survives soft wraps and terminal resizing.
 func (t *Terminal) LiveLineText(maxBytes int) (text string, id uint64, ok bool) {
-	index := t.cy
-	if !t.onAlt {
-		index += t.histCount
-	}
+	index := t.cy + t.activeHistory().histCount
 	text, _, ok = t.logicalLineText(index, maxBytes, true)
 	return text, t.scr.lines[t.cy].logical, ok
 }
@@ -256,9 +253,89 @@ func (t *Terminal) LogicalLineNumberAt(index int) (number uint64, head, ok bool)
 		return 0, false, false
 	}
 	if t.onAlt {
-		return t.LineNumber(index), true, true
+		return t.RetainedLine(index), true, true
 	}
 	return t.logicalLineNumber(index), t.lineHead(index), true
+}
+
+// RetainedLogicalIndex maps a retained row to a zero-based logical line.
+// The first retained row counts even when the beginning of its line was
+// evicted. The exclusive end maps to the number of retained logical lines.
+func (t *Terminal) RetainedLogicalIndex(row int) int {
+	n := t.bufferLineCount()
+	if row < 0 || row > n {
+		return -1
+	}
+	if t.onAlt || row == 0 {
+		return row
+	}
+	if row == n {
+		return t.RetainedLogicalIndex(n-1) + 1
+	}
+	first := t.scrolled - uint64(t.histCount) - t.droppedContinuations
+	if !t.droppedWrapped {
+		first++
+	}
+	return int(t.logicalLineNumber(row) - first)
+}
+
+// RetainedLogicalStart returns the first retained row of a logical line.
+// Walk from the number cache so following output only visits the viewport.
+// Logical identities need not be ordered after a program inserts rows.
+func (t *Terminal) RetainedLogicalStart(index int) int {
+	n := t.bufferLineCount()
+	if index < 0 || index >= n {
+		return -1
+	}
+	if t.onAlt || index == 0 {
+		return index
+	}
+	row := min(max(t.logicalNumbers.row, 0), n-1)
+	current := t.RetainedLogicalIndex(row)
+	for current < index && row+1 < n {
+		row++
+		if t.lineHead(row) {
+			current++
+		}
+	}
+	for row > 0 && (current > index || !t.lineHead(row)) {
+		if t.lineHead(row) {
+			current--
+		}
+		row--
+	}
+	if current != index {
+		return -1
+	}
+	return row
+}
+
+// RowLayout describes a physical fragment of a logical line. Width omits
+// the unused column before a wide character that wrapped to the next row.
+type RowLayout struct {
+	Width, Used int
+	Wrapped     bool
+}
+
+// RetainedRowLayout measures a row without decoding packed history. Most
+// fragments of a long line are outside the horizontal viewport.
+func (t *Terminal) RetainedRowLayout(index int) RowLayout {
+	if index < 0 || index >= t.bufferLineCount() {
+		return RowLayout{}
+	}
+	l := t.bufferLine(index)
+	result := RowLayout{Width: t.cols, Used: min(t.cols, l.used, l.cellCount()), Wrapped: l.wrapped}
+	if l.wrapped && index+1 < t.bufferLineCount() {
+		next := t.bufferLine(index + 1)
+		if next.cellCount() > 0 {
+			var last Cell
+			if l.cellCount() >= t.cols {
+				last = l.cellAt(t.cols - 1)
+			}
+			result.Width = wrapWidth(t.cols, last, next.cellAt(0))
+		}
+	}
+	return result
 }
 
 // RetainedRow returns a read-only row in the retained buffer.

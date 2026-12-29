@@ -219,6 +219,7 @@ type savedState struct {
 	AnimationsOff                bool         `json:"animations_off,omitempty"`
 	TerminalPadding              string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalAlternateScrollback  bool         `json:"terminal_alternate_scrollback,omitempty"`
 	TerminalKeepMargins          bool         `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
 	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
@@ -268,6 +269,7 @@ type savedState struct {
 	SFTPOpenMode            string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
 	SFTPWorkspace           *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
 	FilePreviewMB           int                 `json:"file_preview_mb,omitempty"`
+	EditorTabLimit          int                 `json:"editor_tab_limit,omitempty"`
 	SFTPColumns             string              `json:"sftp_columns,omitempty"`
 	SFTPDownloadDirectory   string              `json:"sftp_download_directory,omitempty"`
 	TerminalReceiveQuiet    bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
@@ -988,6 +990,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		AnimationsOff:                state.animationsOff,
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
+		TerminalAlternateScrollback:  state.terminalAlternateScrollback,
 		TerminalKeepMargins:          state.terminalKeepMargins,
 		TerminalGutter:               state.terminalGutter.String(),
 		TerminalGutterMillis:         state.terminalGutterMillis,
@@ -1035,6 +1038,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		SFTPDefaultSort:            state.sftpDefaultSort,
 		SFTPWorkspace:              state.savedSFTPWorkspace(),
 		FilePreviewMB:              state.filePreviewMB,
+		EditorTabLimit:             state.editorTabLimit,
 		SFTPColumns:                state.sftpColumns.String(),
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
 		TerminalReceiveQuiet:       state.terminalReceiveQuiet && state.sftpDownloadDirectory != "",
@@ -1832,10 +1836,12 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalOption = terminalOptionModeFromString(saved.TerminalOption)
 	recorded, specified := recordedShortcuts(saved.Shortcuts)
 	state.shortcuts = recorded
+	previousAlt := state.terminalAlternateScrollback
+	state.terminalAlternateScrollback = saved.TerminalAlternateScrollback
 	previousScrollbackUnlimited := state.terminalScrollbackUnlimited
 	state.terminalScrollbackUnlimited = saved.ScrollbackUnlimited
 	scrollbackChanged := state.setTerminalScrollback(normalizeTerminalScrollback(saved.TerminalScrollback))
-	if !scrollbackChanged && previousScrollbackUnlimited != state.terminalScrollbackUnlimited {
+	if !scrollbackChanged && (previousScrollbackUnlimited != state.terminalScrollbackUnlimited || previousAlt != state.terminalAlternateScrollback) {
 		state.applyTerminalScrollback()
 	}
 	state.setWorkspaceMaxPanes(saved.WorkspaceMaxPanes)
@@ -2237,7 +2243,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 			continue // a session this build cannot attach to is no shell tab
 		}
 		host, ok := state.restoreSessionHost(entry)
-		if !ok {
+		if !ok || host.Protocol == protocolSFTP {
 			continue
 		}
 		if entry.SavedHost && !host.PromptUsername && entry.User != "" && state.asksSSHUsername(host) {

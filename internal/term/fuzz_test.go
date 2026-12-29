@@ -86,6 +86,9 @@ func checkLine(t testing.TB, l *line, cols int) {
 		copyLine.unpack()
 		l = &copyLine
 	}
+	if l.kitty != nil && len(*l.kitty) != len(l.cells) {
+		t.Fatalf("%d Kitty cells for %d text cells", len(*l.kitty), len(l.cells))
+	}
 	if l.hyperlinks != nil && len(*l.hyperlinks) != len(l.cells) {
 		t.Fatalf("%d hyperlink cells for %d text cells", len(*l.hyperlinks), len(l.cells))
 	}
@@ -270,6 +273,7 @@ func TestMemoryStaysBoundedUnderAFlood(t *testing.T) {
 }
 
 func FuzzWrite(f *testing.F) {
+	f.Add([]byte("\x1b[38;5;42;58:5:7m\U0010eeee\u0305\u030d\U0010eeee\r\x1b[@\x1b[P\r\n"), uint8(8), uint8(3))
 	for _, s := range corpus {
 		f.Add([]byte(s), uint8(10), uint8(5))
 	}

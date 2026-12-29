@@ -296,6 +296,7 @@ var (
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
+	hitSettingsAlternateScrollback      = tree.ID(settingsHits, "settings-alternate-scrollback")
 	hitSettingsKeepMargins              = tree.ID(settingsHits, "settings-keep-margins")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkDetect               = tree.ID(settingsHits, "settings-link-detect")
@@ -894,6 +895,7 @@ type State struct {
 	sessionImport      sessionImportPreview
 	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
+	fileZillaFTPMode   fileZillaEncryptionPrompt
 	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
@@ -1201,10 +1203,12 @@ type State struct {
 	directCopies map[directCopyKey]func() bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
-	filePreviewMB   int
-	filePreviewEdit numberStepperEdit
-	sftpColumns     sftpColumnPreferences
-	sftpHeaderTexts [sftpColumnCount]sftpHeaderText
+	filePreviewMB      int
+	filePreviewEdit    numberStepperEdit
+	editorTabLimit     int
+	editorTabLimitEdit numberStepperEdit
+	sftpColumns        sftpColumnPreferences
+	sftpHeaderTexts    [sftpColumnCount]sftpHeaderText
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
@@ -1419,10 +1423,11 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies       sectionBodies
-	terminalPad         terminalPad
-	terminalBottomRows  int
-	terminalKeepMargins bool
+	sectionBodies               sectionBodies
+	terminalPad                 terminalPad
+	terminalBottomRows          int
+	terminalAlternateScrollback bool
+	terminalKeepMargins         bool
 	// terminalGutter is the per-line number/time strip and terminalGutterMillis
 	// adds milliseconds to its timestamps; wallClock overrides the unix
 	// millisecond time source it stamps lines with.
@@ -1870,6 +1875,7 @@ func New(options Options) *State {
 		sftpParallel:            DefaultSFTPParallel,
 		sftpShowHidden:          true,
 		filePreviewMB:           defaultFilePreviewMB,
+		editorTabLimit:          defaultEditorTabLimit,
 		sftpColumns:             defaultSFTPColumnPreferences(),
 		sftpDownloadDirectory:   defaultDownloadDirectory(),
 		defaultEditor:           editorMotty,
@@ -2265,7 +2271,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
 			return &state.editor.alternateShell
 		}
-		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
+		if hit == hitDialogAlgorithms && state.editor.protocol.usesSSH() && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
 		if hit == hitDialogSetEnv && state.editor.protocol == protocolSSH && !state.editor.bootTerminal() {
@@ -2546,8 +2552,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.tabInlineActive() && id != hitTabInline && id != hitTabList.At(int(state.tabInline.workspace)) {
 		state.commitTabInline()
 	}
-	// A press anywhere but on the preview stepper settles the number being
-	// typed there, as the assistant page's stepper does.
+	// Settle a typed number before handling clicks outside its stepper.
+	if state.editorTabLimitEdit.editing && id != hitSettingsEditorTabLimitValue && id != hitSettingsEditorTabLimitMinus && id != hitSettingsEditorTabLimitPlus {
+		state.commitEditorTabLimitEdit()
+	}
 	if state.filePreviewEdit.editing && id != hitSettingsPreviewValue && id != hitSettingsPreviewMinus && id != hitSettingsPreviewPlus {
 		state.commitFilePreviewEdit()
 	}
@@ -2618,7 +2626,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickTransferCenter(id) {
 		return
 	}
-	if state.clickRunningTransfer(id) || state.clickDesktopReceiveCancel(id) || state.clickDesktopReceiveAccept(id) {
+	if state.clickRunningTransfer(id) || state.clickDesktopFileCancel(id) || state.clickDesktopReceiveAccept(id) {
 		return
 	}
 	if state.aiClick(id) {
@@ -2688,6 +2696,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalMobaEncoding:
 		state.clickMobaEncoding(id)
+		return
+	case modalFileZillaEncryption:
+		state.clickFileZillaEncryption(id)
 		return
 	case modalNewForward:
 		state.clickForwardDialog(id)
@@ -3734,7 +3745,7 @@ func (state *State) setLinkPassword(host *Host, password string) {
 	if password == "" {
 		return
 	}
-	if host.isSSH() {
+	if host.Protocol.usesSSH() {
 		host.Auth = authPassword
 	}
 	state.nextLinkOrigin++
@@ -3779,9 +3790,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		return true
 	}
 	// Typing out a saved host in full is opening that host.
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
-		if host.Protocol == parsed.protocol && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-			(parsed.user == "" || parsed.user == host.User) && open(host) {
+		if targetNamesHost(host, parsed) && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && open(host) {
 			return
 		}
 	}
@@ -3846,7 +3857,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
 	}
-	if terminal && protocol == protocolSSH && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
+	if (terminal && protocol == protocolSSH || protocol == protocolSFTP) && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
 		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port
@@ -3858,7 +3869,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 // prompt. Other protocols leave the account empty.
 func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 	switch protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
 			return username
 		}
@@ -3875,7 +3886,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if (files || host.Protocol == protocolFTP) && host.fileEndpoint() && state.sftpManagersAvailable() {
+	if (files || host.Protocol.filesOnly()) && host.fileEndpoint() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -4087,6 +4098,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.paneTitleMenuPointer(event); handled {
 		return result
 	}
+	if result, handled := state.paneTabsDoubleClick(event); handled {
+		return result
+	}
 	if result, handled := state.tabMiddlePointer(event); handled {
 		return result
 	}
@@ -4127,6 +4141,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	// An assistant drawer is painted over the page when the window is too narrow
 	// to dock it. It therefore owns pointer input before a full-page file tab.
 	if result, handled := state.aiPointer(event); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsEditorTabLimitValue, state.beginEditorTabLimitEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsPreviewValue, state.beginFilePreviewEdit); handled {
@@ -4883,6 +4900,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.Protocol.filesOnly() {
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	if host.isWeb() {
 		state.openWebHost(host)
 		return nil
@@ -5033,7 +5054,7 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
-	if host.Protocol == protocolFTP {
+	if host.Protocol.filesOnly() {
 		state.openHostSFTPWindow(host)
 		return nil
 	}
@@ -5076,6 +5097,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.splitFrom = splitFrom
 	session.duplicatePending = duplicate.workspace != 0
 	session.duplicateReturnWorkspace = duplicate.workspace
+	session.duplicateReturnSession = duplicate.source
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	session.pendingSnippet = pending

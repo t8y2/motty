@@ -1058,7 +1058,7 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 // A temporary launch can have a different file policy from the saved
 // host it matched. Never borrow a less restricted transport for that host.
 func (session *Session) matchesFileHost(host Host) bool {
-	if session.HostID != host.ID || session.host.linkOrigin != host.linkOrigin {
+	if session.HostID != host.ID || session.host.Protocol != host.Protocol || session.host.linkOrigin != host.linkOrigin {
 		return false
 	}
 	if session.conn == nil {

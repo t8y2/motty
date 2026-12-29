@@ -640,6 +640,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
 	}
 	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
+	rowSearch(settingsTerminal, tools.AltScrollback, tools.AltScrollbackDescription, "tmux screen 滚动条 捲軸 scrollbar")
 	if !browserPlatform() {
 		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 串口 自动日志 轮转 分卷 自动儲存 終端日誌 輸出日誌 串列 自動日誌 輪轉 auto save terminal log serial rotation")
 		row(settingsTerminal, tools.AutoLogFolder, "")
@@ -674,11 +675,21 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 
 	// The pages with sections are listed section by section, in the order they
 	// are painted, so the results come in page order.
-	group(settingsConnection, m.SettingsSecHostDefaults, m.SettingsSecHostDefaults, "")
+	// Keep the previous section titles searchable after shortening the headings.
+	hostDefaults, reliability, lifecycle := "New host defaults", "Connection reliability", "Session lifecycle"
+	switch state.language {
+	case i18n.Chinese:
+		hostDefaults, reliability, lifecycle = "新建主机默认值", "连接可靠性", "会话生命周期"
+	case i18n.TraditionalChinese:
+		hostDefaults, reliability, lifecycle = "新增主機預設值", "連線可靠性", "工作階段生命週期"
+	case i18n.Russian:
+		hostDefaults, reliability, lifecycle = "Параметры новых хостов", "Надёжность подключения", "Запуск и завершение сеанса"
+	}
+	rowSearch(settingsConnection, m.SettingsSecHostDefaults, "", hostDefaults)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
 	row(settingsConnection, m.SettingsPromptSSHUsername, m.SettingsPromptSSHUsernameDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
-	group(settingsConnection, m.SettingsSecReliability, m.SettingsSecReliability, "")
+	rowSearch(settingsConnection, m.SettingsSecReliability, "", reliability)
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
 	// it by still finds it. The alias follows the language, as the rest of the
@@ -694,7 +705,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsSSHDebugLog, m.SettingsSSHDebugLogDescription)
-	group(settingsConnection, m.SettingsSecLifecycle, m.SettingsSecLifecycle, "")
+	rowSearch(settingsConnection, m.SettingsSecLifecycle, "", lifecycle)
 	// The row is named for when the choice acts; users look for the tab it
 	// closes, so the words for that still find it.
 	closeOnEndAlias := "close tab exit"
@@ -785,8 +796,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
+	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
+	row(settingsFiles, tools.FilesEditorTabLimit, tools.FilesEditorTabLimitDescription)
 	if !browserPlatform() {
-		group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 		row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
 		if state.customEditorSettingVisible() {
 			row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)

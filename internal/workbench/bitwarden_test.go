@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/text"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 )
 
@@ -215,6 +217,58 @@ func TestBitwardenLookupRunsOffTheWindowThread(t *testing.T) {
 	waitBitwardenLookup(t, state, state.sessions[0].ID)
 	if len(fake.passwords) != 1 || fake.passwords[0] != "p1" {
 		t.Fatalf("passwords = %v, want [p1]", fake.passwords)
+	}
+}
+
+func TestBitwardenUnlockFormFollowsLanguage(t *testing.T) {
+	world, opts := newWorld(t)
+	opts = withSystemLanguages(opts, "en")
+	opts.Group = NewGroup()
+	first := newTestState(t, opts)
+	opts.WindowID = 2
+	second := newTestState(t, opts)
+	setBitwardenTestHost(t, first)
+	first.bitwarden.envRead = true
+	fake := connect(t, first, world)
+	const diagnostic = "prior diagnostic: %s"
+	first.bitwarden.unlockError = diagnostic
+	askForPassword(first, fake, 1)
+	second.Click(hitSettings)
+	clickSettingsChoice(t, second, second.settingsLanguageLabel(i18n.Russian))
+	if first.language != i18n.Russian || first.form.dialogError != diagnostic {
+		t.Fatal("language change lost the prior unlock diagnostic")
+	}
+	m := i18n.For(i18n.Russian)
+	if first.form.title != m.BitwardenUnlockTitle || first.form.description != m.BitwardenUnlockDescription ||
+		first.form.fields[0].label != m.BitwardenMasterPassword || first.form.submit != m.BitwardenUnlockSubmit {
+		t.Fatal("unlock form labels did not follow the language change")
+	}
+	first.Click(hitFormSubmit)
+	if first.form.dialogError != first.messages.BitwardenUnlockRequired {
+		t.Fatal("empty submission did not show a validation error")
+	}
+	const draft = "synthetic draft"
+	first.form.set(0, draft)
+	driver := modalEventDriverSize(t, first, 1400, 900)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	field := hitFormFieldList.At(0)
+	clickPaintedHit(t, driver, field)
+	password := &first.form.fields[0]
+	password.editor.SetSelection(text.Range{Start: 9, End: 3})
+	selection, caret := password.editor.Selection(), password.editor.Caret()
+
+	clickSettingsChoice(t, second, second.settingsLanguageLabel(i18n.English))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if first.language != i18n.English || first.form.dialogError != first.messages.BitwardenUnlockRequired {
+		t.Fatal("validation error did not follow the language change")
+	}
+	if first.modal != modalForm || !password.pageField.Secure || first.form.value(0) != draft ||
+		driver.Snapshot().Focused != field || password.editor.Selection() != selection || password.editor.Caret() != caret {
+		t.Fatal("language change lost the masked draft, focus or selection")
 	}
 }
 

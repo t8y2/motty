@@ -448,6 +448,24 @@ func (t *Tap) matchesEchoLine(raw, line []byte) bool {
 	if matchDisplayEcho(line, exp, t.echoIndex > 0) {
 		return true
 	}
+	return matchEditedEcho(raw, line, exp)
+}
+
+// matchEditedEcho is shared by the display filter and output recorder.
+// At the right margin zsh writes a space to force a soft wrap, returns to
+// column zero and clears the new row. Replay redraws within each row before
+// joining them. Even an empty last row is safe when the full echo matches.
+func matchEditedEcho(raw, line, exp []byte) bool {
+	wrap := []byte(" \r\x1b[K")
+	if len(exp) > 0 && bytes.Contains(raw, wrap) {
+		joined := make([]byte, 0, len(raw))
+		for row := range bytes.SplitSeq(raw, wrap) {
+			joined = append(joined, visibleLine(row)...)
+		}
+		if matchEcho(joined, exp) {
+			return true
+		}
+	}
 	return matchScrolledEcho(raw, bytes.TrimSpace(line), exp) ||
 		matchScrolledEcho(raw, bytes.TrimSpace(visibleLine(raw)), exp)
 }

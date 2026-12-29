@@ -229,6 +229,8 @@ func hostSheetProtocolOf(host Host) string {
 		return "et"
 	}
 	switch host.Protocol {
+	case protocolSFTP:
+		return "sftp"
 	case protocolFTP:
 		switch host.FTPMode {
 		case ftpclient.TLSImplicit:
@@ -269,6 +271,8 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Terminal: "mosh"}, true
 	case "et":
 		return savedTransport{Terminal: "et"}, true
+	case "sftp":
+		return savedTransport{Protocol: "sftp"}, true
 	case "ftp":
 		return savedTransport{Protocol: "ftp", FTPMode: ftpclient.TLSOff}, true
 	case "ftps":

@@ -45,9 +45,9 @@ const (
 	hostTypeSidebarWidth = 174
 	// hostTypeSidebarGap separates the sidebar from the live host form.
 	hostTypeSidebarGap = 20
-	// hostTypeSidebarMinHeight keeps the sidebar tall enough to display the
-	// default and grouped connection types comfortably even on short forms.
-	hostTypeSidebarMinHeight = 510
+	// Keep the sidebar and footer stationary as the right pane changes.
+	// The dialog still clamps this preferred body height to the window.
+	hostSplitBodyHeight = 510
 	// hostTypeDialogWidth is the width of the narrow-window grouped chooser.
 	hostTypeDialogWidth = 520
 	// hostTypeRowHeight is one selectable protocol item in the sidebar.
@@ -111,7 +111,7 @@ var hostTypeGroupOrder = [...]hostTypeGroup{
 var hostTypeCatalog = [...]hostTypeSpec{
 	{
 		kind: connectionSSH, group: hostTypeGroupDefault, tone: hostTypeToneSSH,
-		icon: icons.Terminal, port: "22", aliases: "ssh sftp linux server unix",
+		icon: icons.Terminal, port: "22", aliases: "ssh linux server unix",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescSSH },
 	},
 	{
@@ -148,6 +148,11 @@ var hostTypeCatalog = [...]hostTypeSpec{
 		kind: connectionFTP, group: hostTypeGroupFilesWeb, tone: hostTypeToneWeb,
 		icon: icons.FolderOpen, port: "21", aliases: "ftp ftps file transfer",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescFTP },
+	},
+	{
+		kind: connectionSFTP, group: hostTypeGroupFilesWeb, tone: hostTypeToneWeb,
+		icon: icons.FolderOpen, port: "22", aliases: "sftp file transfer",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescSFTP },
 	},
 	{
 		kind: connectionWeb, group: hostTypeGroupFilesWeb, tone: hostTypeToneWeb,

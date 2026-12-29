@@ -29,6 +29,11 @@ func (t *Terminal) Clone() *Terminal {
 		clone.hist = cloneLines(t.hist)
 		clone.histBytes = clone.historyBytes()
 	}
+	if t.altHistory.hist != nil {
+		clone.altHistory.hist = cloneLines(t.altHistory.hist)
+		clone.altHistory.histBytes = clone.altHistory.historyBytes()
+		clone.altHistory.histSpare = nil
+	}
 	clone.decoded = nil
 	clone.histSpare = nil
 	clone.promptSaved = cloneLines(t.promptSaved)
@@ -90,6 +95,9 @@ func cloneLines(lines []*line) []*line {
 			continue
 		}
 		c := *l
+		if l.kitty != nil {
+			c.kitty = copyKittyCells(l.kitty, len(*l.kitty))
+		}
 		if p := l.packed; p != nil {
 			c.packed = &packedLine{chars: slices.Clone(p.chars), runs: slices.Clone(p.runs)}
 		}

@@ -34,13 +34,13 @@ func (editor *hostEditor) sectionTargets() (target hostSections) {
 func (editor *hostEditor) animateSections(target hostSections) hostSections {
 	c := ui.Canvas()
 	target.details = c.Animate(hitDialogDetails, 0, target.details, hostFormMotion)
-	if editor.protocol == protocolSSH {
+	if editor.protocol.usesSSH() {
 		target.otp = c.Animate(hitDialogOTPSection, 0, target.otp, hostFormMotion)
 	}
 	if editor.showsStartFolders() {
 		target.folders = c.Animate(hitStartFolders, 0, target.folders, hostFormMotion)
 	}
-	if idleKeepAliveProtocol(editor.protocol) || editor.protocol == protocolWSL || editor.protocol == protocolLocal {
+	if editor.protocol.hasAdvancedSection() {
 		target.advanced = c.Animate(hitDialogAdvanced, 0, target.advanced, hostFormMotion)
 	}
 	return target

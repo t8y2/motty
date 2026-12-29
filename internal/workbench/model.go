@@ -388,6 +388,10 @@ const defaultPort = 22
 
 // finish fills the derived fields.
 func (host *Host) finish() {
+	if host.Protocol == protocolSFTP {
+		// File-only accounts cannot fall back to running the scp command.
+		host.Transfer = transferSFTP
+	}
 	host.Group = normalizeHostGroupPath(host.Group)
 	if host.CatalogID == "" {
 		host.CatalogID = catalogIDFor(*host)
@@ -609,6 +613,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	duplicateReturnSession   uint32
 	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
@@ -686,10 +691,7 @@ type Session struct {
 	fileHistory [2]sftpSavedHistory
 	// pastingImage is set while a pasted image is on its way to the server.
 	pastingImage bool
-	// agent is the coding agent in this local terminal's foreground, and
-	// agentWatch is when that was last read; both are cleared when the shell ends.
-	agent      codingAgent
-	agentWatch agentWatch
+	foreground   localForeground
 	// relay is where this session's background goroutines report progress. It
 	// points at the window the session is in, and moves with the session.
 	relay *notifyRelay

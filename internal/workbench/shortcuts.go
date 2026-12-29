@@ -570,6 +570,9 @@ func (state *State) workspaceShortcut(chord keymap.Chord, target gfx.ID) shortcu
 	}
 	// Outside a live session the chord still belongs to its usual context,
 	// such as Save in a document tab. Keep routing it as an unbound key.
+	if action == shortcutHistory && state.modal == modalNone && !state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
+		return shortcutNone
+	}
 	if action == shortcutDisconnect && state.modal == modalNone && state.disconnectShortcutSession(target) == nil {
 		return shortcutNone
 	}

@@ -3,7 +3,6 @@ package workbench
 import (
 	"path"
 	"strings"
-	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/workbench/icons"
@@ -28,22 +27,6 @@ const (
 	agentGrok
 	agentAntigravity
 )
-
-// agentProbeGap is the least time between two reads of a tab's foreground
-// process. Reading costs a system call, and on Windows a walk of the process
-// table, so it follows output rather than every wake. Output inside the gap is
-// not lost: one more read is scheduled for when the gap ends, which is also
-// what notices a program that exits while its last output is still arriving.
-const agentProbeGap = 300 * time.Millisecond
-
-// agentWatch is when a local tab's foreground was last read.
-type agentWatch struct {
-	probed   bool
-	probedAt time.Duration
-	// due is set while a read is owed once dueAt has passed.
-	due   bool
-	dueAt time.Duration
-}
 
 // agentCommands are terminal coding agents, keyed by the executable's basename.
 // The logo is the provider mark already used in settings where one exists.
@@ -240,50 +223,9 @@ func agentFromPackagePath(arg string) codingAgent {
 	}
 }
 
-// syncAgentIcon keeps a local tab's mark in step with the program in front.
-// It is called on each wake; output is whether the shell sent any since the last
-// one. Remote tabs are left on their host badge: their foreground process is
-// not on this machine.
-func (state *State) syncAgentIcon(session *Session, output, finished bool) {
-	watch := &session.agentWatch
-	if finished {
-		session.agent, *watch = agentNone, agentWatch{}
-		return
-	}
-	if !session.isLocal() || session.term == nil || session.term.shell == nil {
-		return
-	}
-	now := state.now()
-	if !output && !(watch.due && now >= watch.dueAt) {
-		return
-	}
-	if watch.probed && now-watch.probedAt < agentProbeGap {
-		if !watch.due {
-			watch.due, watch.dueAt = true, watch.probedAt+agentProbeGap
-			time.AfterFunc(watch.dueAt-now, state.notifyFor(session))
-		}
-		return
-	}
-	reader, ok := session.term.shell.(interface{ ForegroundArgs() ([]string, bool) })
-	if !ok {
-		return
-	}
-	watch.probed, watch.probedAt, watch.due = true, now, false
-	if args, ok := reader.ForegroundArgs(); ok {
-		session.agent = agentFromArgs(args)
-	}
-	if output {
-		// The first output of a command (its echo) can arrive before the shell
-		// has started the program, and a program that prints nothing sends no
-		// more. One more look after the gap catches both.
-		watch.due, watch.dueAt = true, now+agentProbeGap
-		time.AfterFunc(agentProbeGap, state.notifyFor(session))
-	}
-}
-
 func (state *State) paintTabBadge(canvas *gfx.Canvas, session *Session, bounds gfx.Rect, fill gfx.Color) {
 	if session.isLocal() {
-		if icon, ok := agentIcon(session.agent); ok {
+		if icon, ok := agentIcon(session.foreground.agent); ok {
 			canvas.DrawIcon(icon, insetRect(bounds, 0.08), state.pal.text)
 			return
 		}

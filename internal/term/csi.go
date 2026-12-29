@@ -61,6 +61,7 @@ func (t *Terminal) escDispatchInter(inter, b byte) {
 				}
 				l.marks = l.marks[:0]
 				l.hyperlinks = nil
+				l.kitty = nil
 				l.version++
 			}
 		}
@@ -460,6 +461,11 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	// last column.
 	l.touch(t.cols)
 	copy(l.cells[x+n:], l.cells[x:t.cols-n])
+	if l.kitty != nil {
+		cells := *l.kitty
+		copy(cells[x+n:], cells[x:t.cols-n])
+		clear(cells[x : x+n])
+	}
 	if l.hyperlinks != nil {
 		links := *l.hyperlinks
 		copy(links[x+n:], links[x:t.cols-n])
@@ -501,6 +507,11 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 		}
 	}
 	copy(l.cells[x:], l.cells[x+n:])
+	if l.kitty != nil {
+		cells := *l.kitty
+		copy(cells[x:], cells[x+n:])
+		clear(cells[t.cols-n:])
+	}
 	// A deletion can join the prefix of one tab to the matching suffix of
 	// another. The first surviving cell no longer continues its original tab.
 	if x+n < t.cols && l.cells[x].tab < 0 {
@@ -554,6 +565,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.altHistory = historyRing{scrolled: t.scrolled}
 	t.altMainX, t.altMainY = t.cx, t.cy
 	t.mainScreenCleared = false
 	t.scrollbackErased = false
@@ -604,6 +616,11 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 			t.alt.lines[i] = t.recycle(l)
 		}
 	}
+	if t.altHistory.hist != nil {
+		t.altHistory.discardHistory(t)
+	}
+	t.altHistory = historyRing{}
+	t.viewClip = 0
 	t.onAlt, t.scr, t.modes.AltScreen = false, &t.main, false
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false
@@ -932,7 +949,9 @@ func (t *Terminal) sgr() {
 		case v == 49:
 			p.bg = 0
 		case v == 58:
-			i = t.extendedColor(i, nil)
+			i = t.extendedColor(i, &p.underline)
+		case v == 59:
+			p.underline = 0
 		case v >= 90 && v <= 97:
 			p.fg = Indexed(uint8(v - 90 + 8))
 		case v >= 100 && v <= 107:
