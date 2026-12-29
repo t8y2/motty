@@ -18,6 +18,8 @@ const stateNoticeLine float32 = 21
 // say, built when it is painted, in the language then in use.
 type stateNotice struct {
 	tooNew       bool
+	busy         bool
+	busyError    string // why the saved state database could not be opened or read
 	updateError  string // why an update did not finish, when that is what this says
 	workspaceErr string // why the development workspace could not be restored
 	crashReport  string // the report the previous run left when it ended abnormally
@@ -36,6 +38,15 @@ func (state *State) explainStateFile(report loadReport) {
 		state.saveBlocked = true
 		state.stateNotice = stateNotice{
 			tooNew: true, file: filepath.Base(state.options.StatePath), found: report.found, supported: report.supported,
+		}
+	case loadBusy:
+		state.saveBlocked = true
+		reason := ""
+		if report.err != nil {
+			reason = report.err.Error()
+		}
+		state.stateNotice = stateNotice{
+			busy: true, file: filepath.Base(state.options.StatePath), busyError: reason,
 		}
 	case loadUnreadable:
 		state.stateNotice = stateNotice{file: filepath.Base(report.kept)}
@@ -67,6 +78,11 @@ func (state *State) buildStateNotice() {
 		notice.body = fmt.Sprintf(messages.Tools.UpdateFailedBodyFmt, notice.updateError)
 		return
 	}
+	if notice.busy {
+		notice.title = messages.StateBusyTitle
+		notice.body = fmt.Sprintf(messages.StateBusyBodyFmt, notice.file, notice.busyError)
+		return
+	}
 	if notice.tooNew {
 		notice.title = messages.StateTooNewTitle
 		notice.body = fmt.Sprintf(messages.StateTooNewBodyFmt, notice.file, notice.found, notice.supported)
@@ -85,9 +101,13 @@ func (state *State) declareStateNoticeDialog() {
 	lines := min(wrappedLines(canvas, state.stateNotice.body, metrics.FontSizeM, bodyWidth), stateNoticeLines)
 	viewport := dialogViewport()
 	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, "", float32(lines)*stateNoticeLine)
+	initialFocus := hitStateNoticeOK
+	if state.stateNotice.busy {
+		initialFocus = hitStateNoticeRetry
+	}
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: state.stateNotice.title, Width: contentWidth, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, DismissID: hitStateNoticeDismiss, CloseID: hitStateNoticeClose, InitialFocusID: hitStateNoticeOK,
+		Scope: dialogScope, DismissID: hitStateNoticeDismiss, CloseID: hitStateNoticeClose, InitialFocusID: initialFocus,
 	})
 	// The dialog's own description is a single line; this text is longer.
 	dialog.Body(func() {
@@ -103,7 +123,17 @@ func (state *State) declareStateNoticeDialog() {
 				Variant: components.ButtonSecondary, Disabled: state.revealBusy,
 			})
 		}
-		actions = append(actions, components.ButtonAction{ID: hitStateNoticeOK, Label: state.messages.StateNoticeOK})
+		if state.stateNotice.busy {
+			actions = append(actions, components.ButtonAction{
+				ID: hitStateNoticeOK, Label: state.messages.StateNoticeOK,
+				Variant: components.ButtonSecondary,
+			})
+			actions = append(actions, components.ButtonAction{
+				ID: hitStateNoticeRetry, Label: state.messages.StateBusyRetry,
+			})
+		} else {
+			actions = append(actions, components.ButtonAction{ID: hitStateNoticeOK, Label: state.messages.StateNoticeOK})
+		}
 		state.dialogActionFooter(actions...)
 	})
 }
@@ -114,6 +144,9 @@ func (state *State) clickStateNotice(id gfx.ID) {
 		// The report is named in the body; opening its folder is the same next
 		// step as mentioning it there, so the dialog stays up to be read.
 		state.revealCrashReport()
+		return
+	case hitStateNoticeRetry:
+		state.retryLoadProfile()
 		return
 	case hitStateNoticeDismiss, hitStateNoticeClose, hitStateNoticeOK:
 	default:

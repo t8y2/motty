@@ -7,6 +7,7 @@ import (
 	"motty/internal/desktop"
 	"os"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -165,6 +166,7 @@ var (
 	hitStateNoticeClose        = tree.ID(shellHits, "state-notice-close")
 	hitStateNoticeOK           = tree.ID(shellHits, "state-notice-ok")
 	hitStateNoticeReveal       = tree.ID(shellHits, "state-notice-reveal")
+	hitStateNoticeRetry        = tree.ID(shellHits, "state-notice-retry")
 )
 
 // hitShortcutDesktopCtrl is the Settings switch of desktopCommandAsCtrl.
@@ -1969,35 +1971,7 @@ func (state *State) loadApplicationProfile() {
 	state.pristine.ConnectionDebugLog = false
 	state.persisted.defaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
-	state.persisted.store, state.persisted.base = config, configBase
-	if config != nil && state.secrets.vault != nil {
-		state.secrets.vault.SetStamper(func() (string, error) {
-			stamp, err := config.NextStamp()
-			if err == nil {
-				state.requestSync()
-			}
-			return string(stamp), err
-		})
-	}
-	if config != nil {
-		// A deletion is remembered for a sync window; start is the right moment to
-		// let the ones past it go, since sync prunes only when it runs.
-		_ = state.pruneTombstones()
-	}
-	if state.options.Blank {
-		// Settings and hosts, but none of the tabs the last session left.
-		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
-		saved.AssistantPanel = nil
-	}
-	// The user's schemes are part of the choices restore validates saved ids
-	// against, so they are read before the saved state.
-	state.loadDirSchemes()
-	state.restore(saved)
-	state.limitToElevatedTerminals()
-	state.migrateSecretsToHosts(false)
-	if report.outcome == loadOK && err == nil && !state.elevated {
-		backupState(state.options.StatePath, config, saved)
-	}
+	state.applyLoadedProfile(config, saved, configBase, report, err)
 	// The metadata journal opens before the first Wake, which is when restored
 	// tabs are dialed: recovery of a previous run's rows must happen first.
 	if !state.elevated {
@@ -2037,6 +2011,92 @@ func (state *State) loadApplicationProfile() {
 	state.starting = false
 	state.sshSyncStart()
 	state.offerDevelopmentImport()
+}
+
+func (state *State) applyLoadedProfile(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.persisted.store, state.persisted.base = config, configBase
+	if config != nil && state.secrets.vault != nil {
+		state.secrets.vault.SetStamper(func() (string, error) {
+			stamp, err := config.NextStamp()
+			if err == nil {
+				state.requestSync()
+			}
+			return string(stamp), err
+		})
+	}
+	if config != nil {
+		// A deletion is remembered for a sync window; start is the right moment to
+		// let the ones past it go, since sync prunes only when it runs.
+		_ = state.pruneTombstones()
+	}
+	if state.options.Blank {
+		// Settings and hosts, but none of the tabs the last session left.
+		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
+		saved.AssistantPanel = nil
+	}
+	// The user's schemes are part of the choices restore validates saved ids
+	// against, so they are read before the saved state.
+	state.loadDirSchemes()
+	state.restore(saved)
+	state.limitToElevatedTerminals()
+	state.migrateSecretsToHosts(false)
+	if report.outcome == loadOK && err == nil && !state.elevated {
+		backupState(state.options.StatePath, config, saved)
+	}
+}
+
+// retryLoadProfile reopens the profile after a lock conflict blocked startup.
+// While opening continues to fail, saveBlocked stays set so the empty view
+// never overwrites local configuration or sync data.
+func (state *State) retryLoadProfile() {
+	config, saved, configBase, report, err := state.openProfile()
+	if err != nil {
+		state.stateFileOutcome = report.describe()
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+		state.saveBlocked = true
+		state.persisted.store, state.persisted.base = nil, configBase
+		if report.outcome == loadBusy {
+			state.explainStateFile(report)
+		} else {
+			state.stateNotice = stateNotice{
+				busy: true, file: filepath.Base(state.options.StatePath), busyError: err.Error(),
+			}
+			state.modal = modalStateNotice
+		}
+		state.invalidateWindow()
+		return
+	}
+	state.starting = true
+	state.saveBlocked = false
+	state.stateNotice = stateNotice{}
+	state.closeModal()
+	state.applyLoadedProfile(config, saved, configBase, report, nil)
+	state.restorePending = state.startupWanted()
+	state.forwardStartPending = state.claimAutoStartForwards()
+	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
+	if report.workspaceErr != nil {
+		state.status = fmt.Sprintf(state.messages.DevelopmentWorkspaceRestoreFailedFmt, report.workspaceErr)
+	} else {
+		state.status = state.messages.StatusReadyIdle
+	}
+	state.syncPending = state.sync.configured() && !state.sync.manual
+	state.stateFileOutcome = report.describe()
+	state.explainStateFile(report)
+	state.syncVisible()
+	state.refreshHostGroups()
+	state.refreshHostSelection()
+	if state.bg.waiting {
+		state.decodeBackground(state.bg.serial)
+	}
+	state.validateTerminalFont()
+	state.validateInterfaceFont()
+	state.loginOn = state.settingsLoginEnabled()
+	state.starting = false
+	state.offerDevelopmentImport()
+	if state.modal == modalNone {
+		state.showNextPrompt()
+	}
+	state.invalidateWindow()
 }
 
 // setAppearance selects the palette and rebuilds the component theme once, so

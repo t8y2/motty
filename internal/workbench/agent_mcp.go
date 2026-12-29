@@ -306,14 +306,14 @@ func mergeTransferRoots(first, extra []agentTransferRoot) []agentTransferRoot {
 // readAgentCatalog reads the saved state without changing it and builds the
 // catalog of the hosts in it.
 func readAgentCatalog(statePath string) (hostCatalog, error) {
-	return readAgentCatalogKeeping(statePath, nil)
+	return readAgentCatalogKeeping(context.Background(), statePath, nil)
 }
 
 // readAgentCatalogKeeping is readAgentCatalog for a server that is already
 // running: a host of previous keeps the run-local number it has, and a host new
 // to the state is numbered after the highest one in use.
-func readAgentCatalogKeeping(statePath string, previous []Host) (hostCatalog, error) {
-	entries, local, err := configstore.ReadOnly(statePath, configFormat)
+func readAgentCatalogKeeping(ctx context.Context, statePath string, previous []Host) (hostCatalog, error) {
+	entries, local, err := configstore.ReadOnlyContext(ctx, statePath, configFormat)
 	var tooNew *configstore.TooNewError
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -545,7 +545,7 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 		}
 		grants = agentGrants{}
 	}
-	catalog, catalogErr := b.refreshCatalog()
+	catalog, catalogErr := b.refreshCatalog(ctx)
 	ssh, ftp := agentHostSet(grants.SSH), agentHostSet(grants.FTP)
 	permitted := make(map[string]bool, len(ssh)+len(ftp))
 	for _, host := range catalog.hosts {
@@ -582,12 +582,12 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 // server running for days. It holds refreshMu. A read that fails keeps the last
 // catalog: the permission set above is what decides who may be used, and a
 // host this server cannot describe is simply not listed.
-func (b *agentBackend) refreshCatalog() (hostCatalog, error) {
+func (b *agentBackend) refreshCatalog(ctx context.Context) (hostCatalog, error) {
 	old := b.snapshot()
 	if !b.stateKnown {
 		return old, nil
 	}
-	catalog, err := readAgentCatalogKeeping(b.options.StatePath, old.hosts)
+	catalog, err := readAgentCatalogKeeping(ctx, b.options.StatePath, old.hosts)
 	if err != nil {
 		if b.options.Log != nil {
 			fmt.Fprintf(b.options.Log, "motty mcp-serve: keeping the hosts read earlier: %v\n", err)
@@ -1346,7 +1346,7 @@ func (b *agentBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (stri
 // opens the store read-only; an edit is a compare-and-swap against the records
 // another process may have changed, and never writes a secret.
 func (b *agentBackend) QueryHosts(ctx context.Context, a tools.HostQueryArgs) (string, error) {
-	return b.hosts.Query(a)
+	return b.hosts.Query(ctx, a)
 }
 
 func (b *agentBackend) EditHost(ctx context.Context, a tools.HostEditArgs) (string, error) {
