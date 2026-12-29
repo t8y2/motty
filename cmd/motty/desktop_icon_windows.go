@@ -490,8 +490,13 @@ func shortcutHasIconLocation(link uintptr, resource string) bool {
 	if index != 0 {
 		return false
 	}
-	current := win32.UTF16ToString(text[:])
-	return current != "" && sameShortcutFile(current, resource)
+	return shortcutIconPathMatches(win32.UTF16ToString(text[:]), resource)
+}
+
+// Only compare paths. Even a shortcut to our executable can name an icon on
+// a network share. A different spelling can safely be rewritten to our path.
+func shortcutIconPathMatches(current, resource string) bool {
+	return current != "" && strings.EqualFold(filepath.Clean(current), filepath.Clean(resource))
 }
 
 func shortcutHasAppID(store uintptr, id string) bool {

@@ -50,6 +50,26 @@ func TestDesktopIconPersistsEveryWindowsSizeAndChangesResource(t *testing.T) {
 	}
 }
 
+func TestDesktopShortcutIconPathMatches(t *testing.T) {
+	// The paths need not exist. None of them should be opened.
+	const resource = `C:\Motty\icons\logo.ico`
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{resource, true},
+		{`c:/motty/icons/./LOGO.ico`, true},
+		{`C:\Motty\icons\other.ico`, false},
+		{`D:\Motty\icons\logo.ico`, false},
+		{`\\server.invalid\share\logo.ico`, false},
+		{"", false},
+	} {
+		if got := shortcutIconPathMatches(tc.path, resource); got != tc.want {
+			t.Errorf("shortcutIconPathMatches(%q, %q) = %v, want %v", tc.path, resource, got, tc.want)
+		}
+	}
+}
+
 func TestDesktopShortcutsChangeOnlyOwnedTargetsAndPreserveLaunch(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -412,6 +432,7 @@ func waitUpdaterIdle(t *testing.T, u *desktopShortcutUpdater) {
 
 func TestDesktopShortcutUpdaterCoalescesAndRetriesFailures(t *testing.T) {
 	started := make(chan string, 10)
+	releaseCanceled := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
 	var calls []string
@@ -433,6 +454,8 @@ func TestDesktopShortcutUpdaterCoalescesAndRetriesFailures(t *testing.T) {
 				}
 				select {
 				case <-cancel:
+					// Keep the first job in flight until all replacements are queued.
+					<-releaseCanceled
 					return errShortcutUpdateCanceled
 				case <-release:
 					return nil
@@ -453,6 +476,7 @@ func TestDesktopShortcutUpdaterCoalescesAndRetriesFailures(t *testing.T) {
 	u.submit(desktopShortcutJob{resource: "blue"})
 	u.submit(desktopShortcutJob{resource: "violet"})
 	u.submit(desktopShortcutJob{resource: "green"})
+	close(releaseCanceled)
 	waitUpdaterIdle(t, u)
 	mu.Lock()
 	gotCalls := append([]string(nil), calls...)
