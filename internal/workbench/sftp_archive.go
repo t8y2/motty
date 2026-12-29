@@ -397,8 +397,8 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 	} else {
 		view.busy = true
 		view.operation = sftpclient.OperationList
-		view.errorText, view.refreshStatus = "", ""
-		view.status = fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, source)
+		view.errorText, view.refreshStatus = "", sftpStatus{}
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, source)}
 	}
 	view.archiveSequence++
 	sequence, commands := view.archiveSequence, state.sftpCommands(session, view)
@@ -464,7 +464,7 @@ func (state *State) finishSFTPArchive(sessionID uint32, view *sftpView, sequence
 	}
 	if err != nil {
 		if !compress {
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, len(view.active().rows))
+			view.setItemCountStatus(sftpItems, len(view.active().rows))
 		}
 		title, format := m.ExtractFailedTitle, m.ExtractFailedFmt
 		if compress {
@@ -510,11 +510,11 @@ func (state *State) finishSFTPArchive(sessionID uint32, view *sftpView, sequence
 		return
 	}
 	view.forgetListings()
-	view.refreshStatus = fmt.Sprintf(m.ExtractDoneFmt, source, folder.displayFilename(target))
+	view.refreshStatus = sftpStatus{text: fmt.Sprintf(m.ExtractDoneFmt, source, folder.displayFilename(target))}
 	if folder.path == directory {
 		state.listSFTP(view, directory)
 	} else {
 		view.status = view.refreshStatus
-		view.refreshStatus = ""
+		view.refreshStatus = sftpStatus{}
 	}
 }

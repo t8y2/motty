@@ -260,7 +260,7 @@ func (state *State) queueDroppedFiles(view *sftpView, paths []string, targetDir 
 	}
 	view.recordUploadBatch(batch)
 	if queued > 0 {
-		view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)}
 	}
 	if firstError != "" {
 		view.errorText = firstError

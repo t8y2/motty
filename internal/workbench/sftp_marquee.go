@@ -229,7 +229,7 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 	switch event.Kind {
 	case gfx.PointerMove:
 		if marquee.settle(gfx.Point{X: event.X, Y: event.Y}) {
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
+			view.setItemCountStatus(sftpItems, selectedSFTPCount(view))
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case gfx.PointerUp:
@@ -241,7 +241,7 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 		}
 		marquee.finish()
 		if changed {
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
+			view.setItemCountStatus(sftpItems, selectedSFTPCount(view))
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case gfx.PointerExit:

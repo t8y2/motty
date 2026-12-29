@@ -526,7 +526,7 @@ func waitSFTP(t testing.TB, state *State, session *Session, ready func(*sftpView
 	}
 	t.Fatalf("SFTP state did not settle: path=%q rows=%d busy=%t operation=%v status=%q error=%q waiting=%q prefetching=%d",
 		session.files.path, len(session.files.rows), session.files.busy, session.files.operation,
-		session.files.status, session.files.errorText, session.files.waiting, len(session.files.prefetching))
+		session.files.status.text, session.files.errorText, session.files.waiting, len(session.files.prefetching))
 }
 
 func sftpRowIndex(t testing.TB, view *sftpView, name string) int {
@@ -625,7 +625,7 @@ func TestSFTPUploadUsesOpenFilesAndRefreshesDirectory(t *testing.T) {
 	}
 
 	state.Click(hitSFTPUpload)
-	if session.files.busy || !strings.Contains(session.files.status, "upload.bin") {
+	if session.files.busy || !strings.Contains(session.files.status.text, "upload.bin") {
 		t.Fatalf("upload did not enter queue: %+v", session.files)
 	}
 	waitSFTP(t, state, session, func(view *sftpView) bool {
@@ -641,8 +641,8 @@ func TestSFTPUploadUsesOpenFilesAndRefreshesDirectory(t *testing.T) {
 	if string(content) != "uploaded payload" || !closed {
 		t.Fatalf("uploaded content = %q, closed = %v", content, closed)
 	}
-	if !strings.Contains(session.files.status, "/home/test/upload.bin") {
-		t.Fatalf("upload completion status = %q", session.files.status)
+	if !strings.Contains(session.files.status.text, "/home/test/upload.bin") {
+		t.Fatalf("upload completion status = %q", session.files.status.text)
 	}
 }
 
@@ -887,11 +887,11 @@ func TestSFTPFolderReuploadReportsSkippedFiles(t *testing.T) {
 				t.Fatal("unexpected additional conflict prompt")
 			}
 			return !v.busy && state.transfers.entries[index].snapshot.State == sftpclient.TransferCompleted &&
-				strings.Contains(v.status, "/home/test/docs")
+				strings.Contains(v.status.text, "/home/test/docs")
 		})
 		entry := &state.transfers.entries[index]
-		if entry.status != wantStatus || entry.size != wantSize || entry.amount != wantSize || !strings.Contains(view.status, wantStatus) {
-			t.Errorf("center = %q %q, panel = %q, want %q %q", entry.status, entry.size, view.status, wantStatus, wantSize)
+		if entry.status != wantStatus || entry.size != wantSize || entry.amount != wantSize || !strings.Contains(view.status.text, wantStatus) {
+			t.Errorf("center = %q %q, panel = %q, want %q %q", entry.status, entry.size, view.status.text, wantStatus, wantSize)
 		}
 		if entry.snapshot.Files.Len() != wantFiles {
 			t.Fatalf("got %d details, want %d", entry.snapshot.Files.Len(), wantFiles)
@@ -1022,12 +1022,12 @@ func TestSFTPPickedDownloadRemovedDuringTransfer(t *testing.T) {
 				// The worker wakes the view once for the final snapshot and
 				// again when it publishes the result that sets the status.
 				waitSFTP(t, state, session, func(v *sftpView) bool {
-					return (v.transfers[0].State == sftpclient.TransferCompleted && v.status == m.Skipped) ||
+					return (v.transfers[0].State == sftpclient.TransferCompleted && v.status.text == m.Skipped) ||
 						state.transferConflictView() != nil
 				})
 				entry := state.transfers.entries[0]
-				if view.status != m.Skipped || entry.status != m.Skipped || transferCanReveal(entry.snapshot) || state.transferConflictView() != nil {
-					t.Fatalf("skip: status=%q row=%q conflict=%v", view.status, entry.status, entry.snapshot.Conflict)
+				if view.status.text != m.Skipped || entry.status != m.Skipped || transferCanReveal(entry.snapshot) || state.transferConflictView() != nil {
+					t.Fatalf("skip: status=%q row=%q conflict=%v", view.status.text, entry.status, entry.snapshot.Conflict)
 				}
 				if _, err := os.Lstat(dst); !os.IsNotExist(err) {
 					t.Fatalf("skip should leave the destination absent: %v", err)
@@ -1308,8 +1308,8 @@ func TestSFTPCreateRenameChmodAndRefresh(t *testing.T) {
 		index := sftpRowIndexOrNegative(view, "renamed.txt")
 		return !view.busy && index >= 0 && view.rows[index].entry.Mode.Perm() == 0o600
 	})
-	if !strings.Contains(view.status, "600") {
-		t.Fatalf("chmod completion status = %q", view.status)
+	if !strings.Contains(view.status.text, "600") {
+		t.Fatalf("chmod completion status = %q", view.status.text)
 	}
 
 	clickSFTPRow(t, state, view, "renamed.txt")
@@ -1752,7 +1752,7 @@ func TestSFTPSaveCancelDoesNotTransfer(t *testing.T) {
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return "", app.ErrCanceled }
 	state.Click(hitSFTPEntryList.At(1))
 	state.Click(hitSFTPDownload)
-	if session.files.busy || session.files.status != state.messages.SFTPSaveCanceled {
+	if session.files.busy || session.files.status.text != state.messages.SFTPSaveCanceled {
 		t.Fatalf("view after cancel = %+v", session.files)
 	}
 }
@@ -1789,6 +1789,98 @@ func sftpTestEntries(count int) []sftpclient.Entry {
 		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
 	}
 	return entries
+}
+
+func TestSFTPPanelCountLocale(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	view := &sftpView{}
+	en, ru := i18n.For(i18n.English), i18n.For(i18n.Russian)
+	check := func(want string) {
+		t.Helper()
+		if got := state.sftpPanelStatus(view, view.deletingRemote()); got != want {
+			t.Fatalf("panel status = %q, want %q", got, want)
+		}
+	}
+	for _, tc := range []struct {
+		count                  int
+		approximate, container bool
+		english, russian       string
+	}{
+		{0, false, false, en.SFTPItemsFmt, ru.SFTPItemsFmt},
+		{1, false, false, en.SFTPItemsFmt, ru.SFTPItemsFmt},
+		{3, true, false, en.SCPItemsFmt, ru.SCPItemsFmt},
+		{3, true, true, en.SFTPWindow.ContainerItemsFmt, ru.SFTPWindow.ContainerItemsFmt},
+	} {
+		state.language, state.messages = i18n.English, en
+		view.approximate, view.container = tc.approximate, tc.container
+		view.rows = make([]*sftpRow, tc.count)
+		state.refreshSFTPFilterStatus(view, view.active())
+		check(fmt.Sprintf(tc.english, tc.count))
+		state.language, state.messages = i18n.Russian, ru
+		check(fmt.Sprintf(tc.russian, tc.count))
+	}
+	view.approximate, view.container = true, true
+	view.rows = []*sftpRow{{}, {selected: true}, {}}
+	state.afterSFTPListChoice(view, view.active())
+	check(fmt.Sprintf(ru.SFTPItemsFmt, 1))
+	view.deleteTotal, view.deleteStatus = 1, "deleting"
+	state.language, state.messages = i18n.English, en
+	check("deleting")
+	view.errorText = "failed"
+	check("failed")
+	view.errorText, view.deleteTotal = "", 0
+	check(fmt.Sprintf(en.SFTPItemsFmt, 1))
+	if !view.rows[1].selected || view.navigationID != 0 {
+		t.Fatal("language change disturbed the selected row or started navigation")
+	}
+}
+
+func TestSFTPPanelCountAfterSave(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	state.language, state.messages = i18n.English, i18n.For(i18n.English)
+	state.listSFTP(view, view.path)
+	view.rows[0].selected = true
+	state.afterSFTPListChoice(view, view.active())
+	state.refreshSFTPAfterRemoteSave(view, path.Join(view.path, "saved"))
+	idle := func(v *sftpView) bool { return !v.busy && len(v.prefetching) == 0 }
+	waitSFTP(t, state, session, idle)
+
+	// A changed re-read must retain the saved count even if it was painted
+	// in a different language while the request was in flight.
+	remote.mu.Lock()
+	remote.entries[view.path] = append(remote.entries[view.path], workbenchFileInfo{name: "saved", mode: 0o644})
+	remote.mu.Unlock()
+	state.refreshSFTPAfterRemoteSave(view, path.Join(view.path, "saved"))
+	state.language, state.messages = i18n.Russian, i18n.For(i18n.Russian)
+	want := fmt.Sprintf(state.messages.SFTPItemsFmt, 1)
+	if got := state.sftpPanelStatus(view, false); got != want {
+		t.Fatalf("before re-read: got %q, want %q", got, want)
+	}
+	waitSFTP(t, state, session, idle)
+	if got := state.sftpPanelStatus(view, false); got != want || len(view.rows) != 3 {
+		t.Fatalf("after re-read: %d rows, status %q, want 3 rows and %q", len(view.rows), got, want)
+	}
+
+	state.language, state.messages = i18n.English, i18n.For(i18n.English)
+	want = fmt.Sprintf(state.messages.SFTPItemsFmt, 1)
+	view.localBusy = true
+	state.finishLocalChmod(view, localChmodResult{firstErr: errors.New(want)})
+	state.language, state.messages = i18n.Russian, i18n.For(i18n.Russian)
+	if got := state.sftpPanelStatus(view, false); got != want {
+		t.Fatalf("literal error changed from %q to %q", want, got)
+	}
+	view.detached = &sftpWindow{}
+	view.setItemCountStatus(sftpItems, 3)
+	if view.status.text != want {
+		t.Fatalf("detached listing replaced feedback with %q", view.status.text)
+	}
+	view.startListingStatus("loading")
+	view.setItemCountStatus(sftpItems, 3)
+	view.detached = nil
+	if got := state.sftpPanelStatus(view, false); got != "" {
+		t.Fatalf("cleared status = %q", got)
+	}
 }
 
 // The list scrolls like everything in Viva: a positive delta reveals rows below.

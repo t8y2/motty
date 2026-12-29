@@ -103,14 +103,25 @@ func (tab *sftpPaneTab) hasOutgoingCopies() bool {
 	return false
 }
 
-func (state *State) sftpItemsFormat(view *sftpView) string {
+func (view *sftpView) listingCountKind() sftpCountKind {
 	if view != nil && view.approximate {
 		if view.container {
-			return state.messages.SFTPWindow.ContainerItemsFmt
+			return sftpContainerItems
 		}
-		return state.messages.SCPItemsFmt
+		return sftpSCPItems
 	}
-	return state.messages.SFTPItemsFmt
+	return sftpItems
+}
+
+func (state *State) sftpItemsFormat(kind sftpCountKind) string {
+	switch kind {
+	case sftpContainerItems:
+		return state.messages.SFTPWindow.ContainerItemsFmt
+	case sftpSCPItems:
+		return state.messages.SCPItemsFmt
+	default:
+		return state.messages.SFTPItemsFmt
+	}
 }
 
 func (w *sftpWindow) containerSystem(tab *sftpPaneTab) sshconn.RemoteSystem {
@@ -310,8 +321,8 @@ func (w *sftpWindow) suspendTabView(tab *sftpPaneTab, view *sftpView) {
 	view.abandonedPath = ""
 	view.pathRequest = ""
 	view.errorText = ""
-	view.refreshStatus = ""
-	view.status = ""
+	view.refreshStatus = sftpStatus{}
+	view.status = sftpStatus{}
 	view.listingStatus = ""
 	view.extracting = false
 	view.compression = nil
@@ -469,8 +480,8 @@ func (tab *sftpPaneTab) reconnectContainerBrowser(source *Session) {
 	view.abandonedPath = ""
 	view.pathRequest = ""
 	view.errorText = ""
-	view.refreshStatus = ""
-	view.status = ""
+	view.refreshStatus = sftpStatus{}
+	view.status = sftpStatus{}
 	view.listingStatus = ""
 	view.setSudo("", false)
 	w.clearPendingSudoSFTP()
