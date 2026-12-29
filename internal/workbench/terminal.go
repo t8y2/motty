@@ -1435,7 +1435,11 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.injection.subshell.outputSeen = false
 		}
 	}
-	t.pauseInitialization()
+	if typing {
+		t.takeOverInitialization()
+	} else {
+		t.pauseInitialization()
+	}
 	if drain && t.takeOutput != nil {
 		t.takeOutput()
 		if t.shell == nil {
@@ -1583,7 +1587,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 		return false
 	}
 	t.injection.subshell = subshellInjection{}
-	t.pauseInitialization()
+	t.takeOverInitialization()
 	t.selection.clear()
 	t.scrollToBottom()
 	accepted := t.writeShellInput(p)
@@ -3456,7 +3460,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 	}
 	waitingPaste := t.pasteQueue.waitForPrompt
 	if event.Kind == app.TextInsert || event.Kind == app.TextPaste || (event.Kind == app.TextSetMarked && event.Text != "") {
-		t.pauseInitialization()
+		t.takeOverInitialization()
 		if waitingPaste {
 			state.cancelPasteQueue(t)
 		}

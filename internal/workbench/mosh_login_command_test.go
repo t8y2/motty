@@ -366,3 +366,35 @@ func TestMoshRealShellRunsLoginCommandAfterPrompt(t *testing.T) {
 		t.Fatalf("login command unexpectedly aborted: %q", got)
 	}
 }
+
+func TestBootTerminalLoginCommandYieldsToTyping(t *testing.T) {
+	for _, kind := range []hostTerminal{terminalMosh, terminalET} {
+		world, options := newWorld(t)
+		now := 10 * time.Second
+		options.Now = func() time.Duration { return now }
+		options.Invalidate = func() {}
+		state := newTestState(t, options)
+		connection := connect(t, state, world)
+		connection.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+		state.Wake()
+		shell := connection.shell(t)
+		session := &state.sessions[0]
+		session.host.Terminal = kind
+		session.host.LoginCommand = "echo ready"
+		term := session.term
+		term.integrated = false
+		term.armInitialization(state, session)
+		shell.say("deploy@prod:~$ ")
+		state.Wake()
+		if !term.initializing() || !term.send([]byte("echo ")) {
+			t.Fatalf("%v: expected typing while login command pending", kind)
+		}
+		shell.say("echo ")
+		state.Wake()
+		now += loginCommandQuiet + time.Second
+		state.Wake()
+		if got := shell.typed(); got != "echo " || term.initializing() {
+			t.Fatalf("%v: user input %q, still initializing=%v", kind, got, term.initializing())
+		}
+	}
+}

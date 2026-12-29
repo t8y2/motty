@@ -1339,6 +1339,17 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 	}
 }
 
+// takeOverInitialization handles input that can start a command line.
+// Autofill answers and key-state reports must leave a pending host command
+// intact. Once a sequence has started, its own prompt handling takes over.
+func (t *terminal) takeOverInitialization() {
+	if t.login.next == 0 && !t.login.running && t.login.line != "" && !t.login.isWorkspaceStep {
+		t.login = loginCommand{results: t.login.results}
+		return
+	}
+	t.pauseInitialization()
+}
+
 func (t *terminal) pauseInitialization() {
 	// Once a person takes over, a deferred send must not land on their line.
 	if t.login.needsShellPrompt() && !t.login.running {
