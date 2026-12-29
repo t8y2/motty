@@ -20,6 +20,7 @@ type stateNotice struct {
 	tooNew       bool
 	busy         bool
 	busyError    string // why the saved state database could not be opened or read
+	openError    string // non-busy error returned when retrying profile load
 	updateError  string // why an update did not finish, when that is what this says
 	workspaceErr string // why the development workspace could not be restored
 	crashReport  string // the report the previous run left when it ended abnormally
@@ -81,6 +82,11 @@ func (state *State) buildStateNotice() {
 	if notice.busy {
 		notice.title = messages.StateBusyTitle
 		notice.body = fmt.Sprintf(messages.StateBusyBodyFmt, notice.file, notice.busyError)
+		return
+	}
+	if notice.openError != "" {
+		notice.title = messages.StateUnreadableTitle
+		notice.body = notice.openError
 		return
 	}
 	if notice.tooNew {

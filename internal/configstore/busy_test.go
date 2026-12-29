@@ -197,3 +197,25 @@ func TestReadOnlyContextHonorsCancellation(t *testing.T) {
 		t.Fatalf("ReadOnlyContext err = %v, want context.Canceled", err)
 	}
 }
+
+func TestWriteOperationsReturnErrBusyOnExclusiveLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	store, err := Open(path, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	release := holdLockInSubprocess(t, path, "exclusive")
+	defer release()
+
+	if _, err := store.Commit(Change{Local: map[string][]byte{"k": []byte("v")}}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Commit error = %v, want ErrBusy", err)
+	}
+	if _, err := store.Merge(nil); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Merge error = %v, want ErrBusy", err)
+	}
+	if _, err := store.NextStamp(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("NextStamp error = %v, want ErrBusy", err)
+	}
+}

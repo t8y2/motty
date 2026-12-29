@@ -861,7 +861,7 @@ func (s *Store) commit(change Change, restore bool) (written int, err error) {
 	saved := s.clock
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("config store: %w", err)
+		return 0, storeError("commit", err)
 	}
 	defer func() {
 		if err != nil {
@@ -1034,7 +1034,7 @@ func (s *Store) commit(change Change, restore bool) (written int, err error) {
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("config store: %w", err)
+		return 0, storeError("commit", err)
 	}
 	return written, nil
 }
@@ -1072,7 +1072,7 @@ func (s *Store) Merge(received []Record) (result MergeResult, err error) {
 	saved := s.clock
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return MergeResult{}, fmt.Errorf("config store: %w", err)
+		return MergeResult{}, storeError("merge", err)
 	}
 	defer func() {
 		if err != nil {
@@ -1111,7 +1111,7 @@ func (s *Store) Merge(received []Record) (result MergeResult, err error) {
 		return MergeResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return MergeResult{}, fmt.Errorf("config store: %w", err)
+		return MergeResult{}, storeError("merge", err)
 	}
 	return result, nil
 }
@@ -1252,7 +1252,7 @@ func (s *Store) NextStamp() (Stamp, error) {
 	ctx := context.Background()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return "", storeError("next stamp", err)
 	}
 	defer tx.Rollback()
 	saved := s.clock
@@ -1266,7 +1266,7 @@ func (s *Store) NextStamp() (Stamp, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		s.clock = saved
-		return "", err
+		return "", storeError("next stamp", err)
 	}
 	return stamp, nil
 }
@@ -1313,7 +1313,7 @@ func (s *Store) Observe(stamps ...Stamp) error {
 func (s *Store) saveClock() error {
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
-		return fmt.Errorf("config store: %w", err)
+		return storeError("save clock", err)
 	}
 	defer tx.Rollback()
 	if err := s.prepareWrite(context.Background(), tx); err != nil {
@@ -1323,7 +1323,7 @@ func (s *Store) saveClock() error {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("config store: %w", err)
+		return storeError("save clock", err)
 	}
 	return nil
 }

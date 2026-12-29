@@ -7,7 +7,6 @@ import (
 	"motty/internal/desktop"
 	"os"
 	"os/user"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -2058,9 +2057,7 @@ func (state *State) retryLoadProfile() {
 		if report.outcome == loadBusy {
 			state.explainStateFile(report)
 		} else {
-			state.stateNotice = stateNotice{
-				busy: true, file: filepath.Base(state.options.StatePath), busyError: err.Error(),
-			}
+			state.stateNotice = stateNotice{openError: err.Error()}
 			state.modal = modalStateNotice
 		}
 		state.invalidateWindow()
