@@ -98,6 +98,7 @@ const (
 // through Write, and neither blocks.
 type terminal struct {
 	commandDraft      *ui.Field
+	draftRecall       *draftRecall
 	commandFilter     terminalCommandFilter
 	expect            *expectRun
 	expectResult      string
@@ -1465,15 +1466,20 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.expectGuard = false
 		}
 	}
-	feed := t.historyOn != nil && t.historyOn()
+	remember := t.historyOn != nil && t.historyOn()
+	feed := remember
 	if !feed && t.completionFeed != nil {
 		feed = t.completionFeed()
 	}
-	if feed {
+	if feed && !input.draft {
 		promptOwned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
 		t.recorder.SetPromptOwned(promptOwned)
 	}
-	if feed && unknown {
+	if input.draft {
+		// Return is already part of the write. The pre-write screen cannot
+		// establish an echo and may still show a previous command.
+		t.recorder.Reset()
+	} else if feed && unknown {
 		t.recorder.UnknownInput(cmdhistory.TermScreen{Term: t.screen}, t.recordingNow())
 	} else if feed && len(logical) > 0 {
 		if drain && t.takeOutput != nil && bytes.ContainsAny(logical, "\r\n") {
@@ -1497,6 +1503,10 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if input.draft && remember && !t.execInputPending &&
+			(t.screen.InputEmpty() || t.promptCommandPrompt()) {
+			t.recorder.Submitted(logical, t.screen)
+		}
 		if len(logical) == 1 && (logical[0] == '\r' || logical[0] == '\n' || logical[0] == 3) {
 			t.prediction.forgetInputStart()
 		}
@@ -2673,6 +2683,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 		t.markAIBlock(t.exec == nil)
 	}
 	t.recorder.Output(state.now())
+	if command, logical := t.recorder.SubmittedEcho(t.screen); command != "" {
+		state.recordHistoryExecution(session, command, logical, true)
+	}
 	if !hidden && !t.expectGuard && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		t.autofill.Output(state.now())
 	}
