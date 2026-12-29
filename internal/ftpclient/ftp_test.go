@@ -1420,6 +1420,47 @@ func TestTransferInterrupted_DataDroppedMidRead(t *testing.T) {
 	}
 }
 
+func TestListingVariantsPreserveClockMetadata(t *testing.T) {
+	now := time.Date(2025, 2, 4, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		line string
+		dos  bool
+	}{
+		{"-rw-r-----+ 1 u g 12 Feb 03 15:04 a  -> b", false},
+		{"02-03-2025  03:04PM  12 a  -> b", true},
+	} {
+		entry, meta, ok := parseListLineRaw(tc.line, now)
+		if !ok || !meta.hasClock || meta.isDOS != tc.dos || entry.Name != "a  -> b" || !entry.ModTime.Equal(time.Date(2025, 2, 3, 15, 4, 0, 0, time.UTC)) {
+			t.Errorf("%q: got %+v, %+v, %v", tc.line, entry, meta, ok)
+		}
+	}
+}
+
+// TestListingVariants covers lines whose files would be missing from the panel
+// if they weren't read.
+func TestListingVariants(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want Entry
+	}{
+		{"-rw-r-----+ 1 u g 12 Feb 03  2024 acl.txt", Entry{Name: "acl.txt", Size: 12, Mode: 0o640}},
+		{"drwxr-x---. 2 u g 4096 Feb 03  2024 selinux", Entry{Name: "selinux", Size: 4096, Mode: 0o750, IsDir: true}},
+		{"-rwxr-xr-x@ 1 u g 12 Feb 03  2024 mac", Entry{Name: "mac", Size: 12, Mode: 0o755}},
+		{"02-03-2024  12:00AM  12 iis.txt", Entry{Name: "iis.txt", Size: 12, Mode: 0o644}},
+		{"02-03-2024  12:00AM  <DIR>  iis", Entry{Name: "iis", Mode: 0o755, IsDir: true}},
+	} {
+		tc.want.ModTime = time.Date(2024, time.February, 3, 0, 0, 0, 0, time.UTC)
+		if entry, ok := parseListLine(tc.line); !ok || entry != tc.want {
+			t.Errorf("%q = %+v, %v, want %+v", tc.line, entry, ok, tc.want)
+		}
+	}
+	for _, line := range []string{"-rw-r--r--? 1 u g 12 Feb 03 2024 a", "-rw-r--r--++ 1 u g 12 Feb 03 2024 a", "2024-02-03  12:00AM  12 a"} {
+		if entry, ok := parseListLine(line); ok {
+			t.Errorf("%q was read as %+v", line, entry)
+		}
+	}
+}
+
 func TestStatPermissionErrorIsNotNotExist(t *testing.T) {
 	server := newFakeServer(t)
 	client := server.dial(t, Config{TLS: TLSOff})
