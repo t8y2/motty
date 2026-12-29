@@ -191,7 +191,7 @@ func (shared *Shared) releaseLocked() error {
 	if ending == nil {
 		return nil
 	}
-	if adopt && shared.panel.adoptFromDocuments(ending, fromEpoch) {
+	if adopt && shared.panel.adoptFromDocuments(shared, ending, fromEpoch) {
 		return nil
 	}
 	return ending.Close()
@@ -216,7 +216,7 @@ func (worker *Worker) idleEpochForDocuments() (uint64, bool) {
 // verified pool subsystem when both prove the same non-empty endpoint identity.
 // That avoids reopening and reprobing on every editor open/close cycle without
 // keeping an extra idle SSH channel open or weakening bastion checks.
-func (worker *Worker) adoptFromDocuments(ending Remote, fromEpoch uint64) bool {
+func (worker *Worker) adoptFromDocuments(shared *Shared, ending Remote, fromEpoch uint64) bool {
 	if worker == nil || ending == nil {
 		return false
 	}
@@ -258,14 +258,30 @@ func (worker *Worker) adoptFromDocuments(ending Remote, fromEpoch uint64) bool {
 		return false
 	}
 
+	// Re-check shared.closed under shared.mu (matching Acquire's lock order:
+	// shared.mu -> worker.mu) so a concurrent Shared.Close() cannot complete
+	// first and still have this release install a revoked channel.
+	if shared != nil {
+		shared.mu.Lock()
+		if shared.closed {
+			shared.mu.Unlock()
+			return false
+		}
+	}
 	worker.mu.Lock()
 	if worker.closedLocked() || worker.client != sub || sub.epoch != fromEpoch || sub.users != 0 || sub.documents {
 		worker.mu.Unlock()
+		if shared != nil {
+			shared.mu.Unlock()
+		}
 		return false
 	}
 	for _, listing := range worker.listings {
 		if listing.on == sub {
 			worker.mu.Unlock()
+			if shared != nil {
+				shared.mu.Unlock()
+			}
 			return false
 		}
 	}
@@ -274,6 +290,9 @@ func (worker *Worker) adoptFromDocuments(ending Remote, fromEpoch uint64) bool {
 	worker.useLocked(replacement)
 	ended := worker.endLocked(sub)
 	worker.mu.Unlock()
+	if shared != nil {
+		shared.mu.Unlock()
+	}
 	if ended {
 		closeDetached(sub.remote)
 	}

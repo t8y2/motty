@@ -293,3 +293,49 @@ func TestClosingDocumentDoesNotAdoptMismatchedOrStaleChannel(t *testing.T) {
 		})
 	}
 }
+
+// Once Shared.Close revokes a pool, an in-flight adoption must not install the
+// pool's channel into the panel worker.
+func TestAdoptFromDocumentsSkipsClosedPool(t *testing.T) {
+	root, _ := fileTree(t)
+	synctest.Test(t, func(t *testing.T) {
+		var shellGen atomic.Uint64
+		peer, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+		panel := openFilePanel(t, client, func(ctx context.Context, c *ssh.Client) (Remote, error) {
+			r, err := OpenWithin(ctx, c)
+			return WithEndpoint(r, shellInputEndpoint{
+				id:       "host-a",
+				inputGen: shellGen.Load(),
+				current:  &shellGen,
+			}), err
+		})
+		panel.refresh(1)
+		fromEpoch, ok := panel.idleEpochForDocuments()
+		if !ok {
+			t.Fatal("expected panel epoch")
+		}
+		shellGen.Add(1)
+
+		pool := NewShared(panel.Worker, func() (Remote, error) { return Open(client) })
+		_ = pool.Close()
+
+		fresh, err := Open(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh = WithEndpoint(fresh, shellInputEndpoint{
+			id:       "host-a",
+			inputGen: shellGen.Load(),
+			current:  &shellGen,
+		})
+		if panel.adoptFromDocuments(pool, fresh, fromEpoch) {
+			t.Fatal("adopted channel from a closed pool")
+		}
+		_ = fresh.Close()
+		if got, _ := panel.idleEpochForDocuments(); got != fromEpoch {
+			t.Fatalf("panel epoch changed from %d to %d", fromEpoch, got)
+		}
+		panel.Close()
+		peer.requireCounts(t, 2, 2)
+	})
+}
