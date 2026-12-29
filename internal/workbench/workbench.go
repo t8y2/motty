@@ -2028,6 +2028,7 @@ func (state *State) loadApplicationProfile() {
 	if state.ai.inbox == nil {
 		state.initAI()
 	}
+	state.restoreAssistantPanelModel()
 	if state.bg.waiting {
 		state.decodeBackground(state.bg.serial)
 	}
