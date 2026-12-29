@@ -1360,6 +1360,7 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.apiKey.Restrict(printableLine, 600)
 	cfg.cliPath.Restrict(printableLine, 4096)
 	if id == "" {
+		state.aiResetHeaderRows(nil)
 		return
 	}
 	provider, ok := state.aiProviderByID(id)

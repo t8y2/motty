@@ -244,15 +244,7 @@ func (state *State) aiDeclareHeaderRows(row float32) {
 		})
 	}
 	ui.Row().FillWidth().Height(row).Gap(6).Items(ui.Center).MarginSides(gap, 0, 0, 0).Children(func() {
-		if ui.Button(m.FormHeaderAdd).Icon(lucideIcons[iconPlus]).Outline().Hit(hitAISetFormHeaderAdd, m.FormHeaderAdd).Clicked() {
-			ui.After(func() {
-				state.aiTrimHeaderRows()
-				state.aiAppendEmptyHeaderRow()
-				if state.options.Invalidate != nil {
-					state.options.Invalidate()
-				}
-			})
-		}
+		ui.Button(m.FormHeaderAdd).Icon(lucideIcons[iconPlus]).Outline().Hit(hitAISetFormHeaderAdd, m.FormHeaderAdd)
 	})
 }
 
