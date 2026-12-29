@@ -221,7 +221,7 @@ func (state *State) prepareTransferDetailBodyFor(details *transferDetails, canva
 		from = shell.Remote
 	}
 	host := state.transferRowHost(entry)
-	if host == "" {
+	if host == "" && !state.hostPrivacy.enabled {
 		host = transferDetailHost(entry.server, entry.address)
 		if direction == transferRemoteCopy {
 			if source := transferDetailHost(entry.sourceServer, entry.sourceAddress); source != "" {
@@ -254,7 +254,7 @@ func (state *State) prepareTransferDetailBodyFor(details *transferDetails, canva
 		add(m.LocalPath, localPath, folder)
 		add(m.RemotePath, snapshot.Destination, folder)
 	case transferDownload:
-		add(m.LocalPath, snapshot.Destination, folder)
+		add(m.LocalPath, state.maskAutoHostPath(snapshot.Destination, entry.autoHostDir), folder)
 		add(m.RemotePath, snapshot.Source, folder)
 	case transferRemoteCopy:
 		add(m.SourcePath, snapshot.Source, folder)

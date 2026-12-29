@@ -544,7 +544,12 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		w.transferDock.resetHeight(w.owner)
 		return handled
 	}
-	if !(w.drag.armed || w.drag.active) && (w.transferDockHitInside(event.X, event.Y) || tree.Within(event.Target.Scope(), sftpTransferDockHits)) {
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && tree.Within(event.Target.Scope(), sftpTransferDockHits) {
+		w.captureDockPress(event.Target)
+	} else if event.Kind == gfx.PointerUp && w.transferDock.pressedID != (gfx.ID{}) && event.Target != w.transferDock.pressedID {
+		w.transferDock.clearPressed()
+	}
+	if !w.hasActivePointerCapture() && (w.transferDockHitInside(event.X, event.Y) || w.isDockTarget(event.Target)) {
 		return gfx.EventResult{}
 	}
 	if event.Kind == gfx.PointerDown {
@@ -1197,13 +1202,15 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		if event.Key == gfx.KeyEscape && !event.Repeat && w.transferDock.query != "" {
 			w.transferDock.search.SetText("")
 			w.transferDock.query = ""
+			w.transferDock.pendingScrollReset = true
 			w.transferDock.details.dismiss()
 			return handled
 		}
 		return gfx.EventResult{}
 	}
-	if tree.Within(event.Target.Scope(), sftpTransferDockHits) {
-		if event.Target == hitSFTPTransferDockFilter || event.Target == hitSFTPTransferDockSplit || event.Target == hitSFTPTransferDockList {
+	if w.isDockTarget(event.Target) {
+		if event.Target == hitSFTPTransferDockSplit || event.Target == hitSFTPTransferDockList ||
+			(w.transferDock.filterScope != 0 && event.Target.Scope() == w.transferDock.filterScope) {
 			return gfx.EventResult{}
 		}
 		if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat && w.clickTransferDock(event.Target) {
@@ -1456,7 +1463,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 
 func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	if event.Release || event.Target == hitSFTPInlineRename || event.Target == hitSFTPSubtabInline ||
-		event.Target == hitSFTPTransferDockSearch || tree.Within(event.Target.Scope(), sftpTransferDockHits) {
+		event.Target == hitSFTPTransferDockSearch || w.isDockTarget(event.Target) ||
+		(w.detached && w.detachedPage != nil && w.detachedPage.Overlay()) {
 		return gfx.EventResult{}
 	}
 	if event.Modifiers&^gfx.ModifierShift == 0 {

@@ -142,6 +142,12 @@ func (state *State) invalidateDetachedSFTPWorkspace() {
 	}
 }
 
+func (state *State) invalidateTransferDocks() {
+	for _, member := range state.dropStates() {
+		member.invalidateDetachedSFTPWorkspace()
+	}
+}
+
 func (w *sftpWindow) ensureDetachedPage() *ui.Page {
 	if w.detachedPage == nil {
 		w.detachedRoot = fmt.Sprintf("sftp-detached-%d", sftpDetachedPageSeq.Add(1))
@@ -310,6 +316,7 @@ func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Co
 	previousDeactivate := cfg.OnDeactivate
 	cfg.OnDeactivate = func() gfx.EventResult {
 		w.detachedInactive = true
+		w.transferDock.clearPressed()
 		w.transferDock.details.dismiss()
 		if previousDeactivate != nil {
 			return previousDeactivate()
@@ -364,6 +371,9 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.Clip(paneBounds)
 		w.paintTabDetails(canvas, paneBounds)
 		canvas.Unclip()
+	}
+	if state.sftpTooltipHitInside(canvas, full) {
+		w.ui.tooltip.Paint(canvas, state.Theme(), full, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 }
 

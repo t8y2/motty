@@ -184,10 +184,11 @@ const (
 )
 
 type sftpView struct {
-	conflictPrompt transferBatch
-	conflictAuto   map[uint64]transferAutoDecision
-	uploadBatchSeq uint64
-	uploadBatches  map[uint64]uploadBatchRef
+	conflictPrompt    transferBatch
+	conflictAuto      map[uint64]transferAutoDecision
+	autoDownloadHosts map[uint64]string
+	uploadBatchSeq    uint64
+	uploadBatches     map[uint64]uploadBatchRef
 
 	detached  *sftpWindow  // optional dual-pane workspace owner; transport/navigation stay per view
 	paneTab   *sftpPaneTab // owning sub-tab inside the dual-pane workspace
@@ -2145,9 +2146,10 @@ func (state *State) downloadSFTPWith(view *sftpView, run sftpclient.ArchiveComma
 // downloadSFTPInto queues the selected entries into directory, applying the
 // server and date layout when that setting is on.
 func (state *State) downloadSFTPInto(view *sftpView, selected []sftpRow, directory string, run sftpclient.ArchiveCommand) {
+	var autoHostDir string
 	if state.sftpDownloadByHostDate {
 		var err error
-		directory, err = state.datedSFTPDownloadDirectory(view, directory)
+		directory, autoHostDir, err = state.datedSFTPDownloadDirectory(view, directory)
 		if err != nil {
 			view.errorText = fmt.Sprintf(state.messages.Tools.FilesDownloadOrganizeFailedFmt, directory, err)
 			return
@@ -2157,7 +2159,8 @@ func (state *State) downloadSFTPInto(view *sftpView, selected []sftpRow, directo
 	for index := range selected {
 		requests = append(requests, sftpDownloadRequest{
 			view: view, remoteDir: view.path, entry: selected[index].entry, archiveCommand: run,
-			localPath: filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
+			localPath:   filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
+			autoHostDir: autoHostDir,
 		})
 	}
 	state.queueSFTPDownloads(view, requests)
@@ -2165,22 +2168,23 @@ func (state *State) downloadSFTPInto(view *sftpView, selected []sftpRow, directo
 
 // datedSFTPDownloadDirectory uses the server this browser is connected to. A
 // saved host may already have been edited for its next connection.
-func (state *State) datedSFTPDownloadDirectory(view *sftpView, directory string) (string, error) {
+func (state *State) datedSFTPDownloadDirectory(view *sftpView, directory string) (string, string, error) {
 	session, _ := state.sftpSession(view)
 	if view.dedicated != nil && view.dedicated.ready {
 		session = &view.dedicated.session
 	}
 	if session == nil || session.endpoint.Host == "" {
-		return directory, errors.New(state.messages.SFTPUnavailable)
+		return directory, "", errors.New(state.messages.SFTPUnavailable)
 	}
-	relative := filepath.Join(sftpclient.SafeLocalComponent(session.endpoint.Host), state.wallNow().Local().Format(time.DateOnly))
+	hostDir := sftpclient.SafeLocalComponent(session.endpoint.Host)
+	relative := filepath.Join(hostDir, state.wallNow().Local().Format(time.DateOnly))
 	target := filepath.Join(directory, relative)
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return target, err
+		return target, hostDir, err
 	}
 	defer root.Close()
-	return target, root.MkdirAll(relative, 0o755)
+	return target, hostDir, root.MkdirAll(relative, 0o755)
 }
 
 func (state *State) ensureSFTPDownloadDirectory(view *sftpView) (string, bool) {
@@ -2228,6 +2232,7 @@ type sftpDownloadRequest struct {
 	remoteDir      string
 	entry          sftpclient.Entry
 	localPath      string
+	autoHostDir    string
 	policy         sftpclient.ExistingPolicy
 	target         *sftpclient.DownloadTarget
 	localLink      bool // A picked link permits a numbered copy only.
@@ -2344,6 +2349,12 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 		if report != nil {
 			items[transferKey{request.view, id}] = downloadItem{report: report, index: index}
 		}
+		if request.autoHostDir != "" {
+			if request.view.autoDownloadHosts == nil {
+				request.view.autoDownloadHosts = make(map[uint64]string)
+			}
+			request.view.autoDownloadHosts[id] = request.autoHostDir
+		}
 		originTasks[transferKey{request.view, id}] = struct{}{}
 		queued++
 		refresh[request.view] = true
@@ -2355,10 +2366,7 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, filepath.Dir(requests[0].localPath)))}
 		}
 		view.errorText = ""
-		var origin *sftpWindow
-		if view != nil {
-			origin = view.detached
-		}
+		origin := detachedOriginForView(view)
 		owner.notifyTransferQueuedFrom(origin)
 		for source := range refresh {
 			// Bind the selection on the first scan. Fast downloads may already
@@ -2695,6 +2703,10 @@ func (state *State) queueRemoteCopiesNow(dest *sftpView, source remoteCopySource
 // failed server-run copy falls back straight into it, never into the direct
 // attempt again.
 func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) (queued, rejected int) {
+	return state.queueStreamedCopiesWithOrigin(dest, source, sourceDir, targetDir, entries, detachedOriginForView(dest), false)
+}
+
+func (state *State) queueStreamedCopiesWithOrigin(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry, explicitOrigin *sftpWindow, isFallback bool) (queued, rejected int) {
 	if dest == nil || dest.worker == nil || source.open == nil ||
 		sourceDir == "" || targetDir == "" || dest.busy {
 		return 0, len(entries)
@@ -2738,8 +2750,17 @@ func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource,
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.notifyTransferQueued(dest)
-	state.refreshSFTPTransfers(dest)
+	if isFallback {
+		dest.transfers = dest.worker.Transfers(dest.transfers)
+		state.syncQueuedTransfersWithOrigin(dest, nil, explicitOrigin, map[transferKey]struct{}{{dest, id}: {}})
+		if w := detachedOriginForWindow(explicitOrigin); w != nil {
+			w.invalidate()
+		}
+		state.invalidateWindow()
+	} else {
+		state.notifyTransferQueuedFrom(explicitOrigin)
+		state.refreshSFTPTransfers(dest)
+	}
 	return len(entries) - rejected, rejected
 }
 

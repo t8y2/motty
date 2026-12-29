@@ -145,6 +145,7 @@ func (w *sftpWindow) wakeEmbedded() {
 		w.externalConflict = 0
 	}
 	w.owner.pumpExternalEdits()
+	w.owner.pumpRevealResults()
 }
 
 func (view *sftpView) invalidateDetached() {

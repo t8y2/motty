@@ -49,7 +49,6 @@ var (
 	sftpTransferDockHits             = tree.Feature("sftp-transfer-dock")
 	hitSFTPTransferDockSplit         = tree.ID(sftpTransferDockHits, "split")
 	hitSFTPTransferDockToggle        = tree.ID(sftpTransferDockHits, "toggle")
-	hitSFTPTransferDockFilter        = tree.ID(sftpTransferDockHits, "filter")
 	hitSFTPTransferDockSearch        = tree.ID(sftpTransferDockHits, "search")
 	hitSFTPTransferDockPause         = tree.ID(sftpTransferDockHits, "pause-all")
 	hitSFTPTransferDockRetry         = tree.ID(sftpTransferDockHits, "retry-failed")
@@ -62,7 +61,6 @@ var (
 	hitSFTPTransferDockRowStop       = tree.Sub(sftpTransferDockHits, tree.Name("row-cancel"))
 	hitSFTPTransferDockRowTry        = tree.Sub(sftpTransferDockHits, tree.Name("row-retry"))
 	hitSFTPTransferDockRowRep        = tree.Sub(sftpTransferDockHits, tree.Name("row-replace"))
-	hitSFTPTransferDockRowRes        = tree.Sub(sftpTransferDockHits, tree.Name("row-resume"))
 	hitSFTPTransferDockRowSkip       = tree.Sub(sftpTransferDockHits, tree.Name("row-skip"))
 	hitSFTPTransferDockRowOpen       = tree.Sub(sftpTransferDockHits, tree.Name("row-reveal"))
 	hitSFTPTransferDockRowDel        = tree.Sub(sftpTransferDockHits, tree.Name("row-remove"))
@@ -79,53 +77,94 @@ type dockEntryRef struct {
 
 // dockRowTarget captures the exact task identity presented on a dock row so
 // row actions reject stale or out-of-order updates instead of acting on a
-// different transfer.
+// different transfer or retry attempt.
 type dockRowTarget struct {
-	state   *State
-	entryID int
-	owner   *sftpView
-	worker  *sftpclient.Worker
-	taskID  uint64
-	attempt uint64
+	state    *State
+	entryID  int
+	owner    *sftpView
+	worker   *sftpclient.Worker
+	taskID   uint64
+	attempt  uint64
+	conflict bool
 }
 
 // sftpTransferDock holds the presentation state of the Xftp-style bottom
 // transfer table rendered inside a detached dual-pane SFTP window.
 type sftpTransferDock struct {
-	split        ui.SplitterState
-	splitSpan    float32
-	splitPos     float32
-	splitDrag    bool
-	height       float32
-	collapsed    bool
-	bounds       gfx.Rect
-	filter       int
-	search       ui.Field
-	query        string
-	selectedID   int
-	details      transferDetails
-	listState    ui.ListState
-	listBox      ui.Box
-	rows         []dockEntryRef
-	targets      map[int]dockRowTarget
-	counts       [dockFilterCount]int
-	runningCount int
-	activeCount  int
-	pausable     int
-	paused       int
-	failedCount  int
-	endedCount   int
-	totalRate    int64
-	runningDone  int64
-	runningTotal int64
-	knownTotal   bool
-	rowWidth     float32
+	split              ui.SplitterState
+	splitSpan          float32
+	splitPos           float32
+	splitDrag          bool
+	height             float32
+	collapsed          bool
+	bounds             gfx.Rect
+	filter             int
+	filterScope        gfx.Scope
+	search             ui.Field
+	query              string
+	selectedID         int
+	details            transferDetails
+	listState          ui.ListState
+	listBox            ui.Box
+	pendingScrollReset bool
+	lastScrollOffset   float32
+	rows               []dockEntryRef
+	targets            map[int]dockRowTarget
+	pressedID          gfx.ID
+	pressedTarget      *dockRowTarget
+	counts             [dockFilterCount]int
+	runningCount       int
+	activeCount        int
+	pausable           int
+	paused             int
+	failedCount        int
+	endedCount         int
+	totalRate          int64
+	runningDone        int64
+	runningTotal       int64
+	knownTotal         bool
+	rowWidth           float32
+}
+
+func (d *sftpTransferDock) clearPressed() {
+	d.pressedID = gfx.ID{}
+	d.pressedTarget = nil
+}
+
+// dropState immediately scrubs cached references to a departing sibling State
+// so minimized or occluded detached windows do not retain closed States until
+// their next repaint.
+func (d *sftpTransferDock) dropState(closed *State) {
+	if closed == nil {
+		return
+	}
+	kept := d.rows[:0]
+	for _, ref := range d.rows {
+		if ref.state != closed {
+			kept = append(kept, ref)
+		}
+	}
+	clear(d.rows[len(kept):])
+	d.rows = kept
+	for id, target := range d.targets {
+		if target.state == closed {
+			delete(d.targets, id)
+		}
+	}
+	if d.pressedTarget != nil && d.pressedTarget.state == closed {
+		d.clearPressed()
+	}
 }
 
 func (d *sftpTransferDock) clearTransient() {
+	clear(d.rows)
 	d.rows = nil
 	d.targets = nil
+	d.clearPressed()
 	d.bounds = gfx.Rect{}
+	d.filterScope = 0
+	d.pendingScrollReset = false
+	d.lastScrollOffset = 0
 	d.splitSpan, d.splitPos, d.splitDrag = 0, 0, false
 	d.details.dismiss()
 	d.details.hoverWidth, d.details.currentWidth = 0, 0
@@ -211,6 +250,52 @@ func (w *sftpWindow) transferDockHitInside(x, y float32) bool {
 		pointInRect(x, y, w.transferDock.bounds)
 }
 
+func (w *sftpWindow) isDockTarget(id gfx.ID) bool {
+	if id.IsZero() {
+		return false
+	}
+	if tree.Within(id.Scope(), sftpTransferDockHits) {
+		return true
+	}
+	return w != nil && w.transferDock.filterScope != 0 && tree.Within(id.Scope(), w.transferDock.filterScope)
+}
+
+// hasActivePointerCapture reports whether any upper-pane drag, marquee,
+// subtab reorder, tree scrollbar drag, or column resize is currently armed or
+// active so pointer Move/Up/Exit events over the dock still reach its owner.
+func (w *sftpWindow) hasActivePointerCapture() bool {
+	if w == nil {
+		return false
+	}
+	return w.drag.armed || w.drag.active ||
+		w.subtabDrag.armed || w.subtabDrag.active ||
+		w.marquee.armed || w.marquee.active ||
+		w.ui.columnDragging[0] || w.ui.columnDragging[1] ||
+		w.ui.columnReorder[0].state.Dragging() || w.ui.columnReorder[1].state.Dragging() ||
+		w.ui.treeBarDrag != 0
+}
+
+// captureDockPress freezes the exact presented target on PointerDown so a
+// repaint between press and release cannot retarget a conflict overwrite or
+// row action to a newer retry attempt.
+func (w *sftpWindow) captureDockPress(id gfx.ID) {
+	dock := &w.transferDock
+	dock.clearPressed()
+	if id.IsZero() {
+		return
+	}
+	scope := id.Scope()
+	switch scope {
+	case hitSFTPTransferDockRowPlay, hitSFTPTransferDockRowStop, hitSFTPTransferDockRowTry,
+		hitSFTPTransferDockRowRep, hitSFTPTransferDockRowSkip, hitSFTPTransferDockRowOpen, hitSFTPTransferDockRowDel:
+		if target, ok := dock.targets[item(id)]; ok {
+			copied := target
+			dock.pressedID = id
+			dock.pressedTarget = &copied
+		}
+	}
+}
+
 func (w *sftpWindow) dockStates() []*State {
 	if w == nil || w.owner == nil {
 		return nil
@@ -236,8 +321,22 @@ func (w *sftpWindow) detachTransferOrigin() {
 	}
 }
 
+// dockEntryClearable reports whether an entry can be removed by bulk Clear
+// History. Active transfers, unresolved conflicts, and interrupted tasks
+// awaiting reconnect takeover are preserved.
+func dockEntryClearable(entry *transferEntry) bool {
+	if entry == nil || entry.removed || entry.conflict {
+		return false
+	}
+	if transferActive(entry.snapshot) || entry.snapshot.State == sftpclient.TransferInterrupted {
+		return false
+	}
+	return true
+}
+
 func (w *sftpWindow) collectTransferDockEntries() {
 	dock := &w.transferDock
+	clear(dock.rows)
 	dock.rows = dock.rows[:0]
 	dock.counts = [dockFilterCount]int{}
 	dock.runningCount, dock.activeCount = 0, 0
@@ -290,7 +389,7 @@ func (w *sftpWindow) collectTransferDockEntries() {
 						dock.pausable++
 					}
 				}
-			} else if !entry.conflict {
+			} else if dockEntryClearable(entry) {
 				dock.endedCount++
 			}
 			if transferRetryEligible(entry, false) {
@@ -301,7 +400,9 @@ func (w *sftpWindow) collectTransferDockEntries() {
 				continue
 			}
 			if q != "" {
-				liveHost := strings.ToLower(st.transferRowHost(entry))
+				// Always apply the rendering window's host privacy state so
+				// cross-window entries never leak unmasked hostnames.
+				liveHost := strings.ToLower(w.owner.transferRowHost(entry))
 				if !strings.Contains(entry.searchTitle, q) && !strings.Contains(liveHost, q) {
 					continue
 				}
@@ -330,12 +431,13 @@ func (w *sftpWindow) collectTransferDockEntries() {
 			worker = entry.owner.worker
 		}
 		dock.targets[entry.id] = dockRowTarget{
-			state:   ref.state,
-			entryID: entry.id,
-			owner:   entry.owner,
-			worker:  worker,
-			taskID:  entry.snapshot.ID,
-			attempt: entry.snapshot.QueueOrder,
+			state:    ref.state,
+			entryID:  entry.id,
+			owner:    entry.owner,
+			worker:   worker,
+			taskID:   entry.snapshot.ID,
+			attempt:  entry.snapshot.QueueOrder,
+			conflict: entry.conflict,
 		}
 	}
 }
@@ -389,9 +491,10 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 	dock.details.beginPaint()
 
 	// Synchronize search editor text before collecting rows so typing filters
-	// immediately on the very same paint frame.
+	// immediately on the very same paint frame and schedules scroll reset.
 	if nextQuery := strings.TrimSpace(dock.search.Text()); nextQuery != dock.query {
 		dock.query = nextQuery
+		dock.pendingScrollReset = true
 		dock.details.dismiss()
 	}
 	w.collectTransferDockEntries()
@@ -407,11 +510,86 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 
 	controlBg := state.sftpPaneControlBg()
 	divider := state.sftpPaneDivider()
+	canvas := ui.Canvas()
+
+	// Measure localized header strings dynamically so longer locales (such as
+	// Russian) downgrade gracefully to icon buttons / omit summary instead of
+	// ever clipping the Retry or Clear buttons.
+	pauseGlyph, pauseLabel := uint8(iconPause), m.PauseAll
+	if dock.pausable == 0 && dock.paused > 0 {
+		pauseGlyph, pauseLabel = iconPlay, m.ResumeAll
+	}
+	pauseDisabled := dock.pausable == 0 && dock.paused == 0
+	retryLabel := ""
+	if dock.failedCount > 0 {
+		retryLabel = fmt.Sprintf(m.RetryFailedFmt, dock.failedCount)
+	}
+	clearDisabled := dock.endedCount == 0
+
+	var summaryText string
+	if dock.runningCount > 0 {
+		summaryText = fmt.Sprintf(m.SummaryFmt, dock.runningCount, formatBytes(dock.totalRate))
+	} else if dock.activeCount > 0 {
+		summaryText = fmt.Sprintf(m.WaitingCountFmt, dock.activeCount)
+	} else {
+		summaryText = m.Idle
+	}
+
+	measureBtn := func(label string) float32 {
+		return 14 + 13 + 5 + canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium)
+	}
+	const gap = float32(6)
+	titleW := canvas.TextWidthWeight(m.DockTitle, metrics.FontSizeS, gfx.WeightSemibold)
+	selectW := float32(138)
+	// Fixed left chrome: padX(16) + toggle(22) + icon(14) + title + divider(1) + select + 5*gap.
+	leftFixed := 16 + 22 + 14 + titleW + 1 + selectW + 5*gap
+	iconBtnCount := float32(2)
+	if dock.failedCount > 0 {
+		iconBtnCount = 3
+	}
+	rightIconW := iconBtnCount*24 + (iconBtnCount-1)*gap
+	rightTextW := measureBtn(pauseLabel) + measureBtn(m.Clear) + gap
+	if dock.failedCount > 0 {
+		rightTextW += measureBtn(retryLabel) + gap
+	}
+
+	avail := bounds.Width - leftFixed - rightIconW - gap
+	showSearch := false
+	searchW := float32(0)
+	if !dock.collapsed {
+		if dock.query != "" {
+			showSearch = true
+			searchW = 116
+			if avail >= 148+gap+80 {
+				searchW = 148
+			}
+			avail -= searchW + gap
+		} else if avail >= 148+gap+60 {
+			showSearch = true
+			searchW = 148
+			avail -= searchW + gap
+		}
+	}
+
+	compactButtons := true
+	if avail >= (rightTextW - rightIconW) {
+		compactButtons = false
+		avail -= (rightTextW - rightIconW)
+	}
+
+	showSummary := avail >= 86
+	showMiniProgress := false
+	if showSummary && dock.runningCount > 0 && dock.knownTotal && dock.runningTotal > 0 {
+		summaryW := canvas.TextWidth(summaryText, metrics.FontSizeS)
+		if avail >= 1+gap+summaryW+gap+56+gap+34+gap {
+			showMiniProgress = true
+		}
+	}
 
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Background(state.sftpPaneListBg()).Clip().Children(func() {
 		// 1. Dock Header Toolbar (32px)
-		ui.Row().Height(sftpTransferDockHeaderHeight).FillWidth().Shrink(0).PadX(8).Gap(6).
+		ui.Row().Height(sftpTransferDockHeaderHeight).FillWidth().Shrink(0).PadX(8).Gap(gap).
 			Items(ui.Center).Background(controlBg).Children(func() {
 			chevron := uint8(iconChevronDown)
 			if dock.collapsed {
@@ -422,76 +600,47 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 			ui.Text(m.DockTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Shrink(0)
 			ui.Slot().Size(1, 14).Background(pal.line).Shrink(0)
 
-			// Status Filter Select dropdown (replaces horizontal filter tabs)
+			// Status Filter Select dropdown using Viva's native value-bound
+			// scope so Page.selectKey handles Enter/Space/Arrow/Escape cleanly.
 			sel := ui.Select(&dock.filter, dockFilterChoices[:], func(choice int) string {
 				return w.dockFilterLabel(choice, true)
-			}, ui.WithID(hitSFTPTransferDockFilter)).
-				Small().Width(134).Height(24).Label(m.DockStatusFilter).
+			}).Small().Width(selectW).Height(24).Label(m.DockStatusFilter).
 				Hint(w.dockFilterLabel(dock.filter, true))
 			if sel.Changed() {
+				dock.pendingScrollReset = true
 				dock.details.dismiss()
 				w.collectTransferDockEntries()
-				if dock.listBox.Valid() {
-					if scroll := dock.listBox.ScrollState(); scroll != nil {
-						scroll.ScrollTo(0)
-					}
-				}
 			}
 
-			// Aggregate speed + mini progress when active (shrinkable so narrow widths never clip actions)
-			if bounds.Width >= 560 {
+			// Aggregate speed + optional mini progress when space permits.
+			if showSummary {
 				ui.Slot().Size(1, 14).Background(pal.line).Shrink(0)
-				if dock.runningCount > 0 {
-					summary := fmt.Sprintf(m.SummaryFmt, dock.runningCount, formatBytes(dock.totalRate))
-					ui.Text(summary).FontSize(metrics.FontSizeS).Color(pal.muted).MinWidth(0).Shrink(1).Ellipsis()
-					if bounds.Width >= 780 && dock.knownTotal && dock.runningTotal > 0 {
-						frac := min(float32(0.99), max(0, float32(dock.runningDone)/float32(dock.runningTotal)))
-						ui.Row().Width(56).Height(5).Shrink(0).Radius(2.5).Background(pal.line).Children(func() {
-							if frac > 0 {
-								ui.Slot().WidthPercent(100 * frac).Height(5).Radius(2.5).Background(state.transferBlue())
-							}
-						})
-						ui.Text(transferPercent(frac)).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
-					}
-				} else if dock.activeCount > 0 {
-					ui.Text(fmt.Sprintf(m.WaitingCountFmt, dock.activeCount)).FontSize(metrics.FontSizeS).Color(pal.muted).MinWidth(0).Shrink(1).Ellipsis()
-				} else {
-					ui.Text(m.Idle).FontSize(metrics.FontSizeS).Color(pal.muted).MinWidth(0).Shrink(1).Ellipsis()
+				ui.Text(summaryText).FontSize(metrics.FontSizeS).Color(pal.muted).MinWidth(0).Shrink(1).Ellipsis()
+				if showMiniProgress {
+					frac := min(float32(0.99), max(0, float32(dock.runningDone)/float32(dock.runningTotal)))
+					ui.Row().Width(56).Height(5).Shrink(0).Radius(2.5).Background(pal.line).Children(func() {
+						if frac > 0 {
+							ui.Slot().WidthPercent(100 * frac).Height(5).Radius(2.5).Background(state.transferBlue())
+						}
+					})
+					ui.Text(transferPercent(frac)).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
 				}
 			}
 
 			ui.Spacer()
 
-			// Keep search field visible whenever wide enough OR a query is active
-			// so an active filter can never become hidden and un-clearable.
-			showSearch := !dock.collapsed && (bounds.Width >= 840 || dock.query != "")
 			if showSearch {
-				searchW := float32(148)
-				if bounds.Width < 840 {
-					searchW = 116
-				}
 				input := ui.TextField(&dock.search, m.Search, m.Search, ui.WithID(hitSFTPTransferDockSearch)).
 					Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeS).Height(24).Width(searchW).Shrink(0)
 				if input.Changed() {
 					dock.query = strings.TrimSpace(dock.search.Text())
+					dock.pendingScrollReset = true
 					dock.details.dismiss()
 					w.collectTransferDockEntries()
-					if dock.listBox.Valid() {
-						if scroll := dock.listBox.ScrollState(); scroll != nil {
-							scroll.ScrollTo(0)
-						}
-					}
 				}
 			}
 
-			compactButtons := bounds.Width < 760 || (dock.failedCount > 0 && bounds.Width < 880)
-
 			// Bulk Pause/Resume
-			pauseGlyph, pauseLabel := uint8(iconPause), m.PauseAll
-			if dock.pausable == 0 && dock.paused > 0 {
-				pauseGlyph, pauseLabel = iconPlay, m.ResumeAll
-			}
-			pauseDisabled := dock.pausable == 0 && dock.paused == 0
 			if compactButtons {
 				state.declareIconButton(hitSFTPTransferDockPause, pauseGlyph, pauseLabel, pauseDisabled, iconButtonQuiet).Size(24, 24)
 			} else {
@@ -500,7 +649,6 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 
 			// Contextual Retry Failed
 			if dock.failedCount > 0 {
-				retryLabel := fmt.Sprintf(m.RetryFailedFmt, dock.failedCount)
 				if compactButtons {
 					state.declareIconButton(hitSFTPTransferDockRetry, iconRefresh, retryLabel, false, iconButtonQuiet).Size(24, 24)
 				} else {
@@ -508,8 +656,7 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 				}
 			}
 
-			// Clear Ended (scoped strictly to this window)
-			clearDisabled := dock.endedCount == 0
+			// Clear Ended (scoped strictly to clearable entries of this window)
 			if compactButtons {
 				state.declareIconButton(hitSFTPTransferDockClear, iconTrash, m.Clear, clearDisabled, iconButtonQuiet).Size(24, 24)
 			} else {
@@ -553,6 +700,8 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 		showFooter := bounds.Height >= sftpTransferDockHeaderHeight+sftpTransferDockTableHeaderHeight+sftpTransferDockFooterHeight+sftpTransferDockRowHeight+6
 		effectiveSelectedID := w.effectiveSelectedDockID()
 		if len(dock.rows) == 0 {
+			dock.pendingScrollReset = false
+			dock.lastScrollOffset = 0
 			emptyTitle, emptyHint := m.Empty, m.EmptyHint
 			if dock.counts[dockFilterAll] > 0 {
 				emptyTitle, emptyHint = m.EmptyFiltered, m.EmptyFilteredHint
@@ -570,6 +719,21 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 			}).Grow(1).MinHeight(0).FillWidth().Label(m.DockTitle).AlwaysScrollbars().
 				ScrollbarSize(sftpTransferDockScrollbarSize).
 				HitWith(hitSFTPTransferDockList, m.DockTitle, gfx.HitOptions{Role: gfx.RoleGroup})
+			// Apply pending scroll reset on the live List and dismiss details
+			// whenever the list scroll offset actually changes (wheel, bar, keys).
+			if scroll := dock.listBox.ScrollState(); scroll != nil {
+				if dock.pendingScrollReset {
+					dock.pendingScrollReset = false
+					if scroll.Offset != 0 {
+						scroll.ScrollTo(0)
+						ui.Canvas().RequestFrame()
+					}
+					dock.lastScrollOffset = 0
+				} else if scroll.Offset != dock.lastScrollOffset {
+					dock.lastScrollOffset = scroll.Offset
+					dock.details.dismiss()
+				}
+			}
 		}
 
 		// 4. Bottom Selected-Row Detail Strip (24px)
@@ -577,12 +741,12 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 			ui.Divider().Height(1).FillWidth().Background(divider)
 			ui.Row().Height(sftpTransferDockFooterHeight).FillWidth().Shrink(0).PadX(10).Gap(8).
 				Items(ui.Center).Background(controlBg).Children(func() {
-				ref, selected := w.selectedDockEntry()
+				_, selected := w.selectedDockEntry()
 				if selected == nil {
 					return
 				}
 				ui.Text(selected.title).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(pal.text).Shrink(0).MaxWidth(220).Ellipsis()
-				route := w.dockEntryDetailRoute(ref.state, selected)
+				route := w.dockEntryDetailRoute(selected)
 				if route != "" {
 					ui.Text(route).FontSize(metrics.FontSizeS - 1).Color(pal.muted).Grow(1).MinWidth(0).Ellipsis()
 				}
@@ -595,14 +759,28 @@ func (w *sftpWindow) declareDetachedTransferDock(bounds gfx.Rect) {
 }
 
 // recordTransferDockDetailAnchors measures the hovered/current dock rows after
-// layout so the hover detail popover computes accurate AlignOffset on next paint.
+// layout so the hover detail popover computes accurate AlignOffset on next paint,
+// and captures the native Select trigger's runtime scope.
 func (w *sftpWindow) recordTransferDockDetailAnchors(canvas *gfx.Canvas) {
-	if w == nil || !w.detached || w.transferDock.collapsed || !w.transferDock.listBox.Valid() {
-		w.transferDock.details.dismiss()
-		w.transferDock.details.hoverWidth, w.transferDock.details.currentWidth = 0, 0
+	if w == nil || !w.detached {
 		return
 	}
 	dock := &w.transferDock
+	dock.filterScope = 0
+	if w.owner != nil && dock.bounds.Width > 0 && dock.bounds.Height > 0 {
+		filterLabel := w.owner.messages.Transfers.DockStatusFilter
+		for _, hit := range canvas.Hits() {
+			if hit.Label == filterLabel && pointInRect(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2, dock.bounds) {
+				dock.filterScope = hit.ID.Scope()
+				break
+			}
+		}
+	}
+	if dock.collapsed || !dock.listBox.Valid() {
+		dock.details.dismiss()
+		dock.details.hoverWidth, dock.details.currentWidth = 0, 0
+		return
+	}
 	listRect := dock.listBox.Rect()
 	dock.details.hoverWidth = dockRowAnchorWidth(canvas, dock.details.hover.id, listRect)
 	dock.details.currentWidth = dockRowAnchorWidth(canvas, dock.details.current.id, listRect)
@@ -805,9 +983,14 @@ func (w *sftpWindow) declareTransferDockRow(row ui.ListRow, cols dockColumns, ef
 		bg = withAlpha(state.transferBlue(), 0.09)
 	}
 
+	rowAccessibleName := entry.title
+	if liveHost := state.transferRowHost(entry); liveHost != "" {
+		rowAccessibleName += ", " + liveHost
+	}
+
 	rowBox := row.Element.Width(dock.rowWidth).Height(sftpTransferDockRowHeight).PadX(10).Gap(10).
 		Items(ui.Center).Background(bg).
-		HitWith(rowHit, entry.rowName, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected, Description: m.Details})
+		HitWith(rowHit, rowAccessibleName, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected, Description: m.Details})
 
 	detailRef := transferDetailRow{entry: row.Index, id: entry.id}
 	if hovered {
@@ -827,9 +1010,9 @@ func (w *sftpWindow) declareTransferDockRow(row ui.ListRow, cols dockColumns, ef
 			}
 		})
 
-		// 2. Source -> Target route
+		// 2. Source -> Target route (formatted under rendering window privacy)
 		if cols.route > 0 {
-			ui.Text(w.dockEntryShortRoute(ref.state, entry)).FontSize(metrics.FontSizeS).Color(pal.muted).
+			ui.Text(w.dockEntryShortRoute(entry)).FontSize(metrics.FontSizeS).Color(pal.muted).
 				Width(cols.route).Shrink(0).Ellipsis()
 		}
 
@@ -859,8 +1042,12 @@ func (w *sftpWindow) declareTransferDockRow(row ui.ListRow, cols dockColumns, ef
 				ui.Text(m.Paused).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
 			default:
 				glyph, tint := state.transferGroupLook(transferEntryGroup(entry))
-				if snapshot.State == sftpclient.TransferCanceled {
+				switch snapshot.State {
+				case sftpclient.TransferCanceled:
 					glyph, tint = icons.X, pal.muted
+				case sftpclient.TransferInterrupted:
+					glyph, _ = state.transferGroupLook(transferFilterFailed)
+					tint = pal.warning
 				}
 				label := entry.outcome
 				if entry.conflict {
@@ -900,7 +1087,7 @@ func (w *sftpWindow) declareTransferDockRow(row ui.ListRow, cols dockColumns, ef
 			ui.Spacer()
 			if transferActive(snapshot) {
 				if entry.owner != nil && entry.owner.worker != nil {
-					if snapshot.Operation != sftpclient.OperationDirectCopy && snapshot.State != sftpclient.TransferQueued {
+					if snapshot.Operation != sftpclient.OperationDirectCopy {
 						glyph, label := uint8(iconPause), state.messages.Tools.TransferPause
 						if snapshot.State == sftpclient.TransferPaused {
 							glyph, label = iconPlay, state.messages.Tools.TransferResume
@@ -913,19 +1100,22 @@ func (w *sftpWindow) declareTransferDockRow(row ui.ListRow, cols dockColumns, ef
 			}
 			if snapshot.Retryable && entry.owner != nil && entry.owner.worker != nil {
 				if entry.conflict {
-					replaceLabel := m.Replace
-					if snapshot.Conflict == sftpclient.DestinationRemoved {
-						replaceLabel = m.Recreate
+					// Avoid a second concurrent conflict decision surface while
+					// the owning window already displays a modal conflict dialog.
+					if !ref.state.transferConflictShowing(entry.owner) {
+						replaceLabel := m.Replace
+						if snapshot.Conflict == sftpclient.DestinationRemoved {
+							replaceLabel = m.Recreate
+						}
+						state.declareIconButton(hitSFTPTransferDockRowSkip.At(entry.id), iconClose, m.Skip, false, iconButtonQuiet).Size(22, 22)
+						state.declareIconButton(hitSFTPTransferDockRowRep.At(entry.id), iconCopy, replaceLabel, false, iconButtonDanger).Size(22, 22)
 					}
-					state.declareIconButton(hitSFTPTransferDockRowSkip.At(entry.id), iconClose, m.Skip, false, iconButtonQuiet).Size(22, 22)
-					state.declareIconButton(hitSFTPTransferDockRowRep.At(entry.id), iconCopy, replaceLabel, false, iconButtonDanger).Size(22, 22)
-					state.declareIconButton(hitSFTPTransferDockRowRes.At(entry.id), iconPlay, m.Resume, false, iconButtonQuiet).Size(22, 22)
 				} else {
 					state.declareIconButton(hitSFTPTransferDockRowTry.At(entry.id), iconRefresh, m.Retry, false, iconButtonQuiet).Size(22, 22)
 				}
 			}
 			if transferCanReveal(snapshot) {
-				state.declareIconButton(hitSFTPTransferDockRowOpen.At(entry.id), iconFolderOpen, m.ShowInFolder, ref.state.revealBusy, iconButtonQuiet).Size(22, 22)
+				state.declareIconButton(hitSFTPTransferDockRowOpen.At(entry.id), iconFolderOpen, m.ShowInFolder, state.revealBusy, iconButtonQuiet).Size(22, 22)
 			}
 			if !entry.conflict {
 				state.declareIconButton(hitSFTPTransferDockRowDel.At(entry.id), iconTrash, m.Remove, false, iconButtonQuiet).Size(22, 22)
@@ -954,9 +1144,34 @@ func (w *sftpWindow) declareDockDirectionBadge(op sftpclient.Operation) {
 	})
 }
 
-func (w *sftpWindow) dockEntryShortRoute(st *State, entry *transferEntry) string {
-	m := w.owner.messages.Transfers
-	host := st.transferRowHost(entry)
+// maskAutoHostPath replaces the auto-generated host directory segment (from
+// sftpDownloadByHostDate) when host privacy hides host names or addresses.
+func (state *State) maskAutoHostPath(location, autoHostDir string) string {
+	if state == nil || autoHostDir == "" || !state.hostPrivacy.enabled || (!state.hostPrivacy.maskName && !state.hostPrivacy.maskAddress) {
+		return location
+	}
+	hidden := state.messages.Tools.HostPrivacyHiddenHost
+	if hidden == "" {
+		hidden = "Hidden host"
+	}
+	sep := string(filepath.Separator)
+	masked := strings.ReplaceAll(location, sep+autoHostDir+sep, sep+hidden+sep)
+	if strings.HasSuffix(masked, sep+autoHostDir) {
+		masked = strings.TrimSuffix(masked, sep+autoHostDir) + sep + hidden
+	}
+	if sep != "/" {
+		masked = strings.ReplaceAll(masked, "/"+autoHostDir+"/", "/"+hidden+"/")
+		if strings.HasSuffix(masked, "/"+autoHostDir) {
+			masked = strings.TrimSuffix(masked, "/"+autoHostDir) + "/" + hidden
+		}
+	}
+	return masked
+}
+
+func (w *sftpWindow) dockEntryShortRoute(entry *transferEntry) string {
+	state := w.owner
+	m := state.messages.Transfers
+	host := state.transferRowHost(entry)
 	switch entry.snapshot.Operation {
 	case sftpclient.OperationUpload:
 		dir := path.Dir(entry.snapshot.Destination)
@@ -968,7 +1183,7 @@ func (w *sftpWindow) dockEntryShortRoute(st *State, entry *transferEntry) string
 		}
 		return dir
 	case sftpclient.OperationDownload:
-		dir := filepath.Dir(entry.snapshot.Destination)
+		dir := state.maskAutoHostPath(filepath.Dir(entry.snapshot.Destination), entry.autoHostDir)
 		if host != "" && dir != "" && dir != "." {
 			return fmt.Sprintf("%s → %s %s", host, m.DockLocal, dir)
 		}
@@ -984,9 +1199,10 @@ func (w *sftpWindow) dockEntryShortRoute(st *State, entry *transferEntry) string
 	}
 }
 
-func (w *sftpWindow) dockEntryDetailRoute(st *State, entry *transferEntry) string {
-	m := w.owner.messages.Transfers
-	host := st.transferRowHost(entry)
+func (w *sftpWindow) dockEntryDetailRoute(entry *transferEntry) string {
+	state := w.owner
+	m := state.messages.Transfers
+	host := state.transferRowHost(entry)
 	switch entry.snapshot.Operation {
 	case sftpclient.OperationUpload:
 		if host != "" {
@@ -994,10 +1210,11 @@ func (w *sftpWindow) dockEntryDetailRoute(st *State, entry *transferEntry) strin
 		}
 		return fmt.Sprintf("%s → %s", entry.snapshot.Source, entry.snapshot.Destination)
 	case sftpclient.OperationDownload:
+		localDest := state.maskAutoHostPath(entry.snapshot.Destination, entry.autoHostDir)
 		if host != "" {
-			return fmt.Sprintf("%s:%s → %s · %s", host, entry.snapshot.Source, m.DockLocal, entry.snapshot.Destination)
+			return fmt.Sprintf("%s:%s → %s · %s", host, entry.snapshot.Source, m.DockLocal, localDest)
 		}
-		return fmt.Sprintf("%s → %s", entry.snapshot.Source, entry.snapshot.Destination)
+		return fmt.Sprintf("%s → %s", entry.snapshot.Source, localDest)
 	default:
 		if host != "" {
 			return fmt.Sprintf("%s · %s → %s", host, entry.snapshot.Source, entry.snapshot.Destination)
@@ -1054,12 +1271,23 @@ func (w *sftpWindow) selectedDockEntry() (dockEntryRef, *transferEntry) {
 }
 
 // resolveDockTarget verifies that the live entry still matches the exact
-// (owner, worker, taskID, attempt) captured when the row button was presented,
-// preventing stale or out-of-order clicks from acting on the wrong transfer.
-func (w *sftpWindow) resolveDockTarget(entryID int, requireWorker bool) (*State, int, *transferEntry, bool) {
-	target, ok := w.transferDock.targets[entryID]
+// (owner, worker, taskID, attempt, conflict) captured when the row button was
+// pressed or presented, preventing stale or out-of-order clicks from acting on
+// a different transfer or retry attempt.
+func (w *sftpWindow) resolveDockTarget(entryID int, requireWorker bool) (*State, int, *transferEntry, dockRowTarget, bool) {
+	dock := &w.transferDock
+	var target dockRowTarget
+	var ok bool
+	if dock.pressedTarget != nil && dock.pressedTarget.entryID == entryID {
+		target, ok = *dock.pressedTarget, true
+	} else {
+		target, ok = dock.targets[entryID]
+	}
 	if !ok || target.state == nil {
-		return nil, -1, nil, false
+		return nil, -1, nil, dockRowTarget{}, false
+	}
+	if requireWorker && target.owner != nil && target.owner.worker != nil && target.owner.worker == target.worker {
+		target.state.refreshSFTPTransfers(target.owner)
 	}
 	center := &target.state.transfers
 	for index := range center.entries {
@@ -1069,15 +1297,15 @@ func (w *sftpWindow) resolveDockTarget(entryID int, requireWorker bool) (*State,
 		}
 		if requireWorker {
 			if entry.owner == nil || entry.owner != target.owner || entry.owner.worker == nil || entry.owner.worker != target.worker {
-				return nil, -1, nil, false
+				return nil, -1, nil, dockRowTarget{}, false
 			}
 			if entry.snapshot.ID != target.taskID || entry.snapshot.QueueOrder != target.attempt {
-				return nil, -1, nil, false
+				return nil, -1, nil, dockRowTarget{}, false
 			}
 		}
-		return target.state, index, entry, true
+		return target.state, index, entry, target, true
 	}
-	return nil, -1, nil, false
+	return nil, -1, nil, dockRowTarget{}, false
 }
 
 func (w *sftpWindow) clickTransferDock(id gfx.ID) bool {
@@ -1085,6 +1313,8 @@ func (w *sftpWindow) clickTransferDock(id gfx.ID) bool {
 		return false
 	}
 	dock := &w.transferDock
+	defer dock.clearPressed()
+
 	switch id {
 	case hitSFTPTransferDockDetailDismiss:
 		dock.details.dismiss()
@@ -1119,14 +1349,14 @@ func (w *sftpWindow) clickTransferDock(id gfx.ID) bool {
 		return true
 	}
 	if entryID, ok := id.In(hitSFTPTransferDockRowOpen); ok {
-		if st, _, entry, valid := w.resolveDockTarget(entryID, false); valid && transferCanReveal(entry.snapshot) {
-			st.revealTransferPath(entry.snapshot.Destination)
+		if _, _, entry, _, valid := w.resolveDockTarget(entryID, false); valid && transferCanReveal(entry.snapshot) {
+			w.owner.revealTransferPathForWindow(w, entry.snapshot.Destination)
 			w.invalidate()
 		}
 		return true
 	}
 	if entryID, ok := id.In(hitSFTPTransferDockRowDel); ok {
-		if st, index, entry, valid := w.resolveDockTarget(entryID, false); valid && !transferActive(entry.snapshot) && !entry.conflict {
+		if st, index, entry, _, valid := w.resolveDockTarget(entryID, false); valid && !transferActive(entry.snapshot) && !entry.conflict {
 			if dock.details.pinned == entryID || dock.details.showing == entryID {
 				dock.details.dismiss()
 			}
@@ -1149,15 +1379,13 @@ func (w *sftpWindow) clickTransferDock(id gfx.ID) bool {
 		action, entryID = "retry", item(id)
 	case id.Scope() == hitSFTPTransferDockRowRep:
 		action, entryID = "replace", item(id)
-	case id.Scope() == hitSFTPTransferDockRowRes:
-		action, entryID = "resume", item(id)
 	case id.Scope() == hitSFTPTransferDockRowSkip:
 		action, entryID = "skip", item(id)
 	default:
 		return false
 	}
 
-	st, _, entry, valid := w.resolveDockTarget(entryID, true)
+	st, _, entry, captured, valid := w.resolveDockTarget(entryID, true)
 	if !valid {
 		return true
 	}
@@ -1166,24 +1394,38 @@ func (w *sftpWindow) clickTransferDock(id gfx.ID) bool {
 	retrying := false
 	switch action {
 	case "pause":
+		if !transferActive(snapshot) || snapshot.Operation == sftpclient.OperationDirectCopy {
+			return true
+		}
 		if snapshot.State == sftpclient.TransferPaused {
 			worker.Resume(snapshot.ID)
 		} else {
 			worker.Pause(snapshot.ID)
 		}
 	case "cancel":
+		if !transferActive(snapshot) {
+			return true
+		}
 		worker.CancelTransfer(snapshot.ID)
 	case "retry":
+		if entry.conflict || !transferRetryEligible(entry, false) {
+			return true
+		}
 		retrying = worker.Retry(snapshot.ID, transferRetryPolicy(snapshot))
 	case "replace":
+		if !captured.conflict || !entry.conflict || !transferRetryEligible(entry, true) || st.transferConflictShowing(owner) {
+			return true
+		}
 		retrying = worker.Retry(snapshot.ID, sftpclient.ExistingReplace)
-	case "resume":
-		retrying = worker.Retry(snapshot.ID, sftpclient.ExistingResume)
 	case "skip":
+		if !captured.conflict || !entry.conflict || !transferRetryEligible(entry, true) || st.transferConflictShowing(owner) {
+			return true
+		}
 		retrying = worker.Retry(snapshot.ID, sftpclient.ExistingSkip)
 	}
 	if retrying {
 		owner.errorText = ""
+		st.pruneTransferConflict(owner)
 		if snapshot.Operation == sftpclient.OperationDownload {
 			for _, tab := range w.allTabs() {
 				if tab.isLocal() {
@@ -1329,10 +1571,7 @@ func (w *sftpWindow) clearEndedDockTransfers() {
 		removedAny := false
 		for index := len(st.transfers.entries) - 1; index >= 0; index-- {
 			entry := &st.transfers.entries[index]
-			if entry.removed || entry.originWindow != w {
-				continue
-			}
-			if transferActive(entry.snapshot) || entry.conflict {
+			if entry.originWindow != w || !dockEntryClearable(entry) {
 				continue
 			}
 			if w.transferDock.details.pinned == entry.id || w.transferDock.details.showing == entry.id {

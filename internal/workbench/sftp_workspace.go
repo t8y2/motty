@@ -1787,7 +1787,8 @@ func invalidateDirectoryTreeState(tree *sftpDirectoryTree) {
 // transferBetweenTabs queues transfers in all 4 combinations:
 // Local -> Remote (upload), Remote -> Local (download), Remote -> Remote
 // (server-run direct copy with streamed memory fallback), and Local -> Local.
-// Every remote transfer opens the unified Transfer Center automatically.
+// All remote transfers are recorded in the unified transfer history; whether a
+// progress notice opens depends on the originating window and user preferences.
 func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
 	w.transferBetweenTabsWith(src, dst, entries, sourceDir, targetDir, nil)
 }
