@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"motty/internal/backup"
@@ -12,7 +11,6 @@ import (
 	"motty/internal/repofile"
 	"motty/internal/s3"
 	"motty/internal/syncrelay"
-	"motty/internal/vault"
 	"motty/internal/webdav"
 )
 
@@ -298,37 +296,18 @@ func (state *State) switchSync(next syncState) {
 		_ = opened.Delete(state.sync.secretName())
 	}
 	state.stopSyncTimer()
+	state.cancelProfileSync()
 	state.syncEpoch++
+	state.syncGeneration++
 	next.working = false
 	state.sync = next
 }
 
-// keepSyncSecrets stores the service's secret and the backup password in the
-// vault; an empty one keeps what is there. It returns the text of the problem,
-// or "" when it went through.
-func (state *State) keepSyncSecrets(secretName, secret, backupPassword string) string {
-	m := state.messages.Tools
-	opened := state.secrets.vault
-	if opened == nil {
-		return m.SyncErrNeedsVault
-	}
-	for _, entry := range [...]struct{ name, value string }{{secretName, secret}, {backupPasswordSecret, backupPassword}} {
-		if entry.value == "" {
-			continue
-		}
-		if err := opened.Set(entry.name, entry.value); err != nil {
-			if errors.Is(err, vault.ErrNeedsConversion) {
-				return m.BackupErrVault
-			}
-			return fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err))
-		}
-	}
-	return ""
-}
-
-// hasSyncSecret says whether the vault already holds the entry.
+// hasSyncSecret says whether the vault already holds a usable entry for the
+// current sync service. When another session changed the service, the in-memory
+// vault may still hold the previous service's secret and must not be reused.
 func (state *State) hasSyncSecret(name string) bool {
-	if state.secrets.vault == nil {
+	if state.sync.staleCredentials || state.secrets.vault == nil {
 		return false
 	}
 	_, found, err := state.secrets.vault.Get(name)
@@ -344,6 +323,7 @@ type s3Setup struct {
 }
 
 func (state *State) openS3Configure() {
+	state.syncFormTarget, state.syncFormOpen = state.sync, true
 	current := state.sync.s3
 	if state.sync.kind != syncS3 {
 		current = s3Settings{pathStyle: true}
@@ -388,8 +368,7 @@ func (state *State) runS3Bucket(form *formDialog, draft *s3Setup) string {
 	m := state.messages.Tools
 	endpoint := strings.TrimSpace(form.value(0))
 	if endpoint == "" {
-		state.clearSync()
-		return ""
+		return state.clearSync()
 	}
 	settings := s3Settings{
 		endpoint: endpoint, region: strings.TrimSpace(form.value(1)), bucket: strings.TrimSpace(form.value(2)),
@@ -450,27 +429,28 @@ func (state *State) runS3Login(form *formDialog, settings s3Settings, allowInsec
 	m := state.messages.Tools
 	settings.accessKey = strings.TrimSpace(form.value(0))
 	secret, backupPassword := form.value(1), form.value(2)
-	// A secret or backup password left empty keeps the one in the vault, as long
-	// as there is one.
-	haveSecret := state.sync.kind == syncS3 && state.hasSyncSecret(s3SecretName)
-	haveBackup := state.hasSyncSecret(backupPasswordSecret)
-	if settings.accessKey == "" || secret == "" && !haveSecret || backupPassword == "" && !haveBackup {
+	if settings.accessKey == "" {
 		return m.S3ErrFields
 	}
 	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
 		return m.BackupErrPasswordShort
 	}
-	if message := state.keepSyncSecrets(s3SecretName, secret, backupPassword); message != "" {
-		return message
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return state.backupErrorText(err)
 	}
-	if state.sync.kind != syncS3 || state.sync.s3 != settings {
-		state.switchSync(syncState{kind: syncS3, s3: settings})
+	// A secret or backup password left empty keeps the one in the vault only
+	// when the form targets the exact current service in this session.
+	sameTarget := !state.sync.staleCredentials && state.sync.kind == syncS3 && state.sync.s3 == settings
+	if secret == "" && !(sameTarget && state.hasSyncSecret(s3SecretName)) {
+		return m.S3ErrFields
 	}
-	state.sync.allowInsecureHTTP = allowInsecureHTTP
-	state.sync.rowText = ""
-	state.save()
-	state.testSync()
-	return ""
+	if backupPassword == "" && !(sameTarget && state.hasSyncSecret(backupPasswordSecret)) {
+		return m.S3ErrFields
+	}
+	return state.commitSyncConfigure(
+		syncState{kind: syncS3, s3: settings, allowInsecureHTTP: allowInsecureHTTP},
+		s3SecretName, secret, backupPassword,
+	)
 }
 
 // --- Gist and Gitee ------------------------------------------------------
@@ -525,42 +505,37 @@ func (state *State) runSnippetConfigure(provider gist.Provider, form *formDialog
 	if settings.api == gist.DefaultAPIBaseFor(provider) {
 		settings.api = ""
 	}
-	// A saved token is kept when the field is left empty. Only native
-	// GitHub clients can fall back to the local GitHub CLI.
-	haveToken := state.sync.kind == syncGist && state.sync.gist.provider == provider && !state.sync.gist.cli &&
-		state.hasSyncSecret(settings.tokenSecretName())
+	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
+		return m.BackupErrPasswordShort
+	}
+	if _, err := gist.New(gist.Config{Provider: provider, Token: "x", ID: settings.id, File: settings.file, APIBase: settings.api}, nil); err != nil {
+		if errors.Is(err, cloudsync.ErrInsecure) {
+			return m.SyncErrInsecure
+		}
+		return m.SyncErrAddress
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return state.backupErrorText(err)
+	}
+	// A saved token is kept when the field is left empty only if the form
+	// targets the exact current service in this session. Only native GitHub
+	// clients can fall back to the local GitHub CLI.
+	sameTarget := !state.sync.staleCredentials && state.sync.kind == syncGist && state.sync.gist.provider == provider &&
+		state.sync.gist.id == settings.id && state.sync.gist.file == settings.file && state.sync.gist.api == settings.api
+	haveToken := token == "" && sameTarget && !state.sync.gist.cli && state.hasSyncSecret(settings.tokenSecretName())
 	settings.cli = !browserPlatform() && provider == gist.GitHub && token == "" && !haveToken
 	secretName := settings.tokenSecretName()
-	haveBackup := state.hasSyncSecret(backupPasswordSecret)
+	haveBackup := backupPassword == "" && sameTarget && state.hasSyncSecret(backupPasswordSecret)
 	if token == "" && !haveToken && !settings.cli || backupPassword == "" && !haveBackup {
 		if settings.cli {
 			return m.GistErrBackupPassword
 		}
 		return m.GistErrFields
 	}
-	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
-		return m.BackupErrPasswordShort
-	}
-	check := gist.Config{Provider: provider, Token: "x", ID: settings.id, File: settings.file, APIBase: settings.api}
-	if settings.cli {
-		check.Token, check.GitHubCLI = "", true
-	}
-	if _, err := gist.New(check, nil); err != nil {
-		if errors.Is(err, cloudsync.ErrInsecure) {
-			return m.SyncErrInsecure
-		}
-		return m.SyncErrAddress
-	}
-	if message := state.keepSyncSecrets(secretName, token, backupPassword); message != "" {
-		return message
-	}
-	if state.sync.kind != syncGist || state.sync.gist != settings {
-		state.switchSync(syncState{kind: syncGist, gist: settings})
-	}
-	state.sync.rowText = ""
-	state.save()
-	state.testSync()
-	return ""
+	return state.commitSyncConfigure(
+		syncState{kind: syncGist, gist: settings},
+		secretName, token, backupPassword,
+	)
 }
 
 // --- Gitea, GitLab and CNB -----------------------------------------------------
@@ -573,6 +548,7 @@ func (state *State) openCNBConfigure() { state.openRepositoryConfigure(repofile.
 
 func (state *State) openRepositoryConfigure(provider repofile.Provider) {
 	m := state.messages.Tools
+	state.syncFormTarget, state.syncFormOpen = state.sync, true
 	title, description := m.GiteaDialogTitle, m.GiteaDialogDescription
 	switch provider {
 	case repofile.GitLab:
@@ -603,8 +579,7 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 	m := state.messages.Tools
 	repository := strings.TrimSpace(form.value(2))
 	if repository == "" {
-		state.clearSync()
-		return ""
+		return state.clearSync()
 	}
 	settings := repofileSettings{provider: provider, server: strings.TrimSpace(form.value(1)), repository: repository,
 		path: strings.Trim(strings.TrimSpace(form.value(3)), "/")}
@@ -615,13 +590,6 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 		settings.path = ""
 	}
 	token, backupPassword := strings.TrimSpace(form.value(0)), form.value(4)
-	// A saved token is kept when the field is left empty.
-	secretName := settings.tokenSecretName()
-	haveToken := state.sync.kind == syncRepofile && state.sync.repofile.tokenSecretName() == secretName && state.hasSyncSecret(secretName)
-	haveBackup := state.hasSyncSecret(backupPasswordSecret)
-	if token == "" && !haveToken || backupPassword == "" && !haveBackup {
-		return m.RepofileErrFields
-	}
 	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
 		return m.BackupErrPasswordShort
 	}
@@ -638,15 +606,21 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 		}
 		return m.RepofileErrFields
 	}
-	if message := state.keepSyncSecrets(secretName, token, backupPassword); message != "" {
-		return message
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return state.backupErrorText(err)
 	}
-	if state.sync.kind != syncRepofile || state.sync.repofile != settings {
-		state.switchSync(syncState{kind: syncRepofile, repofile: settings})
+	// A saved token is kept when the field is left empty only if the form
+	// targets the exact current service in this session.
+	sameTarget := !state.sync.staleCredentials && state.sync.kind == syncRepofile && state.sync.repofile == settings
+	secretName := settings.tokenSecretName()
+	if token == "" && !(sameTarget && state.hasSyncSecret(secretName)) {
+		return m.RepofileErrFields
 	}
-	state.sync.allowInsecureHTTP = form.checked
-	state.sync.rowText = ""
-	state.save()
-	state.testSync()
-	return ""
+	if backupPassword == "" && !(sameTarget && state.hasSyncSecret(backupPasswordSecret)) {
+		return m.RepofileErrFields
+	}
+	return state.commitSyncConfigure(
+		syncState{kind: syncRepofile, repofile: settings, allowInsecureHTTP: form.checked},
+		secretName, token, backupPassword,
+	)
 }

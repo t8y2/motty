@@ -3717,6 +3717,7 @@ var chineseTools = ToolsMessages{
 	SyncRestoreWarning:                   "会用服务器上的备份替换本机选定的同步内容，本机尚未同步的改动将丢失；Motty 会在 config.db.before-restore 保留一份安全副本。请先关闭终端标签页。",
 	SyncRestoreConfirm:                   "恢复",
 	SyncRestoreChanged:                   "同步设置已更改，未恢复任何内容。",
+	SyncErrAccountChanged:                "另一会话已更改同步账号，请重新加载后再同步。",
 	SyncRestoreVersion:                   "版本",
 	SyncRestoreLatest:                    "最新备份",
 	SyncRestoreVersionUnknown:            "未知时间",

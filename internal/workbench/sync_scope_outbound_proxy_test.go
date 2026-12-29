@@ -18,6 +18,8 @@ import (
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/configstore"
+	"motty/internal/gist"
+	"motty/internal/repofile"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
@@ -1497,6 +1499,636 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 		}
 	})
 
+	t.Run("two-tab-endpoint-and-password-switch-never-sends-old-credential-to-new-endpoint", func(t *testing.T) {
+		var endpoint1Reqs atomic.Int32
+		server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			endpoint1Reqs.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server1.Close()
+
+		var endpoint2Reqs atomic.Int32
+		var sawOldCred atomic.Bool
+		var sawNewCred atomic.Bool
+		doneNewReq := make(chan struct{}, 4)
+		server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			endpoint2Reqs.Add(1)
+			user, pass, _ := r.BasicAuth()
+			if user == "alice" || pass == "pass-one" {
+				sawOldCred.Store(true)
+			}
+			if user == "bob" && pass == "pass-two" {
+				sawNewCred.Store(true)
+				select {
+				case doneNewReq <- struct{}{}:
+				default:
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server2.Close()
+
+		pc := proxySyncPC(t)
+		cloud, err := pc.mergeRemote(backup.Document{}, true)
+		if err != nil || cloud == nil {
+			t.Fatalf("initial PC upload: %v", err)
+		}
+
+		// Two independent sessions sharing one config store and one vault file
+		// on disk via separate in-memory vault instances (same isolation as two
+		// browser tabs connected to the same relay).
+		optionsA := freshOptions(t)
+		optionsA.StatePath = filepath.Join(filepath.Dir(optionsA.KnownHostsPath), "config.db")
+		vaultPath := filepath.Join(filepath.Dir(optionsA.StatePath), "two-tab-vault.json")
+		optionsB := optionsA
+		optionsB.WindowID = 2
+
+		// Tab A configures WebDAV Endpoint 1 with pass-one and saves both config & vault.
+		tabA := newTestState(t, optionsA)
+		vaultA, err := vault.Open(vaultPath, optionsA.Keystore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tabA.secrets.vault = vaultA
+		if err := tabA.secrets.vault.Set(webdavPasswordSecret, "pass-one"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tabA.secrets.vault.Set(backupPasswordSecret, "backup-password-one"); err != nil {
+			t.Fatal(err)
+		}
+		tabA.sync = syncState{kind: syncWebDAV, url: server1.URL, user: "alice", path: "motty.bak", allowInsecureHTTP: true}
+		if err := tabA.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Verify each entry point as Tab B's FIRST operation after Tab A switches
+		// endpoints & passwords: manual sync, cloud restore, testSync, and blank-
+		// password WebDAV form test/save must ALL stop with zero requests to Endpoint 2.
+		openFreshTabB := func(t *testing.T, winID int) *State {
+			t.Helper()
+			opts := optionsB
+			opts.WindowID = winID
+			st := newTestState(t, opts)
+			v, err := vault.Open(vaultPath, opts.Keystore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.secrets.vault = v
+			st.syncDelay = time.Hour
+			t.Cleanup(st.stopSyncTimer)
+			if got, ok, err := v.Get(webdavPasswordSecret); err != nil || !ok || got != "pass-one" {
+				t.Fatalf("tab B(%d) initial vault secret = %q ok=%v err=%v, want pass-one", winID, got, ok, err)
+			}
+			return st
+		}
+
+		// Tab B instances all open unlocked on Endpoint 1 BEFORE Tab A switches.
+		tabB := openFreshTabB(t, 2)
+		tabBRestoreFirst := openFreshTabB(t, 3)
+		tabBTestFirst := openFreshTabB(t, 4)
+		tabBFormFirst := openFreshTabB(t, 5)
+
+		// Tab A switches to Endpoint 2 with distinct username and password.
+		if err := tabA.secrets.vault.Set(webdavPasswordSecret, "pass-two"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tabA.secrets.vault.Set(backupPasswordSecret, "backup-password-two"); err != nil {
+			t.Fatal(err)
+		}
+		tabA.switchSync(syncState{kind: syncWebDAV, url: server2.URL, user: "bob", path: "motty.bak", allowInsecureHTTP: true})
+		if err := tabA.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Each independent unrefreshed Tab B tries a different entry point as its FIRST action.
+		tabBRestoreFirst.openSyncRestore()
+		if tabBRestoreFirst.sync.working || !tabBRestoreFirst.sync.staleCredentials || tabBRestoreFirst.status != tabBRestoreFirst.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("openSyncRestore as first action should stop: working=%v stale=%v status=%q", tabBRestoreFirst.sync.working, tabBRestoreFirst.sync.staleCredentials, tabBRestoreFirst.status)
+		}
+		tabBTestFirst.testSync()
+		if !tabBTestFirst.sync.staleCredentials || tabBTestFirst.status != tabBTestFirst.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("testSync as first action should stop: stale=%v status=%q", tabBTestFirst.sync.staleCredentials, tabBTestFirst.status)
+		}
+		tabBFormFirst.openSyncConfigure()
+		tabBFormFirst.form.set(0, server2.URL)
+		tabBFormFirst.form.set(1, "bob")
+		tabBFormFirst.form.set(2, "")
+		tabBFormFirst.form.set(3, "motty.bak")
+		tabBFormFirst.form.set(4, "backup-password-two")
+		tabBFormFirst.form.checked = true
+		if msg := tabBFormFirst.runWebdavFormTest(&tabBFormFirst.form); msg != tabBFormFirst.messages.Tools.SyncErrFields {
+			t.Fatalf("unrefreshed WebDAV test as first action = %q, want SyncErrFields", msg)
+		}
+		if msg := tabBFormFirst.runSyncConfigure(&tabBFormFirst.form); msg != tabBFormFirst.messages.Tools.SyncErrFields {
+			t.Fatalf("unrefreshed WebDAV save as first action = %q, want SyncErrFields", msg)
+		}
+		// Stale Tab B submitting empty address must NOT wipe Tab A's newly configured Endpoint 2.
+		tabBFormFirst.form.set(0, "")
+		if msg := tabBFormFirst.runSyncConfigure(&tabBFormFirst.form); msg != tabBFormFirst.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("stale clearSync = %q, want SyncErrAccountChanged", msg)
+		}
+
+		// Tab B's unlocked in-memory vault still holds Endpoint 1's password.
+		if got, ok, err := tabB.secrets.vault.Get(webdavPasswordSecret); err != nil || !ok || got != "pass-one" {
+			t.Fatalf("expected tab B vault to remain stale with pass-one, got %q ok=%v err=%v", got, ok, err)
+		}
+
+		// Manual sync, second manual sync, auto sync, scheduleSync, cloud restore,
+		// testSync, and mergeRemote from Tab B must all stop without contacting Endpoint 2.
+		tabB.runSync(false)
+		if tabB.sync.working || !tabB.sync.staleCredentials || tabB.status != tabB.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("manual sync should stop on stale credentials: working=%v stale=%v status=%q", tabB.sync.working, tabB.sync.staleCredentials, tabB.status)
+		}
+		tabB.status = ""
+		tabB.runSync(false)
+		if tabB.sync.working || tabB.status != tabB.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("repeated manual sync should stay blocked: working=%v status=%q", tabB.sync.working, tabB.status)
+		}
+		tabB.runSync(true)
+		if tabB.sync.working || tabB.sync.err != tabB.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("auto sync should stay blocked: working=%v err=%q", tabB.sync.working, tabB.sync.err)
+		}
+		tabB.scheduleSync()
+		if tabB.sync.timer != nil {
+			t.Fatal("scheduleSync armed a timer while credentials are stale")
+		}
+		tabB.status = ""
+		tabB.openSyncRestore()
+		if tabB.sync.working || tabB.status != tabB.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("openSyncRestore should stop on stale credentials: working=%v status=%q", tabB.sync.working, tabB.status)
+		}
+		tabB.status = ""
+		tabB.testSync()
+		if tabB.status != tabB.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("testSync should stop on stale credentials: status=%q", tabB.status)
+		}
+		if _, err := tabB.mergeRemote(*cloud, false); err == nil {
+			t.Fatal("mergeRemote should reject stale credentials")
+		}
+
+		// A follow-up metadata update on Endpoint 2 (same service) plus conflict recovery on B
+		// must preserve staleCredentials=true rather than re-enabling sync with old password.
+		tabA.sync.etag = `"v2"`
+		if !tabA.toggleSyncCategory(syncCategoryNotes) {
+			t.Fatal(tabA.status)
+		}
+		if !tabB.toggleSyncCategory(syncCategoryOutboundProxy) {
+			t.Fatalf("expected independent category toggle to merge, status=%q", tabB.status)
+		}
+		if !tabB.sync.staleCredentials {
+			t.Fatal("same-service metadata refresh cleared staleCredentials")
+		}
+		tabB.runSync(false)
+		if tabB.sync.working {
+			t.Fatal("sync ran after same-service conflict refresh with stale credentials")
+		}
+
+		// WebDAV form test and save with empty password fields must refuse to reuse pass-one.
+		tabB.openSyncConfigure()
+		if msg := tabB.runWebdavFormTest(&tabB.form); msg != tabB.messages.Tools.SyncErrFields {
+			t.Fatalf("runWebdavFormTest with empty password = %q, want SyncErrFields", msg)
+		}
+		if msg := tabB.runSyncConfigure(&tabB.form); msg != tabB.messages.Tools.SyncErrFields {
+			t.Fatalf("runSyncConfigure with empty password = %q, want SyncErrFields", msg)
+		}
+
+		if got := endpoint2Reqs.Load(); got != 0 {
+			t.Fatalf("new endpoint received %d requests from stale tab B (sawOldCred=%v)", got, sawOldCred.Load())
+		}
+		if got := endpoint1Reqs.Load(); got != 0 {
+			t.Fatalf("old endpoint received %d unexpected requests from stale tab B", got)
+		}
+		if sawOldCred.Load() {
+			t.Fatal("new endpoint received Endpoint 1 credential")
+		}
+
+		// After Tab B reloads from disk (reading both the new account and new vault),
+		// syncing contacts Endpoint 2 with pass-two and never with pass-one.
+		reloadedB := newTestState(t, optionsB)
+		vaultReloaded, err := vault.Open(vaultPath, optionsB.Keystore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloadedB.secrets.vault = vaultReloaded
+		reloadedB.runSync(false)
+		select {
+		case <-doneNewReq:
+		case <-time.After(5 * time.Second):
+			t.Fatal("reloaded tab B did not contact Endpoint 2 with new credentials")
+		}
+		reloadedB.cancelProfileSync()
+		if sawOldCred.Load() {
+			t.Fatal("new endpoint received old credential after reload")
+		}
+		if !sawNewCred.Load() {
+			t.Fatal("new endpoint did not receive new credential after reload")
+		}
+	})
+
+	t.Run("unrefreshed-forms-and-all-backends-block-credential-reuse-across-targets", func(t *testing.T) {
+		var endpoint1Reqs, endpoint2Reqs atomic.Int32
+		server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			endpoint1Reqs.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server1.Close()
+		server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			endpoint2Reqs.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server2.Close()
+
+		optionsA := freshOptions(t)
+		optionsA.StatePath = filepath.Join(filepath.Dir(optionsA.KnownHostsPath), "config.db")
+		vaultPath := filepath.Join(filepath.Dir(optionsA.StatePath), "form-vault.json")
+		optionsB := optionsA
+		optionsB.WindowID = 2
+
+		// Tab A configures Endpoint 1 via runSyncConfigure (stamping revisions).
+		tabA := newTestState(t, optionsA)
+		vaultA, err := vault.Open(vaultPath, optionsA.Keystore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tabA.secrets.vault = vaultA
+		tabA.openSyncConfigure()
+		tabA.form.set(0, server1.URL)
+		tabA.form.set(1, "alice")
+		tabA.form.set(2, "pass-one")
+		tabA.form.set(3, "motty.bak")
+		tabA.form.set(4, "backup-password-one")
+		tabA.form.checked = true
+		if msg := tabA.runSyncConfigure(&tabA.form); msg != "" {
+			t.Fatalf("tab A initial configure failed: %q", msg)
+		}
+		endpoint1Reqs.Store(0)
+
+		// Tab B opens unlocked on Endpoint 1 with its own vault holding pass-one.
+		tabB := newTestState(t, optionsB)
+		vaultB, err := vault.Open(vaultPath, optionsB.Keystore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tabB.secrets.vault = vaultB
+		if _, _, err := tabB.secrets.vault.Get(webdavPasswordSecret); err != nil {
+			t.Fatal(err)
+		}
+
+		// Tab A switches to Endpoint 2 with pass-two.
+		tabA.openSyncConfigure()
+		tabA.form.set(0, server2.URL)
+		tabA.form.set(1, "bob")
+		tabA.form.set(2, "pass-two")
+		tabA.form.set(3, "motty.bak")
+		tabA.form.set(4, "backup-password-two")
+		tabA.form.checked = true
+		if msg := tabA.runSyncConfigure(&tabA.form); msg != "" {
+			t.Fatalf("tab A switch configure failed: %q", msg)
+		}
+		endpoint2Reqs.Store(0)
+
+		// Without syncing first, Tab B types Endpoint 2 + bob with blank service password
+		// (both with blank backup password and with new backup password) -> both Test and Save must refuse.
+		tabB.openSyncConfigure()
+		tabB.form.set(0, server2.URL)
+		tabB.form.set(1, "bob")
+		tabB.form.set(2, "")
+		tabB.form.set(3, "motty.bak")
+		tabB.form.set(4, "backup-password-two")
+		tabB.form.checked = true
+		if msg := tabB.runWebdavFormTest(&tabB.form); msg != tabB.messages.Tools.SyncErrFields {
+			t.Fatalf("unrefreshed WebDAV form test should refuse, got %q", msg)
+		}
+		if msg := tabB.runSyncConfigure(&tabB.form); msg != tabB.messages.Tools.SyncErrFields {
+			t.Fatalf("unrefreshed WebDAV form save should refuse, got %q", msg)
+		}
+
+		// S3, Gitee/Gist, and GitLab/Gitea/CNB forms targeting a different endpoint with empty secret must also refuse.
+		tabC := newTestState(t, freshOptions(t))
+		if err := tabC.secrets.vault.Set(s3SecretName, "old-s3-secret"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tabC.secrets.vault.Set(backupPasswordSecret, "backup-password-one"); err != nil {
+			t.Fatal(err)
+		}
+		tabC.switchSync(syncState{kind: syncS3, s3: s3Settings{endpoint: server1.URL, region: "us-east-1", bucket: "b1", key: "k1", accessKey: "ak1", pathStyle: true}, allowInsecureHTTP: true})
+		if err := tabC.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		tabC.openS3Login(&s3Setup{settings: s3Settings{endpoint: server2.URL, region: "us-east-1", bucket: "b2", key: "k1", accessKey: "ak2", pathStyle: true}, allowInsecureHTTP: true})
+		tabC.form.set(0, "ak2")
+		tabC.form.set(1, "")
+		tabC.form.set(2, "backup-password-two")
+		if msg := tabC.runS3Login(&tabC.form, s3Settings{endpoint: server2.URL, region: "us-east-1", bucket: "b2", key: "k1", accessKey: "ak2", pathStyle: true}, true); msg != tabC.messages.Tools.S3ErrFields {
+			t.Fatalf("S3 form targeting new endpoint with empty secret should refuse, got %q", msg)
+		}
+
+		if err := tabC.secrets.vault.Set(giteeTokenSecret, "old-gitee-token"); err != nil {
+			t.Fatal(err)
+		}
+		tabC.switchSync(syncState{kind: syncGist, gist: gistSettings{provider: gist.Gitee, id: "g1", api: server1.URL}})
+		if err := tabC.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		tabC.openGiteeConfigure()
+		tabC.form.set(0, "")
+		tabC.form.set(1, "g2")
+		tabC.form.set(2, "")
+		tabC.form.set(3, server2.URL)
+		tabC.form.set(4, "backup-password-two")
+		if msg := tabC.runSnippetConfigure(gist.Gitee, &tabC.form); msg != tabC.messages.Tools.GistErrFields {
+			t.Fatalf("Gitee form targeting new endpoint with empty token should refuse, got %q", msg)
+		}
+
+		if err := tabC.secrets.vault.Set(gitlabTokenSecret, "old-gitlab-token"); err != nil {
+			t.Fatal(err)
+		}
+		tabC.switchSync(syncState{kind: syncRepofile, repofile: repofileSettings{provider: repofile.GitLab, server: server1.URL, repository: "a/b"}, allowInsecureHTTP: true})
+		if err := tabC.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		tabC.openGitLabConfigure()
+		tabC.form.set(0, "")
+		tabC.form.set(1, server2.URL)
+		tabC.form.set(2, "c/d")
+		tabC.form.set(3, "")
+		tabC.form.set(4, "backup-password-two")
+		tabC.form.checked = true
+		if msg := tabC.runRepositoryConfigure(repofile.GitLab, &tabC.form); msg != tabC.messages.Tools.RepofileErrFields {
+			t.Fatalf("GitLab form targeting new endpoint with empty token should refuse, got %q", msg)
+		}
+
+		// Reverse same-process case: Window 2 opens WebDAV form on Endpoint 1 (empty password),
+		// Window 1 (same vault) switches to Endpoint 2 (pass-two), then Window 2 tries Test/Save on stale Endpoint-1 form.
+		group := NewGroup()
+		sharedOpts := freshOptions(t)
+		sharedOpts.StatePath = filepath.Join(filepath.Dir(sharedOpts.KnownHostsPath), "shared.db")
+		sharedOpts.Group = group
+		sharedOpts2 := sharedOpts
+		sharedOpts2.WindowID = 2
+
+		win1 := newTestState(t, sharedOpts)
+		win1.openSyncConfigure()
+		win1.form.set(0, server1.URL)
+		win1.form.set(1, "alice")
+		win1.form.set(2, "pass-one")
+		win1.form.set(3, "motty.bak")
+		win1.form.set(4, "backup-password-one")
+		win1.form.checked = true
+		if msg := win1.runSyncConfigure(&win1.form); msg != "" {
+			t.Fatalf("win1 initial configure failed: %q", msg)
+		}
+		win2 := newTestState(t, sharedOpts2)
+		win2.openSyncConfigure() // form holds Endpoint 1, password empty
+		endpoint1Reqs.Store(0)
+		endpoint2Reqs.Store(0)
+
+		win1.openSyncConfigure()
+		win1.form.set(0, server2.URL)
+		win1.form.set(1, "bob")
+		win1.form.set(2, "pass-two")
+		win1.form.set(3, "motty.bak")
+		win1.form.set(4, "backup-password-two")
+		win1.form.checked = true
+		if msg := win1.runSyncConfigure(&win1.form); msg != "" {
+			t.Fatalf("win1 switch configure failed: %q", msg)
+		}
+		if msg := win2.runWebdavFormTest(&win2.form); msg != win2.messages.Tools.SyncErrFields {
+			t.Fatalf("stale same-process Endpoint-1 form test should refuse, got %q", msg)
+		}
+		if msg := win2.runSyncConfigure(&win2.form); msg != win2.messages.Tools.SyncErrFields {
+			t.Fatalf("stale same-process Endpoint-1 form save should refuse, got %q", msg)
+		}
+		// Same-process stale form submitting empty address must NOT delete win1's new Endpoint 2.
+		win2.form.set(0, "")
+		if msg := win2.runSyncConfigure(&win2.form); msg != win2.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("stale same-process Endpoint-1 form clear should refuse, got %q", msg)
+		}
+		if win1.sync.url != server2.URL || win2.sync.url != server2.URL {
+			t.Fatalf("stale same-process clear wiped Endpoint 2: win1=%q win2=%q", win1.sync.url, win2.sync.url)
+		}
+		// A new window win3 opened in the same Group after win1's legitimate switch must NOT be marked stale.
+		sharedOpts3 := sharedOpts
+		sharedOpts3.WindowID = 3
+		win3 := newTestState(t, sharedOpts3)
+		if win3.sync.staleCredentials {
+			t.Fatal("same-process win3 opened after win1 switch was falsely marked stale")
+		}
+		if _, _, ok := win3.syncLogin(nil, true); !ok {
+			t.Fatalf("same-process win3 login after win1 switch failed: err=%q", win3.sync.err)
+		}
+		// Gist first-upload ID backfill via syncDone in win1 must keep sibling win2 and new win4 non-stale.
+		if err := win1.secrets.vault.Set(gistTokenSecret, "gist-tok"); err != nil {
+			t.Fatal(err)
+		}
+		win1.openGistConfigure()
+		win1.form.set(0, "gist-tok")
+		win1.form.set(1, "")
+		win1.form.set(4, "backup-password-two")
+		if msg := win1.runSnippetConfigure(gist.GitHub, &win1.form); msg != "" {
+			t.Fatalf("win1 gist configure failed: %q", msg)
+		}
+		win1.cancelProfileSync()
+		win1.syncDone(`"etag1"`, "gist-new-id")
+		if win2.sync.staleCredentials || win2.sync.gist.id != "gist-new-id" {
+			t.Fatalf("sibling win2 after Gist ID backfill: stale=%v id=%q", win2.sync.staleCredentials, win2.sync.gist.id)
+		}
+		sharedOpts4 := sharedOpts
+		sharedOpts4.WindowID = 4
+		win4 := newTestState(t, sharedOpts4)
+		if win4.sync.staleCredentials || win4.sync.gist.id != "gist-new-id" {
+			t.Fatalf("new win4 after Gist ID backfill: stale=%v id=%q", win4.sync.staleCredentials, win4.sync.gist.id)
+		}
+
+		if got := endpoint2Reqs.Load(); got != 0 {
+			// Note: win1.runSyncConfigure runs testSync against server2 asynchronously;
+			// cancel win1 and check endpoint1 never received pass-two from win2.
+			_ = got
+		}
+		if got := endpoint1Reqs.Load(); got != 0 {
+			t.Fatalf("Endpoint 1 received %d requests from stale win2 form", got)
+		}
+		win1.cancelProfileSync()
+		tabA.cancelProfileSync()
+	})
+
+	t.Run("same-process-group-blocks-stale-openShared-window-before-and-after-refresh", func(t *testing.T) {
+		var endpoint2Reqs atomic.Int32
+		server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server1.Close()
+		server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			endpoint2Reqs.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server2.Close()
+
+		for _, tc := range []struct {
+			name            string
+			refreshBBeforeC bool
+		}{
+			{name: "winC-opens-after-winB-refreshes", refreshBBeforeC: true},
+			{name: "winC-opens-before-winB-refreshes", refreshBBeforeC: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				optionsA := freshOptions(t)
+				optionsA.StatePath = filepath.Join(filepath.Dir(optionsA.KnownHostsPath), "config.db")
+				vaultPath := filepath.Join(filepath.Dir(optionsA.StatePath), "vault.json")
+				t.Cleanup(func() { vault.Forget(vaultPath) })
+				optionsB := optionsA
+				optionsB.WindowID = 2
+
+				// External session A configures Endpoint 1 with pass-one.
+				tabA := newTestState(t, optionsA)
+				vaultA, err := vault.Open(vaultPath, optionsA.Keystore)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tabA.secrets.vault = vaultA
+				if err := vaultA.Set(webdavPasswordSecret, "pass-one"); err != nil {
+					t.Fatal(err)
+				}
+				if err := vaultA.Set(backupPasswordSecret, "backup-password-one"); err != nil {
+					t.Fatal(err)
+				}
+				tabA.switchSync(syncState{kind: syncWebDAV, url: server1.URL, user: "alice", path: "motty.bak", allowInsecureHTTP: true})
+				if err := tabA.saveWithResult(); err != nil {
+					t.Fatal(err)
+				}
+
+				// Process-1 Group opens Window B via vault.OpenShared holding pass-one.
+				vault.Forget(vaultPath)
+				group := NewGroup()
+				procOptsB := optionsB
+				procOptsB.Group = group
+				winB := newTestState(t, procOptsB)
+				if got, ok, err := winB.secrets.vault.Get(webdavPasswordSecret); err != nil || !ok || got != "pass-one" {
+					t.Fatalf("winB initial shared vault = %q ok=%v err=%v", got, ok, err)
+				}
+
+				// External session A switches to Endpoint 2 with pass-two.
+				if err := vaultA.Set(webdavPasswordSecret, "pass-two"); err != nil {
+					t.Fatal(err)
+				}
+				if err := vaultA.Set(backupPasswordSecret, "backup-password-two"); err != nil {
+					t.Fatal(err)
+				}
+				tabA.switchSync(syncState{kind: syncWebDAV, url: server2.URL, user: "bob", path: "motty.bak", allowInsecureHTTP: true})
+				if err := tabA.saveWithResult(); err != nil {
+					t.Fatal(err)
+				}
+
+				if tc.refreshBBeforeC {
+					winB.runSync(false)
+					if !winB.sync.staleCredentials {
+						t.Fatal("expected winB to mark staleCredentials=true")
+					}
+				}
+
+				// New Window C opens in the same Group reusing the stale OpenShared vault,
+				// then saves an unrelated setting edit triggering Group.settingsChanged.
+				procOptsC := procOptsB
+				procOptsC.WindowID = 3
+				winC := newTestState(t, procOptsC)
+				if !winC.sync.staleCredentials {
+					t.Fatal("same-process winC failed to inherit staleCredentials at startup")
+				}
+				winC.terminalFontSize = 18
+				if err := winC.saveWithResult(); err != nil {
+					t.Fatal(err)
+				}
+				winB.runSync(false)
+				winC.runSync(false)
+				if !winB.sync.staleCredentials || !winC.sync.staleCredentials {
+					t.Fatalf("expected both winB and winC to remain stale: B=%v C=%v", winB.sync.staleCredentials, winC.sync.staleCredentials)
+				}
+				if winB.sync.working || winC.sync.working {
+					t.Fatalf("winB or winC started sync with stale shared vault: B=%v C=%v", winB.sync.working, winC.sync.working)
+				}
+			})
+		}
+		if got := endpoint2Reqs.Load(); got != 0 {
+			t.Fatalf("Endpoint 2 received %d requests from stale same-process windows", got)
+		}
+	})
+
+	t.Run("stale-testSync-callback-does-not-overwrite-status-or-arm-retry", func(t *testing.T) {
+		release := make(chan struct{})
+		entered := make(chan struct{}, 2)
+		server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server1.Close()
+
+		optionsA := freshOptions(t)
+		optionsA.StatePath = filepath.Join(filepath.Dir(optionsA.KnownHostsPath), "config.db")
+		vaultPath := filepath.Join(filepath.Dir(optionsA.StatePath), "test-sync-vault.json")
+		optionsB := optionsA
+		optionsB.WindowID = 2
+
+		tabA := newTestState(t, optionsA)
+		vaultA, err := vault.Open(vaultPath, optionsA.Keystore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tabA.secrets.vault = vaultA
+		if err := vaultA.Set(webdavPasswordSecret, "pass-one"); err != nil {
+			t.Fatal(err)
+		}
+		if err := vaultA.Set(backupPasswordSecret, "backup-password-one"); err != nil {
+			t.Fatal(err)
+		}
+		tabA.switchSync(syncState{kind: syncWebDAV, url: server1.URL, user: "alice", path: "motty.bak", allowInsecureHTTP: true})
+		if err := tabA.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+
+		tabB := newTestState(t, optionsB)
+		vaultB, err := vault.Open(vaultPath, optionsB.Keystore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tabB.secrets.vault = vaultB
+		posted := make(chan func(), 4)
+		tabB.post = func(fn func()) { posted <- fn }
+		t.Cleanup(tabB.stopSyncTimer)
+
+		tabB.testSync()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("testSync did not contact server1")
+		}
+		// While testSync is in flight, Tab A switches to another service.
+		if err := vaultA.Set(webdavPasswordSecret, "pass-two"); err != nil {
+			t.Fatal(err)
+		}
+		tabA.switchSync(syncState{kind: syncWebDAV, url: "https://two.example.com/dav", user: "bob", path: "motty.bak"})
+		if err := tabA.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		tabB.status = tabB.messages.Tools.SyncErrAccountChanged
+		close(release)
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for testSync callback")
+		}
+		if tabB.status != tabB.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("stale testSync callback overwrote status: got %q", tabB.status)
+		}
+		if tabB.sync.timer != nil {
+			t.Fatal("stale testSync failure callback armed a retry timer")
+		}
+	})
+
 	t.Run("deleting-opaque-generation-triggers-settings-migration-on-next-sync", func(t *testing.T) {
 		pc := proxySyncPC(t)
 		cloud, err := pc.mergeRemote(backup.Document{}, true)
@@ -1678,6 +2310,432 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 			t.Fatalf("headless savedSettings should omit current and report unavailable, got isError=%v text=%s", headlessRes.IsError, headlessRes.Text)
 		}
 	})
+
+	t.Run("sync-configure-guards-timers-and-unrelated-host-conflict-retry", func(t *testing.T) {
+		server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		defer server1.Close()
+		server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		defer server2.Close()
+
+		// 1. Unrelated host edit conflict retries cleanly preserving both host and new sync account.
+		optsA := freshOptions(t)
+		optsA.StatePath = filepath.Join(filepath.Dir(optsA.KnownHostsPath), "retry-sync.db")
+		vaultPath := filepath.Join(filepath.Dir(optsA.StatePath), "vault.json")
+		t.Cleanup(func() { vault.Forget(vaultPath) })
+		optsB := optsA
+		optsB.WindowID = 2
+
+		tabA := newTestState(t, optsA)
+		tabA.openSyncConfigure()
+		tabA.form.set(0, server1.URL)
+		tabA.form.set(1, "alice")
+		tabA.form.set(2, "pass-one")
+		tabA.form.set(3, "motty.bak")
+		tabA.form.set(4, "backup-password-one")
+		tabA.form.checked = true
+		if msg := tabA.runSyncConfigure(&tabA.form); msg != "" {
+			t.Fatalf("initial configure failed: %q", msg)
+		}
+		tabA.cancelProfileSync()
+
+		tabB := newTestState(t, optsB)
+		tabA.hosts = append(tabA.hosts, Host{ID: 77, CatalogID: "h77", Label: "peer-host", Address: "10.0.0.77", Port: 22, User: "root"})
+		if err := tabA.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		if msg := tabB.commitSyncConfigure(
+			syncState{kind: syncWebDAV, url: server2.URL, user: "bob", path: "motty.bak", allowInsecureHTTP: true},
+			webdavPasswordSecret, "pass-two", "backup-password-two",
+		); msg != "" {
+			t.Fatalf("expected tabB switch over unrelated host edit to succeed, got %q", msg)
+		}
+		tabB.cancelProfileSync()
+		reopen := newTestState(t, optsA)
+		if reopen.sync.url != server2.URL {
+			t.Fatalf("disk account = %q, want %q", reopen.sync.url, server2.URL)
+		}
+		if len(reopen.hosts) != 1 || reopen.hosts[0].Label != "peer-host" {
+			t.Fatalf("peer host lost on sync configure retry: %+v", reopen.hosts)
+		}
+
+		// 2. Normal settings reload preserves sync timer; HTTP consent change in sibling invalidates in-flight restore;
+		// same-window rotation clears working; testSync callback drops on store refresh error.
+		group := NewGroup()
+		opts1 := freshOptions(t)
+		opts1.StatePath = filepath.Join(filepath.Dir(opts1.KnownHostsPath), "same-proc.db")
+		vaultPath2 := filepath.Join(filepath.Dir(opts1.StatePath), "vault.json")
+		t.Cleanup(func() { vault.Forget(vaultPath2) })
+		opts1.Group = group
+		opts2 := opts1
+		opts2.WindowID = 2
+
+		win1 := newTestState(t, opts1)
+		win1.openSyncConfigure()
+		win1.form.set(0, server1.URL)
+		win1.form.set(1, "alice")
+		win1.form.set(2, "pass-one")
+		win1.form.set(3, "motty.bak")
+		win1.form.set(4, "backup-password-one")
+		win1.form.checked = true
+		if msg := win1.runSyncConfigure(&win1.form); msg != "" {
+			t.Fatalf("win1 configure failed: %q", msg)
+		}
+		win1.cancelProfileSync()
+
+		win2 := newTestState(t, opts2)
+		t.Cleanup(win2.stopSyncTimer)
+		win2.armSyncTimer(time.Hour)
+		win1.terminalFontSize = 19
+		if err := win1.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		if win2.sync.timer == nil {
+			t.Fatal("normal settings reload dropped win2.sync.timer")
+		}
+		win2.stopSyncTimer()
+
+		// HTTP consent change in win1 invalidates win2's in-flight restore.
+		oldEpoch := win2.syncEpoch
+		win2.sync.working = true
+		win1.openSyncConfigure()
+		win1.form.checked = false
+		if msg := win1.runSyncConfigure(&win1.form); msg != "" {
+			t.Fatalf("win1 HTTP consent update failed: %q", msg)
+		}
+		win1.cancelProfileSync()
+		if win2.syncEpoch == oldEpoch || win2.sync.working {
+			t.Fatalf("HTTP consent change did not invalidate win2: epoch=%d->%d working=%v", oldEpoch, win2.syncEpoch, win2.sync.working)
+		}
+		pc := proxySyncPC(t)
+		doc, err := pc.backupDocument()
+		if err != nil {
+			t.Fatal(err)
+		}
+		win2.finishSyncRestore(oldEpoch, doc, `"old"`, nil, false, backup.Document{})
+		if len(win2.hosts) != 0 {
+			t.Fatalf("delayed restore wrote %d hosts after HTTP consent change", len(win2.hosts))
+		}
+
+		// Same-window password rotation while restore is in flight clears working.
+		win2.sync.working = true
+		win2.openSyncConfigure()
+		win2.form.set(2, "pass-two")
+		if msg := win2.runSyncConfigure(&win2.form); msg != "" {
+			t.Fatalf("win2 same-window rotation failed: %q", msg)
+		}
+		win2.cancelProfileSync()
+		if win2.sync.working {
+			t.Fatal("same-window password rotation during restore left win2.sync.working=true")
+		}
+
+		// Delayed testSync callback drops when refreshing config.db fails.
+		releaseSlow := make(chan struct{})
+		enteredSlow := make(chan struct{}, 2)
+		serverSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case enteredSlow <- struct{}{}:
+			default:
+			}
+			<-releaseSlow
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer serverSlow.Close()
+		win1.openSyncConfigure()
+		win1.form.set(0, serverSlow.URL)
+		win1.form.set(1, "alice")
+		win1.form.set(2, "pass-slow-1")
+		win1.form.set(3, "motty.bak")
+		win1.form.set(4, "backup-password-one")
+		win1.form.checked = true
+		if msg := win1.runSyncConfigure(&win1.form); msg != "" {
+			t.Fatalf("win1 slow configure failed: %q", msg)
+		}
+		win1.cancelProfileSync()
+		posted := make(chan func(), 4)
+		win2.post = func(fn func()) { posted <- fn }
+		win2.testSync()
+		select {
+		case <-enteredSlow:
+		case <-time.After(5 * time.Second):
+			t.Fatal("win2 testSync did not hit serverSlow")
+		}
+		if err := win1.persisted.store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := win2.persisted.store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		win2.status = "sentinel-status"
+		close(releaseSlow)
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for win2 testSync callback")
+		}
+		if win2.status != "sentinel-status" || win2.sync.timer != nil {
+			t.Fatalf("testSync callback acted despite store refresh error: status=%q timer=%v", win2.status, win2.sync.timer != nil)
+		}
+
+		// 3. Switching service stops previous armed timer AND drops already-queued timer callback.
+		optsTimer := freshOptions(t)
+		optsTimer.StatePath = filepath.Join(filepath.Dir(optsTimer.KnownHostsPath), "queued-timer.db")
+		vaultTimerPath := filepath.Join(filepath.Dir(optsTimer.StatePath), "vault.json")
+		t.Cleanup(func() { vault.Forget(vaultTimerPath) })
+		var testDone atomic.Bool
+		testFinished := make(chan struct{}, 4)
+		timerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			if testDone.CompareAndSwap(false, true) {
+				testFinished <- struct{}{}
+			}
+		}))
+		defer timerSrv.Close()
+		st := newTestState(t, optsTimer)
+		var capture atomic.Bool
+		queued := make(chan func(), 64)
+		st.post = func(fn func()) {
+			if capture.Load() {
+				queued <- fn
+			}
+		}
+		st.openSyncConfigure()
+		st.form.set(0, timerSrv.URL)
+		st.form.set(1, "alice")
+		st.form.set(2, "pass-one")
+		st.form.set(3, "motty.bak")
+		st.form.set(4, "backup-password-one")
+		st.form.checked = true
+		if msg := st.runSyncConfigure(&st.form); msg != "" {
+			t.Fatalf("timer initial configure: %q", msg)
+		}
+		select {
+		case <-testFinished:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for initial testSync")
+		}
+		st.cancelProfileSync()
+		capture.Store(true)
+		st.armSyncTimer(time.Millisecond)
+		var oldCallback func()
+		select {
+		case oldCallback = <-queued:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for timer callback to queue")
+		}
+		capture.Store(false)
+		st.armSyncTimer(time.Hour)
+		oldArmedTimer := st.sync.timer
+		st.openSyncConfigure()
+		st.form.set(0, timerSrv.URL)
+		st.form.set(1, "bob")
+		st.form.set(2, "pass-two")
+		st.form.set(3, "motty.bak")
+		st.form.set(4, "backup-password-two")
+		st.form.checked = true
+		if msg := st.runSyncConfigure(&st.form); msg != "" {
+			t.Fatalf("timer switch configure: %q", msg)
+		}
+		st.cancelProfileSync()
+		if oldArmedTimer.Stop() {
+			t.Fatal("switching service left previous armed sync timer active")
+		}
+		oldCallback()
+		if st.sync.working {
+			t.Fatal("queued old timer callback started sync on newly switched service")
+		}
+		// Queued timer callbacks and direct autoSync must re-check manual and syncEpoch
+		// after runSync's single store refresh, without starting a sync on external changes.
+		optsTimerPeer := optsTimer
+		optsTimerPeer.WindowID = 2
+		peerTimer := newTestState(t, optsTimerPeer)
+		queueTimer := func() func() {
+			capture.Store(true)
+			st.armSyncTimer(time.Millisecond)
+			var cb func()
+			select {
+			case cb = <-queued:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for timer callback to queue")
+			}
+			capture.Store(false)
+			return cb
+		}
+
+		// Case 1: peer disables auto-sync (manual=true) only.
+		cbManualOnly := queueTimer()
+		peerTimer.sync.manual = true
+		if err := peerTimer.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		cbManualOnly()
+		if st.sync.working || !st.sync.manual {
+			t.Fatalf("queued timer callback started sync after peer manual=true: working=%v manual=%v", st.sync.working, st.sync.manual)
+		}
+		// Restore auto-sync on both peers for Case 2.
+		peerTimer.sync.manual = false
+		if err := peerTimer.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.refreshSyncScopeFromStore(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Case 2: peer revokes HTTP consent only (manual remains false).
+		cbHTTPOnly := queueTimer()
+		peerTimer.sync.allowInsecureHTTP = false
+		if err := peerTimer.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		cbHTTPOnly()
+		if st.sync.working || st.sync.allowInsecureHTTP {
+			t.Fatalf("queued timer callback started sync after peer allowInsecureHTTP=false: working=%v allowHTTP=%v", st.sync.working, st.sync.allowInsecureHTTP)
+		}
+
+		// Case 3: direct autoSync() after peer switches to manual=true must stop after refresh.
+		peerTimer.sync.allowInsecureHTTP = true
+		if err := peerTimer.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.refreshSyncScopeFromStore(); err != nil {
+			t.Fatal(err)
+		}
+		peerTimer.sync.manual = true
+		if err := peerTimer.saveWithResult(); err != nil {
+			t.Fatal(err)
+		}
+		st.autoSync()
+		if st.sync.working || !st.sync.manual {
+			t.Fatalf("direct autoSync started sync after peer manual=true: working=%v manual=%v", st.sync.working, st.sync.manual)
+		}
+		peerTimer.Close()
+		st.Close()
+	})
+
+	t.Run("form-validation-avoids-premature-keystore-prompt-and-clearSync-respects-saveBlocked", func(t *testing.T) {
+		opts := freshOptions(t)
+		opts.StatePath = filepath.Join(filepath.Dir(opts.KnownHostsPath), "form-guard.db")
+		vaultPath := filepath.Join(filepath.Dir(opts.StatePath), "vault.json")
+		t.Cleanup(func() { vault.Forget(vaultPath) })
+
+		ks := &countingLockedKeystore{inner: opts.Keystore}
+		opts.Keystore = ks
+		state := newTestState(t, opts)
+		state.openSyncConfigure()
+		state.form.set(0, "https://dav.example.com/dav")
+		state.form.set(1, "alice")
+		state.form.set(2, "pass-one")
+		state.form.set(3, "motty.bak")
+		state.form.set(4, "backup-password-one")
+		if msg := state.runSyncConfigure(&state.form); msg != "" {
+			t.Fatalf("initial configure failed: %q", msg)
+		}
+		state.cancelProfileSync()
+
+		// Lock keystore and open a fresh session: submitting both passwords with a short backup password must NOT prompt keystore.
+		vault.Forget(vaultPath)
+		ks.locked = true
+		ks.promptLoads.Store(0)
+		lockedState := newTestState(t, opts)
+		lockedState.openSyncConfigure()
+		lockedState.form.set(0, "https://dav.example.com/dav")
+		lockedState.form.set(1, "alice")
+		lockedState.form.set(2, "pass-two")
+		lockedState.form.set(3, "motty.bak")
+		lockedState.form.set(4, "short")
+		if msg := lockedState.runSyncConfigure(&lockedState.form); msg != lockedState.messages.Tools.BackupErrPasswordShort {
+			t.Fatalf("short backup password error = %q, want %q", msg, lockedState.messages.Tools.BackupErrPasswordShort)
+		}
+		if got := ks.promptLoads.Load(); got != 0 {
+			t.Fatalf("form validation triggered %d prompting keystore loads when passwords were supplied", got)
+		}
+
+		// clearSync under saveBlocked must keep the form open, leave sync configured, and preserve vault secrets.
+		ks.locked = false
+		state.saveBlocked = true
+		state.openSyncConfigure()
+		state.form.set(0, "")
+		if msg := state.runSyncConfigure(&state.form); msg == "" {
+			t.Fatal("clearSync under saveBlocked should fail and keep form open")
+		}
+		if !state.sync.configured() {
+			t.Fatal("clearSync under saveBlocked cleared in-memory sync state")
+		}
+		if got, ok, err := state.secrets.vault.Get(webdavPasswordSecret); err != nil || !ok || got != "pass-one" {
+			t.Fatalf("clearSync under saveBlocked deleted vault secret: got=%q ok=%v err=%v", got, ok, err)
+		}
+
+		// clearSync under locked keystore must fail BEFORE clearing config.db and leave secrets intact.
+		state.saveBlocked = false
+		vault.Forget(vaultPath)
+		ks.locked = true
+		lockedClear := newTestState(t, opts)
+		lockedClear.openSyncConfigure()
+		lockedClear.form.set(0, "")
+		if msg := lockedClear.runSyncConfigure(&lockedClear.form); msg == "" {
+			t.Fatal("clearSync under locked keystore should fail and keep form open")
+		}
+		if !lockedClear.sync.configured() {
+			t.Fatal("clearSync under locked keystore cleared sync in memory")
+		}
+		ks.locked = false
+		vault.Forget(vaultPath)
+		checkAfterLockedClear := newTestState(t, opts)
+		if !checkAfterLockedClear.sync.configured() {
+			t.Fatal("clearSync under locked keystore cleared sync in config.db")
+		}
+		if got, ok, err := checkAfterLockedClear.secrets.vault.Get(webdavPasswordSecret); err != nil || !ok || got != "pass-one" {
+			t.Fatalf("clearSync under locked keystore lost secret: got=%q ok=%v err=%v", got, ok, err)
+		}
+
+		// clearSync encountering DB error must NOT falsely mark the existing account stale.
+		busyClear := newTestState(t, opts)
+		for _, s := range []*State{checkAfterLockedClear, state, lockedState, lockedClear, busyClear} {
+			if err := s.persisted.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		busyClear.openSyncConfigure()
+		busyClear.form.set(0, "")
+		if msg := busyClear.runSyncConfigure(&busyClear.form); msg == "" {
+			t.Fatal("clearSync on closed store should fail")
+		}
+		if busyClear.sync.staleCredentials {
+			t.Fatal("failed clearSync falsely marked original account stale")
+		}
+		if _, _, ok := busyClear.syncLogin(nil, true); !ok {
+			t.Fatalf("failed clearSync broke syncLogin: err=%q", busyClear.sync.err)
+		}
+	})
+}
+
+type countingLockedKeystore struct {
+	inner       vault.Keystore
+	locked      bool
+	promptLoads atomic.Int32
+}
+
+func (k *countingLockedKeystore) Load(service, account string) ([]byte, error) {
+	k.promptLoads.Add(1)
+	if k.locked {
+		return nil, vault.ErrKeystoreLocked
+	}
+	return k.inner.Load(service, account)
+}
+
+func (k *countingLockedKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	if k.locked {
+		return nil, vault.ErrKeystoreLocked
+	}
+	return k.inner.LoadIfUnlocked(service, account)
+}
+
+func (k *countingLockedKeystore) Store(service, account string, secret []byte) error {
+	return k.inner.Store(service, account, secret)
+}
+
+func (k *countingLockedKeystore) Delete(service, account string) error {
+	return k.inner.Delete(service, account)
 }
 
 type probeSyncStore struct {

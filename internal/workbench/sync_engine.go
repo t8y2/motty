@@ -45,6 +45,10 @@ func (state *State) syncNow() { state.runSync(false) }
 // runSync starts a sync unless one is running. A quiet one, started by a change
 // or at start, never opens a dialog and keeps the status line as it is.
 func (state *State) runSync(quiet bool) {
+	state.runSyncForEpoch(quiet, false, 0)
+}
+
+func (state *State) runSyncForEpoch(quiet, checkEpoch bool, epoch uint32) {
 	if state.appAccessBlocked() {
 		return
 	}
@@ -61,6 +65,20 @@ func (state *State) runSync(quiet bool) {
 		return
 	}
 	if !state.sync.configured() {
+		return
+	}
+	if state.sync.staleCredentials {
+		if quiet {
+			state.sync.err, state.sync.runText = state.messages.Tools.SyncErrAccountChanged, ""
+		} else {
+			state.status = state.messages.Tools.SyncErrAccountChanged
+		}
+		return
+	}
+	if quiet && state.sync.manual {
+		return
+	}
+	if checkEpoch && state.syncEpoch != epoch {
 		return
 	}
 	if state.syncScope.empty() {
@@ -122,7 +140,7 @@ var errSyncServiceChanged = errors.New("sync service changed")
 // the union back.
 func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, generation uint64, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
 	refreshErr := state.refreshSyncScopeFromStore()
-	if generation != state.syncGeneration {
+	if generation != state.syncGeneration || state.sync.staleCredentials {
 		return
 	}
 	if err != nil {
@@ -134,7 +152,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		return
 	}
 	upload, err := state.mergeRemote(remote, missing)
-	if generation != state.syncGeneration {
+	if generation != state.syncGeneration || state.sync.staleCredentials {
 		return
 	}
 	if err != nil {
@@ -142,7 +160,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		return
 	}
 	refreshErr = state.refreshSyncScopeFromStore()
-	if generation != state.syncGeneration {
+	if generation != state.syncGeneration || state.sync.staleCredentials {
 		return
 	}
 	if refreshErr != nil {
@@ -201,7 +219,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		}
 		state.aiPost(func(state *State) {
 			refreshErr := state.refreshSyncScopeFromStore()
-			if generation != state.syncGeneration {
+			if generation != state.syncGeneration || state.sync.staleCredentials {
 				return
 			}
 			if refreshErr != nil {
@@ -230,8 +248,12 @@ func (state *State) syncDone(tag, created string) {
 	state.sync.runText = ""
 	if state.sync.kind == syncGist && created != "" && created != state.sync.gist.id {
 		state.sync.gist.id, state.sync.rowText = created, ""
+		if err := state.saveWithResult(); err == nil && state.options.Group != nil {
+			state.options.Group.syncAccountSaved(state)
+		}
+	} else {
+		state.save()
 	}
-	state.save()
 	state.status = state.messages.Tools.SyncDone
 	if state.sync.again {
 		state.sync.again = false
@@ -255,7 +277,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	if err := state.refreshSyncScopeFromStore(); err != nil {
 		return nil, err
 	}
-	if state.syncGeneration != beforeGen {
+	if state.syncGeneration != beforeGen || state.sync.staleCredentials {
 		return nil, errSyncServiceChanged
 	}
 	opened := state.secrets.vault
@@ -270,6 +292,12 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	if opened != nil {
 		if _, err := opened.Export(); err != nil {
 			return nil, err
+		}
+		if err := state.refreshSyncScopeFromStore(); err != nil {
+			return nil, err
+		}
+		if state.syncGeneration != beforeGen || state.sync.staleCredentials {
+			return nil, errSyncServiceChanged
 		}
 	}
 	var received []vault.Secret
@@ -385,6 +413,12 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 				local.Secrets = append(local.Secrets, secret)
 			}
 		}
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return nil, err
+	}
+	if state.syncGeneration != beforeGen || state.sync.staleCredentials {
+		return nil, errSyncServiceChanged
 	}
 	local.Secrets = unionSecrets(local.Secrets, received)
 	for _, secret := range remote.Secrets {

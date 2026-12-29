@@ -166,7 +166,7 @@ func rebaseSyncAccount(merged map[configstore.Key]configstore.Entry, previousBas
 	desiredSvc := syncStateFromSaved(desiredSaved)
 	current, exists := merged[syncAccountKey]
 	if !exists {
-		if sameSyncService(staleSvc, desiredSvc) {
+		if sameSyncAccountConfig(staleSvc, desiredSvc) {
 			// Another session cleared the service while this window only saved
 			// metadata for the old one; keep it cleared instead of resurrecting it.
 			return nil
@@ -183,7 +183,7 @@ func rebaseSyncAccount(merged map[configstore.Key]configstore.Entry, previousBas
 	}
 	currentSvc := syncStateFromSaved(currentSaved)
 	if !sameSyncService(staleSvc, currentSvc) {
-		if sameSyncService(staleSvc, desiredSvc) {
+		if sameSyncAccountConfig(staleSvc, desiredSvc) {
 			// Another session switched services while this window only updated
 			// runtime metadata (ETag/last sync) for the old service; keep the
 			// new service untouched.
@@ -192,6 +192,11 @@ func rebaseSyncAccount(merged map[configstore.Key]configstore.Entry, previousBas
 		return configstore.ErrConflict
 	}
 	if !sameSyncService(staleSvc, desiredSvc) {
+		if !sameSyncAccountConfig(staleSvc, currentSvc) {
+			// Another session rotated credentials or security settings on the
+			// old service while this window switched to a different service.
+			return configstore.ErrConflict
+		}
 		// This window switched to a different service while another session
 		// only updated runtime metadata (ETag/last sync) on the old service;
 		// take the new service's record cleanly so old progress never leaks

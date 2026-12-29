@@ -3716,6 +3716,7 @@ var traditionalTools = ToolsMessages{
 	SyncRestoreWarning:                   "會用伺服器上的備份取代本機選定的同步內容，本機尚未同步的改動將丟失；Motty 會在 config.db.before-restore 保留一份安全副本。請先關閉終端機分頁。",
 	SyncRestoreConfirm:                   "恢復",
 	SyncRestoreChanged:                   "同步設定已更改，未恢復任何內容。",
+	SyncErrAccountChanged:                "另一工作階段已更改同步帳號，請重新載入後再同步。",
 	SyncRestoreVersion:                   "版本",
 	SyncRestoreLatest:                    "最新備份",
 	SyncRestoreVersionUnknown:            "未知時間",

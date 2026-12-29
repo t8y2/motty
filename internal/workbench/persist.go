@@ -1416,6 +1416,7 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	// so a window that read the store a moment ago is not refused until it
 	// restarts.
 	previousBase := state.base()
+	beforeSync := state.sync
 	desired := state.snapshot()
 	desiredEntries, _, _, splitErr := splitState(desired, previousBase, state.persisted.defaults)
 	if splitErr != nil {
@@ -1452,14 +1453,23 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	}
 	// Read the merged records back so this window shows both its own change and
 	// the other window's.
+	keepCredentialsFresh := func() bool {
+		return !beforeSync.staleCredentials && sameSyncAccountConfig(state.sync, beforeSync)
+	}
 	if reloadErr := state.refreshShared(); reloadErr != nil {
 		// writeEntries already committed entries and advanced state.base() to
 		// match them; apply those committed records in memory so syncScope and
 		// shared state cannot stay behind state.base() if the post-commit read
 		// fails (for example, ErrBusy on a shared store).
 		_ = state.applySharedEntries(entries, false)
+		if keepCredentialsFresh() {
+			state.sync.staleCredentials = false
+		}
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, reloadErr)
 		return reloadErr
+	}
+	if keepCredentialsFresh() {
+		state.sync.staleCredentials = false
 	}
 	snapshot = state.snapshot()
 	// This save replaced the store the other windows were built on, so the ones

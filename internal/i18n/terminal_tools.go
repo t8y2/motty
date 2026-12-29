@@ -1106,6 +1106,7 @@ type ToolsMessages struct {
 	SyncRestoreWarning                   string
 	SyncRestoreConfirm                   string
 	SyncRestoreChanged                   string
+	SyncErrAccountChanged                string
 	SyncRestoreVersion                   string
 	SyncRestoreLatest                    string
 	SyncRestoreVersionUnknown            string

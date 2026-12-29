@@ -1470,9 +1470,11 @@ type State struct {
 	formSerial   uint32
 	// syncEpoch changes whenever the cloud service is replaced or cleared, so work
 	// that started against the old one can tell its result no longer belongs here.
-	syncEpoch     uint32
-	closeAsked    bool
-	trayHintShown bool
+	syncEpoch      uint32
+	syncFormTarget syncState
+	syncFormOpen   bool
+	closeAsked     bool
+	trayHintShown  bool
 	// trayIconOff hides the application's status-area icon, a choice of this
 	// computer's General settings. Unset keeps the icon up.
 	trayIconOff bool

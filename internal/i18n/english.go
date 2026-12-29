@@ -3717,6 +3717,7 @@ var englishTools = ToolsMessages{
 	SyncRestoreWarning:                   "Replace this computer's selected sync content with the server's backup. Changes made here and not yet synced are lost; Motty keeps a safety copy in config.db.before-restore. Close terminal tabs first.",
 	SyncRestoreConfirm:                   "Restore",
 	SyncRestoreChanged:                   "The sync settings changed; nothing was restored.",
+	SyncErrAccountChanged:                "The sync account changed in another session. Reload before syncing.",
 	SyncRestoreVersion:                   "Version",
 	SyncRestoreLatest:                    "Newest backup",
 	SyncRestoreVersionUnknown:            "Unknown time",
