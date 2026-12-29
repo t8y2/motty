@@ -40,6 +40,8 @@ const (
 	hostSheetSerialLine
 	hostSheetSerialFlow
 	hostSheetTLS
+	hostSheetWakeMAC
+	hostSheetWakeTarget
 	hostSheetColumns
 )
 
@@ -65,7 +67,8 @@ type hostCatalogExcelProblem struct {
 
 // hostSheetHeader is the header an export writes, in the interface language.
 func (state *State) hostSheetHeader() [hostSheetColumns]string {
-	m := state.messages.HostCatalogExcel
+	all := state.messages
+	m := all.HostCatalogExcel
 	return [hostSheetColumns]string{
 		hostSheetGroup:      m.Group,
 		hostSheetName:       m.Name,
@@ -80,6 +83,8 @@ func (state *State) hostSheetHeader() [hostSheetColumns]string {
 		hostSheetSerialLine: m.SerialLine,
 		hostSheetSerialFlow: m.SerialFlow,
 		hostSheetTLS:        m.TLS,
+		hostSheetWakeMAC:    all.FieldWakeMAC,
+		hostSheetWakeTarget: all.FieldWakeTarget,
 	}
 }
 
@@ -106,7 +111,8 @@ func hostSheetColumnsOf(cells []string) ([hostSheetColumns]int, bool) {
 func hostSheetAliases() map[string]int {
 	aliases := make(map[string]int, hostSheetColumns*len(settingsLanguageChoices))
 	for _, language := range settingsLanguageChoices {
-		m := i18n.For(language).HostCatalogExcel
+		all := i18n.For(language)
+		m := all.HostCatalogExcel
 		for column, name := range [...]string{
 			hostSheetGroup:      m.Group,
 			hostSheetName:       m.Name,
@@ -121,6 +127,8 @@ func hostSheetAliases() map[string]int {
 			hostSheetSerialLine: m.SerialLine,
 			hostSheetSerialFlow: m.SerialFlow,
 			hostSheetTLS:        m.TLS,
+			hostSheetWakeMAC:    all.FieldWakeMAC,
+			hostSheetWakeTarget: all.FieldWakeTarget,
 		} {
 			aliases[strings.ToLower(strings.TrimSpace(name))] = column
 		}
@@ -204,6 +212,8 @@ func (state *State) buildHostCatalogWorkbook(hosts []Host, includePasswords bool
 		row[hostSheetSerialLine] = xlsx.TextCell(serialLine)
 		row[hostSheetSerialFlow] = xlsx.TextCell(serialFlow)
 		row[hostSheetTLS] = xlsx.TextCell(hostSheetYesNoOf(host.Protocol == protocolSPICE && host.SpiceTLS))
+		row[hostSheetWakeMAC] = xlsx.TextCell(host.WakeMAC)
+		row[hostSheetWakeTarget] = xlsx.TextCell(host.WakeTarget)
 		rows = append(rows, row)
 	}
 	data, err := xlsx.Write(xlsx.Sheet{
@@ -507,6 +517,7 @@ func (state *State) readHostCatalogWorkbook(data []byte) (hostCatalogExcelImport
 			Label: name, Group: value(columns[hostSheetGroup]), Address: address, User: value(columns[hostSheetUser]),
 			Tags: hostSheetTagList(value(columns[hostSheetTags])), Notes: cell(columns[hostSheetNotes]),
 			Port: uint16(port), savedTransport: transport,
+			WakeMAC: value(columns[hostSheetWakeMAC]), WakeTarget: value(columns[hostSheetWakeTarget]),
 		}
 		host, valid := state.hostFromCatalogEntry(entry)
 		if !valid {

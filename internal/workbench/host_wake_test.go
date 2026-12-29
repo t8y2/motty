@@ -86,3 +86,47 @@ func TestHostMenuWakesOnlyHostsWithAMACAddress(t *testing.T) {
 		t.Fatalf("status = %q", state.status)
 	}
 }
+
+func TestHostsPanelMenuWakesTheSelectedHosts(t *testing.T) {
+	listener, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	state := newTestState(t, testOptions(t))
+	first := addStreamHost(state, Host{ID: 1, Label: "NAS", Address: "nas", Protocol: protocolSSH, WakeMAC: "00:1a:2b:3c:4d:5e", WakeTarget: listener.LocalAddr().String()})
+	second := addStreamHost(state, Host{ID: 2, Label: "Router", Address: "router", Protocol: protocolSSH})
+	state.hostsPanel.batch.ids = []uint32{second.ID}
+	if len(state.wakeableHosts(state.hostsPanel.batch.ids)) != 0 {
+		t.Fatal("a host without a MAC address can be woken")
+	}
+	state.hostsPanel.batch.ids = []uint32{second.ID, first.ID}
+	state.hostsPanel.batch.includesHidden = true
+	state.chooseHostsPanelAction(hitHostMenuWake)
+
+	_ = listener.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buffer := make([]byte, 200)
+	if n, _, err := listener.ReadFrom(buffer); err != nil || n != 102 {
+		t.Fatalf("received %d bytes, %v", n, err)
+	}
+}
+
+func TestHostWakeFieldsInTheExcelSheet(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := Host{ID: 1, Label: "NAS", Address: "nas", Protocol: protocolSSH, WakeMAC: "00:1a:2b:3c:4d:5e", WakeTarget: "192.168.1.255:7"}
+	data, _, err := state.buildHostCatalogWorkbook([]Host{host, {ID: 2, Label: "Router", Address: "router", Protocol: protocolSSH}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := state.readHostCatalogWorkbook(data)
+	if err != nil || len(imported.document.Hosts) != 2 {
+		t.Fatalf("read %d hosts, %v, %v", len(imported.document.Hosts), imported.problems, err)
+	}
+	if got := imported.document.Hosts[0]; got.WakeMAC != host.WakeMAC || got.WakeTarget != host.WakeTarget {
+		t.Fatalf("the sheet came back waking %q at %q", got.WakeMAC, got.WakeTarget)
+	}
+	if got := imported.document.Hosts[1]; got.WakeMAC != "" || got.WakeTarget != "" {
+		t.Fatalf("the router came back waking %q at %q", got.WakeMAC, got.WakeTarget)
+	}
+}

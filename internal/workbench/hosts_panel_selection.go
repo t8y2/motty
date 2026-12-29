@@ -224,6 +224,9 @@ func (state *State) declareHostsPanelActions() {
 	rows.add(components.ContextMenuItem{ID: hitHostsPanelOpenTabs, Label: m.HostsPanel.OpenSelectedTabs})
 	rows.add(components.ContextMenuItem{ID: hitHostsPanelConnect, Label: m.HostsPanel.ConnectSelected,
 		Disabled: !state.selectedHostsWorkspaceEligible(state.hostsPanel.batch.ids)})
+	if len(state.wakeableHosts(state.hostsPanel.batch.ids)) > 0 {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuWake, Label: m.WakeHost})
+	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostsPanelEdit, Label: m.HostsPanel.EditSelected})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: m.HostMenuSetJump})
@@ -244,6 +247,8 @@ func (state *State) chooseHostsPanelAction(id gfx.ID) {
 		state.openHostsInTabs(state.messages.HostsPanel.OpenSelectedTabs, selected)
 	case hitHostsPanelConnect:
 		state.openSelectedHostsWorkspace(selected)
+	case hitHostMenuWake:
+		state.wakeHosts(state.wakeableHosts(selected))
 	case hitHostsPanelEdit:
 		state.openHostsPanelBatchEdit(selected)
 	case hitHostMenuSetJump:

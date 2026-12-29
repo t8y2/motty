@@ -71,19 +71,19 @@ func (state *State) declareHostWakeRow() {
 // hostMenuWakeHosts is the hosts the menu's Wake Up row acts on: those with a
 // MAC address among the checked hosts, or the menu's own host.
 func (state *State) hostMenuWakeHosts(host Host) []Host {
-	var hosts []Host
-	add := func(host Host) {
-		if wakeSupported && host.WakeMAC != "" && host.Protocol.canWake() {
-			hosts = append(hosts, host)
-		}
-	}
 	if !state.hostMenu.checked {
-		add(host)
-		return hosts
+		return state.wakeableHosts([]uint32{host.ID})
 	}
-	for _, candidate := range state.hosts {
-		if slices.Contains(state.hostSelections, candidate.ID) {
-			add(candidate)
+	return state.wakeableHosts(state.hostSelections)
+}
+
+// wakeableHosts is the hosts of ids that have a MAC address to wake them with,
+// in the order of the host list.
+func (state *State) wakeableHosts(ids []uint32) []Host {
+	var hosts []Host
+	for _, host := range state.hosts {
+		if wakeSupported && host.WakeMAC != "" && host.Protocol.canWake() && slices.Contains(ids, host.ID) {
+			hosts = append(hosts, host)
 		}
 	}
 	return hosts
