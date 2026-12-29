@@ -55,6 +55,9 @@ const (
 	// bookmark trees are a few levels deep, so only a damaged or hostile file
 	// reaches it.
 	maxGroupDepth = 32
+	// The workbench drops a host's proxy whose bypass list is over these limits.
+	maxBypassEntries     = 50
+	maxBypassEntryLength = 100
 )
 
 var ErrAmbiguousMobaEncoding = errors.New("MobaXterm text is valid as both UTF-8 and GB18030; choose an encoding")
@@ -107,6 +110,9 @@ type SSHSettings struct {
 type OutboundProxy struct {
 	Kind          ProxyKind
 	Address, User string
+	// Bypass lists the destinations the source client reached directly, as
+	// sshconn.Proxy.Bypass takes them.
+	Bypass []string
 }
 
 type ProxyKind uint8
@@ -114,6 +120,9 @@ type ProxyKind uint8
 const (
 	ProxySOCKS5 ProxyKind = iota + 1
 	ProxyHTTPConnect
+	// ProxyDirect is a session the source client connected directly although it
+	// names a proxy. It must not fall back to Motty's global proxy.
+	ProxyDirect
 )
 
 type SSHJump struct {
@@ -611,8 +620,23 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 	port, _ := strconv.Atoi(values["PortNumber"])
 	entry := Entry{Name: name, Host: host, Port: port, User: user, Source: source}
 	proxy, ok := puttyProxy(values)
+	if puttyBypassesProxy(host, values) {
+		proxy, ok = &OutboundProxy{Kind: ProxyDirect}, true
+	}
 	if !ok {
 		result.warn("%s: %s: its proxy was not imported", source, name)
+	}
+	if proxy != nil && proxy.Kind != ProxyDirect {
+		var lost []string
+		proxy.Bypass, lost = puttyBypass(host, values)
+		if len(lost) > 0 {
+			result.warn("%s: %s: proxy exclusions not imported: %s", source, name, strings.Join(lost, ", "))
+		}
+		// With proxy DNS off, PuTTY looks the name up first and compares its
+		// address with the exclusions too.
+		if values["ProxyDNS"] == "0" && net.ParseIP(host) == nil && len(puttyExclusions(values)) > 0 {
+			result.warn("%s: %s: proxy exclusions were compared with the host name only, not with its address", source, name)
+		}
 	}
 	key := strings.TrimSpace(values["PublicKeyFile"])
 	if key != "" && !validText(key) {
@@ -649,6 +673,75 @@ func puttyProxy(values map[string]string) (*OutboundProxy, bool) {
 		return nil, false
 	}
 	return &OutboundProxy{Kind: kind, Address: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(port))), User: user}, true
+}
+
+// puttyExclusions splits ProxyExcludeList as PuTTY does: at commas and spaces,
+// each rule ending at the first character that a rule cannot hold.
+func puttyExclusions(values map[string]string) []string {
+	rules := strings.FieldsFunc(strings.ToLower(values["ProxyExcludeList"]), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	for index, rule := range rules {
+		if end := strings.IndexFunc(rule, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.' && r != '*'
+		}); end >= 0 {
+			rules[index] = rule[:end]
+		}
+	}
+	return rules
+}
+
+// puttyBypassesProxy reports whether PuTTY connects to host directly although
+// the session names a proxy (proxy_for_destination in proxy/proxy.c). A rule is
+// a suffix after '*' and otherwise a prefix, with or without a '*' at its end.
+func puttyBypassesProxy(host string, values map[string]string) bool {
+	if method := values["ProxyMethod"]; method == "" || method == "0" {
+		return false
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if local := values["ProxyLocalhost"]; (local == "" || local == "0") && (IsLoopbackHost(host) || strings.HasPrefix(host, "127.")) {
+		return true
+	}
+	return slices.ContainsFunc(puttyExclusions(values), func(rule string) bool {
+		if suffix, ok := strings.CutPrefix(rule, "*"); ok {
+			return strings.HasSuffix(host, suffix)
+		}
+		return strings.HasPrefix(host, strings.TrimSuffix(rule, "*"))
+	})
+}
+
+// puttyBypass is the bypass list of a session that uses its proxy, and the rules
+// Motty has no form for.
+func puttyBypass(host string, values map[string]string) (bypass, lost []string) {
+	if local := values["ProxyLocalhost"]; local == "" || local == "0" {
+		bypass = []string{"localhost", "127.0.0.0/8", "::1"}
+	}
+	for _, rule := range puttyExclusions(values) {
+		entry, ok := puttyBypassEntry(rule)
+		// Motty's *.example.com is also example.com itself, PuTTY's is not.
+		if !ok || strings.EqualFold(entry, "*."+host) || len(entry) > maxBypassEntryLength || len(bypass) >= maxBypassEntries {
+			lost = append(lost, rule)
+			continue
+		}
+		bypass = append(bypass, entry)
+	}
+	return bypass, lost
+}
+
+// puttyBypassEntry writes a rule as a bypass entry: a whole name or address and
+// *.example.com stay as they are, and 192.168.* is 192.168.0.0/16.
+func puttyBypassEntry(rule string) (string, bool) {
+	if !strings.Contains(rule, "*") {
+		return rule, true
+	}
+	if suffix, ok := strings.CutPrefix(rule, "*."); ok {
+		return rule, suffix != "" && !strings.Contains(suffix, "*")
+	}
+	octets := strings.Split(rule, ".")
+	if len(octets) < 2 || len(octets) > 4 || octets[len(octets)-1] != "*" {
+		return "", false
+	}
+	bits := 8 * (len(octets) - 1)
+	network := strings.TrimSuffix(rule, "*") + strings.Repeat("0.", 4-len(octets)) + "0"
+	return fmt.Sprintf("%s/%d", network, bits), net.ParseIP(network) != nil
 }
 
 // addPuTTYSerial reads a serial session: SerialLine is the port, SerialSpeed the

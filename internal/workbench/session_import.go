@@ -815,10 +815,13 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 		if settings := entry.SSHSettings; settings != nil {
 			if proxy := settings.Proxy; proxy != nil {
 				kind := sshconn.ProxySOCKS5
-				if proxy.Kind == sessionimport.ProxyHTTPConnect {
+				switch proxy.Kind {
+				case sessionimport.ProxyHTTPConnect:
 					kind = sshconn.ProxyHTTPConnect
+				case sessionimport.ProxyDirect:
+					kind = sshconn.ProxyNone
 				}
-				host.Proxy = &outboundProxy{kind: kind, address: proxy.Address, user: proxy.User}
+				host.Proxy = &outboundProxy{kind: kind, address: proxy.Address, user: proxy.User, bypass: strings.Join(proxy.Bypass, ", ")}
 			}
 		}
 		builder.plan.hosts = append(builder.plan.hosts, host)
