@@ -878,9 +878,6 @@ func (state *State) aiDialogClick(id gfx.ID) {
 				cfg.headerValue = slices.Delete(cfg.headerValue, index, index+1)
 				cfg.formHeaderNames = slices.Delete(cfg.formHeaderNames, index, index+1)
 				cfg.formHeaderValues = slices.Delete(cfg.formHeaderValues, index, index+1)
-				if len(cfg.headerName) == 0 {
-					state.aiAppendEmptyHeaderRow()
-				}
 			}
 		}
 	case aiDialogDelete:
@@ -1404,11 +1401,12 @@ func (state *State) prefillProviderKey(providerID string) {
 }
 
 // aiResetHeaderRows fills the form's header rows from the provider's headers,
-// one editor pair per row, plus one empty pair to add another. A provider
-// without headers starts with the single empty pair.
+// one editor pair per saved header. No blank row is kept ready: the add
+// button appends one, and saving drops a pair whose name is empty.
 func (state *State) aiResetHeaderRows(headers []store.ProviderHeader) {
 	cfg := &state.ai.cfg
 	cfg.headerName, cfg.headerValue = nil, nil
+	cfg.formHeaderNames, cfg.formHeaderValues = nil, nil
 	for _, h := range headers {
 		name, value := text.Editor{}, text.Editor{}
 		name.Restrict(headerNameRune, 128)
@@ -1419,7 +1417,6 @@ func (state *State) aiResetHeaderRows(headers []store.ProviderHeader) {
 		cfg.headerValue = append(cfg.headerValue, value)
 		state.aiBindHeaderRow(len(cfg.headerName) - 1)
 	}
-	state.aiAppendEmptyHeaderRow()
 }
 
 // aiAppendEmptyHeaderRow adds one blank pair of header editors to the form.
