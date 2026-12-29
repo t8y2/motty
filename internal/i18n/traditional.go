@@ -1420,6 +1420,7 @@ var TraditionalMessages = Messages{
 	PasswordHint:                 "按Enter提交。僅在勾選下方選項時才會儲存。",
 	PasswordHintUnsaved:          "按Enter提交。",
 	PasswordRetry:                "密碼錯誤，請重試。",
+	PasswordRetryAutofill:        "登入未成功。已保留原密碼，請手動輸入後重試。",
 	PasswordRetryFactor:          "認證未通過，請檢查本次輸入後重試。",
 	StatusConnectedFmt:           "已連線：",
 	StatusConnectFailed:          "連線失敗：",

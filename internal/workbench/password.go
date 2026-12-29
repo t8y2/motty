@@ -111,7 +111,7 @@ func (state *State) preparePassword(session *Session) {
 			if state.passwordShared(session) {
 				state.status = state.messages.Credentials.StatusRefused
 			} else {
-				state.passwordError = state.messages.PasswordRetryFactor
+				state.passwordError = state.messages.PasswordRetryAutofill
 			}
 		}
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0:

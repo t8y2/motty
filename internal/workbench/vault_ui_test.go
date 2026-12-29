@@ -124,6 +124,9 @@ func TestCancelPasswordFallbackKeepsSavedPassword(t *testing.T) {
 	if state.modal != modalPassword || len(fake.passwords) != 1 || state.passwordFields[0].String() != "" {
 		t.Fatal("the fallback should wait for a password in a blank field")
 	}
+	if state.passwordError != state.messages.PasswordRetryAutofill {
+		t.Fatalf("password fallback message = %q, want %q", state.passwordError, state.messages.PasswordRetryAutofill)
+	}
 	state.Click(hitPasswordCancel)
 	if got, found, err := state.secrets.vault.Get(prodPasswordName); err != nil || !found || got != "original" {
 		t.Fatalf("original password missing after cancellation: found=%v err=%v", found, err)
