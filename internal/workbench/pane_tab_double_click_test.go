@@ -3,6 +3,8 @@ package workbench
 import (
 	"testing"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
 )
@@ -158,10 +160,77 @@ func TestCopySessionToPaneKeepsDirectory(t *testing.T) {
 	if !ok {
 		t.Fatal("the first tab has no session")
 	}
-	if state.copySessionToPane(session, false) == nil {
-		t.Fatal("the copy failed")
+	session.term.reportedDirectory.Path = "/srv/project"
+	copied := state.copySessionToPane(session, false)
+	if copied == nil || copied.startDirectory != "/srv/project" {
+		t.Fatal("the copy did not inherit the reported directory")
 	}
 	if len(state.deck.Panes(id, nil)) != 2 {
 		t.Fatalf("the copy left the workspace: %d panes", len(state.deck.Panes(id, nil)))
+	}
+}
+
+func TestPaneTabCopyFailureRestoresOnlyItsOwnFocus(t *testing.T) {
+	for _, scenario := range []string{"refused", "shell denied", "switched away", "source closed"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, w, id := tabbedSharing(t)
+			source := s.deck.ActivePane(id)
+			first := mustPaneSession(t, s, id, source)
+			firstID := first.ID
+			if s.copySessionToPane(first, false) == nil {
+				t.Fatal("could not add neighboring tab")
+			}
+			next := s.deck.ActivePane(id)
+			s.activatePane(id, source)
+			want := source
+			if scenario == "refused" {
+				w.refuse = true
+				s.paneTabDoubleClick(id, source)
+			} else {
+				w.slowShells = true
+				w.lentShellErr = &ssh.OpenChannelError{Reason: ssh.ResourceShortage}
+				release := w.holdShell(t)
+				s.paneTabDoubleClick(id, source)
+				if len(s.deck.Panes(id, nil)) != 3 {
+					release()
+					t.Fatal("copy never opened")
+				}
+				switch scenario {
+				case "switched away":
+					s.activatePane(id, next)
+					want = next
+				case "source closed":
+					s.closeSession(firstID)
+					want = next
+				}
+				release()
+			}
+			count := 2
+			if scenario == "source closed" {
+				count = 1
+			}
+			waitUntil(t, s, "failed copy cleanup", func() bool { return len(s.deck.Panes(id, nil)) == count })
+			if got := s.deck.ActivePane(id); got != want || s.activeSessionID != mustPaneSession(t, s, id, want).ID {
+				t.Fatalf("focus moved to pane %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestMaximizedPaneCopyRespectsRestoredWidth(t *testing.T) {
+	s, _, id := tabbedSharing(t)
+	source := s.deck.ActivePane(id)
+	if s.copySessionToPane(mustPaneSession(t, s, id, source), false) == nil {
+		t.Fatal("setup")
+	}
+	delete(s.managedWorkspaceLayouts, id)
+	s.viewport = gfx.Size{Width: minPaneWidth * 2, Height: 700}
+	s.togglePaneMaximized(source)
+	if !s.deck.PaneMaximized(id) || s.canSplitActivePane(layoutcore.Horizontal) {
+		t.Fatal("expected narrow pane when restored")
+	}
+	s.paneTabDoubleClick(id, source)
+	if len(s.deck.Panes(id, nil)) != 2 || !s.deck.PaneMaximized(id) || s.deck.ActivePane(id) != source {
+		t.Fatal("copy split a pane below the minimum width or changed focus")
 	}
 }

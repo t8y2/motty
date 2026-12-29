@@ -126,21 +126,7 @@ func (state *State) paneTabsDoubleClick(event gfx.PointerEvent) (gfx.EventResult
 	case hitWorkspacePaneTabs:
 		pane, ok := state.workspacePaneTabUnder(event)
 		if !ok {
-			// The workbench names the tabs itself until the page's Tabs has
-			// painted; its scope then owns them (workspacePaneTabsHits).
-			if state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) {
-				return gfx.EventResult{}, false
-			}
-			state.refreshWorkspaceViews()
-			position := item(event.Target)
-			if position < 0 || position >= len(state.workspacePaneTabIndices) {
-				return gfx.EventResult{}, false
-			}
-			first := state.panes[state.workspacePaneTabIndices[position]]
-			pane, ok = state.deck.Pane(workspaceID, layoutcore.PaneID(first.ID))
-			if !ok {
-				return gfx.EventResult{}, false
-			}
+			return gfx.EventResult{}, false
 		}
 		return state.paneTabDoubleClick(workspaceID, pane.ID), true
 	}

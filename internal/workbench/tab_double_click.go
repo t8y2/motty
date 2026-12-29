@@ -111,6 +111,11 @@ func (state *State) copySessionToPane(session *Session, terminal bool) *Session 
 	if !ok {
 		return nil
 	}
+	if !state.workspaceTabbed(workspace) {
+		if _, ok := state.paneSplitBounds(workspace, pane, layoutcore.Horizontal); !ok {
+			return nil
+		}
+	}
 	host, title, custom := session.host, session.Title, session.customTitle
 	if terminal && host.isWSL() && host.Address == "" {
 		if distro := session.wslDistro(); distro != "" {
@@ -138,7 +143,7 @@ func (state *State) copySessionToPane(session *Session, terminal bool) *Session 
 		state.pendingDirectory = session.localDirectory
 	}
 	if terminal {
-		state.pendingDuplicate = tabDuplicate{workspace: workspace}
+		state.pendingDuplicate = tabDuplicate{workspace: workspace, source: session.ID}
 	}
 	copied := state.newHostSession(host)
 	state.pendingDuplicate = tabDuplicate{}
@@ -183,6 +188,7 @@ func duplicateSSHRestriction(state *State, session *Session) string {
 
 type tabDuplicate struct {
 	workspace layoutcore.WorkspaceID // restore focus here on failure
+	source    uint32                 // source session for a copy in the same workspace
 	request   *mcpDuplicateRequest   // nil for a desktop gesture
 }
 

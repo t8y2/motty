@@ -183,13 +183,6 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 					}
 				}
 			}
-		} else if state.modal == modalNone && state.activeSection == sectionTerminal &&
-			state.deck.PaneMaximized(state.deck.ActiveWorkspace()) &&
-			(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
-			event.ClickCount == 2 && event.Target.Scope() == hitWorkspaceFocusTab {
-			if pane, ok := state.deck.Pane(state.deck.ActiveWorkspace(), layoutcore.PaneID(item(event.Target))); ok {
-				return state.paneTabDoubleClick(state.deck.ActiveWorkspace(), pane.ID), true
-			}
 		} else if pane, session, ok := state.paneBarAt(event); ok {
 			if event.ClickCount == 2 && (session.term == nil || !session.term.find.open) {
 				// A double click on the bar names the pane, as it does in a tab
