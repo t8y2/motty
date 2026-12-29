@@ -208,10 +208,10 @@ func main() {
 			}
 			// macOS hands links to the running program; elsewhere they are arguments.
 			application.OnOpenURL(func(url string) { windows.launch([]string{url}) })
-			// macOS hands registered document types to the running program. Windows
-			// and Linux start a second process whose path is carried here as an
-			// argument by single-instance handoff.
-			application.OnOpenFile(func(path string) { windows.launch([]string{path}) })
+			// macOS hands registered document types to the running program,
+			// preserving each system open batch. Windows and Linux start a
+			// second process whose paths are carried here by single-instance handoff.
+			application.OnOpenFiles(func(paths []string) { windows.launch(paths) })
 		}
 		// macOS delivers cold-start folder opens synchronously when OnOpenFile
 		// is registered above; promote them to firstLocal before deciding
@@ -458,9 +458,9 @@ var windowGroup = workbench.NewGroup()
 // placement says how a window is opened when it is not the usual new window: a
 // torn-off tab opens one where the pointer let go, empty but for the tab.
 type placement struct {
-	origin        *gfx.Point
-	adopt         func(*workbench.State)
-	blank         bool
+	origin                *gfx.Point
+	adopt                 func(*workbench.State)
+	blank                 bool
 	localTerminal         *workbench.LocalTerminalLaunch
 	ephemeralTerminalOnly bool
 	// size, when positive, is the content size the window opens at; the

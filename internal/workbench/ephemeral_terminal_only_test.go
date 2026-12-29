@@ -184,3 +184,58 @@ func TestOpenLaunchDirectoryUsesNewLocalWindow(t *testing.T) {
 		t.Fatal("forwarding directory launches must not switch existing regular window to terminal-only")
 	}
 }
+
+func TestWarmMultiDirectoryBatchOpensOneWindowWithTwoTabsAndSeparateOpensSplitWindows(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "batch-a")
+	dirB := filepath.Join(root, "batch-b")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	options := testOptions(t)
+	var windows []*State
+	nextID := 2
+	options.NewLocalTerminalWindow = func(req LocalTerminalLaunch) error {
+		winOpts := options
+		winOpts.Blank = true
+		winOpts.WindowID = nextID
+		nextID++
+		winOpts.EphemeralTerminalOnly = true
+		win := newTestState(t, winOpts)
+		closeShells(t, win)
+		win.openInitialLocalTerminal(req)
+		windows = append(windows, win)
+		return nil
+	}
+	existing := newTestState(t, options)
+	defer existing.Close()
+
+	// Same batch of two folders -> one ephemeral window with two tabs.
+	existing.openLaunch([]string{dirA, dirB})
+	if len(windows) != 1 {
+		t.Fatalf("same-batch two directories opened %d windows, want 1", len(windows))
+	}
+	if got := len(windows[0].sessions); got != 2 {
+		t.Fatalf("same-batch window opened %d tabs, want 2", got)
+	}
+	if !windows[0].terminalOnly || !windows[0].IsEphemeralTerminalOnly() {
+		t.Fatalf("batch window must be ephemeral terminal-only")
+	}
+
+	// Two independent single-folder actions -> two additional separate ephemeral windows.
+	existing.openLaunch([]string{dirA})
+	existing.openLaunch([]string{dirB})
+	if len(windows) != 3 {
+		t.Fatalf("total windows after two independent opens = %d, want 3", len(windows))
+	}
+	if got := len(windows[1].sessions); got != 1 {
+		t.Fatalf("first independent window opened %d tabs, want 1", got)
+	}
+	if got := len(windows[2].sessions); got != 1 {
+		t.Fatalf("second independent window opened %d tabs, want 1", got)
+	}
+}

@@ -156,6 +156,45 @@ func TestPendingOpenFileDirectoryLaunchesAsEphemeralFirstWindow(t *testing.T) {
 	})
 }
 
+type recordingQuitWindow struct {
+	fakeQuitWindow
+	launches [][]string
+}
+
+func (w *recordingQuitWindow) Launch(args []string) {
+	w.launches = append(w.launches, append([]string(nil), args...))
+}
+
+func TestWarmOpenFilesBatchStaysGroupedAndSeparateActionsStaySeparate(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "alpha")
+	dirB := filepath.Join(root, "beta")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	win := &recordingQuitWindow{}
+	set := windowSet{states: []quitWindow{win}}
+
+	// One Finder / `open -a` batch with two directories reaches the window as one launch.
+	set.launch([]string{dirA, dirB})
+	// Two independent open actions reach the window as two separate launches.
+	set.launch([]string{dirA})
+	set.launch([]string{dirB})
+
+	want := [][]string{
+		{dirA, dirB},
+		{dirA},
+		{dirB},
+	}
+	if !reflect.DeepEqual(win.launches, want) {
+		t.Fatalf("launches = %q, want %q", win.launches, want)
+	}
+}
+
 func TestHandoffKeepsLocalLaunchCommandAsOneArgument(t *testing.T) {
 	command := `echo "hello world" && printf '%s' "$HOME"`
 	args := handoffArguments([]string{"--reuse-window", "--dir", "项目 A", "--command", command}, false)

@@ -684,9 +684,9 @@ type State struct {
 	savedTerminalOnly     bool // persisted global TerminalOnly preference from config.db
 	temporaryTerminalOnly bool // window-local override active until promoted to full UI
 	ephemeralWindow       bool // external launch window: does not claim/overwrite main window records
-	appNavigation    appNavigationState
-	rdpFloatingHosts bool
-	rdpConfirmFiles  bool
+	appNavigation         appNavigationState
+	rdpFloatingHosts      bool
+	rdpConfirmFiles       bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool
