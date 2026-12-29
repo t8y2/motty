@@ -290,21 +290,43 @@ func (t *terminal) cleanNestedPromptNow() bool {
 }
 
 var (
+	// bareGTDirSeg matches a path segment without whitespace adjacent to '/'.
+	bareGTDirSeg = `[^\s/\]]+(?:[ \t]+[^\s/\]]+)*`
+	// bareGTBrainyDir matches a bash-it brainy directory path (~, ~/..., /, /...)
+	// without allowing whitespace directly before or after '/'.
+	bareGTBrainyDir = `(?:~(?:/` + bareGTDirSeg + `)*|/(?:` + bareGTDirSeg + `(?:/` + bareGTDirSeg + `)*)?)`
+	bareGTClock     = `\[(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]`
+	// bareGTSCM matches bash-it's SCM indicator: bare "○" when SCM_NONE, or a
+	// VCS glyph ("±", "☿", "⑆", "⌛") followed by up to 8 branch/status tokens.
+	bareGTSCM      = `(?:○|[±☿⑆⌛](?:[ \t]+[^\s\[\]]+){0,8})`
+	bareGTRightSeg = `(?:\[(?:AC|\d+%|\d+[+-]?|t:\d+|(?:py-|rb-)?[A-Za-z0-9._-]+|\([A-Za-z0-9._-]+\))\]|\d+%)`
+	// bareGTBrainyTail requires at least an SCM segment or a clock segment so
+	// bare "[user@host] [/path]" output without theme markers stays pending.
+	bareGTBrainyTail = `(?P<brainy_mid>` +
+		`[ \t]+` + bareGTSCM + `(?:[ \t]+` + bareGTRightSeg + `)*(?:[ \t]+` + bareGTClock + `)?` +
+		`|(?:[ \t]+` + bareGTRightSeg + `)*[ \t]+` + bareGTClock +
+		`)`
+	// bareGTP10kDir disallows spaces so unbracketed prose before "---" cannot match.
+	bareGTP10kDir = `(?:~(?:/[^\s]+)*|/(?:[^\s/][^\s]*)?)`
+	bareGTP10kSeg = `(?:with[ \t]+[^\s@|]+@[^\s|]+|took[ \t]+(?:\d+(?:ms|[dhms]))+|on[ \t]+[^\s|/][^\s|]*|via[ \t]+[A-Za-z0-9._-]+(?:[ \t]+v?\d+(?:\.\d+)*)?|in[ \t]+(?:\d+(?:ms|[dhms]))+)`
+	bareGTP10kMid = `(?P<p10k_mid>(?:` + bareGTP10kSeg + `[ \t]+(?:\|[ \t]+)?)*)`
+	bareGTP10kEnd = `(?:at[ \t]+(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?|with[ \t]+[^\s@|]+@[^\s|]+)`
+
 	// bareGTShellHeaderStrict matches only complete header rows of supported
 	// two-line ASCII POSIX prompts:
-	//   - bash-it's brainy theme: "[user@host] [/path]" or "user@host [/path]",
-	//     optionally followed by an SCM/right-segment block ending in a clock
-	//     ("[HH:MM:SS]") or a bare brainy SCM symbol;
-	//   - bracketed path headers: "[/path]", "[~]", or "[host /path]";
-	//   - Powerlevel10k lean two-line headers: "~/dir ---- ... at HH:MM:SS".
-	// Loose prefixes such as "/tmp", "~", "user@host", or "[root@host] text"
-	// are rejected so program output followed by a bare ">" prompt (e.g.
-	// `pwd; read -p '> ' answer`) stays pending (#4478).
+	//   - bash-it's brainy theme: "[user@host] [/path]" or "user@host [/path]"
+	//     followed by an SCM and/or clock segment (plus optional structured
+	//     python/ruby/todo/battery segments);
+	//   - Powerlevel10k lean two-line headers: "~/dir ---- <segments> at HH:MM:SS"
+	//     (or "with user@host").
+	// Standalone bracketed rows (e.g. "[Y / N]", "[1 / 3]", "[GET /health]",
+	// "[/opt/cursor]") and loose prefixes ("/tmp", "~", "user@host") stay
+	// pending because interactive prompts and progress output share those shapes
+	// (#4478).
 	bareGTShellHeaderStrict = regexp.MustCompile(
 		`^(?:` +
-			`(?:\[[^\s@\[\]]+@[^\s@\[\]]+\]|[^\s@\[\]]+@[^\s@\[\]]+)[ \t]+\[(?:~(?:/[^\]]*)?|/[^\]]*)\](?:(?P<brainy_mid>(?:[ \t]+[○±☿⑆⌛](?:[ \t]+[^\s\[\]]+){0,3})?(?:[ \t]+(?:\[[^\]]+\]|\d+%|[A-Z]{2}|\d+[+-]))*)[ \t]+\[[0-2]\d:[0-5]\d(?::[0-5]\d)?\]|[ \t]+[○±☿⑆⌛])?` +
-			`|\[(?:[^\s\[\]]+[ \t]+)?(?:~(?:/[^\]]*)?|/[^\]]*)\]` +
-			`|(?:~(?:/[^\s]*)?|/[^\s]*)[ \t]+-{3,}[ \t]+(?P<p10k_mid>.*)(?:[ \t]+at[ \t]+[0-2]\d:[0-5]\d(?::[0-5]\d)?|[ \t]+with[ \t]+[^\s@]+@[^\s]+)` +
+			`(?:\[[^\s@\[\]]+@[^\s@\[\]]+\]|[^\s@\[\]]+@[^\s@\[\]]+)[ \t]+\[` + bareGTBrainyDir + `\]` + bareGTBrainyTail +
+			`|` + bareGTP10kDir + `[ \t]+-{3,}[ \t]+` + bareGTP10kMid + bareGTP10kEnd +
 			`)$`,
 	)
 	bareGTBrainyMidIdx = bareGTShellHeaderStrict.SubexpIndex("brainy_mid")
@@ -325,7 +347,7 @@ func isBareGTExitCodePrompt(trimmed string) bool {
 	}
 	prefix := trimmed[:len(trimmed)-1]
 	codeStr := strings.TrimRight(prefix, " \t")
-	if len(codeStr) == len(prefix) || codeStr == "" || len(codeStr) > 3 {
+	if len(codeStr) == len(prefix) || codeStr == "" || len(codeStr) > 3 || codeStr[0] == '0' {
 		return false
 	}
 	for i := 0; i < len(codeStr); i++ {

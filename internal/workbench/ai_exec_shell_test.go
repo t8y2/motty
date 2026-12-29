@@ -372,14 +372,24 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			screen: "[root@Beelink] [/opt/cursor] ○                                              100% [13:32:23]\r\n> ",
 		},
 		{
-			name:   "bracketed path header",
+			name:   "brainy prompt with bracketed battery and ruby",
 			cols:   100,
-			screen: "[/opt/cursor]\r\n> ",
+			screen: "[root@Beelink] [/opt/cursor] ○                                 [rb-3.2.0] [85+] [13:32:23]\r\n> ",
 		},
 		{
-			name:   "bracketed host and path header",
+			name:   "brainy prompt with git status and venv",
 			cols:   100,
-			screen: "[Beelink /opt/cursor]\r\n> ",
+			screen: "[root@Beelink] [/opt/cursor] ± feat/foo ↑1 ↓2 ?:1 U:1 S:1 ✗ [(venv)] [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy prompt with clock hidden",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ○\r\n> ",
+		},
+		{
+			name:   "brainy prompt with scm hidden",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] [13:32:23]\r\n> ",
 		},
 		{
 			name:   "brainy header with secret-like cwd",
@@ -387,14 +397,19 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			screen: "[user@host] [/home/dev/tokenizer] ○                                                 [13:32:23]\r\n> ",
 		},
 		{
-			name:   "bracketed path header with secret-like cwd",
+			name:   "brainy header with spaced directory",
 			cols:   100,
-			screen: "[/home/dev/tokenizer]\r\n> ",
+			screen: "[user@host] [/opt/my app/src] ○                                                     [13:32:23]\r\n> ",
 		},
 		{
 			name:   "p10k lean wrapped header",
 			cols:   40,
 			screen: "~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> ",
+		},
+		{
+			name:   "p10k lean with branch and duration",
+			cols:   100,
+			screen: "~/app ---------------------------------- on main | took 3s | via v20.11.0 | at 18:54:03\r\n> ",
 		},
 	}
 	for _, tc := range accepted {
@@ -457,14 +472,36 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		kind   shellkind.Kind
 		screen string
 	}{
+		{"bracketed yes no question", shellkind.POSIX, "[Y / N]\r\n> "},
+		{"bracketed progress fraction", shellkind.POSIX, "[1 / 3]\r\n> "},
+		{"bracketed http route", shellkind.POSIX, "[GET /health]\r\n> "},
+		{"bracketed action path", shellkind.POSIX, "[Delete /tmp/foo]\r\n> "},
+		{"standalone bracketed path", shellkind.POSIX, "[/opt/cursor]\r\n> "},
+		{"standalone bracketed health path", shellkind.POSIX, "[/health]\r\n> "},
+		{"standalone bracketed tilde path", shellkind.POSIX, "[~/config]\r\n> "},
+		{"standalone bracketed host and path", shellkind.POSIX, "[Beelink /opt/cursor]\r\n> "},
 		{"bare path output before read prompt", shellkind.POSIX, "/tmp\r\n> "},
 		{"bare tilde output before read prompt", shellkind.POSIX, "~\r\n> "},
 		{"bare user host without prompt structure", shellkind.POSIX, "root@host\r\n> "},
 		{"single-line user host path without prompt terminator", shellkind.POSIX, "root@host:/tmp\r\n> "},
+		{"brainy user host path without scm or clock", shellkind.POSIX, "[root@host] [/opt/cursor]\r\n> "},
+		{"local brainy user host path without scm or clock", shellkind.POSIX, "root@host [/login]\r\n> "},
+		{"brainy header with spaced slash in dir", shellkind.POSIX, "[root@host] [/ Y / N] ○ [13:32:23]\r\n> "},
+		{"brainy header with choice bracket before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [Y / N] [13:32:23]\r\n> "},
+		{"brainy header with slash bracket before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [GET /health] [13:32:23]\r\n> "},
+		{"brainy header with prose after none scm symbol", shellkind.POSIX, "[root@host] [/opt/cursor] ○ Enter choice [13:32:23]\r\n> "},
+		{"brainy header with invalid clock hour", shellkind.POSIX, "[root@host] [/opt/cursor] ○ [24:00:00]\r\n> "},
+		{"brainy header with trailing text after clock", shellkind.POSIX, "[root@host] [/opt/cursor] ○ [13:32:23] extra\r\n> "},
+		{"brainy header with token segment before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [token] [13:32:23]\r\n> "},
 		{"bracketed user host with password prompt", shellkind.POSIX, "[root@host] Enter your password\r\n> "},
 		{"brainy header with password prompt before clock", shellkind.POSIX, "[root@host] [/home/dev] Enter your password [13:32:23]\r\n> "},
 		{"brainy header with bracketed password before clock", shellkind.POSIX, "[root@host] [/home/dev] [Enter your password] [13:32:23]\r\n> "},
 		{"p10k header with password prompt before clock", shellkind.POSIX, "~/app --- Enter your password at 18:54:03\r\n> "},
+		{"p10k header with password prompt before with", shellkind.POSIX, "~/app --- Enter your password with root@host\r\n> "},
+		{"p10k header with prose before clock", shellkind.POSIX, "~/app --- Confirm action at 18:54:03\r\n> "},
+		{"p10k header with choice bracket before clock", shellkind.POSIX, "~/app --- [Y / N] at 18:54:03\r\n> "},
+		{"p10k header with spaces in dir", shellkind.POSIX, "/tmp Enter choice --- at 18:54:03\r\n> "},
+		{"p10k header with invalid clock hour", shellkind.POSIX, "~/app --- at 24:00:00\r\n> "},
 		{"bracketed user host with arbitrary text", shellkind.POSIX, "[root@host] waiting for input\r\n> "},
 		{"single-line bash PS2 no space after dollar", shellkind.POSIX, "user@host:~$cat <<EOF\r\n> "},
 		{"single-line bash PS2 hash", shellkind.POSIX, "root@host:~# echo \"hello\r\n> "},
@@ -478,12 +515,13 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		{"slash date bracket header", shellkind.POSIX, "[12/29/2026]\r\n> "},
 		{"question header", shellkind.POSIX, "[root@host] Continue? [Y/n]:\r\n> "},
 		{"trailing backslash header", shellkind.POSIX, "root@host:/tmp \\\r\n> "},
-		{"zero exit code prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n0 > "},
-		{"exit code without space", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n130> "},
-		{"double gt prompt", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n>> "},
-		{"out of range exit code", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n999 > "},
-		{"non-numeric prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\nfoo > "},
-		{"explicit powershell kind", shellkind.PowerShell, "[root@Beelink] [/opt/cursor]\r\n> "},
+		{"zero exit code prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n0 > "},
+		{"leading zero exit code prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n01 > "},
+		{"exit code without space", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n130> "},
+		{"double gt prompt", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n>> "},
+		{"out of range exit code", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n999 > "},
+		{"non-numeric prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\nfoo > "},
+		{"explicit powershell kind", shellkind.PowerShell, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n> "},
 	}
 	for _, tc := range rejected {
 		t.Run("reject/"+tc.name, func(t *testing.T) {
@@ -495,7 +533,7 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			term.integrated = true
 			term.folderIntegrationSeen = true
 			term.commandReporting = true
-			term.execUnsettled = true
+			term.execUnsettled = false
 			shell.say(folderSyncMarker(&state.sessions[0], "C") + tc.screen)
 			state.Wake()
 			now += aiPromptQuiet + 100*time.Millisecond
