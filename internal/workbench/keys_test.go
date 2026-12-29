@@ -117,3 +117,39 @@ func TestGenerateKeyOptionSavesPassphraseForVaultSSHAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateKeyOptionKeepsPassphraseAcrossLegacyVaultConversion(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.options.SetClipboardText = func(string) error { return nil }
+	if err := state.secrets.vault.LegacyForTests("legacy master password"); err != nil {
+		t.Fatal(err)
+	}
+
+	const passphrase = "converted-generated-passphrase"
+	if message := state.generateKey("converted key", passphrase, true); message != "" {
+		t.Fatalf("generateKey() = %q", message)
+	}
+	if state.modal != modalVaultUnlock {
+		t.Fatalf("modal = %v, want legacy vault unlock", state.modal)
+	}
+	state.secrets.unlock.Insert("legacy master password")
+	state.submitVaultUnlock()
+	if state.modal != modalNone {
+		t.Fatalf("modal after vault conversion = %v, want closed", state.modal)
+	}
+	identity, ok := state.identityByID(state.selectedIdentityID)
+	if !ok || !identity.Stored || identity.Name != "converted key" {
+		t.Fatalf("generated identity = %+v, found %v", identity, ok)
+	}
+	saved, found, err := state.secrets.vault.Get(passphraseSecretName(identity.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || saved != passphrase {
+		t.Fatalf("converted-vault passphrase = %q, found %v", saved, found)
+	}
+	identities, err := state.vaultSSHAgentListOnWindow()
+	if err != nil || len(identities) != 1 || identities[0].Comment != "converted key" {
+		t.Fatalf("vault SSH agent identities = %+v, %v", identities, err)
+	}
+}

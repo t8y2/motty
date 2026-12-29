@@ -106,7 +106,10 @@ func (state *State) vaultSSHAgentChoices() {
 	if !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
-	for _, choice := range state.localShellMenu.shells {
+	for _, choice := range state.localShellMenu.choices {
+		if _, isWSL := localshell.WSLDistro(choice.Path); isWSL {
+			continue // Motty's Windows named pipe is not a Unix socket inside WSL.
+		}
 		if !vaultSSHAgentShellSupported(runtime.GOOS, choice) {
 			continue
 		}
@@ -280,7 +283,10 @@ func vaultSSHAgentExecFor(goos string, ctx context.Context, shell localshell.Cho
 		script := "$env:SSH_AUTH_SOCK = '" + strings.ReplaceAll(address, "'", "''") + "'; ssh-add -l"
 		return exec.CommandContext(ctx, shell.Path, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
 	case goos == "windows" && base == "cmd.exe":
-		script := "set \"SSH_AUTH_SOCK=" + strings.ReplaceAll(address, "\"", "\"\"") + "\" && ssh-add -l"
+		// The pipe name Motty generates has no spaces or quotes. Keep this
+		// unquoted so Go's Windows argv quoting does not pass backslash-quotes
+		// through cmd.exe /c, where they do not quote the set variable name.
+		script := "set SSH_AUTH_SOCK=" + strings.ReplaceAll(address, "\"", "") + " && ssh-add -l"
 		return exec.CommandContext(ctx, shell.Path, "/d", "/s", "/c", script)
 	case strings.Contains(base, "fish"):
 		script := "set -lx SSH_AUTH_SOCK '" + fishShellQuote(address) + "'; ssh-add -l"

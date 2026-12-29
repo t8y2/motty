@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"runtime"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestVaultSSHAgentCommandsFollowTheirShellSyntax(t *testing.T) {
 		{"fish", "linux", localshell.Choice{Name: "fish", Path: "/usr/bin/fish"}, "set -lx SSH_AUTH_SOCK '/tmp/motty-agent-1/agent.sock'; ssh-add -l"},
 		{"Nushell", "linux", localshell.Choice{Name: "nu", Path: "/usr/bin/nu"}, `$env.SSH_AUTH_SOCK = "/tmp/motty-agent-1/agent.sock"; ssh-add -l`},
 		{"PowerShell", "windows", localshell.Choice{Name: "PowerShell 7", Path: `C:\Program Files\PowerShell\7\pwsh.exe`}, "$env:SSH_AUTH_SOCK = '/tmp/motty-agent-1/agent.sock'; ssh-add -l"},
-		{"CMD", "windows", localshell.Choice{Name: "CMD", Path: `C:\Windows\System32\cmd.exe`}, `set "SSH_AUTH_SOCK=/tmp/motty-agent-1/agent.sock" && ssh-add -l`},
+		{"CMD template", "windows", localshell.Choice{Name: "CMD", Path: `C:\Windows\System32\cmd.exe`}, `set "SSH_AUTH_SOCK=/tmp/motty-agent-1/agent.sock" && ssh-add -l`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -30,6 +31,17 @@ func TestVaultSSHAgentCommandsFollowTheirShellSyntax(t *testing.T) {
 				t.Fatalf("command = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestVaultSSHAgentCMDTestCommandDoesNotQuoteSetName(t *testing.T) {
+	choice := localshell.Choice{Name: "CMD", Path: `C:\Windows\System32\cmd.exe`}
+	command := vaultSSHAgentExecFor("windows", context.Background(), choice, `\\.\pipe\motty-agent-a1b2`)
+	if len(command.Args) != 5 || command.Args[1] != "/d" || command.Args[2] != "/s" || command.Args[3] != "/c" {
+		t.Fatalf("CMD test argv = %#v", command.Args)
+	}
+	if got, want := command.Args[4], `set SSH_AUTH_SOCK=\\.\pipe\motty-agent-a1b2 && ssh-add -l`; got != want {
+		t.Fatalf("CMD test script = %q, want %q", got, want)
 	}
 }
 
@@ -116,6 +128,26 @@ func TestSelectedVaultSSHAgentShellTracksComboboxValue(t *testing.T) {
 	}
 }
 
+func TestVaultSSHAgentChoicesIncludeConfiguredCustomShell(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if !state.startVaultSSHAgent() {
+		t.Fatal("vault SSH agent failed to start")
+	}
+	state.localShellMenu.loaded = true
+	if runtime.GOOS == "windows" {
+		state.localShellMenu.shells = []localshell.Choice{{Name: "PowerShell", Path: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, Default: true}}
+		state.localCustomShells = []localCustomShell{{Name: "My CMD", Path: `C:\custom\cmd.exe`}}
+	} else {
+		state.localShellMenu.shells = []localshell.Choice{{Name: "bash", Path: "/bin/bash", Default: true}}
+		state.localCustomShells = []localCustomShell{{Name: "My Zsh", Path: "/opt/custom/zsh"}}
+	}
+	state.rebuildLocalShellMenu()
+	state.vaultSSHAgentChoices()
+	if len(state.vaultSSHAgentShells) != 2 || state.vaultSSHAgentShells[1].choice.Name != state.localCustomShells[0].Name || state.vaultSSHAgentShellPath != state.localShellMenu.shells[0].Path {
+		t.Fatalf("agent shell choices = %+v, selected %q", state.vaultSSHAgentShells, state.vaultSSHAgentShellPath)
+	}
+}
+
 func TestTrimAgentOutputBoundsTerminalBlock(t *testing.T) {
 	got := trimAgentOutput(strings.Repeat("x", (8<<10)+16))
 	if len(got) > (8<<10)+len("\n…") {
@@ -133,6 +165,7 @@ func TestVaultSSHAgentSettingsPaintOneShellSelectorAndVaultActionsFirst(t *testi
 		{Name: "bash", Path: "/bin/bash", Default: true},
 		{Name: "zsh", Path: "/bin/zsh"},
 	}
+	state.rebuildLocalShellMenu()
 	if !state.startVaultSSHAgent() {
 		t.Fatal("vault SSH agent failed to start")
 	}

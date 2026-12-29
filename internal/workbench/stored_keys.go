@@ -189,7 +189,7 @@ func (state *State) addStoredKeyWithPassphrase(name string, data []byte, passphr
 	}
 	if vaultFile.NeedsConversion() {
 		state.openVaultUnlock(nil, func() {
-			if message := state.addStoredKey(name, data, onAdded); message != "" {
+			if message := state.addStoredKeyWithPassphrase(name, data, passphrase, onAdded); message != "" {
 				state.status = message
 			}
 		})
