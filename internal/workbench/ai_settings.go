@@ -1417,6 +1417,7 @@ func (state *State) aiResetHeaderRows(headers []store.ProviderHeader) {
 		value.Insert(h.Value)
 		cfg.headerName = append(cfg.headerName, name)
 		cfg.headerValue = append(cfg.headerValue, value)
+		state.aiBindHeaderRow(len(cfg.headerName) - 1)
 	}
 	state.aiAppendEmptyHeaderRow()
 }
