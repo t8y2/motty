@@ -137,6 +137,7 @@ type connectionRoute struct {
 type jumpPolicy struct {
 	id              uint32
 	auth            hostAuth
+	endpoint        sshconn.Endpoint
 	identity        string
 	credential      string
 	identitiesOnly  bool
@@ -147,7 +148,7 @@ type jumpPolicy struct {
 }
 
 func (policy jumpPolicy) equal(other jumpPolicy) bool {
-	return policy.id == other.id && policy.auth == other.auth && policy.identity == other.identity &&
+	return policy.id == other.id && policy.auth == other.auth && policy.endpoint == other.endpoint && policy.identity == other.identity &&
 		policy.credential == other.credential && policy.identitiesOnly == other.identitiesOnly &&
 		policy.interactiveOnly == other.interactiveOnly && policy.options.Equal(other.options) &&
 		policy.algoMode == other.algoMode && policy.algoList == other.algoList
@@ -336,7 +337,10 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 		return authentication
 	}
 	switch host.Auth {
-	case authPassword:
+	case authPassword, authBitwarden:
+		// Bitwarden authenticates with the same SSH methods as a password
+		// host; only where the password comes from differs, and that is
+		// resolved when the server asks for it (see autofill).
 		return sshconn.Authentication{
 			Methods:       sshconn.AuthKeyboardInteractive | sshconn.AuthPassword,
 			IdentityFiles: []string{},
@@ -625,6 +629,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
+		InteractiveSFTP:         host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP,
 		ProbesRefused:           host.ProbesRefused,
 		DeviceConsole:           host.DeviceConsole,
 		Notify:                  env.Notify,
@@ -672,12 +677,12 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		for source := len(chain) - 1; source >= 0; source-- {
 			jump := chain[source]
 			algoMode, algoList := jump.savedAlgo()
+			endpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: catalog.login(jump)}
 			route.jumpPolicies = append(route.jumpPolicies, jumpPolicy{
-				id: jump.ID, auth: jump.Auth, identity: jump.Identity, credential: jump.Credential,
+				id: jump.ID, auth: jump.Auth, endpoint: endpoint, identity: jump.Identity, credential: jump.Credential,
 				identitiesOnly: jump.IdentitiesOnly, interactiveOnly: jump.InteractiveOnly,
 				options: jump.SSHOptions.Clone(), algoMode: algoMode, algoList: algoList,
 			})
-			endpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: catalog.login(jump)}
 			config.ProxyJumps[len(chain)-1-source] = endpoint
 			config.Authentication[endpoint] = catalog.authenticationFor(jump)
 			config.EndpointKeepAlive[endpoint] = catalog.keepAliveFor(jump)
@@ -935,12 +940,32 @@ func agentHostSet(ids []string) map[string]bool {
 	return set
 }
 
-// agentHostList is the hosts an agent may use, in catalog order: the SSH hosts
-// whose catalog id is in agentHosts.
+// Web MCP has a separate SSH-only grant store.
+func (host Host) supportsAgent() bool {
+	return host.isSSH() || host.Protocol == protocolFTP && !browserPlatform()
+}
+
+// Keep the two grants distinct on disk. A synced protocol change must never
+// turn file access into permission to run commands, or vice versa.
+func (saved *savedState) agentPermissions() map[string]bool {
+	ssh, ftp := agentHostSet(saved.AgentHosts), agentHostSet(saved.AgentFTPHosts)
+	if len(ssh)+len(ftp) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(ssh)+len(ftp))
+	for _, h := range saved.Hosts {
+		if hostIsSSH(h) && ssh[h.ID] || h.Protocol == "ftp" && ftp[h.ID] && !browserPlatform() {
+			allowed[h.ID] = true
+		}
+	}
+	return allowed
+}
+
+// agentHostList returns authorized hosts in catalog order.
 func (catalog *hostCatalog) agentHostList() []Host {
-	var allowed []Host
+	allowed := make([]Host, 0, len(catalog.agentHosts))
 	for _, host := range catalog.hosts {
-		if host.isSSH() && catalog.agentHosts[host.CatalogID] {
+		if host.supportsAgent() && catalog.agentHosts[host.CatalogID] {
 			allowed = append(allowed, host)
 		}
 	}
@@ -1015,7 +1040,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		proxy:         decodeOutboundProxy(saved.OutboundProxy),
 		proxyProfiles: decodeProxyProfiles(saved.ProxyProfiles),
 		systemUser:    systemUser,
-		agentHosts:    agentHostSet(saved.AgentHosts),
+		agentHosts:    saved.agentPermissions(),
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
 	}
 	catalog.connectionTimeout, catalog.connectionKeepAlive = connectionTimes(saved)
@@ -1041,7 +1066,7 @@ func (catalog *hostCatalog) effectiveAgentHostMode() agentHostMode {
 		return agentHostModeAll
 	case agentHostModeNone:
 		for _, host := range catalog.hosts {
-			if host.isSSH() && catalog.agentHosts[host.CatalogID] {
+			if host.supportsAgent() && catalog.agentHosts[host.CatalogID] {
 				return agentHostModeFollow
 			}
 		}
@@ -1070,10 +1095,9 @@ func (catalog *hostCatalog) setAgentHostMode(mode agentHostMode) {
 	catalog.agentHostMode = mode
 }
 
-// setAgentAccess opens a host to agents or closes it. Only an SSH host can be
-// opened.
+// FTP always requires individual consent, even under the bulk SSH default.
 func (catalog *hostCatalog) setAgentAccess(host Host, open bool) {
-	if !host.isSSH() || !open {
+	if !host.supportsAgent() || !open {
 		delete(catalog.agentHosts, host.CatalogID)
 		return
 	}

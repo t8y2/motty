@@ -1294,7 +1294,11 @@ func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
 			if b.Y+b.Height > list.Y+list.Height+0.5 {
 				t.Fatalf("query %q: %v reaches under the list's end %v", query, b, list.Y+list.Height)
 			}
-			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < settingsNavEntryHeight-0.5 {
+			whole := settingsNavEntryHeight
+			if hit.ID.Scope() == hitSettingsResultList {
+				whole = settingsNavResultHeight()
+			}
+			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < whole-0.5 {
 				crossing = true // a row the list's end cut short
 			}
 		}

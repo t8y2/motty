@@ -66,7 +66,7 @@ var (
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
 		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
 		"terminal_padding", "terminal_gutter", "terminal_gutter_millis", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
-		"terminal_sixel_compat_mode",
+		"terminal_keep_margins", "terminal_sixel_compat_mode",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",
@@ -100,7 +100,7 @@ var (
 		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
 		"terminal_receive_quiet", "sz_overwrite", "sftp_drop_rz_off", "sftp_download_by_host_date",
-		"default_editor", "custom_editor_path",
+		"default_editor", "default_editor_opens_files", "custom_editor_path",
 	}}
 )
 

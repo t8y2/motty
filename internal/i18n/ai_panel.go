@@ -25,6 +25,8 @@ type AIPanelMessages struct {
 	NewConversation       string
 	HistoryTitle          string
 	HistoryEmpty          string
+	HistorySearch         string
+	FindConversation      string
 	HistoryOpen           string
 	HistoryDelete         string
 	HistoryRename         string
@@ -75,8 +77,12 @@ type AIPanelMessages struct {
 	ModelReasoningTag string
 	ModelStandardTag  string
 	ModelPickerBack   string
-	ResizePanel       string // the name of the edge that changes the panel's width
-	ResizeComposer    string // and of the one that changes the message box's height
+	// A provider's header in the model list folds and opens its models; the
+	// hints take the provider's name.
+	ModelPickerCollapseFmt string
+	ModelPickerExpandFmt   string
+	ResizePanel            string // the name of the edge that changes the panel's width
+	ResizeComposer         string // and of the one that changes the message box's height
 
 	InputLabel          string
 	InputPlaceholder    string

@@ -322,6 +322,7 @@ type savedTransport struct {
 	// probes is saved this way; a server that merely refused exec requests is
 	// recorded in ProbesRefused instead.
 	InteractiveOnly bool `json:"interactive_only,omitempty"`
+	InteractiveSFTP bool `json:"interactive_sftp,omitempty"`
 	// DeviceConsole is set for an SSH host whose session is a network device's
 	// command line rather than a shell.
 	DeviceConsole bool `json:"device_console,omitempty"`
@@ -340,6 +341,8 @@ type savedTransport struct {
 	PromptUsername     bool   `json:"prompt_username,omitempty"`
 	SkipGlobalLogin    bool   `json:"skip_global_login,omitempty"`
 	LoginCommandPolicy string `json:"login_command_policy,omitempty"`
+	// LoginSnippet is the record ID of the snippet loaded at login.
+	LoginSnippet string `json:"login_snippet,omitempty"`
 	// LoginPrompt is the prompt pattern the login command waits for.
 	LoginPrompt string `json:"login_prompt,omitempty"`
 	// IdleKeepAliveSeconds is how often an idle terminal is sent input; zero is
@@ -385,6 +388,7 @@ type savedTransport struct {
 	Microphone        bool   `json:"microphone,omitempty"`
 	AllMonitors       bool   `json:"all_monitors,omitempty"`
 	SharedFolder      string `json:"shared_folder,omitempty"`
+	SharedDrives      string `json:"shared_drives,omitempty"`
 	AlternateShell    string `json:"alternate_shell,omitempty"`
 	StandardSecurity  bool   `json:"standard_security,omitempty"`
 	StandardFallback  bool   `json:"standard_fallback,omitempty"`
@@ -478,6 +482,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.SharedFolder = host.SharedFolder
+		transport.SharedDrives = host.SharedDrives.letters()
 		transport.AlternateShell = host.AlternateShell
 		transport.StandardSecurity = host.StandardSecurity
 		transport.StandardFallback = host.StandardFallback
@@ -534,11 +539,13 @@ func (host Host) transport() savedTransport {
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.Sixel = host.SixelMode.saved()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
+	transport.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP
 	transport.PromptUsername = host.PromptUsername
 	transport.SkipGlobalLogin = host.SkipGlobalLogin
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
 	transport.LoginCommandPolicy = host.savedLoginCommandPolicy()
+	transport.LoginSnippet = host.LoginSnippet
 	transport.LoginPrompt = host.LoginPrompt
 	transport.RemoteLogPaths = host.RemoteLogPaths
 	return transport
@@ -551,6 +558,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Proxy = restoredHostProxy(transport.Proxy)
 	host.Credential = strings.TrimSpace(transport.Credential)
 	host.AppendTOTP = false
+	host.InteractiveSFTP = false
 	host.ProxyProfile = strings.TrimSpace(transport.ProxyProfile)
 	host.ProxyBypass = strings.TrimSpace(transport.ProxyBypass)
 	if host.ProxyProfile != "" {
@@ -602,11 +610,13 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.PromptUsername = transport.PromptUsername
 		host.SkipGlobalLogin = transport.SkipGlobalLogin
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
+		host.LoginSnippet = transport.LoginSnippet
 		host.LoginPrompt = restoredLoginPrompt(transport.LoginPrompt)
 		host.RemoteLogPaths = restoreRemoteLogPaths(transport.RemoteLogPaths)
 		switch transport.Terminal {
 		case "", "ssh":
 			host.Terminal = terminalSSH
+			host.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && transport.InteractiveSFTP
 			host.ShareTabs = transport.ShareTabs
 			host.SetEnv = transport.SetEnv
 		case "mosh":
@@ -673,6 +683,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.SharedFolder = transport.SharedFolder
+		host.SharedDrives = parseDriveLetters(transport.SharedDrives)
 		host.AlternateShell = transport.AlternateShell
 		host.StandardSecurity = transport.StandardSecurity
 		host.StandardFallback = transport.StandardFallback

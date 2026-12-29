@@ -791,6 +791,9 @@ func (state *State) refreshLanguageViews() {
 	state.describeTerminalFinds()
 	state.syncAllWorkspaceAutoTitles()
 	state.rebuildTabOptions()
+	if state.modal == modalForm && state.form.refreshLabels != nil {
+		state.form.refreshLabels(&state.form)
+	}
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}

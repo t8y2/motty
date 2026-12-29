@@ -95,14 +95,14 @@ func askedUserPasswordPart(target Host, role sshconn.EndpointRole, part string) 
 }
 
 // hostPasswordClaimPart records that the host form's password has already
-// been assigned to an asked login. Unlike that login's password, this receipt
-// survives a refusal or deletion. It follows the host through export and merge.
+// been assigned to an asked login. The receipt survives deletion of that
+// login's password and follows the host through export and merge.
 const hostPasswordClaimPart = "password-claim"
 
 // claimHostPassword copies the host form's password to its first asked login,
 // keeping the host's own password available to the form and other callers.
-// Copying and consuming the claim are atomic; deleting a refused per-login
-// password must never make the original password eligible for another account.
+// Copying and consuming the claim are atomic. Deleting a per-login password
+// must never make the original password eligible for another account.
 func (state *State) claimHostPassword(host Host) {
 	vaultFile := state.secrets.vault
 	if host.ID == 0 || !host.askedUser || vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() ||
@@ -262,7 +262,15 @@ func (state *State) submitSSHUsername() {
 		session.host = host
 		state.dialDashboardSource(source)
 		state.pumpDashboard()
-	} else if tab := state.ownedSFTPTab(session.ID); tab != nil {
+	} else {
+		state.startSSHLogin(session, host)
+	}
+	state.showNextPrompt()
+}
+
+// startSSHLogin starts a terminal or standalone file tab with a resolved account.
+func (state *State) startSSHLogin(session *Session, host Host) {
+	if tab := state.ownedSFTPTab(session.ID); tab != nil {
 		session.host, session.Address = host, state.sessionAddress(host)
 		tab.view.transferAddress = session.Address
 		tab.view.transferHost = transferHostFor(session)
@@ -271,7 +279,6 @@ func (state *State) submitSSHUsername() {
 		state.startResolvedConnection(session, host)
 		state.status = state.messages.StatusOpened + session.Title
 	}
-	state.showNextPrompt()
 }
 
 func (state *State) sshUsernameKey(event gfx.KeyEvent) (gfx.EventResult, bool) {

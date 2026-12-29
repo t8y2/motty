@@ -6504,6 +6504,18 @@ func (c *Client) SetClipboardFiles(paths []string) (ClipboardFileOffer, error) {
 	return handler.SetLocalFiles(paths)
 }
 
+// SetClipboardFilesWithImage makes the files and folders at paths what this
+// side's clipboard holds and, when pngData is non-empty, also announces CF_DIB
+// in the same format list so remote applications can paste either the files or
+// the picture.
+func (c *Client) SetClipboardFilesWithImage(paths []string, pngData []byte) (ClipboardFileOffer, error) {
+	handler := c.clipHandler
+	if handler == nil {
+		return ClipboardFileOffer{}, ErrNotConnected
+	}
+	return handler.SetLocalFilesWithImage(paths, pngData)
+}
+
 // ClipboardFileSource is one file or folder to offer when its contents are
 // not a path on this computer (see SetClipboardFileSources).
 type ClipboardFileSource = cliprdr.LocalFile

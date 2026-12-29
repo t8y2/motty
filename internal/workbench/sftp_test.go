@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -756,6 +757,32 @@ func TestSFTPUploadConflictOffersBulkChoicesOnlyForABatch(t *testing.T) {
 		}
 	})
 
+	for _, name := range []string{"docs", "notes.txt"} {
+		t.Run("folder onto "+name, func(t *testing.T) {
+			state, session, _, _ := openTestSFTP(t)
+			local := filepath.Join(t.TempDir(), name)
+			if err := os.Mkdir(local, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			state.options.OpenDirectories = func(app.OpenDirectoryOptions) ([]string, error) { return []string{local}, nil }
+			state.Click(hitSFTPUploadDirectory)
+			waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+			canvas, texts := paintedTexts(state)
+			joined := strings.Join(texts, " ")
+			m := state.messages.Transfers
+			if name == "docs" {
+				if !strings.Contains(joined, m.FolderConflictTitle) || !strings.Contains(joined, fmt.Sprintf(m.FolderMergeFmt, name)) ||
+					!strings.Contains(joined, m.MergeAndReplace) || hasHit(canvas, hitTransferConflictKeepBoth) ||
+					hasHit(canvas, hitTransferConflictSkipAll) || hasHit(canvas, hitTransferConflictReplaceAll) {
+					t.Fatalf("single folder conflict: %q", joined)
+				}
+			} else if strings.Contains(joined, m.MergeAndReplace) || strings.Contains(joined, m.FolderConflictTitle) {
+				t.Fatalf("a folder cannot be merged into a file: %q", joined)
+			}
+			state.Click(hitTransferConflictCancel)
+		})
+	}
+
 	t.Run("upload batch", func(t *testing.T) {
 		state, session, _, remote := openTestSFTP(t)
 		view := session.files
@@ -788,8 +815,27 @@ func TestSFTPUploadConflictOffersBulkChoicesOnlyForABatch(t *testing.T) {
 			t.Fatalf("batch conflict actions = %v, want bulk choices", canvas.Hits())
 		}
 		joined := strings.Join(texts, " ")
-		if !strings.Contains(joined, "1 more in this upload") {
+		if !strings.Contains(joined, state.messages.Transfers.MergeAndReplace) || !strings.Contains(joined, "1 more in this upload") {
 			t.Fatalf("batch conflict texts = %q", joined)
+		}
+
+		// With longer translations the first button used to spill out of
+		// the left side of the dialog. Its row must fit inside the header.
+		state.language, state.messages = i18n.Russian, i18n.For(i18n.Russian)
+		canvas, _ = paintedTexts(state)
+		cancel, ok := hitByID(canvas, hitTransferConflictCancel)
+		if !ok {
+			t.Fatal("missing cancel button")
+		}
+		var header gfx.Rect
+		for _, text := range canvas.Texts() {
+			if text.Value == state.messages.Transfers.FolderConflictTitle {
+				header = text.Bounds
+				break
+			}
+		}
+		if header.Width == 0 || cancel.Bounds.X < header.X {
+			t.Fatalf("cancel button outside folder prompt: button=%v header=%v", cancel.Bounds, header)
 		}
 		state.Click(hitTransferConflictCancel)
 	})

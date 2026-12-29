@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"motty/internal/charset"
 )
@@ -101,14 +102,27 @@ type Client struct {
 	dataMu sync.Mutex
 	data   net.Conn
 
-	secure     bool // the control connection is inside TLS
-	feat       map[string]bool
-	noEPSV     bool // PASV connected after a refused EPSV or unusable 229
-	tlsSession tls.ClientSessionCache
+	secure             bool // the control connection is inside TLS
+	feat               map[string]bool
+	noEPSV             bool // PASV connected after a refused EPSV or unusable 229
+	listOffsetProbed   bool
+	listOffsetValid    bool
+	listDirMDTMRefused bool
+	listOffset         time.Duration
+	now                func() time.Time // nil uses time.Now; overridden in tests
+	tlsSession         tls.ClientSessionCache
 }
 
 // ErrNoTime is a server's refusal to say when a name last changed.
 var ErrNoTime = errors.New("ftp: no modification time")
+
+// errMultilineFileStatus means the complete reply was drained, but RFC 3659
+// does not allow a multiline SIZE or MDTM value.
+var errMultilineFileStatus = errors.New("ftp: unexpected multiline")
+
+// ErrDirectoryState means a directory probe left the working directory
+// uncertain. The session is closed and the error is not about the target.
+var ErrDirectoryState = errors.New("ftp: lost working directory during probe")
 
 // ErrLogin identifies an account rejection without inspecting server text.
 var ErrLogin = errors.New("ftp: login rejected")
@@ -189,7 +203,7 @@ func (client *Client) login(ctx context.Context) error {
 			return err
 		}
 	}
-	if greet, banner, err := client.replyLocked(); err != nil {
+	if greet, banner, err := client.replyLocked(""); err != nil {
 		return err
 	} else if greet/100 != 2 {
 		return fmt.Errorf("ftp: %s", banner)
@@ -306,6 +320,8 @@ func (client *Client) features() error {
 			client.feat["utf8"] = true
 		case "epsv":
 			client.feat["epsv"] = true
+		case "mdtm":
+			client.feat["mdtm"] = true
 		}
 	}
 	return nil
@@ -372,7 +388,8 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 	if _, err := client.conn.Write([]byte(line + "\r\n")); err != nil {
 		return 0, "", err
 	}
-	code, text, err := client.replyLocked()
+	verb, _, _ := strings.Cut(line, " ")
+	code, text, err := client.replyLocked(verb)
 	if client.closed.Load() {
 		return code, text, err
 	}
@@ -383,7 +400,7 @@ func (client *Client) commandLocked(line string) (int, string, error) {
 }
 
 // replyLocked reads one reply, which a server may spread over several lines.
-func (client *Client) replyLocked() (int, string, error) {
+func (client *Client) replyLocked(verb string) (int, string, error) {
 	if err := client.ctx.Err(); err != nil {
 		return 0, "", err
 	}
@@ -416,6 +433,12 @@ func (client *Client) replyLocked() (int, string, error) {
 			return code, strings.Join(lines, "\n"), errors.New("ftp: reply too long")
 		}
 		if strings.HasPrefix(line, fmt.Sprintf("%d ", code)) {
+			// RFC 3659 requires single-line SIZE and MDTM results. Drain the
+			// entire reply before rejecting it to keep the next command aligned.
+			if code == 213 && (verb == "SIZE" || verb == "MDTM") {
+				return code, "", fmt.Errorf("%w %s reply", errMultilineFileStatus, verb)
+			}
+
 			return code, strings.Join(lines, "\n"), nil
 		}
 		lines = append(lines, strings.TrimSpace(strings.TrimPrefix(line, fmt.Sprintf("%d-", code))))
@@ -466,7 +489,13 @@ func (client *Client) expect(want []int, line string) (string, error) {
 // Getwd is the account's current directory, which is where it starts and what a
 // bare name is read against.
 func (client *Client) Getwd() (string, error) {
-	text, err := client.expect([]int{257}, "PWD")
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	return client.getwdLocked()
+}
+
+func (client *Client) getwdLocked() (string, error) {
+	text, err := client.expectLocked([]int{257}, "PWD")
 	if err != nil {
 		return "", err
 	}
@@ -484,6 +513,55 @@ func (client *Client) Getwd() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("ftp: damaged PWD reply %q", text)
+}
+
+// probeDirLocked confirms whether name is an existing directory when LIST
+// returned an empty 2xx listing, because servers such as vsftpd answer LIST on
+// missing paths with 226 instead of 550. The session's previous directory is
+// restored whenever CWD succeeds.
+func (client *Client) probeDirLocked(name string, sizeErr error) error {
+	prev, err := client.getwdLocked()
+	if err != nil {
+		return err
+	}
+	if prev == "" {
+		return errors.New("ftp: cannot probe directory without a working directory")
+	}
+	code, text, err := client.commandLocked("CWD " + name)
+	if err == nil && code != 250 {
+		return emptyListError(sizeErr, &ftpError{code: code, text: text})
+	}
+	if err == nil && prev != name {
+		_, err = client.expectLocked([]int{250}, "CWD "+prev)
+	}
+	if err != nil {
+		// A lost CWD reply may also mean the change already took effect.
+		// Never run another relative command in an unknown directory.
+		_ = client.closeLocked()
+		return fmt.Errorf("%w: %w", ErrDirectoryState, err)
+	}
+	return nil
+}
+
+// An empty LIST alone proves nothing. Accept explicit missing-path replies
+// and vsftpd's specific pair of generic failures, but not an arbitrary 550.
+// A server without SIZE can only supply the CWD half of this evidence.
+func emptyListError(sizeErr error, cwd *ftpError) error {
+	if cwd.code != 550 || (!isNotFoundFTP(cwd) && !strings.EqualFold(cwd.text, "550 Failed to change directory.")) {
+		return cwd
+	}
+	var size *ftpError
+	if !errors.As(sizeErr, &size) || IsPermissionError(sizeErr) {
+		return sizeErr
+	}
+	switch size.code {
+	case 500, 502, 504: // SIZE unsupported
+		return os.ErrNotExist
+	}
+	if isNotFoundFTP(sizeErr) || size.code == 550 && strings.EqualFold(size.text, "550 Could not get file size.") {
+		return os.ErrNotExist
+	}
+	return sizeErr
 }
 
 // Chdir moves the session's own directory, which is how a server that dislikes
@@ -522,11 +600,20 @@ func (client *Client) ReadDir(directory string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []Entry
+	entries := make([]Entry, 0, len(lines))
+	metas := make([]listMeta, 0, len(lines))
+	now := client.nowUTC()
 	for _, line := range lines {
-		if entry, ok := parseListLine(line); ok {
+		if entry, meta, ok := parseListLineRaw(line, now); ok {
 			entries = append(entries, entry)
+			metas = append(metas, meta)
 		}
+	}
+	if err := client.resolveListOffsetLocked(directory, entries, metas); err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		client.applyListOffset(&entries[i], metas[i])
 	}
 	return entries, nil
 }
@@ -603,16 +690,26 @@ func (client *Client) Stat(name string) (Entry, error) {
 	lines, listErr := client.listTextLocked("LIST " + name)
 	if listErr == nil {
 		if len(lines) == 0 {
-			// Empty successful LIST means an existing empty directory.
+			// Servers such as vsftpd answer LIST on a missing path with an
+			// empty 226 listing instead of 550, so confirm with CWD.
+			if err := client.probeDirLocked(name, sizeErr); err != nil {
+				return Entry{}, err
+			}
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
 		if len(lines) > 1 {
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
-		if listed, ok := parseListLine(lines[0]); ok {
+		if listed, meta, ok := parseListLineRaw(lines[0], client.nowUTC()); ok {
 			if listed.Name == base {
 				if listed.IsDir {
 					listed.Name = base
+					if !listed.Link && meta.hasClock {
+						if err := client.resolveListOffsetForStatLocked(name, base, listed.ModTime, !meta.isDOS, true); err != nil {
+							return Entry{}, err
+						}
+					}
+					client.applyListOffset(&listed, meta)
 					return listed, nil
 				}
 				// SIZE failed. Could be a file on a server without SIZE, or a dir
@@ -621,6 +718,12 @@ func (client *Client) Stat(name string) (Entry, error) {
 				var fe *ftpError
 				if errors.As(sizeErr, &fe) && (fe.code == 502 || fe.code == 500 || fe.code == 504) {
 					listed.Name = base
+					if !listed.Link && meta.hasClock {
+						if err := client.resolveListOffsetForStatLocked(name, base, listed.ModTime, !meta.isDOS, false); err != nil {
+							return Entry{}, err
+						}
+					}
+					client.applyListOffset(&listed, meta)
 					return listed, nil
 				}
 				return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
@@ -642,6 +745,15 @@ func (client *Client) Stat(name string) (Entry, error) {
 	return Entry{}, sizeErr
 }
 
+// RFC 3659 file status replies begin with a three-digit code and a space.
+func fileStatusValue(text string) string {
+	value, ok := strings.CutPrefix(text, "213 ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
 func (client *Client) sizeLocked(name string) (int64, error) {
 	code, text, err := client.commandLocked("SIZE " + name)
 	if err != nil {
@@ -650,24 +762,245 @@ func (client *Client) sizeLocked(name string) (int64, error) {
 	if code != 213 {
 		return 0, &ftpError{code: code, text: text}
 	}
-	return strconv.ParseInt(strings.TrimSpace(text[3:]), 10, 64)
+	return strconv.ParseInt(fileStatusValue(text), 10, 64)
+}
+
+// modTimeRawLocked returns MDTM's UTC timestamp and the reply code (0 on a
+// transport error) so callers can distinguish unsupported MDTM from per-file errors.
+func (client *Client) modTimeRawLocked(name string) (time.Time, int, error) {
+	code, text, err := client.commandLocked("MDTM " + name)
+	if err != nil {
+		if code == 213 && errors.Is(err, errMultilineFileStatus) {
+			return time.Time{}, code, ErrNoTime
+		}
+		return time.Time{}, 0, err
+	}
+	if code != 213 {
+		return time.Time{}, code, &ftpError{code: code, text: text}
+	}
+	stamp := fileStatusValue(text)
+	if len(stamp) < 14 {
+		return time.Time{}, code, ErrNoTime
+	}
+	parsed, err := time.Parse("20060102150405", stamp[:14])
+	if err != nil {
+		return time.Time{}, code, ErrNoTime
+	}
+	return parsed, code, nil
 }
 
 // modTimeLocked is MDTM's timestamp, which the RFC defines as UTC.
 func (client *Client) modTimeLocked(name string) (time.Time, error) {
-	code, text, err := client.commandLocked("MDTM " + name)
-	if err != nil || code != 213 {
-		return time.Time{}, ErrNoTime
-	}
-	stamp := strings.TrimSpace(text[3:])
-	if len(stamp) < 14 {
-		return time.Time{}, ErrNoTime
-	}
-	parsed, err := time.Parse("20060102150405", stamp[:14])
+	parsed, _, err := client.modTimeRawLocked(name)
 	if err != nil {
 		return time.Time{}, ErrNoTime
 	}
 	return parsed, nil
+}
+
+func (client *Client) nowUTC() time.Time {
+	if client.now != nil {
+		return client.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (client *Client) resolveListOffsetLocked(directory string, entries []Entry, metas []listMeta) error {
+	if client.listOffsetProbed || !client.feat["mdtm"] {
+		return nil
+	}
+	// Prefer regular files first since many servers refuse MDTM on directories.
+	done, err := client.probeListOffsetPassLocked(directory, entries, metas, false)
+	if err != nil || done {
+		return err
+	}
+	if !client.listOffsetProbed && !client.listDirMDTMRefused {
+		_, err = client.probeListOffsetPassLocked(directory, entries, metas, true)
+		return err
+	}
+	return nil
+}
+
+func (client *Client) probeListOffsetPassLocked(directory string, entries []Entry, metas []listMeta, dirsOnly bool) (bool, error) {
+	attempts := 0
+	for i, entry := range entries {
+		if entry.IsDir != dirsOnly || entry.Link || entry.ModTime.IsZero() || !metas[i].hasClock || strings.ContainsAny(entry.Name, "/\\\r\n\x00") {
+			continue
+		}
+		attempts++
+		mdtm, code, err := client.modTimeRawLocked(joinFTPPath(directory, entry.Name))
+		if err != nil {
+			if code == 0 {
+				// Retire the control connection so a delayed reply cannot desync
+				// the next command on this session.
+				_ = client.closeLocked()
+				return true, err
+			}
+			if isUnsupportedFTPCode(code) {
+				client.feat["mdtm"] = false
+				client.listOffsetProbed = true
+				return true, nil
+			}
+			if attempts >= 3 {
+				if dirsOnly {
+					client.listDirMDTMRefused = true
+				} else {
+					client.listOffsetProbed = true
+				}
+				return true, nil
+			}
+			continue
+		}
+		if offset, ok := computeListOffsetForEntry(entry.ModTime, mdtm, !metas[i].isDOS); ok {
+			client.listOffset = offset
+			client.listOffsetValid = true
+			client.listOffsetProbed = true
+			return true, nil
+		}
+		if attempts >= 3 {
+			if dirsOnly {
+				client.listDirMDTMRefused = true
+			} else {
+				client.listOffsetProbed = true
+			}
+			return true, nil
+		}
+	}
+	if dirsOnly && attempts > 0 {
+		// Keep listOffsetProbed false when only directory probes were refused so a
+		// later listing with regular files can still resolve the offset.
+		client.listDirMDTMRefused = true
+	}
+	return false, nil
+}
+
+func (client *Client) resolveListOffsetForStatLocked(fullPath, base string, listTime time.Time, allowYearRollover, isDir bool) error {
+	if client.listOffsetProbed || !client.feat["mdtm"] || listTime.IsZero() {
+		return nil
+	}
+	if isDir && client.listDirMDTMRefused {
+		return nil
+	}
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(fullPath, "\r\n\x00") {
+		return nil
+	}
+	// LIST on a directory returns its sole child when that child shares the
+	// directory's basename. Confirm no same-named child exists before comparing
+	// the LIST timestamp with MDTM(fullPath).
+	child := joinFTPPath(fullPath, base)
+	_, childCode, childErr := client.modTimeRawLocked(child)
+	if childErr == nil {
+		return nil
+	}
+	if childCode == 0 {
+		_ = client.closeLocked()
+		return childErr
+	}
+	if isUnsupportedFTPCode(childCode) {
+		client.feat["mdtm"] = false
+		client.listOffsetProbed = true
+		return nil
+	}
+	if !isNotFoundFTP(childErr) {
+		return nil
+	}
+	return client.resolveListOffsetForPathLocked(fullPath, listTime, allowYearRollover, isDir)
+}
+
+func (client *Client) resolveListOffsetForPathLocked(fullPath string, listTime time.Time, allowYearRollover, isDir bool) error {
+	if client.listOffsetProbed || !client.feat["mdtm"] || listTime.IsZero() {
+		return nil
+	}
+	if isDir && client.listDirMDTMRefused {
+		return nil
+	}
+	mdtm, code, err := client.modTimeRawLocked(fullPath)
+	if err != nil {
+		if code == 0 {
+			_ = client.closeLocked()
+			return err
+		}
+		if isUnsupportedFTPCode(code) {
+			client.feat["mdtm"] = false
+			client.listOffsetProbed = true
+		} else if isDir {
+			client.listDirMDTMRefused = true
+		}
+		return nil
+	}
+	if offset, ok := computeListOffsetForEntry(listTime, mdtm, allowYearRollover); ok {
+		client.listOffset = offset
+		client.listOffsetValid = true
+		client.listOffsetProbed = true
+	} else if isDir {
+		client.listDirMDTMRefused = true
+	}
+	return nil
+}
+
+func (client *Client) applyListOffset(entry *Entry, meta listMeta) {
+	if entry.ModTime.IsZero() {
+		return
+	}
+	if client.listOffsetValid {
+		t := entry.ModTime
+		if meta.hasClock && !meta.isDOS {
+			serverNow := client.nowUTC().Add(client.listOffset)
+			t = time.Date(serverNow.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)
+			if t.After(serverNow.Add(48 * time.Hour)) {
+				t = t.AddDate(-1, 0, 0)
+			}
+		}
+		entry.ModTime = t.Add(-client.listOffset)
+		return
+	}
+	if meta.isDOS {
+		t := entry.ModTime
+		entry.ModTime = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+	}
+}
+
+// computeListOffsetForEntry checks the parsed LIST time and, for yearless Unix
+// entries across New Year on servers ahead of UTC, also checks +1 year.
+func computeListOffsetForEntry(listTime, mdtm time.Time, allowYearRollover bool) (time.Duration, bool) {
+	if offset, ok := computeListOffset(listTime, mdtm); ok {
+		return offset, true
+	}
+	if allowYearRollover && listTime.Month() == time.January && listTime.Day() <= 3 &&
+		mdtm.Month() == time.December && mdtm.Day() >= 30 && listTime.Year() == mdtm.Year() {
+		return computeListOffset(listTime.AddDate(1, 0, 0), mdtm)
+	}
+	return 0, false
+}
+
+// computeListOffset derives how far ahead of UTC a LIST wall-clock timestamp is
+// relative to RFC 3659's UTC MDTM timestamp. Real UTC offsets are multiples of
+// 15 minutes within [-12h, +14h].
+func computeListOffset(listTime, mdtm time.Time) (time.Duration, bool) {
+	diff := listTime.Sub(mdtm.Truncate(time.Minute))
+	const quarterHour = 15 * time.Minute
+	rounded := diff.Round(quarterHour)
+	if rounded < -12*time.Hour || rounded > 14*time.Hour {
+		return 0, false
+	}
+	delta := diff - rounded
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > 2*time.Minute {
+		return 0, false
+	}
+	return rounded, true
+}
+
+func joinFTPPath(directory, name string) string {
+	if directory == "" || directory == "." {
+		return name
+	}
+	if strings.HasSuffix(directory, "/") {
+		return directory + name
+	}
+	return directory + "/" + name
 }
 
 // Mkdir makes one directory; the panel creates a chain one name at a time.
@@ -731,18 +1064,7 @@ func (client *Client) Create(name string) error {
 // The returned stream holds the session until it is closed.
 func (client *Client) OpenRead(name string, offset int64) (io.ReadCloser, error) {
 	client.mu.Lock()
-	if offset > 0 {
-		code, text, err := client.commandLocked(fmt.Sprintf("REST %d", offset))
-		if err != nil {
-			client.mu.Unlock()
-			return nil, err
-		}
-		if code != 350 {
-			client.mu.Unlock()
-			return nil, fmt.Errorf("ftp: resume: %s", text)
-		}
-	}
-	stream, err := client.beginLocked("RETR " + name)
+	stream, err := client.beginLocked("RETR "+name, offset)
 	if err != nil {
 		client.mu.Unlock()
 		return nil, err
@@ -757,7 +1079,7 @@ func (client *Client) OpenWrite(name string, appendMode bool) (io.WriteCloser, e
 	if appendMode {
 		line = "APPE " + name
 	}
-	stream, err := client.beginLocked(line)
+	stream, err := client.beginLocked(line, 0)
 	if err != nil {
 		client.mu.Unlock()
 		return nil, err
@@ -767,8 +1089,8 @@ func (client *Client) OpenWrite(name string, appendMode bool) (io.WriteCloser, e
 
 // beginLocked starts a transfer and gives back the stream that owns the session
 // lock it holds.
-func (client *Client) beginLocked(line string) (*Stream, error) {
-	data, err := client.startLocked(line)
+func (client *Client) beginLocked(line string, offset int64) (*Stream, error) {
+	data, err := client.startLocked(line, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -778,10 +1100,25 @@ func (client *Client) beginLocked(line string) (*Stream, error) {
 // startLocked opens the data connection and sends the command that starts a
 // transfer. The caller holds the session lock and keeps it until the data
 // connection is finished, which is where the server says it is done.
-func (client *Client) startLocked(line string) (net.Conn, error) {
+//
+// An offset above 0 goes out as REST after the data connection is open: RFC 959
+// 4.1.3 wants the transfer command to follow it immediately, and a connection
+// that fails first then leaves no offset for the next transfer.
+func (client *Client) startLocked(line string, offset int64) (net.Conn, error) {
 	data, err := client.openDataLocked()
 	if err != nil {
 		return nil, err
+	}
+	if offset > 0 {
+		code, text, err := client.commandLocked(fmt.Sprintf("REST %d", offset))
+		if err == nil && code != 350 {
+			err = fmt.Errorf("ftp: resume: %s", text)
+		}
+		if err != nil {
+			_ = data.Close()
+			client.clearData(data)
+			return nil, err
+		}
 	}
 	code, text, err := client.commandLocked(line)
 	if err != nil {
@@ -969,7 +1306,7 @@ func (client *Client) serverName() string {
 
 // listTextLocked runs a command whose data is text and returns its lines.
 func (client *Client) listTextLocked(line string) ([]string, error) {
-	data, err := client.startLocked(line)
+	data, err := client.startLocked(line, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1084,7 +1421,7 @@ func (client *Client) replyLockedAfterTransfer() (int, string, error) {
 		return 0, "", net.ErrClosed
 	}
 	_ = client.conn.SetDeadline(time.Now().Add(client.timeout))
-	return client.replyLocked()
+	return client.replyLocked("")
 }
 
 // ftpError is a server reply that refused a command.
@@ -1095,9 +1432,21 @@ type ftpError struct {
 
 func (e *ftpError) Error() string { return "ftp: " + e.text }
 
+// IsPermissionError recognizes access refusals before either the protocol
+// or file backend interprets other words in the reply as a missing path.
+func IsPermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "permission") || strings.Contains(text, "denied") ||
+		strings.Contains(text, "not allowed") || strings.Contains(text, "read-only") ||
+		strings.Contains(text, "read only") || strings.Contains(text, "forbidden")
+}
+
 func isNotFoundFTP(err error) bool {
 	var fe *ftpError
-	if !errors.As(err, &fe) {
+	if !errors.As(err, &fe) || IsPermissionError(err) {
 		return false
 	}
 
@@ -1221,12 +1570,22 @@ func parseFactLineRaw(line string) (Entry, string, bool) {
 	return entry, kind, true
 }
 
+type listMeta struct {
+	hasClock bool
+	isDOS    bool
+}
+
 // parseListLine reads one line of a LIST listing: the Unix ls form most servers
 // give, and the DOS form a Windows server gives.
 func parseListLine(line string) (Entry, bool) {
+	entry, _, ok := parseListLineRaw(line, time.Now().UTC())
+	return entry, ok
+}
+
+func parseListLineRaw(line string, now time.Time) (Entry, listMeta, bool) {
 	line = strings.TrimRight(line, "\r")
-	if entry, ok := parseUnixLine(line); ok {
-		return entry, true
+	if entry, meta, ok := parseUnixLine(line, now); ok {
+		return entry, meta, true
 	}
 	return parseDOSLine(line)
 }
@@ -1238,23 +1597,23 @@ var listMonths = map[string]time.Month{
 }
 
 // parseUnixLine reads "drwxr-xr-x 3 user group 4096 Jan 02 15:04 name".
-func parseUnixLine(line string) (Entry, bool) {
+func parseUnixLine(line string, now time.Time) (Entry, listMeta, bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 9 || len(fields[0]) != 10 {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	switch fields[0][0] {
 	case 'd', 'l', '-', 'f':
 	default:
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	size, err := strconv.ParseInt(fields[4], 10, 64)
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
-	entry := Entry{Name: strings.Join(fields[8:], " "), Size: size, Mode: 0o644}
+	entry := Entry{Name: textAfterFields(line, 8), Size: size, Mode: 0o644}
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	switch fields[0][0] {
 	case 'd':
@@ -1267,17 +1626,17 @@ func parseUnixLine(line string) (Entry, bool) {
 	} else if entry.IsDir {
 		entry.Mode = 0o755
 	}
-	if at := strings.Index(entry.Name, " -> "); at >= 0 {
+	// Only a link's line names a target; a file's own name may hold an arrow.
+	if at := strings.Index(entry.Name, " -> "); at >= 0 && entry.Link {
 		entry.Target = entry.Name[at+4:]
 		entry.Name = entry.Name[:at]
-		entry.Link = true
 	}
 	month, known := listMonths[strings.ToLower(fields[5])]
 	day, dayErr := strconv.Atoi(fields[6])
 	if !known || dayErr != nil || day < 1 || day > 31 {
-		return entry, true // a name whose time the server would not say is still a name
+		return entry, listMeta{}, true // a name whose time the server would not say is still a name
 	}
-	now := time.Now().UTC()
+	now = now.UTC()
 	year := now.Year()
 	if clock := strings.IndexByte(fields[7], ':'); clock > 0 {
 		hour, minute := 0, 0
@@ -1286,43 +1645,58 @@ func parseUnixLine(line string) (Entry, bool) {
 		if entry.ModTime.After(now.Add(48 * time.Hour)) {
 			entry.ModTime = entry.ModTime.AddDate(-1, 0, 0)
 		}
-		return entry, true
+		return entry, listMeta{hasClock: true}, true
 	}
 	if len(fields[7]) == 4 {
 		year, _ = strconv.Atoi(fields[7])
 	}
 	entry.ModTime = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
-	return entry, true
+	return entry, listMeta{}, true
+}
+
+// textAfterFields is what follows the first count columns of a LIST line: the
+// name, with the spaces in it as the server sent them. A server knows a file by
+// its exact name, so a run of spaces, or a wide one (U+3000), must stay.
+func textAfterFields(line string, count int) string {
+	for range count {
+		line = strings.TrimLeftFunc(line, unicode.IsSpace)
+		end := strings.IndexFunc(line, unicode.IsSpace)
+		if end < 0 {
+			return ""
+		}
+		line = line[end:]
+	}
+	return strings.TrimLeft(line, " \t")
 }
 
 // parseDOSLine reads "11-02-24  04:13PM  140000 name" or its "<DIR>" form.
-func parseDOSLine(line string) (Entry, bool) {
+func parseDOSLine(line string) (Entry, listMeta, bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 4 {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	date, err := time.Parse("01-02-06", fields[0])
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	clock, err := time.Parse("3:04PM", strings.ToUpper(fields[1]))
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
-	entry := Entry{Name: strings.Join(fields[3:], " "), ModTime: date.Add(clock.Sub(epochZero)), Mode: 0o644}
+	entry := Entry{Name: textAfterFields(line, 3), ModTime: date.Add(clock.Sub(epochZero)), Mode: 0o644}
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	if strings.EqualFold(fields[2], "<DIR>") {
 		entry.IsDir, entry.Mode = true, 0o755
-		return entry, true
+		return entry, listMeta{hasClock: true, isDOS: true}, true
 	}
 	size, err := strconv.ParseInt(fields[2], 10, 64)
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	entry.Size = size
-	return entry, true
+	return entry, listMeta{hasClock: true, isDOS: true}, true
 }
 
 // epochZero is the moment a time parsed with no date fields stands at.

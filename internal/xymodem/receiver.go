@@ -183,6 +183,9 @@ func (r *Receiver) endOfFile() {
 		return
 	}
 	r.flushHeld(true)
+	if r.finished {
+		return // the last write failed, and the transfer with it
+	}
 	if r.file == nil && r.mode != YMODEM {
 		// An EOT before any block: an empty file.
 		if r.openFile(zmodem.FileInfo{Name: plainName(r.name), Size: 0}) != nil {
@@ -190,6 +193,9 @@ func (r *Receiver) endOfFile() {
 		}
 	}
 	r.completeFile()
+	if r.finished {
+		return
+	}
 	r.out = append(r.out, ack)
 	if r.mode == YMODEM {
 		// Ready for the next file's block 0.
@@ -287,6 +293,9 @@ func (r *Receiver) takeBlock(number byte, data []byte) {
 		// The size says how much of the last block is the file, so nothing need be
 		// guessed: write at once, cut at the size.
 		r.flushHeld(true)
+	}
+	if r.finished {
+		return // a write failed: nothing follows the cancel sequence
 	}
 	r.out = append(r.out, ack)
 }

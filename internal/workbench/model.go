@@ -89,11 +89,13 @@ type Host struct {
 	// ShareTabs lets other opted-in SSH terminals use this transport.
 	ShareTabs bool
 	// InteractiveOnly keeps this host to its interactive session: no command
-	// probes, shell integration, locale requests or file transports are sent
+	// probes, shell integration, locale requests or implicit file transports are sent
 	// beside the shell. It is how a gateway that permits only an interactive
 	// login is reached, and is also learned when a server ends the connection
 	// around the client's probes.
 	InteractiveOnly bool
+	// InteractiveSFTP allows manual SFTP on an interactive-only connection.
+	InteractiveSFTP bool
 	// ProbesRefused records that this host's server refused the client's
 	// command probes on a live connection, so no command session is sent to it.
 	// File transports remain available: a bastion may refuse exec while still
@@ -133,6 +135,9 @@ type Host struct {
 	PromptUsername     bool // Ask before each new SSH login, independent of the global default.
 	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
+	// LoginSnippet is the record ID of the snippet loaded into each new Bash or
+	// Zsh of an SSH host, unseen and before LoginCommand. Empty for none.
+	LoginSnippet string
 	// LoginPrompt is the pattern of the shell prompt the login command waits
 	// for before typing each line, where the shell does not report its prompt
 	// itself. Empty keeps the quiet-output rule.
@@ -212,9 +217,8 @@ type Host struct {
 	// too: the connection does not offer H.264, and the server paints with
 	// RemoteFX or ClearCodec. AutoFullscreen is an RDP host's too: a desktop
 	// opened by the user starts in fullscreen.
-	// SharedFolder is an RDP host's too: a directory on this computer the
-	// remote system sees as a drive while the session lasts; empty shares
-	// nothing.
+	// An RDP host can share one directory and selected Windows drive
+	// letters for the duration of the session. Both default to no access.
 	// AlternateShell is an RDP host's too: the program the server starts
 	// instead of its default desktop shell. Bastion hosts that hand out
 	// one-time single sign-on credentials in that field need it; empty asks
@@ -242,6 +246,7 @@ type Host struct {
 	NoH264            bool
 	AutoFullscreen    bool
 	SharedFolder      string
+	SharedDrives      driveLetters
 	AlternateShell    string
 	ReconnectOnResize bool
 	Chromeless        bool
@@ -311,8 +316,10 @@ type reuseHostPolicy struct {
 	rawNTLM           bool
 	noH264            bool
 	sharedFolder      string
+	sharedDrives      driveLetters
 	alternateShell    string
 	interactiveOnly   bool
+	interactiveSFTP   bool
 	deviceConsole     bool
 	colorDepth        int
 	desktopEncoding   desktop.Encoding
@@ -326,7 +333,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -507,6 +514,7 @@ type Session struct {
 	// interactive session sent no command probes and carries TCP keepalive, so
 	// another tab may not borrow it after the host is edited (see shareFrom).
 	interactiveOnly bool
+	interactiveSFTP bool
 	// deviceConsole is the device CLI setting it was dialed with: the transport
 	// reports each shell it opens as a device console or not.
 	deviceConsole bool
@@ -620,14 +628,12 @@ type Session struct {
 	// belled is when this terminal last rang the bell.
 	belled  time.Duration
 	didBell bool
-	// filledSecret is the saved secret the last question was answered with, to be
-	// forgotten if the server refuses it. pendingSecret* is what the user asked
-	// to save, kept until the server accepts it.
+	// filledSecret names the autofilled secret for the next retry. pendingSecret*
+	// is what the user asked to save, kept until the server accepts it.
 	filledSecret string
 	// exchange is the authentication exchange of the open prompt. seenExchange
 	// is the last one the password dialog considered. factorAccepted means an
-	// earlier factor of this endpoint was accepted, so a later factor's refusal
-	// must not delete that password.
+	// earlier factor of this endpoint was accepted.
 	exchange                int
 	seenExchange            int
 	factorAccepted          bool
@@ -636,6 +642,7 @@ type Session struct {
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
 	passwordSaveChoice      passwordSaveChoice
+	redialPassword          sshRedialPassword
 	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer

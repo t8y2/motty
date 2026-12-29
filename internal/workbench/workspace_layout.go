@@ -379,7 +379,7 @@ func (state *State) ensureContextSFTP() {
 		}
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-		if view := session.files; view == nil || !view.local && view.worker == nil {
+		if session.needsFilePanelWorker() {
 			state.openSFTP(session) // a session that is not connected is left alone
 		}
 	}
@@ -451,7 +451,7 @@ func (state *State) ensureSessionContextSFTP(session *Session) {
 	if session == nil {
 		return
 	}
-	if view := session.files; view != nil && (view.local || view.worker != nil) {
+	if !session.needsFilePanelWorker() {
 		return
 	}
 	if session.ID == state.activeSessionID {

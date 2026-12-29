@@ -20,6 +20,7 @@ type ActionFeedbackMessages struct {
 	BackupTooLarge            string
 	NewWindowFailed           string
 	ClipboardFailed           string
+	WebClipboardFailed        string
 	InvalidConnection         string
 }
 
@@ -41,6 +42,7 @@ var chineseActionFeedback = ActionFeedbackMessages{
 	BackupTooLarge:            "备份文件过大，请选择其他备份。",
 	NewWindowFailed:           "暂时无法打开新窗口，请稍后重试。",
 	ClipboardFailed:           "无法写入剪贴板，请稍后重试。",
+	WebClipboardFailed:        "无法访问剪贴板，请检查浏览器的网站权限。",
 	InvalidConnection:         "连接地址有误，请按 用户名@主机地址:端口 填写，例如 admin@192.168.1.10:22。",
 }
 
@@ -62,5 +64,6 @@ var englishActionFeedback = ActionFeedbackMessages{
 	BackupTooLarge:            "This backup file is too large. Choose another backup.",
 	NewWindowFailed:           "Could not open a new window. Please try again shortly.",
 	ClipboardFailed:           "Could not write to the clipboard. Please try again.",
+	WebClipboardFailed:        "Cannot access the clipboard. Check site permissions in your browser.",
 	InvalidConnection:         "Check the connection address. Use user@host:port, for example admin@192.168.1.10:22.",
 }

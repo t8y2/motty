@@ -35,7 +35,7 @@ func (b *agentBackend) ShellSend(ctx context.Context, id string, input []byte) e
 		return ctx.Err()
 	default:
 	}
-	if job.shell == nil || job.state != gate.JobRunning || !b.currentAccess().writes() || !(*b.permitted.Load())[job.entry.host.CatalogID] {
+	if job.shell == nil || job.state != gate.JobRunning || !b.currentAccess().writes() || !b.view.Load().permitsProtocol(job.entry.host.CatalogID, protocolSSH) {
 		return gate.ErrNoJob
 	}
 	if !job.shell.Write(input) {

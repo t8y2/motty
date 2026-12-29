@@ -20,7 +20,7 @@ func desktopSendFixture(t *testing.T) (*AIHub, *State, *fakeShell, *fakeShell) {
 	t.Helper()
 	s := &State{activeSessionID: 1}
 	s.SetPost(func(fn func()) { fn() })
-	s.ai.backend = &aiBackend{state: s}
+	s.initAI()
 	h := Host{ID: 7, CatalogID: "bastion", Address: "gateway.test", User: "ops"}
 	endpoint := sshconn.Endpoint{Host: h.Address, Port: port22(h.Port), User: h.User}
 	s.hosts = []Host{h}

@@ -16,7 +16,7 @@ var menuRowIDs = map[gfx.ID]bool{}
 
 func init() {
 	for _, id := range []gfx.ID{
-		hitHostMenuConnect, hitHostMenuSFTP, hitHostMenuMirror, hitHostMenuAddress, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopyPassword, hitHostMenuCopy, hitHostMenuPaste, hitHostMenuCopyTo,
+		hitHostMenuConnect, hitHostMenuSFTP, hitHostMenuMirror, hitHostMenuAddress, hitHostMenuCopySSH, hitHostMenuName, hitHostMenuCopyInfo, hitHostMenuCopyPassword, hitHostMenuCopy, hitHostMenuPaste, hitHostMenuCopyTo,
 		hitHostMenuEdit, hitHostMenuCopyEdit, hitHostMenuSetJump, hitHostMenuMove, hitHostMenuDelete,
 		hitGroupOpenAll, hitGroupSelectDescendants, hitGroupNewHost, hitGroupNewChild, hitGroupPaste, hitGroupRename, hitGroupMove, hitGroupPin, hitGroupUp, hitGroupDown, hitGroupDelete,
 		hitHostBlankNewHost, hitHostBlankNewGroup, hitHostBlankPaste,
@@ -63,6 +63,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.CopyAddressAndPort
 	case hitHostMenuName:
 		return m.CopyConnectionName
+	case hitHostMenuCopySSH:
+		return m.CopySSHConnectionInfo
 	case hitHostMenuCopyInfo:
 		return m.CopyConnectionInfoWithPassword
 	case hitHostMenuCopyPassword:

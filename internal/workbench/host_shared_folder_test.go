@@ -71,12 +71,12 @@ func TestAnImportedHostSharesNoFolder(t *testing.T) {
 	entry.ID = "imported-rdp"
 	entry.Label = "Imported"
 	entry.Address = "rdp.example"
-	entry.savedTransport = Host{Protocol: protocolRDP, SharedFolder: "~"}.transport()
+	entry.savedTransport = Host{Protocol: protocolRDP, SharedFolder: "~", SharedDrives: parseDriveLetters("CD")}.transport()
 	host, ok := state.hostFromCatalogEntry(entry)
 	if !ok {
 		t.Fatal("the entry was refused")
 	}
-	if host.SharedFolder != "" {
-		t.Errorf("the imported host shares %q", host.SharedFolder)
+	if host.SharedFolder != "" || host.SharedDrives != 0 {
+		t.Errorf("the imported host shares %q and drives %q", host.SharedFolder, host.SharedDrives.letters())
 	}
 }

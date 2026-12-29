@@ -607,7 +607,7 @@ func archiveDestination(client transferRemote, name string, source os.FileInfo, 
 	switch {
 	case info.Mode()&os.ModeSymlink != 0:
 		return nil, fmt.Errorf("%w: %s", ErrSymbolicLink, name)
-	case info.IsDir() != source.IsDir() || (!info.IsDir() && !info.Mode().IsRegular()) || (info.IsDir() && policy == ExistingFail):
+	case info.IsDir() != source.IsDir() || (!info.IsDir() && !info.Mode().IsRegular()):
 		return nil, &ConflictError{Path: name}
 	case policy == ExistingFail:
 		return nil, &ConflictError{Path: name, source: source, destination: info}
@@ -625,7 +625,7 @@ func (worker *Worker) publishArchive(client transferRemote, dest, payload string
 		return worker.finalizeUpload(generation, id, "rename", func() error { return client.Rename(payload, dest) })
 	}
 	if info.IsDir() {
-		return &ConflictError{Path: dest}
+		return &ConflictError{Path: dest, source: info, destination: existing}
 	}
 	if policy == ExistingSkip {
 		skipped.Files++

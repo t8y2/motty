@@ -19,7 +19,7 @@ func TestSelectedCommandsOmitDisabledProbes(t *testing.T) {
 		windows := windowsMonitorScript(5, m)
 		if m&GPUs == 0 {
 			for _, script := range []string{linux, darwin, windows} {
-				for _, forbidden := range []string{"nvidia-smi", "rocm-smi", "system_profiler", "Get-GPUControllers", "Read-GPUs", "Get-PnpDeviceProperty", "Add-Type"} {
+				for _, forbidden := range []string{"nvidia-smi", "ixsmi", "rocm-smi", "system_profiler", "Get-GPUControllers", "Read-GPUs", "Get-PnpDeviceProperty", "Add-Type"} {
 					if strings.Contains(script, forbidden) {
 						t.Fatalf("selection %d still probes GPU with %q", m, forbidden)
 					}

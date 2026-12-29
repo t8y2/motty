@@ -235,7 +235,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		interfaceFont:     state.interfaceFontRowVisible(),
 		horizontalTabs:    state.tabOrientation == tabsHorizontal,
 		containerCustom:   state.containerShellMode == containerShellCustom,
-		customEditor:      state.customEditorSettingVisible(),
+		customEditor:      !browserPlatform() && state.customEditorSettingVisible(),
 		downloadDirectory: state.sftpDownloadDirectory != "",
 		vault:             state.secrets.vault != nil,
 		aiLoaded:          state.ai.storeTried,
@@ -468,7 +468,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// entry finds.
 	row(settingsAppearance, m.SettingsAppearance, "")
 	row(settingsAppearance, m.SettingsAppearanceFollowTerminal, "")
-	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
+	rowSearch(settingsAppearance, m.SettingsAnimations, "", m.SettingsAnimationsOff+" motion animation reduce transition")
 	if state.appearanceMode == appearanceCustom {
 		themes := m.Themes
 		group(settingsAppearance, themes.InterfaceColors, themes.InterfaceColors, "")
@@ -487,10 +487,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
 	rowSearch(settingsAppearance, m.SettingsLogoSize, m.SettingsLogoSizeDescription, "logo wordmark size small standard large compact")
 	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
-	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
+	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
 	}
@@ -582,6 +582,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.SettingsTerminalScrollbarSize, "")
 	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
 	row(settingsTerminal, tools.TerminalBottomRows, "")
+	row(settingsTerminal, tools.TerminalKeepMargins, tools.TerminalKeepMarginsDescription)
 	row(settingsTerminal, m.SettingsSixelCompatMode, m.SettingsSixelCompatModeDescription)
 	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
 	row(settingsTerminal, tools.BgEnabled, "")
@@ -783,10 +784,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
-	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
-	row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
-	if state.customEditorSettingVisible() {
-		row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
+	if !browserPlatform() {
+		group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
+		row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
+		if state.customEditorSettingVisible() {
+			row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
+		}
 	}
 	group(settingsFiles, m.SettingsSecTransfer, m.SettingsSecTransfer, "")
 	row(settingsFiles, tools.FilesTransferAutoOpen, "")
@@ -1257,7 +1260,7 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	foreground, background := pal.muted, gfx.Color{}
 	switch {
 	case selected:
-		foreground, background = pal.text, pal.surfaceHot
+		foreground, background = pal.accent, pal.surfaceHot
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}

@@ -23,6 +23,23 @@ type HostGroupMessages struct {
 	KeepParentFmt, KeepUngrouped                  string
 }
 
+// QuickConnectHintMessages holds copy for the host search bar's quick-connect
+// syntax popover and empty-state direct-connect prompt.
+type QuickConnectHintMessages struct {
+	Trigger        string
+	Title          string
+	Subtitle       string
+	EmptyTitle     string
+	EmptySubFmt    string
+	EmptyActionFmt string
+	DescSSH        string
+	DescSSHPort    string
+	DescSFTP       string
+	DescTelnet     string
+	DescRDP        string
+	DescVNC        string
+}
+
 // Language selects one catalog entry.
 type Language uint8
 
@@ -150,7 +167,10 @@ type Messages struct {
 	NavDebug                  string
 	NavSearch                 string
 	SearchPlaceholder         string
+	SearchPlaceholderCompact  string
 	SearchClear               string
+	ConnectWithProtocolFmt    string
+	QuickConnectHint          QuickConnectHintMessages
 	CommandPaletteTitle       string
 	CommandPalettePlaceholder string
 	CommandPaletteEmpty       string
@@ -304,6 +324,7 @@ type Messages struct {
 	SettingsAppearanceDark                    string
 	SettingsAppearanceLight                   string
 	SettingsAppearanceFollowTerminal          string
+	SettingsAnimations                        string
 	SettingsAnimationsOff                     string
 	SettingsTerminalScrollbarSize             string
 	SettingsTerminalScrollbarThin             string
@@ -692,6 +713,7 @@ type Messages struct {
 	CopyConnectionName                       string
 	CopyCommandBlock                         string
 	CopySessionID                            string
+	CopySSHConnectionInfo                    string
 	CopyConnectionInfoWithPassword           string
 	CopyPassword                             string
 	CopyInfoFieldName                        string
@@ -856,40 +878,53 @@ type Messages struct {
 	SSHConfigWarningHostKeyCheckingFmt string
 
 	// New Host dialog.
-	DialogTitle             string
-	EditHostTitle           string
-	CopyHostTitle           string
-	FieldLabel              string
-	FieldLabelPlaceholder   string
-	FieldAddress            string
-	FieldAddressPlaceholder string
-	FieldWebURL             string
-	FieldWebURLPlaceholder  string
-	FieldUser               string
-	FieldUserPlaceholder    string
-	FieldUserDefaultFmt     string
-	FieldUserAskedOnConnect string
-	HostPromptUsername      string
-	FieldPassword           string
-	FieldPasswordHint       string
-	FieldPasswordKeepHint   string
-	FieldPasswordDropHint   string
-	FieldPasswordCopyHint   string
-	FieldAuthentication     string
-	AuthAutomatic           string
-	AuthPassword            string
-	AuthPrivateKey          string
-	AuthAgent               string
-	AuthKerberos            string
-	FieldIdentity           string
-	AuthAllKeys             string
-	AuthKeyUnavailable      string
-	AuthImportKey           string
-	FieldVNCPassword        string
-	HostPasswordShared      string
-	HostPasswordNotCarried  string
-	FieldGroup              string
-	FieldGroupPlaceholder   string
+	DialogTitle                string
+	EditHostTitle              string
+	CopyHostTitle              string
+	FieldLabel                 string
+	FieldLabelPlaceholder      string
+	FieldAddress               string
+	FieldAddressPlaceholder    string
+	FieldWebURL                string
+	FieldWebURLPlaceholder     string
+	FieldUser                  string
+	FieldUserPlaceholder       string
+	FieldUserDefaultFmt        string
+	FieldUserAskedOnConnect    string
+	HostPromptUsername         string
+	FieldPassword              string
+	FieldPasswordHint          string
+	FieldPasswordKeepHint      string
+	FieldPasswordDropHint      string
+	FieldPasswordCopyHint      string
+	FieldAuthentication        string
+	AuthAutomatic              string
+	AuthPassword               string
+	AuthPrivateKey             string
+	AuthAgent                  string
+	AuthBitwarden              string
+	AuthKerberos               string
+	HostBitwardenHint          string
+	BitwardenMissing           string
+	BitwardenLocked            string
+	BitwardenQueryFailedFmt    string
+	BitwardenNoItemFmt         string
+	BitwardenAmbiguousFmt      string
+	BitwardenUnlockTitle       string
+	BitwardenMasterPassword    string
+	BitwardenUnlockDescription string
+	BitwardenUnlockSubmit      string
+	BitwardenUnlockRequired    string
+	BitwardenUnlockFailedFmt   string
+	FieldIdentity              string
+	AuthAllKeys                string
+	AuthKeyUnavailable         string
+	AuthImportKey              string
+	FieldVNCPassword           string
+	HostPasswordShared         string
+	HostPasswordNotCarried     string
+	FieldGroup                 string
+	FieldGroupPlaceholder      string
 
 	// HostAgentHintFmt is the SSH agent help icon's tooltip on the host form:
 	// which agent the SSH Agent choice will use, and where it is changed.
@@ -908,6 +943,7 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	HostAppearanceDetails                string
 	FieldHostNotes                       string
 	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string

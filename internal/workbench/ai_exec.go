@@ -20,6 +20,7 @@ import (
 // aiExec is one command the assistant typed into a visible terminal and is
 // waiting to see finish. A terminal has at most one.
 type aiExec struct {
+	run  *aiRun // only this conversation waits for the command
 	t    *terminal
 	tap  *capture.Tap
 	done chan gate.ExecResult // buffered; receives exactly once
@@ -828,6 +829,58 @@ const (
 	altExitTainted              // extra input arrived after altExitArmed before AltScreen exited
 )
 
+// fullScreenMode reports whether the terminal is in the alternate screen or in
+// a main-buffer full-screen program (such as procps top) that hides the cursor
+// while enabling application cursor/keypad mode. Once entered, a main-buffer
+// full-screen session stays active until both application cursor and keypad
+// modes are disabled (or the owning shell reports a new prompt), so a lone
+// cursor-show redraw cannot release unfinished-input guards early.
+func (t *terminal) fullScreenMode() bool {
+	m := t.screen.Modes()
+	if m.AltScreen {
+		return true
+	}
+	if !m.AppCursorKeys && !m.AppKeypad {
+		return false
+	}
+	if !t.commandActive && t.submittedLines <= 0 {
+		return false
+	}
+	if t.execInFullScreen {
+		return true
+	}
+	return !m.CursorVisible
+}
+
+// clearCleanAltExit settles input debt produced solely by a recognized
+// full-screen exit key/chord (such as q in top/less or Ctrl-B d in tmux) once
+// full-screen mode has exited and the shell prompt is confirmed idle, with no
+// trailing typeahead and no dirty state carried in from before full-screen mode
+// began.
+func (t *terminal) clearCleanAltExit(leftAlt, promptConfirmed bool) {
+	if t.fullScreenMode() || t.execAltExit != altExitArmed {
+		return
+	}
+	if leftAlt {
+		t.execLeftAltAfterInput = true
+	}
+	if !promptConfirmed {
+		return
+	}
+	t.execAltExit = altExitNone
+	clear := !t.execDirtyBeforeAlt
+	t.execDirtyBeforeAlt = false
+	if clear {
+		// A main-screen program can leave its exit key in the recorder
+		// without a buffer switch or OSC 133 prompt to reset the line.
+		t.recorder.Reset()
+		t.promptDirty = false
+		t.execPendingText = false
+		t.execPendingLiteral = false
+		t.execPendingCols = 0
+	}
+}
+
 // noteAltExitInput tracks whether input sent while AltScreen is active consists
 // strictly of a recognized exit keystroke (Ctrl-D, q/Q, or tmux/screen Ctrl-B d
 // / Ctrl-A d) with no trailing typeahead. Any extra input sent after the exit
@@ -835,7 +888,7 @@ const (
 // typeahead cannot be mistaken for an empty prompt after ?1049l arrives.
 func (t *terminal) noteAltExitInput(p []byte) {
 	t.execLeftAltAfterInput = false
-	if !t.screen.Modes().AltScreen || len(p) == 0 || bytes.ContainsAny(p, "\r\n\x03") {
+	if !t.fullScreenMode() || len(p) == 0 || bytes.ContainsAny(p, "\r\n\x03") {
 		t.execAltExit = altExitNone
 		return
 	}

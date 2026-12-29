@@ -220,6 +220,7 @@ type sftpView struct {
 	localBusy           bool // a local mutation or archive is using the disk
 	approximate         bool // the listing came from `ls` over SCP
 	operation           sftpclient.Operation
+	editCopyEditor      fileEditor
 	status              string
 	// listingStatus is the listing message status still holds, so a completed
 	// listing can retire it without dropping the feedback that replaced it.
@@ -419,8 +420,7 @@ func (state *State) openSFTP(session *Session) {
 			// The view keeps the file connection it settled on, which is one of its
 			// own when the host refused files on the session's transport.
 			session.files.resetSharedFiles()
-			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
-			session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
+			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer, state.notifyFor(session))
 			if session.files.path != "" {
 				state.refreshSFTPDirectory(session.files, session.files.path)
 			}
@@ -481,8 +481,7 @@ func (state *State) openSFTP(session *Session) {
 		} else {
 			if session.files.worker == nil {
 				session.files.resetSharedFiles()
-				session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
-				session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
+				session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer, state.notifyFor(session))
 				session.files.adoptSFTPFilenameEncoding(session.host.Encoding)
 				state.configureSFTPWorker(session.files)
 				state.rebindSharedFiles(session.files)
@@ -522,8 +521,7 @@ func (state *State) openSFTP(session *Session) {
 	if view.ownConnection() {
 		connection = view.dedicated.conn
 	}
-	view.attachFilesTransport(connection, session.host.Transfer)
-	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
+	view.attachFilesTransport(connection, session.host.Transfer, state.notifyFor(session))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
 	session.files = view
@@ -664,7 +662,7 @@ func (state *State) closeSFTP(session *Session) {
 // follows the transport the panel is using then.
 func (view *sftpView) acquireFiles() func() (sftpclient.Remote, error) {
 	if view.shared == nil {
-		view.shared = sftpclient.NewShared(view.openFiles)
+		view.shared = sftpclient.NewShared(view.worker, view.openFiles)
 	}
 	return view.shared.Acquire
 }
@@ -834,6 +832,12 @@ func (state *State) clickSFTP(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPOpen {
+		// A panel left open by another split or a previous connection must
+		// wait for the user to request this gateway's subsystem.
+		if session != nil && session.interactiveSFTP && session.files == nil && state.filesPanelShown() {
+			state.openSFTP(session)
+			return
+		}
 		if session != nil {
 			if w := state.detachedSessionPanel(sidePanelFiles, session.ID); w != nil && w.window != nil && !w.window.Closed() {
 				w.window.Show()
@@ -3945,6 +3949,9 @@ func (state *State) pumpSFTP(session *Session) {
 				}
 			}
 			if result.FollowUp {
+				if result.Err != nil {
+					continue // the listing on show stands, with its links unresolved
+				}
 				if result.ListID != 0 {
 					shown := result.ListID == view.acceptedListID && result.Path == view.path && !view.busy
 					preparing := result.ListID == view.preparingID && result.Path == view.preparingPath
@@ -4816,6 +4823,8 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	folder.selectRow(index, 0)
 	if view.local {
 		state.activateLocalEntry(view, folder.rows[index].entry, true)
+	} else if state.remoteDoubleClickOpensExternally() && !folder.rows[index].entry.IsDir() {
+		state.startExternalEdit(session, view)
 	} else {
 		state.openSelectedSFTP(view)
 	}

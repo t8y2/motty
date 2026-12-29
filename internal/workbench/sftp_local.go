@@ -181,6 +181,13 @@ func (state *State) listLocalNavigation(view *sftpView, dir string, kind sftpNav
 			view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 		}
 	}
+	return state.readLocalNavigation(view, nav, preservePlace)
+}
+
+// A manual locate has already captured the prompt. It shares the same fresh
+// read and cancellation rules as navigation without preparing a second request.
+func (state *State) readLocalNavigation(view *sftpView, nav sftpNavigation, preservePlace bool) error {
+	dir := nav.path
 	if view.paneTab != nil {
 		view.paneTab.pendingLocal = dir
 	}
@@ -203,7 +210,6 @@ func (state *State) listLocalNavigation(view *sftpView, dir string, kind sftpNav
 	seq := view.localSeq
 	state.retireLocalListingStatus(view)
 	folder := &view.lfolder
-	dir = filepath.Clean(dir)
 	file, err := os.Open(dir)
 	if err != nil {
 		view.errorText = fmt.Sprintf(state.messages.SFTPErrorFmt, err)
@@ -620,7 +626,7 @@ func (state *State) doubleClickLocalFile(view *sftpView, entry sftpclient.Entry)
 // application must not download a copy or start remote edit synchronization.
 func (state *State) openLocalExternal(view *sftpView) {
 	state.openLocalWith(view, func(path string) error {
-		return state.openWithConfiguredEditor(path, view.detached)
+		return state.openWithEditor(state.configuredFileEditor(), path, view.detached)
 	})
 }
 

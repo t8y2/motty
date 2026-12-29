@@ -204,21 +204,9 @@ func (state *State) chooseAIMenu(id gfx.ID) {
 	case hitAIMenuCopy:
 		state.aiCopyTextSelection()
 	case hitAIMenuCopyCode:
-		if menu.codeText != "" {
-			if err := state.options.SetClipboardText(menu.codeText); err != nil {
-				state.ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = menu.codeText, state.now()
-			}
-		}
+		state.aiCopyPanelText(menu.codeText)
 	case hitAIMenuCopyMessage:
-		if menu.messageText != "" {
-			if err := state.options.SetClipboardText(menu.messageText); err != nil {
-				state.ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = menu.messageText, state.now()
-			}
-		}
+		state.aiCopyPanelText(menu.messageText)
 	case hitAIMenuEdit:
 		state.aiEditMessage(menu.row)
 	case hitAIMenuAdd:

@@ -199,6 +199,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	verticalDisabled := managed && !state.canSplitActivePane(layoutcore.Vertical)
 	horizontalDisabled := managed && !state.canSplitActivePane(layoutcore.Horizontal)
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
+	if state.terminalToolbarOffers(session, hitComposeToggle) {
+		style := iconButtonQuiet
+		if state.commands.composer.open {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitComposeToggle, icon: iconFilePen, hint: state.messages.Tools.CommandInput, style: style})
+	}
 	tools = append(tools, barTool{id: hitPaneSplitVertical, icon: iconRows2, hint: state.messages.PaneSplitVertical, disabled: verticalDisabled, style: iconButtonQuiet, groupEnd: !inSplit})
 	tools = append(tools, barTool{id: hitPaneSplitHorizontal, icon: iconColumns2, hint: state.messages.PaneSplitHorizontal, disabled: horizontalDisabled, style: iconButtonQuiet})
 	// The broadcast entry follows the toolbar settings in every tab, as the

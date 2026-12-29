@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/text"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
@@ -337,6 +339,256 @@ func withReasoningAndStandardModels(t testing.TB, state *State) {
 		t.Fatal(err)
 	}
 	state.reloadAI()
+}
+
+// withManyProviderModels sets up three providers of five models each, the
+// first one current, for the picker's folding.
+func withManyProviderModels(t testing.TB, state *State) {
+	t.Helper()
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct{ id, name, prefix string }{{"pa", "Alpha", "alpha"}, {"pb", "Beta", "beta"}, {"pc", "Gamma", "gamma"}} {
+		if err := db.SaveProvider(store.Provider{ID: p.id, Name: p.name, Kind: store.KindOpenAI, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		var models []store.Model
+		for i := range 5 {
+			models = append(models, store.Model{Name: fmt.Sprintf("%s-%d", p.prefix, i), Enabled: true, ReasoningDisabled: true})
+		}
+		if err := db.SaveModels(p.id, models); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetDefaultModel("pa", "alpha-0"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+}
+
+// pickerRows names the model picker's rows: "#Provider" for a header, with
+// a "+" when it is folded, and the model's name for a model.
+func pickerRows(state *State) []string {
+	providers := state.aiMenuProviders()
+	var rows []string
+	for _, ref := range state.ai.panel.modelPickerRows {
+		p := providers[ref.providerIndex]
+		if ref.header() {
+			name := "#" + p.name
+			if ref.collapsed {
+				name += "+"
+			}
+			rows = append(rows, name)
+			continue
+		}
+		rows = append(rows, p.models[ref.modelIndex].name)
+	}
+	return rows
+}
+
+func TestAIModelPickerFoldsProvidersUnderTheirHeaders(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withManyProviderModels(t, state)
+	state.setAIPanelOpen(true)
+	view := openWorkbenchHeadless(t, state)
+	frame := func() {
+		t.Helper()
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := func(k gfx.Key) {
+		t.Helper()
+		if err := view.Driver().Key(k, 0); err != nil {
+			t.Fatal(err)
+		}
+		frame()
+	}
+	click := func(id gfx.ID) {
+		t.Helper()
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == id && hit.Bounds.Width > 0 {
+				if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				frame()
+				return
+			}
+		}
+		t.Fatalf("no hit %v", id)
+	}
+	row := func(name string) int {
+		t.Helper()
+		if i := slices.Index(pickerRows(state), name); i >= 0 {
+			return i
+		}
+		t.Fatalf("no row %q in %q", name, pickerRows(state))
+		return -1
+	}
+	open := func() {
+		t.Helper()
+		click(hitAIModelChip)
+		if !state.ai.panel.modelPickerView {
+			t.Fatal("a model without reasoning did not open the picker")
+		}
+	}
+	open()
+	if got := pickerRows(state); len(got) != 18 || got[0] != "#Alpha" || got[6] != "#Beta" || got[12] != "#Gamma" {
+		t.Fatalf("rows = %q, want every provider open with its header", got)
+	}
+
+	// Clicking a header folds its provider: the next provider's header comes
+	// right after it, and the folded state lasts until the picker reopens.
+	click(hitAIModelPickerRow.At(row("#Alpha")))
+	if got := pickerRows(state); got[0] != "#Alpha+" || got[1] != "#Beta" {
+		t.Fatalf("after folding Alpha rows start %q", got[:2])
+	}
+	if state.ai.modelName != "alpha-0" || !state.ai.panel.modelMenu {
+		t.Fatalf("clicking a header chose model %q, open %v: it must only fold", state.ai.modelName, state.ai.panel.modelMenu)
+	}
+	click(hitAIModelChip)
+	open()
+	if got := pickerRows(state); got[0] != "#Alpha+" || len(got) != 13 {
+		t.Fatalf("reopened rows = %q, want Alpha still folded", got)
+	}
+
+	// From the search box Down walks headers and models, and passes over a
+	// folded provider's models.
+	state.ai.panel.modelPickerIndex = row("#Alpha+")
+	key(gfx.KeyDown)
+	if got := pickerRows(state)[state.ai.panel.modelPickerIndex]; got != "#Beta" {
+		t.Fatalf("Down from folded Alpha highlighted %q, want Beta's header", got)
+	}
+	// Enter on a header folds it, and again opens it; the search box keeps
+	// Left and Right for its caret.
+	key(gfx.KeyEnter)
+	if got := pickerRows(state); got[1] != "#Beta+" || got[2] != "#Gamma" {
+		t.Fatalf("Enter on Beta's header left rows %q", got[:3])
+	}
+	key(gfx.KeyEnter)
+	if got := pickerRows(state); got[1] != "#Beta" || got[2] != "beta-0" {
+		t.Fatalf("Enter again on Beta's header left rows %q", got[:3])
+	}
+
+	// On a focused model row Left moves to its provider's header, Left there
+	// folds it and Right opens it. Tab from the search box reaches the rows
+	// in order.
+	beta2 := row("beta-2")
+	for range beta2 + 1 {
+		key(gfx.KeyTab)
+	}
+	if got := view.Snapshot().Focused; got != hitAIModelPickerRow.At(beta2) {
+		t.Fatalf("Tab focused %v, want beta-2's row %v", got, hitAIModelPickerRow.At(beta2))
+	}
+	key(gfx.KeyLeft)
+	if got := view.Snapshot().Focused; got != hitAIModelPickerRow.At(row("#Beta")) {
+		t.Fatalf("Left on beta-2 focused %v, want Beta's header", got)
+	}
+	key(gfx.KeyLeft)
+	if got := pickerRows(state); got[1] != "#Beta+" {
+		t.Fatalf("Left on Beta's header left rows %q", got[:3])
+	}
+	if got := view.Snapshot().Focused; got != hitAIModelPickerRow.At(1) {
+		t.Fatalf("folding moved focus to %v, want Beta's header", got)
+	}
+	key(gfx.KeyRight)
+	if got := pickerRows(state); got[1] != "#Beta" || got[2] != "beta-0" {
+		t.Fatalf("Right on Beta's header left rows %q", got[:3])
+	}
+}
+
+// A window delivers each key's release too, to the window route the search
+// box's keys take. The release must not move the highlight again, nor fold a
+// header back open in the same press.
+func TestAIModelPickerSearchIgnoresKeyReleases(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withManyProviderModels(t, state)
+	panel := &state.ai.panel
+	state.aiBuildModelPickerRows(state.aiMenuProviders(), "")
+	panel.modelPickerIndex = 0
+	press := func(k gfx.Key) {
+		t.Helper()
+		for _, release := range []bool{false, true} {
+			state.aiModelPickerKey(gfx.KeyEvent{Key: k, Release: release, Target: hitAIModelPickerSearch})
+		}
+	}
+	press(gfx.KeyDown)
+	if panel.modelPickerIndex != 1 {
+		t.Fatalf("a press and release of Down moved the highlight to %d, want 1", panel.modelPickerIndex)
+	}
+	press(gfx.KeyUp)
+	press(gfx.KeyEnter)
+	if got := pickerRows(state); got[0] != "#Alpha+" {
+		t.Fatalf("a press and release of Enter on Alpha's header left rows %q, want it folded", got[:2])
+	}
+	// Holding Enter repeats it: the header stays as the first press left it.
+	for range 3 {
+		state.aiModelPickerKey(gfx.KeyEvent{Key: gfx.KeyEnter, Repeat: true, Target: hitAIModelPickerSearch})
+	}
+	if got := pickerRows(state); got[0] != "#Alpha+" {
+		t.Fatalf("holding Enter on Alpha's header left rows %q, want it still folded", got[:2])
+	}
+}
+
+func TestAIModelPickerSearchOpensFoldedProvidersWithAMatch(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withManyProviderModels(t, state)
+	state.setAIPanelOpen(true)
+	view := openWorkbenchHeadless(t, state)
+	frame := func() {
+		t.Helper()
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	panel := &state.ai.panel
+	panel.modelPickerCollapsed = map[string]bool{"pb": true, "pc": true}
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == hitAIModelChip && hit.Bounds.Width > 0 {
+			if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			frame()
+		}
+	}
+	if got := pickerRows(state); len(got) != 8 || got[6] != "#Beta+" || got[7] != "#Gamma+" {
+		t.Fatalf("rows = %q, want Beta and Gamma folded", got)
+	}
+	search := func(q string) {
+		t.Helper()
+		panel.modelSearch = *text.NewEditor(q)
+		frame()
+	}
+
+	// A search opens the folded provider it matches, and highlights the match.
+	search("beta-3")
+	if got := pickerRows(state); len(got) != 2 || got[0] != "#Beta" || got[1] != "beta-3" {
+		t.Fatalf("searching beta-3 gave rows %q, want Beta opened with its match", got)
+	}
+	if panel.modelPickerIndex != 1 {
+		t.Fatalf("highlighted row %d, want the match, not its header", panel.modelPickerIndex)
+	}
+
+	// Folding it during the search keeps it folded while the search changes.
+	state.aiToggleModelPickerGroup(0)
+	frame()
+	search("beta")
+	if got := pickerRows(state); len(got) != 1 || got[0] != "#Beta+" {
+		t.Fatalf("after folding Beta in the search rows = %q, want it folded", got)
+	}
+
+	// After the search: Beta was folded by the user and stays folded; Gamma
+	// was never matched and stays folded too. A new search may open Beta.
+	search("")
+	if got := pickerRows(state); got[6] != "#Beta+" || got[7] != "#Gamma+" {
+		t.Fatalf("after the search rows = %q", got)
+	}
+	search("gamma-1")
+	search("")
+	if got := pickerRows(state); got[6] != "#Beta+" || got[7] != "#Gamma" || got[8] != "gamma-0" {
+		t.Fatalf("a search that opened Gamma left rows %q, want Gamma open after it", got)
+	}
 }
 
 func TestAIComposerUnifiedAutonomyMenuSwitchesModeAndRisk(t *testing.T) {
@@ -948,32 +1200,8 @@ func TestAIComposerModelPickerEnterActivatesFocusedControl(t *testing.T) {
 	if err := view.Frame(); err != nil {
 		t.Fatal(err)
 	}
-	// Tab from search -> row 0 (deepseek-v4.1-flash) -> row 1 (gpt-4o-mini).
-	for range 2 {
-		if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
-			t.Fatal(err)
-		}
-		if err := view.Frame(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := view.Snapshot().Focused; got != hitAIModelPickerRow.At(1) {
-		t.Fatalf("focused after two Tabs from search = %v, want row 1 (%v)", got, hitAIModelPickerRow.At(1))
-	}
-	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := view.Frame(); err != nil {
-		t.Fatal(err)
-	}
-	if state.ai.modelName != "gpt-4o-mini" || state.ai.panel.modelMenu {
-		t.Fatalf("Enter on focused row 1 gave model=%q open=%v, want gpt-4o-mini + closed",
-			state.ai.modelName, state.ai.panel.modelMenu)
-	}
-
-	// 3. Re-open picker (standard model opens directly in picker) -> Tab to Manage models -> Enter opens settings.
-	openModelPicker()
-	// Tab from search -> row 0 -> row 1 -> Manage models.
+	// Tab from search -> row 0 (workbuddy's header) -> row 1
+	// (deepseek-v4.1-flash) -> row 2 (gpt-4o-mini).
 	for range 3 {
 		if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
 			t.Fatal(err)
@@ -982,8 +1210,33 @@ func TestAIComposerModelPickerEnterActivatesFocusedControl(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if got := view.Snapshot().Focused; got != hitAIModelPickerRow.At(2) {
+		t.Fatalf("focused after three Tabs from search = %v, want row 2 (%v)", got, hitAIModelPickerRow.At(2))
+	}
+	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.modelName != "gpt-4o-mini" || state.ai.panel.modelMenu {
+		t.Fatalf("Enter on focused row 2 gave model=%q open=%v, want gpt-4o-mini + closed",
+			state.ai.modelName, state.ai.panel.modelMenu)
+	}
+
+	// 3. Re-open picker (standard model opens directly in picker) -> Tab to Manage models -> Enter opens settings.
+	openModelPicker()
+	// Tab from search -> header -> row 1 -> row 2 -> Manage models.
+	for range 4 {
+		if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if got := view.Snapshot().Focused; got != hitAIModelPickerSettings {
-		t.Fatalf("focused after three Tabs = %v, want Manage models (%v)", got, hitAIModelPickerSettings)
+		t.Fatalf("focused after four Tabs = %v, want Manage models (%v)", got, hitAIModelPickerSettings)
 	}
 	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
