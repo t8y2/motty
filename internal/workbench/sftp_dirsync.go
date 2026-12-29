@@ -36,6 +36,7 @@ type dirSyncEndpoint struct {
 	address  string
 	root     string
 	local    bool
+	hostID   string
 	encoding string
 	view     *sftpView
 	open     sftpclient.RemoteSource
@@ -135,18 +136,16 @@ func localPathsOverlap(a, b string) bool {
 	if sameLocalFolder(a, b) {
 		return true
 	}
-	if rel, err := filepath.Rel(a, b); err == nil && (rel == "." || filepath.IsLocal(rel)) {
-		return true
-	}
-	if rel, err := filepath.Rel(b, a); err == nil && (rel == "." || filepath.IsLocal(rel)) {
-		return true
-	}
-	return false
+	return sftpclient.LocalPathsOverlapPhysically(a, b)
 }
 
 func remotePathsOverlap(a, b string) bool {
 	a, b = path.Clean(a), path.Clean(b)
-	return a == b || a == "/" || b == "/" || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+	if a == b || a == "/" || b == "/" || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+		return true
+	}
+	aLow, bLow := strings.ToLower(a), strings.ToLower(b)
+	return aLow == bLow || strings.HasPrefix(aLow, bLow+"/") || strings.HasPrefix(bLow, aLow+"/")
 }
 
 func dirSyncTabEligible(tab *sftpPaneTab) bool {
@@ -201,12 +200,22 @@ func (w *sftpWindow) openDirSync() {
 
 func captureDirSyncEndpoint(tab *sftpPaneTab) dirSyncEndpoint {
 	folder := tab.folder()
+	var hostID string
+	if !tab.isLocal() {
+		switch {
+		case tab.session.hostKey.Fingerprint != "":
+			hostID = "hostkey:" + tab.session.hostKey.Fingerprint
+		case tab.session.Address != "":
+			hostID = "addr:" + tab.session.Address + "|" + tab.session.jumpPath + "|" + tab.session.proxyRoute
+		}
+	}
 	return dirSyncEndpoint{
 		tabID:    tab.id,
 		title:    tab.title(),
 		address:  tab.address(),
 		root:     cleanPanePath(tab.isLocal(), folder.path),
 		local:    tab.isLocal(),
+		hostID:   hostID,
 		encoding: folder.filenameEncoding,
 		view:     tab.view,
 		open:     tab.view.openFiles,
@@ -307,8 +316,8 @@ func (w *sftpWindow) startDirSyncCompare() {
 	d.directFallback = false
 	d.directUsed = false
 
-	sideA := sftpclient.SyncSide{Root: d.sideA.root, Local: d.sideA.local, OpenRemote: d.sideA.open}
-	sideB := sftpclient.SyncSide{Root: d.sideB.root, Local: d.sideB.local, OpenRemote: d.sideB.open}
+	sideA := sftpclient.SyncSide{Root: d.sideA.root, Local: d.sideA.local, HostID: d.sideA.hostID, OpenRemote: d.sideA.open}
+	sideB := sftpclient.SyncSide{Root: d.sideB.root, Local: d.sideB.local, HostID: d.sideB.hostID, OpenRemote: d.sideB.open}
 	rawExcludes := strings.TrimSpace(d.excludeEditor.String())
 	excludes := sftpclient.ParseExcludePatterns(rawExcludes)
 	d.comparedExcludeRaw = rawExcludes
@@ -420,7 +429,7 @@ func (d *sftpDirSync) syncInputInvalidation() bool {
 }
 
 func (d *sftpDirSync) sourceIncomplete() bool {
-	return d.hasCompare && d.compareResult.SourceIncomplete(d.direction)
+	return d.hasCompare && d.compareResult.DestructiveBlocked(d.direction)
 }
 
 func (d *sftpDirSync) deleteExtraBlocked() bool {
@@ -674,8 +683,8 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 	}
 
 	srcEp, dstEp := d.endpointsForDirection()
-	srcSide := sftpclient.SyncSide{Root: srcEp.root, Local: srcEp.local, OpenRemote: srcEp.open}
-	dstSide := sftpclient.SyncSide{Root: dstEp.root, Local: dstEp.local, OpenRemote: dstEp.open}
+	srcSide := sftpclient.SyncSide{Root: srcEp.root, Local: srcEp.local, HostID: srcEp.hostID, OpenRemote: srcEp.open}
+	dstSide := sftpclient.SyncSide{Root: dstEp.root, Local: dstEp.local, HostID: dstEp.hostID, OpenRemote: dstEp.open}
 
 	d.syncGen++
 	inst := d.instanceID
@@ -1109,6 +1118,57 @@ if ($mode eq "absent") {
  rename($stage,$dst) or die "rename: $!\n";
 }`
 
+	const pyCheckRoots = `import os,sys
+def norm(p):
+ return os.path.realpath(p)
+a,b=norm(sys.argv[1]),norm(sys.argv[2])
+if a==b or a=="/" or b=="/" or a.startswith(b+"/") or b.startswith(a+"/"):
+ sys.stderr.write("motty-direct-roots-overlap\n")
+ sys.exit(5)
+try:
+ sa,sb=os.stat(a),os.stat(b)
+except OSError:
+ sys.exit(0)
+for start,target in ((a,sb),(b,sa)):
+ cur=start
+ while True:
+  try:
+   if os.path.samestat(os.stat(cur),target):
+    sys.stderr.write("motty-direct-roots-overlap\n")
+    sys.exit(5)
+  except OSError:
+   break
+  parent=os.path.dirname(cur)
+  if parent==cur:
+   break
+  cur=parent`
+
+	const perlCheckRoots = `use Cwd qw(abs_path);
+use File::Basename qw(dirname);
+my ($a,$b)=@ARGV;
+my $ra=abs_path($a); $a=$ra if defined $ra;
+my $rb=abs_path($b); $b=$rb if defined $rb;
+$a=~s{/+$}{}; $a="/" if $a eq "";
+$b=~s{/+$}{}; $b="/" if $b eq "";
+if ($a eq $b || $a eq "/" || $b eq "/" || index($a,$b."/")==0 || index($b,$a."/")==0) {
+ print STDERR "motty-direct-roots-overlap\n"; exit 5;
+}
+my @sa=stat($a); my @sb=stat($b);
+exit 0 if !@sa || !@sb;
+for my $pair ([$a,\@sb],[$b,\@sa]) {
+ my ($cur,$tgt)=@$pair;
+ while (1) {
+  my @st=stat($cur);
+  last if !@st;
+  if ($st[0]==$tgt->[0] && $st[1]==$tgt->[1]) {
+   print STDERR "motty-direct-roots-overlap\n"; exit 5;
+  }
+  my $p=dirname($cur);
+  last if $p eq $cur;
+  $cur=$p;
+ }
+}`
+
 	var b strings.Builder
 	b.WriteString("set -u\nexport LC_ALL=C\n")
 	// Require a rename-only publisher with publish-boundary destination checks
@@ -1116,16 +1176,20 @@ if ($mode eq "absent") {
 	// Redirect child stdin from /dev/null because the script itself is streamed
 	// on sh -s stdin.
 	b.WriteString("if command -v python3 >/dev/null 2>&1; then\n")
+	b.WriteString("  check_roots_disjoint() { python3 -c " + shellQuote(pyCheckRoots) + " \"$1\" \"$2\" </dev/null; }\n")
 	b.WriteString("  publish_checked() { python3 -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" </dev/null; }\n")
 	b.WriteString("elif command -v perl >/dev/null 2>&1; then\n")
+	b.WriteString("  check_roots_disjoint() { perl -e " + shellQuote(perlCheckRoots) + " \"$1\" \"$2\" </dev/null; }\n")
 	b.WriteString("  publish_checked() { perl -e " + shellQuote(perlPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" </dev/null; }\n")
 	b.WriteString("elif command -v python >/dev/null 2>&1; then\n")
+	b.WriteString("  check_roots_disjoint() { python -c " + shellQuote(pyCheckRoots) + " \"$1\" \"$2\" </dev/null; }\n")
 	b.WriteString("  publish_checked() { python -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" </dev/null; }\n")
 	b.WriteString("else\n")
 	b.WriteString("  echo motty-direct-no-rename\n")
 	b.WriteString("  exit 1\n")
 	b.WriteString("fi\n")
 
+	b.WriteString("check_roots_disjoint " + shellQuote(srcRoot) + " " + shellQuote(dstRoot) + " || exit $?\n")
 	b.WriteString("if [ ! -d " + shellQuote(dstRoot) + " ]; then mkdir -p -- " + shellQuote(dstRoot) + " </dev/null || exit 1; fi\n")
 	b.WriteString("cd -- " + shellQuote(dstRoot) + " || exit 1\n")
 
@@ -1240,6 +1304,9 @@ func runSameServerDirectSync(ctx context.Context, runInput func(context.Context,
 	if err != nil {
 		if !started && len(published) == 0 && (errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly)) {
 			return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
+		}
+		if strings.Contains(out, "motty-direct-roots-overlap") {
+			return fmt.Errorf("%w: %s and %s", sftpclient.ErrSyncRootsOverlap, srcRoot, dstRoot)
 		}
 		if strings.Contains(out, "motty-direct-source-changed") {
 			return wrapPartial(fmt.Errorf("%w: %s", sftpclient.ErrSyncSourceChanged, strings.TrimSpace(out)))

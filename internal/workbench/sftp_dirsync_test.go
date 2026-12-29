@@ -25,10 +25,12 @@ import (
 // dirSyncFakeFS is a thread-safe in-memory SFTP server used by workbench
 // dual-pane Compare & Sync tests.
 type dirSyncFakeFS struct {
-	mu         sync.Mutex
-	nodes      map[string]*dirSyncFakeNode
-	failWrite  map[string]error
-	failRemove map[string]error
+	mu           sync.Mutex
+	nodes        map[string]*dirSyncFakeNode
+	failWrite    map[string]error
+	failRemove   map[string]error
+	noRealPath   bool
+	noEndpointID bool
 }
 
 type dirSyncFakeNode struct {
@@ -90,6 +92,26 @@ type dirSyncFakeRemote struct{ fs *dirSyncFakeFS }
 
 func (r *dirSyncFakeRemote) Getwd() (string, error) { return "/", nil }
 func (r *dirSyncFakeRemote) Close() error           { return nil }
+
+func (r *dirSyncFakeRemote) EndpointIdentity() string {
+	if r.fs.noEndpointID {
+		return ""
+	}
+	return fmt.Sprintf("fakefs:%p", r.fs)
+}
+
+func (r *dirSyncFakeRemote) RealPath(p string) (string, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	if r.fs.noRealPath {
+		return "", errors.New("realpath unsupported")
+	}
+	p = path.Clean(p)
+	if _, ok := r.fs.nodes[p]; !ok {
+		return "", os.ErrNotExist
+	}
+	return p, nil
+}
 
 func (r *dirSyncFakeRemote) ReadDir(dir string) ([]os.FileInfo, error) {
 	r.fs.mu.Lock()
@@ -1087,6 +1109,41 @@ func TestSFTPDirSyncRejectsNestedRoots(t *testing.T) {
 	sub := filepath.Join(base, "sub")
 	if !localPathsOverlap(base, sub) || !localPathsOverlap(sub, base) {
 		t.Fatal("expected nested local paths to be rejected")
+	}
+
+	// Verify symlinked local roots (alias -> data, A = alias/src vs B = data)
+	// are detected as overlapping by localPathsOverlap AND same-server direct sync.
+	dataDir := filepath.Join(base, "data")
+	srcDir := filepath.Join(dataDir, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(srcDir, "a.txt")
+	if err := os.WriteFile(srcFile, []byte("keep-source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aliasDir := filepath.Join(base, "alias")
+	if err := os.Symlink(dataDir, aliasDir); err == nil {
+		aliasSrc := filepath.Join(aliasDir, "src")
+		if !localPathsOverlap(aliasSrc, dataDir) || !localPathsOverlap(dataDir, aliasSrc) {
+			t.Fatalf("expected symlinked roots %q and %q to overlap", aliasSrc, dataDir)
+		}
+		if runtime.GOOS != "windows" {
+			items := []sftpclient.SyncPlanItem{
+				{RelPath: "a.txt", Action: sftpclient.SyncActionCopy, Selected: true},
+			}
+			runStdin := func(_ context.Context, command string, input []byte, _ int) ([]byte, error) {
+				cmd := osexec.Command("sh", "-c", command)
+				cmd.Stdin = bytes.NewReader(input)
+				return cmd.CombinedOutput()
+			}
+			if err := runSameServerDirectSync(context.Background(), runStdin, aliasSrc, dataDir, items); !errors.Is(err, sftpclient.ErrSyncRootsOverlap) {
+				t.Fatalf("expected ErrSyncRootsOverlap from same-server direct sync on alias/src -> data, got %v", err)
+			}
+			if got, err := os.ReadFile(srcFile); err != nil || string(got) != "keep-source" {
+				t.Fatalf("source data/src/a.txt damaged: %q (%v)", got, err)
+			}
+		}
 	}
 }
 

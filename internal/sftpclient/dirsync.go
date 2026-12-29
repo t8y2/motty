@@ -32,6 +32,15 @@ var ErrSyncDestChanged = errors.New("sftp: destination changed since comparison"
 // byte count, so publication was aborted to preserve the destination.
 var ErrSyncSourceChanged = errors.New("sftp: source changed since comparison")
 
+// ErrSyncRootsOverlap reports that the source and destination roots resolve to
+// the same physical directory or one is physically nested inside the other
+// (including via symlinks or bind mounts).
+var ErrSyncRootsOverlap = errors.New("sftp: source and destination roots overlap")
+
+// ErrSyncRootIdentityUnverified reports that physical root identity could not
+// be established for both sides, so destructive sync operations were disabled.
+var ErrSyncRootIdentityUnverified = errors.New("sftp: root identity could not be established; destructive sync disabled")
+
 var syncPrunedSystemDirs = []string{"/proc", "/sys", "/dev"}
 
 // SyncDirection selects which side is the authoritative source of a one-way
@@ -78,6 +87,7 @@ const (
 type SyncSide struct {
 	Root       string
 	Local      bool
+	HostID     string // optional remote host identity (e.g. verified SSH host key fingerprint)
 	OpenRemote RemoteSource
 }
 
@@ -119,19 +129,20 @@ type CompareProgress struct {
 // CompareResult is the direction-independent outcome of comparing two directory
 // trees. BuildSyncPlan projects it onto A->B or B->A without re-scanning.
 type CompareResult struct {
-	RootA             string
-	RootB             string
-	Records           []SyncDiffRecord
-	IdenticalFiles    int
-	IdenticalDirs     int
-	SkippedSymlinks   int
-	SummaryA          WalkSummary
-	SummaryB          WalkSummary
-	UnreadableDirsA   []string
-	UnreadableDirsB   []string
-	SkippedPathsA     []string
-	SkippedPathsB     []string
-	CaseConflictPaths []string
+	RootA                string
+	RootB                string
+	Records              []SyncDiffRecord
+	IdenticalFiles       int
+	IdenticalDirs        int
+	SkippedSymlinks      int
+	SummaryA             WalkSummary
+	SummaryB             WalkSummary
+	UnreadableDirsA      []string
+	UnreadableDirsB      []string
+	SkippedPathsA        []string
+	SkippedPathsB        []string
+	CaseConflictPaths    []string
+	RootIdentityVerified bool
 }
 
 // SyncPlanItem is one actionable (or informational kept) entry in the sync
@@ -368,6 +379,43 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 		opts.Progress(snap)
 	}
 
+	// Open both remote connections up front so we can verify physical root
+	// ancestry before scanning any directory entries.
+	var remA, remB Remote
+	if !sideA.Local {
+		if sideA.OpenRemote == nil {
+			return CompareResult{RootA: cleanSideRoot(sideA), RootB: cleanSideRoot(sideB)}, fmt.Errorf("side A (%s): sftp: remote connection is unavailable", sideA.Root)
+		}
+		opened, err := sideA.OpenRemote()
+		if err != nil {
+			return CompareResult{RootA: cleanSideRoot(sideA), RootB: cleanSideRoot(sideB)}, fmt.Errorf("side A (%s): %w", sideA.Root, err)
+		}
+		var once sync.Once
+		release := func() { once.Do(func() { _ = opened.Close() }) }
+		defer release()
+		defer context.AfterFunc(ctx, release)()
+		remA = opened
+	}
+	if !sideB.Local {
+		if sideB.OpenRemote == nil {
+			return CompareResult{RootA: cleanSideRoot(sideA), RootB: cleanSideRoot(sideB)}, fmt.Errorf("side B (%s): sftp: remote connection is unavailable", sideB.Root)
+		}
+		opened, err := sideB.OpenRemote()
+		if err != nil {
+			return CompareResult{RootA: cleanSideRoot(sideA), RootB: cleanSideRoot(sideB)}, fmt.Errorf("side B (%s): %w", sideB.Root, err)
+		}
+		var once sync.Once
+		release := func() { once.Do(func() { _ = opened.Close() }) }
+		defer release()
+		defer context.AfterFunc(ctx, release)()
+		remB = opened
+	}
+
+	rootsVerified, overlapErr := checkSyncRootsOverlap(sideA, remA, sideB, remB)
+	if overlapErr != nil {
+		return CompareResult{RootA: cleanSideRoot(sideA), RootB: cleanSideRoot(sideB)}, overlapErr
+	}
+
 	type walkSideResult struct {
 		entries    map[string]SyncEntry
 		unreadable []string
@@ -377,7 +425,7 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 		err        error
 	}
 
-	walkOne := func(side SyncSide, isA bool) walkSideResult {
+	walkOne := func(side SyncSide, remote Remote, isA bool) walkSideResult {
 		root := cleanSideRoot(side)
 		tracked := &trackingDirReader{local: side.Local, root: root}
 		var reader DirReader
@@ -389,17 +437,6 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 				},
 			}
 		} else {
-			if side.OpenRemote == nil {
-				return walkSideResult{err: errors.New("sftp: remote connection is unavailable")}
-			}
-			remote, err := side.OpenRemote()
-			if err != nil {
-				return walkSideResult{err: err}
-			}
-			var once sync.Once
-			release := func() { once.Do(func() { _ = remote.Close() }) }
-			defer release()
-			defer context.AfterFunc(ctx, release)()
 			reader = remote
 		}
 
@@ -506,11 +543,11 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		resA = walkOne(sideA, true)
+		resA = walkOne(sideA, remA, true)
 	}()
 	go func() {
 		defer wg.Done()
-		resB = walkOne(sideB, false)
+		resB = walkOne(sideB, remB, false)
 	}()
 	wg.Wait()
 	emitProgress(true)
@@ -531,16 +568,17 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 	}
 
 	result := CompareResult{
-		RootA:             cleanSideRoot(sideA),
-		RootB:             cleanSideRoot(sideB),
-		SkippedSymlinks:   resA.symlinks + resB.symlinks,
-		SummaryA:          resA.summary,
-		SummaryB:          resB.summary,
-		UnreadableDirsA:   resA.unreadable,
-		UnreadableDirsB:   resB.unreadable,
-		SkippedPathsA:     resA.skipped,
-		SkippedPathsB:     resB.skipped,
-		CaseConflictPaths: collectCaseConflictPaths(resA.entries, resB.entries, resA.skipped, resB.skipped),
+		RootA:                cleanSideRoot(sideA),
+		RootB:                cleanSideRoot(sideB),
+		SkippedSymlinks:      resA.symlinks + resB.symlinks,
+		SummaryA:             resA.summary,
+		SummaryB:             resB.summary,
+		UnreadableDirsA:      resA.unreadable,
+		UnreadableDirsB:      resB.unreadable,
+		SkippedPathsA:        resA.skipped,
+		SkippedPathsB:        resB.skipped,
+		CaseConflictPaths:    collectCaseConflictPaths(resA.entries, resB.entries, resA.skipped, resB.skipped),
+		RootIdentityVerified: rootsVerified,
 	}
 
 	seen := make(map[string]struct{}, len(resA.entries)+len(resB.entries))
@@ -702,20 +740,28 @@ func (r CompareResult) PathProtected(rel string) bool {
 	return r.PathProtectedBySkip(rel) || r.PathHasCaseConflict(rel)
 }
 
+// DestructiveBlocked reports whether deletions and destructive type
+// replacements must be disabled for direction (either because the source scan
+// was incomplete or because physical root identity could not be established).
+func (r CompareResult) DestructiveBlocked(direction SyncDirection) bool {
+	return r.SourceIncomplete(direction) || !r.RootIdentityVerified
+}
+
 // BuildSyncPlan converts a direction-independent CompareResult into an ordered
 // preview of planned transfers and optional deletions for one direction.
 // Deletions are disabled when deleteExtra is false OR when the source scan was
-// incomplete (unreadable or truncated subtrees): items missing on the source
-// remain visible as DiffMissing with SyncActionNone so users can inspect them
-// without risking unintended data loss. Destructive type replacements (such as
-// replacing an existing destination file with a source directory) are also
-// disabled when the source scan is incomplete or the source directory could not
-// be read. Paths equal to or descending from a skipped entry (symlink, special
-// file, or pruned system directory) or a case-aliasing conflict are protected
-// in both directions.
+// incomplete (unreadable or truncated subtrees) OR when physical root identity
+// could not be verified: items missing on the source remain visible as
+// DiffMissing with SyncActionNone so users can inspect them without risking
+// unintended data loss. Destructive type replacements (such as replacing an
+// existing destination file with a source directory) are also disabled when
+// destructive sync is blocked or the source directory could not be read. Paths
+// equal to or descending from a skipped entry (symlink, special file, or pruned
+// system directory) or a case-aliasing conflict are protected in both
+// directions.
 func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bool) []SyncPlanItem {
-	sourceIncomplete := result.SourceIncomplete(direction)
-	allowDelete := deleteExtra && !sourceIncomplete
+	destructiveBlocked := result.DestructiveBlocked(direction)
+	allowDelete := deleteExtra && !destructiveBlocked
 	items := make([]SyncPlanItem, 0, len(result.Records))
 	for _, rec := range result.Records {
 		src, dst := rec.SideA, rec.SideB
@@ -747,10 +793,11 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 			item.Status = DiffChanged
 			item.IsDir = src.IsDir
 			item.TypeMismatch = src.IsDir != dst.IsDir
-			if protected || (item.TypeMismatch && (sourceIncomplete || result.SourceDirUnreadable(direction, rec.RelPath))) {
+			if protected || (item.TypeMismatch && (destructiveBlocked || result.SourceDirUnreadable(direction, rec.RelPath))) {
 				// Never destroy an existing destination file/directory when the
-				// source tree is incomplete, the replacing directory could not
-				// be read, or the path collides with a skipped or case-aliased entry.
+				// source tree is incomplete, root identity is unverified, the
+				// replacing directory could not be read, or the path collides
+				// with a skipped or case-aliased entry.
 				item.Action = SyncActionNone
 				item.Selected = false
 			} else {
@@ -995,7 +1042,8 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 		return summary
 	}
 
-	needSource := len(regularFiles) > 0 || len(replaceGroups) > 0 || len(dirToFileGroups) > 0
+	hasDestructive := len(replaceGroups) > 0 || len(dirToFileGroups) > 0 || len(delFiles) > 0 || len(delDirs) > 0
+	needSource := len(regularFiles) > 0 || len(replaceGroups) > 0 || len(dirToFileGroups) > 0 || (!sourceSide.Local && !destSide.Local)
 	var srcRemote Remote
 	if needSource && !sourceSide.Local {
 		if sourceSide.OpenRemote == nil {
@@ -1030,6 +1078,54 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 			return failAll(errors.New("sftp: directory sync requires SFTP on the destination server"))
 		}
 		dstRemote = tr
+	}
+
+	// Re-verify physical root ancestry right before execution so a symlink or
+	// bind mount created after comparison can never cause source data loss.
+	rootsVerified, overlapErr := checkSyncRootsOverlap(sourceSide, srcRemote, destSide, dstRemote)
+	if overlapErr != nil {
+		return failAll(overlapErr)
+	}
+	if !rootsVerified && hasDestructive {
+		// Root identity could not be established; refuse all destructive items
+		// (type replacements and deletions) before executing them.
+		unverifiedMsg := ErrSyncRootIdentityUnverified.Error()
+		for _, g := range replaceGroups {
+			emit(SyncItemEvent{RelPath: g.root.RelPath, State: SyncItemFailed, BytesTotal: g.root.BytesTotal, Err: unverifiedMsg})
+			summary.Failed++
+			for _, c := range g.childDirs {
+				emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemFailed, BytesTotal: c.BytesTotal, Err: unverifiedMsg})
+				summary.Failed++
+			}
+			for _, c := range g.childFiles {
+				emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemFailed, BytesTotal: c.BytesTotal, Err: unverifiedMsg})
+				summary.Failed++
+			}
+		}
+		for _, g := range dirToFileGroups {
+			emit(SyncItemEvent{RelPath: g.root.RelPath, State: SyncItemFailed, BytesTotal: g.root.BytesTotal, Err: unverifiedMsg})
+			summary.Failed++
+			for _, c := range g.delFiles {
+				emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemFailed, BytesTotal: c.BytesTotal, Err: unverifiedMsg})
+				summary.Failed++
+			}
+			for _, c := range g.delDirs {
+				emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemFailed, BytesTotal: c.BytesTotal, Err: unverifiedMsg})
+				summary.Failed++
+			}
+		}
+		for _, item := range delFiles {
+			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesTotal: item.BytesTotal, Err: unverifiedMsg})
+			summary.Failed++
+		}
+		for _, item := range delDirs {
+			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesTotal: item.BytesTotal, Err: unverifiedMsg})
+			summary.Failed++
+		}
+		replaceGroups = nil
+		dirToFileGroups = nil
+		delFiles = nil
+		delDirs = nil
 	}
 
 	srcRoot := cleanSideRoot(sourceSide)
@@ -2914,6 +3010,212 @@ func validSyncRelPath(rel string) bool {
 		}
 	}
 	return true
+}
+
+type localRootIdentity struct {
+	canonical string
+	stat      os.FileInfo
+	ancestors []os.FileInfo
+	verified  bool
+}
+
+func resolveLocalRootIdentity(root string) localRootIdentity {
+	clean := filepath.Clean(root)
+	if clean == "" {
+		return localRootIdentity{}
+	}
+	abs, err := filepath.Abs(clean)
+	if err != nil {
+		return localRootIdentity{}
+	}
+	canon, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return localRootIdentity{}
+	}
+	canon, err = filepath.Abs(canon)
+	if err != nil {
+		return localRootIdentity{}
+	}
+	info, err := os.Stat(canon)
+	if err != nil || !info.IsDir() {
+		return localRootIdentity{canonical: canon}
+	}
+	ancestors := make([]os.FileInfo, 0, 8)
+	cur := canon
+	allStatOK := true
+	for {
+		st, statErr := os.Stat(cur)
+		if statErr != nil {
+			allStatOK = false
+			break
+		}
+		ancestors = append(ancestors, st)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return localRootIdentity{
+		canonical: canon,
+		stat:      info,
+		ancestors: ancestors,
+		verified:  allStatOK,
+	}
+}
+
+func localSyncPathsOverlap(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b || strings.EqualFold(a, b) {
+		return true
+	}
+	if rel, err := filepath.Rel(a, b); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return true
+	}
+	if rel, err := filepath.Rel(b, a); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return true
+	}
+	aLow, bLow := strings.ToLower(a), strings.ToLower(b)
+	if rel, err := filepath.Rel(aLow, bLow); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return true
+	}
+	if rel, err := filepath.Rel(bLow, aLow); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return true
+	}
+	return false
+}
+
+func remoteSyncPathsOverlap(a, b string) bool {
+	a, b = path.Clean(a), path.Clean(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b || a == "/" || b == "/" || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+		return true
+	}
+	aFold, bFold := foldSyncPath(a), foldSyncPath(b)
+	return aFold == bFold || strings.HasPrefix(aFold, bFold+"/") || strings.HasPrefix(bFold, aFold+"/")
+}
+
+func resolveRemoteCanonicalRoot(remote Remote, root string) (string, bool) {
+	if remote == nil {
+		return "", false
+	}
+	rp, ok := remote.(interface{ RealPath(string) (string, error) })
+	if !ok {
+		return "", false
+	}
+	canon, err := rp.RealPath(path.Clean(root))
+	if err != nil {
+		return "", false
+	}
+	canon = path.Clean(canon)
+	if !path.IsAbs(canon) {
+		return "", false
+	}
+	return canon, true
+}
+
+func effectiveRemoteHostID(side SyncSide, remote Remote) string {
+	if id := endpointIdentity(remote); id != "" {
+		return id
+	}
+	return strings.TrimSpace(side.HostID)
+}
+
+// checkSyncRootsOverlap verifies physical ancestry and root identity for sideA
+// and sideB. It returns ErrSyncRootsOverlap when the two roots resolve to the
+// same directory or one is nested inside the other (including via symlinks or
+// bind mounts). When root identity cannot be established (for example, missing
+// RealPath support or unknown remote host identity), verified is false so
+// callers disable destructive sync operations.
+func checkSyncRootsOverlap(sideA SyncSide, remA Remote, sideB SyncSide, remB Remote) (verified bool, err error) {
+	if sideA.Local && sideB.Local {
+		if localSyncPathsOverlap(sideA.Root, sideB.Root) {
+			return false, fmt.Errorf("%w: %s and %s", ErrSyncRootsOverlap, sideA.Root, sideB.Root)
+		}
+		idA := resolveLocalRootIdentity(sideA.Root)
+		idB := resolveLocalRootIdentity(sideB.Root)
+		if idA.canonical != "" && idB.canonical != "" && localSyncPathsOverlap(idA.canonical, idB.canonical) {
+			return false, fmt.Errorf("%w: %s (%s) and %s (%s)", ErrSyncRootsOverlap, sideA.Root, idA.canonical, sideB.Root, idB.canonical)
+		}
+		if idA.stat != nil {
+			for _, anc := range idB.ancestors {
+				if os.SameFile(anc, idA.stat) {
+					return false, fmt.Errorf("%w: %s is an ancestor of %s", ErrSyncRootsOverlap, sideA.Root, sideB.Root)
+				}
+			}
+		}
+		if idB.stat != nil {
+			for _, anc := range idA.ancestors {
+				if os.SameFile(anc, idB.stat) {
+					return false, fmt.Errorf("%w: %s is an ancestor of %s", ErrSyncRootsOverlap, sideB.Root, sideA.Root)
+				}
+			}
+		}
+		return idA.verified && idB.verified, nil
+	}
+
+	if !sideA.Local && !sideB.Local {
+		hostA := effectiveRemoteHostID(sideA, remA)
+		hostB := effectiveRemoteHostID(sideB, remB)
+		if hostA != "" && hostB != "" && hostA != hostB {
+			// Distinct verified remote hosts cannot overlap on a single local
+			// directory tree.
+			return true, nil
+		}
+		canonA, okA := resolveRemoteCanonicalRoot(remA, sideA.Root)
+		canonB, okB := resolveRemoteCanonicalRoot(remB, sideB.Root)
+		if hostA != "" && hostA == hostB {
+			if remoteSyncPathsOverlap(sideA.Root, sideB.Root) {
+				return false, fmt.Errorf("%w: %s and %s", ErrSyncRootsOverlap, sideA.Root, sideB.Root)
+			}
+			if okA && okB && remoteSyncPathsOverlap(canonA, canonB) {
+				return false, fmt.Errorf("%w: %s (%s) and %s (%s)", ErrSyncRootsOverlap, sideA.Root, canonA, sideB.Root, canonB)
+			}
+			return okA && okB, nil
+		}
+		// Host identity could not be established for one or both remote sides:
+		// disable destructive sync rather than assuming they are different hosts.
+		return false, nil
+	}
+
+	// Local vs Remote: distinct transport domains, still verify the local root.
+	if sideA.Local {
+		return resolveLocalRootIdentity(sideA.Root).verified, nil
+	}
+	return resolveLocalRootIdentity(sideB.Root).verified, nil
+}
+
+// LocalPathsOverlapPhysically reports whether two local paths overlap by
+// spelling, resolved symlink path, or physical ancestor inode (os.SameFile).
+func LocalPathsOverlapPhysically(a, b string) bool {
+	if localSyncPathsOverlap(a, b) {
+		return true
+	}
+	idA := resolveLocalRootIdentity(a)
+	idB := resolveLocalRootIdentity(b)
+	if idA.canonical != "" && idB.canonical != "" && localSyncPathsOverlap(idA.canonical, idB.canonical) {
+		return true
+	}
+	if idA.stat != nil {
+		for _, anc := range idB.ancestors {
+			if os.SameFile(anc, idA.stat) {
+				return true
+			}
+		}
+	}
+	if idB.stat != nil {
+		for _, anc := range idA.ancestors {
+			if os.SameFile(anc, idB.stat) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func joinLocalSyncPath(root, rel string) (string, error) {

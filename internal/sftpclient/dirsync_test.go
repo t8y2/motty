@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -18,12 +19,13 @@ import (
 // syncMemNode is one file or directory in an in-memory SFTP server used to
 // test server-to-server directory comparison and sync without touching disk.
 type syncMemNode struct {
-	name    string
-	isDir   bool
-	isLink  bool
-	mode    os.FileMode
-	modTime time.Time
-	data    []byte
+	name       string
+	isDir      bool
+	isLink     bool
+	linkTarget string
+	mode       os.FileMode
+	modTime    time.Time
+	data       []byte
 }
 
 type syncMemInfo struct {
@@ -50,6 +52,8 @@ type syncMemFS struct {
 	failStagePub error
 	onStageClose func(stagePath string)
 	noPosix      bool
+	noRealPath   bool
+	noEndpointID bool
 }
 
 func newSyncMemFS() *syncMemFS {
@@ -96,15 +100,20 @@ func (fs *syncMemFS) addFile(p string, data string, modTime time.Time) {
 }
 
 func (fs *syncMemFS) addSymlink(p string) {
+	fs.addSymlinkTo(p, "")
+}
+
+func (fs *syncMemFS) addSymlinkTo(p, target string) {
 	fs.addDir(path.Dir(p))
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	p = path.Clean(p)
 	fs.nodes[p] = &syncMemNode{
-		name:    path.Base(p),
-		isLink:  true,
-		mode:    os.ModeSymlink | 0o777,
-		modTime: time.Unix(1700000000, 0),
+		name:       path.Base(p),
+		isLink:     true,
+		linkTarget: target,
+		mode:       os.ModeSymlink | 0o777,
+		modTime:    time.Unix(1700000000, 0),
 	}
 }
 
@@ -118,6 +127,57 @@ type syncMemRemote struct {
 
 func (r *syncMemRemote) Getwd() (string, error) { return "/", nil }
 func (r *syncMemRemote) Close() error           { return nil }
+
+func (r *syncMemRemote) EndpointIdentity() string {
+	if r.fs.noEndpointID {
+		return ""
+	}
+	return fmt.Sprintf("memfs:%p", r.fs)
+}
+
+func (r *syncMemRemote) RealPath(p string) (string, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	if r.fs.noRealPath {
+		return "", errors.New("realpath unsupported")
+	}
+	return r.resolvePathLocked(p, 0)
+}
+
+func (r *syncMemRemote) resolvePathLocked(p string, depth int) (string, error) {
+	if depth > 16 {
+		return "", errors.New("too many levels of symbolic links")
+	}
+	p = path.Clean(p)
+	if p == "/" {
+		return "/", nil
+	}
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	cur := "/"
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		next := path.Join(cur, part)
+		node, ok := r.fs.nodes[next]
+		if !ok {
+			return "", os.ErrNotExist
+		}
+		if node.isLink && node.linkTarget != "" {
+			target := node.linkTarget
+			if !path.IsAbs(target) {
+				target = path.Join(cur, target)
+			}
+			rest := strings.Join(parts[i+1:], "/")
+			if rest != "" {
+				target = path.Join(target, rest)
+			}
+			return r.resolvePathLocked(target, depth+1)
+		}
+		cur = next
+	}
+	return cur, nil
+}
 
 func (r *syncMemRemote) HasExtension(name string) (string, bool) {
 	if name == posixRenameExtension && !r.fs.noPosix {
@@ -1670,5 +1730,146 @@ func TestDirSyncSkipsDeletePhaseWhenCopyFails(t *testing.T) {
 	}
 	if got := fsB.nodes["/b/old.txt"]; got == nil || string(got.data) != "must-survive-copy-failure" {
 		t.Fatalf("/b/old.txt was deleted despite copy failure: %+v", got)
+	}
+}
+
+func TestDirSyncSymlinkedOverlappingRootsRejectedAndSourceSurvives(t *testing.T) {
+	t0 := time.Unix(1700010000, 0)
+
+	// Case 1: Real local filesystem with alias -> data symlink.
+	// Comparing A = alias/src against B = data must be rejected, and executing a
+	// forced destructive plan must also refuse so data/src/a.txt survives intact.
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	srcDir := filepath.Join(dataDir, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(srcDir, "a.txt")
+	if err := os.WriteFile(srcFile, []byte("precious-source-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aliasDir := filepath.Join(base, "alias")
+	if err := os.Symlink(dataDir, aliasDir); err == nil {
+		sideA := SyncSide{Root: filepath.Join(aliasDir, "src"), Local: true}
+		sideB := SyncSide{Root: dataDir, Local: true}
+
+		if !LocalPathsOverlapPhysically(sideA.Root, sideB.Root) {
+			t.Fatalf("LocalPathsOverlapPhysically(%q, %q) = false, want true", sideA.Root, sideB.Root)
+		}
+		if _, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{}); !errors.Is(err, ErrSyncRootsOverlap) {
+			t.Fatalf("CompareDirectories(alias/src, data) err = %v, want ErrSyncRootsOverlap", err)
+		}
+
+		// Even if a destructive plan was constructed before the symlink existed,
+		// ExecuteSync must re-check physical ancestry and protect data/src/a.txt.
+		st, err := os.Lstat(srcFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forcedPlan := []SyncPlanItem{
+			{RelPath: "a.txt", Action: SyncActionCopy, Selected: true, Source: &SyncEntry{RelPath: "a.txt", Size: st.Size(), ModTime: st.ModTime()}},
+			{RelPath: "src/a.txt", Action: SyncActionDelete, Selected: true, Dest: &SyncEntry{RelPath: "src/a.txt", Size: st.Size(), ModTime: st.ModTime()}},
+			{RelPath: "src", IsDir: true, Action: SyncActionDelete, Selected: true, Dest: &SyncEntry{RelPath: "src", IsDir: true}},
+		}
+		var failedErrs []string
+		sum := ExecuteSync(context.Background(), sideA, sideB, forcedPlan, func(ev SyncItemEvent) {
+			if ev.State == SyncItemFailed {
+				failedErrs = append(failedErrs, ev.Err)
+			}
+		})
+		if sum.Succeeded != 0 || sum.Failed != len(forcedPlan) {
+			t.Fatalf("ExecuteSync overlapping local roots summary = %+v, want 0 succeeded, %d failed", sum, len(forcedPlan))
+		}
+		if len(failedErrs) == 0 || !strings.Contains(failedErrs[0], ErrSyncRootsOverlap.Error()) {
+			t.Fatalf("expected ErrSyncRootsOverlap, got %v", failedErrs)
+		}
+		if got, err := os.ReadFile(srcFile); err != nil || string(got) != "precious-source-data" {
+			t.Fatalf("original source data/src/a.txt was lost: %q (%v)", got, err)
+		}
+	}
+
+	// Case 2: Same-server remote SFTP with /alias -> /data symlink.
+	srv := newSyncMemFS()
+	srv.addFile("/data/src/a.txt", "remote-source-data", t0)
+	srv.addSymlinkTo("/alias", "/data")
+
+	remA := SyncSide{Root: "/alias/src", OpenRemote: srv.open}
+	remB := SyncSide{Root: "/data", OpenRemote: srv.open}
+	if _, err := CompareDirectories(context.Background(), remA, remB, CompareOptions{}); !errors.Is(err, ErrSyncRootsOverlap) {
+		t.Fatalf("remote CompareDirectories(/alias/src, /data) err = %v, want ErrSyncRootsOverlap", err)
+	}
+	forcedRemote := []SyncPlanItem{
+		{RelPath: "src/a.txt", Action: SyncActionDelete, Selected: true, Dest: &SyncEntry{RelPath: "src/a.txt", Size: int64(len("remote-source-data")), ModTime: t0}},
+	}
+	sumRem := ExecuteSync(context.Background(), remA, remB, forcedRemote, nil)
+	if sumRem.Succeeded != 0 || sumRem.Failed != 1 {
+		t.Fatalf("remote overlapping ExecuteSync summary = %+v, want 0 succeeded, 1 failed", sumRem)
+	}
+	if got := srv.nodes["/data/src/a.txt"]; got == nil || string(got.data) != "remote-source-data" {
+		t.Fatalf("remote /data/src/a.txt was lost: %+v", got)
+	}
+
+	// Case 3: When root identity cannot be established (RealPath unsupported on
+	// same server, or unknown remote host identity), destructive sync is disabled.
+	unverifiedSame := newSyncMemFS()
+	unverifiedSame.noRealPath = true
+	unverifiedSame.addFile("/dirA/keep.txt", "same", t0)
+	unverifiedSame.addFile("/dirB/keep.txt", "same", t0)
+	unverifiedSame.addFile("/dirB/extra.txt", "must-not-delete", t0)
+
+	sideUA := SyncSide{Root: "/dirA", OpenRemote: unverifiedSame.open}
+	sideUB := SyncSide{Root: "/dirB", OpenRemote: unverifiedSame.open}
+	resU, err := CompareDirectories(context.Background(), sideUA, sideUB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories unverified same server: %v", err)
+	}
+	if resU.RootIdentityVerified || !resU.DestructiveBlocked(SyncAToB) {
+		t.Fatalf("expected RootIdentityVerified=false & DestructiveBlocked=true when RealPath fails: %+v", resU)
+	}
+	for _, item := range BuildSyncPlan(resU, SyncAToB, true) {
+		if item.Action == SyncActionDelete || item.Selected {
+			t.Fatalf("unverified root identity scheduled deletion: %+v", item)
+		}
+	}
+	forcedDel := []SyncPlanItem{
+		{RelPath: "extra.txt", Action: SyncActionDelete, Selected: true, Dest: &SyncEntry{RelPath: "extra.txt", Size: int64(len("must-not-delete")), ModTime: t0}},
+	}
+	var unverifiedErr string
+	sumU := ExecuteSync(context.Background(), sideUA, sideUB, forcedDel, func(ev SyncItemEvent) {
+		unverifiedErr = ev.Err
+	})
+	if sumU.Succeeded != 0 || sumU.Failed != 1 {
+		t.Fatalf("unverified ExecuteSync summary = %+v, want 0 succeeded, 1 failed", sumU)
+	}
+	if !strings.Contains(unverifiedErr, ErrSyncRootIdentityUnverified.Error()) {
+		t.Fatalf("expected ErrSyncRootIdentityUnverified, got %q", unverifiedErr)
+	}
+	if got := unverifiedSame.nodes["/dirB/extra.txt"]; got == nil || string(got.data) != "must-not-delete" {
+		t.Fatalf("extra.txt deleted despite unverified root identity: %+v", got)
+	}
+
+	// Case 4: Unknown remote host identity (no EndpointIdentity and empty HostID).
+	unkA := newSyncMemFS()
+	unkA.noEndpointID = true
+	unkA.addDir("/a")
+	unkB := newSyncMemFS()
+	unkB.noEndpointID = true
+	unkB.addFile("/b/extra.txt", "keep-unknown-host", t0)
+	resUnk, err := CompareDirectories(context.Background(),
+		SyncSide{Root: "/a", OpenRemote: unkA.open},
+		SyncSide{Root: "/b", OpenRemote: unkB.open},
+		CompareOptions{},
+	)
+	if err != nil {
+		t.Fatalf("CompareDirectories unknown host: %v", err)
+	}
+	if resUnk.RootIdentityVerified || !resUnk.DestructiveBlocked(SyncAToB) {
+		t.Fatalf("expected DestructiveBlocked=true when remote host identity is unknown: %+v", resUnk)
+	}
+	for _, item := range BuildSyncPlan(resUnk, SyncAToB, true) {
+		if item.Action == SyncActionDelete {
+			t.Fatalf("unknown remote host identity scheduled deletion: %+v", item)
+		}
 	}
 }
