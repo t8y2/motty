@@ -30,6 +30,9 @@ type acpAgent struct {
 	// environment.
 	args []string
 	env  []string
+	// model selects an explicit model through session/set_model for agents
+	// that cannot take it on the command line.
+	model string
 	// mcpServers is session/new's list: Motty's server, unless the agent
 	// reads it from its own configuration.
 	mcpServers []any
@@ -262,6 +265,13 @@ func runACP(ctx context.Context, base command, dir string, agent acpAgent, input
 			return err
 		}
 	}
+	if agent.model != "" && agent.model != "default" {
+		if _, err := rpc.request(handshake, "session/set_model", map[string]string{
+			"sessionId": session.SessionID, "modelId": agent.model,
+		}); err != nil {
+			return acpHandshakeError(ctx, rpc, agent, err)
+		}
+	}
 	var done chan struct{}
 	var result json.RawMessage
 	var promptErr error
@@ -315,6 +325,12 @@ func runACP(ctx context.Context, base command, dir string, agent acpAgent, input
 			}
 			var stop struct {
 				StopReason string `json:"stopReason"`
+				Usage      struct {
+					Input       int `json:"inputTokens"`
+					Output      int `json:"outputTokens"`
+					CachedRead  int `json:"cachedReadTokens"`
+					CachedWrite int `json:"cachedWriteTokens"`
+				} `json:"usage"`
 			}
 			if json.Unmarshal(result, &stop) != nil {
 				return errors.New("cli: invalid_output")
@@ -337,7 +353,10 @@ func runACP(ctx context.Context, base command, dir string, agent acpAgent, input
 			if !text {
 				return errors.New("cli: incomplete_output")
 			}
-			emit(llm.Event{Kind: llm.EventDone})
+			emit(llm.Event{Kind: llm.EventDone, Usage: llm.Usage{
+				InputTokens: stop.Usage.Input, OutputTokens: stop.Usage.Output,
+				CacheReadTokens: stop.Usage.CachedRead, CacheWriteTokens: stop.Usage.CachedWrite,
+			}})
 			return nil
 		case <-ctx.Done():
 			// The deferred close stops the agent: it closes stdin, which also

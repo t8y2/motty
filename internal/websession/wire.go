@@ -87,6 +87,7 @@ type Config struct {
 	DialTimeout               time.Duration                 `json:"dial_timeout,omitempty"`
 	KeepAlive                 sshconn.KeepAliveConfig       `json:"keep_alive,omitempty"`
 	EndpointKeepAlive         []KeepAliveEntry              `json:"endpoint_keep_alive,omitempty"`
+	InteractiveSFTP           bool                          `json:"interactive_sftp,omitempty"`
 	InteractiveOnly           bool                          `json:"interactive_only,omitempty"`
 	DeviceConsole             bool                          `json:"device_console,omitempty"`
 	PrimaryShell              bool                          `json:"primary_shell,omitempty"`
@@ -147,6 +148,7 @@ func ConfigFromSSH(config sshconn.Config) Config {
 		DialTimeout:             config.DialTimeout,
 		KeepAlive:               config.KeepAlive,
 		InteractiveOnly:         config.InteractiveOnly,
+		InteractiveSFTP:         config.InteractiveSFTP,
 		DeviceConsole:           config.DeviceConsole,
 		PrimaryShell:            config.PrimaryShell,
 		ProbesRefused:           config.ProbesRefused,
@@ -195,6 +197,7 @@ func (wire Config) SSHConfig() sshconn.Config {
 		DialTimeout:             wire.DialTimeout,
 		KeepAlive:               wire.KeepAlive,
 		InteractiveOnly:         wire.InteractiveOnly,
+		InteractiveSFTP:         wire.InteractiveSFTP,
 		DeviceConsole:           wire.DeviceConsole,
 		PrimaryShell:            wire.PrimaryShell,
 		ProbesRefused:           wire.ProbesRefused,

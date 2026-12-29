@@ -291,6 +291,11 @@ func (t *Terminal) print(r rune) {
 // the old row into the history and recycles the row it moves to.
 func (t *Terminal) wrap() {
 	l := t.scr.lines[t.cy]
+	// A projection may already have numbered the blank rows below the
+	// cursor. Joining two of them removes one head before its cached row.
+	if !t.onAlt && !l.wrapped && t.logicalNumbers.valid && t.logicalNumbers.row > t.histCount+t.cy {
+		t.logicalNumbers.number--
+	}
 	l.wrapped, l.reflowed = true, false
 	logical := l.logical
 	t.cx, t.pend = 0, false

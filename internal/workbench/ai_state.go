@@ -338,6 +338,7 @@ func (state *State) initAI() {
 }
 
 func (state *State) closeAI() {
+	state.ai.panel.leaveHistory()
 	state.settleAllAIHistory()
 	if state.ai.jobExpiry != nil {
 		state.ai.jobExpiry.Stop()
@@ -1226,7 +1227,6 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	system := agent.DefaultSystem(state.aiSessionSummary(target, references...), ai.settings.instructions) + state.aiNoSessionNote(target, references...)
 	if fresh {
 		state.aiResetConversation()
-		ai.panel.history = false
 	}
 	ai.notice = ""
 	ai.needLogin = ""

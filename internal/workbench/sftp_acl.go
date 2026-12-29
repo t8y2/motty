@@ -184,7 +184,7 @@ func (state *State) canOpenACL(view *sftpView) bool {
 		return false
 	}
 	session, ok := state.sftpSession(view)
-	return ok && session.hasServer() && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP &&
+	return ok && session.hasServer() && !session.interactiveOnly && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP &&
 		view.fileConnection(session) != nil
 }
 

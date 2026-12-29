@@ -29,6 +29,26 @@ func OpenSFTP(conn *sshconn.Conn) (sftpclient.Remote, error) {
 // OpenSFTPContext is OpenSFTP for a caller that may stop waiting: canceling ctx
 // ends the open and leaves the connection and everything else on it alone.
 func OpenSFTPContext(ctx context.Context, conn *sshconn.Conn) (sftpclient.Remote, error) {
+	if conn.InteractiveSFTP() {
+		// A fresh connection can land on the gateway rather than the selected
+		// asset. Stay on the shell transport, without reading host identity
+		// or account files. Bind edits to this subsystem only: after a reopen
+		// we cannot prove that the asset is still the same.
+		ctx = freshCtx(ctx)
+		gen := conn.ShellInputGen()
+		client, err := conn.SessionClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		remote, err := sftpclient.OpenWithin(ctx, client)
+		if err != nil {
+			return nil, err
+		}
+		live := sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) })
+		// An unknown identity uses the worker's existing subsystem epoch guard.
+		endpoint := conn.NewFileSubsystem(client, gen, false, true, "")
+		return sftpclient.WithEndpoint(sftpclient.WithNumericOwners(live), endpoint), nil
+	}
 	return openFileRemote(conn, ctx, sftpclient.OpenWithin)
 }
 

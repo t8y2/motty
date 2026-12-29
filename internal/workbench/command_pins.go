@@ -141,7 +141,7 @@ func (state *State) layoutCommandPins(canvas *gfx.Canvas, size gfx.Size) {
 		if !entry.canCompose() || !visibility.visible(entry.Group) {
 			continue
 		}
-		w := state.commandTagWidth(canvas, entry.Name)
+		w := state.commandTagWidth(canvas, entry)
 		if len(p.visible) > 0 {
 			p.total += commandsTagGap
 		}
@@ -240,6 +240,12 @@ func (state *State) declareCommandPin(button pinButton) {
 	state.openSnippetBarMenuOn(ui.Canvas(), id, index)
 	b := ui.Button(entry.Name).XSmall().Secondary().Shadow(gfx.ShadowNone).Size(button.width, commandsStripChipHeight).Shrink(0).Radius(cornerPx(6)).
 		Hit(id, entry.Name).Tooltip(state.messages.Tools.LoadDraft)
+	if entry.Icon != snippetIconAuto {
+		b.Gap(commandsTagIconGap).Children(func() {
+			ui.Icon(state.snippetIconArt(entry.Icon)).Size(commandsTagIconSize, commandsTagIconSize).Shrink(0).Color(state.commandGroupInk(entry.Group, state.pal.surfaceHot))
+			ui.Text(entry.Name).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).MinWidth(0).Ellipsis()
+		})
+	}
 	if state.modal == modalNone && !state.snippetMenu.open && !state.commands.filterOpen && !state.commands.sortOpen {
 		b.DragSource(&p.drag).DropTarget(&p.drag, p.accept, p.drop)
 		if p.drag.Target() == id {

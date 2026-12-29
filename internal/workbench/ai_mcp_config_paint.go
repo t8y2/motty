@@ -21,7 +21,7 @@ func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, c
 		page.matchAnchor(label, row, 0)
 		row.Children(func() {
 			ui.Column().Grow(1).Gap(2).Children(func() {
-				ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
+				ui.Wrap(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
 				ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 			})
 			ui.Row().Shrink(0).Children(control)
@@ -32,14 +32,14 @@ func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, c
 	page.matchAnchor(label, column, 0)
 	column.Children(func() {
 		ui.Column().Gap(2).Children(func() {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
+			ui.Wrap(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
 			ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 		})
 		ui.Row().Children(control)
 	})
 }
 
-func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
+func (page *settingsPage) mcpAgentHostsFrame() {
 	state, m := page.state, page.state.messages.AISettings
 	hostMode := state.effectiveAgentHostMode()
 	labels := state.agentHostLabels()
@@ -47,22 +47,12 @@ func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
 	if len(labels) > 0 {
 		description = fmt.Sprintf(m.AgentHostsCountFmt, len(labels))
 	}
-	control := func() {
-		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			page.button(hitAISetAgentHostsView, m.AgentHostsSelect, aiButtonOutline, !slices.ContainsFunc(state.hosts, Host.supportsAgent))
-			choice := ui.Choice(&hostMode, agentHostModeChoices[:], state.agentHostModeLabel).Width(controlWidth)
-			if choice.Changed() {
-				state.applyAgentHostMode(hostMode)
-				return
-			}
-			// Re-apply the effective mode when the selected option is clicked again,
-			// so the stored mode and the permissions cannot drift apart.
-			if _, clicked := choice.ChosenIndex(); clicked {
-				state.applyAgentHostMode(state.effectiveAgentHostMode())
-			}
-		})
-	}
-	page.mcpFrame(m.AgentHosts, description, state.pal.muted, control)
+	// Re-apply the effective mode on a repeated click too, so the stored
+	// mode and per-host permissions cannot drift apart.
+	apply := func() { state.applyAgentHostMode(hostMode) }
+	settingsChoiceWithAction(page, m.AgentHosts, description, &hostMode, agentHostModeChoices[:], state.agentHostModeLabel, apply, apply, func() {
+		page.button(hitAISetAgentHostsView, m.AgentHostsSelect, aiButtonOutline, !slices.ContainsFunc(state.hosts, Host.supportsAgent))
+	})
 }
 
 func (page *settingsPage) mcpHostTerminals(httpReady bool) {

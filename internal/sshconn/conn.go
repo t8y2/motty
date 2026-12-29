@@ -375,12 +375,15 @@ type Config struct {
 	KeepAlive         KeepAliveConfig
 	EndpointKeepAlive map[Endpoint]KeepAliveConfig
 	// InteractiveOnly keeps the connection to the interactive session alone:
-	// the client asks for the pty and the shell, and for nothing else. A
+	// by default the client asks only for the pty and the shell. A
 	// gateway that permits only an interactive login ends the whole connection
 	// on a command session, a shell integration probe or a locale request, so
 	// none of those may be sent to one. The cost is that the host's system and
 	// default shell stay unknown, and that directories cannot be followed.
 	InteractiveOnly bool
+	// InteractiveSFTP opts an interactive-only host into the SFTP subsystem
+	// on this transport. It never permits command-backed file protocols.
+	InteractiveSFTP bool
 	// DeviceConsole says the interactive session is a network device's command
 	// line rather than a shell: one command line at a time, a prompt when it
 	// returns, no shell syntax and no exit status. The shell is reported as

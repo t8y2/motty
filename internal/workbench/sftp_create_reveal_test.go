@@ -253,8 +253,8 @@ func TestSFTPCreateDirectoryRevealsNewFolder(t *testing.T) {
 		if index < 0 || view.lfolder.selected != index || !view.lfolder.rows[index].selected {
 			t.Fatalf("new local folder not revealed: index=%d selected=%d", index, view.lfolder.selected)
 		}
-		if want := fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, filepath.Join(dir, name)); view.status != want {
-			t.Fatalf("local creation status = %q, want %q", view.status, want)
+		if want := fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, filepath.Join(dir, name)); view.status.text != want {
+			t.Fatalf("local creation status = %q, want %q", view.status.text, want)
 		}
 	})
 
@@ -280,8 +280,8 @@ func TestSFTPCreateDirectoryRevealsNewFolder(t *testing.T) {
 		if !view.hasEntry(".other") || sftpRowIndexOrNegative(view, ".other") >= 0 || view.showHidden || state.sftpShowHidden {
 			t.Fatal("revealing the created folder changed hidden-file visibility for other entries")
 		}
-		if want := fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, "/home/test/.drafts"); view.status != want {
-			t.Fatalf("remote creation status = %q, want %q", view.status, want)
+		if want := fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, "/home/test/.drafts"); view.status.text != want {
+			t.Fatalf("remote creation status = %q, want %q", view.status.text, want)
 		}
 		state.clickSFTPFilter(view, hitSFTPHiddenToggle)
 		state.clickSFTPFilter(view, hitSFTPHiddenToggle)

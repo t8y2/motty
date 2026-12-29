@@ -83,6 +83,8 @@ const (
 	commandsDrawerPadding   float32 = 8
 	commandsTagGap          float32 = 6
 	commandsTagPaddingX     float32 = 12
+	commandsTagIconSize     float32 = 14
+	commandsTagIconGap      float32 = 6
 	commandsChipRadius      float32 = 8
 	commandsMinTagWidth     float32 = 44
 	commandsMaxTagWidth     float32 = 200
@@ -1053,7 +1055,7 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 			w := state.commandHeadingWidth(canvas, section)
 			need := w
 			if !folded {
-				need += commandsTagGap + state.commandTagWidth(canvas, state.snippets.list[section.items[0]].Name)
+				need += commandsTagGap + state.commandTagWidth(canvas, &state.snippets.list[section.items[0]])
 			}
 			fit(need)
 			if visit != nil {
@@ -1069,7 +1071,7 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 			if i > 0 {
 				x += commandsTagGap
 			}
-			w := state.commandTagWidth(canvas, state.snippets.list[index].Name)
+			w := state.commandTagWidth(canvas, &state.snippets.list[index])
 			fit(w)
 			// A wrapped root section has no heading to distinguish it from
 			// a continuation of the last folder. Keep its divider if it fits.
@@ -1314,11 +1316,14 @@ func (state *State) scrollCommandsBar(event gfx.ScrollEvent) (gfx.EventResult, b
 	return gfx.EventResult{Handled: true, Repaint: state.commands.offset != before}, true
 }
 
-// commandTagWidth measures a bottom bar tag's width from its label, clamped to
-// sensible bounds.
-func (state *State) commandTagWidth(canvas *gfx.Canvas, name string) float32 {
+// The strip, its wrapping pass and the pins share the same footprint. Only
+// explicitly chosen icons take space, so existing text-only commands still fit.
+func (state *State) commandTagWidth(canvas *gfx.Canvas, entry *snippet) float32 {
 	theme := state.Theme()
-	w := canvas.TextWidthWeight(name, theme.Metrics.FontSizeS, gfx.WeightMedium) + commandsTagPaddingX*2
+	w := canvas.TextWidthWeight(entry.Name, theme.Metrics.FontSizeS, gfx.WeightMedium) + commandsTagPaddingX*2
+	if entry.Icon != snippetIconAuto {
+		w += commandsTagIconSize + commandsTagIconGap
+	}
 	return max(commandsMinTagWidth, min(commandsMaxTagWidth, w))
 }
 
@@ -1359,6 +1364,12 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	}
 	canvas.RoundedBorder(rect, radius, 1, border, fill)
 	label := gfx.Rect{X: rect.X + commandsTagPaddingX, Y: rect.Y, Width: rect.Width - commandsTagPaddingX*2, Height: rect.Height}
+	if entry.Icon != snippetIconAuto {
+		icon := gfx.Rect{X: label.X, Y: rect.Y + (rect.Height-commandsTagIconSize)/2, Width: commandsTagIconSize, Height: commandsTagIconSize}
+		canvas.DrawIcon(state.snippetIconArt(entry.Icon), icon, state.commandGroupInk(entry.Group, fill))
+		label.X += commandsTagIconSize + commandsTagIconGap
+		label.Width = max(0, label.Width-commandsTagIconSize-commandsTagIconGap)
+	}
 	canvas.Label(entry.Name, label, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
 	options := gfx.HitOptions{Role: gfx.RoleButton, Hint: entry.preview(!entry.NoBarHint)}
 	if entry.BoundHost != "" {

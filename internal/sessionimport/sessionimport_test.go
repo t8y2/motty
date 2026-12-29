@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -367,7 +368,7 @@ func TestMobaXtermSessionsKeepFoldersAndSkipOtherProtocols(t *testing.T) {
 		"[Bookmarks_1]\r\nSubRep=Clients\\Acme\r\nImgNum=41\r\nWeb=#109#0%web.acme.test%2222%root%%-1%-1%%\r\nWindows=#91#4%10.1.1.1%3389%Administrator%\r\nFiles=#98#7%ftp.acme.test%21%u%\r\n"
 	dir := t.TempDir()
 	result, err := ParseMobaXterm(write(t, dir, "s.mxtsessions", []byte(text)))
-	if err != nil || len(result.Entries) != 2 || result.Skipped != 2 {
+	if err != nil || len(result.Entries) != 3 || result.Skipped != 1 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	if got := result.Entries[0]; got.Name != "Local box" || got.Host != "127.0.0.1" || got.Port != 22 || got.User != "me" || got.Group != "" {
@@ -378,6 +379,36 @@ func TestMobaXtermSessionsKeepFoldersAndSkipOtherProtocols(t *testing.T) {
 	}
 	if _, err := ParseMobaXterm(write(t, dir, "x.txt", []byte("[Other]\na=b"))); err == nil {
 		t.Fatal("a file with no [Bookmarks] was accepted")
+	}
+}
+
+func TestMobaXtermReadsRemoteDesktopAndVNCSessions(t *testing.T) {
+	text := "[Bookmarks]\r\nSubRep=Office\r\nImgNum=41\r\n" +
+		"Windows= #91#4%10.1.1.1%3390%CORP\\alice%0%0%0%0%-1%0%0%-1%%%%%0%0%%-1%%-1%-1%0%-1%0%-1#MobaFont%10%0%0%-1%15#0# #-1\r\n" +
+		"Screen= #128#5%10.1.1.2%5901%-1%0%%%%%0%0%%0%-1%%0#MobaFont%10%0%0%-1%15#0# #-1\r\n" +
+		"Browser= #313#11%https://example.test%443%-1%0#MobaFont%10#0# #-1\r\n"
+	result, err := ParseMobaXterm(write(t, t.TempDir(), "s.mxtsessions", []byte(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Entry{
+		{Protocol: RDP, Name: "Windows", Group: "Office", Host: "10.1.1.1", Port: 3390, User: `CORP\alice`, Source: "s.mxtsessions"},
+		{Protocol: VNC, Name: "Screen", Group: "Office", Host: "10.1.1.2", Port: 5901, Source: "s.mxtsessions"},
+	}
+	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 1 {
+		t.Fatalf("entries = %+v, skipped %d; want %+v, skipped 1", result.Entries, result.Skipped, want)
+	}
+}
+
+func TestMobaXtermUndoesItsEscapes(t *testing.T) {
+	text := "[Bookmarks]\r\nSubRep=R__PIPE__D\\Lab\r\nImgNum=42\r\n" +
+		"web__DIEZE__1__PTVIRG__ __DBLQUO__new__DBLQUO__=#109#0%web.example.test%22%me__PERCENT__corp%%-1%-1%%\r\n"
+	result, err := ParseMobaXterm(write(t, t.TempDir(), "s.mxtsessions", []byte(text)))
+	if err != nil || len(result.Entries) != 1 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if got := result.Entries[0]; got.Name != `web#1; "new"` || got.Group != "R|D/Lab" || got.User != "me%corp" {
+		t.Fatalf("name = %q, group = %q, user = %q", got.Name, got.Group, got.User)
 	}
 }
 

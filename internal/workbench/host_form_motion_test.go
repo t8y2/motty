@@ -3,11 +3,16 @@ package workbench
 import (
 	"testing"
 	"time"
+
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestHostFormProtocolResizeAndReducedMotion(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
+	// Keep the shared details visible so both protocols exceed the sidebar minimum.
+	state.editor.detailsOpen = true
+	state.editor.setProtocol(protocolTelnet)
 	driver := modalEventDriverSize(t, state, 1100, 1200)
 	height := func(after time.Duration) float32 {
 		t.Helper()
@@ -16,24 +21,24 @@ func TestHostFormProtocolResizeAndReducedMotion(t *testing.T) {
 		}
 		return state.editor.form.viewport.Height
 	}
-	ssh := height(time.Second)
-	clickPaintedHit(t, driver, hitHostTypeChoice.At(int(connectionTelnet)))
-	during := height(hostFormMotion.Duration / 3)
 	telnet := height(time.Second)
-	if !(telnet < during && during < ssh) {
-		t.Fatalf("SSH to Telnet snapped: body heights %v -> %v -> %v", ssh, during, telnet)
-	}
 	clickPaintedHit(t, driver, hitHostTypeChoice.At(int(connectionSSH)))
+	during := height(hostFormMotion.Duration / 3)
+	ssh := height(time.Second)
+	if !(ssh < during && during < telnet) {
+		t.Fatalf("Telnet to SSH snapped: body heights %v -> %v -> %v", telnet, during, ssh)
+	}
+	clickPaintedHit(t, driver, hitHostTypeChoice.At(int(connectionTelnet)))
 	during = height(hostFormMotion.Duration / 3)
-	if !(telnet < during && during < ssh) || snapshotHitCount(driver, hitHostFormScrollbar) != 0 {
-		t.Fatalf("growing back to SSH flashed a scrollbar or snapped: %v -> %v -> %v", telnet, during, ssh)
+	if !(ssh < during && during < telnet) || snapshotHitCount(driver, hitHostFormScrollbar) != 0 {
+		t.Fatalf("growing back to Telnet flashed a scrollbar or snapped: %v -> %v -> %v", ssh, during, telnet)
 	}
 	state.animationsOff = true
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	if got := height(time.Millisecond); got != ssh {
-		t.Fatalf("disabling motion mid-transition left a height of %v, want %v", got, ssh)
+	if got := height(time.Millisecond); got != telnet {
+		t.Fatalf("disabling motion mid-transition left a height of %v, want %v", got, telnet)
 	}
 }
 
@@ -49,7 +54,7 @@ func TestHostFormDisclosureReversesWithoutLeavingHiddenTabStops(t *testing.T) {
 		if err := driver.Advance(after); err != nil {
 			t.Fatal(err)
 		}
-		return paintedHit(t, driver, hitDialogGroup).Bounds.Y - form.viewport.Y
+		return paintedHit(t, driver, hitDialogDetails).Bounds.Y - form.viewport.Y
 	}
 	closed := position(time.Second)
 	clickPaintedHit(t, driver, hitDialogOTPSection)
@@ -57,7 +62,7 @@ func TestHostFormDisclosureReversesWithoutLeavingHiddenTabStops(t *testing.T) {
 	clickPaintedHit(t, driver, hitDialogOTPSection)
 	closing := position(hostFormMotion.Duration / 3)
 	if !(closed < closing && closing < opening) {
-		t.Fatalf("reversing disclosure jumped: group positions %v -> %v -> %v", closed, opening, closing)
+		t.Fatalf("reversing disclosure jumped: details positions %v -> %v -> %v", closed, opening, closing)
 	}
 	for _, stop := range form.stops[:form.count] {
 		switch stop.id {
@@ -66,12 +71,58 @@ func TestHostFormDisclosureReversesWithoutLeavingHiddenTabStops(t *testing.T) {
 		}
 	}
 	if got := position(time.Second); got != closed {
-		t.Fatalf("group did not return: got %v, want %v", got, closed)
+		t.Fatalf("details did not return: got %v, want %v", got, closed)
 	}
 	state.animationsOff = true
 	clickPaintedHit(t, driver, hitDialogOTPSection)
 	open := position(time.Millisecond)
 	if open <= opening || open != position(time.Second) {
 		t.Fatalf("reduced motion did not reveal OTP immediately: position %v, intermediate %v", open, opening)
+	}
+}
+
+func TestHostFormCollapsedOptionsLeaveTabOrder(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	driver := modalEventDriverSize(t, state, 1100, 900)
+	advance := func(d time.Duration) {
+		t.Helper()
+		if err := driver.Advance(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	advance(time.Second)
+	form := &state.editor.form
+	check := func(want bool) {
+		t.Helper()
+		for _, id := range []gfx.ID{hitDialogIcon, hitDialogNotes, hitHostColors.At(0), hitDialogEncoding, hitHostProxyConfigure, hitExpectEnable} {
+			found := false
+			for _, stop := range form.stops[:form.count] {
+				if stop.id == id {
+					found = true
+					break
+				}
+			}
+			if found != want {
+				t.Errorf("tab stop %v present=%v, want %v", id, found, want)
+			}
+		}
+	}
+	check(false)
+	clickPaintedHit(t, driver, hitDialogDetails)
+	advance(time.Second)
+	clickPaintedHit(t, driver, hitDialogAdvanced)
+	advance(time.Second)
+	check(true)
+	state.editor.notes.Insert("keep this note")
+	clickPaintedHit(t, driver, hitDialogAdvanced)
+	advance(hostFormMotion.Duration / 3)
+	clickPaintedHit(t, driver, hitDialogDetails)
+	advance(hostFormMotion.Duration / 3)
+	check(false)
+	advance(time.Second)
+	check(false)
+	if state.editor.notes.String() != "keep this note" {
+		t.Fatal("closing details discarded the draft")
 	}
 }

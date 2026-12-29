@@ -122,11 +122,6 @@ var adapters = map[string]adapter{
 		required: []string{"--print", "--output-format", "--stream-partial-output", "--approve-mcps",
 			"--trust", "--workspace"},
 	},
-	// Antigravity reads its settings, MCP servers, plugins, hooks, skills and
-	// rules from one Gemini directory, which has no environment override. A
-	// private --gemini_dir keeps the user's other customizations out; only the
-	// login file and model selection are shared. The custom agent exposes no
-	// built-in tools, so the model can only call Motty's eager MCP tools.
 	// Kiro runs as an ACP agent in the run's private directory, with a private
 	// agent there that offers only Motty's MCP server; see runKiroACP.
 	store.KindKiroCLI: {
@@ -143,6 +138,11 @@ var adapters = map[string]adapter{
 			"--no-lsp", "--no-title", "--offline", "--only-mcp", "--session-dir", "--approval-mode", "--model"},
 		checks: []capabilityCheck{{label: "acp --help", args: []string{"acp", "--help"}, validate: validateOmpACP}},
 	},
+	// Antigravity reads its settings, MCP servers, plugins, hooks, skills and
+	// rules from one Gemini directory, which has no environment override. A
+	// private --gemini_dir keeps the user's other customizations out; only the
+	// login file and model selection are shared. The custom agent exposes no
+	// built-in tools, so the model can only call Motty's eager MCP tools.
 	store.KindAntigravityCLI: {
 		program: "agy",
 		required: []string{"--input-format", "--output-format", "--settings", "--agent",
@@ -595,6 +595,9 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 		names = append(names, s.Name)
 	}
 	pictures := conversationImages(req.Messages)
+	if kind == store.KindAntigravityCLI {
+		return buildAntigravityCommand(c, req.Model, len(pictures) > 0, server, url, token, names)
+	}
 	if kind == store.KindCursorCLI {
 		// ACP receives images inline, without granting file access. Only
 		// print mode needs the server on disk; ACP takes it in session/new.
@@ -806,27 +809,6 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 		for _, file := range images {
 			c.args = append(c.args, "@"+file)
 		}
-		if req.Model != "" && req.Model != "default" {
-			c.args = append(c.args, "--model", req.Model)
-		}
-	case store.KindAntigravityCLI:
-		if len(images) > 0 {
-			return command{}, errors.New("cli: images_unsupported")
-		}
-		gemini, err := antigravityGeminiDir(dir)
-		if err != nil {
-			return command{}, err
-		}
-		if err = writeAntigravityAgent(gemini); err != nil {
-			return command{}, err
-		}
-		if err = writeAntigravityMCP(gemini, server, url, token, names); err != nil {
-			return command{}, err
-		}
-		c.env = append(c.env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
-		c.args = append(c.args, "--gemini_dir="+gemini, "--no-server", "--disable-slash-commands",
-			"--input-format", "stream-json", "--output-format", "stream-json",
-			"--agent", antigravityAgent, "--settings", antigravitySettings(server))
 		if req.Model != "" && req.Model != "default" {
 			c.args = append(c.args, "--model", req.Model)
 		}

@@ -382,8 +382,8 @@ func (state *State) declareAutofillPick(session *Session, bounds gfx.Rect, geome
 		pick.open = false
 		return
 	}
-	cursor := session.term.presentedCursor()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	cursor, geometry := session.term.caretLayout(geometry, cellWidth, cellHeight)
 	x := geometry.left + float32(cursor.X)*cellWidth
 	y := geometry.top + float32(cursor.Y)*cellHeight
 	area := geometry.area

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 )
 
@@ -21,7 +22,7 @@ func (state *State) openSnippetPicker() {
 	palette.search = text.Editor{}
 	palette.filtered = false
 	palette.expandedGroups = palette.expandedGroups[:0]
-	state.snippetSend.input = text.Editor{}
+	state.snippetSend.resetDraft()
 	state.rebuildCommandPalette()
 }
 
@@ -52,13 +53,16 @@ func (state *State) openSnippetPickerAt(index int) {
 		}
 	}
 	state.rebuildCommandPalette()
-	target := hitSnippetSendList.At(index)
+	palette.selectTarget(hitSnippetSendList.At(index))
+	palette.follow()
+}
+
+func (palette *commandPalette) selectTarget(target gfx.ID) {
 	for row, visible := range palette.visible {
 		if palette.entries[visible].target != target {
 			continue
 		}
 		palette.selected = row
-		palette.follow()
 		return
 	}
 }
@@ -119,8 +123,12 @@ func (state *State) rebuildSnippetPicker() {
 	// are snippets only, so a query never has to account for a setting.
 	// folded is set while a group or any of its ancestors is closed: its
 	// snippets still answer a search without appearing in the unfiltered tree.
+	batch := state.snippetSend.target == sendAll
 	add := func(index int, depth uint8, folded bool) {
 		entry := &state.snippets.list[index]
+		if batch && !entry.canCompose() {
+			return
+		}
 		palette.addDetailed(entry.Name, state.snippetTargetDetail(entry), hitSnippetSendList.At(index))
 		last := &palette.entries[len(palette.entries)-1]
 		last.setSnippet(entry)
@@ -142,6 +150,20 @@ func (state *State) rebuildSnippetPicker() {
 		// With groups, the unfiltered list is a collapsible tree in pre-order,
 		// the ungrouped last; a search drops the headings and still matches
 		// every snippet and its full group path.
+		// Group counts include descendants. In batch mode omit groups that
+		// contain only commands tied to a host or a background job.
+		var eligible map[string]int
+		if batch {
+			eligible = make(map[string]int)
+			for i := range form.list {
+				entry := &form.list[i]
+				if entry.canCompose() {
+					for path := entry.Group; path != ""; path = snippetGroupParent(path) {
+						eligible[strings.ToLower(path)]++
+					}
+				}
+			}
+		}
 		children := make(map[string][]string)
 		for _, group := range form.groups {
 			parent := strings.ToLower(snippetGroupParent(group))
@@ -151,8 +173,15 @@ func (state *State) rebuildSnippetPicker() {
 		visit = func(parent string) {
 			for _, group := range children[strings.ToLower(parent)] {
 				key, depth := strings.ToLower(group), snippetGroupDepth(group)
+				count := form.groupCounts[group]
+				if batch {
+					count = eligible[key]
+					if count == 0 {
+						continue
+					}
+				}
 				if palette.groupAncestorsExpanded(group) {
-					header(snippetGroupLeaf(group), key, form.groupCounts[group], depth)
+					header(snippetGroupLeaf(group), key, count, depth)
 				}
 				visit(group)
 				folded := !palette.groupAncestorsExpanded(group) || !palette.groupExpanded(key)

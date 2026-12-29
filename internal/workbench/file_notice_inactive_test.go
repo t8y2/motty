@@ -100,8 +100,8 @@ func TestDetachedSFTPExternalEditSaveNoticesFollowWindowActivation(t *testing.T)
 	if !state.externalEditResult(session, view, sftpclient.Result{Operation: sftpclient.OperationSaveText, Path: path}) {
 		t.Fatal("successful external edit save was not consumed")
 	}
-	if len(notes) != 1 || notes[0].Title != "notes.txt" || notes[0].Body != view.status {
-		t.Fatalf("detached success notice = %+v, status = %q", notes, view.status)
+	if len(notes) != 1 || notes[0].Title != "notes.txt" || notes[0].Body != view.status.text {
+		t.Fatalf("detached success notice = %+v, status = %q", notes, view.status.text)
 	}
 
 	state.edits.list = []externalEdit{{id: 2, session: session.ID, view: view, remote: path, name: "notes.txt", saving: true}}

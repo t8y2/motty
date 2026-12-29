@@ -142,8 +142,8 @@ func TestSFTPLocateLocalTerminal(t *testing.T) {
 		waitUntil(t, state, "local locate revalidation", func() bool {
 			return view.lfolder.navigation.id == 0
 		})
-		if got := folderSyncInput(shell); got != "echo" || view.status != state.messages.Tools.FilesLocateTerminalSkipped {
-			t.Fatalf("input %q, status %q", got, view.status)
+		if got := folderSyncInput(shell); got != "echo" || view.status.text != state.messages.Tools.FilesLocateTerminalSkipped {
+			t.Fatalf("input %q, status %q", got, view.status.text)
 		}
 	})
 }
@@ -233,8 +233,8 @@ func TestLocalTerminalFollowSafetyGuards(t *testing.T) {
 		if got := folderSyncInput(shell); got != "" {
 			t.Fatalf("busy shell received input: %q", got)
 		}
-		if view.status != state.messages.Tools.FilesTerminalFollowSkipped {
-			t.Fatalf("status = %q, want %q", view.status, state.messages.Tools.FilesTerminalFollowSkipped)
+		if view.status.text != state.messages.Tools.FilesTerminalFollowSkipped {
+			t.Fatalf("status = %q, want %q", view.status.text, state.messages.Tools.FilesTerminalFollowSkipped)
 		}
 	})
 
@@ -250,8 +250,8 @@ func TestLocalTerminalFollowSafetyGuards(t *testing.T) {
 		if got := folderSyncInput(shell); got != before {
 			t.Fatalf("dirty prompt received extra input: %q", got[len(before):])
 		}
-		if view.status != state.messages.Tools.FilesTerminalFollowSkipped {
-			t.Fatalf("status = %q, want %q", view.status, state.messages.Tools.FilesTerminalFollowSkipped)
+		if view.status.text != state.messages.Tools.FilesTerminalFollowSkipped {
+			t.Fatalf("status = %q, want %q", view.status.text, state.messages.Tools.FilesTerminalFollowSkipped)
 		}
 	})
 
@@ -291,8 +291,8 @@ func TestLocalTerminalFollowSafetyGuards(t *testing.T) {
 		if got := folderSyncInput(shell); got != "" {
 			t.Fatalf("alt-screen app received input: %q", got)
 		}
-		if view.status != state.messages.Tools.FilesTerminalFollowSkipped {
-			t.Fatalf("status = %q, want %q", view.status, state.messages.Tools.FilesTerminalFollowSkipped)
+		if view.status.text != state.messages.Tools.FilesTerminalFollowSkipped {
+			t.Fatalf("status = %q, want %q", view.status.text, state.messages.Tools.FilesTerminalFollowSkipped)
 		}
 	})
 
@@ -307,8 +307,8 @@ func TestLocalTerminalFollowSafetyGuards(t *testing.T) {
 		if got := folderSyncInput(shell); got != "" {
 			t.Fatalf("shell without command reporting received input: %q", got)
 		}
-		if view.status != state.messages.Tools.FilesTerminalFollowUnsupported {
-			t.Fatalf("status = %q, want %q", view.status, state.messages.Tools.FilesTerminalFollowUnsupported)
+		if view.status.text != state.messages.Tools.FilesTerminalFollowUnsupported {
+			t.Fatalf("status = %q, want %q", view.status.text, state.messages.Tools.FilesTerminalFollowUnsupported)
 		}
 	})
 
@@ -324,8 +324,8 @@ func TestLocalTerminalFollowSafetyGuards(t *testing.T) {
 			if got := folderSyncInput(shell); got != "" {
 				t.Fatalf("kind %v received input: %q", kind, got)
 			}
-			if view.status != state.messages.Tools.FilesTerminalFollowSkipped {
-				t.Fatalf("kind %v status = %q, want %q", kind, view.status, state.messages.Tools.FilesTerminalFollowSkipped)
+			if view.status.text != state.messages.Tools.FilesTerminalFollowSkipped {
+				t.Fatalf("kind %v status = %q, want %q", kind, view.status.text, state.messages.Tools.FilesTerminalFollowSkipped)
 			}
 		}
 	})
@@ -461,8 +461,8 @@ func TestLocalTerminalFollowLargeAsyncFolder(t *testing.T) {
 		if got := folderSyncInput(shell); got != before {
 			t.Fatalf("prompt change during async scan still sent cd: %q", got[len(before):])
 		}
-		if view.status != state.messages.Tools.FilesTerminalFollowSkipped {
-			t.Fatalf("status = %q, want %q", view.status, state.messages.Tools.FilesTerminalFollowSkipped)
+		if view.status.text != state.messages.Tools.FilesTerminalFollowSkipped {
+			t.Fatalf("status = %q, want %q", view.status.text, state.messages.Tools.FilesTerminalFollowSkipped)
 		}
 	})
 

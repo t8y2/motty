@@ -181,7 +181,7 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 		queued, _ := state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
 		return queued > 0
 	}
-	dest.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)
+	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
 	state.transfers.host = nil
 	state.openTransferCenterForQueued()
@@ -300,7 +300,7 @@ func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySourc
 		queued, _ := state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
 		return queued > 0
 	}
-	dest.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)
+	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
 	state.transfers.host = nil
 	state.openTransferCenterForQueued()
@@ -442,7 +442,7 @@ func (state *State) settleDirectCopy(view *sftpView, snapshot sftpclient.Transfe
 	if snapshot.State == sftpclient.TransferFailed && snapshot.BytesDone == 0 && snapshot.FilesDone == 0 {
 		if fallback() {
 			state.dropTransferEntry(view, snapshot.ID)
-			view.status = state.messages.SFTPDirectFallback
+			view.status = sftpStatus{text: state.messages.SFTPDirectFallback}
 		}
 	}
 }

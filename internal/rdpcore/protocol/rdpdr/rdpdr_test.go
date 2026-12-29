@@ -649,3 +649,23 @@ func TestUTF16Roundtrip(t *testing.T) {
 		}
 	}
 }
+
+func TestDriveLettersKeepDistinctShortNames(t *testing.T) {
+	var list []byte
+	h := NewHandler(func(pdu []byte) error { list = pdu; return nil }, slog.New(slog.DiscardHandler), "PC")
+	defer h.Close()
+	names := []string{"D", "d资料", "Projects", "ProjectsTwo"}
+	for i, name := range names {
+		h.AddDrive(uint32(i+1), name, t.TempDir(), false)
+	}
+	h.sendDeviceList()
+	for i, off := 0, 8; i < len(names); i++ {
+		short := strings.TrimRight(string(list[off+8:off+16]), "\x00")
+		n := int(binary.LittleEndian.Uint32(list[off+16:]))
+		full := string(list[off+20 : off+20+n])
+		if short != []string{"D", "d-1", "Project", "Proje-1"}[i] || full != names[i]+"\x00" {
+			t.Fatalf("device %d: short %q, full %q", i, short, full)
+		}
+		off += 20 + n
+	}
+}
