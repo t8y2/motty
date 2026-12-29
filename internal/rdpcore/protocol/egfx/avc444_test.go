@@ -121,19 +121,6 @@ func decoderWithAVC444(mainNAL, auxNAL []byte, main, aux H264YUV420) *fakeH264De
 	return d
 }
 
-// decoderForView fakes one independent AVC444 view decoder: it accepts only
-// that view's access units.
-func decoderForView(nal []byte, pic H264YUV420) *fakeH264Decoder {
-	d := &fakeH264Decoder{}
-	d.onYUV = func(unit []byte) (H264YUV420, bool, error) {
-		if !bytes.Equal(unit, nal) {
-			return H264YUV420{}, false, errors.New("unexpected access unit")
-		}
-		return pic, true, nil
-	}
-	return d
-}
-
 func TestParseAVC444Views(t *testing.T) {
 	mainNAL := []byte{0, 0, 0, 1, 0x65, 0xAA}
 	auxNAL := []byte{0, 0, 0, 1, 0x41, 0xBB}
@@ -392,15 +379,11 @@ func TestAVC444LumaThenChromaOnlyUpdatesCombine(t *testing.T) {
 	for x, v := range []byte{90, 60, 200, 70} {
 		setLumaForTest(&aux, x, 8, v)
 	}
-	mainDec := decoderForView(mainNAL, main)
-	auxDec := decoderForView(auxNAL, aux)
+	decoder := decoderWithAVC444(mainNAL, auxNAL, main, aux)
 	var created int
 	h.SetH264DecoderFactory(func() (H264Decoder, error) {
 		created++
-		if created == 1 {
-			return mainDec, nil
-		}
-		return auxDec, nil
+		return decoder, nil
 	})
 	var bitmaps int
 	h.OnStridedBitmap(func(uint16, int, int, int, int, []byte, int) { bitmaps++ })
@@ -427,14 +410,11 @@ func TestAVC444LumaThenChromaOnlyUpdatesCombine(t *testing.T) {
 	// px2 keeps the main view's block chroma (100,150): the reverse filter
 	// change is below the threshold.
 	checkSurfaceRectForTest(t, h.surfaces[1], avcRect{0, 0, 4, 2}, want)
-	if created != 2 {
-		t.Fatalf("decoder factory calls = %d, want 2 (main and auxiliary views use separate decoders)", created)
+	if created != 1 {
+		t.Fatalf("decoder factory calls = %d, want 1 (main and auxiliary views share the surface decoder)", created)
 	}
-	if len(mainDec.yuvInputs) != 1 || !bytes.Equal(mainDec.yuvInputs[0], mainNAL) {
-		t.Fatalf("main decoder inputs = %x, want only %x", mainDec.yuvInputs, mainNAL)
-	}
-	if len(auxDec.yuvInputs) != 1 || !bytes.Equal(auxDec.yuvInputs[0], auxNAL) {
-		t.Fatalf("auxiliary decoder inputs = %x, want only %x", auxDec.yuvInputs, auxNAL)
+	if len(decoder.yuvInputs) != 2 || !bytes.Equal(decoder.yuvInputs[0], mainNAL) || !bytes.Equal(decoder.yuvInputs[1], auxNAL) {
+		t.Fatalf("decoder inputs = %x, want main then aux", decoder.yuvInputs)
 	}
 	if bitmaps != 2 {
 		t.Fatalf("bitmaps = %d, want 2", bitmaps)
@@ -459,6 +439,31 @@ func TestAVC444ChromaOnlyWithoutPicturePaintsNothing(t *testing.T) {
 	}
 	if !bytes.Equal(before, h.surfaces[1].Data) {
 		t.Fatal("a chroma-only update changed a surface with no picture")
+	}
+}
+
+func TestAVC444ChromaAfterBufferedMainKeepsStreamInOrder(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+	decoder := &fakeH264Decoder{yuv: nv12ForTest(16, 16)}
+	h.SetH264DecoderFactory(func() (H264Decoder, error) { return decoder, nil })
+	var bitmaps int
+	h.OnStridedBitmap(func(uint16, int, int, int, int, []byte, int) { bitmaps++ })
+	createTestSurface(h, 1, 4, 2)
+	dest := avcRect{0, 0, 4, 2}
+	send := func(lc uint32, nal byte) {
+		stream := avc444StreamForTest(lc, avc420MetaForTest([]avcRect{dest}, []byte{nal}), nil)
+		h.handleWireToSurface1(avc444WireForTest(1, CodecAVC444, dest, stream))
+	}
+	send(1, 1)
+	decoder.yuvOK = true
+	send(2, 2)
+	if bitmaps != 0 {
+		t.Fatal("painted chroma without a decoded main view")
+	}
+	send(1, 3)
+	if bitmaps != 1 || len(decoder.yuvInputs) != 3 || !bytes.Equal(decoder.yuvInputs[1], []byte{2}) {
+		t.Fatalf("inputs = %v, bitmaps = %d", decoder.yuvInputs, bitmaps)
 	}
 }
 
@@ -759,133 +764,95 @@ func TestAVC444PassThroughFrames(t *testing.T) {
 	}
 }
 
-func TestAVC444AuxFailureDoesNotBlockMainView(t *testing.T) {
+func TestAVC444BothViewsReuseDecoderBuffer(t *testing.T) {
 	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
 	mainNAL := []byte{0, 0, 0, 1, 0x65, 1}
-	auxNAL := []byte{0, 0, 0, 1, 0x65, 2}
-	main := nv12ForTest(4, 2)
-	for i := range main.Y {
-		main.Y[i] = 160
-	}
-	mainDec := decoderWithAVC444(mainNAL, auxNAL, main, nv12ForTest(4, 2))
-	calls := 0
-	h.SetH264DecoderFactory(func() (H264Decoder, error) {
-		calls++
-		if calls == 1 {
-			return mainDec, nil
+	auxNAL := []byte{0, 0, 0, 1, 0x41, 2}
+	main := nv12ForTest(16, 16)
+	aux := nv12ForTest(16, 16)
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 4; x++ {
+			setLumaForTest(&main, x, y, 128)
 		}
-		return nil, errors.New("aux decoder unavailable")
-	})
-	var bitmaps int
-	h.OnStridedBitmap(func(uint16, int, int, int, int, []byte, int) { bitmaps++ })
+	}
+	setChromaForTest(&main, 0, 0, 100, 150)
+	setChromaForTest(&main, 1, 0, 110, 140)
+	setChromaForTest(&aux, 0, 0, 60, 180)
+	setChromaForTest(&aux, 1, 0, 70, 170)
+	for x, v := range []byte{40, 120, 80, 130} {
+		setLumaForTest(&aux, x, 0, v)
+	}
+	for x, v := range []byte{90, 60, 200, 70} {
+		setLumaForTest(&aux, x, 8, v)
+	}
+	// Reuse a single pooled NV12 buffer just like the Media Foundation adapter,
+	// so decoding aux overwrites the slices returned for main.
+	shared := nv12ForTest(16, 16)
+	decoder := &fakeH264Decoder{}
+	decoder.onYUV = func(unit []byte) (H264YUV420, bool, error) {
+		switch {
+		case bytes.Equal(unit, mainNAL):
+			copy(shared.Y, main.Y)
+			copy(shared.UV, main.UV)
+			return shared, true, nil
+		case bytes.Equal(unit, auxNAL):
+			copy(shared.Y, aux.Y)
+			copy(shared.UV, aux.UV)
+			return shared, true, nil
+		default:
+			return H264YUV420{}, false, errors.New("unexpected access unit")
+		}
+	}
+	h.SetH264DecoderFactory(func() (H264Decoder, error) { return decoder, nil })
 	createTestSurface(h, 1, 4, 2)
-
 	stream := avc444StreamForTest(0,
 		avc420MetaForTest([]avcRect{{0, 0, 4, 2}}, mainNAL),
 		avc420MetaForTest([]avcRect{{0, 0, 4, 2}}, auxNAL))
 	h.handleWireToSurface1(avc444WireForTest(1, CodecAVC444, avcRect{0, 0, 4, 2}, stream))
 
-	if bitmaps != 1 {
-		t.Fatalf("bitmaps = %d, want 1 (main view should still paint when aux decoder fails)", bitmaps)
+	want := [][]rgbForTest{
+		{wantRGBA(255, 58, 224), wantRGBA(209, 116, 1), wantRGBA(146, 116, 187), wantRGBA(194, 119, 20)},
+		{wantRGBA(68, 162, 0), wantRGBA(20, 161, 113), wantRGBA(241, 103, 38), wantRGBA(36, 154, 131)},
 	}
-	if _, failed := h.h264Failed[1]; failed {
-		t.Fatal("aux decoder failure must not be recorded in h264Failed")
-	}
-	if _, failed := h.h264AuxFailed[1]; !failed {
-		t.Fatal("aux decoder failure was not recorded in h264AuxFailed")
-	}
+	checkSurfaceRectForTest(t, h.surfaces[1], avcRect{0, 0, 4, 2}, want)
 }
 
-func TestAVC444AuxFailureRetriesAfterMainDecoderRestart(t *testing.T) {
+func TestAVC444MainNoPictureStillFeedsAuxToSingleDecoder(t *testing.T) {
 	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
 	defer h.Close()
-	mainNAL := []byte{0, 0, 0, 1, 0x65, 1}
-	auxNAL := []byte{0, 0, 0, 1, 0x65, 2}
-	main := nv12ForTest(4, 2)
-	for i := range main.Y {
-		main.Y[i] = 160
-	}
-	aux := nv12ForTest(4, 2)
-	mainDec := decoderForView(mainNAL, main)
-	mainDec2 := decoderForView(mainNAL, main)
-	auxDec2 := decoderForView(auxNAL, aux)
-	calls := 0
-	h.SetH264DecoderFactory(func() (H264Decoder, error) {
-		calls++
-		switch calls {
-		case 1:
-			return mainDec, nil
-		case 2:
-			return nil, errors.New("aux decoder unavailable")
-		case 3:
-			return mainDec2, nil
-		default:
-			return auxDec2, nil
+	mainNAL := []byte{0, 0, 0, 1, 0x41, 1}
+	auxNAL := []byte{0, 0, 0, 1, 0x41, 2}
+	aux := nv12ForTest(16, 16)
+	decoder := &fakeH264Decoder{}
+	decoder.onYUV = func(unit []byte) (H264YUV420, bool, error) {
+		if bytes.Equal(unit, mainNAL) {
+			return H264YUV420{}, false, nil
 		}
+		return aux, true, nil
+	}
+	var created int
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		created++
+		return decoder, nil
 	})
 	var bitmaps int
 	h.OnStridedBitmap(func(uint16, int, int, int, int, []byte, int) { bitmaps++ })
 	createTestSurface(h, 1, 4, 2)
+	before := append([]byte(nil), h.surfaces[1].Data...)
 	stream := avc444StreamForTest(0,
 		avc420MetaForTest([]avcRect{{0, 0, 4, 2}}, mainNAL),
 		avc420MetaForTest([]avcRect{{0, 0, 4, 2}}, auxNAL))
-	update := func() {
-		h.handleWireToSurface1(avc444WireForTest(1, CodecAVC444, avcRect{0, 0, 4, 2}, stream))
-	}
+	h.handleWireToSurface1(avc444WireForTest(1, CodecAVC444, avcRect{0, 0, 4, 2}, stream))
 
-	update()
-	if bitmaps != 1 {
-		t.Fatalf("bitmaps after aux creation failure = %d, want 1", bitmaps)
+	if created != 1 {
+		t.Fatalf("decoder factory calls = %d, want 1", created)
 	}
-	if _, failed := h.h264AuxFailed[1]; !failed {
-		t.Fatal("aux decoder failure was not recorded")
+	if len(decoder.yuvInputs) != 2 || !bytes.Equal(decoder.yuvInputs[0], mainNAL) || !bytes.Equal(decoder.yuvInputs[1], auxNAL) {
+		t.Fatalf("decoder inputs = %x, want main then aux", decoder.yuvInputs)
 	}
-
-	// The next update fails in the main decoder; dropping the decoders must
-	// clear the auxiliary failure so the restarted stream can recreate both.
-	mainDec.onYUV = func([]byte) (H264YUV420, bool, error) {
-		return H264YUV420{}, false, errors.New("decode failed")
-	}
-	update()
-	if _, failed := h.h264AuxFailed[1]; failed {
-		t.Fatal("aux failure state survived main decoder restart")
-	}
-
-	update()
-	if calls != 4 {
-		t.Fatalf("decoder factory calls = %d, want 4 (main, failed aux, restarted main, restarted aux)", calls)
-	}
-	if len(mainDec2.yuvInputs) != 1 || !bytes.Equal(mainDec2.yuvInputs[0], mainNAL) {
-		t.Fatalf("restarted main decoder inputs = %x, want %x", mainDec2.yuvInputs, mainNAL)
-	}
-	if len(auxDec2.yuvInputs) != 1 || !bytes.Equal(auxDec2.yuvInputs[0], auxNAL) {
-		t.Fatalf("restarted auxiliary decoder inputs = %x, want %x", auxDec2.yuvInputs, auxNAL)
-	}
-	if bitmaps != 2 {
-		t.Fatalf("bitmaps after restart = %d, want 2", bitmaps)
-	}
-}
-
-func TestAVC444AuxDecoderRespectsDecoderLimit(t *testing.T) {
-	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
-	calls := 0
-	h.SetH264DecoderFactory(func() (H264Decoder, error) {
-		calls++
-		return &fakeH264Decoder{}, nil
-	})
-	for i := uint16(1); i <= maxH264Decoders; i++ {
-		if h.h264Decoder(i) == nil {
-			t.Fatalf("main decoder %d unexpectedly nil", i)
-		}
-	}
-	if got := h.h264AuxDecoder(1); got != nil {
-		t.Fatalf("aux decoder should be rejected at maxH264Decoders=%d, got %v", maxH264Decoders, got)
-	}
-	if calls != maxH264Decoders {
-		t.Fatalf("factory calls = %d, want %d", calls, maxH264Decoders)
-	}
-	if !h.h264LimitWarned {
-		t.Fatal("expected h264LimitWarned to be set when aux decoder hits limit")
+	if bitmaps != 0 || !bytes.Equal(before, h.surfaces[1].Data) {
+		t.Fatalf("bitmaps = %d or surface changed while main had no picture", bitmaps)
 	}
 }
 

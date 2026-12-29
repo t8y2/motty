@@ -290,7 +290,7 @@ func localTerminalDirectoryArgument(session *Session, directory string) (string,
 func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	session, local, ok := state.terminalDirectorySession(view)
-	if !ok || locate && local {
+	if !ok {
 		return
 	}
 	t := session.term
@@ -302,7 +302,9 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 		t.takeOutput()
 	}
 	ready := state.terminalDirectoryReady(session)
-	if locate {
+	// Only remote shells have a fallback for unmarked prompts. Local
+	// commands require the same integrated idle prompt as automatic sync.
+	if locate && !local {
 		ready = state.terminalLocateReady(session)
 	}
 	var target string
@@ -498,35 +500,47 @@ func (state *State) locateSFTPFromTerminal(view *sftpView) {
 	state.openSFTPDirectoryNavigation(view, dir, nav)
 }
 
-// The toolbar targets the displayed remote folder, not a selected child or an
-// unfinished path draft. A fresh read validates even a previously cached path.
+// The toolbar targets the displayed folder, never a selected child or a
+// path draft. A fresh read validates even a previously cached path.
 func (state *State) canLocateSFTPTerminal(view *sftpView) bool {
-	if view == nil || view.local || view.container || view.localOnly || view.detached != nil || view.worker == nil || view.busy || !validSyncDirectory(view.path) {
+	session, local, ok := state.terminalDirectorySession(view)
+	if !ok || session.phase != sshconn.PhaseConnected || session.term.shell == nil || session.term.ended || view.busy {
 		return false
 	}
-	session, ok := state.sftpSession(view)
-	return ok && session.hasServer() && session.host.System != sshconn.SystemWindows &&
-		session.containerCommand == "" && session.phase == sshconn.PhaseConnected &&
-		session.term != nil && session.term.shell != nil && !session.term.ended
+	if local {
+		if view.localBusy || view.lfolder.navigation.id != 0 || view.dropping || view.dialog != sftpDialogNone {
+			return false
+		}
+		if kind := session.term.shellKind(); kind != shellkind.Unknown && kind != shellkind.POSIX {
+			return false
+		}
+		_, valid := localTerminalDirectoryArgument(session, view.lfolder.path)
+		return valid
+	}
+	return view.worker != nil && session.host.System != sshconn.SystemWindows && validSyncDirectory(view.path)
 }
 
 func (state *State) locateSFTPTerminal(view *sftpView) {
 	if !state.canLocateSFTPTerminal(view) {
 		return
 	}
-	state.prepareTerminalDirectory(view, view.path, true, false)
+	state.prepareTerminalDirectory(view, view.active().path, true, false)
 	if view.terminalPath == "" {
 		view.terminalSyncSkipped = false
-		if !state.waitForErasedLocate(view) {
-			view.status = state.messages.Tools.FilesLocateTerminalSkipped
+		if view.local || !state.waitForErasedLocate(view) {
+			view.status = sftpStatus{text: state.messages.Tools.FilesLocateTerminalSkipped}
 		}
 		return
 	}
-	nav := state.beginSFTPNavigation(view, false, view.terminalPath, sftpNavigationPassive, 0)
+	nav := state.beginSFTPNavigation(view, view.local, view.terminalPath, sftpNavigationPassive, 0)
+	if view.local {
+		_ = state.readLocalNavigation(view, nav, true)
+		return
+	}
 	state.queueSFTPListing(view, view.terminalPath, nav)
 	if !view.busy {
 		view.terminalPath, view.terminalLocate = "", false
-		view.status = state.messages.Tools.FilesLocateTerminalSkipped
+		view.status = sftpStatus{text: state.messages.Tools.FilesLocateTerminalSkipped}
 	}
 }
 
@@ -589,7 +603,7 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	if view.terminalSyncSkipped {
 		view.terminalSyncSkipped = false
 		if state.sftpTerminalFollow {
-			view.status = state.terminalFollowSkippedText(view)
+			view.status = sftpStatus{text: state.terminalFollowSkippedText(view)}
 		}
 	}
 	if view.terminalPath == "" {
@@ -608,7 +622,7 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 		return
 	}
 	session, local, ok := state.terminalDirectorySession(view)
-	if !ok || locate && local {
+	if !ok {
 		return
 	}
 	if session.term.takeOutput != nil {
@@ -643,9 +657,9 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	// could change the prompt between checking and sending the command.
 	if !ready || !pathOK || session.term.promptVersion != version || session.term.transferHoldsInput ||
 		!session.term.sendInput([]byte(command), false, true) {
-		view.status = state.terminalFollowSkippedText(view)
+		view.status = sftpStatus{text: state.terminalFollowSkippedText(view)}
 		if locate {
-			view.status = state.messages.Tools.FilesLocateTerminalSkipped
+			view.status = sftpStatus{text: state.messages.Tools.FilesLocateTerminalSkipped}
 		}
 		return
 	}

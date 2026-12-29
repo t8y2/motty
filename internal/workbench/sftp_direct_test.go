@@ -78,8 +78,8 @@ func TestSameServerDirectCopyUsesRemoteCpWithoutRelay(t *testing.T) {
 			}
 		}
 	}
-	if want := fmt.Sprintf(state.messages.SFTPCopiedUnknownSizeFmt, "/home/test/target"); session.files.status != want {
-		t.Fatalf("copy status = %q, want %q", session.files.status, want)
+	if want := fmt.Sprintf(state.messages.SFTPCopiedUnknownSizeFmt, "/home/test/target"); session.files.status.text != want {
+		t.Fatalf("copy status = %q, want %q", session.files.status.text, want)
 	}
 }
 

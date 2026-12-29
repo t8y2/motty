@@ -296,6 +296,7 @@ var (
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
+	hitSettingsKeepMargins              = tree.ID(settingsHits, "settings-keep-margins")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkDetect               = tree.ID(settingsHits, "settings-link-detect")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
@@ -544,8 +545,9 @@ type State struct {
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
-	clipboardDirty atomic.Bool
-	clipboardHold  desktopClipboardHold
+	clipboardDirty      atomic.Bool
+	clipboardHold       desktopClipboardHold
+	clipboardImageCache desktopClipboardImageCache
 	// desktopPromise is the clipboard file promise when this window is not in
 	// a group; a grouped window uses the group's copy.
 	desktopPromise desktopPromisedClipboard
@@ -1217,7 +1219,8 @@ type State struct {
 	terminalReceiveQuiet    bool // terminal receives skip the offer dialog; needs a default download folder
 	szOverwrite             bool
 	sftpDropRZOff           bool           // dropped terminal files use SFTP instead of rz
-	defaultEditor           ExternalEditor // hands remote folders to this computer's editor
+	defaultEditor           ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
+	defaultEditorOpensFiles bool           // false until Default editor also chooses remote double-clicks
 	customEditorPath        string
 	monitorRect             gfx.Rect
 	monitorUI               monitorPageUI
@@ -1409,9 +1412,10 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies      sectionBodies
-	terminalPad        terminalPad
-	terminalBottomRows int
+	sectionBodies       sectionBodies
+	terminalPad         terminalPad
+	terminalBottomRows  int
+	terminalKeepMargins bool
 	// terminalGutter is the per-line number/time strip and terminalGutterMillis
 	// adds milliseconds to its timestamps; wallClock overrides the unix
 	// millisecond time source it stamps lines with.
@@ -1654,6 +1658,7 @@ type State struct {
 	sshUsernamePrompt           sshUsernamePrompt
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
+	bitwarden                   bitwardenState
 	triggers                    triggerUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI
@@ -1853,24 +1858,26 @@ func New(options Options) *State {
 		startupEnabled:               true,
 		// The defaults a fresh window starts from, before the saved state is
 		// read: the same ones a state file that says nothing gets.
-		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
-		defaultSSHPort:        defaultPort,
-		sftpParallel:          DefaultSFTPParallel,
-		sftpShowHidden:        true,
-		filePreviewMB:         defaultFilePreviewMB,
-		sftpColumns:           defaultSFTPColumnPreferences(),
-		sftpDownloadDirectory: defaultDownloadDirectory(),
-		terminalClipboard:     defaultTerminalClipboard,
-		terminalIntense:       defaultTerminalIntense,
-		shortcuts:             defaultShortcuts(),
-		closeOnEnd:            closeOnEndClean,
-		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
-		localProxyPort:        defaultLocalProxyPort,
-		lookupSystemProxy:     systemproxy.Lookup,
-		syncDelay:             syncDelayDefault,
-		syncRetryBase:         syncRetryBaseDefault,
-		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault, run: &updateRun{}},
-		winChrome:             windowChrome{remember: options.RememberWindowFrame},
+		hostCatalog:             hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
+		defaultSSHPort:          defaultPort,
+		sftpParallel:            DefaultSFTPParallel,
+		sftpShowHidden:          true,
+		filePreviewMB:           defaultFilePreviewMB,
+		sftpColumns:             defaultSFTPColumnPreferences(),
+		sftpDownloadDirectory:   defaultDownloadDirectory(),
+		defaultEditor:           editorMotty,
+		defaultEditorOpensFiles: true,
+		terminalClipboard:       defaultTerminalClipboard,
+		terminalIntense:         defaultTerminalIntense,
+		shortcuts:               defaultShortcuts(),
+		closeOnEnd:              closeOnEndClean,
+		terminalSchemes:         [2]string{defaultSchemeID, defaultSchemeID},
+		localProxyPort:          defaultLocalProxyPort,
+		lookupSystemProxy:       systemproxy.Lookup,
+		syncDelay:               syncDelayDefault,
+		syncRetryBase:           syncRetryBaseDefault,
+		update:                  updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault, run: &updateRun{}},
+		winChrome:               windowChrome{remember: options.RememberWindowFrame},
 	}
 	if options.Group != nil {
 		state.update.run = options.Group.sharedUpdateRun()
@@ -2151,6 +2158,11 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	if state.noteExit != nil {
 		return nil
 	}
+	if hit.Scope() == hitComposeInput && state.commands.composer.open && state.modal == modalNone {
+		if s := state.composerSession(); s != nil && hit == hitComposeInput.At(int(s.ID)) && s.term.commandDraft != nil {
+			return s.term.commandDraft.GetEditor()
+		}
+	}
 	if hit == hitWorkspaceInlineField && state.workspaceCommandEdit.template != "" && state.modal == modalNone && state.activeSection == sectionWorkspaces {
 		return &state.workspaceCommandEdit.editor
 	}
@@ -2213,6 +2225,8 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 				return &state.snippets.inline.name
 			case hitSnippetInlineCommand:
 				return &state.snippets.inline.command
+			case hitSnippetInlineNote:
+				return &state.snippets.inline.note
 			case hitSnippetInlineGroup:
 				return &state.snippets.inline.groupPicker.Query
 			}
@@ -2244,7 +2258,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
 			return &state.editor.alternateShell
 		}
-		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
+		if hit == hitDialogAlgorithms && state.editor.protocol.usesSSH() && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
 		if hit == hitDialogSetEnv && state.editor.protocol == protocolSSH && !state.editor.bootTerminal() {
@@ -2735,6 +2749,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalSnippetGroups:
 		state.clickSnippetGroups(id)
 		return
+	case modalQuickSave:
+		state.clickQuickSaveDialog(id)
+		return
 	case modalSnippetMoveGroup:
 		state.clickSnippetMoveGroupDialog(id)
 		return
@@ -2829,7 +2846,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickX11Access(id)
 		return
 	}
-	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
+	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickQuickConnectHint(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
@@ -2840,6 +2857,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	}
 	if state.clickFindPreferences(id) || state.clickTerminalFind(id) {
+		return
+	}
+	if id == hitComposeToggle {
+		if state.modal == modalNone && state.composerSession() != nil {
+			state.toggleComposer()
+		}
 		return
 	}
 	if id == hitTerminalSnippets {
@@ -3001,7 +3024,14 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.desktopCommandCtrlOff = !state.desktopCommandCtrlOff
 		state.save()
 	case id == hitConnect:
-		state.connectTyped()
+		if state.typedQuery() == "" {
+			if !state.hostSort.enabled {
+				state.chrome.quickConnectHintOpen = true
+				state.chrome.quickConnectHintIndex = 0
+			}
+		} else {
+			state.submitHostsPageSearch()
+		}
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openNewHostDialog()
 	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:
@@ -3231,6 +3261,10 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	// so the terminal PhaseClosed is never observed; the row is finalized here.
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	state.cancelReconnect(session)
+	state.stopBitwardenLookup(session.ID)
+	if state.bitwarden.unlockSession == session.ID {
+		state.stopBitwardenUnlock()
+	}
 	state.stopSessionForwards(session.ID, false)
 	if session.term != nil {
 		// Closing removes the session before the next pump can report shell
@@ -3623,16 +3657,15 @@ func (state *State) typedQuery() string {
 // [user@]host[:port]. Text that is neither shows a warning and
 // connects nowhere.
 func (state *State) connectTyped() {
-	state.connectQuery(state.typedQuery(), state.hostSearchType, state.matchesSearchScope, state.hostSearchTag)
+	state.connectQuery(state.typedQuery(), state.hostsPageConnectionScope())
 }
 
 // connectQuery connects to what a search box holds for a host list narrowed by
-// kind, scope and tag: a saved host named exactly by its label or address, or
+// type, group and tag: a saved host named exactly by its label or address, or
 // else a target the text spells out (see parseConnection). Text that is neither
 // shows a warning and connects nowhere. The hosts page and the session manager
-// share it so their search boxes open a typed target the same way; tag is the
-// hosts page's exact tag filter, empty elsewhere.
-func (state *State) connectQuery(query string, kind hostConnectionType, scope func(Host) bool, tag string) {
+// share it so their search boxes open a typed target the same way.
+func (state *State) connectQuery(query string, scope quickConnectScope) {
 	if query == "" {
 		return
 	}
@@ -3640,7 +3673,7 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			if (kind != connectionAll && !scope(host)) || !matchesHostTag(host.Tags, tag) {
+			if !scope.matches(host) {
 				hiddenMatch = true
 				continue
 			}
@@ -3667,31 +3700,12 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 		state.showActionWarning(state.messages.Connect, state.messages.ActionFeedback.InvalidConnection)
 		return
 	}
-	if kind != connectionAll && !parsed.explicitProtocol {
-		parsed.quickConnect = false
-		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
-			parsed.protocol = protocol
-			parsed.files = protocol == protocolFTP
-			parsed.terminal = terminal
-			parsed.explicitProtocol = true
-			if !parsed.explicitPort {
-				parsed.port = Host{Protocol: protocol}.defaultPort()
-			}
-			parsed.quickConnect = true
-		}
-		state.connectParsedInScope(parsed, scope, false)
-		return
-	}
-	parsed.quickConnect = true
-	if tag != "" {
-		state.connectParsedInScope(parsed, func(host Host) bool { return matchesHostTag(host.Tags, tag) }, false)
-		return
-	}
-	state.connectParsed(parsed)
+	scope.applyProtocol(&parsed)
+	state.connectParsedInScope(parsed, scope.matches, false)
 }
 
 func (state *State) matchesSearchScope(host Host) bool {
-	return state.hostSearchType.matches(host) && matchesHostTag(host.Tags, state.hostSearchTag) && state.inHostFilter(host)
+	return state.hostsPageConnectionScope().matches(host)
 }
 
 // connectParsed opens a target that was typed or came from outside: the saved
@@ -3712,7 +3726,7 @@ func (state *State) setLinkPassword(host *Host, password string) {
 	if password == "" {
 		return
 	}
-	if host.isSSH() {
+	if host.Protocol.usesSSH() {
 		host.Auth = authPassword
 	}
 	state.nextLinkOrigin++
@@ -3747,6 +3761,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
+			chosen.InteractiveSFTP = parsed.interactiveSFTP && !chosen.DeviceConsole
 		}
 		if parsed.idleKeepAlive > 0 {
 			chosen.IdleKeepAlive = parsed.idleKeepAlive
@@ -3756,9 +3771,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		return true
 	}
 	// Typing out a saved host in full is opening that host.
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
-		if host.Protocol == parsed.protocol && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-			(parsed.user == "" || parsed.user == host.User) && open(host) {
+		if targetNamesHost(host, parsed) && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && open(host) {
 			return
 		}
 	}
@@ -3792,7 +3807,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
 		AlternateShell: parsed.alternateShell,
 		DesktopWidth:   parsed.desktopSize.width, DesktopHeight: parsed.desktopSize.height,
-		InteractiveOnly: parsed.interactiveOnly, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
+		InteractiveOnly: parsed.interactiveOnly, InteractiveSFTP: parsed.interactiveSFTP, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
@@ -3823,7 +3838,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
 	}
-	if terminal && protocol == protocolSSH && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
+	if (terminal && protocol == protocolSSH || protocol == protocolSFTP) && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
 		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port
@@ -3835,7 +3850,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 // prompt. Other protocols leave the account empty.
 func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 	switch protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
 			return username
 		}
@@ -3852,7 +3867,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if (files || host.Protocol == protocolFTP) && host.fileEndpoint() && state.sftpManagersAvailable() {
+	if (files || host.Protocol.filesOnly()) && host.fileEndpoint() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -4059,6 +4074,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.paneTitleMenuPointer(event); handled {
+		return result
+	}
+	if result, handled := state.paneTabsDoubleClick(event); handled {
 		return result
 	}
 	if result, handled := state.tabMiddlePointer(event); handled {
@@ -4408,6 +4426,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		}
 	}
 	if state.modal == modalNone && state.terminalPage() {
+		if event.Target.Scope() == hitComposeInput {
+			return state.composerKey(event)
+		}
 		if view := state.workspaceRemoteLogs(state.deck.ActiveWorkspace()); view != nil && view.formMode == remoteLogFormNone {
 			if event.Target == hitRemoteLogOutput {
 				if event.Key == gfx.KeyEscape && !event.Repeat && !view.selection.Empty() {
@@ -4439,6 +4460,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result := state.workspacePaneTabsKey(event); result.Handled {
+		return result
+	}
+	if result, handled := state.quickConnectHintKeyPress(event); handled {
 		return result
 	}
 	if result, handled := state.hostsPanelKeyPress(event); handled {
@@ -4798,6 +4822,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		state.submitHighlightRule()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if state.modal == modalQuickSave && event.Key == gfx.KeyEnter && event.Target == hitQuickName && !event.Repeat {
+		state.clickQuickSaveDialog(hitQuickConfirm)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if state.modal == modalSnippetGroupRename && event.Key == gfx.KeyEnter && event.Target == hitSnippetGroupRenameField && !event.Repeat {
 		state.submitSnippetGroupRename()
 		return gfx.EventResult{Handled: true, Repaint: true}
@@ -4846,6 +4874,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.Protocol.filesOnly() {
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	if host.isWeb() {
 		state.openWebHost(host)
 		return nil
@@ -4913,7 +4945,7 @@ func (state *State) openHostSession(host Host) *Session {
 			// policy it dialed with, even after the saved host has been edited.
 			algoMode, algoList := host.savedAlgo()
 			if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
-				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.deviceConsole != host.DeviceConsole)) ||
+				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
 				!session.reuseOptions.Equal(host.SSHOptions) ||
 				session.dialedHostAuth != host.Auth ||
 				session.dialedHostIdentity != host.Identity ||
@@ -4996,7 +5028,7 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
-	if host.Protocol == protocolFTP {
+	if host.Protocol.filesOnly() {
 		state.openHostSFTPWindow(host)
 		return nil
 	}
@@ -5039,6 +5071,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.splitFrom = splitFrom
 	session.duplicatePending = duplicate.workspace != 0
 	session.duplicateReturnWorkspace = duplicate.workspace
+	session.duplicateReturnSession = duplicate.source
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	session.pendingSnippet = pending
@@ -5189,14 +5222,7 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	case gfx.KeyEnter:
 		switch {
 		case event.Target == hitSearch:
-			if state.typedQuery() != "" {
-				state.connectTyped()
-				return handled, true
-			}
-			// The window opens with the keyboard in this box, so an empty box
-			// keeps the old no-focus meaning: connect the selected host,
-			// provided the search box has not hidden it.
-			state.connectSelectedHost()
+			state.submitHostsPageSearch()
 			return handled, true
 		case state.isHostRow(event.Target):
 			host, _ := state.hostForRow(event.Target)
@@ -5212,11 +5238,11 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{}, false
 }
 
-// connectSelectedHost connects the selected host unless the search box hides
-// it, and reports whether a session started.
+// connectSelectedHost connects the selected host unless a search or group filter
+// hides it, and reports whether a session started.
 func (state *State) connectSelectedHost() bool {
 	host, ok := state.selectedHost()
-	if !ok || !state.hostIsVisible(host.ID) {
+	if !ok || !state.hostIsVisible(host.ID) || !state.inHostFilter(host) {
 		return false
 	}
 	state.openHostSession(host)

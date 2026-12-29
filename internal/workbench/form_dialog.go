@@ -37,7 +37,7 @@ var (
 	formDialogScope = tree.ID(formDialogHits, "scope")
 )
 
-const maxFormFields = 10
+const maxFormFields = 11
 
 // formTextareaHeight is the height of a multiline field's slot, its title
 // included: about seven rows of text under the title.
@@ -78,6 +78,7 @@ type formField struct {
 // the text of an error to show (the form stays open) or "" when the work is done
 // or started, which closes the form.
 type formDialog struct {
+	refreshLabels      func(*formDialog)
 	title, description string
 	submit             string
 	submitLabel        func(*formDialog) string

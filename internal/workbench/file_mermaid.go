@@ -181,6 +181,55 @@ func (m *mermaidDiagrams) cancel() {
 	m.bytes = 0
 }
 
+// sourceChanged is told the preview's new source. A layout only asks for the
+// mermaid blocks it has, so with none left nothing would drop the pictures of
+// the ones deleted until a later layout had one again: a source with no
+// mermaid fence drops them, and the renderings still to come, now. A source
+// that still has one keeps them for that block's layout to sort out.
+func (m *mermaidDiagrams) sourceChanged(source string) {
+	if len(m.diagrams) == 0 && len(m.shown) == 0 && len(m.wanted) == 0 || hasMermaidFence(source) {
+		return
+	}
+	m.cancel()
+	m.version++
+}
+
+// hasMermaidFence reports whether source may hold a mermaid block: a run of
+// three or more backticks or tildes whose info string's first word, as
+// fenceLanguage reads it, is mermaid in any letter case. It looks anywhere on
+// a line, so a fence inside a list or a quote counts too. Prose that only
+// names Mermaid does not.
+func hasMermaidFence(source string) bool {
+	for i := 0; i+3 <= len(source); i++ {
+		c := source[i]
+		if c != '`' && c != '~' || (i > 0 && source[i-1] == c) {
+			continue
+		}
+		j := i
+		for j < len(source) && source[j] == c {
+			j++
+		}
+		if j-i < 3 {
+			continue
+		}
+		for j < len(source) && (source[j] == ' ' || source[j] == '\t') {
+			j++
+		}
+		const word = "mermaid"
+		if len(source)-j < len(word) {
+			continue
+		}
+		k := 0
+		for k < len(word) && source[j+k]|0x20 == word[k] {
+			k++
+		}
+		if k == len(word) && (j+k == len(source) || strings.IndexByte(" \t{\r\n", source[j+k]) >= 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // close stops the preview's renderings and frees its pictures; it is called
 // when the preview goes away.
 func (m *mermaidDiagrams) close() {
@@ -224,15 +273,20 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 	m.asked[key] = true
 	diagram := m.diagrams[key]
 	if diagram == nil {
-		if slot < len(m.shown) && m.sources[slot] != code {
+		_, waiting := m.wanted[key]
+		if slot < len(m.shown) && (m.sources[slot] != code || waiting) {
 			// The block was laid out before and its source changed: draw it
 			// once the source is quiet, showing its last picture, if it had
-			// one, until then.
+			// one, until then. A layout that comes while it waits, with no
+			// keystroke in between, leaves the wait running: the source is
+			// drawn when it ends, not at once.
 			if m.wanted == nil {
 				m.wanted = map[string]mermaidWanted{}
 			}
 			m.wanted[key] = mermaidWanted{code: code, layout: m.layout}
-			m.waitQuiet()
+			if m.sources[slot] != code {
+				m.waitQuiet()
+			}
 			// The next keystroke is compared with this source, and a block
 			// that is not an edit of the one before forgets that block's
 			// picture. show is not used: another slot may take the picture

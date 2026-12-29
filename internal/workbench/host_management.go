@@ -277,7 +277,7 @@ func (state *State) openEditHostID(id uint32) {
 	if host.isWSL() {
 		state.listWSLDistros()
 	}
-	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
+	state.editor.agentAccess = host.supportsAgent() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
 	state.loadExpect(host)
 	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
@@ -309,7 +309,7 @@ func (state *State) openCopyHostID(id uint32) {
 	if host.isWSL() {
 		state.listWSLDistros()
 	}
-	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
+	state.editor.agentAccess = host.isSSH() && state.effectiveAgentHostMode() == agentHostModeAll
 	// Duplicating a host does not copy its one-time-code secret.
 	state.editor.appendTOTP = false
 	state.editor.label = text.Editor{}
@@ -416,6 +416,9 @@ func (state *State) submitHostDialog() {
 	}
 	proxyNote, proxyChanges, failure := state.hostProxyChanges(candidate, previous, source)
 	if failure != "" {
+		if state.editor.protocol.usesSSH() {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
@@ -432,11 +435,17 @@ func (state *State) submitHostDialog() {
 	}
 	loginPasswordChanges, failure := state.hostLoginPasswordChanges(candidate, source)
 	if failure != "" {
+		if state.editor.protocol == protocolSSH {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
 	steps, failure := state.expectChanges(&candidate, previous)
 	if failure != "" {
+		if state.editor.protocol == protocolSSH {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
@@ -553,6 +562,7 @@ func (state *State) submitHostDialog() {
 	state.dialogError = ""
 	if state.hostDialogMode == hostDialogCopy {
 		state.status = state.messages.HostCopied + host.Label
+		state.refreshProxies()
 	} else {
 		state.status = state.messages.StatusHostAdded + host.Label
 	}
@@ -598,6 +608,7 @@ func (err *hostConfigCommitError) Unwrap() error { return err.err }
 // at restart.
 func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) error {
 	previousNextHostID, previousSelection := state.nextHostID, state.selectedHostID
+	previousNextProxyID := state.nextProxyID
 	previousAgentMode := state.agentHostMode
 	previousAgentAccess, hadAgentAccess := state.agentHosts[candidate.CatalogID]
 	agentAccess := state.editor.agentAccess
@@ -608,8 +619,27 @@ func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) 
 	state.nextHostID++
 	state.hosts = append(state.hosts, candidate)
 	state.selectedHostID = candidate.ID
+	var copiedRouteID uint32
+	if route, ok := state.hostCopyRoute(candidate); ok {
+		route.ID = max(state.nextProxyID, highestProxyNumber(state.proxies))
+		state.nextProxyID = route.ID + 1
+		state.proxies = append(state.proxies, route)
+		copiedRouteID = route.ID
+	}
 	rollback := func() {
 		state.agentHostMode = previousAgentMode
+		if copiedRouteID != 0 {
+			if state.nextProxyID == copiedRouteID+1 {
+				state.nextProxyID = previousNextProxyID
+			}
+			for index := range state.proxies {
+				if state.proxies[index].ID == copiedRouteID && state.proxies[index].TargetID == candidate.ID {
+					state.proxies = append(state.proxies[:index], state.proxies[index+1:]...)
+					break
+				}
+			}
+			state.refreshProxies()
+		}
 		index := state.hostDialogCandidateIndex(candidate)
 		if index >= 0 {
 			state.hosts = append(state.hosts[:index], state.hosts[index+1:]...)
@@ -752,7 +782,7 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 // and a copy of the host has a password of its own.
 func hostPasswordSecretName(host Host) (string, bool) {
 	switch host.Protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if !host.Auth.usesPassword() {
 			return "", false
 		}

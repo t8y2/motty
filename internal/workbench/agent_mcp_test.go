@@ -388,7 +388,11 @@ func saveAgentState(t *testing.T, world *agentWorld, open bool) {
 
 func saveAgentHosts(t *testing.T, world *agentWorld, hosts []savedHost, opened []string) {
 	t.Helper()
-	saved := savedState{Hosts: hosts, AgentHosts: opened}
+	saveAgentCatalog(t, world, savedState{Hosts: hosts, AgentHosts: opened})
+}
+
+func saveAgentCatalog(t *testing.T, world *agentWorld, saved savedState) {
+	t.Helper()
 	entries, local, _, err := splitState(saved, newConfigBase(), nil)
 	if err != nil {
 		t.Fatal(err)

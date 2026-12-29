@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -52,6 +53,126 @@ func (state *State) duplicateTab(workspace layoutcore.WorkspaceID) bool {
 	return copySessionToTab(state, workspace, session, false, nil) != nil
 }
 
+// paneTabDoubleClick runs the General -> Double-click tab choice on a tab of a
+// tabbed workspace, as it runs on the window's own tabs and on an SFTP pane's
+// sub-tabs. A copy becomes a new tab of the same workspace, and a maximized
+// pane gives its strip back to show it.
+func (state *State) paneTabDoubleClick(workspace layoutcore.WorkspaceID, pane layoutcore.PaneID) gfx.EventResult {
+	session, ok := state.paneSession(workspace, pane)
+	if !ok {
+		return gfx.EventResult{}
+	}
+	switch state.tabDoubleClick {
+	case tabDoubleClickTerminal:
+		return state.duplicateTerminalToPane(session)
+	case tabDoubleClickRename:
+		state.openTerminalRename(session)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case tabDoubleClickClose:
+		state.requestCloseSession(session.ID)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case tabDoubleClickNone:
+		return gfx.EventResult{Handled: true}
+	default:
+		if state.copySessionToPane(session, false) != nil {
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+}
+
+// duplicateTerminalToPane copies a pane's session beside it inside the
+// workspace, borrowing the source connection like the tab gesture does.
+func (state *State) duplicateTerminalToPane(session *Session) gfx.EventResult {
+	if !hasTerminalSource(session) {
+		return gfx.EventResult{}
+	}
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	reason := duplicateTerminalRestriction(state, session)
+	if reason != "" {
+		state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
+		return result
+	}
+	if state.copySessionToPane(session, true) != nil {
+		result.Focus = state.activeTerminalFocusHit()
+	}
+	return result
+}
+
+// copySessionToPane copies a session into a pane of its own workspace the way
+// copySessionToTab copies one into a tab of the window: the copy lands after
+// the source and takes the focus, a terminal copy borrows the source transport
+// and inherits a custom title, and a maximized workspace shows its strip again.
+func (state *State) copySessionToPane(session *Session, terminal bool) *Session {
+	if session == nil {
+		return nil
+	}
+	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok {
+		return nil
+	}
+	if !state.workspaceTabbed(workspace) {
+		if _, ok := state.paneSplitBounds(workspace, pane, layoutcore.Horizontal); !ok {
+			return nil
+		}
+	}
+	host, title, custom := session.host, session.Title, session.customTitle
+	if terminal && host.isWSL() && host.Address == "" {
+		if distro := session.wslDistro(); distro != "" {
+			host.Address = distro
+		}
+	}
+	if terminal && host.isSSH() && !session.isLocal() {
+		reason := duplicateSSHRestriction(state, session)
+		if reason != "" {
+			state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
+			return nil
+		}
+		state.pendingSplitFrom = session.ID
+	}
+	split, err := state.deck.Split(workspace, pane, layoutcore.Horizontal)
+	if err != nil {
+		state.pendingSplitFrom = 0
+		return nil
+	}
+	state.refreshWorkspaceViews()
+	state.pendingWorkspace, state.pendingPane, state.pendingDirectory = workspace, split, ""
+	if terminal || (host.isSSH() && !session.isLocal()) {
+		state.pendingDirectory = session.splitDirectory()
+	} else if session.isLocal() && state.localStart == localStartRemember {
+		state.pendingDirectory = session.localDirectory
+	}
+	if terminal {
+		state.pendingDuplicate = tabDuplicate{workspace: workspace, source: session.ID}
+	}
+	copied := state.newHostSession(host)
+	state.pendingDuplicate = tabDuplicate{}
+	if copied == nil {
+		return nil
+	}
+	if copied.duplicatePending && (copied.conn == nil || copied.shellFailed) {
+		closeFailedDuplicate(state, copied, false)
+		return nil
+	}
+	if terminal && custom {
+		state.renameSession(copied, title)
+		copied.customTitle = true
+	}
+	if _, copyPane, ok := state.deck.PaneForSession(layoutcore.SessionID(copied.ID)); ok && state.deck.PaneMaximized(workspace) {
+		state.setPaneMaximized(workspace, copyPane, false)
+	}
+	return copied
+}
+
+// paneSession is the session a workspace pane shows.
+func (state *State) paneSession(workspace layoutcore.WorkspaceID, pane layoutcore.PaneID) (*Session, bool) {
+	bound, ok := state.deck.Pane(workspace, pane)
+	if !ok || bound.SessionID == 0 {
+		return nil, false
+	}
+	return state.sessionByIDPointer(uint32(bound.SessionID))
+}
+
 // duplicateSSHRestriction checks whether an explicit SSH copy can be attempted.
 func duplicateSSHRestriction(state *State, session *Session) string {
 	m := state.messages
@@ -67,6 +188,7 @@ func duplicateSSHRestriction(state *State, session *Session) string {
 
 type tabDuplicate struct {
 	workspace layoutcore.WorkspaceID // restore focus here on failure
+	source    uint32                 // source session for a copy in the same workspace
 	request   *mcpDuplicateRequest   // nil for a desktop gesture
 }
 

@@ -18,7 +18,7 @@ var (
 )
 
 func (editor *hostEditor) showsStartFolders() bool {
-	return editor.protocol == protocolSSH && !editor.bootTerminal() && editor.transfer == transferSFTP
+	return editor.protocol == protocolSFTP || editor.protocol == protocolSSH && !editor.bootTerminal() && editor.transfer == transferSFTP
 }
 
 func (state *State) startFoldersHeight(progress float32) float32 {

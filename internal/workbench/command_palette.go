@@ -140,23 +140,17 @@ type commandPalette struct {
 	// ctx is the workbench page's declaration context of the last paint; body
 	// declares the dialog into it, kept so a paint makes no closure.
 	body func()
-	// listOver records the list's rectangle and chromeOver paints the send
-	// form after the page laid the boxes they use out. They are kept so a paint
-	// makes no closure.
-	listOver, chromeOver func(*ui.DrawContext)
+	// listOver records the viewport for scroll and keyboard navigation.
+	listOver func(*ui.DrawContext)
 	// sort is the switch's value, derived from workspaces and recentConnectSort
 	// before every paint and written back by its choice.
-	sort connectSortChoice
-	// The boxes the declaration laid out, painted after the page ends: the list
-	// window the scroll area shows and the send form's controls. The search field
-	// is a page field, bound to the editor the palette keeps.
-	searchField  ui.Field
-	searchBound  bool
-	searchLabel  string
-	searchPlace  string
-	sendInputBox ui.Box
-	emptyText    string
-	bodyWidth    float32
+	sort        connectSortChoice
+	searchField ui.Field
+	searchBound bool
+	searchLabel string
+	searchPlace string
+	emptyText   string
+	bodyWidth   float32
 	// sortLeft, sortTop and sortHeight place the new-tab picker's
 	// default/workspaces/recent switch in the dialog's title row, relative to
 	// the dialog body the page declares.
@@ -327,8 +321,8 @@ func (state *State) rebuildCommandPalette() {
 			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), state.snippetTargetDetail(&entry), hitSnippetSendList.At(index))
 			last := &palette.entries[len(palette.entries)-1]
 			last.primary = entry.Name
-			last.pinyin = entry.Name
-			last.setCommand(entry.Command)
+			last.setSnippet(&entry)
+			last.recencyHint = commandChipPreview(entry.Note)
 		}
 	}
 	for index := range state.sessions {
@@ -352,10 +346,12 @@ func (palette *commandPalette) addDetailed(label, detail string, target gfx.ID) 
 	})
 }
 
-func (entry *commandPaletteEntry) setCommand(command string) {
-	entry.command = command
-	if command != "" {
-		entry.search += " " + strings.ToLower(command)
+func (entry *commandPaletteEntry) setSnippet(item *snippet) {
+	entry.pinyin = item.Name
+	entry.command = item.Command
+	entry.search += " " + strings.ToLower(item.Command)
+	if item.Note != "" {
+		entry.search += " " + strings.ToLower(item.Note)
 	}
 }
 
@@ -584,6 +580,7 @@ func (state *State) newHostFallback(rawQuery string) (commandPaletteEntry, bool)
 	if err != nil {
 		return commandPaletteEntry{}, false
 	}
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, typed) || strings.EqualFold(host.Address, typed) {
 			return commandPaletteEntry{}, false
@@ -613,6 +610,9 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 // parsed connection target.
 func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	editor := &state.editor
+	if parsed.files && parsed.protocol == protocolSSH {
+		parsed.protocol = protocolSFTP
+	}
 	if parsed.protocol != editor.protocol {
 		editor.setProtocol(parsed.protocol)
 	}
@@ -657,18 +657,30 @@ func (palette *commandPalette) contentHeight() float32 {
 	return max(0, float32(len(palette.visible))*commandPaletteRowStep-4)
 }
 
+func (palette *commandPalette) viewportHeight() float32 {
+	if palette.snippets && palette.listRect.Height > 0 {
+		return palette.listRect.Height
+	}
+	return commandPaletteListHeight
+}
+
 func (palette *commandPalette) maxScroll() float32 {
-	return max(0, palette.contentHeight()-commandPaletteListHeight)
+	return max(0, palette.contentHeight()-palette.viewportHeight())
 }
 
 // follow scrolls just enough to reveal the selected row.
 func (palette *commandPalette) follow() {
 	top := float32(palette.selected) * commandPaletteRowStep
-	palette.scroll = min(max(palette.scroll, top+30-commandPaletteListHeight), top)
+	palette.scroll = min(max(palette.scroll, top+30-palette.viewportHeight()), top)
 	palette.scroll = min(max(palette.scroll, 0), palette.maxScroll())
 	if palette.scrollState != nil {
 		palette.scrollState.ScrollTo(palette.scroll)
 	}
+}
+
+// rowAtY includes the two pixels of hit area above each row.
+func (palette *commandPalette) rowAtY(y float32) int {
+	return int((y - palette.listRect.Y + palette.scroll + 2) / commandPaletteRowStep)
 }
 
 func (state *State) scrollCommandPalette(event gfx.ScrollEvent) gfx.EventResult {
@@ -686,7 +698,7 @@ func (state *State) scrollCommandPalette(event gfx.ScrollEvent) gfx.EventResult 
 	// The new-tab picker keeps its selection while scrolling, like the font picker.
 	// Other palettes resolve the row at the pointer after moving content.
 	if !palette.connect && event.DeltaY != 0 && pointInRect(event.X, event.Y, palette.listRect) {
-		row := int((event.Y - palette.listRect.Y + palette.scroll + 2) / commandPaletteRowStep)
+		row := palette.rowAtY(event.Y)
 		if row >= 0 && row < len(palette.visible) && !palette.entries[palette.visible[row]].isLabel() {
 			palette.selected = row
 		}
@@ -698,6 +710,9 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 	switch id {
 	case hitCommandPaletteDismiss, hitCommandPaletteClose:
 		state.dismissCommandPalette()
+	case hitComposeCheck:
+		state.toggleComposer()
+		return
 	case hitCommandsBarToggle:
 		// The bar's checkbox is a control of the picker's chrome, not a row of
 		// its searchable list. It switches in place without closing the dialog.
@@ -746,7 +761,7 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 
 func (state *State) executeCommandPalette(visible int) {
 	palette := &state.commandPalette
-	if visible >= len(palette.visible) {
+	if visible < 0 || visible >= len(palette.visible) {
 		return
 	}
 	entry := &palette.entries[palette.visible[visible]]
@@ -779,6 +794,14 @@ func (state *State) executeCommandPalette(visible int) {
 	if target.IsZero() {
 		return
 	}
+	// In batch mode neither a row click nor Return in the search field
+	// may fall through to execution on the active terminal.
+	if palette.snippets && state.snippetSend.target == sendAll {
+		if index, ok := target.In(hitSnippetSendList); ok {
+			state.fillSnippetSend(index)
+			return
+		}
+	}
 	switching, switchSession := palette.switching(), palette.switchSession
 	state.closeCommandPalette()
 	if switching {
@@ -794,26 +817,23 @@ func (state *State) executeCommandPalette(visible int) {
 }
 
 func (state *State) commandPalettePointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.modal != modalCommandPalette {
+	if state.modal != modalCommandPalette || event.Kind != gfx.PointerMove {
 		return gfx.EventResult{}, false
 	}
 	palette := &state.commandPalette
-	// WindowConfig gives the page's controls, the sort switch, the list's own
-	// scrollbar and the dialog's backdrop and close button their presses first.
-	// The identities this file names by hand are the rows, so those presses
-	// reach the gesture below.
-	visible, ok := palette.rowIndex(event.Target)
+	row, ok := palette.rowIndex(event.Target)
 	if !ok {
+		// The pencil, shell arrow and shield own their clicks, but hovering
+		// them should still select the row behind them.
+		if !palette.connect || event.Captured || !connectPickerRowControl(event.Target) {
+			return gfx.EventResult{}, false
+		}
+		row = palette.rowAtY(event.Y)
+	}
+	if row < 0 || row >= len(palette.visible) || palette.entries[palette.visible[row]].isLabel() {
 		return gfx.EventResult{}, false
 	}
-	row := visible
-	if row >= len(palette.visible) {
-		return gfx.EventResult{}, false
-	}
-	if palette.entries[palette.visible[row]].isLabel() {
-		return gfx.EventResult{}, false
-	}
-	if event.Kind == gfx.PointerMove && palette.selected != row {
+	if palette.selected != row {
 		palette.selected = row
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
@@ -851,16 +871,20 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	if palette.snippets {
 		// The send target is a page Choice in the body: its arrows are the
 		// page's. The other keys of the form stay the palette's.
-		if event.Target == hitSnippetSendInput {
-			if event.Key == gfx.KeyEnter && !event.Repeat {
-				state.submitSend()
-				return gfx.EventResult{Handled: true, Repaint: true}, true
+		if state.snippetSend.target == sendCurrent && event.Target == hitSnippetSendInput && event.Key == gfx.KeyEnter {
+			if !event.Release && !event.Repeat && !state.snippetSend.input.CompositionActive() {
+				if event.Modifiers == gfx.ModifierShift {
+					state.snippetSend.input.Insert("\n")
+				} else if event.Modifiers == 0 {
+					state.submitSend()
+				}
 			}
+			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}
 	inSearch := event.Target == hitCommandPaletteSearch
 	focusedRow, inItems := palette.rowIndex(event.Target)
-	if inItems && palette.usesSnippetTree() {
+	if inItems && palette.snippets && focusedRow < len(palette.visible) {
 		palette.selected = focusedRow
 	}
 	if !inSearch && !inItems {

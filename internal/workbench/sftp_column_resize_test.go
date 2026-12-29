@@ -220,6 +220,14 @@ func TestSFTPColumnFitRefreshesAfterDirectorySize(t *testing.T) {
 	case <-time.After(waitBudget()):
 		t.Fatal("directory size did not arrive")
 	}
+	// A drag keeps the current layout until the queued size is applied.
+	view.marquee.armed = true
+	view.flushDirectorySizes(folder)
+	if got := width(); got != during {
+		t.Fatalf("pending size changed the width during a drag: %v, want %v", got, during)
+	}
+	view.marquee.finish()
+	view.flushDirectorySizes(folder)
 	if after := width(); before != 10+sftpColumnNameGap || during != 120+sftpColumnNameGap || after != 40+sftpColumnNameGap {
 		t.Fatalf("widths before, during and after size calculation: %v, %v, %v", before, during, after)
 	}

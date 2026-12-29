@@ -46,8 +46,8 @@ func TestSFTPEditCopyKeepsLocalChangesAndRemoteAppends(t *testing.T) {
 	state.options.OpenPath = func(path string) error { opened = path; return nil }
 	state.chooseSFTPMenu(editCopyAction(t, state.sftpMenuRows(session, view)))
 	waitSFTP(t, state, session, func(v *sftpView) bool { return opened != "" || v.errorText != "" })
-	if opened != destination || !strings.Contains(view.status, destination) || len(state.edits.list) != 0 {
-		t.Fatalf("opened %q, status %q, error %q, watched edits %d", opened, view.status, view.errorText, len(state.edits.list))
+	if opened != destination || !strings.Contains(view.status.text, destination) || len(state.edits.list) != 0 {
+		t.Fatalf("opened %q, status %q, error %q, watched edits %d", opened, view.status.text, view.errorText, len(state.edits.list))
 	}
 	if data, err := os.ReadFile(opened); err != nil || string(data) != "hello world" {
 		t.Fatalf("initial copy = %q, %v", data, err)
@@ -127,7 +127,7 @@ func TestSFTPEditCopyCancelCollisionAndLaunchFailure(t *testing.T) {
 	state.options.OpenPath = func(string) error { launches++; return errors.New("launch failed") }
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return "", app.ErrCanceled }
 	choose()
-	waitSFTPWorkspace(t, state, func() bool { return tab.view.status == state.messages.SFTPCanceled })
+	waitSFTPWorkspace(t, state, func() bool { return tab.view.status.text == state.messages.SFTPCanceled })
 	dst := filepath.Join(dir, "local.yml")
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return dst, nil }
 	choose()

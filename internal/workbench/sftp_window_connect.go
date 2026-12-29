@@ -19,7 +19,7 @@ func (state *State) openHostSFTPWindow(host Host) {
 	w := state.ensureSFTPWorkspaceOnEntry(false)
 	state.clearBroadcast()
 	if host.ID != 0 {
-		if existing, side := w.findOpenTabForHost(host.ID, host.linkOrigin); existing != nil {
+		if existing, side := w.findOpenTabForHost(host); existing != nil {
 			w.selectPaneTab(side, existing.id)
 			if existing.pendingConnect {
 				w.connectPendingTab(existing, false)
@@ -116,7 +116,7 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 		w.invalidate()
 		return
 	}
-	if state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
+	if s.host.isSSH() && state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
 		s.conn, _ = state.shareFrom(s, s.host, 0)
 		s.shared = s.conn != nil
 	}

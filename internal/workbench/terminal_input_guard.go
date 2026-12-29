@@ -46,6 +46,7 @@ type terminalInputGuard struct {
 }
 
 type terminalInputConfirmation struct {
+	compose    bool
 	sessionID  uint32
 	owner      *terminal
 	token      string
@@ -344,6 +345,14 @@ func (state *State) clickTerminalInput(id gfx.ID) bool {
 	value := ask.event.Text
 	if id == hitInputReplace {
 		value = ask.fixed
+	}
+	if ask.compose {
+		if !state.writeDraft(session, value) {
+			state.retryInputChoice(ask)
+		} else if id == hitInputReplace {
+			t.inputGuard.smartQuote = ask.smartQuote
+		}
+		return true
 	}
 	input := []byte(value)
 	if ask.event.Kind == app.TextPaste {

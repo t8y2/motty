@@ -42,6 +42,7 @@ type DesktopMessages struct {
 	FullscreenOnConnect       string
 	SharedFolder              string
 	SharedFolderPlaceholder   string
+	SharedDrives              string
 	AlternateShell            string
 	AlternateShellPlaceholder string
 	StandardSecurity          string

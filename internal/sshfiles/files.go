@@ -23,12 +23,43 @@ import (
 
 // OpenSFTP opens the SFTP backend for conn.
 func OpenSFTP(conn *sshconn.Conn) (sftpclient.Remote, error) {
-	return openFileRemote(conn, context.Background(), sftpclient.OpenWithin)
+	return OpenSFTPContext(context.Background(), conn)
+}
+
+// OpenSFTPContext is OpenSFTP for a caller that may stop waiting: canceling ctx
+// ends the open and leaves the connection and everything else on it alone.
+func OpenSFTPContext(ctx context.Context, conn *sshconn.Conn) (sftpclient.Remote, error) {
+	if conn.InteractiveSFTP() {
+		// A fresh connection can land on the gateway rather than the selected
+		// asset. Stay on the shell transport, without reading host identity
+		// or account files. Bind edits to this subsystem only: after a reopen
+		// we cannot prove that the asset is still the same.
+		ctx = freshCtx(ctx)
+		gen := conn.ShellInputGen()
+		client, err := conn.SessionClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		remote, err := sftpclient.OpenWithin(ctx, client)
+		if err != nil {
+			return nil, err
+		}
+		live := sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) })
+		// An unknown identity uses the worker's existing subsystem epoch guard.
+		endpoint := conn.NewFileSubsystem(client, gen, false, true, "")
+		return sftpclient.WithEndpoint(sftpclient.WithNumericOwners(live), endpoint), nil
+	}
+	return openFileRemote(conn, ctx, sftpclient.OpenWithin)
 }
 
 // OpenSudoSFTP opens SFTP through a command run under sudo.
 func OpenSudoSFTP(conn *sshconn.Conn, password string) (sftpclient.Remote, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	return OpenSudoSFTPContext(context.Background(), conn, password)
+}
+
+// OpenSudoSFTPContext is OpenSudoSFTP for a caller that may stop waiting.
+func OpenSudoSFTPContext(ctx context.Context, conn *sshconn.Conn, password string) (sftpclient.Remote, error) {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	return openFileRemote(conn, ctx, func(ctx context.Context, client *ssh.Client) (sftpclient.Remote, error) {
 		return sftpclient.OpenSudo(ctx, client, password)
@@ -83,6 +114,10 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 	primary, perr := conn.SessionClient(ctx)
 	dedicated := perr == nil && primary != client
 	remote, err := open(ctx, client)
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		// The caller left. That says nothing about the transport.
+		return nil, err
+	}
 	if err != nil && dedicated && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		// The dedicated transport went unanswered (for example, a bastion such
 		// as Warpgate whose banner is SSH-2.0-russh_* waiting for an interactive
@@ -155,17 +190,15 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 		remote sftpclient.Remote
 		err    error
 	}
-	answered := make(chan probeResult, 1)
+	answered := make(chan probeResult)
 	go func() {
 		r, err := open(ctx, primary)
-		if err != nil {
-			answered <- probeResult{err: err}
-			return
-		}
 		select {
-		case answered <- probeResult{remote: r}:
-		default:
-			_ = r.Close()
+		case answered <- probeResult{remote: r, err: err}:
+		case <-ctx.Done():
+			if err == nil {
+				_ = r.Close()
+			}
 		}
 	}()
 	var probe sftpclient.Remote

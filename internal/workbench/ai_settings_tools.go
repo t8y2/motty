@@ -228,6 +228,10 @@ func tabActionDetails(s *State, source *aiBackend, item map[string]any) {
 
 // desktopSettings binds approval and the final compare-and-save to the same window.
 func desktopSettings(s *State, source *aiBackend, window *hubWindow, writable, external bool) func(context.Context, string, []byte) gate.Result {
+	return desktopSettingsWithApprover(s, source, window, writable, external, s.aiApprover)
+}
+
+func desktopSettingsWithApprover(s *State, source *aiBackend, window *hubWindow, writable, external bool, approve gate.Approver) func(context.Context, string, []byte) gate.Result {
 	return func(ctx context.Context, name string, raw []byte) gate.Result {
 		a, err := tools.DecodeSettings(name, raw)
 		if err != nil {
@@ -275,7 +279,7 @@ func desktopSettings(s *State, source *aiBackend, window *hubWindow, writable, e
 			return settingsResult(map[string]any{"status": "unchanged", "current": a.Expected})
 		}
 		// A session grant or full MCP access never substitutes for this one decision.
-		allowed, _, err := s.aiApprover(ctx, request)
+		allowed, _, err := approve(ctx, request)
 		if err != nil || !allowed {
 			return gate.Result{Text: "settings change denied or cancelled", IsError: true, Denied: true}
 		}

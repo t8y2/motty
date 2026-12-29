@@ -91,6 +91,10 @@ type hostFormScroll struct {
 	encodingField  ui.FormFieldState
 	encodingBox    ui.Box
 	encodingChoice string
+	// snippetField is the login snippet combobox's form field and snippetBox the
+	// combobox itself.
+	snippetField ui.FormFieldState
+	snippetBox   ui.Box
 	// iconField, iconBox and iconChoice are the icon select, and
 	// iconChoices/iconIcons the options and their art, rebuilt each paint.
 	iconField   ui.FormFieldState
@@ -187,8 +191,9 @@ type hostFormBody struct {
 	proxyRow, jumpRow       ui.Box
 	proxyAction, jumpAction ui.Box
 	// endpointSlots are the rows the endpoint block declared for its fields.
-	endpointSlots hostEndpointSlots
-	otp           hostOTPRowsBody
+	endpointSlots              hostEndpointSlots
+	otp                        hostOTPRowsBody
+	detailsHeader, detailsIcon ui.Box
 	// advancedHeader and advancedHeaderIcon are the row that opens the Advanced
 	// section and the chevron it paints, both declared by the page.
 	advancedHeader, advancedHeaderIcon, advancedRows ui.Box
@@ -410,8 +415,11 @@ func (state *State) hostFormPageListOpen() bool {
 			return true
 		}
 	}
-	if f.encodingBox.Valid() {
-		if combo := f.encodingBox.ComboState(); combo != nil && combo.GetList().Open {
+	for _, box := range [...]ui.Box{f.encodingBox, f.snippetBox} {
+		if !box.Valid() {
+			continue
+		}
+		if combo := box.ComboState(); combo != nil && combo.GetList().Open {
 			return true
 		}
 	}

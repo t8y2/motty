@@ -317,3 +317,30 @@ func TestSnippetTransferMenuOffersImportAndExport(t *testing.T) {
 		}
 	}
 }
+
+func TestSnippetNoteExchangeAndRestart(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	parsed, err := snippetimport.Parse([]byte(`{"format":"motty-snippets","version":1,"snippets":[
+		{"name":"Clock","command":"date","note":"用途\n来源 {{docs}}"},
+		{"name":"Legacy","command":"uptime"},
+		{"name":"Duplicate","command":"date","note":"different note"}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, skipped := state.applySnippetImport(parsed); added != 2 || skipped != 1 {
+		t.Fatalf("imported %d, skipped %d", added, skipped)
+	}
+	reopened := newTestState(t, options)
+	path := filepath.Join(t.TempDir(), "motty-snippets.json")
+	reopened.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
+	reopened.exportSnippets()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(data, []byte(`"note"`)) != 1 || !bytes.Contains(data, []byte(`"note": "用途\n来源 {{docs}}"`)) {
+		t.Fatalf("lost note or added one to a legacy entry: %s", data)
+	}
+}

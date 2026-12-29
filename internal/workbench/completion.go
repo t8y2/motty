@@ -1841,8 +1841,8 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 		list.open = false
 		return
 	}
-	cursor := session.term.presentedCursor()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	cursor, geometry := session.term.caretLayout(geometry, cellWidth, cellHeight)
 	// The rows answer the whole command line, not the word at the cursor, so
 	// the list hangs from the input's first cell — just past the prompt — and
 	// its left edge stays put while typing or stepping through candidates moves

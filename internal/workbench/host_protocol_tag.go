@@ -26,7 +26,7 @@ func (state *State) hostProtocolTagLabel(host Host) string {
 func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 	index := 4 // SSH
 	switch protocol {
-	case protocolFTP:
+	case protocolFTP, protocolSFTP:
 		index = 14
 	case protocolTelnet, protocolWSL, protocolLocal:
 		index = 6

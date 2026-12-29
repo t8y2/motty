@@ -5,8 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/localshell"
 )
 
 func connectPickerVisibleEntries(state *State) []commandPaletteEntry {
@@ -26,6 +28,147 @@ func workspacePickerWindows(t testing.TB) (*world, *State, *State) {
 	other := newTestState(t, options)
 	launchTemporaryWorkspace(t, state, 0, 1)
 	return world, state, other
+}
+
+func TestConnectPickerHoverTracksHostRowsAndPencils(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.Click(hitNewTab)
+	state.foldConnectGroup("Servers", true)
+	driver := modalEventDriver(t, state)
+	advanceHover(t, driver, time.Second)
+	palette := &state.commandPalette
+	group, _ := connectPickerVisibleRowByFoldKey(t, state, "Servers")
+	prod, production := connectPickerVisibleRowByLabel(t, state, "Production")
+	stage, staging := connectPickerVisibleRowByLabel(t, state, "Staging")
+	hover := func(id gfx.ID, want int) {
+		t.Helper()
+		moveToTabHit(t, driver, id)
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if got := palette.selected; got != want {
+			t.Fatalf("hovering %v selected row %d, want %d", id, got, want)
+		}
+		row := paintedHit(t, driver, palette.rowID(want)).Bounds
+		for _, fill := range driver.Snapshot().Primitives {
+			if fill.Color == state.pal.accent && pointInRect(row.X+row.Width/2, row.Y+row.Height/2, fill.Bounds) {
+				return
+			}
+		}
+		t.Fatalf("row %d was selected but its highlight was not painted", want)
+	}
+	for range 8 {
+		hover(palette.rowID(prod), prod)
+		hover(palette.rowID(stage), stage)
+		hover(palette.rowID(group), group)
+	}
+	for range 3 {
+		hover(connectPickEdit(production.target), prod)
+		hover(connectPickEdit(staging.target), stage)
+	}
+	if err := driver.Key(gfx.KeyUp, 0); err != nil {
+		t.Fatal(err)
+	}
+	if palette.selected != prod {
+		t.Fatal("the stationary pointer over the pencil overrode the Up key")
+	}
+	hover(palette.rowID(group), group)
+	hover(connectPickEdit(staging.target), stage)
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(world.configs) != 1 || world.configs[0].Host != "staging.example.com" {
+		t.Fatal("Enter did not connect to the last hovered host")
+	}
+}
+
+func TestConnectPickerHoverAfterScrollingAndReopening(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	var last Host
+	for i := 0; i < commandPaletteVisibleRows+4; i++ {
+		last = addStreamHost(state, Host{Label: fmt.Sprintf("Fleet-%02d", i), Address: fmt.Sprintf("192.0.2.%d", i+1), User: "tester"})
+	}
+	state.Click(hitNewTab)
+	setCommandPaletteQuery(state, "Fleet")
+	driver := modalEventDriver(t, state)
+	palette := &state.commandPalette
+	moveToTabHit(t, driver, palette.rowID(2))
+	list := palette.listRect
+	if err := driver.Scroll(gfx.ScrollEvent{X: list.X + 50, Y: list.Y + 80, DeltaY: list.Height, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	if palette.scroll == 0 || palette.selected != 2 {
+		t.Fatal("scrolling should move the list without changing the selection")
+	}
+	row, _ := connectPickerVisibleRowByLabel(t, state, last.Label)
+	pencil := hitConnectPickEdit.At(int(last.ID))
+	moveToTabHit(t, driver, pencil)
+	if palette.selected != row {
+		t.Fatalf("hover after scrolling selected row %d, want %d", palette.selected, row)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitNewTab)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	moveToTabHit(t, driver, palette.rowID(row-1))
+	moveToTabHit(t, driver, pencil)
+	if palette.selected != row {
+		t.Fatalf("hover after reopening selected row %d, want %d", palette.selected, row)
+	}
+	clickPaintedHit(t, driver, pencil)
+	if state.modal != modalNewHost || state.hostDialogID != last.ID || len(world.configs) != 0 {
+		t.Fatal("the pencil should edit the hovered host without making a connection")
+	}
+}
+
+func TestConnectPickerHoverOverShellPickerArrow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	setupLocalShellMenu(state, []localshell.Choice{{Name: "sh", Path: "/bin/sh", Default: true}, {Name: "bash", Path: "/bin/bash"}}, nil)
+	state.Click(hitNewTab)
+	driver := modalEventDriver(t, state)
+	group, _ := connectPickerVisibleRowByFoldKey(t, state, "Servers")
+	moveToTabHit(t, driver, state.commandPalette.rowID(group))
+	moveToTabHit(t, driver, hitConnectPickShellPicker)
+	if state.commandPalette.selected != commandPaletteRow(t, state, hitConnectPickLocal) {
+		t.Fatal("moving over the shell picker arrow left a different row selected")
+	}
+	clickPaintedHit(t, driver, hitConnectPickShellPicker)
+	if !state.commandPalette.localShells {
+		t.Fatal("clicking the shell picker arrow did not expand the list")
+	}
+}
+
+func TestConnectPickerHoverOverShellShieldAfterKeyboardNavigation(t *testing.T) {
+	options := testOptions(t)
+	options.StartElevated = func([]string) error {
+		t.Fatal("hovering a shield started a terminal")
+		return nil
+	}
+	state := newTestState(t, options)
+	setupLocalShellMenu(state, []localshell.Choice{{Name: "sh", Path: "/bin/sh", Default: true}, {Name: "bash", Path: "/bin/bash"}}, nil)
+	state.localShellsExpanded = true
+	state.Click(hitNewTab)
+	driver := modalEventDriver(t, state)
+	palette := &state.commandPalette
+	for _, target := range []gfx.ID{hitConnectPickLocal, hitConnectPickShells.At(0)} {
+		row := commandPaletteRow(t, state, target)
+		moveToTabHit(t, driver, palette.rowID(row))
+		if err := driver.Key(gfx.KeyDown, 0); err != nil {
+			t.Fatal(err)
+		}
+		if palette.selected == row {
+			t.Fatal("the stationary pointer overrode the Down key")
+		}
+		moveToTabHit(t, driver, state.connectPickElevated(target))
+		if palette.selected != row {
+			t.Fatalf("hovering the shield selected row %d, want %d", palette.selected, row)
+		}
+	}
 }
 
 func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
@@ -56,6 +199,10 @@ func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
 	state.openConnectPicker()
 	if got := state.commandPalette.search.String(); got != query {
 		t.Fatalf("reopened picker query = %q, want %q", got, query)
+	}
+	selection := state.commandPalette.search.Selection()
+	if selection.Start != 0 || selection.End != state.commandPalette.search.RuneCount() {
+		t.Fatalf("reopened picker selection = %+v, want the whole remembered query selected", selection)
 	}
 	if state.commandPalette.selected < 0 || state.commandPalette.selected >= len(state.commandPalette.visible) {
 		t.Fatalf("reopened picker has no selection: %d visible", len(state.commandPalette.visible))

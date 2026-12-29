@@ -25,7 +25,7 @@ func (s *Server) WindowInfo(id uint32) (WindowInfo, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, ok := s.windows[id]
-	if !ok || s.topLevelLocked(w) != w {
+	if !ok || s.topLevelLocked(w) != w || w.class != 1 {
 		return WindowInfo{}, false
 	}
 	return WindowInfo{
@@ -248,7 +248,7 @@ func (s *Server) markPendingDirtyLocked(top *window, r rect) {
 }
 
 func (s *Server) topPendingLocked(top *window) bool {
-	return top != nil && top.out != nil && top.mapped && s.windows[top.id] == top &&
+	return top != nil && top.class == 1 && top.out != nil && top.mapped && s.windows[top.id] == top &&
 		s.viewableLocked(top) && len(top.outDirty) > 0
 }
 

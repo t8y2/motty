@@ -79,7 +79,7 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 	worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) {
 		return openRemoteFiles(target.conn, target.transfer)
 	}, func() {
-		if backend.uploadRun == nil {
+		if backend.run == nil {
 			return
 		}
 		for _, snapshot := range worker.Transfers(nil) {
@@ -90,10 +90,7 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 				continue
 			}
 			progress := formatBytes(snapshot.BytesDone) + " / " + formatBytes(snapshot.BytesTotal)
-			backend.state.aiPost(func(state *State) {
-				if state.ai.run != backend.uploadRun {
-					return
-				}
+			backend.state.aiPostRun(backend.run, func(state *State) {
 				for index := len(state.ai.items) - 1; index >= 0; index-- {
 					item := &state.ai.items[index]
 					if item.kind == aiTool && item.call.Name == tools.NameUploadSelected && item.status == aiToolRunning {
@@ -156,6 +153,7 @@ func (state *State) aiPickUploads() {
 	}
 	paths = append([]string(nil), paths[:room]...)
 	state.ai.attaching += len(paths)
+	owner := state.ai.aiConversation
 	go func() {
 		loaded := make([]aiLoaded, len(paths))
 		for index, path := range paths {
@@ -171,7 +169,7 @@ func (state *State) aiPickUploads() {
 				loaded[index].info = info
 			}
 		}
-		state.aiPost(func(state *State) { state.aiAttached(loaded) })
+		state.aiPostAttachment(owner, func(state *State) { state.aiAttached(loaded) })
 	}()
 }
 
@@ -180,8 +178,9 @@ func (state *State) aiPickUploads() {
 // FileRef adapter; an upload never reopens them after the page is gone.
 func (state *State) aiPickUploadFiles() {
 	m := state.messages.AIPanel
+	owner := state.ai.aiConversation
 	err := state.options.PickFiles(app.OpenFileOptions{Title: m.UploadPickerTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
-		state.aiPost(func(state *State) {
+		state.aiPostAttachment(owner, func(state *State) {
 			if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
 				return
 			}

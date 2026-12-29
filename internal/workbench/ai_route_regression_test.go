@@ -128,6 +128,7 @@ func TestAIRouteSharedWindows(t *testing.T) {
 		}
 		t.Cleanup(func() { db.Close() })
 		s := &State{}
+		s.initAI()
 		s.ai.store = db
 		s.ai.conv = id
 		s.ai.settings.keepHistory = true

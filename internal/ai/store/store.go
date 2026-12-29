@@ -1069,17 +1069,16 @@ func (s *Store) DeleteAllConversations() error {
 	return wrapDB(err)
 }
 
-// escapeLike escapes %, _ and \ for use with ESCAPE '\'.
-func escapeLike(q string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(q)
+// Conversations lists conversations, most recently updated first. A non-empty
+// query keeps those whose title or any message text contains it as a literal
+// substring, using Unicode lowercase matching (strings.ToLower) to match live
+// history. limit <= 0 means DefaultListLimit; it is capped at MaxListLimit.
+func (s *Store) Conversations(query string, limit int) ([]Conversation, error) {
+	return s.ConversationsContext(context.Background(), query, limit)
 }
 
-// Conversations lists conversations, most recently updated first. A non-empty
-// query keeps those whose title or any message text contains it as a
-// substring. Case folding is ASCII-only (sqlite LIKE). limit <= 0 means
-// DefaultListLimit; it is capped at MaxListLimit.
-func (s *Store) Conversations(query string, limit int) ([]Conversation, error) {
+// ConversationsContext lets interactive search cancel a superseded scan.
+func (s *Store) ConversationsContext(ctx context.Context, query string, limit int) ([]Conversation, error) {
 	if limit <= 0 {
 		limit = DefaultListLimit
 	}
@@ -1089,14 +1088,14 @@ func (s *Store) Conversations(query string, limit int) ([]Conversation, error) {
 	var rows *sql.Rows
 	var err error
 	if query == "" {
-		rows, err = s.db.Query(`SELECT id,title,session_label,created,updated FROM conversations
+		rows, err = s.db.QueryContext(ctx, `SELECT id,title,session_label,created,updated FROM conversations
 			ORDER BY updated DESC, id DESC LIMIT ?`, limit)
 	} else {
-		pat := "%" + escapeLike(query) + "%"
-		rows, err = s.db.Query(`SELECT id,title,session_label,created,updated FROM conversations c
-			WHERE c.title LIKE ?1 ESCAPE '\' OR EXISTS (
-				SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.text LIKE ?1 ESCAPE '\')
-			ORDER BY updated DESC, id DESC LIMIT ?2`, pat, limit)
+		needle := strings.ToLower(query)
+		rows, err = s.db.QueryContext(ctx, `SELECT id,title,session_label,created,updated FROM conversations c
+			WHERE motty_ai_contains(c.title, ?1) OR EXISTS (
+				SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND motty_ai_contains(m.text, ?1))
+			ORDER BY updated DESC, id DESC LIMIT ?2`, needle, limit)
 	}
 	if err != nil {
 		return nil, wrapDB(err)

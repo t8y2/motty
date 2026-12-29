@@ -28,6 +28,7 @@ type terminalCommandView struct {
 
 type terminalCommandLayout struct {
 	valid      bool
+	unwrapped  bool // top and total count logical lines, lines still holds every source row
 	rows       int
 	version    uint64
 	reflow     uint64
@@ -39,12 +40,15 @@ type terminalCommandLayout struct {
 }
 
 type commandHiddenRange struct {
-	block    uint64
-	from, to int // retained-buffer indexes, to exclusive
+	block        uint64
+	from, to     int // retained-buffer indexes, to exclusive
+	start, count int // in display units before folding
 }
 
 type terminalCommandRow struct {
 	row           term.Row
+	measure       term.RowLayout
+	y             int // viewport line shared by all its soft-wrapped fragments
 	retained      int
 	line          uint64 // absolute retained line number
 	logicalNumber uint64
@@ -115,11 +119,24 @@ func (view *terminalCommandView) invalidate() {
 	view.generation++
 }
 
-func (held *terminalCommandLayout) snapshot(src *terminalCommandLayout) {
+// In an unwrapped viewport only fetch cells for fragments that are actually
+// painted. A synchronized update freezes every fragment before the next write.
+func (layout *terminalCommandLayout) contentAt(screen *term.Terminal, index int) term.Row {
+	if index < 0 || index >= len(layout.lines) {
+		return term.Row{}
+	}
+	item := &layout.lines[index]
+	if item.row.ID == 0 {
+		item.row, _ = screen.RetainedRow(item.retained)
+	}
+	return item.row
+}
+
+func (held *terminalCommandLayout) snapshot(screen *term.Terminal, src *terminalCommandLayout) {
 	hidden := append(held.hidden[:0], src.hidden...)
 	lines := slices.Grow(held.lines[:0], len(src.lines))[:len(src.lines)]
 	for i, item := range src.lines {
-		item.row = copySyncRow(lines[i].row, item.row)
+		item.row = copySyncRow(lines[i].row, src.contentAt(screen, i))
 		lines[i] = item
 	}
 	*held = *src
@@ -150,12 +167,13 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 	layout := &view.layout
 	version := t.screen.BufferVersion()
 	reflow := t.screen.ReflowEpoch()
-	if layout.valid && layout.rows == rows && layout.version == version && layout.reflow == reflow && layout.generation == view.generation {
+	unwrapped := t.liveUnwrapActive()
+	if layout.valid && layout.unwrapped == unwrapped && layout.rows == rows && layout.version == version && layout.reflow == reflow && layout.generation == view.generation {
 		return layout
 	}
 	hidden := layout.hidden[:0]
 	lines := layout.lines[:0]
-	*layout = terminalCommandLayout{valid: true, rows: rows, version: version, reflow: reflow, generation: view.generation, hidden: hidden, lines: lines}
+	*layout = terminalCommandLayout{valid: true, unwrapped: unwrapped, rows: rows, version: version, reflow: reflow, generation: view.generation, hidden: hidden, lines: lines}
 	if rows <= 0 {
 		return layout
 	}
@@ -176,14 +194,15 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 		if from >= to {
 			continue
 		}
-		layout.hidden = append(layout.hidden, commandHiddenRange{block: block.ID, from: from, to: to})
-		hiddenCount += to - from
+		start, end := layout.unit(t.screen, from), layout.unit(t.screen, to)
+		layout.hidden = append(layout.hidden, commandHiddenRange{block: block.ID, from: from, to: to, start: start, count: end - start})
+		hiddenCount += end - start
 	}
-	layout.total = max(0, total-hiddenCount)
+	layout.total = max(0, layout.unit(t.screen, total)-hiddenCount)
 	layout.top = 0
 	if view.follow {
 		layout.top = max(0, layout.total-rows)
-	} else if at := t.retainedDisplayIndex(layout.hidden, view.anchorLogical(t), view.anchorRow); at >= 0 {
+	} else if at := t.retainedDisplayIndex(layout, view.anchorLogical(t), view.anchorRow); at >= 0 {
 		layout.top = max(0, min(at, max(0, layout.total-rows)))
 	} else {
 		view.follow = true
@@ -193,27 +212,23 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 		view.follow = true
 	}
 
-	source, hiddenAt := layout.top, 0
-	for hiddenAt < len(layout.hidden) && source >= layout.hidden[hiddenAt].from {
-		source += layout.hidden[hiddenAt].to - layout.hidden[hiddenAt].from
-		hiddenAt++
-	}
-	blockAt := 0
-	for display := layout.top; display < layout.total && len(layout.lines) < rows; display++ {
+	source := layout.sourceIndex(t.screen, layout.top)
+	hiddenAt, blockAt, y := 0, 0, 0
+	for source >= 0 && source < total && y < rows {
 		for hiddenAt < len(layout.hidden) && source >= layout.hidden[hiddenAt].from {
-			source += layout.hidden[hiddenAt].to - layout.hidden[hiddenAt].from
+			source = max(source, layout.hidden[hiddenAt].to)
 			hiddenAt++
 		}
 		retained := source
 		if retained < 0 || retained >= total {
 			break
 		}
-		row, ok := t.screen.RetainedRow(retained)
-		if !ok {
-			source++
-			continue
+		item := terminalCommandRow{y: y, retained: retained, line: t.screen.RetainedLine(retained)}
+		if unwrapped {
+			item.measure = t.screen.RetainedRowLayout(retained)
+		} else {
+			item.row, _ = t.screen.RetainedRow(retained)
 		}
-		item := terminalCommandRow{row: row, retained: retained, line: t.screen.RetainedLine(retained)}
 		item.logicalNumber, item.logicalHead, _ = t.screen.LogicalLineNumberAt(retained)
 		for blockAt < blocks.Len() && retained >= blocks.At(blockAt).End {
 			blockAt++
@@ -223,11 +238,14 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 			item.block = block.ID
 			item.foldable = block.Foldable
 			item.folded = view.collapsed[block.ID]
-			if item.folded && retained+1 == block.HiddenStart {
-				item.hiddenRows = block.End - block.HiddenStart
+			if item.folded && hiddenAt < len(layout.hidden) && retained+1 == layout.hidden[hiddenAt].from {
+				item.hiddenRows = layout.hidden[hiddenAt].count
 			}
 		}
 		layout.lines = append(layout.lines, item)
+		if !unwrapped || !item.measure.Wrapped {
+			y++
+		}
 		source++
 	}
 	return layout
@@ -290,17 +308,26 @@ func (t *terminal) presentedContainsRetained(retained int) bool {
 		return ok && retained >= first && retained <= last
 	}
 	_, rows := t.presentedSize()
-	lines := t.commandLayout(rows).lines
-	at, found := slices.BinarySearchFunc(lines, retained, func(row terminalCommandRow, target int) int {
-		if row.retained < target {
-			return -1
-		}
-		if row.retained > target {
-			return 1
-		}
-		return 0
+	_, found := t.commandLayout(rows).findRow(retained)
+	return found
+}
+
+func (layout *terminalCommandLayout) findRow(retained int) (int, bool) {
+	return slices.BinarySearchFunc(layout.lines, retained, func(row terminalCommandRow, target int) int {
+		return row.retained - target
 	})
-	return found && at < len(lines)
+}
+
+// displayRow returns the first fragment on a visible line for the command rail.
+func (layout *terminalCommandLayout) displayRow(y int) terminalCommandRow {
+	if !layout.unwrapped {
+		return layout.rowAt(y)
+	}
+	at, found := slices.BinarySearchFunc(layout.lines, y, func(row terminalCommandRow, target int) int { return row.y - target })
+	if !found {
+		return terminalCommandRow{}
+	}
+	return layout.lines[at]
 }
 
 // visibleRetainedAnchor resolves a previously displayed retained row after
@@ -385,7 +412,7 @@ func (t *terminal) revealRetained(retained int) bool {
 			break
 		}
 	}
-	display := layout.displayIndex(retained)
+	display := layout.displayIndex(t.screen, retained)
 	maxTop := max(0, layout.total-rows)
 	top := min(max(display-rows/2, 0), maxTop)
 	moved := false
@@ -469,7 +496,7 @@ func (t *terminal) logicalRowOffset(retained int) int {
 	return offset
 }
 
-func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uint64, row int) int {
+func (t *terminal) retainedDisplayIndex(layout *terminalCommandLayout, logical uint64, row int) int {
 	if logical == 0 {
 		return -1
 	}
@@ -489,7 +516,7 @@ func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uin
 		target++
 		row--
 	}
-	for _, span := range hidden {
+	for _, span := range layout.hidden {
 		if target >= span.from && target < span.to {
 			// The anchored row is folded away. Stay on the fold itself so
 			// collapsing a block does not jump the view to the live bottom.
@@ -504,41 +531,43 @@ func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uin
 	if target < 0 || target >= total {
 		return -1
 	}
-	layout := terminalCommandLayout{hidden: hidden}
-	return layout.displayIndex(target)
+	return layout.displayIndex(t.screen, target)
 }
 
-func retainedSourceIndex(total int, hidden []commandHiddenRange, display int) int {
-	if display < 0 {
+// Folding removes whole logical lines. Convert between the retained grid
+// and the same units used by the scrollbar before applying those gaps.
+func (layout *terminalCommandLayout) unit(screen *term.Terminal, retained int) int {
+	if layout.unwrapped {
+		return screen.RetainedLogicalIndex(retained)
+	}
+	return retained
+}
+
+func (layout *terminalCommandLayout) sourceIndex(screen *term.Terminal, display int) int {
+	if display < 0 || display >= layout.total {
 		return -1
 	}
-	source := display
-	for _, span := range hidden {
-		if source >= span.from {
-			source += span.to - span.from
-		} else {
+	for _, span := range layout.hidden {
+		if display < span.start {
 			break
 		}
+		display += span.count
 	}
-	if source >= total {
-		return -1
+	if layout.unwrapped {
+		return screen.RetainedLogicalStart(display)
 	}
-	return source
+	return display
 }
 
-func (layout *terminalCommandLayout) displayIndex(retained int) int {
-	removed := 0
+func (layout *terminalCommandLayout) displayIndex(screen *term.Terminal, retained int) int {
+	index := layout.unit(screen, retained)
 	for _, span := range layout.hidden {
-		if retained >= span.to {
-			removed += span.to - span.from
-			continue
+		if retained < span.to {
+			break
 		}
-		if retained >= span.from {
-			retained = span.to
-		}
-		break
+		index -= span.count
 	}
-	return retained - removed
+	return index
 }
 
 func (layout *terminalCommandLayout) rowAt(row int) terminalCommandRow {
@@ -548,18 +577,14 @@ func (layout *terminalCommandLayout) rowAt(row int) terminalCommandRow {
 	return layout.lines[row]
 }
 
-func (layout *terminalCommandLayout) cursor(rows int, cursor term.Cursor, retained int) term.Cursor {
-	if !cursor.Visible {
+func (layout *terminalCommandLayout) cursor(cursor term.Cursor, retained int) term.Cursor {
+	if !cursor.Visible || retained < 0 {
 		return cursor
 	}
-	if retained < 0 {
-		return cursor
-	}
-	display := layout.displayIndex(retained) - layout.top
-	cursor.Y = display
-	if display < 0 || display >= rows {
-		cursor.Visible = false
-	}
+	// Like fragment.source, the cursor indexes the physical slice until
+	// caretGeometry places it on the logical display line.
+	at, found := layout.findRow(retained)
+	cursor.Y, cursor.Visible = at, found
 	return cursor
 }
 
@@ -576,7 +601,7 @@ func (t *terminal) commandScrollBy(lines int, rows int) bool {
 	}
 	view.follow = top >= maxTop
 	if !view.follow {
-		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, top); source >= 0 {
+		if source := layout.sourceIndex(t.screen, top); source >= 0 {
 			t.setCommandAnchor(source)
 		}
 	}
@@ -651,14 +676,15 @@ func (state *State) commandFoldAt(session *Session, x, y float32) uint64 {
 // The rail and the menu both target the block on the painted row, even
 // when earlier commands are folded or the viewport is in scrollback.
 func (state *State) finishedCommandAt(t *terminal, geometry terminalGeometry, y float32) uint64 {
-	if y < geometry.top || state.cellHeight <= 0 {
+	if !t.commandBlocksActive() || y < geometry.top || state.cellHeight <= 0 {
 		return 0
 	}
 	row := int((y - geometry.top) / state.cellHeight)
 	if row < 0 || row >= geometry.rows {
 		return 0
 	}
-	item := t.presentedCommandRow(row)
+	_, rows := t.presentedSize()
+	item := t.commandLayout(rows).displayRow(row)
 	if item.block != 0 && item.foldable {
 		return item.block
 	}
@@ -727,7 +753,8 @@ func (state *State) paintTerminalCommandRail(canvas *gfx.Canvas, t *terminal, ge
 		for end < len(layout.lines) && layout.lines[end].block == item.block {
 			end++
 		}
-		button := gfx.Rect{X: left, Y: geometry.top + float32(row)*state.cellHeight, Width: width, Height: float32(end-row) * state.cellHeight}
+		last := layout.lines[end-1]
+		button := gfx.Rect{X: left, Y: geometry.top + float32(item.y)*state.cellHeight, Width: width, Height: float32(last.y-item.y+1) * state.cellHeight}
 		id := t.commandFoldID(item.block)
 		if canvas.Hovered() == id || canvas.Pressed() == id {
 			canvas.Fill(button, withAlpha(color, 0.16))
@@ -738,7 +765,6 @@ func (state *State) paintTerminalCommandRail(canvas *gfx.Canvas, t *terminal, ge
 		label := state.messages.SettingsTerminalCommandBlocks
 		if item.folded {
 			canvas.Fill(gfx.Rect{X: midX - 1, Y: midY - half, Width: 2, Height: half * 2}, color)
-			last := layout.lines[end-1]
 			if last.hiddenRows > 0 {
 				count := fmt.Sprintf(state.messages.TerminalFoldedRowsFmt, last.hiddenRows)
 				if last.hiddenRows == 1 {
@@ -747,12 +773,16 @@ func (state *State) paintTerminalCommandRail(canvas *gfx.Canvas, t *terminal, ge
 				label += " · " + count
 				// The hint is paint only. Leave the command, including wide
 				// characters and wrapped rows, intact for copying and search.
-				x := geometry.left + float32(last.row.Used+1)*state.cellWidth
+				column := last.row.Used + 1
+				if layout.unwrapped && end <= len(t.unwrapped.fragments) {
+					column = last.measure.Used + 1 + t.unwrapped.fragments[end-1].x - t.unwrapped.offset
+				}
+				x := geometry.left + float32(column)*state.cellWidth
 				right := geometry.left + float32(geometry.cols)*state.cellWidth
 				style := gfx.TextStyle{Size: min(metrics.FontSizeS, state.cellHeight-2), Weight: gfx.WeightMedium, Color: color}
 				hint := "… " + count
 				w := canvas.TextWidthWeight(hint, style.Size, style.Weight) + 2
-				if x+w <= right && style.Size > 0 {
+				if x >= geometry.left && x+w <= right && style.Size > 0 {
 					canvas.Label(hint, gfx.Rect{X: x, Y: button.Y + button.Height - state.cellHeight, Width: w, Height: state.cellHeight}, style)
 				}
 			}
@@ -786,7 +816,7 @@ func (t *terminal) toggleCommandBlock(block uint64, rows int) bool {
 		view.collapsed = make(map[uint64]bool)
 	}
 	if !view.collapsed[block] && layout.top > 0 {
-		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, layout.top); source >= 0 {
+		if source := layout.sourceIndex(t.screen, layout.top); source >= 0 {
 			t.setCommandAnchor(source)
 			view.follow = false
 		}
