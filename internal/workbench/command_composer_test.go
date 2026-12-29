@@ -108,6 +108,47 @@ func TestCommandComposerIsolatedReview(t *testing.T) {
 	}
 }
 
+func TestSnippetDraftAction(t *testing.T) {
+	for _, tc := range []struct {
+		name, draft, want string
+		pin, batch        bool
+	}{
+		{"empty", "", "echo 22", false, false},
+		{"replace", "pwd", "echo 22", false, false},
+		{"pin", "sudo ", "sudo echo 22", true, false},
+		{"batch empty", "", "echo 22", false, true},
+		{"batch replace", "pwd", "echo 22", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			before := shell.typed()
+			state.snippets.list = []snippet{{Name: "port", Command: "echo {{port:22}}"}}
+			state.refreshSnippets()
+			s := state.composerSession()
+			field := s.term.draftField()
+			if tc.batch {
+				state.snippetSend.target = sendAll
+				state.openSnippetPicker()
+				field = &state.snippetSend.field
+				field.SetText(tc.draft)
+				state.fillSnippetSend(0)
+			} else {
+				state.loadCommandDraft(s, tc.draft)
+				state.editCommandDraft(0, tc.pin)
+			}
+			label := state.messages.Tools.ReplaceDraft
+			if tc.pin || tc.draft == "" {
+				label = state.messages.Tools.LoadDraft
+			}
+			view := openWorkbenchHeadless(t, state)
+			clickRectCenter(t, view, findPaintedText(t, view, label))
+			if field.Text() != tc.want || shell.typed() != before {
+				t.Fatalf("draft %q, want %q; shell %q", field.Text(), tc.want, shell.typed())
+			}
+		})
+	}
+}
+
 func TestCommandComposerSnippet(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	before := shell.typed()
