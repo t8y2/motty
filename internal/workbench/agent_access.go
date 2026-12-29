@@ -571,9 +571,6 @@ func (b *agentBackend) applySavedRootLocked(root agentTransferRoot, probed bool)
 		mode:  b.currentAccess().mode,
 		roots: mergeTransferRoots(b.commandRoots, b.savedDirs),
 	})
-	if root.resolved != "" {
-		b.notifySavedRootWaitersLocked()
-	}
 }
 
 // retainedTransferRootsLocked returns the roots that remain authorized for
@@ -608,6 +605,9 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 		next.catalog = b.options.toolCatalog(next.offers(b.options))
 	}
 	b.access.Store(next)
+	if !slices.Equal(previous.roots, next.roots) || previous.writes() != next.writes() {
+		b.notifySavedRootWaitersLocked()
+	}
 	lowered := agentModeRank(next.mode) < agentModeRank(previous.mode)
 	retained := b.retainedTransferRootsLocked(next.roots)
 	b.mu.Lock()

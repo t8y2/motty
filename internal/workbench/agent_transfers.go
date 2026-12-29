@@ -33,6 +33,7 @@ const (
 
 var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client session that can check it later")
 var errTransferRootVerifyTimeout = errors.New("transfer directory verification timed out before the transfer started")
+var errTransferRootsChanged = errors.New("transfer roots changed")
 
 var _ gate.FileTransfers = (*agentBackend)(nil)
 
@@ -334,14 +335,54 @@ func verifySavedRootContextError(parentCtx, verifyCtx context.Context) error {
 	return nil
 }
 
+type transferGrantWatch struct {
+	updates <-chan struct{}
+	changed func(*agentAccess) bool
+}
+
+func (b *agentBackend) currentAccessWithUpdates() (*agentAccess, <-chan struct{}) {
+	b.accessMu.Lock()
+	if b.savedRootUpdates == nil {
+		b.savedRootUpdates = make(chan struct{})
+	}
+	access, updates := b.currentAccess(), b.savedRootUpdates
+	b.accessMu.Unlock()
+	return access, updates
+}
+
+func relevantTransferRoots(roots []agentTransferRoot, local string) []agentTransferRoot {
+	var relevant []agentTransferRoot
+	for _, root := range roots {
+		if _, ok := root.relativePath(local); ok {
+			relevant = append(relevant, root)
+		}
+	}
+	return relevant
+}
+
+func configuredPrefixUpTo(roots []agentTransferRoot, local string, target agentTransferRoot) []agentTransferRoot {
+	var out []agentTransferRoot
+	for _, root := range roots {
+		if _, ok := relativeToBase(root.configured, local); ok {
+			out = append(out, root)
+			if root == target {
+				break
+			}
+		}
+	}
+	return out
+}
+
 // verifySavedRoot confirms that allowed.configured still resolves to
 // allowed.resolved within verifyCtx. Reusing an already-running probe avoids
 // leaking goroutines on a hung mount, while capped exponential backoff and
 // eviction on background recovery allow transfers to recover if an earlier
 // syscall remains wedged after a mount returns without letting blocked
 // goroutines grow without bound. Requiring a probe started by this call
-// prevents trusting a target read before a recent retargeting.
-func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, allowed agentTransferRoot) (bool, error) {
+// prevents trusting a target read before a recent retargeting. When watch is
+// set, relevant grant updates wake the wait so the caller can re-read the
+// latest snapshot within the same verifyCtx deadline.
+func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, allowed agentTransferRoot, watch transferGrantWatch) (bool, error) {
 	var closed <-chan struct{}
 	if b.transferCtx != nil {
 		closed = b.transferCtx.Done()
@@ -352,6 +393,17 @@ func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, all
 		}
 		if b.transferCtx != nil && b.transferCtx.Err() != nil {
 			return false, errAgentClosed
+		}
+		if watch.updates != nil {
+			select {
+			case <-watch.updates:
+				latest, nextUpdates := b.currentAccessWithUpdates()
+				watch.updates = nextUpdates
+				if watch.changed != nil && watch.changed(latest) {
+					return false, errTransferRootsChanged
+				}
+			default:
+			}
 		}
 		probe, fresh, retryAt, slotFreed := b.acquireRootProbe(allowed.configured)
 		var probeDone, probeEvicted <-chan struct{}
@@ -368,34 +420,49 @@ func (b *agentBackend) verifySavedRoot(parentCtx, verifyCtx context.Context, all
 			retryTimer = time.NewTimer(wait)
 			retryCh = retryTimer.C
 		}
-		select {
-		case <-probeDone:
-			if retryTimer != nil {
-				retryTimer.Stop()
+	waitProbe:
+		for {
+			select {
+			case <-probeDone:
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
+				if !fresh {
+					break waitProbe
+				}
+				return probe.err == nil && probe.root.resolved == allowed.resolved, nil
+			case <-probeEvicted:
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
+				break waitProbe
+			case <-slotFreed:
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
+				break waitProbe
+			case <-retryCh:
+				break waitProbe
+			case <-watch.updates:
+				latest, nextUpdates := b.currentAccessWithUpdates()
+				watch.updates = nextUpdates
+				if watch.changed != nil && watch.changed(latest) {
+					if retryTimer != nil {
+						retryTimer.Stop()
+					}
+					return false, errTransferRootsChanged
+				}
+			case <-verifyCtx.Done():
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
+				return false, verifySavedRootContextError(parentCtx, verifyCtx)
+			case <-closed:
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
+				return false, errAgentClosed
 			}
-			if !fresh {
-				continue
-			}
-			return probe.err == nil && probe.root.resolved == allowed.resolved, nil
-		case <-probeEvicted:
-			if retryTimer != nil {
-				retryTimer.Stop()
-			}
-		case <-slotFreed:
-			if retryTimer != nil {
-				retryTimer.Stop()
-			}
-		case <-retryCh:
-		case <-verifyCtx.Done():
-			if retryTimer != nil {
-				retryTimer.Stop()
-			}
-			return false, verifySavedRootContextError(parentCtx, verifyCtx)
-		case <-closed:
-			if retryTimer != nil {
-				retryTimer.Stop()
-			}
-			return false, errAgentClosed
 		}
 	}
 }
@@ -407,14 +474,27 @@ func (b *agentBackend) transferPath(local string, upload, recursive bool) (strin
 func (b *agentBackend) transferPathContext(ctx context.Context, local string, upload, recursive bool) (string, error) {
 	verifyCtx, cancel := context.WithTimeout(ctx, savedRootVerifyTimeout)
 	defer cancel()
-	return b.transferPathWithAccess(ctx, verifyCtx, b.currentAccess(), local, upload, recursive)
+	resolved, _, err := b.transferPathLive(ctx, verifyCtx, local, upload, recursive)
+	return resolved, err
 }
 
-func (b *agentBackend) transferPathWithAccess(parentCtx, verifyCtx context.Context, access *agentAccess, local string, upload, recursive bool) (string, error) {
+func (b *agentBackend) transferPathLive(parentCtx, verifyCtx context.Context, local string, upload, recursive bool) (string, *agentAccess, error) {
 	if b.transferRootError != nil {
-		return "", b.transferRootError
+		return "", b.currentAccess(), b.transferRootError
 	}
-	return b.resolveTransferPathContext(parentCtx, verifyCtx, access.roots, local, upload, recursive)
+	wasWritable := false
+	for {
+		access, updates := b.currentAccessWithUpdates()
+		if access.writes() {
+			wasWritable = true
+		} else if wasWritable {
+			return "", access, errAgentLowered
+		}
+		resolved, err := b.resolveTransferPathContext(parentCtx, verifyCtx, access, updates, local, upload, recursive)
+		if !errors.Is(err, errTransferRootsChanged) {
+			return resolved, access, err
+		}
+	}
 }
 
 func relativeToBase(base, local string) (string, bool) {
@@ -613,11 +693,13 @@ func resolveTransferPath(roots []agentTransferRoot, local string, upload, recurs
 // blocked by an unresponsive alias configured earlier. Resolved-only matches
 // (such as canonical paths after dialing) validate concurrently within a
 // bounded timeout so any independent healthy grant can authorize the transfer.
-func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.Context, roots []agentTransferRoot, local string, upload, recursive bool) (string, error) {
+func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.Context, access *agentAccess, updates <-chan struct{}, local string, upload, recursive bool) (string, error) {
 	if !filepath.IsAbs(local) {
 		return "", errors.New("local_path must be absolute")
 	}
 	local = filepath.Clean(local)
+	roots := access.roots
+	wasWritable := access.writes()
 
 	checked := make([]bool, len(roots))
 	for i, allowed := range roots {
@@ -627,7 +709,17 @@ func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.C
 		}
 		checked[i] = true
 		if allowed.verifyTarget {
-			valid, err := b.verifySavedRoot(parentCtx, verifyCtx, allowed)
+			prefix := configuredPrefixUpTo(roots, local, allowed)
+			watch := transferGrantWatch{
+				updates: updates,
+				changed: func(latest *agentAccess) bool {
+					if wasWritable && !latest.writes() {
+						return true
+					}
+					return !slices.Equal(prefix, configuredPrefixUpTo(latest.roots, local, allowed))
+				},
+			}
+			valid, err := b.verifySavedRoot(parentCtx, verifyCtx, allowed, watch)
 			if err != nil {
 				return "", err
 			}
@@ -656,11 +748,21 @@ func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.C
 		}
 		candidates = append(candidates, resolvedCandidate{root: allowed, relative: relative})
 	}
+	relevant := relevantTransferRoots(roots, local)
+	resolvedWatch := transferGrantWatch{
+		updates: updates,
+		changed: func(latest *agentAccess) bool {
+			if wasWritable && !latest.writes() {
+				return true
+			}
+			return !slices.Equal(relevant, relevantTransferRoots(latest.roots, local))
+		},
+	}
 	switch len(candidates) {
 	case 0:
 		return "", errors.New("local_path is outside the directories allowed for transfers")
 	case 1:
-		valid, err := b.verifySavedRoot(parentCtx, verifyCtx, candidates[0].root)
+		valid, err := b.verifySavedRoot(parentCtx, verifyCtx, candidates[0].root, resolvedWatch)
 		if err != nil {
 			return "", err
 		}
@@ -686,7 +788,7 @@ func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.C
 		wg.Add(1)
 		go func(idx int, root agentTransferRoot) {
 			defer wg.Done()
-			ok, err := b.verifySavedRoot(parentCtx, passCtx, root)
+			ok, err := b.verifySavedRoot(parentCtx, passCtx, root, resolvedWatch)
 			results <- candidateResult{index: idx, ok: ok, err: err}
 		}(i, c.root)
 	}
@@ -695,6 +797,9 @@ func (b *agentBackend) resolveTransferPathContext(parentCtx, verifyCtx context.C
 		res := <-results
 		if res.ok {
 			return resolveUnderRoot(candidates[res.index].root, candidates[res.index].relative, upload, recursive)
+		}
+		if errors.Is(res.err, errTransferRootsChanged) {
+			return "", errTransferRootsChanged
 		}
 		if res.err != nil && firstErr == nil {
 			firstErr = res.err
@@ -746,7 +851,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 	if err != nil {
 		return gate.Transfer{}, err
 	}
-	resolved, err := b.transferPathWithAccess(ctx, verifyCtx, access, args.LocalPath, upload, args.Recursive)
+	resolved, access, err := b.transferPathLive(ctx, verifyCtx, args.LocalPath, upload, args.Recursive)
 	if err != nil && b.options.Reload.Supervised && ctx.Err() == nil && verifyCtx.Err() == nil && b.transferCtx.Err() == nil {
 		waited, waitErr := b.waitPendingTransferRoot(ctx, verifyCtx, args.LocalPath)
 		if waitErr != nil {
@@ -754,7 +859,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		}
 		latest := b.currentAccess()
 		if waited || !slices.Equal(latest.roots, access.roots) {
-			resolved, err = b.transferPathWithAccess(ctx, verifyCtx, latest, args.LocalPath, upload, args.Recursive)
+			resolved, _, err = b.transferPathLive(ctx, verifyCtx, args.LocalPath, upload, args.Recursive)
 		}
 	}
 	if err != nil {
