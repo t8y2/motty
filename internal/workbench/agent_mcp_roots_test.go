@@ -20,6 +20,12 @@ import (
 	"motty/internal/ai/tools"
 )
 
+func waitPendingRoot(ctx context.Context, b *agentBackend, local string) (bool, error) {
+	verifyCtx, cancel := context.WithTimeout(ctx, savedRootVerifyTimeout)
+	defer cancel()
+	return b.waitPendingTransferRoot(ctx, verifyCtx, local)
+}
+
 func saveAgentRoots(t *testing.T, b *agentBackend, paths ...string) {
 	t.Helper()
 	raw, err := json.Marshal(paths)
@@ -212,7 +218,7 @@ func TestAgentReloadTransferWaitLimitAndAudit(t *testing.T) {
 		}
 		b.access.Store(&agentAccess{mode: gate.ModeAllowAll})
 		start := time.Now()
-		_, err := b.waitPendingTransferRoot(t.Context(), filepath.Join(dir, "file"))
+		_, err := waitPendingRoot(t.Context(), b, filepath.Join(dir, "file"))
 		if err == nil || !strings.Contains(err.Error(), "timed out") || time.Since(start) != 3*time.Second {
 			t.Fatalf("blocked transfer returned after %v: %v", time.Since(start), err)
 		}
@@ -220,7 +226,7 @@ func TestAgentReloadTransferWaitLimitAndAudit(t *testing.T) {
 		// hung saved root covering the same directory.
 		b.commandRoots = []agentTransferRoot{{configured: dir, resolved: dir}}
 		start = time.Now()
-		if waited, err := b.waitPendingTransferRoot(t.Context(), filepath.Join(dir, "missing")); err != nil || waited || time.Since(start) != 0 {
+		if waited, err := waitPendingRoot(t.Context(), b, filepath.Join(dir, "missing")); err != nil || waited || time.Since(start) != 0 {
 			t.Fatalf("command-line root waited on hung saved root: waited=%t after %v (%v)", waited, time.Since(start), err)
 		}
 		b.commandRoots = nil
@@ -308,7 +314,7 @@ func TestAgentReloadHealthyDirNotBlockedByHungAlias(t *testing.T) {
 		defer waitSavedRootChecks(t, b)
 
 		start := time.Now()
-		if _, err := b.waitPendingTransferRoot(t.Context(), local); err != nil || time.Since(start) != 500*time.Millisecond {
+		if _, err := waitPendingRoot(t.Context(), b, local); err != nil || time.Since(start) != 500*time.Millisecond {
 			t.Fatalf("wait returned after %v (want 500ms): %v", time.Since(start), err)
 		}
 		if got, err := b.transferPath(local, true, false); err != nil || got != local {
@@ -316,7 +322,7 @@ func TestAgentReloadHealthyDirNotBlockedByHungAlias(t *testing.T) {
 		}
 		// A second call once dir is already verified must return immediately.
 		start = time.Now()
-		if waited, err := b.waitPendingTransferRoot(t.Context(), local); err != nil || waited || time.Since(start) != 0 {
+		if waited, err := waitPendingRoot(t.Context(), b, local); err != nil || waited || time.Since(start) != 0 {
 			t.Fatalf("already-verified dir waited=%t after %v: %v", waited, time.Since(start), err)
 		}
 	})
@@ -373,7 +379,7 @@ func TestAgentReloadTransferRechecksRemovedBusyAlias(t *testing.T) {
 				defer waitSavedRootChecks(t, b)
 				time.AfterFunc(time.Second, func() { configure(dir) })
 				start := time.Now()
-				_, err := b.waitPendingTransferRoot(t.Context(), local)
+				_, err := waitPendingRoot(t.Context(), b, local)
 				if timeout {
 					if err == nil || !strings.Contains(err.Error(), "timed out") || time.Since(start) != 3*time.Second {
 						t.Fatalf("expected 3s timeout, got %v after %v", err, time.Since(start))
@@ -657,7 +663,7 @@ func TestAgentReloadSavedRootOrder(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, path := range []string{local, want} {
-		if _, err := b.waitPendingTransferRoot(ctx, path); !errors.Is(err, context.Canceled) {
+		if _, err := waitPendingRoot(ctx, b, path); !errors.Is(err, context.Canceled) {
 			t.Fatalf("download of %s skipped pending verification: %v", path, err)
 		}
 	}
@@ -867,5 +873,454 @@ func TestAgentReloadSlowSoleRootFirstUpload(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(w.server.root, "slow.txt")); err != nil || string(got) != "slow-ok" {
 		t.Fatalf("uploaded content = %q, err = %v", got, err)
+	}
+}
+
+// Once both an alias pointing to D and D itself have been verified at startup,
+// an alias that later becomes unresponsive must not block transfers under D at
+// queue time or after dialing, while a sole hung alias stays bounded and an
+// explicit symlink keeps precedence ahead of its parent.
+func TestAgentReloadVerifiedAliasHangsAfterStartup(t *testing.T) {
+	t.Run("direct and canonical paths succeed through queue and dial", func(t *testing.T) {
+		dir := t.TempDir()
+		resolvedDir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(dir, alias); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		directFile := filepath.Join(dir, "direct.txt")
+		canonicalFile := filepath.Join(resolvedDir, "canonical.txt")
+		if err := os.WriteFile(directFile, []byte("direct-ok"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(canonicalFile, []byte("canonical-ok"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w, b := agentWithSavedRoots(t, alias, dir)
+		if len(b.currentAccess().roots) != 2 {
+			t.Fatalf("expected both alias and dir verified, got %+v", b.currentAccess().roots)
+		}
+		unblock := make(chan struct{})
+		defer func() {
+			close(unblock)
+			waitSavedRootChecks(t, b)
+		}()
+		var aliasProbes atomic.Int32
+		b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+			if path == alias {
+				aliasProbes.Add(1)
+				<-unblock
+				return agentTransferRoot{}, os.ErrDeadlineExceeded
+			}
+			return validateTransferRoot(path)
+		}
+		ctx := gate.WithOutputOwner(t.Context(), "session-hung-alias")
+		for _, tc := range []struct {
+			local, remote, want string
+		}{
+			{directFile, "direct.txt", "direct-ok"},
+			{canonicalFile, "canonical.txt", "canonical-ok"},
+		} {
+			start := time.Now()
+			tr, err := b.StartTransfer(ctx, tools.TransferArgs{
+				Session:    "host_web",
+				LocalPath:  tc.local,
+				RemotePath: tc.remote,
+				Wait:       true,
+			}, true)
+			if err != nil || tr.State != "completed" {
+				t.Fatalf("transfer %s failed after %v: %+v (%v)", tc.remote, time.Since(start), tr, err)
+			}
+			if time.Since(start) >= 2*time.Second {
+				t.Fatalf("transfer %s waited %v on hung alias", tc.remote, time.Since(start))
+			}
+			if got, err := os.ReadFile(filepath.Join(w.server.root, tc.remote)); err != nil || string(got) != tc.want {
+				t.Fatalf("uploaded %s = %q, err = %v", tc.remote, got, err)
+			}
+		}
+		// At most one deduplicated goroutine may be blocked on the hung alias.
+		if got := aliasProbes.Load(); got > 1 {
+			t.Fatalf("expected deduplicated alias probe (<=1), got %d", got)
+		}
+	})
+
+	t.Run("sole alias bounded and deduplicated", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(dir, alias); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			var probes atomic.Int32
+			release := make(chan struct{})
+			b := &agentBackend{
+				transferCtx: t.Context(),
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					probes.Add(1)
+					<-release
+					return agentTransferRoot{}, os.ErrDeadlineExceeded
+				},
+			}
+			b.access.Store(&agentAccess{
+				mode: gate.ModeAllowAll,
+				roots: []agentTransferRoot{{
+					configured:   alias,
+					resolved:     dir,
+					verifyTarget: true,
+				}},
+			})
+			defer func() {
+				close(release)
+				waitSavedRootChecks(t, b)
+			}()
+			// Both direct (queue-time) and canonical (post-dial) paths bound at 3s.
+			for _, p := range []string{filepath.Join(alias, "a"), filepath.Join(dir, "b")} {
+				start := time.Now()
+				_, err := b.transferPathContext(t.Context(), p, false, false)
+				if !errors.Is(err, errTransferRootVerifyTimeout) || time.Since(start) != savedRootVerifyTimeout {
+					t.Fatalf("path %s returned %v after %v", p, err, time.Since(start))
+				}
+			}
+			if got := probes.Load(); got != 1 {
+				t.Fatalf("expected 1 deduplicated probe while hung, got %d", got)
+			}
+			// Parent context cancellation returns immediately.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			start := time.Now()
+			if _, err := b.transferPathContext(ctx, filepath.Join(dir, "c"), false, false); !errors.Is(err, context.Canceled) || time.Since(start) != 0 {
+				t.Fatalf("canceled check returned %v after %v", err, time.Since(start))
+			}
+		})
+	})
+
+	t.Run("explicit symlink precedence preserved", func(t *testing.T) {
+		parent, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(parent, "inner")
+		if err := os.Symlink(other, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			var hung atomic.Bool
+			hung.Store(true)
+			b := &agentBackend{
+				transferCtx: t.Context(),
+				probeSavedRoot: func(path string) (agentTransferRoot, error) {
+					if path == link && hung.Load() {
+						time.Sleep(5 * time.Second)
+						return agentTransferRoot{}, os.ErrDeadlineExceeded
+					}
+					return validateTransferRoot(path)
+				},
+			}
+			b.access.Store(&agentAccess{
+				mode: gate.ModeAllowAll,
+				roots: []agentTransferRoot{
+					{configured: link, resolved: other, verifyTarget: true},
+					{configured: parent, resolved: parent, verifyTarget: true},
+				},
+			})
+			defer waitSavedRootChecks(t, b)
+			// Unrelated files under parent succeed immediately.
+			plain := filepath.Join(parent, "plain.txt")
+			start := time.Now()
+			if got, err := b.transferPathContext(t.Context(), plain, false, false); err != nil || got != plain || time.Since(start) != 0 {
+				t.Fatalf("plain path returned %q (%v) after %v", got, err, time.Since(start))
+			}
+			// Requesting the explicit symlink must not fall through to parent
+			// and misreport a symlink refusal while link's validation times out.
+			start = time.Now()
+			if _, err := b.transferPathContext(t.Context(), filepath.Join(link, "file"), false, false); !errors.Is(err, errTransferRootVerifyTimeout) || time.Since(start) != savedRootVerifyTimeout {
+				t.Fatalf("hung explicit symlink returned %v after %v", err, time.Since(start))
+			}
+			// Once link recovers, it resolves to other as configured.
+			hung.Store(false)
+			waitSavedRootChecks(t, b)
+			want := filepath.Join(other, "file")
+			if got, err := b.transferPathContext(t.Context(), filepath.Join(link, "file"), false, false); err != nil || got != want {
+				t.Fatalf("recovered explicit symlink = %q, want %q (%v)", got, want, err)
+			}
+		})
+	})
+}
+
+// If background verification finishes and publishes a new access snapshot
+// between queueTransfer's first transferPath lookup and waitPendingTransferRoot,
+// queueTransfer must still recheck the latest snapshot instead of returning
+// the stale failure.
+func TestAgentReloadTransferRechecksSnapshotChangedBeforeWait(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	src := filepath.Join(dir, "race.txt")
+	if err := os.WriteFile(src, []byte("snapshot-ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, b := agentWithSavedRoots(t, alias)
+	releaseDir := make(chan struct{})
+	unlockDir := sync.OnceFunc(func() { close(releaseDir) })
+	defer func() {
+		unlockDir()
+		waitSavedRootChecks(t, b)
+	}()
+	var raceBefore atomic.Pointer[agentAccess]
+	b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+		if path == dir {
+			<-releaseDir
+			return validateTransferRoot(path)
+		}
+		if before := raceBefore.Load(); before != nil {
+			// During queueTransfer's first transferPath lookup on the stale
+			// snapshot (where only alias is active), complete dir's probe before
+			// failing alias so waitPendingTransferRoot returns waited=false while
+			// b.currentAccess() has already advanced.
+			unlockDir()
+			for deadline := time.Now().Add(waitBudget()); b.currentAccess() == before; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Error("dir verification did not publish a new access snapshot")
+					break
+				}
+			}
+			return agentTransferRoot{}, os.ErrNotExist
+		}
+		return validateTransferRoot(path)
+	}
+	// Configure [alias, dir]; wait until alias's settings-change probe finishes
+	// while dir stays pending on releaseDir.
+	saveAgentRoots(t, b, alias, dir)
+	for deadline := time.Now().Add(waitBudget()); ; time.Sleep(time.Millisecond) {
+		b.accessMu.Lock()
+		onlyDir := len(b.savedRootChecks) == 1 && b.savedRootChecks[dir] != nil
+		b.accessMu.Unlock()
+		if onlyDir {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("alias background check did not finish")
+		}
+	}
+	before := b.currentAccess()
+	if len(before.roots) != 1 || before.roots[0].configured != alias {
+		t.Fatalf("expected only alias active before race, got %+v", before.roots)
+	}
+	raceBefore.Store(before)
+	ctx := gate.WithOutputOwner(t.Context(), "session-race")
+	tr, err := b.StartTransfer(ctx, tools.TransferArgs{
+		Session:    "host_web",
+		LocalPath:  src,
+		RemotePath: "race.txt",
+		Wait:       true,
+	}, true)
+	if err != nil || tr.State != "completed" {
+		t.Fatalf("transfer missed snapshot published before wait: %+v (%v)", tr, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(w.server.root, "race.txt")); err != nil || string(got) != "snapshot-ok" {
+		t.Fatalf("uploaded content = %q, err = %v", got, err)
+	}
+}
+
+// A concurrent unrelated access refresh (such as list_hosts publishing an
+// identical snapshot) while queueTransfer is blocked on a hung root must not
+// restart the 3-second verification budget into a 6-second wait.
+func TestAgentReloadQueueVerifyBudgetSharedAcrossConcurrentRefresh(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		host := Host{CatalogID: "host_web", Label: "web", Address: "127.0.0.1", Port: 22}
+		release := make(chan struct{})
+		b := &agentBackend{
+			transferCtx: t.Context(),
+			probeSavedRoot: func(path string) (agentTransferRoot, error) {
+				<-release
+				return agentTransferRoot{}, os.ErrDeadlineExceeded
+			},
+		}
+		b.options.Reload.Supervised = true
+		permitted := map[string]bool{host.CatalogID: true}
+		b.view.Store(&hostCatalog{hosts: []Host{host}, agentHosts: permitted})
+		roots := []agentTransferRoot{{configured: dir, resolved: dir, verifyTarget: true}}
+		b.access.Store(&agentAccess{mode: gate.ModeAllowAll, roots: roots})
+		defer func() {
+			close(release)
+			waitSavedRootChecks(t, b)
+		}()
+		// Simulate an unrelated concurrent refreshAccess publishing a new
+		// *agentAccess pointer with identical roots midway through the 3s wait.
+		time.AfterFunc(time.Second, func() {
+			b.accessMu.Lock()
+			b.applyAccessLocked(&agentAccess{mode: gate.ModeAllowAll, roots: roots})
+			b.accessMu.Unlock()
+		})
+		ctx := gate.WithOutputOwner(t.Context(), "session-budget")
+		start := time.Now()
+		_, err := b.queueTransfer(ctx, tools.TransferArgs{
+			Session:    host.CatalogID,
+			LocalPath:  file,
+			RemotePath: "file.txt",
+		}, true, nil)
+		if !errors.Is(err, errTransferRootVerifyTimeout) || time.Since(start) != savedRootVerifyTimeout {
+			t.Fatalf("queueTransfer returned %v after %v (want timeout at %v)", err, time.Since(start), savedRootVerifyTimeout)
+		}
+	})
+}
+
+// When [alias->data (verified), data/inner->other (probing), data (verified)]
+// are configured in that order, uploading data/inner/payload.txt must wait for
+// the explicit inner symlink instead of letting the verified alias's resolved
+// target (/data) terminate the wait early. Reordering to [alias, data, inner]
+// must still reject the symlink under data.
+func TestAgentReloadVerifiedAliasBeforePendingInnerSymlink(t *testing.T) {
+	dataDir, otherDir := t.TempDir(), t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	inner := filepath.Join(dataDir, "inner")
+	if err := os.Symlink(dataDir, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(otherDir, inner); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	src := filepath.Join(inner, "payload.txt")
+	if err := os.WriteFile(filepath.Join(otherDir, "payload.txt"), []byte("alias-inner-ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, original := agentWithSavedRoots(t, alias, inner, dataDir)
+	b := restoreAgentRoots(t, w, original)
+	b.restoreProbeWait = 20 * time.Millisecond
+	holdInner := make(chan struct{})
+	releaseInner := sync.OnceFunc(func() { close(holdInner) })
+	defer func() {
+		releaseInner()
+		waitSavedRootChecks(t, b)
+	}()
+	b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+		if path == inner {
+			<-holdInner
+		}
+		return validateTransferRoot(path)
+	}
+	b.probeRetainedSavedRoots(t.Context())
+	// Both alias and dataDir are verified; only inner is still probing.
+	if len(b.currentAccess().roots) != 2 || b.currentAccess().roots[0].configured != alias || b.currentAccess().roots[1].configured != dataDir {
+		t.Fatalf("expected alias and dataDir verified before call, got %+v", b.currentAccess().roots)
+	}
+	time.AfterFunc(60*time.Millisecond, releaseInner)
+	ctx := gate.WithOutputOwner(t.Context(), "session-verified-alias")
+	tr, err := b.StartTransfer(ctx, tools.TransferArgs{
+		Session:    "host_web",
+		LocalPath:  src,
+		RemotePath: "alias-inner.txt",
+		Wait:       true,
+	}, true)
+	if err != nil || tr.State != "completed" {
+		t.Fatalf("first upload with verified alias ahead of pending inner symlink failed: %+v (%v)", tr, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(w.server.root, "alias-inner.txt")); err != nil || string(got) != "alias-inner-ok" {
+		t.Fatalf("uploaded content = %q, err = %v", got, err)
+	}
+	// Reordering parent dataDir ahead of inner must still enforce settings
+	// order and refuse the symlink.
+	saveAgentRoots(t, b, alias, dataDir, inner)
+	waitSavedRootChecks(t, b)
+	if _, err := b.transferPath(src, true, false); err == nil || !strings.Contains(err.Error(), "symbolic links are refused") {
+		t.Fatalf("expected symlink refusal when dataDir precedes inner, got %v", err)
+	}
+}
+
+// Home-relative saved transfer directories (~/...) must expand consistently on
+// supervised first launch, restore, live settings edits, and symlink retargeting.
+func TestAgentReloadHomeRelativeSavedRoots(t *testing.T) {
+	home := transferTestHome(t)
+	downloads := filepath.Join(home, "Downloads")
+	if err := os.Mkdir(downloads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(home, "missing")
+	resolvedDownloads, err := filepath.EvalSymlinks(downloads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newAgentWorld(t)
+	w.options.Reload.Supervised = true
+	orig, _ := testAgentDispatch(t, w)
+	// Simulate an original supervised launch reading saved ~/... paths from ai.db.
+	raw, err := json.Marshal([]string{"~/Downloads", "~/missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orig.auditLog.SetSetting(agentTransferRootsSetting, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	firstLaunch := w.backend()
+	firstLaunch.auditLog = orig.auditLog
+	if err := firstLaunch.refreshAccessMode(probeSavedNone); err != nil {
+		t.Fatal(err)
+	}
+	if got := firstLaunch.savedRootPins[downloads]; got != resolvedDownloads {
+		t.Fatalf("first launch pin for %q = %q, want %q", downloads, got, resolvedDownloads)
+	}
+	if target, bound := firstLaunch.savedRootPins[missing]; !bound || target != "" {
+		t.Fatalf("first launch missing pin = (%q, %t), want empty bound pin", target, bound)
+	}
+	if _, err := firstLaunch.transferPath(filepath.Join(downloads, "out.txt"), false, false); err != nil {
+		t.Fatalf("first launch transfer under ~/Downloads: %v", err)
+	}
+
+	// Creating ~/missing later without a settings edit must not authorize it on restore.
+	if err := os.Mkdir(missing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	restored := restoreAgentRoots(t, w, firstLaunch)
+	restored.probeRetainedSavedRoots(t.Context())
+	waitSavedRootChecks(t, restored)
+	if _, err := restored.transferPath(filepath.Join(downloads, "out.txt"), false, false); err != nil {
+		t.Fatalf("restored transfer under ~/Downloads: %v", err)
+	}
+	if _, err := restored.transferPath(filepath.Join(missing, "out.txt"), false, false); err == nil {
+		t.Fatal("restored worker authorized ~/missing that was absent at first grant")
+	}
+
+	// Adding a home-relative symlink via live settings edit must pin and enforce its target.
+	realA, realB := t.TempDir(), t.TempDir()
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(realA, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	saveAgentRoots(t, restored, "~/Downloads", "~/link")
+	waitSavedRootChecks(t, restored)
+	if _, err := restored.transferPath(filepath.Join(link, "ok.txt"), false, false); err != nil {
+		t.Fatalf("live-added ~/link transfer failed: %v", err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realB, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.transferPath(filepath.Join(link, "escaped.txt"), false, false); err == nil {
+		t.Fatal("retargeted ~/link was still accepted")
 	}
 }

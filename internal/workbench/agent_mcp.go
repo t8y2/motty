@@ -441,6 +441,8 @@ type agentBackend struct {
 	savedRootQueue   []*savedRootCheck          // pending probes for the current settings
 	probeSavedRoot   func(string) (agentTransferRoot, error)
 	restoreProbeWait time.Duration // overrides savedRootRestoreWait in tests when > 0
+	rootProbeMu      sync.Mutex
+	rootProbes       map[string]*savedRootProbe // deduplicates hung transfer-time root checks
 	// accessChanged, when set, is told about an access that offers a
 	// different catalog. It is set before the server serves.
 	accessChanged func(*agentAccess)
@@ -1504,7 +1506,9 @@ func (b *agentBackend) refreshTransferTool(ctx context.Context, name string, raw
 			return nil
 		}
 	}
-	if _, err := b.waitPendingTransferRoot(ctx, args.LocalPath); err != nil {
+	verifyCtx, cancel := context.WithTimeout(ctx, savedRootVerifyTimeout)
+	defer cancel()
+	if _, err := b.waitPendingTransferRoot(ctx, verifyCtx, args.LocalPath); err != nil {
 		if b.auditLog != nil {
 			b.audit(ctx, b.auditLog, name, raw, gate.Result{Text: err.Error(), IsError: true})
 		}
@@ -1527,7 +1531,10 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 			(name == tools.NameSFTPUpload || name == tools.NameSFTPDownload) &&
 			(len(b.options.AllowedTools) == 0 || slices.Contains(b.options.AllowedTools, name)) {
 			if args, err := tools.DecodeTransfer(raw); err == nil {
-				if _, waitErr := b.waitPendingTransferRoot(ctx, args.LocalPath); waitErr != nil {
+				verifyCtx, cancel := context.WithTimeout(ctx, savedRootVerifyTimeout)
+				_, waitErr := b.waitPendingTransferRoot(ctx, verifyCtx, args.LocalPath)
+				cancel()
+				if waitErr != nil {
 					result := gate.Result{Text: waitErr.Error(), IsError: true}
 					b.audit(ctx, log, name, raw, result)
 					return result

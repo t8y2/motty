@@ -372,6 +372,9 @@ func waitSavedRootChecks(t *testing.T, b *agentBackend) {
 		b.accessMu.Lock()
 		pending := len(b.savedRootChecks)
 		b.accessMu.Unlock()
+		b.rootProbeMu.Lock()
+		pending += len(b.rootProbes)
+		b.rootProbeMu.Unlock()
 		if pending == 0 {
 			return
 		}
