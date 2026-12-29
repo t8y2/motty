@@ -907,6 +907,11 @@ type ToolsMessages struct {
 	DropRZNotStarted                string
 	DropRZNothingSent               string
 	DropDesktopFiles                string
+	DropGuestFiles                  string
+	GuestSendBusy                   string
+	GuestSendUnavailable            string
+	GuestPasteUnavailable           string
+	GuestPathTooLong                string
 	DesktopFilesTitle               string
 	DesktopFilesOfferedFmt          string // count, size
 	DesktopFilesSkippedFmt          string // count, first path

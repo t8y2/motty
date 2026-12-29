@@ -1028,7 +1028,25 @@ work. The backend supports:
   host's clipboard switch and implemented with `desktop.ClipboardSharer` and
   `desktop.Resizer`. Without the agent, resize and clipboard are unavailable.
 
-Not implemented in this version: audio, file transfer, multiple monitors, video
+With clipboard sharing on, dropping local files on the desktop sends them
+through the guest agent's file transfer protocol. The guest chooses its save
+directory. The progress card cancels the current upload. Completed files stay
+in place. Empty files work, but the drop protocol cannot create empty folders.
+
+To paste into a specific folder, copy local files or folders, focus the guest
+file manager and use the paste shortcut. This needs the SPICE WebDAV port
+(`org.spice-space.webdav.0`), spice-webdavd and a guest agent that accepts
+clipboard file lists. On Linux this includes the X11 clipboard backend with
+GVfs DAV support. Some GTK builds accept drops but ignore file lists. If
+paste does nothing, try dragging the files. A paste never silently uploads
+them to another directory.
+
+Only an explicit paste offers the selection. Motty serves that list read-only
+over the SPICE channel, without a listening socket. A new copy, leaving the
+desktop, disabling sharing or disconnecting revokes access. Links and special
+files are refused. File transfer from the guest to this computer is not supported.
+
+Not implemented in this version: audio, multiple monitors, video
 streams (MJPEG/VP8/H.264), SASL/GSSAPI, channel migration, and the interpolation
 filters of scaled/composite drawing. The host form therefore offers no quality
 menu or encoding choices for SPICE, and the desktop toolbar shows encryption
@@ -1039,9 +1057,8 @@ Tests: `internal/spice` has decoder, display drawing, protocol framing,
 acknowledgement, password/TLS/SASL and fuzz tests; `internal/desktop/spice` has
 an end-to-end fake SPICE server suite (link/auth, TLS certificate callback,
 NEED_SECURED, mini and full headers, display, input, clipboard, resize and
-cursor). A real QEMU/KVM SPICE server was not available in this environment;
-real-server rendering and platform keyboard behavior remain to be verified on a
-machine with QEMU or a SPICE display server.
+cursor). File drops and clipboard reads were exercised on QEMU with a Linux guest,
+spice-vdagent 0.22.1 (X11 clipboard backend) and spice-webdavd.
 
 ## Follow-ups
 
