@@ -84,6 +84,10 @@ func TestPuTTYKeyAndProxy(t *testing.T) {
 		{"none", session + "ProxyMethod=0\nPublicKeyFile=\n", nil, 0},
 		{"key", session + "ProxyMethod=0\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{IdentityFiles: []string{"/home/me/id.ppk"}}, 0},
 		{"socks5", session + "ProxyMethod=2\n", &SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080", User: "me", Bypass: local}}, 0},
+		{"long proxy username", session + "ProxyMethod=2\nProxyUsername=" + strings.Repeat("é", 128) + "\n",
+			&SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080", Bypass: local}}, 1},
+		{"max proxy username", session + "ProxyMethod=3\nProxyUsername=" + strings.Repeat("a", 255) + "\n",
+			&SSHSettings{Proxy: &OutboundProxy{Kind: ProxyHTTPConnect, Address: "proxy.example.com:1080", User: strings.Repeat("a", 255), Bypass: local}}, 0},
 		{"http and key", session + "ProxyMethod=3\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{
 			IdentityFiles: []string{"/home/me/id.ppk"},
 			Proxy:         &OutboundProxy{Kind: ProxyHTTPConnect, Address: "proxy.example.com:1080", User: "me", Bypass: local},
@@ -133,6 +137,7 @@ func TestPuTTYProxyExclusions(t *testing.T) {
 		{"db.example.com", "ProxyExcludeList=192.168.88.*,10.*, *.example.org intranet", false,
 			append(slices.Clone(local), "192.168.88.0/24", "10.0.0.0/8", "*.example.org", "intranet"), 0},
 		{"db.example.com", "ProxyExcludeList=web*,*prod,192.168.1*,10.*", false, append(slices.Clone(local), "10.0.0.0/8"), 1},
+		{"db.example.com", "ProxyExcludeList=.example.com", false, local, 1},
 		// In Motty *.example.com would be example.com as well.
 		{"example.com", "ProxyExcludeList=*.example.com", false, local, 1},
 		{"db.example.com", "ProxyExcludeList=10.*\nProxyDNS=1", false, append(slices.Clone(local), "10.0.0.0/8"), 0},

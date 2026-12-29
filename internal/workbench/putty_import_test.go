@@ -3,6 +3,7 @@ package workbench
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"motty/internal/sessionimport"
@@ -23,6 +24,8 @@ func TestSessionImportKeepsPuTTYProxyRoute(t *testing.T) {
 		{"loopback with a proxy Motty lacks", "HostName=127.0.0.1\nProxyMethod=5\n", ""},
 		{"excluded", "HostName=db.example\nProxyExcludeList=*.example\n" + proxy, ""},
 		{"excluded by a rule Motty lacks", "HostName=db.example\nProxyExcludeList=db*\n" + proxy, ""},
+		{"literal leading dot", "HostName=db.example\nProxyExcludeList=.example\n" + proxy, "own.example:1080"},
+		{"long proxy username", "HostName=db.example\nProxyUsername=" + strings.Repeat("a", 256) + "\n" + proxy, "own.example:1080"},
 		{"not excluded", "HostName=db.example\nProxyExcludeList=10.*,*.test\n" + proxy, "own.example:1080"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -627,6 +627,12 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		result.warn("%s: %s: its proxy was not imported", source, name)
 	}
 	if proxy != nil && proxy.Kind != ProxyDirect {
+		// A saved proxy with a longer username is discarded on restore, which
+		// would silently switch this host to the global route.
+		if len(proxy.User) > 255 {
+			result.warn("%s: %s: proxy username exceeds 255 bytes and was not imported", source, name)
+			proxy.User = ""
+		}
 		var lost []string
 		proxy.Bypass, lost = puttyBypass(host, values)
 		if len(lost) > 0 {
@@ -729,6 +735,10 @@ func puttyBypass(host string, values map[string]string) (bypass, lost []string) 
 // puttyBypassEntry writes a rule as a bypass entry: a whole name or address and
 // *.example.com stay as they are, and 192.168.* is 192.168.0.0/16.
 func puttyBypassEntry(rule string) (string, bool) {
+	// A leading dot is a literal prefix here but a domain suffix in Motty.
+	if strings.HasPrefix(rule, ".") {
+		return "", false
+	}
 	if !strings.Contains(rule, "*") {
 		return rule, true
 	}
