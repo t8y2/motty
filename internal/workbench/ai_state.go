@@ -1439,7 +1439,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 	}
 	if event.Kind == agent.EventError {
 		if event.Text == "cli: login_required" {
-			ai.needLogin = run.providerID
+			state.aiConfirmLoginRequired(ai, run.providerID)
 		}
 		event.Text = state.aiCLIError(event.Text)
 	}

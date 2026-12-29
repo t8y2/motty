@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +40,12 @@ type aiCLILogin struct {
 type aiCLIAuthCheck struct {
 	provider store.Provider
 	cancel   context.CancelFunc
+	// done, when set, runs with the result once the check is current.
+	done func(*State, cli.AuthState)
 }
+
+// aiCheckAuth is cli.CheckAuth; tests replace it, so a check runs no real CLI.
+var aiCheckAuth = cli.CheckAuth
 
 func (s *State) aiSetAuth(id string, status cli.AuthState) {
 	if s.ai.auth == nil {
@@ -60,6 +66,14 @@ func (s *State) aiResetCLIAuth(id string) {
 }
 
 func (s *State) aiCheckCLIAuth(p store.Provider) {
+	s.aiCheckCLIAuthThen(p, nil)
+}
+
+// aiCheckCLIAuthThen checks p's login and, once the result is current, passes
+// it to done. A newer check for the same provider takes over the older one's
+// done, so a caller waiting on the result still gets it; a changed executable
+// drops done with the result.
+func (s *State) aiCheckCLIAuthThen(p store.Provider, done func(*State, cli.AuthState)) {
 	if !store.IsCLIKind(p.Kind) {
 		return
 	}
@@ -68,13 +82,21 @@ func (s *State) aiCheckCLIAuth(p store.Provider) {
 	}
 	if old := s.ai.authChecks[p.ID]; old != nil {
 		old.cancel()
+		if prev := old.done; prev != nil {
+			if done == nil {
+				done = prev
+			} else {
+				next := done
+				done = func(s *State, status cli.AuthState) { prev(s, status); next(s, status) }
+			}
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	check := &aiCLIAuthCheck{provider: p, cancel: cancel}
+	check := &aiCLIAuthCheck{provider: p, cancel: cancel, done: done}
 	s.ai.authChecks[p.ID] = check
 	s.aiSetAuth(p.ID, cli.AuthChecking)
 	go func() {
-		status, err := cli.CheckAuth(ctx, p.Kind, p.CLIPath)
+		status, err := aiCheckAuth(ctx, p.Kind, p.CLIPath)
 		s.aiPost(func(s *State) {
 			if s.ai.authChecks[p.ID] != check {
 				return
@@ -98,8 +120,31 @@ func (s *State) aiCheckCLIAuth(p store.Provider) {
 			if err != nil {
 				s.ai.cfg.notice = s.aiCLIError(err.Error())
 			}
+			if check.done != nil {
+				check.done(s, status)
+			}
 		})
 	}()
+}
+
+// aiConfirmLoginRequired handles a run that failed with a login error. A
+// failed turn alone does not mean the CLI is signed out: an expired token the
+// CLI refreshes on its next start, or stderr that only mentions
+// authentication, reports the same error. Offer Sign in only when the CLI's
+// own status check agrees, so the user is not sent to a login the CLI refuses
+// because it is still signed in.
+func (s *State) aiConfirmLoginRequired(c *aiConversation, providerID string) {
+	p, ok := s.aiProviderByID(providerID)
+	if !ok {
+		return
+	}
+	s.aiCheckCLIAuthThen(p, func(s *State, status cli.AuthState) {
+		// A conversation closed meanwhile is gone from the window: setting its
+		// field would show nothing and keep it from being released.
+		if status == cli.AuthSignedOut && (c == s.ai.selected || slices.Contains(s.ai.background, c)) {
+			c.needLogin = providerID
+		}
+	})
 }
 
 // aiStartCLILogin starts the official CLI sign-in for a provider. A CLI whose
@@ -112,6 +157,17 @@ func (s *State) aiStartCLILogin(id string, device bool) {
 	}
 	p, ok := s.aiProviderByID(id)
 	if !ok || !store.IsCLIKind(p.Kind) {
+		return
+	}
+	if s.ai.auth[p.ID] == cli.AuthConfigured {
+		// Kiro refuses to log in while signed in, and other CLIs would start a
+		// login nobody needs. The status may be stale, so check it again: a
+		// signed-out answer starts the login; a signed-in one shows as such.
+		s.aiCheckCLIAuthThen(p, func(s *State, status cli.AuthState) {
+			if status == cli.AuthSignedOut {
+				s.aiStartCLILogin(id, device)
+			}
+		})
 		return
 	}
 	if cli.LoginClearsCredentials(p.Kind) && (s.ai.auth[p.ID] != cli.AuthSignedOut || cli.HasStoredCredentials(p.Kind)) {
