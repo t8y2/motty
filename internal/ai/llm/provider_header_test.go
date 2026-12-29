@@ -23,15 +23,18 @@ func TestCustomHeaderSentWithEveryRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := Config{BaseURL: srv.URL + "/v1", APIKey: testKey, HeaderName: "X-Custom-Header", HeaderValue: "tenant-1"}
+	cfg := Config{BaseURL: srv.URL + "/v1", APIKey: testKey, Headers: []ProviderHeader{
+		{Name: "X-Custom-Header", Value: "tenant-1"},
+		{Name: "X-Second", Value: "route-b"},
+	}}
 	p := NewOpenAI(cfg)
 	ch, err := p.Stream(bg, simpleReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	collect(t, ch)
-	if hdr.Get("X-Custom-Header") != "tenant-1" {
-		t.Fatalf("stream header %v", hdr)
+	if hdr.Get("X-Custom-Header") != "tenant-1" || hdr.Get("X-Second") != "route-b" {
+		t.Fatalf("stream headers %v", hdr)
 	}
 	if _, err := p.Models(bg); err != nil {
 		t.Fatal(err)
@@ -47,7 +50,7 @@ func TestCustomHeaderOverridesBuiltinHeader(t *testing.T) {
 	var hdr http.Header
 	srv := sseServer(t, anStart()+anEnd("end_turn"), false, func(r *http.Request, _ []byte) { hdr = r.Header.Clone() })
 	defer srv.Close()
-	cfg := Config{BaseURL: srv.URL, APIKey: testKey, HeaderName: "anthropic-version", HeaderValue: "9999-custom"}
+	cfg := Config{BaseURL: srv.URL, APIKey: testKey, Headers: []ProviderHeader{{Name: "anthropic-version", Value: "9999-custom"}}}
 	ch, err := NewAnthropic(cfg).Stream(bg, simpleReq)
 	if err != nil {
 		t.Fatal(err)

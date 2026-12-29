@@ -784,7 +784,7 @@ func (state *State) aiProvider(provider store.Provider) llm.Provider {
 		BaseURL: provider.BaseURL, ModelsURL: provider.ModelsURL,
 		APIKey: provider.APIKey, AuthStyle: provider.AuthStyle,
 		ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
-		HeaderName: provider.HeaderName, HeaderValue: provider.HeaderValue,
+		Headers: aiLLMHeaders(provider.Headers),
 	}
 	if provider.Kind == store.KindAnthropic {
 		return llm.NewAnthropic(config)
@@ -2383,4 +2383,13 @@ func (state *State) aiReasoningEffortLabel(effort string) string {
 	default:
 		return m.ReasoningAuto
 	}
+}
+
+// aiLLMHeaders converts the store's header records to the llm client's.
+func aiLLMHeaders(headers []store.ProviderHeader) []llm.ProviderHeader {
+	out := make([]llm.ProviderHeader, 0, len(headers))
+	for _, h := range headers {
+		out = append(out, llm.ProviderHeader{Name: h.Name, Value: h.Value})
+	}
+	return out
 }

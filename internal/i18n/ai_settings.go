@@ -62,13 +62,16 @@ type AISettingsMessages struct {
 	FormProxyPH              string
 	FormProxyHelp            string
 	FormProxySaved           string
-	// The provider's extra request header: its name, the value it carries, and
-	// the note and error the form shows about them.
+	// The provider's extra request headers: one name-and-value pair per row,
+	// the buttons that add and remove a row, and the note and error the form
+	// shows about them.
 	FormHeader             string
 	FormHeaderPH           string
 	FormHeaderValue        string
 	FormHeaderValuePH      string
 	FormHeaderHelp         string
+	FormHeaderAdd          string
+	FormHeaderRemove       string
 	ErrFormHeader          string
 	FormKey                string
 	FormKeyPH              string

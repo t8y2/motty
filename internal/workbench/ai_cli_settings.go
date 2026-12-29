@@ -45,8 +45,6 @@ func (cfg *aiSettingsUI) bindAIFormFields() {
 	cfg.formBaseURL.Bind(&cfg.baseURL)
 	cfg.formModelsURL.Bind(&cfg.modelsURL)
 	cfg.formProxyURL.Bind(&cfg.proxyURL)
-	cfg.formHeaderName.Bind(&cfg.headerName)
-	cfg.formHeaderValue.Bind(&cfg.headerValue)
 	cfg.formAPIKey.Bind(&cfg.apiKey)
 }
 
@@ -95,12 +93,14 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	if cfg.kind == store.KindOpenAI {
 		formatHeight = row
 	}
-	headerHeight := float32(0) // the extra request header's two fields, when shown
+	headerHeight := float32(0) // the header rows: one per header plus the add button
 	if !cli {
-		headerHeight = 2 * row
+		// A title row, one row per editor pair, and the add button's row. The
+		// form keeps at least the one blank pair ready for a new header.
+		headerHeight = row + float32(len(cfg.headerName))*row + row
 	}
-	// name, kind, base URL, models URL, proxy and the header's two fields, then
-	// the key. CLI forms take only their rows.
+	// name, kind, base URL, models URL, proxy and the header rows, then the
+	// key. CLI forms take only their rows.
 	height = 2 + presetHeight + 5*row + proxyHint + headerHeight + authHeight + formatHeight + row + keyHint + 4
 	return title, description, submit, height
 }
@@ -186,11 +186,11 @@ func (state *State) declareAIProviderForm(height float32) {
 			}
 			state.aiFormField(hitAISetFormProxy, &cfg.formProxyURL, m.FormProxy, m.FormProxyPH, proxyHint, proxyHeight, aiFormFocusProxy,
 				aiFormHelp{hitAISetFormProxyHelp, m.FormProxyHelp})
-			// The extra request header: its name, then the value it carries.
-			// Both empty means none; the store drops a value without a name.
-			state.aiFormField(hitAISetFormHeader, &cfg.formHeaderName, m.FormHeader, m.FormHeaderPH, "", row, aiFormFocusHeader,
-				aiFormHelp{hitAISetFormHeaderHelp, m.FormHeaderHelp})
-			state.aiFormField(hitAISetFormHeaderValue, &cfg.formHeaderValue, m.FormHeaderValue, m.FormHeaderValuePH, "", row, aiFormFocusHeaderValue, aiFormHelp{})
+			// The extra request headers: one row per header, a name and the
+			// value it carries, each row with a remove button, and the add
+			// button after the last. Blank rows are dropped on save; the store
+			// rejects a name that is not a bare token or the same name twice.
+			state.aiDeclareHeaderRows(row)
 			if kind == store.KindOpenAI {
 				cfg.formFormat = cfg.apiFormat
 				if cfg.formFormat != store.APIFormatResponses {
@@ -215,6 +215,38 @@ func (state *State) declareAIProviderForm(height float32) {
 				problem := ui.Text(cfg.formErr).FontSize(metrics.FontSizeS).Color(state.pal.danger).LineHeight(18)
 				if !cli {
 					problem.Weight(gfx.WeightMedium)
+				}
+			})
+		}
+	})
+}
+
+// aiDeclareHeaderRows declares the extra request headers of the form: the
+// section title, one row per header with its remove button, and the add
+// button under the last. The editors live in cfg.headerName/headerValue and
+// their field handles in cfg.formHeaderNames/formHeaderValues; the add and
+// remove buttons mutate those slices and repaint.
+func (state *State) aiDeclareHeaderRows(row float32) {
+	cfg, m := &state.ai.cfg, state.messages.AISettings
+	gap := ui.PageTheme().Metrics.GapItem / 2
+	state.aiFormTitle(m.FormHeader, aiFormHelp{hitAISetFormHeaderHelp, m.FormHeaderHelp})
+	for i := range cfg.headerName {
+		nameField, valueField := &cfg.formHeaderNames[i], &cfg.formHeaderValues[i]
+		ui.Row().FillWidth().Height(row).Gap(6).Items(ui.Center).Children(func() {
+			box := ui.TextField(nameField, m.FormHeader, m.FormHeaderPH, ui.WithID(hitAISetFormHeader.At(i))).Grow(2)
+			ui.FocusBind(box, &cfg.formFocus, aiFormFocusHeader)
+			valueBox := ui.TextField(valueField, m.FormHeaderValue, m.FormHeaderValuePH, ui.WithID(hitAISetFormHeaderValue.At(i))).Grow(3)
+			ui.FocusBind(valueBox, &cfg.formFocus, aiFormFocusHeaderValue)
+			state.declareIconButton(hitAISetFormHeaderRemove.At(i), iconTrash, m.FormHeaderRemove, false, iconButtonQuiet).Size(26, 26).Shrink(0)
+		})
+	}
+	ui.Row().FillWidth().Height(row).Gap(6).Items(ui.Center).MarginSides(gap, 0, 0, 0).Children(func() {
+		if ui.Button(m.FormHeaderAdd).Icon(lucideIcons[iconPlus]).Outline().Hit(hitAISetFormHeaderAdd, m.FormHeaderAdd).Clicked() {
+			ui.After(func() {
+				state.aiTrimHeaderRows()
+				state.aiAppendEmptyHeaderRow()
+				if state.options.Invalidate != nil {
+					state.options.Invalidate()
 				}
 			})
 		}

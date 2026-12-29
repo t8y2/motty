@@ -205,6 +205,13 @@ const (
 	AuthStyleBearer = "bearer"
 )
 
+// ProviderHeader is one extra request header: a bare-token name and the value
+// it carries.
+type ProviderHeader struct {
+	Name  string
+	Value string
+}
+
 // Config selects the endpoint and credentials of a Provider.
 type Config struct {
 	BaseURL   string
@@ -219,13 +226,11 @@ type Config struct {
 	// Authorization: Bearer instead of x-api-key. OpenAI-compatible requests
 	// always use bearer authentication.
 	AuthStyle string
-	// HeaderName and HeaderValue are an extra request header the provider's
-	// configured endpoint asked for, such as a gateway's tenant header. Both
-	// must be set to take effect. The user's header is set after the built-in
-	// ones, so it wins over a default this client would otherwise send.
-	HeaderName  string
-	HeaderValue string
-	// Client is used for all requests. Nil selects a client with no overall
+	// Headers are the extra request headers the provider's configured endpoint
+	// asked for, such as a gateway's tenant header. A pair takes effect when
+	// its name is set; the user's headers are set after the built-in ones, so
+	// they win over defaults this client would otherwise send.
+	Headers []ProviderHeader // Client is used for all requests. Nil selects a client with no overall
 	// timeout but with dial, TLS and response-header timeouts.
 	Client *http.Client
 	// MaxResponseBytes bounds the total bytes of one SSE stream (default 16 MiB).
@@ -277,13 +282,12 @@ type base struct {
 	key       string
 	authStyle string
 	proxyPass string
-	// headerName and headerValue are the user's extra request header, both
-	// empty when none is configured.
-	headerName  string
-	headerValue string
-	client      *http.Client
-	max         int64
-	idle        time.Duration
+	// headers are the user's extra request headers, name-trimmed; empty when
+	// none is configured.
+	headers []ProviderHeader
+	client  *http.Client
+	max     int64
+	idle    time.Duration
 }
 
 func newBase(cfg Config, endpoint string) base {
@@ -303,18 +307,23 @@ func newBase(cfg Config, endpoint string) base {
 	if cfg.ProxyPassword != "" {
 		proxyPass = cfg.ProxyPassword
 	}
+	headers := make([]ProviderHeader, 0, len(cfg.Headers))
+	for _, h := range cfg.Headers {
+		if name := strings.TrimSpace(h.Name); name != "" {
+			headers = append(headers, ProviderHeader{Name: name, Value: h.Value})
+		}
+	}
 	return base{endpoint: endpoint, key: cfg.APIKey, authStyle: cfg.AuthStyle, proxyPass: proxyPass,
-		headerName: strings.TrimSpace(cfg.HeaderName), headerValue: cfg.HeaderValue, client: c, max: m, idle: idle}
+		headers: headers, client: c, max: m, idle: idle}
 }
 
-// extraHeader adds the provider's configured header to a request. It runs last
-// among a request's header functions, so the user's value wins over anything
-// the protocol's own headers set.
+// extraHeader adds the provider's configured headers to a request. It runs
+// last among a request's header functions, so the user's values win over
+// anything the protocol's own headers set.
 func (b *base) extraHeader(r *http.Request) {
-	if b.headerName == "" {
-		return
+	for _, h := range b.headers {
+		r.Header.Set(h.Name, h.Value)
 	}
-	r.Header.Set(b.headerName, b.headerValue)
 }
 
 func defaultClient(cfg Config) *http.Client {
