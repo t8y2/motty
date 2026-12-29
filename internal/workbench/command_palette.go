@@ -969,15 +969,18 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		if len(palette.visible) == 0 {
 			return gfx.EventResult{Handled: true}, true
 		}
-		selected = min(max(selected, 0), len(palette.visible)-1)
 		selected = palette.choiceAt(selected, direction)
 		if selected < 0 {
-			// The move ran past the end of the list: it lands on the last
-			// choice there is, not on nothing.
+			// New-tab arrows continue from the opposite edge. For page jumps
+			// and other palettes, scan back from the edge we just passed.
+			wrap := palette.connect && !palette.switching() && (event.Key == gfx.KeyUp || event.Key == gfx.KeyDown)
+			if !wrap {
+				direction = -direction
+			}
 			if direction > 0 {
-				selected = palette.choiceAt(len(palette.visible)-1, -1)
-			} else {
 				selected = palette.choiceAt(0, 1)
+			} else {
+				selected = palette.choiceAt(len(palette.visible)-1, -1)
 			}
 		}
 		if selected < 0 {
