@@ -49,9 +49,284 @@ func TestHandoffResolvesBareDirectoryRelativeToCaller(t *testing.T) {
 	args := handoffArguments([]string{"项目 B"}, false)
 	t.Chdir(t.TempDir()) // 模拟已运行副本的工作目录不同
 	request, ok := workbench.ParseLocalTerminalLaunch(args)
-	if !ok || request.Directory != sub || !request.ReuseWindow {
-		t.Fatalf("forwarded bare directory = %+v, %v; want dir=%q reuse=true", request, ok, sub)
+	if !ok || request.Directory != sub || request.ReuseWindow {
+		t.Fatalf("forwarded bare directory = %+v, %v; want dir=%q reuse=false", request, ok, sub)
 	}
+}
+
+func TestHandoffMultipleDirectoriesPreservesAllPaths(t *testing.T) {
+	caller := t.TempDir()
+	first := filepath.Join(caller, "dir-a")
+	second := filepath.Join(caller, "dir-b")
+	if err := os.MkdirAll(first, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	args := handoffArguments([]string{"dir-a", "dir-b"}, false)
+	t.Chdir(t.TempDir())
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Directory != first || !reflect.DeepEqual(request.ExtraDirectories, []string{second}) || request.ReuseWindow {
+		t.Fatalf("forwarded multi-dir = %+v, %v; want dir=%q extra=%q reuse=false", request, ok, first, []string{second})
+	}
+}
+
+func TestEphemeralLocalStartupPlacementDoesNotClaimWindow1(t *testing.T) {
+	dir := t.TempDir()
+	newWinReq := &workbench.LocalTerminalLaunch{Directory: dir, ReuseWindow: false}
+	reuseReq := &workbench.LocalTerminalLaunch{Directory: dir, ReuseWindow: true}
+
+	if !isEphemeralLocalStartup(false, newWinReq) {
+		t.Fatal("expected non-reuse local launch to be ephemeral")
+	}
+	if isEphemeralLocalStartup(false, reuseReq) {
+		t.Fatal("expected --reuse-window local launch not to be ephemeral")
+	}
+	if isEphemeralLocalStartup(true, newWinReq) {
+		t.Fatal("expected elevated run not to use ephemeral local startup")
+	}
+
+	ephemeralPlace := initialWindowPlacement(3, true, false, true, newWinReq)
+	if !ephemeralPlace.blank || !ephemeralPlace.ephemeralTerminalOnly || ephemeralPlace.rememberFrame || !ephemeralPlace.initGlobalShortcut || ephemeralPlace.windowID != 3 || ephemeralPlace.localTerminal != newWinReq {
+		t.Fatalf("ephemeral startup placement = %+v, want blank ephemeral window 3 without rememberFrame", ephemeralPlace)
+	}
+
+	regularPlace := initialWindowPlacement(1, true, false, false, reuseReq)
+	if regularPlace.blank || regularPlace.ephemeralTerminalOnly || !regularPlace.rememberFrame || !regularPlace.initGlobalShortcut || regularPlace.windowID != 1 || regularPlace.localTerminal != reuseReq {
+		t.Fatalf("regular startup placement = %+v, want regular window 1 with rememberFrame", regularPlace)
+	}
+}
+
+func TestPendingOpenFileDirectoryLaunchesAsEphemeralFirstWindow(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "alpha")
+	dirB := filepath.Join(root, "beta")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := filepath.Join(root, "readme.md")
+	if err := os.WriteFile(doc, []byte("# hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("single folder from OnOpenFile becomes ephemeral firstLocal", func(t *testing.T) {
+		var set windowSet
+		set.launch([]string{dirA})
+		req, ok := set.takePendingDirectoryLaunch()
+		if !ok || req == nil || req.Directory != dirA || len(req.ExtraDirectories) != 0 || req.ReuseWindow {
+			t.Fatalf("takePendingDirectoryLaunch = %+v, %v; want dir=%q reuse=false", req, ok, dirA)
+		}
+		if set.hasPending() {
+			t.Fatal("pending directory launch must be consumed so windows.add does not open a second window")
+		}
+		if !isEphemeralLocalStartup(false, req) {
+			t.Fatal("expected OnOpenFile directory launch to trigger ephemeral cold start")
+		}
+	})
+
+	t.Run("multiple folders from OnOpenFile merge into one ephemeral window", func(t *testing.T) {
+		var set windowSet
+		set.launch([]string{dirA})
+		set.launch([]string{dirB})
+		req, ok := set.takePendingDirectoryLaunch()
+		if !ok || req == nil || req.Directory != dirA || !reflect.DeepEqual(req.ExtraDirectories, []string{dirB}) || req.ReuseWindow {
+			t.Fatalf("takePendingDirectoryLaunch = %+v, %v; want dir=%q extra=%q reuse=false", req, ok, dirA, []string{dirB})
+		}
+		if set.hasPending() {
+			t.Fatal("expected pending queue to be empty after consuming directories")
+		}
+	})
+
+	t.Run("mixed file and folder leaves pending intact", func(t *testing.T) {
+		var set windowSet
+		set.launch([]string{dirA})
+		set.launch([]string{doc})
+		req, ok := set.takePendingDirectoryLaunch()
+		if ok || req != nil {
+			t.Fatalf("takePendingDirectoryLaunch = %+v, %v; want nil, false for mixed launch", req, ok)
+		}
+		if !set.hasPending() {
+			t.Fatal("mixed pending launches must remain queued for the first regular window")
+		}
+	})
+}
+
+type recordingQuitWindow struct {
+	fakeQuitWindow
+	launches [][]string
+}
+
+func (w *recordingQuitWindow) Launch(args []string) {
+	w.launches = append(w.launches, append([]string(nil), args...))
+}
+
+func TestWarmOpenFilesBatchStaysGroupedAndSeparateActionsStaySeparate(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "alpha")
+	dirB := filepath.Join(root, "beta")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	win := &recordingQuitWindow{}
+	set := windowSet{states: []quitWindow{win}}
+
+	// One Finder / `open -a` batch with two directories reaches the window as one launch.
+	set.launch([]string{dirA, dirB})
+	// Two independent open actions reach the window as two separate launches.
+	set.launch([]string{dirA})
+	set.launch([]string{dirB})
+
+	want := [][]string{
+		{dirA, dirB},
+		{dirA},
+		{dirB},
+	}
+	if !reflect.DeepEqual(win.launches, want) {
+		t.Fatalf("launches = %q, want %q", win.launches, want)
+	}
+}
+
+func TestMarkdownLaunchRoutesToRegularWindowWhenEphemeralIsLast(t *testing.T) {
+	root := t.TempDir()
+	doc := filepath.Join(root, "notes.md")
+	if err := os.WriteFile(doc, []byte("# notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("routes to existing regular window instead of last ephemeral terminal", func(t *testing.T) {
+		regular := &recordingQuitWindow{}
+		ephemeral := &recordingQuitWindow{fakeQuitWindow: fakeQuitWindow{noNotes: true}}
+		openedNew := 0
+		set := windowSet{
+			states: []quitWindow{regular, ephemeral},
+			openNotesWindow: func() error {
+				openedNew++
+				return nil
+			},
+		}
+
+		set.launch([]string{doc})
+
+		if openedNew != 0 {
+			t.Fatalf("opened %d new windows, want 0 when a regular window exists", openedNew)
+		}
+		if len(ephemeral.launches) != 0 {
+			t.Fatalf("ephemeral terminal received markdown launch: %q", ephemeral.launches)
+		}
+		if want := [][]string{{doc}}; !reflect.DeepEqual(regular.launches, want) {
+			t.Fatalf("regular window launches = %q, want %q", regular.launches, want)
+		}
+	})
+
+	t.Run("opens a new regular window when only ephemeral terminals exist", func(t *testing.T) {
+		ephemeral := &recordingQuitWindow{fakeQuitWindow: fakeQuitWindow{noNotes: true}}
+		var created *recordingQuitWindow
+		var set windowSet
+		set.states = []quitWindow{ephemeral}
+		set.setOpenNotesWindow(func() error {
+			created = &recordingQuitWindow{}
+			set.add(created)
+			return nil
+		})
+
+		set.launch([]string{doc})
+
+		if created == nil {
+			t.Fatal("expected a new regular window to be opened for Markdown")
+		}
+		if len(ephemeral.launches) != 0 {
+			t.Fatalf("ephemeral terminal received markdown launch: %q", ephemeral.launches)
+		}
+		if want := [][]string{{doc}}; !reflect.DeepEqual(created.launches, want) {
+			t.Fatalf("new regular window launches = %q, want %q", created.launches, want)
+		}
+	})
+}
+
+func TestMixedDirectoryAndMarkdownBatchDispatchesByType(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "alpha")
+	dirB := filepath.Join(root, "beta")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := filepath.Join(root, "readme.md")
+	if err := os.WriteFile(doc, []byte("# hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("warm mixed batch with ephemeral last sends markdown to regular and dirs together", func(t *testing.T) {
+		regular := &recordingQuitWindow{}
+		ephemeral := &recordingQuitWindow{fakeQuitWindow: fakeQuitWindow{noNotes: true}}
+		set := windowSet{states: []quitWindow{regular, ephemeral}}
+
+		set.launch([]string{dirA, doc, dirB})
+
+		if want := [][]string{{doc}}; !reflect.DeepEqual(regular.launches, want) {
+			t.Fatalf("regular launches = %q, want %q", regular.launches, want)
+		}
+		if want := [][]string{{dirA, dirB}}; !reflect.DeepEqual(ephemeral.launches, want) {
+			t.Fatalf("ephemeral launches = %q, want %q", ephemeral.launches, want)
+		}
+	})
+
+	t.Run("warm mixed batch with only ephemeral opens regular window without losing pending notes to new ephemeral window", func(t *testing.T) {
+		ephemeral := &recordingQuitWindow{fakeQuitWindow: fakeQuitWindow{noNotes: true}}
+		var set windowSet
+		set.states = []quitWindow{ephemeral}
+		openTriggered := 0
+		set.setOpenNotesWindow(func() error {
+			openTriggered++
+			return nil
+		})
+
+		set.launch([]string{dirA, doc, dirB})
+
+		if openTriggered != 1 {
+			t.Fatalf("openNotesWindow called %d times, want 1", openTriggered)
+		}
+		if want := [][]string{{dirA, dirB}}; !reflect.DeepEqual(ephemeral.launches, want) {
+			t.Fatalf("ephemeral launches = %q, want %q", ephemeral.launches, want)
+		}
+		// Another ephemeral window joining first must not steal pending Markdown documents.
+		extraEphemeral := &recordingQuitWindow{fakeQuitWindow: fakeQuitWindow{noNotes: true}}
+		set.add(extraEphemeral)
+		if len(extraEphemeral.launches) != 0 {
+			t.Fatalf("new ephemeral window stole pending markdown launches: %q", extraEphemeral.launches)
+		}
+		// Once the new regular window joins, it receives the pending Markdown batch.
+		regular := &recordingQuitWindow{}
+		set.add(regular)
+		if want := [][]string{{doc}}; !reflect.DeepEqual(regular.launches, want) {
+			t.Fatalf("new regular window launches = %q, want %q", regular.launches, want)
+		}
+	})
+
+	t.Run("cold mixed batch splits into pending markdown and directory batches", func(t *testing.T) {
+		var set windowSet
+		set.launch([]string{dirA, doc, dirB})
+		if req, ok := set.takePendingDirectoryLaunch(); ok || req != nil {
+			t.Fatalf("mixed cold batch must not be treated as pure-directory launch: %+v, %v", req, ok)
+		}
+		first := &recordingQuitWindow{}
+		set.add(first)
+		want := [][]string{{doc}, {dirA, dirB}}
+		if !reflect.DeepEqual(first.launches, want) {
+			t.Fatalf("cold mixed launches = %q, want %q", first.launches, want)
+		}
+	})
 }
 
 func TestHandoffKeepsLocalLaunchCommandAsOneArgument(t *testing.T) {

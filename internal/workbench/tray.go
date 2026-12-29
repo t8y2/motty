@@ -146,6 +146,9 @@ func (state *State) StaysInTray() bool { return state.closeAction == closeToTray
 // its record. The status area is what keeps the application running when its
 // last window goes.
 func (state *State) HidesOnClose(windowCount int) bool {
+	if state.isEphemeralTerminalOnly() {
+		return false
+	}
 	return state.StaysInTray() && windowCount <= 1
 }
 

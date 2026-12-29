@@ -391,6 +391,9 @@ func handoffArguments(args []string, background bool) []string {
 		if request, ok := workbench.ParseDirectoryLaunch(args); ok {
 			return request.Arguments()
 		}
+		if markdown, dirs, ok := workbench.SplitFileLaunchBatch(args); ok && len(markdown) > 0 && len(dirs) > 0 {
+			return append(markdown, dirs...)
+		}
 		return args
 	}
 	return append(slices.Clone(args), "--background")
@@ -449,6 +452,7 @@ func loginStart() *workbench.LoginStart {
 // interface so the decisions can be tested without opening a native window.
 type quitWindow interface {
 	Launch(args []string)
+	CanShowNotes() bool
 	ConfirmDocumentClose(allow func()) bool
 	WindowVisible() bool
 	AsksAboutWindowsOnExit() bool
@@ -462,9 +466,12 @@ type quitWindow interface {
 // request that comes before any window exists (a launch by link) waits for the
 // first one.
 type windowSet struct {
-	mu      sync.Mutex
-	states  []quitWindow
-	pending [][]string
+	mu                 sync.Mutex
+	states             []quitWindow
+	pending            [][]string
+	pendingNotes       [][]string
+	openingNotesWindow bool
+	openNotesWindow    func() error
 	// quitting says the whole program is ending. keepWindows says whether the
 	// records of the windows now closing stay, so the next launch reopens them.
 	// A window the user closed while the program kept running drops its own
@@ -538,9 +545,30 @@ func (set *windowSet) quitAfterDocuments(keep bool, allow func()) {
 	set.finishQuit(keep, allow)
 }
 
-// visibleQuitWindow is the window the question appears on: the first visible
-// one, or the first when none is.
+// visibleQuitWindow is the window the quit decision belongs to: prefer a
+// regular window that asks about or keeps windows over an ephemeral local
+// terminal window, preferring visible windows within each tier.
 func visibleQuitWindow(states []quitWindow) quitWindow {
+	for _, state := range states {
+		if state.WindowVisible() && state.AsksAboutWindowsOnExit() {
+			return state
+		}
+	}
+	for _, state := range states {
+		if state.AsksAboutWindowsOnExit() {
+			return state
+		}
+	}
+	for _, state := range states {
+		if state.WindowVisible() && state.KeepsWindowsOnExit() {
+			return state
+		}
+	}
+	for _, state := range states {
+		if state.KeepsWindowsOnExit() {
+			return state
+		}
+	}
 	for _, state := range states {
 		if state.WindowVisible() {
 			return state
@@ -657,26 +685,138 @@ func (set *windowSet) pendingLaunchSize() (gfx.Size, bool) {
 	return gfx.Size{}, false
 }
 
-// launch hands a request to the window opened last, or keeps it for the first.
+// hasPending reports whether launch requests arrived before the first window
+// existed (such as macOS OnOpenURL or OnOpenFile events delivered at start).
+func (set *windowSet) hasPending() bool {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	return len(set.pending) > 0
+}
+
+// takePendingDirectoryLaunch consumes pending launch requests that arrived
+// before the first window (e.g. macOS Finder / `open -a Motty <dir>` via
+// OnOpenFile) when every pending request is a local directory path, merging
+// multiple directories into one new-window local terminal request. Mixed or
+// non-directory launches are left untouched in set.pending.
+func (set *windowSet) takePendingDirectoryLaunch() (*workbench.LocalTerminalLaunch, bool) {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if len(set.pending) == 0 {
+		return nil, false
+	}
+	var dirs []string
+	for _, args := range set.pending {
+		req, ok := workbench.ParseDirectoryLaunch(args)
+		if !ok {
+			return nil, false
+		}
+		dirs = append(dirs, req.Directory)
+		dirs = append(dirs, req.ExtraDirectories...)
+	}
+	if len(dirs) == 0 {
+		return nil, false
+	}
+	set.pending = nil
+	merged := &workbench.LocalTerminalLaunch{
+		Directory:   dirs[0],
+		ReuseWindow: false,
+	}
+	if len(dirs) > 1 {
+		merged.ExtraDirectories = dirs[1:]
+	}
+	return merged, true
+}
+
+func (set *windowSet) setOpenNotesWindow(open func() error) {
+	set.mu.Lock()
+	set.openNotesWindow = open
+	set.mu.Unlock()
+}
+
+// flushPendingNotesFallback delivers any pending Markdown requests that were
+// not claimed by a regular window (for instance if opening a new window failed
+// or the user's global preference is terminal-only) and clears the opening guard.
+func (set *windowSet) flushPendingNotesFallback() {
+	set.mu.Lock()
+	set.openingNotesWindow = false
+	notes := set.pendingNotes
+	set.pendingNotes = nil
+	var target quitWindow
+	if len(set.states) > 0 {
+		target = set.states[len(set.states)-1]
+	}
+	set.mu.Unlock()
+	if target == nil {
+		return
+	}
+	for _, args := range notes {
+		target.Launch(args)
+	}
+}
+
+// launch hands a request to an appropriate open window, or keeps it for the
+// first. Mixed batches of Markdown files and directories are split by type so
+// documents route to a regular workbench window (opening one if needed) while
+// all directories in the batch stay grouped for one ephemeral terminal window.
 func (set *windowSet) launch(args []string) {
+	if markdown, dirs, ok := workbench.SplitFileLaunchBatch(args); ok && len(markdown) > 0 && len(dirs) > 0 {
+		set.launch(markdown)
+		set.launch(dirs)
+		return
+	}
 	set.mu.Lock()
 	if len(set.states) == 0 {
 		set.pending = append(set.pending, args)
 		set.mu.Unlock()
 		return
 	}
+	if workbench.IsMarkdownLaunch(args) {
+		for index := len(set.states) - 1; index >= 0; index-- {
+			if set.states[index].CanShowNotes() {
+				target := set.states[index]
+				set.mu.Unlock()
+				target.Launch(args)
+				return
+			}
+		}
+		if set.openNotesWindow != nil {
+			set.pendingNotes = append(set.pendingNotes, append([]string(nil), args...))
+			shouldOpen := !set.openingNotesWindow
+			if shouldOpen {
+				set.openingNotesWindow = true
+			}
+			opener := set.openNotesWindow
+			set.mu.Unlock()
+			if shouldOpen {
+				if err := opener(); err != nil {
+					log.Printf("motty: open regular window for notes: %v", err)
+					set.flushPendingNotesFallback()
+				}
+			}
+			return
+		}
+	}
 	state := set.states[len(set.states)-1]
 	set.mu.Unlock()
 	state.Launch(args)
 }
 
-func (set *windowSet) add(state *workbench.State) {
+func (set *windowSet) add(state quitWindow) {
 	set.mu.Lock()
 	set.states = append(set.states, state)
 	pending := set.pending
 	set.pending = nil
+	var notes [][]string
+	if state.CanShowNotes() && len(set.pendingNotes) > 0 {
+		notes = set.pendingNotes
+		set.pendingNotes = nil
+		set.openingNotesWindow = false
+	}
 	set.mu.Unlock()
 	for _, args := range pending {
+		state.Launch(args)
+	}
+	for _, args := range notes {
 		state.Launch(args)
 	}
 }

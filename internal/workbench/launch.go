@@ -395,18 +395,15 @@ func (state *State) openLaunch(args []string) {
 		return
 	}
 	if dirs, ok := directoryLaunchPaths(args); ok {
-		if state.elevated {
-			return
-		}
+		state.openDirectoryLaunch(dirs, args)
+		return
+	}
+	if markdown, dirs, ok := SplitFileLaunchBatch(args); ok && len(markdown) > 0 && len(dirs) > 0 {
 		if !slices.Contains(args, "--background") && state.options.Raise != nil {
 			state.options.Raise()
 		}
-		for _, dir := range dirs {
-			state.openInitialLocalTerminal(LocalTerminalLaunch{
-				Directory:   dir,
-				ReuseWindow: true,
-			})
-		}
+		state.openMarkdownFiles(markdown)
+		state.openDirectoryLaunch(dirs, args)
 		return
 	}
 	text, label, link, options, err := launchText(args)
@@ -479,6 +476,33 @@ func (state *State) openLaunch(args []string) {
 	}
 	state.launchTarget = parsed
 	state.modal = modalOpenLink
+}
+
+func (state *State) openDirectoryLaunch(dirs, args []string) {
+	if state.elevated {
+		return
+	}
+	if state.options.NewLocalTerminalWindow != nil {
+		request := LocalTerminalLaunch{
+			Directory: dirs[0],
+		}
+		if len(dirs) > 1 {
+			request.ExtraDirectories = dirs[1:]
+		}
+		if err := state.options.NewLocalTerminalWindow(request); err != nil {
+			state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
+		}
+		return
+	}
+	if !slices.Contains(args, "--background") && state.options.Raise != nil {
+		state.options.Raise()
+	}
+	for _, dir := range dirs {
+		state.openInitialLocalTerminal(LocalTerminalLaunch{
+			Directory:   dir,
+			ReuseWindow: true,
+		})
+	}
 }
 
 // sizedLinkWindow sends a link carrying ?size= to its own window of that

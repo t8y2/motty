@@ -14,6 +14,7 @@ type fakeQuitWindow struct {
 	asks     bool
 	keeps    bool
 	discards bool
+	noNotes  bool
 	// documents says the window still has unsaved documents. autoConfirm closes
 	// them at once; otherwise the close stays pending, as when the user is still
 	// answering the document dialog.
@@ -32,7 +33,8 @@ type fakeQuitWindow struct {
 	order               *[]string
 }
 
-func (w *fakeQuitWindow) Launch([]string) {}
+func (w *fakeQuitWindow) Launch([]string)    {}
+func (w *fakeQuitWindow) CanShowNotes() bool { return !w.noNotes }
 
 func (w *fakeQuitWindow) ConfirmDocumentClose(allow func()) bool {
 	w.documentConfirms++
@@ -265,5 +267,18 @@ func TestCancelledDocumentCloseAbortsTheQuit(t *testing.T) {
 	set.quitWithDocuments(func() { allowed++ })
 	if allowed != 0 || set.isQuitting() {
 		t.Fatalf("allowed=%d quitting=%v, want 0 and false", allowed, set.isQuitting())
+	}
+}
+
+func TestVisibleQuitWindowPrefersRegularWindowOverEphemeral(t *testing.T) {
+	ephemeral := &fakeQuitWindow{visible: true, discards: true}
+	asking := &fakeQuitWindow{visible: true, asks: true}
+	if got := visibleQuitWindow([]quitWindow{ephemeral, asking}); got != asking {
+		t.Fatal("expected visibleQuitWindow to pick the asking regular window over an ephemeral window")
+	}
+
+	keeping := &fakeQuitWindow{visible: true, keeps: true}
+	if got := visibleQuitWindow([]quitWindow{ephemeral, keeping}); got != keeping {
+		t.Fatal("expected visibleQuitWindow to pick the keeping regular window over an ephemeral window")
 	}
 }

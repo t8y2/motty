@@ -10,6 +10,9 @@ import (
 type LocalTerminalLaunch struct {
 	Shell     string
 	Directory string
+	// ExtraDirectories holds additional directories when a single external launch
+	// opens multiple folders at once; each opens as an extra tab in the same window.
+	ExtraDirectories []string
 	// Command is one line typed into the shell when it is ready, as if the user
 	// had typed it; the shell stays open afterwards. It overrides the shell's
 	// saved startup command for this terminal only.
@@ -37,16 +40,17 @@ func ParseLocalTerminalLaunch(args []string) (LocalTerminalLaunch, bool) {
 			}
 			request.Shell, hasShell = value, true
 		case "--dir":
-			if hasDir {
-				return LocalTerminalLaunch{}, false
-			}
 			if !attached {
 				if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 					return LocalTerminalLaunch{}, false
 				}
 				value, args = args[0], args[1:]
 			}
-			request.Directory, hasDir = value, true
+			if !hasDir {
+				request.Directory, hasDir = value, true
+			} else {
+				request.ExtraDirectories = append(request.ExtraDirectories, value)
+			}
 		case "--command":
 			if hasCommand {
 				return LocalTerminalLaunch{}, false
@@ -70,6 +74,11 @@ func ParseLocalTerminalLaunch(args []string) (LocalTerminalLaunch, bool) {
 		// An unavailable working directory falls back like a missing folder.
 		request.Directory, _ = filepath.Abs(request.Directory)
 	}
+	for i, dir := range request.ExtraDirectories {
+		if dir != "" {
+			request.ExtraDirectories[i], _ = filepath.Abs(dir)
+		}
+	}
 	return request, hasShell || hasDir || hasCommand
 }
 
@@ -86,6 +95,11 @@ func (request LocalTerminalLaunch) Arguments() []string {
 	}
 	if request.Directory != "" {
 		args = append(args, "--dir="+request.Directory)
+	}
+	for _, dir := range request.ExtraDirectories {
+		if dir != "" {
+			args = append(args, "--dir="+dir)
+		}
 	}
 	if request.Command != "" {
 		args = append(args, "--command="+request.Command)
