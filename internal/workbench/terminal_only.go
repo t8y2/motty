@@ -55,6 +55,12 @@ func (state *State) IsEphemeralTerminalOnly() bool {
 	return state.isEphemeralTerminalOnly()
 }
 
+// CanShowNotes reports whether this window can display the Notes section
+// (regular workbench windows rather than terminal-only or elevated windows).
+func (state *State) CanShowNotes() bool {
+	return !state.terminalOnly && !state.elevated
+}
+
 // isEphemeralTerminalOnly reports whether this window is an external-launch
 // local terminal window that has not been promoted to the full interface.
 func (state *State) isEphemeralTerminalOnly() bool {

@@ -239,3 +239,56 @@ func TestWarmMultiDirectoryBatchOpensOneWindowWithTwoTabsAndSeparateOpensSplitWi
 		t.Fatalf("second independent window opened %d tabs, want 1", got)
 	}
 }
+
+func TestOpenLaunchMixedDirectoryAndMarkdownBatch(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "dir-a")
+	dirB := filepath.Join(root, "dir-b")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := filepath.Join(root, "guide.md")
+	if err := os.WriteFile(doc, []byte("# Guide\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	options := testOptions(t)
+	var openedWindows []*State
+	nextID := 2
+	options.NewLocalTerminalWindow = func(req LocalTerminalLaunch) error {
+		winOpts := options
+		winOpts.Blank = true
+		winOpts.WindowID = nextID
+		nextID++
+		winOpts.EphemeralTerminalOnly = true
+		win := newTestState(t, winOpts)
+		closeShells(t, win)
+		win.openInitialLocalTerminal(req)
+		openedWindows = append(openedWindows, win)
+		return nil
+	}
+	regular := newTestState(t, options)
+	defer regular.Close()
+
+	if !regular.CanShowNotes() {
+		t.Fatal("expected regular workbench window to report CanShowNotes()=true")
+	}
+
+	regular.openLaunch([]string{dirA, doc, dirB})
+
+	if regular.activeSection != sectionNotes {
+		t.Fatalf("regular window activeSection = %v, want sectionNotes", regular.activeSection)
+	}
+	if len(openedWindows) != 1 {
+		t.Fatalf("mixed batch opened %d ephemeral terminal windows, want 1", len(openedWindows))
+	}
+	if got := len(openedWindows[0].sessions); got != 2 {
+		t.Fatalf("ephemeral window opened %d tabs, want 2", got)
+	}
+	if openedWindows[0].CanShowNotes() {
+		t.Fatal("expected ephemeral terminal window to report CanShowNotes()=false")
+	}
+}

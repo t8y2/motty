@@ -206,6 +206,16 @@ func main() {
 			if err := hub.Reconfigure(); err != nil {
 				log.Printf("motty: external agent access: %v", err)
 			}
+			post := deliver(application)
+			windows.setOpenNotesWindow(func() error {
+				post(func() {
+					if err := openWindowAt(nextWindowID()); err != nil {
+						log.Printf("motty: open regular window for notes: %v", err)
+					}
+					windows.flushPendingNotesFallback()
+				})
+				return nil
+			})
 			// macOS hands links to the running program; elsewhere they are arguments.
 			application.OnOpenURL(func(url string) { windows.launch([]string{url}) })
 			// macOS hands registered document types to the running program,
