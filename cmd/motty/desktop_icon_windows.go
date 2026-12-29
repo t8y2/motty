@@ -42,7 +42,8 @@ var (
 		800 * time.Millisecond,
 		800 * time.Millisecond,
 	}
-	desktopShortcutSync = desktopShortcutUpdater{run: applyDesktopShortcuts}
+	shortcutFlushTimeout = 5 * time.Second
+	desktopShortcutSync  = desktopShortcutUpdater{run: applyDesktopShortcuts}
 )
 
 type desktopShortcutJob struct {
@@ -69,6 +70,7 @@ type desktopShortcutUpdater struct {
 	applied    desktopShortcutJob
 	hasApplied bool
 	cancel     chan struct{}
+	idle       chan struct{}
 	run        func(desktopShortcutJob, <-chan struct{}) error
 }
 
@@ -89,6 +91,7 @@ func (u *desktopShortcutUpdater) submit(job desktopShortcutJob) {
 	}
 	if !u.running {
 		u.running = true
+		u.idle = make(chan struct{})
 		go u.loop()
 	}
 }
@@ -99,8 +102,7 @@ func (u *desktopShortcutUpdater) loop() {
 		job := u.desired
 		seq := u.desiredSeq
 		if u.hasApplied && u.applied.equal(job) {
-			u.running = false
-			u.cancel = nil
+			u.finishLocked()
 			u.mu.Unlock()
 			return
 		}
@@ -126,11 +128,52 @@ func (u *desktopShortcutUpdater) loop() {
 			log.Printf("motty: desktop shortcuts: %v", err)
 		}
 		if !superseded {
-			u.running = false
+			u.finishLocked()
 			u.mu.Unlock()
 			return
 		}
 		u.mu.Unlock()
+	}
+}
+
+func (u *desktopShortcutUpdater) finishLocked() {
+	u.running = false
+	if u.idle != nil {
+		close(u.idle)
+		u.idle = nil
+	}
+}
+
+// wait blocks until any pending shortcut sync finishes or timeout elapses.
+func (u *desktopShortcutUpdater) wait(timeout time.Duration) bool {
+	u.mu.Lock()
+	if !u.running || u.idle == nil {
+		u.mu.Unlock()
+		return true
+	}
+	done := u.idle
+	u.mu.Unlock()
+	if timeout <= 0 {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func flushDesktopShortcuts() {
+	if !desktopShortcutSync.wait(shortcutFlushTimeout) {
+		log.Printf("motty: desktop shortcuts: timed out waiting for final sync on shutdown")
 	}
 }
 

@@ -505,6 +505,31 @@ func TestDesktopShortcutUpdaterCoalescesAndRetriesFailures(t *testing.T) {
 	}
 }
 
+func TestDesktopShortcutUpdaterWaitDrainsAndTimesOut(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	u := &desktopShortcutUpdater{
+		run: func(desktopShortcutJob, <-chan struct{}) error {
+			close(started)
+			<-release
+			return nil
+		},
+	}
+
+	if !u.wait(0) {
+		t.Fatal("idle updater wait returned false")
+	}
+	u.submit(desktopShortcutJob{resource: "green"})
+	<-started
+	if u.wait(20 * time.Millisecond) {
+		t.Fatal("blocked updater wait returned true before completion")
+	}
+	close(release)
+	if !u.wait(time.Second) {
+		t.Fatal("updater wait did not observe completion")
+	}
+}
+
 func TestDesktopShortcutUpdaterConvergesRealShortcutUnderContention(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

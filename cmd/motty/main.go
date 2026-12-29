@@ -130,6 +130,7 @@ func main() {
 	// Security-key agents started for a connection are stopped on quit; a
 	// connection normally does this itself, but a quit can outrun one.
 	defer workbench.ShutdownSecurityKeyAgents()
+	defer flushDesktopShortcuts()
 	var hotkeys *globalToggle
 	var unregisterIconFont func()
 	err := app.RunApplication(func(application *app.Application) error {
