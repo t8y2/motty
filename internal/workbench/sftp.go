@@ -156,11 +156,13 @@ type sftpFolder struct {
 	// reading of them, and searchShown says the list shows its results rather
 	// than rows (see sftp_search.go). reveal is the entry to select in the
 	// folder the next navigation lands in.
-	deep        bool
-	search      *sftpSearch
-	searchShown bool
-	reveal      sftpReveal
-	cancelSize  context.CancelFunc
+	deep           bool
+	search         *sftpSearch
+	searchShown    bool
+	reveal         sftpReveal
+	cancelSize     context.CancelFunc
+	pendingSizes   map[string]sftpSizeResult
+	sizeOrderDirty bool
 }
 
 // A count records what the action reported, not what is selected or visible

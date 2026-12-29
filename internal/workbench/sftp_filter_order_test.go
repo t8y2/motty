@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
+
 	"motty/internal/sftpclient"
 )
 
@@ -157,6 +159,13 @@ func TestSFTPFilterRefreshRetainsPlaceByName(t *testing.T) {
 	}
 }
 
+func deliverDirectorySizes(view *sftpView, f *sftpFolder, results map[string]sftpSizeResult) {
+	for name, result := range results {
+		f.queueDirectorySize(name, result)
+	}
+	view.flushDirectorySizes(f)
+}
+
 func TestSFTPDirectorySizeSorting(t *testing.T) {
 	state, view := &State{}, &sftpView{}
 	f := &view.sftpFolder
@@ -175,8 +184,8 @@ func TestSFTPDirectorySizeSorting(t *testing.T) {
 	}
 	state.updateSFTPRows(view, entries)
 
-	// Apply sizes while sorted by Name: cached rowOrder must be invalidated.
-	state.applySFTPDirectorySizes(view, f, map[string]sftpSizeResult{
+	// Updating sizes in name order must leave the cached name order usable.
+	deliverDirectorySizes(view, f, map[string]sftpSizeResult{
 		"empty-a": {size: 0, text: "0 B"},
 		"empty-b": {size: 0, text: "0 B"},
 		"small":   {size: 12 * 1024, text: "12.0 KB"},
@@ -202,7 +211,7 @@ func TestSFTPDirectorySizeSorting(t *testing.T) {
 	)
 
 	// While sorted by Size descending at top, arriving result must re-sort live and stay at top.
-	state.applySFTPDirectorySizes(view, f, map[string]sftpSizeResult{
+	deliverDirectorySizes(view, f, map[string]sftpSizeResult{
 		"uncalc-z": {size: 50 * 1024 * 1024, text: "50.0 MB"},
 	})
 	checkSFTPFilterOrder(t, f,
@@ -215,7 +224,7 @@ func TestSFTPDirectorySizeSorting(t *testing.T) {
 	}
 
 	// Failed recalculation preserves unknown ordering without treating error as 0 B.
-	state.applySFTPDirectorySizes(view, f, map[string]sftpSizeResult{
+	deliverDirectorySizes(view, f, map[string]sftpSizeResult{
 		"uncalc-z": {size: -1, text: "permission denied", incomplete: true, textFinal: true},
 	})
 	checkSFTPFilterOrder(t, f,
@@ -250,12 +259,24 @@ func TestSFTPDirectorySizeSortingDetachedWindowAndScrollPreserve(t *testing.T) {
 
 	f.first, f.selected, f.anchor = 1, 2, 2
 	f.rows[2].selected = true
-	tab.offset = sftpRowHeight
+	tab.offset = sftpRowHeight + 17
 	w.ui.offset[0] = tab.offset
-	state.applySFTPDirectorySizes(view, f, map[string]sftpSizeResult{
-		"gamma": {size: 2048, text: "2.0 KB"},
-		"alpha": {size: 512, text: "512 B"},
-	})
+	indexes := &f.rowOrder[0]
+	visible := &f.visibleAt[0]
+	w.drag.armed = true
+	f.queueDirectorySize("gamma", sftpSizeResult{size: 2048, text: "2.0 KB"})
+	view.flushDirectorySizes(f)
+	checkSFTPFilterOrder(t, f, "alpha", "beta", "gamma", "note.txt")
+	w.cancelDrag()
+	w.marquee.armed = true
+	f.queueDirectorySize("alpha", sftpSizeResult{size: 512, text: "512 B"})
+	view.flushDirectorySizes(f)
+	checkSFTPFilterOrder(t, f, "alpha", "beta", "gamma", "note.txt")
+	w.marquee.finish()
+	view.flushDirectorySizes(f)
+	if len(f.pendingSizes) != 0 || &f.rowOrder[0] != indexes || &f.visibleAt[0] != visible {
+		t.Fatal("size batch was not drained using the existing listing indexes")
+	}
 	checkSFTPFilterOrder(t, f, "gamma", "alpha", "beta", "note.txt")
 	if tab.selection.valid {
 		t.Fatal("detached selection cache was not invalidated after re-sort")
@@ -264,7 +285,7 @@ func TestSFTPDirectorySizeSortingDetachedWindowAndScrollPreserve(t *testing.T) {
 		t.Fatalf("scrolled re-sort lost place or selection: first=%d selected=%d anchor=%d row0Selected=%v",
 			f.first, f.selected, f.anchor, f.rows[0].selected)
 	}
-	wantOffset := float32(f.first) * sftpRowHeight
+	wantOffset := float32(f.first)*sftpRowHeight + 17
 	if tab.offset != wantOffset || w.ui.offset[0] != wantOffset {
 		t.Fatalf("detached scroll offset not synced after re-sort: tab.offset=%v ui.offset=%v want=%v",
 			tab.offset, w.ui.offset[0], wantOffset)
@@ -294,8 +315,14 @@ func TestSFTPDirectorySizeStartResetsKnownFlag(t *testing.T) {
 	if f.allRows[0].sizeKnown || f.allRows[1].sizeKnown {
 		t.Fatal("expected calculating directories to reset sizeKnown")
 	}
-	if f.rowOrder != nil {
-		t.Fatal("expected calculating directories to invalidate rowOrder")
+	if !f.sizeOrderDirty {
+		t.Fatal("recalculation did not invalidate the previous size order")
+	}
+	f.queueDirectorySize("b", sftpSizeResult{size: 42})
+	f.stopSizeCalculation()
+	view.flushDirectorySizes(f)
+	if f.allRows[1].sizeKnown {
+		t.Fatal("a cancelled result reached the next listing")
 	}
 }
 
@@ -315,5 +342,81 @@ func TestSFTPSizeWalkerErrorsReturnNegativeSize(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
 	if res := localWalker.walk(context.Background(), missing); res.size != -1 || !res.incomplete || !res.textFinal {
 		t.Fatalf("root error result = %+v, want negative size and incomplete/textFinal", res)
+	}
+}
+
+// A drag source is a row ID. A result arriving between press and release
+// must not silently turn a move of a into a move of b.
+func TestSFTPDirectorySizeDuringPanelDrag(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	f := view.active()
+	state.updateSFTPRows(view, []sftpclient.Entry{{Name: "a", Mode: os.ModeDir}, {Name: "b", Mode: os.ModeDir}})
+	state.toggleSFTPSidebarSort(f, int(sftpColumnSize))
+	size := gfx.Size{Width: 1400, Height: 900}
+	paint := func() *gfx.Canvas {
+		var c gfx.Canvas
+		state.Paint(&c, size)
+		return &c
+	}
+	canvas := paint()
+	source := sftpListRowID(t, f, 0)
+	hit, ok := hitByID(canvas, source)
+	if !ok {
+		t.Fatal("missing first row")
+	}
+	press := gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1,
+		Target: source, X: hit.Bounds.X + hit.Bounds.Width/2, Y: hit.Bounds.Y + hit.Bounds.Height/2, Viewport: size}
+	page := state.windowPage()
+	page.Pointer(press)
+	state.Pointer(press)
+	f.queueDirectorySize("b", sftpSizeResult{size: 12, text: "12 B"})
+	paint()
+	checkSFTPFilterOrder(t, f, "a", "b")
+	move := press
+	move.Kind, move.X = gfx.PointerMove, press.X+10
+	page.Pointer(move)
+	if !view.panelDrag.state.Dragging() {
+		t.Fatal("row drag did not start")
+	}
+	paint()
+	entries := state.sftpPanelDraggedEntries(view, view.panelDrag.state.Source())
+	if len(entries) != 1 || entries[0].Name != "a" {
+		t.Fatalf("drag source changed to %v", entries)
+	}
+	move.Kind = gfx.PointerUp
+	page.Pointer(move)
+	paint()
+	checkSFTPFilterOrder(t, f, "b", "a")
+	if !f.rows[1].selected || f.rows[0].selected {
+		t.Fatal("selection did not stay on a")
+	}
+}
+
+func TestSFTPDirectorySizePanelRetainsPartialRow(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	f := view.active()
+	entries := sftpTestEntries(100)
+	entries[0] = sftpclient.Entry{Name: "a", Mode: os.ModeDir}
+	entries[1] = sftpclient.Entry{Name: "b", Mode: os.ModeDir}
+	state.updateSFTPRows(view, entries)
+	state.toggleSFTPSidebarSort(f, int(sftpColumnSize))
+	paint := func() {
+		var c gfx.Canvas
+		state.Paint(&c, gfx.Size{Width: 1400, Height: 900})
+	}
+	paint()
+	paint()
+	f.listScroll.ScrollTo(17)
+	paint()
+	if f.scrollOffset != 17 || f.rows[0].entry.Name != "a" {
+		t.Fatalf("initial offset %v, first %q", f.scrollOffset, f.rows[0].entry.Name)
+	}
+	f.queueDirectorySize("b", sftpSizeResult{size: 12, text: "12 B"})
+	paint()
+	paint()
+	if f.scrollOffset != sftpRowHeight+17 || f.rows[f.first].entry.Name != "a" {
+		t.Fatalf("re-sort lost partial row: offset %v, first %q", f.scrollOffset, f.rows[f.first].entry.Name)
 	}
 }

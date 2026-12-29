@@ -61,6 +61,7 @@ func (w *sftpWindow) sortFolderToTopOnSide(side int) {
 // then the previous order may be wrong (for example after resolving links).
 func (folder *sftpFolder) setListingRows(rows []sftpRow) {
 	folder.allRows = rows
+	folder.sizeOrderDirty = false
 	folder.rowOrder = nil
 	folder.visibleAt = nil
 }
@@ -68,7 +69,9 @@ func (folder *sftpFolder) setListingRows(rows []sftpRow) {
 // Keep allRows in the order the worker supplied for sameResolvedSFTPListing.
 // Filtering only removes entries, so every query can walk the same permutation.
 func (folder *sftpFolder) orderedIndexes(order sftpWindowSort) []int {
-	if folder.rowOrder != nil && folder.orderedBy == order {
+	// A size change invalidates only the permutation sorted by size. Keep
+	// the index storage and the folded names until the listing changes.
+	if folder.rowOrder != nil && folder.orderedBy == order && !folder.sizeOrderDirty {
 		return folder.rowOrder
 	}
 	if folder.rowOrder == nil {
@@ -87,6 +90,7 @@ func (folder *sftpFolder) orderedIndexes(order sftpWindowSort) []int {
 		return order.compare(&folder.allRows[i], &folder.allRows[j])
 	})
 	folder.orderedBy = order
+	folder.sizeOrderDirty = false
 	return folder.rowOrder
 }
 
