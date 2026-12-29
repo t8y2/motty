@@ -305,10 +305,8 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 	if w := state.transferConflictDetachedWindow(view); w != nil {
 		return !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && w.openBookmarkTab() == nil && !w.fileProperties.open
 	}
-	if origin == transferOriginSFTPWorkspace {
-		if w := state.activeSFTPWindow(); w != nil {
-			return !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && w.openBookmarkTab() == nil && !w.fileProperties.open
-		}
+	if w := state.activeSFTPWindow(); w != nil {
+		return !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && w.openBookmarkTab() == nil && !w.fileProperties.open
 	}
 	return true
 }

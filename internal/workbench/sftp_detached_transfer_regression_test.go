@@ -654,6 +654,20 @@ func TestDetachedSFTPClipboardLateConflictRouting(t *testing.T) {
 		if !hasHit(mainCanvas, hitTransferConflictReplace) {
 			t.Fatal("main window did not paint conflict dialog for main-origin paste")
 		}
+		// Docking while a main-origin conflict is live on a workspace tab must
+		// keep the conflict modal over the docked workspace and yield to workspace dialogs.
+		s.dockSFTPWorkspaceToMain(true)
+		if !w.transferConflictOpen() {
+			t.Fatal("docked workspace did not treat active main-origin conflict as modal")
+		}
+		w.fileProperties.open = true
+		if s.transferConflictAllowed(f.remote.view) {
+			t.Fatal("main-origin conflict was allowed over docked workspace file properties dialog")
+		}
+		w.fileProperties.open = false
+		if !s.detachSFTPWorkspaceAt(nil) {
+			t.Fatal("failed to re-detach workspace")
+		}
 		if !s.clickTransferCenter(hitTransferConflictReplace) {
 			t.Fatal("main window failed to handle conflict Replace click")
 		}

@@ -313,7 +313,10 @@ func (w *sftpWindow) transferConflictOpen() bool {
 	if w == nil || w.owner == nil {
 		return false
 	}
-	return w.windowTransferConflict() != nil
+	if w.windowTransferConflict() != nil {
+		return true
+	}
+	return !w.detached && w.owner.activeSFTPWindow() == w && w.owner.transferConflictView() != nil
 }
 
 func (w *sftpWindow) listBlockedForSide(side int) bool {
