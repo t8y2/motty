@@ -235,6 +235,8 @@ var russianMessages = Messages{
 		ConnectSelected:          "Открыть рабочую область",
 		ShowDetails:              "Показать все сведения",
 		ShowCompact:              "Вернуться к компактному списку",
+		CopyDetails:              "Копировать сведения",
+		DetailsCopied:            "Сведения о подключении скопированы в буфер обмена.",
 		OpenSelectedTabs:         "Открыть выбранные хосты во вкладках",
 		SelectDescendants:        "Выбрать все хосты в этой группе",
 		EditSelected:             "Изменить выбранные хосты",

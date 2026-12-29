@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +14,10 @@ import (
 
 var hostDetailHits = tree.Feature("host-detail")
 
-var hitHostDetailCard = tree.ID(hostDetailHits, "card")
+var (
+	hitHostDetailCard = tree.ID(hostDetailHits, "card")
+	hitHostDetailCopy = tree.Sub(hostDetailHits, tree.Name("copy"))
+)
 
 // hostDetailDelay and hostDetailLinger match the transfer detail preview: a
 // short rest opens the card, and a short linger lets the pointer cross from a
@@ -27,8 +31,10 @@ const (
 	hostDetailMaxWidth  = float32(440)
 	// hostDetailPadding and hostDetailRowGap keep the card compact, matching
 	// the card interior of comparable desktop clients.
-	hostDetailPadding = float32(12)
-	hostDetailRowGap  = float32(4)
+	hostDetailPadding    = float32(12)
+	hostDetailRowGap     = float32(4)
+	hostDetailMargin     = float32(8)
+	hostDetailCopyHeight = float32(28)
 	// hostDetailSideGap is the space between the sidebar's edge and the card,
 	// bridged by the arrow. The row slot ends 8px short of the sidebar's edge,
 	// so the offset adds that inset back.
@@ -54,11 +60,12 @@ type hostDetailState struct {
 	hoverBox       ui.Box
 	currentBox     ui.Box
 	showing        uint32
+	panel          gfx.Rect
+	pointerX       float32
 	leftAt         time.Duration
 	intent         components.HoverIntent
 	open           bool
 
-	cardLabel  string
 	fields     [maxHostDetailFields]hostDetailField
 	fieldCount int
 	lines      [maxHostDetailFields][]string
@@ -84,11 +91,15 @@ func (details *hostDetailState) dismiss() {
 	details.intent.Reset()
 }
 
+func (state *State) hostDetailAvailable() bool {
+	return !state.hostPrivacy.enabled && !state.hostSort.enabled && state.hostsPanelLive()
+}
+
 // noteHostRowHover records the host row the pointer rests on, or the focused
 // row for keyboard navigation, and the box the card hangs off. It is called
 // while the row is declared, before the page lays out.
 func (state *State) noteHostRowHover(host Host, hostIndex int, box ui.Box, rowID, disclosure gfx.ID) {
-	if state.hostPrivacy.enabled || state.hostSort.enabled {
+	if !state.hostDetailAvailable() {
 		return
 	}
 	details := &state.hostDetail
@@ -110,20 +121,42 @@ func (details *hostDetailState) suppressesTooltip() bool {
 	return details.hover.id != 0 && details.hoverBox.Valid()
 }
 
+// A diagonal move to the button crosses other rows. Restart the two timers
+// only while the pointer makes progress toward the visible edge of the card.
+func (details *hostDetailState) trackCardApproach() {
+	page := ui.CurrentPage()
+	p, lastX := page.GetPointer(), details.pointerX
+	details.pointerX = p.X
+	card := details.panel
+	if !details.open || details.hover.id == details.showing || !page.GetPointerIn() || p.Y < card.Y || p.Y >= card.Bottom() {
+		return
+	}
+	if lastX < p.X && p.X < card.X || lastX > p.X && p.X >= card.Right() {
+		details.leftAt = 0
+		details.intent.Reset()
+	}
+}
+
 // declareHostDetailPreview declares the hover card beside the host row the
 // pointer rested on. It must be called while the page is declared, after the
 // rows that recorded their boxes.
 func (state *State) declareHostDetailPreview() {
 	details := &state.hostDetail
-	if state.hostPrivacy.enabled || state.hostSort.enabled {
+	if !state.hostDetailAvailable() {
 		details.dismiss()
 		return
 	}
 	canvas := ui.Canvas()
 	ref, anchor := details.current, details.currentBox
 	hover, now := details.hover, canvas.Now()
+	details.trackCardApproach()
+	// A click is delivered while the button is still pressed. Keep its card
+	// through the intervening paints, even if the pointer temporarily leaves.
+	copyID := hitHostDetailCopy.At(int(details.showing))
+	onCard := details.showing != 0 && (canvas.Hovered() == hitHostDetailCard ||
+		canvas.Hovered() == copyID || canvas.Pressed() == copyID)
 	var candidate gfx.ID
-	if hover.id != 0 && canvas.Pressed().IsZero() && details.hoverBox.Valid() {
+	if !onCard && hover.id != 0 && canvas.Pressed().IsZero() && details.hoverBox.Valid() {
 		candidate = hover.target
 	}
 	ready, wait := details.intent.Rest(candidate, time.Time{}.Add(now), hostDetailDelay)
@@ -131,7 +164,7 @@ func (state *State) declareHostDetailPreview() {
 	case !ready.IsZero():
 		ref, anchor = hover, details.hoverBox
 		details.leftAt = 0
-	case canvas.Hovered() == hitHostDetailCard && details.showing != 0:
+	case onCard:
 		details.leftAt = 0
 	case details.showing != 0 && canvas.Pressed().IsZero():
 		if details.leftAt == 0 {
@@ -164,7 +197,7 @@ func (state *State) declareHostDetailPreview() {
 	// leaves to the card, as dbx does, with the arrow spanning that gap.
 	spec := ui.PopoverSpec{
 		Side: components.PopoverRight, Align: ui.Center, Offset: hostDetailSideGap + hostsPanelRowEndInset,
-		Width: details.width, Padding: hostDetailPadding,
+		Width: details.width, Padding: hostDetailPadding, Margin: hostDetailMargin,
 		NoDismiss: true, KeepOpenOnAnchor: true,
 	}
 	if details.body == nil {
@@ -176,35 +209,73 @@ func (state *State) declareHostDetailPreview() {
 	}
 }
 
+// hostDetailFields is the allowlist shared by the preview and the ordinary
+// clipboard. Only the preview uses the shortened version of the notes.
+func (state *State) hostDetailFields(host Host, notes string) (fields [maxHostDetailFields]hostDetailField, count int) {
+	m := &state.messages
+	add := func(label, value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		fields[count] = hostDetailField{label: label, value: value}
+		count++
+	}
+	// A web link may carry a password, and its default label is the URL.
+	if host.isWeb() && strings.Contains(host.Address, "@") {
+		if link, err := url.Parse(host.Address); err == nil && link.User != nil {
+			address := link.Redacted()
+			host.Label = strings.ReplaceAll(host.Label, host.Address, address)
+			host.Address = address
+		}
+	}
+	add(m.FieldLabel, host.Label)
+	add(m.CopyInfoFieldProtocol, state.hostProtocolTagLabel(host))
+	add(m.FieldAddress, host.Address)
+	if host.Port != 0 && host.Protocol != protocolSerial && !host.isLocal() {
+		add(m.FieldPort, strconv.Itoa(int(host.Port)))
+	}
+	add(m.FieldUser, state.connectionCopyUsername(host))
+	add(m.FieldTags, host.Tags)
+	add(m.FieldHostNotes, notes)
+	return fields, count
+}
+
+func (state *State) copyHostDetails(id uint32) {
+	details := &state.hostDetail
+	if !details.open || details.showing != id || !state.hostDetailAvailable() {
+		return
+	}
+	host, ok := state.hostByID(id)
+	if !ok {
+		return
+	}
+	fields, count := state.hostDetailFields(host, normalizeHostNotes(host.Notes))
+	lines := make([]string, count)
+	for i, field := range fields[:count] {
+		lines[i] = field.label + ": " + field.value
+	}
+	m := state.messages.HostsPanel
+	state.writeClipboardText(strings.Join(lines, "\n"), func() {
+		state.stopSecretClipboardClear()
+		state.showActionInfo(m.CopyDetails, m.DetailsCopied)
+	}, func(err error) {
+		state.showActionFailure(m.CopyDetails, err, state.messages.ActionFeedback.ClipboardFailed)
+	})
+}
+
 // prepare fills the card's fields and wraps their values for the available
 // width. The card is content-sized within a minimum and maximum width.
 func (details *hostDetailState) prepare(canvas *gfx.Canvas, state *State, host Host, viewport gfx.Rect) {
-	m, theme := state.messages, state.Theme()
+	theme := state.Theme()
 	metrics := theme.Metrics
 	details.fontSize = metrics.FontSizeS
 	details.lineHeight = details.fontSize + 5
 	details.columnGap = metrics.GapItem
 	details.rowGap = hostDetailRowGap
-	pad := hostDetailPadding
+	pad := hostDetailPadding + 1 // Popover's border also insets its children.
 
-	details.cardLabel = host.Label
-	details.fieldCount = 0
-	add := func(label, value string) {
-		if value == "" || details.fieldCount >= len(details.fields) {
-			return
-		}
-		details.fields[details.fieldCount] = hostDetailField{label: label, value: value}
-		details.fieldCount++
-	}
-	add(m.FieldLabel, host.Label)
-	add(m.CopyInfoFieldProtocol, state.hostProtocolTagLabel(host))
-	add(m.FieldAddress, host.Address)
-	if host.Port != 0 && host.Protocol != protocolSerial && !host.isWSL() {
-		add(m.FieldPort, strconv.Itoa(int(host.Port)))
-	}
-	add(m.FieldUser, state.connectionCopyUsername(host))
-	add(m.FieldTags, strings.TrimSpace(host.Tags))
-	add(m.FieldHostNotes, state.hostNotesTooltip(host))
+	details.fields, details.fieldCount = state.hostDetailFields(host, state.hostNotesTooltip(host))
 
 	labelWidth, valueWidth := float32(0), float32(0)
 	for i := 0; i < details.fieldCount; i++ {
@@ -223,35 +294,54 @@ func (details *hostDetailState) prepare(canvas *gfx.Canvas, state *State, host H
 			rest = tail
 		}
 	}
-	maxWidth := min(hostDetailMaxWidth, max(viewport.Width-24, hostDetailMinWidth))
-	width := min(max(pad*2+labelWidth+details.columnGap+valueWidth, hostDetailMinWidth), maxWidth)
+	buttonWidth := components.BeginButton(canvas, theme, gfx.ID{}, gfx.Rect{}).
+		XSmall().Height(hostDetailCopyHeight).WithIcon(lucideIcons[iconCopy]).
+		SizeToFit(state.messages.HostsPanel.CopyDetails).BoundsWidth()
+	contentWidth := max(buttonWidth, labelWidth+details.columnGap+valueWidth)
+	maxWidth := min(hostDetailMaxWidth, max(viewport.Width-2*hostDetailMargin, 1))
+	width := min(max(pad*2+contentWidth, hostDetailMinWidth), maxWidth)
 	details.width = width
 	details.labelWidth = labelWidth
 	details.valueWidth = max(width-2*pad-labelWidth-details.columnGap, 1)
 
+	// Leave the button on screen and reserve a line for each later field,
+	// including notes, before wrapping a long value.
+	maxHeight := max(viewport.Height-2*(hostDetailMargin+pad)-metrics.GapItem-hostDetailCopyHeight, 0)
 	bodyHeight := float32(0)
 	for i := 0; i < details.fieldCount; i++ {
+		remaining := details.fieldCount - i - 1
+		room := maxHeight - bodyHeight - float32(remaining)*(details.lineHeight+details.rowGap)
 		details.lines[i] = canvas.WrapLines(details.lines[i][:0], details.fields[i].value,
-			details.fontSize, gfx.WeightRegular, details.valueWidth, 1<<20)
+			details.fontSize, gfx.WeightRegular, details.valueWidth, max(int(room/details.lineHeight), 1))
 		bodyHeight += float32(max(len(details.lines[i]), 1)) * details.lineHeight
 		if i+1 < details.fieldCount {
 			bodyHeight += details.rowGap
 		}
 	}
-	details.bodyHeight = bodyHeight
+	details.bodyHeight = min(bodyHeight, maxHeight)
 }
 
 func (state *State) declareHostDetailBody() {
 	details := &state.hostDetail
-	ui.Slot().FillWidth().Height(details.bodyHeight).Draw(details.draw)
+	ui.Column().FillWidth().Gap(details.columnGap).Draw(details.draw).Children(func() {
+		ui.Slot().FillWidth().Height(details.bodyHeight)
+		label := state.messages.HostsPanel.CopyDetails
+		ui.Button(label).HitWith(hitHostDetailCopy.At(int(details.showing)), label, gfx.HitOptions{SkipFocus: true}).
+			Icon(lucideIcons[iconCopy]).Secondary().XSmall().FillWidth().Height(hostDetailCopyHeight).Shrink(0)
+	})
 }
 
 func (state *State) drawHostDetailBody(d *ui.DrawContext) {
 	details := &state.hostDetail
 	canvas, theme := d.Canvas, state.Theme()
-	body := d.Rect
-	canvas.HitWithOptions(hitHostDetailCard, body, details.cardLabel,
+	// Include the padding and the gap above the button in the hover target.
+	inset := max((details.width-d.Rect.Width)/2, 0)
+	panel := d.Rect.Inset(gfx.All(-inset))
+	details.panel = panel
+	canvas.HitWithOptions(hitHostDetailCard, panel, details.fields[0].value,
 		gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+	body := d.Rect
+	body.Height = details.bodyHeight
 	canvas.Clip(body)
 	valueX := body.X + details.labelWidth + details.columnGap
 	y := body.Y
@@ -268,12 +358,7 @@ func (state *State) drawHostDetailBody(d *ui.DrawContext) {
 	canvas.Unclip()
 	// The card points back at its row with an arrow: the gap and the arrow
 	// depth together make its tip meet the sidebar's edge, as in dbx.
-	inset := max((details.width-body.Width)/2, 0)
-	panel := gfx.Rect{
-		X: body.X - inset, Y: body.Y - inset,
-		Width: details.width, Height: body.Height + 2*inset,
-	}
-	paintHostDetailArrow(canvas, panel, state.Theme())
+	paintHostDetailArrow(canvas, panel, theme)
 }
 
 // paintHostDetailArrow draws the popover's 12x8 arrow on its side edge, filled

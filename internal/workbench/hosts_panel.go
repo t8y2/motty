@@ -164,6 +164,10 @@ func (state *State) refitForHostsPanel() {
 }
 
 func (state *State) clickHostsPanel(id gfx.ID) bool {
+	if hostID, ok := id.In(hitHostDetailCopy); ok {
+		state.copyHostDetails(uint32(hostID))
+		return true
+	}
 	switch id {
 	case hitHostsPanel:
 		if state.hostsPanelRevealable() {
@@ -565,6 +569,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 	placement := state.windowDockPlan(state.viewport).at[sidePanelHosts]
 	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
 		panel.bounds, panel.body = gfx.Rect{}, gfx.Rect{}
+		state.hostDetail.dismiss()
 		return
 	}
 	m, pal := state.messages, state.pal
@@ -690,6 +695,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 func (state *State) declareHostsPanelBody(panel *hostsPanel, preview quickConnectPreview) {
 	m, pal := state.messages, state.pal
 	if len(panel.rows) == 0 {
+		state.hostDetail.dismiss()
 		if preview.isTemporary {
 			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
 			action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)

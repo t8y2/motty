@@ -4791,6 +4791,7 @@ var traditionalHostsPanel = HostsPanelMessages{
 	FloatRDP: "在 RDP 中浮動主機欄", FloatRDPDescription: "將主機欄顯示於遠端桌面上方，展開時不變更桌面尺寸。",
 	ConnectSelected: "開啟工作區",
 	ShowDetails:     "顯示完整資訊", ShowCompact: "切回簡潔列表",
+	CopyDetails: "複製詳細資訊", DetailsCopied: "連線詳細資訊已複製到剪貼簿。",
 	OpenSelectedTabs: "在分頁開啟選取的主機", SelectDescendants: "選取此群組下的所有主機",
 	EditSelected: "編輯選取的主機", BatchResultFmt: "成功 %d 台，失敗 %d 台", UnsupportedField: "此協定不支援這個設定",
 	ChooseKey: "請選擇金鑰", ChooseOneAuthentication: "請選取已儲存的密碼或金鑰之一", ChooseFields: "至少選取一個要更新的欄位",
