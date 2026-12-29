@@ -17,6 +17,10 @@ const (
 	termPadBottom = float32(8)
 )
 
+// Keep output in neighboring panes readable. The header and cursor
+// already distinguish the active pane, so text needs only a slight fade.
+const inactivePaneTextAlpha = 0.85
+
 // minBackgroundInkContrast is the least contrast a program's background fill
 // may have with the text drawn on it before the terminal switches that text to
 // the other ground color. A program that paints a background but leaves the
@@ -299,7 +303,7 @@ func resolveCell(cell term.Cell, pal *palette, inactive bool) cellStyle {
 		style.fg.Alpha *= 0.6
 	}
 	if inactive {
-		style.fg.Alpha *= 0.55
+		style.fg.Alpha *= inactivePaneTextAlpha
 	}
 	if bold && pal.intense.embolden() {
 		style.weight = gfx.WeightBold
@@ -589,7 +593,7 @@ func (pal *palette) highlightColor(ink highlight.Color, inactive bool) gfx.Color
 		color = gfx.RGB(ansi[0], ansi[1], ansi[2])
 	}
 	if inactive {
-		color.Alpha *= 0.55
+		color.Alpha *= inactivePaneTextAlpha
 	}
 	return color
 }
