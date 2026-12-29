@@ -43,6 +43,27 @@ const (
 
 type reflowAnchors [reflowAnchorCount]reflowAnchor
 
+// After CR the visible cursor stays at column zero, but the row it belongs
+// to follows the preceding output through every resize. The anchor is not
+// a visible cursor: it must not turn trailing padding into extra rows.
+func (t *Terminal) mainCursorAnchor() reflowAnchor {
+	index := t.histCount + t.cy
+	if t.crAtStart {
+		return reflowAnchor{index: index, col: t.crAnchor}
+	}
+	return reflowAnchor{index: index, col: t.cx, cursor: true}
+}
+
+func (t *Terminal) setReflowedCursor(row, col int) {
+	t.cy = row
+	if t.crAtStart {
+		t.crAnchor = col
+		t.cx = 0
+		return
+	}
+	t.cx = col
+}
+
 // reflowMain rewraps the main screen and its history at the new width. The
 // rows a long line was wrapped into are joined back into that line and split
 // again, so narrowing the terminal moves text to the next row instead of cutting
@@ -96,7 +117,7 @@ func (t *Terminal) reflowMain(keepMargins bool) {
 		t.cx = min(t.cx, t.cols-1)
 	} else if !t.onAlt {
 		cursor = &anchors[reflowAnchorCursor]
-		*cursor = reflowAnchor{index: t.histCount + t.cy, col: t.cx, cursor: true}
+		*cursor = t.mainCursorAnchor()
 	} else {
 		cursor = &anchors[reflowAnchorCursor]
 		followY = clampInt(t.altMainY, 0, len(s.lines)-1)
@@ -213,7 +234,7 @@ func (t *Terminal) reflowMain(keepMargins bool) {
 
 	if !t.onAlt {
 		if !cursorInFooter {
-			t.cy, t.cx = clampInt(cursor.index-start, 0, visibleRows-1), cursor.col
+			t.setReflowedCursor(clampInt(cursor.index-start, 0, visibleRows-1), cursor.col)
 		}
 	} else {
 		t.altMainY, t.altMainX = clampInt(cursor.index-start, 0, visibleRows-1), cursor.col
@@ -269,7 +290,7 @@ func (t *Terminal) reflowMainIsolated() {
 
 	screenAnchors := reflowAnchors{
 		reflowAnchorTop:    {moved: true},
-		reflowAnchorCursor: {index: histRows + t.cy, col: t.cx, cursor: true},
+		reflowAnchorCursor: t.mainCursorAnchor(),
 		reflowAnchorSaved:  {moved: true},
 		reflowAnchorPrompt: {moved: true},
 	}
@@ -290,8 +311,8 @@ func (t *Terminal) reflowMainIsolated() {
 		t.fitCols(l)
 	}
 	s.lines = screenLines
-	t.cy = clampInt(screenAnchors[reflowAnchorCursor].index, 0, max(len(screenLines)-1, 0))
-	t.cx = clampInt(screenAnchors[reflowAnchorCursor].col, 0, t.cols-1)
+	cursor := screenAnchors[reflowAnchorCursor]
+	t.setReflowedCursor(clampInt(cursor.index, 0, max(len(screenLines)-1, 0)), clampInt(cursor.col, 0, t.cols-1))
 	if savedInScreen {
 		s.saved.y = screenAnchors[reflowAnchorSaved].index
 		s.saved.x = screenAnchors[reflowAnchorSaved].col
@@ -481,7 +502,9 @@ func (t *Terminal) capturePromptRows(row int) {
 // fitPromptRows rebuilds the display copies of the saved prompt rows at the
 // terminal's width.
 func (t *Terminal) fitPromptRows(row int) {
-	t.cx = min(t.promptCol, t.cols-1)
+	if !t.crAtStart {
+		t.cx = min(t.promptCol, t.cols-1)
+	}
 	for i, saved := range t.promptSaved {
 		at := row + i
 		if at >= len(t.main.lines) {

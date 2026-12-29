@@ -252,6 +252,117 @@ func TestImageCursorPlacementClearsCRAtStart(t *testing.T) {
 	}
 }
 
+// A resize arriving between CR and the next progress update must keep the
+// cursor at column 0 instead of shifting it into the rejoined line (#4508).
+func TestResizeBetweenCRAndNextWriteKeepsColumnZero(t *testing.T) {
+	terminal := New(8, 4, 100)
+	feed(terminal, "progress 1/3\r")
+	terminal.Resize(16, 4)
+	expectCursor(t, terminal, 0, 0)
+	feed(terminal, "progress 2/3")
+	expectText(t, terminal, "progress 2/3")
+	checkInvariants(t, terminal)
+}
+
+func TestRowOnlyResizeBetweenCRAndNextWriteBreaksLiveWrap(t *testing.T) {
+	terminal := New(8, 4, 100)
+	feed(terminal, "progress 1/3\r")
+	terminal.Resize(8, 3)
+	expectCursor(t, terminal, 0, 1)
+	feed(terminal, "progress 2/3")
+	if terminal.Row(0).Wrapped {
+		t.Fatal("row 0 stayed wrapped after row-only resize between CR and rewrite")
+	}
+	terminal.Resize(16, 3)
+	expectText(t, terminal, "progress\nprogress 2/3")
+	checkInvariants(t, terminal)
+}
+
+// A window drag can reflow the same line several times between the CR
+// and LF of one newline. LF must follow the last fragment of the output.
+func TestResizeDuringSplitCRLF(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		widths     []int
+	}{
+		{"widen then restore", "progress 1/3", []int{16, 8}},
+		{"narrow then restore", "progress 1/3", []int{7, 8}},
+		{"narrow", "progress 1/3", []int{5}},
+		{"exact fit", "progress 1/3", []int{16, 14, 5, 6}},
+		{"pending wrap", "progress", []int{7}},
+		{"wide character", "abcdefg界", []int{16, 8, 5}},
+		{"padded row", "done    ", []int{5}},
+	} {
+		for _, isolated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/isolated=%t", tc.name, isolated), func(t *testing.T) {
+				terminal := New(8, 4, 100)
+				terminal.SetIsolatedScreenReflow(isolated)
+				feed(terminal, tc.text+"\r")
+				for _, width := range tc.widths {
+					terminal.Resize(width, 4)
+					if c := terminal.Cursor(); c.X != 0 {
+						t.Fatalf("width %d: cursor at column %d after CR", width, c.X)
+					}
+				}
+				feed(terminal, "\nNEXT")
+				want := strings.TrimRight(tc.text, " ") + "\nNEXT"
+				if got := string(terminal.AppendRetainedText(nil)); got != want {
+					t.Fatalf("after split CRLF got %q, want %q", got, want)
+				}
+				checkInvariants(t, terminal)
+			})
+		}
+	}
+}
+
+func TestResizeDuringSplitCRLFWithoutAutowrap(t *testing.T) {
+	terminal := New(8, 4, 100)
+	feed(terminal, "\x1b[?7lprogress\r")
+	terminal.Resize(7, 4)
+	feed(terminal, "\nNEXT")
+	expectText(t, terminal, "progres\ns\nNEXT")
+}
+
+func TestResizeAfterCRWhileWaitingForPromptRedraw(t *testing.T) {
+	terminal := New(16, 4, 100)
+	feed(terminal, "\x1b]133;A\x07user$ \x1b]133;B\x07")
+	terminal.Resize(8, 4)
+	feed(terminal, "\r")
+	terminal.Resize(16, 4)
+	expectCursor(t, terminal, 0, 0)
+	feed(terminal, "new$ ")
+	expectText(t, terminal, "new$")
+}
+
+func TestResizeKeepsCRRewriteOnItsRow(t *testing.T) {
+	terminal := New(8, 4, 100)
+	feed(terminal, "progress 1/3\r")
+	terminal.Resize(16, 4)
+	feed(terminal, "\x1b[32m\r")
+	terminal.Resize(8, 4)
+	expectCursor(t, terminal, 0, 1)
+	feed(terminal, "NEW")
+	expectText(t, terminal, "progress\nNEW3")
+	terminal.Resize(16, 4)
+	expectText(t, terminal, "progress\nNEW3")
+	checkInvariants(t, terminal)
+}
+
+func TestResizeAfterCRRespectsCursorAddressingAndAlternateScreen(t *testing.T) {
+	terminal := New(8, 4, 100)
+	feed(terminal, "progress 1/3\r")
+	terminal.Resize(16, 4)
+	feed(terminal, "\x1b[1;3H")
+	terminal.Resize(8, 4)
+	expectCursor(t, terminal, 2, 0)
+	feed(terminal, "\x1b[?1049h\x1b[Hprogress 1/3\r")
+	terminal.Resize(16, 4)
+	expectCursor(t, terminal, 0, 1)
+	feed(terminal, "NEW\x1b[?1049l")
+	expectCursor(t, terminal, 2, 0)
+	expectText(t, terminal, "progress 1/3")
+}
+
 func TestResizeReflowsHistory(t *testing.T) {
 	terminal := New(8, 2, 20)
 	feed(terminal, "ABCDEFGHijkl\r\nmn\r\nx")

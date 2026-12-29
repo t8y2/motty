@@ -381,9 +381,18 @@ func (t *Terminal) control(b byte) {
 			t.cx = 0
 		}
 	case 0x0D: // CR
+		if !t.onAlt && !t.crAtStart {
+			// Follow the cell just printed if a resize splits a CRLF.
+			// At the right edge a pending wrap or disabled autowrap
+			// leaves the cursor on that cell instead of one past it.
+			t.crAnchor = max(t.cx-1, 0)
+			if t.pend || !t.modes.Autowrap && t.cx == t.cols-1 {
+				t.crAnchor = t.cx
+			}
+			t.crAtStart = true
+		}
 		t.pend = false
 		t.cx = 0
-		t.crAtStart = !t.onAlt
 		t.notePromptColumn()
 	case 0x0E: // SO
 		t.gl = 1
