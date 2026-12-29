@@ -382,6 +382,16 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			screen: "[Beelink /opt/cursor]\r\n> ",
 		},
 		{
+			name:   "brainy header with secret-like cwd",
+			cols:   100,
+			screen: "[user@host] [/home/dev/tokenizer] ○                                                 [13:32:23]\r\n> ",
+		},
+		{
+			name:   "bracketed path header with secret-like cwd",
+			cols:   100,
+			screen: "[/home/dev/tokenizer]\r\n> ",
+		},
+		{
 			name:   "p10k lean wrapped header",
 			cols:   40,
 			screen: "~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> ",
@@ -452,6 +462,9 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		{"bare user host without prompt structure", shellkind.POSIX, "root@host\r\n> "},
 		{"single-line user host path without prompt terminator", shellkind.POSIX, "root@host:/tmp\r\n> "},
 		{"bracketed user host with password prompt", shellkind.POSIX, "[root@host] Enter your password\r\n> "},
+		{"brainy header with password prompt before clock", shellkind.POSIX, "[root@host] [/home/dev] Enter your password [13:32:23]\r\n> "},
+		{"brainy header with bracketed password before clock", shellkind.POSIX, "[root@host] [/home/dev] [Enter your password] [13:32:23]\r\n> "},
+		{"p10k header with password prompt before clock", shellkind.POSIX, "~/app --- Enter your password at 18:54:03\r\n> "},
 		{"bracketed user host with arbitrary text", shellkind.POSIX, "[root@host] waiting for input\r\n> "},
 		{"single-line bash PS2 no space after dollar", shellkind.POSIX, "user@host:~$cat <<EOF\r\n> "},
 		{"single-line bash PS2 hash", shellkind.POSIX, "root@host:~# echo \"hello\r\n> "},

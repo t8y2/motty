@@ -302,11 +302,13 @@ var (
 	// `pwd; read -p '> ' answer`) stays pending (#4478).
 	bareGTShellHeaderStrict = regexp.MustCompile(
 		`^(?:` +
-			`(?:\[[^\s@\[\]]+@[^\s@\[\]]+\]|[^\s@\[\]]+@[^\s@\[\]]+)[ \t]+\[(?:~(?:/[^\]]*)?|/[^\]]*)\](?:[ \t]+.*\[[0-2]\d:[0-5]\d(?::[0-5]\d)?\]|[ \t]+[○±☿⑆⌛])?` +
+			`(?:\[[^\s@\[\]]+@[^\s@\[\]]+\]|[^\s@\[\]]+@[^\s@\[\]]+)[ \t]+\[(?:~(?:/[^\]]*)?|/[^\]]*)\](?:(?P<brainy_mid>(?:[ \t]+[○±☿⑆⌛](?:[ \t]+[^\s\[\]]+){0,3})?(?:[ \t]+(?:\[[^\]]+\]|\d+%|[A-Z]{2}|\d+[+-]))*)[ \t]+\[[0-2]\d:[0-5]\d(?::[0-5]\d)?\]|[ \t]+[○±☿⑆⌛])?` +
 			`|\[(?:[^\s\[\]]+[ \t]+)?(?:~(?:/[^\]]*)?|/[^\]]*)\]` +
-			`|(?:~(?:/[^\s]*)?|/[^\s]*)[ \t]+-{3,}[ \t]+.*(?:[ \t]+at[ \t]+[0-2]\d:[0-5]\d(?::[0-5]\d)?|[ \t]+with[ \t]+[^\s@]+@[^\s]+)` +
+			`|(?:~(?:/[^\s]*)?|/[^\s]*)[ \t]+-{3,}[ \t]+(?P<p10k_mid>.*)(?:[ \t]+at[ \t]+[0-2]\d:[0-5]\d(?::[0-5]\d)?|[ \t]+with[ \t]+[^\s@]+@[^\s]+)` +
 			`)$`,
 	)
+	bareGTBrainyMidIdx = bareGTShellHeaderStrict.SubexpIndex("brainy_mid")
+	bareGTP10kMidIdx   = bareGTShellHeaderStrict.SubexpIndex("p10k_mid")
 	// bareGTCommandHeader rejects a single-line prompt that already carries a
 	// command (with or without whitespace) before a PS2 ">" continuation line
 	// (e.g. "root@host:~# echo \"hi", "user@host:~$cat <<EOF",
@@ -351,13 +353,26 @@ func (t *terminal) isTwoLineBareGTPrompt(trimmed string) bool {
 		return false
 	}
 	prev = strings.TrimSpace(prev)
-	if prev == "" || shellAwaitsAnswer(prev) || cmdhistory.PasswordPrompt(prev) || strings.HasSuffix(prev, "\\") {
+	if prev == "" || shellAwaitsAnswer(prev) || strings.HasSuffix(prev, "\\") {
 		return false
 	}
 	if bareGTCommandHeader.MatchString(prev) {
 		return false
 	}
-	return bareGTShellHeaderStrict.MatchString(prev)
+	matches := bareGTShellHeaderStrict.FindStringSubmatch(prev)
+	if matches == nil {
+		return false
+	}
+	// Check PasswordPrompt only on the optional mid-segments, not on the
+	// user/host/cwd fields, so legitimate paths like "/home/dev/tokenizer"
+	// stay accepted while embedded password text is still rejected.
+	if bareGTBrainyMidIdx >= 0 && cmdhistory.PasswordPrompt(matches[bareGTBrainyMidIdx]) {
+		return false
+	}
+	if bareGTP10kMidIdx >= 0 && cmdhistory.PasswordPrompt(matches[bareGTP10kMidIdx]) {
+		return false
+	}
+	return true
 }
 
 func (t *terminal) atFamiliarShellPrompt(trimmed string) bool {
