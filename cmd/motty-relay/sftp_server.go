@@ -47,7 +47,10 @@ const (
 	relayTombstoneKeep                    = 30 * 24 * time.Hour
 )
 
-var errRelaySnapshotRecovery = errors.New("cannot decrypt existing shared snapshot with current backup password; original file preserved to protect unsynced peer data — restore the previous backup password to unlock and re-seal it, or remove sftp-sync-server.mottybak after backing up")
+var (
+	errRelaySnapshotRecovery   = errors.New("cannot decrypt existing shared snapshot with current backup password; original file preserved to protect unsynced peer data — restore the previous backup password to unlock and re-seal it, or remove sftp-sync-server.mottybak after backing up")
+	errRelaySnapshotUnreadable = errors.New("cannot read existing shared snapshot; original file preserved and sync paused — fix file permissions/size or back up and remove sftp-sync-server.mottybak to recover")
+)
 
 type relaySavedSFTPServer struct {
 	Enabled        bool   `json:"enabled,omitempty"`
@@ -477,7 +480,11 @@ func (r *relaySFTPServer) Reconcile() {
 		},
 	})
 	if err != nil {
-		fail(err.Error())
+		if errors.Is(err, sftpsync.ErrSnapshotUnreadable) {
+			fail(errRelaySnapshotUnreadable.Error() + ": " + err.Error())
+		} else {
+			fail(err.Error())
+		}
 		return
 	}
 
@@ -556,10 +563,14 @@ func (r *relaySFTPServer) stageRemoteMerge(gen uint64, data []byte, stat sftpsyn
 		r.mu.Unlock()
 		return nil, err
 	}
-	if gen != r.generation {
+	if gen != r.generation || r.snapshotLocked {
+		locked := gen == r.generation && r.snapshotLocked
 		r.mu.Unlock()
 		if removeFile != nil {
 			removeFile()
+		}
+		if locked {
+			return nil, sftpsync.ErrSnapshotRecovery
 		}
 		return nil, sftpsync.ErrServerClosed
 	}
@@ -1092,9 +1103,20 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 			} else {
 				return false, err
 			}
-		} else {
+		} else if existing.Format <= appconfig.ConfigFormat {
 			r.recordSnapshotPassword(opened, backupPW)
 		}
+	}
+	if !missing && existing.Format > appconfig.ConfigFormat {
+		// Never re-seal or overwrite a snapshot written by a newer Motty format
+		// (even when every sync category is turned off and the backup password
+		// changed): keep uploads locked out and preserve the file intact.
+		r.mu.Lock()
+		if gen == r.generation {
+			r.snapshotLocked = true
+		}
+		r.mu.Unlock()
+		return false, backup.ErrTooNew
 	}
 	if !rotatedFromPrev {
 		r.mu.Lock()

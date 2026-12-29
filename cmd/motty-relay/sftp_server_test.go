@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1765,4 +1767,189 @@ func TestRelaySFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadabl
 	if !hasRec(recovered.Records, "note", "note_peer_passthrough") {
 		t.Fatal("recovered relay snapshot lost pass-through note_peer_passthrough")
 	}
+}
+
+func TestRelaySFTPServerPreservesUnreadableOversizedAndNewerFormatSnapshots(t *testing.T) {
+	const (
+		loginPW = "RelayPass123!"
+		oldPass = "relay-fmt-old-111"
+		newPass = "relay-fmt-new-222"
+	)
+
+	setupRelay := func(t *testing.T, dir string, backupPW string, extraEntries ...configstore.Entry) (*configstore.Store, *relayVault, *relaySFTPServer) {
+		t.Helper()
+		store, err := configstore.Open(filepath.Join(dir, "config.db"), appconfig.ConfigFormat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		vaultReader := &relayVault{
+			path: filepath.Join(dir, "vault.json"),
+			keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
+		}
+		opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Set(relaySFTPServerPasswordSecret, loginPW); err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Set(relayBackupPasswordSecret, backupPW); err != nil {
+			t.Fatal(err)
+		}
+		srvCfgRaw, _ := json.Marshal(map[string]any{
+			"d": relaySavedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: "motty-sync"},
+		})
+		puts := append([]configstore.Entry{
+			{Kind: relayKindDeviceSetting, ID: relaySFTPServerRecordID, Payload: srvCfgRaw},
+		}, extraEntries...)
+		if _, err := store.Commit(configstore.Change{Put: puts}); err != nil {
+			t.Fatal(err)
+		}
+		srv := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, "secret-token")
+		t.Cleanup(func() { srv.Close() })
+		return store, vaultReader, srv
+	}
+
+	// 1. Oversized existing snapshot (> MaxBytes): fail closed, keep file unchanged.
+	t.Run("oversized", func(t *testing.T) {
+		dir := t.TempDir()
+		storagePath := filepath.Join(dir, relaySFTPServerStorageFile)
+		oversized := bytes.Repeat([]byte("R"), sftpsync.MaxBytes+1)
+		if err := os.WriteFile(storagePath, oversized, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store, _, srv := setupRelay(t, dir, oldPass)
+		srv.Reconcile()
+		st := srv.Status()
+		if st.Running || !strings.Contains(st.Err, "cannot read existing shared snapshot") {
+			t.Fatalf("oversized relay start status = %+v, want not running with unreadable error", st)
+		}
+		hostRaw, _ := json.Marshal(map[string]any{
+			"d": map[string]any{"id": "host_over", "label": "Over", "address": "10.60.0.1", "port": 22, "user": "ops"},
+		})
+		_, _ = store.Commit(configstore.Change{Put: []configstore.Entry{{Kind: "host", ID: "host_over", Payload: hostRaw}}})
+		srv.OnStateChange()
+		got, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, oversized) {
+			t.Fatal("oversized relay snapshot was overwritten")
+		}
+	})
+
+	// 2. Unreadable existing snapshot (0000) in a writable parent directory:
+	// fail closed, keep file unchanged, and recover after restoring permissions.
+	t.Run("unreadable_permission", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission mode 0000 test requires non-root Unix")
+		}
+		dir := t.TempDir()
+		storagePath := filepath.Join(dir, relaySFTPServerStorageFile)
+		origDoc := backup.Document{
+			Created: time.Now().UTC(),
+			Device:  "peer-device",
+			Format:  appconfig.ConfigFormat,
+			Writer:  "motty-test",
+		}
+		origBytes, err := backup.Seal(origDoc, oldPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(storagePath, origBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(storagePath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(storagePath, 0o600)
+
+		store, _, srv := setupRelay(t, dir, oldPass)
+		srv.Reconcile()
+		st := srv.Status()
+		if st.Running || !strings.Contains(st.Err, "cannot read existing shared snapshot") {
+			t.Fatalf("unreadable relay start status = %+v, want not running with unreadable error", st)
+		}
+		hostRaw, _ := json.Marshal(map[string]any{
+			"d": map[string]any{"id": "host_chmod", "label": "Chmod", "address": "10.60.0.2", "port": 22, "user": "ops"},
+		})
+		_, _ = store.Commit(configstore.Change{Put: []configstore.Entry{{Kind: "host", ID: "host_chmod", Payload: hostRaw}}})
+		srv.OnStateChange()
+
+		if err := os.Chmod(storagePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, origBytes) {
+			t.Fatal("unreadable relay snapshot was overwritten despite 0000 permissions")
+		}
+	})
+
+	// 3. Newer-format snapshot (ConfigFormat+1) with all sync categories closed
+	// and backup password rotated: must NOT re-seal or overwrite, and must
+	// reject peer uploads until upgraded.
+	t.Run("newer_format_empty_scope_rotation", func(t *testing.T) {
+		dir := t.TempDir()
+		storagePath := filepath.Join(dir, relaySFTPServerStorageFile)
+		newerDoc := backup.Document{
+			Created: time.Now().UTC(),
+			Device:  "future-motty",
+			Format:  appconfig.ConfigFormat + 1,
+			Writer:  "motty-future",
+		}
+		origBytes, err := backup.Seal(newerDoc, oldPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(storagePath, origBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		allExcluded, _ := json.Marshal(map[string]any{
+			"d": []string{"hosts", "settings", "notes", "snippets", "routes", "forwards", "workspaces", "credentials", "keys", "ai", "rules", "known-hosts"},
+		})
+		store, vaultReader, srv := setupRelay(t, dir, newPass, configstore.Entry{
+			Kind: relayKindDeviceSetting, ID: relaySyncExcludedRecordID, Payload: allExcluded,
+		})
+		opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Set(relaySFTPServerSnapshotPasswordSecret, oldPass); err != nil {
+			t.Fatal(err)
+		}
+		vaultReader.invalidate()
+
+		srv.Reconcile()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && srv.Status().Err == "" {
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !strings.Contains(srv.Status().Err, backup.ErrTooNew.Error()) {
+			t.Fatalf("expected ErrTooNew status, got %+v", srv.Status())
+		}
+
+		live, err := sftpsync.NewLiveStore(sftpsync.DefaultPath, dialRelayTestSFTP(srv.Status().ListenAddr, "motty-sync", loginPW))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer live.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		snap := sealedHostBackup(t, store, "host_peer_fmt", "10.60.0.9", newPass)
+		if _, putErr := live.Put(ctx, snap, cloudsync.NoVersion); putErr == nil {
+			t.Fatal("expected peer Put to be rejected while newer-format relay snapshot is preserved")
+		}
+		afterBytes, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(afterBytes, origBytes) {
+			t.Fatal("newer-format relay snapshot was overwritten")
+		}
+	})
 }

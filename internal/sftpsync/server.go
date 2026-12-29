@@ -122,16 +122,45 @@ func StartServer(config ServerConfig) (*Server, error) {
 		authFails:  make(map[string]*authRateEntry),
 	}
 
-	// Load existing persisted sealed backup if present.
+	// Load existing persisted sealed backup if present. Only initialize empty
+	// when the file is confirmed not to exist; any read error, non-regular
+	// path, empty/corrupt file, or oversized file must fail closed so a
+	// subsequent publish or peer upload cannot overwrite the original file.
 	if config.StoragePath != "" {
-		if raw, err := os.ReadFile(config.StoragePath); err == nil && len(raw) > 0 && int64(len(raw)) <= MaxBytes {
+		f, openErr := os.Open(config.StoragePath)
+		switch {
+		case openErr == nil:
+			info, statErr := f.Stat()
+			if statErr != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("%w: stat %s: %v", ErrSnapshotUnreadable, filepath.Base(config.StoragePath), statErr)
+			}
+			if !info.Mode().IsRegular() {
+				_ = f.Close()
+				return nil, fmt.Errorf("%w: %s is not a regular file", ErrSnapshotUnreadable, filepath.Base(config.StoragePath))
+			}
+			if info.Size() > MaxBytes {
+				_ = f.Close()
+				return nil, fmt.Errorf("%w: %s exceeds maximum size (%d > %d bytes)", ErrSnapshotUnreadable, filepath.Base(config.StoragePath), info.Size(), MaxBytes)
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+			_ = f.Close()
+			if readErr != nil {
+				return nil, fmt.Errorf("%w: read %s: %v", ErrSnapshotUnreadable, filepath.Base(config.StoragePath), readErr)
+			}
+			if int64(len(raw)) > MaxBytes {
+				return nil, fmt.Errorf("%w: %s exceeds maximum size (> %d bytes)", ErrSnapshotUnreadable, filepath.Base(config.StoragePath), MaxBytes)
+			}
+			if len(raw) == 0 {
+				return nil, fmt.Errorf("%w: %s is empty", ErrSnapshotUnreadable, filepath.Base(config.StoragePath))
+			}
 			s.data = raw
 			s.hasData = true
-			if info, stErr := os.Stat(config.StoragePath); stErr == nil {
-				s.mtime = info.ModTime().Unix()
-			} else {
-				s.mtime = time.Now().Unix()
-			}
+			s.mtime = info.ModTime().Unix()
+		case errors.Is(openErr, os.ErrNotExist):
+			// Confirmed missing: initialize an empty snapshot.
+		default:
+			return nil, fmt.Errorf("%w: open %s: %v", ErrSnapshotUnreadable, filepath.Base(config.StoragePath), openErr)
 		}
 	}
 

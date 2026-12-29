@@ -3880,6 +3880,7 @@ var englishTools = ToolsMessages{
 	SFTPServerErrAuthorizedKeys:          "One or more authorized SSH public keys are invalid.",
 	SFTPServerErrBackupPassword:          "Enter the backup encryption password used to merge synced data.",
 	SFTPServerErrSnapshotRecovery:        "Cannot decrypt the existing shared snapshot with the current backup password. The original file was kept to avoid losing unsynced peer data — restore the previous backup password to unlock and re-seal it, or remove sftp-sync-server.mottybak after backing up.",
+	SFTPServerErrSnapshotUnreadable:      "Cannot read the existing shared snapshot (permission denied, I/O error, or file exceeds size limit). The original file was kept and sync publishing/uploads are paused — fix file access or back up and remove sftp-sync-server.mottybak to recover.",
 	MenuSaveOutput:                       "Save output as text",
 	MenuGutterNumbers:                    "Show line numbers",
 	MenuGutterTime:                       "Show timestamps",

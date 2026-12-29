@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -1515,5 +1517,216 @@ func TestSFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadableSnap
 	})
 	if !hasRec(recovered.Records, "note", "note-b-passthrough") {
 		t.Fatal("recovered snapshot lost pass-through note-b-passthrough")
+	}
+}
+
+func TestSFTPServerPreservesUnreadableOrOversizedSnapshotOnStart(t *testing.T) {
+	const (
+		serverUser = "motty-sync"
+		serverPass = "unread-server-123"
+		backupPass = "unread-backup-123"
+	)
+
+	makeState := func(dir string) *State {
+		t.Helper()
+		opts := testOptions(t)
+		opts.StatePath = filepath.Join(dir, "config.db")
+		opts.KnownHostsPath = filepath.Join(dir, "known_hosts")
+		opts.Group = NewGroup()
+		s := newTestState(t, opts)
+		s.syncDelay = 20 * time.Millisecond
+		if err := s.secrets.vault.Set(sftpServerPasswordSecret, serverPass); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.secrets.vault.Set(backupPasswordSecret, backupPass); err != nil {
+			t.Fatal(err)
+		}
+		s.sftpServer = savedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: serverUser}
+		s.save()
+		return s
+	}
+
+	// 1. Oversized existing snapshot (> MaxBytes): startup fails closed, blocks
+	// publish/uploads, prompts recovery, and keeps the original file unchanged.
+	t.Run("oversized", func(t *testing.T) {
+		dir := t.TempDir()
+		storagePath := filepath.Join(dir, sftpServerStorageFile)
+		oversized := bytes.Repeat([]byte("X"), sftpsync.MaxBytes+1)
+		if err := os.WriteFile(storagePath, oversized, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		s := makeState(dir)
+		defer s.Close()
+		s.reconcileSFTPServer()
+		mgr := s.sftpServerManager()
+		mgr.mu.Lock()
+		running, srv, errMsg := mgr.running, mgr.server, mgr.err
+		mgr.mu.Unlock()
+		if running || srv != nil || errMsg != s.messages.Tools.SFTPServerErrSnapshotUnreadable {
+			t.Fatalf("oversized snapshot start: running=%v srv=%v err=%q, want err=%q", running, srv, errMsg, s.messages.Tools.SFTPServerErrSnapshotUnreadable)
+		}
+		// Local edit + publish must not overwrite the oversized file.
+		addTestSSHHost(t, s, "host-over", "Host Over", "10.0.7.1", 22, "ops", "")
+		s.save()
+		s.scheduleSFTPServerPublishNow()
+		got, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, oversized) {
+			t.Fatal("oversized desktop snapshot was overwritten")
+		}
+	})
+
+	// 2. Valid existing snapshot with unreadable mode 0000 in a writable parent
+	// dir: startup fails closed, local publish does not overwrite it, and
+	// restoring permissions recovers cleanly.
+	t.Run("unreadable_permission", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission mode 0000 test requires non-root Unix")
+		}
+		dir := t.TempDir()
+		storagePath := filepath.Join(dir, sftpServerStorageFile)
+		origDoc := backup.Document{
+			Created: time.Now().UTC(),
+			Device:  "peer-device",
+			Format:  configFormat,
+			Writer:  "motty-test",
+			Records: []configstore.Record{{Kind: "note", ID: "note-keep", Stamp: "2026-01-01T00:00:00.000Z-0001-peer", Payload: []byte(`{"d":{"id":"note-keep","title":"Keep"}}`)}},
+		}
+		origBytes, err := backup.Seal(origDoc, backupPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(storagePath, origBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(storagePath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(storagePath, 0o600)
+
+		s := makeState(dir)
+		defer s.Close()
+		s.reconcileSFTPServer()
+		mgr := s.sftpServerManager()
+		mgr.mu.Lock()
+		running, srv, errMsg := mgr.running, mgr.server, mgr.err
+		mgr.mu.Unlock()
+		if running || srv != nil || errMsg != s.messages.Tools.SFTPServerErrSnapshotUnreadable {
+			t.Fatalf("unreadable snapshot start: running=%v srv=%v err=%q, want err=%q", running, srv, errMsg, s.messages.Tools.SFTPServerErrSnapshotUnreadable)
+		}
+		addTestSSHHost(t, s, "host-after-chmod", "Host After Chmod", "10.0.7.2", 22, "ops", "")
+		s.save()
+		s.scheduleSFTPServerPublishNow()
+
+		if err := os.Chmod(storagePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, origBytes) {
+			t.Fatal("unreadable desktop snapshot was overwritten despite 0000 permissions")
+		}
+	})
+}
+
+func TestSFTPServerEmptySyncScopePasswordRotationPreservesNewerFormatSnapshot(t *testing.T) {
+	const (
+		serverUser = "motty-sync"
+		serverPass = "fmt-server-123"
+		oldPass    = "fmt-backup-old-111"
+		newPass    = "fmt-backup-new-222"
+	)
+
+	dir := t.TempDir()
+	storagePath := filepath.Join(dir, sftpServerStorageFile)
+	// Seal a snapshot written by a newer Motty format (configFormat+1).
+	newerDoc := backup.Document{
+		Created: time.Now().UTC(),
+		Device:  "future-motty",
+		Format:  configFormat + 1,
+		Writer:  "motty-future",
+	}
+	origBytes, err := backup.Seal(newerDoc, oldPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storagePath, origBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := testOptions(t)
+	opts.StatePath = filepath.Join(dir, "config.db")
+	opts.KnownHostsPath = filepath.Join(dir, "known_hosts")
+	opts.Group = NewGroup()
+	hostA := newTestState(t, opts)
+	defer hostA.Close()
+	hostA.syncDelay = 20 * time.Millisecond
+	// Turn off EVERY sync category so state.syncScope.empty() is true.
+	hostA.syncScope = newSyncScope(syncCategories[:])
+	if !hostA.syncScope.empty() {
+		t.Fatal("expected syncScope to be empty")
+	}
+	if err := hostA.secrets.vault.Set(sftpServerPasswordSecret, serverPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA.secrets.vault.Set(sftpServerSnapshotPasswordSecret, oldPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, newPass); err != nil {
+		t.Fatal(err)
+	}
+	hostA.sftpServer = savedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: serverUser}
+	hostA.save()
+	hostA.reconcileSFTPServer()
+
+	mgrA := hostA.sftpServerManager()
+	wantErr := hostA.backupErrorText(backup.ErrTooNew)
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA}, func() bool {
+		mgrA.mu.Lock()
+		errMsg := mgrA.err
+		publishing := mgrA.publishing
+		mgrA.mu.Unlock()
+		return errMsg == wantErr && !publishing
+	})
+
+	// A peer upload must also be rejected while the newer-format snapshot is protected.
+	_, portStr, err := net.SplitHostPort(mgrA.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portStr)
+	hostB := newIsolatedSyncState(t, NewGroup())
+	hostB.acceptNewHostKeys = true
+	peerA := addTestSSHHost(t, hostB, "peer-a-fmt", "Peer A", "127.0.0.1", uint16(port), serverUser, serverPass)
+	addTestSSHHost(t, hostB, "host-b-fmt", "Host B", "10.0.7.9", 22, "ops", "")
+	hostB.save()
+	docB, err := hostB.backupDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedB, err := backup.Seal(docB, newPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostB.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: peerA.CatalogID, pollIntervalSec: -1}})
+	storeB, err := hostB.sftpLiveStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, putErr := storeB.Put(context.Background(), sealedB, "*"); putErr == nil {
+		t.Fatal("expected peer Put to be rejected while newer-format snapshot is preserved")
+	}
+
+	afterBytes, err := os.ReadFile(storagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterBytes, origBytes) {
+		t.Fatal("newer-format snapshot was re-sealed or overwritten when all sync categories were disabled")
 	}
 }

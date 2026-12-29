@@ -1457,3 +1457,106 @@ func TestEmbeddedServerLocalPublishIfMatchAndPeerPutSerialized(t *testing.T) {
 		t.Fatalf("after rejected upload: data=%q, want %q", got3, localPayload3)
 	}
 }
+
+func TestStartServerFailsClosedOnUnreadableOrOversizedSnapshot(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Oversized existing snapshot (> MaxBytes) must fail startup and leave
+	// the original file untouched.
+	t.Run("oversized", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "server.mottybak")
+		oversized := bytes.Repeat([]byte("A"), MaxBytes+1)
+		if err := os.WriteFile(storagePath, oversized, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := StartServer(ServerConfig{
+			ListenAddr:  "127.0.0.1:0",
+			HostKey:     hostKey,
+			User:        DefaultUser,
+			Password:    "pw",
+			StoragePath: storagePath,
+		})
+		if err == nil {
+			_ = srv.Close()
+			t.Fatal("expected StartServer to fail on oversized snapshot")
+		}
+		if !errors.Is(err, ErrSnapshotUnreadable) {
+			t.Fatalf("StartServer error = %v, want ErrSnapshotUnreadable", err)
+		}
+		got, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, oversized) {
+			t.Fatal("oversized snapshot file was modified on failed startup")
+		}
+	})
+
+	// 2. Empty existing snapshot (0 bytes, not os.ErrNotExist) must also fail
+	// closed instead of being silently treated as missing.
+	t.Run("empty_file", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "server.mottybak")
+		if err := os.WriteFile(storagePath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := StartServer(ServerConfig{
+			ListenAddr:  "127.0.0.1:0",
+			HostKey:     hostKey,
+			User:        DefaultUser,
+			Password:    "pw",
+			StoragePath: storagePath,
+		})
+		if err == nil {
+			_ = srv.Close()
+			t.Fatal("expected StartServer to fail on 0-byte existing snapshot")
+		}
+		if !errors.Is(err, ErrSnapshotUnreadable) {
+			t.Fatalf("StartServer error = %v, want ErrSnapshotUnreadable", err)
+		}
+	})
+
+	// 3. Unreadable existing snapshot (0000) in a writable parent directory must
+	// fail startup and leave the original bytes untouched (non-root Unix).
+	t.Run("unreadable_permission", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission mode 0000 test requires non-root Unix")
+		}
+		storagePath := filepath.Join(t.TempDir(), "server.mottybak")
+		orig := []byte(`{"format":"motty-backup","version":1,"preserve":"yes"}`)
+		if err := os.WriteFile(storagePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(storagePath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(storagePath, 0o600)
+
+		srv, err := StartServer(ServerConfig{
+			ListenAddr:  "127.0.0.1:0",
+			HostKey:     hostKey,
+			User:        DefaultUser,
+			Password:    "pw",
+			StoragePath: storagePath,
+		})
+		if err == nil {
+			_ = srv.Close()
+			t.Fatal("expected StartServer to fail on unreadable snapshot")
+		}
+		if !errors.Is(err, ErrSnapshotUnreadable) {
+			t.Fatalf("StartServer error = %v, want ErrSnapshotUnreadable", err)
+		}
+		if err := os.Chmod(storagePath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, orig) {
+			t.Fatal("unreadable snapshot file was modified on failed startup")
+		}
+	})
+}

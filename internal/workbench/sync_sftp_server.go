@@ -646,7 +646,11 @@ func (state *State) reconcileSFTPServer() {
 		},
 	})
 	if err != nil {
-		mgr.setError(err.Error())
+		if errors.Is(err, sftpsync.ErrSnapshotUnreadable) {
+			mgr.setError(m.SFTPServerErrSnapshotUnreadable)
+		} else {
+			mgr.setError(err.Error())
+		}
 		return
 	}
 
@@ -739,10 +743,14 @@ func (mgr *sftpSyncServerManager) stageRemoteWrite(gen uint64, data []byte, stat
 
 	mgr.mu.Lock()
 	mgr.stagingCount--
-	if gen != mgr.generation {
+	if gen != mgr.generation || mgr.snapshotLocked {
+		locked := gen == mgr.generation && mgr.snapshotLocked
 		mgr.mu.Unlock()
 		if removeFile != nil {
 			removeFile()
+		}
+		if locked {
+			return nil, sftpsync.ErrSnapshotRecovery
 		}
 		return nil, sftpsync.ErrServerClosed
 	}
@@ -1384,6 +1392,18 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 			return
 		}
 		done(state, state.backupErrorText(openErr))
+		return
+	}
+	if !missing && existing.Format > configFormat {
+		// Never re-seal or overwrite a snapshot written by a newer Motty format
+		// (even when every sync category is turned off and the backup password
+		// changed): unmarshaling into an older Document drops newer fields.
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.publishOpID {
+			mgr.snapshotLocked = true
+		}
+		mgr.mu.Unlock()
+		done(state, state.backupErrorText(backup.ErrTooNew))
 		return
 	}
 	if !rotatedFromPrev {

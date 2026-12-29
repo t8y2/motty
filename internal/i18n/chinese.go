@@ -3880,6 +3880,7 @@ var chineseTools = ToolsMessages{
 	SFTPServerErrAuthorizedKeys:          "授权 SSH 公钥格式无效，请检查每一行。",
 	SFTPServerErrBackupPassword:          "请填写用于加解密合并同步数据的备份密码。",
 	SFTPServerErrSnapshotRecovery:        "无法使用当前备份密码解密已有共享快照。为避免丢失对端未同步的数据，已保留原快照文件——请先恢复旧备份密码以解锁并重新加密，或在确认备份后手动移除 sftp-sync-server.mottybak。",
+	SFTPServerErrSnapshotUnreadable:      "无法读取已有共享快照（权限不足、I/O 错误或文件超过大小上限）。为避免覆盖原件，已保留原文件并暂停发布与上传——请修复文件读取权限，或在备份后手动移除 sftp-sync-server.mottybak 以恢复。",
 	MenuSaveOutput:                       "将输出保存为文本",
 	MenuGutterNumbers:                    "显示行号",
 	MenuGutterTime:                       "显示时间",

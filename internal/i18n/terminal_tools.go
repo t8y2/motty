@@ -1250,6 +1250,7 @@ type ToolsMessages struct {
 	SFTPServerErrAuthorizedKeys          string
 	SFTPServerErrBackupPassword          string
 	SFTPServerErrSnapshotRecovery        string
+	SFTPServerErrSnapshotUnreadable      string
 	MenuSaveOutput                       string
 	MenuGutterNumbers                    string
 	MenuGutterTime                       string

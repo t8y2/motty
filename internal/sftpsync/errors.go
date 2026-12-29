@@ -67,6 +67,11 @@ var (
 	// unreadable shared snapshot awaiting password recovery and refuses peer
 	// uploads so unsynced pass-through records cannot be overwritten.
 	ErrSnapshotRecovery = errors.New("sftpsync: existing shared snapshot requires password recovery")
+	// ErrSnapshotUnreadable reports that the persisted shared snapshot file
+	// exists on disk but could not be opened, read, or exceeded MaxBytes.
+	// StartServer fails closed so a subsequent publish or peer upload cannot
+	// overwrite the original file.
+	ErrSnapshotUnreadable = errors.New("sftpsync: existing shared snapshot could not be read")
 )
 
 // HostKeyError reports an untrusted or changed SSH host key presented during
