@@ -2,8 +2,10 @@ package workbench
 
 import (
 	"os"
+	"sync/atomic"
 	"testing"
 
+	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	"motty/internal/term"
 )
@@ -288,4 +290,50 @@ func TestDockedOpenSFTPUsesActiveTabReportedDirectory(t *testing.T) {
 	state.sftpFollowOff = true
 	state.openSFTP(s2)
 	waitSFTP(t, state, s2, func(view *sftpView) bool { return !view.busy && view.path == "/dir1" })
+}
+
+type reportedHomeEndpoint struct {
+	id      string
+	changed atomic.Bool
+}
+
+func (e *reportedHomeEndpoint) NeedsReverify(initial bool) bool { return initial && e.changed.Load() }
+func (e *reportedHomeEndpoint) EndpointIdentity() string        { return e.id }
+
+// A bastion can switch assets without changing the path in the prompt.
+// Refresh must list the new asset even when the first prompt reported HOME.
+func TestDockedOpenSFTPReverifiesReportedHome(t *testing.T) {
+	state, _, conn, _ := liveSession(t)
+	t.Cleanup(state.Close)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	const home = "/home/test"
+	setAsset := func(id string) *reportedHomeEndpoint {
+		ep := &reportedHomeEndpoint{id: id}
+		remote := &workbenchSFTPRemote{
+			cwd:     home,
+			entries: map[string][]os.FileInfo{home: {workbenchFileInfo{name: id, mode: 0o644}}},
+		}
+		conn.mu.Lock()
+		conn.sftp = sftpclient.WithEndpoint(remote, ep)
+		conn.mu.Unlock()
+		return ep
+	}
+	first := setAsset("first")
+	state.recordTerminalDirectory(session.ID, term.Cwd{Path: home}, false)
+	state.openSFTP(session)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == home })
+	view := session.files
+	if got := view.worker.LastEndpointIdentity(); got != "first" {
+		t.Fatalf("initial endpoint = %q", got)
+	}
+	setAsset("second")
+	first.changed.Store(true)
+	state.refreshSFTPDirectory(view, home)
+	if !view.reverifyPending {
+		t.Fatal("refresh skipped endpoint verification at the reported home")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && !view.reverifyPending })
+	if got := view.worker.LastEndpointIdentity(); got != "second" || len(view.rows) != 1 || view.rows[0].entry.Name != "second" {
+		t.Fatalf("refreshed endpoint = %q, rows = %+v", got, view.rows)
+	}
 }
