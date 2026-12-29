@@ -1208,6 +1208,7 @@ type ToolsMessages struct {
 	MenuSaveOutput                       string
 	MenuGutterNumbers                    string
 	MenuGutterTime                       string
+	MenuGutterDate                       string
 	MenuGutterMillis                     string
 	MenuWordWrap                         string
 	WordWrapDescription                  string

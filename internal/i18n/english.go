@@ -3838,6 +3838,7 @@ var englishTools = ToolsMessages{
 	MenuSaveOutput:                       "Save output as text",
 	MenuGutterNumbers:                    "Show line numbers",
 	MenuGutterTime:                       "Show timestamps",
+	MenuGutterDate:                       "Show date with timestamps",
 	MenuGutterMillis:                     "Show millisecond timestamps",
 	MenuWordWrap:                         "Wrap long lines",
 	WordWrapDescription:                  "Turn off to keep long lines on one row. Drag the bottom scrollbar or hold Shift and scroll to move sideways.",

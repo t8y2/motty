@@ -206,6 +206,14 @@ func (state *State) setGutterTimeOption(option *bool, enabled bool) bool {
 	return true
 }
 
+// toggleTerminalGutterDate shows or hides the date in the strip's
+// timestamps, turning the timestamps themselves on if they were hidden.
+func (state *State) toggleTerminalGutterDate() {
+	if state.setTerminalGutterDate(!state.terminalGutterDate) {
+		state.save()
+	}
+}
+
 // toggleTerminalGutterMillis shows or hides the milliseconds in the strip's
 // timestamps, turning the timestamps themselves on if they were hidden.
 func (state *State) toggleTerminalGutterMillis() {

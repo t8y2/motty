@@ -3837,6 +3837,7 @@ var traditionalTools = ToolsMessages{
 	MenuSaveOutput:                       "將輸出儲存為文字",
 	MenuGutterNumbers:                    "顯示行號",
 	MenuGutterTime:                       "顯示時間",
+	MenuGutterDate:                       "顯示日期時間戳",
 	MenuGutterMillis:                     "顯示毫秒時間戳",
 	MenuWordWrap:                         "自動換行",
 	WordWrapDescription:                  "關閉後長行不折行，可拖曳底部捲軸或 Shift + 滾輪橫向檢視。",

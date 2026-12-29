@@ -3838,6 +3838,7 @@ var chineseTools = ToolsMessages{
 	MenuSaveOutput:                       "将输出保存为文本",
 	MenuGutterNumbers:                    "显示行号",
 	MenuGutterTime:                       "显示时间",
+	MenuGutterDate:                       "显示日期时间戳",
 	MenuGutterMillis:                     "显示毫秒时间戳",
 	MenuWordWrap:                         "自动换行",
 	WordWrapDescription:                  "关闭后长行不折行，可拖动底部滚动条或 Shift + 滚轮横向查看。",
