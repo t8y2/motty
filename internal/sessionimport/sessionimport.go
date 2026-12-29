@@ -638,10 +638,11 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		if len(lost) > 0 {
 			result.warn("%s: %s: proxy exclusions not imported: %s", source, name, strings.Join(lost, ", "))
 		}
-		// With proxy DNS off, PuTTY looks the name up first and compares its
-		// address with the exclusions too.
-		if values["ProxyDNS"] == "0" && net.ParseIP(host) == nil && len(puttyExclusions(values)) > 0 {
-			result.warn("%s: %s: proxy exclusions were compared with the host name only, not with its address", source, name)
+		// Local DNS can also bypass a proxy via a loopback address even
+		// when ProxyExcludeList is empty. Never resolve imported names here.
+		if values["ProxyDNS"] == "0" && net.ParseIP(strings.Trim(host, "[]")) == nil &&
+			(len(proxy.Bypass) > 0 || len(lost) > 0) {
+			result.warn("%s: %s: proxy bypass checked the host name only. A local or excluded address may still use the proxy", source, name)
 		}
 	}
 	key := strings.TrimSpace(values["PublicKeyFile"])

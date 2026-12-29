@@ -140,6 +140,10 @@ func TestPuTTYProxyExclusions(t *testing.T) {
 		{"db.example.com", "ProxyExcludeList=.example.com", false, local, 1},
 		// In Motty *.example.com would be example.com as well.
 		{"example.com", "ProxyExcludeList=*.example.com", false, local, 1},
+		{"db.example.com", "ProxyDNS=0", false, local, 1},
+		{"db.example.com", "ProxyDNS=0\nProxyLocalhost=1", false, nil, 0},
+		{"db.example.com", "ProxyDNS=0\nProxyLocalhost=1\nProxyExcludeList=10.*", false, []string{"10.0.0.0/8"}, 1},
+		{"192.0.2.1", "ProxyDNS=0", false, local, 0},
 		{"db.example.com", "ProxyExcludeList=10.*\nProxyDNS=1", false, append(slices.Clone(local), "10.0.0.0/8"), 0},
 		{"db.example.com", "ProxyExcludeList=10.*\nProxyDNS=0", false, append(slices.Clone(local), "10.0.0.0/8"), 1},
 		{"db.example.com", "ProxyExcludeList=" + strings.Repeat("10.0.0.1,", 60), false,
