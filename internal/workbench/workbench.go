@@ -636,6 +636,7 @@ type State struct {
 	// window's save can replace them.
 	windowID          int
 	stateNotice       stateNotice
+	profileRetry      <-chan *profileLoad
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
@@ -1707,6 +1708,7 @@ func (state *State) Close() {
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
+	state.abandonProfileRetry()
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
 	state.noteActiveLocalDirectory()
@@ -1969,12 +1971,27 @@ func (state *State) loadApplicationProfile() {
 	// state, not capture the shared value as that window's default.
 	state.pristine.ConnectionDebugLog = false
 	state.persisted.defaults = defaultsOf(state.pristine)
-	config, saved, configBase, report, err := state.openProfile()
+	state.finishProfileLoad(state.openProfile())
+}
+
+// finishProfileLoad applies both startup and retry results on the window thread.
+// A retry restores the same settings and starts the same services as a normal
+// open, but the session journal and assistant already belong to this window.
+func (state *State) finishProfileLoad(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.saveBlocked = report.outcome == loadBusy || report.outcome == loadTooNew
+	if report.outcome == loadBusy {
+		// Until we know the saved capture preference, do not record sessions.
+		saved.SessionLogsOff = true
+	}
 	state.applyLoadedProfile(config, saved, configBase, report, err)
 	// The metadata journal opens before the first Wake, which is when restored
 	// tabs are dialed: recovery of a previous run's rows must happen first.
 	if !state.elevated {
-		state.initSessionLogs()
+		if state.sessionLogs.done == nil {
+			state.initSessionLogs()
+		} else {
+			state.setSessionLogsEnabled(!state.sessionLogsOff)
+		}
 	}
 	// Dialing waits for the first Wake: the window does not exist yet, so the
 	// connection's wake-ups would have nowhere to go and its progress would
@@ -2042,58 +2059,6 @@ func (state *State) applyLoadedProfile(config *configstore.Store, saved savedSta
 	if report.outcome == loadOK && err == nil && !state.elevated {
 		backupState(state.options.StatePath, config, saved)
 	}
-}
-
-// retryLoadProfile reopens the profile after a lock conflict blocked startup.
-// While opening continues to fail, saveBlocked stays set so the empty view
-// never overwrites local configuration or sync data.
-func (state *State) retryLoadProfile() {
-	config, saved, configBase, report, err := state.openProfile()
-	if err != nil {
-		state.stateFileOutcome = report.describe()
-		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
-		state.saveBlocked = true
-		state.persisted.store, state.persisted.base = nil, configBase
-		if report.outcome == loadBusy {
-			state.explainStateFile(report)
-		} else {
-			state.stateNotice = stateNotice{openError: err.Error()}
-			state.modal = modalStateNotice
-		}
-		state.invalidateWindow()
-		return
-	}
-	state.starting = true
-	state.saveBlocked = false
-	state.stateNotice = stateNotice{}
-	state.closeModal()
-	state.applyLoadedProfile(config, saved, configBase, report, nil)
-	state.restorePending = state.startupWanted()
-	state.forwardStartPending = state.claimAutoStartForwards()
-	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
-	if report.workspaceErr != nil {
-		state.status = fmt.Sprintf(state.messages.DevelopmentWorkspaceRestoreFailedFmt, report.workspaceErr)
-	} else {
-		state.status = state.messages.StatusReadyIdle
-	}
-	state.syncPending = state.sync.configured() && !state.sync.manual
-	state.stateFileOutcome = report.describe()
-	state.explainStateFile(report)
-	state.syncVisible()
-	state.refreshHostGroups()
-	state.refreshHostSelection()
-	if state.bg.waiting {
-		state.decodeBackground(state.bg.serial)
-	}
-	state.validateTerminalFont()
-	state.validateInterfaceFont()
-	state.loginOn = state.settingsLoginEnabled()
-	state.starting = false
-	state.offerDevelopmentImport()
-	if state.modal == modalNone {
-		state.showNextPrompt()
-	}
-	state.invalidateWindow()
 }
 
 // setAppearance selects the palette and rebuilds the component theme once, so

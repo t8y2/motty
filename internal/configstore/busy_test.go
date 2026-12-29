@@ -198,6 +198,23 @@ func TestReadOnlyContextHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestReadOnlyFormatPreservesCancellation(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "config.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	for _, ctx := range []context.Context{canceled, expired} {
+		if err := checkReadOnlyFormat(ctx, store.db, 1); !errors.Is(err, ctx.Err()) || errors.Is(err, ErrCorrupt) {
+			t.Errorf("format check returned %v, want %v", err, ctx.Err())
+		}
+	}
+}
+
 func TestWriteOperationsReturnErrBusyOnExclusiveLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.db")
 	store, err := Open(path, 1)

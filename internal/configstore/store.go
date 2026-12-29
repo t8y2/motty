@@ -712,28 +712,35 @@ func openReadOnly(ctx context.Context, path string, format int) (*sql.DB, error)
 		db.Close()
 		return nil, err
 	}
-	var stored string
-	err = db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='format'`).Scan(&stored)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
+	if err := checkReadOnlyFormat(ctx, db, format); err != nil {
 		db.Close()
-		if isBusyError(err) {
-			return nil, fmt.Errorf("config store: %w", errors.Join(ErrBusy, err))
-		}
-		return nil, ErrCorrupt
-	default:
-		var found int
-		if _, err := fmt.Sscanf(stored, "%d", &found); err != nil {
-			db.Close()
-			return nil, ErrCorrupt
-		}
-		if found > format {
-			db.Close()
-			return nil, &TooNewError{Found: fmt.Sprintf("format %d", found), Supported: fmt.Sprintf("format %d", format)}
-		}
+		return nil, err
 	}
 	return db, nil
+}
+
+func checkReadOnlyFormat(ctx context.Context, db *sql.DB, format int) error {
+	var stored string
+	err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='format'`).Scan(&stored)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	case err != nil:
+		if isBusyError(err) {
+			return fmt.Errorf("config store: %w", errors.Join(ErrBusy, err))
+		}
+		return ErrCorrupt
+	}
+	var found int
+	if _, err := fmt.Sscanf(stored, "%d", &found); err != nil {
+		return ErrCorrupt
+	}
+	if found > format {
+		return &TooNewError{Found: fmt.Sprintf("format %d", found), Supported: fmt.Sprintf("format %d", format)}
+	}
+	return nil
 }
 
 // storeError reports a failed query, keeping a busy store distinct so a caller

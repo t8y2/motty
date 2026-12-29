@@ -1369,7 +1369,14 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		if state.modal == modalNone {
 			state.modal = modalStateNotice
 		}
-		saveErr = errors.New("configuration was written by a newer build")
+		switch {
+		case state.stateNotice.busy:
+			saveErr = configstore.ErrBusy
+		case state.stateNotice.openError != "":
+			saveErr = errors.New(state.stateNotice.openError)
+		default:
+			saveErr = errors.New("configuration was written by a newer build")
+		}
 	case !state.hasStore() || state.pauseSave > 0:
 		saveErr = errors.New("configuration store is unavailable")
 	default:

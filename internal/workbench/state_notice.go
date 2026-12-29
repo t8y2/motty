@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"motty/internal/configstore"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -135,7 +137,7 @@ func (state *State) declareStateNoticeDialog() {
 				Variant: components.ButtonSecondary,
 			})
 			actions = append(actions, components.ButtonAction{
-				ID: hitStateNoticeRetry, Label: state.messages.StateBusyRetry,
+				ID: hitStateNoticeRetry, Label: state.messages.StateBusyRetry, Disabled: state.profileRetry != nil,
 			})
 		} else {
 			actions = append(actions, components.ButtonAction{ID: hitStateNoticeOK, Label: state.messages.StateNoticeOK})
@@ -161,6 +163,77 @@ func (state *State) clickStateNotice(id gfx.ID) {
 	state.closeModal()
 	state.offerDevelopmentImport()
 	state.showNextPrompt()
+}
+
+// A retry owns one shared store reference until the window either applies the
+// result or discards it. Only the window thread touches the request slot.
+type profileLoad struct {
+	store  *configstore.Store
+	saved  savedState
+	base   *configBase
+	report loadReport
+	err    error
+}
+
+func (state *State) retryLoadProfile() {
+	if !state.stateNotice.busy || state.profileRetry != nil || state.closed {
+		return
+	}
+	path, id := state.options.StatePath, state.windowID
+	result := make(chan *profileLoad, 1)
+	state.profileRetry = result
+	go func() {
+		var load profileLoad
+		load.store, load.saved, load.base, load.report, load.err = openConfig(path, id)
+		result <- &load
+		state.postWake()
+	}()
+}
+
+// Dismissing the notice or closing the window must not block on a SQLite lock.
+// The worker may already have sent a successful result before its Wake runs.
+func (state *State) abandonProfileRetry() {
+	if result := state.profileRetry; result != nil {
+		state.profileRetry = nil
+		go func() {
+			if load := <-result; load.store != nil {
+				load.store.Close()
+			}
+		}()
+	}
+}
+
+func (state *State) receiveProfileRetry() {
+	var load *profileLoad
+	select {
+	case load = <-state.profileRetry:
+		state.profileRetry = nil
+	default:
+		return
+	}
+	if state.modal != modalStateNotice || !state.stateNotice.busy || state.closed {
+		if load.store != nil {
+			load.store.Close()
+		}
+		return
+	}
+	if load.err != nil {
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, load.err)
+		if load.report.outcome == loadBusy {
+			state.explainStateFile(load.report)
+		} else {
+			state.stateFileOutcome = "open failed"
+			state.stateNotice = stateNotice{openError: load.err.Error()}
+		}
+		return
+	}
+	state.starting = true
+	state.stateNotice = stateNotice{}
+	state.closeModal()
+	state.finishProfileLoad(load.store, load.saved, load.base, load.report, nil)
+	if state.modal == modalNone {
+		state.showNextPrompt()
+	}
 }
 
 // revealCrashReport shows the crash report the dialog names in the system's

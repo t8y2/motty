@@ -107,6 +107,7 @@ func seedSavedHostState(t *testing.T) (Options, []byte) {
 		Version:            stateFileVersion,
 		HostCatalogVersion: hostCatalogSchemaVersion,
 		ShortcutVersion:    shortcutSchemaVersion,
+		SessionLogsOff:     true,
 		Hosts:              []savedHost{{ID: "host_prod", Label: "prod-web", Address: "10.0.0.10", Port: 22, User: "root"}},
 	}
 	if err := saveState(options.StatePath, saved); err != nil {
@@ -164,7 +165,17 @@ func TestStartupShowsBusyNoticeAndRecoversOnRetry(t *testing.T) {
 	}
 
 	// Retry while still locked keeps the warning up and leaves the database untouched.
+	start := time.Now()
 	state.Click(hitStateNoticeRetry)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("retry blocked the window thread for %v", elapsed)
+	}
+	pending := state.profileRetry
+	state.Click(hitStateNoticeRetry)
+	if pending == nil || state.profileRetry != pending || state.sessionLogsRecording() {
+		t.Fatal("retry was not single-flight or session capture started before loading the profile")
+	}
+	waitForProfileRetry(t, state)
 	if !state.saveBlocked || state.modal != modalStateNotice || !state.stateNotice.busy || state.persisted.store != nil {
 		t.Fatalf("retry while locked dropped protection: blocked=%t modal=%d notice=%+v store=%v", state.saveBlocked, state.modal, state.stateNotice, state.persisted.store)
 	}
@@ -175,6 +186,7 @@ func TestStartupShowsBusyNoticeAndRecoversOnRetry(t *testing.T) {
 	// Once released, Retry loads all hosts and clears saveBlocked.
 	release()
 	state.Click(hitStateNoticeRetry)
+	waitForProfileRetry(t, state)
 	if state.saveBlocked || state.modal != modalNone || state.persisted.store == nil {
 		t.Fatalf("retry after unlock failed: blocked=%t modal=%d notice=%+v store=%v", state.saveBlocked, state.modal, state.stateNotice, state.persisted.store)
 	}
@@ -183,5 +195,60 @@ func TestStartupShowsBusyNoticeAndRecoversOnRetry(t *testing.T) {
 	}
 	if state.stateFileOutcome != "read" {
 		t.Fatalf("stateFileOutcome after retry = %q, want read", state.stateFileOutcome)
+	}
+
+	session := &Session{}
+	state.startSessionLog(session, state.hosts[0])
+	if !state.sessionLogsOff || state.sessionLogsRecording() || session.logRecordID != "" {
+		t.Errorf("disabled session log after retry: off=%t recording=%t new record=%t", state.sessionLogsOff, state.sessionLogsRecording(), session.logRecordID != "")
+	}
+}
+
+func waitForProfileRetry(t *testing.T, state *State) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for state.profileRetry != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for profile retry")
+		}
+		time.Sleep(time.Millisecond)
+		state.Wake()
+	}
+}
+
+// The dialog may go away after the worker opened the store but before Wake.
+// The late result must release its shared handle and never replace a live view.
+func TestDismissedProfileRetryReleasesStore(t *testing.T) {
+	for _, closeWindow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closeWindow=%v", closeWindow), func(t *testing.T) {
+			options, _ := seedSavedHostState(t)
+			store, saved, base, report, err := openConfig(options.StatePath, 1)
+			if err != nil || store == nil {
+				t.Fatalf("open config: %v", err)
+			}
+			state := newTestState(t, freshOptions(t))
+			state.explainStateFile(loadReport{outcome: loadBusy})
+			result := make(chan *profileLoad, 1)
+			state.profileRetry = result
+			result <- &profileLoad{store: store, saved: saved, base: base, report: report}
+			if closeWindow {
+				state.Close()
+			} else {
+				state.Click(hitStateNoticeDismiss)
+			}
+			if state.profileRetry != nil || state.persisted.store == store || !state.saveBlocked {
+				t.Fatal("dismissed retry still pending or applied")
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, err := store.DataVersion(); err != nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("discarded profile store still open")
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
 	}
 }

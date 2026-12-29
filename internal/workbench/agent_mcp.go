@@ -515,7 +515,26 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 		key = configstore.WebGrantsKey
 	}
 	grants, err := readAgentPermissions(ctx, b.options.StatePath, key)
+	dropped, err := b.applyAgentGrantsLocked(ctx, grants, err)
+	// Closing a connection can wait on a dial that holds entry.mu, so do it
+	// after releasing refreshMu: otherwise a call with no host work at all waits
+	// behind that dial.
+	b.refreshMu.Unlock()
+	b.finishClosing(dropped)
+	return err
+}
+
+func agentReadCanceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// applyAgentGrantsLocked reconciles a permission read with the host catalog.
+// The caller holds refreshMu across both reads and publication.
+func (b *agentBackend) applyAgentGrantsLocked(ctx context.Context, grants agentGrants, err error) ([]*agentEntry, error) {
 	if err != nil {
+		if agentReadCanceled(err) {
+			return nil, err
+		}
 		// Only a passing failure keeps the last set. Everything else — a store
 		// that is not this store, a malformed page, a parse error, a file that
 		// is gone when it existed at startup, a newer format — is a definite
@@ -526,8 +545,7 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 			// catalog) keeps its startup set: it never had a file to lose, and
 			// a missing file is not a failure to report.
 			if !b.stateKnown {
-				b.refreshMu.Unlock()
-				return nil
+				return nil, nil
 			}
 			transient = false
 		}
@@ -538,25 +556,32 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 			if b.options.Log != nil {
 				fmt.Fprintf(b.options.Log, "motty mcp-serve: keeping the hosts open to agents: %v\n", err)
 			}
-			b.refreshMu.Unlock()
 			// The caller must be able to refuse the call: a permission set that
 			// could not be read is not a permission set that allows anything.
-			return err
+			return nil, err
 		}
 		grants = agentGrants{}
 	}
 	catalog, catalogErr := b.refreshCatalog(ctx)
+	canceled := agentReadCanceled(catalogErr)
+	allowFTP := b.options.webToken == "" && (catalogErr == nil || canceled)
 	ssh, ftp := agentHostSet(grants.SSH), agentHostSet(grants.FTP)
 	permitted := make(map[string]bool, len(ssh)+len(ftp))
 	for _, host := range catalog.hosts {
-		if host.isSSH() && ssh[host.CatalogID] || host.Protocol == protocolFTP && b.options.webToken == "" && catalogErr == nil && ftp[host.CatalogID] {
+		// An interrupted catalog read must not grant access to stale hosts
+		// or stop unrelated work. Honor revocations from the completed grant
+		// read by intersecting those grants with the previous permissions.
+		if canceled && !catalog.agentHosts[host.CatalogID] {
+			continue
+		}
+		if host.isSSH() && ssh[host.CatalogID] || host.Protocol == protocolFTP && allowFTP && ftp[host.CatalogID] {
 			permitted[host.CatalogID] = true
 		}
 	}
 	if b.hostScope != nil {
 		maps.DeleteFunc(permitted, func(id string, _ bool) bool { return !b.hostScope[id] })
 	}
-	if catalogErr != nil && b.options.webToken != "" {
+	if catalogErr != nil && !canceled && b.options.webToken != "" {
 		// Never route a Web approval to a stale catalog entry.
 		permitted = nil
 	}
@@ -566,15 +591,10 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 	catalog.agentHosts = permitted
 	b.view.Store(&catalog)
 	dropped := b.closeUnpermitted(&catalog)
-	// Closing a connection can wait on a dial that holds entry.mu, so do it
-	// after releasing refreshMu: otherwise a call with no host work at all waits
-	// behind that dial.
-	b.refreshMu.Unlock()
-	b.finishClosing(dropped)
-	if b.options.webToken != "" {
-		return catalogErr
+	if canceled || b.options.webToken != "" {
+		return dropped, catalogErr
 	}
-	return nil
+	return dropped, nil
 }
 
 // refreshCatalog re-reads the hosts themselves, so a host created or edited in
@@ -589,7 +609,7 @@ func (b *agentBackend) refreshCatalog(ctx context.Context) (hostCatalog, error) 
 	}
 	catalog, err := readAgentCatalogKeeping(ctx, b.options.StatePath, old.hosts)
 	if err != nil {
-		if b.options.Log != nil {
+		if b.options.Log != nil && !agentReadCanceled(err) {
 			fmt.Fprintf(b.options.Log, "motty mcp-serve: keeping the hosts read earlier: %v\n", err)
 		}
 		return old, err
