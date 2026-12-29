@@ -388,6 +388,10 @@ const defaultPort = 22
 
 // finish fills the derived fields.
 func (host *Host) finish() {
+	if host.Protocol == protocolSFTP {
+		// File-only accounts cannot fall back to running the scp command.
+		host.Transfer = transferSFTP
+	}
 	host.Group = normalizeHostGroupPath(host.Group)
 	if host.CatalogID == "" {
 		host.CatalogID = catalogIDFor(*host)

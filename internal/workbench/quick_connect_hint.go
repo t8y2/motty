@@ -111,7 +111,7 @@ func (scope *quickConnectScope) applyProtocol(parsed *connection) {
 		return
 	}
 	parsed.protocol = protocol
-	parsed.files = protocol == protocolFTP
+	parsed.files = protocol.filesOnly()
 	parsed.terminal = terminal
 	parsed.explicitProtocol = true
 	if !parsed.explicitPort {
@@ -156,6 +156,7 @@ func (state *State) inspectQuickConnectQuery(raw string, scope quickConnectScope
 		return quickConnectPreview{}
 	}
 	scope.applyProtocol(&parsed)
+	parsed = state.resolveFileTarget(parsed)
 	endpointHidden := false
 	for _, host := range state.hosts {
 		if targetNamesHost(host, parsed) {

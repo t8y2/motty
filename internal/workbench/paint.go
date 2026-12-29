@@ -4380,10 +4380,10 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 	editor := &state.editor
 	form := &editor.form
 	b := &editor.form.body
-	ssh := editor.protocol == protocolSSH
+	ssh := editor.protocol.usesSSH()
 	wsl := editor.protocol == protocolWSL
 	local := editor.protocol == protocolLocal
-	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl || local
+	advancedHost := editor.protocol.hasAdvancedSection()
 	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl && !local
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
@@ -4479,7 +4479,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				})
 				connectionOptions := func() {
 					state.declareLoginSteps()
-					transfer := ssh && !editor.bootTerminal()
+					transfer := editor.protocol == protocolSSH && !editor.bootTerminal()
 					if transfer || state.hostShowsEncoding() {
 						ui.Row().Height(rowHeight).Gap(12).Children(func() {
 							if transfer {
@@ -4504,7 +4504,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				if !ssh {
 					connectionOptions()
 				}
-				if terminalHost {
+				if advancedHost {
 					b.advanced = ui.Column().FillWidth()
 					advanced := b.advanced
 					advanced.Children(func() {
@@ -4708,7 +4708,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	state.paintHostGroupPicker(canvas, b.group.Rect())
 	state.paintHostTags(canvas, b.tags.Rect())
 	state.paintHostSectionHeader(canvas, hitDialogDetails, b.detailsHeader, b.detailsIcon, form.sections.details)
-	if protocol != protocolSSH || form.layoutAdvancedOpen {
+	if !protocol.usesSSH() || form.layoutAdvancedOpen {
 		if b.proxy.Valid() {
 			state.paintHostProxyRow(canvas)
 		}
@@ -4719,7 +4719,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if vncHost {
 		state.paintVNCRows(canvas)
 	}
-	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL || protocol == protocolLocal {
+	if protocol.hasAdvancedSection() {
 		if form.layoutAdvancedOpen && b.startHeader.Valid() {
 			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, form.sections.folders)
 			if b.startBrowse.Valid() && editor.startFoldersOpen {

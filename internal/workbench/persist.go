@@ -2233,7 +2233,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 			continue // a session this build cannot attach to is no shell tab
 		}
 		host, ok := state.restoreSessionHost(entry)
-		if !ok {
+		if !ok || host.Protocol == protocolSFTP {
 			continue
 		}
 		if entry.SavedHost && !host.PromptUsername && entry.User != "" && state.asksSSHUsername(host) {
