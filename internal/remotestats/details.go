@@ -439,7 +439,7 @@ ifconfig -a 2>/dev/null | awk '
     }
 '
 if command -v netstat >/dev/null 2>&1; then
-netstat -rn 2>/dev/null | awk '$1 == "0.0.0.0" && $2 != "0.0.0.0" && NF >= 8 { printf "netroute\t%s\t%s\n", $NF, $2 }'
+netstat -rn 2>/dev/null | awk '($1 == "0.0.0.0" && $2 != "0.0.0.0" || ($1 == "::/0" || $1 == "::") && $2 != "::") && NF >= 8 { printf "netroute\t%s\t%s\n", $NF, $2 }'
 fi
 fi
 # The sockets this host listens on: ss where iproute2 is installed, netstat's
@@ -880,6 +880,10 @@ func normalizeNetworkGateway(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
+	}
+	// IPv6 link-local gateways may carry an interface zone (fe80::1%en0).
+	if zone := strings.IndexByte(raw, '%'); zone >= 0 {
+		raw = raw[:zone]
 	}
 	if ip := net.ParseIP(raw); ip != nil {
 		return ip.String()

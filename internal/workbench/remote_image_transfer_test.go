@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"motty/internal/i18n"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
@@ -390,6 +391,70 @@ func TestImageTransferBatchCancelMarksRemainingTasks(t *testing.T) {
 	}
 	if len(state.imageTransferHistory) != 1 || state.imageTransferHistory[0].Status != "canceled" {
 		t.Fatalf("history = %+v, want only the started task recorded as canceled", state.imageTransferHistory)
+	}
+}
+
+func TestImageTransferActionImagesStayRowScoped(t *testing.T) {
+	state, _ := openGroupToolsTab(t, remoteImages)
+	view := &state.remote
+	if len(view.resources) != 2 {
+		t.Fatalf("image resources = %+v", view.resources)
+	}
+	state.remote.selected = view.resources[0].Key
+	state.remote.checkedKeys = map[string]bool{
+		view.resources[0].Key: true,
+		view.resources[1].Key: true,
+	}
+	if got := state.imageTransferActionImages(true); len(got) != 2 {
+		t.Fatalf("footer action images = %+v, want both checked images", got)
+	}
+	if got := state.imageTransferActionImages(false); len(got) != 1 || got[0].Key != view.resources[0].Key {
+		t.Fatalf("row action images = %+v, want only the selected row", got)
+	}
+	hasTransfer := func(actions [10]components.ButtonAction, count int) bool {
+		for index := 1; index < count; index++ {
+			if actions[index].ID == hitRemoteImageTransfer {
+				return true
+			}
+		}
+		return false
+	}
+	actions, count := state.remoteToolActions()
+	if !hasTransfer(actions, count) {
+		t.Fatalf("batch footer actions = %+v, want the transfer action", actions[:count])
+	}
+	rowActions, rowCount := state.remoteRowToolActions()
+	if !hasTransfer(rowActions, rowCount) {
+		t.Fatalf("row actions = %+v, want the transfer action", rowActions[:rowCount])
+	}
+}
+
+func TestImageTransferLabelsFollowHostPrivacy(t *testing.T) {
+	state := &State{messages: i18n.For(i18n.English)}
+	host := Host{Label: "prod-alpha", Address: "10.0.0.9"}
+	state.hostPrivacy = hostPrivacyState{enabled: true, maskName: true}
+	if got := state.imageTransferHostTitle(host); got != state.messages.Tools.HostPrivacyHiddenHost {
+		t.Fatalf("hidden target title = %q", got)
+	}
+	if got := state.imageTransferMaskedHostText("prod-alpha"); got != hostsPanelHiddenValue {
+		t.Fatalf("masked history target = %q", got)
+	}
+	state.hostPrivacy = hostPrivacyState{enabled: true, maskAddress: true}
+	if got := state.imageTransferHostTitle(Host{Address: "10.0.0.9"}); got != hostsPanelHiddenValue {
+		t.Fatalf("hidden target address = %q", got)
+	}
+	if got := state.imageTransferHostTitle(host); got != "prod-alpha" {
+		t.Fatalf("visible target label = %q", got)
+	}
+	if got := state.imageTransferProgressTarget(imageTransferProgress{target: "prod-alpha", targetHost: host}); got != "prod-alpha" {
+		t.Fatalf("progress target with visible label = %q", got)
+	}
+	if got := state.imageTransferProgressTarget(imageTransferProgress{target: "10.0.0.9"}); got != hostsPanelHiddenValue {
+		t.Fatalf("progress target address = %q", got)
+	}
+	state.hostPrivacy.enabled = false
+	if got := state.imageTransferMaskedHostText("prod-alpha"); got != "prod-alpha" {
+		t.Fatalf("visible history target = %q", got)
 	}
 }
 

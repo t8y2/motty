@@ -276,7 +276,7 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 		}
 		item := menu.Item(action.Label).Disabled(action.Disabled)
 		if action.ID == hitRemoteImageTransfer && action.Disabled {
-			if hint := state.imageTransferActionHint(); hint != "" {
+			if hint := state.imageTransferRowActionHint(); hint != "" {
 				item = item.Description(hint)
 			}
 		}

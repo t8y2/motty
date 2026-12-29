@@ -210,10 +210,7 @@ func (state *State) declareImageTransferTargetCard(it *imageTransferState, index
 		state.imageTransferTargetEligible(target)
 	retryable := target.status == imageTransferTargetError
 	selected := selectable && it.selected[target]
-	title := target.host.Label
-	if title == "" {
-		title = target.host.Address
-	}
+	title := state.imageTransferHostTitle(target.host)
 	detail := state.imageTransferTargetDetail(target)
 	note, noteColor, hasNote := state.imageTransferTargetVersionNote(target)
 	height := float32(48)
@@ -486,7 +483,7 @@ func (state *State) declareImageTransferBatchRow(it *imageTransferState, index i
 	stageColor := state.imageTransferStageColor(stage, rp)
 	ui.Column().FillWidth().Gap(2).PadSides(8, 10, 8, 10).Radius(8).Background(rp.recessed).Border(1, rp.border).Children(func() {
 		ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
-			ui.Text(task.imageRef + " → " + imageTransferHostLabel(task.target.host)).FontSize(11.5).Color(rp.text).Ellipsis().Grow(1)
+			ui.Text(task.imageRef + " → " + state.imageTransferHostTitle(task.target.host)).FontSize(11.5).Color(rp.text).Ellipsis().Grow(1)
 			ui.Text(state.imageTransferStageText(stage)).FontSize(11).Weight(gfx.WeightSemibold).Color(stageColor).Shrink(0)
 		})
 		if errText != "" {
@@ -516,8 +513,8 @@ func (state *State) declareImageTransferHistory(rp remoteVisualColors) {
 				stage := imageTransferRecordStage(record.Status)
 				stageColor := state.imageTransferStageColor(stage, rp)
 				detail := record.Time.Local().Format("01-02 15:04") + " · " + state.imageTransferStageText(stage)
-				if record.Source != "" {
-					detail = record.Source + " · " + detail
+				if source := state.imageTransferMaskedHostText(record.Source); source != "" {
+					detail = source + " · " + detail
 				}
 				if record.Bytes > 0 {
 					detail += " · " + monitorBytes(uint64(record.Bytes))
@@ -527,7 +524,7 @@ func (state *State) declareImageTransferHistory(rp remoteVisualColors) {
 				}
 				ui.Column().FillWidth().Gap(1).PadSides(8, 10, 8, 10).Radius(8).Background(rp.recessed).Border(1, rp.border).Children(func() {
 					ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
-						ui.Text(record.Image + " → " + record.Target).FontSize(11.5).Color(rp.text).Ellipsis().Grow(1)
+						ui.Text(record.Image + " → " + state.imageTransferMaskedHostText(record.Target)).FontSize(11.5).Color(rp.text).Ellipsis().Grow(1)
 						ui.Text(state.imageTransferStageText(stage)).FontSize(10.5).Weight(gfx.WeightSemibold).Color(stageColor).Shrink(0)
 					})
 					ui.Text(detail).FontSize(10.5).Color(rp.muted).Ellipsis().FillWidth()
@@ -545,7 +542,7 @@ func (state *State) declareImageTransferProgress(job *imageTransferJob, rp remot
 	snapshot := job.snapshot()
 	stageColor := state.imageTransferStageColor(snapshot.stage, rp)
 	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
-		ui.Text(snapshot.imageRef + " → " + snapshot.target).FontSize(12).Color(rp.muted).Ellipsis().Grow(1)
+		ui.Text(snapshot.imageRef + " → " + state.imageTransferProgressTarget(snapshot)).FontSize(12).Color(rp.muted).Ellipsis().Grow(1)
 		ui.Text(state.imageTransferStageText(snapshot.stage)).FontSize(12).Weight(gfx.WeightSemibold).Color(stageColor).Shrink(0)
 	})
 	percent := 0

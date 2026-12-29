@@ -756,7 +756,12 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		}
 	}
 	if id == hitRemoteImageTransfer {
-		state.openImageTransferPicker()
+		images := state.imageTransferActionImages(allowBatch)
+		if len(images) == 0 {
+			view.status, view.failed = m.RemoteNeedSelection, true
+			return
+		}
+		state.openImageTransferPickerImages(images)
 		return
 	}
 	if remoteMutation(id) && (view.stale || view.collectedAt.IsZero()) {
@@ -2699,6 +2704,10 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 				add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
 				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 			default:
+				if view.tab == remoteImages && !state.remoteCRI() {
+					blocked := state.imageTransferImagesBlockedHint(state.checkedResources())
+					add(components.ButtonAction{ID: hitRemoteImageTransfer, Label: m.RemoteImageTransfer, Variant: components.ButtonDefault, Disabled: blocked != ""})
+				}
 				removeDisabled := false
 				if view.tab == remoteImages || view.tab == remoteVolumes {
 					for _, resource := range state.checkedResources() {

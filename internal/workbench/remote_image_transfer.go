@@ -242,34 +242,36 @@ type imageTransferJobParams struct {
 }
 
 type imageTransferJob struct {
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	stage    imageTransferStage
-	bytes    int64
-	total    int64
-	speed    int64
-	started  time.Time
-	elapsed  time.Duration
-	err      error
-	finished bool
-	failed   bool
-	canceled bool
-	imageRef string
-	target   string
+	mu         sync.Mutex
+	cancel     context.CancelFunc
+	stage      imageTransferStage
+	bytes      int64
+	total      int64
+	speed      int64
+	started    time.Time
+	elapsed    time.Duration
+	err        error
+	finished   bool
+	failed     bool
+	canceled   bool
+	imageRef   string
+	target     string
+	targetHost Host
 }
 
 type imageTransferProgress struct {
-	stage    imageTransferStage
-	bytes    int64
-	total    int64
-	speed    int64
-	elapsed  time.Duration
-	err      error
-	finished bool
-	failed   bool
-	canceled bool
-	imageRef string
-	target   string
+	stage      imageTransferStage
+	bytes      int64
+	total      int64
+	speed      int64
+	elapsed    time.Duration
+	err        error
+	finished   bool
+	failed     bool
+	canceled   bool
+	imageRef   string
+	target     string
+	targetHost Host
 }
 
 func (job *imageTransferJob) snapshot() imageTransferProgress {
@@ -282,7 +284,7 @@ func (job *imageTransferJob) snapshot() imageTransferProgress {
 	return imageTransferProgress{
 		stage: job.stage, bytes: job.bytes, total: job.total, speed: job.speed,
 		elapsed: elapsed, err: job.err, finished: job.finished, failed: job.failed,
-		canceled: job.canceled, imageRef: job.imageRef, target: job.target,
+		canceled: job.canceled, imageRef: job.imageRef, target: job.target, targetHost: job.targetHost,
 	}
 }
 
@@ -308,6 +310,39 @@ func imageTransferHostLabel(host Host) string {
 		return label
 	}
 	return host.Address
+}
+
+// imageTransferHostTitle is the target's visible name: the host label, or its
+// address when it has no label, following the host privacy switch.
+func (state *State) imageTransferHostTitle(host Host) string {
+	if strings.TrimSpace(host.Label) != "" {
+		return state.hostPrivacySemanticLabel(host)
+	}
+	if state.hostPrivacy.addressHidden() || state.hostPrivacy.nameHidden() {
+		return hostsPanelHiddenValue
+	}
+	return host.Address
+}
+
+// imageTransferMaskedHostText masks a saved host text when the privacy switch
+// hides host names or addresses.
+func (state *State) imageTransferMaskedHostText(value string) string {
+	if value == "" {
+		return ""
+	}
+	if state.hostPrivacy.nameHidden() || state.hostPrivacy.addressHidden() {
+		return hostsPanelHiddenValue
+	}
+	return value
+}
+
+// imageTransferProgressTarget renders the current job's target host following
+// the host privacy switch.
+func (state *State) imageTransferProgressTarget(snapshot imageTransferProgress) string {
+	if strings.TrimSpace(snapshot.targetHost.Label) != "" || snapshot.targetHost.Address != "" || snapshot.targetHost.CatalogID != "" {
+		return state.imageTransferHostTitle(snapshot.targetHost)
+	}
+	return state.imageTransferMaskedHostText(snapshot.target)
 }
 
 func imageTransferRecordStage(status string) imageTransferStage {
@@ -526,6 +561,18 @@ func (state *State) imageTransferImages() []remotetools.Resource {
 	if checked := state.checkedResources(); len(checked) > 0 {
 		return checked
 	}
+	return state.imageTransferActionImages(false)
+}
+
+// imageTransferActionImages picks the images an action targets: the checked
+// batch for footer actions (allowBatch) and only the focused row for
+// row-scoped actions such as the row context menu.
+func (state *State) imageTransferActionImages(allowBatch bool) []remotetools.Resource {
+	if allowBatch {
+		if checked := state.checkedResources(); len(checked) > 0 {
+			return checked
+		}
+	}
 	if image, ok := state.selectedResource(); ok {
 		return []remotetools.Resource{image}
 	}
@@ -552,6 +599,12 @@ func (state *State) imageTransferActionHint() string {
 	return state.imageTransferImagesBlockedHint(state.imageTransferImages())
 }
 
+// imageTransferRowActionHint is the hint for a row-scoped transfer action: it
+// only evaluates the selected row, never the checked batch.
+func (state *State) imageTransferRowActionHint() string {
+	return state.imageTransferImagesBlockedHint(state.imageTransferActionImages(false))
+}
+
 // imageTransferHostUsable reports whether a saved host can be a transfer target:
 // it is a saved SSH shell host other than the source and is not a known
 // non-Linux system.
@@ -561,13 +614,9 @@ func imageTransferHostUsable(host Host, sourceCatalogID string) bool {
 		(host.System == systemid.Unknown || imageTransferSourceSystemSupported(host.System))
 }
 
-// openImageTransferPicker validates the source side and starts probing the
+// openImageTransferPickerImages validates the source side and starts probing the
 // source images and every saved host that already has an open session. Hosts
 // without one are added through the dialog's searchable picker instead.
-func (state *State) openImageTransferPicker() {
-	state.openImageTransferPickerImages(state.imageTransferImages())
-}
-
 func (state *State) openImageTransferPickerImages(images []remotetools.Resource) {
 	view := &state.remote
 	session, ok := state.remoteSession()
@@ -836,13 +885,7 @@ func (state *State) imageTransferAddHostName(id string) string {
 	if !ok {
 		return ""
 	}
-	if owner.hostPrivacy.enabled {
-		return owner.hostPrivacySemanticLabel(host)
-	}
-	if label := strings.TrimSpace(host.Label); label != "" {
-		return label
-	}
-	return host.Address
+	return owner.imageTransferHostTitle(host)
 }
 
 func (state *State) imageTransferAddHostOption(id string) ui.ComboboxOption {
@@ -1636,6 +1679,7 @@ func (state *State) startImageTransferTask(it *imageTransferState, batch *imageT
 	job := &imageTransferJob{
 		cancel: cancel, stage: imageTransferStagePreparing, total: task.expected.Size,
 		started: time.Now(), imageRef: task.imageRef, target: imageTransferHostLabel(task.target.host),
+		targetHost: task.target.host,
 	}
 	it.job = job
 	finishFailed := func(err error) {

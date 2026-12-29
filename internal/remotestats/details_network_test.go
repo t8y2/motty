@@ -2,6 +2,7 @@ package remotestats
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -81,7 +82,31 @@ func TestNormalizeNetworkLinkFields(t *testing.T) {
 	if got := normalizeNetworkGateway(" 192.168.1.1 "); got != "192.168.1.1" {
 		t.Fatalf("gateway = %q", got)
 	}
+	if got := normalizeNetworkGateway("fe80::1%en0"); got != "fe80::1" {
+		t.Fatalf("zoned IPv6 gateway = %q, want fe80::1", got)
+	}
 	if got := normalizeNetworkGateway("_gateway"); got != "" {
 		t.Fatalf("named gateway = %q, want empty", got)
+	}
+}
+
+func TestParseDetailsReadsZonedIPv6Gateway(t *testing.T) {
+	data := []byte(
+		"info\t4\t0.10\t0.20\t0.30\t100.0\tkernel\t4\n" +
+			"net\teth0\t10\t20\n" +
+			"netroute\teth0\tfe80::1%en0\n",
+	)
+	d, err := parseDetails(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Networks) != 1 || d.Networks[0].Gateway != "fe80::1" {
+		t.Fatalf("zoned IPv6 gateway = %+v", d.Networks)
+	}
+}
+
+func TestDetailsFallbackParsesIPv6DefaultRoutes(t *testing.T) {
+	if !strings.Contains(detailsCommand, `$1 == "::/0"`) {
+		t.Fatal("the non-iproute2 fallback must parse IPv6 default routes")
 	}
 }
