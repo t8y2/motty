@@ -71,7 +71,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 15
+const schemaVersion = 16
 
 var migrations = [...]string{
 	// version 1
@@ -172,6 +172,11 @@ var migrations = [...]string{
 		PRIMARY KEY (conversation_id, session_id)
 	);
 	CREATE INDEX conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
+	// version 16: an optional extra request header for an HTTP provider, such
+	// as the tenant or routing header a gateway asks for. Neither part is a
+	// secret; a secret belongs in the vault, not in the provider record.
+	`ALTER TABLE providers ADD COLUMN header_name TEXT NOT NULL DEFAULT '';
+	ALTER TABLE providers ADD COLUMN header_value TEXT NOT NULL DEFAULT '';`,
 }
 
 // Store is a handle to the sqlite file. It is safe for concurrent use.
@@ -353,7 +358,13 @@ type Provider struct {
 	AuthStyle string
 	// APIFormat selects the OpenAI-compatible request protocol. Empty has the
 	// historical meaning: Chat Completions. Anthropic providers have none.
-	APIFormat         string
+	APIFormat string
+	// HeaderName and HeaderValue are an extra request header every request to
+	// this provider carries, on top of the authentication and content headers.
+	// Neither is a secret: a gateway's routing or tenant header is not, and a
+	// secret belongs in the vault, not in the provider record.
+	HeaderName        string
+	HeaderValue       string
 	ModelsRefreshedAt time.Time
 	ModelsInvalidated bool
 }
@@ -363,8 +374,8 @@ func (p Provider) redacted() string {
 	if p.APIKey != "" {
 		key = "<redacted>"
 	}
-	return fmt.Sprintf("Provider{ID:%q Name:%q Kind:%q BaseURL:%q ModelsURL:%q ProxyURL:%q AuthStyle:%q APIFormat:%q APIKey:%q HasKey:%t HasProxyPassword:%t Enabled:%t}",
-		p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, p.AuthStyle, p.APIFormat, key, p.HasKey, p.HasProxyPassword, p.Enabled)
+	return fmt.Sprintf("Provider{ID:%q Name:%q Kind:%q BaseURL:%q ModelsURL:%q ProxyURL:%q AuthStyle:%q APIFormat:%q Header:%q APIKey:%q HasKey:%t HasProxyPassword:%t Enabled:%t}",
+		p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, p.AuthStyle, p.APIFormat, p.HeaderName, key, p.HasKey, p.HasProxyPassword, p.Enabled)
 }
 
 // String implements fmt.Stringer and hides the API key.
@@ -390,7 +401,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	if p.ID == "" || !ValidProviderKind(p.Kind) {
 		return fmt.Errorf("%w: provider needs an id and a supported kind", ErrInvalid)
 	}
-	if IsCLIKind(p.Kind) && (p.BaseURL != "" || p.ModelsURL != "" || p.ProxyURL != "" || p.APIKey != "" || p.HasKey || p.ProxyPassword != "" || p.HasProxyPassword || p.AuthStyle != "" || p.APIFormat != "") {
+	if IsCLIKind(p.Kind) && (p.BaseURL != "" || p.ModelsURL != "" || p.ProxyURL != "" || p.APIKey != "" || p.HasKey || p.ProxyPassword != "" || p.HasProxyPassword || p.AuthStyle != "" || p.APIFormat != "" || p.HeaderName != "" || p.HeaderValue != "") {
 		return fmt.Errorf("%w: CLI providers use their own authentication", ErrInvalid)
 	}
 	if p.HasProxyPassword && p.ProxyURL == "" {
@@ -401,6 +412,19 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	}
 	if !ValidAPIFormat(p.APIFormat) {
 		return fmt.Errorf("%w: unsupported API format", ErrInvalid)
+	}
+	// A header name is a bare token: no colon, no space, no control or
+	// non-ASCII rune. The name decides whether the pair is stored at all, and
+	// an empty name drops a leftover value.
+	headerName, headerValue := strings.TrimSpace(p.HeaderName), p.HeaderValue
+	if headerName == "" {
+		headerValue = ""
+	} else {
+		for _, r := range headerName {
+			if r <= ' ' || r >= 0x7f || r == ':' {
+				return fmt.Errorf("%w: the header name is not a bare token", ErrInvalid)
+			}
+		}
 	}
 	// Only Anthropic has a choice of header. OpenAI-compatible requests always
 	// use bearer authentication, so keeping a style there would be misleading.
@@ -415,14 +439,15 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 		apiFormat = ""
 	}
 	return s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO providers(id,name,kind,base_url,models_url,proxy_url,api_key,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format) VALUES(?,?,?,?,?,?,'',?,?,?,?,?,?)
+		_, err := tx.Exec(`INSERT INTO providers(id,name,kind,base_url,models_url,proxy_url,api_key,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,header_name,header_value) VALUES(?,?,?,?,?,?,'',?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
 		base_url=excluded.base_url, models_url=excluded.models_url, proxy_url=excluded.proxy_url,
 		has_key=excluded.has_key, has_proxy_password=excluded.has_proxy_password, enabled=excluded.enabled,
 		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format,
+		header_name=excluded.header_name, header_value=excluded.header_value,
 		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END,
 		models_invalidated=CASE WHEN ? THEN 1 ELSE providers.models_invalidated END`,
-			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, invalidateCatalog, invalidateCatalog)
+			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, headerName, headerValue, invalidateCatalog, invalidateCatalog)
 		if err == nil && IsCLIKind(p.Kind) {
 			_, err = tx.Exec(insertCLIDefaultSQL, p.ID)
 		}
@@ -432,7 +457,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 
 // Providers lists all providers ordered by name then ID.
 func (s *Store) Providers() ([]Provider, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,header_name,header_value,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -442,7 +467,7 @@ func (s *Store) Providers() ([]Provider, error) {
 		var p Provider
 		var hk, hpk, en, invalidated int
 		var refreshedAt int64
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &refreshedAt, &invalidated); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &p.HeaderName, &p.HeaderValue, &refreshedAt, &invalidated); err != nil {
 			return nil, wrapDB(err)
 		}
 		if refreshedAt != 0 {
@@ -463,11 +488,11 @@ func (s *Store) EnabledModelProvider(cached Provider, model string) (Provider, b
 	var p Provider
 	var legacy bool
 	err := s.db.QueryRow(`SELECT p.id,p.name,p.kind,p.base_url,p.models_url,p.proxy_url,
-		p.has_key,p.has_proxy_password,p.auth_style,p.api_format,p.api_key<>''
+		p.has_key,p.has_proxy_password,p.auth_style,p.api_format,p.header_name,p.header_value,p.api_key<>''
 		FROM providers p JOIN models m ON m.provider_id=p.id
 		WHERE p.id=? AND m.name=? AND p.enabled=1 AND m.enabled=1`, cached.ID, model).
 		Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL,
-			&p.HasKey, &p.HasProxyPassword, &p.AuthStyle, &p.APIFormat, &legacy)
+			&p.HasKey, &p.HasProxyPassword, &p.AuthStyle, &p.APIFormat, &p.HeaderName, &p.HeaderValue, &legacy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Provider{}, false, nil
 	}
@@ -479,7 +504,8 @@ func (s *Store) EnabledModelProvider(cached Provider, model string) (Provider, b
 	if legacy {
 		if !p.HasKey || cached.APIKey == "" || cached.Kind != p.Kind || cached.BaseURL != p.BaseURL ||
 			cached.ModelsURL != p.ModelsURL || cached.ProxyURL != p.ProxyURL ||
-			cached.AuthStyle != p.AuthStyle || cached.APIFormat != p.APIFormat {
+			cached.AuthStyle != p.AuthStyle || cached.APIFormat != p.APIFormat ||
+			cached.HeaderName != p.HeaderName || cached.HeaderValue != p.HeaderValue {
 			return Provider{}, false, nil
 		}
 		p.APIKey = cached.APIKey

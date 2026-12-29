@@ -13,6 +13,7 @@ func aiRemoteProvider(provider store.Provider) agent.RemoteProvider {
 		ModelsURL: provider.ModelsURL, APIKey: provider.APIKey,
 		ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
 		AuthStyle: provider.AuthStyle, APIFormat: provider.APIFormat,
+		HeaderName: provider.HeaderName, HeaderValue: provider.HeaderValue,
 	}
 }
 

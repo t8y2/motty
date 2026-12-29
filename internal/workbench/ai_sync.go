@@ -29,10 +29,14 @@ type savedAIProvider struct {
 	// back unchanged.
 	AuthStyle string `json:"auth_style,omitempty"`
 	// APIFormat is empty for Chat Completions, on the same terms.
-	APIFormat string         `json:"api_format,omitempty"`
-	Enabled   bool           `json:"enabled,omitempty"`
-	HasKey    bool           `json:"has_key,omitempty"`
-	Models    []savedAIModel `json:"models,omitempty"`
+	APIFormat string `json:"api_format,omitempty"`
+	// HeaderName and HeaderValue are the provider's extra request header, on
+	// the same terms: they stay out of the payload while unset.
+	HeaderName  string         `json:"header_name,omitempty"`
+	HeaderValue string         `json:"header_value,omitempty"`
+	Enabled     bool           `json:"enabled,omitempty"`
+	HasKey      bool           `json:"has_key,omitempty"`
+	Models      []savedAIModel `json:"models,omitempty"`
 }
 
 type savedAIModel struct {
@@ -67,7 +71,9 @@ func (state *State) savedAIProviderCollection(cli bool) *[]savedAIProvider {
 		entry := savedAIProvider{
 			ID: provider.ID, Name: provider.Name, Kind: provider.Kind, BaseURL: provider.BaseURL,
 			ModelsURL: provider.ModelsURL, ProxyURL: provider.ProxyURL, HasProxyPassword: provider.HasProxyPassword,
-			AuthStyle: provider.AuthStyle, APIFormat: provider.APIFormat, Enabled: provider.Enabled, HasKey: provider.HasKey,
+			AuthStyle: provider.AuthStyle, APIFormat: provider.APIFormat,
+			HeaderName: provider.HeaderName, HeaderValue: provider.HeaderValue,
+			Enabled: provider.Enabled, HasKey: provider.HasKey,
 		}
 		for _, model := range ai.models {
 			if model.ProviderID == provider.ID {
@@ -119,7 +125,7 @@ func (state *State) importAIProviderCollections(http, cli *[]savedAIProvider) {
 			continue
 		}
 		wanted[entry.ID] = true
-		provider := store.Provider{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL, ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword, AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat, HasKey: entry.HasKey, Enabled: entry.Enabled}
+		provider := store.Provider{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL, ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword, AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat, HeaderName: entry.HeaderName, HeaderValue: entry.HeaderValue, HasKey: entry.HasKey, Enabled: entry.Enabled}
 		for _, local := range current {
 			if local.ID == entry.ID && local.Kind == entry.Kind {
 				provider.CLIPath = local.CLIPath
@@ -184,7 +190,7 @@ func (state *State) adoptRecordedProviders(db *store.Store) {
 			continue
 		}
 		present[entry.ID] = true
-		_ = db.SaveProvider(store.Provider{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL, ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword, AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat, HasKey: entry.HasKey, Enabled: entry.Enabled})
+		_ = db.SaveProvider(store.Provider{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL, ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword, AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat, HeaderName: entry.HeaderName, HeaderValue: entry.HeaderValue, HasKey: entry.HasKey, Enabled: entry.Enabled})
 		models := make([]store.Model, 0, len(entry.Models))
 		for _, model := range entry.Models {
 			models = append(models, store.Model{

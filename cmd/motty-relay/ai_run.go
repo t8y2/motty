@@ -265,6 +265,7 @@ func relayProvider(provider agent.RemoteProvider) (llm.Provider, error) {
 		BaseURL: provider.BaseURL, ModelsURL: provider.ModelsURL,
 		APIKey: provider.APIKey, AuthStyle: provider.AuthStyle,
 		ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
+		HeaderName: provider.HeaderName, HeaderValue: provider.HeaderValue,
 	}
 	switch provider.Kind {
 	case store.KindAnthropic:

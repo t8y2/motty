@@ -219,6 +219,12 @@ type Config struct {
 	// Authorization: Bearer instead of x-api-key. OpenAI-compatible requests
 	// always use bearer authentication.
 	AuthStyle string
+	// HeaderName and HeaderValue are an extra request header the provider's
+	// configured endpoint asked for, such as a gateway's tenant header. Both
+	// must be set to take effect. The user's header is set after the built-in
+	// ones, so it wins over a default this client would otherwise send.
+	HeaderName  string
+	HeaderValue string
 	// Client is used for all requests. Nil selects a client with no overall
 	// timeout but with dial, TLS and response-header timeouts.
 	Client *http.Client
@@ -271,9 +277,13 @@ type base struct {
 	key       string
 	authStyle string
 	proxyPass string
-	client    *http.Client
-	max       int64
-	idle      time.Duration
+	// headerName and headerValue are the user's extra request header, both
+	// empty when none is configured.
+	headerName  string
+	headerValue string
+	client      *http.Client
+	max         int64
+	idle        time.Duration
 }
 
 func newBase(cfg Config, endpoint string) base {
@@ -293,7 +303,18 @@ func newBase(cfg Config, endpoint string) base {
 	if cfg.ProxyPassword != "" {
 		proxyPass = cfg.ProxyPassword
 	}
-	return base{endpoint: endpoint, key: cfg.APIKey, authStyle: cfg.AuthStyle, proxyPass: proxyPass, client: c, max: m, idle: idle}
+	return base{endpoint: endpoint, key: cfg.APIKey, authStyle: cfg.AuthStyle, proxyPass: proxyPass,
+		headerName: strings.TrimSpace(cfg.HeaderName), headerValue: cfg.HeaderValue, client: c, max: m, idle: idle}
+}
+
+// extraHeader adds the provider's configured header to a request. It runs last
+// among a request's header functions, so the user's value wins over anything
+// the protocol's own headers set.
+func (b *base) extraHeader(r *http.Request) {
+	if b.headerName == "" {
+		return
+	}
+	r.Header.Set(b.headerName, b.headerValue)
 }
 
 func defaultClient(cfg Config) *http.Client {

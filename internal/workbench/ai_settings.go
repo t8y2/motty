@@ -45,55 +45,58 @@ import (
 var aiSettingsHits = tree.Feature("ai-settings")
 
 var (
-	hitAISetProviderAdd    = tree.ID(aiSettingsHits, "ai-set-provider-add")
-	hitAISetProviderImport = tree.ID(aiSettingsHits, "ai-set-provider-import")
-	hitAISetImportSource   = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
-	hitAISetImportChoose   = tree.ID(aiSettingsHits, "ai-set-import-choose")
-	hitAISetImportBack     = tree.ID(aiSettingsHits, "ai-set-import-back")
-	hitAISetImportApply    = tree.ID(aiSettingsHits, "ai-set-import-apply")
-	hitAISetImportClose    = tree.ID(aiSettingsHits, "ai-set-import-close")
-	hitAISetImportList     = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
-	hitAISetImportRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
-	hitAISetFormDismiss    = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
-	hitAISetFormClose      = tree.ID(aiSettingsHits, "ai-set-form-close")
-	hitAISetFormCancel     = tree.ID(aiSettingsHits, "ai-set-form-cancel")
-	hitAISetFormSubmit     = tree.ID(aiSettingsHits, "ai-set-form-submit")
-	hitAISetFormName       = tree.ID(aiSettingsHits, "ai-set-form-name")
-	hitAISetFormPreset     = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
-	hitAISetPresetRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
-	hitAISetPresetDismiss  = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
-	hitAISetFormURL        = tree.ID(aiSettingsHits, "ai-set-form-url")
-	hitAISetFormModelsURL  = tree.ID(aiSettingsHits, "ai-set-form-models-url")
-	hitAISetFormProxy      = tree.ID(aiSettingsHits, "ai-set-form-proxy")
-	hitAISetFormKey        = tree.ID(aiSettingsHits, "ai-set-form-key")
-	hitAISetFormGetKey     = tree.ID(aiSettingsHits, "ai-set-form-get-key")
-	hitAISetFormProxyHelp  = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
-	hitAISetFormFormatHelp = tree.ID(aiSettingsHits, "ai-set-form-format-help")
-	hitAISetFormCLIPath    = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
-	hitAISetConfirmCancel  = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
-	hitAISetConfirmAction  = tree.ID(aiSettingsHits, "ai-set-confirm-action")
-	hitAISetFetchModels    = tree.ID(aiSettingsHits, "ai-set-fetch-models")
-	hitAISetModelSearch    = tree.ID(aiSettingsHits, "ai-set-model-search")
-	hitAISetModelInput     = tree.ID(aiSettingsHits, "ai-set-model-input")
-	hitAISetModelAdd       = tree.ID(aiSettingsHits, "ai-set-model-add")
-	hitAISetModelsExpand   = tree.ID(aiSettingsHits, "ai-set-models-expand")
-	hitAISetStepsMinus     = tree.ID(aiSettingsHits, "ai-set-steps-minus")
-	hitAISetStepsValue     = tree.ID(aiSettingsHits, "ai-set-steps-value")
-	hitAISetStepsPlus      = tree.ID(aiSettingsHits, "ai-set-steps-plus")
-	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
-	hitAIInstructions      = tree.ID(aiSettingsHits, "ai-instructions")
-	hitAISaveInstructions  = tree.ID(aiSettingsHits, "ai-save-instructions")
-	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
-	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
-	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
-	hitAISetMCPPort        = tree.ID(aiSettingsHits, "ai-set-mcp-port")
-	hitAISetMCPListenHost  = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
-	hitAISetMCPCopyEntry   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
-	hitAISetMCPCopy        = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
-	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
-	hitAISetMCPCopyToken   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
-	hitAISetMCPReset       = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
-	hitAISetMCPQuiet       = tree.ID(aiSettingsHits, "ai-set-mcp-approval-notify")
+	hitAISetProviderAdd     = tree.ID(aiSettingsHits, "ai-set-provider-add")
+	hitAISetProviderImport  = tree.ID(aiSettingsHits, "ai-set-provider-import")
+	hitAISetImportSource    = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
+	hitAISetImportChoose    = tree.ID(aiSettingsHits, "ai-set-import-choose")
+	hitAISetImportBack      = tree.ID(aiSettingsHits, "ai-set-import-back")
+	hitAISetImportApply     = tree.ID(aiSettingsHits, "ai-set-import-apply")
+	hitAISetImportClose     = tree.ID(aiSettingsHits, "ai-set-import-close")
+	hitAISetImportList      = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
+	hitAISetImportRow       = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
+	hitAISetFormDismiss     = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
+	hitAISetFormClose       = tree.ID(aiSettingsHits, "ai-set-form-close")
+	hitAISetFormCancel      = tree.ID(aiSettingsHits, "ai-set-form-cancel")
+	hitAISetFormSubmit      = tree.ID(aiSettingsHits, "ai-set-form-submit")
+	hitAISetFormName        = tree.ID(aiSettingsHits, "ai-set-form-name")
+	hitAISetFormPreset      = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
+	hitAISetPresetRow       = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
+	hitAISetPresetDismiss   = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
+	hitAISetFormURL         = tree.ID(aiSettingsHits, "ai-set-form-url")
+	hitAISetFormModelsURL   = tree.ID(aiSettingsHits, "ai-set-form-models-url")
+	hitAISetFormProxy       = tree.ID(aiSettingsHits, "ai-set-form-proxy")
+	hitAISetFormHeader      = tree.ID(aiSettingsHits, "ai-set-form-header")
+	hitAISetFormHeaderValue = tree.ID(aiSettingsHits, "ai-set-form-header-value")
+	hitAISetFormKey         = tree.ID(aiSettingsHits, "ai-set-form-key")
+	hitAISetFormGetKey      = tree.ID(aiSettingsHits, "ai-set-form-get-key")
+	hitAISetFormProxyHelp   = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
+	hitAISetFormHeaderHelp  = tree.ID(aiSettingsHits, "ai-set-form-header-help")
+	hitAISetFormFormatHelp  = tree.ID(aiSettingsHits, "ai-set-form-format-help")
+	hitAISetFormCLIPath     = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
+	hitAISetConfirmCancel   = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
+	hitAISetConfirmAction   = tree.ID(aiSettingsHits, "ai-set-confirm-action")
+	hitAISetFetchModels     = tree.ID(aiSettingsHits, "ai-set-fetch-models")
+	hitAISetModelSearch     = tree.ID(aiSettingsHits, "ai-set-model-search")
+	hitAISetModelInput      = tree.ID(aiSettingsHits, "ai-set-model-input")
+	hitAISetModelAdd        = tree.ID(aiSettingsHits, "ai-set-model-add")
+	hitAISetModelsExpand    = tree.ID(aiSettingsHits, "ai-set-models-expand")
+	hitAISetStepsMinus      = tree.ID(aiSettingsHits, "ai-set-steps-minus")
+	hitAISetStepsValue      = tree.ID(aiSettingsHits, "ai-set-steps-value")
+	hitAISetStepsPlus       = tree.ID(aiSettingsHits, "ai-set-steps-plus")
+	hitAISetRedact          = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAIInstructions       = tree.ID(aiSettingsHits, "ai-instructions")
+	hitAISaveInstructions   = tree.ID(aiSettingsHits, "ai-save-instructions")
+	hitAISetHistory         = tree.ID(aiSettingsHits, "ai-set-history")
+	hitAISetClearHistory    = tree.ID(aiSettingsHits, "ai-set-clear-history")
+	hitAISetMCPEnabled      = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
+	hitAISetMCPPort         = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPListenHost   = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
+	hitAISetMCPCopyEntry    = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
+	hitAISetMCPCopy         = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
+	hitAISetMCPCopyURL      = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
+	hitAISetMCPCopyToken    = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
+	hitAISetMCPReset        = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
+	hitAISetMCPQuiet        = tree.ID(aiSettingsHits, "ai-set-mcp-approval-notify")
 )
 
 // Rows of the provider and model lists have a block of identities each.
@@ -186,6 +189,7 @@ const (
 	aiFormFocusURL
 	aiFormFocusModelsURL
 	aiFormFocusProxy
+	aiFormFocusHeader
 	aiFormFocusKey
 )
 
@@ -211,6 +215,8 @@ type aiSettingsUI struct {
 	baseURL        text.Editor
 	modelsURL      text.Editor
 	proxyURL       text.Editor
+	headerName     text.Editor
+	headerValue    text.Editor
 	apiKey         text.Editor
 	cliPath        text.Editor
 	cliAutoPath    string
@@ -320,13 +326,15 @@ type aiSettingsUI struct {
 
 	// The form's fields share the editors the application reads. They are bound
 	// once, by the page that declares them.
-	formBound     bool
-	formName      ui.Field
-	formCLIPath   ui.Field
-	formBaseURL   ui.Field
-	formModelsURL ui.Field
-	formProxyURL  ui.Field
-	formAPIKey    ui.Field
+	formBound       bool
+	formName        ui.Field
+	formCLIPath     ui.Field
+	formBaseURL     ui.Field
+	formModelsURL   ui.Field
+	formProxyURL    ui.Field
+	formHeaderName  ui.Field
+	formHeaderValue ui.Field
+	formAPIKey      ui.Field
 	// proxyHadPassword says a proxy password is in the vault; leaving the proxy
 	// address unchanged keeps it.
 	proxyHadPassword bool
@@ -947,6 +955,7 @@ func (state *State) aiCloseDialog() {
 	cfg.formFocus = aiFormFocusNone
 	cfg.notice = ""
 	cfg.name, cfg.baseURL, cfg.modelsURL, cfg.proxyURL, cfg.apiKey = text.Editor{}, text.Editor{}, text.Editor{}, text.Editor{}, text.Editor{}
+	cfg.headerName, cfg.headerValue = text.Editor{}, text.Editor{}
 	cfg.cliPath, cfg.authStyle, cfg.apiFormat = text.Editor{}, "", ""
 	cfg.cliAutoPath, cfg.cliPathMissing = "", false
 	cfg.proxyHadPassword = false
@@ -1122,7 +1131,7 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if event.Key == gfx.KeyEnter && !event.Repeat {
 		switch {
-		case cfg.dialog == aiDialogProvider && (event.Target == hitAISetFormName || event.Target == hitAISetFormURL || event.Target == hitAISetFormModelsURL || event.Target == hitAISetFormProxy || event.Target == hitAISetFormKey || event.Target == hitAISetFormCLIPath):
+		case cfg.dialog == aiDialogProvider && (event.Target == hitAISetFormName || event.Target == hitAISetFormURL || event.Target == hitAISetFormModelsURL || event.Target == hitAISetFormProxy || event.Target == hitAISetFormHeader || event.Target == hitAISetFormHeaderValue || event.Target == hitAISetFormKey || event.Target == hitAISetFormCLIPath):
 			state.aiSubmitProvider()
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		case cfg.dialog == aiDialogNone && event.Target == hitAISetModelInput:
@@ -1314,6 +1323,8 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.baseURL.Restrict(printableLine, aiproviderimport.MaxURLRunes)
 	cfg.modelsURL.Restrict(printableLine, aiproviderimport.MaxURLRunes)
 	cfg.proxyURL.Restrict(printableLine, aiproviderimport.MaxURLRunes)
+	cfg.headerName.Restrict(headerNameRune, 128)
+	cfg.headerValue.Restrict(headerValueRune, 2048)
 	cfg.apiKey.Restrict(printableLine, 600)
 	cfg.cliPath.Restrict(printableLine, 4096)
 	if id == "" {
@@ -1331,6 +1342,8 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.baseURL.Insert(provider.BaseURL)
 	cfg.modelsURL.Insert(provider.ModelsURL)
 	cfg.proxyURL.Insert(provider.ProxyURL)
+	cfg.headerName.Insert(provider.HeaderName)
+	cfg.headerValue.Insert(provider.HeaderValue)
 	cfg.cliPath.Insert(provider.CLIPath)
 	if provider.HasKey && !store.IsCLIKind(provider.Kind) {
 		state.prefillProviderKey(provider.ID)
@@ -1362,8 +1375,34 @@ func (state *State) prefillProviderKey(providerID string) {
 // and no line breaks, so a pasted key never carries a trailing newline.
 func printableLine(r rune) bool { return !unicode.IsControl(r) }
 
+// headerNameRune accepts what a header name may hold: a bare token, no colon,
+// no space, no control or non-ASCII rune. The store rejects the rest.
+func headerNameRune(r rune) bool {
+	return r > ' ' && r < 0x7f && r != ':'
+}
+
+// headerValueRune accepts what a header value may hold: printable runes and
+// spaces, no control characters and no line breaks.
+func headerValueRune(r rune) bool {
+	return !unicode.IsControl(r)
+}
+
 // modelNameRune accepts what a model name may hold.
 func modelNameRune(r rune) bool { return !unicode.IsControl(r) && !unicode.IsSpace(r) }
+
+// validHeaderName reports whether name is a bare token: no colon, space,
+// control or non-ASCII rune, matching what the store accepts.
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if r <= ' ' || r >= 0x7f || r == ':' {
+			return false
+		}
+	}
+	return true
+}
 
 func newProviderID() string {
 	var b [8]byte
@@ -1393,6 +1432,11 @@ func (state *State) aiSubmitProvider() {
 	key := strings.TrimSpace(cfg.apiKey.String())
 	cliProvider := store.IsCLIKind(cfg.kind)
 	proxyAddress, proxyPassword, proxyOK := llm.ParseProxyURL(proxyRaw)
+	headerName := strings.TrimSpace(cfg.headerName.String())
+	headerValue := cfg.headerValue.String()
+	if headerName == "" {
+		headerValue = ""
+	}
 	if cliProvider {
 		base, modelsURL, proxyRaw, key = "", "", "", ""
 		proxyAddress, proxyPassword, proxyOK = "", "", true
@@ -1421,6 +1465,10 @@ func (state *State) aiSubmitProvider() {
 		cfg.formErr = m.ErrFormProxyURL
 		cfg.formFocus = aiFormFocusProxy
 		return
+	case !cliProvider && headerName != "" && !validHeaderName(headerName):
+		cfg.formErr = m.ErrFormHeader
+		cfg.formFocus = aiFormFocusHeader
+		return
 	case !cliProvider && base == "" && key == "" && !keepsKey:
 		cfg.formErr = m.ErrFormKey
 		cfg.formFocus = aiFormFocusKey
@@ -1429,6 +1477,7 @@ func (state *State) aiSubmitProvider() {
 	provider := store.Provider{
 		ID: cfg.editID, Name: name, Kind: cfg.kind, BaseURL: base, ModelsURL: modelsURL,
 		ProxyURL: proxyAddress, APIKey: key, HasKey: key != "", Enabled: true,
+		HeaderName: headerName, HeaderValue: headerValue,
 	}
 	if cliProvider {
 		provider.CLIPath = strings.TrimSpace(cfg.cliPath.String())
@@ -1453,6 +1502,7 @@ func (state *State) aiSubmitProvider() {
 		}
 		connectionChanged = provider.Kind != old.Kind || provider.BaseURL != old.BaseURL || provider.ModelsURL != old.ModelsURL ||
 			provider.ProxyURL != old.ProxyURL || proxyPassword != "" || keyChanged || provider.AuthStyle != old.AuthStyle ||
+			provider.HeaderName != old.HeaderName || provider.HeaderValue != old.HeaderValue ||
 			provider.CLIPath != old.CLIPath
 		resetAuth = cliProvider && (provider.Kind != old.Kind || provider.CLIPath != old.CLIPath)
 	}

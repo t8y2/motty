@@ -45,6 +45,8 @@ func (cfg *aiSettingsUI) bindAIFormFields() {
 	cfg.formBaseURL.Bind(&cfg.baseURL)
 	cfg.formModelsURL.Bind(&cfg.modelsURL)
 	cfg.formProxyURL.Bind(&cfg.proxyURL)
+	cfg.formHeaderName.Bind(&cfg.headerName)
+	cfg.formHeaderValue.Bind(&cfg.headerValue)
 	cfg.formAPIKey.Bind(&cfg.apiKey)
 }
 
@@ -93,8 +95,13 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	if cfg.kind == store.KindOpenAI {
 		formatHeight = row
 	}
-	// name, kind, base URL, models URL and proxy take five rows; the key one more.
-	height = 2 + presetHeight + 5*row + proxyHint + authHeight + formatHeight + row + keyHint + 4
+	headerHeight := float32(0) // the extra request header's two fields, when shown
+	if !cli {
+		headerHeight = 2 * row
+	}
+	// name, kind, base URL, models URL, proxy and the header's two fields, then
+	// the key. CLI forms take only their rows.
+	height = 2 + presetHeight + 5*row + proxyHint + headerHeight + authHeight + formatHeight + row + keyHint + 4
 	return title, description, submit, height
 }
 
@@ -179,6 +186,11 @@ func (state *State) declareAIProviderForm(height float32) {
 			}
 			state.aiFormField(hitAISetFormProxy, &cfg.formProxyURL, m.FormProxy, m.FormProxyPH, proxyHint, proxyHeight, aiFormFocusProxy,
 				aiFormHelp{hitAISetFormProxyHelp, m.FormProxyHelp})
+			// The extra request header: its name, then the value it carries.
+			// Both empty means none; the store drops a value without a name.
+			state.aiFormField(hitAISetFormHeader, &cfg.formHeaderName, m.FormHeader, m.FormHeaderPH, "", row, aiFormFocusHeader,
+				aiFormHelp{hitAISetFormHeaderHelp, m.FormHeaderHelp})
+			state.aiFormField(hitAISetFormHeaderValue, &cfg.formHeaderValue, m.FormHeaderValue, m.FormHeaderValuePH, "", row, aiFormFocusHeader, aiFormHelp{})
 			if kind == store.KindOpenAI {
 				cfg.formFormat = cfg.apiFormat
 				if cfg.formFormat != store.APIFormatResponses {
