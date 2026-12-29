@@ -98,14 +98,14 @@ func main() {
 	// exits. A headless test run is its own world and never meets the real one.
 	if os.Getenv("VIVA_HEADLESS") != "" {
 		if err := headlessClaim(datadir.Current().Dir); err != nil {
-			fatal(err)
+			fatal(duringStartup, err)
 		}
 	} else {
 		primary, claim, err := claimLaunchAs(datadir.Current().Dir, elevatedRun, handoff, func(more []string) {
 			windows.launch(more)
 		})
 		if err != nil {
-			fatal(err)
+			fatal(duringStartup, err)
 		} else if !primary {
 			explainSecondaryLaunch(os.Stderr)
 			return
@@ -133,6 +133,7 @@ func main() {
 	defer flushDesktopShortcuts()
 	var hotkeys *globalToggle
 	var unregisterIconFont func()
+	stage := duringStartup
 	err := app.RunApplication(func(application *app.Application) error {
 		// The Dock tile appears with the first window; choose the icon before
 		// that so a saved color is shown from the start instead of the green
@@ -239,6 +240,7 @@ func main() {
 		if err != nil {
 			return err
 		}
+		stage = afterStartup
 		for id := 2; id <= restored; id++ {
 			if openErr := openWindowAt(id); openErr != nil {
 				log.Printf("motty: restore window %d: %v", id, openErr)
@@ -267,7 +269,7 @@ func main() {
 	// well so a failed shutdown does not leave one running.
 	workbench.ShutdownSecurityKeyAgents()
 	if err != nil {
-		fatal(err)
+		fatal(stage, err)
 	}
 	log.Print("motty: exiting normally")
 }
