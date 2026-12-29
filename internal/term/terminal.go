@@ -1423,6 +1423,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
 	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
+	crAtStart := t.crAtStart && !t.onAlt && t.cx == 0
 	t.decoded = nil
 	oldCols, oldRows := t.cols, t.rows
 	t.cols = cols
@@ -1476,7 +1477,12 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.cx = min(t.cx, cols-1)
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
-	t.crAtStart = false
+	if crAtStart && !t.onAlt {
+		t.cx = 0
+		t.crAtStart = true
+	} else {
+		t.crAtStart = false
+	}
 	t.view = min(t.view, t.histCount)
 	t.promptRedraw = atPrompt
 	if !atPrompt {

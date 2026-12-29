@@ -252,6 +252,32 @@ func TestImageCursorPlacementClearsCRAtStart(t *testing.T) {
 	}
 }
 
+// A resize arriving between CR and the next progress update must keep the
+// cursor at column 0 instead of shifting it into the rejoined line (#4508).
+func TestResizeBetweenCRAndNextWriteKeepsColumnZero(t *testing.T) {
+	terminal := New(8, 4, 100)
+	feed(terminal, "progress 1/3\r")
+	terminal.Resize(16, 4)
+	expectCursor(t, terminal, 0, 0)
+	feed(terminal, "progress 2/3")
+	expectText(t, terminal, "progress 2/3")
+	checkInvariants(t, terminal)
+}
+
+func TestRowOnlyResizeBetweenCRAndNextWriteBreaksLiveWrap(t *testing.T) {
+	terminal := New(8, 4, 100)
+	feed(terminal, "progress 1/3\r")
+	terminal.Resize(8, 3)
+	expectCursor(t, terminal, 0, 1)
+	feed(terminal, "progress 2/3")
+	if terminal.Row(0).Wrapped {
+		t.Fatal("row 0 stayed wrapped after row-only resize between CR and rewrite")
+	}
+	terminal.Resize(16, 3)
+	expectText(t, terminal, "progress\nprogress 2/3")
+	checkInvariants(t, terminal)
+}
+
 func TestResizeReflowsHistory(t *testing.T) {
 	terminal := New(8, 2, 20)
 	feed(terminal, "ABCDEFGHijkl\r\nmn\r\nx")
