@@ -190,7 +190,7 @@ func (state *State) declareAIProviderForm(height float32) {
 			// Both empty means none; the store drops a value without a name.
 			state.aiFormField(hitAISetFormHeader, &cfg.formHeaderName, m.FormHeader, m.FormHeaderPH, "", row, aiFormFocusHeader,
 				aiFormHelp{hitAISetFormHeaderHelp, m.FormHeaderHelp})
-			state.aiFormField(hitAISetFormHeaderValue, &cfg.formHeaderValue, m.FormHeaderValue, m.FormHeaderValuePH, "", row, aiFormFocusHeader, aiFormHelp{})
+			state.aiFormField(hitAISetFormHeaderValue, &cfg.formHeaderValue, m.FormHeaderValue, m.FormHeaderValuePH, "", row, aiFormFocusHeaderValue, aiFormHelp{})
 			if kind == store.KindOpenAI {
 				cfg.formFormat = cfg.apiFormat
 				if cfg.formFormat != store.APIFormatResponses {

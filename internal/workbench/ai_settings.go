@@ -190,6 +190,7 @@ const (
 	aiFormFocusModelsURL
 	aiFormFocusProxy
 	aiFormFocusHeader
+	aiFormFocusHeaderValue
 	aiFormFocusKey
 )
 
