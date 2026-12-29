@@ -450,13 +450,14 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		w.invalidate()
 		return
 	}
-	w.transfers.close()
 	count := w.totalTabCount()
 	if count == 0 {
+		w.transfers.close()
 		allow()
 		return
 	}
 	closeAllAndAllow := func() {
+		w.transfers.close()
 		w.closeAllPaneTabs()
 		if w.owner != nil {
 			w.owner.sftpPinnedTabRevealed = false
@@ -469,6 +470,7 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		closeAllAndAllow()
 		return
 	}
+	w.transfers.closeHover()
 	w.clearTransientUI()
 	w.closeConfirm = true
 	if w.hasWork() {

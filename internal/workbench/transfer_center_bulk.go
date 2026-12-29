@@ -599,7 +599,7 @@ func (state *State) dispatchTransferBatchFor(view *transferCenterView, batch tra
 			target.owner.invalidateDetached()
 		}
 	}
-	if retried && batch.view == nil && view.filter == transferFilterPending {
+	if retried && view.filter == transferFilterPending {
 		view.filter, view.scroll = transferFilterAll, 0
 	}
 	for owner := range refreshed {

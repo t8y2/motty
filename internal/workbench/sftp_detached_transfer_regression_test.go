@@ -214,6 +214,7 @@ func TestDetachedSFTPConflictTargetsOnlyPresentedFile(t *testing.T) {
 		waitSFTPWorkspace(t, s, func() bool { return left.ready() && !left.view.busy })
 		c := &s.transfers
 		c.open, c.filter, c.details.pinned = true, transferFilterPending, 77
+		w.transfers.filter = transferFilterPending
 		queue := func(tab *sftpPaneTab, dir, name string) {
 			file := filepath.Join(f.dir, name)
 			if err := os.WriteFile(file, []byte("replacement"), 0600); err != nil {
@@ -251,6 +252,9 @@ func TestDetachedSFTPConflictTargetsOnlyPresentedFile(t *testing.T) {
 		}
 		if c.details.pinned != 77 || c.filter != transferFilterPending {
 			t.Fatal("automatic conflict disturbed main window")
+		}
+		if w.transfers.filter != transferFilterAll {
+			t.Fatalf("resolving detached conflict kept detached filter %d, want All", w.transfers.filter)
 		}
 		if err := win.Frame(); err != nil {
 			t.Fatal(err)
@@ -472,6 +476,35 @@ func TestDetachedSFTPBatchPrivacyAndLanguage(t *testing.T) {
 		s.setLanguage(i18n.Russian)
 		if strings.Contains(v.hostLabel+v.scopeLabel+v.batch.description, h.address) || v.batch.title == before || v.batch.targets[0].entry != 42 {
 			t.Fatalf("unsafe or stale confirmation: %+v", v.batch)
+		}
+	})
+}
+
+func TestDetachedSFTPCloseConfirmCancelPreservesTransferCenter(t *testing.T) {
+	withDetachedTransfers(t, func(f detachedTransferFixture) {
+		w := f.w
+		w.transfers.open = true
+		w.transfers.compact = false
+		w.transfers.hoverOpen = true
+		allowed := false
+		w.requestDetachedClose(func() { allowed = true })
+		if allowed || !w.closeConfirm {
+			t.Fatalf("expected close confirmation dialog: allowed=%t confirm=%t", allowed, w.closeConfirm)
+		}
+		if w.transfers.hoverOpen {
+			t.Fatal("close confirmation did not dismiss hover preview")
+		}
+		if !w.transfers.open {
+			t.Fatal("requesting close confirmation closed the open transfer center prematurely")
+		}
+		w.click(hitSFTPWindowCloseCancel)
+		if w.closeConfirm || !w.transfers.open {
+			t.Fatalf("canceling close confirmation lost open transfer center: confirm=%t open=%t", w.closeConfirm, w.transfers.open)
+		}
+		w.requestDetachedClose(func() { allowed = true })
+		w.click(hitSFTPWindowCloseConfirm)
+		if !allowed || w.transfers.open {
+			t.Fatalf("confirming close did not close transfer center: allowed=%t open=%t", allowed, w.transfers.open)
 		}
 	})
 }
