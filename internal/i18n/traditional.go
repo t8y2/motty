@@ -2917,6 +2917,8 @@ var traditionalTools = ToolsMessages{
 	StatusFontSizeFmt:               "終端機字號 %d。",
 	PaddingRow:                      "終端機邊距",
 	TerminalBottomRows:              "本機與 Linux SSH 底部保留列數",
+	AltScrollback:                   "保留備用螢幕捲動歷程",
+	AltScrollbackDescription:        "在 tmux 等全螢幕程式中用滾輪回看輸出，離開備用螢幕後清除。程式接管滑鼠時，按住 Shift 捲動。",
 	TerminalKeepMargins:             "全螢幕程式保留終端機邊距",
 	TerminalKeepMarginsDescription:  "保留行號和時間欄的空間及底部留白，避免 Vim 等程式因終端機尺寸變化而清除啟動提示。",
 	PaddingCompact:                  "緊湊",

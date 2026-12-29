@@ -128,10 +128,8 @@ func (t *Terminal) BlockRange(anchor, focus Point) string {
 
 // lineBase is the line number of retained-buffer index 0.
 func (t *Terminal) lineBase() uint64 {
-	if t.onAlt {
-		return t.scrolled + 1
-	}
-	return t.scrolled - uint64(t.histCount) + 1
+	h := t.activeHistory()
+	return h.scrolled - uint64(h.histCount) + 1
 }
 
 func (t *Terminal) clampPoint(point Point, base, count uint64) Point {

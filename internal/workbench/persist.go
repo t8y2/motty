@@ -218,6 +218,7 @@ type savedState struct {
 	AnimationsOff                bool         `json:"animations_off,omitempty"`
 	TerminalPadding              string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalAlternateScrollback  bool         `json:"terminal_alternate_scrollback,omitempty"`
 	TerminalKeepMargins          bool         `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
 	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
@@ -987,6 +988,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		AnimationsOff:                state.animationsOff,
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
+		TerminalAlternateScrollback:  state.terminalAlternateScrollback,
 		TerminalKeepMargins:          state.terminalKeepMargins,
 		TerminalGutter:               state.terminalGutter.String(),
 		TerminalGutterMillis:         state.terminalGutterMillis,
@@ -1832,10 +1834,12 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalOption = terminalOptionModeFromString(saved.TerminalOption)
 	recorded, specified := recordedShortcuts(saved.Shortcuts)
 	state.shortcuts = recorded
+	previousAlt := state.terminalAlternateScrollback
+	state.terminalAlternateScrollback = saved.TerminalAlternateScrollback
 	previousScrollbackUnlimited := state.terminalScrollbackUnlimited
 	state.terminalScrollbackUnlimited = saved.ScrollbackUnlimited
 	scrollbackChanged := state.setTerminalScrollback(normalizeTerminalScrollback(saved.TerminalScrollback))
-	if !scrollbackChanged && previousScrollbackUnlimited != state.terminalScrollbackUnlimited {
+	if !scrollbackChanged && (previousScrollbackUnlimited != state.terminalScrollbackUnlimited || previousAlt != state.terminalAlternateScrollback) {
 		state.applyTerminalScrollback()
 	}
 	state.setWorkspaceMaxPanes(saved.WorkspaceMaxPanes)

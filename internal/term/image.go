@@ -99,26 +99,11 @@ func (t *Terminal) ImageRow(lineID uint64) (int, bool) {
 	if lineID == 0 {
 		return 0, false
 	}
-	if t.onAlt {
-		for row, line := range t.alt.lines {
-			if line.id == lineID {
-				return row, true
-			}
-		}
+	row, ok := t.screenRow(lineID)
+	if !ok {
 		return 0, false
 	}
-	top := t.histCount - t.view
-	for index := 0; index < t.histCount; index++ {
-		if t.histAt(index).id == lineID {
-			return index - top, true
-		}
-	}
-	for row, line := range t.main.lines {
-		if line.id == lineID {
-			return t.histCount + row - top, true
-		}
-	}
-	return 0, false
+	return row + t.ViewOffset(), true
 }
 
 // mainLineRow returns the row of lineID relative to the live main screen
@@ -232,9 +217,10 @@ func (t *Terminal) screenRow(lineID uint64) (int, bool) {
 			return row, true
 		}
 	}
-	for index := 0; index < t.histCount; index++ {
-		if t.histAt(index).id == lineID {
-			return index - t.histCount, true
+	h := t.activeHistory()
+	for index := 0; index < h.histCount; index++ {
+		if h.histAt(index).id == lineID {
+			return index - h.histCount, true
 		}
 	}
 	return 0, false

@@ -1011,6 +1011,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 		state.paintContainerShellSetting(page)
 	})
 	page.group(messages.SettingsSecOutputLog, func() {
+		page.toggleRow(messages.Tools.AltScrollback, messages.Tools.AltScrollbackDescription, state.terminalAlternateScrollback, hitSettingsAlternateScrollback)
 		state.paintAutoLog(page)
 		page.toggleRow(messages.Tools.OutputSaveTimeRow, messages.Tools.OutputSaveTimeDescription, state.outputSaveTime, hitSettingsOutputSaveTime)
 		settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,

@@ -1018,6 +1018,7 @@ func (state *State) applyTerminalScrollback() {
 	for index := range state.sessions {
 		if terminal := state.sessions[index].term; terminal != nil {
 			terminal.screen.SetScrollbackLimit(limit)
+			terminal.screen.SetAlternateScrollback(state.terminalAlternateScrollback)
 			terminal.selection.trim(terminal.screen)
 			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}

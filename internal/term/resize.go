@@ -831,7 +831,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 			// A reflow can leave more rows than the history holds; the rows it
 			// drops leave from the oldest end in order, like dropOldest's do.
 			for _, l := range lines[:drop] {
-				t.noteDropped(l)
+				t.historyRing.noteDropped(t, l)
 			}
 			lines = lines[drop:]
 		}
@@ -841,7 +841,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 	// numbers they showed before the resize.
 	t.scrolled = t.scrolled - uint64(oldCount) + uint64(rows)
 	if len(lines) > 0 && (t.hist == nil || len(t.hist) < len(lines)) {
-		capacity := t.nextHistoryCapacity(len(lines))
+		capacity := t.historyRing.nextHistoryCapacity(len(lines), t.histMax)
 		t.hist = make([]*line, capacity)
 	}
 	clear(t.hist)
@@ -851,7 +851,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 		t.hist[i] = l
 		t.histBytes += lineHistoryBytes(l)
 	}
-	t.trimHistory()
+	t.historyRing.trimHistory(t)
 	t.view = min(t.view, t.histCount)
 }
 

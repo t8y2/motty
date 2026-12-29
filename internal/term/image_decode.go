@@ -204,9 +204,11 @@ func (t *Terminal) hasLine(id uint64) bool {
 			}
 		}
 	}
-	for index := 0; index < t.histCount; index++ {
-		if t.histAt(index).id == id {
-			return true
+	for _, h := range []*historyRing{&t.historyRing, &t.altHistory} {
+		for index := 0; index < h.histCount; index++ {
+			if h.histAt(index).id == id {
+				return true
+			}
 		}
 	}
 	return false

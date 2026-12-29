@@ -2917,6 +2917,8 @@ var chineseTools = ToolsMessages{
 	StatusFontSizeFmt:               "终端字号 %d。",
 	PaddingRow:                      "终端边距",
 	TerminalBottomRows:              "本机与 Linux SSH 底部保留行数",
+	AltScrollback:                   "保留备用屏幕滚动历史",
+	AltScrollbackDescription:        "在 tmux 等全屏程序中用滚轮回看输出，退出备用屏幕后清除。程序接管鼠标时，按住 Shift 滚动。",
 	TerminalKeepMargins:             "全屏程序保留终端边距",
 	TerminalKeepMarginsDescription:  "保留行号和时间栏的空间及底部留白，避免 Vim 等程序因终端尺寸变化而清除启动提示。",
 	PaddingCompact:                  "紧凑",

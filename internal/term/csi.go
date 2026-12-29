@@ -565,6 +565,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.altHistory = historyRing{scrolled: t.scrolled}
 	t.altMainX, t.altMainY = t.cx, t.cy
 	t.mainScreenCleared = false
 	t.scrollbackErased = false
@@ -615,6 +616,11 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 			t.alt.lines[i] = t.recycle(l)
 		}
 	}
+	if t.altHistory.hist != nil {
+		t.altHistory.discardHistory(t)
+	}
+	t.altHistory = historyRing{}
+	t.viewClip = 0
 	t.onAlt, t.scr, t.modes.AltScreen = false, &t.main, false
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false

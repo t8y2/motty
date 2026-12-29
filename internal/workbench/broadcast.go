@@ -719,6 +719,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsWordWrap:
 		state.toggleTerminalWordWrap()
+	case id == hitSettingsAlternateScrollback:
+		state.terminalAlternateScrollback = !state.terminalAlternateScrollback
+		state.applyTerminalScrollback()
+		state.save()
 	case id == hitSettingsKeepMargins:
 		state.terminalKeepMargins = !state.terminalKeepMargins
 		state.applyTerminalPadding()

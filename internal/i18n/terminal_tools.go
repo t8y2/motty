@@ -308,6 +308,8 @@ type ToolsMessages struct {
 	StatusFontSizeFmt               string
 	PaddingRow                      string
 	TerminalBottomRows              string
+	AltScrollback                   string
+	AltScrollbackDescription        string
 	TerminalKeepMargins             string
 	TerminalKeepMarginsDescription  string
 	PaddingCompact                  string
