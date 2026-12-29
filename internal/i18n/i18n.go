@@ -955,8 +955,17 @@ type Messages struct {
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
 	HostAppearanceDetails                string
+	HostAppearanceWakeDetails            string
 	FieldHostNotes                       string
 	FieldHostNotesPlaceholder            string
+	WakeHost                             string
+	FieldWakeMAC                         string
+	FieldWakeTarget                      string
+	FieldWakeTargetPlaceholder           string
+	ErrHostWake                          string
+	WakeHostSent                         string
+	WakeHostFailed                       string
+	WakeHostFailedDetail                 string
 	HostTagsEmpty                        string
 	HostGroupsEmpty                      string
 	HostGroupCreatePrefix                string

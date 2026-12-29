@@ -4468,7 +4468,11 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				if ssh {
 					state.declareSSHOTPRows()
 				}
-				b.detailsHeader, b.detailsIcon = state.declareHostSectionHeader(hitDialogDetails, state.messages.HostAppearanceDetails, editor.detailsOpen)
+				detailsTitle := state.messages.HostAppearanceDetails
+				if editor.showsWake() {
+					detailsTitle = state.messages.HostAppearanceWakeDetails
+				}
+				b.detailsHeader, b.detailsIcon = state.declareHostSectionHeader(hitDialogDetails, detailsTitle, editor.detailsOpen)
 				ui.Slot().Height(advancedHeaderGap)
 				state.declareHostSectionRows(editor.detailsOpen, form.sections.details, func() {
 					ui.Row().Height(rowHeight).Gap(12).Children(func() {
@@ -4479,6 +4483,9 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 					})
 					b.notes = ui.Slot().Height(hostNotesAreaHeight)
 					state.declareHostTextAreaField(b.notes, &form.fieldNotes, hitDialogNotes, &editor.notes, state.messages.FieldHostNotes, state.messages.FieldHostNotesPlaceholder, hostNotesAreaHeight)
+					if editor.showsWake() {
+						state.declareHostWakeRow()
+					}
 				})
 				connectionOptions := func() {
 					state.declareLoginSteps()

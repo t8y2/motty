@@ -4413,7 +4413,7 @@ func isHostTagsTarget(id gfx.ID) bool {
 func isDialogField(id gfx.ID) bool {
 	switch id {
 	case hitDialogLabel, hitDialogAddress, hitDialogUser, hitDialogPassword, hitDialogPassphrase, hitDialogGroup, hitDialogPort, hitDialogETPort, hitDialogTags,
-		hitDialogIdleInterval, hitDialogIdleCustomInput, hitDialogResolution, hitDialogNotes:
+		hitDialogIdleInterval, hitDialogIdleCustomInput, hitDialogResolution, hitDialogNotes, hitDialogWakeMAC, hitDialogWakeTarget:
 		return true
 	}
 	return false
@@ -4444,6 +4444,10 @@ func fieldForDialogHit(id gfx.ID) hostField {
 		return fieldResolution
 	case hitDialogNotes:
 		return fieldNotes
+	case hitDialogWakeMAC:
+		return fieldWakeMAC
+	case hitDialogWakeTarget:
+		return fieldWakeTarget
 	case hitDialogETPort:
 		return fieldETPort
 	default:

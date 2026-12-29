@@ -18,6 +18,7 @@ var (
 	hitHostMenuConnect      = tree.ID(hostMenuHits, "host-menu-connect")
 	hitHostMenuSFTP         = tree.ID(hostMenuHits, "host-menu-sftp")
 	hitHostMenuMirror       = tree.ID(hostMenuHits, "host-menu-mirror")
+	hitHostMenuWake         = tree.ID(hostMenuHits, "host-menu-wake")
 	hitHostMenuAddress      = tree.ID(hostMenuHits, "host-menu-copy-address")
 	hitHostMenuName         = tree.ID(hostMenuHits, "host-menu-copy-name")
 	hitHostMenuCopySSH      = tree.ID(hostMenuHits, "host-menu-copy-ssh")
@@ -132,6 +133,9 @@ func (state *State) declareHostMenu() {
 	if host.Protocol == protocolADB {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuMirror, Label: messages.Tools.ADBMirror, Icon: icon(iconDesktop), Disabled: several})
 	}
+	if waking := state.hostMenuWakeHosts(host); len(waking) > 0 {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuWake, Label: messages.WakeHost, Icon: icon(iconSun)})
+	}
 	rows.separate()
 	address, addressLabel := connectionAddressAndPort(host), messages.CopyAddressAndPort
 	if host.Protocol == protocolADB {
@@ -194,6 +198,8 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		state.openHostSFTPWindow(host)
 	case hitHostMenuMirror:
 		state.launchADBMirror(host)
+	case hitHostMenuWake:
+		state.wakeHosts(state.hostMenuWakeHosts(host))
 	case hitHostMenuAddress:
 		state.copyConnectionText(connectionAddressAndPort(host))
 	case hitHostMenuName:

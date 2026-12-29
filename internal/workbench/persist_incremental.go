@@ -375,6 +375,7 @@ const kindHost = "host"
 func sameSavedHost(left, right savedHost) bool {
 	return left.Color == right.Color && left.ID == right.ID && left.Label == right.Label &&
 		left.Group == right.Group && slices.Equal(left.Tags, right.Tags) && left.Notes == right.Notes && left.Icon == right.Icon &&
+		left.WakeMAC == right.WakeMAC && left.WakeTarget == right.WakeTarget &&
 		left.Address == right.Address && left.User == right.User && left.Port == right.Port &&
 		left.System == right.System && left.ProbesAnswered == right.ProbesAnswered && left.ProbesRefused == right.ProbesRefused &&
 		left.Protocol == right.Protocol && left.FTPMode == right.FTPMode && left.Encoding == right.Encoding && left.AutoMirror == right.AutoMirror &&
