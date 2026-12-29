@@ -38,7 +38,16 @@ func (state *State) downloadSummary(r *downloadReport) string {
 // Keep reports reachable while an unrelated transfer is running or paused.
 // History filters continue to describe exactly the rows below.
 func (state *State) declareDownloadResult(width float32) {
-	h, m, pal := &state.transfers.downloads, state.messages.Transfers, state.pal
+	state.declareDownloadResultFor(&state.transfers.transferCenterView, width)
+}
+
+func (state *State) declareDownloadResultFor(view *transferCenterView, width float32) {
+	m, pal := state.messages.Transfers, state.pal
+	dv := state.downloadViewFor(view)
+	reports, selected, reviewing := dv.reports, &dv.selected, dv.reviewing
+	if *selected == nil {
+		return
+	}
 	ui.Row().Height(58).Shrink(0).FillWidth().PadX(10).Gap(8).Items(ui.Center).
 		Radius(radius.surface).Border(1, pal.line).Background(withAlpha(pal.surfaceHot, 0.28)).Children(func() {
 		ui.Column().Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -48,23 +57,23 @@ func (state *State) declareDownloadResult(width float32) {
 				if host != "" {
 					label += " · " + host
 				}
-				if len(h.reports) > 1 && r.failed > 0 {
+				if len(reports) > 1 && r.failed > 0 {
 					label += fmt.Sprintf(" · %s %d", m.Failed, r.failed)
 				}
 				return label
 			}
-			if len(h.reports) > 1 && !h.reviewing {
-				ui.Select(&h.selected, h.reports, title).Small().Height(25).FillWidth().Label(m.DownloadResults)
+			if len(reports) > 1 && !reviewing {
+				ui.Select(selected, reports, title).Small().Height(25).FillWidth().Label(m.DownloadResults)
 			} else {
-				ui.Text(title(h.selected)).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().FillWidth()
+				ui.Text(title(*selected)).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().FillWidth()
 			}
-			summary := state.downloadSummary(h.selected)
+			summary := state.downloadSummary(*selected)
 			ui.Text(summary).FontSize(metrics.FontSizeM).Weight(gfx.WeightBold).Color(pal.text).Ellipsis().FillWidth().
 				HitWith(hitDownloadSummary, summary, gfx.HitOptions{Role: gfx.RoleStatus, Hint: summary, SkipFocus: true})
 		})
-		if h.reviewing {
+		if reviewing {
 			state.declareTransferAction(hitDownloadBack, iconChevronLeft, state.messages.SFTPWindow.Back, false, false, false)
-		} else if h.selected.failed+h.selected.rejected > 0 {
+		} else if (*selected).failed+(*selected).rejected > 0 {
 			if width < 420 {
 				state.declareIconButton(hitDownloadFailures, iconChevronRight, m.ViewFailures, false, iconButtonDanger).Size(28, 28)
 			} else {
@@ -75,30 +84,42 @@ func (state *State) declareDownloadResult(width float32) {
 }
 
 func (state *State) declareDownloadFailures() {
-	h, m := &state.transfers.downloads, state.messages.Transfers
-	r := h.selected
-	if len(h.rows) != len(r.failures) || r.changed {
-		h.refreshRows()
+	state.declareDownloadFailuresFor(&state.transfers.transferCenterView)
+}
+
+func (state *State) declareDownloadFailuresFor(view *transferCenterView) {
+	m := state.messages.Transfers
+	dv := state.downloadViewFor(view)
+	r := dv.selected
+	if r != nil && (dv.rowsRevision != r.failuresRevision || len(dv.rows) != len(r.failures)) {
+		dv.refreshRows()
 	}
-	if missing := r.failed + r.rejected - len(h.rows); missing > 0 {
+	if r == nil {
+		return
+	}
+	if missing := r.failed + r.rejected - len(dv.rows); missing > 0 {
 		ui.Text(fmt.Sprintf(m.MissingFailuresFmt, missing)).Color(state.pal.warning).FontSize(metrics.FontSizeS).FillWidth()
 	}
-	if len(h.rows) == 0 {
+	if len(dv.rows) == 0 {
 		if r.failed+r.rejected == 0 && r.unfinished() == 0 {
 			ui.Text(m.NoFailures).FontSize(metrics.FontSizeS).Color(state.pal.muted)
 		}
 		return
 	}
-	ui.List(&h.list, len(h.rows), state.declareDownloadFailure).Grow(1).MinHeight(0).FillWidth().
+	ui.List(&dv.list, len(dv.rows), func(row ui.ListRow) {
+		state.declareDownloadFailureFor(r, dv.rows, row)
+	}).Grow(1).MinHeight(0).FillWidth().
 		Label(m.ViewFailures).AlwaysScrollbars().ScrollbarSize(10).
 		HitWith(hitDownloadList, m.ViewFailures, gfx.HitOptions{Role: gfx.RoleGroup})
 }
 
-func (state *State) declareDownloadFailure(row ui.ListRow) {
+func (state *State) declareDownloadFailureFor(r *downloadReport, rows []int, row ui.ListRow) {
 	center, pal := &state.transfers, state.pal
-	h := &center.downloads
-	index := h.rows[row.Index]
-	f := h.selected.failures[index]
+	index := rows[row.Index]
+	f, ok := r.failures[index]
+	if !ok {
+		return
+	}
 	detail := f.source + " → " + f.destination + "\n" + f.reason
 	m := state.messages.Transfers
 	name, target := path.Base(f.source), f.destination
@@ -118,7 +139,7 @@ func (state *State) declareDownloadFailure(row ui.ListRow) {
 			})
 		for i := range center.entries {
 			e := &center.entries[i]
-			if e.download.report == h.selected && e.download.index == index && transferRetryEligible(e, false) {
+			if e.download.report == r && e.download.index == index && transferRetryEligible(e, false) {
 				state.declareTransferAction(hitTransfersRetry.At(e.id), iconRefresh, state.messages.Transfers.Retry, false, false, false)
 				break
 			}

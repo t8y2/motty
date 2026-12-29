@@ -56,15 +56,17 @@ type sftpWindow struct {
 	foreign sftpForeignDrag
 	// Only the wake target crosses threads. The UI owns detached and the
 	// rest of the host state; workers must not query the native window.
-	detached         bool
-	detachedInactive bool // UI thread only; set by the detached window's activation callbacks
-	detachedWindow   atomic.Pointer[app.ContentWindow]
-	detachedPage     *ui.Page
-	detachedRoot     string
-	detachedSubLeft  string
-	detachedSubRight string
-	detachedSubText  string
-	chipDrag         detachedChipDrag
+	detached          bool
+	detachedInactive  bool // UI thread only; set by the detached window's activation callbacks
+	detachedWindow    atomic.Pointer[app.ContentWindow]
+	detachedPage      *ui.Page
+	detachedRoot      string
+	detachedSubLeft   string
+	detachedSubRight  string
+	detachedSubText   string
+	chipDrag          detachedChipDrag
+	transfers         transferCenterView
+	presentedConflict transferTarget
 }
 
 // sftpForeignDrag is a file drag from another window that would land in this

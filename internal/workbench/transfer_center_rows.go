@@ -8,31 +8,37 @@ import (
 )
 
 func (state *State) declareTransferRow(row ui.ListRow) {
-	center := &state.transfers
-	item, file := center.rowAt(row.Index)
-	width := max(center.listWidth-10, 0) // leave the scrollbar clear of row actions
+	state.declareTransferRowFor(&state.transfers.transferCenterView, row)
+}
+
+func (state *State) declareTransferRowFor(view *transferCenterView, row ui.ListRow) {
+	item, file := view.rowAt(row.Index)
+	width := max(view.listWidth-10, 0) // leave the scrollbar clear of row actions
 	row.Element.Width(width).Height(transferRowHeight).PadX(8).Gap(9).Items(ui.Center)
 	if file >= 0 {
-		state.declareTransferFile(row, &center.entries[item.entry], file)
+		state.declareTransferFile(row, &state.transfers.entries[item.entry], file)
 		return
 	}
 	if item.entry < 0 {
-		state.declareTransferGroup(row, item.group)
+		state.declareTransferGroupFor(view, row, item.group)
 		return
 	}
-	state.declareTransferTaskRow(row.Element, row.ID, item.entry, width, &center.details, false)
+	state.declareTransferTaskRowFor(view, row.Element, row.ID, item.entry, width, &view.details, false)
 }
 
 func (state *State) declareTransferCompactRow(row ui.ListRow) {
-	center := &state.transfers
-	entry := &center.entries[center.compactRows[row.Index]]
+	state.declareTransferCompactRowFor(&state.transfers.transferCenterView, row)
+}
+
+func (state *State) declareTransferCompactRowFor(view *transferCenterView, row ui.ListRow) {
+	entry := &state.transfers.entries[view.compactRows[row.Index]]
 	pal := state.pal
 	canvas := ui.Canvas()
 	removeID := hitTransfersRemove.At(entry.id)
 	hovered := canvas.Hovered()
 	// A row leaves the scrollbar's track clear, when the card has one.
 	gutter := float32(6)
-	if center.compactScrolls() {
+	if view.compactScrolls() {
 		gutter += compactTransferScrollbar + 4
 	}
 	row.Element.Height(compactTransferRowHeight).FillWidth().PadSides(0, gutter, 0, 6).Gap(6).Items(ui.Center).
@@ -95,7 +101,7 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 	})
 }
 
-func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, width float32, details *transferDetails, queue bool) {
+func (state *State) declareTransferTaskRowFor(view *transferCenterView, row ui.Box, rowID gfx.ID, index int, width float32, details *transferDetails, queue bool) {
 	pal, entry := state.pal, &state.transfers.entries[index]
 	trigger, status := hitTransfersDetails, hitTransfersStatus
 	id, statusID := trigger.At(entry.id), status.At(entry.id)
@@ -106,7 +112,7 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 	}
 	row.Children(func() {
 		if !queue && entry.snapshot.Files.Len() > 0 {
-			expanded := state.transfers.expandedFolder == entry.id
+			expanded := view.expandedFolder == entry.id
 			icon := uint8(iconChevronRight)
 			if expanded {
 				icon = iconChevronDown
@@ -164,9 +170,9 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 	})
 }
 
-func (state *State) declareTransferGroup(row ui.ListRow, group int) {
+func (state *State) declareTransferGroupFor(view *transferCenterView, row ui.ListRow, group int) {
 	pal := state.pal
-	section := &state.transfers.groups[group]
+	section := &view.groups[group]
 	glyph, tint := state.transferGroupLook(group)
 	chevron := lucideIcons[iconChevronDown]
 	if section.collapsed {

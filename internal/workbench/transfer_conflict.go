@@ -194,13 +194,8 @@ func (state *State) transferConflictView() *sftpView {
 		if w.openDialogTab() != nil {
 			return nil
 		}
-		for _, tab := range w.allTabs() {
-			if tab.view == nil || !state.transferConflictAllowed(tab.view) {
-				continue
-			}
-			if state.pruneTransferConflict(tab.view) {
-				return tab.view
-			}
+		if conflict := w.windowTransferConflict(); conflict != nil {
+			return conflict
 		}
 	}
 	if state.activeSection == sectionTerminal && state.filesPanelShown() {
@@ -220,15 +215,47 @@ func (state *State) transferConflictView() *sftpView {
 	return nil
 }
 
+// One page has one automatic prompt. Keep its owner and attempt stable
+// until the user answers, even if an earlier tab reports a new conflict.
+func (w *sftpWindow) presentedTransferConflict() *sftpView {
+	target := w.presentedConflict
+	v := target.owner
+	if v == nil || v.detached != w || !w.owner.transferConflictAllowed(v) || !w.owner.pruneTransferConflict(v) ||
+		v.conflictPrompt.targets[0] != target {
+		return nil
+	}
+	return v
+}
+
+func (w *sftpWindow) windowTransferConflict() *sftpView {
+	if w.openDialogTab() != nil {
+		return nil
+	}
+	if v := w.presentedTransferConflict(); v != nil {
+		return v
+	}
+	for side := range w.panes {
+		for _, tab := range w.panes[side].tabs {
+			if tab == nil || tab.closed || tab.view == nil || len(tab.view.conflictPrompt.targets) == 0 {
+				continue
+			}
+			if w.owner.transferConflictAllowed(tab.view) && w.owner.pruneTransferConflict(tab.view) {
+				return tab.view
+			}
+		}
+	}
+	return nil
+}
+
 func (state *State) transferConflictAllowed(view *sftpView) bool {
-	if !state.transferCenterAvailable() || view.dialog != sftpDialogNone {
+	if view == nil || view.dialog != sftpDialogNone {
+		return false
+	}
+	center := state.transferViewForOrigin(view)
+	if !state.transferCenterAvailableFor(center) || center.open && len(center.batch.targets) > 0 {
 		return false
 	}
 	w := view.detached
-	// A new automatic prompt must wait for an existing choice on this page.
-	if (w == nil || w == state.activeSFTPWindow()) && state.transfers.open && len(state.transfers.batch.targets) > 0 {
-		return false
-	}
 	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && w.openBookmarkTab() == nil && !w.fileProperties.open
 }
 
@@ -356,6 +383,11 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 	if !state.transferConflictAllowed(view) || !state.pruneTransferConflict(view) {
 		return false
 	}
+	target := view.conflictPrompt.targets[0]
+	if w := view.detached; w != nil && w.presentedConflict.owner != nil && w.presentedConflict != target {
+		// Never apply a late click to the next prompt.
+		return true
+	}
 	switch id {
 	case hitTransferConflictCancel:
 		view.conflictPrompt = transferBatch{}
@@ -363,7 +395,7 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
 		if len(view.conflictPrompt.pending) > 0 && view.worker != nil {
 			state.refreshSFTPTransfers(view)
-			if !state.pruneTransferConflict(view) {
+			if !state.pruneTransferConflict(view) || view.conflictPrompt.targets[0] != target {
 				view.invalidateDetached()
 				return true
 			}
@@ -391,7 +423,7 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		if id == hitTransferConflictReplaceAll || id == hitTransferConflictSkipAll {
 			state.recordPendingTransferConflict(view, batch.pending, batch.policy)
 		}
-		state.dispatchTransferBatch(batch)
+		state.dispatchTransferBatchFor(state.transferViewForOrigin(view), batch)
 		state.applyPendingTransferConflicts(view, 0)
 		// Conflicts that arrived after this prompt need their own choice.
 		state.showTransferConflict(view)

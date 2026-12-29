@@ -465,6 +465,9 @@ func (state *State) sftpHistoryPointer(event gfx.PointerEvent) (gfx.EventResult,
 }
 
 func (state *State) sftpHeaderMenuAvailable(view *sftpView) bool {
+	if view != nil && view.detached != nil && view.detached.detached {
+		return !view.detached.transfers.open && view.dialog == sftpDialogNone
+	}
 	return !state.modalBlocksPanel() && (state.moduleWindows.detachedInput || !state.transfers.open) && view != nil && view.dialog == sftpDialogNone
 }
 

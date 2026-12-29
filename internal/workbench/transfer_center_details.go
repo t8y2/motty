@@ -92,23 +92,31 @@ func (row transferDetailRow) anchor(canvas *gfx.Canvas, entries []transferEntry,
 // after its layout. The card opens on the next paint, and AlignOffset follows
 // the trigger width the row actually got.
 func (state *State) recordTransferDetailAnchors(canvas *gfx.Canvas) {
-	center, details := &state.transfers, &state.transfers.details
-	if !center.open || !state.transferCenterAvailable() || len(center.batch.targets) > 0 {
+	state.recordTransferDetailAnchorsFor(canvas, &state.transfers.transferCenterView)
+}
+
+func (state *State) recordTransferDetailAnchorsFor(canvas *gfx.Canvas, view *transferCenterView) {
+	details := &view.details
+	if !view.open || !state.transferCenterAvailableFor(view) || len(view.batch.targets) > 0 {
 		details.dismiss()
 		details.hoverWidth, details.currentWidth = 0, 0
 		return
 	}
-	entries := center.entries
-	hit := details.hover.anchor(canvas, entries, center.list, hitTransfersDetails)
+	entries := state.transfers.entries
+	hit := details.hover.anchor(canvas, entries, view.list, hitTransfersDetails)
 	details.hoverWidth = hit.Width
-	details.currentWidth = details.current.anchor(canvas, entries, center.list, hitTransfersDetails).Width
+	details.currentWidth = details.current.anchor(canvas, entries, view.list, hitTransfersDetails).Width
 }
 
 // declareTransferCenterPreview declares the pointer preview of a transfer row
 // outside the list's clip, as a page Popover anchored on the row's trigger.
 func (state *State) declareTransferCenterPreview() {
-	center, details := &state.transfers, &state.transfers.details
-	if !center.open || !state.transferCenterAvailable() || len(center.batch.targets) > 0 {
+	state.declareTransferCenterPreviewFor(&state.transfers.transferCenterView)
+}
+
+func (state *State) declareTransferCenterPreviewFor(view *transferCenterView) {
+	details := &view.details
+	if !view.open || !state.transferCenterAvailableFor(view) || len(view.batch.targets) > 0 {
 		details.dismiss()
 		return
 	}
@@ -153,7 +161,7 @@ func (state *State) declareTransferCenterPreview() {
 			canvas.RequestFrameIn(wait)
 		}
 	}
-	entries := center.entries
+	entries := state.transfers.entries
 	if ref.id == 0 || ref.entry < 0 || ref.entry >= len(entries) ||
 		entries[ref.entry].id != ref.id || !anchor.Valid() || width <= 0 {
 		details.pinned, details.showing, details.leftAt = 0, 0, 0
@@ -161,8 +169,11 @@ func (state *State) declareTransferCenterPreview() {
 		return
 	}
 	details.showing = ref.id
-	viewport := state.windowRect()
-	state.prepareTransferDetailBody(canvas, &entries[ref.entry], viewport)
+	viewport := ui.PageBounds()
+	if viewport.Width <= 0 || viewport.Height <= 0 {
+		viewport = state.windowRect()
+	}
+	state.prepareTransferDetailBodyFor(view, canvas, &entries[ref.entry], viewport)
 	details.open = true
 	dismiss := gfx.ID{}
 	if details.pinned != 0 {
@@ -170,10 +181,10 @@ func (state *State) declareTransferCenterPreview() {
 	}
 
 	if details.body == nil {
-		details.body = state.declareTransferCenterBody
+		details.body = func() { state.declareTransferCenterBodyFor(view) }
 	}
 	if details.draw == nil {
-		details.draw = state.drawTransferDetailBody
+		details.draw = func(d *ui.DrawContext) { state.drawTransferDetailBodyFor(view, d) }
 	}
 	spec := ui.PopoverSpec{
 		Side: components.PopoverBottom, Align: ui.Start, Offset: 3,
@@ -193,8 +204,8 @@ func (state *State) declareTransferCenterPreview() {
 // declareTransferCenterBody declares the card's one body slot, which paints the
 // title and the fields itself: the old card put them at the surface's inner
 // edge, while the page's border and header would inset them a pixel more.
-func (state *State) declareTransferCenterBody() {
-	details := &state.transfers.details
+func (state *State) declareTransferCenterBodyFor(view *transferCenterView) {
+	details := &view.details
 	ui.Slot().FillWidth().Height(details.slotHeight).Draw(details.draw)
 }
 
@@ -205,8 +216,8 @@ type transferDetailField struct {
 
 // prepareTransferDetailBody fills the fields, their wrapped lines and the
 // geometry the body paints at, exactly as the old card measured them.
-func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transferEntry, bounds gfx.Rect) {
-	details := &state.transfers.details
+func (state *State) prepareTransferDetailBodyFor(view *transferCenterView, canvas *gfx.Canvas, entry *transferEntry, bounds gfx.Rect) {
+	details := &view.details
 	m, shell := state.messages.Transfers, state.messages.SFTPWindow
 	theme := state.Theme()
 	snapshot := entry.snapshot
@@ -222,6 +233,9 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 		if source := transferDetailHost(entry.sourceServer, entry.sourceAddress); source != "" {
 			host = source + " → " + host
 		}
+	}
+	if state.hostPrivacy.nameHidden() || state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden() {
+		host = state.transferRowHost(entry)
 	}
 	if entry.container {
 		host = shell.ContainerTransferBadge + " · " + host
@@ -303,8 +317,8 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 }
 
 // drawTransferDetailBody paints the fields into the card body the page placed.
-func (state *State) drawTransferDetailBody(d *ui.DrawContext) {
-	details := &state.transfers.details
+func (state *State) drawTransferDetailBodyFor(view *transferCenterView, d *ui.DrawContext) {
+	details := &view.details
 	canvas, theme := d.Canvas, state.Theme()
 	// The page's Popover lays its border inside the surface and reserves the
 	// space, while the old card painted the same border within the surface and

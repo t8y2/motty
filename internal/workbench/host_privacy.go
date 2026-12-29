@@ -80,6 +80,7 @@ func (state *State) declareHostPrivacyMenu(anchor ui.Box) {
 			if item.Checked(*flag).Clicked() {
 				ui.After(func() {
 					*flag = !*flag
+					state.rebuildTransferCenter()
 					state.save()
 				})
 			}

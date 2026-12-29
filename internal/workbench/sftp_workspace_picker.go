@@ -1190,7 +1190,7 @@ func (w *sftpWindow) clickPaneWorkspaceControl(id gfx.ID) bool {
 // subtabDropTarget checks if (x, y) is over any ready sub-tab header other than
 // the dragged source tab, enabling drag-and-drop directly onto background tabs.
 func (w *sftpWindow) subtabDropTarget(x, y float32, fromTabID uint64) (*sftpPaneTab, int, string, bool) {
-	if w == nil || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() {
+	if w == nil || w.transferBlocksDrop(x, y) || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() {
 		return nil, -1, "", false
 	}
 	for side := range 2 {

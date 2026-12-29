@@ -2300,9 +2300,11 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 	queued := 0
 	var firstError string
 	refresh := make(map[*sftpView]bool)
-	report := owner.transfers.downloads.start(requests)
+	origin := transferOriginFor(view)
+	report := owner.transfers.downloads.start(requests, origin)
+	// Only a cross-window single download needs an explicit origin binding.
 	var items map[transferKey]downloadItem
-	if report != nil {
+	if report != nil || len(requests) == 1 && origin != transferOriginFor(requests[0].view) {
 		items = make(map[transferKey]downloadItem, len(requests))
 	}
 	for index, request := range requests {
@@ -2332,7 +2334,7 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			}
 			continue
 		}
-		if report != nil {
+		if items != nil {
 			items[transferKey{request.view, id}] = downloadItem{report: report, index: index}
 		}
 		queued++
@@ -2345,20 +2347,20 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, filepath.Dir(requests[0].localPath)))}
 		}
 		view.errorText = ""
-		owner.transfers.host = nil
-		owner.openTransferCenterForQueued()
+		owner.notifyTransferQueued(view)
 		for source := range refresh {
 			// Bind the selection on the first scan. Fast downloads may already
 			// be finished and disappear during this very refresh.
 			source.transfers = source.worker.Transfers(source.transfers)
-			owner.syncQueuedTransfers(source, items)
+			owner.syncQueuedTransfers(source, items, origin)
 		}
 	}
 	if owner != state {
 		owner.invalidateWindow()
 	}
 	if queued == 0 && report != nil {
-		owner.transfers.trimDownloadReports()
+		owner.describeTransferSummary()
+		owner.invalidateWindow()
 	}
 	if firstError != "" {
 		view.errorText = firstError
@@ -2534,8 +2536,7 @@ func (state *State) queueUploadPath(view *sftpView, localPath string, recursive 
 	}
 	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, base)}
 	view.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(view)
 	state.refreshSFTPTransfers(view)
 	return id
 }
@@ -2726,8 +2727,7 @@ func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource,
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(dest)
 	state.refreshSFTPTransfers(dest)
 	return len(entries) - rejected, rejected
 }

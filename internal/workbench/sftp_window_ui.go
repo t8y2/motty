@@ -183,10 +183,17 @@ func (w *sftpWindow) declarePanes(body gfx.Rect, parts bool) {
 
 func (w *sftpWindow) declareConfirmations() {
 	m := w.owner.messages
-	for _, tab := range w.allTabs() {
-		if tab.view != nil {
-			w.owner.declareTransferConflict(tab.view)
+	// The event pass still belongs to the last published prompt. Do not
+	// retarget its button IDs while the pointer is down or being released.
+	if _, clicked := ui.Canvas().ClickTarget(); !clicked && ui.Canvas().Pressed().IsZero() {
+		if view := w.windowTransferConflict(); view != nil {
+			w.presentedConflict = view.conflictPrompt.targets[0]
+		} else {
+			w.presentedConflict = transferTarget{}
 		}
+	}
+	if view := w.presentedTransferConflict(); view != nil {
+		w.owner.declareTransferConflict(view)
 	}
 	if w.closeConfirm {
 		dialog := ui.Dialog(ui.DialogSpec{

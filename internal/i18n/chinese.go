@@ -338,6 +338,7 @@ var ChineseMessages = Messages{
 		Retry: "重试", Replace: "覆盖", Resume: "续传", Skip: "跳过", Conflict: "目标已存在，选择处理方式：",
 		ShowInFolder: "打开所在位置", ShowInFolderFailed: "无法启动文件管理器，请稍后重试。", ShowInFolderMissing: "下载文件已移动或删除，无法打开所在位置。",
 		Hosts: "主机", AllHosts: "全部主机", ScopeFmt: "%s / %s，显示 %d 项", CancelVisible: "取消筛选项", ClearVisible: "清空筛选记录",
+		WindowScope: "窗口范围", CurrentWindow: "当前窗口", AllWindows: "全部窗口",
 		RetryFailedFmt: "重试失败项 (%d)", ConflictCountFmt: "冲突 (%d)", ConfirmBatchFmt: "%s %d 个冲突任务？",
 		ReplaceAll: "全部覆盖", SkipAll: "全部跳过",
 		BatchScopeFmt:   "范围：%s。仅处理本次选中的任务。",

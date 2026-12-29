@@ -23,6 +23,7 @@ type TransferCenterMessages struct {
 	Retry, Replace, Resume, Skip, Conflict                                                   string
 	ShowInFolder, ShowInFolderFailed, ShowInFolderMissing                                    string
 	Hosts, AllHosts, ScopeFmt, CancelVisible, ClearVisible, RetryFailedFmt, ConflictCountFmt string
+	WindowScope, CurrentWindow, AllWindows                                                   string
 	ConfirmBatchFmt, BatchScopeFmt                                                           string
 	ReplaceAll, SkipAll                                                                      string
 	RunningCountFmt, WaitingCountFmt, RemainingFmt, DurationFmt                              string

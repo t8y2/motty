@@ -8,35 +8,35 @@ import (
 
 // Keep only parent tasks in rows. A folder can contain many more files than
 // the transfer history and only the visible children need to be read.
-func (center *transferCenter) locateFolder() {
-	center.firstFileRow, center.fileRows = 0, 0
-	if center.expandedFolder == 0 {
+func (view *transferCenterView) locateFolder(entries []transferEntry) {
+	view.firstFileRow, view.fileRows = 0, 0
+	if view.expandedFolder == 0 {
 		return
 	}
-	for index, row := range center.rows {
-		if row.entry >= 0 && center.entries[row.entry].id == center.expandedFolder {
-			center.firstFileRow = index + 1
-			center.countFolderFiles()
+	for index, row := range view.rows {
+		if row.entry >= 0 && entries[row.entry].id == view.expandedFolder {
+			view.firstFileRow = index + 1
+			view.countFolderFiles(entries)
 			return
 		}
 	}
 }
 
-func (center *transferCenter) countFolderFiles() {
-	if center.firstFileRow > 0 {
-		parent := center.rows[center.firstFileRow-1]
-		center.fileRows = center.entries[parent.entry].snapshot.Files.Len()
+func (view *transferCenterView) countFolderFiles(entries []transferEntry) {
+	if view.firstFileRow > 0 {
+		parent := view.rows[view.firstFileRow-1]
+		view.fileRows = entries[parent.entry].snapshot.Files.Len()
 	}
 }
 
-func (center *transferCenter) rowAt(index int) (transferRow, int) {
-	if center.fileRows > 0 && index >= center.firstFileRow {
-		if file := index - center.firstFileRow; file < center.fileRows {
-			return center.rows[center.firstFileRow-1], file
+func (view *transferCenterView) rowAt(index int) (transferRow, int) {
+	if view.fileRows > 0 && index >= view.firstFileRow {
+		if file := index - view.firstFileRow; file < view.fileRows {
+			return view.rows[view.firstFileRow-1], file
 		}
-		index -= center.fileRows
+		index -= view.fileRows
 	}
-	return center.rows[index], -1
+	return view.rows[index], -1
 }
 
 func (state *State) transferStateLabel(phase sftpclient.TransferState) string {
@@ -96,16 +96,20 @@ func (state *State) transferFileLabel(parent *transferEntry, file sftpclient.Tra
 }
 
 func (state *State) transferRowName(index int) string {
-	center := &state.transfers
-	row, index := center.rowAt(index)
-	if index < 0 {
+	return state.transferRowNameFor(&state.transfers.transferCenterView, index)
+}
+
+func (state *State) transferRowNameFor(view *transferCenterView, index int) string {
+	entries := state.transfers.entries
+	row, fileIndex := view.rowAt(index)
+	if fileIndex < 0 {
 		if row.entry < 0 {
-			return center.groups[row.group].label
+			return view.groups[row.group].label
 		}
-		return center.entries[row.entry].rowName
+		return entries[row.entry].rowName
 	}
-	parent := &center.entries[row.entry]
-	file, ok := parent.snapshot.Files.At(index)
+	parent := &entries[row.entry]
+	file, ok := parent.snapshot.Files.At(fileIndex)
 	if !ok {
 		return ""
 	}

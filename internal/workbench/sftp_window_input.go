@@ -313,9 +313,11 @@ func (w *sftpWindow) transferConflictOpen() bool {
 	if w == nil || w.owner == nil {
 		return false
 	}
-	for _, tab := range w.allTabs() {
-		if tab.view != nil && w.owner.transferConflictShowing(tab.view) {
-			return true
+	for side := range w.panes {
+		for _, tab := range w.panes[side].tabs {
+			if tab != nil && !tab.closed && w.owner.transferConflictShowing(tab.view) {
+				return true
+			}
 		}
 	}
 	return false
@@ -421,10 +423,22 @@ func (w *sftpWindow) setListOffset(side int, offset float32) float32 {
 	return offset
 }
 
+// OS drops and cross-window drags bypass the ordinary pointer handlers.
+func (w *sftpWindow) transferBlocksDrop(x, y float32) bool {
+	view := &w.transfers
+	if !w.detached && w.owner != nil {
+		view = &w.owner.transfers.transferCenterView
+	}
+	// A full panel can also own a detail popover or a modal confirmation.
+	// Compact and hover cards only cover their own painted bounds.
+	return view.open && !view.compact ||
+		(view.open || view.hoverOpen) && pointInRect(x, y, view.surface)
+}
+
 func (w *sftpWindow) dropTargetSide(side int, x, y float32) (target string, row int, valid bool) {
 	row = -1
 	tab := w.visibleTabOn(side)
-	if tab == nil || !tab.ready() || w.sideBusy(side) || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.displaySettingsOpen() || w.anyPlacesMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
+	if w.transferBlocksDrop(x, y) || tab == nil || !tab.ready() || w.sideBusy(side) || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.displaySettingsOpen() || w.anyPlacesMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
 		return
 	}
 	folder := tab.folder()
@@ -519,13 +533,15 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 }
 
 func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
+	// Popover clicks must not submit a pending inline rename or change
+	// directory via a mouse history button on the underlying pane.
+	if w.closeConfirm || w.transfers.open || w.transfers.hoverOpen && pointInRect(event.X, event.Y, w.transfers.surface) {
+		return gfx.EventResult{}
+	}
 	if result := w.owner.sftpRenameClick(w, event); result.Handled {
 		return result
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
-	if w.closeConfirm {
-		return gfx.EventResult{}
-	}
 	if w.fileProperties.open {
 		if event.Target == hitFilePropertiesClose || event.Target == hitFilePropertiesDismiss {
 			return gfx.EventResult{}
@@ -722,10 +738,9 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) click(id gfx.ID) {
-	for _, tab := range w.allTabs() {
-		if tab.view != nil && w.owner.clickTransferConflict(tab.view, id) {
-			return
-		}
+	if conflict := w.presentedTransferConflict(); conflict != nil {
+		w.owner.clickTransferConflict(conflict, id)
+		return
 	}
 	defer w.invalidate()
 	if w.closeConfirm {
@@ -957,7 +972,7 @@ func (w *sftpWindow) activate() {
 }
 
 func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
-	if w.fileProperties.open || w.closeConfirm || w.externalConflict != 0 {
+	if w.fileProperties.open || w.closeConfirm || w.externalConflict != 0 || w.presentedTransferConflict() != nil {
 		return nil
 	}
 	if w.sudoSFTPOpen {
@@ -984,6 +999,11 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 			w.input = app.TextInput{Editor: &v.dialogEditor2}
 			return &w.input
 		}
+		return nil
+	}
+	// Viva owns the transfer search field. Do not expose a pane editor
+	// while the transfer popover has the keyboard.
+	if w.transfers.open {
 		return nil
 	}
 	for side := range 2 {
@@ -1097,11 +1117,16 @@ func (w *sftpWindow) moveSplitter(event gfx.KeyEvent) (gfx.EventResult, bool) {
 }
 
 func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
-	for _, tab := range w.allTabs() {
-		if tab.view != nil {
-			if result, handled := w.owner.transferConflictKey(tab.view, event); handled {
-				return result
-			}
+	if conflict := w.presentedTransferConflict(); conflict != nil {
+		result, _ := w.owner.transferConflictKey(conflict, event)
+		return result
+	}
+	if w.detached && w.owner != nil && w.owner.transferCenterAvailableFor(&w.transfers) {
+		if result, handled := w.owner.transferCenterKeyFor(&w.transfers, event); handled {
+			return result
+		}
+		if w.transfers.open {
+			return gfx.EventResult{}
 		}
 	}
 	if event.Release {
@@ -1139,9 +1164,6 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if result, ok := w.filePropertiesKey(event); ok {
 		return result
-	}
-	if w.closeConfirm {
-		return gfx.EventResult{}
 	}
 	if w.fileProperties.open {
 		return gfx.EventResult{}
@@ -1426,7 +1448,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
-	if event.Release || event.Target == hitSFTPInlineRename || event.Target == hitSFTPSubtabInline {
+	if event.Release || w.transfers.open || event.Target == hitSFTPInlineRename || event.Target == hitSFTPSubtabInline {
 		return gfx.EventResult{}
 	}
 	if event.Modifiers&^gfx.ModifierShift == 0 {
@@ -1531,6 +1553,9 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
+	if w.transfers.open || (w.transfers.hoverOpen && pointInRect(event.X, event.Y, w.transfers.surface)) {
+		return gfx.EventResult{}
+	}
 	if w.openBookmarkTab() != nil || w.headerMenuOpen() || w.displaySettingsOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() || w.subtabContextMenu.open {
 		return gfx.EventResult{}
 	}
@@ -1609,7 +1634,7 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
-	if event.Phase == gfx.FileDropLeave {
+	if event.Phase == gfx.FileDropLeave || w.transferBlocksDrop(event.X, event.Y) {
 		w.cancelDrag()
 		return gfx.EventResult{Repaint: true}
 	}

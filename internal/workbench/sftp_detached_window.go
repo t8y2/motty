@@ -17,6 +17,7 @@ var (
 	hitSFTPDetachedChip       = tree.ID(sftpWindowHits, "detached-chip")
 	hitSFTPDetachedDock       = tree.ID(sftpWindowHits, "detached-dock")
 	hitSFTPDetachedPin        = tree.ID(sftpWindowHits, "detached-pin")
+	hitSFTPDetachedTransfers  = tree.ID(sftpWindowHits, "transfer-center")
 	hitPinnedSFTPMenuDismiss  = tree.ID(sftpWindowHits, "pinned-menu-dismiss")
 	hitPinnedSFTPMenuPopOut   = tree.ID(sftpWindowHits, "pinned-menu-pop-out")
 	hitPinnedSFTPMenuDockBack = tree.ID(sftpWindowHits, "pinned-menu-dock-back")
@@ -75,6 +76,17 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 	w.detached = true
 	w.detachedInactive = false
 	w.detachedWindow.Store(win)
+	// A new host always starts in the workspace scope, even if the
+	// previous detached window was showing all transfers.
+	w.transfers = transferCenterView{detached: w}
+	if state.activeSection == sectionSFTP && state.transfers.open {
+		w.transfers.open = true
+		w.transfers.compact = state.transfers.compact
+		w.transfers.filter = state.transfers.filter
+		w.transfers.scroll = 0
+		state.transfers.close()
+	}
+	state.describeTransferView(&w.transfers)
 	state.pinnedSFTPMenu.open = false
 	state.chrome.geometry.valid = false
 	state.leaveHiddenPinnedSFTPTab()
@@ -101,6 +113,9 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 	w.chipDrag.cancel()
 	w.clearTransientUI()
 	w.clearCloseConfirm()
+	transferOpen, transferCompact, transferFilter := w.transfers.open, w.transfers.compact, w.transfers.filter
+	w.transfers = transferCenterView{}
+	w.presentedConflict = transferTarget{}
 	w.detached = false
 	w.detachedInactive = false
 	win := w.detachedWindow.Swap(nil)
@@ -110,6 +125,14 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 	}
 	if activate {
 		state.openPinnedSFTPTabInMain()
+	}
+	if transferOpen && !state.transfers.open {
+		state.transfers.close()
+		state.transfers.open = true
+		state.transfers.compact = transferCompact
+		state.transfers.filter = transferFilter
+		state.transfers.scroll = 0
+		state.describeTransferView(&state.transfers.transferCenterView)
 	}
 	if state.options.Raise != nil {
 		state.options.Raise()
@@ -125,6 +148,8 @@ func (state *State) closeDetachedSFTPWorkspace() {
 	w.chipDrag.cancel()
 	w.clearTransientUI()
 	w.clearCloseConfirm()
+	w.transfers = transferCenterView{}
+	w.presentedConflict = transferTarget{}
 	w.detached = false
 	w.detachedInactive = false
 	win := w.detachedWindow.Swap(nil)
@@ -169,11 +194,14 @@ func (w *sftpWindow) declareDetachedWindowView() {
 	}
 	ui.Column().Fill().Children(func() {
 		declareDetachedTitlebar(state.pal, detachedTitlebarSpec{
-			icon:      lucideIcons[iconFolderOpen],
-			title:     state.messages.SFTPWindow.Title,
-			subtitle:  w.detachedSubtitle(),
-			chipID:    hitSFTPDetachedChip,
-			chipHint:  state.messages.ModuleWindows.DragChipHint,
+			icon:     lucideIcons[iconFolderOpen],
+			title:    state.messages.SFTPWindow.Title,
+			subtitle: w.detachedSubtitle(),
+			chipID:   hitSFTPDetachedChip,
+			chipHint: state.messages.ModuleWindows.DragChipHint,
+			extraActions: func() {
+				w.declareDetachedTransferButton()
+			},
 			pinID:     hitSFTPDetachedPin,
 			pinHint:   state.messages.ModuleWindows.Pin,
 			unpinHint: state.messages.ModuleWindows.Unpin,
@@ -186,6 +214,64 @@ func (w *sftpWindow) declareDetachedWindowView() {
 		ui.Slot().Grow(1).FillWidth()
 	})
 	state.declareSFTPWorkspaceIn(w, bodyBounds)
+	state.declareDetachedTransferCenter(w, bodyBounds)
+}
+
+func (w *sftpWindow) declareDetachedTransferButton() {
+	state := w.owner
+	if state == nil {
+		return
+	}
+	view, pal := &w.transfers, state.pal
+	view.detached = w
+	active := view.open || view.hoverOpen
+	var bg gfx.Color
+	if active {
+		bg = pal.tabHover
+	}
+	label := view.buttonLabel
+	if label == "" {
+		label = state.messages.Transfers.Title
+	}
+	view.triggerBox = ui.Row().Height(24).Shrink(0).PadX(6).Gap(5).Items(ui.Center).
+		Radius(radius.control).Background(bg).
+		Hover(ui.Look{}.Background(pal.tabHover)).
+		Focus(ui.Look{}.Ring(1.5, pal.focus)).
+		HitWith(hitSFTPDetachedTransfers, label, gfx.HitOptions{
+			Role: gfx.RoleButton, Expanded: view.open,
+		}).Children(func() {
+		iconColor := pal.muted
+		if active || view.scopeActive > 0 {
+			iconColor = pal.text
+		}
+		ui.Icon(lucideIcons[iconTransfer]).Size(14, 14).Color(iconColor).Shrink(0)
+		if view.scopeActive > 0 && view.badge != "" {
+			ui.Badge(view.badge).Height(15).PadX(5).PadY(0).Items(ui.Center).Shrink(0).Radius(7.5).
+				Background(pal.accent).Children(func() {
+				ui.Text(view.badge).FontSize(10).Weight(gfx.WeightSemibold).Color(pal.onAccent)
+			})
+		} else if view.scopePending > 0 || view.scopeFailed > 0 {
+			dot := pal.warning
+			if view.scopePending == 0 {
+				dot = pal.danger
+			}
+			ui.Slot().Size(6, 6).Radius(3).Background(dot).Shrink(0)
+		}
+	}).DrawOver(func(d *ui.DrawContext) {
+		if view.anchor != d.Rect && (view.open || view.hoverOpen) {
+			d.Canvas.RequestFrame()
+		}
+		view.anchor = d.Rect
+		view.anchorZone = toolbarDockTop
+		if active {
+			d.Canvas.Rounded(gfx.Rect{
+				X:      d.Rect.X + 4,
+				Y:      d.Rect.Y + d.Rect.Height - 2,
+				Width:  max(0, d.Rect.Width-8),
+				Height: 2,
+			}, 1, pal.accent)
+		}
+	})
 }
 
 func (w *sftpWindow) detachedSubtitle() string {
@@ -254,10 +340,13 @@ func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Co
 	previousDeactivate := cfg.OnDeactivate
 	cfg.OnDeactivate = func() gfx.EventResult {
 		w.detachedInactive = true
+		var result gfx.EventResult
 		if previousDeactivate != nil {
-			return previousDeactivate()
+			result = previousDeactivate()
 		}
-		return gfx.EventResult{}
+		result.Repaint = result.Repaint || w.transfers.hoverOpen
+		w.transfers.closeHover()
+		return result
 	}
 	pagePointer := cfg.OnPointer
 	cfg.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
@@ -307,6 +396,8 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 		Height: max(size.Height-standaloneTitlebarHeight, 0),
 	}
 	w.ensureDetachedPage().Draw(canvas, full, w.declareDetachedWindowView)
+	state.recordTransferDetailAnchorsFor(canvas, &w.transfers)
+	w.transfers.recordHoverPointer(canvas)
 	if bodyBounds.Width > 0 && bodyBounds.Height > 0 {
 		canvas.Clip(bodyBounds)
 		w.paintTabDetails(canvas, bodyBounds)
@@ -319,6 +410,14 @@ func (w *sftpWindow) detachedClick(id gfx.ID) {
 	// btn.Clicked(); the workspace body must not see their hit IDs.
 	if id == hitSFTPDetachedDock || id == hitSFTPDetachedPin {
 		return
+	}
+	if w.owner != nil && w.presentedTransferConflict() == nil {
+		w.transfers.detached = w
+		if w.owner.clickTransferCenterFor(&w.transfers, id) {
+			w.invalidate()
+			w.owner.invalidateWindow()
+			return
+		}
 	}
 	w.click(id)
 }
@@ -351,6 +450,7 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		w.invalidate()
 		return
 	}
+	w.transfers.close()
 	count := w.totalTabCount()
 	if count == 0 {
 		allow()
@@ -412,6 +512,8 @@ func (w *sftpWindow) onDetachedClosed() {
 	w.detached = false
 	w.detachedInactive = false
 	w.detachedWindow.Store(nil)
+	w.transfers = transferCenterView{}
+	w.presentedConflict = transferTarget{}
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	if w.owner != nil {

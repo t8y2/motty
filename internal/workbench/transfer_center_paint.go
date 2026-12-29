@@ -56,11 +56,15 @@ func (state *State) declareTransferBatchDialog(batch *transferBatch, cancel, con
 // paintTransferEmpty paints the message shown when no transfer matches, in the
 // room the List leaves.
 func (state *State) paintTransferEmpty(canvas *gfx.Canvas, list gfx.Rect, theme gfx.Theme) {
-	center, m := &state.transfers, state.messages.Transfers
+	state.paintTransferEmptyFor(&state.transfers.transferCenterView, canvas, list, theme)
+}
+
+func (state *State) paintTransferEmptyFor(view *transferCenterView, canvas *gfx.Canvas, list gfx.Rect, theme gfx.Theme) {
+	m := state.messages.Transfers
 	title, hint := m.EmptyFiltered, m.EmptyFilteredHint
-	if !center.hasEntries {
+	if !view.hasEntries {
 		title, hint = m.Empty, m.EmptyHint
-		if center.downloads.selected != nil {
+		if state.transferDownloadSelected(view) != nil {
 			title, hint = m.NoHistory, ""
 		}
 	}
@@ -85,55 +89,61 @@ func transferFraction(snapshot sftpclient.TransferSnapshot) float32 {
 }
 
 func (state *State) transferCenterKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if view := state.transferConflictView(); view != nil {
-		if result, handled := state.transferConflictKey(view, event); handled {
-			return result, true
+	return state.transferCenterKeyFor(&state.transfers.transferCenterView, event)
+}
+
+func (state *State) transferCenterKeyFor(view *transferCenterView, event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if view.detached == nil {
+		if conflict := state.transferConflictView(); conflict != nil {
+			if result, handled := state.transferConflictKey(conflict, event); handled {
+				return result, true
+			}
+			return gfx.EventResult{}, false
 		}
-		return gfx.EventResult{}, false
 	}
-	center := &state.transfers
 	if event.Release {
 		return gfx.EventResult{}, false
 	}
-	if event.Key == gfx.KeyEscape && (center.hoverOpen || !center.hoverTarget.IsZero()) {
-		center.closeHover()
+	if event.Key == gfx.KeyEscape && (view.hoverOpen || !view.hoverTarget.IsZero()) {
+		view.closeHover()
+		view.hoverSuppressed = true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if !center.open || !state.transferCenterAvailable() {
+	if !view.open || !state.transferCenterAvailableFor(view) {
 		return gfx.EventResult{}, false
 	}
 	if event.Key == gfx.KeyEscape {
-		if center.downloads.reviewing {
-			center.downloads.reviewing = false
+		if state.transferDownloadReviewing(view) {
+			state.stopTransferDownloadReview(view)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
-		if len(center.batch.targets) > 0 {
-			center.batch = transferBatch{}
+		if len(view.batch.targets) > 0 {
+			view.batch = transferBatch{}
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		// A pinned preview is the topmost transient surface: it closes before
 		// the center, as the page's choice lists do before both.
-		if center.details.pinned != 0 {
-			center.details.dismiss()
+		if view.details.pinned != 0 {
+			view.details.dismiss()
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		// The page's popovers own the rest: the open choice list first, then
 		// the center itself.
 		return gfx.EventResult{}, false
 	}
-	if len(center.batch.targets) > 0 {
+	if len(view.batch.targets) > 0 {
 		if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat && (event.Target == hitTransfersBulkConfirm || event.Target == hitTransfersBulkCancel) {
-			state.clickTransferCenter(event.Target)
+			state.clickTransferCenterFor(view, event.Target)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		return gfx.EventResult{}, false
 	}
-	if event.Target == hitTransfersList && state.scrollTransferList(event.Key) {
-		center.details.dismiss()
+	if event.Target == hitTransfersList && state.scrollTransferListFor(view, event.Key) {
+		view.details.dismiss()
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat && event.Target != hitTransfersList {
-		if state.clickTransferCenter(event.Target) {
+	if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat && event.Target != hitTransfersList && event.Target != hitTransfersSearch {
+		if state.clickTransferCenterFor(view, event.Target) {
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}
@@ -144,11 +154,14 @@ func (state *State) transferCenterKey(event gfx.KeyEvent) (gfx.EventResult, bool
 // itself takes once a row has the focus, for the list's own stop at the top of
 // the tab order.
 func (state *State) scrollTransferList(key gfx.Key) bool {
-	center := &state.transfers
-	if !center.listBox.Valid() {
+	return state.scrollTransferListFor(&state.transfers.transferCenterView, key)
+}
+
+func (state *State) scrollTransferListFor(view *transferCenterView, key gfx.Key) bool {
+	if !view.listBox.Valid() {
 		return false
 	}
-	scroll := center.listBox.ScrollState()
+	scroll := view.listBox.ScrollState()
 	step := float32(36)
 	page := max(scroll.Viewport-step, step)
 	target := scroll.Offset
@@ -171,7 +184,7 @@ func (state *State) scrollTransferList(key gfx.Key) bool {
 	target = min(max(target, 0), scroll.Max())
 	if target != scroll.Offset {
 		scroll.ScrollTo(target)
-		center.scroll, center.scrollSynced = target, target
+		view.scroll, view.scrollSynced = target, target
 	}
 	return true
 }

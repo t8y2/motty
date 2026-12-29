@@ -27,13 +27,13 @@ var (
 // Capture host identity at connection time, not from a mutable catalog or a tab's
 // suffixed title. This token survives moves/archive without retaining the worker.
 type transferHost struct {
-	catalog, address, label string
-	unknown                 uint64
+	catalog, server, address, label string
+	unknown                         uint64
 }
 
 func newTransferHost(server, address string) *transferHost {
 	id := transferConnectionIDs.Add(1)
-	return &transferHost{unknown: id, label: fmt.Sprintf("%s · %s · #%d", server, address, id)}
+	return &transferHost{server: server, address: address, unknown: id, label: fmt.Sprintf("%s · %s · #%d", server, address, id)}
 }
 
 func transferHostFor(session *Session) *transferHost {
@@ -48,7 +48,23 @@ func transferHostFor(session *Session) *transferHost {
 	if session.host.CatalogID != "" {
 		label += " · " + session.host.CatalogID
 	}
-	return &transferHost{catalog: session.host.CatalogID, address: session.Address, label: label}
+	return &transferHost{server: server, catalog: session.host.CatalogID, address: session.Address, label: label}
+}
+
+func (state *State) transferHostLabel(host *transferHost) string {
+	if host == nil {
+		return state.messages.Transfers.AllHosts
+	}
+	if state.hostPrivacy.nameHidden() {
+		return state.messages.Tools.HostPrivacyHiddenHost
+	}
+	if state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden() {
+		if host.server == "" || transferAddressTitle(host.server, host.address) {
+			return state.messages.Tools.HostPrivacyHiddenHost
+		}
+		return host.server
+	}
+	return host.label
 }
 
 func sameTransferHost(a, b *transferHost) bool {
@@ -72,6 +88,11 @@ type transferBatch struct {
 	filter                     int
 	view                       *sftpView // a window's own queue, not the center's filtered one
 	title, description, action string
+	removed, count             int
+	query                      string
+	direction                  transferDirection
+	windowScope                transferWindowScope
+	detached                   bool
 }
 
 func transferFilterShows(filter int, snapshot sftpclient.TransferSnapshot) bool {
@@ -110,19 +131,41 @@ func transferEntryGroup(entry *transferEntry) int {
 	}
 }
 
-// The compact card summarizes all transfers. Saved filters and collapsed groups
-// belong to the full history and must not suppress automatic progress notices.
+// The compact card summarizes all transfers in the originating window's scope.
+// Saved filters and collapsed groups belong to the full history and must not
+// suppress automatic progress notices.
 func (state *State) openTransferCenterForQueued() {
-	center := &state.transfers
-	if state.sftpTransferAutoOpenOff || center.open {
+	state.openTransferCenterForQueuedView(nil)
+}
+
+func (state *State) notifyTransferQueued(source *sftpView) {
+	view := state.transferViewForOrigin(source)
+	view.host = nil
+	state.openTransferCenterForQueuedView(source)
+}
+
+func (state *State) transferViewForOrigin(source *sftpView) *transferCenterView {
+	if source != nil && source.detached != nil && state.sftpWorkspaceDetached() && source.detached == state.sftpWorkspace {
+		w := source.detached
+		w.transfers.detached = w
+		return &w.transfers
+	}
+	return &state.transfers.transferCenterView
+}
+
+func (state *State) openTransferCenterForQueuedView(source *sftpView) {
+	view := state.transferViewForOrigin(source)
+	if state.sftpTransferAutoOpenOff || view.open {
 		return
 	}
-	center.open, center.compact, center.scroll = true, true, 0
+	view.open, view.compact, view.scroll = true, true, 0
+	if view.detached != nil {
+		state.invalidateDetachedSFTPWorkspace()
+	}
 }
 
 func (state *State) showTransferConflict(view *sftpView) {
-	center := &state.transfers
-	center.details.dismiss()
+	state.transferViewForOrigin(view).details.dismiss()
 	state.applyPendingTransferConflicts(view, 0)
 	if state.pruneTransferConflict(view) {
 		view.invalidateDetached()
@@ -177,96 +220,183 @@ func transferRetryEligible(entry *transferEntry, conflict bool) bool {
 
 // Labels and counts change with transfer/filter events, never in steady paint.
 func (state *State) describeTransferScope() {
-	center, m := &state.transfers, state.messages.Transfers
-	center.hosts = center.hosts[:0]
-	center.hasEntries = false
-	center.count, center.visibleActive, center.visibleEnded, center.retryCount, center.conflictCount = 0, 0, 0, 0, 0
-	center.pausable, center.paused = 0, 0
-	for _, group := range transferGroups {
-		center.groups[group].members = center.groups[group].members[:0]
+	state.describeTransferView(&state.transfers.transferCenterView)
+	if w := state.sftpWorkspace; w != nil && !w.closed && w.detached {
+		w.transfers.detached = w
+		state.describeTransferView(&w.transfers)
 	}
+}
+
+func (state *State) describeTransferView(view *transferCenterView) {
+	entries, m := state.transfers.entries, state.messages.Transfers
+	clear(view.hosts)
+	view.hosts = view.hosts[:0]
+	view.compactRows = view.compactRows[:0]
+	view.hasEntries = false
+	view.count, view.visibleActive, view.visibleEnded, view.retryCount, view.conflictCount = 0, 0, 0, 0, 0
+	view.pausable, view.paused = 0, 0
+	view.scopeActive, view.scopeEnded, view.scopeFailed, view.scopePending = 0, 0, 0, 0
+	for _, group := range transferGroups {
+		view.groups[group].members = view.groups[group].members[:0]
+	}
+	var rate, runningDone, runningTotal int64
+	running := 0
+	knownSize := true
 	matched := 0
-	for index := range center.entries {
-		entry := &center.entries[index]
-		if entry.removed {
+	for index := range entries {
+		entry := &entries[index]
+		if entry.removed || !entry.matchesWindowScope(view) {
 			continue
 		}
-		center.hasEntries = true
-		if entry.host != nil && !slices.ContainsFunc(center.hosts, func(host *transferHost) bool { return sameTransferHost(host, entry.host) }) {
-			center.hosts = append(center.hosts, entry.host)
+		view.hasEntries = true
+		view.compactRows = append(view.compactRows, index)
+		if transferActive(entry.snapshot) {
+			view.scopeActive++
+			if entry.snapshot.State == sftpclient.TransferRunning {
+				running++
+				rate += entry.snapshot.BytesPerSecond
+				runningDone += entry.snapshot.BytesDone
+				runningTotal += entry.snapshot.BytesTotal
+				knownSize = knownSize && entry.snapshot.BytesTotal > 0
+			}
+		} else if entry.conflict {
+			view.scopePending++
+		} else {
+			view.scopeEnded++
+			if entry.snapshot.State == sftpclient.TransferFailed {
+				view.scopeFailed++
+			}
 		}
-		if !center.matches(entry) {
+		if entry.host != nil && !slices.ContainsFunc(view.hosts, func(host *transferHost) bool { return sameTransferHost(host, entry.host) }) {
+			view.hosts = append(view.hosts, entry.host)
+		}
+	}
+	view.sortCompactRows(entries)
+	for _, index := range view.compactRows {
+		entry := &entries[index]
+		if !view.matches(entry) {
 			continue
 		}
 		matched++
 		group := transferEntryGroup(entry)
-		center.groups[group].members = append(center.groups[group].members, index)
-		if center.filter != transferFilterAll && center.filter != group {
+		view.groups[group].members = append(view.groups[group].members, index)
+		if view.filter != transferFilterAll && view.filter != group {
 			continue
 		}
-		center.count++
+		view.count++
 		if transferActive(entry.snapshot) {
-			center.visibleActive++
+			view.visibleActive++
 			switch {
 			case entry.snapshot.State == sftpclient.TransferPaused:
-				center.paused++
+				view.paused++
 			case entry.snapshot.Operation == sftpclient.OperationDirectCopy:
 				// A running server-run copy honors no pause; bulk pause skips it.
 			default:
-				center.pausable++
+				view.pausable++
 			}
 		} else {
-			center.visibleEnded++
+			view.visibleEnded++
 		}
 		if transferRetryEligible(entry, false) {
-			center.retryCount++
+			view.retryCount++
 		}
 		if transferRetryEligible(entry, true) {
-			center.conflictCount++
+			view.conflictCount++
 		}
 	}
-	if center.host != nil && !slices.ContainsFunc(center.hosts, func(host *transferHost) bool { return sameTransferHost(host, center.host) }) {
-		center.hosts = append(center.hosts, center.host)
+	view.summary = m.Idle
+	view.badge = ""
+	if view.scopeActive > 0 {
+		view.badge = strconv.Itoa(view.scopeActive)
+		if view.scopeActive > 99 {
+			view.badge = "99+"
+		}
+		view.summary = fmt.Sprintf(m.SummaryFmt, view.scopeActive, formatBytes(rate))
 	}
-	center.hostChoices = append(center.hostChoices[:0], nil)
-	center.hostChoices = append(center.hostChoices, center.hosts...)
-	center.hostLabel = m.AllHosts
-	if center.host != nil {
-		center.hostLabel = center.host.label
+	view.buttonLabel = m.Title
+	if view.scopeActive > 0 {
+		view.buttonLabel += " · " + view.summary
 	}
+	overview := transferOverview{title: m.Idle, percent: "—"}
+	if running > 0 {
+		overview.title = fmt.Sprintf(m.RunningCountFmt, running)
+		overview.rate = fmt.Sprintf(state.messages.Tools.TransferSpeedFmt, formatBytes(rate))
+		totalText := "—"
+		if knownSize && runningTotal > 0 {
+			totalText = formatBytes(runningTotal)
+			overview.fraction = min(0.99, max(0, float32(runningDone)/float32(runningTotal)))
+			overview.percent = transferPercent(overview.fraction)
+		}
+		overview.amount = fmt.Sprintf(m.ProgressFmt, formatBytes(runningDone), totalText)
+	} else if view.scopeActive > 0 {
+		overview.title = fmt.Sprintf(m.WaitingCountFmt, view.scopeActive)
+	}
+	view.overview = overview
+	state.syncTransferDownloadView(view)
+
+	if view.host != nil && !slices.ContainsFunc(view.hosts, func(host *transferHost) bool { return sameTransferHost(host, view.host) }) {
+		view.hosts = append(view.hosts, view.host)
+	}
+	clear(view.hostChoices)
+	view.hostChoices = append(view.hostChoices[:0], nil)
+	view.hostChoices = append(view.hostChoices, view.hosts...)
+	view.hostLabel = state.transferHostLabel(view.host)
 	labels := state.transferFilterLabels()
-	center.groups[transferFilterAll].count = strconv.Itoa(matched)
+	view.groups[transferFilterAll].count = strconv.Itoa(matched)
 	for _, group := range transferGroups {
-		section := &center.groups[group]
+		section := &view.groups[group]
 		section.count = strconv.Itoa(len(section.members))
 		section.label = labels[group] + " (" + section.count + ")"
-		slices.SortFunc(section.members, func(a, b int) int {
-			return compareTransferOrder(group, &center.entries[a], &center.entries[b])
-		})
 	}
-	scope := center.hostLabel
-	if center.direction != transferAnyDirection {
-		scope += " · " + state.transferDirectionLabel(center.direction)
+	view.scopeLabel = state.transferScopeLabel(view.host, view.detached != nil, view.windowScope, view.direction, strings.TrimSpace(view.search.Text()), view.filter, view.count)
+	if len(view.batch.targets) > 0 {
+		state.describeTransferBatch(&view.batch)
 	}
-	if center.query != "" {
-		scope += " · " + strings.TrimSpace(center.search.Text())
+	view.cancelLabel, view.clearLabel = m.CancelAll, m.Clear
+	view.pauseLabel = m.PauseAll
+	if view.pausable == 0 && view.paused > 0 {
+		view.pauseLabel = m.ResumeAll
 	}
-	center.scopeLabel = fmt.Sprintf(m.ScopeFmt, scope, labels[center.filter], center.count)
-	center.cancelLabel, center.clearLabel = m.CancelAll, m.Clear
-	center.pauseLabel = m.PauseAll
-	if center.pausable == 0 && center.paused > 0 {
-		center.pauseLabel = m.ResumeAll
-	}
-	if center.host != nil || center.filter != transferFilterAll || center.direction != transferAnyDirection || center.query != "" {
-		center.cancelLabel, center.clearLabel = m.CancelVisible, m.ClearVisible
-		center.pauseLabel = m.PauseVisible
-		if center.pausable == 0 && center.paused > 0 {
-			center.pauseLabel = m.ResumeVisible
+	if (view.detached != nil && view.windowScope != transferScopeAll) || view.host != nil || view.filter != transferFilterAll || view.direction != transferAnyDirection || view.query != "" {
+		view.cancelLabel, view.clearLabel = m.CancelVisible, m.ClearVisible
+		view.pauseLabel = m.PauseVisible
+		if view.pausable == 0 && view.paused > 0 {
+			view.pauseLabel = m.ResumeVisible
 		}
 	}
-	center.retryLabel = fmt.Sprintf(m.RetryFailedFmt, center.retryCount)
-	center.conflictLabel = fmt.Sprintf(m.ConflictCountFmt, center.conflictCount)
-	center.rebuildRows()
+	view.retryLabel = fmt.Sprintf(m.RetryFailedFmt, view.retryCount)
+	view.conflictLabel = fmt.Sprintf(m.ConflictCountFmt, view.conflictCount)
+	view.rebuildRows(entries)
+}
+
+func (state *State) transferScopeLabel(host *transferHost, detached bool, windowScope transferWindowScope, direction transferDirection, query string, filter, count int) string {
+	scope := state.transferHostLabel(host)
+	if detached {
+		scope = state.transferWindowScopeLabel(windowScope) + " · " + scope
+	}
+	if direction != transferAnyDirection {
+		scope += " · " + state.transferDirectionLabel(direction)
+	}
+	if query != "" {
+		scope += " · " + query
+	}
+	return fmt.Sprintf(state.messages.Transfers.ScopeFmt, scope, state.transferFilterLabels()[filter], count)
+}
+
+func (state *State) transferWindowScopeLabel(scope transferWindowScope) string {
+	m := state.messages.Transfers
+	if scope == transferScopeCurrentWindow {
+		return m.CurrentWindow
+	}
+	return m.AllWindows
+}
+
+func (state *State) transferWindowScopeShortLabel(scope transferWindowScope) string {
+	m := state.messages.Transfers
+	if scope == transferScopeCurrentWindow {
+		return m.CurrentWindow
+	}
+	return m.All
 }
 
 func compareTransferOrder(group int, a, b *transferEntry) int {
@@ -301,23 +431,23 @@ func transferOrderTime(group int, snapshot *sftpclient.TransferSnapshot) time.Ti
 	return snapshot.QueuedAt
 }
 
-func (center *transferCenter) rebuildRows() {
-	center.rows = center.rows[:0]
+func (view *transferCenterView) rebuildRows(entries []transferEntry) {
+	view.rows = view.rows[:0]
 	for _, group := range transferGroups {
-		section := &center.groups[group]
-		if len(section.members) == 0 || center.filter != transferFilterAll && center.filter != group {
+		section := &view.groups[group]
+		if len(section.members) == 0 || view.filter != transferFilterAll && view.filter != group {
 			continue
 		}
-		center.rows = append(center.rows, transferRow{group: group, entry: -1})
+		view.rows = append(view.rows, transferRow{group: group, entry: -1})
 		if section.collapsed {
 			continue
 		}
 		// Keep the section's time order across hosts, just like the compact card.
 		for _, index := range section.members {
-			center.rows = append(center.rows, transferRow{group: group, entry: index})
+			view.rows = append(view.rows, transferRow{group: group, entry: index})
 		}
 	}
-	center.locateFolder()
+	view.locateFolder(entries)
 }
 
 func (state *State) transferFilterLabels() [transferFilterCount]string {
@@ -331,12 +461,15 @@ func (state *State) transferDirectionLabel(direction transferDirection) string {
 }
 
 func (state *State) updateTransferSearch() {
-	center := &state.transfers
-	query := strings.ToLower(strings.TrimSpace(center.search.Text()))
-	if center.query != query {
-		center.query, center.scroll = query, 0
-		center.details.dismiss()
-		state.describeTransferScope()
+	state.updateTransferSearchFor(&state.transfers.transferCenterView)
+}
+
+func (state *State) updateTransferSearchFor(view *transferCenterView) {
+	query := strings.ToLower(strings.TrimSpace(view.search.Text()))
+	if view.query != query {
+		view.query, view.scroll = query, 0
+		view.details.dismiss()
+		state.describeTransferView(view)
 	}
 }
 
@@ -378,14 +511,19 @@ func (state *State) captureViewTransferBatch(view *sftpView, policy sftpclient.E
 }
 
 func (state *State) captureTransferBatch(policy sftpclient.ExistingPolicy) transferBatch {
+	return state.captureTransferBatchFor(&state.transfers.transferCenterView, policy)
+}
+
+func (state *State) captureTransferBatchFor(view *transferCenterView, policy sftpclient.ExistingPolicy) transferBatch {
 	center := &state.transfers
-	batch := transferBatch{policy: policy, host: center.host, filter: center.filter}
-	removed := 0
+	batch := transferBatch{policy: policy, host: view.host, filter: view.filter,
+		count: view.count, direction: view.direction, query: strings.TrimSpace(view.search.Text()),
+		detached: view.detached != nil, windowScope: view.windowScope}
 	for index := range center.entries {
 		entry := &center.entries[index]
-		if center.shows(entry) && transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
+		if view.shows(entry) && transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
 			if entry.snapshot.Conflict == sftpclient.DestinationRemoved {
-				removed++
+				batch.removed++
 			}
 			batch.targets = append(batch.targets, transferTarget{
 				entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
@@ -393,22 +531,32 @@ func (state *State) captureTransferBatch(policy sftpclient.ExistingPolicy) trans
 			})
 		}
 	}
+	state.describeTransferBatch(&batch)
+	return batch
+}
+
+// The captured targets and scope stay fixed; their display follows language and privacy changes.
+func (state *State) describeTransferBatch(batch *transferBatch) {
 	m := state.messages.Transfers
 	batch.action = m.Replace
-	if policy == sftpclient.ExistingResume {
+	if batch.policy == sftpclient.ExistingResume {
 		batch.action = m.Resume
-	} else if policy == sftpclient.ExistingReplace && removed > 0 {
+	} else if batch.policy == sftpclient.ExistingReplace && batch.removed > 0 {
 		batch.action = m.ReplaceOrRecreate
-		if removed == len(batch.targets) {
+		if batch.removed == len(batch.targets) {
 			batch.action = m.Recreate
 		}
 	}
 	batch.title = fmt.Sprintf(m.ConfirmBatchFmt, batch.action, len(batch.targets))
-	batch.description = fmt.Sprintf(m.BatchScopeFmt, center.scopeLabel)
-	return batch
+	scope := state.transferScopeLabel(batch.host, batch.detached, batch.windowScope, batch.direction, batch.query, batch.filter, batch.count)
+	batch.description = fmt.Sprintf(m.BatchScopeFmt, scope)
 }
 
 func (state *State) dispatchTransferBatch(batch transferBatch) {
+	state.dispatchTransferBatchFor(&state.transfers.transferCenterView, batch)
+}
+
+func (state *State) dispatchTransferBatchFor(view *transferCenterView, batch transferBatch) {
 	// Each captured worker is refreshed once before eligibility is checked. A
 	// stale UI failure must never revive a canceled task or another retry attempt.
 	refreshed := make(map[*sftpView]bool)
@@ -430,7 +578,7 @@ func (state *State) dispatchTransferBatch(batch transferBatch) {
 			if entry.owner != batch.view {
 				continue
 			}
-		} else if !state.transfers.shows(entry) || !transferFilterShows(batch.filter, entry.snapshot) ||
+		} else if !view.shows(entry) || !transferFilterShows(batch.filter, entry.snapshot) ||
 			batch.host != nil && !sameTransferHost(entry.host, batch.host) {
 			continue
 		}
@@ -451,13 +599,14 @@ func (state *State) dispatchTransferBatch(batch transferBatch) {
 			target.owner.invalidateDetached()
 		}
 	}
-	if retried && state.transfers.filter == transferFilterPending {
-		state.transfers.filter, state.transfers.scroll = transferFilterAll, 0
+	if retried && batch.view == nil && view.filter == transferFilterPending {
+		view.filter, view.scroll = transferFilterAll, 0
 	}
 	for owner := range refreshed {
 		state.refreshSFTPTransfers(owner)
 	}
 	state.describeTransferScope()
+	state.invalidateTransferViews()
 }
 
 func (center *transferCenter) capturedEntry(target transferTarget) *transferEntry {
@@ -476,17 +625,20 @@ func (center *transferCenter) capturedEntry(target transferTarget) *transferEntr
 }
 
 func (state *State) clickTransferBulk(id gfx.ID) bool {
-	center := &state.transfers
-	if len(center.batch.targets) > 0 {
+	return state.clickTransferBulkFor(&state.transfers.transferCenterView, id)
+}
+
+func (state *State) clickTransferBulkFor(view *transferCenterView, id gfx.ID) bool {
+	if len(view.batch.targets) > 0 {
 		switch id {
 		case hitTransfersBulkCancel:
-			center.batch = transferBatch{}
+			view.batch = transferBatch{}
 		case hitTransfersBulkConfirm:
-			batch := center.batch
-			center.batch = transferBatch{}
-			state.dispatchTransferBatch(batch)
-		case hitTransfersDismiss, hitTransfersClose, hitTransferCenter:
-			center.close()
+			batch := view.batch
+			view.batch = transferBatch{}
+			state.dispatchTransferBatchFor(view, batch)
+		case hitTransfersDismiss, hitTransfersClose, hitTransferCenter, hitSFTPDetachedTransfers:
+			state.closeTransferView(view)
 		}
 		return true
 	}
@@ -501,15 +653,15 @@ func (state *State) clickTransferBulk(id gfx.ID) bool {
 		case hitTransfersResumeVisible:
 			policy = sftpclient.ExistingResume
 		}
-		batch := state.captureTransferBatch(policy)
+		batch := state.captureTransferBatchFor(view, policy)
 		if len(batch.targets) == 0 {
 			return true
 		}
-		center.details.dismiss()
+		view.details.dismiss()
 		if policy == sftpclient.ExistingReplace || policy == sftpclient.ExistingResume {
-			center.batch = batch
+			view.batch = batch
 		} else {
-			state.dispatchTransferBatch(batch)
+			state.dispatchTransferBatchFor(view, batch)
 		}
 		return true
 	}

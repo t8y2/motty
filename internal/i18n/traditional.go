@@ -338,6 +338,7 @@ var TraditionalMessages = Messages{
 		Retry: "重試", Replace: "覆蓋", Resume: "續傳", Skip: "跳過", Conflict: "目標已存在，選擇處理方式：",
 		ShowInFolder: "開啟所在位置", ShowInFolderFailed: "無法啟動檔案管理器，請稍後重試。", ShowInFolderMissing: "下載檔案已移動或刪除，無法開啟所在位置。",
 		Hosts: "主機", AllHosts: "全部主機", ScopeFmt: "%s / %s，顯示 %d 項", CancelVisible: "取消篩選項", ClearVisible: "清空篩選記錄",
+		WindowScope: "視窗範圍", CurrentWindow: "目前視窗", AllWindows: "全部視窗",
 		RetryFailedFmt: "重試失敗項 (%d)", ConflictCountFmt: "衝突 (%d)", ConfirmBatchFmt: "%s %d 個衝突任務？",
 		ReplaceAll: "全部覆蓋", SkipAll: "全部跳過",
 		BatchScopeFmt:   "範圍：%s。僅處理本次選取的任務。",

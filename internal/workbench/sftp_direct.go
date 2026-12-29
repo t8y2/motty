@@ -183,8 +183,7 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(dest)
 	state.refreshSFTPTransfers(dest)
 	return true
 }
@@ -302,8 +301,7 @@ func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySourc
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(dest)
 	state.refreshSFTPTransfers(dest)
 	return true
 }

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -19,16 +20,27 @@ const (
 	maxDownloadFailures = 10000
 )
 
-var downloadSequence atomic.Uint64
+var downloadSequence, downloadSettlement atomic.Uint64
 
 type downloadReport struct {
+	origin          transferOrigin
 	server, address string
-	settledAt       time.Time
+	settlement      uint64
 
 	label                                                     string
 	total, completed, failed, canceled, interrupted, rejected int
 	failures                                                  map[int]downloadFailure
-	changed                                                   bool
+	failuresRevision                                          uint64
+}
+
+func (r *downloadReport) matchesWindowScope(view *transferCenterView) bool {
+	if r == nil {
+		return false
+	}
+	if view == nil || view.detached == nil || view.windowScope == transferScopeAll {
+		return true
+	}
+	return r.origin == transferOriginSFTPWorkspace
 }
 
 type downloadFailure struct {
@@ -101,25 +113,24 @@ func (r *downloadReport) recordFailure(index int, failure downloadFailure) {
 		r.failures = make(map[int]downloadFailure)
 	}
 	r.failures[index] = failure
-	r.changed = true
+	r.failuresRevision++
 }
 
 type downloadHistory struct {
-	reports   []*downloadReport
-	selected  *downloadReport
-	reviewing bool
-	rows      []int
-	list      ui.ListState
+	// The main window sees the full report collection. Detached windows
+	// keep only a filtered slice of these same report pointers.
+	transferDownloadView
 }
 
-func (h *downloadHistory) start(requests []sftpDownloadRequest) *downloadReport {
+func (h *downloadHistory) start(requests []sftpDownloadRequest, origin transferOrigin) *downloadReport {
 	if len(requests) < 2 {
 		return nil
 	}
 	dir := filepath.Dir(requests[0].localPath)
 	r := &downloadReport{
-		label: fmt.Sprintf("#%d · %s · %s", downloadSequence.Add(1), time.Now().Format("15:04:05"), filepath.Base(dir)),
-		total: len(requests),
+		origin: origin,
+		label:  fmt.Sprintf("#%d · %s · %s", downloadSequence.Add(1), time.Now().Format("15:04:05"), filepath.Base(dir)),
+		total:  len(requests),
 	}
 	if v := requests[0].view; v != nil {
 		r.server, r.address = v.transferServer, v.transferAddress
@@ -133,6 +144,7 @@ func (h *downloadHistory) add(r *downloadReport) {
 		return
 	}
 	h.reports = append(h.reports, r)
+	h.reportsRevision++
 	if !h.reviewing {
 		h.selected = r
 	}
@@ -151,6 +163,7 @@ func (center *transferCenter) dropReports(drop func(*downloadReport) bool) {
 	if before == len(h.reports) {
 		return
 	}
+	h.reportsRevision++
 	if !slices.Contains(h.reports, h.selected) {
 		h.reviewing = false
 		h.selected = nil
@@ -167,42 +180,44 @@ func (center *transferCenter) dropReports(drop func(*downloadReport) bool) {
 }
 
 func (center *transferCenter) trimDownloadReports() {
+	center.trimDownloadReportsExcept(nil)
+}
+
+func (center *transferCenter) trimDownloadReportsExcept(protected *downloadReport) {
 	h := &center.downloads
-	// Retain the ten most recently settled selections. A slow batch can
-	// finish after many newer ones have already left the queue.
+	// Keep insertion order for the picker. A slow batch can settle last,
+	// including in the same clock tick as the batch that preceded it.
 	settled := 0
 	for _, r := range h.reports {
 		if r.unfinished() != 0 {
-			r.settledAt = time.Time{}
+			r.settlement = 0
 			continue
 		}
-		if r.settledAt.IsZero() {
-			r.settledAt = time.Now()
+		if r.settlement == 0 {
+			r.settlement = downloadSettlement.Add(1)
 		}
 		settled++
 	}
-	if settled <= maxDownloadReports {
+	excess := settled - maxDownloadReports
+	if excess <= 0 {
 		return
 	}
-	slices.SortStableFunc(h.reports, func(a, b *downloadReport) int { return a.settledAt.Compare(b.settledAt) })
-	center.dropReports(func(r *downloadReport) bool {
-		if settled <= maxDownloadReports || r.settledAt.IsZero() || (r == h.selected && h.reviewing) {
-			return false
+	candidates := make([]*downloadReport, 0, settled)
+	for _, r := range h.reports {
+		if r.settlement != 0 && r != protected && !(h.reviewing && r == h.selected) {
+			candidates = append(candidates, r)
 		}
-		settled--
-		return true
+	}
+	slices.SortFunc(candidates, func(a, b *downloadReport) int { return cmp.Compare(a.settlement, b.settlement) })
+	cutoff := candidates[excess-1].settlement
+	center.dropReports(func(r *downloadReport) bool {
+		return r.settlement != 0 && r.settlement <= cutoff && r != protected && !(h.reviewing && r == h.selected)
 	})
 }
 
-func (h *downloadHistory) review() {
-	h.reviewing = true
-	h.list = ui.ListState{Key: func(i int) int { return h.rows[i] }}
-	h.refreshRows()
-}
-
-func (h *downloadHistory) refreshRows() {
-	h.selected.changed = false
-	h.rows = slices.Sorted(maps.Keys(h.selected.failures))
+func (dv *transferDownloadView) refreshRows() {
+	dv.rows = slices.Sorted(maps.Keys(dv.selected.failures))
+	dv.rowsRevision = dv.selected.failuresRevision
 }
 
 func (r *downloadReport) forget(index int) {
@@ -210,11 +225,95 @@ func (r *downloadReport) forget(index int) {
 		return
 	}
 	delete(r.failures, index)
-	r.changed = true
+	r.failuresRevision++
 }
 
-func (center *transferCenter) unfiltered() bool {
-	return center.host == nil && center.direction == transferAnyDirection && center.filter == transferFilterAll && center.query == ""
+func (state *State) downloadViewFor(view *transferCenterView) *transferDownloadView {
+	if view == nil || view.detached == nil {
+		return &state.transfers.downloads.transferDownloadView
+	}
+	return &view.downloadView
+}
+
+// Sync at collection or scope changes. Drawing the picker must not change
+// a manual selection or consume another window's failure updates.
+func (state *State) syncTransferDownloadView(view *transferCenterView) {
+	if view == nil || view.detached == nil {
+		return
+	}
+	dv, h := &view.downloadView, &state.transfers.downloads
+	if dv.reportsRevision == h.reportsRevision && dv.scope == view.windowScope {
+		return
+	}
+	var latest *downloadReport
+	for i := len(h.reports) - 1; i >= 0; i-- {
+		if h.reports[i].matchesWindowScope(view) {
+			latest = h.reports[i]
+			break
+		}
+	}
+	follow := !dv.reviewing && dv.scope == view.windowScope && !slices.Contains(dv.reports, latest)
+	dv.reportsRevision, dv.scope = h.reportsRevision, view.windowScope
+	clear(dv.reports)
+	dv.reports = dv.reports[:0]
+	for _, r := range h.reports {
+		if r.matchesWindowScope(view) {
+			dv.reports = append(dv.reports, r)
+		}
+	}
+	if !slices.Contains(dv.reports, dv.selected) {
+		dv.reviewing = false
+		dv.selected = latest
+		dv.rows = nil
+		dv.list = ui.ListState{}
+	} else if follow {
+		dv.selected = latest
+	}
+}
+
+func (state *State) transferDownloadSelected(view *transferCenterView) *downloadReport {
+	return state.downloadViewFor(view).selected
+}
+
+func (state *State) transferDownloadReviewing(view *transferCenterView) bool {
+	return state.downloadViewFor(view).reviewing
+}
+
+func (state *State) reviewTransferDownloadFailures(view *transferCenterView) {
+	dv := state.downloadViewFor(view)
+	if dv.selected == nil {
+		return
+	}
+	view.details.dismiss()
+	dv.reviewing = true
+	dv.list = ui.ListState{Key: func(i int) int { return dv.rows[i] }}
+	dv.refreshRows()
+}
+
+func (state *State) stopTransferDownloadReview(view *transferCenterView) {
+	state.downloadViewFor(view).reviewing = false
+}
+
+func (view *transferCenterView) unfiltered() bool {
+	if view.detached != nil && view.windowScope != transferScopeAll {
+		return false
+	}
+	return view.host == nil && view.direction == transferAnyDirection && view.filter == transferFilterAll && view.query == ""
+}
+
+func (state *State) transferViewCanClear(view *transferCenterView) bool {
+	if view.visibleEnded > 0 {
+		return true
+	}
+	if view.unfiltered() && state.transfers.historyTrimmed {
+		return true
+	}
+	if view.host == nil && view.direction == transferAnyDirection && view.filter == transferFilterAll && view.query == "" {
+		return slices.ContainsFunc(state.transfers.downloads.reports, func(r *downloadReport) bool {
+			return r.unfinished() == 0 && r.matchesWindowScope(view)
+		})
+	}
+	return false
 }
 
 func (center *transferCenter) canClear() bool {

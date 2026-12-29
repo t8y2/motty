@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
@@ -27,28 +28,29 @@ const (
 )
 
 var (
-	hitTransferCenter     = tree.ID(transferCenterHits, "toggle")
-	hitTransfersHoverCard = tree.ID(transferCenterHits, "hover-card")
-	hitTransfersDismiss   = tree.ID(transferCenterHits, "dismiss")
-	hitTransfersClose     = tree.ID(transferCenterHits, "close")
-	hitTransfersExpand    = tree.ID(transferCenterHits, "expand")
-	hitTransfersScope     = tree.ID(transferCenterHits, "scope")
-	hitTransfersList      = tree.ID(transferCenterHits, "list")
-	hitTransfersClear     = tree.ID(transferCenterHits, "clear")
-	hitTransfersCancelAll = tree.ID(transferCenterHits, "cancel-all")
-	hitTransfersPauseAll  = tree.ID(transferCenterHits, "pause-all")
-	hitTransfersSearch    = tree.ID(transferCenterHits, "search")
-	hitTransfersFilter    = tree.Sub(transferCenterHits, tree.Name("filter"))
-	hitTransfersGroup     = tree.Sub(transferCenterHits, tree.Name("group"))
-	hitTransfersPause     = tree.Sub(transferCenterHits, tree.Name("pause"))
-	hitTransfersCancel    = tree.Sub(transferCenterHits, tree.Name("cancel"))
-	hitTransfersReveal    = tree.Sub(transferCenterHits, tree.Name("show-location"))
-	hitTransfersRemove    = tree.Sub(transferCenterHits, tree.Name("remove"))
-	hitTransfersRetry     = tree.Sub(transferCenterHits, tree.Name("retry"))
-	hitTransfersReplace   = tree.Sub(transferCenterHits, tree.Name("replace"))
-	hitTransfersResume    = tree.Sub(transferCenterHits, tree.Name("resume"))
-	hitTransfersSkip      = tree.Sub(transferCenterHits, tree.Name("skip"))
-	hitTransfersStatus    = tree.Sub(transferCenterHits, tree.Name("status"))
+	hitTransferCenter       = tree.ID(transferCenterHits, "toggle")
+	hitTransfersHoverCard   = tree.ID(transferCenterHits, "hover-card")
+	hitTransfersDismiss     = tree.ID(transferCenterHits, "dismiss")
+	hitTransfersClose       = tree.ID(transferCenterHits, "close")
+	hitTransfersExpand      = tree.ID(transferCenterHits, "expand")
+	hitTransfersScope       = tree.ID(transferCenterHits, "scope")
+	hitTransfersList        = tree.ID(transferCenterHits, "list")
+	hitTransfersClear       = tree.ID(transferCenterHits, "clear")
+	hitTransfersCancelAll   = tree.ID(transferCenterHits, "cancel-all")
+	hitTransfersPauseAll    = tree.ID(transferCenterHits, "pause-all")
+	hitTransfersSearch      = tree.ID(transferCenterHits, "search")
+	hitTransfersFilter      = tree.Sub(transferCenterHits, tree.Name("filter"))
+	hitTransfersWindowScope = tree.Sub(transferCenterHits, tree.Name("window-scope"))
+	hitTransfersGroup       = tree.Sub(transferCenterHits, tree.Name("group"))
+	hitTransfersPause       = tree.Sub(transferCenterHits, tree.Name("pause"))
+	hitTransfersCancel      = tree.Sub(transferCenterHits, tree.Name("cancel"))
+	hitTransfersReveal      = tree.Sub(transferCenterHits, tree.Name("show-location"))
+	hitTransfersRemove      = tree.Sub(transferCenterHits, tree.Name("remove"))
+	hitTransfersRetry       = tree.Sub(transferCenterHits, tree.Name("retry"))
+	hitTransfersReplace     = tree.Sub(transferCenterHits, tree.Name("replace"))
+	hitTransfersResume      = tree.Sub(transferCenterHits, tree.Name("resume"))
+	hitTransfersSkip        = tree.Sub(transferCenterHits, tree.Name("skip"))
+	hitTransfersStatus      = tree.Sub(transferCenterHits, tree.Name("status"))
 )
 
 var (
@@ -92,12 +94,43 @@ const (
 // transferDirections are the choices of the direction picker, in its order.
 var transferDirections = [...]transferDirection{transferAnyDirection, transferUpload, transferDownload, transferRemoteCopy}
 
+type transferOrigin uint8
+
+const (
+	transferOriginMain transferOrigin = iota
+	transferOriginSFTPWorkspace
+)
+
+// transferWindowScope selects whether a detached files window's transfer center
+// focuses on transfers from that dual-pane workspace or shows all transfers.
+type transferWindowScope int
+
+const (
+	transferScopeCurrentWindow transferWindowScope = iota
+	transferScopeAll
+	transferScopeCount
+)
+
+var transferWindowScopes = [...]transferWindowScope{transferScopeCurrentWindow, transferScopeAll}
+
+type transferDownloadView struct {
+	rowsRevision    uint64
+	reportsRevision uint64
+	scope           transferWindowScope
+	reports         []*downloadReport
+	selected        *downloadReport
+	reviewing       bool
+	rows            []int
+	list            ui.ListState
+}
+
 // transferEntry keeps the identity independent of worker-local IDs and tabs.
 // A closed connection releases its view; its finished snapshot remains readable.
 type transferEntry struct {
 	progressMotion                                                 transferMotion
 	download                                                       downloadItem
 	id                                                             int
+	origin                                                         transferOrigin
 	owner                                                          *sftpView
 	host                                                           *transferHost
 	snapshot                                                       sftpclient.TransferSnapshot
@@ -124,67 +157,58 @@ type transferKey struct {
 	id   uint64
 }
 
-type transferCenter struct {
+// transferCenterView holds one window's presentation, filtering, and transient
+// overlay state over the shared application transfer store.
+type transferCenterView struct {
+	detached       *sftpWindow
+	windowScope    transferWindowScope
 	progressMotion transferMotion
-	downloads      downloadHistory
-	historyTrimmed bool
+	downloadView   transferDownloadView
 
-	open          bool
-	filter        int
-	nextID        int
-	entries       []transferEntry
-	revision      uint64 // changes when SFTP queues need to refresh their sorted indices
-	byTask        map[transferKey]int
-	summary       string
-	badge         string
-	buttonLabel   string
-	active, ended int
-	failed        int
-	pending       int
-	completed     int
-	canceled      int
-	// interrupted counts rows a lost connection stopped, so a view that comes
-	// back does not scan the history when there is nothing to continue.
-	interrupted int
-	hasEntries  bool
-	// done and total are the bytes the running transfers have moved and the
-	// bytes they announced, summed the way the summary bar draws them. They
-	// cannot be added up as fractions across windows, and the icon the desktop
-	// shows belongs to all of them. The panel overview describes only running
-	// transfers through its own overview value.
-	done, total int64
-	overview    transferOverview
+	open         bool
+	compact      bool // a newly queued transfer opens the small progress card first
+	filter       int
+	summary      string
+	badge        string
+	buttonLabel  string
+	scopeActive  int
+	scopeEnded   int
+	scopeFailed  int
+	scopePending int
+	hasEntries   bool
+	overview     transferOverview
 	// Rows/sections are rebuilt when the transfer snapshots or filters change.
 	// The List declares only rows near the viewport and gives them stable IDs.
 	rows []transferRow
 	// Child rows are virtual. firstFileRow is the list index after the expanded parent.
 	expandedFolder, firstFileRow, fileRows int
 
-	groups        [transferFilterCount]transferGroup
-	direction     transferDirection
-	search        ui.Field
-	query         string
-	details       transferDetails
-	listState     ui.ListState
-	listBox       ui.Box
-	body          transferBody
-	rowDecl       func(ui.ListRow)
-	bodyDraw      func(*ui.DrawContext)
-	listWidth     float32
-	anchor        gfx.Rect
-	anchorZone    toolbarDockZone
-	scrollSynced  float32
-	surface, list gfx.Rect
+	groups         [transferFilterCount]transferGroup
+	direction      transferDirection
+	search         ui.Field
+	query          string
+	details        transferDetails
+	listState      ui.ListState
+	listBox        ui.Box
+	body           transferBody
+	rowDecl        func(ui.ListRow)
+	compactRowDecl func(ui.ListRow)
+	bodyDraw       func(*ui.DrawContext)
+	listWidth      float32
+	anchor         gfx.Rect
+	anchorZone     toolbarDockZone
+	triggerBox     ui.Box
+	scrollSynced   float32
+	surface, list  gfx.Rect
 	// scroll is the offset the application asked the List for; scrollSynced is
 	// the offset the List reported after the last layout.
 	scroll float32
 	count  int
 
-	compact bool // a newly queued transfer opens the small progress card first
-
 	// The hover preview is independent of the pinned center: it never takes
 	// keyboard focus and never changes the full/compact presentation state.
 	hoverOpen        bool
+	hoverSuppressed  bool
 	hoverCardHovered bool
 	hoverLeftAt      time.Duration
 	hoverTarget      gfx.ID
@@ -195,7 +219,6 @@ type transferCenter struct {
 
 	host                        *transferHost
 	hosts                       []*transferHost
-	copyNames                   transferCopyNames
 	hostChoices                 []*transferHost // nil (all hosts) followed by hosts
 	hostLabel, scopeLabel       string
 	cancelLabel, clearLabel     string
@@ -205,6 +228,32 @@ type transferCenter struct {
 	pausable, paused            int
 	retryCount, conflictCount   int
 	batch                       transferBatch
+}
+
+type transferCenter struct {
+	transferCenterView
+	downloads      downloadHistory
+	historyTrimmed bool
+
+	nextID        int
+	entries       []transferEntry
+	revision      uint64 // changes when SFTP queues need to refresh their sorted indices
+	byTask        map[transferKey]int
+	active, ended int
+	failed        int
+	pending       int
+	completed     int
+	canceled      int
+	// interrupted counts rows a lost connection stopped, so a view that comes
+	// back does not scan the history when there is nothing to continue.
+	interrupted int
+	// done and total are the bytes the running transfers have moved and the
+	// bytes they announced, summed the way the summary bar draws them. They
+	// cannot be added up as fractions across windows, and the icon the desktop
+	// shows belongs to all of them. The panel overview describes only running
+	// transfers through its own overview value.
+	done, total int64
+	copyNames   transferCopyNames
 	// awake says this window already asked the process to stay awake for its
 	// running transfers; see keepAwakeForTransfers.
 	awake bool
@@ -230,55 +279,77 @@ type transferRow struct {
 type transferBody struct{ list ui.Box }
 
 // handlers makes the page handlers the transfer center uses, once.
-func (center *transferCenter) handlers(state *State) {
-	if center.rowDecl != nil {
+func (view *transferCenterView) handlers(state *State) {
+	if view.rowDecl != nil {
 		return
 	}
-	center.listState.Key = center.keyOf
-	center.listState.Name = state.transferRowName
-	center.compactListState.Key = center.compactKeyOf
-	center.compactListState.Label = center.compactRowTitle
-	center.rowDecl = state.declareTransferRow
-	center.bodyDraw = state.paintTransferCenterBody
+	view.listState.Key = func(index int) int { return state.transferViewKeyOf(view, index) }
+	view.listState.Name = func(index int) string { return state.transferRowNameFor(view, index) }
+	view.compactListState.Key = func(index int) int { return state.transferCompactKeyOf(view, index) }
+	view.compactListState.Label = func(index int) string { return state.transferCompactRowTitle(view, index) }
+	view.rowDecl = func(row ui.ListRow) { state.declareTransferRowFor(view, row) }
+	view.compactRowDecl = func(row ui.ListRow) { state.declareTransferCompactRowFor(view, row) }
+	view.bodyDraw = func(d *ui.DrawContext) { state.paintTransferCenterBodyFor(view, d) }
 }
 
 // The low keys name section headers; all other keys follow the transfer.
-func (center *transferCenter) keyOf(index int) int {
-	row, file := center.rowAt(index)
+func (state *State) transferViewKeyOf(view *transferCenterView, index int) int {
+	row, file := view.rowAt(index)
 	if file >= 0 {
 		return (1 << 29) + file
 	}
 	if row.entry < 0 {
 		return row.group
 	}
-	return center.entries[row.entry].id + transferFilterCount
+	return state.transfers.entries[row.entry].id + transferFilterCount
 }
 
 // compactScrolls reports whether the compact card has more tasks than it shows.
-func (center *transferCenter) compactScrolls() bool {
-	return len(center.compactRows) > compactTransferVisibleRows
+func (view *transferCenterView) compactScrolls() bool {
+	return len(view.compactRows) > compactTransferVisibleRows
 }
 
-func (center *transferCenter) compactKeyOf(index int) int {
-	entry := center.compactEntryAt(index)
+func (state *State) transferCompactKeyOf(view *transferCenterView, index int) int {
+	entry := state.transferCompactEntryAt(view, index)
 	if entry == nil {
 		return -1 - index
 	}
 	return entry.id
 }
 
-func (center *transferCenter) compactRowTitle(index int) string {
-	if entry := center.compactEntryAt(index); entry != nil {
+func (state *State) transferCompactRowTitle(view *transferCenterView, index int) string {
+	if entry := state.transferCompactEntryAt(view, index); entry != nil {
 		return entry.title
 	}
 	return ""
 }
 
-func (center *transferCenter) compactEntryAt(index int) *transferEntry {
-	if index < 0 || index >= len(center.compactRows) || center.compactRows[index] >= len(center.entries) {
+func (state *State) transferCompactEntryAt(view *transferCenterView, index int) *transferEntry {
+	entries := state.transfers.entries
+	if index < 0 || index >= len(view.compactRows) || view.compactRows[index] >= len(entries) {
 		return nil
 	}
-	return &center.entries[center.compactRows[index]]
+	return &entries[view.compactRows[index]]
+}
+
+func transferOriginFor(source *sftpView) transferOrigin {
+	if source != nil && source.detached != nil {
+		return transferOriginSFTPWorkspace
+	}
+	return transferOriginMain
+}
+
+// Worker ownership may change when another connection resumes the task.
+func (entry *transferEntry) matchesWindowScope(view *transferCenterView) bool {
+	if view == nil || view.detached == nil || view.windowScope == transferScopeAll {
+		return true
+	}
+	return entry.origin == transferOriginSFTPWorkspace
+}
+
+func (state *State) invalidateTransferViews() {
+	state.invalidateWindow()
+	state.invalidateDetachedSFTPWorkspace()
 }
 
 func transferActive(snapshot sftpclient.TransferSnapshot) bool {
@@ -312,6 +383,7 @@ func transferCanReveal(snapshot sftpclient.TransferSnapshot) bool {
 // failure in: the title the notice has, and what to say when the file manager
 // does not start or the target is gone.
 type revealResult struct {
+	origin                 *sftpWindow
 	err                    error
 	title, failed, missing string
 }
@@ -326,10 +398,15 @@ func (state *State) revealLocalPath(path, title, failed, missing string) {
 
 // launchFileManager 在后台启动文件管理器，并复用统一的结果提示。
 func (state *State) launchFileManager(path, title, failed, missing string, reveal func(string) error) {
+	state.launchFileManagerFor(nil, path, title, failed, missing, reveal)
+}
+
+func (state *State) launchFileManagerFor(origin *sftpWindow, path, title, failed, missing string, reveal func(string) error) {
 	if state.revealBusy {
 		return
 	}
 	state.revealBusy = true
+	state.invalidateTransferViews()
 	if state.revealResults == nil {
 		state.revealResults = make(chan revealResult, 1)
 	}
@@ -340,7 +417,7 @@ func (state *State) launchFileManager(path, title, failed, missing string, revea
 		} else {
 			err = reveal(path)
 		}
-		state.revealResults <- revealResult{err: err, title: title, failed: failed, missing: missing}
+		state.revealResults <- revealResult{origin: origin, err: err, title: title, failed: failed, missing: missing}
 		if state.options.Invalidate != nil {
 			state.options.Invalidate()
 		}
@@ -348,8 +425,12 @@ func (state *State) launchFileManager(path, title, failed, missing string, revea
 }
 
 func (state *State) revealTransferPath(path string) {
+	state.revealTransferPathFor(&state.transfers.transferCenterView, path)
+}
+
+func (state *State) revealTransferPathFor(view *transferCenterView, path string) {
 	m := state.messages.Transfers
-	state.revealLocalPath(path, m.ShowInFolder, m.ShowInFolderFailed, m.ShowInFolderMissing)
+	state.launchFileManagerFor(view.detached, path, m.ShowInFolder, m.ShowInFolderFailed, m.ShowInFolderMissing, state.options.RevealPath)
 }
 
 func (state *State) pumpRevealResults() {
@@ -360,6 +441,7 @@ func (state *State) pumpRevealResults() {
 		select {
 		case result := <-state.revealResults:
 			state.revealBusy = false
+			state.invalidateTransferViews()
 			if result.err == nil {
 				continue
 			}
@@ -367,7 +449,11 @@ func (state *State) pumpRevealResults() {
 			if errors.Is(result.err, fs.ErrNotExist) {
 				detail = result.missing
 			}
-			state.showActionFailure(result.title, result.err, detail)
+			if result.origin != nil && result.origin == state.sftpWorkspace && state.sftpWorkspaceDetached() {
+				state.fileOpenNotice(result.origin, result.title, detail, components.ToastError)
+			} else {
+				state.showActionFailure(result.title, result.err, detail)
+			}
 		default:
 			return
 		}
@@ -477,10 +563,10 @@ func (state *State) suspendSFTPWorker(session *Session) {
 }
 
 func (state *State) syncTransfers(view *sftpView) {
-	state.syncQueuedTransfers(view, nil)
+	state.syncQueuedTransfers(view, nil, transferOriginFor(view))
 }
 
-func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]downloadItem) {
+func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]downloadItem, queuedOrigin transferOrigin) {
 	center := &state.transfers
 	view.transferScan++
 	if len(view.transfers) > 0 && center.byTask == nil {
@@ -506,7 +592,14 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 				view.transferHost = newTransferHost(view.transferServer, view.transferAddress)
 			}
 			center.nextID++
-			entry := transferEntry{download: items[key], id: center.nextID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
+			origin := transferOriginFor(view)
+			item, queued := items[key]
+			if queued {
+				// Clipboard downloads run on the source worker, even when the
+				// user initiated the paste in another window.
+				origin = queuedOrigin
+			}
+			entry := transferEntry{download: item, id: center.nextID, origin: origin, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
 			if view.container {
 				entry.container, entry.containerName = true, view.transferServer
 			}
@@ -808,7 +901,7 @@ func transferAddressTitle(title, address string) bool {
 }
 
 func (state *State) transferRowEndpoint(name, address string) (string, string) {
-	if state.hostPrivacy.addressHidden() && address != "" && transferAddressTitle(name, address) {
+	if (state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden()) && address != "" && transferAddressTitle(name, address) {
 		return state.messages.Tools.HostPrivacyHiddenHost, ""
 	}
 	if state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden() {
@@ -964,14 +1057,18 @@ func (state *State) rebuildTransferCenter() {
 func (state *State) describeTransferSummary() {
 	center := &state.transfers
 	center.revision++
-	center.trimDownloadReports()
+	var protected *downloadReport
+	if w := state.sftpWorkspace; w != nil && w.detached && w.transfers.downloadView.reviewing {
+		protected = w.transfers.downloadView.selected
+	}
+	center.trimDownloadReportsExcept(protected)
 	center.active, center.ended, center.failed, center.completed, center.canceled, center.interrupted = 0, 0, 0, 0, 0, 0
 	center.pending = 0
-	var rate, done, total, runningDone, runningTotal int64
+	var done, total int64
 	var copyNames transferCopyNames
 	running := 0
-	knownSize := true
-	for _, entry := range center.entries {
+	for i := range center.entries {
+		entry := &center.entries[i]
 		if entry.removed {
 			continue
 		}
@@ -989,10 +1086,6 @@ func (state *State) describeTransferSummary() {
 			center.active++
 			if entry.snapshot.State == sftpclient.TransferRunning {
 				running++
-				rate += entry.snapshot.BytesPerSecond
-				runningDone += entry.snapshot.BytesDone
-				runningTotal += entry.snapshot.BytesTotal
-				knownSize = knownSize && entry.snapshot.BytesTotal > 0
 			}
 			done += entry.snapshot.BytesDone
 			total += entry.snapshot.BytesTotal
@@ -1024,55 +1117,22 @@ func (state *State) describeTransferSummary() {
 	// A transfer that moves bytes keeps the machine out of idle sleep; one that
 	// is queued or paused does not.
 	state.keepAwakeForTransfers(running > 0)
-	m := state.messages.Transfers
-	center.summary = m.Idle
-	center.badge = ""
-	if center.active > 0 {
-		center.badge = strconv.Itoa(center.active)
-		if center.active > 99 {
-			center.badge = "99+"
-		}
-		center.summary = fmt.Sprintf(m.SummaryFmt, center.active, formatBytes(rate))
-	}
-	center.buttonLabel = m.Title
-	if center.active > 0 {
-		center.buttonLabel += " · " + center.summary
-	}
 	center.done, center.total = done, total
-	overview := transferOverview{title: m.Idle, percent: "—"}
-	if running > 0 {
-		overview.title = fmt.Sprintf(m.RunningCountFmt, running)
-		overview.rate = fmt.Sprintf(state.messages.Tools.TransferSpeedFmt, formatBytes(rate))
-		totalText := "—"
-		if knownSize && runningTotal > 0 {
-			totalText = formatBytes(runningTotal)
-			overview.fraction = min(0.99, max(0, float32(runningDone)/float32(runningTotal)))
-			overview.percent = transferPercent(overview.fraction)
-		}
-		overview.amount = fmt.Sprintf(m.ProgressFmt, formatBytes(runningDone), totalText)
-	} else if center.active > 0 {
-		overview.title = fmt.Sprintf(m.WaitingCountFmt, center.active)
+	state.describeTransferView(&center.transferCenterView)
+	if state.sftpWorkspaceDetached() {
+		state.describeTransferView(&state.sftpWorkspace.transfers)
+		state.invalidateDetachedSFTPWorkspace()
 	}
-	center.overview = overview
-	center.rebuildCompactRows()
-	state.describeTransferScope()
 	// Every change to a transfer ends here, so this is where the desktop hears
 	// about it: the icon it draws stands for the window and for its siblings.
 	state.reportTransferProgress()
 }
 
-// rebuildCompactRows keeps the corner notice independent of the full center's
-// saved filters. Every live record is present; running work leads, then waiting
-// and conflicted work, followed by failures and completed history.
-func (center *transferCenter) rebuildCompactRows() {
-	center.compactRows = center.compactRows[:0]
-	for index := range center.entries {
-		if !center.entries[index].removed {
-			center.compactRows = append(center.compactRows, index)
-		}
-	}
-	slices.SortFunc(center.compactRows, func(a, b int) int {
-		left, right := &center.entries[a], &center.entries[b]
+// Sort once per window. Full-panel groups keep the order within each
+// compact section, even when filters remove some rows.
+func (view *transferCenterView) sortCompactRows(entries []transferEntry) {
+	slices.SortFunc(view.compactRows, func(a, b int) int {
+		left, right := &entries[a], &entries[b]
 		leftGroup, rightGroup := transferEntryGroup(left), transferEntryGroup(right)
 		if leftGroup != rightGroup {
 			return compactTransferGroupRank(leftGroup) - compactTransferGroupRank(rightGroup)
@@ -1142,199 +1202,270 @@ func (center *transferCenter) drop(index int) {
 }
 
 func (state *State) clickTransferCenter(id gfx.ID) bool {
+	return state.clickTransferCenterFor(&state.transfers.transferCenterView, id)
+}
+
+func (state *State) clickTransferCenterFor(view *transferCenterView, id gfx.ID) bool {
 	center := &state.transfers
-	if view := state.transferConflictView(); view != nil && state.clickTransferConflict(view, id) {
-		return true
+	if view.detached == nil {
+		if conflict := state.transferConflictView(); conflict != nil && state.clickTransferConflict(conflict, id) {
+			return true
+		}
+	} else if conflict := view.detached.presentedTransferConflict(); conflict != nil {
+		return state.clickTransferConflict(conflict, id)
 	}
-	if !state.transferCenterAvailable() {
+	if !state.transferCenterAvailableFor(view) {
 		return false
 	}
-	if state.clickTransferBulk(id) {
+	if state.clickTransferBulkFor(view, id) {
 		return true
 	}
 	switch id {
 	case hitTransferCenter:
-		wasHover := center.hoverOpen
-		center.closeHover()
-		center.open = !center.open || wasHover
-		if center.open {
-			center.compact = false
+		if view.detached != nil {
+			return false
+		}
+		wasHover := view.hoverOpen
+		view.closeHover()
+		view.open = !view.open || wasHover
+		if view.open {
+			view.compact = false
 			state.rebuildTransferCenter()
 		} else {
-			center.close()
+			state.closeTransferView(view)
+		}
+		return true
+	case hitSFTPDetachedTransfers:
+		if view.detached == nil {
+			return false
+		}
+		wasHover := view.hoverOpen
+		view.closeHover()
+		view.open = !view.open || wasHover
+		if view.open {
+			view.compact = false
+			state.rebuildTransferCenter()
+		} else {
+			state.closeTransferView(view)
 		}
 		return true
 	case hitTransfersExpand:
-		center.closeHover()
-		center.open, center.compact = true, false
+		view.closeHover()
+		view.open, view.compact = true, false
 		state.rebuildTransferCenter()
 		return true
 	case hitTransfersDismiss, hitTransfersClose:
-		if center.open {
-			center.close()
+		if view.open {
+			state.closeTransferView(view)
 		} else {
-			center.closeHover()
+			view.closeHover()
 		}
 		return true
 	case hitTransfersDetailDismiss:
-		center.details.dismiss()
+		view.details.dismiss()
 		return true
 	case hitDownloadFailures:
-		if center.downloads.selected != nil {
-			center.details.dismiss()
-			center.downloads.review()
-		}
+		state.reviewTransferDownloadFailures(view)
 		return true
 	case hitDownloadBack:
-		center.downloads.reviewing = false
+		state.stopTransferDownloadReview(view)
 		return true
 	case hitTransfersClear, hitTransfersCompactClear:
 		compact := id == hitTransfersCompactClear
-		if compact && center.ended == 0 {
+		if compact && view.scopeEnded == 0 {
 			return true
 		}
 		for index := len(center.entries) - 1; index >= 0; index-- {
 			entry := &center.entries[index]
-			if compact && entry.canRemoveFromCompact() || !compact && center.shows(entry) {
+			if compact && entry.matchesWindowScope(view) && entry.canRemoveFromCompact() || !compact && view.shows(entry) {
 				state.dismissTransfer(index)
 			}
 		}
-		if compact || center.unfiltered() {
+		if view.unfiltered() || compact && (view.detached == nil || view.windowScope == transferScopeAll) {
 			center.historyTrimmed = false
 			center.dropReports(func(r *downloadReport) bool { return r.unfinished() == 0 })
+		} else if compact || (view.host == nil && view.direction == transferAnyDirection && view.filter == transferFilterAll && view.query == "") {
+			center.dropReports(func(r *downloadReport) bool { return r.unfinished() == 0 && r.matchesWindowScope(view) })
 		}
 		state.describeTransferSummary()
+		state.invalidateTransferViews()
 		return true
 	case hitTransfersCancelAll:
-		state.changeTransferQueue(true)
+		state.changeTransferQueueFor(view, true)
 		return true
 	case hitTransfersPauseAll:
-		state.changeTransferQueue(false)
+		state.changeTransferQueueFor(view, false)
+		return true
+	}
+	if scope, ok := id.In(hitTransfersWindowScope); ok {
+		if view.detached != nil && scope >= 0 && scope < int(transferScopeCount) {
+			next := transferWindowScope(scope)
+			if next != view.windowScope {
+				view.windowScope = next
+				view.expandedFolder = 0
+				view.scroll = 0
+				view.details.dismiss()
+				if view.host != nil && !slices.ContainsFunc(center.entries, func(e transferEntry) bool {
+					return !e.removed && e.matchesWindowScope(view) && sameTransferHost(e.host, view.host)
+				}) {
+					view.host = nil
+				}
+				state.describeTransferView(view)
+			}
+		}
 		return true
 	}
 	if filter, ok := id.In(hitTransfersFilter); ok {
-		if filter >= transferFilterAll && filter < transferFilterCount && filter != center.filter {
-			center.filter, center.scroll = filter, 0
-			center.details.dismiss()
-			state.describeTransferScope()
-			state.save()
+		if filter >= transferFilterAll && filter < transferFilterCount && filter != view.filter {
+			view.filter, view.scroll = filter, 0
+			view.details.dismiss()
+			state.describeTransferView(view)
+			if view.detached == nil {
+				state.save()
+			}
 		}
 		return true
 	}
 	if group, ok := id.In(hitTransfersGroup); ok {
 		if group > transferFilterAll && group < transferFilterCount {
-			section := &center.groups[group]
+			section := &view.groups[group]
 			section.collapsed = !section.collapsed
-			center.details.dismiss()
-			center.rebuildRows()
+			view.details.dismiss()
+			view.rebuildRows(center.entries)
 		}
 		return true
 	}
 	if entry, ok := id.In(hitTransfersFolderFiles); ok {
-		if center.expandedFolder == entry {
-			center.expandedFolder = 0
+		if view.expandedFolder == entry {
+			view.expandedFolder = 0
 		} else {
-			center.expandedFolder = entry
+			view.expandedFolder = entry
 		}
-		center.locateFolder()
-		center.details.dismiss()
+		view.locateFolder(center.entries)
+		view.details.dismiss()
 		return true
 	}
 	if entry, ok := id.In(hitTransfersDetails); ok {
-		if center.details.pinned == entry {
-			center.details.dismiss()
+		if view.details.pinned == entry {
+			view.details.dismiss()
 		} else {
-			center.details.pinned = entry
+			view.details.pinned = entry
 		}
 		return true
 	}
-	return state.clickTransferTask(id, nil)
+	return state.clickTransferTaskFor(view, id, nil)
+}
+
+func (state *State) closeTransferView(view *transferCenterView) {
+	state.downloadViewFor(view).reviewing = false
+	view.close()
+}
+
+func (view *transferCenterView) close() {
+	view.open, view.compact = false, false
+	view.downloadView.reviewing = false
+	view.closeHover()
+	view.batch = transferBatch{}
+	view.details.dismiss()
 }
 
 func (center *transferCenter) close() {
-	center.open, center.compact = false, false
+	center.transferCenterView.close()
 	center.downloads.reviewing = false
-	center.closeHover()
-	center.batch = transferBatch{}
-	center.details.dismiss()
 }
 
 // closeHover forgets both a pending open and a visible preview. It is separate
 // from close so the preview's close button never closes an unrelated pinned
 // center, and opening the full center cannot leave a hover timer behind.
-func (center *transferCenter) closeHover() {
-	center.hoverOpen, center.hoverCardHovered, center.hoverLeftAt = false, false, 0
-	center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+func (view *transferCenterView) closeHover() {
+	view.hoverOpen, view.hoverCardHovered, view.hoverLeftAt = false, false, 0
+	view.hoverTarget, view.hoverSince = gfx.ID{}, 0
 }
 
 // updateTransferHover is paint-driven: the runtime asks for another frame at
 // the open or close deadline, so a resting pointer needs no worker or goroutine.
 func (state *State) updateTransferHover(canvas *gfx.Canvas) {
-	center := &state.transfers
-	if center.open || state.transferConflictView() != nil || !state.transferCenterAvailable() || !state.toolbarVisible(toolbarWindow, hitTransferCenter) || center.anchor.Width <= 0 {
-		center.closeHover()
+	state.updateTransferHoverFor(&state.transfers.transferCenterView, canvas, hitTransferCenter, state.toolbarVisible(toolbarWindow, hitTransferCenter))
+}
+
+func (state *State) updateTransferHoverFor(view *transferCenterView, canvas *gfx.Canvas, trigger gfx.ID, visible bool) {
+	hovered := canvas.Hovered()
+	if hovered != trigger {
+		view.hoverSuppressed = false
+	}
+	if view.open || view.hoverSuppressed || !visible || view.anchor.Width <= 0 || !state.transferCenterAvailableFor(view) ||
+		view.detached != nil && (view.detached.detachedInactive || view.detached.transferConflictOpen()) ||
+		view.detached == nil && state.transferConflictView() != nil {
+		view.closeHover()
 		return
 	}
-	hovered := canvas.Hovered()
-	over := hovered == hitTransferCenter || center.pointerOnHoverCard()
+	over := hovered == trigger || view.pointerOnHoverCard()
 	if over {
-		center.hoverLeftAt = 0
-		if center.hoverOpen {
-			center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+		view.hoverLeftAt = 0
+		if view.hoverOpen {
+			view.hoverTarget, view.hoverSince = gfx.ID{}, 0
 			return
 		}
 		if !canvas.Pressed().IsZero() {
-			center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+			view.hoverTarget, view.hoverSince = gfx.ID{}, 0
 			return
 		}
 		now := canvas.Now()
-		if center.hoverTarget != hitTransferCenter {
-			center.hoverTarget, center.hoverSince = hitTransferCenter, now
+		if view.hoverTarget != trigger {
+			view.hoverTarget, view.hoverSince = trigger, now
 		}
-		if wait := transferHoverOpenDelay - (now - center.hoverSince); wait > 0 {
+		if wait := transferHoverOpenDelay - (now - view.hoverSince); wait > 0 {
 			canvas.RequestFrameIn(wait)
 			return
 		}
-		center.hoverOpen = true
-		center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+		view.hoverOpen = true
+		view.hoverTarget, view.hoverSince = gfx.ID{}, 0
 		return
 	}
-	center.hoverTarget, center.hoverSince = gfx.ID{}, 0
-	if !center.hoverOpen {
+	view.hoverTarget, view.hoverSince = gfx.ID{}, 0
+	if !view.hoverOpen {
 		return
 	}
 	now := canvas.Now()
 	if !canvas.Pressed().IsZero() {
-		center.closeHover()
+		view.closeHover()
 		return
 	}
-	if center.hoverLeftAt == 0 {
-		center.hoverLeftAt = now + transferHoverCloseDelay
+	if view.hoverLeftAt == 0 {
+		view.hoverLeftAt = now + transferHoverCloseDelay
 	}
-	if wait := center.hoverLeftAt - now; wait > 0 {
+	if wait := view.hoverLeftAt - now; wait > 0 {
 		canvas.RequestFrameIn(wait)
 		return
 	}
-	center.closeHover()
+	view.closeHover()
 }
 
 // pointerOnHoverCard reads the previous paint's front-most hit. Hits are rebuilt
 // during Paint, so the hover declaration itself cannot inspect the new card.
-func (center *transferCenter) pointerOnHoverCard() bool {
-	return center.hoverOpen && center.hoverCardHovered
+func (view *transferCenterView) pointerOnHoverCard() bool {
+	return view.hoverOpen && view.hoverCardHovered
 }
 
 // recordHoverPointer remembers whether the pointer is on the preview's padding
 // or any interactive child. The Popover gives all of them its focus scope; the
 // next paint uses this before its own hit list has been rebuilt.
-func (center *transferCenter) recordHoverPointer(canvas *gfx.Canvas) {
-	center.hoverCardHovered = false
-	if !center.hoverOpen || canvas.Hovered().IsZero() {
+func (view *transferCenterView) recordHoverPointer(canvas *gfx.Canvas) {
+	wasOver := view.hoverCardHovered
+	view.hoverCardHovered = false
+	defer func() {
+		if wasOver && !view.hoverCardHovered && view.hoverOpen {
+			// The hover decision precedes layout. Recheck once when the
+			// pointer leaves so a stationary pointer starts the close timer.
+			canvas.RequestFrame()
+		}
+	}()
+	if !view.hoverOpen || canvas.Hovered().IsZero() {
 		return
 	}
 	for _, hit := range canvas.Hits() {
 		if hit.ID == canvas.Hovered() && !hit.Block && hit.Scope == hitTransfersScope {
-			center.hoverCardHovered = true
+			view.hoverCardHovered = true
 			return
 		}
 	}
@@ -1343,12 +1474,16 @@ func (center *transferCenter) recordHoverPointer(canvas *gfx.Canvas) {
 // Bulk controls apply to the current filters, including tasks in collapsed
 // groups. Refresh each affected worker only after walking the current entries.
 func (state *State) changeTransferQueue(cancel bool) {
+	state.changeTransferQueueFor(&state.transfers.transferCenterView, cancel)
+}
+
+func (state *State) changeTransferQueueFor(view *transferCenterView, cancel bool) {
 	center := &state.transfers
-	resume := !cancel && center.pausable == 0
+	resume := !cancel && view.pausable == 0
 	var changed map[*sftpView]struct{}
 	apply := func(index int) {
 		entry := &center.entries[index]
-		if !center.shows(entry) || !transferActive(entry.snapshot) || entry.owner == nil || entry.owner.worker == nil {
+		if !view.shows(entry) || !transferActive(entry.snapshot) || entry.owner == nil || entry.owner.worker == nil {
 			return
 		}
 		worker, id := entry.owner.worker, entry.snapshot.ID
@@ -1371,7 +1506,7 @@ func (state *State) changeTransferQueue(cancel bool) {
 	if resume {
 		// Resume can immediately start a job. Give the older waiting jobs
 		// the first chance even when a retry has reused an early record ID.
-		for _, index := range center.groups[transferFilterWaiting].members {
+		for _, index := range view.groups[transferFilterWaiting].members {
 			apply(index)
 		}
 	} else {
@@ -1386,27 +1521,35 @@ func (state *State) changeTransferQueue(cancel bool) {
 		state.refreshSFTPTransfers(owner)
 		owner.invalidateDetached()
 	}
+	if len(changed) > 0 {
+		state.invalidateTransferViews()
+	}
 }
 
-func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
+func (state *State) clickTransferTask(id gfx.ID, ownerFilter *sftpView) bool {
+	return state.clickTransferTaskFor(&state.transfers.transferCenterView, id, ownerFilter)
+}
+
+func (state *State) clickTransferTaskFor(view *transferCenterView, id gfx.ID, ownerFilter *sftpView) bool {
 	center := &state.transfers
 	for index := range center.entries {
 		entry := &center.entries[index]
-		if item(id) != entry.id || (view != nil && entry.owner != view) {
+		if item(id) != entry.id || entry.removed || !entry.matchesWindowScope(view) || (ownerFilter != nil && entry.owner != ownerFilter) {
 			continue
 		}
 		if id.Scope() == hitTransfersReveal {
 			if transferCanReveal(entry.snapshot) {
-				state.revealTransferPath(entry.snapshot.Destination)
+				state.revealTransferPathFor(view, entry.snapshot.Destination)
 			}
 			return true
 		}
 		if id.Scope() == hitTransfersRemove {
-			if transferActive(entry.snapshot) || (center.compact || center.hoverOpen) && !entry.canRemoveFromCompact() {
+			if transferActive(entry.snapshot) || (view.compact || view.hoverOpen) && !entry.canRemoveFromCompact() {
 				return true
 			}
 			state.dismissTransfer(index)
 			state.describeTransferSummary()
+			state.invalidateTransferViews()
 			return true
 		}
 		if entry.owner == nil || entry.owner.worker == nil {
@@ -1437,8 +1580,8 @@ func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
 		}
 		if retrying {
 			owner.errorText = ""
-			if !center.downloads.reviewing && center.filter == transferFilterPending {
-				center.filter, center.scroll = transferFilterAll, 0
+			if !state.transferDownloadReviewing(view) && view.filter == transferFilterPending {
+				view.filter, view.scroll = transferFilterAll, 0
 			}
 			if owner.detached != nil && snapshot.Operation == sftpclient.OperationDownload {
 				for _, tab := range owner.detached.allTabs() {
@@ -1450,19 +1593,29 @@ func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
 		}
 		state.refreshSFTPTransfers(owner)
 		owner.invalidateDetached()
+		state.invalidateTransferViews()
 		return true
 	}
-	return id.Scope() == transferCenterHits
+	return false
 }
 
-func (center *transferCenter) shows(entry *transferEntry) bool {
-	return center.matches(entry) && (center.filter == transferFilterAll || center.filter == transferEntryGroup(entry))
+func (view *transferCenterView) shows(entry *transferEntry) bool {
+	return view.matches(entry) && (view.filter == transferFilterAll || view.filter == transferEntryGroup(entry))
 }
 
-func (center *transferCenter) matches(entry *transferEntry) bool {
-	return !entry.removed && (center.host == nil || sameTransferHost(center.host, entry.host)) &&
-		(center.direction == transferAnyDirection || center.direction == transferDirectionOf(entry.snapshot.Operation)) &&
-		(center.query == "" || strings.Contains(entry.searchTitle, center.query))
+func (view *transferCenterView) matches(entry *transferEntry) bool {
+	return !entry.removed && entry.matchesWindowScope(view) &&
+		(view.host == nil || sameTransferHost(view.host, entry.host)) &&
+		(view.direction == transferAnyDirection || view.direction == transferDirectionOf(entry.snapshot.Operation)) &&
+		(view.query == "" || strings.Contains(entry.searchTitle, view.query))
+}
+
+func (state *State) transferCenterAvailableFor(view *transferCenterView) bool {
+	if view != nil && view.detached != nil {
+		w := view.detached
+		return !w.closed && w.detached && !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.fileProperties.open && w.openDialogTab() == nil && w.openBookmarkTab() == nil
+	}
+	return state.transferCenterAvailable()
 }
 
 func transferDirectionOf(operation sftpclient.Operation) transferDirection {

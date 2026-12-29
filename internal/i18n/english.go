@@ -338,6 +338,7 @@ var EnglishMessages = Messages{
 		Retry: "Retry", Replace: "Replace", Resume: "Resume", Skip: "Skip", Conflict: "Destination exists. Choose an action:",
 		ShowInFolder: "Show in folder", ShowInFolderFailed: "Could not start the file manager. Try again later.", ShowInFolderMissing: "The downloaded file was moved or deleted, so its location cannot be opened.",
 		Hosts: "Host", AllHosts: "All hosts", ScopeFmt: "%s · %s · %d shown", CancelVisible: "Cancel visible", ClearVisible: "Clear visible",
+		WindowScope: "Window scope", CurrentWindow: "This window", AllWindows: "All windows",
 		RetryFailedFmt: "Retry %d failed", ConflictCountFmt: "Conflicts (%d)", ConfirmBatchFmt: "%s %d conflicting transfers?",
 		ReplaceAll: "Overwrite all", SkipAll: "Skip all",
 		BatchScopeFmt:   "Scope: %s. Only the selected tasks will be processed.",

@@ -572,9 +572,11 @@ func (w *sftpWindow) openDialogTab() *sftpPaneTab {
 			return tab
 		}
 	}
-	for _, tab := range w.allTabs() {
-		if tab.view != nil && tab.view.dialog != sftpDialogNone {
-			return tab
+	for side := range w.panes {
+		for _, tab := range w.panes[side].tabs {
+			if tab != nil && !tab.closed && tab.view != nil && tab.view.dialog != sftpDialogNone {
+				return tab
+			}
 		}
 	}
 	return nil
@@ -589,9 +591,11 @@ func (w *sftpWindow) openBookmarkTab() *sftpPaneTab {
 			return tab
 		}
 	}
-	for _, tab := range w.allTabs() {
-		if tab.view != nil && tab.view.bookmark.open {
-			return tab
+	for side := range w.panes {
+		for _, tab := range w.panes[side].tabs {
+			if tab != nil && !tab.closed && tab.view != nil && tab.view.bookmark.open {
+				return tab
+			}
 		}
 	}
 	return nil
@@ -1873,8 +1877,7 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 		if queued > 0 {
 			dst.view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))}
 			dst.view.errorText = ""
-			state.transfers.host = nil
-			state.openTransferCenterForQueued()
+			state.notifyTransferQueued(dst.view)
 			state.refreshSFTPTransfers(dst.view)
 		}
 		if queued < len(entries) {
