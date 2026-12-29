@@ -1213,15 +1213,10 @@ type State struct {
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
 	// Column widths are keyed by their identity, so a reordered column keeps its width.
-	// sftpColumnModifiedText and sftpColumnShortText are what the modification
-	// time and its year-less form measure at the current interface font and
-	// text size, refreshed on every paint.
 	sftpColumnDraggedWidths sftpColumnMetrics
 	sftpColumnWidthsChosen  bool
 	sftpColumnNameMinWidth  float32
 	sftpColumnDrag          sftpColumnHeaderDrag
-	sftpColumnModifiedText  float32
-	sftpColumnShortText     float32
 	sftpFilesSettings       sftpFilesSettingsCache
 	sftpDownloadDirectory   string
 	sftpDownloadByHostDate  bool

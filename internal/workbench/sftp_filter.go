@@ -427,6 +427,7 @@ func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool, 
 		clear(folder.rows[len(rows):])
 	}
 	folder.rows = rows
+	folder.columnFit.valid = false
 	if clearSelection || len(rows) == 0 {
 		folder.selected, folder.anchor, folder.first = -1, -1, 0
 		return

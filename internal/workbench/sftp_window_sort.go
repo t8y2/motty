@@ -61,6 +61,7 @@ func (w *sftpWindow) sortFolderToTopOnSide(side int) {
 // then the previous order may be wrong (for example after resolving links).
 func (folder *sftpFolder) setListingRows(rows []sftpRow) {
 	folder.allRows = rows
+	folder.columnFit = sftpColumnFit{}
 	folder.sizeOrderDirty = false
 	folder.rowOrder = nil
 	folder.visibleAt = nil

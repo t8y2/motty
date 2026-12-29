@@ -1698,7 +1698,9 @@ func (tab *sftpPaneTab) onClosed() {
 		view.worker = nil
 		view.setSudo("", false)
 		view.rows = nil
+		view.columnFit = sftpColumnFit{}
 		view.lfolder.rows = nil
+		view.lfolder.columnFit = sftpColumnFit{}
 		view.forgetListings()
 	}
 	tab.clearDirectoryTreeRequests()

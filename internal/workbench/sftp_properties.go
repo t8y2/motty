@@ -112,6 +112,8 @@ func (state *State) calculateSFTPDirectorySize(view *sftpView) {
 				folder.sizeOrderDirty = true
 			}
 			row.sizeKnown = false
+			row.widths.size = 0
+			folder.columnFit.valid = false
 			row.metadata()[sftpColumnSize-1] = state.messages.SFTPWindow.CalculatingSize
 		}
 	}
@@ -155,6 +157,8 @@ func (view *sftpView) flushDirectorySizes(folder *sftpFolder) bool {
 			if known {
 				row.entry.Size = result.size
 			}
+			row.widths.size = 0
+			folder.columnFit.valid = false
 			row.metadata()[sftpColumnSize-1] = result.text
 		}
 		folder.pendingSizes = nil
