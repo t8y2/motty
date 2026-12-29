@@ -184,6 +184,43 @@ func (state *State) applyPendingTransferConflicts(view *sftpView, transferID uin
 	return handled
 }
 
+// transferConflictOrigin returns the captured origin of view's pending
+// automatic conflict prompt, falling back to view's own origin when empty.
+func (state *State) transferConflictOrigin(view *sftpView) transferOrigin {
+	if view == nil {
+		return transferOriginMain
+	}
+	if len(view.conflictPrompt.targets) > 0 {
+		if entry := state.transfers.capturedEntry(view.conflictPrompt.targets[0]); entry != nil {
+			return entry.origin
+		}
+		return view.conflictPrompt.origin
+	}
+	return transferOriginFor(view)
+}
+
+// transferConflictDetachedWindow returns the detached dual-pane workspace
+// window that should host view's conflict prompt, or nil when the main window
+// hosts it.
+func (state *State) transferConflictDetachedWindow(view *sftpView) *sftpWindow {
+	if state.transferConflictOrigin(view) == transferOriginSFTPWorkspace && state.sftpWorkspaceDetached() {
+		return state.sftpWorkspace
+	}
+	return nil
+}
+
+func (state *State) conflictDeclaredByActiveSFTPWindow(view *sftpView) bool {
+	w := state.activeSFTPWindow()
+	return w != nil && w.ownsTransferConflict(view)
+}
+
+func (w *sftpWindow) ownsTransferConflict(view *sftpView) bool {
+	if w == nil || w.owner == nil || view == nil {
+		return false
+	}
+	return w.owner.transferConflictOrigin(view) == transferOriginSFTPWorkspace
+}
+
 func (state *State) transferConflictView() *sftpView {
 	if !state.transferCenterAvailable() {
 		return nil
@@ -205,7 +242,7 @@ func (state *State) transferConflictView() *sftpView {
 	}
 	for index := range state.transfers.entries {
 		view := state.transfers.entries[index].owner
-		if view == nil || view.detached != nil || len(view.conflictPrompt.targets) == 0 || !state.transferConflictAllowed(view) {
+		if view == nil || len(view.conflictPrompt.targets) == 0 || state.transferConflictDetachedWindow(view) != nil || !state.transferConflictAllowed(view) {
 			continue
 		}
 		if state.pruneTransferConflict(view) {
@@ -220,7 +257,7 @@ func (state *State) transferConflictView() *sftpView {
 func (w *sftpWindow) presentedTransferConflict() *sftpView {
 	target := w.presentedConflict
 	v := target.owner
-	if v == nil || v.detached != w || !w.owner.transferConflictAllowed(v) || !w.owner.pruneTransferConflict(v) ||
+	if v == nil || !w.ownsTransferConflict(v) || !w.owner.transferConflictAllowed(v) || !w.owner.pruneTransferConflict(v) ||
 		v.conflictPrompt.targets[0] != target {
 		return nil
 	}
@@ -236,12 +273,21 @@ func (w *sftpWindow) windowTransferConflict() *sftpView {
 	}
 	for side := range w.panes {
 		for _, tab := range w.panes[side].tabs {
-			if tab == nil || tab.closed || tab.view == nil || len(tab.view.conflictPrompt.targets) == 0 {
+			if tab == nil || tab.closed || tab.view == nil || len(tab.view.conflictPrompt.targets) == 0 || !w.ownsTransferConflict(tab.view) {
 				continue
 			}
 			if w.owner.transferConflictAllowed(tab.view) && w.owner.pruneTransferConflict(tab.view) {
 				return tab.view
 			}
+		}
+	}
+	for index := range w.owner.transfers.entries {
+		view := w.owner.transfers.entries[index].owner
+		if view == nil || len(view.conflictPrompt.targets) == 0 || !w.ownsTransferConflict(view) {
+			continue
+		}
+		if w.owner.transferConflictAllowed(view) && w.owner.pruneTransferConflict(view) {
+			return view
 		}
 	}
 	return nil
@@ -251,12 +297,20 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 	if view == nil || view.dialog != sftpDialogNone {
 		return false
 	}
-	center := state.transferViewForOrigin(view)
+	origin := state.transferConflictOrigin(view)
+	center := state.transferViewForTransferOrigin(origin)
 	if !state.transferCenterAvailableFor(center) || center.open && len(center.batch.targets) > 0 {
 		return false
 	}
-	w := view.detached
-	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && w.openBookmarkTab() == nil && !w.fileProperties.open
+	if w := state.transferConflictDetachedWindow(view); w != nil {
+		return !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && w.openBookmarkTab() == nil && !w.fileProperties.open
+	}
+	if origin == transferOriginSFTPWorkspace {
+		if w := state.activeSFTPWindow(); w != nil {
+			return !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && w.openBookmarkTab() == nil && !w.fileProperties.open
+		}
+	}
+	return true
 }
 
 func (state *State) transferConflictShowing(view *sftpView) bool {
@@ -384,19 +438,26 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		return false
 	}
 	target := view.conflictPrompt.targets[0]
-	if w := view.detached; w != nil && w.presentedConflict.owner != nil && w.presentedConflict != target {
+	origin := state.transferConflictOrigin(view)
+	w := state.transferConflictDetachedWindow(view)
+	if w == nil {
+		if active := state.activeSFTPWindow(); active != nil && active.ownsTransferConflict(view) {
+			w = active
+		}
+	}
+	if w != nil && w.presentedConflict.owner != nil && w.presentedConflict != target {
 		// Never apply a late click to the next prompt.
 		return true
 	}
 	switch id {
 	case hitTransferConflictCancel:
 		view.conflictPrompt = transferBatch{}
-		view.invalidateDetached()
+		state.invalidateTransferViews()
 	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
 		if len(view.conflictPrompt.pending) > 0 && view.worker != nil {
 			state.refreshSFTPTransfers(view)
 			if !state.pruneTransferConflict(view) || view.conflictPrompt.targets[0] != target {
-				view.invalidateDetached()
+				state.invalidateTransferViews()
 				return true
 			}
 		}
@@ -423,11 +484,11 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		if id == hitTransferConflictReplaceAll || id == hitTransferConflictSkipAll {
 			state.recordPendingTransferConflict(view, batch.pending, batch.policy)
 		}
-		state.dispatchTransferBatchFor(state.transferViewForOrigin(view), batch)
+		state.dispatchTransferBatchFor(state.transferViewForTransferOrigin(origin), batch)
 		state.applyPendingTransferConflicts(view, 0)
 		// Conflicts that arrived after this prompt need their own choice.
 		state.showTransferConflict(view)
-		view.invalidateDetached()
+		state.invalidateTransferViews()
 	default:
 		return false
 	}

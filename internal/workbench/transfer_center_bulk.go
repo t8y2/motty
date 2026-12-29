@@ -87,6 +87,7 @@ type transferBatch struct {
 	host                       *transferHost
 	filter                     int
 	view                       *sftpView // a window's own queue, not the center's filtered one
+	origin                     transferOrigin
 	title, description, action string
 	removed, count             int
 	query                      string
@@ -144,6 +145,15 @@ func (state *State) notifyTransferQueued(source *sftpView) {
 	state.openTransferCenterForQueuedView(source)
 }
 
+func (state *State) transferViewForTransferOrigin(origin transferOrigin) *transferCenterView {
+	if origin == transferOriginSFTPWorkspace && state.sftpWorkspaceDetached() {
+		w := state.sftpWorkspace
+		w.transfers.detached = w
+		return &w.transfers
+	}
+	return &state.transfers.transferCenterView
+}
+
 func (state *State) transferViewForOrigin(source *sftpView) *transferCenterView {
 	if source != nil && source.detached != nil && state.sftpWorkspaceDetached() && source.detached == state.sftpWorkspace {
 		w := source.detached
@@ -165,16 +175,21 @@ func (state *State) openTransferCenterForQueuedView(source *sftpView) {
 }
 
 func (state *State) showTransferConflict(view *sftpView) {
-	state.transferViewForOrigin(view).details.dismiss()
+	state.showTransferConflictFor(view, 0)
+}
+
+func (state *State) showTransferConflictFor(view *sftpView, preferredID uint64) {
 	state.applyPendingTransferConflicts(view, 0)
 	if state.pruneTransferConflict(view) {
-		view.invalidateDetached()
+		state.transferViewForTransferOrigin(state.transferConflictOrigin(view)).details.dismiss()
+		state.invalidateTransferViews()
 		return
 	}
-	view.conflictPrompt = state.captureViewTransferBatch(view, sftpclient.ExistingReplace)
+	view.conflictPrompt = state.captureViewTransferBatchFor(view, sftpclient.ExistingReplace, preferredID)
 	if len(view.conflictPrompt.targets) > 0 {
 		view.conflictPrompt.pending = state.captureViewBatchPending(view, view.conflictPrompt.targets)
-		view.invalidateDetached()
+		state.transferViewForTransferOrigin(state.transferConflictOrigin(view)).details.dismiss()
+		state.invalidateTransferViews()
 	}
 }
 
@@ -477,27 +492,43 @@ func (state *State) updateTransferSearchFor(view *transferCenterView) {
 // window, so its queue can offer the same overwrite/skip choice as the center
 // without depending on the center's filters or another window's tasks.
 func (state *State) captureViewTransferBatch(view *sftpView, policy sftpclient.ExistingPolicy) transferBatch {
+	return state.captureViewTransferBatchFor(view, policy, 0)
+}
+
+func (state *State) captureViewTransferBatchFor(view *sftpView, policy sftpclient.ExistingPolicy, preferredID uint64) transferBatch {
 	center := &state.transfers
-	batch := transferBatch{policy: policy, filter: transferFilterAll, view: view}
+	batch := transferBatch{policy: policy, filter: transferFilterAll, view: view, origin: transferOriginFor(view)}
 	var upload uploadBatchRef
+	add := func(entry *transferEntry) {
+		// A Save As decision applies to just that file. Only conflicts from
+		// the same upload batch and captured origin can share an automatic prompt.
+		ref := view.uploadBatches[entry.snapshot.ID]
+		if len(batch.targets) == 0 {
+			upload = ref
+			batch.origin = entry.origin
+		} else if upload.worker != view.worker || ref != upload || entry.origin != batch.origin {
+			return
+		}
+		batch.targets = append(batch.targets, transferTarget{
+			entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
+			entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
+		})
+	}
+	if preferredID != 0 {
+		if index, ok := center.byTask[transferKey{view, preferredID}]; ok && index >= 0 && index < len(center.entries) {
+			entry := &center.entries[index]
+			if entry.owner == view && transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
+				add(entry)
+			}
+		}
+	}
 	for index := range center.entries {
 		entry := &center.entries[index]
-		if entry.owner != view {
+		if entry.owner != view || (preferredID != 0 && entry.snapshot.ID == preferredID && len(batch.targets) > 0) {
 			continue
 		}
 		if transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
-			// A Save As decision applies to just that file. Only conflicts
-			// from the same upload batch can share an automatic prompt.
-			ref := view.uploadBatches[entry.snapshot.ID]
-			if len(batch.targets) == 0 {
-				upload = ref
-			} else if upload.worker != view.worker || ref != upload {
-				continue
-			}
-			batch.targets = append(batch.targets, transferTarget{
-				entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
-				entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
-			})
+			add(entry)
 		}
 	}
 	m := state.messages.Transfers
@@ -589,10 +620,12 @@ func (state *State) dispatchTransferBatchFor(view *transferCenterView, batch tra
 		if target.worker.Retry(target.id, policy) {
 			retried = true
 			target.owner.errorText = ""
-			if target.owner.detached != nil && entry.snapshot.Operation == sftpclient.OperationDownload {
-				for _, tab := range target.owner.detached.allTabs() {
-					if tab.isLocal() {
-						tab.localRefresh = true
+			if entry.snapshot.Operation == sftpclient.OperationDownload {
+				if w := state.sftpWorkspace; w != nil && !w.closed && (entry.origin == transferOriginSFTPWorkspace || target.owner.detached == w) {
+					for _, tab := range w.allTabs() {
+						if tab.isLocal() {
+							tab.localRefresh = true
+						}
 					}
 				}
 			}

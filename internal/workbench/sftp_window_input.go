@@ -313,14 +313,7 @@ func (w *sftpWindow) transferConflictOpen() bool {
 	if w == nil || w.owner == nil {
 		return false
 	}
-	for side := range w.panes {
-		for _, tab := range w.panes[side].tabs {
-			if tab != nil && !tab.closed && w.owner.transferConflictShowing(tab.view) {
-				return true
-			}
-		}
-	}
-	return false
+	return w.windowTransferConflict() != nil
 }
 
 func (w *sftpWindow) listBlockedForSide(side int) bool {

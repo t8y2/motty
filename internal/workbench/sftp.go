@@ -4008,7 +4008,7 @@ func (state *State) pumpSFTP(session *Session) {
 					} else if sftpclient.DestinationConflictOf(result.Err) != sftpclient.NoConflict {
 						state.refreshSFTPTransfers(view)
 						if !state.applyPendingTransferConflicts(view, result.TransferID) {
-							state.showTransferConflict(view)
+							state.showTransferConflictFor(view, result.TransferID)
 						}
 					} else {
 						view.errorText = state.formatSFTPError(result.Err)

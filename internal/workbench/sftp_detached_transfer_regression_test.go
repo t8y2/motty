@@ -508,3 +508,167 @@ func TestDetachedSFTPCloseConfirmCancelPreservesTransferCenter(t *testing.T) {
 		}
 	})
 }
+
+type lateDownloadConflictRemote struct {
+	*workbenchSFTPRemote
+	once      bool
+	localPath string
+	payload   []byte
+}
+
+func (remote *lateDownloadConflictRemote) Stat(remotePath string) (os.FileInfo, error) {
+	if !remote.once && remote.localPath != "" {
+		remote.once = true
+		_ = os.WriteFile(remote.localPath, remote.payload, 0o600)
+	}
+	return remote.workbenchSFTPRemote.Stat(remotePath)
+}
+
+func (remote *lateDownloadConflictRemote) Lstat(remotePath string) (os.FileInfo, error) {
+	if !remote.once && remote.localPath != "" {
+		remote.once = true
+		_ = os.WriteFile(remote.localPath, remote.payload, 0o600)
+	}
+	return remote.workbenchSFTPRemote.Lstat(remotePath)
+}
+
+func TestDetachedSFTPClipboardLateConflictRouting(t *testing.T) {
+	withDetachedTransfers(t, func(f detachedTransferFixture) {
+		s, w := f.state, f.w
+		c := &s.transfers
+		win := f.window(t, 1160, 740, 1)
+		defer win.Close()
+
+		// Direction 1: copy from main sidebar remote, paste to detached local pane.
+		// A same-name local file appears after the initial paste check (on worker open).
+		detachedDestDir := t.TempDir()
+		detachedTarget := filepath.Join(detachedDestDir, "notes.txt")
+		mainLate := &lateDownloadConflictRemote{
+			workbenchSFTPRemote: f.server,
+			localPath:           detachedTarget,
+			payload:             []byte("appeared-after-enqueue"),
+		}
+		f.session.files.worker.Close()
+		f.session.files.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return mainLate, nil }, nil)
+
+		c.filter, c.details.pinned = transferFilterPending, 55
+		w.transfers.filter = transferFilterPending
+		f.local.localRefresh = false
+		clipFromMain := sftpClipboard{
+			view:      f.session.files,
+			sourceDir: "/home/test",
+			entries:   []sftpclient.Entry{{Name: "notes.txt"}},
+		}
+		if !s.pasteRemoteClipboardToLocal(f.local.view, clipFromMain, detachedDestDir) {
+			t.Fatal("paste from main sidebar to detached local pane failed")
+		}
+		if c.open || !w.transfers.open || !w.transfers.compact {
+			t.Fatalf("progress routing wrong for main->detached paste: mainOpen=%t detachedOpen=%t compact=%t",
+				c.open, w.transfers.open, w.transfers.compact)
+		}
+		waitSFTPWorkspace(t, s, func() bool {
+			return s.transferConflictShowing(f.session.files)
+		})
+		if c.details.pinned != 55 {
+			t.Fatalf("late detached-origin conflict dismissed main window details: pinned=%d", c.details.pinned)
+		}
+		if s.transferConflictView() != nil {
+			t.Fatal("late conflict for main->detached paste routed to main window")
+		}
+		mainCanvas, _ := paintedTexts(s)
+		if hasHit(mainCanvas, hitTransferConflictReplace) {
+			t.Fatal("main window painted conflict dialog for detached-origin paste")
+		}
+		if err := win.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if w.presentedConflict.owner != f.session.files || w.presentedConflict.worker != f.session.files.worker {
+			t.Fatalf("detached window did not present main worker's conflict: %+v", w.presentedConflict)
+		}
+		clickPaintedHit(t, win.Driver(), hitTransferConflictReplace)
+		if !f.local.localRefresh {
+			t.Fatal("resolving detached-origin download conflict did not schedule detached local tab refresh")
+		}
+		waitSFTPWorkspace(t, s, func() bool {
+			return c.active == 0 && !s.transferConflictShowing(f.session.files)
+		})
+		got, err := os.ReadFile(detachedTarget)
+		if err != nil || string(got) != "hello world" {
+			t.Fatalf("detached target after Replace = %q (err=%v), want %q", string(got), err, "hello world")
+		}
+		if w.transfers.filter != transferFilterAll {
+			t.Fatalf("detached filter after resolving own conflict = %d, want All", w.transfers.filter)
+		}
+		if c.filter != transferFilterPending {
+			t.Fatalf("resolving detached-origin conflict disturbed main window filter=%d", c.filter)
+		}
+
+		// Direction 2: copy from detached remote pane, paste to main sidebar local view.
+		w.transfers.close()
+		c.close()
+		mainDestDir := t.TempDir()
+		mainTarget := filepath.Join(mainDestDir, "notes.txt")
+		detachedLate := &lateDownloadConflictRemote{
+			workbenchSFTPRemote: f.server,
+			localPath:           mainTarget,
+			payload:             []byte("appeared-after-enqueue"),
+		}
+		f.remote.view.worker.Close()
+		f.remote.view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return detachedLate, nil }, nil)
+
+		c.filter = transferFilterPending
+		w.transfers.filter, w.transfers.details.pinned = transferFilterPending, 66
+		clipFromDetached := sftpClipboard{
+			view:      f.remote.view,
+			sourceDir: "/home/test",
+			entries:   []sftpclient.Entry{{Name: "notes.txt"}},
+		}
+		if !s.pasteRemoteClipboardToLocal(f.session.files, clipFromDetached, mainDestDir) {
+			t.Fatal("paste from detached remote pane to main local view failed")
+		}
+		if !c.open || !c.compact || w.transfers.open {
+			t.Fatalf("progress routing wrong for detached->main paste: mainOpen=%t compact=%t detachedOpen=%t",
+				c.open, c.compact, w.transfers.open)
+		}
+		waitSFTPWorkspace(t, s, func() bool {
+			return s.transferConflictShowing(f.remote.view)
+		})
+		if w.transfers.details.pinned != 66 {
+			t.Fatalf("late main-origin conflict dismissed detached window details: pinned=%d", w.transfers.details.pinned)
+		}
+		if w.windowTransferConflict() != nil {
+			t.Fatal("late conflict for detached->main paste routed to detached window")
+		}
+		if err := win.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		for _, hit := range win.Driver().Snapshot().Hits {
+			if hit.ID == hitTransferConflictReplace {
+				t.Fatal("detached window painted conflict dialog for main-origin paste")
+			}
+		}
+		if s.transferConflictView() != f.remote.view {
+			t.Fatalf("main window transferConflictView = %v, want detached source worker view", s.transferConflictView())
+		}
+		mainCanvas, _ = paintedTexts(s)
+		if !hasHit(mainCanvas, hitTransferConflictReplace) {
+			t.Fatal("main window did not paint conflict dialog for main-origin paste")
+		}
+		if !s.clickTransferCenter(hitTransferConflictReplace) {
+			t.Fatal("main window failed to handle conflict Replace click")
+		}
+		waitSFTPWorkspace(t, s, func() bool {
+			return c.active == 0 && !s.transferConflictShowing(f.remote.view)
+		})
+		got, err = os.ReadFile(mainTarget)
+		if err != nil || string(got) != "hello world" {
+			t.Fatalf("main target after Replace = %q (err=%v), want %q", string(got), err, "hello world")
+		}
+		if c.filter != transferFilterAll {
+			t.Fatalf("main filter after resolving own conflict = %d, want All", c.filter)
+		}
+		if w.transfers.filter != transferFilterPending {
+			t.Fatalf("resolving main-origin conflict disturbed detached window filter=%d", w.transfers.filter)
+		}
+	})
+}
