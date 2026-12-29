@@ -17,6 +17,7 @@ const (
 	authPassword
 	authPrivateKey
 	authAgent
+	authBitwarden
 	authKerberos
 	authCount
 )
@@ -29,6 +30,7 @@ var (
 	hitDialogAuthItemList     = tree.Sub(hostAuthUiHits, tree.Name("dialog-auth-item"))
 	hitDialogIdentity         = tree.ID(hostAuthUiHits, "dialog-identity")
 	hitDialogAgentHelp        = tree.ID(hostAuthUiHits, "dialog-agent-help")
+	hitDialogBitwardenHelp    = tree.ID(hostAuthUiHits, "dialog-bitwarden-help")
 	hitDialogIdentityDismiss  = tree.ID(hostAuthUiHits, "dialog-identity-dismiss")
 	hitDialogIdentityAll      = tree.ID(hostAuthUiHits, "dialog-identity-all")
 	hitDialogIdentityHelp     = tree.ID(hostAuthUiHits, "dialog-identity-help")
@@ -51,6 +53,8 @@ func (authentication hostAuth) saved() string {
 		return "key"
 	case authAgent:
 		return "agent"
+	case authBitwarden:
+		return "bitwarden"
 	case authKerberos:
 		return "kerberos"
 	default:
@@ -68,6 +72,8 @@ func parseHostAuth(value string) (hostAuth, bool) {
 		return authPrivateKey, true
 	case "agent":
 		return authAgent, true
+	case "bitwarden":
+		return authBitwarden, true
 	case "kerberos":
 		return authKerberos, true
 	default:
@@ -83,6 +89,8 @@ func (state *State) authLabel(authentication hostAuth) string {
 		return state.messages.AuthPrivateKey
 	case authAgent:
 		return state.messages.AuthAgent
+	case authBitwarden:
+		return state.messages.AuthBitwarden
 	case authKerberos:
 		return state.messages.AuthKerberos
 	default:
@@ -102,6 +110,19 @@ func (state *State) paintHostAgentHelp(canvas *gfx.Canvas, bounds gfx.Rect) {
 		Width: 16, Height: 16,
 	}
 	state.paintHelpIcon(canvas, hitDialogAgentHelp, state.hostAgentHint(), help)
+}
+
+// paintHostBitwardenHelp draws the question mark beside the authentication
+// choice that says where a Bitwarden host's password comes from.
+func (state *State) paintHostBitwardenHelp(canvas *gfx.Canvas, bounds gfx.Rect) {
+	theme, m := state.Theme(), state.messages
+	layout := field.Measure(theme, bounds, field.Spec{Title: m.FieldAuthentication})
+	labelWidth := canvas.TextWidthWeight(m.FieldAuthentication, theme.Metrics.FontSizeM, gfx.WeightMedium)
+	help := gfx.Rect{
+		X: layout.Label.X + labelWidth + 6, Y: layout.Label.Y + (layout.Label.Height-16)/2,
+		Width: 16, Height: 16,
+	}
+	state.paintHelpIcon(canvas, hitDialogBitwardenHelp, m.HostBitwardenHint, help)
 }
 
 func (state *State) paintHostIdentityChoice(canvas *gfx.Canvas, bounds gfx.Rect) {

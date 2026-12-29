@@ -48,11 +48,11 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 	view := &state.settings
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: scope, count: len(choices)})
 	page.separator()
-	row := ui.Column().MinHeight(page.rowHeight).PadSides(12, 18, 12, 18).Gap(8)
+	row := ui.Column().MinHeight(page.rowHeight).PadSides(12, settingsRowPadX, 12, settingsRowPadX).Gap(8)
 	page.matchAnchor(label, row, 0)
 	row.Children(func() {
 		ui.Column().FillWidth().Children(func() {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Wrap(label).FontSize(metrics.FontSizeM - 1).Color(pal.text)
 			if description == "" {
 				return
 			}
@@ -72,7 +72,7 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 				// none of them; the chosen card's ring is drawn over it.
 				border, ink := pal.line, pal.muted
 				if chosen {
-					border, ink = pal.text, pal.text
+					border, ink = pal.accent, pal.accent
 				}
 				// The card has no identity of its own (its hit is the page's), so
 				// it takes its hover, press and focus looks from the canvas.
@@ -99,13 +99,7 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 					picture(option)
 					ui.Text(words).FontSize(metrics.FontSizeS).Color(ink).LineHeight(16).Ellipsis().MaxWidth(cardWidth - 12)
 				})
-				// The hit is the page's, painted once it is laid out, so a card
-				// scrolled out of view stays a stop of the keyboard, as the page's
-				// other controls do.
-				page.hitOn(card, id, words, gfx.HitOptions{
-					Role: gfx.RoleRadio, Value: words, Checked: chosen, Selected: chosen, SkipTab: !chosen, Cursor: gfx.PointerCursorHand,
-				})
-				if canvas != nil && canvas.Clicked(id) {
+				if page.pictureOption(card, id, words, chosen) {
 					picked = index
 				}
 			}
@@ -183,15 +177,6 @@ func (t thumbnail) text(value string, x, y, height float32, style gfx.TextStyle)
 	t.canvas.Label(value, t.rect(x, y, settingsPictureWidth-x, height), style)
 }
 
-// window is a small application window: a sidebar and lines of text.
-func (t thumbnail) window(body, side, ink gfx.Color) {
-	t.rounded(5, 5, 56, 32, 3, body)
-	t.rounded(5, 5, 16, 32, 3, side)
-	t.rounded(25, 12, 20, 3, 1.5, ink)
-	t.rounded(25, 19, 30, 3, 1.5, withAlpha(ink, .5))
-	t.rounded(25, 26, 24, 3, 1.5, withAlpha(ink, .5))
-}
-
 // terminal is a small terminal's dark screen.
 func (t thumbnail) terminal() { t.rounded(5, 5, 56, 32, 3, pictureTerminal) }
 
@@ -202,26 +187,20 @@ func pictureRGB(rgb uint32) gfx.Color {
 // The drawings' own colors: they show a light or a dark window and a terminal
 // whatever the interface's colors are.
 var (
-	pictureLight     = pictureRGB(0xFFFFFF)
-	pictureLightSide = pictureRGB(0xEDEDF1)
-	pictureLightInk  = pictureRGB(0x1D1D20)
-	pictureDark      = pictureRGB(0x2A2B31)
-	pictureDarkSide  = pictureRGB(0x1E1F24)
-	pictureDarkInk   = pictureRGB(0xE6E6EA)
-	pictureTerminal  = pictureRGB(0x1E1F24)
-	picturePrompt    = pictureRGB(0x22B07D)
-	pictureLine      = pictureRGB(0x8A8A96)
-	pictureGutter    = pictureRGB(0x5A5B66)
-	pictureIdle      = pictureRGB(0x3A3B44)
-	pictureTabIdle   = pictureRGB(0xC9C9D1)
-	pictureBright    = pictureRGB(0xFF7B7B)
-	pictureNormal    = pictureRGB(0xC24040)
-	picturePathInk   = pictureRGB(0x45454D)
-	picturePathEdge  = pictureRGB(0x9A9AA2)
-	pictureCustom    = pictureRGB(0x1F2A3A)
-	pictureCustomBar = pictureRGB(0x18222F)
-	pictureCustomInk = pictureRGB(0xE2E7EE)
-	pictureCustomDot = pictureRGB(0xF5A524)
+	pictureLight    = pictureRGB(0xFFFFFF)
+	pictureLightInk = pictureRGB(0x1D1D20)
+	pictureDark     = pictureRGB(0x2A2B31)
+	pictureDarkInk  = pictureRGB(0xE6E6EA)
+	pictureTerminal = pictureRGB(0x1E1F24)
+	picturePrompt   = pictureRGB(0x22B07D)
+	pictureLine     = pictureRGB(0x8A8A96)
+	pictureGutter   = pictureRGB(0x5A5B66)
+	pictureIdle     = pictureRGB(0x3A3B44)
+	pictureTabIdle  = pictureRGB(0xC9C9D1)
+	pictureBright   = pictureRGB(0xFF7B7B)
+	pictureNormal   = pictureRGB(0xC24040)
+	picturePathInk  = pictureRGB(0x45454D)
+	picturePathEdge = pictureRGB(0x9A9AA2)
 )
 
 func pictureMono(size float32, color gfx.Color) gfx.TextStyle {
@@ -230,25 +209,116 @@ func pictureMono(size float32, color gfx.Color) gfx.TextStyle {
 
 // The drawings of each picture row's options.
 
-func (state *State) pictureAppearance(mode appearanceMode) {
-	state.settingsThumbnail(func(canvas *gfx.Canvas, t thumbnail) {
-		switch mode {
-		case appearancePinnedLight:
-			t.window(pictureLight, pictureLightSide, pictureLightInk)
-		case appearancePinnedDark:
-			t.window(pictureDark, pictureDarkSide, pictureDarkInk)
-		case appearanceCustom:
-			t.window(pictureCustom, pictureCustomBar, pictureCustomInk)
-			canvas.Rounded(t.rect(46, 25, 12, 12), 6, pictureLight)
-			canvas.Rounded(t.rect(47.5, 26.5, 9, 9), 4.5, pictureCustomDot)
-		default:
-			// The system's own: dark, with its left part light.
-			t.window(pictureDark, pictureDarkSide, pictureDarkInk)
-			canvas.ClipRounded(t.rect(5, 5, 28, 32), 0)
-			t.window(pictureLight, pictureLightSide, pictureLightInk)
-			canvas.Unclip()
+// pictureOption keeps a picture's full target (including its caption) and
+// the keyboard stop together even when the row wraps or scrolls off screen.
+func (page *settingsPage) pictureOption(box ui.Box, id gfx.ID, label string, chosen bool) bool {
+	hint := ""
+	if id.Scope() == hitSettingsPictureIcon {
+		hint = label
+	}
+	page.hitOn(box, id, label, gfx.HitOptions{Hint: hint,
+		Role: gfx.RoleRadio, Value: label, Checked: chosen, Selected: chosen, SkipTab: !chosen, Cursor: gfx.PointerCursorHand,
+	})
+	return page.canvas() != nil && page.canvas().Clicked(id)
+}
+
+// Appearance previews share the line equally. At narrow widths use two
+// complete pairs, keeping the original radio order across lines.
+func (state *State) paintAppearanceMode(page *settingsPage) {
+	pal := state.pal
+	const gap = float32(16)
+	cols := len(settingsAppearanceChoices)
+	minWidth := float32(104)
+	for _, mode := range settingsAppearanceChoices {
+		minWidth = max(minWidth, page.canvas().TextWidth(state.settingsAppearanceLabel(mode), metrics.FontSizeM-2)+10)
+	}
+	for cols > 1 && float32(cols)*(minWidth+gap) > page.width+gap {
+		cols /= 2
+	}
+	w := (page.width+gap)/float32(cols) - gap
+	h := min(88, max(62, w*0.44))
+	view := &state.settings
+	view.pictures = append(view.pictures, settingsPictureGroup{scope: hitSettingsPictureAppearance, count: len(settingsAppearanceChoices)})
+	flow := ui.Flow().FillWidth().Gap(gap).LineGap(12).MarginSides(3, 0, 13, 0)
+	page.matchAnchor(state.messages.SettingsAppearance, flow, 0)
+	flow.Children(func() {
+		for i, mode := range settingsAppearanceChoices {
+			id := hitSettingsPictureAppearance.At(i)
+			chosen := state.appearanceMode == mode
+			caption := state.settingsAppearanceLabel(mode)
+			card := ui.Column().Width(w).Shrink(0).Gap(7).Items(ui.Center)
+			card.Children(func() {
+				ink := pal.text
+				r := min(radius.surface, float32(9))
+				preview := ui.Column().Size(w-4, h).Radius(r).Center()
+				if chosen {
+					ink = pal.accent
+					preview.Ring(2, ink)
+				} else if page.canvas().Hovered() == id {
+					preview.Ring(1, pal.muted)
+				}
+				if page.canvas().FocusVisible() == id {
+					card.Ring(2, pal.focus)
+				}
+				preview.Children(func() {
+					ui.Slot().Size(max(w-8, 0), h-4).Draw(func(d *ui.DrawContext) { drawThemeWindow(d, mode, min(7, r)) })
+				})
+				ui.Text(caption).FontSize(metrics.FontSizeM - 2).Color(ink).LineHeight(18).MaxWidth(w).Ellipsis().EllipsisTooltip(true)
+			})
+			if page.pictureOption(card, id, caption, chosen) && !chosen {
+				state.chooseAppearanceMode(mode)
+				state.save()
+			}
 		}
 	})
+}
+
+// Draw the same window in both halves of the system preview. Clip at the
+// midpoint so the chrome and text stay registered at every display scale.
+func drawThemeWindow(d *ui.DrawContext, mode appearanceMode, r float32) {
+	c, b := d.Canvas, d.Rect
+	c.ClipRounded(b, r)
+	defer c.Unclip()
+	draw := func(mode appearanceMode) {
+		back, body, side, ink := pictureRGB(0xEDF0F5), pictureLight, pictureRGB(0xE7EBF2), pictureRGB(0xC9CFDB)
+		switch mode {
+		case appearancePinnedDark:
+			back, body, side, ink = pictureRGB(0x313745), pictureRGB(0x292F3C), pictureRGB(0x1D222C), pictureRGB(0x7C879C)
+		case appearanceCustom:
+			back, body, side = pictureRGB(0xDFE2FC), pictureRGB(0xF6F6FF), pictureRGB(0xCCD1F0)
+		}
+		c.Fill(b, back)
+		x, y := b.X+b.Width*.10, b.Y+b.Height*.2
+		width := b.Width * .8
+		t := thumbnail{canvas: c, x: x, y: y}
+		t.rounded(-2, -1, width+4, b.Height, 7, withAlpha(pictureTerminal, .07))
+		t.rounded(-1, 0, width+2, b.Height, 6, withAlpha(pictureTerminal, .12))
+		c.ClipRounded(t.rect(0, 0, width, b.Height), min(6, r))
+		t.fill(0, 0, width, b.Height, body)
+		t.fill(0, 0, width*.29, b.Height, side)
+		for j, col := range [...]uint32{0xFF705F, 0xFFC345, 0x32CB62} {
+			t.rounded(6+float32(j)*7, 6, 4, 4, 2, pictureRGB(col))
+		}
+		t.rounded(width*.04, b.Height*.26, width*.21, 7, 2, ink)
+		for j := range 3 {
+			color := ink
+			if j > 0 {
+				color = ink.Mix(body, .44)
+			}
+			t.rounded(width*.36, b.Height*.26+float32(j)*10, width*.52, 4, 2, color)
+		}
+		c.Unclip()
+	}
+	if mode != appearanceFollowSystem {
+		draw(mode)
+		return
+	}
+	draw(appearancePinnedDark)
+	left := b
+	left.Width /= 2
+	c.ClipRounded(left, 0)
+	draw(appearancePinnedLight)
+	c.Unclip()
 }
 
 func (state *State) pictureTabOrientation(orientation tabOrientation) {
@@ -351,13 +421,5 @@ func (state *State) picturePath(input bool) {
 		}
 		t.rounded(5, 14, 56, 13, 3, pictureLight)
 		t.text("var › log › nginx", 8, 16, 9, gfx.TextStyle{Size: 6.5, Color: picturePathInk})
-	})
-}
-
-// pictureIcon is the application's icon in a color, as the Dock shows it, on
-// a thumbnail of the same size as the other rows' drawings.
-func (state *State) pictureIcon(color iconColor) {
-	ui.Column().Size(settingsPictureWidth, settingsPictureHeight).Shrink(0).Radius(5).Background(state.pal.surfaceSoft).Center().Children(func() {
-		ui.Image(color.previewBitmap()).Size(30, 30).Shrink(0)
 	})
 }

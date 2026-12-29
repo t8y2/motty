@@ -328,7 +328,7 @@ func (state *State) executeRemoteSFTPNow(session *Session, view *sftpView) {
 			sawBusy = true
 		}
 		if sawBusy {
-			view.status = state.messages.SFTPExecuteTerminalBusy
+			view.status = sftpStatus{text: state.messages.SFTPExecuteTerminalBusy}
 			return
 		}
 		hostCopy := view.paneTab.session.host
@@ -345,13 +345,13 @@ func (state *State) executeRemoteSFTPNow(session *Session, view *sftpView) {
 		session.term.takeOutput()
 	}
 	if !state.terminalExecuteReady(session) {
-		view.status = state.messages.SFTPExecuteTerminalBusy
+		view.status = sftpStatus{text: state.messages.SFTPExecuteTerminalBusy}
 		return
 	}
 	promptVersion := session.term.promptVersion
 	screenVersion := session.term.screen.Version()
 	if !state.sendEncodedExecuteCommand(session, payload, promptVersion, screenVersion) {
-		view.status = state.messages.SFTPExecuteTerminalBusy
+		view.status = sftpStatus{text: state.messages.SFTPExecuteTerminalBusy}
 		return
 	}
 	state.focusTerminalAfterPathDrop(session)

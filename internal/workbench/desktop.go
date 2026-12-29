@@ -836,6 +836,7 @@ func (state *State) pumpDesktop(session *Session) {
 // sync that offers the local clipboard to the remote must not send it back.
 func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
 	view.imageReceive.revoke()
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
 	view.sentClip = ""
 	state.dropPendingRemoteFiles(view)
@@ -886,6 +887,11 @@ func (state *State) offerClipboard() {
 				view := session.desk
 				samePaste := view.files.pasteAfter && view.pasteSequence != 0 && state.pasteClipboardCurrent(view)
 				if !samePromise && !samePaste {
+					if view.files.busy() {
+						// The offer in flight is abandoned by the epoch bump;
+						// clear sentKey so syncClipboard offers it again.
+						view.files.sentKey = ""
+					}
 					view.files.epoch.Add(1)
 				}
 			}
@@ -966,11 +972,16 @@ func (state *State) syncClipboardImage(view *desktopView) {
 
 // clipboardImage reads the picture on the system clipboard, if one is there.
 func (state *State) clipboardImage() (png []byte, digest imageDigest, ok bool) {
-	png, err := state.options.ClipboardImagePNG()
+	png, digest, ok, _ = state.readClipboardImage()
+	return png, digest, ok
+}
+
+func (state *State) readClipboardImage() (png []byte, digest imageDigest, ok bool, err error) {
+	png, err = state.options.ClipboardImagePNG()
 	if err != nil || len(png) == 0 {
-		return nil, imageDigest{}, false
+		return nil, imageDigest{}, false, err
 	}
-	return png, imageDigest(sha256.Sum256(png)), true
+	return png, imageDigest(sha256.Sum256(png)), true, nil
 }
 
 // heldKey is a key the remote side has down: the local key that is holding it

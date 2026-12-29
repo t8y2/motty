@@ -180,7 +180,7 @@ func (g Gate) runHostTool(ctx context.Context, name string, raw []byte) (Result,
 		if result.ExitCode != nil {
 			exitCode = *result.ExitCode
 		}
-		text := formatExec(ExecResult{Output: result.Output, ExitCode: exitCode, Truncated: result.Truncated, TimedOut: result.TimedOut})
+		text := g.formatExec(ExecResult{Output: result.Output, ExitCode: exitCode, Truncated: result.Truncated, TimedOut: result.TimedOut})
 		if runErr != nil {
 			result.Error = runErr.Error()
 			text = result.Output + "\n[error: " + runErr.Error() + "]"

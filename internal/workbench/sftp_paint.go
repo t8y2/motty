@@ -132,6 +132,34 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	state.paintSFTPPanelDrag(canvas, s, view)
 }
 
+// Keep the formatted count out of the status: a pending re-read compares its
+// saved status with the current one, even across a language change.
+type sftpCountCache struct {
+	format string
+	count  int
+	text   string
+}
+
+func (state *State) sftpPanelStatus(view *sftpView, deleting bool) string {
+	if view.errorText != "" {
+		return view.errorText
+	}
+	if deleting {
+		return state.sftpDeleteStatus(view)
+	}
+	status := view.status
+	if status.kind == 0 {
+		return status.text
+	}
+	format := state.sftpItemsFormat(status.kind)
+	cache := &view.countCache
+	if cache.format != format || cache.count != status.count {
+		cache.format, cache.count = format, status.count
+		cache.text = fmt.Sprintf(format, status.count)
+	}
+	return cache.text
+}
+
 // declareSFTPPanel declares the files panel into its page: a title line with
 // icon buttons, the path, the filter, the list and the status line. What is
 // painted rather than laid out (the icon buttons, the path, the list) keeps its
@@ -167,16 +195,12 @@ func (state *State) declareSFTPPanel(session *Session) {
 	} else if view.container && session.filesContainer != nil {
 		title = fmt.Sprintf(messages.SFTPWindow.ContainerTitleFmt, session.filesContainer.name)
 	}
-	status := view.status
-	statusColor := pal.muted
 	// A remote deletion runs beside the panel's other work. While nothing
 	// else holds the panel, the status line is the deletion's.
 	deleting := view.deletingRemote() && !view.busy && !(local && view.localBusy)
-	if deleting {
-		status = state.sftpDeleteStatus(view)
-	}
+	status := state.sftpPanelStatus(view, deleting)
+	statusColor := pal.muted
 	if view.errorText != "" {
-		status = view.errorText
 		statusColor = pal.danger
 	}
 
@@ -780,7 +804,7 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, view 
 // afterSFTPListChoice reports a choice the List delivered: the count, and the
 // folder the first click of a double click would open.
 func (state *State) afterSFTPListChoice(view *sftpView, folder *sftpFolder) {
-	view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
+	view.setItemCountStatus(sftpItems, selectedSFTPCount(view))
 	if folder.searching() || view.local || view.busy || selectedSFTPCount(view) != 1 {
 		return
 	}

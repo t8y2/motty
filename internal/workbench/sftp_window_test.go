@@ -142,7 +142,7 @@ func dualWait(t *testing.T, state *State, w *sftpWindow, view *headless.Session,
 	}
 	rv := w.testRemoteView()
 	if rv != nil {
-		t.Fatalf("dual pane did not settle: busy=%t status=%s error=%s", rv.busy, rv.status, rv.errorText)
+		t.Fatalf("dual pane did not settle: busy=%t status=%s error=%s", rv.busy, rv.status.text, rv.errorText)
 	}
 	t.Fatal("dual pane did not settle")
 }

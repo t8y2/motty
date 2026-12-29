@@ -361,7 +361,7 @@ func (w *sftpWindow) duplicatePaneTab(side int, tabID uint64) *sftpPaneTab {
 				// The copy is a host tab even when the tab never listed a host
 				// folder. It takes the host's default folder rather than reusing a
 				// live panel, which may itself be showing a container.
-				if live := state.connectedSessionForHostID(host.ID, host.linkOrigin); live != nil {
+				if live := state.connectedFileSessionForHost(host); live != nil {
 					dup = w.openRemoteTabFromSessionAt(side, live, "", false, false)
 				}
 			}
@@ -528,7 +528,7 @@ func (w *sftpWindow) openSubtabInTerminal(tab *sftpPaneTab) {
 		}
 	}
 	if tab.hostID != 0 {
-		if live := state.connectedSessionForHostID(tab.hostID, tab.session.host.linkOrigin); live != nil {
+		if live := state.connectedFileSessionForHost(tab.session.host); live != nil {
 			if state.RevealSession(live.ID) {
 				return
 			}

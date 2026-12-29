@@ -3,10 +3,10 @@ package workbench
 import "golang.org/x/sys/windows"
 
 func nativeSFTPLocalPlaces() []sftpLocalPlace {
-	return windowsSFTPLocalPlaces(windows.KnownFolderPath, windows.GetLogicalDrives)
+	return windowsSFTPLocalPlaces(windows.KnownFolderPath, localDriveLetters())
 }
 
-func windowsSFTPLocalPlaces(knownFolder func(*windows.KNOWNFOLDERID, uint32) (string, error), logicalDrives func() (uint32, error)) []sftpLocalPlace {
+func windowsSFTPLocalPlaces(knownFolder func(*windows.KNOWNFOLDERID, uint32) (string, error), drives driveLetters) []sftpLocalPlace {
 	ids := []*windows.KNOWNFOLDERID{windows.FOLDERID_Profile, windows.FOLDERID_Desktop, windows.FOLDERID_Downloads, windows.FOLDERID_Documents, windows.FOLDERID_Pictures, windows.FOLDERID_Music, windows.FOLDERID_Videos}
 	var places []sftpLocalPlace
 	for kind, id := range ids {
@@ -15,12 +15,8 @@ func windowsSFTPLocalPlaces(knownFolder func(*windows.KNOWNFOLDERID, uint32) (st
 			places = append(places, sftpLocalPlace{kind: sftpLocalPlaceKind(kind), path: directory})
 		}
 	}
-	if mask, err := logicalDrives(); err == nil {
-		for letter := 0; letter < 26; letter++ {
-			if mask&(1<<letter) != 0 {
-				places = append(places, sftpLocalPlace{kind: localPlaceDrive, path: string(rune('A'+letter)) + `:\`})
-			}
-		}
+	for _, letter := range drives.letters() {
+		places = append(places, sftpLocalPlace{kind: localPlaceDrive, path: string(letter) + `:\`})
 	}
 	return places
 }

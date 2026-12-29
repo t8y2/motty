@@ -62,9 +62,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		options.Username, options.Domain = rdpAccount(host.User)
 		options.Audio = !host.NoAudio && desktopAudioOutputAvailable() // silent only when the host asked for it
 		options.Microphone = host.Microphone && desktopMicrophoneAvailable()
-		if folder, ok := sharedFolderOf(host); ok {
-			options.SharedFolders = append(options.SharedFolders, folder)
-		}
+		options.SharedFolders = sharedFoldersOf(host)
 		options.Console = host.Console
 		options.AlternateShell = host.AlternateShell
 		options.TimeZone = systemTimeZone

@@ -247,7 +247,7 @@ func (state *State) submitSFTPLink(view *sftpView) bool {
 	state.closeSFTPDialog(view)
 	view.busy = true
 	view.operation = op
-	view.status = fmt.Sprintf(m.LinkCreatingFmt, name, target)
+	view.status = sftpStatus{text: fmt.Sprintf(m.LinkCreatingFmt, name, target)}
 	view.errorText = ""
 	return true
 }

@@ -156,6 +156,7 @@ var ruLiteral = map[string]string{
 	"AISettings.ProviderFormatResponses":           "Responses API",
 	"AISettings.ProviderKindClaude":                "Anthropic",
 	"About.Viva":                                   "Viva",
+	"AuthBitwarden":                                "Bitwarden",
 	"AuthKerberos":                                 "Kerberos (GSSAPI)",
 	"Autofill.PatternPlaceholder":                  "\\[sudo\\] password for \\w+:",
 	"Dashboard.CPU":                                "CPU",

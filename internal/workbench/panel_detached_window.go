@@ -488,7 +488,7 @@ func (state *State) syncDetachedPanels() {
 			case sidePanelMonitor:
 				state.ensureMonitor(session)
 			case sidePanelFiles:
-				if session.files == nil || (!session.files.local && session.files.worker == nil) {
+				if session.needsFilePanelWorker() {
 					state.openSFTP(session)
 				}
 			}

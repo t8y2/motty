@@ -2199,6 +2199,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 			session.splitFrom = 0
 			if session.mcpDuplicate == nil {
 				session.duplicateReturnWorkspace = 0
+				session.duplicateReturnSession = 0
 			}
 		}
 		session.duplicatePending = false
