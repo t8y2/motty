@@ -4240,11 +4240,23 @@ func (state *State) declareHostDialog() {
 	width := state.hostDialogWidthFor(viewport)
 	target := state.editor.sectionTargets()
 	form.sections = state.editor.animateSections(target)
-	bodyHeight := state.hostFormHeight(target, split)
+	bodyWidth := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", 0).Body.Width
+	if split {
+		bodyWidth = max(bodyWidth-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
+	}
+	availWidth := max(bodyWidth-8, 0)
+	bodyHeight := state.hostFormHeight(target, split, availWidth)
 	if split {
 		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
 	}
 	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	if bodyHeight > layout.Body.Height {
+		bodyHeight = state.hostFormHeight(target, split, max(availWidth-12, 0))
+		if split {
+			bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
+		}
+		layout = dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	}
 	body := layout.Body
 	if split {
 		body.X += hostTypeSidebarWidth + hostTypeSidebarGap
@@ -4402,7 +4414,13 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 		chrome.hostFormViewportDraw = state.drawHostFormViewport
 		chrome.hostFormFieldsDraw = state.drawHostFormFields
 	}
-	contentHeight := state.hostFormHeight(form.sections, split)
+	availWidth := max(form.layoutBody.Width-8, 0)
+	contentHeight := state.hostFormHeight(form.sections, split, availWidth)
+	scrolling := contentHeight > form.layoutBody.Height
+	if scrolling {
+		availWidth = max(availWidth-12, 0)
+		contentHeight = state.hostFormHeight(form.sections, split, availWidth)
+	}
 	viewport := ui.Column().Fill()
 	viewport.Children(func() {
 		scroller := ui.Scroll().Fill()
@@ -4422,7 +4440,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 		scroller.Draw(chrome.hostFormViewportDraw)
 		scroller.Children(func() {
 			content := ui.Column().FillWidth().MinHeight(contentHeight).PadSides(2, 4, 0, 4)
-			if contentHeight > form.layoutBody.Height {
+			if scrolling {
 				content = content.MarginRight(12)
 			}
 			content.Children(func() {
@@ -4438,7 +4456,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				}
 				b.label = ui.Slot().Height(rowHeight)
 				state.declareHostTextField(b.label, &form.fieldLabel, hitDialogLabel, &editor.label, state.messages.FieldLabel, state.messages.FieldLabelPlaceholder, false, rowHeight)
-				b.endpoint = ui.Slot().Height(state.hostEndpointHeight())
+				b.endpoint = ui.Slot().Height(state.hostEndpointHeight(availWidth))
 				state.declareHostEndpointSlots(b.endpoint, rowHeight)
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.group = ui.Slot().Grow(1)

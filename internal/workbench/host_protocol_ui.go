@@ -11,6 +11,7 @@ import (
 	"motty/internal/serial"
 	"motty/internal/sshconn"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
@@ -1062,9 +1063,9 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // Size the body from its rows; short viewports scroll instead of shrinking them.
 // Name, Group/Tags and the details disclosure are common to all protocols.
 // The sidebar replaces the inline connection type on wider windows.
-func (state *State) hostFormHeight(sections hostSections, split bool) float32 {
+func (state *State) hostFormHeight(sections hostSections, split bool, availWidth float32) float32 {
 	editor := &state.editor
-	height := float32(2+2*hostFormRowHeight+advancedHeaderHeight) + state.hostEndpointHeight() + state.hostDialogExtra(sections)
+	height := float32(2+2*hostFormRowHeight+advancedHeaderHeight) + state.hostEndpointHeight(availWidth) + state.hostDialogExtra(sections)
 	height += sections.details * (hostFormRowHeight + hostNotesAreaHeight)
 	if !split {
 		height += 44
@@ -1075,9 +1076,12 @@ func (state *State) hostFormHeight(sections hostSections, split bool) float32 {
 	}
 	switch editor.protocol {
 	case protocolSSH:
-		height += advancedHeaderHeight + sections.otp*(otpFieldHeight+otpButtonsRow)
-		if editor.auth.usesPassword() {
-			height += sections.otp * passwordTOTPRowHeight
+		height += advancedHeaderHeight
+		if sections.otp > 0 {
+			height += sections.otp * (otpFieldHeight + state.otpButtonsHeight(availWidth))
+			if editor.auth.usesPassword() {
+				height += sections.otp * passwordTOTPRowHeight
+			}
 		}
 		if editor.bootTerminal() {
 			height += 36
@@ -1219,10 +1223,52 @@ func (state *State) hostDialogExtra(sections hostSections) float32 {
 	return state.advancedSectionHeight(sections.advanced)
 }
 
-// otpButtonsRow is the room of the second row of the one-time code secret: the
-// scan, paste and remove buttons go below the field, which would otherwise be
-// left with too little width for its own placeholder.
-const otpButtonsRow = 38
+// otpButtonsRow is the single-line height of the one-time code action buttons
+// below the secret field (30px button + 8px gap below), which wraps onto
+// additional lines when localized labels exceed the available form width.
+const (
+	otpButtonHeight = 30
+	otpButtonGap    = 8
+	otpButtonsRow   = otpButtonHeight + otpButtonGap
+)
+
+// otpButtonsHeight mirrors ui.Flow's line breaks for the OTP action buttons so
+// hostFormHeight and hostEndpointHeight reserve the exact wrapped height.
+func (state *State) otpButtonsHeight(avail float32) float32 {
+	if avail <= 0 {
+		return otpButtonsRow
+	}
+	canvas := ui.Canvas()
+	if canvas == nil {
+		return otpButtonsRow
+	}
+	theme := *ui.PageTheme()
+	m, editor := state.messages.Tools, &state.editor
+	measure := func(label string, minWidth float32) float32 {
+		return max(minWidth, components.BeginButton(canvas, theme, gfx.ID{}, gfx.Rect{}).Small().SizeToFit(label).BoundsWidth())
+	}
+	lines, used := 1, float32(0)
+	place := func(width float32) {
+		if used > 0 && used+otpButtonGap+width > avail {
+			lines++
+			used = 0
+		}
+		if used > 0 {
+			used += otpButtonGap
+		}
+		used += width
+	}
+	place(measure(m.OTPScan, algoScanWidth))
+	place(measure(m.OTPPaste, algoPasteWidth))
+	if editor.otpSaved {
+		label := m.OTPRemove
+		if editor.otpRemove {
+			label = m.OTPKeep
+		}
+		place(measure(label, algoRemoveWidth))
+	}
+	return float32(lines) * otpButtonsRow
+}
 
 // The preceding field or button row already supplies the gap above the checkbox.
 const (
@@ -1231,7 +1277,7 @@ const (
 	passwordTOTPRowHeight = passwordTOTPAbove + dialogCheckHeight + passwordTOTPBelow
 )
 
-func (state *State) hostEndpointHeight() float32 {
+func (state *State) hostEndpointHeight(availWidth float32) float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
 	if state.editor.protocol == protocolFTP && !browserPlatform() {
 		height += dialogCheckHeight + dialogRowGap
@@ -1245,11 +1291,7 @@ func (state *State) hostEndpointHeight() float32 {
 	case protocolRDP:
 		height += passwordTOTPRowHeight
 		if state.editor.appendTOTP {
-			height += otpFieldHeight + otpButtonsRow
-			if state.editor.otpSaved {
-				// The remove/keep action may wrap below scan and paste.
-				height += otpButtonsRow
-			}
+			height += otpFieldHeight + state.otpButtonsHeight(availWidth)
 		}
 	}
 	return height
@@ -1477,18 +1519,17 @@ func (state *State) declareHostOTPRows() {
 		}
 		state.declareHostTextField(field, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
 	})
-	ui.Flow().FillWidth().Shrink(0).Gap(8).LineGap(8).Children(func() {
-		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).MinWidth(algoScanWidth).Height(30).Shrink(0).Self(ui.Start)
-		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).MinWidth(algoPasteWidth).Height(30).Shrink(0).Self(ui.Start)
+	ui.Flow().FillWidth().Shrink(0).Gap(otpButtonGap).LineGap(otpButtonGap).MarginBottom(otpButtonGap).Children(func() {
+		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).MinWidth(algoScanWidth).Height(otpButtonHeight).Shrink(0)
+		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).MinWidth(algoPasteWidth).Height(otpButtonHeight).Shrink(0)
 		if editor.otpSaved {
 			label := m.OTPRemove
 			if editor.otpRemove {
 				label = m.OTPKeep
 			}
-			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).MinWidth(algoRemoveWidth).Height(30).Shrink(0).Self(ui.Start)
+			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).MinWidth(algoRemoveWidth).Height(otpButtonHeight).Shrink(0)
 		}
 	})
-	ui.Slot().Height(8)
 }
 
 func (state *State) paintOTPRows() {
