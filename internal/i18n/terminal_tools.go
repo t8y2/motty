@@ -315,6 +315,7 @@ type ToolsMessages struct {
 	PaddingRoomy                    string
 	LineHeightRow                   string
 	GutterRow                       string
+	GutterDate                      string
 	GutterMillis                    string
 	OutputSaveTimeRow               string
 	OutputSaveTimeDescription       string

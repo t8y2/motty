@@ -2923,6 +2923,7 @@ var englishTools = ToolsMessages{
 	PaddingRoomy:                    "Roomy",
 	LineHeightRow:                   "Terminal line spacing",
 	GutterRow:                       "Line gutter",
+	GutterDate:                      "Show date with line timestamps",
 	GutterMillis:                    "Millisecond timestamps",
 	OutputSaveTimeRow:               "Timestamps in saved output",
 	OutputSaveTimeDescription:       "Add the local date and time to each saved line only when the line gutter shows the time.",

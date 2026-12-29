@@ -2923,6 +2923,7 @@ var chineseTools = ToolsMessages{
 	PaddingRoomy:                    "宽松",
 	LineHeightRow:                   "终端行高",
 	GutterRow:                       "行号栏",
+	GutterDate:                      "行时间戳显示日期",
 	GutterMillis:                    "毫秒时间戳",
 	OutputSaveTimeRow:               "保存输出时添加时间戳",
 	OutputSaveTimeDescription:       "仅当行号栏显示时间时，才在保存的每行开头添加本地日期和时间。",

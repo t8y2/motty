@@ -2923,6 +2923,7 @@ var traditionalTools = ToolsMessages{
 	PaddingRoomy:                    "寬鬆",
 	LineHeightRow:                   "終端機行高",
 	GutterRow:                       "行號欄",
+	GutterDate:                      "行時間戳顯示日期",
 	GutterMillis:                    "毫秒時間戳",
 	OutputSaveTimeRow:               "儲存輸出時新增時間戳",
 	OutputSaveTimeDescription:       "僅當行號欄顯示時間時，才在儲存的每行開頭新增本機日期和時間。",
