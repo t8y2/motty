@@ -115,7 +115,7 @@ func (state *State) startFileConnection(session *Session, view *sftpView, path s
 	view.dedicated = dedicated
 	view.busy, view.operation = true, sftpclient.OperationList
 	view.errorText = ""
-	view.status = state.messages.SFTPDedicatedConnecting
+	view.status = sftpStatus{text: state.messages.SFTPDedicatedConnecting}
 	state.options.Invalidate()
 }
 
@@ -161,7 +161,7 @@ func (state *State) separateFileConnection(session *Session, view *sftpView, res
 	if result.Operation == sftpclient.OperationList {
 		view.navigation = sftpNavigation{}
 	}
-	view.refreshStatus = ""
+	view.refreshStatus = sftpStatus{}
 	state.startFileConnection(session, view, path, false, "")
 	return true
 }
@@ -189,7 +189,7 @@ func (state *State) pumpFileConnection(session *Session, view *sftpView) {
 	case sshconn.PhaseConnected:
 		dedicated.ready = true
 		view.busy, view.operation = false, 0
-		view.status = ""
+		view.status = sftpStatus{}
 		view.errorText = ""
 		if view.transport != nil {
 			view.transport.use(dedicated.conn)
@@ -209,7 +209,7 @@ func (state *State) pumpFileConnection(session *Session, view *sftpView) {
 	case sshconn.PhaseFailed, sshconn.PhaseClosed:
 		view.dedicated = nil
 		view.busy, view.operation = false, 0
-		view.status = ""
+		view.status = sftpStatus{}
 		if state.modalSession == hidden.ID {
 			state.closeModal()
 		}

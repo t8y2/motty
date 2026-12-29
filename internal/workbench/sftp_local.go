@@ -119,7 +119,7 @@ func (state *State) toggleSFTPPane(view *sftpView) {
 	view.errorText = ""
 	if !view.local {
 		if view.detached != nil {
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, len(view.rows))
+			view.setItemCountStatus(sftpItems, len(view.rows))
 		} else {
 			state.refreshSFTPFilterStatus(view, &view.sftpFolder)
 		}
@@ -266,7 +266,7 @@ func (state *State) retireLocalListingStatus(view *sftpView) {
 	if !view.localListingStatus {
 		return
 	}
-	if view.listingStatus != "" && view.status == view.listingStatus {
+	if view.listingStatus != "" && view.status.text == view.listingStatus {
 		state.refreshSFTPFilterStatus(view, view.active())
 	}
 	view.listingStatus = ""
@@ -425,7 +425,7 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	state.retireLocalListingStatus(view)
 	view.errorText = ""
 	if view.detached != nil {
-		view.setItemCountStatus(state.messages.SFTPItemsFmt, len(folder.rows))
+		view.setItemCountStatus(sftpItems, len(folder.rows))
 		if view.paneTab != nil {
 			if side, ok := view.detached.sideOfTab(view.paneTab); ok {
 				if other := view.detached.visibleTabOn(1 - side); other != nil && !other.isLocal() {
@@ -538,7 +538,7 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if index < len(folder.rows) {
 			folder.selected = index
 			folder.rows[index].selected = !folder.rows[index].selected
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
+			view.setItemCountStatus(sftpItems, selectedSFTPCount(view))
 			folder.listNeedsSeed = true
 		}
 	default:
@@ -783,7 +783,7 @@ func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, cr
 		state.prepareSFTPReveal(view, &view.lfolder, sftpReveal{dir: view.lfolder.path, name: name, status: status})
 	}
 	state.listLocal(view, view.lfolder.path)
-	view.status = status
+	view.status = sftpStatus{text: status}
 	return true
 }
 
@@ -813,8 +813,8 @@ func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, na
 		view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
 		state.listLocal(view, edit.directory)
 	}
-	view.status = fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)
-	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status, components.ToastSuccess)
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)}
+	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status.text, components.ToastSuccess)
 	return true
 }
 
@@ -852,9 +852,9 @@ func (state *State) submitLocalDelete(view *sftpView, force bool) {
 	view.localBusy = true
 	total := len(entries)
 	if total > 1 {
-		view.status = fmt.Sprintf(state.messages.SFTPDeletingCountFmt, 1, total)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPDeletingCountFmt, 1, total)}
 	} else {
-		view.status = fmt.Sprintf(state.messages.SFTPDeletingFmt, entries[0].Name)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPDeletingFmt, entries[0].Name)}
 	}
 	// The walk reports each entry it finished, so the count advances the way the
 	// remote queue's does instead of staying on the first item until the end.
@@ -869,7 +869,7 @@ func (state *State) submitLocalDelete(view *sftpView, force bool) {
 				if !ok || session.files != view || !view.localBusy {
 					return
 				}
-				view.status = fmt.Sprintf(state.messages.SFTPDeletingCountFmt, done+1, total)
+				view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPDeletingCountFmt, done+1, total)}
 			})
 		}
 	}
@@ -954,9 +954,9 @@ func (state *State) submitLocalChmod(view *sftpView, mode uint32, entries []sftp
 	view.errorText = ""
 	view.localBusy = true
 	if len(entries) > 1 {
-		view.status = fmt.Sprintf(state.messages.SFTPChangingPermissionsCountFmt, len(entries))
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPChangingPermissionsCountFmt, len(entries))}
 	} else {
-		view.status = fmt.Sprintf(state.messages.SFTPChangingPermissionsFmt, entries[0].Name)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPChangingPermissionsFmt, entries[0].Name)}
 	}
 	go func() {
 		result := chmodLocalEntries(dir, entries, os.FileMode(mode), recursive)
@@ -1070,7 +1070,7 @@ func (state *State) finishLocalChmod(view *sftpView, result localChmodResult) {
 	}
 	if result.firstErr != nil {
 		detail := state.localFileError(result.firstErr)
-		view.status = detail
+		view.status = sftpStatus{text: detail}
 		state.fileOpenNotice(view.detached, messages.SFTPPermissionsTitle,
 			fmt.Sprintf("%s: %s", result.firstFailed, detail), components.ToastError)
 		view.invalidateDetached()
@@ -1078,11 +1078,11 @@ func (state *State) finishLocalChmod(view *sftpView, result localChmodResult) {
 	}
 	switch {
 	case result.changed > 1:
-		view.status = fmt.Sprintf(messages.SFTPPermissionsChangedCountFmt, result.changed, result.mode.Perm())
+		view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPPermissionsChangedCountFmt, result.changed, result.mode.Perm())}
 	case result.changed == 1:
-		view.status = fmt.Sprintf(messages.SFTPPermissionsChangedFmt, result.changedFirst, result.mode.Perm())
+		view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPPermissionsChangedFmt, result.changedFirst, result.mode.Perm())}
 	default:
-		view.status = ""
+		view.status = sftpStatus{}
 	}
 	view.invalidateDetached()
 }
@@ -1100,9 +1100,9 @@ func (state *State) finishLocalDelete(view *sftpView, result localDeleteResult) 
 	if result.err != nil {
 		// A walk that stopped part-way may have emptied a folder without
 		// removing it, and no result describes what it left.
-		view.status = fmt.Sprintf(messages.SFTPErrorFmt, result.err)
+		view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPErrorFmt, result.err)}
 		if result.force {
-			view.status = fmt.Sprintf(messages.SFTPDeleteForcePartialFmt, len(result.removed), len(result.failed))
+			view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPDeleteForcePartialFmt, len(result.removed), len(result.failed))}
 		}
 		detail := fmt.Sprintf("%s: %s %s", result.firstFailed, fmt.Sprintf(messages.SFTPErrorFmt, result.err), messages.SFTPDeleteSelectionPartial)
 		if result.force {
@@ -1137,11 +1137,11 @@ func (state *State) finishLocalDelete(view *sftpView, result localDeleteResult) 
 		state.dropSFTPDeletedRows(view, &view.lfolder, names)
 	}
 	if len(result.removed) == 0 {
-		view.status = ""
+		view.status = sftpStatus{}
 	} else if result.total > 1 {
-		view.status = fmt.Sprintf(messages.SFTPDeletedCountFmt, len(result.removed))
+		view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPDeletedCountFmt, len(result.removed))}
 	} else {
-		view.status = fmt.Sprintf(messages.SFTPDeletedFmt, result.removed[0])
+		view.status = sftpStatus{text: fmt.Sprintf(messages.SFTPDeletedFmt, result.removed[0])}
 	}
 	view.invalidateDetached()
 }

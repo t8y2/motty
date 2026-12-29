@@ -225,7 +225,7 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 			tab.session.usernameQueued, tab.session.usernameAsked = false, false
 			tab.session.phase = sshconn.PhaseClosed
 			tab.view.busy = false
-			tab.view.status = state.messages.SSHUsernameNeededBody
+			tab.view.status = sftpStatus{text: state.messages.SSHUsernameNeededBody}
 			tab.owner.invalidate()
 		} else if session, ok := state.sessionByIDPointer(state.modalSession); ok {
 			session.usernameQueued = false

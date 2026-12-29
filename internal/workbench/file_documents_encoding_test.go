@@ -131,7 +131,7 @@ func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if len(state.documentTabs) != 1 {
-		t.Fatalf("document tabs = %d, status=%q error=%q", len(state.documentTabs), view.status, view.errorText)
+		t.Fatalf("document tabs = %d, status=%q error=%q", len(state.documentTabs), view.status.text, view.errorText)
 	}
 	doc := state.documentTabs[0]
 	if doc.name != "ansi.txt" || !doc.inMainTab {

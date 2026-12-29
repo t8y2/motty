@@ -258,6 +258,7 @@ type ToolsMessages struct {
 	ResizeCommandInput string
 	EditAndRun         string
 	LoadDraft          string
+	ReplaceDraft       string
 	PinToInput         string
 	UnpinFromInput     string
 	CommandInputHint   string

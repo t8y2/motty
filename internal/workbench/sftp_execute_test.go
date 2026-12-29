@@ -319,8 +319,8 @@ func TestDockedSFTPExecuteGuardsBusyDirtyAltScreenAndPasswordPrompt(t *testing.T
 			if written != "" {
 				t.Fatalf("expected no input sent to busy terminal, got %q", written)
 			}
-			if session.files.status != state.messages.SFTPExecuteTerminalBusy {
-				t.Fatalf("status = %q, want %q", session.files.status, state.messages.SFTPExecuteTerminalBusy)
+			if session.files.status.text != state.messages.SFTPExecuteTerminalBusy {
+				t.Fatalf("status = %q, want %q", session.files.status.text, state.messages.SFTPExecuteTerminalBusy)
 			}
 		})
 	}

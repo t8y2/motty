@@ -2881,6 +2881,7 @@ var chineseTools = ToolsMessages{
 	PinToInput:          "固定到输入框",
 	UnpinFromInput:      "取消固定",
 	LoadDraft:           "填入输入框",
+	ReplaceDraft:        "替换草稿",
 	CommandInputHint:    "输入命令，Enter 发送，Shift + Enter 换行",
 	CommandsBarShow:     "显示快捷命令栏",
 	CommandsPlacement:   "快捷命令栏位置",

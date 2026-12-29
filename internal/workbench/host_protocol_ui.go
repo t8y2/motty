@@ -1076,9 +1076,12 @@ func (state *State) hostFormHeight(sections hostSections, split bool, availWidth
 	}
 	switch editor.protocol {
 	case protocolSSH:
-		height += advancedHeaderHeight + sections.otp*(otpFieldHeight+state.otpButtonsHeight(availWidth))
-		if editor.auth.usesPassword() {
-			height += sections.otp * passwordTOTPRowHeight
+		height += advancedHeaderHeight
+		if sections.otp > 0 {
+			height += sections.otp * (otpFieldHeight + state.otpButtonsHeight(availWidth))
+			if editor.auth.usesPassword() {
+				height += sections.otp * passwordTOTPRowHeight
+			}
 		}
 		if editor.bootTerminal() {
 			height += 36
@@ -1516,7 +1519,7 @@ func (state *State) declareHostOTPRows() {
 		}
 		state.declareHostTextField(field, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
 	})
-	ui.Flow().FillWidth().Gap(otpButtonGap).LineGap(otpButtonGap).MarginBottom(otpButtonGap).Children(func() {
+	ui.Flow().FillWidth().Shrink(0).Gap(otpButtonGap).LineGap(otpButtonGap).MarginBottom(otpButtonGap).Children(func() {
 		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).MinWidth(algoScanWidth).Height(otpButtonHeight).Shrink(0)
 		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).MinWidth(algoPasteWidth).Height(otpButtonHeight).Shrink(0)
 		if editor.otpSaved {
