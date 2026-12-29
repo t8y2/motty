@@ -213,7 +213,7 @@ func (walker *sftpSizeWalker) walk(ctx context.Context, root string) (result sft
 	if !walker.local {
 		remote, err := walker.open()
 		if err != nil {
-			return sftpSizeResult{text: err.Error(), incomplete: true, textFinal: true}
+			return sftpSizeResult{size: -1, text: err.Error(), incomplete: true, textFinal: true}
 		}
 		reader = remote
 		if sftpclient.IsApproximate(remote) {
@@ -234,6 +234,7 @@ func (walker *sftpSizeWalker) walk(ctx context.Context, root string) (result sft
 	case summary.RootErr != nil:
 		// The size the walk reached is not the folder's, so whoever adds up
 		// several of these has to know the sum is a partial one.
+		result.size = -1
 		result.incomplete, result.textFinal = true, true
 		result.text = summary.RootErr.Error()
 	case summary.Failed > 0:

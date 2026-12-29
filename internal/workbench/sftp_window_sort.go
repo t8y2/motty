@@ -106,9 +106,21 @@ func (order sftpWindowSort) compare(a, b *sftpRow) int {
 	result := 0
 	switch sftpColumnKey(order.column) {
 	case sftpColumnSize:
-		if !a.entry.IsDir() {
-			result = cmp.Compare(a.entry.Size, b.entry.Size)
+		if a.entry.IsDir() {
+			if a.sizeKnown != b.sizeKnown {
+				if a.sizeKnown {
+					return -1
+				}
+				return 1
+			}
+			if !a.sizeKnown {
+				if res := strings.Compare(a.sortName, b.sortName); res != 0 {
+					return res
+				}
+				return strings.Compare(a.entry.Name, b.entry.Name)
+			}
 		}
+		result = cmp.Compare(a.entry.Size, b.entry.Size)
 	case sftpColumnKey(sftpSortCreated):
 		if a.entry.CreatedTime.IsZero() != b.entry.CreatedTime.IsZero() {
 			if a.entry.CreatedTime.IsZero() {

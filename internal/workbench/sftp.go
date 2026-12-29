@@ -36,6 +36,7 @@ type sftpCrumb struct {
 type sftpRow struct {
 	entry                sftpclient.Entry
 	sortName             string
+	sizeKnown            bool // directory size was calculated; ignored for non-directories
 	selected             bool
 	label                string                       // decoded name, when different from the entry
 	columns              *[sftpColumnCount - 1]string // formatted metadata for displayed entries

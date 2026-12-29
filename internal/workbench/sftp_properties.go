@@ -107,18 +107,48 @@ func (state *State) calculateSFTPDirectorySize(view *sftpView) {
 	for i := range folder.allRows {
 		row := &folder.allRows[i]
 		if _, ok := roots[row.entry.Name]; ok {
+			row.sizeKnown = false
 			row.metadata()[sftpColumnSize-1] = state.messages.SFTPWindow.CalculatingSize
 		}
 	}
+	folder.rowOrder = nil
 	folder.cancelSize = state.calculateSFTPSizes(view, local, roots, func(results map[string]sftpSizeResult) {
-		for i := range folder.allRows {
-			row := &folder.allRows[i]
-			if result, ok := results[row.entry.Name]; ok && row.entry.Mode.Type() == os.ModeDir {
-				row.entry.Size = result.size
-				row.metadata()[sftpColumnSize-1] = result.text
-			}
-		}
+		state.applySFTPDirectorySizes(view, folder, results)
 	})
+}
+
+func (state *State) applySFTPDirectorySizes(view *sftpView, folder *sftpFolder, results map[string]sftpSizeResult) {
+	changed := false
+	for i := range folder.allRows {
+		row := &folder.allRows[i]
+		if result, ok := results[row.entry.Name]; ok && row.entry.Mode.Type() == os.ModeDir {
+			row.sizeKnown = result.size >= 0
+			if result.size >= 0 {
+				row.entry.Size = result.size
+			}
+			row.metadata()[sftpColumnSize-1] = result.text
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	folder.rowOrder = nil
+	order := folder.sortOrder
+	if view.detached != nil && view.paneTab != nil {
+		order = view.paneTab.sort
+	}
+	if order.column != int(sftpColumnSize) || folder.searchShown {
+		return
+	}
+	if view.detached != nil && view.paneTab != nil {
+		view.detached.markTabSelectionChanged(view.paneTab)
+	}
+	atTop := folder.first == 0 && folder.scrollOffset == 0
+	folder.sortRows(order)
+	if atTop {
+		folder.resetSFTPListToTop()
+	}
 }
 
 func (state *State) calculateSFTPFolderSize(view *sftpView, properties *sftpFileProperties) {
