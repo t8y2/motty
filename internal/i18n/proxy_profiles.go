@@ -115,13 +115,13 @@ var englishProxyProfiles = ProxyProfileMessages{
 
 var chineseProxyProfiles = ProxyProfileMessages{
 	Group:                 "代理档案",
-	RowDescription:        "保存一份代理配置，供多台主机使用。在这里修改后，所有使用它的主机自动生效。在主机的“出站代理”中选用。",
+	RowDescription:        "保存常用代理配置，供多台主机复用，修改后统一生效。",
 	Add:                   "添加代理档案",
 	Edit:                  "编辑",
 	Delete:                "删除",
 	UsedByFmt:             "被 %d 台主机使用",
 	UsedByNone:            "没有主机使用",
-	RowFmt:                "%s · %s",
+	RowFmt:                "%s - %s",
 	DialogAddTitle:        "添加代理档案",
 	DialogEditTitle:       "编辑代理档案",
 	Name:                  "名称",
@@ -159,20 +159,20 @@ var chineseProxyProfiles = ProxyProfileMessages{
 	Choice:                "代理档案",
 	ProfileLabel:          "代理档案",
 	Manual:                "手动配置",
-	ChoiceFmt:             "%s · %s · %s",
+	ChoiceFmt:             "%s（%s %s）",
 	HostDescriptionFmt:    "档案“%s”：%s %s 承载这台主机的第一条连接。",
 	HostMissing:           "代理档案已不存在；这台主机将直接连接。",
 }
 
 var traditionalProxyProfiles = ProxyProfileMessages{
 	Group:                 "代理檔案",
-	RowDescription:        "儲存一份代理設定，供多台主機使用。在這裡修改後，所有使用它的主機自動生效。在主機的「出站代理」中選用。",
+	RowDescription:        "儲存常用代理設定，供多台主機重複使用，修改後統一生效。",
 	Add:                   "新增代理檔案",
 	Edit:                  "編輯",
 	Delete:                "刪除",
 	UsedByFmt:             "被 %d 台主機使用",
 	UsedByNone:            "沒有主機使用",
-	RowFmt:                "%s · %s",
+	RowFmt:                "%s - %s",
 	DialogAddTitle:        "新增代理檔案",
 	DialogEditTitle:       "編輯代理檔案",
 	Name:                  "名稱",
@@ -210,7 +210,7 @@ var traditionalProxyProfiles = ProxyProfileMessages{
 	Choice:                "代理檔案",
 	ProfileLabel:          "代理檔案",
 	Manual:                "手動設定",
-	ChoiceFmt:             "%s · %s · %s",
+	ChoiceFmt:             "%s（%s %s）",
 	HostDescriptionFmt:    "檔案「%s」：%s %s 承載這台主機的第一條連線。",
 	HostMissing:           "代理檔案已不存在；這台主機將直接連線。",
 }

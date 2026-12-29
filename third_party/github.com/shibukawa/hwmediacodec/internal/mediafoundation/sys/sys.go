@@ -166,6 +166,8 @@ const (
 
 	// MFCreateAlignedMemoryBuffer alignment values are "alignment - 1".
 	MF_16_BYTE_ALIGNMENT uint32 = 0x0000000F
+
+	CLSCTX_INPROC_SERVER uint32 = 0x1
 )
 
 // Direct3D 11 / DXGI constants (d3d11.h, d3dcommon.h, dxgiformat.h).
@@ -291,6 +293,7 @@ var (
 var (
 	modMfplat = windows.NewLazySystemDLL("mfplat.dll")
 	modD3D11  = windows.NewLazySystemDLL("d3d11.dll")
+	modOle32  = windows.NewLazySystemDLL("ole32.dll")
 
 	procMFStartup                   = modMfplat.NewProc("MFStartup")
 	procMFCreateMediaType           = modMfplat.NewProc("MFCreateMediaType")
@@ -300,6 +303,7 @@ var (
 	procMFCreateDXGIDeviceManager   = modMfplat.NewProc("MFCreateDXGIDeviceManager")
 	procMFTEnumEx                   = modMfplat.NewProc("MFTEnumEx")
 	procD3D11CreateDevice           = modD3D11.NewProc("D3D11CreateDevice")
+	procCoCreateInstance            = modOle32.NewProc("CoCreateInstance")
 )
 
 var (
@@ -403,6 +407,22 @@ func D3D11CreateDevice(driverType, flags uint32, featureLevels []uint32, device 
 	r, _, _ := procD3D11CreateDevice.Call(0, uintptr(driverType), 0, uintptr(flags),
 		uintptr(unsafe.Pointer(levels)), uintptr(len(featureLevels)), uintptr(D3D11_SDK_VERSION),
 		uintptr(unsafe.Pointer(device)), uintptr(unsafe.Pointer(featureLevel)), uintptr(unsafe.Pointer(context)))
+	return hres(r)
+}
+
+// CoCreateInstance creates a single uninitialized object of the class
+// associated with the specified CLSID.
+func CoCreateInstance(clsid *GUID, outer *IUnknown, clsCtx uint32, iid *GUID, out unsafe.Pointer) HRESULT {
+	if err := procCoCreateInstance.Find(); err != nil {
+		return E_NOTIMPL
+	}
+	r, _, _ := procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(clsid)),
+		uintptr(unsafe.Pointer(outer)),
+		uintptr(clsCtx),
+		uintptr(unsafe.Pointer(iid)),
+		uintptr(out),
+	)
 	return hres(r)
 }
 

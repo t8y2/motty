@@ -1,0 +1,52 @@
+# End to end: a web link behind a jump route. The route must offer the web
+# host as a target, save it, show it on the routes page, and the host form
+# must show the jump it is reached through.
+#
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/web_jump_route_e2e.txt
+
+click "新建主机"
+settle 400
+click "SSH"
+settle 400
+click "名称"
+type jump
+click "地址"
+type 10.0.0.1
+click "添加主机"
+settle 400
+
+click "新建主机"
+settle 400
+click "网页"
+settle 400
+click "名称"
+type panel
+click "网址"
+type https://panel.internal/login
+click "添加主机"
+settle 400
+
+# The web link is the only target with one SSH host, and that host is its jump.
+click "跳板路由"
+settle 400
+click id:proxies/proxy-add
+settle 400
+waitfor "panel" 2000
+waitfor "jump" 2000
+click "添加路由"
+settle 400
+waitfor "10.0.0.1" 2000
+waitfor "运行中" 2000
+expect layout clean
+
+# The web host form shows its saved jump route.
+click "主机"
+settle 400
+rightclick 500 222
+settle 300
+click "编辑"
+settle 400
+waitfor "经由 jump 跳转。" 2000
+expect layout clean
+shot /tmp/web-jump-route-e2e.png

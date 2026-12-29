@@ -345,8 +345,18 @@ func (e *Engine) publish(id string, at time.Time, s remotestats.Sample) {
 }
 
 // Read returns a new immutable snapshot only when its revision changes. The
-// caller invalidates its revision on viewport-width changes as well.
+// caller invalidates its revision when the requested bucket count changes.
 func (e *Engine) Read(panel, id string, buckets int, version uint64) (Snapshot, bool) {
+	return e.read(panel, id, max(1, buckets), version)
+}
+
+// Summary returns the same revision and devices for layout, without scanning
+// the time series of hosts whose charts are not on screen.
+func (e *Engine) Summary(panel, id string, version uint64) (Snapshot, bool) {
+	return e.read(panel, id, 0, version)
+}
+
+func (e *Engine) read(panel, id string, buckets int, version uint64) (Snapshot, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r := e.panels[panel]
@@ -361,8 +371,10 @@ func (e *Engine) Read(panel, id string, buckets int, version uint64) (Snapshot, 
 	// Reduce straight out of the ring: a retained 24 h window holds tens of
 	// thousands of points, and copying them all on every sample would cost more
 	// than the chart it feeds.
-	s.Points = reduce(h.count, h.at, max(1, buckets))
-	s.GPUs = h.readGPUs(max(1, buckets))
+	if buckets > 0 {
+		s.Points = reduce(h.count, h.at, buckets)
+	}
+	s.GPUs = h.readGPUs(buckets)
 	return s, true
 }
 func nan() float32                { return float32(math.NaN()) }

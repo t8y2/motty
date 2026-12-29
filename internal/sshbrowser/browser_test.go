@@ -51,6 +51,17 @@ func TestFindBrowserDoesNotFallBackToAnotherFamily(t *testing.T) {
 	}
 }
 
+func TestBrowserArgsOpenAtTheGivenAddress(t *testing.T) {
+	args := browserArgs("/tmp/profile", "127.0.0.1:1080", "https://panel.internal/login")
+	if args[len(args)-1] != "https://panel.internal/login" || slices.Contains(args, "about:blank") {
+		t.Fatalf("browser args = %q, want the start URL instead of about:blank", args)
+	}
+	blank := browserArgs("/tmp/profile", "127.0.0.1:1080", "")
+	if blank[len(blank)-1] != "about:blank" {
+		t.Fatalf("browser args without a URL = %q, want about:blank", blank)
+	}
+}
+
 func TestParseFamilyFallsBackToAutomatic(t *testing.T) {
 	for value, want := range map[string]Family{
 		"":         FamilyAuto,
@@ -111,7 +122,7 @@ func TestChromiumRoutesOAuthRedirectThroughSOCKS(t *testing.T) {
 	}
 	proxy := forward.Status().ListenAddress
 	defer forward.Close()
-	args := browserArgs(t.TempDir(), proxy)
+	args := browserArgs(t.TempDir(), proxy, "")
 	args = append(args[:len(args)-1], "--headless", "--disable-gpu", "--dump-dom", "http://authorize.invalid/authorize")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

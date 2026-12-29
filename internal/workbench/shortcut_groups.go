@@ -28,7 +28,7 @@ var shortcutGroups = [...]shortcutGroup{
 		shortcutCopy, shortcutCut, shortcutPaste, shortcutSelectAll, shortcutFind,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupTabs }, []shortcutAction{
-		shortcutNewTab, shortcutDuplicateTab, shortcutCloseTab, shortcutNextTab, shortcutPreviousTab, shortcutTabNumber,
+		shortcutNewTab, shortcutDuplicateTab, shortcutCloseTab, shortcutDisconnect, shortcutNextTab, shortcutPreviousTab, shortcutTabNumber,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupPanes }, []shortcutAction{
 		shortcutPaneSplitHorizontal, shortcutPaneSplitVertical, shortcutPaneNext, shortcutPanePrevious,

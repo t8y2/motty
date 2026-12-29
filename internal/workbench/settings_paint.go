@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/i18n"
 )
 
 // Settings are laid out as titled groups: one card per group, its rows
@@ -31,6 +32,21 @@ const (
 	// below which the page's side margins shrink to half.
 	settingsNarrowArea = float32(480)
 )
+
+// settingsNavWidth keeps the category list compact while leaving room for
+// the localized labels and the new-version badge.
+func settingsNavWidth(width float32, language i18n.Language) float32 {
+	nav := max(width*0.26, 150)
+	switch language {
+	case i18n.Chinese, i18n.TraditionalChinese:
+		return min(nav, 208)
+	case i18n.Russian:
+		// Only borrow extra space if the page can keep its full margins.
+		return min(max(nav, width-settingsNarrowArea-1), 252)
+	default:
+		return min(nav, 224)
+	}
+}
 
 // settingsPageMargin is the page's margin on each side: a narrow window (the
 // assistant open beside the settings) keeps the room for the rows.
@@ -216,7 +232,7 @@ func (state *State) declareSettingsWorkspace() {
 	view.pageShown = min(pageShown, maxScroll)
 
 	pal := state.pal
-	navWidth := min(settingsNavWidthMax, max(bounds.Width*0.26, 150))
+	navWidth := settingsNavWidth(bounds.Width, state.language)
 	areaWidth := max(bounds.Width-navWidth-1, 0)
 	title := state.settingsCategoryName(state.settingsCategory)
 
@@ -609,9 +625,9 @@ func (page *settingsPage) areaRect(area settingsControlArea) gfx.Rect {
 // action against the right edge.
 func (page *settingsPage) header(title string) {
 	pal := page.state.pal
-	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(0, 0, 20, 0)
+	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(10).MarginSides(0, 0, 20, 0)
 	row.Children(func() {
-		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
+		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34).Ellipsis().EllipsisTooltip(true)
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})
@@ -696,7 +712,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 				settingsChoiceRow(page, messages.Tools.GeneralClose, "", &state.closeAction, settingsCloseChoices[:], state.settingsCloseLabel,
 					func() { state.save() }, nil)
 			}
-			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
+			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, "", &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
 			if state.options.NewWindow != nil {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
@@ -711,7 +727,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 		})
 		page.group(messages.SettingsSecWorkspace, func() {
 			state.paintWorkspacePanesSetting(page)
-			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+			page.toggleRow(messages.SettingsFileRenameOnClick, "", state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
 			page.toggleRow(messages.SettingsRDPConfirmFiles, messages.SettingsRDPConfirmFilesDescription, state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
 			if state.options.D3D11Renderer {
 				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
@@ -747,7 +763,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
 			state.paintIconColorSetting(page)
-			settingsChoiceRow(page, messages.SettingsLogoSize, messages.SettingsLogoSizeDescription, &state.logoSize, logoSizeChoices[:], state.logoSizeLabel,
+			settingsChoiceRow(page, messages.SettingsLogoSize, "", &state.logoSize, logoSizeChoices[:], state.logoSizeLabel,
 				func() { state.save() }, nil)
 		})
 		page.group(messages.SettingsSecText, func() {
@@ -786,9 +802,9 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 					state.save()
 				})
 			if state.tabOrientation == tabsHorizontal {
-				settingsChoiceRow(page, messages.SettingsHorizontalTabWidthMode, messages.SettingsHorizontalTabWidthModeDescription, &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
+				settingsChoiceRow(page, messages.SettingsHorizontalTabWidthMode, "", &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
 					func() { state.applyHorizontalTabWidthMode(); state.save() }, nil)
-				page.actionRow(messages.SettingsHorizontalTabWidth, messages.SettingsHorizontalTabWidthDescription, false,
+				page.actionRow(messages.SettingsHorizontalTabWidth, "", false,
 					components.ButtonAction{ID: hitSettingsHorizontalTabWidthDown, Label: "−", Variant: components.ButtonDefault},
 					components.ButtonAction{ID: hitSettingsHorizontalTabWidthReset, Label: state.horizontalTabWidthLabel(), Variant: components.ButtonGhost},
 					components.ButtonAction{ID: hitSettingsHorizontalTabWidthUp, Label: "+", Variant: components.ButtonDefault})
@@ -815,7 +831,7 @@ func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 	slider := &state.terminalTransparency
 	label := state.messages.SettingsTransparency
 	// No label association: a slider is dragged, so the row's blank space must not press it.
-	page.lineFor(gfx.ID{}, label, state.messages.SettingsTransparencyDescription, 182, func() {
+	page.lineFor(gfx.ID{}, label, "", 182, func() {
 		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			wasDragging := slider.Dragging()
 			control := ui.Slider(slider).Range(0, 100).Step(1).Label(label).Hit(hitTerminalTransparency, label).Grow(1).Shrink(1)
@@ -922,6 +938,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.toggleRow(messages.Tools.MenuWordWrap, messages.Tools.WordWrapDescription, !state.terminalWordWrapOff, hitSettingsWordWrap)
 		settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
+		page.toggleRow(messages.Tools.TerminalKeepMargins, messages.Tools.TerminalKeepMarginsDescription, state.terminalKeepMargins, hitSettingsKeepMargins)
 		page.toggleRow(messages.SettingsSixelCompatMode, messages.SettingsSixelCompatModeDescription, state.terminalSixelCompatMode, hitSettingsSixelCompatMode)
 	})
 	state.paintBackgroundSettings(page)
@@ -1021,7 +1038,7 @@ func (state *State) paintTerminalAssistTab(page *settingsPage) {
 		page.demoToggleRow(settingsDemoTabCycle, messages.Completion.TabCycleRow, messages.Completion.TabCycleDescription, state.history.tabCycle, hitSettingsCompletionTab)
 		page.toggleRow(messages.Completion.AcceptHintRow, "", !state.history.acceptHintOff, hitSettingsCompletionHint)
 		page.toggleRow(messages.History.SettingsRow, messages.History.SettingsDescription, state.history.on, hitSettingsHistoryToggle)
-		page.actionRow(messages.History.ClearRow, messages.History.ClearDescription, false,
+		page.actionRow(messages.History.ClearRow, "", false,
 			components.ButtonAction{ID: hitSettingsHistoryClear, Label: messages.History.Clear, Variant: components.ButtonDefault})
 	})
 	state.paintHighlightSettings(page)
@@ -1080,7 +1097,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 					FillWidth().Height(32)
 			})
 			page.toggleRow(messages.SettingsPromptSSHUsername, messages.SettingsPromptSSHUsernameDescription, state.sshPromptUsername, hitSettingsSSHPromptUsername)
-			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
+			page.lineWith(messages.SettingsDefaultSSHPort, "", 84, func() {
 				state.sshPortEdit.declare(hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
 			})
 		})
@@ -1113,6 +1130,8 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintProxyProfileSettings(page)
 		})
 		page.group(messages.SettingsSecSSH, func() {
+			page.actionRow(messages.Tools.GlobalLoginCommand, messages.Tools.GlobalLoginDescription, false,
+				components.ButtonAction{ID: hitSettingsGlobalLogin, Label: messages.SettingsLocalStartupEdit, Variant: components.ButtonDefault})
 			page.toggleRow(messages.SettingsSSHSavePasswordByDefault, "", state.sshSavePasswordByDefault, hitSettingsSSHSavePasswordByDefault)
 			page.toggleRow(messages.SettingsSSHAcceptNewHostKeys, messages.SettingsSSHAcceptNewHostKeysDescription, state.acceptNewHostKeys, hitSettingsSSHAcceptNewHostKeys)
 			state.paintSSHAgentRow(page)
@@ -1157,7 +1176,7 @@ func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 	page.matchAnchor(anchor, wrapper, shift)
 	wrapper.Children(func() {
 		if title != "" {
-			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)
+			ui.Paragraph(title, 0).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)
 		}
 		ui.Column().Background(pal.surface).Radius(radius.surface).Border(1, withAlpha(pal.line, 0.85)).Children(func() {
 			ui.Column().Margin(-1).Children(rows)
@@ -1279,7 +1298,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	var name ui.Box
 	words := func() {
 		if demo == settingsDemoNone {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(label, 0).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 			return
 		}

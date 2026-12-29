@@ -39,7 +39,7 @@ func hostEditResult(t *testing.T, state *State, raw string) (status, hostID stri
 
 func savedCatalogOnDisk(t *testing.T, state *State) savedState {
 	t.Helper()
-	entries, local, err := state.config.Load()
+	entries, local, err := state.store().Load()
 	if err != nil {
 		t.Fatal(err)
 	}

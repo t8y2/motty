@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -442,7 +443,12 @@ func (state *State) declareHostsWorkspace() {
 		// The page owns the empty state too: the window paints only its icon and
 		// action after the page has laid them out.
 		m := state.messages
+		preview := state.chrome.headerPlan.quickConnect
 		switch {
+		case preview.isTemporary:
+			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
+			action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)
+			state.declareEmptyPageRegion(layout.list, m.QuickConnectHint.EmptyTitle, sub, action, state.pal.muted, hitConnectEmpty, iconPlug, true)
 		case len(state.hosts) == 0:
 			state.declareEmptyPageRegion(layout.list, m.HostsEmpty, m.HostsEmptySub, m.NewHost, state.pal.muted, hitAddHostEmpty, iconHosts, true)
 		case len(state.visible) == 0:
@@ -486,7 +492,7 @@ func (state *State) declareHostsWorkspace() {
 
 	area := ui.Tree(&list.tree, len(state.hostTreeRows), list.label, list.content).
 		Absolute().Left(room.X).Right(right).Top(room.Y).Bottom(hostsBodyBottom).
-		Scrollbars().ScrollbarSize(hostListBarWidth)
+		SmoothWheel().Scrollbars().ScrollbarSize(hostListBarWidth)
 	// The sort overlay is not a page element: it starts before the rows paint
 	// their handles and ends after them, as the list has always painted it.
 	area.Draw(list.sortUnder).DrawOver(list.sortOver)
@@ -570,19 +576,35 @@ func (state *State) applyHostListScroll(canvas *gfx.Canvas, content float32) {
 	}
 }
 
+// treeClickOnce reports whether a click on a Tree row may act. A row that
+// toggles on a click must fold once per gesture: the second press of a double
+// click would immediately undo the first, so a folder double-clicked as in
+// Finder appeared to ignore both clicks. Keyboard activation carries no
+// double-click and still acts.
+func treeClickOnce(canvas *gfx.Canvas) bool {
+	if canvas == nil {
+		return true
+	}
+	info, ok := canvas.ClickInfo()
+	return !ok || !info.DoubleClick()
+}
+
 // hostListChanges applies what the user did to the Tree in this declaration: the
 // changes that rearrange the rows run after the paint that declared them.
 func (state *State) hostListChanges(list *hostCatalogList) {
 	rows := state.hostTreeRows
-	if i, ok := list.tree.Toggled(); ok && i >= 0 && i < len(rows) && rows[i].Kind == hostTreeGroup {
+	fold := treeClickOnce(ui.Canvas())
+	if i, ok := list.tree.Toggled(); ok && fold && i >= 0 && i < len(rows) && rows[i].Kind == hostTreeGroup {
 		group := rows[i].GroupIndex
 		ui.After(func() { state.toggleHostGroup(group) })
 	}
 	if i, ok := list.tree.Chosen(); ok && i >= 0 && i < len(rows) {
 		entry := rows[i]
 		if entry.Kind == hostTreeGroup {
-			group := entry.GroupIndex
-			ui.After(func() { state.toggleHostGroup(group) })
+			if fold {
+				group := entry.GroupIndex
+				ui.After(func() { state.toggleHostGroup(group) })
+			}
 		} else {
 			host := state.hosts[entry.HostIndex]
 			state.selectedHostID = host.ID

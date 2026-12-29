@@ -1,0 +1,64 @@
+# Run with a fresh profile and E2E_ALLOW_EXEC=1 ./e2esshd 23951.
+# Only the remote shell can expand both variables to production/api.
+# lang: zh-CN
+resize 1380 940
+click "设置"
+settle 180
+click "连接"
+settle 180
+scroll 800 510 0 1160
+settle 250
+click id:settings/global-login-command
+settle 200
+click "登录后命令"
+type export MOTTY_ENV=production
+key enter
+type export LANG=C.UTF-8
+settle 240
+click "保存"
+settle 260
+click "主机"
+settle 180
+click "新建主机"
+settle 260
+type 应用服务器
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-port
+select 0 2
+type 23951
+click id:shell/dialog-user
+type tester
+click "高级选项"
+settle 350
+scroll 800 526 0 630
+settle 300
+click id:host-protocol-ui/dialog-login-command
+type export SERVICE=api
+settle 300
+click id:shell/dialog-submit
+settle 480
+click "快捷命令"
+settle 300
+click "添加命令"
+settle 180
+click "名称"
+type 查看服务环境
+click "命令"
+type echo "$MOTTY_ENV/$SERVICE"
+settle 500
+click 800 280
+settle 250
+click "应用服务器"
+settle 360
+expect text "应用服务器"
+dblclick "查看服务环境"
+expect text "信任并保存" within 5000
+click "信任并保存"
+settle 400
+expect text "需要密码" within 4000
+type secret
+key enter
+waitfor "production/api" 12000
+settle 300
+texts

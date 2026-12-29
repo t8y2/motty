@@ -85,6 +85,8 @@ func FuzzMessages(f *testing.F) {
 	f.Add(serverClipboard(clipNotify|clipUTF8, nil))
 	f.Add(serverClipboard(clipPeek, nil))
 	f.Add(append([]byte{0, 0xfc, 0, 2, 0, 0, 0, 0, 3}, "中"...))
+	f.Add(appleStatus(1, 2))
+	f.Add(appleTestClipboardSend(f, 1, appleTestTextArchive("seed")))
 	// The first byte picks the pixel format; a seed above is read as 32-bit
 	// when it starts with 0, so the smaller formats get their own.
 	for _, format := range []PixelFormat{Pixel16, Pixel8} {
@@ -101,6 +103,7 @@ func FuzzMessages(f *testing.F) {
 		}
 		client := clientOver(data, 40, 30)
 		client.format = format
+		client.Apple = true
 		client.tightClipboardReceive = true
 		sink := &nullSink{t: t, width: 40, height: 30}
 		for range 64 {
@@ -115,6 +118,10 @@ func FuzzMessages(f *testing.F) {
 				err = client.cutText(sink)
 			case 0xfc:
 				err = client.tightCutText(sink, kind)
+			case messageAppleMiscStatus:
+				err = client.appleMiscStatus()
+			case messageAppleClipboardSend:
+				err = client.appleClipboardMessage(sink)
 			default:
 				return
 			}

@@ -9,6 +9,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
+	"motty/internal/i18n"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -146,8 +147,9 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		return session, host, err
 	}
 	type planned struct {
-		target desktopSessionTarget
-		reply  desktopSessionStatus
+		target   desktopSessionTarget
+		language i18n.Language
+		reply    desktopSessionStatus
 	}
 	plan, err := aiCall(state, ctx, func() (planned, error) {
 		session, host, err := resolve()
@@ -157,7 +159,7 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		if name == mcpSessionReconnect && !state.canReconnect(session) {
 			return planned{reply: desktopReconnectStatus(session)}, nil
 		}
-		return planned{target: desktopSessionTarget{session.ID, host, session.conn, session.Title}}, nil
+		return planned{language: state.language, target: desktopSessionTarget{session.ID, host, session.conn, session.Title}}, nil
 	})
 	if err != nil {
 		return desktopHostFailure(err)
@@ -171,6 +173,14 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		summary = "Open a new terminal on this authenticated SSH connection without running login steps"
 	} else if closing {
 		summary = "Close this MCP-opened SSH terminal and end its shell"
+	}
+	if plan.language == i18n.Russian {
+		summary = "Переподключить этот терминал SSH в прежней вкладке"
+		if duplicate {
+			summary = "Открыть новый терминал через действующее подключение SSH без выполнения шагов входа"
+		} else if closing {
+			summary = "Закрыть терминал SSH, открытый через MCP, и завершить его оболочку"
+		}
 	}
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.Exec, Session: handle, SessionLabel: plan.target.name,

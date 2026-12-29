@@ -126,8 +126,8 @@ func (state *State) sshHostCount() int {
 	return count
 }
 
-// routeTargetCount is how many hosts a jump route can reach: SSH hosts and
-// remote desktops.
+// routeTargetCount is how many hosts a jump route can reach: SSH hosts, remote
+// desktops and web links.
 func (state *State) routeTargetCount() int {
 	count := 0
 	for _, host := range state.hosts {
@@ -201,9 +201,10 @@ func (host *Host) applyNewHostDefaults() {
 }
 
 // isRouteTarget reports whether a jump route can reach the host as its target:
-// an SSH host, whose connection the route extends, or a remote desktop, whose
-// port the route's jump host forwards. A jump itself is always an SSH host.
-func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() }
+// an SSH host, whose connection the route extends, a remote desktop, whose
+// port the route's jump host forwards, or a web link, which opens in the SSH
+// browser through the route's jump host. A jump itself is always an SSH host.
+func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() || host.isWeb() }
 
 // tunneled reports whether the host is reached through an SSH connection of its
 // own: a remote desktop whose server is only listening on the SSH server's own
@@ -274,8 +275,9 @@ type savedTransport struct {
 	Terminal string `json:"terminal,omitempty"`
 	// ETPort is etserver's port for an "et" host; zero is the default.
 	ETPort uint16 `json:"et_port,omitempty"`
-	// Encoding is the charset of the remote shell's byte stream. Empty (or
-	// "UTF-8") is the default; any other value names a charset.Encodings entry.
+	// Encoding is the charset of the remote shell's byte stream or an FTP
+	// server's file names. Empty (or "UTF-8") is the default; any other value
+	// names a charset.Encodings entry.
 	Encoding string `json:"encoding,omitempty"`
 	Line     string `json:"line,omitempty"` // serial: "115200 8N1"
 	Flow     string `json:"flow,omitempty"` // serial: "rtscts" or "xonxoff"
@@ -335,7 +337,11 @@ type savedTransport struct {
 	// LoginCommand is the command lines an SSH host types into its shell after login.
 	LoginCommand       string `json:"login_command,omitempty"`
 	SetEnv             string `json:"set_env,omitempty"`
+	PromptUsername     bool   `json:"prompt_username,omitempty"`
+	SkipGlobalLogin    bool   `json:"skip_global_login,omitempty"`
 	LoginCommandPolicy string `json:"login_command_policy,omitempty"`
+	// LoginSnippet is the record ID of the snippet loaded at login.
+	LoginSnippet string `json:"login_snippet,omitempty"`
 	// LoginPrompt is the prompt pattern the login command waits for.
 	LoginPrompt string `json:"login_prompt,omitempty"`
 	// IdleKeepAliveSeconds is how often an idle terminal is sent input; zero is
@@ -447,7 +453,7 @@ func (host Host) transport() savedTransport {
 	}
 	switch host.Protocol {
 	case protocolFTP:
-		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential}
+		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential, Encoding: transport.Encoding}
 	case protocolTelnet:
 		transport.Protocol = "telnet"
 		if host.Backspace == backspaceCtrlH {
@@ -530,9 +536,12 @@ func (host Host) transport() savedTransport {
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.Sixel = host.SixelMode.saved()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
+	transport.PromptUsername = host.PromptUsername
+	transport.SkipGlobalLogin = host.SkipGlobalLogin
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
 	transport.LoginCommandPolicy = host.savedLoginCommandPolicy()
+	transport.LoginSnippet = host.LoginSnippet
 	transport.LoginPrompt = host.LoginPrompt
 	transport.RemoteLogPaths = host.RemoteLogPaths
 	return transport
@@ -593,7 +602,10 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.AutoRecord = transport.AutoRecord
 		host.SixelMode = parseHostSixelMode(transport.Sixel)
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
+		host.PromptUsername = transport.PromptUsername
+		host.SkipGlobalLogin = transport.SkipGlobalLogin
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
+		host.LoginSnippet = transport.LoginSnippet
 		host.LoginPrompt = restoredLoginPrompt(transport.LoginPrompt)
 		host.RemoteLogPaths = restoreRemoteLogPaths(transport.RemoteLogPaths)
 		switch transport.Terminal {

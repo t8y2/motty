@@ -186,12 +186,13 @@ func connectionEventText(event connectionEvent) string {
 }
 
 func (state *State) exportConnectionLog(session *Session) {
+	truncated := session.term != nil && session.term.screen.RetainedTextTruncated()
 	data := appendConnectionLog(nil, session)
 	state.saveFileContent(app.SaveFileOptions{
 		Title:            state.messages.ConnExportLog,
 		SuggestedName:    connectionLogName(session.Title, time.Now()),
 		DefaultExtension: "txt",
-		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Text", "文本", "Текст"), Pattern: "*.txt"}},
 	}, data, func(name string, err error) {
 		if err != nil {
 			state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportFailedFmt, err), true)
@@ -199,6 +200,9 @@ func (state *State) exportConnectionLog(session *Session) {
 		}
 		if name == "" {
 			return
+		}
+		if truncated {
+			state.warnTruncatedOutput(state.messages.ConnExportLog)
 		}
 		state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportedFmt, name), false)
 	})

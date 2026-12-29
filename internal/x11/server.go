@@ -172,6 +172,19 @@ type Server struct {
 	notify    chan Event
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	// Frame-atomic presentation. Drawing requests accumulate damage in a
+	// top-level window's outDirty list; commitLoop flattens it into the
+	// window's output surface once the drawing client pauses, and only then
+	// does the presenter hear about it. A burst of requests that paints one
+	// toolkit frame therefore reaches the screen whole instead of being
+	// sampled between requests.
+	dirtyTops      map[*window]struct{}
+	commitWake     chan struct{}
+	commitQuiet    time.Duration
+	commitMaxDelay time.Duration
+	inRequest      bool
+	requestTouched []*window
 }
 
 type selectionOwner struct {
@@ -214,9 +227,13 @@ func NewServer(opts Options) *Server {
 		extByMajor:     make(map[byte]int),
 		extByName:      make(map[string]byte),
 		nextExtMajor:   128, nextExtEvent: 100, nextExtError: 80,
-		nextFrameID: 0x200,
-		notify:      make(chan Event, 256),
-		closed:      make(chan struct{}),
+		nextFrameID:    0x200,
+		notify:         make(chan Event, 256),
+		closed:         make(chan struct{}),
+		dirtyTops:      make(map[*window]struct{}),
+		commitWake:     make(chan struct{}, 1),
+		commitQuiet:    defaultCommitQuiet,
+		commitMaxDelay: defaultCommitMaxDelay,
 	}
 	for index, name := range predefinedAtoms {
 		id := uint32(index + 1)
@@ -230,6 +247,7 @@ func NewServer(opts Options) *Server {
 	s.initXKBKeyboardLocked()
 	s.resetPointer()
 	s.resetDeviceSettings()
+	go s.commitLoop()
 	go s.notifyLoop()
 	return s
 }
@@ -595,11 +613,14 @@ func (s *Server) handleRequest(c *client, data []byte) (err error) {
 	opcode := data[0]
 	s.mu.Lock()
 	defer func() {
+		s.finishRequestLocked()
 		s.mu.Unlock()
 		if recovered := recover(); recovered != nil {
 			err = errors.New("x11: request handler panic")
 		}
 	}()
+	s.inRequest = true
+	s.requestTouched = s.requestTouched[:0]
 	seq := s.nextSeq(c)
 	c.seq = seq
 	c.dataByte = data[1]

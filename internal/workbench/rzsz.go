@@ -220,6 +220,9 @@ func (state *State) abortRZSZWait(job *rzszJob, reason error) (gate.RZSZStatus, 
 	finished := make(chan rzszResult, 1)
 	if !state.aiPost(func(*State) {
 		state.abortRZSZ(job, reason)
+		if session, ok := state.sessionByIDPointer(job.sessionID); ok && session.rzsz == job {
+			return // a cancelled transfer is still ending, and answers on done
+		}
 		select {
 		case res := <-job.done:
 			finished <- res
@@ -231,6 +234,8 @@ func (state *State) abortRZSZWait(job *rzszJob, reason error) (gate.RZSZStatus, 
 	}
 	select {
 	case res := <-finished:
+		return res.status, res.err
+	case res := <-job.done:
 		return res.status, res.err
 	case <-time.After(5 * time.Second):
 		return gate.RZSZStatus{}, reason
@@ -455,10 +460,9 @@ func (state *State) abortRZSZ(job *rzszJob, reason error) {
 	foreign := session.transfer.engine != nil && session.transfer.engine != job.engine
 	if !foreign {
 		if session.transfer.phase != transferNone && session.transfer.engine != nil {
-			session.transfer.engine.Cancel()
-			state.afterTransferFeed(session)
-		}
-		if session.rzsz != job {
+			// The transfer's own ending finishes the job, once the other end's
+			// last answer is in.
+			state.cancelTransfer(session)
 			return
 		}
 		if session.term != nil {

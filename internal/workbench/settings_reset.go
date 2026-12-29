@@ -66,7 +66,7 @@ var (
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
 		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
 		"terminal_padding", "terminal_gutter", "terminal_gutter_millis", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
-		"terminal_sixel_compat_mode",
+		"terminal_keep_margins", "terminal_sixel_compat_mode",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off", "terminal_ctrl_c_mode",
@@ -87,7 +87,7 @@ var (
 	connectionDefaults = settingsDefaults{fields: []string{
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "default_ssh_prompt_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"default_ssh_forward_x11", "default_ssh_agent_forward", "default_ssh_share_tabs", "default_ssh_no_history", "default_ssh_auto_record",
-		"default_ssh_idle_seconds",
+		"default_ssh_idle_seconds", "global_login_command",
 		"ssh_save_password_by_default", "ssh_accept_new_host_keys",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
@@ -100,7 +100,7 @@ var (
 		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
 		"terminal_receive_quiet", "sz_overwrite", "sftp_drop_rz_off", "sftp_download_by_host_date",
-		"default_editor", "custom_editor_path",
+		"default_editor", "default_editor_opens_files", "custom_editor_path",
 	}}
 )
 
@@ -200,7 +200,7 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	// The page's own choices apply what they wrote to what is already open; so
 	// does the page's restore.
 	if state.language != language {
-		state.applyLanguage()
+		state.refreshLanguageViews()
 	}
 	if state.terminalToolbarPosition != position {
 		state.applyTerminalToolbarPosition()

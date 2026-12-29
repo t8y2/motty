@@ -1,4 +1,4 @@
-Microsoft.Windows.Console.ConPTY 1.25.261218001
+Microsoft.Windows.Console.ConPTY 1.25.261221001
 Copyright (c) Microsoft Corporation
 
 MIT License

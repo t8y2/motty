@@ -8,6 +8,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/shellkind"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
@@ -969,5 +970,336 @@ func TestWordWrapLeavesSuperChordToAlternateScreen(t *testing.T) {
 	}
 	if got := send(); got != want {
 		t.Fatalf("word wrap changed the program's input from %q to %q", want, got)
+	}
+}
+
+func TestDisconnectShortcutSettings(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	action := shortcutActionFromString("disconnect")
+	if action != shortcutDisconnect || state.shortcutActionLabel(action) != state.messages.MenuDisconnect {
+		t.Fatal("disconnect missing from shortcut settings")
+	}
+	if !shortcutInTerminalOnly(action) || state.shortcuts.chords.Chord(action).Valid() {
+		t.Fatal("disconnect should be available in terminal-only windows and unbound by default")
+	}
+	// Resetting an unbound-by-default action after a conflict error clears the error and closes the dialog.
+	state.openShortcutCapture(action)
+	closeChord := state.shortcuts.chords.Chord(shortcutCloseTab)
+	state.Shortcut(gfx.KeyEvent{Modifiers: closeChord.Modifiers, Text: string(closeChord.Char)})
+	if state.modal != modalShortcutCapture || state.shortcutError == "" {
+		t.Fatalf("expected conflict error while capturing disconnect, got modal=%v err=%q", state.modal, state.shortcutError)
+	}
+	state.Click(hitShortcutCaptureReset)
+	if state.modal != modalNone || state.shortcutError != "" || state.shortcuts.chords.Chord(action).Valid() {
+		t.Fatalf("reset on unbound disconnect did not close dialog: modal=%v err=%q", state.modal, state.shortcutError)
+	}
+
+	state.openShortcutCapture(action)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyF8})
+	restored := newTestState(t, options)
+	if got := restored.shortcuts.actionFor(keymap.Chord{Key: gfx.KeyF8}); got != action {
+		t.Fatalf("F8 after restart = %v, want disconnect", got)
+	}
+	restored.openShortcutCapture(action)
+	restored.Click(hitShortcutCaptureReset)
+	if restored.modal != modalNone || restored.shortcutError != "" || restored.shortcuts.chords.Chord(action).Valid() {
+		t.Fatalf("reset did not clear disconnect: %q", restored.shortcutError)
+	}
+	if newTestState(t, options).shortcuts.chords.Chord(action).Valid() {
+		t.Fatal("disconnect binding returned after restart")
+	}
+}
+
+func bindDisconnectShortcut(t *testing.T, state *State) gfx.KeyEvent {
+	t.Helper()
+	chord := keymap.Chord{Key: gfx.KeyF8}
+	if conflict, ok := state.shortcuts.bind(shortcutDisconnect, chord); !ok {
+		t.Fatalf("could not bind disconnect: %v", conflict)
+	}
+	return gfx.KeyEvent{Key: chord.Key, Target: state.activeTerminalFocusHit()}
+}
+
+func checkDisconnectYields(t *testing.T, state *State, event gfx.KeyEvent) {
+	t.Helper()
+	for _, release := range []bool{false, true} {
+		event.Release = release
+		if state.shortcutBound(event) || state.Shortcut(event).Handled || state.modal != modalNone {
+			t.Fatalf("disconnect intercepted target %v via Shortcut (release=%v, modal=%v)", event.Target, release, state.modal)
+		}
+		if event.Text == "" {
+			if _, handled := state.keyShortcut(event); handled || state.modal != modalNone {
+				t.Fatalf("disconnect intercepted target %v via keyShortcut (release=%v, modal=%v)", event.Target, release, state.modal)
+			}
+		}
+	}
+}
+
+func TestDisconnectShortcutKeepsTab(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	workspace, id := state.deck.ActiveWorkspace(), state.activeSessionID
+	event := bindDisconnectShortcut(t, state)
+	// Named key F8 travels through State.Key (keyShortcut) in real windows.
+	if !state.shortcutBound(event) || !state.Key(event).Handled || state.modal != modalSessionLink ||
+		!state.sessionLink.disconnect || state.sessionLink.session != id {
+		t.Fatalf("disconnect dialog (F8 via Key) = modal %v link %+v", state.modal, state.sessionLink)
+	}
+	event.Release = true
+	if !state.Key(event).Handled {
+		t.Fatal("disconnect let the release through the confirmation dialog")
+	}
+	state.Click(hitSessionLinkCancel)
+	event.Release, event.Repeat = false, true
+	state.Key(event)
+	if state.modal != modalNone || !state.canDisconnect(&state.sessions[0]) {
+		t.Fatal("holding the shortcut after cancel reopened the dialog or disconnected the session")
+	}
+	// Also verify printable chord routing via State.Shortcut.
+	printable := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'x'}
+	if conflict, ok := state.shortcuts.bind(shortcutDisconnect, printable); !ok {
+		t.Fatalf("could not bind printable disconnect chord: %v", conflict)
+	}
+	printableEvent := gfx.KeyEvent{Modifiers: printable.Modifiers, Text: string(printable.Char), Target: state.activeTerminalFocusHit()}
+	if !state.shortcutBound(printableEvent) || !state.Shortcut(printableEvent).Handled || state.modal != modalSessionLink ||
+		!state.sessionLink.disconnect || state.sessionLink.session != id {
+		t.Fatalf("disconnect dialog (printable via Shortcut) = modal %v link %+v", state.modal, state.sessionLink)
+	}
+	state.Click(hitSessionLinkConfirm)
+	session, ok := state.sessionByIDPointer(id)
+	if state.modal != modalNone || !ok || !session.disconnected || !session.term.ended {
+		t.Fatal("confirm did not disconnect the session in place")
+	}
+	if _, ok := state.workspaceTab(workspace); !ok || state.deck.ActiveWorkspace() != workspace || state.activeSessionID != id {
+		t.Fatal("disconnect closed or switched the tab")
+	}
+	checkDisconnectYields(t, state, printableEvent)
+	// Re-bind F8 and confirm named key also yields after disconnect.
+	event = bindDisconnectShortcut(t, state)
+	checkDisconnectYields(t, state, event)
+}
+
+func TestDisconnectShortcutPreservesDocumentSave(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	chord := keymap.Chord{Modifiers: keymap.Primary, Char: 's'}
+	if conflict, ok := state.shortcuts.bind(shortcutDisconnect, chord); !ok {
+		t.Fatalf("could not bind disconnect: %v", conflict)
+	}
+	event := gfx.KeyEvent{Modifiers: chord.Modifiers, Text: "s", Target: state.activeTerminalFocusHit()}
+	if !state.Shortcut(event).Handled || state.modal != modalSessionLink || !state.sessionLink.disconnect {
+		t.Fatal("the terminal did not offer to disconnect")
+	}
+	state.Click(hitSessionLinkCancel)
+
+	doc := &fileDocument{owner: state, cacheKey: "doc-1", name: "notes.txt", ready: true}
+	doc.editor.Insert("edited")
+	state.openDocumentInMainTab(doc)
+	event.Target = hitDocumentInput
+	if state.shortcutBound(event) || !state.Shortcut(event).Handled || doc.confirm != "save" || state.modal != modalNone {
+		t.Fatalf("expected the document save prompt, got confirm=%q modal=%v", doc.confirm, state.modal)
+	}
+}
+
+func TestDisconnectShortcutTargetsPane(t *testing.T) {
+	state, _, _ := twoLivePanes(t)
+	event := bindDisconnectShortcut(t, state)
+	first, second := &state.sessions[0], &state.sessions[1]
+	if state.activeSessionID != second.ID {
+		t.Fatal("expected the second pane to be active")
+	}
+	event.Target = tree.MountID(paneMount(first), terminalTestHit(state, first))
+	if !state.shortcutBound(event) || !state.Key(event).Handled || state.modal != modalSessionLink ||
+		!state.sessionLink.disconnect || state.sessionLink.session != first.ID {
+		t.Fatalf("disconnect targeted the wrong pane: %+v", state.sessionLink)
+	}
+	state.Click(hitSessionLinkConfirm)
+	if !first.disconnected || !first.term.ended || !state.canDisconnect(second) {
+		t.Fatal("disconnect did not end just the targeted pane's connection")
+	}
+}
+
+func TestDisconnectShortcutTabFocus(t *testing.T) {
+	state, _, _ := twoLivePanes(t)
+	event := bindDisconnectShortcut(t, state)
+	workspace := state.deck.ActiveWorkspace()
+	first, second := &state.sessions[0], &state.sessions[1]
+	_, firstPane, ok := state.deck.PaneForSession(layoutcore.SessionID(first.ID))
+	if !ok {
+		t.Fatal("missing first pane")
+	}
+	_, secondPane, ok := state.deck.PaneForSession(layoutcore.SessionID(second.ID))
+	if !ok {
+		t.Fatal("missing second pane")
+	}
+
+	// Active window tab targets the active session.
+	event.Target = hitTabList.At(int(workspace))
+	if !state.Key(event).Handled || state.modal != modalSessionLink || state.sessionLink.session != second.ID {
+		t.Fatalf("active tab focus did not target active session: %+v", state.sessionLink)
+	}
+	state.Click(hitSessionLinkCancel)
+
+	// Roaming focus onto an inactive window tab yields instead of disconnecting the active tab.
+	otherWorkspace, _ := openNamedTestTab(t, state, "other")
+	state.activateWorkspace(workspace)
+	event.Target = hitTabList.At(int(otherWorkspace))
+	checkDisconnectYields(t, state, event)
+
+	// Focus tabs resolve the focused pane by PaneID, including non-active panes.
+	for _, tc := range []struct {
+		pane layoutcore.PaneID
+		want uint32
+	}{
+		{firstPane, first.ID},
+		{secondPane, second.ID},
+	} {
+		event.Target = hitWorkspaceFocusTab.At(int(tc.pane))
+		if !state.Key(event).Handled || state.modal != modalSessionLink || state.sessionLink.session != tc.want {
+			t.Fatalf("focus tab for pane %v targeted %+v, want session %d", tc.pane, state.sessionLink, tc.want)
+		}
+		state.Click(hitSessionLinkCancel)
+	}
+
+	// Tabbed workspace pane tabs resolve by strip position rather than activeSessionID.
+	if state.managedWorkspaceLayouts == nil {
+		state.managedWorkspaceLayouts = map[layoutcore.WorkspaceID]layoutcore.LayoutSpec{}
+	}
+	state.managedWorkspaceLayouts[workspace] = layoutcore.LayoutSpec{Kind: layoutcore.LayoutTabs}
+	order := []layoutcore.PaneID{firstPane, secondPane}
+	if err := state.deck.SetLayout(workspace, order, state.managedWorkspaceLayouts[workspace]); err != nil {
+		t.Fatalf("SetLayout(tabs): %v", err)
+	}
+	state.workspaceViewRevision = 0
+	for pos, want := range []uint32{first.ID, second.ID} {
+		event.Target = hitWorkspacePaneTabs.At(pos)
+		if !state.Key(event).Handled || state.modal != modalSessionLink || state.sessionLink.session != want {
+			t.Fatalf("pane tab %d targeted %+v, want session %d", pos, state.sessionLink, want)
+		}
+		state.Click(hitSessionLinkCancel)
+	}
+
+	event.Target = hitHostsPanel
+	checkDisconnectYields(t, state, event)
+	if !state.executeShortcut(shortcutDisconnect).Handled || state.modal != modalSessionLink || state.sessionLink.session != second.ID {
+		t.Fatal("disconnect without a focus target did not use the active session")
+	}
+}
+
+func TestDisconnectShortcutYieldsOutsideSession(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	event := bindDisconnectShortcut(t, state)
+	state.activeSection = sectionHosts
+	checkDisconnectYields(t, state, event)
+	state.activeSection = sectionTerminal
+
+	// Opening a context menu (e.g. right-clicking another tab) must not fall through to the active session.
+	liveWorkspace := state.deck.ActiveWorkspace()
+	other, _ := openNamedTestTab(t, state, "other")
+	state.activateWorkspace(liveWorkspace)
+	state.tabMenu = tabMenu{open: true, workspace: other}
+	zeroTarget := event
+	zeroTarget.Target = gfx.ID{}
+	checkDisconnectYields(t, state, zeroTarget)
+	state.tabMenu.open = false
+
+	state.setAIPanelVisibility(true)
+	paintedTexts(state)
+	if !state.shortcutTextInput(hitAIInput) {
+		t.Fatal("assistant input is not active")
+	}
+	input := event
+	input.Target = hitAIInput
+	checkDisconnectYields(t, state, input)
+	state.setAIPanelVisibility(false)
+
+	state.activateWorkspace(other)
+	checkDisconnectYields(t, state, event)
+}
+
+func TestDisconnectShortcutDesktopCapture(t *testing.T) {
+	state, session := fileDesktopState(t, newFileDesktop(), false, Options{})
+	event := bindDisconnectShortcut(t, state)
+	// Captured desktop yields on terminal hit, zero target, active tab hit, and focus tab hit.
+	checkDisconnectYields(t, state, event)
+	zeroTarget := event
+	zeroTarget.Target = gfx.ID{}
+	checkDisconnectYields(t, state, zeroTarget)
+	if state.executeShortcut(shortcutDisconnect).Handled || state.modal != modalNone {
+		t.Fatal("executeShortcut disconnected a captured remote desktop")
+	}
+	tabTarget := event
+	tabTarget.Target = hitTabList.At(int(state.deck.ActiveWorkspace()))
+	checkDisconnectYields(t, state, tabTarget)
+	focusTarget := event
+	focusTarget.Target = hitWorkspaceFocusTab.At(int(state.deck.ActivePane(state.deck.ActiveWorkspace())))
+	checkDisconnectYields(t, state, focusTarget)
+
+	// Binding the escape chord itself must still let Ctrl+Alt+G release keyboard capture.
+	escapeChord := keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Char: 'g'}
+	if conflict, ok := state.shortcuts.bind(shortcutDisconnect, escapeChord); !ok {
+		t.Fatalf("could not bind Ctrl+Alt+G: %v", conflict)
+	}
+	escapeEvent := gfx.KeyEvent{Modifiers: escapeChord.Modifiers, Text: "g", Target: event.Target}
+	if !state.Shortcut(escapeEvent).Handled || !session.desk.released || state.modal != modalNone {
+		t.Fatalf("Ctrl+Alt+G did not release capture cleanly: released=%v modal=%v", session.desk.released, state.modal)
+	}
+
+	// Re-bind F8: once released, disconnect opens the confirmation dialog.
+	event = bindDisconnectShortcut(t, state)
+	if !session.desk.released || !state.shortcutBound(event) || !state.Key(event).Handled ||
+		state.modal != modalSessionLink || !state.sessionLink.disconnect || state.sessionLink.session != session.ID {
+		t.Fatalf("released desktop disconnect dialog = modal %v link %+v", state.modal, state.sessionLink)
+	}
+	state.Click(hitSessionLinkCancel)
+
+	// A read-only desktop never captures keyboard input, so disconnect works directly.
+	session.desk.released = false
+	session.desk.readOnly = true
+	if !state.shortcutBound(event) || !state.Key(event).Handled ||
+		state.modal != modalSessionLink || !state.sessionLink.disconnect || state.sessionLink.session != session.ID {
+		t.Fatalf("read-only desktop disconnect dialog = modal %v link %+v", state.modal, state.sessionLink)
+	}
+}
+
+func TestDisconnectShortcutLeavesSuperChordWhenUnavailable(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[=3u")
+	state.Wake()
+	chord := keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Char: 'k'}
+	if conflict, ok := state.shortcuts.bind(shortcutDisconnect, chord); !ok {
+		t.Fatalf("could not bind disconnect to Super chord: %v", conflict)
+	}
+	// With terminal shortcut priority enabled, a live terminal keeps the Super chord.
+	state.terminalShortcutPriority = true
+	event := gfx.KeyEvent{Modifiers: chord.Modifiers, Text: "k", Target: state.activeTerminalFocusHit()}
+	if state.shortcutBound(event) || state.Shortcut(event).Handled || state.modal != modalNone {
+		t.Fatal("disconnect intercepted Super chord while terminal shortcut priority was enabled")
+	}
+	state.terminalShortcutPriority = false
+	state.disconnect(&state.sessions[0])
+	if state.shortcutBound(event) || state.Shortcut(event).Handled || state.modal != modalNone {
+		t.Fatal("disconnect intercepted Super chord on an already disconnected session")
+	}
+}
+
+func TestDisconnectShortcutMenuHints(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	check := func(id gfx.ID, bound bool) {
+		t.Helper()
+		canvas, _ := paintedTexts(state)
+		row, ok := hitByID(canvas, id)
+		if !ok || treePaintsText(canvas, row.Bounds, "F8") != bound {
+			t.Fatalf("disconnect row %v present=%v, want F8 shown=%v", id, ok, bound)
+		}
+	}
+	for _, bound := range []bool{false, true} {
+		if bound {
+			bindDisconnectShortcut(t, state)
+		}
+		state.tabMenu = tabMenu{open: true, workspace: state.deck.ActiveWorkspace()}
+		check(hitTabMenuDisconnect, bound)
+		state.tabMenu.open = false
+		state.openTerminalMenu(&state.sessions[0])
+		check(hitTerminalMenuDisconnect, bound)
+		state.terminalMenu.open = false
 	}
 }

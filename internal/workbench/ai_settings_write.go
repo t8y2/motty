@@ -61,7 +61,7 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 		if !s.canSetTerminalTransparency() || row.id == "terminal_blur" && !s.options.WindowBlur {
 			return "window transparency or blur is unavailable on this platform"
 		}
-	case "background_enabled", "background_hide_application", "background_visibility", "background_blur",
+	case "background_enabled", "background_global", "background_hide_application", "background_visibility", "background_blur",
 		"auto_output_log", "auto_log_retention_days":
 		if browserPlatform() {
 			return "unavailable in the browser"
@@ -228,6 +228,10 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 				row.setBool(before)
 				return false
 			}
+			if row.id == "update_auto_download" && on {
+				s.currentUpdateRun().autoTried = ""
+				s.maybeAutoDownloadUpdate()
+			}
 			return true
 		}, nil
 	}
@@ -261,7 +265,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.max_targets", strconv.Itoa(num))
 	case "mcp_enabled":
-		return put("ai.mcp.enabled", onOff(on))
+		return func() bool { return s.setMCPEnabled(on) }, nil
 	case "mcp_port":
 		if num == 0 {
 			return put("ai.mcp.fixed_port", "")
@@ -271,7 +275,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.mcp.fixed_port", strconv.Itoa(num))
 	case "mcp_mode", "agent_mode":
-		key, modes := "ai.mcp.mode", aiMCPModeChoices[:]
+		key, modes := mcpModeKey(), aiMCPModeChoices[:]
 		if row.id == "agent_mode" {
 			key, modes = agentModeSetting, aiAgentModeChoices[:]
 		}
@@ -360,7 +364,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return func() bool { return chooseBackgroundContext(s, ctx) }, nil
 		}
 	case "default_editor":
-		if idx > len(editors) && s.customEditorPath == "" && s.options.OpenFiles != nil {
+		if str == string(editorCustom) && s.customEditorPath == "" && s.options.OpenFiles != nil {
 			return func() bool { return chooseCustomEditorContext(s, ctx) }, nil
 		}
 	case "terminal_scrollback":
@@ -656,6 +660,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.setTerminalWordWrap(!on) }
 	case "linux_ssh_bottom_rows":
 		change = func() { s.terminalBottomRows = num; s.applyTerminalPadding() }
+	case "terminal_keep_margins":
+		change = func() { s.terminalKeepMargins = on; s.applyTerminalPadding() }
 	case "background_enabled":
 		if !s.bg.set {
 			return nil, fmt.Errorf("choose a background image first")
@@ -792,16 +798,22 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 		change = func() { s.filePreviewMB = num }
 	case "default_editor":
-		editor := editorNone
-		if idx > len(editors) {
+		editor := editorMotty
+		switch str {
+		case string(editorMotty):
+		case "none":
+			editor = editorNone
+		case string(editorVSCode), string(editorZed):
+			editor = ExternalEditor(str)
+		case string(editorCustom):
 			if s.customEditorPath == "" {
 				return nil, fmt.Errorf("choose a custom editor first")
 			}
 			editor = editorCustom
-		} else if idx > 0 {
-			editor = editors[idx-1].id
+		default:
+			return nil, invalid
 		}
-		change = func() { s.defaultEditor = editor }
+		change = func() { s.chooseDefaultEditor(editor) }
 	case "sftp_parallel":
 		change = func() { s.sftpParallel = num; s.applySFTPSettings() }
 	case "sftp_keep_times":

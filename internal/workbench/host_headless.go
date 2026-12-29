@@ -142,6 +142,7 @@ func cloneCatalogState(state savedState) savedState {
 	clone.Proxies = slices.Clone(state.Proxies)
 	clone.Credentials = slices.Clone(state.Credentials)
 	clone.AgentHosts = slices.Clone(state.AgentHosts)
+	clone.AgentFTPHosts = slices.Clone(state.AgentFTPHosts)
 	return clone
 }
 
@@ -371,6 +372,10 @@ func updateSavedHost(state *savedState, a tools.HostEditArgs) hostEditOutcome {
 			state.Proxies = append(state.Proxies, hostProxyRoute(host, jumpHost))
 		}
 	}
+	if previous.Protocol != host.Protocol {
+		state.AgentHosts = removeString(state.AgentHosts, host.ID)
+		state.AgentFTPHosts = removeString(state.AgentFTPHosts, host.ID)
+	}
 	retainSavedHostGroups(state, previous, host)
 	return hostEditSaved(host.ID)
 }
@@ -399,6 +404,7 @@ func deleteSavedHost(state *savedState, a tools.HostEditArgs, connected func(str
 	state.Hosts = slices.Delete(state.Hosts, index, index+1)
 	state.Proxies = removeTargetRoutes(state.Proxies, host.ID)
 	state.AgentHosts = removeString(state.AgentHosts, host.ID)
+	state.AgentFTPHosts = removeString(state.AgentFTPHosts, host.ID)
 	return hostEditSaved(host.ID)
 }
 
@@ -830,7 +836,11 @@ type savedHostView struct {
 
 func hostViewOf(state savedState, host savedHost) savedHostView {
 	open := false
-	for _, id := range state.AgentHosts {
+	grants := state.AgentHosts
+	if host.Protocol == "ftp" {
+		grants = state.AgentFTPHosts
+	}
+	for _, id := range grants {
 		if id == host.ID {
 			open = true
 			break

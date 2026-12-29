@@ -177,6 +177,10 @@ type AbortableChannel interface {
 	Channel
 	Aborted() <-chan struct{}
 	Abort()
+	// Heard is when the peer last sent data, or made room for ours, on any
+	// channel of the same connection. Answers to requests do not count, or
+	// keepalives would pass for progress.
+	Heard() time.Time
 }
 
 // OpenChannelContext opens a channel on a native SSH transport. Canceling the
@@ -192,6 +196,17 @@ func (c *Client) OpenChannelContext(ctx context.Context, name string, data []byt
 		return nil, nil, err
 	}
 	return ch, ch.incomingRequests, nil
+}
+
+// ChannelsInUse counts the channels open on a native SSH transport. One the peer
+// has not confirmed, or that was aborted, is not in use. What it returns with the
+// count is closed when the next channel ends.
+func (c *Client) ChannelsInUse() (int, <-chan struct{}) {
+	conn, ok := c.Conn.(*connection)
+	if !ok {
+		return 0, nil
+	}
+	return conn.chanList.inUse()
 }
 
 // NewSession opens a new Session for this client. (A session is a remote

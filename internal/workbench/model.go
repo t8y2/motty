@@ -130,15 +130,21 @@ type Host struct {
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
+	PromptUsername     bool // Ask before each new SSH login, independent of the global default.
+	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
+	// LoginSnippet is the record ID of the snippet loaded into each new Bash or
+	// Zsh of an SSH host, unseen and before LoginCommand. Empty for none.
+	LoginSnippet string
 	// LoginPrompt is the pattern of the shell prompt the login command waits
 	// for before typing each line, where the shell does not report its prompt
 	// itself. Empty keeps the quiet-output rule.
 	LoginPrompt    string
 	RemoteLogPaths []remoteLogPath
-	// Encoding is the character set of the remote shell's byte stream. Empty
-	// means UTF-8. A legacy server whose LANG names GB18030, Big5 or Shift_JIS
-	// needs its output decoded and its input encoded with that charset.
+	// Encoding is the character set of the remote shell's byte stream or an
+	// FTP server's file names. Empty means UTF-8. A legacy server whose LANG
+	// names GB18030, Big5 or Shift_JIS needs its output decoded and its input
+	// encoded with that charset.
 	Encoding string
 	// IdleKeepAlive types input into an idle shell at this interval, which some
 	// servers require to keep a session from being closed for inactivity. Zero
@@ -168,6 +174,12 @@ type Host struct {
 	// so a link neither borrows another connection nor lends its own after
 	// linkPassword is cleared. Runtime-only, never saved.
 	linkOrigin uint64
+	// tcpKeepAlive marks a copy whose SSH transport carries files only, so it
+	// is kept alive by the operating system's TCP probes instead of
+	// keepalive@openssh.com global requests, which some file gateways do not
+	// answer. It is separate from InteractiveOnly, which would also withhold
+	// the file transport itself. Runtime-only, never saved.
+	tcpKeepAlive bool
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
 	SFTPLocalStart, SFTPRemoteStart string
@@ -392,6 +404,7 @@ type Session struct {
 	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
 	mcpOwner         string
 	remoteLogs       *remoteLogView
+	pendingSnippet   *boundSnippet
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
 	loginAborted     string               // reason remaining post-login commands were aborted
@@ -626,6 +639,7 @@ type Session struct {
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
 	passwordSaveChoice      passwordSaveChoice
+	redialPassword          sshRedialPassword
 	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer

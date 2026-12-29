@@ -49,5 +49,5 @@ func (state *State) applicationGround(color gfx.Color) gfx.Color {
 	if state.terminalTransparent() || state.showsBackground() {
 		color.Alpha *= float32(state.applicationOpacity()) / 100
 	}
-	return color
+	return state.wallpaperSurface(color)
 }

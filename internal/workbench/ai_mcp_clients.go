@@ -206,7 +206,7 @@ func (c *httpAgentClients) resolve(token string) *mcp.Server {
 	}
 	cfg := b.agentConfig()
 	cfg.Token = token
-	cfg.Instructions = "Use list_hosts for authorized saved host IDs. Commands use private SSH connections. Use terminal_shell_open and terminal_shell_send when offered, then terminal_poll and terminal_stop with their job_id. Never send credentials."
+	cfg.Instructions = "Use list_hosts for authorized saved host IDs. Use sftp_* tools for file-only FTP/FTPS hosts. Commands use private SSH connections. Use terminal_shell_open and terminal_shell_send when offered, then terminal_poll and terminal_stop with their job_id. Never send credentials."
 	dispatch := cfg.Dispatch
 	cfg.Dispatch = func(ctx context.Context, tool string, args []byte) gate.Result {
 		ctx, cancel := c.hub.clientContext(ctx)

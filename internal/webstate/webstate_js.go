@@ -31,7 +31,8 @@ import (
 // stateDocument is the body of GET /state: every record, tombstones included,
 // so deletions reach the page too.
 type stateDocument struct {
-	Records []configstore.Record `json:"records"`
+	Grants  configstore.WebGrants `json:"grants"`
+	Records []configstore.Record  `json:"records"`
 }
 
 // stateCommitDocument is the answer of POST /state/commit.
@@ -128,7 +129,7 @@ type stateStampReply struct {
 	Stamp configstore.Stamp `json:"stamp"`
 }
 
-func (relay relaySync) Load() ([]configstore.Record, error) {
+func (relay relaySync) Load() ([]configstore.Record, configstore.WebGrants, error) {
 	return loadRecords(relay.token)
 }
 
@@ -226,23 +227,23 @@ func (relay relaySync) NextStamp() (configstore.Stamp, error) {
 	return reply.Stamp, nil
 }
 
-func loadRecords(token string) ([]configstore.Record, error) {
+func loadRecords(token string) ([]configstore.Record, configstore.WebGrants, error) {
 	result := fetchSync("GET", endpoint("/state", token), "application/json", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading the saved configuration: %v", result.err))
-		return nil, result.err
+		return nil, configstore.WebGrants{}, result.err
 	}
 	if result.status != 200 {
 		err := fmt.Errorf("state: HTTP %d", result.status)
 		warn(err.Error())
-		return nil, err
+		return nil, configstore.WebGrants{}, err
 	}
 	var document stateDocument
 	if err := json.Unmarshal(result.body, &document); err != nil {
 		warn(fmt.Sprintf("reading the saved configuration: %v", err))
-		return nil, err
+		return nil, configstore.WebGrants{}, err
 	}
-	return document.Records, nil
+	return document.Records, document.Grants, nil
 }
 
 func commitRecords(route string, change configstore.ChangeDocument, token string) (int, []configstore.Record, error) {

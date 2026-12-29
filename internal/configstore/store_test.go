@@ -545,3 +545,49 @@ func TestExpectedKindsRejectsPhantomMembersAtomically(t *testing.T) {
 		t.Fatal("failed transaction changed local values")
 	}
 }
+
+func TestRestampMovesStampsForIdenticalContent(t *testing.T) {
+	store := open(t)
+	v := put("host", "a", `{"label":"one"}`)
+	if _, err := store.Commit(Change{Put: []Entry{v}}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := store.Records()
+	if written, err := store.Commit(Change{Put: []Entry{v}}); err != nil || written != 0 {
+		t.Fatalf("identical content wrote %d, %v", written, err)
+	}
+	if written, err := store.Commit(Change{Restamp: true, Put: []Entry{v}}); err != nil || written != 1 {
+		t.Fatalf("restamp wrote %d, %v", written, err)
+	}
+	after, _ := store.Records()
+	if after[0].Stamp <= before[0].Stamp || !reflect.DeepEqual(after[0].Payload, before[0].Payload) {
+		t.Fatalf("restamp changed %v into %v", before[0], after[0])
+	}
+	if _, err := store.Commit(Change{Delete: []Key{{"host", "a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	deleted, _ := store.Records()
+	if written, _ := store.Commit(Change{Delete: []Key{{"host", "a"}}}); written != 0 {
+		t.Fatalf("deleting a tombstone wrote %d", written)
+	}
+	if written, _ := store.Commit(Change{Restamp: true, Delete: []Key{{"host", "a"}}}); written != 1 {
+		t.Fatalf("restamp deletion wrote %d", written)
+	}
+	again, _ := store.Records()
+	if again[0].Stamp <= deleted[0].Stamp {
+		t.Fatalf("restamp deletion did not move the tombstone stamp: %v -> %v", deleted[0], again[0])
+	}
+	if written, err := store.Commit(Change{Restamp: true, Delete: []Key{{"host", "never"}}}); err != nil || written != 1 {
+		t.Fatalf("restamping an absent record wrote %d, %v", written, err)
+	}
+	records, _ := store.Records()
+	found := false
+	for _, record := range records {
+		if record.Kind == "host" && record.ID == "never" && record.Deleted {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("restamping an absent record did not write its tombstone")
+	}
+}

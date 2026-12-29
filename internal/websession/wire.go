@@ -574,8 +574,10 @@ type SftpListResult struct {
 
 type ExecArgs struct {
 	Command  string `json:"command"`
+	Input    []byte `json:"input,omitempty"`
 	Limit    int    `json:"limit"`
 	Password string `json:"password,omitempty"`
+	Sudo     bool   `json:"sudo,omitempty"`
 }
 
 type ExecResult struct {
@@ -589,6 +591,8 @@ type ExecResult struct {
 type StreamCommandArgs struct {
 	Command       string `json:"command"`
 	Input         []byte `json:"input,omitempty"`
+	Password      string `json:"password,omitempty"`
+	Sudo          bool   `json:"sudo,omitempty"`
 	Limit         int    `json:"limit"`
 	SkipLongLines bool   `json:"skip_long_lines,omitempty"`
 }
@@ -630,6 +634,7 @@ type UploadIntegrationArgs struct {
 	ShellPath string `json:"shell_path"`
 	Token     string `json:"token"`
 	Directory string `json:"directory,omitempty"`
+	Script    string `json:"script,omitempty"`
 }
 
 type IntegrationLineResult struct {

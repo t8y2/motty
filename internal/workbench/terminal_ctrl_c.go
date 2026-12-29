@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/keymap"
 )
 
 // The zero value preserves the traditional behavior, including existing profiles
@@ -70,20 +69,12 @@ func (state *State) ctrlCProtected(session *Session) bool {
 		state.terminalCtrlCMode == ctrlCLocal && session.isLocal()
 }
 
-// ctrlCShortcut is offered before the normal copy and terminal-priority
-// routes. Other explicit bindings keep their meaning, as do non-terminal
-// controls and remote desktops. Use the normal key encoder and input path
-// rather than writing ETX ourselves, but keep the protected gesture local to
-// the focused pane even if broadcasting is enabled.
-func (state *State) ctrlCShortcut(event gfx.KeyEvent, chord keymap.Chord, action shortcutAction) (gfx.EventResult, bool) {
-	if chord.Char != 'c' || chord.Modifiers != gfx.ModifierControl {
-		return gfx.EventResult{}, false
-	}
+// ctrlCShortcut protects Copy and any Ctrl+C left to the terminal.
+func (state *State) ctrlCShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	session := state.runningTerminalSession(event.Target)
 	if session == nil || !state.ctrlCProtected(session) ||
 		state.terminalMenu.open || state.openMenuScroll() != nil ||
-		state.notesOverlayOpen() || state.monitorProcessDetailsOpen() ||
-		(action != shortcutCopy && (action != shortcutNone || state.snippetFor(chord, -1) >= 0)) {
+		state.notesOverlayOpen() || state.monitorProcessDetailsOpen() {
 		state.cancelCtrlCArm()
 		return gfx.EventResult{}, false
 	}

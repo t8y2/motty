@@ -47,7 +47,7 @@ func (state *State) declareNewTabPage(bounds gfx.Rect) {
 	chrome.newTabAll = ui.Box{}
 	chrome.newTabShown = min(newTabCardWidth, bounds.Width-48) >= 200
 	if !chrome.newTabShown {
-		ui.Column().Fill().Background(pal.workspace)
+		ui.Column().Fill().Background(state.wallpaperSurface(pal.workspace))
 		return
 	}
 	m := state.messages
@@ -61,7 +61,7 @@ func (state *State) declareNewTabPage(bounds gfx.Rect) {
 	state.orderNewTabHosts(hosts)
 	local := localHost(m.LocalTerminalTitle)
 
-	ui.Column().Fill().PadSides(16, 0, 0, 0).Items(ui.Center).Justify(ui.Center).Background(pal.workspace).Children(func() {
+	ui.Column().Fill().PadSides(16, 0, 0, 0).Items(ui.Center).Justify(ui.Center).Background(state.wallpaperSurface(pal.workspace)).Children(func() {
 		ui.Column().Width(width).Shrink(0).MarginSides(0, 0, 48, 0).Children(func() {
 			ui.Text(m.NewTabConnectTo).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(26).MarginSides(0, 0, newTabTitle-26, 0)
 			ui.Stack().Children(func() {

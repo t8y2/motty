@@ -195,66 +195,80 @@ func TestCtrlCCopyProtectionSettings(t *testing.T) {
 }
 
 func TestCtrlCCopyProtectionHeadless(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	state.terminalCtrlCMode = ctrlCAll
-	state.terminalShortcutPriority = true
-	state.shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
-	now := time.Second
-	state.options.Now = func() time.Duration { return now }
-	window, err := headless.Open(state.WindowConfig(app.Config{
-		Title: "Ctrl+C copy protection", Width: 1100, Height: 740,
-		Paint: state.Paint, TextInput: state.TerminalInput,
-		OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
-	}), nil, headless.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer window.Close()
-	if err := window.ClickLabel(fmt.Sprintf(state.messages.LabelTerminalFmt, state.sessions[0].Address)); err != nil {
-		t.Fatal(err)
-	}
-	shell.say("hello world\r\n")
-	state.Wake()
-	if err := window.Frame(); err != nil {
-		t.Fatal(err)
-	}
-	session := &state.sessions[0]
-	line := session.term.screen.LineNumber(0)
-	session.term.selection = terminalSelection{selected: true, anchor: term.Point{Line: line}, focus: term.Point{Line: line, Column: 4}}
-	window.Driver().SetClipboard("")
-	shell.input = nil
-	if err := window.Keys("ctrl+c"); err != nil {
-		t.Fatal(err)
-	}
-	if got := window.Driver().Clipboard(); got != "hello" || len(shell.input) != 0 {
-		t.Fatalf("selected first copy got %q, sent %q", got, shell.input)
-	}
-	now += ctrlCDoublePress + time.Millisecond
-	session.term.selection = terminalSelection{}
-	window.Driver().SetClipboard("unchanged")
-	if err := window.Keys("ctrl+c"); err != nil {
-		t.Fatal(err)
-	}
-	if got := window.Driver().Clipboard(); got != "unchanged" || len(shell.input) != 0 {
-		t.Fatalf("empty first press got %q, sent %q", got, shell.input)
-	}
-	now += 100 * time.Millisecond
-	if err := window.Keys("ctrl+c"); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(shell.input); got != "\x03" {
-		t.Fatalf("double press sent %q", got)
-	}
-	shell.input = nil
-	if err := window.Keys("ctrl+shift+c"); err != nil {
-		t.Fatal(err)
-	}
-	if len(shell.input) != 0 {
-		t.Fatalf("Ctrl+Shift+C interrupted: %q", shell.input)
+	for _, tc := range []struct {
+		name     string
+		action   shortcutAction
+		priority bool
+	}{
+		{"copy", shortcutCopy, true},
+		{"cut", shortcutCut, false},
+		{"new tab passed to terminal", shortcutNewTab, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, shell, other := ctrlCSplit(t)
+			state.terminalCtrlCMode = ctrlCAll
+			state.terminalShortcutPriority = tc.priority
+			state.shortcuts.chords.Unbind(shortcutCopy)
+			state.shortcuts.chords.Set(tc.action, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			window, err := headless.Open(state.WindowConfig(app.Config{
+				Title: "Ctrl+C copy protection", Width: 1100, Height: 740,
+				Paint: state.Paint, TextInput: state.TerminalInput,
+				OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
+			}), nil, headless.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer window.Close()
+			if err := window.ClickLabel(fmt.Sprintf(state.messages.LabelTerminalFmt, state.sessions[0].Address)); err != nil {
+				t.Fatal(err)
+			}
+			shell.say("hello world\r\n")
+			state.Wake()
+			if err := window.Frame(); err != nil {
+				t.Fatal(err)
+			}
+			session := &state.sessions[0]
+			line := session.term.screen.LineNumber(0)
+			session.term.selection = terminalSelection{selected: true, anchor: term.Point{Line: line}, focus: term.Point{Line: line, Column: 4}}
+			window.Driver().SetClipboard("")
+			shell.input, other.input = nil, nil
+			if err := window.Keys("ctrl+c"); err != nil {
+				t.Fatal(err)
+			}
+			if got := window.Driver().Clipboard(); got != "hello" || len(shell.input) != 0 || len(other.input) != 0 {
+				t.Fatalf("selected first copy got %q, sent %q, other %q", got, shell.input, other.input)
+			}
+			now += ctrlCDoublePress + time.Millisecond
+			session.term.selection = terminalSelection{}
+			window.Driver().SetClipboard("unchanged")
+			if err := window.Keys("ctrl+c"); err != nil {
+				t.Fatal(err)
+			}
+			if got := window.Driver().Clipboard(); got != "unchanged" || len(shell.input) != 0 || len(other.input) != 0 {
+				t.Fatalf("empty first press got %q, sent %q, other %q", got, shell.input, other.input)
+			}
+			now += 100 * time.Millisecond
+			if err := window.Keys("ctrl+c"); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(shell.input); got != "\x03" || len(other.input) != 0 {
+				t.Fatalf("double press sent %q, other %q", got, other.input)
+			}
+			shell.input = nil
+			if err := window.Keys("ctrl+shift+c"); err != nil {
+				t.Fatal(err)
+			}
+			if len(shell.input) != 0 || len(other.input) != 0 {
+				t.Fatalf("Ctrl+Shift+C interrupted: %q", shell.input)
+			}
+		})
 	}
 }
 
-func TestCtrlCCopyProtectionPaneIsolation(t *testing.T) {
+func ctrlCSplit(t *testing.T) (*State, *fakeShell, *fakeShell) {
+	t.Helper()
 	state, world, _, localShell := liveSession(t)
 	if !state.splitActivePane(layoutcore.Horizontal) {
 		t.Fatal("split right")
@@ -267,12 +281,17 @@ func TestCtrlCCopyProtectionPaneIsolation(t *testing.T) {
 	remoteShell := remote.shell(t)
 	remoteShell.say("\x1b[0m")
 	state.Wake()
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	state.ActivatePane(state.sessions[0].ID)
+	return state, localShell, remoteShell
+}
+
+func TestCtrlCCopyProtectionPaneIsolation(t *testing.T) {
+	state, localShell, remoteShell := ctrlCSplit(t)
 	first, second := &state.sessions[0], &state.sessions[1]
 	first.dialedProtocol = protocolWSL
 	state.terminalCtrlCMode = ctrlCLocal
 	state.shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
-	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
-	state.ActivatePane(first.ID)
 	firstEvent := ctrlCEvent(terminalTestHit(state, first))
 	localShell.input, remoteShell.input = nil, nil
 	routeCtrlCEvent(state, firstEvent)
@@ -293,5 +312,62 @@ func TestCtrlCCopyProtectionPaneIsolation(t *testing.T) {
 	routeCtrlCEvent(state, firstEvent)
 	if string(localShell.input) != "\x03" || string(remoteShell.input) != "\x03" {
 		t.Fatalf("legacy broadcast changed: local=%q remote=%q", localShell.input, remoteShell.input)
+	}
+}
+
+func TestCtrlCCopyProtectionSync(t *testing.T) {
+	for _, mode := range []terminalCtrlCMode{ctrlCLocal, ctrlCAll} {
+		entries, _, _, err := splitState(savedState{TerminalCtrlCMode: string(mode)}, newConfigBase(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Another device receives the shared records without this device's local data.
+		restored, _, err := joinState(entries, nil)
+		if err != nil || restored.TerminalCtrlCMode != string(mode) {
+			t.Fatalf("sync %q: got %q, %v", mode, restored.TerminalCtrlCMode, err)
+		}
+	}
+}
+
+func TestCtrlCCopyProtectionFollowsLocalTabAcrossWindows(t *testing.T) {
+	source, _, _, shell := liveSession(t)
+	dest := newTestState(t, testOptions(t))
+	source.terminalCtrlCMode, dest.terminalCtrlCMode = ctrlCLocal, ctrlCLocal
+	// A tab opened through the local terminal picker carries localHostID,
+	// even if the user runs an SSH client inside that shell.
+	source.sessions[0].HostID = localHostID
+	shell.input = nil
+	routeCtrlCEvent(source, ctrlCEvent(terminalHit(source, 0)))
+	if len(shell.input) != 0 {
+		t.Fatalf("local tab sent %q", shell.input)
+	}
+	payload, ok := source.detachWorkspace(source.deck.ActiveWorkspace())
+	if !ok || !dest.attachPayload(payload, tabDrop{kind: dropReorder}) {
+		t.Fatal("could not move the local tab")
+	}
+	event := ctrlCEvent(terminalHit(dest, 0))
+	routeCtrlCEvent(dest, event)
+	if len(shell.input) != 0 {
+		t.Fatalf("first press in another window sent %q", shell.input)
+	}
+	routeCtrlCEvent(dest, event)
+	if got := string(shell.input); got != "\x03" {
+		t.Fatalf("second press in another window sent %q", got)
+	}
+}
+
+func TestCtrlCCopyProtectionKeepsNewTabBinding(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	if state.terminalCtrlCMode != ctrlCClassic {
+		t.Fatal("protection should default to off")
+	}
+	state.terminalCtrlCMode = ctrlCAll
+	state.terminalShortcutPriority = false
+	state.shortcuts.chords.Unbind(shortcutCopy)
+	state.shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
+	shell.input = nil
+	result := routeCtrlCEvent(state, ctrlCEvent(terminalTestHit(state, &state.sessions[0])))
+	if !result.Handled || state.modal != modalCommandPalette || !state.commandPalette.connect || len(shell.input) != 0 {
+		t.Fatalf("new tab: handled=%v modal=%v sent=%q", result.Handled, state.modal, shell.input)
 	}
 }

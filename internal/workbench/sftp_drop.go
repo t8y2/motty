@@ -106,7 +106,7 @@ func (state *State) dropPanel(x, y float32) *sftpView {
 		return nil
 	}
 	view := session.files
-	if view.dialog != sftpDialogNone || view.editPath != "" || view.active().path == "" {
+	if view.dialog != sftpDialogNone || view.active().path == "" {
 		return nil
 	}
 	if view.local {
@@ -328,7 +328,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 	}
 	if state.terminalTakesPaths(event.X, event.Y) {
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
-		session.term.send([]byte(quotedPaths(event.Paths, session.wslDistro()) + " "))
+		session.sendTerminalPaths(true, event.Paths)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.recordingDropArea(event.X, event.Y) && len(event.Paths) == 1 {
@@ -476,7 +476,7 @@ func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 		// A manual child reports only folders, so a fresh parent prompt
 		// restores the login account. A configured login command can give a
 		// different user the same prompt markers as the SSH login.
-		sharedLogin := t.injection.sharedToken && hasLoginCommand(session.host.LoginCommand)
+		sharedLogin := t.injection.sharedToken && (hasLoginCommand(session.host.LoginCommand) || t.inheritedLogin)
 		drop.sftp = !t.injection.childDirectory && !sharedLogin && !t.commandActive
 	}
 	if !drop.rz && !rzUnknown && t.reportedDirectory.Path == "" && session.files == nil {
@@ -523,7 +523,7 @@ func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	if t == nil || t.shell == nil || t.ended || session.containerCommand != "" ||
 		t.exec != nil || session.transfer.phase != transferNone ||
 		(!armed && (t.transferHoldsInput || session.rzsz != nil)) ||
-		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.injection.holding() || t.login.running || t.login.hasNext() ||
 		t.pasteQueue.active || t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return false
 	}
