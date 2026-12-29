@@ -1420,6 +1420,7 @@ var EnglishMessages = Messages{
 	PasswordHint:                 "Enter submits. It is saved only if you tick the box below.",
 	PasswordHintUnsaved:          "Enter submits.",
 	PasswordRetry:                "Permission denied. Try again.",
+	PasswordRetryAutofill:        "Your saved password is unchanged. Retry manually.",
 	PasswordRetryFactor:          "Authentication did not succeed. Check what you entered and try again.",
 	StatusConnectedFmt:           "Connected · ",
 	StatusConnectFailed:          "Connection failed · ",

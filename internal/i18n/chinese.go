@@ -1420,6 +1420,7 @@ var ChineseMessages = Messages{
 	PasswordHint:                 "按回车提交。仅在勾选下方选项时才会保存。",
 	PasswordHintUnsaved:          "按回车提交。",
 	PasswordRetry:                "密码错误,请重试。",
+	PasswordRetryAutofill:        "登录未成功。原密码已保留，请手动输入重试。",
 	PasswordRetryFactor:          "认证未通过，请检查本次输入后重试。",
 	StatusConnectedFmt:           "已连接：",
 	StatusConnectFailed:          "连接失败：",

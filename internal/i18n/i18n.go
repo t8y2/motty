@@ -1281,6 +1281,7 @@ type Messages struct {
 	PasswordHint                   string
 	PasswordHintUnsaved            string
 	PasswordRetry                  string
+	PasswordRetryAutofill          string
 	PasswordRetryFactor            string
 	StatusConnectedFmt             string
 	StatusConnectFailed            string

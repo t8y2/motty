@@ -5258,6 +5258,7 @@ var russianMessages = Messages{
 	PasswordHint:                          "Нажмите Enter для отправки. Пароль сохранится, только если вы установите флажок ниже.",
 	PasswordHintUnsaved:                   "Нажмите Enter для отправки.",
 	PasswordRetry:                         "В доступе отказано. Повторите попытку.",
+	PasswordRetryAutofill:                 "Сохранённый пароль не изменён. Введите вручную.",
 	PasswordRetryFactor:                   "Не удалось пройти аутентификацию. Проверьте введённые данные и повторите попытку.",
 	StatusConnectedFmt:                    "Подключено · ",
 	StatusConnectFailed:                   "Ошибка подключения · ",
