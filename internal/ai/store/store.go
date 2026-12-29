@@ -72,7 +72,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 17
+const schemaVersion = 16
 
 var migrations = [...]string{
 	// version 1
@@ -173,21 +173,11 @@ var migrations = [...]string{
 		PRIMARY KEY (conversation_id, session_id)
 	);
 	CREATE INDEX conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
-	// version 16: an extra request header of an HTTP provider, one pair. The
-	// columns move to the single JSON list in version 17.
-	`ALTER TABLE providers ADD COLUMN header_name TEXT NOT NULL DEFAULT '';
-	ALTER TABLE providers ADD COLUMN header_value TEXT NOT NULL DEFAULT '';`,
-	// version 17: the provider's extra request headers become multi-valued,
-	// JSON-encoded as [[name, value], ...]. A gateway's tenant or routing
-	// header is not a secret; a secret belongs in the vault, not in the
-	// provider record. The single pair of version 16 moves over.
-	`ALTER TABLE providers ADD COLUMN headers TEXT NOT NULL DEFAULT '';
-	UPDATE providers SET headers =
-		CASE WHEN header_name = '' THEN ''
-		ELSE json_array(json_object('name', header_name, 'value', header_value))
-		END;
-	ALTER TABLE providers DROP COLUMN header_name;
-	ALTER TABLE providers DROP COLUMN header_value;`,
+	// version 16: the provider's extra request headers, multi-valued,
+	// JSON-encoded as [{"name": ..., "value": ...}]. A gateway's tenant or
+	// routing header is not a secret; a secret belongs in the vault, not in
+	// the provider record.
+	`ALTER TABLE providers ADD COLUMN headers TEXT NOT NULL DEFAULT '';`,
 }
 
 // Store is a handle to the sqlite file. It is safe for concurrent use.
