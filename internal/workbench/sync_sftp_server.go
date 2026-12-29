@@ -261,6 +261,7 @@ type sftpSyncServerManager struct {
 	generation           uint64
 	runtimeKey           sftpServerRuntimeKey
 	lastSnapshotPassword string
+	snapshotLocked       bool
 	running              bool
 	addr                 string
 	displayAddr          string
@@ -391,6 +392,7 @@ func (mgr *sftpSyncServerManager) stop() {
 	mgr.runtimeKey = sftpServerRuntimeKey{}
 	mgr.pendingMerge = false
 	mgr.pendingPublish = false
+	mgr.snapshotLocked = false
 	mgr.merging = false
 	mgr.mergeOwner = nil
 	mgr.inFlightMerge = nil
@@ -587,7 +589,13 @@ func (state *State) reconcileSFTPServer() {
 		//   recovery prompt if it cannot be decrypted.
 		mgr.mu.Lock()
 		mgr.runtimeKey = key
+		srv := mgr.server
 		hasPendingPeer := mgr.merging || len(mgr.mergeQueue) > 0
+		if !hasPendingPeer && srv != nil {
+			if existing, _, ok := srv.CurrentData(); ok && len(existing) > 0 {
+				mgr.snapshotLocked = true
+			}
+		}
 		if mgr.mergeRetryTimer != nil {
 			mgr.mergeRetryTimer.Stop()
 			mgr.mergeRetryTimer = nil
@@ -663,6 +671,14 @@ func (state *State) reconcileSFTPServer() {
 	hasRecovered := len(mgr.mergeQueue) > 0
 	if hasRecovered {
 		mgr.pendingPublish = true
+		mgr.snapshotLocked = false
+	} else if existing, _, ok := srv.CurrentData(); ok && len(existing) > 0 {
+		// Hold off remote uploads until the initial publish verifies/migrates
+		// the existing snapshot so an unreadable snapshot cannot be overwritten
+		// by a peer upload before password recovery.
+		mgr.snapshotLocked = true
+	} else {
+		mgr.snapshotLocked = false
 	}
 	mgr.mu.Unlock()
 
@@ -692,6 +708,10 @@ func (mgr *sftpSyncServerManager) stageRemoteWrite(gen uint64, data []byte, stat
 	if gen != mgr.generation {
 		mgr.mu.Unlock()
 		return nil, sftpsync.ErrServerClosed
+	}
+	if mgr.snapshotLocked {
+		mgr.mu.Unlock()
+		return nil, sftpsync.ErrSnapshotRecovery
 	}
 	if len(mgr.mergeQueue)+mgr.stagingCount >= maxQueuedServerMerges {
 		mgr.mu.Unlock()
@@ -1353,12 +1373,25 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 		if errors.Is(openErr, backup.ErrWrongPassword) {
 			// Never overwrite an unreadable shared snapshot: it may contain
 			// pass-through peer records for sync categories disabled here.
-			// Preserve the file untouched and prompt recovery.
+			// Keep remote uploads locked out, preserve the file untouched, and
+			// prompt recovery.
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.publishOpID {
+				mgr.snapshotLocked = true
+			}
+			mgr.mu.Unlock()
 			done(state, state.messages.Tools.SFTPServerErrSnapshotRecovery)
 			return
 		}
 		done(state, state.backupErrorText(openErr))
 		return
+	}
+	if !rotatedFromPrev {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.publishOpID {
+			mgr.snapshotLocked = false
+		}
+		mgr.mu.Unlock()
 	}
 	if !missing && !rotatedFromPrev {
 		state.recordSFTPServerSnapshotPassword(mgr, backupPassword)
@@ -1445,6 +1478,9 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 				if !applied && pubErr == nil {
 					// A peer uploaded while we were sealing; re-publish after its merge.
 					mgr.pendingPublish = true
+				}
+				if applied && pubErr == nil {
+					mgr.snapshotLocked = false
 				}
 				if pwChanged {
 					// Backup password rotated again during asynchronous sealing:

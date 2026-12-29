@@ -63,6 +63,10 @@ var (
 	// lockfile creation (O_CREATE|O_EXCL), so atomic conditional publish cannot
 	// be guaranteed.
 	ErrLockUnsupported = errors.New("sftpsync: remote server does not support atomic publish locking")
+	// ErrSnapshotRecovery reports that the embedded SFTP server holds an
+	// unreadable shared snapshot awaiting password recovery and refuses peer
+	// uploads so unsynced pass-through records cannot be overwritten.
+	ErrSnapshotRecovery = errors.New("sftpsync: existing shared snapshot requires password recovery")
 )
 
 // HostKeyError reports an untrusted or changed SSH host key presented during

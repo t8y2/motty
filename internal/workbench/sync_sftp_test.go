@@ -1458,7 +1458,8 @@ func TestSFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadableSnap
 		mgrA3.mu.Unlock()
 		return errMsg == hostA3.messages.Tools.SFTPServerErrSnapshotRecovery && !publishing
 	})
-	// Even a subsequent local edit must NOT overwrite the unreadable snapshot.
+	// Even a subsequent local edit OR a peer upload sealed with unknownPass
+	// must NOT overwrite the unreadable snapshot!
 	addTestSSHHost(t, hostA3, "host-a-after-locked", "Host A After Locked", "10.0.6.30", 22, "ops", "")
 	hostA3.save()
 	hostA3.scheduleSFTPServerPublishNow()
@@ -1469,6 +1470,32 @@ func TestSFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadableSnap
 		mgrA3.mu.Unlock()
 		return errMsg == hostA3.messages.Tools.SFTPServerErrSnapshotRecovery && !publishing
 	})
+	_, portStr3, err := net.SplitHostPort(mgrA3.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port3, _ := strconv.Atoi(portStr3)
+	hostC := newIsolatedSyncState(t, NewGroup())
+	hostC.acceptNewHostKeys = true
+	peerA3 := addTestSSHHost(t, hostC, "peer-a3", "Peer A3", "127.0.0.1", uint16(port3), serverUser, serverPass)
+	addTestSSHHost(t, hostC, "host-c-blocked", "Host C Blocked", "10.0.6.40", 22, "ops", "")
+	hostC.save()
+	docC, err := hostC.backupDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedC, err := backup.Seal(docC, unknownPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostC.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: peerA3.CatalogID, pollIntervalSec: -1}})
+	storeC, err := hostC.sftpLiveStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, putErr := storeC.Put(context.Background(), sealedC, "*"); putErr == nil {
+		t.Fatal("expected peer upload to be rejected while unreadable snapshot awaits recovery")
+	}
 	afterLockedBytes, err := os.ReadFile(storagePath)
 	if err != nil {
 		t.Fatalf("read preserved snapshot: %v", err)

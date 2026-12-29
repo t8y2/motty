@@ -1726,7 +1726,8 @@ func TestRelaySFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadabl
 		t.Fatalf("expected recovery error for unreadable snapshot; status=%+v", srv3.Status())
 	}
 
-	// A local edit while the snapshot is unreadable must still preserve the file.
+	// Neither a local edit nor a peer upload sealed with unknownPass may
+	// overwrite the unreadable snapshot before recovery.
 	hostAfterRaw, _ := json.Marshal(map[string]any{
 		"d": map[string]any{"id": "host_relay_after_locked", "label": "Relay After Locked", "address": "10.50.0.3", "port": 22, "user": "ops"},
 	})
@@ -1736,6 +1737,15 @@ func TestRelaySFTPServerPasswordRotationPreservesPassthroughAndProtectsUnreadabl
 		t.Fatal(err)
 	}
 	srv3.Reconcile()
+	liveBlocked, err := sftpsync.NewLiveStore(sftpsync.DefaultPath, dialRelayTestSFTP(srv3.Status().ListenAddr, "motty-sync", loginPW))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer liveBlocked.Close()
+	blockedSnap := sealedHostBackup(t, store, "host_peer_blocked", "10.50.0.4", unknownPass)
+	if _, putErr := liveBlocked.Put(ctx, blockedSnap, cloudsync.NoVersion); putErr == nil {
+		t.Fatal("expected peer upload to be rejected while unreadable relay snapshot awaits recovery")
+	}
 	time.Sleep(150 * time.Millisecond)
 	afterLockedBytes, err := os.ReadFile(storagePath)
 	if err != nil {

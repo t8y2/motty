@@ -135,6 +135,7 @@ type relaySFTPServer struct {
 	revision             uint64
 	runtimeKey           relaySFTPRuntimeKey
 	lastSnapshotPassword string
+	snapshotLocked       bool
 
 	mergeQueue      []sftpsync.PendingUpload
 	stagingCount    int
@@ -248,6 +249,7 @@ func (r *relaySFTPServer) stop() {
 	r.displayAddr = ""
 	r.copyAddr = ""
 	r.runtimeKey = relaySFTPRuntimeKey{}
+	r.snapshotLocked = false
 	r.mergeQueue = nil
 	r.stagingCount = 0
 	r.merging = false
@@ -500,6 +502,14 @@ func (r *relaySFTPServer) Reconcile() {
 	needDrain := len(r.mergeQueue) > 0
 	if needDrain {
 		r.pendingPublish = true
+		r.snapshotLocked = false
+	} else if existing, _, ok := srv.CurrentData(); ok && len(existing) > 0 {
+		// Hold off remote uploads until publishSnapshot verifies/migrates the
+		// existing snapshot so an unreadable snapshot cannot be overwritten by
+		// a peer upload before password recovery.
+		r.snapshotLocked = true
+	} else {
+		r.snapshotLocked = false
 	}
 	r.mu.Unlock()
 
@@ -526,6 +536,10 @@ func (r *relaySFTPServer) stageRemoteMerge(gen uint64, data []byte, stat sftpsyn
 	if gen != r.generation {
 		r.mu.Unlock()
 		return nil, sftpsync.ErrServerClosed
+	}
+	if r.snapshotLocked {
+		r.mu.Unlock()
+		return nil, sftpsync.ErrSnapshotRecovery
 	}
 	if len(r.mergeQueue)+r.stagingCount >= r.maxQueued() {
 		r.mu.Unlock()
@@ -1064,9 +1078,15 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 				if err != nil {
 					// Cannot decrypt the existing shared snapshot under either
 					// the current backup password or the previously recorded
-					// snapshot password. Preserve the original file untouched
-					// so unsynced peer data (closed categories / newer format)
-					// is never overwritten.
+					// snapshot password. Keep remote uploads locked out and
+					// preserve the original file untouched so unsynced peer
+					// data (closed categories / newer format) is never
+					// overwritten.
+					r.mu.Lock()
+					if gen == r.generation {
+						r.snapshotLocked = true
+					}
+					r.mu.Unlock()
 					return false, errRelaySnapshotRecovery
 				}
 			} else {
@@ -1075,6 +1095,13 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 		} else {
 			r.recordSnapshotPassword(opened, backupPW)
 		}
+	}
+	if !rotatedFromPrev {
+		r.mu.Lock()
+		if gen == r.generation {
+			r.snapshotLocked = false
+		}
+		r.mu.Unlock()
 	}
 	upload, changed, err := r.mergeDocument(existing, missing, rotatedFromPrev)
 	if err != nil {
@@ -1091,6 +1118,11 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 		}
 		if applied && err == nil {
 			r.recordSnapshotPassword(nil, backupPW)
+			r.mu.Lock()
+			if gen == r.generation {
+				r.snapshotLocked = false
+			}
+			r.mu.Unlock()
 		} else if !applied && err == nil {
 			deferred = true
 		}
