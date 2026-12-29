@@ -763,6 +763,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			to := geometry.left + float32(span.to)*cellWidth
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
+		if t.sync == nil {
+			t.screen.KittySpans(line, func(span term.KittySpan) {
+				paintKittySpan(canvas, span, geometry.left, y, cellWidth, cellHeight)
+			})
+		}
 		if finding {
 			lineIndex := baseLine + row
 			if t.commandBlocksActive() {
@@ -954,7 +959,7 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 		return
 	}
 	for _, placement := range placements {
-		if placement.Image == nil || behind != (placement.Z < 0) {
+		if placement.Virtual || placement.Image == nil || behind != (placement.Z < 0) {
 			continue
 		}
 		row, ok := visibleRow(visible, placement.LineID)
@@ -1035,4 +1040,19 @@ func coveredOn(covered cellSpan, onRow bool) cellSpan {
 		return covered
 	}
 	return cellSpan{}
+}
+
+// Fit the full source once in placement coordinates. Clipping each strip
+// against that same transform avoids seams and preserves holes in the grid.
+func paintKittySpan(canvas *gfx.Canvas, span term.KittySpan, left, y, cw, ch float32) {
+	p := span.Placement
+	width, height := float32(p.WidthCells)*cw, float32(p.HeightCells)*ch
+	scale := min(width/float32(p.SourceWidth), height/float32(p.SourceHeight))
+	w, h := float32(p.SourceWidth)*scale, float32(p.SourceHeight)*scale
+	x := left + float32(span.Column)*cw
+	bounds := gfx.Rect{X: x - float32(span.X)*cw + (width-w)/2, Y: y - float32(span.Y)*ch + (height-h)/2, Width: w, Height: h}
+	canvas.Clip(gfx.Rect{X: x, Y: y, Width: float32(span.Width) * cw, Height: ch})
+	canvas.DrawBitmapRegion(gfx.Bitmap{Pix: p.Image.Pix, Width: p.Image.Width, Height: p.Image.Height, Stride: p.Image.Stride, ID: p.Image.ID},
+		gfx.Rect{X: float32(p.SourceX), Y: float32(p.SourceY), Width: float32(p.SourceWidth), Height: float32(p.SourceHeight)}, bounds)
+	canvas.Unclip()
 }

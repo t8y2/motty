@@ -63,7 +63,7 @@ const (
 	minHistoryBytes        = 16 << 20
 	historyBytesPerLine    = 10 << 10 // ~600 columns of cells + overhead (or ~500 with links)
 	maxDefaultHistoryBytes = 1 << 30  // holds the largest choice at ~600 columns
-	historyLineOverhead    = 112      // the line struct, its slice headers and allocator slack
+	historyLineOverhead    = 120      // the line struct, its slice headers and allocator slack
 	historyCellBytes       = 16       // Cell
 	historyMarkBytes       = 8        // Mark
 	historyLinkBytes       = 4        // one uint32 element of a line's hyperlink slice
@@ -154,9 +154,9 @@ type Modes struct {
 }
 
 type pen struct {
-	fg, bg    Color
-	attr      Attr
-	hyperlink uint32
+	fg, bg, underline Color
+	attr              Attr
+	hyperlink         uint32
 }
 
 // cell returns a cell painted with the pen's colors and attributes.
@@ -762,7 +762,7 @@ func (t *Terminal) rowOf(l *line) Row {
 	for len(marks) > 0 && int(marks[len(marks)-1].Col) >= markColumns {
 		marks = marks[:len(marks)-1]
 	}
-	return Row{Cells: cells, Marks: marks, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at}
+	return Row{Cells: cells, Marks: marks, kitty: l.kitty, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at}
 }
 
 func (t *Terminal) lineAt(i int) *line {
@@ -782,6 +782,9 @@ func lineHistoryBytes(l *line) int {
 	bytes := historyLineOverhead + cap(l.cells)*historyCellBytes + cap(l.marks)*historyMarkBytes
 	if l.packed != nil {
 		bytes += l.packed.bytes()
+	}
+	if l.kitty != nil {
+		bytes += 24 + cap(*l.kitty)*12
 	}
 	if l.hyperlinks != nil {
 		bytes += historyLinkOverhead + cap(*l.hyperlinks)*historyLinkBytes
@@ -1037,6 +1040,7 @@ func (t *Terminal) recycleWithBlank(l *line, blank Cell) *line {
 		l.fill(0, len(l.cells), blank)
 	}
 	l.marks = l.marks[:0]
+	l.kitty = nil
 	l.hyperlinks = nil
 	l.wrapped, l.reflowed = false, false
 	l.at = 0
@@ -1215,6 +1219,7 @@ func (t *Terminal) pushHistory(l *line) {
 	} else {
 		dst.marks = append(dst.marks[:0], l.marks...)
 	}
+	dst.kitty = copyKittyCells(l.kitty, used)
 	if used > 0 && l.hyperlinks != nil {
 		links := append([]uint32(nil), (*l.hyperlinks)[:used]...)
 		dst.hyperlinks = &links
@@ -1247,6 +1252,7 @@ func (t *Terminal) popHistory() *line {
 	}
 	l := &line{cells: h.appendCells(make([]Cell, 0, max(t.cols, h.cellCount())), h.cellCount()), marks: append([]Mark(nil), h.marks...),
 		wrapped: h.wrapped, reflowed: h.reflowed, id: h.id, logical: h.logical, version: h.version, at: h.at}
+	l.kitty = copyKittyCells(h.kitty, t.cols)
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
 		l.hyperlinks = &links
@@ -1504,6 +1510,9 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, is
 // fitCols makes l exactly as wide as the terminal.
 func (t *Terminal) fitCols(l *line) {
 	l.unpack()
+	if l.kitty != nil && len(*l.kitty) != t.cols {
+		l.kitty = copyKittyCells(l.kitty, t.cols)
+	}
 	changed := false
 	switch {
 	case len(l.cells) > t.cols:

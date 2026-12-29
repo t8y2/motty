@@ -90,6 +90,9 @@ func cloneLines(lines []*line) []*line {
 			continue
 		}
 		c := *l
+		if l.kitty != nil {
+			c.kitty = copyKittyCells(l.kitty, len(*l.kitty))
+		}
 		if p := l.packed; p != nil {
 			c.packed = &packedLine{chars: slices.Clone(p.chars), runs: slices.Clone(p.runs)}
 		}

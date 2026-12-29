@@ -472,7 +472,7 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 		if character < 0x20 || (character >= 0x7f && character < 0xa0) {
 			character = 0
 		}
-		blank := character == 0 || character == ' ' || cell.Attr&term.Hidden != 0
+		blank := character == term.KittyPlaceholder || character == 0 || character == ' ' || cell.Attr&term.Hidden != 0
 		if blank && !ink.underline && !ink.strike {
 			// An invisible cell: swallow it into an ASCII run that ends here.
 			// A non-ASCII character must stay on its own so the renderer keeps
