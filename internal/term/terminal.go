@@ -244,6 +244,7 @@ type Terminal struct {
 	cx, cy    int
 	pend      bool // a character was written in the last column; wrap on the next
 	crAtStart bool // the cursor reached column 0 via CR on the main screen
+	crAnchor  int  // column of the cell to follow through reflow while crAtStart
 	// mainScreenCleared prevents repeated CSI 2J redraws from the same
 	// main-screen program from adding one copy of every frame to history.
 	mainScreenCleared bool
@@ -1423,7 +1424,6 @@ func (t *Terminal) Resize(cols, rows int) {
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
 	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
-	crAtStart := t.crAtStart && !t.onAlt && t.cx == 0
 	t.decoded = nil
 	oldCols, oldRows := t.cols, t.rows
 	t.cols = cols
@@ -1477,12 +1477,6 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.cx = min(t.cx, cols-1)
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
-	if crAtStart && !t.onAlt {
-		t.cx = 0
-		t.crAtStart = true
-	} else {
-		t.crAtStart = false
-	}
 	t.view = min(t.view, t.histCount)
 	t.promptRedraw = atPrompt
 	if !atPrompt {
