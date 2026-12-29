@@ -293,7 +293,7 @@ var (
 	// bareGTShellHeaderStrict matches the header row of a two-line ASCII POSIX
 	// prompt (such as bash-it's brainy theme or Powerlevel10k lean) while
 	// rejecting plain timestamped log lines such as "[2026-12-29 13:32:23]".
-	bareGTShellHeaderStrict = regexp.MustCompile(`^(?:~(?:/|\s|$)|/(?:[^\s]|$)|[\w.-]+@[\w.-]+|\[[^\]]*[@/~][^\]]*\])`)
+	bareGTShellHeaderStrict = regexp.MustCompile(`^(?:~(?:/|\s|$)|/(?:[^\s]|$)|[\w.-]+@[\w.-]+|\[(?:[^\]]*[@~][^\]]*|(?:[^\]]*\s)?/[^\]]*)\])`)
 	// bareGTCommandHeader rejects a single-line prompt that already carries a
 	// command before a PS2 ">" continuation line (e.g. "root@host:~# echo \"hi",
 	// "[root@host] $ for x in 1 2; do", "~ % cat <<EOF", or "root@host> cmd").

@@ -372,6 +372,16 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			screen: "[root@Beelink] [/opt/cursor] ○                                              100% [13:32:23]\r\n> ",
 		},
 		{
+			name:   "bracketed path header",
+			cols:   100,
+			screen: "[/opt/cursor]\r\n> ",
+		},
+		{
+			name:   "bracketed host and path header",
+			cols:   100,
+			screen: "[Beelink /opt/cursor]\r\n> ",
+		},
+		{
 			name:   "p10k lean wrapped header",
 			cols:   40,
 			screen: "~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> ",
@@ -444,6 +454,8 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		{"bare gt without header", shellkind.POSIX, "> "},
 		{"node repl banner", shellkind.POSIX, "Welcome to Node.js v22.0.0.\r\nType \".help\" for more information.\r\n> "},
 		{"log timestamp header", shellkind.POSIX, "[2026-12-29 13:32:23] Enter choice\r\n> "},
+		{"slash-dated log timestamp header", shellkind.POSIX, "[2026/12/29 13:32:23] Enter choice\r\n> "},
+		{"slash date bracket header", shellkind.POSIX, "[12/29/2026]\r\n> "},
 		{"question header", shellkind.POSIX, "[root@host] Continue? [Y/n]:\r\n> "},
 		{"trailing backslash header", shellkind.POSIX, "root@host:/tmp \\\r\n> "},
 		{"zero exit code prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor]\r\n0 > "},
