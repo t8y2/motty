@@ -198,6 +198,7 @@ func (state *State) previewSettingsTab(tab settingsTab) bool {
 	if state.settingsSubTabs == nil {
 		state.settingsSubTabs = map[settingsCategory]settingsTab{}
 	}
+	state.ai.cfg.loginCheck = nil
 	state.settingsSubTabs[category] = tab
 	state.settings.tabChoice = tab
 	state.settingsScroll = 0

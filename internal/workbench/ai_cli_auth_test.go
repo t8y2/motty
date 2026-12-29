@@ -12,6 +12,7 @@ import (
 
 	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
+	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 	"motty/internal/localshell"
 
@@ -42,6 +43,8 @@ func aiCLILoginTestState(t *testing.T, kind string, auth cli.AuthState, start fu
 	}
 	state.reloadAI()
 	state.activeSection = sectionSettings
+	state.settingsCategory = settingsAssistant
+	state.previewSettingsTab(settingsTabAIProviders)
 	state.ai.cfg.selected = id
 	state.aiSetAuth(id, auth)
 	return state, id
@@ -344,5 +347,58 @@ func TestCLILoginStartsWithoutConfirmationWhenSafe(t *testing.T) {
 			}
 			pumpUntil(t, state, "login start failure to settle", func() bool { return state.ai.login == nil })
 		})
+	}
+}
+
+func TestCLILoginCheckCannotReplaceProviderForm(t *testing.T) {
+	fakeCLIAuth(t, cli.AuthSignedOut)
+	_, start := testCLILoginStart(t)
+	s, id := aiCLILoginTestState(t, store.KindKiroCLI, cli.AuthConfigured, start)
+	s.aiSettingsClick(hitAICLILogin)
+	s.aiSettingsClick(hitAISetProviderAdd)
+	s.ai.cfg.name.Insert("new provider")
+	pumpUntil(t, s, "login check", func() bool { return s.ai.authChecks[id] == nil })
+	if s.ai.login != nil || s.ai.cfg.dialog != aiDialogProvider || s.ai.cfg.name.String() != "new provider" {
+		t.Fatal("a delayed login replaced the provider draft")
+	}
+}
+
+func TestCLILoginCheckExpiresOnNavigation(t *testing.T) {
+	fakeCLIAuth(t, cli.AuthSignedOut)
+	_, start := testCLILoginStart(t)
+	s, id := aiCLILoginTestState(t, store.KindKiroCLI, cli.AuthConfigured, start)
+	s.aiSettingsClick(hitAICLIDevice)
+	s.selectSettingsTab(settingsTabAIBehavior)
+	s.selectSettingsTab(settingsTabAIProviders)
+	pumpUntil(t, s, "login check", func() bool { return s.ai.authChecks[id] == nil })
+	if s.ai.login != nil || s.ai.cfg.dialog != aiDialogNone || s.ai.auth[id] != cli.AuthSignedOut {
+		t.Fatal("returning to the provider should update the status without starting login")
+	}
+}
+
+func TestLoginErrorExpiresOnNextTurn(t *testing.T) {
+	s, id := aiCLILoginTestState(t, store.KindKiroCLI, cli.AuthUnknown, nil)
+	wait := make(chan struct{})
+	old := aiCheckAuth
+	aiCheckAuth = func(ctx context.Context, _, _ string) (cli.AuthState, error) {
+		select {
+		case <-ctx.Done():
+		case <-wait:
+		}
+		return cli.AuthSignedOut, nil
+	}
+	t.Cleanup(func() { aiCheckAuth = old })
+	s.options.AIProvider = func(store.Provider) llm.Provider { return quietModel{"success"} }
+	s.aiConfirmLoginRequired(s.ai.selected, id)
+	s.ai.input.Insert("try again")
+	if !s.aiSend() {
+		close(wait)
+		t.Fatal("send", s.ai.notice)
+	}
+	pumpUntil(t, s, "new turn", func() bool { return s.ai.run == nil })
+	close(wait)
+	pumpUntil(t, s, "login check", func() bool { return s.ai.authChecks[id] == nil })
+	if len(s.ai.items) == 0 || s.ai.items[len(s.ai.items)-1].text != "success" || s.ai.needLogin != "" {
+		t.Fatal("the old sign-in prompt must not reappear after a successful turn")
 	}
 }
