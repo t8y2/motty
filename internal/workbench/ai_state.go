@@ -83,6 +83,7 @@ type aiItem struct {
 // aiApproval is a question to the user from a tool call that needs a yes.
 type aiApproval struct {
 	external bool // window-level MCP approvals follow the visible panel
+	notified bool // a system notification told the user, for this or an earlier one still waiting
 	request  gate.Request
 	reply    chan aiAnswer
 	// escalation is Ask mode's request to switch to Agent. It runs nothing and
@@ -175,6 +176,9 @@ type aiSettings struct {
 	mcpPort         int
 	mcpListenHost   string
 	mcpTransferRoot string
+	// mcpQuietApproval announces a waiting approval with a system notification
+	// while Motty is in the background.
+	mcpQuietApproval bool
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
 	// agentCommand is the executable path written into the stdio client
@@ -451,6 +455,7 @@ var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
 	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host",
+	mcpQuietApprovalSetting,
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
 
@@ -515,6 +520,7 @@ func decodeAISettings(values map[string]string) aiSettings {
 		}
 	})
 	read(mcpModeKey(), func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
+	read(mcpQuietApprovalSetting, func(v string) { settings.mcpQuietApproval = v == "on" })
 	read(desktopTransferRootSetting, func(v string) { settings.mcpTransferRoot = v })
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
@@ -840,10 +846,12 @@ func (state *State) aiApplyScope() {
 // sidebar alone so the workbench can show a compact floating approval card in
 // the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
-	return state.aiRequestApproval(ctx, request, nil)
+	return state.aiRequestApproval(ctx, request, nil, nil)
 }
 
-func (state *State) aiRequestApproval(ctx context.Context, request gate.Request, run *aiRun) (bool, string, error) {
+// aiRequestApproval adds the question and waits for its answer. before, if any,
+// runs on the window's thread in the same step, just before the question is added.
+func (state *State) aiRequestApproval(ctx context.Context, request gate.Request, run *aiRun, before func(*aiApproval)) (bool, string, error) {
 	approval := &aiApproval{external: run == nil, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
 		if request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch {
@@ -863,6 +871,9 @@ func (state *State) aiRequestApproval(ctx context.Context, request gate.Request,
 				return
 			}
 			c.markToolWaiting()
+		}
+		if before != nil {
+			before(approval)
 		}
 		c.approvals = append(c.approvals, approval)
 	}) {
@@ -1339,9 +1350,9 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		scope: config.Gate.Scope,
 	}
 	config.Gate.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
-		return state.aiRequestApproval(ctx, request, run)
+		return state.aiRequestApproval(ctx, request, run, nil)
 	}
-	config.Gate.Settings = desktopSettingsWithApprover(state, source, nil, ai.mode == agent.ModeAgent, false, config.Gate.Approver)
+	config.Gate.Settings = desktopSettingsWithApprover(state, source, ai.mode == agent.ModeAgent, false, config.Gate.Approver)
 	ai.updated = state.wallNow()
 	if ai.conv == 0 && ai.convTitle == "" {
 		ai.convTitle = title

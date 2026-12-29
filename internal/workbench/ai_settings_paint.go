@@ -1223,6 +1223,9 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		if browserPlatform() {
 			return
 		}
+		page.mcpFrame(m.MCPQuietApproval, m.MCPQuietApprovalDesc, pal.muted, func() {
+			page.switchSlot(hitAISetMCPQuiet, settings.mcpQuietApproval, false, m.MCPQuietApproval)
+		})
 		agentMode := settings.agentMode
 		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &agentMode, aiAgentModeChoices[:], state.aiAgentModeLabel,
 			func() { state.applyAIAgentMode(agentMode) }, nil)
