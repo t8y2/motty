@@ -1025,7 +1025,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.reusePolicy = reusePolicyFor(host)
 	session.reuseOptions = host.SSHOptions.Clone()
 	session.reuseRoute, session.reuseRouteValid = state.reuseRouteFor(host)
-	session.agent, session.agentWatch = agentNone, agentWatch{}
+	session.foreground = localForeground{}
 	session.Address = state.sessionAddress(host)
 	session.endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port, User: state.login(host)}
 	session.role = sshconn.EndpointTarget

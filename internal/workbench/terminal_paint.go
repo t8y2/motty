@@ -464,7 +464,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 	// terminal icon.
 	mark, tint := lucideIcons[iconTerminal], pal.faint
 	if session.isLocal() {
-		if icon, ok := agentIcon(session.agent); ok {
+		if icon, ok := agentIcon(session.foreground.agent); ok {
 			mark, tint = icon, pal.text
 		}
 	}
