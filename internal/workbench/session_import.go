@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"motty/internal/ftpclient"
 	"slices"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/ftpclient"
 	"motty/internal/sessionimport"
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
@@ -93,11 +93,11 @@ type mobaEncodingPrompt struct {
 	gb    string
 }
 
-// fileZillaEncryptionPrompt holds the FileZilla paths waiting for the user to
+// fileZillaEncryptionPrompt holds the parsed export waiting for the user to
 // choose the encryption given to FTP sites whose export left it unspecified.
 type fileZillaEncryptionPrompt struct {
-	paths []string
-	mode  ftpclient.TLSMode
+	result sessionimport.Result
+	mode   ftpclient.TLSMode
 }
 
 func importClientName(client sessionimport.Client) string {
@@ -169,7 +169,7 @@ func (state *State) clickImportSessions(id gfx.ID) {
 	case hitImportTabby:
 		state.importTabby()
 	case hitImportFileZilla:
-		state.importFileZillaSessions()
+		state.importSessions(sessionimport.FileZilla)
 	case hitImportWinSCP:
 		state.importSessions(sessionimport.WinSCP)
 	case hitImportRDM:
@@ -188,27 +188,6 @@ func (state *State) clickImportSessions(id gfx.ID) {
 // importSessions asks for the client's files and adds the hosts they hold.
 func (state *State) importSessions(client sessionimport.Client) {
 	state.importSessionsWithOptions(client, sessionimport.ParseOptions{})
-}
-
-// importFileZillaSessions asks for FileZilla's export and lets the user choose
-// the encryption for FTP sites the export does not settle before reading it.
-func (state *State) importFileZillaSessions() {
-	m := state.messages.Tools
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title: fmt.Sprintf(m.ImportPickerFmt, importClientName(sessionimport.FileZilla)), AllowMultiple: true,
-		ShowHiddenFiles: true,
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		state.status = m.ImportCanceled
-		return
-	}
-	if err != nil {
-		state.showActionFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(sessionimport.FileZilla)), err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	state.fileZillaFTPMode = fileZillaEncryptionPrompt{paths: paths, mode: ftpclient.TLSRequired}
-	state.dialogError = ""
-	state.modal = modalFileZillaEncryption
 }
 
 // importXshellSessionsFolder asks for the folder that holds an Xshell session
@@ -303,6 +282,12 @@ func (state *State) readSessionImport(client sessionimport.Client, paths []strin
 			fallback = fmt.Sprintf(state.messages.ActionFeedback.ImportFolderFailedFmt, importClientName(client))
 		}
 		state.showFileReadFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), err, fallback)
+		return
+	}
+	if client == sessionimport.FileZilla && result.NeedsFTPMode() {
+		state.fileZillaFTPMode = fileZillaEncryptionPrompt{result: result, mode: ftpclient.TLSRequired}
+		state.dialogError = ""
+		state.modal = modalFileZillaEncryption
 		return
 	}
 	state.prepareSessionImport(client, result, false)
@@ -541,17 +526,10 @@ func (state *State) declareFileZillaEncryption() {
 		Scope: dialogScope, DismissID: hitFileZillaCancel, CloseID: hitFileZillaClose,
 	})
 	dialog.Body(func() {
-		hostFormChoice(m.FTPEncryption, hostFormRowHeight, &state.fileZillaFTPMode.mode,
-			[]ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff},
-			func(mode ftpclient.TLSMode) string {
-				switch mode {
-				case ftpclient.TLSImplicit:
-					return m.FTPImplicit
-				case ftpclient.TLSOff:
-					return m.FTPPlain
-				}
-				return m.FTPExplicit
-			})
+		state.ftpEncryptionChoice(hostFormRowHeight, &state.fileZillaFTPMode.mode)
+		if state.fileZillaFTPMode.mode == ftpclient.TLSOff {
+			ui.Wrap(m.FTPPlaintext).Color(ui.PageTheme().Warning)
+		}
 	})
 	dialog.Footer(func() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
@@ -572,10 +550,11 @@ func (state *State) clickFileZillaEncryption(id gfx.ID) {
 		state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
 		state.modal = modalNone
 	case hitFileZillaEncryption:
-		paths, mode := state.fileZillaFTPMode.paths, state.fileZillaFTPMode.mode
+		prompt := state.fileZillaFTPMode
 		state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
 		state.modal = modalNone
-		state.readSessionImport(sessionimport.FileZilla, paths, sessionimport.ParseOptions{FTPMode: mode}, false)
+		prompt.result.SetDefaultFTPMode(prompt.mode)
+		state.prepareSessionImport(sessionimport.FileZilla, prompt.result, false)
 	}
 }
 

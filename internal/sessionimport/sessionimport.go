@@ -74,10 +74,11 @@ const (
 // Entry is one session. A serial one keeps its device in Host and its line in
 // Line ("9600 8N1") with Flow "rtscts", "xonxoff" or empty.
 type Entry struct {
-	Protocol Protocol
-	FTPMode  ftpclient.TLSMode
-	Line     string
-	Flow     string
+	Protocol     Protocol
+	FTPMode      ftpclient.TLSMode
+	needsFTPMode bool // FileZilla omitted the mode; explicit FTPS has the same zero value.
+	Line         string
+	Flow         string
 
 	Name        string
 	Group       string // folders joined with "/", empty at the top
@@ -445,9 +446,6 @@ const (
 
 type ParseOptions struct {
 	MobaEncoding MobaEncoding
-	// FTPMode is the encryption given to FileZilla FTP sites whose own
-	// encryption the export does not state.
-	FTPMode ftpclient.TLSMode
 }
 
 // ParseWithOptions resolves BOM-less MobaXterm files whose bytes are valid in
@@ -493,7 +491,7 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 		case Tabby:
 			part, err = ParseTabby(path)
 		case FileZilla:
-			part, err = ParseFileZillaWithMode(path, options.FTPMode)
+			part, err = ParseFileZilla(path)
 		case WinSCP:
 			part, err = ParseWinSCP(path)
 		case RDM:

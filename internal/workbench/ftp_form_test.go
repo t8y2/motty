@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/ftpclient"
@@ -213,11 +214,14 @@ func TestFileZillaEncryptionPromptAppliesChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline := len(state.hosts)
-	state.fileZillaFTPMode = fileZillaEncryptionPrompt{paths: []string{path}, mode: ftpclient.TLSRequired}
-	state.modal = modalFileZillaEncryption
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
+	state.clickImportSessions(hitImportFileZilla)
 	clickFTPEncryption(t, state, state.messages.Tools.FTPPlain)
 	if state.modal != modalFileZillaEncryption {
 		t.Fatalf("changing the encryption choice closed the prompt without importing: modal=%v err=%q", state.modal, state.dialogError)
+	}
+	if _, texts := paintedTexts(state); !contains(texts, state.messages.Tools.FTPPlaintext) {
+		t.Fatal("missing cleartext warning")
 	}
 	if state.fileZillaFTPMode.mode != ftpclient.TLSOff {
 		t.Fatalf("chosen mode = %q, want plain", state.fileZillaFTPMode.mode)
@@ -226,16 +230,21 @@ func TestFileZillaEncryptionPromptAppliesChoice(t *testing.T) {
 		t.Fatal("changing the encryption choice imported the file")
 	}
 	clickFTPEncryption(t, state, state.messages.Tools.FTPImplicit)
+	if _, texts := paintedTexts(state); contains(texts, state.messages.Tools.FTPPlaintext) {
+		t.Fatal("stale cleartext warning")
+	}
 	if state.modal != modalFileZillaEncryption || state.fileZillaFTPMode.mode != ftpclient.TLSImplicit {
 		t.Fatalf("second choice closed the prompt: modal=%v mode=%q", state.modal, state.fileZillaFTPMode.mode)
 	}
 	clickFTPEncryption(t, state, state.messages.Tools.FTPPlain)
 	clickImportDialogButton(t, state, state.messages.Cancel)
-	if state.modal != modalNone || state.fileZillaFTPMode.paths != nil || len(state.hosts) != baseline {
+	if state.modal != modalNone || state.fileZillaFTPMode.result.Entries != nil || len(state.hosts) != baseline {
 		t.Fatal("cancelling after changing the selection was not honoured")
 	}
-	state.fileZillaFTPMode = fileZillaEncryptionPrompt{paths: []string{path}, mode: ftpclient.TLSRequired}
-	state.modal = modalFileZillaEncryption
+	state.clickImportSessions(hitImportFileZilla)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	clickFTPEncryption(t, state, state.messages.Tools.FTPPlain)
 	clickImportDialogButton(t, state, state.messages.Tools.ImportFTPEncryptionAction)
 	if state.modal != modalHostImportResult {
@@ -276,5 +285,25 @@ func TestFTPFormChoosesFilenameEncoding(t *testing.T) {
 	host := state.hosts[len(state.hosts)-1]
 	if host.Protocol != protocolFTP || host.Encoding != "GBK" {
 		t.Fatalf("saved host protocol=%d encoding=%q", host.Protocol, host.Encoding)
+	}
+}
+
+func TestFileZillaSkipsEncryptionPromptForKnownModes(t *testing.T) {
+	_, opts := newWorld(t)
+	state := newTestState(t, opts)
+	path := filepath.Join(t.TempDir(), "sitemanager.xml")
+	const content = `<FileZilla3><Servers>
+ <Server><Host>ssh.example.com</Host><Protocol>1</Protocol></Server>
+ <Server><Host>secure.example.com</Host><Protocol>4</Protocol></Server>
+ <Server><Host>marked.example.com</Host><Protocol>0</Protocol><Encryption>Require implicit FTP over TLS</Encryption></Server>
+ </Servers></FileZilla3>`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
+	before := len(state.hosts)
+	state.clickImportSessions(hitImportFileZilla)
+	if state.modal != modalHostImportResult || len(state.hosts) != before+3 {
+		t.Fatalf("expected direct import, modal=%v added=%d", state.modal, len(state.hosts)-before)
 	}
 }

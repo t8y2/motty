@@ -415,15 +415,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 			})
 			if editor.protocol == protocolFTP {
 				old := editor.defaultPortText(protocolFTP)
-				choice := hostFormChoice(tools.FTPEncryption, rowHeight, &editor.ftpMode, []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff}, func(mode ftpclient.TLSMode) string {
-					switch mode {
-					case ftpclient.TLSImplicit:
-						return tools.FTPImplicit
-					case ftpclient.TLSOff:
-						return tools.FTPPlain
-					}
-					return tools.FTPExplicit
-				})
+				choice := state.ftpEncryptionChoice(rowHeight, &editor.ftpMode)
 				if choice.Changed() {
 					state.dialogError = ""
 					if editor.value(fieldPort) == old || editor.value(fieldPort) == "" {
@@ -1674,4 +1666,17 @@ func hostContainerTools(system sshconn.RemoteSystem) []string {
 		return tools[:len(tools)-1]
 	}
 	return tools
+}
+
+func (state *State) ftpEncryptionChoice(rowHeight float32, value *ftpclient.TLSMode) ui.Box {
+	tools := state.messages.Tools
+	return hostFormChoice(tools.FTPEncryption, rowHeight, value, []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff}, func(mode ftpclient.TLSMode) string {
+		switch mode {
+		case ftpclient.TLSImplicit:
+			return tools.FTPImplicit
+		case ftpclient.TLSOff:
+			return tools.FTPPlain
+		}
+		return tools.FTPExplicit
+	})
 }
