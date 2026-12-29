@@ -124,6 +124,9 @@ type aiRun struct {
 	// attachments are what the question in flight was sent with, to be saved
 	// with it.
 	attachments []aiAttachmentRef
+	// Only the prefix present at the last explicit send belongs to the
+	// queued follow-up. Later attachments are still an unsent draft.
+	queuedAttachments int
 	// open is the item that streamed text is appended to, or -1.
 	open int
 	// text accumulates the open item's streamed text. A builder (rather than
@@ -1688,7 +1691,7 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	}
 	state.aiBindRunHistory(run, messages, historyBase)
 	state.aiPersist(run, messages, historyBase)
-	state.aiFinishPending(pending, err == nil && !pendingApproval)
+	state.aiFinishPending(pending, run.queuedAttachments, err == nil && !pendingApproval)
 	ai.releaseSaved(ai.aiConversation)
 }
 
@@ -2118,25 +2121,54 @@ func (state *State) aiNewConversation() {
 	state.aiCancelEdit()
 	ai := &state.ai
 	next := &aiConversation{mode: ai.mode}
-	if !ai.busy() {
-		next.input = ai.input
+	state.aiOpenNewComposer(next)
+}
+
+// A free draft follows manual navigation as before. A bound draft belongs
+// to its terminal and must never be copied into another conversation.
+func (state *State) aiOpenNewComposer(next *aiConversation) {
+	ai := &state.ai
+	if !ai.busy() && ai.target.ID == "" && len(ai.attachments) == 0 && ai.attaching == 0 {
+		next.input, ai.input = ai.input, text.Editor{}
 	}
 	state.aiSwitchConversation(next)
+}
+
+func (c *aiConversation) composer() aiConversation {
+	return aiConversation{
+		mode: c.mode, input: c.input, attachments: c.attachments,
+		pasted: c.pasted, pastedText: c.pastedText, noteMentions: c.noteMentions,
+		target: c.target, extras: slices.Clone(c.extras), targetSet: c.targetSet,
+		modelPinned: c.modelPinned, modelName: c.modelName, modelProvider: c.modelProvider,
+	}
+}
+
+// Keep the composer in place when its history goes away. File reads in
+// progress still post their results to this exact conversation pointer.
+func (c *aiConversation) discardTranscript() {
+	next := c.composer()
+	next.updated, next.attaching = c.updated, c.attaching
+	next.approvals, next.confirm = c.approvals, c.confirm
+	*c = next
+}
+
+func (state *State) aiDiscardTranscript() {
+	state.aiCancelEdit()
+	state.routeCancel()
+	state.ai.selected.discardTranscript()
+	state.aiSyncModel()
+	state.aiPanelReset()
 }
 
 // aiResetConversation is a send from history. The validated question takes
 // its selected model, files and target into the new conversation.
 func (state *State) aiResetConversation() {
 	ai := &state.ai
-	next := &aiConversation{
-		mode: ai.mode, input: ai.input, attachments: ai.attachments,
-		noteMentions: ai.noteMentions, target: ai.target, extras: slices.Clone(ai.extras), targetSet: ai.targetSet,
-		modelPinned: ai.modelPinned, modelName: ai.modelName, modelProvider: ai.modelProvider,
-	}
+	next := ai.composer()
 	// The composer moves to the new conversation even when an Ask
 	// escalation keeps the previous one alive.
 	ai.input, ai.attachments, ai.noteMentions = text.Editor{}, nil, nil
-	state.aiSwitchConversation(next)
+	state.aiChangeConversation(&next, false)
 }
 
 // aiOpenConversation shows a saved conversation and continues from it.
@@ -2164,10 +2196,7 @@ func (state *State) aiOpenConversation(id int64) {
 	// Stored terminal IDs cannot authorize a connection across restarts.
 	next := &aiConversation{conv: id, convTitle: conversation.Title, updated: conversation.Updated,
 		targetSet: true, mode: ai.mode}
-	if !ai.busy() {
-		next.input = ai.input
-	}
-	state.aiSwitchConversation(next)
+	state.aiOpenNewComposer(next)
 	ai.routes.session = ai.routes.Sessions[id]
 	if m := ai.routes.session.Current; state.routeAvailable(m) {
 		state.routePin(m)

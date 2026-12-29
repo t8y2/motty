@@ -2065,8 +2065,15 @@ func (state *State) aiClearHistory() {
 		cfg.notice = state.aiScrub(err.Error(), "")
 		return
 	}
-	state.ai.conversations, state.ai.background = nil, nil
-	state.aiNewConversation()
+	state.ai.conversations = nil
+	state.ai.background = slices.DeleteFunc(state.ai.background, func(c *aiConversation) bool {
+		if !c.hasDraft() {
+			return true
+		}
+		c.discardTranscript()
+		return false
+	})
+	state.aiDiscardTranscript()
 	cfg.clearedDone = true
 	state.aiSettingsChanged()
 }

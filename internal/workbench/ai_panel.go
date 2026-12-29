@@ -486,9 +486,12 @@ type aiPanel struct {
 	// that is extending it. It may run through several messages and is never
 	// saved. textFirst and textLast are the rows the last paint put on screen,
 	// the ones a drag can reach; -1 when none was painted.
-	textSelect          ui.TextSelection
-	selectionMenu       bool
-	selectionAt         gfx.Point
+	textSelect    ui.TextSelection
+	selectionMenu bool
+	selectionAt   gfx.Point
+	// Opening the panel resizes the terminal and can clear its selection
+	// before the matching repeat or release reaches the key router.
+	selectionShortcut   keymap.Chord
 	focusInput          bool
 	textFirst, textLast int
 
@@ -1351,7 +1354,7 @@ func (state *State) aiPanelDeleteConversation(index int) {
 	ai.background = slices.DeleteFunc(ai.background, func(c *aiConversation) bool { return c == row.live })
 	if row.live == ai.selected || id != 0 && ai.conv == id {
 		query := ai.panel.historySearch.query
-		state.aiNewConversation()
+		state.aiDiscardTranscript()
 		ai.panel.history = true
 		ai.panel.historySearch.input.editor.Insert(query)
 		ai.panel.historySearch.query = query
@@ -2299,17 +2302,42 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 	return app.TextStateOf(&ai.input)
 }
 
+// Read the selection before opening the panel can resize the terminal. A
+// right click may name a different split from the one with keyboard focus.
+func (state *State) addTerminalSelectionToAI(session *Session) {
+	if state.elevated || session == nil || session.term == nil || !session.term.selection.selected {
+		return
+	}
+	value := session.term.selection.visibleText(session.term)
+	if strings.TrimSpace(value) == "" {
+		return
+	}
+	state.setAIPanelOpen(true)
+	if state.ai.panel.editRow != 0 {
+		// Switching conversations would cancel a pending edit. Bring the
+		// editor and its existing send/cancel controls back into view.
+		state.ai.panel.focusInput = true
+		return
+	}
+	state.aiSelectTerminalConversation(session)
+	state.appendAISelection(value, strings.ContainsRune(value, '\n') || isLongAIText(value))
+}
+
 // addAISelection appends the selected text without replacing a draft selection,
 // switching mode or changing which connection the user has chosen.
 func (state *State) addAISelection(value string) {
 	if state.elevated || strings.TrimSpace(value) == "" {
 		return
 	}
-	ai := &state.ai
 	state.setAIPanelOpen(true)
+	state.appendAISelection(value, isLongAIText(value) && state.ai.panel.editRow == 0)
+}
+
+func (state *State) appendAISelection(value string, attach bool) {
+	ai := &state.ai
 	ai.panel.leaveHistory()
 	ai.panel.focusInput = true
-	if isLongAIText(value) && state.ai.panel.editRow == 0 {
+	if attach {
 		state.aiPasteText(value)
 		return
 	}

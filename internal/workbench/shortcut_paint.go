@@ -65,6 +65,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.ShortcutFilesPath
 	case shortcutSFTP:
 		return messages.SFTPFiles
+	case shortcutAddSelectionToAI:
+		return messages.AIPanel.MenuAddSelection
 	case shortcutAssistant:
 		return messages.AIPanel.Toggle
 	case shortcutHostsPanel:

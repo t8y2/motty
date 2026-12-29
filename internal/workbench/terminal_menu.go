@@ -416,7 +416,8 @@ func (state *State) declareTerminalMenu() {
 	}
 	rows.separate()
 	if hasSelection && !state.elevated {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAddToAI, Label: messages.AIPanel.MenuAddSelection, Icon: icon(iconBot)})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAddToAI, Label: messages.AIPanel.MenuAddSelection, Icon: icon(iconBot), Disabled: state.ai.panel.editRow != 0})
+		rows.chord(chord(shortcutAddSelectionToAI))
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
@@ -548,9 +549,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuFiles:
 		state.Click(hitSFTPOpen)
 	case hitTerminalMenuAddToAI:
-		if selection := session.term.selection; selection.selected {
-			state.addAISelection(selection.visibleText(session.term))
-		}
+		state.addTerminalSelectionToAI(session)
 	case hitTerminalMenuAsk:
 		state.aiAskAboutSelection(session)
 	case hitTerminalMenuExplain:
