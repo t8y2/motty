@@ -308,7 +308,22 @@ func (t *Terminal) wrap() {
 	t.cx, t.pend = 0, false
 	t.crAtStart = false
 	t.index()
-	t.scr.lines[t.cy].logical = logical
+	t.setLogicalRun(t.cy, logical)
+}
+
+// setLogicalRun assigns the same identity to a row and its soft-wrapped
+// suffix. A rewrite can join a run that already spans several rows. Once
+// joined, wrapping through it again must not rescan the remaining rows.
+func (t *Terminal) setLogicalRun(row int, logical uint64) {
+	for _, l := range t.scr.lines[row:] {
+		if l.logical == logical {
+			break
+		}
+		l.logical = logical
+		if !l.wrapped {
+			break
+		}
+	}
 }
 
 // finishCommandLine begins the next shell prompt on a row of its own when the
@@ -373,6 +388,10 @@ func (t *Terminal) startHardLine() {
 		prev = t.scr.lines[t.cy-1]
 	case !t.onAlt && t.histCount > 0:
 		prev = t.histAt(t.histCount - 1)
+	case cr && t.droppedWrapped:
+		// Even with no history left the gutter remembers the incoming wrap.
+		t.droppedWrapped = false
+		brokePrev = true
 	}
 	if prev != nil && prev.wrapped && (prev.reflowed || cr) {
 		prev.wrapped, prev.reflowed = false, false
@@ -387,16 +406,11 @@ func (t *Terminal) startHardLine() {
 	}
 	if brokePrev {
 		t.nextLogical++
-		l.logical = t.nextLogical
+		t.setLogicalRun(t.cy, t.nextLogical)
 	}
 	if brokeCur && t.cy+1 < len(t.scr.lines) {
 		t.nextLogical++
-		for _, next := range t.scr.lines[t.cy+1:] {
-			next.logical = t.nextLogical
-			if !next.wrapped {
-				break
-			}
-		}
+		t.setLogicalRun(t.cy+1, t.nextLogical)
 	}
 	if brokePrev || brokeCur {
 		t.logicalNumbers.valid = false

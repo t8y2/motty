@@ -160,6 +160,54 @@ func TestCRBreaksCurrentRowLiveWrapOnShortRewrite(t *testing.T) {
 	checkInvariants(t, terminal)
 }
 
+// The rewrite crosses back into a suffix that still spans two rows.
+// Moving the cursor between them must not fire an instant trigger again:
+// LiveLineText has to report the same logical ID on every fragment.
+func TestCRRewriteRejoinsEntireWrappedSuffix(t *testing.T) {
+	screen := New(4, 4, 100)
+	feed(screen, "ABCDEFGHIJKL\x1b[2A\r12345")
+	text, id, ok := screen.LiveLineText(100)
+	if !ok || text != "12345FGHIJKL" || id == 0 {
+		t.Fatalf("rewritten line = %q, %d, %v", text, id, ok)
+	}
+	feed(screen, "\x1b[3;1H")
+	if got, current, ok := screen.LiveLineText(100); !ok || got != text || current != id {
+		t.Fatalf("after cursor move = %q, %d, %v, want %q, %d, true", got, current, ok, text, id)
+	}
+	if screen.RetainedLogical(0) != id || screen.RetainedLogical(3) == id {
+		t.Fatal("logical ID does not follow the soft-wrap boundaries")
+	}
+	screen.Resize(6, 4)
+	if got, current, ok := screen.LiveLineText(100); !ok || got != text || current != id {
+		t.Fatalf("after reflow = %q, %d, %v, want %q, %d, true", got, current, ok, text, id)
+	}
+}
+
+func TestCRRewriteBreaksWrapFromDroppedHistory(t *testing.T) {
+	for _, limit := range []int{0, 1} {
+		screen := New(4, 1, limit)
+		feed(screen, "ABCDE")
+		if limit > 0 {
+			screen.ClearScrollback()
+		}
+		before := screen.RetainedLogical(0)
+		if n, head, ok := screen.LogicalLineNumberAt(0); !ok || n != 1 || head {
+			t.Fatalf("limit %d: expected a continuation before CR, got %d, %v, %v", limit, n, head, ok)
+		}
+		feed(screen, "\rNEW")
+		if n, head, ok := screen.LogicalLineNumberAt(0); !ok || n != 2 || !head {
+			t.Fatalf("limit %d: rewritten row = %d, %v, %v, want a new line 2", limit, n, head, ok)
+		}
+		if current := screen.RetainedLogical(0); current == 0 || current == before {
+			t.Fatalf("limit %d: logical ID after CR = %d, previously %d", limit, current, before)
+		}
+		feed(screen, "\r\nnext")
+		if n, head, ok := screen.LogicalLineNumberAt(screen.Scrollback()); !ok || n != 3 || !head {
+			t.Fatalf("limit %d: next row = %d, %v, %v, want a new line 3", limit, n, head, ok)
+		}
+	}
+}
+
 func TestCRFollowedByCursorAddressingKeepsLiveWrap(t *testing.T) {
 	terminal := New(10, 4, 100)
 	feed(terminal, "\x1b[1;1H0123456789a\r\x1b[2;1Hb")

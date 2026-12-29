@@ -417,12 +417,7 @@ func (t *Terminal) eraseLineEnd(y, from int) {
 	t.logicalNumbers.valid = false
 	// The remaining suffix stays together, with its own logical identity.
 	t.nextLogical++
-	for _, next := range t.scr.lines[y+1:] {
-		next.logical = t.nextLogical
-		if !next.wrapped {
-			break
-		}
-	}
+	t.setLogicalRun(y+1, t.nextLogical)
 }
 
 func (t *Terminal) eraseLine(mode int) {
