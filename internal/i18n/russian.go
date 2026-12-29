@@ -617,6 +617,7 @@ var russianMessages = Messages{
 		CopyFiles:                        "Скопировать файлы",
 		CutFiles:                         "Вырезать файлы",
 		PasteFiles:                       "Вставить файлы",
+		NoFilesToPaste:                   "В буфере обмена нет файлов для вставки",
 		CalculatingSize:                  "Вычисление…",
 		FolderSizeIncompleteFmt:          "%s (размер подсчитан не полностью, недоступных для чтения папок: %d)",
 		FolderSizePartialFmt:             "%s (размер подсчитан не полностью: некоторые папки недоступны для чтения)",

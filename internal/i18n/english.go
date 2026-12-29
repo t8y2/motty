@@ -201,6 +201,7 @@ var EnglishMessages = Messages{
 		DropUploadHint: "Drop here to upload", DropDownloadHint: "Drop here to download", DropCopyHint: "Drop here to copy", DropMoveHint: "Drop here to move",
 		QueueRejectedFmt: "%d items could not be queued. Try again later.",
 		SelectedFmt:      "%d selected", CopyName: "Copy file name", CopyPath: "Copy full path", CopyCurrentPath: "Copy current path", CopyFiles: "Copy files", CutFiles: "Cut files", PasteFiles: "Paste files",
+		NoFilesToPaste:  "No files to paste from the clipboard",
 		PropertiesTitle: "File properties", PropertiesName: "Name", PropertiesPath: "Full path", PropertiesType: "Type", PropertiesSize: "Size", PropertiesModified: "Modified",
 		PropertiesPermissions: "Permissions", PropertiesOwner: "Owner", PropertiesGroup: "Group", PropertiesLinkTarget: "Link target",
 		PropertiesFolder: "Folder", PropertiesFile: "File", PropertiesSymlink: "Symbolic link", PropertiesOther: "Other", PropertiesUnknown: "—",
