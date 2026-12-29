@@ -1221,10 +1221,10 @@ func (state *State) advancedSectionHeight(progress float32) float32 {
 		return advancedHeaderHeight + progress*state.sshAdvancedRowsHeight()
 	}
 	if state.editor.protocol == protocolWSL {
-		return advancedHeaderHeight + progress*(2*hostFormRowHeight+64+dialogCheckHeight+6)
+		return advancedHeaderHeight + progress*(2*hostFormRowHeight+3*(dialogCheckHeight+12))
 	}
 	if state.editor.protocol == protocolLocal {
-		return advancedHeaderHeight + progress*(2*hostFormRowHeight+2*dialogCheckHeight+18)
+		return advancedHeaderHeight + progress*(2*hostFormRowHeight+2*(dialogCheckHeight+12))
 	}
 	return advancedHeaderHeight + progress*(hostFormRowHeight+state.sshAdvancedRowsHeight()+state.idleAdvancedRowsHeight())
 }
