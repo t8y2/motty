@@ -382,6 +382,16 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			screen: "[root@Beelink] [/opt/cursor] ± feat/foo ↑1 ↓2 ?:1 U:1 S:1 ✗ [(venv)] [13:32:23]\r\n> ",
 		},
 		{
+			name:   "brainy tracked branch with stash and status counts",
+			cols:   110,
+			screen: "[ops@prod] [/srv] ± feat/foo → origin/main ↑1 ↓2 {3} S:1 U:2 ?:3 ✗ [py-3.12.1] [t:2] [13:32:23] [85+]\r\n> ",
+		},
+		{
+			name:   "brainy clean git branch without clock",
+			cols:   100,
+			screen: "[ops@prod] [/srv] ± main ✓\r\n> ",
+		},
+		{
 			name:   "brainy prompt with clock hidden",
 			cols:   100,
 			screen: "[root@Beelink] [/opt/cursor] ○\r\n> ",
@@ -490,6 +500,14 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		{"brainy header with choice bracket before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [Y / N] [13:32:23]\r\n> "},
 		{"brainy header with slash bracket before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [GET /health] [13:32:23]\r\n> "},
 		{"brainy header with prose after none scm symbol", shellkind.POSIX, "[root@host] [/opt/cursor] ○ Enter choice [13:32:23]\r\n> "},
+		{"brainy SCM question before clock", shellkind.POSIX, "[ops@prod] [/srv] ± main Delete deployment? [13:32:23]\r\n> "},
+		{"brainy SCM prose before clock", shellkind.POSIX, "[ops@prod] [/srv] ± Enter choice [13:32:23]\r\n> "},
+		{"brainy SCM arbitrary text before checkmark", shellkind.POSIX, "[ops@prod] [/srv] ± main Choose action ✓ [13:32:23]\r\n> "},
+		{"brainy SCM missing state", shellkind.POSIX, "[ops@prod] [/srv] ± main [13:32:23]\r\n> "},
+		{"brainy options before clock", shellkind.POSIX, "[ops@prod] [/srv] [Yes] [No] [13:32:23]\r\n> "},
+		{"brainy options after SCM", shellkind.POSIX, "[ops@prod] [/srv] ± main ✓ [Y] [N] [13:32:23]\r\n> "},
+		{"brainy repeated environment labels", shellkind.POSIX, "[ops@prod] [/srv] [(Yes)] [(No)] [13:32:23]\r\n> "},
+		{"brainy arbitrary label", shellkind.POSIX, "[ops@prod] [/srv] [Confirm] [13:32:23]\r\n> "},
 		{"brainy header with invalid clock hour", shellkind.POSIX, "[root@host] [/opt/cursor] ○ [24:00:00]\r\n> "},
 		{"brainy header with trailing text after clock", shellkind.POSIX, "[root@host] [/opt/cursor] ○ [13:32:23] extra\r\n> "},
 		{"brainy header with token segment before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [token] [13:32:23]\r\n> "},
@@ -500,6 +518,8 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		{"p10k header with password prompt before with", shellkind.POSIX, "~/app --- Enter your password with root@host\r\n> "},
 		{"p10k header with prose before clock", shellkind.POSIX, "~/app --- Confirm action at 18:54:03\r\n> "},
 		{"p10k header with choice bracket before clock", shellkind.POSIX, "~/app --- [Y / N] at 18:54:03\r\n> "},
+		{"p10k choice in branch position", shellkind.POSIX, "~/app --- on [Confirm] | at 18:54:03\r\n> "},
+		{"p10k question in host position", shellkind.POSIX, "~/app --- with user@host? | at 18:54:03\r\n> "},
 		{"p10k header with spaces in dir", shellkind.POSIX, "/tmp Enter choice --- at 18:54:03\r\n> "},
 		{"p10k header with invalid clock hour", shellkind.POSIX, "~/app --- at 24:00:00\r\n> "},
 		{"bracketed user host with arbitrary text", shellkind.POSIX, "[root@host] waiting for input\r\n> "},
@@ -524,7 +544,7 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		{"explicit powershell kind", shellkind.PowerShell, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n> "},
 	}
 	for _, tc := range rejected {
-		t.Run("reject/"+tc.name, func(t *testing.T) {
+		checkRejected := func(t *testing.T, quiet bool) {
 			state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
 			term := state.sessions[0].term
 			term.shell = kindShell{shell, tc.kind}
@@ -536,22 +556,21 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			term.execUnsettled = false
 			shell.say(folderSyncMarker(&state.sessions[0], "C") + tc.screen)
 			state.Wake()
-			now += aiPromptQuiet + 100*time.Millisecond
-			if term.execPromptReady() {
-				t.Fatalf("execPromptReady() = true for %q; want false", tc.name)
+			if quiet {
+				now += aiPromptQuiet + 100*time.Millisecond
 			}
 			typedBefore := shell.typed()
 			exec, err := state.beginExec(tools.TerminalExecArgs{Command: "echo SHOULD_NOT_SEND"})
 			if err != nil || exec == nil {
 				t.Fatalf("beginExec = %v, %v", exec, err)
 			}
-			if exec.sent || len(exec.pending) == 0 {
-				t.Fatalf("beginExec sent on %q: sent=%v pending=%d", tc.name, exec.sent, len(exec.pending))
+			if exec.sent || len(exec.pending) == 0 || shell.typed() != typedBefore {
+				t.Fatalf("beginExec sent on %q: sent=%v pending=%d bytes=%d", tc.name, exec.sent, len(exec.pending), len(shell.typed())-len(typedBefore))
 			}
 			now += aiPromptQuiet + 100*time.Millisecond
 			state.checkPendingExec(term)
 			if exec.sent || len(exec.pending) == 0 {
-				t.Fatalf("checkPendingExec sent on %q: sent=%v pending=%d", tc.name, exec.sent, len(exec.pending))
+				t.Fatalf("checkPendingExec sent on %q: sent=%v pending=%d bytes=%d", tc.name, exec.sent, len(exec.pending), len(shell.typed())-len(typedBefore))
 			}
 			if got := shell.typed(); got != typedBefore {
 				t.Fatalf("shell received bytes %q for %q; want none", got[len(typedBefore):], tc.name)
@@ -564,6 +583,10 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			if got := shell.typed(); got != typedBefore {
 				t.Fatalf("shell received bytes %q after expiry for %q; want none", got[len(typedBefore):], tc.name)
 			}
-		})
+		}
+		// Check both admission paths. An early request waits for quiet and
+		// must still reject the same screen when the pending timer fires.
+		t.Run("reject/"+tc.name, func(t *testing.T) { checkRejected(t, true) })
+		t.Run("pending/"+tc.name, func(t *testing.T) { checkRejected(t, false) })
 	}
 }

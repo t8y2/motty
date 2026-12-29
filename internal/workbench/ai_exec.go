@@ -289,29 +289,47 @@ func (t *terminal) cleanNestedPromptNow() bool {
 	return t.shellKind() == shellkind.PowerShell && windowsPowerShellPrompt.MatchString(prompt)
 }
 
-var (
+const (
 	// bareGTDirSeg matches a path segment without whitespace adjacent to '/'.
 	bareGTDirSeg = `[^\s/\]]+(?:[ \t]+[^\s/\]]+)*`
 	// bareGTBrainyDir matches a bash-it brainy directory path (~, ~/..., /, /...)
 	// without allowing whitespace directly before or after '/'.
 	bareGTBrainyDir = `(?:~(?:/` + bareGTDirSeg + `)*|/(?:` + bareGTDirSeg + `(?:/` + bareGTDirSeg + `)*)?)`
 	bareGTClock     = `\[(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]`
-	// bareGTSCM matches bash-it's SCM indicator: bare "○" when SCM_NONE, or a
-	// VCS glyph ("±", "☿", "⑆", "⌛") followed by up to 8 branch/status tokens.
-	bareGTSCM      = `(?:○|[±☿⑆⌛](?:[ \t]+[^\s\[\]]+){0,8})`
-	bareGTRightSeg = `(?:\[(?:AC|\d+%|\d+[+-]?|t:\d+|(?:py-|rb-)?[A-Za-z0-9._-]+|\([A-Za-z0-9._-]+\))\]|\d+%)`
-	// bareGTBrainyTail requires at least an SCM segment or a clock segment so
-	// bare "[user@host] [/path]" output without theme markers stays pending.
-	bareGTBrainyTail = `(?P<brainy_mid>` +
-		`[ \t]+` + bareGTSCM + `(?:[ \t]+` + bareGTRightSeg + `)*(?:[ \t]+` + bareGTClock + `)?` +
-		`|(?:[ \t]+` + bareGTRightSeg + `)*[ \t]+` + bareGTClock +
-		`)`
-	// bareGTP10kDir disallows spaces so unbracketed prose before "---" cannot match.
-	bareGTP10kDir = `(?:~(?:/[^\s]+)*|/(?:[^\s/][^\s]*)?)`
-	bareGTP10kSeg = `(?:with[ \t]+[^\s@|]+@[^\s|]+|took[ \t]+(?:\d+(?:ms|[dhms]))+|on[ \t]+[^\s|/][^\s|]*|via[ \t]+[A-Za-z0-9._-]+(?:[ \t]+v?\d+(?:\.\d+)*)?|in[ \t]+(?:\d+(?:ms|[dhms]))+)`
-	bareGTP10kMid = `(?P<p10k_mid>(?:` + bareGTP10kSeg + `[ \t]+(?:\|[ \t]+)?)*)`
-	bareGTP10kEnd = `(?:at[ \t]+(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?|with[ \t]+[^\s@|]+@[^\s|]+)`
+	// Brainy prints a ref followed by typed counters and a final clean/dirty
+	// mark. Free text here can be a question ending just before the clock.
+	bareGTRef = `[\p{L}\p{N}._+@-]+(?:/[\p{L}\p{N}._+@-]+)*`
+	bareGTGit = `±[ \t]+(?:(?:tag|detached):)?` + bareGTRef +
+		`(?:[ \t]+[→⇢][ \t]+` + bareGTRef + `)?` +
+		`(?:[ \t]+↑\d*)?(?:[ \t]+↓\d*)?(?:[ \t]+\{\d+\})?(?:[ \t]+[SU?]:\d+){0,3}`
+	bareGTSCM = `(?:○|(?:` + bareGTGit +
+		`|☿[ \t]+` + bareGTRef + `:[0-9a-fA-F]+` +
+		`|⑆[ \t]+` + bareGTRef +
+		`|⌛(?:[ \t]+[OCD]:\d+){0,3}[ \t]*:\d*)[ \t]+[✓✗])`
 
+	// Only recognize named theme fields. Plain bracketed labels can be
+	// menu options. Some layouts place the battery before the clock.
+	bareGTPercent         = `(?:100|[1-9]?\d)`
+	bareGTBattery         = `[ \t]+(?:\[(?:AC|` + bareGTPercent + `[%+-]?)\]|` + bareGTPercent + `%)`
+	bareGTClockAndBattery = `(?:[ \t]+` + bareGTClock + `(?:` + bareGTBattery + `)?|` + bareGTBattery + `[ \t]+` + bareGTClock + `)`
+	// At most one Python environment, Ruby version and todo count, in
+	// Brainy's order. Repeated environment-like labels can be choices.
+	bareGTExtras = `(?:[ \t]+\[(?:[A-Za-z0-9._-]*py-\d[A-Za-z0-9._-]*|\([A-Za-z0-9._-]+\))\])?` +
+		`(?:[ \t]+\[rb-[A-Za-z0-9._-]+\])?(?:[ \t]+\[t:\d+\])?`
+	// With no SCM indicator, require the clock even if other fields exist.
+	bareGTBrainyTail = `(?P<brainy_mid>` +
+		`[ \t]+` + bareGTSCM + bareGTExtras + `(?:` + bareGTClockAndBattery + `|` + bareGTBattery + `)?` +
+		`|` + bareGTExtras + bareGTClockAndBattery + `)`
+
+	// bareGTP10kDir disallows spaces so unbracketed prose before "---" cannot match.
+	bareGTP10kDir  = `(?:~(?:/[^\s]+)*|/(?:[^\s/][^\s]*)?)`
+	bareGTP10kHost = `with[ \t]+[\p{L}\p{N}._-]+@[\p{L}\p{N}._-]+`
+	bareGTP10kSeg  = `(?:` + bareGTP10kHost + `|took[ \t]+(?:\d+(?:ms|[dhms]))+|on[ \t]+` + bareGTRef + `|via[ \t]+[A-Za-z0-9._-]+(?:[ \t]+v?\d+(?:\.\d+)*)?|in[ \t]+(?:\d+(?:ms|[dhms]))+)`
+	bareGTP10kMid  = `(?P<p10k_mid>(?:` + bareGTP10kSeg + `[ \t]+(?:\|[ \t]+)?)*)`
+	bareGTP10kEnd  = `(?:at[ \t]+(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?|` + bareGTP10kHost + `)`
+)
+
+var (
 	// bareGTShellHeaderStrict matches only complete header rows of supported
 	// two-line ASCII POSIX prompts:
 	//   - bash-it's brainy theme: "[user@host] [/path]" or "user@host [/path]"
