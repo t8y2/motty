@@ -1058,7 +1058,7 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 // A temporary launch can have a different file policy from the saved
 // host it matched. Never borrow a less restricted transport for that host.
 func (session *Session) matchesFileHost(host Host) bool {
-	if session.HostID != host.ID || session.host.linkOrigin != host.linkOrigin {
+	if session.HostID != host.ID || session.host.Protocol != host.Protocol || session.host.linkOrigin != host.linkOrigin {
 		return false
 	}
 	if session.conn == nil {
@@ -1467,8 +1467,8 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.abandonedPath = ""
 	tab.view.pathRequest = ""
 	tab.view.errorText = ""
-	tab.view.refreshStatus = ""
-	tab.view.status = ""
+	tab.view.refreshStatus = sftpStatus{}
+	tab.view.status = sftpStatus{}
 	tab.view.setSudo("", false)
 	w.clearPendingSudoSFTP()
 	tab.view.busy = false
@@ -1871,7 +1871,7 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 		}
 		dst.view.recordUploadBatch(batch)
 		if queued > 0 {
-			dst.view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))
+			dst.view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))}
 			dst.view.errorText = ""
 			state.transfers.host = nil
 			state.openTransferCenterForQueued()
@@ -2202,7 +2202,7 @@ func (state *State) restoreSFTPWorkspace(saved *savedSFTPWorkspace) {
 				tab.restoredPath = item.Path != ""
 				tab.pendingConnect = true
 				tab.view.busy = false
-				tab.view.status = ""
+				tab.view.status = sftpStatus{}
 				pane.tabs = append(pane.tabs, tab)
 			}
 		}

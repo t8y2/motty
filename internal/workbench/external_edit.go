@@ -301,7 +301,7 @@ func (state *State) openExternalEditFile(session *Session, view *sftpView, remot
 	opening.originTab = view.paneTab
 	opening.view = view
 	opening.worker = view.worker
-	view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, path.Base(remote))
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPEditOpeningFmt, path.Base(remote))}
 	view.errorText = ""
 	return true
 }
@@ -375,7 +375,7 @@ func (state *State) refreshExternalEdit(view *sftpView, id uint32, content []byt
 	}
 	edit.revision, edit.binary = revision, binary
 	edit.bom = !binary && bytes.HasPrefix(content, externalEditBOM)
-	view.status = fmt.Sprintf(state.messages.Tools.ExtEditOpenedFmt, edit.name)
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.ExtEditOpenedFmt, edit.name)}
 	view.errorText = ""
 	if err := state.openWithEditor(state.edits.opening.editor, edit.local, view.detached); err != nil {
 		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
@@ -513,9 +513,9 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 			if edit.origin != nil {
 				view.refreshAfterTransfers = true
 			}
-			view.status = fmt.Sprintf(m.ExtEditSentFmt, edit.name)
+			view.status = sftpStatus{text: fmt.Sprintf(m.ExtEditSentFmt, edit.name)}
 			view.errorText = ""
-			state.fileOpenNotice(view.detached, edit.name, view.status, components.ToastSuccess)
+			state.fileOpenNotice(view.detached, edit.name, view.status.text, components.ToastSuccess)
 			state.refreshSFTPAfterRemoteSave(view, result.Path)
 			if edit.dirty {
 				// The editor wrote again while this one was on its way.
@@ -575,7 +575,7 @@ func (state *State) openDownloadedEdit(session *Session, view *sftpView, remote 
 		revision: revision, bom: !binary && bytes.HasPrefix(content, externalEditBOM), binary: binary, synced: sha256.Sum256(content),
 		seenSize: info.Size(), seenTime: info.ModTime(), seenSum: sha256.Sum256(content),
 	})
-	view.status = fmt.Sprintf(m.ExtEditOpenedFmt, name)
+	view.status = sftpStatus{text: fmt.Sprintf(m.ExtEditOpenedFmt, name)}
 	view.errorText = ""
 	state.watchExternalEdit(&state.edits.list[len(state.edits.list)-1])
 }
@@ -1149,7 +1149,7 @@ func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []by
 	// bump the generation so that answer is ignored.
 	edit.lookGeneration++
 	edit.looking, edit.lookAgain = false, false
-	view.status = fmt.Sprintf(state.messages.Tools.ExtEditReloadedFmt, edit.name)
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.ExtEditReloadedFmt, edit.name)}
 	view.errorText = ""
 	// Writing the copy wakes the directory watch; read the settled file on
 	// the next pass so it is not mistaken for a new edit.

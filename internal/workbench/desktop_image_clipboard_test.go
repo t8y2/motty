@@ -330,8 +330,10 @@ func TestDesktopDualOfferFallsBackToImageOnFileError(t *testing.T) {
 	})
 
 	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
-	waitUntil(t, state, "fallback image offer", func() bool {
-		return len(remote.offeredImages()) == 1
+	// The remote records the image before the worker queues its result.
+	// Let the window apply that result before checking the repeat-paste key.
+	waitUntil(t, state, "fallback image offer processed", func() bool {
+		return !session.desk.files.busy() && len(remote.offeredImages()) == 1
 	})
 	if got := remote.offeredImages(); !bytes.Equal(got[0], png) {
 		t.Fatalf("fallback image = %q, want %q", got[0], png)
@@ -365,7 +367,7 @@ func TestDesktopDualOfferFallsBackToImageOnFileError(t *testing.T) {
 		retryRemote.mu.Unlock()
 		retryState.pasteDesktop(retrySession.desk, pasteEvent(app.TextPasteNoText, ""))
 		waitUntil(t, retryState, "retried fallback image offer", func() bool {
-			return len(retryRemote.offeredImages()) == 1
+			return !retrySession.desk.files.busy() && len(retryRemote.offeredImages()) == 1
 		})
 	})
 }

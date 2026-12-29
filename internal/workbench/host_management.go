@@ -416,7 +416,7 @@ func (state *State) submitHostDialog() {
 	}
 	proxyNote, proxyChanges, failure := state.hostProxyChanges(candidate, previous, source)
 	if failure != "" {
-		if state.editor.protocol == protocolSSH {
+		if state.editor.protocol.usesSSH() {
 			state.editor.advancedOpen = true
 		}
 		state.dialogError = failure
@@ -782,7 +782,7 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 // and a copy of the host has a password of its own.
 func hostPasswordSecretName(host Host) (string, bool) {
 	switch host.Protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if !host.Auth.usesPassword() {
 			return "", false
 		}

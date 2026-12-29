@@ -302,7 +302,7 @@ func (w *sftpWindow) hasStatusBar() bool {
 			continue
 		}
 		v := tab.view
-		if v.deletingRemote() || v.compression != nil || v.extracting || v.busy || v.localBusy || v.errorText != "" && w.listingErrorText(tab) == "" || v.status != "" {
+		if v.deletingRemote() || v.compression != nil || v.extracting || v.busy || v.localBusy || v.errorText != "" && w.listingErrorText(tab) == "" || v.status.text != "" {
 			return true
 		}
 		if !tab.isLocal() && !tab.connected() && !tab.pendingConnect && tab.view.worker != nil {
@@ -351,7 +351,7 @@ func (w *sftpWindow) declareStatusLine() {
 	}
 	if status == "" && activeTab != nil && activeTab.view != nil {
 		v := activeTab.view
-		status = v.status
+		status = v.status.text
 		if v.errorText != "" && w.listingErrorText(activeTab) == "" {
 			status = v.errorText
 		}
@@ -372,8 +372,8 @@ func (w *sftpWindow) declareStatusLine() {
 	if status == "" && otherTab != nil && otherTab.view != nil {
 		if otherTab.view.errorText != "" && w.listingErrorText(otherTab) == "" {
 			status = otherTab.view.errorText
-		} else if otherTab.view.status != "" {
-			status = otherTab.view.status
+		} else if otherTab.view.status.text != "" {
+			status = otherTab.view.status.text
 		}
 	}
 	if status == "" && w.browse.enabled {
@@ -856,13 +856,13 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		count := selection.count
 		format := m.SFTPItemsFmt
 		if !local {
-			format = w.owner.sftpItemsFormat(view)
+			format = w.owner.sftpItemsFormat(view.listingCountKind())
 		}
 		status := fmt.Sprintf(format, len(folder.rows))
 		if folder.filterInputEditor().String() != "" {
 			status = fmt.Sprintf(m.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))
 			if !local && view.approximate {
-				status += " · " + fmt.Sprintf(w.owner.sftpItemsFormat(view), len(folder.rows))
+				status += " · " + fmt.Sprintf(w.owner.sftpItemsFormat(view.listingCountKind()), len(folder.rows))
 			}
 		}
 		if count > 0 {

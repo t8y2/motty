@@ -96,7 +96,7 @@ func (state *State) declareHostAlgorithmPicker() {
 
 func (state *State) clickHostAlgorithmPicker(id gfx.ID) bool {
 	editor := &state.editor
-	if editor.protocol != protocolSSH || editor.algoMode != algoCustom || !editor.advancedOpen {
+	if !editor.protocol.usesSSH() || editor.algoMode != algoCustom || !editor.advancedOpen {
 		return false
 	}
 	p := &editor.form.algoPicker

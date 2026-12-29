@@ -31,31 +31,77 @@ You are an AI assistant running inside MoTTY. Use the provided MoTTY MCP tools w
 `
 )
 
+// Probe ACP independently of print mode. Only send a prompt to a build
+// that supports isolating the session and reports image support at initialize.
+var antigravityACPAdapter = adapter{
+	program:  "agy acp",
+	help:     []string{"acp", "--help"},
+	required: []string{"--gemini_dir", "--agent", "--include-default-customizations"},
+}
+
+// agy print mode accepts only text blocks. For a conversation with images
+// use ACP, with the same private agent and eager MCP server. ACP has no
+// --settings or --model flags: permissions go in the private profile and
+// the full model ID (including the effort level) is set on the session.
+func buildAntigravityCommand(c command, model string, pictures bool, server, url, token string, names []string) (command, error) {
+	var settings map[string]any
+	if pictures {
+		settings = antigravitySettings(server)
+	}
+	gemini, err := antigravityGeminiDir(c.dir, settings)
+	if err != nil {
+		return command{}, err
+	}
+	if err = writeAntigravityAgent(gemini); err != nil {
+		return command{}, err
+	}
+	if err = writeAntigravityMCP(gemini, server, url, token, names); err != nil {
+		return command{}, err
+	}
+	c.env = append(c.env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
+	if pictures {
+		c.args = append(c.args, "acp", "--gemini_dir="+gemini, "--agent", antigravityAgent,
+			"--include-default-customizations=false")
+		return c, nil
+	}
+	c.args = append(c.args, "--gemini_dir="+gemini, "--no-server", "--disable-slash-commands",
+		"--input-format", "stream-json", "--output-format", "stream-json",
+		"--agent", antigravityAgent, "--settings", jsonString(antigravitySettings(server)))
+	if model != "" && model != "default" {
+		c.args = append(c.args, "--model", model)
+	}
+	return c, nil
+}
+
 // antigravityGeminiDir prepares the private Gemini directory an Antigravity
 // run reads. The CLI keeps settings, MCP servers, plugins, hooks, skills and
 // rules under one Gemini directory; pointing it at a private copy keeps every
 // user-level customization out, while the existing login is shared so a token
 // refresh updates the credentials the next run reads. Model selection is
 // copied without the user's permissions, hooks or other settings.
-func antigravityGeminiDir(dir string) (string, error) {
+func antigravityGeminiDir(dir string, settings map[string]any) (string, error) {
 	gemini := filepath.Join(dir, "gemini")
 	for _, sub := range []string{filepath.Join("config", "agents"), "antigravity-cli"} {
 		if err := os.MkdirAll(filepath.Join(gemini, sub), 0o700); err != nil {
 			return "", errors.New("cli: runtime_config_failed")
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return gemini, nil
+	if settings == nil {
+		settings = make(map[string]any)
 	}
-	source := filepath.Join(home, ".gemini", "antigravity-cli")
-	for _, name := range []string{"antigravity-oauth-token", "antigravity-oauth-token-unified"} {
-		if err := sharePrivateFile(filepath.Join(source, name), filepath.Join(gemini, "antigravity-cli", name)); err != nil {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		source := filepath.Join(home, ".gemini", "antigravity-cli")
+		for _, name := range []string{"antigravity-oauth-token", "antigravity-oauth-token-unified"} {
+			if err := sharePrivateFile(filepath.Join(source, name), filepath.Join(gemini, "antigravity-cli", name)); err != nil {
+				return "", err
+			}
+		}
+		antigravityModelSettings(filepath.Join(source, "settings.json"), settings)
+	}
+	if len(settings) > 0 {
+		if _, err := writePrivate(filepath.Join(gemini, "antigravity-cli"), "settings.json", settings); err != nil {
 			return "", err
 		}
-	}
-	if err := antigravityModelSettings(filepath.Join(source, "settings.json"), filepath.Join(gemini, "antigravity-cli", "settings.json")); err != nil {
-		return "", err
 	}
 	return gemini, nil
 }
@@ -85,32 +131,17 @@ func sharePrivateFile(source, target string) error {
 // the CLI settings. Permissions, trusted workspaces and other settings are
 // settled by the private profile and command line, so no user grant can widen
 // the scoped session.
-func antigravityModelSettings(source, target string) error {
+func antigravityModelSettings(source string, kept map[string]any) {
 	raw, err := os.ReadFile(source)
-	if err != nil {
-		return nil
-	}
 	var settings map[string]json.RawMessage
-	if json.Unmarshal(raw, &settings) != nil {
-		return nil
+	if err != nil || json.Unmarshal(raw, &settings) != nil {
+		return
 	}
-	kept := make(map[string]json.RawMessage)
 	for _, key := range []string{"model", "orchestrator", "modelProvider", "customModelsConfig"} {
 		if value, ok := settings[key]; ok {
 			kept[key] = value
 		}
 	}
-	if len(kept) == 0 {
-		return nil
-	}
-	value, err := json.Marshal(kept)
-	if err != nil {
-		return errors.New("cli: runtime_config_failed")
-	}
-	if err := os.WriteFile(target, value, 0o600); err != nil {
-		return errors.New("cli: runtime_config_failed")
-	}
-	return nil
 }
 
 func writeAntigravityAgent(gemini string) error {
@@ -141,15 +172,15 @@ func writeAntigravityMCP(gemini, server, url, token string, names []string) erro
 	return err
 }
 
-func antigravitySettings(server string) string {
-	return jsonString(map[string]any{
+func antigravitySettings(server string) map[string]any {
+	return map[string]any{
 		"toolPermission": "request-review",
 		"permissions": map[string]any{
 			"allow": []string{"mcp(" + server + "/*)"},
 			"deny": []string{"command(*)", "read_file(*)", "write_file(*)",
 				"read_url(*)", "execute_url(*)", "download_url(*)"},
 		},
-	})
+	}
 }
 
 func antigravityInput(prompt string) (string, error) {
@@ -257,7 +288,7 @@ func antigravityModels(ctx context.Context, c command) ([]llm.ModelInfo, error) 
 	if !helpHasCommand(help, "models") || !helpFlags(help)["--output-format"] {
 		return nil, ErrModelsUnsupported
 	}
-	gemini, err := antigravityGeminiDir(c.dir)
+	gemini, err := antigravityGeminiDir(c.dir, nil)
 	if err != nil {
 		return nil, err
 	}

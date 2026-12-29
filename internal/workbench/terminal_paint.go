@@ -571,6 +571,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		rows++
 	}
 	cursor := t.presentedCursor()
+	sourceRows := rows
+	if t.commandBlocksActive() {
+		sourceRows = len(t.commandLayout(rows).lines)
+	}
 	composing := t.preedit.Composing
 	predCaretX, predicting := t.prediction.caretX(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
@@ -608,7 +612,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// own cursor (a prompt with placeholder text) hides the real one, so the
 	// cells are covered whether the cursor shows or not.
 	var covered cellSpan
-	if composing && cursor.Y < rows {
+	if composing && cursor.Y < sourceRows {
 		covered = cellSpan{from: cursor.X, to: cursor.X + displayCells(t.preedit.Value)}
 	}
 	style := gfx.TextStyle{Size: state.terminalFontSize, Color: pal.termFG, MonoFace: state.terminalFontFace}
@@ -701,14 +705,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	highlighting := t.historyHighlightLogical != 0 && t.historyHighlightGen == t.screen.BufferGeneration() && t.sync == nil
 	highlightColor := withAlpha(state.pal.accent, 0.16)
 	var predictedRow *rowEntry
-	if predicting && cursor.Y < rows {
+	if predicting && cursor.Y < sourceRows {
 		cursorCol := -1
 		if block {
 			cursorCol = caretX
 		}
 		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, &t.prediction)
 	}
-	lastGutterRow := min(cursor.Y, rows-1)
+	lastGutterRow := min(cursor.Y, sourceRows-1)
 	t.layoutUnwrapped(cols, rows, cursor)
 	count := rows
 	grid := geometry
@@ -880,7 +884,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.Clip(gfx.Rect{X: grid.left, Y: grid.area.Y, Width: float32(cols) * cellWidth, Height: grid.area.Height})
 	}
 
-	if cursor.Visible && cursor.Y < rows {
+	if cursor.Visible && cursor.Y < sourceRows {
 		cursorColor := pal.cursor
 		if inactive {
 			cursorColor.Alpha *= 0.45
@@ -958,6 +962,10 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			// An image anchored off-screen may still reach into the viewport;
 			// resolving that rare case keeps its old cost.
 			row, ok = terminal.screen.ImageRow(placement.LineID)
+			if ok && terminal.commandBlocksActive() && terminal.unwrapActive() {
+				_, rows := terminal.presentedSize()
+				row, ok = terminal.commandLayout(rows).findRow(terminal.screen.ViewLine(0) + row)
+			}
 		}
 		if !ok {
 			continue

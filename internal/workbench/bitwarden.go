@@ -536,10 +536,18 @@ func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
 	}
 	message := state.bitwarden.unlockError
 	state.bitwarden.unlockError = ""
+	var validationMessage string
 	form := state.openForm(formDialog{
-		title:       state.messages.BitwardenUnlockTitle,
-		description: state.messages.BitwardenUnlockDescription,
-		submit:      state.messages.BitwardenUnlockSubmit,
+		refreshLabels: func(form *formDialog) {
+			m := &state.messages
+			form.title, form.description, form.submit = m.BitwardenUnlockTitle, m.BitwardenUnlockDescription, m.BitwardenUnlockSubmit
+			form.fields[0].label = m.BitwardenMasterPassword
+			// Leave diagnostics from a previous unlock attempt untouched.
+			if validationMessage != "" && form.dialogError == validationMessage {
+				validationMessage = m.BitwardenUnlockRequired
+				form.dialogError = validationMessage
+			}
+		},
 		cancel: func(state *State) {
 			state.stopBitwardenLookup(id)
 			if session := find(state); session != nil {
@@ -558,12 +566,14 @@ func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
 			}
 			password := form.value(0)
 			if password == "" {
-				return state.messages.BitwardenUnlockRequired
+				validationMessage = state.messages.BitwardenUnlockRequired
+				return validationMessage
 			}
 			state.startBitwardenUnlock(session, password)
 			return ""
 		},
-	}, formField{label: state.messages.BitwardenMasterPassword, secure: true})
+	}, formField{secure: true})
+	form.refreshLabels(form)
 	form.dialogError = message
 	state.bitwarden.unlockFormOpen = true
 	return form

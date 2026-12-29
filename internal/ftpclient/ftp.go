@@ -1599,7 +1599,16 @@ var listMonths = map[string]time.Month{
 // parseUnixLine reads "drwxr-xr-x 3 user group 4096 Jan 02 15:04 name".
 func parseUnixLine(line string, now time.Time) (Entry, listMeta, bool) {
 	fields := strings.Fields(line)
-	if len(fields) < 9 || len(fields[0]) != 10 {
+	if len(fields) < 9 {
+		return Entry{}, listMeta{}, false
+	}
+	// ls adds an eleventh character to a file with an ACL (+), an SELinux
+	// context (.) or extended attributes (@).
+	mode := fields[0]
+	if len(mode) == 11 && strings.IndexByte("+.@", mode[10]) >= 0 {
+		mode = mode[:10]
+	}
+	if len(mode) != 10 {
 		return Entry{}, listMeta{}, false
 	}
 	switch fields[0][0] {
@@ -1621,8 +1630,8 @@ func parseUnixLine(line string, now time.Time) (Entry, listMeta, bool) {
 	case 'l':
 		entry.Link = true
 	}
-	if mode, ok := parseListMode(fields[0]); ok {
-		entry.Mode = mode.Perm()
+	if perm, ok := parseListMode(mode); ok {
+		entry.Mode = perm.Perm()
 	} else if entry.IsDir {
 		entry.Mode = 0o755
 	}
@@ -1676,6 +1685,9 @@ func parseDOSLine(line string) (Entry, listMeta, bool) {
 		return Entry{}, listMeta{}, false
 	}
 	date, err := time.Parse("01-02-06", fields[0])
+	if err != nil { // IIS has a setting for four-digit years
+		date, err = time.Parse("01-02-2006", fields[0])
+	}
 	if err != nil {
 		return Entry{}, listMeta{}, false
 	}

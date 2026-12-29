@@ -580,6 +580,7 @@ func (state *State) newHostFallback(rawQuery string) (commandPaletteEntry, bool)
 	if err != nil {
 		return commandPaletteEntry{}, false
 	}
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, typed) || strings.EqualFold(host.Address, typed) {
 			return commandPaletteEntry{}, false
@@ -609,6 +610,9 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 // parsed connection target.
 func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	editor := &state.editor
+	if parsed.files && parsed.protocol == protocolSSH {
+		parsed.protocol = protocolSFTP
+	}
 	if parsed.protocol != editor.protocol {
 		editor.setProtocol(parsed.protocol)
 	}

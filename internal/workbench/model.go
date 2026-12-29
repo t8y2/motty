@@ -388,6 +388,10 @@ const defaultPort = 22
 
 // finish fills the derived fields.
 func (host *Host) finish() {
+	if host.Protocol == protocolSFTP {
+		// File-only accounts cannot fall back to running the scp command.
+		host.Transfer = transferSFTP
+	}
 	host.Group = normalizeHostGroupPath(host.Group)
 	if host.CatalogID == "" {
 		host.CatalogID = catalogIDFor(*host)
@@ -609,6 +613,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	duplicateReturnSession   uint32
 	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*

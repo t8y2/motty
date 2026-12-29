@@ -256,7 +256,16 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 	if err != nil {
 		return err
 	}
-	if err = probe(ctx, p.kind, &c); err != nil {
+	return p.runCommandSession(ctx, c, req, call, emit)
+}
+
+func (p *provider) runCommandSession(ctx context.Context, c command, req llm.Request, call func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+	images := conversationImages(req.Messages)
+	if p.kind == store.KindAntigravityCLI && len(images) > 0 {
+		if err := probeAdapter(ctx, antigravityACPAdapter, &c); err != nil {
+			return err
+		}
+	} else if err := probe(ctx, p.kind, &c); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "motty-cli-")
@@ -309,14 +318,14 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 		if err != nil {
 			return err
 		}
-		return runKiroACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, listed, conversationImages(req.Messages), emit)
+		return runKiroACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, listed, images, emit)
 	}
 	if p.kind == store.KindOmpCLI {
 		input, err := sessionInput(req)
 		if err != nil {
 			return err
 		}
-		return runOmpACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, listed, conversationImages(req.Messages), emit)
+		return runOmpACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, listed, images, emit)
 	}
 	c, err = buildCommand(p.kind, c, req, dir, endpoint, token, extra, serverName)
 	if err != nil {
@@ -334,6 +343,9 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 		return err
 	}
 	if p.kind == store.KindAntigravityCLI {
+		if len(images) > 0 {
+			return runACP(ctx, c, dir, acpAgent{model: req.Model}, c.input, serverName, listed, images, emit)
+		}
 		if c.input, err = antigravityInput(c.input); err != nil {
 			return err
 		}
@@ -341,7 +353,6 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 			return errors.New("cli: input_limit")
 		}
 	}
-	images := conversationImages(req.Messages)
 	if len(images) > 0 && p.kind == store.KindCursorCLI {
 		return runCursorACP(ctx, c, serverName, endpoint, token, listed, images, emit)
 	}

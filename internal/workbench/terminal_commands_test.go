@@ -826,3 +826,112 @@ func TestCopyCommandBlockRechecksScrollbackWhenChosen(t *testing.T) {
 		t.Fatalf("an expired block replaced the clipboard with %q", copied)
 	}
 }
+
+func TestCommandBlocksRespectDisabledWordWrap(t *testing.T) {
+	state, session, geometry := selectionState()
+	const cols, rows = 20, 5
+	terminal := commandTestTerminal(t, cols, rows)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	state.setTerminalWordWrap(true)
+	terminal.screen.Write([]byte("older\r\n"))
+	first := "first:" + strings.Repeat("x", cols-7) + "界" + strings.Repeat("x", cols) + "tail"
+	second := "second:" + strings.Repeat("y", 2*cols) + "last"
+	feedCommandBlock(t, terminal, "query", first+"\r\n"+second+"\r\n")
+	paint := func() *gfx.Canvas {
+		canvas := &gfx.Canvas{}
+		canvas.BeginFrame()
+		state.paintGridControl(canvas, session, geometry, true)
+		canvas.EndFrame()
+		return canvas
+	}
+	canvas := paint()
+	block := terminal.screen.CommandBlocks()[0].ID
+	rail, ok := canvas.HitBounds(terminal.commandFoldID(block))
+	if !ok || rail.Height != 3*state.cellHeight || terminal.presentedScrollback() != 0 {
+		t.Fatalf("expected header and two result lines in one viewport, rail=%+v, scrollback=%d", rail, terminal.presentedScrollback())
+	}
+	if state.finishedCommandAt(terminal, geometry, rail.Y+rail.Height) != 0 {
+		t.Fatal("the command rail includes the next prompt")
+	}
+	point := func(row, column int) term.Point {
+		x, y := cellPoint(geometry, row, column, state.cellWidth, state.cellHeight)
+		return terminal.screen.PointAt(state.terminalPositionAt(session, x, y))
+	}
+	start := point(2, 0)
+	// The wide character did not fit in the final column of the first
+	// fragment. The unwrapped line should put it there without a gap.
+	if got := terminal.screen.SelectedRange(start, point(2, cols-1)); !strings.HasSuffix(got, "界") {
+		t.Fatalf("spare cell before wide character: %q", got)
+	}
+	terminal.unwrapped.offset = terminal.unwrapped.limit
+	paint()
+	end := point(3, cols-1)
+	if got := terminal.screen.SelectedRange(start, end); got != first+"\n"+second {
+		t.Fatalf("selection across the horizontally scrolled rows = %q", got)
+	}
+	if !terminal.toggleCommandBlock(block, rows) {
+		t.Fatal("could not fold query")
+	}
+	paint()
+	if terminal.unwrapped.limit != 0 || terminal.presentedCommandRow(1).hiddenRows != 2 || !strings.Contains(terminal.commandBlockText(block), second) {
+		t.Fatal("folded rows still affect horizontal scrolling, count or copied text")
+	}
+	terminal.toggleCommandBlock(block, rows)
+	before := paint()
+	terminal.screen.SetSyncHold(terminal.holdSync)
+	terminal.screen.Write([]byte("\x1b[?2026hworking"))
+	if held := paint(); !slices.Equal(demoTexts(before), demoTexts(held)) {
+		t.Fatal("synchronized output changed the unwrapped viewport before release")
+	}
+	terminal.screen.Write([]byte("\x1b[?2026l"))
+	if !strings.Contains(strings.Join(demoTexts(paint()), " "), "working") {
+		t.Fatal("prompt missing after synchronized output")
+	}
+	state.setTerminalWordWrap(false)
+	paint()
+	if terminal.presentedScrollback() == 0 || terminal.unwrapped.limit != 0 {
+		t.Fatal("enabling wrap did not restore physical rows")
+	}
+}
+
+func TestUnwrappedCommandScrollAndFind(t *testing.T) {
+	state, session, _ := selectionState()
+	const cols, rows = 20, 5
+	terminal := commandTestTerminal(t, cols, rows)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	terminal.setUnwrapped(true)
+	output := strings.Repeat("x", cols*2) + "needle\r\n" + strings.Repeat(strings.Repeat("y", cols+1)+"\r\n", 12)
+	feedCommandBlock(t, terminal, "query", output)
+	layout := func() { terminal.layoutUnwrapped(cols, rows, terminal.presentedCursor()) }
+	layout()
+	if !terminal.scrollLines(1) || terminal.presentedViewOffset() != 1 {
+		t.Fatal("one logical scroll did not leave the bottom")
+	}
+	layout()
+	if !terminal.scrollLines(-1) || terminal.presentedViewOffset() != 0 {
+		t.Fatal("one logical scroll did not return to the prompt")
+	}
+	find := &terminal.find
+	find.open = true
+	find.start = findSessionTop
+	find.setQuery("needle")
+	find.refresh(terminal, state.messages, true)
+	layout()
+	if len(find.matches) != 1 || !terminal.presentedContainsRetained(find.matches[0].Start.Line) || terminal.unwrapped.offset == 0 {
+		t.Fatal("find did not reveal the offscreen column in the earlier result")
+	}
+	terminal.screen.Write([]byte("\x1b[?1000h"))
+	if terminal.unwrapActive() || terminal.commandLayout(rows).unwrapped {
+		t.Fatal("mouse reporting must keep the application's grid")
+	}
+	terminal.screen.Write([]byte("\x1b[?1000l\x1b[?1049h"))
+	if terminal.unwrapActive() || terminal.commandBlocksActive() {
+		t.Fatal("alternate screen lost its grid")
+	}
+	terminal.screen.Write([]byte("\x1b[?1049l"))
+	if !terminal.unwrapActive() || !terminal.commandBlocksActive() {
+		t.Fatal("normal screen did not restore both settings")
+	}
+}

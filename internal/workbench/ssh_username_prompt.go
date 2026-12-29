@@ -36,7 +36,7 @@ type sshUsernamePrompt struct {
 // A host can explicitly require a fresh login. The global preference
 // applies only to saved hosts and typed targets without any stored login.
 func (state *State) asksSSHUsername(host Host) bool {
-	return host.isSSH() && !host.isLocal() && !host.askedUser &&
+	return host.Protocol.usesSSH() && !host.isLocal() && !host.askedUser &&
 		(host.PromptUsername || state.sshPromptUsername && (host.ID != 0 || host.quickConnect) && state.storedLogin(host) == "")
 }
 
@@ -225,7 +225,7 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 			tab.session.usernameQueued, tab.session.usernameAsked = false, false
 			tab.session.phase = sshconn.PhaseClosed
 			tab.view.busy = false
-			tab.view.status = state.messages.SSHUsernameNeededBody
+			tab.view.status = sftpStatus{text: state.messages.SSHUsernameNeededBody}
 			tab.owner.invalidate()
 		} else if session, ok := state.sessionByIDPointer(state.modalSession); ok {
 			session.usernameQueued = false
