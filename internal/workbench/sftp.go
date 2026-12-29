@@ -561,7 +561,10 @@ func (state *State) openSFTP(session *Session) {
 	startPath := remoteStart
 	useStartup := remoteStart != ""
 	if !useStartup && fallback == "" {
-		if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
+		if cwd, ok := state.followedTerminalDirectory(session); ok {
+			startPath = cwd
+			useStartup = true
+		} else if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
 			startPath = lastRemote
 			useStartup = true
 		}
