@@ -1041,6 +1041,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.editing("linux_ssh_bottom_rows")
 		settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
+		page.editing("terminal_keep_margins")
 		page.toggleRow(messages.Tools.TerminalKeepMargins, messages.Tools.TerminalKeepMarginsDescription, state.terminalKeepMargins, hitSettingsKeepMargins)
 		page.editing("terminal_sixel_compat_mode")
 		page.toggleRow(messages.SettingsSixelCompatMode, "", state.terminalSixelCompatMode, hitSettingsSixelCompatMode)
@@ -1118,6 +1119,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 			func() { state.save() })
 		page.editing("tab_numbers")
 		page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
+		page.editing("tab_ip_suffix")
 		page.toggleRow(messages.SettingsTabIPSuffix, "", state.tabIPSuffix, hitSettingsTabIPSuffix)
 		page.editing("number_duplicate_tabs")
 		page.toggleRow(messages.SettingsNumberDuplicateTabs, "", state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
@@ -1299,6 +1301,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintProxyProfileSettings(page)
 		})
 		page.group(messages.SettingsSecSSH, func() {
+			page.editing("global_login_command")
 			page.actionRow(messages.Tools.GlobalLoginCommand, messages.Tools.GlobalLoginDescription, false,
 				components.ButtonAction{ID: hitSettingsGlobalLogin, Label: messages.SettingsLocalStartupEdit, Variant: components.ButtonDefault})
 			page.editing("ssh_save_password_by_default")

@@ -273,6 +273,118 @@ func TestChangedSettingsMarkTheRowsThePagesGained(t *testing.T) {
 	})
 }
 
+// The rows main added alongside this branch mark the option each one edits, and
+// the editor row names the flag a confirmation records beside the editor picked.
+func TestChangedSettingsMarkTheRowsMainAdded(t *testing.T) {
+	cases := []struct {
+		name     string
+		category settingsCategory
+		tab      settingsTab
+		change   func(state *State)
+		want     func(state *State) []string
+		// inView says the row sits above the fold, where the stripe is drawn
+		// whole: the rows below it mark the same way, cut where they leave the
+		// page.
+		inView bool
+	}{
+		{
+			name:     "the terminal's kept margins",
+			category: settingsTerminal,
+			tab:      settingsTabTerminalDisplay,
+			change:   func(state *State) { state.terminalKeepMargins = true },
+			want:     func(state *State) []string { return []string{state.messages.Tools.TerminalKeepMargins} },
+		},
+		{
+			name:     "the tab's IP suffix",
+			category: settingsTerminal,
+			tab:      settingsTabTerminalBehavior,
+			change:   func(state *State) { state.tabIPSuffix = true },
+			want:     func(state *State) []string { return []string{state.messages.SettingsTabIPSuffix} },
+			inView:   true,
+		},
+		{
+			name:     "the global login command",
+			category: settingsConnection,
+			tab:      settingsTabNone,
+			change:   func(state *State) { state.globalLoginCommand = "cd /srv" },
+			want:     func(state *State) []string { return []string{state.messages.Tools.GlobalLoginCommand} },
+		},
+		{
+			name:     "the editor's file opening",
+			category: settingsFiles,
+			tab:      settingsTabNone,
+			change:   func(state *State) { state.defaultEditorOpensFiles = false },
+			want:     func(state *State) []string { return []string{state.messages.Tools.FilesEditor} },
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			view := settingsView(t, state, c.category, c.tab)
+			c.change(state)
+			state.save()
+			frame(t, view)
+			markedIs(t, state, c.want(state)...)
+			if rows := markedRowsOf(state); len(rows) != 1 {
+				t.Fatalf("changing %s marks %d rows, want 1", c.name, len(rows))
+			} else if c.inView && !stripe(t, view, rows[0]) {
+				t.Fatalf("changing %s painted no stripe on its row", c.name)
+			}
+			// Restoring the page puts the option back and takes the mark with it.
+			clickSnapshotHit(t, view, hitSettingsRestoreDefaults)
+			clickSnapshotHit(t, view, hitFormSubmit)
+			frame(t, view)
+			markedIs(t, state)
+		})
+	}
+}
+
+// The value a row shows as the default is not a change: the margin switch off,
+// no global command, the editor that opens files.
+func TestChangedSettingsReadTheRowsMainAddedDefaultsAsNoChange(t *testing.T) {
+	cases := []struct {
+		name     string
+		category settingsCategory
+		tab      settingsTab
+		write    func(state *State)
+	}{
+		{
+			name:     "the kept margins at the default",
+			category: settingsTerminal,
+			tab:      settingsTabTerminalDisplay,
+			write:    func(state *State) { state.terminalKeepMargins = false },
+		},
+		{
+			name:     "the IP suffix at the default",
+			category: settingsTerminal,
+			tab:      settingsTabTerminalBehavior,
+			write:    func(state *State) { state.tabIPSuffix = false },
+		},
+		{
+			name:     "no global login command",
+			category: settingsConnection,
+			tab:      settingsTabNone,
+			write:    func(state *State) { state.globalLoginCommand = "" },
+		},
+		{
+			name:     "the editor that opens files",
+			category: settingsFiles,
+			tab:      settingsTabNone,
+			write:    func(state *State) { state.defaultEditorOpensFiles = true },
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			view := settingsView(t, state, c.category, c.tab)
+			c.write(state)
+			state.save()
+			frame(t, view)
+			markedIs(t, state)
+		})
+	}
+}
+
 // A record whose part the page shows as another value is not a change: the auto
 // log keeps its output for the thirty days the row shows when the record leaves
 // the days at 0, and the find preferences show the colors they default to when
