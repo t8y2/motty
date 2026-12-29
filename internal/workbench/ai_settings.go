@@ -199,6 +199,19 @@ const (
 	aiFormFocusKey
 )
 
+// aiFormFocusHeaderNames and aiFormFocusHeaderValues give the header rows'
+// editors focus values of their own: values bound to one field must be
+// unique, and the rows count grows while the form is open. The named values
+// above stay below these, so error focusing (aiFormFocusHeader) still lands
+// on the rows' region; the exact row is not asked for.
+func aiFormFocusHeaderNames(i int) aiFormFocus {
+	return aiFormFocus(100 + 2*i)
+}
+
+func aiFormFocusHeaderValues(i int) aiFormFocus {
+	return aiFormFocus(101 + 2*i)
+}
+
 // dialog, the selected provider and the outcome of the last action. The saved
 // choices themselves are in aiState.settings.
 type aiSettingsUI struct {

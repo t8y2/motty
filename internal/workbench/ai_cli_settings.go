@@ -232,11 +232,14 @@ func (state *State) aiDeclareHeaderRows(row float32) {
 	state.aiFormTitle(m.FormHeader, aiFormHelp{hitAISetFormHeaderHelp, m.FormHeaderHelp})
 	for i := range cfg.headerName {
 		nameField, valueField := &cfg.formHeaderNames[i], &cfg.formHeaderValues[i]
+		// Every element bound to one field needs its own value, so each row's
+		// pair takes a value of its own above the named ones.
+		nameFocus, valueFocus := aiFormFocusHeaderNames(i), aiFormFocusHeaderValues(i)
 		ui.Row().FillWidth().Height(row).Gap(6).Items(ui.Center).Children(func() {
 			box := ui.TextField(nameField, m.FormHeader, m.FormHeaderPH, ui.WithID(hitAISetFormHeader.At(i))).Grow(2)
-			ui.FocusBind(box, &cfg.formFocus, aiFormFocusHeader)
+			ui.FocusBind(box, &cfg.formFocus, nameFocus)
 			valueBox := ui.TextField(valueField, m.FormHeaderValue, m.FormHeaderValuePH, ui.WithID(hitAISetFormHeaderValue.At(i))).Grow(3)
-			ui.FocusBind(valueBox, &cfg.formFocus, aiFormFocusHeaderValue)
+			ui.FocusBind(valueBox, &cfg.formFocus, valueFocus)
 			state.declareIconButton(hitAISetFormHeaderRemove.At(i), iconTrash, m.FormHeaderRemove, false, iconButtonQuiet).Size(26, 26).Shrink(0)
 		})
 	}
