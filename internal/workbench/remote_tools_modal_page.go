@@ -85,6 +85,7 @@ func (state *State) declareRemoteToolsModal() {
 	state.declareRemoteDiskUsageDialog()
 	state.declareRemoteComposeConfigDialog()
 	state.declareRemoteImageHistoryDialog()
+	state.declareImageTransferDialog()
 }
 
 // ensureRemoteToolsModalControls makes the controls' handlers once, not in each
@@ -424,6 +425,11 @@ func (state *State) declareRemoteToolActions(actions []components.ButtonAction) 
 	for _, action := range actions {
 		button := ui.Button(action.Label).MinWidth(remoteActionMinWidth).Shrink(0)
 		button = remoteToolsButton(button, action.Variant)
+		if action.ID == hitRemoteImageTransfer && action.Disabled {
+			if hint := state.imageTransferActionHint(); hint != "" {
+				button = button.Tooltip(hint)
+			}
+		}
 		if action.Disabled {
 			button = button.Disabled(true)
 		}

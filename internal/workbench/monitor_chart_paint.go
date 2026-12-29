@@ -199,6 +199,77 @@ func paintMonitorTrend(canvas *gfx.Canvas, bounds gfx.Rect, id gfx.ID, x []float
 	canvas.HitWithOptions(id, bounds, label, gfx.HitOptions{Role: gfx.RoleGroup, Cursor: gfx.PointerCursorCrosshair, Value: value})
 }
 
+// paintMonitorChartLegend draws a compact key right-aligned in band: one
+// colored dot and label per series. The band is the empty header room above a
+// chart, so the legend never covers the lines or the faded fill. It returns
+// the width it reserved (including a trailing margin), or zero when omitted.
+func paintMonitorChartLegend(canvas *gfx.Canvas, band gfx.Rect, series []monitorChartSeries, textColor, background gfx.Color) float32 {
+	const (
+		dot      = float32(6)
+		dotGap   = float32(3)
+		itemGap  = float32(10)
+		padX     = float32(6)
+		height   = float32(16)
+		fontSize = float32(10)
+		inset    = float32(4)
+	)
+	if band.Width < 40 || band.Height < height {
+		return 0
+	}
+	labels := make([]string, 0, len(series))
+	widths := make([]float32, 0, len(series))
+	total := padX * 2
+	for _, s := range series {
+		if s.label == "" {
+			continue
+		}
+		labelW := canvas.TextWidth(s.label, fontSize)
+		labels = append(labels, s.label)
+		widths = append(widths, labelW)
+		total += dot + dotGap + labelW
+		if len(labels) > 1 {
+			total += itemGap
+		}
+	}
+	if len(labels) == 0 {
+		return 0
+	}
+	// Too narrow for the words: keep the two lamp dots as the key instead of
+	// dropping the legend entirely.
+	showText := total <= band.Width-inset*2
+	width := total
+	if !showText {
+		width = padX*2 + dot*float32(len(labels)) + 4*float32(max(0, len(labels)-1))
+		if width > band.Width-inset*2 {
+			return 0
+		}
+	}
+	rect := gfx.Rect{X: band.X + band.Width - width - inset, Y: band.Y + (band.Height-height)/2, Width: width, Height: height}
+	if background.Alpha > 0 {
+		canvas.Rounded(rect, 4, withAlpha(background, .92))
+	}
+	x := rect.X + padX
+	dotY := rect.Y + (height-dot)/2
+	item := 0
+	for _, s := range series {
+		if s.label == "" {
+			continue
+		}
+		canvas.Rounded(gfx.Rect{X: x, Y: dotY, Width: dot, Height: dot}, dot/2, s.color)
+		x += dot + dotGap
+		if showText {
+			labelW := widths[item]
+			canvas.Label(s.label, gfx.Rect{X: x, Y: rect.Y, Width: labelW + 1, Height: height},
+				gfx.TextStyle{Size: fontSize, Color: textColor, Weight: gfx.WeightMedium})
+			x += labelW + itemGap
+		} else {
+			x += 4
+		}
+		item++
+	}
+	return width + inset
+}
+
 // chartAxisColor is the muted ink of the axis labels.
 func chartAxisColor(options monitorChartOptions, series []monitorChartSeries) gfx.Color {
 	if len(series) > 0 {

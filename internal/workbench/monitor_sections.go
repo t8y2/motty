@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 )
@@ -50,7 +51,12 @@ const monitorBottomPadding = float32(20)
 
 var monitorIntervals = [...]int{1, 2, 5, 10}
 
-type monitorColors struct{ background, surface, border, text, muted, track, cpu, memory, disk, network gfx.Color }
+type monitorColors struct {
+	background, surface, border, text, muted, track, cpu, memory, disk, network gfx.Color
+	// netRX and netTX are the network pair shared by the RX/TX chart, legend,
+	// rate text and activity lamps: green for receiving, amber for sending.
+	netRX, netTX gfx.Color
+}
 
 var (
 	monitorDarkColors = monitorColors{
@@ -64,6 +70,8 @@ var (
 		memory:     gfx.RGB(83, 187, 145),
 		disk:       gfx.RGB(237, 180, 72),
 		network:    gfx.RGB(170, 131, 247),
+		netRX:      dashboardGreen,
+		netTX:      dashboardAmber,
 	}
 	monitorLightColors = monitorColors{
 		background: gfx.RGB(237, 240, 245),
@@ -76,6 +84,8 @@ var (
 		memory:     gfx.RGB(27, 133, 94),
 		disk:       gfx.RGB(169, 107, 17),
 		network:    gfx.RGB(121, 85, 199),
+		netRX:      gfx.RGB(12, 122, 91),
+		netTX:      gfx.RGB(162, 108, 12),
 	}
 )
 
@@ -240,7 +250,7 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 	case 2:
 		h += monitorTileHeight + monitorGap + monitorDisksHeight(p)
 	case 3:
-		h += 142 + monitorGap + 32 + float32(max(1, len(p.networks)))*monitorNetworkRowHeight + 8
+		h += 142 + monitorGap + monitorNetworkCardHeight(p)
 		h += monitorGap + monitorListensHeight(p)
 	}
 	if p.page == 0 && !p.device {
@@ -348,7 +358,20 @@ func (s *State) monitorTile(c *gfx.Canvas, p *monitorView, b gfx.Rect, label, va
 	colors := s.monitorColors()
 	c.RoundedBorder(b, cornerPx(10), 1, colors.border, colors.surface)
 	c.DrawIcon(icon, gfx.Rect{X: b.X + 10, Y: b.Y + 12, Width: 14, Height: 14}, tint)
-	monitorLabel(c, label, gfx.Rect{X: b.X + 30, Y: b.Y + 9, Width: b.Width - 40, Height: 20}, 12, colors.muted, gfx.WeightMedium)
+	labelWidth := b.Width - 40
+	if metric == monitorDownload {
+		// The network key lives on the tile's title line, clear of the plot and
+		// the note, and the title makes room for it.
+		series := []monitorChartSeries{
+			{color: colors.netRX, label: s.messages.Monitor.Receive},
+			{color: colors.netTX, label: s.messages.Monitor.Send},
+		}
+		band := gfx.Rect{X: b.X + 30, Y: b.Y + 7, Width: b.Width - 40, Height: 20}
+		if used := paintMonitorChartLegend(c, band, series, colors.muted, gfx.Color{}); used > 0 {
+			labelWidth -= used + 8
+		}
+	}
+	monitorLabel(c, label, gfx.Rect{X: b.X + 30, Y: b.Y + 9, Width: max(0, labelWidth), Height: 20}, 12, colors.muted, gfx.WeightMedium)
 	monitorLabel(c, value, gfx.Rect{X: b.X + 10, Y: b.Y + 32, Width: b.Width - 20, Height: 27}, 22, tint, gfx.WeightSemibold)
 	monitorLabel(c, note, gfx.Rect{X: b.X + 10, Y: b.Y + 60, Width: b.Width - 20, Height: 17}, 10, colors.muted, gfx.WeightRegular)
 	s.paintMonitorTrend(c, p, gfx.Rect{X: b.X + 2, Y: b.Y + 80, Width: b.Width - 4, Height: b.Height - 84}, metric, label, tint)
@@ -571,6 +594,88 @@ func (s *State) paintMonitorMemory(c *gfx.Canvas, p *monitorView, b, viewport gf
 	}
 }
 
+// monitorNetworkRowsHeight is the room the interface rows take, including the
+// one line the card shows when there is nothing to list, and its bottom padding.
+func monitorNetworkRowsHeight(p *monitorView) float32 {
+	return float32(max(1, len(p.networkShown)))*monitorNetworkRowHeight + 8
+}
+
+// monitorNetworkCardHeight is the interfaces card: its header, search box and
+// rows.
+func monitorNetworkCardHeight(p *monitorView) float32 {
+	return 32 + monitorProcessSearchRow + monitorNetworkRowsHeight(p)
+}
+
+func monitorNetworkSortLabel(m i18n.MonitorMessages, key int) string {
+	switch key {
+	case networkSortActivity:
+		return m.NetworkSortActivity
+	case networkSortName:
+		return m.NetworkSortName
+	case networkSortAddress:
+		return m.NetworkSortAddress
+	case networkSortReceive:
+		return m.NetworkSortReceive
+	case networkSortSend:
+		return m.NetworkSortSend
+	case networkSortReceivedTotal:
+		return m.NetworkSortReceivedTotal
+	case networkSortSentTotal:
+		return m.NetworkSortSentTotal
+	}
+	return m.NetworkSortDefault
+}
+
+// paintMonitorNetworkHeader paints the interfaces card's top row: the list's
+// name and count, and the sort control whose menu hangs off the rectangle this
+// painter last left.
+func (s *State) paintMonitorNetworkHeader(c *gfx.Canvas, p *monitorView, b gfx.Rect) {
+	colors, m := s.monitorColors(), s.messages.Monitor
+	p.networkSortAnchor = gfx.Rect{}
+	header := gfx.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: 32}
+	c.DrawIcon(icons.Wifi, gfx.Rect{X: header.X + 10, Y: header.Y + (header.Height-14)/2, Width: 14, Height: 14}, colors.network)
+	monitorLabel(c, fmt.Sprintf("%s · %d", m.NetworkSection, len(p.networks)), gfx.Rect{X: header.X + 31, Y: header.Y, Width: header.Width - 74, Height: header.Height}, 12, colors.text, gfx.WeightSemibold)
+	sortButton := gfx.Rect{X: header.X + header.Width - 34, Y: header.Y + 4, Width: 24, Height: 24}
+	s.paintIconButtonWithOptions(c, hitMonitorNetSort, iconArrowUpDown, sortButton, m.SortBy, false, iconButtonQuiet,
+		colors.surface, 0, gfx.HitOptions{Expandable: true, Expanded: p.networkSortMenu, Value: monitorNetworkSortLabel(m, p.networkSort)})
+	p.networkSortAnchor = sortButton
+	c.Fill(gfx.Rect{X: b.X, Y: b.Y + 31, Width: b.Width, Height: 1}, colors.border)
+}
+
+// paintMonitorNetworkRows draws the interface rows: the RX/TX lamps and name
+// over the interface's addresses on the left, its receive and send rates in
+// the network pair's colors on the right.
+func (s *State) paintMonitorNetworkRows(c *gfx.Canvas, p *monitorView, b, viewport gfx.Rect) {
+	colors, m := s.monitorColors(), s.messages.Monitor
+	x, y, w := b.X+10, b.Y, b.Width-20
+	if len(p.networkShown) == 0 {
+		text := p.networkText
+		if len(p.networks) > 0 && strings.TrimSpace(p.networkQuery) != "" {
+			text = m.NetworkNoMatch
+		}
+		if monitorRowVisible(viewport, y, monitorNetworkRowHeight) {
+			monitorLabel(c, text, gfx.Rect{X: x, Y: y, Width: w, Height: monitorNetworkRowHeight}, 11, colors.muted, gfx.WeightRegular)
+		}
+		return
+	}
+	nameWidth := w*.45 - 28
+	for index, n := range p.networkShown {
+		if monitorRowVisible(viewport, y, monitorNetworkRowHeight) {
+			paintNetworkLEDs(c, x, y+8, n, colors.netRX, colors.netTX)
+			monitorLabel(c, n.Name, gfx.Rect{X: x + 18, Y: y + 3, Width: nameWidth, Height: 18}, 10, colors.text, gfx.WeightRegular)
+			if addr := networkAddressLine(n.Addresses); addr != "" {
+				monitorLabel(c, addr, gfx.Rect{X: x + 18, Y: y + 20, Width: nameWidth, Height: 14}, 9, colors.muted, gfx.WeightRegular)
+			}
+			down, up := networkRateText(n)
+			monitorRight(c, "↓ "+down, gfx.Rect{X: x + w*.45, Y: y + 2, Width: w*.55 - 10, Height: 18}, 10, colors.netRX, gfx.WeightMedium)
+			monitorRight(c, "↑ "+up, gfx.Rect{X: x + w*.45, Y: y + 20, Width: w*.55 - 10, Height: 16}, 9, colors.netTX, gfx.WeightRegular)
+			c.HitWithOptions(hitMonitorNetRow.At(index), gfx.Rect{X: b.X, Y: y, Width: b.Width, Height: monitorNetworkRowHeight}, n.Name,
+				gfx.HitOptions{Hint: s.networkRowHint(n), SkipFocus: true})
+		}
+		y += monitorNetworkRowHeight
+	}
+}
+
 // paintMonitorProcessHeader paints the process card's top row: what the list is,
 // how many rows it reported, whether it is open, and the sort control, whose
 // menu hangs off the rectangle this painter last left.
@@ -756,12 +861,12 @@ func (s *State) paintMonitorNetworkTile(c *gfx.Canvas, p *monitorView, b gfx.Rec
 	if large {
 		size = 18
 	}
-	c.DrawIcon(lucideIcons[iconDownload], gfx.Rect{X: b.X + 10, Y: b.Y + 37, Width: 11, Height: 11}, colors.network)
-	monitorLabel(c, p.downText, gfx.Rect{X: b.X + 26, Y: b.Y + 31, Width: b.Width - 32, Height: 23}, size, colors.network, gfx.WeightSemibold)
-	c.DrawIcon(lucideIcons[iconUpload], gfx.Rect{X: b.X + 10, Y: b.Y + 59, Width: 11, Height: 11}, colors.cpu)
-	monitorLabel(c, p.upText, gfx.Rect{X: b.X + 26, Y: b.Y + 53, Width: b.Width - 32, Height: 20}, 10, colors.cpu, gfx.WeightRegular)
+	c.DrawIcon(lucideIcons[iconDownload], gfx.Rect{X: b.X + 10, Y: b.Y + 37, Width: 11, Height: 11}, colors.netRX)
+	monitorLabel(c, p.downText, gfx.Rect{X: b.X + 26, Y: b.Y + 31, Width: b.Width - 32, Height: 23}, size, colors.netRX, gfx.WeightSemibold)
+	c.DrawIcon(lucideIcons[iconUpload], gfx.Rect{X: b.X + 10, Y: b.Y + 59, Width: 11, Height: 11}, colors.netTX)
+	monitorLabel(c, p.upText, gfx.Rect{X: b.X + 26, Y: b.Y + 53, Width: b.Width - 32, Height: 20}, 10, colors.netTX, gfx.WeightRegular)
 	plot := gfx.Rect{X: b.X + 5, Y: b.Y + 75, Width: b.Width - 10, Height: max(12, b.Height-80)}
-	s.paintMonitorTrend(c, p, plot, monitorDownload, p.networkText, colors.network)
+	s.paintMonitorTrend(c, p, plot, monitorDownload, p.networkText, colors.netRX)
 }
 
 // paintMonitorSections paints the stat sections in b, the scrolled content. Rows entirely outside
@@ -812,65 +917,58 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 		y += monitorTileHeight + monitorGap
 		s.paintMonitorDisks(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: monitorDisksHeight(p)}, viewport)
 	case 3:
+		// The declared network page paints the tile, interfaces card and listens
+		// card as its own slots (the search box needs a declared control); this
+		// branch keeps direct painting of the same page in one pass.
 		s.paintMonitorNetworkTile(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: 142}, true)
 		y += 142 + monitorGap
-		h := 32 + float32(max(1, len(p.networks)))*monitorNetworkRowHeight + 8
-		c.RoundedBorder(gfx.Rect{X: x, Y: y, Width: w, Height: h}, cornerPx(10), 1, colors.border, colors.surface)
-		monitorLabel(c, m.NetworkSection, gfx.Rect{X: x + 10, Y: y, Width: w - 20, Height: 32}, 12, colors.text, gfx.WeightSemibold)
-		y += 32
-		if len(p.networks) == 0 {
-			if monitorRowVisible(viewport, y, monitorNetworkRowHeight) {
-				monitorLabel(c, p.networkText, gfx.Rect{X: x + 10, Y: y, Width: w - 20, Height: monitorNetworkRowHeight}, 11, colors.muted, gfx.WeightRegular)
-			}
+		card := gfx.Rect{X: x, Y: y, Width: w, Height: monitorNetworkCardHeight(p)}
+		c.RoundedBorder(card, cornerPx(10), 1, colors.border, colors.surface)
+		s.paintMonitorNetworkHeader(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: 32})
+		s.paintMonitorNetworkRows(c, p, gfx.Rect{X: x, Y: y + 32 + monitorProcessSearchRow, Width: w, Height: monitorNetworkRowsHeight(p)}, viewport)
+		y += card.Height + monitorGap
+		s.paintMonitorListensCard(c, p, session, gfx.Rect{X: x, Y: y, Width: w, Height: monitorListensHeight(p)}, viewport)
+	}
+}
+
+// paintMonitorListensCard paints the listening-ports card, its header and its
+// rows when open.
+func (s *State) paintMonitorListensCard(c *gfx.Canvas, p *monitorView, session *Session, b, viewport gfx.Rect) {
+	colors, m := s.monitorColors(), s.messages.Monitor
+	x, y, w := b.X, b.Y, b.Width
+	c.RoundedBorder(gfx.Rect{X: x, Y: y, Width: w, Height: b.Height}, cornerPx(10), 1, colors.border, colors.surface)
+	listensTitle := fmt.Sprintf("%s · %d", m.ListenSection, len(p.listens))
+	if session != nil && commandSystem(session) == sshconn.SystemWindows {
+		listensTitle = m.ListenSection
+	}
+	s.monitorSection(c, hitMonitorListens, gfx.Rect{X: x, Y: y, Width: w, Height: 32},
+		listensTitle, icons.Server, colors.network, p.listensOpen)
+	if !p.listensOpen {
+		return
+	}
+	c.Fill(gfx.Rect{X: x, Y: y + 32, Width: w, Height: 1}, colors.border)
+	rowY := y + 40
+	if len(p.listens) == 0 {
+		empty := m.NoListens
+		if session != nil && commandSystem(session) == sshconn.SystemWindows {
+			empty = m.Unavailable
 		}
-		for _, n := range p.networks {
-			if monitorRowVisible(viewport, y, monitorNetworkRowHeight) {
-				nameWidth := w*.45 - 10
-				monitorLabel(c, n.name, gfx.Rect{X: x + 10, Y: y + 3, Width: nameWidth, Height: 18}, 10, colors.text, gfx.WeightRegular)
-				if n.addr != "" {
-					monitorLabel(c, n.addr, gfx.Rect{X: x + 10, Y: y + 20, Width: nameWidth, Height: 14}, 9, colors.muted, gfx.WeightRegular)
-				}
-				monitorRight(c, n.rates, gfx.Rect{X: x + w*.45, Y: y, Width: w*.55 - 10, Height: monitorNetworkRowHeight}, 10, colors.text, gfx.WeightRegular)
-			}
-			y += monitorNetworkRowHeight
-		}
-		// The interfaces box is h tall and the rows only walked its header and
-		// rows: step over its bottom padding before the gap, or the next card
-		// sits against it.
-		y += 8 + monitorGap
-		h = monitorListensHeight(p)
-		c.RoundedBorder(gfx.Rect{X: x, Y: y, Width: w, Height: h}, cornerPx(10), 1, colors.border, colors.surface)
-		listensTitle := fmt.Sprintf("%s · %d", m.ListenSection, len(p.listens))
-		if session := s.contextSession(); session != nil && commandSystem(session) == sshconn.SystemWindows {
-			listensTitle = m.ListenSection
-		}
-		s.monitorSection(c, hitMonitorListens, gfx.Rect{X: x, Y: y, Width: w, Height: 32},
-			listensTitle, icons.Server, colors.network, p.listensOpen)
-		if !p.listensOpen {
-			break
-		}
-		c.Fill(gfx.Rect{X: x, Y: y + 32, Width: w, Height: 1}, colors.border)
-		rowY := y + 40
-		if len(p.listens) == 0 {
-			empty := m.NoListens
-			if session := s.contextSession(); session != nil && commandSystem(session) == sshconn.SystemWindows {
-				empty = m.Unavailable
-			}
+		if monitorRowVisible(viewport, rowY, monitorListenRowHeight) {
 			monitorLabel(c, empty, gfx.Rect{X: x + 10, Y: rowY, Width: w - 20, Height: monitorListenRowHeight}, 11, colors.muted, gfx.WeightRegular)
-			break
 		}
-		for _, l := range p.listens {
-			if monitorRowVisible(viewport, rowY, monitorListenRowHeight) {
-				tint := colors.network
-				if strings.HasPrefix(l.proto, "udp") {
-					tint = colors.cpu
-				}
-				monitorLabel(c, l.proto, gfx.Rect{X: x + 10, Y: rowY, Width: 34, Height: monitorListenRowHeight}, 9, tint, gfx.WeightMedium)
-				monitorLabel(c, fmt.Sprintf("%s:%d", l.address, l.port), gfx.Rect{X: x + 44, Y: rowY, Width: w*.50 - 44, Height: monitorListenRowHeight}, 10, colors.text, gfx.WeightRegular)
-				monitorRight(c, monitorListenOwner(l), gfx.Rect{X: x + w*.52, Y: rowY, Width: w*.48 - 10, Height: monitorListenRowHeight}, 10, colors.muted, gfx.WeightRegular)
+		return
+	}
+	for _, l := range p.listens {
+		if monitorRowVisible(viewport, rowY, monitorListenRowHeight) {
+			tint := colors.network
+			if strings.HasPrefix(l.proto, "udp") {
+				tint = colors.cpu
 			}
-			rowY += monitorListenRowHeight
+			monitorLabel(c, l.proto, gfx.Rect{X: x + 10, Y: rowY, Width: 34, Height: monitorListenRowHeight}, 9, tint, gfx.WeightMedium)
+			monitorLabel(c, fmt.Sprintf("%s:%d", l.address, l.port), gfx.Rect{X: x + 44, Y: rowY, Width: w*.50 - 44, Height: monitorListenRowHeight}, 10, colors.text, gfx.WeightRegular)
+			monitorRight(c, monitorListenOwner(l), gfx.Rect{X: x + w*.52, Y: rowY, Width: w*.48 - 10, Height: monitorListenRowHeight}, 10, colors.muted, gfx.WeightRegular)
 		}
+		rowY += monitorListenRowHeight
 	}
 }
 

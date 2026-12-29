@@ -302,16 +302,26 @@ now=$(date +%s)
 printf 'info\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load" "$((now - boot))" "$(uname -r 2>/dev/null)" "${physical:-0}"
 { mount 2>/dev/null; printf '__MOTTY_DF__\n'; df -Pk -l 2>/dev/null; } | awk '` + darwinDiskAwk + `'
 netstat -ibn 2>/dev/null | awk '` + darwinInterfaceAwk + `'
-# The addresses of those interfaces: ifconfig prints one block per interface,
-# the name at the start of the unindented line that opens it.
+# The addresses, link addresses and default routes of those interfaces: ifconfig
+# prints one block per interface, the name at the start of the unindented line
+# that opens it; its netmask is hex for IPv4 and prefixlen for IPv6.
 ifconfig -a 2>/dev/null | awk '
     /^[^ \t]/ { name = $1; sub(/:$/, "", name) }
     name ~ /^lo/ { next }
+    $1 == "ether" { printf "netlink\t%s\t%s\n", name, $2 }
     $1 == "inet" || $1 == "inet6" {
-        address = $2; sub(/^addr:/, "", address); sub(/\/.*/, "", address); sub(/%.*/, "", address)
-        printf "netaddr\t%s\t%s\n", name, address
+        address = $2; sub(/^addr:/, "", address)
+        mask = ""
+        for (i = 3; i < NF; i++) {
+            if ($i == "netmask") mask = $(i + 1)
+            else if ($i == "prefixlen") mask = $(i + 1)
+        }
+        sub(/%.*/, "", address)
+        if (address != "") printf "netaddr\t%s\t%s\t%s\n", name, address, mask
     }
 '
+netstat -rn -f inet 2>/dev/null | awk '$1 == "default" && NF >= 4 { printf "netroute\t%s\t%s\n", $4, $2 }'
+netstat -rn -f inet6 2>/dev/null | awk '$1 == "default" && NF >= 4 { printf "netroute\t%s\t%s\n", $4, $2 }'
 # The sockets macOS is listening on: netstat's LISTEN rows, whose local address
 # ends in .port. Ownership needs lsof, which an unprivileged reader cannot use
 # for another user's socket, so the process is left to the row.

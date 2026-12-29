@@ -606,7 +606,7 @@ func (state *State) remoteToolPanelOwns(w *remoteToolsWindow, id gfx.ID) bool {
 			id == hitRemoteStart || id == hitRemoteStop || id == hitRemoteRestart ||
 			id == hitRemotePause || id == hitRemoteUnpause || id == hitRemoteRename ||
 			id == hitRemoteLogs || id == hitRemoteShell || id == hitRemoteRemove ||
-			id == hitRemoteExport || id == hitRemoteImageTag || id == hitRemoteImageHistory ||
+			id == hitRemoteExport || id == hitRemoteImageTransfer || id == hitRemoteImageTag || id == hitRemoteImageHistory ||
 			id == hitRemotePruneDangling || id == hitRemoteComposeViewConfig ||
 			id == hitRemoteClearSelection ||
 			id == hitRemoteDown || id.Scope() == hitRemoteRowExpand || id.Scope() == hitRemoteTabChoice {

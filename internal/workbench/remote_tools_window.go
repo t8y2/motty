@@ -388,6 +388,7 @@ func (w *remoteToolsWindow) dispose() {
 	w.ui.closeRemoteDiskUsage()
 	w.ui.closeRemoteComposeConfig()
 	w.ui.closeRemoteImageHistory()
+	w.ui.shutdownImageTransfer()
 	w.cancel()
 	w.session.sudoCommands, w.session.sudoPassword = false, ""
 	if w.owner != nil {

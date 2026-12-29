@@ -1,36 +1,40 @@
 package i18n
 
 type MonitorMessages struct {
-	DeviceConsole, DevicePrompt, DevicePaging                                         string
-	DeviceOpenFailed, DeviceRefused, DeviceTimeout, DeviceEnded                       string
-	DeviceOutputLimit, DeviceEmpty, DeviceUnrecognized                                string
-	AvailableMemory, LoadAverages, Uptime                                             string
-	UnsupportedPlatform                                                               string
-	PrimaryDisk                                                                       string
-	PartialCoresFmt                                                                   string
-	Overview, CoresTitleFmt, CoresMoreFmt, DiskSection, NetworkSection                string
-	NoCores, Unavailable, LoadUnavailable, LoadShortFmt                               string
-	IntervalLabels                                                                    [4]string
-	Title                                                                             string
-	CPU, Memory, Disks, Network                                                       string
-	LoadFmt, UptimeFmt, CPUCountFmt, CPUPhysicalCountFmt                              string
-	MoreDisksFmt, AllNetworks, Hardware                                               string
-	HardwareSystem, HardwareSystemVersion, HardwareKernelVersion                      string
-	HardwareLogicalProcessors, HardwarePhysicalMemory                                 string
-	GPUMemory, Utilization, Power, Temperature, Processes, NoProcesses                string
-	NoDisks, WaitingDetails, DetailsUnavailable                                       string
-	Pause, Resume, Paused, Updated, Interval, IntervalFmt, Retry, NotConnected        string
-	GPU, GPUMetricsUnavailable                                                        string
-	Collapse                                                                          string
-	Logins, LoginsHint, NoLogins, LoginsUnavailable, LoginsTruncated, CurrentSSHLogin string
-	AddressCopied, AddressCopyFailed, AddressCopy                                     string
-	ListenSection, NoListens                                                          string
-	MemorySwap, ProcessEmpty, ProcessNoMatch                                          string
-	ProcessSection, SortBy, SortCPU, SortMemory, SortPID, SortName                    string
-	ProcessSearch, ProcessSearchPlaceholder, ProcessFullListHint                      string
-	MemoryInfoSection                                                                 string
-	MemoryTotal, MemoryFree, MemoryBuffers, MemoryCached, MemoryAvailable             string
-	Read, Write                                                                       string
+	DeviceConsole, DevicePrompt, DevicePaging                                           string
+	DeviceOpenFailed, DeviceRefused, DeviceTimeout, DeviceEnded                         string
+	DeviceOutputLimit, DeviceEmpty, DeviceUnrecognized                                  string
+	AvailableMemory, LoadAverages, Uptime                                               string
+	UnsupportedPlatform                                                                 string
+	PrimaryDisk                                                                         string
+	PartialCoresFmt                                                                     string
+	Overview, CoresTitleFmt, CoresMoreFmt, DiskSection, NetworkSection                  string
+	NoCores, Unavailable, LoadUnavailable, LoadShortFmt                                 string
+	IntervalLabels                                                                      [4]string
+	Title                                                                               string
+	CPU, Memory, Disks, Network                                                         string
+	LoadFmt, UptimeFmt, CPUCountFmt, CPUPhysicalCountFmt                                string
+	MoreDisksFmt, AllNetworks, Hardware                                                 string
+	HardwareSystem, HardwareSystemVersion, HardwareKernelVersion                        string
+	HardwareLogicalProcessors, HardwarePhysicalMemory                                   string
+	GPUMemory, Utilization, Power, Temperature, Processes, NoProcesses                  string
+	NoDisks, WaitingDetails, DetailsUnavailable                                         string
+	Pause, Resume, Paused, Updated, Interval, IntervalFmt, Retry, NotConnected          string
+	GPU, GPUMetricsUnavailable                                                          string
+	Collapse                                                                            string
+	Logins, LoginsHint, NoLogins, LoginsUnavailable, LoginsTruncated, CurrentSSHLogin   string
+	AddressCopied, AddressCopyFailed, AddressCopy                                       string
+	ListenSection, NoListens                                                            string
+	MemorySwap, ProcessEmpty, ProcessNoMatch                                            string
+	ProcessSection, SortBy, SortCPU, SortMemory, SortPID, SortName                      string
+	ProcessSearch, ProcessSearchPlaceholder, ProcessFullListHint                        string
+	Receive, Send                                                                       string
+	NetworkSearch, NetworkSearchPlaceholder, NetworkNoMatch                             string
+	NetworkSortDefault, NetworkSortActivity, NetworkSortName, NetworkSortAddress        string
+	NetworkSortReceive, NetworkSortSend, NetworkSortReceivedTotal, NetworkSortSentTotal string
+	MemoryInfoSection                                                                   string
+	MemoryTotal, MemoryFree, MemoryBuffers, MemoryCached, MemoryAvailable               string
+	Read, Write                                                                         string
 }
 
 var chineseMonitor = MonitorMessages{
@@ -60,8 +64,12 @@ var chineseMonitor = MonitorMessages{
 	ProcessSection: "进程", SortBy: "排序方式", SortCPU: "CPU", SortMemory: "内存", SortPID: "PID", SortName: "名称",
 	ProcessSearch: "搜索进程", ProcessSearchPlaceholder: "按名称或 PID 搜索", ProcessNoMatch: "没有匹配的进程",
 	ProcessFullListHint: "完整进程请打开「容器和进程」查看",
-	MemoryInfoSection:   "内存信息",
-	MemoryTotal:         "总内存", MemoryFree: "空闲", MemoryBuffers: "缓冲区", MemoryCached: "页面缓存", MemoryAvailable: "可用",
+	Receive:             "接收", Send: "发送",
+	NetworkSearch: "搜索网络接口", NetworkSearchPlaceholder: "按接口名或 IP 搜索", NetworkNoMatch: "没有匹配的网络接口",
+	NetworkSortDefault: "默认顺序", NetworkSortActivity: "按活动排序", NetworkSortName: "接口名", NetworkSortAddress: "IP 地址",
+	NetworkSortReceive: "接收速率", NetworkSortSend: "发送速率", NetworkSortReceivedTotal: "累计接收", NetworkSortSentTotal: "累计发送",
+	MemoryInfoSection: "内存信息",
+	MemoryTotal:       "总内存", MemoryFree: "空闲", MemoryBuffers: "缓冲区", MemoryCached: "页面缓存", MemoryAvailable: "可用",
 	Read: "读取", Write: "写入",
 }
 
@@ -92,7 +100,11 @@ var englishMonitor = MonitorMessages{
 	ProcessSection: "Processes", SortBy: "Sort by", SortCPU: "CPU", SortMemory: "Memory", SortPID: "PID", SortName: "Name",
 	ProcessSearch: "Search processes", ProcessSearchPlaceholder: "Search by name or PID", ProcessNoMatch: "No processes match",
 	ProcessFullListHint: "Open Containers & processes for the full list",
-	MemoryInfoSection:   "Memory",
-	MemoryTotal:         "Total", MemoryFree: "Free", MemoryBuffers: "Buffers", MemoryCached: "Cached", MemoryAvailable: "Available",
+	Receive:             "Receive", Send: "Send",
+	NetworkSearch: "Search network interfaces", NetworkSearchPlaceholder: "Search by interface or IP", NetworkNoMatch: "No interfaces match",
+	NetworkSortDefault: "Default order", NetworkSortActivity: "Sort by activity", NetworkSortName: "Interface", NetworkSortAddress: "IP address",
+	NetworkSortReceive: "Receive rate", NetworkSortSend: "Send rate", NetworkSortReceivedTotal: "Total received", NetworkSortSentTotal: "Total sent",
+	MemoryInfoSection: "Memory",
+	MemoryTotal:       "Total", MemoryFree: "Free", MemoryBuffers: "Buffers", MemoryCached: "Cached", MemoryAvailable: "Available",
 	Read: "Read", Write: "Write",
 }

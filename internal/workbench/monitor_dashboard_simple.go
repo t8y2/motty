@@ -44,7 +44,7 @@ func (s *State) paintDashboardSimpleRow(c *gfx.Canvas, p *monitoring.Panel, h Ho
 	if r.simplePage == 0 {
 		s.paintDashboardSimpleMetrics(c, r, metrics)
 	} else {
-		s.paintDashboardSimpleDeviceMetrics(c, r, metrics)
+		s.paintDashboardSimpleDeviceMetrics(c, h, r, metrics)
 	}
 	c.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 1, Width: b.Width, Height: 1}, s.pal.line)
 }
@@ -107,7 +107,7 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 		monitorLabel(c, labels[metric], gfx.Rect{X: x, Y: b.Y + 8, Width: width - 12, Height: 18}, 12, pal.muted, gfx.WeightMedium)
 		if metric == 2 {
 			monitorLabel(c, "↓ "+r.down, gfx.Rect{X: x, Y: b.Y + 31, Width: width - 8, Height: 24}, 12, green, gfx.WeightMedium)
-			monitorLabel(c, "↑ "+r.up, gfx.Rect{X: x, Y: b.Y + 60, Width: width - 8, Height: 24}, 12, blue, gfx.WeightMedium)
+			monitorLabel(c, "↑ "+r.up, gfx.Rect{X: x, Y: b.Y + 60, Width: width - 8, Height: 24}, 12, amber, gfx.WeightMedium)
 		} else {
 			mountLabel := ""
 			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
@@ -136,7 +136,7 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 	}
 }
 
-func (s *State) paintDashboardSimpleDeviceMetrics(c *gfx.Canvas, r *dashboardRow, b gfx.Rect) {
+func (s *State) paintDashboardSimpleDeviceMetrics(c *gfx.Canvas, h Host, r *dashboardRow, b gfx.Rect) {
 	if r.simplePage == 3 {
 		s.paintDashboardGPUSimple(c, r, b)
 		return
@@ -146,38 +146,78 @@ func (s *State) paintDashboardSimpleDeviceMetrics(c *gfx.Canvas, r *dashboardRow
 		monitorLabel(c, s.messages.Monitor.DetailsUnavailable, gfx.Rect{X: b.X, Y: b.Y + 22, Width: b.Width, Height: 45}, 12, pal.warning, gfx.WeightRegular)
 		return
 	}
-	labels := []string{m.Mount, m.Usage, m.Used, m.Total, m.Available}
 	if r.simplePage == 2 {
-		labels = []string{m.Interface, m.Receive, m.Send, m.ReceivedTotal, m.SentTotal}
+		s.paintDashboardSimpleNetworkTable(c, h, r, b)
+		return
 	}
+	labels := []string{m.Mount, m.Usage, m.Used, m.Total, m.Available}
 	widths := [6]float32{0, .24, .43, .62, .81, 1}
 	for i, label := range labels {
 		monitorLabel(c, label, gfx.Rect{X: b.X + b.Width*widths[i], Y: b.Y + 8, Width: b.Width*(widths[i+1]-widths[i]) - 10, Height: 18}, 11, pal.muted, gfx.WeightMedium)
 	}
-	n := len(r.disks)
-	if r.simplePage == 2 {
-		n = len(r.snapshot.Details.Networks)
-	}
-	for row := 0; row < n; row++ {
-		var cells [5]string
-		if r.simplePage == 1 {
-			disk := r.disks[row]
-			cells = [5]string{disk.Path, fmt.Sprintf("%.0f%%", disk.Percent), monitorBytes(disk.Used), monitorBytes(disk.Total), monitorBytes(disk.Available)}
-		} else {
-			network := r.snapshot.Details.Networks[row]
-			down, up := "—", "—"
-			if network.HasRate {
-				down = dashboardRate(network.ReceivePerSecond)
-				up = dashboardRate(network.SendPerSecond)
-			}
-			rx, tx := dashboardNetworkTotals(network)
-			cells = [5]string{network.Name, down, up, rx, tx}
-		}
+	for row, disk := range r.disks {
+		cells := [5]string{disk.Path, fmt.Sprintf("%.0f%%", disk.Percent), monitorBytes(disk.Used), monitorBytes(disk.Total), monitorBytes(disk.Available)}
 		for i, value := range cells {
 			monitorLabel(c, value, gfx.Rect{X: b.X + b.Width*widths[i], Y: b.Y + 30 + float32(row)*30, Width: b.Width*(widths[i+1]-widths[i]) - 10, Height: 26}, 12, pal.text, gfx.WeightRegular)
 		}
 	}
-	if n == 0 {
+	if len(r.disks) == 0 {
+		label := "—"
+		if r.snapshot.Status >= monitoring.Failed {
+			label = s.dashboardStatus(r.snapshot.Status, true, r.snapshot.HasSample)
+		}
+		monitorLabel(c, label, gfx.Rect{X: b.X, Y: b.Y + 31, Width: b.Width, Height: 32}, 12, pal.muted, gfx.WeightRegular)
+	}
+}
+
+// paintDashboardSimpleNetworkTable draws the simple view's network page: the
+// same chosen columns, lamps and hints as the detailed table, without a search
+// box (the simple view shares the chosen sort and columns but keeps the host's
+// whole list).
+func (s *State) paintDashboardSimpleNetworkTable(c *gfx.Canvas, h Host, r *dashboardRow, b gfx.Rect) {
+	m, pal := s.messages.Dashboard, s.pal
+	rxColor, _, txColor := s.dashboardColors()
+	columns := networkVisibleColumns(s.dashboard.networkColumns)
+	rects := networkColumnRects(b.X, b.Width, columns, 0, 10)
+	for i, column := range columns {
+		cell := gfx.Rect{X: rects[i].X, Y: b.Y + 8, Width: rects[i].Width, Height: 18}
+		text := networkColumnLabel(m, column.id) + networkSortIndicator(column.sortKey, r.networkSort, r.networkSortDir)
+		if column.numeric {
+			monitorRight(c, text, cell, 11, pal.muted, gfx.WeightMedium)
+		} else {
+			monitorLabel(c, text, cell, 11, pal.muted, gfx.WeightMedium)
+		}
+		c.HitWithOptions(hitDashboardNetworkSort.At(int(h.ID)*16+column.id), cell, text, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	}
+	rows := r.dashboardNetworkRows("")
+	for row, n := range rows {
+		y := b.Y + 30 + float32(row)*30
+		for i, column := range columns {
+			cell := gfx.Rect{X: rects[i].X, Y: y, Width: rects[i].Width, Height: 26}
+			if column.id == networkColInterface {
+				paintNetworkLEDs(c, cell.X+2, y+10, n, rxColor, txColor)
+				monitorLabel(c, n.Name, gfx.Rect{X: cell.X + 18, Y: y, Width: max(0, cell.Width-18), Height: 26}, 12, pal.text, gfx.WeightRegular)
+				continue
+			}
+			value, missing := networkCellText(n, column.id)
+			color := pal.text
+			if column.id == networkColReceive {
+				color = rxColor
+			} else if column.id == networkColSend {
+				color = txColor
+			} else if missing {
+				color = pal.muted
+			}
+			if column.numeric {
+				monitorRight(c, value, cell, 12, color, gfx.WeightRegular)
+			} else {
+				monitorLabel(c, value, cell, 12, color, gfx.WeightRegular)
+			}
+		}
+		c.HitWithOptions(hitDashboardNetworkCell.At(int(h.ID)*64+row), gfx.Rect{X: b.X, Y: y, Width: b.Width, Height: 26}, n.Name,
+			gfx.HitOptions{Hint: s.networkRowHint(n), SkipFocus: true})
+	}
+	if len(rows) == 0 {
 		label := "—"
 		if r.snapshot.Status >= monitoring.Failed {
 			label = s.dashboardStatus(r.snapshot.Status, true, r.snapshot.HasSample)

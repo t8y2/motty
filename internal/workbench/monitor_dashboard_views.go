@@ -8,7 +8,6 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/monitoring"
-	"motty/internal/remotestats"
 	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 )
@@ -205,9 +204,7 @@ func dashboardVisibleMetrics(r *dashboardRow) int {
 	}
 	return count
 }
-func dashboardDeviceColumns(x, w float32) [7]float32 {
-	return [7]float32{x + 8, x + w*.26, x + w*.45, x + w*.59, x + w*.73, x + w*.86, x + w - 8}
-}
+
 func (s *State) paintDashboardProblem(c *gfx.Canvas, p *monitoring.Panel, h Host, r *dashboardRow, b gfx.Rect) {
 	if r.snapshot.Status >= monitoring.Failed || s.dashboard.running[p.ID] && r.snapshot.Status != monitoring.Live {
 		s.paintDashboardState(c, p, h, r, b)
@@ -258,26 +255,61 @@ func (s *State) paintDashboardDeviceView(c *gfx.Canvas, p *monitoring.Panel, h H
 			y += 38
 		}
 	} else {
-		x := dashboardDeviceColumns(b.X, b.Width)
-		labels := []string{m.Interface, m.Receive, m.Send, m.ReceivedTotal, m.SentTotal}
-		for i, label := range labels {
-			monitorLabel(c, label, gfx.Rect{X: x[i], Y: y, Width: x[i+1] - x[i] - 8, Height: 28}, 12, pal.muted, gfx.WeightMedium)
+		rxColor, _, txColor := s.dashboardColors()
+		// The search row sits between the chart and the table; its declared text
+		// field covers the left side and its declared button the activity toggle
+		// on the right.
+		y += dashboardNetworkSearchRow
+		columns := networkVisibleColumns(s.dashboard.networkColumns)
+		rects := networkColumnRects(b.X, b.Width, columns, 8, 8)
+		for i, column := range columns {
+			cell := gfx.Rect{X: rects[i].X, Y: y, Width: rects[i].Width, Height: 28}
+			text := networkColumnLabel(m, column.id) + networkSortIndicator(column.sortKey, r.networkSort, r.networkSortDir)
+			if column.numeric {
+				monitorRight(c, text, cell, 12, pal.muted, gfx.WeightMedium)
+			} else {
+				monitorLabel(c, text, cell, 12, pal.muted, gfx.WeightMedium)
+			}
+			c.HitWithOptions(hitDashboardNetworkSort.At(int(h.ID)*16+column.id), cell, text, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 		}
 		y += 30
-		for _, n := range r.snapshot.Details.Networks {
+		rows := r.dashboardNetworkRows(r.networkSearch.Text())
+		if len(rows) == 0 {
+			text := "—"
+			if len(r.snapshot.Details.Networks) > 0 {
+				text = m.NetworkNoMatch
+			}
+			monitorLabel(c, text, gfx.Rect{X: b.X + 8, Y: y, Width: b.Width - 16, Height: 32}, 13, pal.muted, gfx.WeightRegular)
+		}
+		for index, n := range rows {
 			if !s.dashboardShown(gfx.Rect{Y: y, Height: 32}) {
 				y += 38
 				continue
 			}
-			down, up := "—", "—"
-			if n.HasRate {
-				down = dashboardRate(n.ReceivePerSecond)
-				up = dashboardRate(n.SendPerSecond)
+			for i, column := range columns {
+				cell := gfx.Rect{X: rects[i].X, Y: y, Width: rects[i].Width, Height: 32}
+				if column.id == networkColInterface {
+					paintNetworkLEDs(c, cell.X, y+13, n, rxColor, txColor)
+					monitorLabel(c, n.Name, gfx.Rect{X: cell.X + 18, Y: y, Width: max(0, cell.Width-18), Height: 32}, 13, pal.text, gfx.WeightRegular)
+					continue
+				}
+				value, missing := networkCellText(n, column.id)
+				color := pal.text
+				if column.id == networkColReceive {
+					color = rxColor
+				} else if column.id == networkColSend {
+					color = txColor
+				} else if missing {
+					color = pal.muted
+				}
+				if column.numeric {
+					monitorRight(c, value, cell, 13, color, gfx.WeightRegular)
+				} else {
+					monitorLabel(c, value, cell, 13, color, gfx.WeightRegular)
+				}
 			}
-			rx, tx := dashboardNetworkTotals(n)
-			for i, value := range []string{n.Name, down, up, rx, tx} {
-				monitorLabel(c, value, gfx.Rect{X: x[i], Y: y, Width: x[i+1] - x[i] - 8, Height: 32}, 13, pal.text, gfx.WeightRegular)
-			}
+			c.HitWithOptions(hitDashboardNetworkCell.At(int(h.ID)*64+index), gfx.Rect{X: b.X + 8, Y: y, Width: b.Width - 16, Height: 32}, n.Name,
+				gfx.HitOptions{Hint: s.networkRowHint(n), SkipFocus: true})
 			y += 38
 		}
 	}
@@ -339,11 +371,4 @@ func (s *State) dashboardDiskMessage(r *dashboardRow) string {
 		return s.messages.Monitor.NoDisks
 	}
 	return s.messages.Monitor.WaitingDetails
-}
-
-func dashboardNetworkTotals(n remotestats.Network) (string, string) {
-	if n.TotalsUnavailable {
-		return "—", "—"
-	}
-	return monitorBytes(n.Received), monitorBytes(n.Sent)
 }

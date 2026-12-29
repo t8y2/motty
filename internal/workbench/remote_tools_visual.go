@@ -1537,8 +1537,8 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			act(id)
 		})
 	}
-	iconCustomAct := func(label string, glyph gfx.Icon, tint gfx.Color, dis bool, onClick func()) {
-		btn := ui.ButtonBase(label).Size(24, 24).Radius(5).Ghost().Shrink(0).Disabled(dis).Tooltip(label)
+	iconCustomHint := func(label, hint string, glyph gfx.Icon, tint gfx.Color, dis bool, onClick func()) {
+		btn := ui.ButtonBase(label).Size(24, 24).Radius(5).Ghost().Shrink(0).Disabled(dis).Tooltip(hint)
 		btn.Children(func() {
 			col := tint
 			if dis {
@@ -1549,6 +1549,9 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 		if btn.Clicked() {
 			onClick()
 		}
+	}
+	iconCustomAct := func(label string, glyph gfx.Icon, tint gfx.Color, dis bool, onClick func()) {
+		iconCustomHint(label, label, glyph, tint, dis, onClick)
 	}
 	iconAct := func(label string, glyph gfx.Icon, tint gfx.Color, id gfx.ID, dis bool) {
 		iconCustomAct(label, glyph, tint, dis, func() { runOnRow(id) })
@@ -1659,6 +1662,19 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 				iconAct(m.RemoteImageHistory, lucideIcons[iconHistory], rp.muted, hitRemoteImageHistory, false)
 				iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, rowDisabled)
 				iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, rowDisabled)
+				if hint := state.imageTransferBlockedHint(true, record.dangling); hint != "" {
+					iconCustomHint(m.RemoteImageTransfer, hint, lucideIcons[iconUpload], rp.muted, true, func() {})
+				} else {
+					rowKey := record.key
+					iconCustomAct(m.RemoteImageTransfer, lucideIcons[iconUpload], rp.muted, rowDisabled, func() {
+						ui.After(func() {
+							state.remote.selected = rowKey
+							if image, ok := state.selectedResource(); ok {
+								state.openImageTransferPickerImages([]remotetools.Resource{image})
+							}
+						})
+					})
+				}
 			}
 			removeLabel := m.RemoteRemove
 			if record.inUse {

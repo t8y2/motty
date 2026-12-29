@@ -1,0 +1,406 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"motty/internal/i18n"
+	"motty/internal/remotetools"
+	"motty/internal/sshconn"
+	"motty/internal/systemid"
+	"motty/internal/vault"
+)
+
+func TestImageTransferTargetEligibility(t *testing.T) {
+	state := &State{
+		messages: i18n.For(i18n.English),
+		imageTransfer: &imageTransferState{
+			images: []*imageTransferSource{{
+				key: "nginx:1.27", infoReady: true,
+				info: remotetools.ImageInfo{ID: "sha256:aaa", OS: "linux", Architecture: "amd64", Size: 100},
+			}},
+			targets: []*imageTransferTarget{
+				{status: imageTransferTargetReady, platform: remotetools.EnginePlatform{OS: "linux", Architecture: "amd64"}},
+				{status: imageTransferTargetReady, platform: remotetools.EnginePlatform{OS: "linux", Architecture: "arm64"}},
+				{status: imageTransferTargetProbing, platform: remotetools.EnginePlatform{OS: "linux", Architecture: "amd64"}},
+			},
+		},
+	}
+	it := state.imageTransfer
+	if !state.imageTransferTargetEligible(it.targets[0]) {
+		t.Fatal("matching ready target must be eligible")
+	}
+	if state.imageTransferTargetEligible(it.targets[1]) {
+		t.Fatal("architecture mismatch must be rejected")
+	}
+	if state.imageTransferTargetEligible(it.targets[2]) {
+		t.Fatal("a target that is still probing must not be eligible")
+	}
+	it.images[0].infoReady = false
+	if state.imageTransferTargetEligible(it.targets[0]) {
+		t.Fatal("nothing is eligible before the source image is inspected")
+	}
+}
+
+func TestImageTransferAcceptsLinuxDistributions(t *testing.T) {
+	for _, system := range []systemid.System{systemid.Linux, systemid.Ubuntu, systemid.Debian, systemid.CentOS, systemid.Fedora, systemid.Alpine} {
+		if !imageTransferSourceSystemSupported(system) {
+			t.Errorf("system %v must be supported as a Linux host", system)
+		}
+	}
+	for _, system := range []systemid.System{systemid.Windows, systemid.Darwin, systemid.FreeBSD, systemid.Unknown} {
+		if imageTransferSourceSystemSupported(system) {
+			t.Errorf("system %v must not be treated as Linux", system)
+		}
+	}
+}
+
+func TestImageTransferRuntimeSupport(t *testing.T) {
+	for _, runtime := range []remotetools.Runtime{
+		remotetools.RuntimeDocker, remotetools.RuntimePodman,
+		remotetools.RuntimeContainerd, remotetools.RuntimeContainerdK8s,
+	} {
+		if !imageTransferRuntimeSupported(runtime) {
+			t.Fatalf("runtime %v must be supported", runtime)
+		}
+	}
+	for _, runtime := range []remotetools.Runtime{remotetools.RuntimeCRIO, remotetools.RuntimeContainerdCRI} {
+		if imageTransferRuntimeSupported(runtime) {
+			t.Fatalf("CRI runtime %v must be refused", runtime)
+		}
+	}
+}
+
+func TestImageTransferErrorText(t *testing.T) {
+	state := &State{messages: i18n.For(i18n.English)}
+	cases := map[error]string{
+		errImageTransferMismatch:    state.messages.Tools.RemoteImageTransferMismatch,
+		errImageTransferStalled:     state.messages.Tools.RemoteImageTransferStalled,
+		errImageTransferInteractive: state.messages.Tools.RemoteImageTransferInteractive,
+		errImageTransferRuntime:     state.messages.Tools.RemoteImageTransferNeedDocker,
+		errImageTransferChanged:     state.messages.Tools.RemoteImageTransferChanged,
+	}
+	for err, want := range cases {
+		if got := state.imageTransferErrorText(err); got != want {
+			t.Errorf("%v: got %q, want %q", err, got, want)
+		}
+	}
+	if got := state.imageTransferErrorText(&imageTransferSideError{side: "target", stderr: "no space left on device"}); got != "Target failed: no space left on device" {
+		t.Errorf("target side error = %q", got)
+	}
+	if got := state.imageTransferErrorText(errors.New("x")); got == "" {
+		t.Error("unknown error needs a message")
+	}
+}
+
+func TestImageTransferSameID(t *testing.T) {
+	if !imageTransferSameID("sha256:ABC", "abc") {
+		t.Fatal("ids should compare case-insensitively without the sha256 prefix")
+	}
+	if imageTransferSameID("sha256:abc", "sha256:abd") {
+		t.Fatal("different ids must not match")
+	}
+}
+
+func TestImageTransferTargetSearch(t *testing.T) {
+	it := &imageTransferState{targets: []*imageTransferTarget{
+		{host: Host{Label: "Prod DB", Address: "10.0.0.1", Group: "production"}},
+		{host: Host{Label: "Test Box", Address: "192.168.1.5", Group: "测试"}},
+	}}
+	cases := []struct {
+		query string
+		want  []int
+	}{
+		{"", []int{0, 1}},
+		{"prod", []int{0}},
+		{"10.0.0", []int{0}},
+		{"192.168", []int{1}},
+		{"测试", []int{1}},
+		{"missing", nil},
+	}
+	for _, test := range cases {
+		got := imageTransferTargetIndexes(it, test.query)
+		if len(got) != len(test.want) {
+			t.Errorf("query %q = %v, want %v", test.query, got, test.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != test.want[i] {
+				t.Errorf("query %q = %v, want %v", test.query, got, test.want)
+				break
+			}
+		}
+	}
+}
+
+func TestImageTransferTargetVersionNote(t *testing.T) {
+	const sourceID = "sha256:aaa"
+	state := &State{
+		messages: i18n.For(i18n.English),
+		pal:      &lightPalette,
+		imageTransfer: &imageTransferState{
+			images: []*imageTransferSource{{
+				key: "nginx:1.27", infoReady: true,
+				info: remotetools.ImageInfo{ID: sourceID, OS: "linux", Architecture: "amd64"},
+			}},
+			targets: []*imageTransferTarget{{status: imageTransferTargetReady, platform: remotetools.EnginePlatform{OS: "linux", Architecture: "amd64"}}},
+		},
+	}
+	m := state.messages.Tools
+	target := state.imageTransfer.targets[0]
+	if note, _, ok := state.imageTransferTargetVersionNote(target); ok || note != "" {
+		t.Fatalf("a target with no matching repository tags must have no note, got %q", note)
+	}
+	target.existing = map[string]remotetools.ImageInfo{"nginx:1.27": {ID: sourceID}}
+	if note, _, ok := state.imageTransferTargetVersionNote(target); !ok || note != m.RemoteImageTransferVersionSame {
+		t.Fatalf("same ID note = %q, %v; want %q", note, ok, m.RemoteImageTransferVersionSame)
+	}
+	target.existing = map[string]remotetools.ImageInfo{"nginx:1.27": {ID: "sha256:bbb"}}
+	if note, _, ok := state.imageTransferTargetVersionNote(target); !ok || note != m.RemoteImageTransferVersionDifferent {
+		t.Fatalf("different ID note = %q, %v; want %q", note, ok, m.RemoteImageTransferVersionDifferent)
+	}
+	target.existing = nil
+	target.repoTag, target.repoID = map[string]string{"nginx:1.27": "1.26-alpine"}, map[string]string{"nginx:1.27": "sha256:ccc"}
+	wantLower := fmt.Sprintf(m.RemoteImageTransferVersionLowerFmt, "1.26-alpine", "1.27")
+	if note, _, ok := state.imageTransferTargetVersionNote(target); !ok || note != wantLower {
+		t.Fatalf("older target note = %q, %v; want %q", note, ok, wantLower)
+	}
+	target.repoTag, target.repoID = map[string]string{"nginx:1.27": "1.28"}, map[string]string{"nginx:1.27": "sha256:ddd"}
+	wantHigher := fmt.Sprintf(m.RemoteImageTransferVersionHigherFmt, "1.28", "1.27")
+	if note, _, ok := state.imageTransferTargetVersionNote(target); !ok || note != wantHigher {
+		t.Fatalf("newer target note = %q, %v; want %q", note, ok, wantHigher)
+	}
+	target.repoTag, target.repoID = map[string]string{"nginx:1.27": "v1.27.0"}, map[string]string{"nginx:1.27": "sha256:bbb"}
+	wantSameNumber := fmt.Sprintf(m.RemoteImageTransferVersionSameNumberFmt, "v1.27.0", "1.27")
+	if note, _, ok := state.imageTransferTargetVersionNote(target); !ok || note != wantSameNumber {
+		t.Fatalf("same number different ID note = %q, %v; want %q", note, ok, wantSameNumber)
+	}
+	target.repoTag, target.repoID = map[string]string{"nginx:1.27": "v1.27.0"}, map[string]string{"nginx:1.27": sourceID}
+	wantSameIDTag := fmt.Sprintf(m.RemoteImageTransferVersionSameIDTagFmt, "v1.27.0", "1.27")
+	if note, _, ok := state.imageTransferTargetVersionNote(target); !ok || note != wantSameIDTag {
+		t.Fatalf("same ID different tag note = %q, %v; want %q", note, ok, wantSameIDTag)
+	}
+	target.repoTag, target.repoID = map[string]string{"nginx:1.27": "v1.27.0"}, map[string]string{"nginx:1.27": ""}
+	if note, _, ok := state.imageTransferTargetVersionNote(target); ok || note != "" {
+		t.Fatalf("same number without target ID must not claim a version match, got %q", note)
+	}
+}
+
+func TestImageTransferAddHostChoicesSkipExistingTargetsAndSource(t *testing.T) {
+	source := Host{ID: 1, CatalogID: "source", Protocol: protocolSSH, Address: "10.0.0.1", System: systemid.Linux}
+	connected := Host{ID: 2, CatalogID: "connected", Protocol: protocolSSH, Address: "10.0.0.2", System: systemid.Linux}
+	other := Host{ID: 3, CatalogID: "other", Protocol: protocolSSH, Address: "10.0.0.3", System: systemid.Ubuntu}
+	windows := Host{ID: 4, CatalogID: "windows", Protocol: protocolSSH, Address: "10.0.0.4", System: systemid.Windows}
+	state := &State{
+		messages: i18n.For(i18n.English),
+		imageTransfer: &imageTransferState{
+			sourceHost: source,
+			targets:    []*imageTransferTarget{{host: connected}},
+		},
+	}
+	state.hosts = []Host{source, connected, other, windows}
+	got := state.imageTransferAddHostChoices(state.imageTransfer)
+	if len(got) != 1 || got[0] != "other" {
+		t.Fatalf("add choices = %v, want [other]", got)
+	}
+}
+
+func TestImageTransferSavedPasswordAnswersBackgroundDial(t *testing.T) {
+	state := &State{messages: i18n.For(i18n.English)}
+	stored, err := vault.Open(filepath.Join(t.TempDir(), "vault.json"), &memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.secrets.vault = stored
+	host := Host{ID: 1, CatalogID: "h1", Label: "h1", Protocol: protocolSSH, Address: "10.0.0.2", User: "tester", System: systemid.Linux}
+	endpoint := sshconn.Endpoint{Host: host.Address, Port: 22, User: host.User}
+	name := state.hostCatalog.passwordSecret(host, endpoint, sshconn.EndpointTarget)
+	if name == "" {
+		t.Fatal("saved password name must resolve for a saved host")
+	}
+	if err := stored.Apply([]vault.Change{{Name: name, Value: "saved-secret"}}); err != nil {
+		t.Fatal(err)
+	}
+	status := sshconn.Status{
+		Phase: sshconn.PhasePasswordPrompt, Attempt: 1, Round: 1, Endpoint: endpoint,
+		EndpointRole: sshconn.EndpointTarget, Questions: []sshconn.Question{{Secret: true}},
+	}
+	if password, ok := state.imageTransferSavedPassword(host, status); !ok || password != "saved-secret" {
+		t.Fatalf("saved password = %q, %v; want saved-secret", password, ok)
+	}
+	retry := status
+	retry.Attempt = 2
+	if password, ok := state.imageTransferSavedPassword(host, retry); ok || password != "" {
+		t.Fatalf("a refused password must not be retried automatically, got %q", password)
+	}
+	multi := status
+	multi.Questions = []sshconn.Question{{Text: "Password:", Secret: true}, {Text: "OTP:", Secret: true}}
+	if password, ok := state.imageTransferSavedPassword(host, multi); ok || password != "" {
+		t.Fatalf("multi-factor prompt must be left to the user, got %q", password)
+	}
+}
+
+func TestImageTransferShutdownCancelsProbesAndJobs(t *testing.T) {
+	probeCtx, probeCancel := context.WithCancel(context.Background())
+	jobCtx, jobCancel := context.WithCancel(context.Background())
+	it := &imageTransferState{
+		open: true, probeCancel: probeCancel,
+		job: &imageTransferJob{cancel: jobCancel, started: time.Now()},
+	}
+	state := &State{imageTransfer: it}
+	state.shutdownImageTransfer()
+	select {
+	case <-probeCtx.Done():
+	default:
+		t.Fatal("closing the surface must cancel target probes")
+	}
+	select {
+	case <-jobCtx.Done():
+	default:
+		t.Fatal("closing the surface must cancel a running transfer")
+	}
+	if it.open {
+		t.Fatal("the transfer dialog must close with its surface")
+	}
+}
+
+func TestImageTransferPlansMultipleImagesAndTargets(t *testing.T) {
+	state := &State{messages: i18n.For(i18n.English)}
+	connected := &fakeConn{status: sshconn.Status{Phase: sshconn.PhaseConnected}}
+	target1 := &imageTransferTarget{
+		host: Host{Label: "prod"}, status: imageTransferTargetReady, conn: connected,
+		platform: remotetools.EnginePlatform{OS: "linux", Architecture: "amd64"},
+	}
+	target2 := &imageTransferTarget{
+		host: Host{Label: "test"}, status: imageTransferTargetReady, conn: connected,
+		platform: remotetools.EnginePlatform{OS: "linux", Architecture: "amd64"},
+	}
+	armTarget := &imageTransferTarget{
+		host: Host{Label: "arm"}, status: imageTransferTargetReady, conn: connected,
+		platform: remotetools.EnginePlatform{OS: "linux", Architecture: "arm64"},
+	}
+	it := &imageTransferState{
+		open: true,
+		images: []*imageTransferSource{
+			{key: "nginx:1.27", infoReady: true, info: remotetools.ImageInfo{ID: "a", OS: "linux", Architecture: "amd64"}},
+			{key: "redis:7", infoReady: true, info: remotetools.ImageInfo{ID: "b", OS: "linux", Architecture: "amd64"}},
+			{key: "arm-only:1", infoReady: true, info: remotetools.ImageInfo{ID: "c", OS: "linux", Architecture: "arm64"}},
+		},
+		targets: []*imageTransferTarget{target1, target2, armTarget},
+		selected: map[*imageTransferTarget]bool{
+			target1: true, target2: true, armTarget: true,
+		},
+	}
+	state.imageTransfer = it
+	tasks := state.imageTransferPlannedTasks(it)
+	if len(tasks) != 5 {
+		t.Fatalf("planned tasks = %d, want 5 (2 amd64 images x 2 amd64 targets + 1 arm64 image x 1 arm64 target)", len(tasks))
+	}
+	for _, task := range tasks {
+		if !remotetools.PlatformMatches(task.expected, task.target.platform) {
+			t.Fatalf("task %s -> %s has incompatible platform", task.imageRef, task.target.host.Label)
+		}
+	}
+	delete(it.selected, target2)
+	if got := len(state.imageTransferPlannedTasks(it)); got != 3 {
+		t.Fatalf("planned tasks after unselecting one target = %d, want 3", got)
+	}
+}
+
+func TestImageTransferHistoryAppendAndClean(t *testing.T) {
+	now := time.Now()
+	history := make([]savedImageTransferRecord, 0, maxImageTransferHistory)
+	for index := 0; index < maxImageTransferHistory+5; index++ {
+		history = appendImageTransferRecord(history, savedImageTransferRecord{
+			Time: now.Add(time.Duration(index) * time.Second), Image: fmt.Sprintf("img:%d", index), Status: "done",
+		})
+	}
+	if len(history) != maxImageTransferHistory {
+		t.Fatalf("history length = %d, want %d", len(history), maxImageTransferHistory)
+	}
+	if history[0].Image != fmt.Sprintf("img:%d", maxImageTransferHistory+4) {
+		t.Fatalf("newest record = %q, want newest at front", history[0].Image)
+	}
+	cleaned := cleanImageTransferHistory([]savedImageTransferRecord{
+		{Image: "", Status: "done"},
+		{Image: "nginx:1", Status: "unknown"},
+		{Image: " nginx:1 ", Status: "done", Bytes: -1, DurationMS: -1, Error: strings.Repeat("x", 600)},
+		{Image: "redis:7", Status: "failed", Error: "boom"},
+	})
+	if len(cleaned) != 2 {
+		t.Fatalf("cleaned history = %+v, want 2 valid records", cleaned)
+	}
+	if cleaned[0].Image != "nginx:1" || cleaned[0].Bytes != 0 || cleaned[0].DurationMS != 0 || len(cleaned[0].Error) > 512 {
+		t.Fatalf("first cleaned record = %+v", cleaned[0])
+	}
+	if cleaned[1].Image != "redis:7" || cleaned[1].Status != "failed" {
+		t.Fatalf("second cleaned record = %+v", cleaned[1])
+	}
+	if stage := imageTransferRecordStage("present"); stage != imageTransferStagePresent {
+		t.Fatalf("record stage = %v, want present", stage)
+	}
+}
+
+func TestImageTransferHistorySurvivesRestart(t *testing.T) {
+	options := freshOptions(t)
+	first := newTestState(t, options)
+	at := time.Now().Truncate(time.Second)
+	first.imageTransferHistory = appendImageTransferRecord(nil, savedImageTransferRecord{
+		Time: at, Source: "source", Target: "prod", Image: "nginx:1.27", Status: "done", Bytes: 1024, DurationMS: 2500,
+	})
+	if !first.saveResult() {
+		t.Fatal("saving the history failed")
+	}
+	second := newTestState(t, options)
+	if len(second.imageTransferHistory) != 1 {
+		t.Fatalf("restored history = %+v, want one record", second.imageTransferHistory)
+	}
+	record := second.imageTransferHistory[0]
+	if record.Image != "nginx:1.27" || record.Target != "prod" || record.Source != "source" ||
+		record.Status != "done" || record.Bytes != 1024 || record.DurationMS != 2500 || !record.Time.Equal(at) {
+		t.Fatalf("restored record = %+v", record)
+	}
+}
+
+func TestImageTransferBatchCancelMarksRemainingTasks(t *testing.T) {
+	state := &State{messages: i18n.For(i18n.English)}
+	target := &imageTransferTarget{host: Host{Label: "prod"}, status: imageTransferTargetReady}
+	tasks := []imageTransferTask{
+		{imageRef: "nginx:1", target: target},
+		{imageRef: "redis:7", target: target},
+	}
+	batch := &imageTransferBatch{tasks: tasks, current: 0, canceled: true}
+	it := &imageTransferState{open: true, batch: batch, job: &imageTransferJob{}}
+	state.imageTransfer = it
+	job := it.job
+	job.mu.Lock()
+	job.stage, job.canceled, job.finished, job.elapsed = imageTransferStageCanceled, true, true, time.Second
+	job.mu.Unlock()
+	state.completeImageTransferTask(it, batch, job)
+	if !batch.done || len(batch.results) != len(tasks) {
+		t.Fatalf("canceled batch done=%v results=%d, want done with all tasks accounted", batch.done, len(batch.results))
+	}
+	if batch.results[0].stage != imageTransferStageCanceled || batch.results[1].stage != imageTransferStageCanceled {
+		t.Fatalf("results = %+v, want both canceled", batch.results)
+	}
+	if len(state.imageTransferHistory) != 1 || state.imageTransferHistory[0].Status != "canceled" {
+		t.Fatalf("history = %+v, want only the started task recorded as canceled", state.imageTransferHistory)
+	}
+}
+
+func TestImageTransferUsesOwnerForDetachedWindow(t *testing.T) {
+	owner := &State{}
+	window := &remoteToolsWindow{owner: owner}
+	ui := &State{remoteWindow: window}
+	if got := imageTransferWorkbench(ui); got != owner {
+		t.Fatal("a detached tools window must read hosts and options from its owner")
+	}
+	if got := imageTransferWorkbench(owner); got != owner {
+		t.Fatal("the main tools surface reads its own workbench")
+	}
+}
