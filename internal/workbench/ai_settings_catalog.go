@@ -425,8 +425,9 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_default_sort", t.FilesDefaultSort, sorts[s.sftpDefaultSort].label, sorts[sort].label, sorts)
 	add("sftp_local_double_click", t.FilesLocalDoubleClick, s.localDoubleClickLabel(s.sftpLocalDoubleClick), s.localDoubleClickLabel(p.SFTPLocalDoubleClick), aiChoiceLabels(settingsLocalDoubleClickChoices[:], s.localDoubleClickLabel))
 	add("file_preview_mb", t.FilesPreviewLimit, s.filePreviewMB, normalizeFilePreviewMB(p.FilePreviewMB))
+	section = m.SettingsSecEditor
+	add("editor_tab_limit", t.FilesEditorTabLimit, s.editorTabLimit, normalizeEditorTabLimit(p.EditorTabLimit))
 	if !browserPlatform() {
-		section = m.SettingsSecEditor
 		editorChoices := []aiPreferenceChoice{{string(editorMotty), s.editorChoiceName(editorMotty)}, {"none", s.editorChoiceName(editorNone)}}
 		for _, editor := range editors {
 			editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})

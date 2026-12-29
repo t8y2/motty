@@ -734,6 +734,8 @@ type ToolsMessages struct {
 	FilesDirectoryTree                             string
 	FilesPreviewLimit                              string
 	FilesPreviewLimitDescription                   string
+	FilesEditorTabLimit                            string
+	FilesEditorTabLimitDescription                 string
 	PanelMoveLeft, PanelMoveRight, PanelMoveBottom string
 	FilesParallel                                  string
 	FilesPathInput                                 string

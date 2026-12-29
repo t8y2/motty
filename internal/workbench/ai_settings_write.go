@@ -790,6 +790,11 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.sftpDefaultSort = idx }
 	case "sftp_local_double_click":
 		change = func() { s.sftpLocalDoubleClick = settingsLocalDoubleClickChoices[idx] }
+	case "editor_tab_limit":
+		if num != normalizeEditorTabLimit(num) {
+			return nil, invalid
+		}
+		change = func() { s.editorTabLimit = num }
 	case "file_preview_mb":
 		if num < minFilePreviewMB {
 			return nil, invalid

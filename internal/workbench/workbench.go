@@ -1202,10 +1202,12 @@ type State struct {
 	directCopies map[directCopyKey]func() bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
-	filePreviewMB   int
-	filePreviewEdit numberStepperEdit
-	sftpColumns     sftpColumnPreferences
-	sftpHeaderTexts [sftpColumnCount]sftpHeaderText
+	filePreviewMB      int
+	filePreviewEdit    numberStepperEdit
+	editorTabLimit     int
+	editorTabLimitEdit numberStepperEdit
+	sftpColumns        sftpColumnPreferences
+	sftpHeaderTexts    [sftpColumnCount]sftpHeaderText
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
@@ -1869,6 +1871,7 @@ func New(options Options) *State {
 		sftpParallel:            DefaultSFTPParallel,
 		sftpShowHidden:          true,
 		filePreviewMB:           defaultFilePreviewMB,
+		editorTabLimit:          defaultEditorTabLimit,
 		sftpColumns:             defaultSFTPColumnPreferences(),
 		sftpDownloadDirectory:   defaultDownloadDirectory(),
 		defaultEditor:           editorMotty,
@@ -2544,8 +2547,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.tabInlineActive() && id != hitTabInline && id != hitTabList.At(int(state.tabInline.workspace)) {
 		state.commitTabInline()
 	}
-	// A press anywhere but on the preview stepper settles the number being
-	// typed there, as the assistant page's stepper does.
+	// Settle a typed number before handling clicks outside its stepper.
+	if state.editorTabLimitEdit.editing && id != hitSettingsEditorTabLimitValue && id != hitSettingsEditorTabLimitMinus && id != hitSettingsEditorTabLimitPlus {
+		state.commitEditorTabLimitEdit()
+	}
 	if state.filePreviewEdit.editing && id != hitSettingsPreviewValue && id != hitSettingsPreviewMinus && id != hitSettingsPreviewPlus {
 		state.commitFilePreviewEdit()
 	}
@@ -4128,6 +4133,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	// An assistant drawer is painted over the page when the window is too narrow
 	// to dock it. It therefore owns pointer input before a full-page file tab.
 	if result, handled := state.aiPointer(event); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsEditorTabLimitValue, state.beginEditorTabLimitEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsPreviewValue, state.beginFilePreviewEdit); handled {

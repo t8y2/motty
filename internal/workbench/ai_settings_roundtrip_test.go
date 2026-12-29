@@ -36,7 +36,7 @@ close_on_end close_window_confirm command_accept_hint command_completion_mode co
 command_tab_cycle connection_debug_log connection_keepalive_seconds connection_reconnect connection_timeout_seconds
 container_shell_mode copy_credential_confirm corners d3d11_low_memory_uploads default_editor
 default_ssh_agent_forward default_ssh_auto_record default_ssh_forward_x11 default_ssh_idle_seconds default_ssh_no_history
-default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl file_preview_mb
+default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl editor_tab_limit file_preview_mb
 hide_app_navigation highlight_enabled horizontal_tab_width horizontal_tab_width_mode icon_color
 interface_background_opacity interface_font interface_text_size keep_windows_on_exit language
 linux_ssh_bottom_rows local_start mcp_enabled mcp_mode mcp_port
@@ -128,7 +128,7 @@ func roundTripTarget(s *State, row aiPreference) (any, error) {
 			return 80, nil
 		case "terminal_font_size", "interface_text_size", "horizontal_tab_width",
 			"terminal_blur", "terminal_transparency", "default_ssh_port", "x11_display",
-			"file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
+			"editor_tab_limit", "file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
 			"terminal_paste_line_delay_ms", "background_blur", "background_visibility":
 			return v + 1, nil
 		}

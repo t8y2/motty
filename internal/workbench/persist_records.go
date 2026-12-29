@@ -387,6 +387,7 @@ var syncedSettings = map[string]bool{
 	"copy_credential_confirm":     true,
 	"sftp_parallel":               true,
 	"file_preview_mb":             true,
+	"editor_tab_limit":            true,
 	"sftp_keep_times":             true,
 	"sftp_follow":                 true,
 	"sftp_terminal_follow":        true,
