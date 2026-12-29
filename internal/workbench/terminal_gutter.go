@@ -128,8 +128,11 @@ func (gutter terminalGutter) chars(numberChars, timeChars int) int {
 	return n
 }
 
-// gutterWidthFor is the pixels the gutter takes from the left of t's grid.
-func (state *State) gutterWidthFor(t *terminal) float32 {
+// gutterWidthFor is the pixels the gutter takes from the left of t's grid in a
+// pane of paneWidth. A paneWidth of 0 leaves the strip at its full size. Narrow
+// panes keep minTerminalCols of the grid, so drawing, hit-testing and the PTY
+// all start from this same width.
+func (state *State) gutterWidthFor(t *terminal, paneWidth float32) float32 {
 	if state.terminalGutter == gutterOff || state.cellWidth <= 0 || state.expandAlternateScreen(t) {
 		return 0
 	}
@@ -141,12 +144,24 @@ func (state *State) gutterWidthFor(t *terminal) float32 {
 	if chars == 0 {
 		return 0
 	}
-	return snap(float32(chars)*state.cellWidth) + gutterRuleGap
+	width := snap(float32(chars)*state.cellWidth) + gutterRuleGap
+	if paneWidth <= 0 {
+		return width
+	}
+	pad := state.terminalPad.padding()
+	maxWidth := paneWidth - 2*pad.x - float32(minTerminalCols)*state.cellWidth
+	if maxWidth < 0 {
+		maxWidth = 0
+	}
+	if width > maxWidth {
+		return maxWidth
+	}
+	return width
 }
 
 // gutterWidth is the pixels the gutter takes for a default (minimum-width) terminal.
 func (state *State) gutterWidth() float32 {
-	return state.gutterWidthFor(nil)
+	return state.gutterWidthFor(nil, 0)
 }
 
 func (state *State) wallMillis() int64 {
@@ -261,8 +276,13 @@ func (state *State) toggleTerminalGutterTime() {
 }
 
 // applyTerminalGutter applies the strip the page's choice already wrote to the
-// terminals that are open and refits them to its width.
+// terminals that are open and refits them to its width. Hiding the timestamps
+// also clears the date and millisecond flags, whichever control wrote the mode.
 func (state *State) applyTerminalGutter() {
+	if !state.terminalGutter.times() {
+		state.terminalGutterDate = false
+		state.terminalGutterMillis = false
+	}
 	for index := range state.sessions {
 		if t := state.sessions[index].term; t != nil {
 			state.stampTerminal(t)
@@ -352,7 +372,14 @@ func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, t *terminal
 		cached.line, cached.written = formatGutter(mode, layout, lineNumber, line.WrittenMillis)
 	}
 	numberChars := t.gutterNumberChars()
-	left := geometry.left - state.gutterWidthFor(t)
+	gutterWidth := state.gutterWidthFor(t, geometry.area.Width)
+	left := geometry.left - gutterWidth
+	clipRight := geometry.left - gutterRuleGap/2
+	if clipRight <= left {
+		return
+	}
+	canvas.Clip(gfx.Rect{X: left, Y: y, Width: clipRight - left, Height: state.cellHeight})
+	defer canvas.Unclip()
 	if cached.line != "" {
 		width := float32(numberChars) * state.cellWidth
 		canvas.LabelAligned(cached.line, gfx.Rect{X: left, Y: y, Width: width, Height: state.cellHeight}, number, gfx.AlignRight)
