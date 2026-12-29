@@ -447,6 +447,13 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		kind   shellkind.Kind
 		screen string
 	}{
+		{"bare path output before read prompt", shellkind.POSIX, "/tmp\r\n> "},
+		{"bare tilde output before read prompt", shellkind.POSIX, "~\r\n> "},
+		{"bare user host without prompt structure", shellkind.POSIX, "root@host\r\n> "},
+		{"single-line user host path without prompt terminator", shellkind.POSIX, "root@host:/tmp\r\n> "},
+		{"bracketed user host with password prompt", shellkind.POSIX, "[root@host] Enter your password\r\n> "},
+		{"bracketed user host with arbitrary text", shellkind.POSIX, "[root@host] waiting for input\r\n> "},
+		{"single-line bash PS2 no space after dollar", shellkind.POSIX, "user@host:~$cat <<EOF\r\n> "},
 		{"single-line bash PS2 hash", shellkind.POSIX, "root@host:~# echo \"hello\r\n> "},
 		{"single-line bash PS2 bracket dollar", shellkind.POSIX, "[root@Beelink] $ for x in 1 2; do\r\n> "},
 		{"single-line zsh PS2 percent", shellkind.POSIX, "~ % cat <<EOF\r\n> "},
@@ -481,6 +488,30 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 			now += aiPromptQuiet + 100*time.Millisecond
 			if term.execPromptReady() {
 				t.Fatalf("execPromptReady() = true for %q; want false", tc.name)
+			}
+			typedBefore := shell.typed()
+			exec, err := state.beginExec(tools.TerminalExecArgs{Command: "echo SHOULD_NOT_SEND"})
+			if err != nil || exec == nil {
+				t.Fatalf("beginExec = %v, %v", exec, err)
+			}
+			if exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("beginExec sent on %q: sent=%v pending=%d", tc.name, exec.sent, len(exec.pending))
+			}
+			now += aiPromptQuiet + 100*time.Millisecond
+			state.checkPendingExec(term)
+			if exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("checkPendingExec sent on %q: sent=%v pending=%d", tc.name, exec.sent, len(exec.pending))
+			}
+			if got := shell.typed(); got != typedBefore {
+				t.Fatalf("shell received bytes %q for %q; want none", got[len(typedBefore):], tc.name)
+			}
+			now += aiPromptWait + 100*time.Millisecond
+			state.failExpiredPendingExec(term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("expired startErr = %v for %q; want errPromptNotReady", exec.startErr, tc.name)
+			}
+			if got := shell.typed(); got != typedBefore {
+				t.Fatalf("shell received bytes %q after expiry for %q; want none", got[len(typedBefore):], tc.name)
 			}
 		})
 	}

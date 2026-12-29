@@ -290,14 +290,28 @@ func (t *terminal) cleanNestedPromptNow() bool {
 }
 
 var (
-	// bareGTShellHeaderStrict matches the header row of a two-line ASCII POSIX
-	// prompt (such as bash-it's brainy theme or Powerlevel10k lean) while
-	// rejecting plain timestamped log lines such as "[2026-12-29 13:32:23]".
-	bareGTShellHeaderStrict = regexp.MustCompile(`^(?:~(?:/|\s|$)|/(?:[^\s]|$)|[\w.-]+@[\w.-]+|\[(?:[^\]]*[@~][^\]]*|(?:[^\]]*\s)?/[^\]]*)\])`)
+	// bareGTShellHeaderStrict matches only complete header rows of supported
+	// two-line ASCII POSIX prompts:
+	//   - bash-it's brainy theme: "[user@host] [/path]" or "user@host [/path]",
+	//     optionally followed by an SCM/right-segment block ending in a clock
+	//     ("[HH:MM:SS]") or a bare brainy SCM symbol;
+	//   - bracketed path headers: "[/path]", "[~]", or "[host /path]";
+	//   - Powerlevel10k lean two-line headers: "~/dir ---- ... at HH:MM:SS".
+	// Loose prefixes such as "/tmp", "~", "user@host", or "[root@host] text"
+	// are rejected so program output followed by a bare ">" prompt (e.g.
+	// `pwd; read -p '> ' answer`) stays pending (#4478).
+	bareGTShellHeaderStrict = regexp.MustCompile(
+		`^(?:` +
+			`(?:\[[^\s@\[\]]+@[^\s@\[\]]+\]|[^\s@\[\]]+@[^\s@\[\]]+)[ \t]+\[(?:~(?:/[^\]]*)?|/[^\]]*)\](?:[ \t]+.*\[[0-2]\d:[0-5]\d(?::[0-5]\d)?\]|[ \t]+[○±☿⑆⌛])?` +
+			`|\[(?:[^\s\[\]]+[ \t]+)?(?:~(?:/[^\]]*)?|/[^\]]*)\]` +
+			`|(?:~(?:/[^\s]*)?|/[^\s]*)[ \t]+-{3,}[ \t]+.*(?:[ \t]+at[ \t]+[0-2]\d:[0-5]\d(?::[0-5]\d)?|[ \t]+with[ \t]+[^\s@]+@[^\s]+)` +
+			`)$`,
+	)
 	// bareGTCommandHeader rejects a single-line prompt that already carries a
-	// command before a PS2 ">" continuation line (e.g. "root@host:~# echo \"hi",
+	// command (with or without whitespace) before a PS2 ">" continuation line
+	// (e.g. "root@host:~# echo \"hi", "user@host:~$cat <<EOF",
 	// "[root@host] $ for x in 1 2; do", "~ % cat <<EOF", or "root@host> cmd").
-	bareGTCommandHeader = regexp.MustCompile(`[#$][ \t]+\S|^(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+|~(?:/[^\s]*)?|/[^\s]*)[ \t]*%[ \t]+\S|>[ \t]+\S`)
+	bareGTCommandHeader = regexp.MustCompile(`[#$][ \t]*\S|^(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+|~(?:/[^\s]*)?|/[^\s]*)[ \t]*%[ \t]*\S|>[ \t]*\S`)
 )
 
 func isBareGTExitCodePrompt(trimmed string) bool {
@@ -337,7 +351,7 @@ func (t *terminal) isTwoLineBareGTPrompt(trimmed string) bool {
 		return false
 	}
 	prev = strings.TrimSpace(prev)
-	if prev == "" || shellAwaitsAnswer(prev) || strings.HasSuffix(prev, "\\") {
+	if prev == "" || shellAwaitsAnswer(prev) || cmdhistory.PasswordPrompt(prev) || strings.HasSuffix(prev, "\\") {
 		return false
 	}
 	if bareGTCommandHeader.MatchString(prev) {
