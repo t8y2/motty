@@ -306,8 +306,24 @@ func (t *Terminal) wrap() {
 	l.wrapped, l.reflowed = true, false
 	logical := l.logical
 	t.cx, t.pend = 0, false
+	t.crAtStart = false
 	t.index()
-	t.scr.lines[t.cy].logical = logical
+	t.setLogicalRun(t.cy, logical)
+}
+
+// setLogicalRun assigns the same identity to a row and its soft-wrapped
+// suffix. A rewrite can join a run that already spans several rows. Once
+// joined, wrapping through it again must not rescan the remaining rows.
+func (t *Terminal) setLogicalRun(row int, logical uint64) {
+	for _, l := range t.scr.lines[row:] {
+		if l.logical == logical {
+			break
+		}
+		l.logical = logical
+		if !l.wrapped {
+			break
+		}
+	}
 }
 
 // finishCommandLine begins the next shell prompt on a row of its own when the
@@ -323,6 +339,7 @@ func (t *Terminal) finishCommandLine() {
 		return
 	}
 	t.cx, t.pend = 0, false
+	t.crAtStart = false
 	t.index()
 }
 
@@ -341,13 +358,17 @@ func (t *Terminal) ForgetRunningCommand() { t.commandRunning = false }
 // redraw a progress meter that way, and joining the rows repeats and shifts the
 // output they already replaced (#2393). The row below no longer continues the
 // old line either: whatever it holds was written for the line being replaced.
-// Only a link a reflow inferred is broken. A wrap the terminal observed as live
-// output stays: full-screen programs such as vim wrap by making the terminal
-// wrap, then address the continuation row from its first cell to redraw it, and
+// Only a link a reflow inferred is broken, unless a main-screen carriage
+// return returned to column zero to rewrite the row in place (#4493). A wrap
+// the terminal observed as live output and revisited with cursor addressing
+// stays: full-screen programs such as vim wrap by making the terminal wrap,
+// then address the continuation row from its first cell to redraw it, and
 // those rows are still one line. Rows a wrap itself produced are never reached
 // here, so ordinary long output keeps its one logical line.
 func (t *Terminal) startHardLine() {
-	if t.cx != 0 || t.cy <= 0 || t.cy >= len(t.scr.lines) {
+	cr := t.crAtStart && !t.onAlt
+	t.crAtStart = false
+	if t.cx != 0 || t.cy < 0 || t.cy >= len(t.scr.lines) {
 		return
 	}
 	// The shell owns the rows of its prompt and of the line being edited: its
@@ -359,20 +380,41 @@ func (t *Terminal) startHardLine() {
 			return
 		}
 	}
-	prev := t.scr.lines[t.cy-1]
-	if !prev.wrapped || !prev.reflowed {
-		return
-	}
 	l := t.scr.lines[t.cy]
-	prev.wrapped, prev.reflowed = false, false
-	prev.version++
-	if l.wrapped && l.reflowed {
+	brokePrev := false
+	var prev *line
+	switch {
+	case t.cy > 0:
+		prev = t.scr.lines[t.cy-1]
+	case !t.onAlt && t.histCount > 0:
+		prev = t.histAt(t.histCount - 1)
+	case cr && t.droppedWrapped:
+		// Even with no history left the gutter remembers the incoming wrap.
+		t.droppedWrapped = false
+		brokePrev = true
+	}
+	if prev != nil && prev.wrapped && (prev.reflowed || cr) {
+		prev.wrapped, prev.reflowed = false, false
+		prev.version++
+		brokePrev = true
+	}
+	brokeCur := false
+	if l.wrapped && (l.reflowed && brokePrev || cr) {
 		l.wrapped, l.reflowed = false, false
 		l.version++
+		brokeCur = true
 	}
-	t.nextLogical++
-	l.logical = t.nextLogical
-	t.logicalNumbers.valid = false
+	if brokePrev {
+		t.nextLogical++
+		t.setLogicalRun(t.cy, t.nextLogical)
+	}
+	if brokeCur && t.cy+1 < len(t.scr.lines) {
+		t.nextLogical++
+		t.setLogicalRun(t.cy+1, t.nextLogical)
+	}
+	if brokePrev || brokeCur {
+		t.logicalNumbers.valid = false
+	}
 }
 
 // promptRow is the screen row the shell's current prompt starts on, or -1 when

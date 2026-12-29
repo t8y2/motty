@@ -241,8 +241,9 @@ type Terminal struct {
 	clockAt             int64        // clock() for the current Write, see clockNow
 	clockValid          bool
 
-	cx, cy int
-	pend   bool // a character was written in the last column; wrap on the next
+	cx, cy    int
+	pend      bool // a character was written in the last column; wrap on the next
+	crAtStart bool // the cursor reached column 0 via CR on the main screen
 	// mainScreenCleared prevents repeated CSI 2J redraws from the same
 	// main-screen program from adding one copy of every frame to history.
 	mainScreenCleared bool
@@ -643,6 +644,7 @@ func (t *Terminal) ClearScreen() bool {
 	// own, whatever the last dropped history row continued into it.
 	t.droppedWrapped = false
 	t.cy = 0
+	t.crAtStart = false
 	t.generation++
 	t.version++
 	if t.screenClearedFn != nil {
@@ -987,6 +989,7 @@ func (t *Terminal) resetState() {
 	t.commands.reset()
 	t.setSync(false)
 	t.cx, t.cy, t.pend = 0, 0, false
+	t.crAtStart = false
 	t.top, t.bot = 0, t.rows-1
 	t.charsets, t.gl = [4]charset{}, 0
 	t.cursor, t.cursorSteady = t.defaultCursor, false
@@ -1346,6 +1349,7 @@ func (h *historyRing) discardHistory(t *Terminal) {
 
 // index moves the cursor down one line, scrolling at the bottom margin.
 func (t *Terminal) index() {
+	t.crAtStart = false
 	switch {
 	case t.cy == t.bot:
 		t.scrollUp(1)
@@ -1356,6 +1360,7 @@ func (t *Terminal) index() {
 
 // reverseIndex moves the cursor up one line, scrolling at the top margin.
 func (t *Terminal) reverseIndex() {
+	t.crAtStart = false
 	switch {
 	case t.cy == t.top:
 		t.scrollDown(1)
@@ -1374,6 +1379,7 @@ func (t *Terminal) scrollDown(n int) { t.rotate(t.top, t.bot, n, false, false) }
 
 // rotate scrolls lines top..bottom by n, filling the vacated lines with blanks.
 func (t *Terminal) rotate(top, bottom, n int, up, toHistory bool) {
+	t.crAtStart = false
 	n = min(n, bottom-top+1)
 	lines := t.scr.lines
 	for k := 0; k < n; k++ {
@@ -1470,6 +1476,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.cx = min(t.cx, cols-1)
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
+	t.crAtStart = false
 	t.view = min(t.view, t.histCount)
 	t.promptRedraw = atPrompt
 	if !atPrompt {

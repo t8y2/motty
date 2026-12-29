@@ -364,6 +364,7 @@ func (t *Terminal) control(b byte) {
 		}
 	case 0x08: // BS
 		t.pend = false
+		t.crAtStart = false
 		if t.cx > 0 {
 			t.cx--
 			t.notePromptColumn()
@@ -382,6 +383,7 @@ func (t *Terminal) control(b byte) {
 	case 0x0D: // CR
 		t.pend = false
 		t.cx = 0
+		t.crAtStart = !t.onAlt
 		t.notePromptColumn()
 	case 0x0E: // SO
 		t.gl = 1
@@ -412,6 +414,7 @@ func (l *line) recordTab(start, end int) {
 
 func (t *Terminal) tabForward(n int) {
 	t.pend = false
+	t.crAtStart = false
 	for ; n > 0; n-- {
 		x := t.cx + 1
 		for x < t.cols-1 && !t.tabs[x] {
@@ -423,6 +426,7 @@ func (t *Terminal) tabForward(n int) {
 
 func (t *Terminal) tabBackward(n int) {
 	t.pend = false
+	t.crAtStart = false
 	for ; n > 0; n-- {
 		x := t.cx - 1
 		for x > 0 && !t.tabs[x] {
