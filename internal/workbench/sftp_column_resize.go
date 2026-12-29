@@ -32,9 +32,12 @@ var (
 )
 
 // measureSFTPColumnText measures localized headers at the current interface font.
-func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
+func (state *State) measureSFTPColumnText(canvas *gfx.Canvas, prefs sftpColumnPreferences) {
 	// Reserve both sort directions so toggling the arrow never moves a divider.
 	for key := sftpColumnSize; key <= sftpColumnPermissions; key++ {
+		if !prefs.enabled(key) {
+			continue
+		}
 		header := &state.sftpHeaderTexts[key]
 		label := state.sftpColumnHeaderLabel(key)
 		ascending := canvas.TextWidth(header.sorted(label, false), metrics.FontSizeS)
@@ -46,13 +49,20 @@ func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
 // Column widths are indexed by column key. The display order is a separate preference.
 type sftpColumnMetrics [sftpColumnCount]float32
 
-// A folder owns only its measured widths. Rebuilding its filtered rows or
-// updating calculated folder sizes invalidates them, even for same-length lists.
+// Keep only numbers for off-screen rows. A zero width means the cell has
+// not been measured in the current font or date layout.
+type sftpRowWidths struct {
+	size, modified, permissions float32
+}
+
+// Filtering changes the maxima, but the matching rows keep their measurements.
 type sftpColumnFit struct {
 	fontSize   float32
 	generation uint32
 	dateLayout string
+	columns    sftpColumnPreferences
 	widths     sftpColumnMetrics
+	valid      bool
 }
 
 func sftpDateText(text, layout string) string {
@@ -71,31 +81,68 @@ func (fit sftpColumnFit) displayDateLayout(width float32) string {
 	return fit.dateLayout
 }
 
-func (folder *sftpFolder) fitColumns(canvas *gfx.Canvas, dateLayout string) sftpColumnMetrics {
+func (folder *sftpFolder) fitColumns(canvas *gfx.Canvas, prefs sftpColumnPreferences, dateLayout string) sftpColumnMetrics {
 	fit := &folder.columnFit
 	size, generation := metrics.FontSizeS, canvas.FontGeneration()
-	if fit.fontSize == size && fit.generation == generation && fit.dateLayout == dateLayout {
+	if fit.fontSize != size || fit.generation != generation {
+		for i := range folder.allRows {
+			folder.allRows[i].widths = sftpRowWidths{}
+		}
+	} else if fit.dateLayout != dateLayout {
+		for i := range folder.allRows {
+			folder.allRows[i].widths.modified = 0
+		}
+	} else if fit.valid && fit.columns == prefs {
 		return fit.widths
 	}
-	*fit = sftpColumnFit{fontSize: size, generation: generation, dateLayout: dateLayout}
+	*fit = sftpColumnFit{fontSize: size, generation: generation, dateLayout: dateLayout, columns: prefs, valid: true}
 	widths := &fit.widths
-	widths[sftpColumnPermissions] = canvas.TextWidth("0000", size)
+	showSize := prefs.enabled(sftpColumnSize)
+	showModified := prefs.enabled(sftpColumnModified)
+	showPermissions := prefs.enabled(sftpColumnPermissions)
+	if !showSize && !showModified && !showPermissions {
+		return *widths
+	}
+	if showPermissions {
+		widths[sftpColumnPermissions] = canvas.TextWidth("0000", size)
+	}
 	for _, row := range folder.rows {
-		sizeText := row.sizeText()
-		var modified, permissions string
-		if row.columns == nil {
-			modified = row.entry.ModTime.Local().Format(dateLayout)
-			permissions = sftpPermissionText(row.entry.Mode)
-		} else {
-			modified = sftpDateText(row.columnText(sftpColumnModified), dateLayout)
-			permissions = row.columnText(sftpColumnPermissions)
+		w := &row.widths
+		if showSize {
+			if w.size == 0 {
+				w.size = canvas.TextWidth(row.sizeText(), size)
+			}
+			widths[sftpColumnSize] = max(widths[sftpColumnSize], w.size)
 		}
-		widths[sftpColumnSize] = max(widths[sftpColumnSize], canvas.TextWidth(sizeText, size))
-		widths[sftpColumnModified] = max(widths[sftpColumnModified], canvas.TextWidth(modified, size))
-		widths[sftpColumnPermissions] = max(widths[sftpColumnPermissions], canvas.TextWidth(permissions, size))
+		if showModified {
+			if w.modified == 0 {
+				var text string
+				if row.columns == nil {
+					text = row.entry.ModTime.Local().Format(dateLayout)
+				} else {
+					text = sftpDateText(row.columnText(sftpColumnModified), dateLayout)
+				}
+				w.modified = canvas.TextWidth(text, size)
+			}
+			widths[sftpColumnModified] = max(widths[sftpColumnModified], w.modified)
+		}
+		if showPermissions {
+			if w.permissions == 0 {
+				var text string
+				if row.columns == nil {
+					text = sftpPermissionText(row.entry.Mode)
+				} else {
+					text = row.columnText(sftpColumnPermissions)
+				}
+				w.permissions = canvas.TextWidth(text, size)
+			}
+			widths[sftpColumnPermissions] = max(widths[sftpColumnPermissions], w.permissions)
+		}
 	}
 	for _, key := range [...]sftpColumnKey{sftpColumnSize, sftpColumnModified, sftpColumnPermissions} {
-		widths[key] += sftpColumnNameGap
+		if prefs.enabled(key) {
+			widths[key] += sftpColumnNameGap
+		}
 	}
 	return *widths
 }
@@ -198,8 +245,10 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 	space := max(0, area-float32(count-1)*gap)
 	name := space
 	minimums := sftpColumnMinimums
+	// Keep the user's widths for layouts that still offer resize handles.
+	manual := state.sftpColumnWidthsChosen && prefs.resizeAvailable()
 	for _, key := range keys[1:count] {
-		if state.sftpColumnWidthsChosen && state.sftpColumnDraggedWidths[key] > 0 {
+		if manual && state.sftpColumnDraggedWidths[key] > 0 {
 			widths[key] = state.sftpColumnDraggedWidths[key]
 		} else {
 			// Only Owner and Group can give up space without clipping fitted data.
@@ -212,14 +261,14 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 		name -= widths[key]
 	}
 	minName := sftpColumnMinName
-	if state.sftpColumnWidthsChosen && state.sftpColumnNameMinWidth > minName {
+	if manual && state.sftpColumnNameMinWidth > minName {
 		minName = state.sftpColumnNameMinWidth
 	}
 	if name < minName {
 		// Only contract unchosen optional columns toward their minimums when
 		// that is enough to avoid horizontal scrolling altogether. Once the
 		// columns overflow anyway, preserve their readable widths.
-		if !state.sftpColumnWidthsChosen {
+		if !manual {
 			slack := float32(0)
 			for _, key := range keys[1:count] {
 				slack += max(widths[key]-minimums[key], 0)
@@ -383,21 +432,31 @@ func (state *State) sftpColumnFitWidthFor(prefs sftpColumnPreferences, folder *s
 // pendingSFTPColumnMetrics applies a double-click's fit if one is waiting, then
 // returns the widths this paint uses.
 func (state *State) pendingSFTPColumnMetrics(view *sftpView, folder *sftpFolder, canvas *gfx.Canvas, area, gap float32) sftpColumnMetrics {
+	// Recursive search shows only names and paths, without a column header.
+	if folder.searching() {
+		if view != nil {
+			view.columnFitPending = false
+		}
+		return sftpColumnMetrics{}
+	}
 	prefs := state.sftpPanelColumns()
 	compact := state.chrome.sftpPanel.compactColumns
 	dateLayout := sftpModifiedLayout
 	if compact || area < 360 {
 		dateLayout = sftpModifiedLayout[5:]
 	}
-	widths := folder.fitColumns(canvas, dateLayout)
+	state.measureSFTPColumnText(canvas, prefs)
+	widths := folder.fitColumns(canvas, prefs, dateLayout)
 	metrics := state.sftpPanelColumnMetrics(prefs, area, gap, compact, widths)
 	if view == nil || !view.columnFitPending {
 		return metrics
 	}
-	fit := state.sftpColumnFitWidthFor(prefs, folder, canvas, view.columnFitDivider)
-	metrics = state.applySFTPColumnResizeFor(prefs, metrics, view.columnFitDivider, fit, area, gap)
 	view.columnFitPending = false
-	return metrics
+	if compact || !prefs.resizeAvailable() {
+		return metrics
+	}
+	fit := state.sftpColumnFitWidthFor(prefs, folder, canvas, view.columnFitDivider)
+	return state.applySFTPColumnResizeFor(prefs, metrics, view.columnFitDivider, fit, area, gap)
 }
 
 // paintSFTPColumnResize places a drag handle between adjacent visible header cells.

@@ -168,7 +168,6 @@ func (w *sftpWindow) workspaceGround() gfx.Color {
 }
 
 func (w *sftpWindow) declarePanes(body gfx.Rect, parts bool) {
-	w.owner.measureSFTPColumnText(ui.Canvas())
 	width := w.paneSplitWidth(body.Width)
 	w.ui.split.Pos = width
 	secondWidth := max(body.Width-width-sftpWindowSplitExtent, 0)
@@ -748,7 +747,8 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		} else if compactColumns || columnAreaWidth < 360 {
 			dateLayout = sftpModifiedLayout[5:]
 		}
-		widths := folder.fitColumns(ui.Canvas(), dateLayout)
+		w.owner.measureSFTPColumnText(ui.Canvas(), prefs)
+		widths := folder.fitColumns(ui.Canvas(), prefs, dateLayout)
 		columns := w.owner.sftpPanelColumnMetrics(prefs, columnAreaWidth, sftpColumnNameGap, compactColumns, widths)
 		if w.ui.columnFitPending[side] {
 			divider := w.ui.columnFitDivider[side]

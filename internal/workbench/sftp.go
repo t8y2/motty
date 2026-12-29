@@ -44,7 +44,8 @@ type sftpRow struct {
 	appIcon              *fileIconSlot                // the system's icon for a local application bundle, once it has answered
 	typeIcon             *fileIconSlot                // the system's icon for this file type, shared by every row with the extension
 	hidden               bool
-	matchStart, matchEnd int // byte range highlighted by the current folder filter
+	widths               sftpRowWidths // measured labels survive filtering and sorting
+	matchStart, matchEnd int           // byte range highlighted by the current folder filter
 	// where is the folder a search result is in, relative to where the search
 	// began; "" for a row of the folder itself.
 	where string

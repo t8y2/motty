@@ -39,7 +39,6 @@ func TestSFTPColumnFitTracksFilteredRowsAndFont(t *testing.T) {
 		}
 	})
 	paint := func() sftpColumnMetrics {
-		state.measureSFTPColumnText(&canvas)
 		return state.pendingSFTPColumnMetrics(view, folder, &canvas, 750, 0)
 	}
 	first := paint()
@@ -84,6 +83,102 @@ func TestSFTPColumnFitTracksFilteredRowsAndFont(t *testing.T) {
 	}
 }
 
+func TestSFTPColumnFitReusesLargeListingAcrossFilters(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.sftpColumns = restoreSFTPColumnPreferences("name,size")
+	view := &sftpView{}
+	folder := view.active()
+	entries := sftpTestEntries(10_000)
+	entries[9999].Name, entries[9999].Size = "widest.txt", 1023<<40
+	stamp := time.Date(2026, 8, 28, 11, 22, 0, 0, time.Local)
+	for i := range entries {
+		entries[i].ModTime = stamp
+	}
+	folder.setListingRows(prepareSFTPRows(nil, entries))
+	var canvas gfx.Canvas
+	var sizes, dates, permissions int
+	canvas.SetMeasurer(func(text string, size, weight float32) float32 {
+		switch text {
+		case "1023.0 TB":
+			sizes++
+			return 110
+		case "0 B":
+			sizes++
+		case "2026/08/28 11:22":
+			dates++
+			return 150
+		case "0644", "0000":
+			permissions++
+		}
+		return 25
+	})
+	paint := func() sftpColumnMetrics {
+		return state.pendingSFTPColumnMetrics(view, folder, &canvas, 750, 0)
+	}
+	filter := func(query string) sftpColumnMetrics {
+		folder.setFilter(query)
+		folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
+		return paint()
+	}
+	first := filter("")
+	if first[sftpColumnSize] != 110+sftpColumnNameGap || sizes == 0 {
+		t.Fatalf("missed the widest size in the last row: %v", first)
+	}
+	if dates != 0 || permissions != 0 {
+		t.Errorf("measured hidden columns: %d dates and %d permissions", dates, permissions)
+	}
+	sizes, dates, permissions = 0, 0, 0
+	for _, query := range []string{"f", "fi", "file-1", "file-12", "file-"} {
+		if got := filter(query); got[sftpColumnSize] >= first[sftpColumnSize] {
+			t.Fatalf("filter %q kept the widest row: %v", query, got)
+		}
+	}
+	if got := filter(""); got != first {
+		t.Fatalf("clearing filter gave %v, want %v", got, first)
+	}
+	if sizes != 0 || dates != 0 || permissions != 0 {
+		t.Errorf("filter edits remeasured %d sizes, %d dates and %d permissions", sizes, dates, permissions)
+	}
+	sizes, dates = 0, 0
+	state.sftpColumns.setEnabled(sftpColumnModified, true)
+	if got := paint(); got[sftpColumnModified] != 150+sftpColumnNameGap || sizes != 0 || dates == 0 {
+		t.Fatalf("enabling Modified gave %v after measuring %d sizes and %d dates", got, sizes, dates)
+	}
+	sizes, dates = 0, 0
+	folder.sortRows(sftpWindowSort{column: int(sftpColumnSize), descending: true})
+	if got := paint(); got[sftpColumnSize] != first[sftpColumnSize] || sizes != 0 || dates != 0 {
+		t.Fatalf("sorting gave %v after measuring %d sizes and %d dates", got, sizes, dates)
+	}
+	entries[9999].Size = 0
+	folder.setListingRows(prepareSFTPRows(folder.allRows, entries))
+	if got := filter(""); got[sftpColumnSize] >= first[sftpColumnSize] {
+		t.Fatalf("same-length refresh reused the previous listing: %v", got)
+	}
+	folder.setListingRows(nil)
+	folder.rows = nil
+	if got := folder.fitColumns(&canvas, state.sftpColumns, sftpModifiedLayout); got[sftpColumnSize] != sftpColumnNameGap {
+		t.Fatalf("cleared listing kept the old width: %v", got)
+	}
+}
+
+func TestSFTPColumnFitSkippedDuringPanelSearch(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	view := &sftpView{columnFitPending: true}
+	folder := view.active()
+	folder.setListingRows(prepareSFTPRows(nil, sftpTestEntries(2)))
+	folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
+	folder.deep, folder.search = true, &sftpSearch{query: "file"}
+	var canvas gfx.Canvas
+	canvas.SetMeasurer(func(text string, size, weight float32) float32 {
+		t.Fatalf("measured %q for a name-only search result", text)
+		return 0
+	})
+	state.pendingSFTPColumnMetrics(view, folder, &canvas, 750, 0)
+	if view.columnFitPending {
+		t.Fatal("search left a double-click pending for the next listing")
+	}
+}
+
 func TestSFTPColumnFitRefreshesAfterDirectorySize(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	posted := make(chan func(), 1)
@@ -112,7 +207,9 @@ func TestSFTPColumnFitRefreshesAfterDirectorySize(t *testing.T) {
 		}
 		return 10
 	})
-	width := func() float32 { return folder.fitColumns(&canvas, sftpModifiedLayout)[sftpColumnSize] }
+	width := func() float32 {
+		return folder.fitColumns(&canvas, state.sftpColumns, sftpModifiedLayout)[sftpColumnSize]
+	}
 	before := width()
 	state.calculateSFTPDirectorySize(view)
 	defer folder.stopSizeCalculation()

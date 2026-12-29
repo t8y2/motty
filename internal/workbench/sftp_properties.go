@@ -107,16 +107,18 @@ func (state *State) calculateSFTPDirectorySize(view *sftpView) {
 	for i := range folder.allRows {
 		row := &folder.allRows[i]
 		if _, ok := roots[row.entry.Name]; ok {
+			row.widths.size = 0
 			row.metadata()[sftpColumnSize-1] = state.messages.SFTPWindow.CalculatingSize
 		}
 	}
-	folder.columnFit = sftpColumnFit{}
+	folder.columnFit.valid = false
 	folder.cancelSize = state.calculateSFTPSizes(view, local, roots, func(results map[string]sftpSizeResult) {
-		folder.columnFit = sftpColumnFit{}
+		folder.columnFit.valid = false
 		for i := range folder.allRows {
 			row := &folder.allRows[i]
 			if result, ok := results[row.entry.Name]; ok && row.entry.Mode.Type() == os.ModeDir {
 				row.entry.Size = result.size
+				row.widths.size = 0
 				row.metadata()[sftpColumnSize-1] = result.text
 			}
 		}

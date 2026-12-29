@@ -145,7 +145,6 @@ func (state *State) declareSFTPPanel(session *Session) {
 	pal, messages := state.pal, state.messages
 	folder, local := view.active(), view.local
 	view.reconcileSFTPRename(ui.Canvas(), state.modalBlocksPanel())
-	state.measureSFTPColumnText(ui.Canvas())
 
 	// What the page shows decides its parts. The selection bar and the file
 	// actions are as tall as what they hold; the list takes what they leave.
