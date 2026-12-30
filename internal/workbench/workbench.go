@@ -689,6 +689,7 @@ type State struct {
 	appNavigation    appNavigationState
 	rdpFloatingHosts bool
 	rdpConfirmFiles  bool
+	exactSearch      bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool
@@ -3655,7 +3656,9 @@ func (state *State) syncVisible() {
 	if hostsChanged {
 		state.refreshHostTagChoices()
 	}
-	filterChanged := state.hostSearchType != state.hostSearchGroups.kind || !strings.EqualFold(state.hostSearchTag, state.hostSearchGroups.tag)
+	filterChanged := state.hostSearchType != state.hostSearchGroups.kind ||
+		!strings.EqualFold(state.hostSearchTag, state.hostSearchGroups.tag) ||
+		state.exactSearch != state.hostSearchGroups.exact
 	if !hostsChanged && !filterChanged && query == state.visibleQuery {
 		return
 	}
@@ -3670,6 +3673,7 @@ func (state *State) syncVisible() {
 			state.selectedHostID = 0
 		}
 	}
+	state.hostSearchGroups.setExact(state.exactSearch)
 	state.hostSearchGroups.setQuery(query, state.hostSearchType, state.hostSearchTag)
 	state.visible = state.visible[:0]
 	if state.visible == nil {

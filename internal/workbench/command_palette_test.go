@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -64,11 +65,7 @@ func setCommandPaletteQuery(state *State, query string) []string {
 	primaries := make([]string, 0, len(state.commandPalette.visible))
 	for _, index := range state.commandPalette.visible {
 		entry := &state.commandPalette.entries[index]
-		name := entry.primary
-		if name == "" {
-			name = entry.label
-		}
-		primaries = append(primaries, name)
+		primaries = append(primaries, entry.primaryName())
 	}
 	return primaries
 }
@@ -101,6 +98,52 @@ func TestCommandPaletteRefreshesHostsWithoutLosingSelectedCommand(t *testing.T) 
 	for _, index := range palette.visible {
 		if palette.entries[index].target == target {
 			t.Fatal("saved hosts should only appear during a search")
+		}
+	}
+}
+
+func TestCommandPaletteExactSearchEnterConnectsSavedHost(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Host", Address: "192.0.2.87", User: "tester"})
+	state.openCommandPalette()
+	setCommandPaletteQuery(state, "HOST")
+	target := hitConnectPickList.At(int(host.ID))
+	if row := commandPaletteRow(t, state, target); row != 0 {
+		t.Fatalf("fuzzy search listed the saved host at row %d, want 0", row)
+	}
+
+	state.exactSearch = true
+	state.applySearchMode()
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
+	if len(world.configs) != 1 || world.configs[0].Host != host.Address {
+		t.Fatalf("Enter in exact search did not dial the saved host: dial count %d, modal %v", len(world.configs), state.modal)
+	}
+}
+
+func TestCommandPaletteExactSearchRanksLiteralFields(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.exactSearch = true
+	state.openCommandPalette()
+	palette := &state.commandPalette
+	palette.snippets = true
+	palette.entries = nil
+	palette.addDetailed("Beta", "token", gfx.ID{})
+	palette.add("Command", gfx.ID{})
+	palette.entries[len(palette.entries)-1].setSnippet(&snippet{Name: "Command", Command: "echo beta release token"})
+	palette.addDetailed("Details", "beta release token", gfx.ID{})
+	palette.add("Token beta dashboards", gfx.ID{})
+	palette.add("New Host", gfx.ID{})
+	palette.add("关机", gfx.ID{})
+	palette.entries[len(palette.entries)-1].setSnippet(&snippet{Name: "关机", Command: "shutdown"})
+
+	if got, want := setCommandPaletteQuery(state, "TOKEN beta"), []string{"Token beta dashboards", "Details", "Command", "Beta"}; !slices.Equal(got, want) {
+		t.Errorf("exact search order = %v, want %v", got, want)
+	}
+	for _, query := range []string{"nh", "gj"} {
+		if got := setCommandPaletteQuery(state, query); len(got) != 0 {
+			t.Errorf("nonliteral query %q returned %v", query, got)
 		}
 	}
 }

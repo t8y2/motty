@@ -93,6 +93,7 @@ func (state *State) selectHostsPanelGroup(group string) {
 // subgroups, in the order the panel shows them.
 func (state *State) hostsPanelGroupIDs(group string) []uint32 {
 	panel := &state.hostsPanel
+	panel.groups.setExact(state.exactSearch)
 	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	group = normalizeHostGroupPath(group)
 	indexes := make([]int, 0, len(state.hosts))
