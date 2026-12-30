@@ -125,9 +125,13 @@ func (w *sftpWindow) declareDirSyncControls(pal *palette, theme gfx.Theme) {
 				Disabled(locked || d.comparing || d.deleteExtraBlocked()).Shrink(0)
 		})
 		if d.sourceIncomplete() {
+			warn := m.DirSyncIncompleteSourceWarn
+			if !d.compareResult.SourceIncomplete(d.direction) && !d.compareResult.RootIdentityVerified {
+				warn = m.DirSyncUnverifiedRootsWarn
+			}
 			ui.Row().FillWidth().Shrink(0).Gap(6).Items(ui.Center).Children(func() {
 				ui.Icon(lucideIcons[iconAlert]).Size(13, 13).Color(pal.warning).Shrink(0)
-				ui.Text(m.DirSyncIncompleteSourceWarn).FontSize(theme.Metrics.FontSizeS).Color(pal.warning).Ellipsis().Grow(1)
+				ui.Text(warn).FontSize(theme.Metrics.FontSizeS).Color(pal.warning).Ellipsis().Grow(1)
 			})
 		} else if d.inventoryStale && !d.syncing {
 			ui.Row().FillWidth().Shrink(0).Gap(6).Items(ui.Center).Children(func() {

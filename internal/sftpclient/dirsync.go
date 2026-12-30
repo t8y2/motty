@@ -762,13 +762,25 @@ func (r CompareResult) DestructiveBlocked(direction SyncDirection) bool {
 func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bool) []SyncPlanItem {
 	destructiveBlocked := result.DestructiveBlocked(direction)
 	allowDelete := deleteExtra && !destructiveBlocked
+	var blockedTypeMismatch []string
+	for _, rec := range result.Records {
+		src, dst := rec.SideA, rec.SideB
+		if direction == SyncBToA {
+			src, dst = rec.SideB, rec.SideA
+		}
+		if src != nil && dst != nil && src.IsDir != dst.IsDir {
+			if result.PathProtected(rec.RelPath) || destructiveBlocked || result.SourceDirUnreadable(direction, rec.RelPath) {
+				blockedTypeMismatch = append(blockedTypeMismatch, rec.RelPath)
+			}
+		}
+	}
 	items := make([]SyncPlanItem, 0, len(result.Records))
 	for _, rec := range result.Records {
 		src, dst := rec.SideA, rec.SideB
 		if direction == SyncBToA {
 			src, dst = rec.SideB, rec.SideA
 		}
-		protected := result.PathProtected(rec.RelPath)
+		protected := result.PathProtected(rec.RelPath) || pathMatchesAnyPrefixFold(rec.RelPath, blockedTypeMismatch)
 		item := SyncPlanItem{
 			RelPath: rec.RelPath,
 			Source:  src,
@@ -851,6 +863,9 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 	for _, item := range items {
 		if !item.Selected || item.Action == SyncActionNone {
 			continue
+		}
+		if !item.TypeMismatch && item.Dest != nil && item.IsDir != item.Dest.IsDir {
+			item.TypeMismatch = true
 		}
 		switch item.Action {
 		case SyncActionCopy, SyncActionUpdate:
@@ -3129,9 +3144,11 @@ func effectiveRemoteHostID(side SyncSide, remote Remote) string {
 // checkSyncRootsOverlap verifies physical ancestry and root identity for sideA
 // and sideB. It returns ErrSyncRootsOverlap when the two roots resolve to the
 // same directory or one is nested inside the other (including via symlinks or
-// bind mounts). When root identity cannot be established (for example, missing
-// RealPath support or unknown remote host identity), verified is false so
-// callers disable destructive sync operations.
+// bind mounts). When physical disjointness cannot be established (for example,
+// missing RealPath support, unknown remote host identity, or a mixed local and
+// SFTP pair where the remote endpoint could expose the same storage), verified
+// is false so callers keep comparison available while disabling destructive
+// sync operations.
 func checkSyncRootsOverlap(sideA SyncSide, remA Remote, sideB SyncSide, remB Remote) (verified bool, err error) {
 	if sideA.Local && sideB.Local {
 		if localSyncPathsOverlap(sideA.Root, sideB.Root) {
@@ -3183,11 +3200,12 @@ func checkSyncRootsOverlap(sideA SyncSide, remA Remote, sideB SyncSide, remB Rem
 		return false, nil
 	}
 
-	// Local vs Remote: distinct transport domains, still verify the local root.
-	if sideA.Local {
-		return resolveLocalRootIdentity(sideA.Root).verified, nil
-	}
-	return resolveLocalRootIdentity(sideB.Root).verified, nil
+	// Local vs Remote: an SFTP endpoint can expose the same underlying storage
+	// as the local directory (for example via localhost SSH, container/VM bind
+	// mounts, chroot, or network filesystems). Without evidence that the two
+	// roots are physically disjoint, keep comparison available and disable
+	// destructive sync operations.
+	return false, nil
 }
 
 // LocalPathsOverlapPhysically reports whether two local paths overlap by

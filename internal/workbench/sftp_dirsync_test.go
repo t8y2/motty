@@ -1500,3 +1500,132 @@ func TestSFTPDirSyncDirectStdinLargeBatchAndSkipDeletesOnFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestSFTPDirSyncMixedLocalRemoteDisablesDestructiveInUI(t *testing.T) {
+	t0 := time.Unix(1700012500, 0)
+
+	localDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localDir, "from_local.txt"), []byte("copy-ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "swap"), []byte("local-file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/data/src/a.txt", "source-on-shared-storage", t0)
+	fsB.putFile("/data/extra_remote.txt", "keep-remote-extra", t0)
+	fsB.putFile("/data/swap/inside.txt", "keep-remote-dir", t0)
+
+	state := newTestState(t, testOptions(t))
+	w := state.ensureSFTPWorkspace()
+	state.sftpWorkspaceInitialized = true
+
+	tabA := w.newLocalPaneTab(0, localDir)
+	tabA.view.lfolder.path = localDir
+	w.panes[0].tabs = append(w.panes[0].tabs, tabA)
+	w.panes[0].activeTabID = tabA.id
+	w.panes[0].mode = sftpPaneTabs
+
+	conn := &fakeConn{status: sshconn.Status{Phase: sshconn.PhaseConnected}}
+	session := Session{
+		ID:      202,
+		HostID:  202,
+		Title:   "Remote SFTP",
+		Address: "127.0.0.1:22",
+		host:    Host{ID: 202, Label: "Remote SFTP", Address: "127.0.0.1:22", Port: 22, User: "ops", Protocol: protocolSSH},
+		conn:    conn,
+		phase:   sshconn.PhaseConnected,
+	}
+	tabB := w.newRemotePaneTab(1, session, false, 202, "/data")
+	tabB.boundConn = conn
+	tabB.view.openFiles = fsB.open
+	tabB.view.worker = sftpclient.NewWorker(fsB.open, func() {})
+	t.Cleanup(tabB.view.worker.Close)
+	tabB.view.busy = false
+	tabB.view.path = "/data"
+	tabB.view.sftpFolder.path = "/data"
+	w.panes[1].tabs = append(w.panes[1].tabs, tabB)
+	w.panes[1].activeTabID = tabB.id
+	w.panes[1].mode = sftpPaneTabs
+	state.activeSection = sectionSFTP
+
+	if !w.canOpenDirSync() {
+		t.Fatal("expected canOpenDirSync() = true for local + SFTP pair")
+	}
+	w.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	if w.dirSync.compareErr != "" {
+		t.Fatalf("unexpected compare error for mixed local/SFTP: %s", w.dirSync.compareErr)
+	}
+	if w.dirSync.compareResult.RootIdentityVerified {
+		t.Fatal("expected RootIdentityVerified=false for mixed local/SFTP")
+	}
+	if !w.dirSync.deleteExtraBlocked() {
+		t.Fatal("expected deleteExtraBlocked()=true for mixed local/SFTP")
+	}
+
+	// Clicking Delete extra must stay disabled in UI.
+	w.click(hitSFTPDirSyncDeleteExtra)
+	if w.dirSync.deleteExtra {
+		t.Fatal("deleteExtra must remain false when mixed local/SFTP root disjointness is unverified")
+	}
+
+	// Verify deletions and type replacements are non-actionable while regular copy stays enabled.
+	for _, item := range w.dirSync.plan {
+		if item.Status == sftpclient.DiffMissing && (item.Action != sftpclient.SyncActionNone || item.Selected) {
+			t.Fatalf("missing item %q must be non-actionable: %+v", item.RelPath, item)
+		}
+		if item.TypeMismatch && (item.Action != sftpclient.SyncActionNone || item.Selected) {
+			t.Fatalf("type-mismatch item %q must be non-actionable: %+v", item.RelPath, item)
+		}
+	}
+	copyIdx, ok := w.dirSync.indexByRel["from_local.txt"]
+	if !ok || w.dirSync.plan[copyIdx].Action != sftpclient.SyncActionCopy || !w.dirSync.plan[copyIdx].Selected {
+		t.Fatalf("expected from_local.txt to stay actionable for copy, plan=%+v", w.dirSync.plan)
+	}
+
+	// Paint dialog to verify the unverified-roots warning renders cleanly.
+	w.paint(&gfx.Canvas{}, gfx.Size{Width: 1200, Height: 800})
+
+	// Run sync: non-destructive copy succeeds, while extra and colliding remote entries survive.
+	w.click(hitSFTPDirSyncStart)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.syncing && w.dirSync.syncFinished
+	})
+	if w.dirSync.syncFailed != 0 || w.dirSync.syncDone != 1 {
+		t.Fatalf("expected 1 copy done and 0 failed, got done=%d failed=%d", w.dirSync.syncDone, w.dirSync.syncFailed)
+	}
+	if got := fsB.nodes["/data/from_local.txt"]; got == nil || string(got.data) != "copy-ok" {
+		t.Fatalf("expected from_local.txt copied to remote, got %+v", got)
+	}
+	if got := fsB.nodes["/data/src/a.txt"]; got == nil || string(got.data) != "source-on-shared-storage" {
+		t.Fatalf("/data/src/a.txt was modified: %+v", got)
+	}
+	if got := fsB.nodes["/data/extra_remote.txt"]; got == nil || string(got.data) != "keep-remote-extra" {
+		t.Fatalf("/data/extra_remote.txt was modified: %+v", got)
+	}
+	if got := fsB.nodes["/data/swap/inside.txt"]; got == nil || string(got.data) != "keep-remote-dir" {
+		t.Fatalf("/data/swap/inside.txt was modified: %+v", got)
+	}
+
+	// Reverse direction (SFTP -> Local): destructive actions must stay blocked in UI too.
+	w.click(hitSFTPDirSyncDirBA)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	if !w.dirSync.deleteExtraBlocked() {
+		t.Fatal("expected deleteExtraBlocked()=true in SFTP -> Local direction")
+	}
+	w.click(hitSFTPDirSyncDeleteExtra)
+	if w.dirSync.deleteExtra {
+		t.Fatal("deleteExtra must stay false in SFTP -> Local direction")
+	}
+	for _, item := range w.dirSync.plan {
+		if item.Action == sftpclient.SyncActionDelete || (item.TypeMismatch && item.Action != sftpclient.SyncActionNone) {
+			t.Fatalf("SFTP -> Local scheduled destructive action: %+v", item)
+		}
+	}
+}

@@ -1146,21 +1146,43 @@ func TestDirSyncFileToDirSubtreePreservesOriginalOnChildFailureAndCancel(t *test
 	}
 	assertNoLeftovers(dstB)
 
-	// Case 4: local destination follows the same subtree staging guarantee.
+	// Case 4: disjoint local-to-local destination follows the same subtree staging guarantee.
+	localSrc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localSrc, "swap", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	localSrcOK := filepath.Join(localSrc, "swap", "sub", "ok.txt")
+	localSrcBad := filepath.Join(localSrc, "swap", "bad.txt")
+	if err := os.WriteFile(localSrcOK, []byte("ok-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(localSrcOK, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localSrcBad, []byte("bad-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(localSrcBad, t0, t0); err != nil {
+		t.Fatal(err)
+	}
 	localDst := t.TempDir()
 	localSwap := filepath.Join(localDst, "swap")
 	if err := os.WriteFile(localSwap, []byte("local-original"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	localSrcSide := SyncSide{Root: localSrc, Local: true}
 	localSide := SyncSide{Root: localDst, Local: true}
-	localRes, err := CompareDirectories(context.Background(), sideA, localSide, CompareOptions{})
+	localRes, err := CompareDirectories(context.Background(), localSrcSide, localSide, CompareOptions{})
 	if err != nil {
 		t.Fatalf("CompareDirectories local: %v", err)
 	}
 	localPlan := BuildSyncPlan(localRes, SyncAToB, false)
 
-	srcA.failOpen["/a/swap/bad.txt"] = errors.New("permission denied")
-	localFail := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	// Make swap/bad.txt unreadable/missing after compare so subtree staging fails mid-way.
+	if err := os.Remove(localSrcBad); err != nil {
+		t.Fatal(err)
+	}
+	localFail := ExecuteSync(context.Background(), localSrcSide, localSide, localPlan, nil)
 	if localFail.Failed != 4 || localFail.Succeeded != 0 {
 		t.Fatalf("local unreadable child summary = %+v, want 4 failed, 0 succeeded", localFail)
 	}
@@ -1174,8 +1196,13 @@ func TestDirSyncFileToDirSubtreePreservesOriginalOnChildFailureAndCancel(t *test
 		}
 	}
 
-	delete(srcA.failOpen, "/a/swap/bad.txt")
-	localOK := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	if err := os.WriteFile(localSrcBad, []byte("bad-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(localSrcBad, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	localOK := ExecuteSync(context.Background(), localSrcSide, localSide, localPlan, nil)
 	if localOK.Failed != 0 || localOK.Succeeded != 4 {
 		t.Fatalf("local happy-path subtree summary = %+v, want 4 succeeded, 0 failed", localOK)
 	}
@@ -1367,7 +1394,11 @@ func TestDirSyncDirToFileReplacementTreatsDescendantsAsUnit(t *testing.T) {
 		}
 	}
 
-	// Case 5: local destination preserves x/old when replacement fails.
+	// Case 5: disjoint local-to-local destination preserves x/old when replacement fails.
+	localSrc := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localSrc, "x"), []byte("replacement-file-x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	localDst := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(localDst, "x"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1378,8 +1409,9 @@ func TestDirSyncDirToFileReplacementTreatsDescendantsAsUnit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(localDst, "x", "keep"), []byte("local-keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	localSrcSide := SyncSide{Root: localSrc, Local: true}
 	localSide := SyncSide{Root: localDst, Local: true}
-	localRes, err := CompareDirectories(context.Background(), sideA, localSide, CompareOptions{})
+	localRes, err := CompareDirectories(context.Background(), localSrcSide, localSide, CompareOptions{})
 	if err != nil {
 		t.Fatalf("CompareDirectories local: %v", err)
 	}
@@ -1389,7 +1421,7 @@ func TestDirSyncDirToFileReplacementTreatsDescendantsAsUnit(t *testing.T) {
 			localPlan[i].Selected = false
 		}
 	}
-	sLocal := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	sLocal := ExecuteSync(context.Background(), localSrcSide, localSide, localPlan, nil)
 	if sLocal.Succeeded != 0 || sLocal.Failed != 2 {
 		t.Fatalf("local partial dir->file summary = %+v, want 0 succeeded, 2 failed", sLocal)
 	}
@@ -1578,7 +1610,15 @@ func TestDirSyncTruncatedOrModifiedSourcePreservesDestinationTree(t *testing.T) 
 		t.Fatalf("/b/doc.txt was overwritten by truncated source: %+v", got)
 	}
 
-	// Case 4: local destination Dir->File replacement with truncated source.
+	// Case 4: disjoint local-to-local Dir->File replacement with truncated source.
+	localSrc := t.TempDir()
+	localSrcX := filepath.Join(localSrc, "x")
+	if err := os.WriteFile(localSrcX, []byte("0123456789ab"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(localSrcX, t0, t0); err != nil {
+		t.Fatal(err)
+	}
 	localDst := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(localDst, "x"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1586,15 +1626,20 @@ func TestDirSyncTruncatedOrModifiedSourcePreservesDestinationTree(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(localDst, "x", "old"), []byte("local-precious"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srcA.addFile("/a/x", "0123456789ab", t0)
+	localSrcSide := SyncSide{Root: localSrc, Local: true}
 	localSide := SyncSide{Root: localDst, Local: true}
-	res4, err := CompareDirectories(context.Background(), sideA, localSide, CompareOptions{})
+	res4, err := CompareDirectories(context.Background(), localSrcSide, localSide, CompareOptions{})
 	if err != nil {
 		t.Fatalf("CompareDirectories local: %v", err)
 	}
 	plan4 := BuildSyncPlan(res4, SyncAToB, true)
-	srcA.addFile("/a/x", "", t0)
-	sum4 := ExecuteSync(context.Background(), sideA, localSide, plan4, nil)
+	if err := os.WriteFile(localSrcX, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(localSrcX, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	sum4 := ExecuteSync(context.Background(), localSrcSide, localSide, plan4, nil)
 	if sum4.Succeeded != 0 || sum4.Failed != 2 {
 		t.Fatalf("local truncated source summary = %+v, want 0 succeeded, 2 failed", sum4)
 	}
@@ -1871,5 +1916,176 @@ func TestDirSyncSymlinkedOverlappingRootsRejectedAndSourceSurvives(t *testing.T)
 		if item.Action == SyncActionDelete {
 			t.Fatalf("unknown remote host identity scheduled deletion: %+v", item)
 		}
+	}
+}
+
+func TestDirSyncMixedLocalAndSFTPDisablesDestructiveActions(t *testing.T) {
+	t0 := time.Unix(1700012000, 0)
+
+	// Mixed Local <-> SFTP pair: an SFTP endpoint can expose the same underlying
+	// storage as the local folder (e.g. localhost SSH, bind mount, or network share),
+	// so physical disjointness cannot be established. Comparison must still work,
+	// non-destructive copies must still work, and all deletions and type
+	// replacements must be disabled in both BuildSyncPlan and ExecuteSync.
+	localRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localRoot, "from_local.txt"), []byte("local-new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localRoot, "file_vs_dir"), []byte("local-file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(localRoot, "dir_vs_file"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localRoot, "dir_vs_file", "child.txt"), []byte("local-child"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	remFS := newSyncMemFS()
+	remFS.addFile("/data/src/a.txt", "potentially-same-storage-source", t0)
+	remFS.addFile("/data/from_remote.txt", "remote-new", t0)
+	remFS.addFile("/data/file_vs_dir/old.txt", "remote-dir-content", t0)
+	remFS.addFile("/data/dir_vs_file", "remote-file", t0)
+
+	localSide := SyncSide{Root: localRoot, Local: true}
+	remoteSide := SyncSide{Root: "/data", OpenRemote: remFS.open}
+
+	res, err := CompareDirectories(context.Background(), localSide, remoteSide, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories mixed local/SFTP failed: %v", err)
+	}
+	if res.RootIdentityVerified {
+		t.Fatal("expected RootIdentityVerified=false for mixed local/SFTP pair")
+	}
+	if !res.DestructiveBlocked(SyncAToB) || !res.DestructiveBlocked(SyncBToA) {
+		t.Fatalf("expected DestructiveBlocked=true in both directions, got A->B=%v B->A=%v",
+			res.DestructiveBlocked(SyncAToB), res.DestructiveBlocked(SyncBToA))
+	}
+
+	// BuildSyncPlan with deleteExtra=true must block all deletions and type
+	// replacements in BOTH directions while keeping non-destructive Copy actionable.
+	for _, dir := range []SyncDirection{SyncAToB, SyncBToA} {
+		plan := BuildSyncPlan(res, dir, true)
+		var sawCopy bool
+		for _, item := range plan {
+			if item.Action == SyncActionDelete {
+				t.Fatalf("dir=%v: mixed local/SFTP scheduled deletion: %+v", dir, item)
+			}
+			if item.TypeMismatch && (item.Action != SyncActionNone || item.Selected) {
+				t.Fatalf("dir=%v: mixed local/SFTP scheduled destructive type replacement: %+v", dir, item)
+			}
+			if item.Action == SyncActionCopy && item.Selected {
+				sawCopy = true
+			}
+		}
+		if !sawCopy {
+			t.Fatalf("dir=%v: expected non-destructive Copy items to remain actionable in plan %+v", dir, plan)
+		}
+	}
+
+	// Direct ExecuteSync gate: forced deletions and type replacements (both
+	// File->Dir and Dir->File, including without explicit TypeMismatch flag)
+	// must be refused with ErrSyncRootIdentityUnverified in Local->SFTP.
+	forcedLocalToRemote := []SyncPlanItem{
+		{
+			RelPath:  "src/a.txt",
+			Action:   SyncActionDelete,
+			Selected: true,
+			Dest:     &SyncEntry{RelPath: "src/a.txt", Size: int64(len("potentially-same-storage-source")), ModTime: t0},
+		},
+		{
+			RelPath:      "dir_vs_file",
+			IsDir:        true,
+			Action:       SyncActionUpdate,
+			TypeMismatch: true,
+			Selected:     true,
+			Source:       &SyncEntry{RelPath: "dir_vs_file", IsDir: true},
+			Dest:         &SyncEntry{RelPath: "dir_vs_file", Size: int64(len("remote-file")), ModTime: t0},
+		},
+		{
+			RelPath:  "file_vs_dir",
+			IsDir:    false,
+			Action:   SyncActionUpdate,
+			Selected: true, // intentionally omit TypeMismatch to verify Dest.IsDir != IsDir normalization
+			Source:   &SyncEntry{RelPath: "file_vs_dir", Size: int64(len("local-file"))},
+			Dest:     &SyncEntry{RelPath: "file_vs_dir", IsDir: true},
+		},
+	}
+	var l2rErrs []string
+	sumL2R := ExecuteSync(context.Background(), localSide, remoteSide, forcedLocalToRemote, func(ev SyncItemEvent) {
+		if ev.State == SyncItemFailed {
+			l2rErrs = append(l2rErrs, ev.Err)
+		}
+	})
+	if sumL2R.Succeeded != 0 || sumL2R.Failed != len(forcedLocalToRemote) {
+		t.Fatalf("forced Local->SFTP destructive summary = %+v, want 0 succeeded, %d failed", sumL2R, len(forcedLocalToRemote))
+	}
+	for _, msg := range l2rErrs {
+		if !strings.Contains(msg, ErrSyncRootIdentityUnverified.Error()) {
+			t.Fatalf("expected ErrSyncRootIdentityUnverified, got %q", msg)
+		}
+	}
+	if got := remFS.nodes["/data/src/a.txt"]; got == nil || string(got.data) != "potentially-same-storage-source" {
+		t.Fatalf("remote /data/src/a.txt was damaged: %+v", got)
+	}
+	if got := remFS.nodes["/data/file_vs_dir/old.txt"]; got == nil || string(got.data) != "remote-dir-content" {
+		t.Fatalf("remote /data/file_vs_dir/old.txt was damaged: %+v", got)
+	}
+	if got := remFS.nodes["/data/dir_vs_file"]; got == nil || got.isDir || string(got.data) != "remote-file" {
+		t.Fatalf("remote /data/dir_vs_file was damaged: %+v", got)
+	}
+
+	// Same execution gate check in reverse direction (SFTP -> Local).
+	forcedRemoteToLocal := []SyncPlanItem{
+		{
+			RelPath:  "from_local.txt",
+			Action:   SyncActionDelete,
+			Selected: true,
+			Dest:     &SyncEntry{RelPath: "from_local.txt", Size: int64(len("local-new"))},
+		},
+		{
+			RelPath:      "file_vs_dir",
+			IsDir:        true,
+			Action:       SyncActionUpdate,
+			TypeMismatch: true,
+			Selected:     true,
+			Source:       &SyncEntry{RelPath: "file_vs_dir", IsDir: true},
+			Dest:         &SyncEntry{RelPath: "file_vs_dir", Size: int64(len("local-file"))},
+		},
+		{
+			RelPath:      "dir_vs_file",
+			IsDir:        false,
+			Action:       SyncActionUpdate,
+			TypeMismatch: true,
+			Selected:     true,
+			Source:       &SyncEntry{RelPath: "dir_vs_file", Size: int64(len("remote-file")), ModTime: t0},
+			Dest:         &SyncEntry{RelPath: "dir_vs_file", IsDir: true},
+		},
+	}
+	sumR2L := ExecuteSync(context.Background(), remoteSide, localSide, forcedRemoteToLocal, nil)
+	if sumR2L.Succeeded != 0 || sumR2L.Failed != len(forcedRemoteToLocal) {
+		t.Fatalf("forced SFTP->Local destructive summary = %+v, want 0 succeeded, %d failed", sumR2L, len(forcedRemoteToLocal))
+	}
+	if got, err := os.ReadFile(filepath.Join(localRoot, "from_local.txt")); err != nil || string(got) != "local-new" {
+		t.Fatalf("local from_local.txt was damaged: %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(localRoot, "file_vs_dir")); err != nil || string(got) != "local-file" {
+		t.Fatalf("local file_vs_dir was damaged: %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(localRoot, "dir_vs_file", "child.txt")); err != nil || string(got) != "local-child" {
+		t.Fatalf("local dir_vs_file/child.txt was damaged: %q (%v)", got, err)
+	}
+
+	// Non-destructive copy from the safe BuildSyncPlan still works on mixed local/SFTP.
+	safePlan := BuildSyncPlan(res, SyncAToB, true)
+	safeSum := ExecuteSync(context.Background(), localSide, remoteSide, safePlan, nil)
+	if safeSum.Failed != 0 || safeSum.Succeeded == 0 {
+		t.Fatalf("safe mixed Local->SFTP copy summary = %+v, want >=1 succeeded, 0 failed", safeSum)
+	}
+	if got := remFS.nodes["/data/from_local.txt"]; got == nil || string(got.data) != "local-new" {
+		t.Fatalf("expected non-destructive copy of from_local.txt to succeed, got %+v", got)
+	}
+	if got := remFS.nodes["/data/src/a.txt"]; got == nil || string(got.data) != "potentially-same-storage-source" {
+		t.Fatalf("remote extra /data/src/a.txt should remain untouched, got %+v", got)
 	}
 }
