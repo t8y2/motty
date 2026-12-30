@@ -79,6 +79,37 @@ func TestSubmitQuoting(t *testing.T) {
 	}
 }
 
+type submitExit int
+
+func (e submitExit) Error() string   { return "exit status" }
+func (e submitExit) ExitStatus() int { return int(e) }
+
+type submitRunner struct {
+	output string
+	err    error
+}
+
+func (r submitRunner) RunCommand(context.Context, string, int) ([]byte, error) {
+	return []byte(r.output), r.err
+}
+
+func TestSubmitFailure(t *testing.T) {
+	for _, msg := range []string{"sbatch: error: Permission denied", "sbatch: error: No such file or directory"} {
+		_, err := Submit(t.Context(), submitRunner{msg + "\n", submitExit(1)}, "/test.sh")
+		if err == nil || err.Error() != msg || errors.Is(err, ErrUnknown) {
+			t.Fatalf("expected rejection %q, got %v", msg, err)
+		}
+	}
+	if _, err := Submit(t.Context(), submitRunner{"sbatch: not found", submitExit(127)}, "/test.sh"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	for _, r := range []submitRunner{{"incomplete", nil}, {"", context.DeadlineExceeded}, {"partial", errors.New("disconnected")}, {"", submitExit(143)}} {
+		if _, err := Submit(t.Context(), r, "/test.sh"); !errors.Is(err, ErrUnknown) {
+			t.Fatalf("expected unconfirmed submission for %v, got %v", r, err)
+		}
+	}
+}
+
 func TestNodes(t *testing.T) {
 	line := "NodeName=cn1 CPUAlloc=4 CPUTot=16 CPULoad=4.0 Partitions=cpu,debug RealMemory=65536 AllocMem=4096 State=MIXED Gres=gpu:a100:2 CfgTRES=cpu=16,gres/gpu=2,gres/gpu:a100=2 AllocTRES=cpu=4,gres/gpu=1 Reason=maintenance window"
 	nodes, err := parseNodes(line + "\n" + line)

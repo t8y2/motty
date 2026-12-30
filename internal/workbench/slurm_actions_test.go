@@ -50,6 +50,16 @@ func TestSlurmSFTPConfirmation(t *testing.T) {
 	if cmd := <-called; !strings.Contains(cmd, "sbatch --parsable --chdir='/home/a b' '/home/a b/another.sh'") {
 		t.Fatal(cmd)
 	}
+	const denied = "sbatch: error: Permission denied"
+	conn.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return []byte(denied), &exitStatus{code: 1}
+	}
+	s.chooseSFTPMenu(hitSFTPMenuSlurm)
+	s.clickSFTPDialog(v, hitSFTPDialogSubmit)
+	waitSFTP(t, s, src, func(v *sftpView) bool { return !v.slurmSending })
+	if v.errorText != denied {
+		t.Fatal("SFTP submission hid the sbatch error", v.errorText)
+	}
 	v.container = true
 	if slurmScript(src, v) != "" {
 		t.Fatal("container path")
@@ -59,6 +69,59 @@ func TestSlurmSFTPConfirmation(t *testing.T) {
 	if slurmScript(src, v) != "" {
 		t.Fatal("local file")
 	}
+}
+
+func TestSlurmSubmitFailure(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		s, _, conn, _ := liveSession(t)
+		useTestApplication(s, application)
+		src, _ := s.sessionByIDPointer(s.activeSessionID)
+		const denied = "sbatch: error: Permission denied"
+		calls := 0
+		conn.runCommand = func(_ context.Context, cmd string, _ int) ([]byte, error) {
+			if strings.Contains(cmd, "squeue ") {
+				return nil, nil
+			}
+			if !strings.Contains(cmd, "sbatch --parsable") {
+				t.Errorf("unexpected command %s", cmd)
+			}
+			calls++
+			switch calls {
+			case 1:
+				return []byte(denied), &exitStatus{code: 1}
+			case 2:
+				return nil, context.DeadlineExceeded
+			default:
+				return []byte("123"), nil
+			}
+		}
+		s.openSlurm(src)
+		w := s.remoteWindows[0]
+		defer w.close()
+		v, auto := w.ui.remote.slurm, &w.ui.remote.auto
+		settle := func() { host.until(t, func() bool { return !w.ui.remote.loading }) }
+		settle()
+		auto.enabled = true
+		v.submit = true
+		v.script.Insert("/test.sh")
+		w.ui.runSlurmAction()
+		settle()
+		if !v.submit || v.script.String() != "/test.sh" || !auto.enabled || v.stale || w.ui.slurmStatus() != denied {
+			t.Fatal("failed submission should remain editable", v.err, v.submit, auto.enabled)
+		}
+		w.ui.runSlurmAction()
+		settle()
+		if v.submit || !auto.enabled || v.stale || w.ui.slurmStatus() != w.ui.slurmText().Unknown || calls != 2 {
+			t.Fatal("unconfirmed submission must not offer an immediate retry", v.err, calls)
+		}
+		auto.enabled = false
+		v.submit = true
+		w.ui.runSlurmAction()
+		settle()
+		if v.submit || auto.enabled || v.err != nil || v.focusJob != "123" || calls != 3 {
+			t.Fatal("successful submission did not restore the jobs view", v.err, v.focusJob)
+		}
+	})
 }
 
 func TestSlurmInteractiveTabs(t *testing.T) {

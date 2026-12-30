@@ -123,6 +123,9 @@ func (s *State) slurmDialog() {
 	case v.submit:
 		title = m.Submit
 		height = 234
+		if v.err != nil {
+			height += 80
+		}
 	case v.confirm != nil:
 		title = fmt.Sprintf(m.Confirm, len(v.confirm))
 		height = min(490, 224+float32(len(v.confirm))*32)

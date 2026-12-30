@@ -341,6 +341,7 @@ func (state *State) runSlurmAction() {
 	}
 	targets, script, submit := v.confirm, v.script.String(), v.submit
 	conn := session.conn
+	v.err = nil
 	state.remote.loading = true
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	go func() {
@@ -357,10 +358,18 @@ func (state *State) runSlurmAction() {
 				return
 			}
 			s.remote.loading = false
-			v.back()
-			clear(v.selected)
 			v.note = ""
 			v.err = err
+			if submit && err != nil {
+				// Keep the editable path on rejection. If a job may already
+				// exist, close the form and let the queue keep refreshing.
+				if errors.Is(err, slurm.ErrUnknown) {
+					v.submit = false
+				}
+				return
+			}
+			v.back()
+			clear(v.selected)
 			if err != nil {
 				v.stale = true
 				s.remote.auto.enabled = false
@@ -385,24 +394,31 @@ func (state *State) slurmStatus() string {
 	switch {
 	case state.remote.loading:
 		return state.messages.Tools.RemoteLoading
-	case errors.Is(v.err, slurm.ErrResources):
-		return m.InvalidResources
-	case errors.Is(v.err, slurm.ErrChanged):
-		return m.Changed
-	case errors.Is(v.err, slurm.ErrPath):
-		return m.InvalidPath
-	case errors.Is(v.err, slurm.ErrUnknown):
-		return m.Unknown
-	case errors.Is(v.err, slurm.ErrUnavailable):
-		return m.Missing
 	case v.err != nil:
-		return strings.TrimSpace(v.err.Error())
+		return state.slurmErrorText(v.err)
 	case v.failure != "":
 		return v.failure
 	case v.statsMissing:
 		return m.NoStats
 	}
 	return v.note
+}
+
+func (state *State) slurmErrorText(err error) string {
+	m := state.slurmText()
+	switch {
+	case errors.Is(err, slurm.ErrResources):
+		return m.InvalidResources
+	case errors.Is(err, slurm.ErrChanged):
+		return m.Changed
+	case errors.Is(err, slurm.ErrPath):
+		return m.InvalidPath
+	case errors.Is(err, slurm.ErrUnknown):
+		return m.Unknown
+	case errors.Is(err, slurm.ErrUnavailable):
+		return m.Missing
+	}
+	return strings.TrimSpace(err.Error())
 }
 
 // Each tab remembers its own local refresh choice, including the history

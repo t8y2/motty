@@ -65,7 +65,7 @@ func (s *State) submitSlurmSFTP(v *sftpView) {
 			}
 			v.status = sftpStatus{}
 			if err != nil {
-				v.errorText = owner.slurmText().Unknown
+				v.errorText = owner.slurmErrorText(err)
 			} else {
 				v.status = sftpStatus{text: fmt.Sprintf(owner.slurmText().Submitted, id)}
 			}

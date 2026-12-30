@@ -25,13 +25,17 @@ var (
 	jobID          = regexp.MustCompile(`^[1-9][0-9]*(_[0-9]+)?$`)
 )
 
-func run(ctx context.Context, r Runner, command string) (string, error) {
+func runCommand(ctx context.Context, r Runner, command string) (string, error) {
 	b, err := r.RunCommand(ctx, "LC_ALL=C SLURM_TIME_FORMAT=standard "+command+" 2>&1", 4<<20)
+	if err != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return strings.TrimSpace(string(b)), err
+}
+
+func run(ctx context.Context, r Runner, command string) (string, error) {
+	msg, err := runCommand(ctx, r, command)
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		msg := strings.TrimSpace(string(b))
 		if strings.Contains(msg, "not found") || strings.Contains(msg, "No such file or directory") {
 			return "", ErrUnavailable
 		}
@@ -40,7 +44,7 @@ func run(ctx context.Context, r Runner, command string) (string, error) {
 		}
 		return "", err
 	}
-	return strings.TrimSpace(string(b)), nil
+	return msg, nil
 }
 
 type Job struct {
@@ -153,9 +157,21 @@ func Submit(ctx context.Context, r Runner, script string) (string, error) {
 		return "", ErrPath
 	}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	out, err := run(ctx, r, "sbatch --parsable --chdir="+quote(path.Dir(script))+" "+quote(script))
+	out, err := runCommand(ctx, r, "sbatch --parsable --chdir="+quote(path.Dir(script))+" "+quote(script))
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUnknown, err)
+		// Only a normal nonzero exit confirms rejection. A lost channel or
+		// interrupted sbatch could leave a queued job even without an ID.
+		var exit interface{ ExitStatus() int }
+		if !errors.As(err, &exit) || exit.ExitStatus() <= 0 || exit.ExitStatus() >= 128 {
+			return "", fmt.Errorf("%w: %v", ErrUnknown, err)
+		}
+		if exit.ExitStatus() == 127 {
+			return "", ErrUnavailable
+		}
+		if out != "" {
+			return "", fmt.Errorf("%.240s", strings.Join(strings.Fields(out), " "))
+		}
+		return "", err
 	}
 	id, _, _ := strings.Cut(out, ";")
 	if !number.MatchString(id) {
