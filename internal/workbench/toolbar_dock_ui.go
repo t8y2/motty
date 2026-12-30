@@ -561,6 +561,8 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 		return true
 	case hitLocalProxyOpen:
 		return state.localProxyActionVisible(session)
+	case hitForwardMenu:
+		return state.sessionForwardable(session)
 	case hitRemoteStats:
 		_, _, offered := state.remoteStatsToggle(session)
 		return offered

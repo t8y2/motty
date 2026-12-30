@@ -75,6 +75,7 @@ type savedState struct {
 	HideAppNavigation          bool                    `json:"hide_app_navigation,omitempty"`
 	RDPFloatingHosts           bool                    `json:"rdp_floating_hosts,omitempty"`
 	RDPConfirmFiles            bool                    `json:"rdp_confirm_files,omitempty"`
+	ExactSearch                bool                    `json:"exact_search,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -883,6 +884,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		HideAppNavigation:            state.appNavigation.hide,
 		RDPFloatingHosts:             state.rdpFloatingHosts,
 		RDPConfirmFiles:              state.rdpConfirmFiles,
+		ExactSearch:                  state.exactSearch,
 		VerticalTabsAutoHide:         state.verticalTabs.autoHide,
 		VerticalTabsGrouping:         state.verticalTabs.grouping,
 		VerticalTabsWidth:            state.verticalTabs.width,
@@ -1003,7 +1005,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
 		OutputSaveTime:               state.outputSaveTime,
-		AutoLog:                      state.autoLog,
+		AutoLog:                      state.autoLog.forStorage(state.options.PortableRoot),
 		OutputLogTimestamp:           string(state.outputLogTimestamp),
 		TerminalIntense:              state.terminalIntense.String(),
 		TerminalLineHeightPercent:    int(state.terminalLineHeight.Value),
@@ -1254,7 +1256,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		} else {
 			entry = savedSession{
 				CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
+				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect,
 				CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
 				WorkspaceCommand: session.workspaceCommand,
 				savedTransport:   session.host.transport(),
@@ -1667,6 +1669,14 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.rdpFloatingHosts = saved.RDPFloatingHosts
 	state.rdpConfirmFiles = saved.RDPConfirmFiles
+	if state.exactSearch != saved.ExactSearch {
+		state.exactSearch = saved.ExactSearch
+		state.applySearchMode()
+	} else {
+		state.hostSearchGroups.setExact(state.exactSearch)
+		state.hostsPanel.groups.setExact(state.exactSearch)
+		state.commandPalette.filtered = false
+	}
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
@@ -1690,7 +1700,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
-	state.applyAutoLog(saved.AutoLog)
+	state.applyAutoLog(saved.AutoLog.resolved(state.options.PortableRoot))
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort
@@ -2393,8 +2403,9 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return Host{}, false
 	}
-	// A typed target that was still waiting for its login asks again; only
-	// such a tab is saved as one (see QuickConnect in save).
+	// A typed target stays a quick connection after restart, so its tab can
+	// still be saved as a host. A tab that already has a login keeps it:
+	// asksSSHUsername only prompts when storedLogin is empty.
 	host.quickConnect = entry.QuickConnect
 	host.finish()
 	return host, true

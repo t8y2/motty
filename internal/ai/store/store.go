@@ -5,8 +5,8 @@
 // Security notes: provider API keys are not stored here any more. They live in
 // the encrypted saved-passwords vault; the store only remembers whether a
 // provider has one (Provider.HasKey). Provider proxy passwords are kept the
-// same way (Provider.HasProxyPassword); the proxy URL itself keeps only the
-// address and user name. The legacy api_key column of schema v1
+// same way (Provider.HasProxyPassword), as are custom header values. The proxy
+// URL keeps only the address and user name. The legacy api_key column of schema v1
 // is kept so old databases can be migrated, but nothing writes it, and
 // LegacyKeys/ClearLegacyKey let the caller move and wipe what is left. The
 // file and its parent directory are created with owner-only permissions
@@ -22,11 +22,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // Sentinel errors.
@@ -71,7 +74,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 15
+const schemaVersion = 16
 
 var migrations = [...]string{
 	// version 1
@@ -172,6 +175,12 @@ var migrations = [...]string{
 		PRIMARY KEY (conversation_id, session_id)
 	);
 	CREATE INDEX conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
+	// version 16: the provider's extra request headers. The store keeps the
+	// names only, JSON-encoded as ["X-Custom-Header", ...]; has_header_values
+	// says the vault holds the values. A gateway's tenant header is config,
+	// but its value authenticates the request and is a secret like the key.
+	`ALTER TABLE providers ADD COLUMN headers TEXT NOT NULL DEFAULT '';
+	ALTER TABLE providers ADD COLUMN has_header_values INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is a handle to the sqlite file. It is safe for concurrent use.
@@ -353,9 +362,24 @@ type Provider struct {
 	AuthStyle string
 	// APIFormat selects the OpenAI-compatible request protocol. Empty has the
 	// historical meaning: Chat Completions. Anthropic providers have none.
-	APIFormat         string
+	APIFormat string
+	// Headers are the extra request headers every request to this provider
+	// carries, on top of the authentication and content headers. The store
+	// keeps the names; the values authenticate the request and are secrets
+	// like the API key, so they live in the vault and reach the provider in
+	// memory only (HasHeaderValues says they exist).
+	Headers           []ProviderHeader
+	HasHeaderValues   bool
 	ModelsRefreshedAt time.Time
 	ModelsInvalidated bool
+}
+
+// ProviderHeader is one extra request header: a bare-token name and the value
+// it carries. The store fills the name; the value is vault-backed and is
+// filled in memory, never persisted here.
+type ProviderHeader struct {
+	Name  string
+	Value string
 }
 
 func (p Provider) redacted() string {
@@ -363,8 +387,12 @@ func (p Provider) redacted() string {
 	if p.APIKey != "" {
 		key = "<redacted>"
 	}
-	return fmt.Sprintf("Provider{ID:%q Name:%q Kind:%q BaseURL:%q ModelsURL:%q ProxyURL:%q AuthStyle:%q APIFormat:%q APIKey:%q HasKey:%t HasProxyPassword:%t Enabled:%t}",
-		p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, p.AuthStyle, p.APIFormat, key, p.HasKey, p.HasProxyPassword, p.Enabled)
+	names := make([]string, 0, len(p.Headers))
+	for _, h := range p.Headers {
+		names = append(names, h.Name)
+	}
+	return fmt.Sprintf("Provider{ID:%q Name:%q Kind:%q BaseURL:%q ModelsURL:%q ProxyURL:%q AuthStyle:%q APIFormat:%q Headers:%v HasHeaderValues:%t APIKey:%q HasKey:%t HasProxyPassword:%t Enabled:%t}",
+		p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, p.AuthStyle, p.APIFormat, names, p.HasHeaderValues, key, p.HasKey, p.HasProxyPassword, p.Enabled)
 }
 
 // String implements fmt.Stringer and hides the API key.
@@ -390,7 +418,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	if p.ID == "" || !ValidProviderKind(p.Kind) {
 		return fmt.Errorf("%w: provider needs an id and a supported kind", ErrInvalid)
 	}
-	if IsCLIKind(p.Kind) && (p.BaseURL != "" || p.ModelsURL != "" || p.ProxyURL != "" || p.APIKey != "" || p.HasKey || p.ProxyPassword != "" || p.HasProxyPassword || p.AuthStyle != "" || p.APIFormat != "") {
+	if IsCLIKind(p.Kind) && (p.BaseURL != "" || p.ModelsURL != "" || p.ProxyURL != "" || p.APIKey != "" || p.HasKey || p.ProxyPassword != "" || p.HasProxyPassword || p.AuthStyle != "" || p.APIFormat != "" || len(p.Headers) > 0) {
 		return fmt.Errorf("%w: CLI providers use their own authentication", ErrInvalid)
 	}
 	if p.HasProxyPassword && p.ProxyURL == "" {
@@ -401,6 +429,33 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	}
 	if !ValidAPIFormat(p.APIFormat) {
 		return fmt.Errorf("%w: unsupported API format", ErrInvalid)
+	}
+	// Use the HTTP field-name syntax. A pair with an empty name is dropped, and the same name
+	// twice is an error: which value would a request carry? The values are
+	// vault-backed and never reach the store; they are stripped here, so a
+	// caller passing them in memory cannot leak them into the database.
+	headers := make([]ProviderHeader, 0, len(p.Headers))
+	seen := map[string]bool{}
+	for _, h := range p.Headers {
+		name := strings.TrimSpace(h.Name)
+		if name == "" {
+			continue
+		}
+		if !httpguts.ValidHeaderFieldName(name) {
+			return fmt.Errorf("%w: the header name %q is not a bare token", ErrInvalid, name)
+		}
+		if !httpguts.ValidHeaderFieldValue(h.Value) {
+			return fmt.Errorf("%w: the header %q has an invalid value", ErrInvalid, name)
+		}
+		canonical := strings.ToLower(name)
+		if seen[canonical] {
+			return fmt.Errorf("%w: the header %q appears twice", ErrInvalid, name)
+		}
+		seen[canonical] = true
+		headers = append(headers, ProviderHeader{Name: name})
+	}
+	if p.HasHeaderValues && len(headers) == 0 {
+		p.HasHeaderValues = false
 	}
 	// Only Anthropic has a choice of header. OpenAI-compatible requests always
 	// use bearer authentication, so keeping a style there would be misleading.
@@ -414,15 +469,27 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	if p.Kind != KindOpenAI || apiFormat == APIFormatChat {
 		apiFormat = ""
 	}
+	names := make([]string, 0, len(headers))
+	for _, h := range headers {
+		names = append(names, h.Name)
+	}
+	encodedHeaders, err := json.Marshal(names)
+	if err != nil {
+		return fmt.Errorf("ai store: encode headers: %w", err)
+	}
+	if len(headers) == 0 {
+		encodedHeaders = []byte("")
+	}
 	return s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO providers(id,name,kind,base_url,models_url,proxy_url,api_key,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format) VALUES(?,?,?,?,?,?,'',?,?,?,?,?,?)
+		_, err := tx.Exec(`INSERT INTO providers(id,name,kind,base_url,models_url,proxy_url,api_key,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,headers,has_header_values) VALUES(?,?,?,?,?,?,'',?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
 		base_url=excluded.base_url, models_url=excluded.models_url, proxy_url=excluded.proxy_url,
 		has_key=excluded.has_key, has_proxy_password=excluded.has_proxy_password, enabled=excluded.enabled,
 		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format,
+		headers=excluded.headers, has_header_values=excluded.has_header_values,
 		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END,
 		models_invalidated=CASE WHEN ? THEN 1 ELSE providers.models_invalidated END`,
-			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, invalidateCatalog, invalidateCatalog)
+			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, encodedHeaders, b2i(p.HasHeaderValues), invalidateCatalog, invalidateCatalog)
 		if err == nil && IsCLIKind(p.Kind) {
 			_, err = tx.Exec(insertCLIDefaultSQL, p.ID)
 		}
@@ -432,7 +499,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 
 // Providers lists all providers ordered by name then ID.
 func (s *Store) Providers() ([]Provider, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,headers,has_header_values,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -440,16 +507,27 @@ func (s *Store) Providers() ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		var hk, hpk, en, invalidated int
+		var hk, hpk, en, hhv, invalidated int
 		var refreshedAt int64
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &refreshedAt, &invalidated); err != nil {
+		var encodedHeaders []byte
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &encodedHeaders, &hhv, &refreshedAt, &invalidated); err != nil {
 			return nil, wrapDB(err)
+		}
+		if len(encodedHeaders) > 0 {
+			var names []string
+			if err := json.Unmarshal(encodedHeaders, &names); err != nil {
+				return nil, fmt.Errorf("ai store: decode headers of %q: %w", p.ID, err)
+			}
+			for _, name := range names {
+				p.Headers = append(p.Headers, ProviderHeader{Name: name})
+			}
 		}
 		if refreshedAt != 0 {
 			p.ModelsRefreshedAt = toTime(refreshedAt)
 		}
 		p.HasKey = hk != 0
 		p.HasProxyPassword = hpk != 0
+		p.HasHeaderValues = hhv != 0
 		p.Enabled = en != 0
 		p.ModelsInvalidated = invalidated != 0
 		out = append(out, p)
@@ -462,12 +540,22 @@ func (s *Store) Providers() ([]Provider, error) {
 func (s *Store) EnabledModelProvider(cached Provider, model string) (Provider, bool, error) {
 	var p Provider
 	var legacy bool
+	var encodedHeaders []byte
 	err := s.db.QueryRow(`SELECT p.id,p.name,p.kind,p.base_url,p.models_url,p.proxy_url,
-		p.has_key,p.has_proxy_password,p.auth_style,p.api_format,p.api_key<>''
+		p.has_key,p.has_proxy_password,p.auth_style,p.api_format,p.headers,p.has_header_values,p.api_key<>''
 		FROM providers p JOIN models m ON m.provider_id=p.id
 		WHERE p.id=? AND m.name=? AND p.enabled=1 AND m.enabled=1`, cached.ID, model).
 		Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL,
-			&p.HasKey, &p.HasProxyPassword, &p.AuthStyle, &p.APIFormat, &legacy)
+			&p.HasKey, &p.HasProxyPassword, &p.AuthStyle, &p.APIFormat, &encodedHeaders, &p.HasHeaderValues, &legacy)
+	if len(encodedHeaders) > 0 {
+		var names []string
+		if err := json.Unmarshal(encodedHeaders, &names); err != nil {
+			return Provider{}, false, fmt.Errorf("ai store: decode headers of %q: %w", p.ID, err)
+		}
+		for _, name := range names {
+			p.Headers = append(p.Headers, ProviderHeader{Name: name})
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return Provider{}, false, nil
 	}
@@ -479,7 +567,9 @@ func (s *Store) EnabledModelProvider(cached Provider, model string) (Provider, b
 	if legacy {
 		if !p.HasKey || cached.APIKey == "" || cached.Kind != p.Kind || cached.BaseURL != p.BaseURL ||
 			cached.ModelsURL != p.ModelsURL || cached.ProxyURL != p.ProxyURL ||
-			cached.AuthStyle != p.AuthStyle || cached.APIFormat != p.APIFormat {
+			cached.AuthStyle != p.AuthStyle || cached.APIFormat != p.APIFormat ||
+			cached.HasHeaderValues != p.HasHeaderValues ||
+			!slices.EqualFunc(cached.Headers, p.Headers, func(a, b ProviderHeader) bool { return a.Name == b.Name }) {
 			return Provider{}, false, nil
 		}
 		p.APIKey = cached.APIKey
@@ -1097,6 +1187,10 @@ func (s *Store) ConversationsContext(ctx context.Context, query string, limit in
 				SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND motty_ai_contains(m.text, ?1))
 			ORDER BY updated DESC, id DESC LIMIT ?2`, needle, limit)
 	}
+	return readConversations(rows, err)
+}
+
+func readConversations(rows *sql.Rows, err error) ([]Conversation, error) {
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -1116,7 +1210,10 @@ func (s *Store) ConversationsContext(ctx context.Context, query string, limit in
 
 // Messages returns a conversation's messages in insertion order.
 func (s *Store) Messages(conversationID int64) ([]StoredMessage, error) {
-	rows, err := s.stMsgs.Query(conversationID)
+	return readMessages(s.stMsgs.Query(conversationID))
+}
+
+func readMessages(rows *sql.Rows, err error) ([]StoredMessage, error) {
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -1132,6 +1229,40 @@ func (s *Store) Messages(conversationID int64) ([]StoredMessage, error) {
 		out = append(out, m)
 	}
 	return out, wrapDB(rows.Err())
+}
+
+// VisitConversationHistory visits a saved conversation, or all saved conversations
+// when id is zero, in most-recently-updated order. The read transaction keeps the
+// list and each conversation's messages on the same snapshot. The visitor must
+// not call back into the store and only needs to hold one conversation at a time.
+func (s *Store) VisitConversationHistory(id int64, visit func(Conversation, []StoredMessage) error) error {
+	return s.tx(func(tx *sql.Tx) error {
+		var rows *sql.Rows
+		var err error
+		if id == 0 {
+			rows, err = tx.Query("SELECT id,title,session_label,created,updated FROM conversations ORDER BY updated DESC,id DESC")
+		} else {
+			rows, err = tx.Query("SELECT id,title,session_label,created,updated FROM conversations WHERE id=?", id)
+		}
+		conversations, err := readConversations(rows, err)
+		if err != nil {
+			return err
+		}
+		if id != 0 && len(conversations) == 0 {
+			return ErrNotFound
+		}
+		query := tx.Stmt(s.stMsgs)
+		for _, conversation := range conversations {
+			messages, err := readMessages(query.Query(conversation.ID))
+			if err != nil {
+				return err
+			}
+			if err := visit(conversation, messages); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // AppendMessage adds a message and bumps the conversation's Updated time. The

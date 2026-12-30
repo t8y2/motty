@@ -365,7 +365,7 @@ func (state *State) declareHostTypeSidebar() {
 		form.sidebarScroll = scroller.ScrollState()
 		form.sidebarBox = scroller
 		scroller.Children(func() {
-			ui.Column().FillWidth().Children(func() {
+			ui.Column().FillWidth().PadSides(0, 8, 0, 0).Children(func() {
 				if len(visible) == 0 {
 					ui.Text(m.HostTypes.NoMatch).FontSize(metrics.FontSizeS).Color(pal.muted).
 						LineHeight(18).MarginSides(12, 8, 8, 8)

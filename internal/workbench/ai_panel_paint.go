@@ -1106,7 +1106,7 @@ func (state *State) declareAIHistory() {
 }
 
 // declareAIHistoryRow declares one saved conversation as a List row. The row's
-// own identity is the List's; the open, rename and delete hits stay the panel's
+// own identity is the List's; the row actions stay the panel's
 // because one action dispatcher answers them.
 func (state *State) declareAIHistoryRow(row ui.ListRow) {
 	ai, panel, pal := &state.ai, &state.ai.panel, state.pal
@@ -1114,13 +1114,13 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 	index := row.Index
 	conversation := &ai.conversations[index]
 	openID, deleteID := hitAIHistoryOpen.At(index), hitAIHistoryDelete.At(index)
-	renameID := hitAIHistoryRename.At(index)
+	renameID, exportID := hitAIHistoryRename.At(index), hitAIHistoryExport.At(index)
 	var background gfx.Color
 	if canvas := ui.Canvas(); canvas != nil {
 		switch {
 		case canvas.Pressed() == openID:
 			background = pal.surfaceHot
-		case canvas.Hovered() == openID || canvas.Hovered() == deleteID || canvas.Hovered() == renameID:
+		case canvas.Hovered() == openID || canvas.Hovered() == deleteID || canvas.Hovered() == renameID || canvas.Hovered() == exportID:
 			background = pal.surfaceSoft
 		case conversation.live == ai.selected || conversation.id() != 0 && conversation.id() == ai.conv:
 			background = pal.accentSoft
@@ -1139,6 +1139,7 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 				}
 			})
 			state.declareIconButton(renameID, iconPencil, m.HistoryRename, conversation.id() == 0, iconButtonQuiet).Size(aiButton, aiButton)
+			state.declareIconButton(exportID, iconFileDown, m.HistoryExport, conversation.id() == 0, iconButtonQuiet).Size(aiButton, aiButton)
 			state.declareIconButton(deleteID, iconTrash, m.HistoryDelete, conversation.live.busy(), iconButtonQuiet).Size(aiButton, aiButton)
 		})
 	})
@@ -1283,9 +1284,19 @@ func (state *State) declareAIMessages() {
 		state.declareAIFind()
 	}
 	ui.Row().Fill().DrawOver(panel.messageChrome).Children(func() {
-		list := ui.List(&panel.messageList, count, panel.messageRow).Grow(1).MinWidth(0).FillHeight().Label(m.ListLabel)
-		panel.body.messageContent = list
+		panel.messageList.Passive = true
+		list := ui.List(&panel.messageList, count, panel.messageRow).Grow(1).MinWidth(0).FillHeight()
 		scroll := list.ScrollState()
+		cursor := gfx.PointerCursorDefault
+		switch {
+		case scroll.ContentDragging():
+			cursor = gfx.PointerCursorGrabbing
+		case scroll.Max() > 0:
+			cursor = gfx.PointerCursorGrab
+		}
+		list.HitWith(hitAIMessageViewport, m.ListLabel, gfx.HitOptions{Role: gfx.RoleGroup, Cursor: cursor}).
+			Focus(ui.Look{}.Ring(metrics.FocusRing(), state.pal.focus))
+		panel.body.messageContent = list
 		switch {
 		case panel.scrollToEnd:
 			scroll.ScrollToEnd()
@@ -1558,16 +1569,23 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 	}
 }
 
+// aiMessageScrollFocus reports whether the focused hit belongs to the transcript.
+func aiMessageScrollFocus(id gfx.ID) bool {
+	switch id.Scope() {
+	case hitAICopies, hitAILinks, hitAIEdit, hitAIRows, hitAIToolCommandCopy, hitAIToolOutputCopy:
+		return true
+	default:
+		_, _, onText := aiTextTarget(id)
+		return onText || id == hitAIMessageViewport || id == hitAICopyAnswer || id == hitAIRunStatus
+	}
+}
+
 // A focused message or its controls can scroll out of the list. Give another
-// visible text block the page and copy keys, or let the scrollbar handle paging.
+// visible text block the scroll and copy keys, or focus the stable viewport.
 func (state *State) keepAIMessageFocus(canvas *gfx.Canvas, reused bool) {
 	focused := canvas.Focused()
-	switch focused.Scope() {
-	case hitAICopies, hitAILinks, hitAIEdit, hitAIRows, hitAIToolCommandCopy, hitAIToolOutputCopy:
-	default:
-		if _, _, onText := aiTextTarget(focused); !onText && focused != hitAICopyAnswer && focused != hitAIRunStatus {
-			return
-		}
+	if focused == hitAIMessageViewport || !aiMessageScrollFocus(focused) {
+		return
 	}
 	if state.modalBlocksPanel() || state.aiMenuShown() || !canvas.FocusOnce().IsZero() || canvas.FocusRelease() == focused {
 		return
@@ -1583,7 +1601,7 @@ func (state *State) keepAIMessageFocus(canvas *gfx.Canvas, reused bool) {
 			return
 		}
 	}
-	canvas.RequestFocusOnce(hitAIMessageBar)
+	canvas.RequestFocusOnce(hitAIMessageViewport)
 }
 
 // aiThinking reports whether row index is a thought the model is still writing:

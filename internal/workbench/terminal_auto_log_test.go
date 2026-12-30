@@ -296,3 +296,52 @@ func TestAutoLogPendingBufferIsBounded(t *testing.T) {
 		t.Fatalf("pending = %d, want %d", len(w.pending), outputLogMaxPending)
 	}
 }
+
+func TestAutoOutputLogPortableDirectory(t *testing.T) {
+	options := testOptions(t)
+	options.PortableRoot = t.TempDir()
+	state := newTestState(t, options)
+	dir := filepath.Join(options.PortableRoot, "AuditLogs")
+	state.applyAutoLog(autoLogSettings{Enabled: true, Directory: dir, Days: 7})
+	saved := state.snapshot()
+	if got := saved.AutoLog.Directory; got != "AuditLogs" || state.autoLog.Directory != dir {
+		t.Fatalf("saved directory = %q, live = %q", got, state.autoLog.Directory)
+	}
+
+	moved := testOptions(t)
+	moved.PortableRoot = t.TempDir()
+	restored := newTestState(t, moved)
+	restored.restoreSettings(saved)
+	want := filepath.Join(moved.PortableRoot, "AuditLogs")
+	if cfg := restored.autoLog; !cfg.Enabled || cfg.Directory != want || cfg.Days != 7 {
+		t.Fatalf("after moving portable copy: %+v, want directory %q", cfg, want)
+	}
+
+	nested := filepath.Join(options.PortableRoot, "AuditLogs", "2026")
+	state.applyAutoLog(autoLogSettings{Enabled: true, Directory: nested, Days: 7})
+	saved = state.snapshot()
+	if got := saved.AutoLog.Directory; got != "AuditLogs/2026" || state.autoLog.Directory != nested {
+		t.Fatalf("saved nested directory = %q, live = %q", got, state.autoLog.Directory)
+	}
+	restored.restoreSettings(saved)
+	want = filepath.Join(moved.PortableRoot, "AuditLogs", "2026")
+	if cfg := restored.autoLog; !cfg.Enabled || cfg.Directory != want || cfg.Days != 7 {
+		t.Fatalf("after moving nested portable copy: %+v, want directory %q", cfg, want)
+	}
+
+	outside := t.TempDir()
+	state.applyAutoLog(autoLogSettings{Enabled: true, Directory: outside})
+	if got := state.snapshot().AutoLog.Directory; got != outside {
+		t.Fatalf("external directory changed to %q", got)
+	}
+	installed := newTestState(t, testOptions(t))
+	installed.restoreSettings(saved)
+	if installed.autoLog.Enabled || installed.autoLog.Directory != "" {
+		t.Fatal("installed copy accepted a relative log directory")
+	}
+	saved.AutoLog.Directory = filepath.Join("..", "elsewhere")
+	restored.restoreSettings(saved)
+	if restored.autoLog.Enabled || restored.autoLog.Directory != "" {
+		t.Fatal("relative log directory escaped the portable folder")
+	}
+}

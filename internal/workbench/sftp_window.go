@@ -65,6 +65,7 @@ type sftpWindow struct {
 	detachedSubRight string
 	detachedSubText  string
 	chipDrag         detachedChipDrag
+	transferDock     sftpTransferDock
 }
 
 // sftpForeignDrag is a file drag from another window that would land in this
@@ -144,6 +145,7 @@ func (w *sftpWindow) wakeEmbedded() {
 		w.externalConflict = 0
 	}
 	w.owner.pumpExternalEdits()
+	w.owner.pumpRevealResults()
 }
 
 func (view *sftpView) invalidateDetached() {
@@ -201,6 +203,8 @@ func (w *sftpWindow) onClosed() {
 		return
 	}
 	w.closed = true
+	w.detachTransferOrigin()
+	w.transferDock.clearTransient()
 	w.fileProperties.close()
 	w.clearPendingSudoSFTP()
 	w.clearTransientUI()

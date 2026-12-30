@@ -352,7 +352,10 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			t.handlers.Cursor = t.pointerCursor()
 			t.handlers.TextSelection = t.accessibleSelection(geometry, state.cellWidth, state.cellHeight, false)
 			terminal := ui.Control(label, &t.handlers)
-			if session.ID == state.activeSessionID && !t.find.open {
+			// AutoFocus re-requests focus on every declaration; skip it while the
+			// non-modal transfer center popover is open so it does not pull focus
+			// back from the popover and let Escape leak into the shell.
+			if session.ID == state.activeSessionID && !t.find.open && !state.transferCenterTakesFocus() {
 				terminal.AutoFocus()
 			}
 			terminal.Grow(1).FillWidth().Background(state.terminalGround()).Draw(t.controlDraw)

@@ -1,6 +1,7 @@
 package remotestats
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -12,8 +13,7 @@ import (
 	"unicode"
 )
 
-// DetailRunner is deliberately separate from the fast streaming sampler. A
-// slow filesystem must never stop CPU/memory sampling or the terminal.
+// DetailRunner runs a bounded, one-shot command.
 type DetailRunner interface {
 	RunCommand(context.Context, string, int) ([]byte, error)
 }
@@ -108,8 +108,8 @@ type DetailResult struct {
 	Err     error
 }
 
-// DetailsWorker polls bounded summaries only while the monitor is enabled.
-// All commands are fixed strings; no host name, path or process name is executed.
+// DetailsWorker streams bounded summaries on its own command channel. A slow
+// filesystem query cannot hold up CPU and memory samples or the terminal.
 type DetailsWorker struct {
 	results chan DetailResult
 	cancel  context.CancelFunc
@@ -117,40 +117,13 @@ type DetailsWorker struct {
 	close   sync.Once
 }
 
-func StartDetails(runner DetailRunner, notify func()) *DetailsWorker {
+func StartDetails(runner Runner, notify func()) *DetailsWorker {
 	return StartDetailsWithInterval(runner, notify, 5)
-}
-
-// linuxInputCommand runs a POSIX monitor script read from standard input so the
-// script never enters the SSH exec command line or a login shell's quoting.
-// Dropbear limits exec commands to 9,000 bytes and drops the whole connection
-// when exceeded.
-const linuxInputCommand = "exec /bin/sh -s"
-
-// detailInputRunner is a DetailRunner that can feed a script over stdin.
-type detailInputRunner interface {
-	RunCommandInput(ctx context.Context, command string, input []byte, maxOutputBytes int) ([]byte, error)
-}
-
-type detailScriptRunner struct {
-	input  detailInputRunner
-	script []byte
-}
-
-func (runner detailScriptRunner) RunCommand(ctx context.Context, command string, maxOutputBytes int) ([]byte, error) {
-	return runner.input.RunCommandInput(ctx, command, runner.script, maxOutputBytes)
-}
-
-func posixScriptInput(script string) []byte {
-	if !strings.HasSuffix(script, "\n") {
-		return []byte(script + "\n")
-	}
-	return []byte(script)
 }
 
 // StartDetailsWithInterval keeps slow metadata independent of fast streaming.
 // An explicit selection without disks or network needs no details worker.
-func StartDetailsWithInterval(runner DetailRunner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
+func StartDetailsWithInterval(runner Runner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
 	script := detailsCommand
 	if len(selected) > 0 {
 		if selection(selected)&(Disks|NetworkIO) == 0 {
@@ -158,61 +131,123 @@ func StartDetailsWithInterval(runner DetailRunner, notify func(), seconds int, s
 		}
 		script = selectedDetails(script, false, selection(selected))
 	}
-	if input, ok := runner.(detailInputRunner); ok {
-		return startDetails(detailScriptRunner{input: input, script: posixScriptInput(script)}, notify, seconds, linuxInputCommand, selected...)
-	}
-	return startDetails(runner, notify, seconds, linuxShellCommand(script), selected...)
+	return startDetails(runner, notify, seconds, script, selected...)
 }
 
-func startDetails(runner DetailRunner, notify func(), seconds int, command string, selected ...Metrics) *DetailsWorker {
+const (
+	detailsBegin = "motty-details-begin"
+	detailsEnd   = "motty-details-end"
+	detailsError = "motty-details-error"
+
+	detailsReadingTimeout = 4 * time.Second
+)
+
+// Each sample runs in a subshell so a probe's exit only fails that sample.
+// Framing lets the receiver ignore login banners and reject partial readings.
+func detailsStreamScript(script string, seconds int) string {
+	return "sample_details() (\n" + script + "\n)\n" +
+		"while :; do\n" +
+		"    printf '" + detailsBegin + "\\n' || exit\n" +
+		"    if sample_details </dev/null; then\n" +
+		"        printf '" + detailsEnd + "\\n' || exit\n" +
+		"    else\n" +
+		"        printf '" + detailsError + "\\n' || exit\n" +
+		"    fi\n" +
+		"    sleep " + strconv.Itoa(seconds) + "\n" +
+		"done\n"
+}
+
+func startDetails(runner Runner, notify func(), seconds int, script string, selected ...Metrics) *DetailsWorker {
 	if !validInterval(seconds) {
 		seconds = 5
 	}
+	runner, command := posixStreamCommand(runner, detailsStreamScript(script, seconds))
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &DetailsWorker{results: make(chan DetailResult, 1), cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(w.done)
-		defer close(w.results)
-		var previous Details
-		var previousAt time.Time
-		for {
-			request, finish := context.WithTimeout(ctx, 4*time.Second)
-			data, err := runner.RunCommand(request, command, maxDetailsOutput)
-			finish()
-			if ctx.Err() != nil {
-				return
+	go w.run(ctx, runner, command, notify, time.Duration(seconds)*time.Second, selection(selected))
+	return w
+}
+
+func (w *DetailsWorker) run(parent context.Context, runner Runner, command string, notify func(), interval time.Duration, metrics Metrics) {
+	defer close(w.done)
+	defer close(w.results)
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	watchdog := time.AfterFunc(firstReadingTimeout+detailsReadingTimeout, cancel)
+
+	publish := func(result DetailResult) {
+		select {
+		case <-w.results:
+		default:
+		}
+		w.results <- result
+		if notify != nil {
+			notify()
+		}
+	}
+
+	var frame []byte
+	var inFrame, tooLarge bool
+	var previous Details
+	var previousAt time.Time
+	err := runner.StreamCommand(ctx, command, maxDetailsOutput, func(line []byte) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		row := bytes.TrimRight(line, "\r\n")
+		switch string(row) {
+		case detailsBegin:
+			frame, inFrame, tooLarge = frame[:0], true, false
+		case detailsEnd, detailsError:
+			if !inFrame {
+				break
 			}
-			var current Details
-			if err == nil {
-				current, err = parseDetails(data)
-				current = selection(selected).FilterDetails(current)
+			inFrame = false
+			watchdog.Reset(interval + detailsReadingTimeout)
+			if tooLarge || string(row) == detailsError {
+				publish(DetailResult{Err: ErrMalformed})
+				break
 			}
+			current, err := parseDetails(frame)
+			if err != nil {
+				publish(DetailResult{Err: err})
+				break
+			}
+			current = metrics.FilterDetails(current)
 			at := time.Now()
-			if err == nil {
-				if !previousAt.IsZero() {
-					networkRates(&current, previous, at.Sub(previousAt).Seconds())
-					diskRates(&current, previous, at.Sub(previousAt).Seconds())
+			if !previousAt.IsZero() {
+				elapsed := at.Sub(previousAt).Seconds()
+				networkRates(&current, previous, elapsed)
+				diskRates(&current, previous, elapsed)
+			}
+			previous, previousAt = current, at
+			publish(DetailResult{Details: current})
+		default:
+			if inFrame && !tooLarge {
+				// SSH readers may include or omit the newline. Keep exactly
+				// one line terminator per row in the frame.
+				if len(row) >= maxDetailsOutput-len(frame) {
+					tooLarge = true
+					break
 				}
-				previous, previousAt = current, at
-			}
-			select {
-			case <-w.results:
-			default:
-			}
-			w.results <- DetailResult{Details: current, Err: err}
-			if notify != nil {
-				notify()
-			}
-			timer := time.NewTimer(time.Duration(seconds) * time.Second)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+				frame = append(frame, row...)
+				frame = append(frame, '\n')
 			}
 		}
-	}()
-	return w
+		return true
+	})
+	watchdog.Stop()
+	if parent.Err() != nil {
+		return
+	}
+	switch {
+	case ctx.Err() != nil:
+		err = ErrStalled
+	case err == nil:
+		err = ErrEnded
+	}
+	publish(DetailResult{Err: err})
 }
 
 func (w *DetailsWorker) Results() <-chan DetailResult { return w.results }

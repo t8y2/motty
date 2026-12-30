@@ -127,14 +127,18 @@ func (s *State) searchAIHistory(query string) {
 
 func (s *State) declareAIHistorySearch() {
 	h := &s.ai.panel.historySearch
-	ui.Row().Height(44).Shrink(0).PadX(aiPad).Items(ui.Center).Children(func() {
-		field := s.declareAISearchInput(&h.input, hitAIHistorySearch, s.messages.AIPanel.HistorySearch)
+	m := s.messages.AIPanel
+	ui.Row().Height(44).Shrink(0).PadX(aiPad).Gap(8).Items(ui.Center).Children(func() {
+		field := s.declareAISearchInput(&h.input, hitAIHistorySearch, m.HistorySearch)
 		if h.input.editor.RuneCount() > 0 && field.Action(lucideIcons[iconClose], s.messages.SearchClear).ActionClicked() {
 			h.input.field.SetText("")
 			field.RequestFocus()
 		}
 		if query := strings.TrimSpace(h.input.editor.CommittedString()); query != h.query {
 			s.searchAIHistory(query)
+		}
+		if s.ai.store != nil {
+			ui.Button(m.HistoryExportAll).Small().Height(28).Shrink(0).Hit(hitAIHistoryExportAll, m.HistoryExportAll)
 		}
 	})
 }

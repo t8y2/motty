@@ -50,6 +50,7 @@ var (
 	hitAIApprovalPopup            = tree.ID(aiPanelHits, "ai-approval-popup")
 	hitAIApprovalOpenPanel        = tree.ID(aiPanelHits, "ai-approval-open-panel")
 	hitAIToEnd                    = tree.ID(aiPanelHits, "ai-to-end")
+	hitAIMessageViewport          = tree.ID(aiPanelHits, "ai-message-viewport")
 	hitAIMessageBar               = tree.ID(aiPanelHits, "ai-message-scroll-bar")
 	hitAIMessageNavigation        = tree.ID(aiPanelHits, "ai-message-navigation")
 	hitAIMessageNavigationTooltip = tree.ID(aiPanelHits, "ai-message-navigation-tooltip")
@@ -1164,6 +1165,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 				panel.find.input.editor.Insert(query)
 			}
 		}
+	case id == hitAIHistoryExportAll:
+		if panel.history {
+			state.openAIHistoryExport(0, "")
+		}
+	case id.Scope() == hitAIHistoryExport:
+		if index, ok := id.In(hitAIHistoryExport); ok && panel.history && index < len(ai.conversations) {
+			row := ai.conversations[index]
+			if row.id() != 0 {
+				state.openAIHistoryExport(row.id(), row.Title)
+			}
+		}
 	case id.Scope() == hitAIHistoryRename:
 		if index, ok := id.In(hitAIHistoryRename); ok && index < len(ai.conversations) {
 			state.openAIRename(index)
@@ -1553,6 +1565,16 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 	if result, handled := state.aiPanelMenuPointer(event); handled {
 		return result, true
 	}
+	if scroll := panel.messageScroll; scroll != nil {
+		if result := scroll.DragContent(hitAIMessageViewport, event); result.Handled || result.Repaint {
+			if scroll.ContentDragging() {
+				panel.followSuppressed = true
+				scroll.Follow(false)
+			}
+			state.aiUpdateScrollPosition(scroll, false)
+			return result, true
+		}
+	}
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {
 		if _, _, ok := aiTextTarget(event.Target); ok {
@@ -1737,72 +1759,69 @@ func (state *State) aiActiveScroll() (scroll *ui.ScrollState, history bool) {
 	return panel.messageScroll, false
 }
 
+// aiUpdateScrollPosition keeps the panel's history and live conversation state
+// in sync with the active viewport after it scrolls.
+func (state *State) aiUpdateScrollPosition(scroll *ui.ScrollState, history bool) {
+	panel := &state.ai.panel
+	if history {
+		panel.historyTop = scroll.Offset
+	} else if scroll == panel.messageScroll {
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		if scroll.AtEnd() && !scroll.Dragging() {
+			panel.followSuppressed = false
+		}
+	}
+}
+
 // aiPanelScrollTo moves the active list to an absolute offset.
 func (state *State) aiPanelScrollTo(offset float32) gfx.EventResult {
-	panel := &state.ai.panel
 	scroll, history := state.aiActiveScroll()
 	if scroll == nil {
 		return gfx.EventResult{Handled: true}
 	}
 	before := scroll.Offset
 	scroll.ScrollTo(min(max(offset, 0), scroll.Max()))
-	if history {
-		panel.historyTop = scroll.Offset
-	} else if scroll == panel.messageScroll {
-		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-		if scroll.AtEnd() {
-			panel.followSuppressed = false
-		}
-	}
+	state.aiUpdateScrollPosition(scroll, history)
 	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
 }
 
-// aiPanelScrollbarKey gives the focused slider the same keyboard and
-// accessibility-increment behavior as a scroll area.
-func (state *State) aiPanelScrollbarKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	panel := &state.ai.panel
-	history := event.Target == hitAIHistoryBar
-	if (!history && event.Target != hitAIMessageBar) || history != panel.listing {
-		return gfx.EventResult{}, false
-	}
-	scroll, _ := state.aiActiveScroll()
+// aiPanelScrollKey preserves the arrow keys of the composer and other controls.
+// Page keys remain available from the rest of the panel.
+func (state *State) aiPanelScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	scroll, history := state.aiActiveScroll()
 	if scroll == nil {
 		return gfx.EventResult{}, false
 	}
-	result := scroll.Key(event, 24)
-	if !result.Handled {
+	step := float32(24)
+	switch {
+	case event.Target == hitAIHistoryBar && history, event.Target == hitAIMessageBar && !history:
+		// A focused scrollbar offers the full set of scroll keys.
+	case event.Target == hitAIInput || event.Modifiers != 0:
+		return gfx.EventResult{}, false
+	case event.Key == gfx.KeyPageUp || event.Key == gfx.KeyPageDown:
+	case !history && scroll == state.ai.panel.messageScroll && aiMessageScrollFocus(event.Target) &&
+		(event.Key == gfx.KeyUp || event.Key == gfx.KeyDown):
+	default:
 		return gfx.EventResult{}, false
 	}
-	if history {
-		panel.historyTop = scroll.Offset
-	} else if scroll == panel.messageScroll {
-		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-		if scroll.AtEnd() {
-			panel.followSuppressed = false
-		}
+	if scroll == state.ai.panel.messageScroll {
+		step = aiSizes.bodyLine
 	}
-	return gfx.EventResult{Handled: true, Repaint: result.Repaint}, true
+	result := scroll.Key(event, step)
+	if result.Handled {
+		state.aiUpdateScrollPosition(scroll, history)
+	}
+	return result, result.Handled
 }
 
 // aiPanelScrollBy moves the list by step pixels. Reaching the end of the
 // conversation makes it follow new messages again; leaving it stops that.
 func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
-	panel := &state.ai.panel
-	scroll, history := state.aiActiveScroll()
+	scroll, _ := state.aiActiveScroll()
 	if scroll == nil {
 		return gfx.EventResult{Handled: true}
 	}
-	before := scroll.Offset
-	scroll.ScrollTo(min(max(before+step, 0), scroll.Max()))
-	if history {
-		panel.historyTop = scroll.Offset
-	} else if scroll == panel.messageScroll {
-		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-		if scroll.AtEnd() {
-			panel.followSuppressed = false
-		}
-	}
-	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
+	return state.aiPanelScrollTo(scroll.Offset + step)
 }
 
 func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
@@ -1894,7 +1913,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
-	if result, handled := state.aiPanelScrollbarKey(event); handled {
+	if result, handled := state.aiPanelScrollKey(event); handled {
 		return result, true
 	}
 	if event.Target == hitAITarget && ai.run == nil && !panel.targetOpen && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
@@ -1944,7 +1963,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 			handled.Focus = hitAIInput
 			return handled, true
 		}
-		if _, _, onText := aiTextTarget(event.Target); onText && panel.hasAITextSelection() {
+		if _, _, onText := aiTextTarget(event.Target); (onText || event.Target == hitAIMessageViewport) && panel.hasAITextSelection() {
 			// Approvals, history and menus have already had their chance above;
 			// at this point Escape belongs to the selected conversation text.
 			panel.clearAITextSelection()
@@ -1981,15 +2000,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 			}
 			return handled, true
 		}
-	case gfx.KeyPageUp, gfx.KeyPageDown:
-		if event.Target == hitAIInput || panel.list.Height <= 0 {
-			return gfx.EventResult{}, false
-		}
-		step := gfx.ScrollPage(panel.list.Height)
-		if event.Key == gfx.KeyPageUp {
-			step = -step
-		}
-		return state.aiPanelScrollBy(step), true
+
 	}
 	return gfx.EventResult{}, false
 }
@@ -2027,7 +2038,7 @@ func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) 
 			return result, true
 		}
 	}
-	if _, _, onText := aiTextTarget(event.Target); onText {
+	if _, _, onText := aiTextTarget(event.Target); onText || event.Target == hitAIMessageViewport {
 		if chord, ok := keymap.FromEvent(event); ok {
 			switch state.shortcuts.actionFor(chord) {
 			case shortcutCopy:

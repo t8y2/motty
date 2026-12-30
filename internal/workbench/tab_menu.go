@@ -21,6 +21,7 @@ var (
 	hitTabMenuBrowserOpen   = tree.ID(tabMenuHits, "tab-menu-open-ssh-browser")
 	hitTabMenuBrowserClose  = tree.ID(tabMenuHits, "tab-menu-close-ssh-browser")
 	hitTabMenuEditHost      = tree.ID(tabMenuHits, "tab-menu-edit-host")
+	hitTabMenuSaveHost      = tree.ID(tabMenuHits, "tab-menu-save-host")
 	hitTabMenuNewWindow     = tree.ID(tabMenuHits, "tab-menu-new-window")
 	hitTabMenuLocateHost    = tree.ID(tabMenuHits, "tab-menu-locate-host")
 	hitTabMenuCopyHost      = tree.ID(tabMenuHits, "tab-menu-copy-host")
@@ -134,6 +135,10 @@ func (state *State) tabMenuHost(session *Session) (Host, bool) {
 	return state.hostByCatalogID(session.savedCatalogID())
 }
 
+func (state *State) canSaveTabHost(session *Session) bool {
+	return !state.terminalOnly && session != nil && session.host.ID == 0 && session.host.quickConnect
+}
+
 func (state *State) declareTabMenu() {
 	if !state.tabMenu.open {
 		return
@@ -179,7 +184,11 @@ func (state *State) declareTabMenu() {
 	if !state.terminalOnly {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuLocateHost, Label: messages.MenuLocateHost, Icon: icon(iconLocateHost), Disabled: !hasHost})
 	}
-	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
+	if state.canSaveTabHost(session) {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuSaveHost, Label: messages.SaveHost, Icon: icon(iconPlus)})
+	} else {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyHost, Label: messages.CopyHostAddress, Icon: icon(iconCopy), Disabled: hostAddress == ""})
@@ -359,6 +368,23 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			if host, found := state.tabMenuHost(session); found {
 				state.locateHostInTree(host)
 			}
+		}
+	case hitTabMenuSaveHost:
+		if session, ok := state.tabMenuSessionFor(workspace); ok && state.canSaveTabHost(session) {
+			// Copy only the endpoint. A link's password and launch options
+			// belong to that one connection.
+			host := session.host
+			state.openHostDialog()
+			for _, kind := range hostConnectionChoices {
+				if kind.matches(host) {
+					state.chooseHostConnection(kind)
+					break
+				}
+			}
+			state.prefillHostDialogFromConnection(connection{
+				target:   target{host: host.Address, user: host.User, port: host.Port},
+				protocol: host.Protocol, viaSSH: host.ViaSSH, ftpMode: host.FTPMode,
+			})
 		}
 	case hitTabMenuEditHost:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {

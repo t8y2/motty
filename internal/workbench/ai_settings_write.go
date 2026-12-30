@@ -519,6 +519,11 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 			return nil, invalid
 		}
 		change = func() { s.setWorkspaceMaxPanes(num) }
+	case "exact_search":
+		change = func() {
+			s.exactSearch = settingsSearchModeChoices[idx]
+			s.applySearchMode()
+		}
 	case "hide_app_navigation":
 		change = func() {
 			s.appNavigation = appNavigationState{hide: on}
