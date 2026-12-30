@@ -1402,6 +1402,9 @@ type State struct {
 	pal                      *palette
 	uiPal                    palette
 	theme                    gfx.Theme
+	syntaxColors             [components.MarkdownCodeClasses]gfx.Color
+	previewColors            [components.MarkdownCodeClasses]gfx.Color
+	markdownDivider          gfx.Color
 	appearanceFollowTerminal bool
 	animationsOff            bool
 	terminalScrollbarSize    scrollbarSize

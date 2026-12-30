@@ -4,7 +4,6 @@ import (
 	"regexp"
 
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/gfx"
 )
 
 // Match whole inline constructs first so their contents are not reinterpreted
@@ -17,23 +16,19 @@ var noteMarkdownTokens = regexp.MustCompile(
 		`\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[ xX]\]|\|`)
 
 func (s *State) highlightNoteMarkdown(_ string, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
-	color := func(index int) gfx.Color {
-		v := s.pal.ansi[index]
-		return gfx.RGB(v[0], v[1], v[2])
-	}
 	for _, span := range noteMarkdownTokens.FindAllStringIndex(line, -1) {
 		token := line[span[0]:span[1]]
 		if token[0] == '\\' {
 			continue
 		}
-		shade := color(5)
+		shade := s.syntaxColors[components.CodeKeyword]
 		switch token[0] {
 		case '`':
-			shade = color(2)
+			shade = s.syntaxColors[components.CodeString]
 		case '[', '!':
-			shade = color(4)
+			shade = s.syntaxColors[components.CodeKey]
 		case '|':
-			shade = s.pal.muted
+			shade = s.markdownDivider
 		}
 		dst = append(dst, components.CodeEditorRun{Start: span[0], End: span[1], Color: shade})
 	}

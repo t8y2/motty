@@ -1439,16 +1439,6 @@ func (d *fileDocument) comparisonPointer(event gfx.PointerEvent) gfx.EventResult
 	return d.comparison.ui.diff.Pointer(event)
 }
 
-func (d *fileDocument) codeColors() [components.MarkdownCodeClasses]gfx.Color {
-	return d.owner.codeColors()
-}
-
-func (s *State) codeColors() [components.MarkdownCodeClasses]gfx.Color {
-	pal := s.pal
-	ansi := func(index int) gfx.Color { return gfx.RGB(pal.ansi[index][0], pal.ansi[index][1], pal.ansi[index][2]) }
-	return [components.MarkdownCodeClasses]gfx.Color{components.CodeComment: pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3), components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6), components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1)}
-}
-
 func documentLanguage(name string) string {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
 	if ext == "md" || ext == "markdown" {

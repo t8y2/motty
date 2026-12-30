@@ -44,7 +44,7 @@ func (s *State) paintNotePreviewAt(c *gfx.Canvas, content, viewport gfx.Rect, n 
 	height := n.previewLayout.height
 	c.HitWithOptions(hitNotePreviewText, gfx.Rect{X: viewport.X, Y: viewport.Y, Width: viewport.Width, Height: min(viewport.Height, max(0, content.Y+height+12-viewport.Y))}, s.noteText("Preview text", "预览文本", "Текст предпросмотра"), gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true, ReadOnly: true, Cursor: gfx.PointerCursorText})
 	look := components.MarkdownLookFor(s.Theme())
-	look.Code = s.codeColors()
+	look.Code = s.previewColors
 	n.rendered.Paint(c, components.MarkdownPaint{Selection: n.view.previewSelect.In(0), Look: look, X: content.X + 6, Y: content.Y + 6, Clip: viewport, Links: hitNoteLinks})
 	s.paintNoteCodeCopies(c, n, gfx.Point{X: content.X + 6, Y: content.Y + 6}, viewport)
 	s.paintNoteImagesContent(c, gfx.Rect{X: content.X, Y: content.Y, Width: viewport.Width - 12, Height: viewport.Height}, content.Y+height+12, n)
