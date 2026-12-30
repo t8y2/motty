@@ -130,17 +130,42 @@ func (d *sudoSFTPDialog) filePaneSession() *Session {
 	return &tab.session
 }
 
+// Editing a saved host can reuse its vault key while the SSH connection
+// stays on the original account. File tabs and monitoring sources can also
+// retain an older copy, so check both against the authenticated endpoint.
+func (state *State) sudoHostPasswordMatches(session *Session) bool {
+	target := session.endpoint
+	matches := func(host Host) bool {
+		return host.Protocol.usesSSH() && host.Address == target.Host &&
+			port22(host.Port) == port22(target.Port) && state.login(host) == target.User
+	}
+	host := session.host
+	if !matches(host) {
+		return false
+	}
+	saved, ok := state.hostByCatalogID(state.secretOwner(host, target, session.role))
+	if !ok {
+		return host.ID == 0 // A temporary host has no catalog entry.
+	}
+	saved = state.withAskedUser(host, saved)
+	return matches(saved) && state.passwordSecret(saved, target, session.role) == state.passwordName(session)
+}
+
 func (state *State) sudoPasswordCandidates(session *Session) []passwordCandidate {
 	v := state.secrets.vault
-	if state.appAccessBlocked() || session.role != sshconn.EndpointTarget || session.endpoint.Host == "" ||
+	if state.appAccessBlocked() || session.role != sshconn.EndpointTarget ||
+		session.endpoint.Host == "" || session.endpoint.User == "" ||
 		v == nil || !v.KeyLoaded() || v.NeedsConversion() || v.Len() == 0 {
 		return nil
 	}
 	user := session.endpoint.User
+	if !state.sudoHostPasswordMatches(session) {
+		return state.appendSharedPasswordCandidates(nil, user, nil)
+	}
 	candidates := state.passwordCandidates(session, user)
 	// The host row displays the connected account even when it uses a
 	// shared identity. Its login can change while the session stays open.
-	if entry, ok := state.credentialByID(session.host.Credential); ok && user != "" && entry.User != "" && entry.User != user {
+	if entry, ok := state.credentialByID(session.host.Credential); ok && entry.User != "" && entry.User != user {
 		return slices.DeleteFunc(candidates, func(c passwordCandidate) bool { return c.credentialID == entry.ID })
 	}
 	return candidates

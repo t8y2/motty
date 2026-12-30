@@ -66,6 +66,11 @@ func (state *State) passwordCandidates(session *Session, user string) []password
 			candidates = append(candidates, passwordCandidate{name: name, detail: detail, host: true})
 		}
 	}
+	return state.appendSharedPasswordCandidates(candidates, user, seen)
+}
+
+func (state *State) appendSharedPasswordCandidates(candidates []passwordCandidate, user string, seen map[string]bool) []passwordCandidate {
+	m := state.messages.Autofill
 	for _, entry := range state.credentials {
 		// A key identity has no password to send to a shell.
 		if entry.usesKey() || seen[entry.ID] || user != "" && entry.User != "" && entry.User != user {

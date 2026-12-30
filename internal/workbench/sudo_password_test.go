@@ -7,6 +7,12 @@ import (
 	"motty/internal/vault"
 )
 
+func bindSudoTestCredential(state *State, session *Session, id string) {
+	host := session.host
+	host.Credential = id
+	state.replaceHost(state.hostIndex(host.ID), session.host, host)
+}
+
 func TestSudoPasswordCandidates(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	session := &state.sessions[0]
@@ -30,12 +36,12 @@ func TestSudoPasswordCandidates(t *testing.T) {
 		got[1].credentialID != "any" || got[2].credentialID != "bound" {
 		t.Fatal("want the host first, followed by password-only and matching identities")
 	}
-	session.host.Credential = "bound"
+	bindSudoTestCredential(state, session, "bound")
 	got = state.sudoPasswordCandidates(session)
 	if len(got) != 2 || !got[0].host || got[0].credentialID != "bound" || got[1].credentialID != "any" {
 		t.Fatal("the host's shared identity must appear exactly once")
 	}
-	session.host.Credential = "other"
+	bindSudoTestCredential(state, session, "other")
 	got = state.sudoPasswordCandidates(session)
 	if len(got) != 2 || got[0].credentialID != "any" || got[1].credentialID != "bound" {
 		t.Fatal("a host binding must not offer another account's password")
@@ -54,7 +60,7 @@ func TestSudoPasswordPickerUnavailable(t *testing.T) {
 			session.conn = &archiveSudoTestConn{fakeConn: fake}
 			state.credentials = []credential{{ID: "shared", Name: "Operations", User: session.endpoint.User}}
 			if change == "bound-account" {
-				session.host.Credential = "shared"
+				bindSudoTestCredential(state, session, "shared")
 			}
 			name := credentialSecretName("shared")
 			v := state.secrets.vault
@@ -133,7 +139,7 @@ func TestSudoPasswordPickerRefreshesHostBinding(t *testing.T) {
 	}
 
 	// The host switched to a shared identity while the menu was open.
-	session.host.Credential = "shared"
+	bindSudoTestCredential(state, session, "shared")
 	state.pickSudoPassword(d, d.picker.candidates[0])
 	if d.password.String() != "" || d.row.Error == "" ||
 		len(d.picker.candidates) != 1 || d.picker.candidates[0].credentialID != "shared" {
@@ -160,6 +166,100 @@ func TestSudoPasswordPickerRefreshesHostBinding(t *testing.T) {
 	state.submitSudoSFTP()
 	if !session.sudoCommands || session.sudoPassword != "fictional-host" {
 		t.Fatal("confirmation did not use the reselected host password")
+	}
+}
+
+func TestSudoPasswordPickerRechecksSavedHost(t *testing.T) {
+	for _, change := range []string{"address", "port", "account", "dashboard-address", "dashboard-binding"} {
+		t.Run(change, func(t *testing.T) {
+			state, _, fake, _ := liveSession(t)
+			session := &state.sessions[0]
+			session.conn = &archiveSudoTestConn{fakeConn: fake}
+			if change == "dashboard-address" || change == "dashboard-binding" {
+				// Monitoring holds a separate copy of the host, even after a catalog edit.
+				source := &dashboardSource{session: Session{
+					ID: 901, host: session.host, endpoint: session.endpoint, phase: session.phase, conn: session.conn,
+				}}
+				state.dashboard.sources = map[string]*dashboardSource{session.host.CatalogID: source}
+				session = &source.session
+			}
+			state.credentials = []credential{{ID: "shared", Name: "Operations", User: session.endpoint.User}}
+			name := state.passwordName(session)
+			if err := state.secrets.vault.Apply([]vault.Change{
+				{Name: name, Value: "fictional-original"},
+				{Name: credentialSecretName("shared"), Value: "fictional-shared"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			state.toggleSudoCommands(session, false)
+			d := &state.sudoSFTP
+			if len(d.picker.candidates) != 2 || !d.picker.candidates[0].host {
+				t.Fatal("expected the original host and a matching shared identity")
+			}
+			row := d.picker.candidates[0]
+			beforeSubmit := change == "account" || d.dashboard
+			if beforeSubmit {
+				state.pickSudoPassword(d, row)
+				if d.password.String() != "fictional-original" {
+					t.Fatal("the original host password was not filled")
+				}
+			}
+
+			// The catalog ID and the live SSH connection both survive the edit.
+			host := session.host
+			switch change {
+			case "address", "dashboard-address":
+				host.Address = "elsewhere.example"
+			case "dashboard-binding":
+				host.Credential = "shared"
+			case "port":
+				host.Port++
+			case "account":
+				host.User = "other"
+			}
+			state.replaceHost(state.hostIndex(host.ID), session.host, host)
+			if beforeSubmit {
+				// Even an unchanged password is no longer for this connection.
+				state.submitSudoSFTP()
+			} else {
+				if err := state.secrets.vault.Set(name, "fictional-replacement"); err != nil {
+					t.Fatal(err)
+				}
+				state.pickSudoPassword(d, row)
+			}
+			if state.modal != modalSudoSFTP || session.sudoCommands || d.password.String() != "" || d.row.Error == "" {
+				t.Fatal("the edited host supplied a password to the original SSH connection")
+			}
+			if len(d.picker.candidates) != 1 || d.picker.candidates[0].host || d.picker.candidates[0].credentialID != "shared" {
+				t.Fatal("only the matching shared identity should remain")
+			}
+			state.pickSudoPassword(d, d.picker.candidates[0])
+			if d.password.String() != "fictional-shared" || session.sudoCommands {
+				t.Fatal("a matching shared identity should still be selectable")
+			}
+		})
+	}
+}
+
+func TestSudoPasswordPickerUsesTheAskedLogin(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	session := &state.sessions[0]
+	session.conn = &archiveSudoTestConn{fakeConn: fake}
+	host := session.host
+	host.PromptUsername, host.User = true, ""
+	state.replaceHost(state.hostIndex(host.ID), session.host, host)
+	session.host = hostWithAskedUser(host, session.endpoint.User)
+	if err := state.secrets.vault.Set(state.passwordName(session), "fictional-account"); err != nil {
+		t.Fatal(err)
+	}
+	state.toggleSudoCommands(session, false)
+	d := &state.sudoSFTP
+	if len(d.picker.candidates) != 1 || !d.picker.candidates[0].host {
+		t.Fatal("a per-connection username should keep its own saved password")
+	}
+	state.pickSudoPassword(d, d.picker.candidates[0])
+	if d.password.String() != "fictional-account" {
+		t.Fatal("the catalog's empty username hid the authenticated account")
 	}
 }
 
