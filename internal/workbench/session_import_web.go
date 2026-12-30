@@ -23,11 +23,15 @@ type sessionImportPreview struct{}
 
 type mobaEncodingPrompt struct{}
 
+type fileZillaEncryptionPrompt struct{}
+
 func (state *State) clickImportSessions(gfx.ID)       {}
 func (state *State) declareImportSessions()           {}
 func (state *State) declareMobaEncoding()             {}
+func (state *State) declareFileZillaEncryption()      {}
 func (state *State) declareSessionImportPreview()     {}
 func (state *State) clickMobaEncoding(gfx.ID)         {}
+func (state *State) clickFileZillaEncryption(gfx.ID)  {}
 func (state *State) clickSessionImportPreview(gfx.ID) {}
 func xshellLaunchPath([]string) (string, bool)        { return "", false }
 func (state *State) openXshellFile(string)            {}

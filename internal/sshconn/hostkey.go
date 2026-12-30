@@ -137,7 +137,11 @@ func (conn *Conn) verifyHostKey(keys *hostKeys, hostname string, remote net.Addr
 		newToOpenSSH(conn.config.OpenSSHKnownHosts, hostname, remote, key) {
 		added, err := keys.rememberNew(hostname, remote, key)
 		if err == nil && added {
-			conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
+			info.AutoTrusted = true
+			conn.update(func(status *Status) {
+				status.Phase = PhaseAuthenticating
+				status.HostKey = info
+			})
 			return nil
 		}
 		// Another connection may have saved a key meanwhile: the prompt says

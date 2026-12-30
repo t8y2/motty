@@ -200,9 +200,11 @@ type savedSFTPWorkspacePane struct {
 }
 
 type savedSFTPWorkspace struct {
-	Initialized bool                      `json:"initialized"`
-	SplitRatio  float32                   `json:"split_ratio,omitempty"`
-	Panes       [2]savedSFTPWorkspacePane `json:"panes"`
+	Initialized           bool                      `json:"initialized"`
+	SplitRatio            float32                   `json:"split_ratio,omitempty"`
+	TransferDockHeight    float32                   `json:"transfer_dock_height,omitempty"`
+	TransferDockCollapsed bool                      `json:"transfer_dock_collapsed,omitempty"`
+	Panes                 [2]savedSFTPWorkspacePane `json:"panes"`
 }
 
 func (tab *sftpPaneTab) isLocal() bool {
@@ -807,19 +809,17 @@ func (w *sftpWindow) newRemotePaneTab(side int, source Session, ownsConnection b
 	tab.view = view
 	tab.hostView = view
 	tab.session = Session{
-		ID:           source.ID,
-		HostID:       source.HostID,
-		Title:        source.Title,
-		Address:      source.Address,
-		host:         source.host,
-		jumpPath:     source.jumpPath,
-		jumpPolicies: slices.Clone(source.jumpPolicies),
-		proxyRoute:   source.proxyRoute,
-		conn:         source.conn,
-		endpoint:     source.endpoint,
-		phase:        source.phase,
-		files:        view,
+		ID:       source.ID,
+		HostID:   source.HostID,
+		Title:    source.Title,
+		Address:  source.Address,
+		host:     source.host,
+		conn:     source.conn,
+		endpoint: source.endpoint,
+		phase:    source.phase,
+		files:    view,
 	}
+	tab.session.inheritDialedSSHPolicy(&source)
 	tab.directoryTree.enabled = state.sftpDirectoryTree
 	return tab
 }
@@ -1021,7 +1021,7 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	// A link carrying its own one-time password authenticates on its own
 	// connection instead of borrowing a session from another credential origin.
 	if host.ID != 0 {
-		if live := state.connectedSessionForHostID(host.ID, host.linkOrigin); live != nil {
+		if live := state.connectedFileSessionForHost(host); live != nil {
 			if initialPath != "" {
 				return w.openRemoteTabFromSessionAt(side, live, initialPath, true, persist)
 			}
@@ -1057,13 +1057,29 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	return tab
 }
 
-func (state *State) connectedSessionForHostID(hostID uint32, origin uint64) *Session {
-	if hostID == 0 {
+// A temporary launch can have a different file policy from the saved
+// host it matched. Never borrow a less restricted transport for that host.
+func (session *Session) matchesFileHost(host Host) bool {
+	if session.HostID != host.ID || session.host.Protocol != host.Protocol || session.host.linkOrigin != host.linkOrigin {
+		return false
+	}
+	if session.conn == nil {
+		return session.host.interactiveOnly() == host.interactiveOnly() && session.host.InteractiveSFTP == host.InteractiveSFTP
+	}
+	return (session.interactiveOnly || session.deviceConsole) == host.interactiveOnly() && session.interactiveSFTP == host.InteractiveSFTP
+}
+
+func (state *State) connectedFileSessionForHost(host Host) *Session {
+	if host.ID == 0 {
 		return nil
+	}
+	if active, ok := state.sessionByIDPointer(state.activeSessionID); ok &&
+		active.matchesFileHost(host) && active.hasServer() && active.conn != nil && active.conn.Status().Phase == sshconn.PhaseConnected {
+		return active
 	}
 	for i := range state.sessions {
 		s := &state.sessions[i]
-		if s.HostID == hostID && s.host.linkOrigin == origin && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
+		if s.matchesFileHost(host) && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
 			return s
 		}
 	}
@@ -1077,7 +1093,7 @@ func (w *sftpWindow) connectPendingTab(tab *sftpPaneTab, persist bool) {
 	tab.pendingConnect = false
 	state := w.owner
 	if tab.hostID != 0 {
-		if live := state.connectedSessionForHostID(tab.hostID, tab.session.host.linkOrigin); live != nil {
+		if live := state.connectedFileSessionForHost(tab.session.host); live != nil {
 			tab.ownsConnection = false
 			tab.sourceSessionID = live.ID
 			tab.sourceConn = live.conn
@@ -1086,9 +1102,7 @@ func (w *sftpWindow) connectPendingTab(tab *sftpPaneTab, persist bool) {
 			tab.session.phase = live.phase
 			tab.session.endpoint = live.endpoint
 			tab.session.host = live.host
-			tab.session.jumpPath = live.jumpPath
-			tab.session.jumpPolicies = slices.Clone(live.jumpPolicies)
-			tab.session.proxyRoute = live.proxyRoute
+			tab.session.inheritDialedSSHPolicy(live)
 			tab.session.Title = live.Title
 			tab.session.Address = live.Address
 			tab.view.transferServer, tab.view.transferAddress = live.Title, live.Address
@@ -1411,9 +1425,7 @@ func (tab *sftpPaneTab) syncBorrowedConnection() {
 		tab.session.conn = source.conn
 		tab.session.phase = source.phase
 		tab.session.endpoint = source.endpoint
-		tab.session.jumpPath = source.jumpPath
-		tab.session.jumpPolicies = slices.Clone(source.jumpPolicies)
-		tab.session.proxyRoute = source.proxyRoute
+		tab.session.inheritDialedSSHPolicy(source)
 		tab.session.sudoCommands, tab.session.sudoPassword = false, ""
 		tab.owner.clearPendingSudoSFTP()
 		tab.owner.invalidate()
@@ -1461,8 +1473,8 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.abandonedPath = ""
 	tab.view.pathRequest = ""
 	tab.view.errorText = ""
-	tab.view.refreshStatus = ""
-	tab.view.status = ""
+	tab.view.refreshStatus = sftpStatus{}
+	tab.view.status = sftpStatus{}
 	tab.view.setSudo("", false)
 	w.clearPendingSudoSFTP()
 	tab.view.busy = false
@@ -1476,12 +1488,10 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 		tab.session.Title = source.Title
 		tab.session.Address = source.Address
 		tab.session.host = source.host
-		tab.session.jumpPath = source.jumpPath
-		tab.session.jumpPolicies = slices.Clone(source.jumpPolicies)
-		tab.session.proxyRoute = source.proxyRoute
 		tab.session.conn = source.conn
 		tab.session.phase = source.phase
 		tab.session.endpoint = source.endpoint
+		tab.session.inheritDialedSSHPolicy(source)
 		tab.session.sudoCommands, tab.session.sudoPassword = false, ""
 		tab.view.transferServer, tab.view.transferAddress = source.Title, source.Address
 		tab.view.transferHost = transferHostFor(source)
@@ -1694,7 +1704,9 @@ func (tab *sftpPaneTab) onClosed() {
 		view.worker = nil
 		view.setSudo("", false)
 		view.rows = nil
+		view.columnFit = sftpColumnFit{}
 		view.lfolder.rows = nil
+		view.lfolder.columnFit = sftpColumnFit{}
 		view.forgetListings()
 	}
 	tab.clearDirectoryTreeRequests()
@@ -1775,7 +1787,8 @@ func invalidateDirectoryTreeState(tree *sftpDirectoryTree) {
 // transferBetweenTabs queues transfers in all 4 combinations:
 // Local -> Remote (upload), Remote -> Local (download), Remote -> Remote
 // (server-run direct copy with streamed memory fallback), and Local -> Local.
-// Every remote transfer opens the unified Transfer Center automatically.
+// All remote transfers are recorded in the unified transfer history; whether a
+// progress notice opens depends on the originating window and user preferences.
 func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
 	w.transferBetweenTabsWith(src, dst, entries, sourceDir, targetDir, nil)
 }
@@ -1867,10 +1880,9 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 		}
 		dst.view.recordUploadBatch(batch)
 		if queued > 0 {
-			dst.view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))
+			dst.view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))}
 			dst.view.errorText = ""
-			state.transfers.host = nil
-			state.openTransferCenterForQueued()
+			state.notifyTransferQueuedFrom(w)
 			state.refreshSFTPTransfers(dst.view)
 		}
 		if queued < len(entries) {
@@ -2096,6 +2108,10 @@ func (state *State) savedSFTPWorkspace() *savedSFTPWorkspace {
 	if w.ui.split.Ratio > 0.1 && w.ui.split.Ratio < 0.9 {
 		snap.SplitRatio = w.ui.split.Ratio
 	}
+	if w.transferDock.height >= sftpTransferDockMinHeight {
+		snap.TransferDockHeight = w.transferDock.height
+	}
+	snap.TransferDockCollapsed = w.transferDock.collapsed
 	for side := range 2 {
 		pane := &w.panes[side]
 		savedPane := &snap.Panes[side]
@@ -2152,6 +2168,10 @@ func (state *State) restoreSFTPWorkspace(saved *savedSFTPWorkspace) {
 	if saved.SplitRatio > 0.1 && saved.SplitRatio < 0.9 {
 		w.ui.split.Ratio = saved.SplitRatio
 	}
+	if saved.TransferDockHeight >= sftpTransferDockMinHeight {
+		w.transferDock.height = saved.TransferDockHeight
+	}
+	w.transferDock.collapsed = saved.TransferDockCollapsed
 	for side := range 2 {
 		pane := &w.panes[side]
 		for _, existing := range pane.tabs {
@@ -2198,7 +2218,7 @@ func (state *State) restoreSFTPWorkspace(saved *savedSFTPWorkspace) {
 				tab.restoredPath = item.Path != ""
 				tab.pendingConnect = true
 				tab.view.busy = false
-				tab.view.status = ""
+				tab.view.status = sftpStatus{}
 				pane.tabs = append(pane.tabs, tab)
 			}
 		}
@@ -2246,7 +2266,7 @@ func (w *sftpWindow) targetSideForRemoteEntry() int {
 }
 
 func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) {
-	if w == nil || source == nil {
+	if w == nil || source == nil || source.ID == 0 {
 		return nil, -1
 	}
 	for side := range 2 {
@@ -2254,15 +2274,10 @@ func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) 
 			if tab == nil || tab.closed || tab.isLocal() {
 				continue
 			}
+			// Match strictly by owning terminal session so same-host tabs (and
+			// standalone host tabs) never steal focus or directory updates from
+			// another terminal tab.
 			if tab.sourceSessionID == source.ID {
-				return tab, side
-			}
-			// A link's tab is matched only by its own session, never by host
-			// id, and an ordinary tab never matches a link's session.
-			if source.host.linkOrigin != 0 || tab.session.host.linkOrigin != 0 {
-				continue
-			}
-			if source.HostID != 0 && tab.hostID == source.HostID {
 				return tab, side
 			}
 		}
@@ -2270,8 +2285,8 @@ func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) 
 	return nil, -1
 }
 
-func (w *sftpWindow) findOpenTabForHost(hostID uint32, origin uint64) (*sftpPaneTab, int) {
-	if w == nil || hostID == 0 {
+func (w *sftpWindow) findOpenTabForHost(host Host) (*sftpPaneTab, int) {
+	if w == nil || host.ID == 0 {
 		return nil, -1
 	}
 	for side := range 2 {
@@ -2279,7 +2294,7 @@ func (w *sftpWindow) findOpenTabForHost(hostID uint32, origin uint64) (*sftpPane
 			if tab == nil || tab.closed || tab.isLocal() {
 				continue
 			}
-			if tab.hostID == hostID && tab.session.host.linkOrigin == origin {
+			if tab.session.matchesFileHost(host) {
 				return tab, side
 			}
 		}
@@ -2294,7 +2309,7 @@ func (state *State) sftpHostFilterMatch(host Host, query, groupFilter string) bo
 	switch groupFilter {
 	case sftpPickerGroupAll:
 	case sftpPickerGroupConn:
-		if state.connectedSessionForHostID(host.ID, host.linkOrigin) == nil {
+		if state.connectedFileSessionForHost(host) == nil {
 			return false
 		}
 	default:

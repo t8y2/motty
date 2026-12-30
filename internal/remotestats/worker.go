@@ -96,13 +96,27 @@ func Start(runner Runner, notify func()) *Worker {
 	return start(runner, notify, first, next)
 }
 
-type linuxInputRunner struct {
+// posixInputCommand keeps scripts out of the SSH exec command and the login
+// shell's quoting. Dropbear drops the connection for exec commands over 9 KB.
+const posixInputCommand = "exec /bin/sh -s"
+
+type posixInputRunner struct {
 	input  inputRunner
 	script []byte
 }
 
-func (runner linuxInputRunner) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
+func (runner posixInputRunner) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
 	return runner.input.StreamCommandInput(ctx, command, runner.script, maxLineBytes, line)
+}
+
+func posixStreamCommand(runner Runner, script string) (Runner, string) {
+	if input, ok := runner.(inputRunner); ok {
+		if !strings.HasSuffix(script, "\n") {
+			script += "\n"
+		}
+		return posixInputRunner{input: input, script: []byte(script)}, posixInputCommand
+	}
+	return runner, linuxShellCommand(script)
 }
 
 func start(runner Runner, notify func(), first, next time.Duration) *Worker {
@@ -125,16 +139,11 @@ func StartWithInterval(runner Runner, notify func(), seconds int, selected ...Me
 }
 
 func startPOSIX(runner Runner, notify func(), first, next time.Duration, script string, selected ...Metrics) *Worker {
-	if input, ok := runner.(inputRunner); ok {
-		return startCommand(linuxInputRunner{input: input, script: posixScriptInput(script)}, notify, first, next, linuxInputCommand, kindPOSIX, selected...)
-	}
+	runner, script = posixStreamCommand(runner, script)
 	return startCommand(runner, notify, first, next, script, kindPOSIX, selected...)
 }
 
 func startCommand(runner Runner, notify func(), first, next time.Duration, script string, kind commandKind, selected ...Metrics) *Worker {
-	if kind == kindPOSIX && script != linuxInputCommand {
-		script = linuxShellCommand(script)
-	}
 	worker := newWorker(runner, notify, script, kind)
 	worker.metrics = selection(selected)
 	go worker.run(first, next)

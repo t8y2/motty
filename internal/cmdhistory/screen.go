@@ -49,7 +49,10 @@ func (s TermScreen) Span(y, from, to int, trim bool) string {
 	if _, rows := s.Term.Size(); y < 0 || y >= rows {
 		return ""
 	}
-	row := s.Term.Row(y)
+	return visibleSpan(s.Term.Row(y), from, to, trim)
+}
+
+func visibleSpan(row term.Row, from, to int, trim bool) string {
 	cells := row.Cells
 	if to < 0 || to > len(cells) {
 		to = len(cells)

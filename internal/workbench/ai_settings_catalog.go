@@ -140,6 +140,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("workspace_max_panes", m.SettingsWorkspaceMaxPanes, s.workspaceMaxPanes, normalizeWorkspacePanes(p.WorkspaceMaxPanes))
 	addBool("sftp_rename_on_click", m.SettingsFileRenameOnClick, &s.sftpRenameOnClick, p.SFTPRenameOnClick, false)
 	addBool("rdp_confirm_files", m.SettingsRDPConfirmFiles, &s.rdpConfirmFiles, p.RDPConfirmFiles, false)
+	add("exact_search", m.SettingsSearchMode, s.settingsSearchModeLabel(s.exactSearch), s.settingsSearchModeLabel(p.ExactSearch), aiChoiceLabels(settingsSearchModeChoices[:], s.settingsSearchModeLabel))
 	addBool("d3d11_low_memory_uploads", m.SettingsD3D11Memory, &s.d3d11LowMemoryUploads, p.D3D11LowMemoryUploads, false)
 	section = m.SettingsSecToolbars
 	var bars toolbarPreferences
@@ -248,11 +249,13 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecLayout
 	add("terminal_padding", t.PaddingRow, s.settingsPaddingLabel(s.terminalPad), s.settingsPaddingLabel(terminalPadFromString(p.TerminalPadding)), aiChoiceLabels(settingsPaddingChoices[:], s.settingsPaddingLabel))
 	add("terminal_gutter", t.GutterRow, s.settingsGutterLabel(s.terminalGutter), s.settingsGutterLabel(terminalGutterFromString(p.TerminalGutter)), aiChoiceLabels(settingsGutterChoices[:], s.settingsGutterLabel))
+	add("terminal_gutter_date", t.GutterDate, s.terminalGutterDate, p.TerminalGutterDate)
 	add("terminal_gutter_millis", t.GutterMillis, s.terminalGutterMillis, p.TerminalGutterMillis)
 	add("terminal_scrollback", m.SettingsTerminalScrollback, s.terminalScrollback, normalizeTerminalScrollback(p.TerminalScrollback))
 	add("terminal_scrollbar_size", m.SettingsTerminalScrollbarSize, s.settingsScrollbarSizeLabel(s.terminalScrollbarSize), s.settingsScrollbarSizeLabel(scrollbarSizeFromString(p.TerminalScrollbarSize)), aiChoiceLabels(settingsScrollbarSizeChoices[:], s.settingsScrollbarSizeLabel))
 	add("terminal_word_wrap", t.MenuWordWrap, !s.terminalWordWrapOff, !p.TerminalWordWrapOff)
 	add("linux_ssh_bottom_rows", t.TerminalBottomRows, s.terminalBottomRows, p.TerminalBottomRows, settingsTerminalBottomRows[:])
+	add("terminal_alternate_scrollback", t.AltScrollback, s.terminalAlternateScrollback, p.TerminalAlternateScrollback)
 	add("terminal_keep_margins", t.TerminalKeepMargins, s.terminalKeepMargins, p.TerminalKeepMargins)
 	section = t.BgGroup
 	bg := p.Background
@@ -425,8 +428,9 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_default_sort", t.FilesDefaultSort, sorts[s.sftpDefaultSort].label, sorts[sort].label, sorts)
 	add("sftp_local_double_click", t.FilesLocalDoubleClick, s.localDoubleClickLabel(s.sftpLocalDoubleClick), s.localDoubleClickLabel(p.SFTPLocalDoubleClick), aiChoiceLabels(settingsLocalDoubleClickChoices[:], s.localDoubleClickLabel))
 	add("file_preview_mb", t.FilesPreviewLimit, s.filePreviewMB, normalizeFilePreviewMB(p.FilePreviewMB))
+	section = m.SettingsSecEditor
+	add("editor_tab_limit", t.FilesEditorTabLimit, s.editorTabLimit, normalizeEditorTabLimit(p.EditorTabLimit))
 	if !browserPlatform() {
-		section = m.SettingsSecEditor
 		editorChoices := []aiPreferenceChoice{{string(editorMotty), s.editorChoiceName(editorMotty)}, {"none", s.editorChoiceName(editorNone)}}
 		for _, editor := range editors {
 			editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})
@@ -476,6 +480,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		section = a.MCPSecPermissions
 		add("mcp_mode", a.MCPMode, s.aiMCPModeLabel(live.mcpMode), s.aiMCPModeLabel(defaults.mcpMode), aiChoiceLabels(aiMCPModeChoices[:], s.aiMCPModeLabel))
 		if !browserPlatform() {
+			add("mcp_approval_notify", a.MCPQuietApproval, live.mcpQuietApproval, defaults.mcpQuietApproval)
 			add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
 		}
 		section = a.MCPSecScope

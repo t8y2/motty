@@ -35,7 +35,13 @@ access focus "恢复默认"
 settle 200
 scroll 900 500 0 320
 settle 600
+# Tab enters the visible controls. Step back to the switch hidden by the
+# header and check that keyboard focus scrolls it into view.
 key Tab
+settle 1200
+expect state "留在托盘" focused reachable
+expect state "显示系统托盘图标" covered
+key shift+tab
 settle 1200
 expect state "显示系统托盘图标" focused reachable
 access focus id:settings/viewport
@@ -53,7 +59,7 @@ settle 800
 # The wheel goes on from what was shown (64), not from the reveal's target
 # (0): the page ends up 88px down, past the top of its first section.
 expect text "默认 SSH 端口"
-expect no-text "新建主机默认值"
+expect no-text "新建主机"
 resize 1280 520
 settle 600
 click "通用"

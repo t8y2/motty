@@ -243,6 +243,11 @@ that launch opens and also work alongside a SecureCRT `/SSH2 ...` command line.
 A one-time password carried by a link or SecureCRT `/PASSWORD` is used directly,
 without trying keys or the agent first.
 
+If the gateway permits a second channel, enable **Allow SFTP** under **Interactive session only**
+or launch with `--interactive-only=sftp` (also supported with SecureCRT). Opening files requests
+SFTP on the current connection without command probes or SCP fallback. Leave this off on
+single-channel gateways to avoid disconnects.
+
 ## Features
 
 ### The terminal

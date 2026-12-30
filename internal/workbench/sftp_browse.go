@@ -273,13 +273,13 @@ func (w *sftpWindow) browseListingFailedForView(view *sftpView, directory string
 		if !tab.isLocal() {
 			view.navigation = sftpNavigation{}
 		}
-		view.setItemCountStatus(w.owner.messages.SFTPItemsFmt, len(tab.folder().rows))
+		view.setItemCountStatus(sftpItems, len(tab.folder().rows))
 		view.dialog = sftpDialogBrowseCreateDirectory
 		return true
 	}
 	w.browse.pending, w.browse.enabled = nil, false
 	view.pathRequest, view.errorText = "", ""
-	view.setItemCountStatus(w.owner.messages.SFTPItemsFmt, len(tab.folder().rows))
+	view.setItemCountStatus(sftpItems, len(tab.folder().rows))
 	m := w.owner.messages.SFTPWindow
 	w.notices.showPathReason(m.BrowseSync, m.BrowseFailedFmt, directory, err.Error(), components.ToastError)
 	return true
@@ -327,14 +327,14 @@ func (w *sftpWindow) createBrowseDirectory() {
 		return
 	}
 	tab.view.busy, tab.view.operation = true, sftpclient.OperationCreateDirectory
-	tab.view.status = fmt.Sprintf(w.owner.messages.SFTPCreatingDirectoryFmt, tab.view.displayFilename(directory))
+	tab.view.status = sftpStatus{text: fmt.Sprintf(w.owner.messages.SFTPCreatingDirectoryFmt, tab.view.displayFilename(directory))}
 }
 
 func (w *sftpWindow) browseDirectoryFailed(tab *sftpPaneTab, directory string, err error) {
 	w.browse.pending, w.browse.enabled = nil, false
 	if tab != nil && tab.view != nil {
 		tab.view.pathRequest, tab.view.errorText = "", ""
-		tab.view.setItemCountStatus(w.owner.messages.SFTPItemsFmt, len(tab.folder().rows))
+		tab.view.setItemCountStatus(sftpItems, len(tab.folder().rows))
 	}
 	m := w.owner.messages.SFTPWindow
 	w.notices.showPathReason(m.BrowseSync, m.BrowseCreateFailedFmt, directory, err.Error(), components.ToastError)

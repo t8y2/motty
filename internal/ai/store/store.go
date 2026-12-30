@@ -1069,16 +1069,10 @@ func (s *Store) DeleteAllConversations() error {
 	return wrapDB(err)
 }
 
-// escapeLike escapes %, _ and \ for use with ESCAPE '\'.
-func escapeLike(q string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(q)
-}
-
 // Conversations lists conversations, most recently updated first. A non-empty
-// query keeps those whose title or any message text contains it as a
-// substring. Case folding is ASCII-only (sqlite LIKE). limit <= 0 means
-// DefaultListLimit; it is capped at MaxListLimit.
+// query keeps those whose title or any message text contains it as a literal
+// substring, using Unicode lowercase matching (strings.ToLower) to match live
+// history. limit <= 0 means DefaultListLimit; it is capped at MaxListLimit.
 func (s *Store) Conversations(query string, limit int) ([]Conversation, error) {
 	return s.ConversationsContext(context.Background(), query, limit)
 }
@@ -1097,12 +1091,16 @@ func (s *Store) ConversationsContext(ctx context.Context, query string, limit in
 		rows, err = s.db.QueryContext(ctx, `SELECT id,title,session_label,created,updated FROM conversations
 			ORDER BY updated DESC, id DESC LIMIT ?`, limit)
 	} else {
-		pat := "%" + escapeLike(query) + "%"
+		needle := strings.ToLower(query)
 		rows, err = s.db.QueryContext(ctx, `SELECT id,title,session_label,created,updated FROM conversations c
-			WHERE c.title LIKE ?1 ESCAPE '\' OR EXISTS (
-				SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.text LIKE ?1 ESCAPE '\')
-			ORDER BY updated DESC, id DESC LIMIT ?2`, pat, limit)
+			WHERE motty_ai_contains(c.title, ?1) OR EXISTS (
+				SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND motty_ai_contains(m.text, ?1))
+			ORDER BY updated DESC, id DESC LIMIT ?2`, needle, limit)
 	}
+	return readConversations(rows, err)
+}
+
+func readConversations(rows *sql.Rows, err error) ([]Conversation, error) {
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -1122,7 +1120,10 @@ func (s *Store) ConversationsContext(ctx context.Context, query string, limit in
 
 // Messages returns a conversation's messages in insertion order.
 func (s *Store) Messages(conversationID int64) ([]StoredMessage, error) {
-	rows, err := s.stMsgs.Query(conversationID)
+	return readMessages(s.stMsgs.Query(conversationID))
+}
+
+func readMessages(rows *sql.Rows, err error) ([]StoredMessage, error) {
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -1138,6 +1139,40 @@ func (s *Store) Messages(conversationID int64) ([]StoredMessage, error) {
 		out = append(out, m)
 	}
 	return out, wrapDB(rows.Err())
+}
+
+// VisitConversationHistory visits a saved conversation, or all saved conversations
+// when id is zero, in most-recently-updated order. The read transaction keeps the
+// list and each conversation's messages on the same snapshot. The visitor must
+// not call back into the store and only needs to hold one conversation at a time.
+func (s *Store) VisitConversationHistory(id int64, visit func(Conversation, []StoredMessage) error) error {
+	return s.tx(func(tx *sql.Tx) error {
+		var rows *sql.Rows
+		var err error
+		if id == 0 {
+			rows, err = tx.Query("SELECT id,title,session_label,created,updated FROM conversations ORDER BY updated DESC,id DESC")
+		} else {
+			rows, err = tx.Query("SELECT id,title,session_label,created,updated FROM conversations WHERE id=?", id)
+		}
+		conversations, err := readConversations(rows, err)
+		if err != nil {
+			return err
+		}
+		if id != 0 && len(conversations) == 0 {
+			return ErrNotFound
+		}
+		query := tx.Stmt(s.stMsgs)
+		for _, conversation := range conversations {
+			messages, err := readMessages(query.Query(conversation.ID))
+			if err != nil {
+				return err
+			}
+			if err := visit(conversation, messages); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // AppendMessage adds a message and bumps the conversation's Updated time. The

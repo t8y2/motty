@@ -96,6 +96,25 @@ func makeUnimplementedPacket(seq uint32) []byte {
 	return Marshal(&unimplementedMsg{SeqNum: seq})
 }
 
+func TestClientSendIgnore(t *testing.T) {
+	var packet []byte
+	transport := newMuxPipeConn(func(_ uint32, p []byte) { packet = p })
+	client := &Client{Conn: &connection{transport: transport}}
+	if err := client.SendIgnore(); err != nil {
+		t.Fatal(err)
+	}
+	// RFC 4253 section 11.2 requires a string, even when it is empty.
+	if !slices.Equal(packet, []byte{2, 0, 0, 0, 0}) {
+		t.Fatalf("invalid SSH_MSG_IGNORE: %x", packet)
+	}
+	if err := transport.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SendIgnore(); !errors.Is(err, io.EOF) {
+		t.Fatalf("lost transport write failure: %v", err)
+	}
+}
+
 func TestMuxUnimplementedReplyToGlobalRequest(t *testing.T) {
 	var conn *muxPipeConn
 	conn = newMuxPipeConn(func(seq uint32, packet []byte) {

@@ -34,7 +34,7 @@ type recorder struct {
 	echoPending []byte
 	// rawLine keeps the bytes of the line being written while the wrapper echo
 	// is still expected, so the echo can also be recognized after the line
-	// editor scrolled it sideways (matchScrolledEcho).
+	// editor wrapped or scrolled it (matchEditedEcho).
 	rawLine []byte
 
 	head       []byte
@@ -84,7 +84,7 @@ func (r *recorder) write(p []byte) {
 	}
 }
 
-// maxEchoRawLine bounds the raw bytes kept per line for recognizing a scrolled
+// maxEchoRawLine bounds the raw bytes kept per line for recognizing a redrawn
 // echo of a wrapper line.
 const maxEchoRawLine = 8 << 10
 
@@ -204,11 +204,11 @@ func (r *recorder) emitLine(line []byte, nl bool) {
 	raw := r.rawLine
 	r.rawLine = r.rawLine[:0]
 	if r.echoIdx < len(r.echo) {
-		if len(r.echoPending) == 0 && (matchEchoRedraw(line, r.echo[r.echoIdx]) || r.matchScrolled(raw, line, r.echo[r.echoIdx])) {
+		if len(r.echoPending) == 0 && (matchEchoRedraw(line, r.echo[r.echoIdx]) || matchEditedEcho(raw, line, r.echo[r.echoIdx])) {
 			r.echoIdx++
 			return
 		}
-		if len(r.echo) > 1 && (matchEchoRedraw(line, r.echo[len(r.echo)-1]) || r.matchScrolled(raw, line, r.echo[len(r.echo)-1])) {
+		if len(r.echo) > 1 && (matchEchoRedraw(line, r.echo[len(r.echo)-1]) || matchEditedEcho(raw, line, r.echo[len(r.echo)-1])) {
 			r.echoIdx = len(r.echo)
 			r.echoPending = nil
 			return
@@ -228,13 +228,6 @@ func (r *recorder) emitLine(line []byte, nl bool) {
 	if nl {
 		r.put([]byte{'\n'})
 	}
-}
-
-// matchScrolled reports whether line is a line editor's sideways-scrolled echo
-// of exp, as matchScrolledEcho reports it for the display filter.
-func (r *recorder) matchScrolled(raw, line, exp []byte) bool {
-	return matchScrolledEcho(raw, bytes.TrimSpace(line), exp) ||
-		matchScrolledEcho(raw, bytes.TrimSpace(visibleLine(raw)), exp)
 }
 
 // matchEcho reports whether line is the terminal echo of the expected line,

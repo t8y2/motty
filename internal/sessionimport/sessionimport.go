@@ -55,6 +55,9 @@ const (
 	// bookmark trees are a few levels deep, so only a damaged or hostile file
 	// reaches it.
 	maxGroupDepth = 32
+	// The workbench drops a host's proxy whose bypass list is over these limits.
+	maxBypassEntries     = 50
+	maxBypassEntryLength = 100
 )
 
 var ErrAmbiguousMobaEncoding = errors.New("MobaXterm text is valid as both UTF-8 and GB18030; choose an encoding")
@@ -74,10 +77,11 @@ const (
 // Entry is one session. A serial one keeps its device in Host and its line in
 // Line ("9600 8N1") with Flow "rtscts", "xonxoff" or empty.
 type Entry struct {
-	Protocol Protocol
-	FTPMode  ftpclient.TLSMode
-	Line     string
-	Flow     string
+	Protocol     Protocol
+	FTPMode      ftpclient.TLSMode
+	needsFTPMode bool // FileZilla omitted the mode; explicit FTPS has the same zero value.
+	Line         string
+	Flow         string
 
 	Name        string
 	Group       string // folders joined with "/", empty at the top
@@ -107,6 +111,9 @@ type SSHSettings struct {
 type OutboundProxy struct {
 	Kind          ProxyKind
 	Address, User string
+	// Bypass lists the destinations the source client reached directly, as
+	// sshconn.Proxy.Bypass takes them.
+	Bypass []string
 }
 
 type ProxyKind uint8
@@ -114,6 +121,9 @@ type ProxyKind uint8
 const (
 	ProxySOCKS5 ProxyKind = iota + 1
 	ProxyHTTPConnect
+	// ProxyDirect is a session the source client connected directly although it
+	// names a proxy. It must not fall back to Motty's global proxy.
+	ProxyDirect
 )
 
 type SSHJump struct {
@@ -134,12 +144,30 @@ type Result struct {
 	// protect the export even if password saving was declined.
 	PlainSecrets int
 	Warnings     []string
+	// Only Xftp's typed parser reasons have detail, indexed by the admitted
+	// warning so generic warnings, merging, and the 64-warning cap stay aligned.
+	xftpWarnings map[int]XftpWarning
 }
 
 func (result *Result) warn(format string, args ...any) {
+	result.warnWithXftp(XftpWarning{}, format, args...)
+}
+
+func (result *Result) warnWithXftp(detail XftpWarning, format string, args ...any) {
 	if len(result.Warnings) < 64 {
+		if detail.Reason != 0 {
+			if result.xftpWarnings == nil {
+				result.xftpWarnings = make(map[int]XftpWarning)
+			}
+			result.xftpWarnings[len(result.Warnings)] = detail
+		}
 		result.Warnings = append(result.Warnings, fmt.Sprintf(format, args...))
 	}
+}
+
+func (result *Result) warnError(source string, err error) {
+	reason, _ := err.(XftpWarningReason)
+	result.warnWithXftp(XftpWarning{Source: source, Reason: reason}, "%s: %v", source, err)
 }
 
 func (result *Result) add(entry Entry) {
@@ -181,8 +209,8 @@ func (result *Result) merge(other Result) {
 	result.Skipped += other.Skipped
 	result.Keys += other.Keys
 	result.PlainSecrets += other.PlainSecrets
-	for _, warning := range other.Warnings {
-		result.warn("%s", warning)
+	for index, warning := range other.Warnings {
+		result.warnWithXftp(other.xftpWarnings[index], "%s", warning)
 	}
 }
 
@@ -436,7 +464,11 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 	if len(paths) == 0 {
 		return result, errors.New("no file was chosen")
 	}
-	var failed []string
+	type fileFailure struct {
+		source string
+		err    error
+	}
+	var failed []fileFailure
 	for _, path := range paths {
 		var (
 			part Result
@@ -484,16 +516,20 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			if errors.Is(err, ErrAmbiguousMobaEncoding) {
 				return Result{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
 			}
-			failed = append(failed, fmt.Sprintf("%s: %v", filepath.Base(path), err))
+			failed = append(failed, fileFailure{source: filepath.Base(path), err: err})
 			continue
 		}
 		result.merge(part)
 	}
 	if len(result.Entries) == 0 && len(failed) > 0 {
-		return result, errors.New(strings.Join(failed, "; "))
+		messages := make([]string, len(failed))
+		for index, failure := range failed {
+			messages[index] = fmt.Sprintf("%s: %v", failure.source, failure.err)
+		}
+		return result, errors.New(strings.Join(messages, "; "))
 	}
 	for _, failure := range failed {
-		result.warn("%s", failure)
+		result.warnError(failure.source, failure.err)
 	}
 	return result, nil
 }
@@ -583,10 +619,141 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		return
 	}
 	port, _ := strconv.Atoi(values["PortNumber"])
-	if values["PublicKeyFile"] != "" {
-		result.Keys++
+	entry := Entry{Name: name, Host: host, Port: port, User: user, Source: source}
+	proxy, ok := puttyProxy(values)
+	if puttyBypassesProxy(host, values) {
+		proxy, ok = &OutboundProxy{Kind: ProxyDirect}, true
 	}
-	result.add(Entry{Name: name, Host: host, Port: port, User: user, Source: source})
+	if !ok {
+		result.warn("%s: %s: its proxy was not imported", source, name)
+	}
+	if proxy != nil && proxy.Kind != ProxyDirect {
+		// A saved proxy with a longer username is discarded on restore, which
+		// would silently switch this host to the global route.
+		if len(proxy.User) > 255 {
+			result.warn("%s: %s: proxy username exceeds 255 bytes and was not imported", source, name)
+			proxy.User = ""
+		}
+		var lost []string
+		proxy.Bypass, lost = puttyBypass(host, values)
+		if len(lost) > 0 {
+			result.warn("%s: %s: proxy exclusions not imported: %s", source, name, strings.Join(lost, ", "))
+		}
+		// Local DNS can also bypass a proxy via a loopback address even
+		// when ProxyExcludeList is empty. Never resolve imported names here.
+		if values["ProxyDNS"] == "0" && net.ParseIP(strings.Trim(host, "[]")) == nil &&
+			(len(proxy.Bypass) > 0 || len(lost) > 0) {
+			result.warn("%s: %s: proxy bypass checked the host name only. A local or excluded address may still use the proxy", source, name)
+		}
+	}
+	key := strings.TrimSpace(values["PublicKeyFile"])
+	if key != "" && !validText(key) {
+		result.Keys++
+		key = ""
+	}
+	if key != "" || proxy != nil {
+		entry.SSHSettings = &SSHSettings{Proxy: proxy}
+		if key != "" {
+			entry.SSHSettings.IdentityFiles = []string{key}
+		}
+	}
+	result.add(entry)
+}
+
+// puttyProxy reads the proxy of an SSH session: ProxyMethod is 0 for none, 2 for
+// SOCKS 5 and 3 for HTTP CONNECT. It returns false for the other kinds, which
+// Motty does not have, and for an address that is not usable.
+func puttyProxy(values map[string]string) (*OutboundProxy, bool) {
+	var kind ProxyKind
+	switch values["ProxyMethod"] {
+	case "", "0":
+		return nil, true
+	case "2":
+		kind = ProxySOCKS5
+	case "3":
+		kind = ProxyHTTPConnect
+	default:
+		return nil, false
+	}
+	host, user := strings.TrimSpace(values["ProxyHost"]), values["ProxyUsername"]
+	port, ok := winSCPRoutePort(values, "ProxyPort", 80)
+	if !ok || !validWinSCPRouteHost(host) || !validText(user) {
+		return nil, false
+	}
+	return &OutboundProxy{Kind: kind, Address: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(port))), User: user}, true
+}
+
+// puttyExclusions splits ProxyExcludeList as PuTTY does: at commas and spaces,
+// each rule ending at the first character that a rule cannot hold.
+func puttyExclusions(values map[string]string) []string {
+	rules := strings.FieldsFunc(strings.ToLower(values["ProxyExcludeList"]), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	for index, rule := range rules {
+		if end := strings.IndexFunc(rule, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.' && r != '*'
+		}); end >= 0 {
+			rules[index] = rule[:end]
+		}
+	}
+	return rules
+}
+
+// puttyBypassesProxy reports whether PuTTY connects to host directly although
+// the session names a proxy (proxy_for_destination in proxy/proxy.c). A rule is
+// a suffix after '*' and otherwise a prefix, with or without a '*' at its end.
+func puttyBypassesProxy(host string, values map[string]string) bool {
+	if method := values["ProxyMethod"]; method == "" || method == "0" {
+		return false
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if local := values["ProxyLocalhost"]; (local == "" || local == "0") && (IsLoopbackHost(host) || strings.HasPrefix(host, "127.")) {
+		return true
+	}
+	return slices.ContainsFunc(puttyExclusions(values), func(rule string) bool {
+		if suffix, ok := strings.CutPrefix(rule, "*"); ok {
+			return strings.HasSuffix(host, suffix)
+		}
+		return strings.HasPrefix(host, strings.TrimSuffix(rule, "*"))
+	})
+}
+
+// puttyBypass is the bypass list of a session that uses its proxy, and the rules
+// Motty has no form for.
+func puttyBypass(host string, values map[string]string) (bypass, lost []string) {
+	if local := values["ProxyLocalhost"]; local == "" || local == "0" {
+		bypass = []string{"localhost", "127.0.0.0/8", "::1"}
+	}
+	for _, rule := range puttyExclusions(values) {
+		entry, ok := puttyBypassEntry(rule)
+		// Motty's *.example.com is also example.com itself, PuTTY's is not.
+		if !ok || strings.EqualFold(entry, "*."+host) || len(entry) > maxBypassEntryLength || len(bypass) >= maxBypassEntries {
+			lost = append(lost, rule)
+			continue
+		}
+		bypass = append(bypass, entry)
+	}
+	return bypass, lost
+}
+
+// puttyBypassEntry writes a rule as a bypass entry: a whole name or address and
+// *.example.com stay as they are, and 192.168.* is 192.168.0.0/16.
+func puttyBypassEntry(rule string) (string, bool) {
+	// A leading dot is a literal prefix here but a domain suffix in Motty.
+	if strings.HasPrefix(rule, ".") {
+		return "", false
+	}
+	if !strings.Contains(rule, "*") {
+		return rule, true
+	}
+	if suffix, ok := strings.CutPrefix(rule, "*."); ok {
+		return rule, suffix != "" && !strings.Contains(suffix, "*")
+	}
+	octets := strings.Split(rule, ".")
+	if len(octets) < 2 || len(octets) > 4 || octets[len(octets)-1] != "*" {
+		return "", false
+	}
+	bits := 8 * (len(octets) - 1)
+	network := strings.TrimSuffix(rule, "*") + strings.Repeat("0.", 4-len(octets)) + "0"
+	return fmt.Sprintf("%s/%d", network, bits), net.ParseIP(network) != nil
 }
 
 // addPuTTYSerial reads a serial session: SerialLine is the port, SerialSpeed the
@@ -1008,7 +1175,7 @@ func (profile netSarangProfile) archive(path string) (Result, error) {
 			group, base = strings.Trim(slashed[:at], "/"), slashed[at+1:]
 		}
 		if err := profile.parse(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name); err != nil {
-			result.warn("%s: %v", name, err)
+			result.warnError(name, err)
 		}
 	}
 	return result, nil
@@ -1063,7 +1230,7 @@ func (profile netSarangProfile) folder(root string) (Result, error) {
 		files++
 		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 		if err := profile.parse(&result, text, name, group, relative); err != nil {
-			result.warn("%s: %v", relative, err)
+			result.warnError(relative, err)
 		}
 		return nil
 	})

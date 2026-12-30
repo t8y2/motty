@@ -1106,7 +1106,7 @@ func (state *State) declareAIHistory() {
 }
 
 // declareAIHistoryRow declares one saved conversation as a List row. The row's
-// own identity is the List's; the open, rename and delete hits stay the panel's
+// own identity is the List's; the row actions stay the panel's
 // because one action dispatcher answers them.
 func (state *State) declareAIHistoryRow(row ui.ListRow) {
 	ai, panel, pal := &state.ai, &state.ai.panel, state.pal
@@ -1114,13 +1114,13 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 	index := row.Index
 	conversation := &ai.conversations[index]
 	openID, deleteID := hitAIHistoryOpen.At(index), hitAIHistoryDelete.At(index)
-	renameID := hitAIHistoryRename.At(index)
+	renameID, exportID := hitAIHistoryRename.At(index), hitAIHistoryExport.At(index)
 	var background gfx.Color
 	if canvas := ui.Canvas(); canvas != nil {
 		switch {
 		case canvas.Pressed() == openID:
 			background = pal.surfaceHot
-		case canvas.Hovered() == openID || canvas.Hovered() == deleteID || canvas.Hovered() == renameID:
+		case canvas.Hovered() == openID || canvas.Hovered() == deleteID || canvas.Hovered() == renameID || canvas.Hovered() == exportID:
 			background = pal.surfaceSoft
 		case conversation.live == ai.selected || conversation.id() != 0 && conversation.id() == ai.conv:
 			background = pal.accentSoft
@@ -1139,6 +1139,7 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 				}
 			})
 			state.declareIconButton(renameID, iconPencil, m.HistoryRename, conversation.id() == 0, iconButtonQuiet).Size(aiButton, aiButton)
+			state.declareIconButton(exportID, iconFileDown, m.HistoryExport, conversation.id() == 0, iconButtonQuiet).Size(aiButton, aiButton)
 			state.declareIconButton(deleteID, iconTrash, m.HistoryDelete, conversation.live.busy(), iconButtonQuiet).Size(aiButton, aiButton)
 		})
 	})

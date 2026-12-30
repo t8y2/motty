@@ -83,6 +83,7 @@ type aiItem struct {
 // aiApproval is a question to the user from a tool call that needs a yes.
 type aiApproval struct {
 	external bool // window-level MCP approvals follow the visible panel
+	notified bool // a system notification told the user, for this or an earlier one still waiting
 	request  gate.Request
 	reply    chan aiAnswer
 	// escalation is Ask mode's request to switch to Agent. It runs nothing and
@@ -124,6 +125,9 @@ type aiRun struct {
 	// attachments are what the question in flight was sent with, to be saved
 	// with it.
 	attachments []aiAttachmentRef
+	// Only the prefix present at the last explicit send belongs to the
+	// queued follow-up. Later attachments are still an unsent draft.
+	queuedAttachments int
 	// open is the item that streamed text is appended to, or -1.
 	open int
 	// text accumulates the open item's streamed text. A builder (rather than
@@ -172,6 +176,9 @@ type aiSettings struct {
 	mcpPort         int
 	mcpListenHost   string
 	mcpTransferRoot string
+	// mcpQuietApproval announces a waiting approval with a system notification
+	// while Motty is in the background.
+	mcpQuietApproval bool
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
 	// agentCommand is the executable path written into the stdio client
@@ -205,6 +212,7 @@ type aiConversation struct {
 	// conversation goes back to the setting.
 	autoUpTo      *risk.Level
 	needLogin     string
+	loginCheck    *aiCLIAuthCheck // cleared when a new turn supersedes the failed one
 	items         []aiItem
 	itemsRevision uint64 // changes whenever conversation row structure changes
 	history       []llm.Message
@@ -447,6 +455,7 @@ var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
 	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host",
+	mcpQuietApprovalSetting,
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
 
@@ -511,6 +520,7 @@ func decodeAISettings(values map[string]string) aiSettings {
 		}
 	})
 	read(mcpModeKey(), func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
+	read(mcpQuietApprovalSetting, func(v string) { settings.mcpQuietApproval = v == "on" })
 	read(desktopTransferRootSetting, func(v string) { settings.mcpTransferRoot = v })
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
@@ -836,10 +846,12 @@ func (state *State) aiApplyScope() {
 // sidebar alone so the workbench can show a compact floating approval card in
 // the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
-	return state.aiRequestApproval(ctx, request, nil)
+	return state.aiRequestApproval(ctx, request, nil, nil)
 }
 
-func (state *State) aiRequestApproval(ctx context.Context, request gate.Request, run *aiRun) (bool, string, error) {
+// aiRequestApproval adds the question and waits for its answer. before, if any,
+// runs on the window's thread in the same step, just before the question is added.
+func (state *State) aiRequestApproval(ctx context.Context, request gate.Request, run *aiRun, before func(*aiApproval)) (bool, string, error) {
 	approval := &aiApproval{external: run == nil, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
 		if request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch {
@@ -859,6 +871,9 @@ func (state *State) aiRequestApproval(ctx context.Context, request gate.Request,
 				return
 			}
 			c.markToolWaiting()
+		}
+		if before != nil {
+			before(approval)
 		}
 		c.approvals = append(c.approvals, approval)
 	}) {
@@ -1229,7 +1244,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		state.aiResetConversation()
 	}
 	ai.notice = ""
-	ai.needLogin = ""
+	ai.needLogin, ai.loginCheck = "", nil
 	questionRow := -1
 	if !retry {
 		ai.input = text.Editor{}
@@ -1335,9 +1350,9 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		scope: config.Gate.Scope,
 	}
 	config.Gate.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
-		return state.aiRequestApproval(ctx, request, run)
+		return state.aiRequestApproval(ctx, request, run, nil)
 	}
-	config.Gate.Settings = desktopSettingsWithApprover(state, source, nil, ai.mode == agent.ModeAgent, false, config.Gate.Approver)
+	config.Gate.Settings = desktopSettingsWithApprover(state, source, ai.mode == agent.ModeAgent, false, config.Gate.Approver)
 	ai.updated = state.wallNow()
 	if ai.conv == 0 && ai.convTitle == "" {
 		ai.convTitle = title
@@ -1439,7 +1454,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 	}
 	if event.Kind == agent.EventError {
 		if event.Text == "cli: login_required" {
-			ai.needLogin = run.providerID
+			state.aiConfirmLoginRequired(ai, run.providerID)
 		}
 		event.Text = state.aiCLIError(event.Text)
 	}
@@ -1688,7 +1703,7 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	}
 	state.aiBindRunHistory(run, messages, historyBase)
 	state.aiPersist(run, messages, historyBase)
-	state.aiFinishPending(pending, err == nil && !pendingApproval)
+	state.aiFinishPending(pending, run.queuedAttachments, err == nil && !pendingApproval)
 	ai.releaseSaved(ai.aiConversation)
 }
 
@@ -2104,6 +2119,7 @@ func (state *State) aiTruncateFrom(row int) bool {
 	ai.pendingRun = nil
 	ai.approvals = nil
 	ai.requestNoteReferences = nil
+	ai.needLogin, ai.loginCheck = "", nil
 	ai.notice = ""
 	ai.session = ""
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
@@ -2118,25 +2134,54 @@ func (state *State) aiNewConversation() {
 	state.aiCancelEdit()
 	ai := &state.ai
 	next := &aiConversation{mode: ai.mode}
-	if !ai.busy() {
-		next.input = ai.input
+	state.aiOpenNewComposer(next)
+}
+
+// A free draft follows manual navigation as before. A bound draft belongs
+// to its terminal and must never be copied into another conversation.
+func (state *State) aiOpenNewComposer(next *aiConversation) {
+	ai := &state.ai
+	if !ai.busy() && ai.target.ID == "" && len(ai.attachments) == 0 && ai.attaching == 0 {
+		next.input, ai.input = ai.input, text.Editor{}
 	}
 	state.aiSwitchConversation(next)
+}
+
+func (c *aiConversation) composer() aiConversation {
+	return aiConversation{
+		mode: c.mode, input: c.input, attachments: c.attachments,
+		pasted: c.pasted, pastedText: c.pastedText, noteMentions: c.noteMentions,
+		target: c.target, extras: slices.Clone(c.extras), targetSet: c.targetSet,
+		modelPinned: c.modelPinned, modelName: c.modelName, modelProvider: c.modelProvider,
+	}
+}
+
+// Keep the composer in place when its history goes away. File reads in
+// progress still post their results to this exact conversation pointer.
+func (c *aiConversation) discardTranscript() {
+	next := c.composer()
+	next.updated, next.attaching = c.updated, c.attaching
+	next.approvals, next.confirm = c.approvals, c.confirm
+	*c = next
+}
+
+func (state *State) aiDiscardTranscript() {
+	state.aiCancelEdit()
+	state.routeCancel()
+	state.ai.selected.discardTranscript()
+	state.aiSyncModel()
+	state.aiPanelReset()
 }
 
 // aiResetConversation is a send from history. The validated question takes
 // its selected model, files and target into the new conversation.
 func (state *State) aiResetConversation() {
 	ai := &state.ai
-	next := &aiConversation{
-		mode: ai.mode, input: ai.input, attachments: ai.attachments,
-		noteMentions: ai.noteMentions, target: ai.target, extras: slices.Clone(ai.extras), targetSet: ai.targetSet,
-		modelPinned: ai.modelPinned, modelName: ai.modelName, modelProvider: ai.modelProvider,
-	}
+	next := ai.composer()
 	// The composer moves to the new conversation even when an Ask
 	// escalation keeps the previous one alive.
 	ai.input, ai.attachments, ai.noteMentions = text.Editor{}, nil, nil
-	state.aiSwitchConversation(next)
+	state.aiChangeConversation(&next, false)
 }
 
 // aiOpenConversation shows a saved conversation and continues from it.
@@ -2164,10 +2209,7 @@ func (state *State) aiOpenConversation(id int64) {
 	// Stored terminal IDs cannot authorize a connection across restarts.
 	next := &aiConversation{conv: id, convTitle: conversation.Title, updated: conversation.Updated,
 		targetSet: true, mode: ai.mode}
-	if !ai.busy() {
-		next.input = ai.input
-	}
-	state.aiSwitchConversation(next)
+	state.aiOpenNewComposer(next)
 	ai.routes.session = ai.routes.Sessions[id]
 	if m := ai.routes.session.Current; state.routeAvailable(m) {
 		state.routePin(m)

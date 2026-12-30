@@ -482,44 +482,47 @@ func parseInteractiveShellSwitch(line string) (interactiveShellSwitch, bool) {
 // parent host's shell integration is never uploaded or typed into the remote
 // host.
 func parseSSHShellSwitch(args []string) (interactiveShellSwitch, bool) {
-	const valueFlags = "BbcDEeFIiJLlmOoPpQRSWw"
-	hasDest := false
-	takesValue := false
-	positionalOnly := false
-	for _, arg := range args {
-		if takesValue {
-			takesValue = false
-			continue
-		}
-		if !positionalOnly && !hasDest {
-			if arg == "--" {
-				positionalOnly = true
-				continue
-			}
-			if strings.HasPrefix(arg, "-") && len(arg) > 1 {
-				flags := arg[1:]
-				for at, flag := range flags {
-					switch flag {
-					case 'N', 'G', 'V', 'f', 'O', 'Q', 'W':
-						return interactiveShellSwitch{}, false
-					}
-					if strings.ContainsRune(valueFlags, flag) {
-						takesValue = at == len(flags)-1
-						break
-					}
-				}
-				continue
-			}
-		}
-		if hasDest {
-			return interactiveShellSwitch{}, false
-		}
-		hasDest = true
-	}
-	if takesValue || !hasDest {
+	index, _ := sshDestinationIndex(args)
+	if index < 0 || index != len(args)-1 {
 		return interactiveShellSwitch{}, false
 	}
 	return interactiveShellSwitch{remote: true}, true
+}
+
+// sshDestinationIndex finds the first operand of an OpenSSH session, skipping
+// option values even in clusters like -tp2222. Login commands have always
+// tolerated unknown switches. A tab must not display a possible option value,
+// so it also needs to know whether we recognized every switch.
+func sshDestinationIndex(args []string) (index int, knownFlags bool) {
+	const valueFlags = "BbcDEeFIiJLlmoPpRSw"
+	knownFlags = true
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			if i+1 == len(args) {
+				break
+			}
+			return i + 1, knownFlags
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			return i, knownFlags
+		}
+		for at, flag := range arg[1:] {
+			if strings.ContainsRune("NGVfOQW", flag) {
+				return -1, false
+			}
+			if strings.ContainsRune(valueFlags, flag) {
+				if at+2 == len(arg) {
+					i++
+				}
+				break
+			}
+			if !strings.ContainsRune("46AaCgKkMnqsTtvXxYy", flag) {
+				knownFlags = false
+			}
+		}
+	}
+	return -1, false
 }
 
 func parseSuShellSwitch(args []string) (interactiveShellSwitch, bool) {
@@ -1056,6 +1059,9 @@ func (state *State) runLoginCommand(session *Session) {
 	if t == nil || (!t.login.hasNext() && !t.login.running) || t.shell == nil || t.ended {
 		return
 	}
+	if mosh, ok := t.shell.(*moshShell); ok && !mosh.hasRemoteOutput() {
+		return
+	}
 	now := state.now()
 	if t.login.armedAt == 0 {
 		t.login.armedAt = now
@@ -1294,10 +1300,13 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		}
 		return
 	}
-	if !workspaceCommandHost(session.host) || session.containerCommand != "" {
+	if session.host.ID == localHostID || !session.host.isSSH() || session.containerCommand != "" {
 		return
 	}
-	if session.usesLoginSteps() {
+	// LoginCommand applies to all non-local SSH hosts (including mosh and ET);
+	// login steps and workspace commands remain gated by workspaceCommandHost.
+	workspaceAllowed := workspaceCommandHost(session.host)
+	if workspaceAllowed && session.usesLoginSteps() {
 		t.expectGuard = true
 		state.armExpect(session)
 		return
@@ -1309,7 +1318,10 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		lines = append(lines, line)
 		return true
 	})
-	command := session.workspaceCommand
+	var command WorkspaceCommand
+	if workspaceAllowed {
+		command = session.workspaceCommand
+	}
 	switch {
 	case len(lines) > 0:
 		t.login.armLines(lines, session.host.LoginCommandPolicy)
@@ -1325,6 +1337,17 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 	if pending != nil || len(lines) > 0 {
 		t.login.prompt = compileLoginPrompt(session.host.LoginPrompt)
 	}
+}
+
+// takeOverInitialization handles input that can start a command line.
+// Autofill answers and key-state reports must leave a pending host command
+// intact. Once a sequence has started, its own prompt handling takes over.
+func (t *terminal) takeOverInitialization() {
+	if t.login.next == 0 && !t.login.running && t.login.line != "" && !t.login.isWorkspaceStep {
+		t.login = loginCommand{results: t.login.results}
+		return
+	}
+	t.pauseInitialization()
 }
 
 func (t *terminal) pauseInitialization() {

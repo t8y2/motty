@@ -183,6 +183,30 @@ func (state *State) fileDocumentContainer(view *sftpView, session *Session) (str
 	return view.transferServer, view.transferServer
 }
 
+// beginDocumentOpen reuses an existing tab even after the limit is lowered.
+// Files (including pending reads) and notes share the same budget in both windows.
+func (state *State) beginDocumentOpen(key string, origin *sftpWindow) bool {
+	m := &state.fileWindows
+	if existing := m.documents[key]; existing != nil {
+		if existing.inMainTab {
+			state.activateDocumentTab(existing.tabID)
+		} else {
+			m.activate(key)
+		}
+		return false
+	}
+	limit := normalizeEditorTabLimit(state.editorTabLimit)
+	if len(m.documents) >= limit {
+		msg := state.messages.FileWindow
+		state.fileOpenNotice(origin, msg.CannotOpen, fmt.Sprintf(msg.TooManyFmt, limit), components.ToastWarning)
+		return false
+	}
+	if m.documents == nil {
+		m.documents = make(map[string]*fileDocument)
+	}
+	return true
+}
+
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
 	if state.options.OpenContentWindow == nil && state.terminalOnly {
 		return
@@ -213,20 +237,8 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	if containerID != "" {
 		key = "container:" + containerID + ":" + key
 	}
-	if existing := state.fileWindows.documents[key]; existing != nil {
-		if existing.inMainTab {
-			state.activateDocumentTab(existing.tabID)
-			return
-		}
-		state.fileWindows.activate(existing.cacheKey)
+	if !state.beginDocumentOpen(key, view.detached) {
 		return
-	}
-	if len(state.fileWindows.documents) >= 8 {
-		state.fileOpenNotice(view.detached, state.messages.FileWindow.CannotOpen, state.messages.FileWindow.TooMany, components.ToastWarning)
-		return
-	}
-	if state.fileWindows.documents == nil {
-		state.fileWindows.documents = make(map[string]*fileDocument)
 	}
 	name := view.displayFilename(path.Base(location))
 	source := session.Title + " · " + session.Address
@@ -273,15 +285,15 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 // external editor does.
 func (d *fileDocument) beginOpening() {
 	d.openingStatus = fmt.Sprintf(d.owner.messages.SFTPEditOpeningFmt, d.name)
-	d.view.status = d.openingStatus
+	d.view.status = sftpStatus{text: d.openingStatus}
 	d.view.errorText = ""
 }
 
 // endOpening takes that status away once the read has answered, unless the
 // panel has said something else since.
 func (d *fileDocument) endOpening() {
-	if d.openingStatus != "" && d.view != nil && d.view.status == d.openingStatus {
-		d.view.status = ""
+	if d.openingStatus != "" && d.view != nil && d.view.status.text == d.openingStatus {
+		d.view.status = sftpStatus{}
 	}
 	d.openingStatus = ""
 }

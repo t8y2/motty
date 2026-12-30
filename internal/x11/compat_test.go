@@ -965,6 +965,134 @@ func TestRenderCompositeAndGlyphsScaleChannelsIndependently(t *testing.T) {
 	}
 }
 
+func TestRenderA1AndA4GlyphsUseLSBFirstOrder(t *testing.T) {
+	server, c := startTestServer(t)
+	winID := c.base | 1
+	c.createTestWindow(winID, 0, 0, 12, 2, 0, 0)
+	c.mapTestWindow(winID)
+
+	dst := c.base | 2
+	src := c.base | 3
+	gsA1 := c.base | 4
+	gsA4 := c.base | 5
+	c.sync()
+
+	// Destination picture cleared to opaque white.
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, winID)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpSrc, 0, 0, 0)
+	put32(&payload, dst)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 12)
+	put16(&payload, 2)
+	c.send(renderMajor, 26, payload)
+
+	// Solid opaque black source.
+	payload = nil
+	put32(&payload, src)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0xffff)
+	c.send(renderMajor, 33, payload)
+
+	// A1 glyph (10x1): pixels 1 0 1 1 0 0 0 0 | 0 1 packed LSB-first.
+	// bitmapBitOrder is advertised as LeastSignificant (0).
+	payload = nil
+	put32(&payload, gsA1)
+	put32(&payload, formatA1)
+	c.send(renderMajor, 17, payload)
+
+	payload = nil
+	put32(&payload, gsA1)
+	put32(&payload, 1)
+	put32(&payload, 1)
+	put16(&payload, 10)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 10)
+	put16(&payload, 0)
+	payload = append(payload, 0x0d, 0x02, 0, 0)
+	c.send(renderMajor, 20, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, dst)
+	put32(&payload, 0)
+	put32(&payload, gsA1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 1, 0, 0, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 1, 0, 0, 0)
+	c.send(renderMajor, 23, payload)
+
+	// A4 glyph (4x1): nibbles 0x0, 0xf, 0x5, 0xa packed LSB-first (even=low, odd=high).
+	payload = nil
+	put32(&payload, gsA4)
+	put32(&payload, formatA4)
+	c.send(renderMajor, 17, payload)
+
+	payload = nil
+	put32(&payload, gsA4)
+	put32(&payload, 1)
+	put32(&payload, 1)
+	put16(&payload, 4)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 4)
+	put16(&payload, 0)
+	payload = append(payload, 0xf0, 0xa5, 0, 0)
+	c.send(renderMajor, 20, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, dst)
+	put32(&payload, 0)
+	put32(&payload, gsA4)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 1, 0, 0, 0)
+	put16(&payload, 0)
+	put16(&payload, 1)
+	payload = append(payload, 1, 0, 0, 0)
+	c.send(renderMajor, 23, payload)
+	c.sync()
+
+	wantA1 := []byte{0, 255, 0, 0, 255, 255, 255, 255, 255, 0}
+	for x, want := range wantA1 {
+		b, g, r := testSnapshotPixel(t, server, winID, x, 0)
+		if r != want || g != want || b != want {
+			t.Fatalf("A1 glyph pixel x=%d = rgb(%d,%d,%d), want gray %d", x, r, g, b, want)
+		}
+	}
+	// Coverage 0, 255, 85, 170 over white produces ~255, 0, 170, 85.
+	wantA4 := []byte{255, 0, 170, 85}
+	for x, want := range wantA4 {
+		b, g, r := testSnapshotPixel(t, server, winID, x, 1)
+		diff := int(r) - int(want)
+		if diff < -2 || diff > 2 || g != r || b != r {
+			t.Fatalf("A4 glyph pixel x=%d = rgb(%d,%d,%d), want gray ~%d", x, r, g, b, want)
+		}
+	}
+}
+
 func TestLookupColorResolvesRGBDatabaseAndHexForms(t *testing.T) {
 	_, c := startTestServer(t)
 	lookup := func(name string) (exact [3]uint16, screen [3]uint16, errCode byte) {

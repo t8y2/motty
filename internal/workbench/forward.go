@@ -650,11 +650,16 @@ func (state *State) applyForwardHostChoice(id uint32) {
 }
 
 func (state *State) openForwardDialog() {
+	state.openForwardDialogFor(state.selectedHostID)
+}
+
+// openForwardDialogFor opens the dialog for a new forward through a host, or
+// through the first SSH host when that one cannot carry a forward.
+func (state *State) openForwardDialogFor(hostID uint32) {
 	if len(state.hosts) == 0 {
 		state.showActionWarning(state.messages.ForwardDialogTitle, state.messages.ErrForwardHostRequired)
 		return
 	}
-	hostID := state.selectedHostID
 	if host, ok := state.hostByID(hostID); !ok || !host.isSSH() || host.bootTerminal() {
 		hostID = 0
 		for _, host := range state.hosts {
@@ -846,15 +851,18 @@ func (state *State) removeForwardByID(id uint32) {
 // runs, waits or starts.
 func (state *State) toggleForwardByID(id uint32) {
 	forward, ok := state.forwardByIDPointer(id)
-	if !ok {
-		return
+	if ok {
+		state.toggleForward(forward, nil)
 	}
+}
+
+func (state *State) toggleForward(forward *forwardRecord, preferred *Session) {
 	if state.forwardActive(forward) {
 		state.stopForwardRecord(forward)
 		state.status = state.messages.ForwardStoppedStatus + forward.Label
 		return
 	}
-	if state.beginForwardStart(forward) {
+	if state.beginForwardStart(forward, preferred) {
 		state.save()
 	}
 }
@@ -883,10 +891,10 @@ func (state *State) stopForwardRecord(forward *forwardRecord) {
 	state.syncLinkWatch()
 }
 
-// beginForwardStart starts a stopped forward over a tab or forward tunnel to
-// its host, or dials one in the background when no connection is open. It
-// reports whether the forward became pending, which is when the caller saves.
-func (state *State) beginForwardStart(forward *forwardRecord) bool {
+// beginForwardStart uses the invoking session if it is connected to the
+// forward's host. Otherwise it uses an existing tab or tunnel to that host,
+// or dials in the background. It reports whether the forward became pending.
+func (state *State) beginForwardStart(forward *forwardRecord, preferred *Session) bool {
 	if state.forwardOwnedElsewhere(forward) {
 		state.syncSharedForwards()
 		return false
@@ -904,7 +912,7 @@ func (state *State) beginForwardStart(forward *forwardRecord) bool {
 		state.failForward(forward, message)
 		return false
 	}
-	if session := state.connectedSessionForHost(host); session != nil {
+	if session := state.connectedSessionForHost(host, preferred); session != nil {
 		state.startForward(forward, session)
 		return false
 	}
@@ -1119,7 +1127,7 @@ func (state *State) startAutoStartForwards() {
 		if _, ok := state.forwardHost(*forward); !ok {
 			continue
 		}
-		state.beginForwardStart(forward)
+		state.beginForwardStart(forward, nil)
 	}
 }
 
@@ -1155,7 +1163,7 @@ func (state *State) startPendingForwards(session *Session) {
 			}
 			// The tab shares this host's destination but not its route: start
 			// through the saved host's own tab or tunnel, never this one.
-			state.beginForwardStart(forward)
+			state.beginForwardStart(forward, nil)
 		}
 	}
 }
@@ -1504,7 +1512,10 @@ func (state *State) forwardHostAvailable(forward forwardRecord) bool {
 	return ok
 }
 
-func (state *State) connectedSessionForHost(host Host) *Session {
+func (state *State) connectedSessionForHost(host Host, preferred *Session) *Session {
+	if preferred != nil && preferred.conn != nil && preferred.phase == sshconn.PhaseConnected && preferred.host.ID == host.ID {
+		return preferred
+	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		if session.conn != nil && session.phase == sshconn.PhaseConnected && session.host.ID == host.ID {

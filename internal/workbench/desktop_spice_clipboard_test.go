@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
 )
@@ -76,5 +79,95 @@ func TestDesktopPasteSPICEOffersTextAndPressesChord(t *testing.T) {
 	state.desktopKey(session, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl})
 	if got := remote.sentTexts()[offered:]; len(got) != 0 || !remote.pasted() {
 		t.Fatalf("paste with sharing off offered %q, pasted=%v; want Ctrl+V alone", got, remote.pasted())
+	}
+}
+
+type guestTestSession struct {
+	desktop.Session
+	recording   *fileDesktop
+	permissions chan context.Context
+	release     chan struct{}
+}
+
+func (g *guestTestSession) Info() desktop.Info               { return desktop.Info{Protocol: "SPICE"} }
+func (g *guestTestSession) SendKey(k desktop.KeyEvent) error { return g.recording.SendKey(k) }
+func (g *guestTestSession) SetClipboard(text string) error   { return g.recording.SetClipboard(text) }
+func (g *guestTestSession) OfferPasteFiles(ctx context.Context, paths []string) error {
+	g.permissions <- ctx
+	select {
+	case <-g.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (g *guestTestSession) SendDroppedFiles(ctx context.Context, paths []string, progress func(desktop.FileProgress)) (int, error) {
+	g.permissions <- ctx
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+func TestDesktopSPICEFilePermission(t *testing.T) {
+	recording := newFileDesktop()
+	guest := &guestTestSession{Session: recording, recording: recording, permissions: make(chan context.Context, 4), release: make(chan struct{})}
+	paths := copiedFiles(t, "selected.txt")
+	text := paths[0]
+	state, session := fileDesktopState(t, guest, true, Options{
+		ClipboardText: func() (string, error) { return text, nil },
+		ClipboardFiles: func() ([]string, error) {
+			if paths == nil {
+				return nil, app.ErrNoFiles
+			}
+			return paths, nil
+		},
+	})
+	state.options.ClipboardSequence = nil
+	view := session.desk
+	state.syncDesktopSharing(view)
+	state.syncClipboard(view)
+	if len(recording.sentTexts()) != 0 || len(guest.permissions) != 0 {
+		t.Fatal("focus alone exposed clipboard files or paths")
+	}
+	next := func() context.Context {
+		t.Helper()
+		select {
+		case ctx := <-guest.permissions:
+			return ctx
+		case <-time.After(3 * time.Second):
+			t.Fatal("no guest operation")
+			return nil
+		}
+	}
+	paste := func() { state.desktopKey(session, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl}) }
+	paste()
+	first := next()
+	state.windowInactive = true
+	state.syncDesktopSharing(view)
+	if first.Err() == nil || recording.pasted() {
+		t.Fatal("background guest retained a pending paste")
+	}
+	state.windowInactive = false
+	state.syncDesktopSharing(view)
+	paste()
+	second := next()
+	close(guest.release)
+	waitUntil(t, state, "paste after preparing files", recording.pasted)
+	state.ClipboardChanged()
+	state.pumpDesktop(session)
+	if second.Err() == nil {
+		t.Fatal("clipboard replacement left guest access live")
+	}
+	state.dropDesktopFiles(view, paths)
+	drop := next()
+	state.setDesktopClipboard(view, false)
+	if drop.Err() == nil {
+		t.Fatal("sharing disabled while upload kept running")
+	}
+	state.setDesktopClipboard(view, true)
+	paths = nil
+	text = "中文"
+	paste()
+	if got := recording.sentTexts(); !slices.Equal(got, []string{text}) || !recording.pasted() {
+		t.Fatalf("text fallback after files: %v", got)
 	}
 }

@@ -11,22 +11,49 @@ import (
 	"strings"
 	"testing"
 
+	"motty/internal/buildinfo"
 	"motty/internal/crashlog"
 	"motty/internal/diag"
+	"motty/internal/i18n"
 )
 
 func TestRussianStartupFailurePreservesTechnicalDetails(t *testing.T) {
 	t.Setenv(languageVariable, "ru_RU.UTF-8")
 	t.Setenv("LC_ALL", "zh-CN")
 	err := errors.New("synthetic failure: E123")
-	title, body := fatalText(launchLanguage(), err, "test/logs")
+	title, body := fatalText(launchLanguage(), duringStartup, err, "test/logs")
 	if !strings.Contains(title, "Не удалось запустить") || !strings.Contains(body, err.Error()) ||
 		!strings.Contains(body, "test/logs") || !strings.Contains(body, "motty.log") {
 		t.Fatalf("Russian startup notice = %q: %q", title, body)
 	}
-	_, body = fatalText(launchLanguage(), err, "")
+	_, body = fatalText(launchLanguage(), duringStartup, err, "")
 	if body != err.Error() {
 		t.Fatalf("unexpected log instructions without a log: %q", body)
+	}
+}
+
+func TestFatalTextDistinguishesStartupFromRuntime(t *testing.T) {
+	product := buildinfo.ProductName
+	err := errors.New("rasterize label 34: invalid argument")
+	for _, tc := range []struct {
+		language   i18n.Language
+		start, run string
+	}{
+		{i18n.English, product + " could not start", product + " quit unexpectedly"},
+		{i18n.Chinese, product + " 无法启动", product + " 意外退出"},
+		{i18n.TraditionalChinese, product + " 無法啟動", product + " 意外結束"},
+		{i18n.Russian, "Не удалось запустить " + product, product + " неожиданно завершил работу"},
+	} {
+		for _, dir := range []string{"", "test/logs"} {
+			start, before := fatalText(tc.language, duringStartup, err, dir)
+			run, after := fatalText(tc.language, afterStartup, err, dir)
+			if start != tc.start || run != tc.run || before != after || !strings.HasPrefix(after, err.Error()) {
+				t.Fatalf("startup %q %q, runtime %q %q", start, before, run, after)
+			}
+			if dir == "" && after != err.Error() || dir != "" && (!strings.Contains(after, dir) || !strings.Contains(after, "motty.log")) {
+				t.Fatalf("log instructions for %q: %q", dir, after)
+			}
+		}
 	}
 }
 

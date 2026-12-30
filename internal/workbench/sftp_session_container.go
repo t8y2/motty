@@ -190,7 +190,7 @@ func (state *State) prepareContainerFileConnection(session *Session, view *sftpV
 				view.worker = nil
 			}
 			view.busy, view.operation = true, sftpclient.OperationList
-			view.status = state.messages.SFTPDedicatedConnecting
+			view.status = sftpStatus{text: state.messages.SFTPDedicatedConnecting}
 			view.errorText = ""
 			return false
 		}
@@ -255,8 +255,8 @@ func (state *State) suspendSessionView(view *sftpView) {
 	view.abandonedPath = ""
 	view.pathRequest = ""
 	view.errorText = ""
-	view.refreshStatus = ""
-	view.status = ""
+	view.refreshStatus = sftpStatus{}
+	view.status = sftpStatus{}
 	view.listingStatus = ""
 	view.extracting = false
 	view.compression = nil

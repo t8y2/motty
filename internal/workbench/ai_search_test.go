@@ -66,6 +66,61 @@ func TestAIHistorySearchFindsOlderMessagesAndLiveConversations(t *testing.T) {
 	}
 }
 
+func TestAIHistorySearchMatchesSavedAndLiveCyrillicCaseInsensitively(t *testing.T) {
+	s, _ := panelState(t, nil)
+	s.setAIPanelOpen(true)
+	db, err := s.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedTitle, err := db.CreateConversation("Проверка ASCII Ё", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedBody, err := db.CreateConversation("saved body", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AppendMessage(savedBody.ID, store.StoredMessage{Role: string(llm.RoleAssistant), Text: "Проверка ASCII Ё"}); err != nil {
+		t.Fatal(err)
+	}
+	for range aiMaxHistory {
+		if _, err := db.CreateConversation("recent filler", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	liveTitle := &aiConversation{convTitle: "Проверка ASCII Ё"}
+	liveBody := &aiConversation{convTitle: "live body", items: []aiItem{{kind: aiAssistant, text: "Проверка ASCII Ё"}}}
+	s.ai.background = append(s.ai.background, liveTitle, liveBody)
+
+	s.toggleAIHistory()
+	p := &s.ai.panel
+	paintAt(s, panelWide)
+
+	for _, q := range []string{"Проверка", "проверка", "Ё", "ё", "ascii"} {
+		p.historySearch.input.field.SetText(q)
+		paintAt(s, panelWide)
+		pumpUntil(t, s, "filter "+q, func() bool { return p.historySearch.cancel == nil })
+		var gotTitle, gotBody, gotLiveTitle, gotLiveBody bool
+		for _, row := range s.ai.conversations {
+			switch {
+			case row.live == liveTitle:
+				gotLiveTitle = true
+			case row.live == liveBody:
+				gotLiveBody = true
+			case row.id() == savedTitle.ID:
+				gotTitle = true
+			case row.id() == savedBody.ID:
+				gotBody = true
+			}
+		}
+		if !gotTitle || !gotBody || !gotLiveTitle || !gotLiveBody || len(s.ai.conversations) != 4 {
+			t.Fatalf("%q: got %d rows (savedTitle=%v savedBody=%v liveTitle=%v liveBody=%v)",
+				q, len(s.ai.conversations), gotTitle, gotBody, gotLiveTitle, gotLiveBody)
+		}
+	}
+}
+
 func TestAIFindNavigatesRenderedTextAndLongReplies(t *testing.T) {
 	s, _ := panelState(t, nil)
 	s.setAIPanelOpen(true)

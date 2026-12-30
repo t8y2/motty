@@ -49,6 +49,10 @@ func TestAcceptNewHostKeySavesAFirstKeyWithoutAsking(t *testing.T) {
 	if conn.status.Phase != PhaseAuthenticating {
 		t.Fatalf("phase = %v, want authenticating", conn.status.Phase)
 	}
+	if got := conn.status.HostKey; !got.AutoTrusted || got.Address != "new.example:22" || got.Type != key.Type() ||
+		got.Fingerprint != ssh.FingerprintSHA256(key) || got.File != path {
+		t.Fatalf("status host key = %+v, want the auto-trusted key", got)
+	}
 	reloaded, err := newHostKeys(path)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +81,7 @@ func TestAcceptNewHostKeyStillAsksForAChangedKey(t *testing.T) {
 	if err := conn.verifyHostKey(keys, "old.example:22", remote, newKey, true); !errors.Is(err, ErrCanceled) {
 		t.Fatalf("verifyHostKey = %v, want the prompt (canceled here)", err)
 	}
-	if conn.status.Phase != PhaseHostKeyPrompt || !conn.status.HostKey.Changed {
+	if conn.status.Phase != PhaseHostKeyPrompt || !conn.status.HostKey.Changed || conn.status.HostKey.AutoTrusted {
 		t.Fatalf("status = %+v, want a changed-key prompt", conn.status)
 	}
 	data, err := os.ReadFile(path)

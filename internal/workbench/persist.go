@@ -75,6 +75,7 @@ type savedState struct {
 	HideAppNavigation          bool                    `json:"hide_app_navigation,omitempty"`
 	RDPFloatingHosts           bool                    `json:"rdp_floating_hosts,omitempty"`
 	RDPConfirmFiles            bool                    `json:"rdp_confirm_files,omitempty"`
+	ExactSearch                bool                    `json:"exact_search,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -218,8 +219,10 @@ type savedState struct {
 	AnimationsOff                bool         `json:"animations_off,omitempty"`
 	TerminalPadding              string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalAlternateScrollback  bool         `json:"terminal_alternate_scrollback,omitempty"`
 	TerminalKeepMargins          bool         `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
+	TerminalGutterDate           bool         `json:"terminal_gutter_date,omitempty"`
 	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff          bool         `json:"terminal_word_wrap_off,omitempty"`
 	OutputSaveTime               bool         `json:"output_save_time,omitempty"`
@@ -267,6 +270,7 @@ type savedState struct {
 	SFTPOpenMode            string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
 	SFTPWorkspace           *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
 	FilePreviewMB           int                 `json:"file_preview_mb,omitempty"`
+	EditorTabLimit          int                 `json:"editor_tab_limit,omitempty"`
 	SFTPColumns             string              `json:"sftp_columns,omitempty"`
 	SFTPDownloadDirectory   string              `json:"sftp_download_directory,omitempty"`
 	TerminalReceiveQuiet    bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
@@ -649,6 +653,9 @@ const (
 	// and nothing may be saved over it: an older build cannot tell what the newer
 	// one put in it, and dropping that would lose the user's data.
 	loadTooNew
+	// loadBusy means the store is held locked by another process. The file is
+	// left untouched, nothing may save over it, and the user can retry.
+	loadBusy
 )
 
 // loadReport carries the details of a file that was not simply loaded.
@@ -659,6 +666,8 @@ type loadReport struct {
 	// found is the format versions of a file that is too new, and supported the
 	// ones this build reads, as "state.catalog.shortcuts".
 	found, supported string
+	// err is the underlying lock error for loadBusy.
+	err error
 	// workspaceErr is a damaged development workspace. It is local to that
 	// record, so the shared database and release workspace remain usable.
 	workspaceErr error
@@ -671,6 +680,8 @@ func (report loadReport) describe() string {
 		return "newer than this build (" + report.found + ", supports " + report.supported + ")"
 	case loadUnreadable:
 		return "unreadable, set aside"
+	case loadBusy:
+		return "busy or locked"
 	}
 	if report.workspaceErr != nil {
 		return "read, development workspace reset"
@@ -878,6 +889,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		HideAppNavigation:            state.appNavigation.hide,
 		RDPFloatingHosts:             state.rdpFloatingHosts,
 		RDPConfirmFiles:              state.rdpConfirmFiles,
+		ExactSearch:                  state.exactSearch,
 		VerticalTabsAutoHide:         state.verticalTabs.autoHide,
 		VerticalTabsGrouping:         state.verticalTabs.grouping,
 		VerticalTabsWidth:            state.verticalTabs.width,
@@ -991,12 +1003,14 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		AnimationsOff:                state.animationsOff,
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
+		TerminalAlternateScrollback:  state.terminalAlternateScrollback,
 		TerminalKeepMargins:          state.terminalKeepMargins,
 		TerminalGutter:               state.terminalGutter.String(),
+		TerminalGutterDate:           state.terminalGutterDate,
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
 		OutputSaveTime:               state.outputSaveTime,
-		AutoLog:                      state.autoLog,
+		AutoLog:                      state.autoLog.forStorage(state.options.PortableRoot),
 		OutputLogTimestamp:           string(state.outputLogTimestamp),
 		TerminalIntense:              state.terminalIntense.String(),
 		TerminalLineHeightPercent:    int(state.terminalLineHeight.Value),
@@ -1038,6 +1052,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		SFTPDefaultSort:            state.sftpDefaultSort,
 		SFTPWorkspace:              state.savedSFTPWorkspace(),
 		FilePreviewMB:              state.filePreviewMB,
+		EditorTabLimit:             state.editorTabLimit,
 		SFTPColumns:                state.sftpColumns.String(),
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
 		TerminalReceiveQuiet:       state.terminalReceiveQuiet && state.sftpDownloadDirectory != "",
@@ -1246,7 +1261,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		} else {
 			entry = savedSession{
 				CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
+				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect,
 				CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
 				WorkspaceCommand: session.workspaceCommand,
 				savedTransport:   session.host.transport(),
@@ -1364,7 +1379,14 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		if state.modal == modalNone {
 			state.modal = modalStateNotice
 		}
-		saveErr = errors.New("configuration was written by a newer build")
+		switch {
+		case state.stateNotice.busy:
+			saveErr = configstore.ErrBusy
+		case state.stateNotice.openError != "":
+			saveErr = errors.New(state.stateNotice.openError)
+		default:
+			saveErr = errors.New("configuration was written by a newer build")
+		}
 	case !state.hasStore() || state.pauseSave > 0:
 		saveErr = errors.New("configuration store is unavailable")
 	default:
@@ -1673,6 +1695,14 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.rdpFloatingHosts = saved.RDPFloatingHosts
 	state.rdpConfirmFiles = saved.RDPConfirmFiles
+	if state.exactSearch != saved.ExactSearch {
+		state.exactSearch = saved.ExactSearch
+		state.applySearchMode()
+	} else {
+		state.hostSearchGroups.setExact(state.exactSearch)
+		state.hostsPanel.groups.setExact(state.exactSearch)
+		state.commandPalette.filtered = false
+	}
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
@@ -1696,7 +1726,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
-	state.applyAutoLog(saved.AutoLog)
+	state.applyAutoLog(saved.AutoLog.resolved(state.options.PortableRoot))
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort
@@ -1855,10 +1885,12 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalOption = terminalOptionModeFromString(saved.TerminalOption)
 	recorded, specified := recordedShortcuts(saved.Shortcuts)
 	state.shortcuts = recorded
+	previousAlt := state.terminalAlternateScrollback
+	state.terminalAlternateScrollback = saved.TerminalAlternateScrollback
 	previousScrollbackUnlimited := state.terminalScrollbackUnlimited
 	state.terminalScrollbackUnlimited = saved.ScrollbackUnlimited
 	scrollbackChanged := state.setTerminalScrollback(normalizeTerminalScrollback(saved.TerminalScrollback))
-	if !scrollbackChanged && previousScrollbackUnlimited != state.terminalScrollbackUnlimited {
+	if !scrollbackChanged && (previousScrollbackUnlimited != state.terminalScrollbackUnlimited || previousAlt != state.terminalAlternateScrollback) {
 		state.applyTerminalScrollback()
 	}
 	state.setWorkspaceMaxPanes(saved.WorkspaceMaxPanes)
@@ -1963,6 +1995,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalKeepMargins = saved.TerminalKeepMargins
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
+	state.terminalGutterDate = saved.TerminalGutterDate && state.terminalGutter.times()
 	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
 	state.outputSaveTime = saved.OutputSaveTime
@@ -2258,7 +2291,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 			continue // a session this build cannot attach to is no shell tab
 		}
 		host, ok := state.restoreSessionHost(entry)
-		if !ok {
+		if !ok || host.Protocol == protocolSFTP {
 			continue
 		}
 		if entry.SavedHost && !host.PromptUsername && entry.User != "" && state.asksSSHUsername(host) {
@@ -2395,8 +2428,9 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return Host{}, false
 	}
-	// A typed target that was still waiting for its login asks again; only
-	// such a tab is saved as one (see QuickConnect in save).
+	// A typed target stays a quick connection after restart, so its tab can
+	// still be saved as a host. A tab that already has a login keeps it:
+	// asksSSHUsername only prompts when storedLogin is empty.
 	host.quickConnect = entry.QuickConnect
 	host.finish()
 	return host, true

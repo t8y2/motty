@@ -74,6 +74,9 @@ var (
 	hitSettingsReceiveQuiet         = tree.ID(sftpHits, "settings-receive-quiet")
 	hitSettingsSZOverwrite          = tree.ID(sftpHits, "settings-sz-overwrite")
 	hitSettingsDropRZ               = tree.ID(sftpHits, "settings-drop-rz")
+	hitSettingsEditorTabLimitMinus  = tree.ID(sftpHits, "settings-editor-tab-limit-minus")
+	hitSettingsEditorTabLimitValue  = tree.ID(sftpHits, "settings-editor-tab-limit-value")
+	hitSettingsEditorTabLimitPlus   = tree.ID(sftpHits, "settings-editor-tab-limit-plus")
 	hitSettingsPreviewMinus         = tree.ID(sftpHits, "settings-preview-minus")
 	hitSettingsPreviewValue         = tree.ID(sftpHits, "settings-preview-value")
 	hitSettingsPreviewPlus          = tree.ID(sftpHits, "settings-preview-plus")
@@ -85,10 +88,10 @@ var (
 )
 
 const (
-	// The preview stepper: a field wide enough for seven digits between its two
+	// The file limit steppers: a field wide enough for seven digits between its two
 	// buttons, in a control as wide as the other choice rows.
-	filePreviewValueWidth   = float32(84)
-	filePreviewStepperWidth = float32(180)
+	fileLimitValueWidth   = float32(84)
+	fileLimitStepperWidth = float32(180)
 
 	maxBookmarksPerHost = 40
 	maxBookmarks        = 500
@@ -247,7 +250,7 @@ func (state *State) submitSFTPLink(view *sftpView) bool {
 	state.closeSFTPDialog(view)
 	view.busy = true
 	view.operation = op
-	view.status = fmt.Sprintf(m.LinkCreatingFmt, name, target)
+	view.status = sftpStatus{text: fmt.Sprintf(m.LinkCreatingFmt, name, target)}
 	view.errorText = ""
 	return true
 }
@@ -496,10 +499,34 @@ func (state *State) stepFilePreview(delta int) {
 	state.setFilePreviewMB(state.filePreviewMB + delta)
 }
 
-// declareFilePreviewField declares the number between the − and + buttons,
-// showing the stored size unless an edit is open.
-func (state *State) declareFilePreviewField() ui.Box {
-	return state.filePreviewEdit.declare(hitSettingsPreviewValue, state.messages.Tools.FilesPreviewLimit, filePreviewValueWidth, state.filePreviewMB, 7)
+func (state *State) beginEditorTabLimitEdit() {
+	state.editorTabLimitEdit.begin(state.editorTabLimit, 7)
+}
+
+func (state *State) commitEditorTabLimitEdit() {
+	state.stepEditorTabLimit(0)
+}
+
+func (state *State) stepEditorTabLimit(delta int) {
+	value := state.editorTabLimit
+	if typed, ok := state.editorTabLimitEdit.commit(); ok {
+		value = max(1, typed)
+	}
+	value = min(max(1, value+delta), maxEditorTabLimit)
+	if value != state.editorTabLimit {
+		state.editorTabLimit = value
+		state.save()
+	}
+}
+
+func (page *settingsPage) fileLimitRow(label, description string, minus, value, plus gfx.ID, edit *numberStepperEdit, current, minimum int, atMax bool) {
+	page.lineWith(label, description, fileLimitStepperWidth, func() {
+		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+			page.button(minus, "−", aiButtonOutline, current <= minimum)
+			edit.declare(value, label, fileLimitValueWidth, current, 7)
+			page.button(plus, "+", aiButtonOutline, atMax)
+		})
+	})
 }
 
 func (state *State) settingsPathLabel(input bool) string {
@@ -544,17 +571,13 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
 			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
 			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
-			mb := state.filePreviewMB
-			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
-				ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
-					page.button(hitSettingsPreviewMinus, "−", aiButtonOutline, mb <= minFilePreviewMB)
-					state.declareFilePreviewField()
-					page.button(hitSettingsPreviewPlus, "+", aiButtonOutline, false)
-				})
-			})
+			page.fileLimitRow(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, hitSettingsPreviewMinus, hitSettingsPreviewValue, hitSettingsPreviewPlus,
+				&state.filePreviewEdit, state.filePreviewMB, minFilePreviewMB, false)
 		})
-		if !browserPlatform() {
-			page.group(sec.SettingsSecEditor, func() {
+		page.group(sec.SettingsSecEditor, func() {
+			page.fileLimitRow(m.FilesEditorTabLimit, m.FilesEditorTabLimitDescription, hitSettingsEditorTabLimitMinus, hitSettingsEditorTabLimitValue, hitSettingsEditorTabLimitPlus,
+				&state.editorTabLimitEdit, state.editorTabLimit, 1, state.editorTabLimit >= maxEditorTabLimit)
+			if !browserPlatform() {
 				state.paintEditorSetting(page)
 				if state.customEditorSettingVisible() {
 					path := state.customEditorPath
@@ -578,8 +601,8 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 					}
 					page.actionRow(m.FilesCustomEditor, description, false, actions...)
 				}
-			})
-		}
+			}
+		})
 		page.group(sec.SettingsSecTransfer, func() {
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
 			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
@@ -607,6 +630,12 @@ func (state *State) customEditorSettingVisible() bool {
 // clickFilesSettings handles the presses of the Files settings.
 func (state *State) clickFilesSettings(id gfx.ID) bool {
 	switch id {
+	case hitSettingsEditorTabLimitMinus:
+		state.stepEditorTabLimit(-1)
+	case hitSettingsEditorTabLimitPlus:
+		state.stepEditorTabLimit(1)
+	case hitSettingsEditorTabLimitValue:
+		state.beginEditorTabLimitEdit()
 	case hitSettingsPreviewMinus:
 		state.stepFilePreview(-1)
 	case hitSettingsPreviewPlus:
@@ -839,6 +868,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.sftpDefaultSort = 0
 	}
 	state.filePreviewMB = normalizeFilePreviewMB(saved.FilePreviewMB)
+	state.editorTabLimit = normalizeEditorTabLimit(saved.EditorTabLimit)
 	state.customEditorPath = strings.TrimSpace(saved.CustomEditorPath)
 	if !validCustomEditorPath(state.customEditorPath) {
 		state.customEditorPath = ""

@@ -290,16 +290,16 @@ func TestQuickConnectHintPreviewMatchesFilterAndEnterRules(t *testing.T) {
 		_, options := newWorld(t)
 		state := newTestState(t, options)
 		typeSearch(state, "Prod")
-		if len(state.visible) == 0 {
-			t.Fatal("expected visible matches for 'Prod'")
+		if len(state.visible) != 1 {
+			t.Fatalf("expected single visible match for 'Prod', got %d", len(state.visible))
 		}
-		if preview := state.hostsPageQuickConnectPreview(); preview.canConnect {
-			t.Fatalf("plain search word with matches should not preview as connectable: %+v", preview)
+		if preview := state.hostsPageQuickConnectPreview(); !preview.canConnect || preview.isTemporary {
+			t.Fatalf("single visible match should preview as connectable saved host: %+v", preview)
 		}
 
 		wantHost := state.hosts[state.visible[0]]
-		// Toolbar Connect button must match Enter: open the selected saved host, not a temporary host named "Prod".
-		state.selectedHostID = wantHost.ID
+		// Toolbar Connect button must match Enter: open the sole matching saved host, not a temporary host named "Prod".
+		state.selectedHostID = 0
 		state.Click(hitConnect)
 		if len(state.sessions) != 1 || state.sessions[0].host.ID != wantHost.ID || state.sessions[0].host.Address == "Prod" {
 			t.Fatalf("toolbar Connect on 'Prod' opened %+v, want saved host %+v", state.sessions, wantHost)
@@ -308,7 +308,7 @@ func TestQuickConnectHintPreviewMatchesFilterAndEnterRules(t *testing.T) {
 		// Enter on hitSearch follows the same path.
 		state.sessions = nil
 		state.activeSection = sectionHosts
-		state.selectedHostID = wantHost.ID
+		state.selectedHostID = 0
 		state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSearch})
 		if len(state.sessions) != 1 || state.sessions[0].host.ID != wantHost.ID || state.sessions[0].host.Address == "Prod" {
 			t.Fatalf("Enter on 'Prod' opened %+v, want saved host %+v", state.sessions, wantHost)
@@ -495,6 +495,10 @@ func TestQuickConnectHintRespectsGroupAfterProtocolOverride(t *testing.T) {
 	for _, submit := range []string{"Enter", "Connect"} {
 		t.Run("stale selection "+submit, func(t *testing.T) {
 			state := setup(t)
+			state.hosts = append(state.hosts, Host{ID: 3, Label: "Prod C", Address: "192.0.2.30", Port: 22, User: "ops", Protocol: protocolSSH, Group: "TeamA", Tags: "prod"})
+			state.indexHosts()
+			state.refreshHostGroups()
+			state.syncVisible()
 			typeSearch(state, "Prod")
 			state.selectedHostID = 2
 			state.setHostFilter(true, "TeamA")

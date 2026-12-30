@@ -2,12 +2,16 @@ package workbench
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
+
+	"motty/internal/i18n"
 )
 
 func requireMCPTransferSetting(t *testing.T, state *State, key, want string) {
@@ -97,6 +101,51 @@ func TestMCPTransferPathFormsPreserveHomeRelativeSettings(t *testing.T) {
 				requireMCPTransferSetting(t, state, key, want)
 			}
 		})
+	}
+}
+
+func TestMCPTransferPathFormErrors(t *testing.T) {
+	downloads := transferTestDownloads(t)
+	file := filepath.Join(downloads, "file-%s")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(downloads, "missing")
+	_, missingErr := filepath.EvalSymlinks(missing)
+	if !errors.Is(missingErr, os.ErrNotExist) {
+		t.Fatalf("missing directory: %v", missingErr)
+	}
+	osMessage := fmt.Sprintf("resolve transfer root %s: %v", missing, missingErr)
+	for _, lang := range []i18n.Language{i18n.English, i18n.Russian, i18n.Chinese, i18n.TraditionalChinese} {
+		m := i18n.For(lang).AISettings
+		for _, transport := range []string{"http", "stdio"} {
+			t.Run(lang.String()+"/"+transport, func(t *testing.T) {
+				state := newTestState(t, testOptions(t))
+				state.setLanguage(lang)
+				state.Click(hitSettings)
+				state.selectSettingsCategory(settingsMCP)
+				if transport == "http" {
+					state.Click(hitAISetMCPTransferEdit)
+				} else {
+					state.Click(hitAISetAgentTransferEnter)
+				}
+				for _, tc := range []struct{ path, backend, display string }{
+					{"Downloads", "transfer root must be absolute: Downloads", fmt.Sprintf(m.TransferPathAbsoluteFmt, "Downloads")},
+					{"~/Downloads/file-%s", "transfer root is not a directory: " + file, fmt.Sprintf(m.TransferPathNotDirFmt, file)},
+					{missing, osMessage, osMessage},
+				} {
+					_, err := validateTransferRoots([]string{tc.path})
+					if err == nil || err.Error() != tc.backend || tc.path == missing && !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("validation error = %v, want %q", err, tc.backend)
+					}
+					state.form.set(0, tc.path)
+					state.Click(hitFormSubmit)
+					if state.modal != modalForm || state.form.value(0) != tc.path || state.form.dialogError != tc.display {
+						t.Fatalf("rejected %q: modal=%v error=%q, want %q", tc.path, state.modal, state.form.dialogError, tc.display)
+					}
+				}
+			})
+		}
 	}
 }
 

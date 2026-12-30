@@ -311,6 +311,10 @@ type AISettingsMessages struct {
 	MCPListenFailedFmt          string
 	MCPMode                     string
 	MCPModeDesc                 string
+	MCPQuietApproval            string
+	MCPQuietApprovalDesc        string
+	MCPApprovalWaiting          string
+	MCPApprovalWaitingBody      string
 	MCPModeObserve              string
 	MCPModeAsk                  string
 	MCPEndpoint                 string
@@ -354,6 +358,8 @@ type AISettingsMessages struct {
 	MCPTransferDirectoryChoose string
 	TransferPathEnter          string
 	TransferPathDesc           string
+	TransferPathAbsoluteFmt    string
+	TransferPathNotDirFmt      string
 	TransferPathChanged        string
 	TransferPathDuplicate      string
 

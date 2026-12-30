@@ -460,11 +460,15 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 		Clip().Background(w.workspaceGround()).Children(func() {
 		state.declareSFTPTabContent(w, bounds)
 	})
+	dialogBounds := bounds
+	if w.detached {
+		dialogBounds = ui.PageBounds()
+	}
 	if btab := w.openBookmarkTab(); btab != nil {
 		w.placeBrowserForTab(btab).declareBookmarkDialog()
 	}
 	if dtab := w.openDialogTab(); dtab != nil {
-		state.declareSFTPDialog(bounds, dtab.view)
+		state.declareSFTPDialog(dialogBounds, dtab.view)
 	}
 	w.declareConfirmations()
 	w.declarePlacesMenu()
@@ -474,7 +478,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.declareHeaderMenus(&w.ui.headerAnchor)
 	w.declareDisplaySettingsPopovers()
 	w.declareContainerMenu()
-	state.declareSFTPFileProperties(bounds, &w.fileProperties)
+	state.declareSFTPFileProperties(dialogBounds, &w.fileProperties)
 }
 
 func (state *State) declareSFTPTabContent(w *sftpWindow, bounds gfx.Rect) {
@@ -564,7 +568,7 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 		w.paintForeignDrag(canvas)
 	}
 	w.notices.paintAt(canvas, state.Theme(), bounds, state.toastPlacement.position())
-	if state.sftpTooltipHitInside(canvas, bounds) {
+	if !w.detached && state.sftpTooltipHitInside(canvas, bounds) {
 		w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 	if !w.pendingFocus.IsZero() {

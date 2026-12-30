@@ -137,6 +137,7 @@ type connectionRoute struct {
 type jumpPolicy struct {
 	id              uint32
 	auth            hostAuth
+	endpoint        sshconn.Endpoint
 	identity        string
 	credential      string
 	identitiesOnly  bool
@@ -147,7 +148,7 @@ type jumpPolicy struct {
 }
 
 func (policy jumpPolicy) equal(other jumpPolicy) bool {
-	return policy.id == other.id && policy.auth == other.auth && policy.identity == other.identity &&
+	return policy.id == other.id && policy.auth == other.auth && policy.endpoint == other.endpoint && policy.identity == other.identity &&
 		policy.credential == other.credential && policy.identitiesOnly == other.identitiesOnly &&
 		policy.interactiveOnly == other.interactiveOnly && policy.options.Equal(other.options) &&
 		policy.algoMode == other.algoMode && policy.algoList == other.algoList
@@ -336,7 +337,10 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 		return authentication
 	}
 	switch host.Auth {
-	case authPassword:
+	case authPassword, authBitwarden:
+		// Bitwarden authenticates with the same SSH methods as a password
+		// host; only where the password comes from differs, and that is
+		// resolved when the server asks for it (see autofill).
 		return sshconn.Authentication{
 			Methods:       sshconn.AuthKeyboardInteractive | sshconn.AuthPassword,
 			IdentityFiles: []string{},
@@ -385,7 +389,7 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 func (catalog *hostCatalog) algorithmsFor(target Host, jumps []Host) map[string]sshconn.Algorithms {
 	var result map[string]sshconn.Algorithms
 	for _, host := range append([]Host{target}, jumps...) {
-		if algorithms := host.algorithms(); !algorithms.IsZero() && host.isSSH() {
+		if algorithms := host.algorithms(); !algorithms.IsZero() && host.Protocol.usesSSH() {
 			if result == nil {
 				result = make(map[string]sshconn.Algorithms)
 			}
@@ -625,7 +629,9 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
+		InteractiveSFTP:         host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP,
 		ProbesRefused:           host.ProbesRefused,
+		NoProbes:                host.Protocol == protocolSFTP,
 		DeviceConsole:           host.DeviceConsole,
 		Notify:                  env.Notify,
 		DebugLog:                env.SSHDebugLog,
@@ -639,6 +645,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	targetEndpoint := sshconn.Endpoint{Host: host.Address, Port: host.Port, User: catalog.login(host)}
 	config.Authentication[targetEndpoint] = catalog.authenticationFor(host)
 	config.KeepAlive = catalog.keepAliveFor(host)
+	config.KeepAlive.SendIgnore = host.tcpKeepAlive && config.KeepAlive.Interval > 0
 	var synced syncedHostKeys
 	if catalog.syncedHostKeys != nil {
 		synced = catalog.syncedHostKeys()
@@ -672,12 +679,12 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		for source := len(chain) - 1; source >= 0; source-- {
 			jump := chain[source]
 			algoMode, algoList := jump.savedAlgo()
+			endpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: catalog.login(jump)}
 			route.jumpPolicies = append(route.jumpPolicies, jumpPolicy{
-				id: jump.ID, auth: jump.Auth, identity: jump.Identity, credential: jump.Credential,
+				id: jump.ID, auth: jump.Auth, endpoint: endpoint, identity: jump.Identity, credential: jump.Credential,
 				identitiesOnly: jump.IdentitiesOnly, interactiveOnly: jump.InteractiveOnly,
 				options: jump.SSHOptions.Clone(), algoMode: algoMode, algoList: algoList,
 			})
-			endpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: catalog.login(jump)}
 			config.ProxyJumps[len(chain)-1-source] = endpoint
 			config.Authentication[endpoint] = catalog.authenticationFor(jump)
 			config.EndpointKeepAlive[endpoint] = catalog.keepAliveFor(jump)

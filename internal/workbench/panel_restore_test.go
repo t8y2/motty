@@ -3,6 +3,7 @@ package workbench
 import (
 	"testing"
 
+	"motty/internal/ai/store"
 	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/gfx"
@@ -88,5 +89,37 @@ func TestAssistantPanelSectionStateSurvivesRestart(t *testing.T) {
 	t.Cleanup(restored.Close)
 	if restored.activeSection != sectionNotes || !restored.aiPanelVisible() {
 		t.Fatalf("restored section = %d, assistant visible %v; want notes with the panel open", restored.activeSection, restored.aiPanelVisible())
+	}
+}
+
+func TestRestoredAssistantPanelReadsItsModel(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveProvider(store.Provider{ID: "wb", Name: "workbuddy", Kind: store.KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDefaultModel("wb", "deepseek-v4.1-flash"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.setAIPanelOpen(true)
+	if _, ok := state.aiModelText(); !ok {
+		t.Fatal("opening the assistant panel did not pick the default model")
+	}
+	state.Close()
+
+	restored := New(state.options)
+	t.Cleanup(restored.Close)
+	restored.Resize(size)
+	if !restored.aiPanelVisible() {
+		t.Fatal("the assistant panel did not come back open")
+	}
+	if _, ok := restored.aiModelText(); !ok {
+		t.Fatal("the restored assistant panel shows the setup card although a default model is configured")
 	}
 }

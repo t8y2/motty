@@ -20,7 +20,7 @@ func (state *State) copyLocalDrop(view *sftpView, paths []string, dir string) {
 	paths = slices.Clone(paths)
 	view.localBusy = true
 	view.errorText = ""
-	view.status = fmt.Sprintf(state.messages.SFTPCopyingCountFmt, len(paths))
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPCopyingCountFmt, len(paths))}
 	go func() {
 		copied := 0
 		var failed string
@@ -42,7 +42,7 @@ func (state *State) copyLocalDrop(view *sftpView, paths []string, dir string) {
 			if view.local && view.lfolder.navigation.id == 0 && sameSFTPPath(true, view.lfolder.path, dir) {
 				state.refreshLocalDirectory(view)
 			}
-			view.status = fmt.Sprintf(state.messages.SFTPCopiedCountFmt, copied, dir)
+			view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPCopiedCountFmt, copied, dir)}
 			if firstErr != nil {
 				view.errorText = failed + ": " + state.localFileError(firstErr)
 				state.fileOpenNotice(nil, state.messages.SFTPWindow.CopyFiles, view.errorText, components.ToastError)

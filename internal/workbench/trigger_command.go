@@ -105,7 +105,13 @@ func runTriggerLocalCommand(ctx context.Context, text string) error {
 		command = exec.CommandContext(ctx, shell, "-c", text)
 	}
 	command.Stdout, command.Stderr = io.Discard, io.Discard
+	return runLocalShellCommand(command)
+}
+
+// A shell may launch children that keep the output pipes open. Cancel the
+// process tree and bound the wait for any descriptors that outlive it.
+func runLocalShellCommand(command *exec.Cmd) error {
 	command.WaitDelay = 2 * time.Second
-	prepareTriggerCommand(command)
+	prepareLocalShellCommand(command)
 	return command.Run()
 }

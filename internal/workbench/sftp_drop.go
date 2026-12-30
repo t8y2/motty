@@ -13,6 +13,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/desktop"
 	"motty/internal/localshell"
 	"motty/internal/sftpclient"
 	"motty/internal/shellkind"
@@ -260,7 +261,7 @@ func (state *State) queueDroppedFiles(view *sftpView, paths []string, targetDir 
 	}
 	view.recordUploadBatch(batch)
 	if queued > 0 {
-		view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)}
 	}
 	if firstError != "" {
 		view.errorText = firstError
@@ -345,6 +346,11 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 		label := fmt.Sprintf(state.messages.Tools.DropTerminalUploadFmt, state.dropDirectoryLabel(drop))
 		if drop.desktop {
 			label = state.messages.Tools.DropDesktopFiles
+			if session, ok := state.sessionByIDPointer(drop.session); ok && session.desk != nil {
+				if _, ok := session.desk.session.(desktop.GuestFiles); ok {
+					label = state.messages.Tools.DropGuestFiles
+				}
+			}
 		} else if !drop.rz && !drop.sftp {
 			label = state.dropFolderGuidance(drop)
 			if drop.directory != "" {

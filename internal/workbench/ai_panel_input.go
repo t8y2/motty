@@ -1221,7 +1221,7 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 					}
 					ui.Row().FillWidth().Height(aiModelPickerModelH).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
 						HitWith(rowID, model.label, gfx.HitOptions{Role: gfx.RoleButton, Selected: model.current}).Children(func() {
-						ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().Grow(1)
+						ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().EllipsisTooltip(true).Grow(1)
 						ui.Text(badge).FontSize(metrics.FontSizeS - 1).Color(metaColor).Shrink(0)
 						if model.current {
 							ui.Icon(lucideIcons[iconCheck]).Size(12, 12).Color(labelColor).Shrink(0)

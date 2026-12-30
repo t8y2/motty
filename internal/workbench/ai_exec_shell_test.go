@@ -349,3 +349,244 @@ func TestAssistantExecTimeoutWaitsForPromptBeforeReturning(t *testing.T) {
 		t.Fatalf("aiExecWait = %+v, %v; want a timeout after the prompt", out.result, out.err)
 	}
 }
+
+func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
+	accepted := []struct {
+		name   string
+		cols   int
+		screen string
+	}{
+		{
+			name:   "brainy default prompt",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ○                                                     [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy local prompt with exit code",
+			cols:   100,
+			screen: "root@host [/opt/cursor] ○                                                         [13:32:23]\r\n130 > ",
+		},
+		{
+			name:   "brainy prompt with battery percent",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ○                                              100% [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy prompt with bracketed battery and ruby",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ○                                 [rb-3.2.0] [85+] [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy prompt with git status and venv",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ± feat/foo ↑1 ↓2 ?:1 U:1 S:1 ✗ [(venv)] [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy tracked branch with stash and status counts",
+			cols:   110,
+			screen: "[ops@prod] [/srv] ± feat/foo → origin/main ↑1 ↓2 {3} S:1 U:2 ?:3 ✗ [py-3.12.1] [t:2] [13:32:23] [85+]\r\n> ",
+		},
+		{
+			name:   "brainy clean git branch without clock",
+			cols:   100,
+			screen: "[ops@prod] [/srv] ± main ✓\r\n> ",
+		},
+		{
+			name:   "brainy prompt with clock hidden",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] ○\r\n> ",
+		},
+		{
+			name:   "brainy prompt with scm hidden",
+			cols:   100,
+			screen: "[root@Beelink] [/opt/cursor] [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy header with secret-like cwd",
+			cols:   100,
+			screen: "[user@host] [/home/dev/tokenizer] ○                                                 [13:32:23]\r\n> ",
+		},
+		{
+			name:   "brainy header with spaced directory",
+			cols:   100,
+			screen: "[user@host] [/opt/my app/src] ○                                                     [13:32:23]\r\n> ",
+		},
+		{
+			name:   "p10k lean wrapped header",
+			cols:   40,
+			screen: "~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> ",
+		},
+		{
+			name:   "p10k lean with branch and duration",
+			cols:   100,
+			screen: "~/app ---------------------------------- on main | took 3s | via v20.11.0 | at 18:54:03\r\n> ",
+		},
+	}
+	for _, tc := range accepted {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+			term := state.sessions[0].term
+			term.screen.Resize(tc.cols, 24)
+			term.shell = kindShell{shell, shellkind.POSIX}
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			term.integrated = false
+			term.folderIntegrationSeen = false
+			term.promptStarted = false
+			term.promptReady = false
+			term.promptDirty = false
+			term.inputLine = false
+
+			first, err := state.beginExec(tools.TerminalExecArgs{Command: "sleep 60"})
+			if err != nil || first == nil || !first.sent {
+				t.Fatalf("first beginExec = %v, %v; want sent", first, err)
+			}
+			if res, err := awaitAIExec(t, state, first, time.Millisecond, nil); err != nil || !res.TimedOut {
+				t.Fatalf("first wait = %+v, %v; want timeout", res, err)
+			}
+			typedBefore := len(shell.typed())
+			shell.say("^C\r\n" + tc.screen)
+			state.Wake()
+			// Scroll back to verify LiveLogicalLineAbove reads the live screen, not ViewLine.
+			term.screen.Scroll(5)
+
+			second, err := state.beginExec(tools.TerminalExecArgs{Command: "echo PREVIEW_READY"})
+			if err != nil || second == nil {
+				t.Fatalf("second beginExec = %v, %v", second, err)
+			}
+			now += aiPromptQuiet + 100*time.Millisecond
+			state.checkPendingExec(term)
+			if !second.sent || len(second.pending) != 0 || second.startErr != nil {
+				t.Fatalf("second command did not send on %q: sent=%v pending=%d err=%v", tc.name, second.sent, len(second.pending), second.startErr)
+			}
+			if typed := shell.typed()[typedBefore:]; !strings.Contains(typed, "echo PREVIEW_READY") {
+				t.Fatalf("typed %q; want echo PREVIEW_READY", typed)
+			}
+		})
+	}
+
+	t.Run("accept/nested integrated brainy prompt", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		w.term.shell = kindShell{w.shell, shellkind.POSIX}
+		w.shell.say("sudo -s\r\n[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n> ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo PREVIEW_READY"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("nested brainy beginExec = %v, %v; want sent immediately", exec, err)
+		}
+	})
+
+	rejected := []struct {
+		name   string
+		kind   shellkind.Kind
+		screen string
+	}{
+		{"bracketed yes no question", shellkind.POSIX, "[Y / N]\r\n> "},
+		{"bracketed progress fraction", shellkind.POSIX, "[1 / 3]\r\n> "},
+		{"bracketed http route", shellkind.POSIX, "[GET /health]\r\n> "},
+		{"bracketed action path", shellkind.POSIX, "[Delete /tmp/foo]\r\n> "},
+		{"standalone bracketed path", shellkind.POSIX, "[/opt/cursor]\r\n> "},
+		{"standalone bracketed health path", shellkind.POSIX, "[/health]\r\n> "},
+		{"standalone bracketed tilde path", shellkind.POSIX, "[~/config]\r\n> "},
+		{"standalone bracketed host and path", shellkind.POSIX, "[Beelink /opt/cursor]\r\n> "},
+		{"bare path output before read prompt", shellkind.POSIX, "/tmp\r\n> "},
+		{"bare tilde output before read prompt", shellkind.POSIX, "~\r\n> "},
+		{"bare user host without prompt structure", shellkind.POSIX, "root@host\r\n> "},
+		{"single-line user host path without prompt terminator", shellkind.POSIX, "root@host:/tmp\r\n> "},
+		{"brainy user host path without scm or clock", shellkind.POSIX, "[root@host] [/opt/cursor]\r\n> "},
+		{"local brainy user host path without scm or clock", shellkind.POSIX, "root@host [/login]\r\n> "},
+		{"brainy header with spaced slash in dir", shellkind.POSIX, "[root@host] [/ Y / N] ○ [13:32:23]\r\n> "},
+		{"brainy header with choice bracket before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [Y / N] [13:32:23]\r\n> "},
+		{"brainy header with slash bracket before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [GET /health] [13:32:23]\r\n> "},
+		{"brainy header with prose after none scm symbol", shellkind.POSIX, "[root@host] [/opt/cursor] ○ Enter choice [13:32:23]\r\n> "},
+		{"brainy SCM question before clock", shellkind.POSIX, "[ops@prod] [/srv] ± main Delete deployment? [13:32:23]\r\n> "},
+		{"brainy SCM prose before clock", shellkind.POSIX, "[ops@prod] [/srv] ± Enter choice [13:32:23]\r\n> "},
+		{"brainy SCM arbitrary text before checkmark", shellkind.POSIX, "[ops@prod] [/srv] ± main Choose action ✓ [13:32:23]\r\n> "},
+		{"brainy SCM missing state", shellkind.POSIX, "[ops@prod] [/srv] ± main [13:32:23]\r\n> "},
+		{"brainy options before clock", shellkind.POSIX, "[ops@prod] [/srv] [Yes] [No] [13:32:23]\r\n> "},
+		{"brainy options after SCM", shellkind.POSIX, "[ops@prod] [/srv] ± main ✓ [Y] [N] [13:32:23]\r\n> "},
+		{"brainy repeated environment labels", shellkind.POSIX, "[ops@prod] [/srv] [(Yes)] [(No)] [13:32:23]\r\n> "},
+		{"brainy arbitrary label", shellkind.POSIX, "[ops@prod] [/srv] [Confirm] [13:32:23]\r\n> "},
+		{"brainy header with invalid clock hour", shellkind.POSIX, "[root@host] [/opt/cursor] ○ [24:00:00]\r\n> "},
+		{"brainy header with trailing text after clock", shellkind.POSIX, "[root@host] [/opt/cursor] ○ [13:32:23] extra\r\n> "},
+		{"brainy header with token segment before clock", shellkind.POSIX, "[root@host] [/opt/cursor] [token] [13:32:23]\r\n> "},
+		{"bracketed user host with password prompt", shellkind.POSIX, "[root@host] Enter your password\r\n> "},
+		{"brainy header with password prompt before clock", shellkind.POSIX, "[root@host] [/home/dev] Enter your password [13:32:23]\r\n> "},
+		{"brainy header with bracketed password before clock", shellkind.POSIX, "[root@host] [/home/dev] [Enter your password] [13:32:23]\r\n> "},
+		{"p10k header with password prompt before clock", shellkind.POSIX, "~/app --- Enter your password at 18:54:03\r\n> "},
+		{"p10k header with password prompt before with", shellkind.POSIX, "~/app --- Enter your password with root@host\r\n> "},
+		{"p10k header with prose before clock", shellkind.POSIX, "~/app --- Confirm action at 18:54:03\r\n> "},
+		{"p10k header with choice bracket before clock", shellkind.POSIX, "~/app --- [Y / N] at 18:54:03\r\n> "},
+		{"p10k choice in branch position", shellkind.POSIX, "~/app --- on [Confirm] | at 18:54:03\r\n> "},
+		{"p10k question in host position", shellkind.POSIX, "~/app --- with user@host? | at 18:54:03\r\n> "},
+		{"p10k header with spaces in dir", shellkind.POSIX, "/tmp Enter choice --- at 18:54:03\r\n> "},
+		{"p10k header with invalid clock hour", shellkind.POSIX, "~/app --- at 24:00:00\r\n> "},
+		{"bracketed user host with arbitrary text", shellkind.POSIX, "[root@host] waiting for input\r\n> "},
+		{"single-line bash PS2 no space after dollar", shellkind.POSIX, "user@host:~$cat <<EOF\r\n> "},
+		{"single-line bash PS2 hash", shellkind.POSIX, "root@host:~# echo \"hello\r\n> "},
+		{"single-line bash PS2 bracket dollar", shellkind.POSIX, "[root@Beelink] $ for x in 1 2; do\r\n> "},
+		{"single-line zsh PS2 percent", shellkind.POSIX, "~ % cat <<EOF\r\n> "},
+		{"single-line custom gt prompt PS2", shellkind.POSIX, "root@host> echo \"hello\r\n> "},
+		{"bare gt without header", shellkind.POSIX, "> "},
+		{"node repl banner", shellkind.POSIX, "Welcome to Node.js v22.0.0.\r\nType \".help\" for more information.\r\n> "},
+		{"log timestamp header", shellkind.POSIX, "[2026-12-29 13:32:23] Enter choice\r\n> "},
+		{"slash-dated log timestamp header", shellkind.POSIX, "[2026/12/29 13:32:23] Enter choice\r\n> "},
+		{"slash date bracket header", shellkind.POSIX, "[12/29/2026]\r\n> "},
+		{"question header", shellkind.POSIX, "[root@host] Continue? [Y/n]:\r\n> "},
+		{"trailing backslash header", shellkind.POSIX, "root@host:/tmp \\\r\n> "},
+		{"zero exit code prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n0 > "},
+		{"leading zero exit code prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n01 > "},
+		{"exit code without space", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n130> "},
+		{"double gt prompt", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n>> "},
+		{"out of range exit code", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n999 > "},
+		{"non-numeric prefix", shellkind.POSIX, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\nfoo > "},
+		{"explicit powershell kind", shellkind.PowerShell, "[root@Beelink] [/opt/cursor] ○ [13:32:23]\r\n> "},
+	}
+	for _, tc := range rejected {
+		checkRejected := func(t *testing.T, quiet bool) {
+			state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+			term := state.sessions[0].term
+			term.shell = kindShell{shell, tc.kind}
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			term.integrated = true
+			term.folderIntegrationSeen = true
+			term.commandReporting = true
+			term.execUnsettled = false
+			shell.say(folderSyncMarker(&state.sessions[0], "C") + tc.screen)
+			state.Wake()
+			if quiet {
+				now += aiPromptQuiet + 100*time.Millisecond
+			}
+			typedBefore := shell.typed()
+			exec, err := state.beginExec(tools.TerminalExecArgs{Command: "echo SHOULD_NOT_SEND"})
+			if err != nil || exec == nil {
+				t.Fatalf("beginExec = %v, %v", exec, err)
+			}
+			if exec.sent || len(exec.pending) == 0 || shell.typed() != typedBefore {
+				t.Fatalf("beginExec sent on %q: sent=%v pending=%d bytes=%d", tc.name, exec.sent, len(exec.pending), len(shell.typed())-len(typedBefore))
+			}
+			now += aiPromptQuiet + 100*time.Millisecond
+			state.checkPendingExec(term)
+			if exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("checkPendingExec sent on %q: sent=%v pending=%d bytes=%d", tc.name, exec.sent, len(exec.pending), len(shell.typed())-len(typedBefore))
+			}
+			if got := shell.typed(); got != typedBefore {
+				t.Fatalf("shell received bytes %q for %q; want none", got[len(typedBefore):], tc.name)
+			}
+			now += aiPromptWait + 100*time.Millisecond
+			state.failExpiredPendingExec(term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("expired startErr = %v for %q; want errPromptNotReady", exec.startErr, tc.name)
+			}
+			if got := shell.typed(); got != typedBefore {
+				t.Fatalf("shell received bytes %q after expiry for %q; want none", got[len(typedBefore):], tc.name)
+			}
+		}
+		// Check both admission paths. An early request waits for quiet and
+		// must still reject the same screen when the pending timer fires.
+		t.Run("reject/"+tc.name, func(t *testing.T) { checkRejected(t, true) })
+		t.Run("pending/"+tc.name, func(t *testing.T) { checkRejected(t, false) })
+	}
+}

@@ -368,11 +368,17 @@ func (state *State) aiRemoveAttachment(index int) {
 	if index < 0 || index >= len(ai.attachments) {
 		return
 	}
+	if ai.run != nil && index < ai.run.queuedAttachments {
+		ai.run.queuedAttachments--
+	}
 	ai.attachments = append(ai.attachments[:index], ai.attachments[index+1:]...)
 }
 
 // aiClearAttachments empties the message box of attachments.
 func (state *State) aiClearAttachments() {
+	if state.ai.run != nil {
+		state.ai.run.queuedAttachments = 0
+	}
 	clear(state.ai.attachments)
 	state.ai.attachments = state.ai.attachments[:0]
 	state.ai.pasted = 0

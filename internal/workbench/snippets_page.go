@@ -229,7 +229,7 @@ func (state *State) rebuildSnippetTreeRows() {
 		}
 		if query != "" {
 			if !strings.Contains(strings.ToLower(entry.Name), query) &&
-				!pinyin.Match(entry.Name, query) &&
+				(state.exactSearch || !pinyin.Match(entry.Name, normalizePinyinQuery(query))) &&
 				!strings.Contains(strings.ToLower(entry.Group), query) &&
 				!strings.Contains(strings.ToLower(entry.Command), query) &&
 				!strings.Contains(strings.ToLower(entry.Note), query) &&
@@ -1254,6 +1254,7 @@ func (state *State) setActiveSection(section uint8) {
 	}
 	if state.activeSection == sectionSettings && section != sectionSettings {
 		state.closeSettingsDemo()
+		state.ai.cfg.loginCheck = nil
 	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section

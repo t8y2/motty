@@ -23,6 +23,7 @@ var (
 // including its undo stack, selection and any in-progress composition.
 type commandComposer struct {
 	open                    bool
+	onKey                   func(gfx.KeyEvent) gfx.EventResult
 	split                   ui.SplitterState
 	height, span, pos, auto float32
 }
@@ -74,6 +75,7 @@ func (state *State) toggleComposer() {
 		return
 	}
 	if c.open {
+		state.composerHistory(state.composerSession())
 		state.pendingFocus = hitComposeInput.At(int(state.activeSessionID))
 	} else {
 		state.returnKeyboardToTerminal()
@@ -150,10 +152,20 @@ func (state *State) declareCommandComposer() {
 	c := &state.commands.composer
 	frame := state.fullWorkspacePixelBounds(state.viewport)
 	bottom := state.viewport.Height - state.toolbarDockBottomReserve(true)
+	if c.onKey == nil {
+		c.onKey = state.composerHistoryKey
+	}
 	c.span = state.composerSpan(state.viewport)
 	c.pos = c.span - height
 	c.split.Pos = c.pos
 	field := s.term.draftField()
+	if r := s.term.draftRecall; r != nil {
+		if !state.historySuggestionsAvailable(s) || historyKey(s) != r.host {
+			s.term.restoreDraft()
+		} else if !field.GetEditor().CompositionActive() && field.Text() != r.command {
+			s.term.draftRecall = nil
+		}
+	}
 	input := hitComposeInput.At(int(s.ID))
 	m := state.messages.Tools
 	pal := state.pal
@@ -174,7 +186,7 @@ func (state *State) declareCommandComposer() {
 			chevron.Stroke = 2.6
 			ui.Icon(chevron).Size(composerPrompt, composerPrompt).Color(prompt).MarginTop((composerSend - composerPrompt) / 2).Shrink(0)
 			ui.TextArea(field, m.CommandInput, m.CommandInputHint, ui.WithID(input), ui.ShowScrollbar()).
-				Mono().EnterRouting(true).Grow(1).MinWidth(0).FillHeight().MinHeight(composerSend).
+				Mono().EnterRouting(true).OnKey(c.onKey).Grow(1).MinWidth(0).FillHeight().MinHeight(composerSend).
 				Border(0, gfx.Color{}).Background(gfx.Color{}).Shadow(gfx.ShadowNone).Radius(0).
 				PadSides(pad, 0, pad, 0).LineHeight(line)
 			empty := strings.TrimSpace(field.Text()) == "" || field.GetEditor().CompositionActive()
@@ -274,6 +286,7 @@ func (state *State) loadCommandDraft(s *Session, value string) {
 	if !state.commands.composer.open {
 		state.toggleComposer()
 	}
+	s.term.draftRecall = nil
 	s.term.draftField().SetText(value)
 	state.pendingFocus = hitComposeInput.At(int(s.ID))
 }
@@ -325,10 +338,22 @@ func (state *State) writeDraft(s *Session, value string) bool {
 	if input[len(input)-1] != '\r' {
 		input = append(input, '\r')
 	}
-	if !state.sendPasteInput(s, input, true) {
+	if !s.term.sendDraftInput(input) {
 		return false
 	}
-	s.term.draftField().Wipe()
+	s.term.wipeDraft()
 	state.pendingFocus = hitComposeInput.At(int(s.ID))
 	return true
+}
+
+func (t *terminal) sendDraftInput(input []byte) bool {
+	return t.deliverLogicalInput(injectionInput{bytes: input, logical: input, typing: true, draft: true}, false)
+}
+
+func (t *terminal) wipeDraft() {
+	if t.draftRecall != nil {
+		t.draftRecall.original.Wipe()
+		t.draftRecall = nil
+	}
+	t.draftField().Wipe()
 }

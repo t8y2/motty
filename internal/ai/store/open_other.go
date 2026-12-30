@@ -23,8 +23,17 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 	if result != "ok" {
 		return ErrCorrupt
 	}
-	_, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`)
-	return err
+	var journalMode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		return err
+	}
+	// Avoid taking a write lock when the store already uses the rollback journal.
+	if !strings.EqualFold(journalMode, "delete") {
+		if _, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Open opens or creates the store at path, migrating it forward.
@@ -36,7 +45,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("ai store: prepare database: %w", err)
 	}
 	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(sqliteDriverName, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("ai store: open: %w", err)
 	}
@@ -63,7 +72,7 @@ func openReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
 	}
 	uri := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path), RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := sql.Open(sqliteDriverName, uri.String())
 	if err != nil {
 		return nil, fmt.Errorf("ai store: open read-only: %w", err)
 	}

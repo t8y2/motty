@@ -359,7 +359,7 @@ func (state *State) refreshSFTPSearchStatus(view *sftpView, folder *sftpFolder) 
 	}
 	m := state.messages.Tools
 	if search.failure != "" {
-		view.status = fmt.Sprintf(m.FilesSearchUnavailableFmt, search.failure)
+		view.status = sftpStatus{text: fmt.Sprintf(m.FilesSearchUnavailableFmt, search.failure)}
 		return
 	}
 	count := fmt.Sprintf(m.FilesSearchDoneFmt, search.matched, len(search.items))
@@ -376,7 +376,7 @@ func (state *State) refreshSFTPSearchStatus(view *sftpView, folder *sftpFolder) 
 	if search.summary.Failed > 0 {
 		parts = append(parts, fmt.Sprintf(m.FilesSearchFailedFmt, search.summary.Failed))
 	}
-	view.status = strings.Join(parts, " · ")
+	view.status = sftpStatus{text: strings.Join(parts, " · ")}
 }
 
 // toggleSFTPSearch turns "Include subfolders" on or off for the folder on show.
@@ -501,10 +501,10 @@ func (state *State) settleReveal(view *sftpView) {
 		folder.filterOpen, folder.deep = true, true
 		state.applySFTPFilter(view, folder, false)
 	case !revealed.found:
-		view.status = fmt.Sprintf(state.messages.Tools.FilesRevealMissingFmt, revealed.name)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.FilesRevealMissingFmt, revealed.name)}
 	case revealed.download && !revealed.local:
 		state.downloadSFTP(view)
 	case revealed.status != "":
-		view.status = revealed.status
+		view.status = sftpStatus{text: revealed.status}
 	}
 }
