@@ -1,6 +1,6 @@
 // Package filecontent decodes bounded file content without silently changing its
-// encoding. Legacy encodings require an explicit choice; byte round trips are
-// checked before text is admitted to an editor and before it is saved.
+// encoding. Byte round trips are checked before legacy text is admitted to an
+// editor and before it is saved.
 package filecontent
 
 import (

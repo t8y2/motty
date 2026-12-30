@@ -414,10 +414,7 @@ func (state *State) declareDocumentTab() {
 		d.declareEditBody(bounds, false)
 	})
 	if d.note == nil {
-		d.declareSaveMenu()
-		if d.confirm != "" {
-			d.declareConfirmation()
-		}
+		d.declareEditOverlays()
 	}
 }
 

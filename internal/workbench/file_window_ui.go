@@ -33,6 +33,9 @@ var (
 	hitDocumentSave          = tree.ID(documentHits, "save")
 	hitDocumentSaveAs        = tree.ID(documentHits, "save-as")
 	hitDocumentReload        = tree.ID(documentHits, "reload")
+	hitDocumentReloadMenu    = tree.ID(documentHits, "reload-menu")
+	hitDocumentReopenMenu    = tree.ID(documentHits, "reopen-menu")
+	hitDocumentReopenEncoded = tree.ID(documentHits, "reopen-encoded")
 	hitDocumentInput         = tree.ID(documentHits, "editor")
 	hitDocumentLineEnding    = tree.ID(documentHits, "line-ending")
 	hitDocumentIndent        = tree.ID(documentHits, "indent")
@@ -84,9 +87,12 @@ type fileDocumentUI struct {
 	input         app.TextInput
 	// The combobox owns its open state and search. A fresh undecoded file
 	// starts a new binding so even a reload can prompt once.
-	encodingChoice  *string
-	encodingChoices []string
-	promptEncoding  bool
+	encodingChoice   *string
+	encodingChoices  []string
+	promptEncoding   bool
+	reopenEncoding   string
+	reloadMenuOpen   bool
+	reloadMenuAnchor ui.Box
 	// lineEndingChoice and indentChoice mirror the document's format and edit
 	// options into the footer's selects; the selects write them back through
 	// chooseLineEnding and chooseIndent.
@@ -213,13 +219,20 @@ func (d *fileDocument) declareEditWindow() {
 		})
 		d.declareEditBody(bounds, shared)
 	})
-	d.declareSaveMenu()
-	if d.confirm != "" {
-		d.declareConfirmation()
-	}
+	d.declareEditOverlays()
 	// A note that could not be saved asks in this window too, not only in the
 	// workbench window behind it.
 	d.owner.declareNoteExit()
+}
+
+// Both document hosts anchor their menus after the editor body has laid out the
+// footer and keep the dialogs outside that body's clip.
+func (d *fileDocument) declareEditOverlays() {
+	d.declareSaveMenu()
+	d.declareReloadMenu()
+	if d.confirm != "" {
+		d.declareConfirmation()
+	}
 }
 
 // The source canvas paints into this slot after layout. Name the same input
@@ -255,6 +268,7 @@ func (d *fileDocument) visibleProblem() string {
 func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
 	d.ui.saveMenuTrigger, d.ui.saveMenuDeclared = ui.Box{}, false
+	d.ui.reloadMenuAnchor = ui.Box{}
 	d.ui.sourceBox, d.ui.markdownBox = ui.Box{}, ui.Box{}
 	contentWidth := max(0, bounds.Width-24)
 	ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
@@ -496,7 +510,18 @@ func (d *fileDocument) declareCodeFooterControls() {
 
 func (d *fileDocument) declareFooterActions() {
 	m := d.owner.messages.FileWindow
-	d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active || d.endpointStale)
+	reloadDisabled := d.busy || d.comparison.active || d.endpointStale
+	if d.ready && d.image == nil && !d.sourceFormat.BOM {
+		d.ui.reloadMenuAnchor = ui.SplitButton(ui.SplitButtonSpec{
+			PrimaryID: hitDocumentReload, MenuID: hitDocumentReloadMenu,
+			Label: m.Reload, MenuLabel: m.ReloadOptions,
+			Hint: m.Reload, MenuHint: m.ReloadOptions,
+			Icon: lucideIcons[iconChevronDown], Open: d.ui.reloadMenuOpen,
+		}).Small().Outline().Height(32).Disabled(reloadDisabled)
+	} else {
+		d.ui.reloadMenuOpen = false
+		d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(reloadDisabled)
+	}
 	if d.endpointStale {
 		d.pageButton("save-as", hitDocumentSaveAs, m.SaveAs).Small().Disabled(d.busy || !d.ready)
 	}
@@ -666,6 +691,20 @@ func (d *fileDocument) declareSaveMenu() {
 	rows.add(components.ContextMenuItem{ID: hitDocumentCompare, Label: m.CompareSave, Icon: lucideIcons[iconColumns2]})
 	ui.Menu(d.ui.saveMenuTrigger, &d.ui.saveMenuOpen, func(menu *ui.MenuItems) {
 		menu.WidthRange(184, 184)
+		rows.declare(d.owner.after, menu, func(id gfx.ID) { d.click(id) })
+	})
+}
+
+func (d *fileDocument) declareReloadMenu() {
+	if !d.ui.reloadMenuOpen {
+		return
+	}
+	m := d.owner.messages.FileWindow
+	var rows menuRows
+	rows.add(components.ContextMenuItem{
+		ID: hitDocumentReopenMenu, Label: m.ReopenEncoding + "…", Disabled: !d.canReopenEncoding(),
+	})
+	ui.Menu(d.ui.reloadMenuAnchor, &d.ui.reloadMenuOpen, func(menu *ui.MenuItems) {
 		rows.declare(d.owner.after, menu, func(id gfx.ID) { d.click(id) })
 	})
 }
@@ -878,9 +917,26 @@ func (d *fileDocument) declareComparisonConfirmation() {
 }
 
 // declareConfirmation declares the question the document asks before it is
-// reloaded, closed or saved over the server's copy.
+// reopened, reloaded, closed or saved over the server's copy.
 func (d *fileDocument) declareConfirmation() {
 	m := d.owner.messages.FileWindow
+	if d.confirm == "reopen-encoding" {
+		dialog := ui.Dialog(ui.DialogSpec{
+			Title: m.ReopenEncoding, Width: 360, Layer: dialogLayer,
+			Scope: dialogScope, CloseID: hitDocumentCancel, NoClose: true,
+		})
+		dialog.Body(func() {
+			ui.Combobox(&d.ui.reopenEncoding, filecontent.Encodings, nil, m.Encoding).
+				FillWidth().Empty(d.owner.messages.HostEncodingsEmpty)
+		})
+		dialog.Footer(func() {
+			ui.Button(m.Cancel).Small().Outline().MinWidth(72).Hit(hitDocumentCancel, m.Cancel)
+			ui.Button(m.Reopen).Primary().Small().MinWidth(72).
+				Disabled(d.ui.reopenEncoding == d.sourceFormat.Encoding).
+				Hit(hitDocumentReopenEncoded, m.Reopen)
+		})
+		return
+	}
 	if d.confirm == "conflict" {
 		title, description := m.ConflictRemoteTitle, fmt.Sprintf(m.ConflictRemoteDescriptionFmt, d.name)
 		reloadLabel := m.ConflictReloadRemote
@@ -1000,6 +1056,11 @@ func (d *fileDocument) click(id gfx.ID) {
 			if cancelClose != nil {
 				cancelClose()
 			}
+		case hitDocumentReopenEncoded:
+			if d.confirm == "reopen-encoding" && d.canReopenEncoding() && d.ui.reopenEncoding != d.sourceFormat.Encoding {
+				d.confirm = ""
+				d.reinterpretEncoding(d.ui.reopenEncoding)
+			}
 		case hitDocumentSaveClose:
 			d.saveDirect(true)
 		case hitDocumentSaveAs:
@@ -1044,6 +1105,14 @@ func (d *fileDocument) click(id gfx.ID) {
 	case id == hitDocumentCompare:
 		d.ui.saveMenuOpen = false
 		d.beginComparison()
+	case id == hitDocumentReloadMenu:
+		d.ui.reloadMenuOpen = !d.ui.reloadMenuOpen
+	case id == hitDocumentReopenMenu:
+		d.ui.reloadMenuOpen = false
+		if d.canReopenEncoding() {
+			d.ui.reopenEncoding = d.sourceFormat.Encoding
+			d.confirm = "reopen-encoding"
+		}
 	case id == hitDocumentReload:
 		if d.comparison.active {
 			return

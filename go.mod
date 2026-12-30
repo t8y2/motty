@@ -13,6 +13,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/pkg/sftp v1.13.13
 	github.com/refraction-networking/utls v1.8.2
+	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d
 	github.com/shibukawa/hwmediacodec v0.6.0
 	github.com/vivaui/viva v0.0.0
 	github.com/zkrebbekx/go-mermaid v0.4.3
