@@ -78,6 +78,69 @@ func cleanPanePath(local bool, p string) string {
 	return path.Clean(p)
 }
 
+func isAbsPanePath(local bool, p string) bool {
+	if local {
+		return filepath.IsAbs(p)
+	}
+	return path.IsAbs(p)
+}
+
+func parentPanePath(local bool, p string) string {
+	if local {
+		return filepath.Dir(p)
+	}
+	return path.Dir(p)
+}
+
+func samePanePath(local bool, a, b string) bool {
+	if local && runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// ancestorSteps reports how many parent steps climb from start to target.
+// It returns (0, false) when target equals start or is not a strict ancestor.
+func ancestorSteps(local bool, start, target string) (int, bool) {
+	if start == "" || target == "" {
+		return 0, false
+	}
+	cur, want := cleanPanePath(local, start), cleanPanePath(local, target)
+	if !isAbsPanePath(local, cur) || !isAbsPanePath(local, want) || samePanePath(local, cur, want) {
+		return 0, false
+	}
+	for steps := 1; ; steps++ {
+		parent := parentPanePath(local, cur)
+		if parent == "" || parent == cur {
+			return 0, false
+		}
+		if samePanePath(local, parent, want) {
+			return steps, true
+		}
+		cur = parent
+	}
+}
+
+// climbPanePath walks up steps parent directories from start.
+// It returns ("", false) when start reaches its root before steps.
+func climbPanePath(local bool, start string, steps int) (string, bool) {
+	if start == "" || steps <= 0 {
+		return "", false
+	}
+	cur := cleanPanePath(local, start)
+	if !isAbsPanePath(local, cur) {
+		return "", false
+	}
+	for range steps {
+		parent := parentPanePath(local, cur)
+		if parent == "" || parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
+	return cur, true
+}
+
 func browseCounterpart(local bool, roots [2]string, destination, encoding string) (string, bool) {
 	var relative string
 	if local {
@@ -154,6 +217,28 @@ func browseCounterpartTabs(src, dst *sftpPaneTab, srcSide int, roots [2]string, 
 	return path.Join(dstRoot, rel), true
 }
 
+// browseDestinationTabs maps a synchronized navigation destination to the
+// counterpart tab. Descendants stay under the current paired roots; climbing
+// to a strict ancestor climbs the counterpart by the same number of levels and
+// rebases the paired roots once both listings commit.
+func browseDestinationTabs(src, dst *sftpPaneTab, srcSide int, roots [2]string, destination string) (counterpart string, rebase, ok bool) {
+	if counterpart, ok = browseCounterpartTabs(src, dst, srcSide, roots, destination); ok {
+		return counterpart, false, true
+	}
+	if src == nil || dst == nil {
+		return "", false, false
+	}
+	steps, ok := ancestorSteps(src.isLocal(), roots[srcSide], destination)
+	if !ok {
+		return "", false, false
+	}
+	counterpart, ok = climbPanePath(dst.isLocal(), roots[1-srcSide], steps)
+	if !ok {
+		return "", false, false
+	}
+	return counterpart, true, true
+}
+
 func (w *sftpWindow) stopBrowseCounterpart() {
 	request := w.browse.pending
 	if request == nil || !request.second || request.confirm || request == w.browse.creating {
@@ -183,17 +268,20 @@ func (w *sftpWindow) startBrowseNavigationForTab(tab *sftpPaneTab, destination s
 	if !ok {
 		return
 	}
+	if destination != "" {
+		destination = cleanPanePath(tab.isLocal(), destination)
+	}
 	if w.browse.enabled {
 		other := w.visibleTabOn(1 - side)
 		if other == nil || !other.ready() || w.browse.tabIDs[side] != tab.id || w.browse.tabIDs[1-side] != other.id {
 			w.browse.enabled = false
 		} else {
-			counterpart, mapped := browseCounterpartTabs(tab, other, side, w.browse.roots, destination)
+			counterpart, rebase, mapped := browseDestinationTabs(tab, other, side, w.browse.roots, destination)
 			if !mapped {
 				w.browse.enabled = false
 				w.notices.show(w.owner.messages.SFTPWindow.BrowseSync, w.owner.messages.SFTPWindow.BrowseOutside, components.ToastInfo)
 			} else {
-				req := &sftpBrowseRequest{side: side}
+				req := &sftpBrowseRequest{side: side, rebase: rebase, enable: rebase}
 				req.tabs[side], req.tabs[1-side] = tab, other
 				req.paths[side], req.paths[1-side] = destination, counterpart
 				w.browse.pending = req
