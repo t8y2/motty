@@ -212,7 +212,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 		return nil, errAppLocked
 	}
 	if !state.hasStore() {
-		return nil, errors.New(state.messages.Tools.SyncErrNoStore)
+		return nil, errSyncNoStore
 	}
 	if remote.Format > configFormat {
 		return nil, backup.ErrTooNew

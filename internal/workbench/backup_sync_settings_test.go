@@ -214,6 +214,39 @@ func TestSyncRestoreFailureFollowsLanguage(t *testing.T) {
 	}
 }
 
+func TestSyncLoginAndVersionFailuresFollowLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.sync = syncState{url: "https://dav.example.invalid/backups"}
+	state.syncDelay = time.Hour
+	defer state.stopSyncTimer()
+	check := func(reason string) {
+		t.Helper()
+		want := fmt.Sprintf(state.messages.Tools.SyncRunFailedFmt, reason)
+		if _, run := state.syncTexts(); run != want {
+			t.Errorf("sync status = %q, want %q", run, want)
+		}
+	}
+
+	// A background login without saved credentials leaves the status line alone.
+	status := state.status
+	state.autoSync()
+	if state.status != status || state.sync.working {
+		t.Fatal("quiet login changed the status line or started a request")
+	}
+	check(state.messages.Tools.SyncErrFields)
+	state.setLanguage(i18n.Russian)
+	check(state.messages.Tools.SyncErrFields)
+
+	if message := state.runSyncRestore(&plainStore{}, "backup password", state.syncEpoch, "old"); message != "" {
+		t.Fatal(message)
+	}
+	waitUntil(t, state, "version lookup failure", func() bool { return !state.sync.working })
+	check(state.messages.Tools.SyncErrVersionsUnavailable)
+	state.setLanguage(i18n.English)
+	check(state.messages.Tools.SyncErrVersionsUnavailable)
+}
+
 func TestSyncRestoreShowsApplyFailureOnSettingsPage(t *testing.T) {
 	for _, name := range []string{"unsupported backup", "partial restore"} {
 		t.Run(name, func(t *testing.T) {
