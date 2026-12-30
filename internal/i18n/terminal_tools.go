@@ -1070,6 +1070,7 @@ type ToolsMessages struct {
 	BackupSaveTitle                      string
 	BackupSavedFmt                       string
 	BackupFailedFmt                      string
+	BackupPartialRestoreFmt              string
 	BackupRestoreTitle                   string
 	BackupRestoreDescription             string
 	BackupRestoreConfirm                 string

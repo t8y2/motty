@@ -15,6 +15,7 @@ import (
 
 	"motty/internal/backup"
 	"motty/internal/i18n"
+	"motty/internal/vault"
 )
 
 // The automatic sync switch is only actionable once a sync service is set up:
@@ -201,6 +202,11 @@ func TestSyncRestoreFailureFollowsLanguage(t *testing.T) {
 	check(state.messages.Tools.BackupErrWrong)
 	state.setLanguage(i18n.Russian)
 	check(state.messages.Tools.BackupErrWrong)
+	state.syncFailed(&partialRestoreError{cause: vault.ErrKeyLost, secrets: true})
+	check(fmt.Sprintf(state.messages.Tools.BackupSecretsFailedFmt, state.messages.VaultKeyLost))
+	state.setLanguage(i18n.English)
+	check(fmt.Sprintf(state.messages.Tools.BackupSecretsFailedFmt, state.messages.VaultKeyLost))
+
 	state.sync.manual = false
 	state.clickBackupSettings(hitSyncAuto)
 	if _, run := state.syncTexts(); run != state.messages.Tools.SyncRunNever {
@@ -233,6 +239,15 @@ func TestSyncRestoreShowsApplyFailureOnSettingsPage(t *testing.T) {
 			_, run := state.syncTexts()
 			if run == state.messages.Tools.SyncWorking || !strings.Contains(run, want) || !state.sync.last.Equal(last) {
 				t.Fatalf("failed restore shows %q at %v, want error containing %q and the original sync time", run, state.sync.last, want)
+			}
+			if name == "partial restore" {
+				_, detail, _ := strings.Cut(run, "knownhosts:")
+				state.setLanguage(i18n.Russian)
+				m := state.messages.Tools
+				wantRun := fmt.Sprintf(m.SyncRunFailedFmt, fmt.Sprintf(m.BackupPartialRestoreFmt, "knownhosts:"+detail))
+				if _, run := state.syncTexts(); run != wantRun {
+					t.Errorf("partial restore after language change = %q, want %q", run, wantRun)
+				}
 			}
 		})
 	}

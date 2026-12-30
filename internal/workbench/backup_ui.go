@@ -276,6 +276,12 @@ var (
 // backupErrorText says why a backup could not be made or opened.
 func (state *State) backupErrorText(err error) string {
 	m := state.messages.Tools
+	if partial, ok := err.(*partialRestoreError); ok {
+		if partial.secrets {
+			return fmt.Sprintf(m.BackupSecretsFailedFmt, state.vaultErrorText(partial.cause))
+		}
+		return fmt.Sprintf(m.BackupPartialRestoreFmt, partial.cause)
+	}
 	switch {
 	case errors.Is(err, errSyncRestoreSessions):
 		return m.BackupErrSessions
@@ -325,12 +331,14 @@ func (state *State) backupErrorText(err error) string {
 	return err.Error()
 }
 
-// partialRestoreError says a restore replaced the hosts and settings but not
-// everything: a trusted key or a saved password could not be written. Message is
-// what to show; the restore is not to be reported as a success.
-type partialRestoreError struct{ message string }
+// The configuration was written, but a later restore step failed. Keep the
+// original cause so both the description and vault errors follow the UI language.
+type partialRestoreError struct {
+	cause   error
+	secrets bool
+}
 
-func (err *partialRestoreError) Error() string { return err.message }
+func (err *partialRestoreError) Error() string { return err.cause.Error() }
 
 // applyBackup replaces the shared configuration, host keys and saved passwords
 // with a backup's, keeping what was there in a safety copy. It returns an error
@@ -440,7 +448,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 		return 0, err
 	}
 	if err := state.reloadShared(); err != nil {
-		return 0, &partialRestoreError{fmt.Sprintf(m.BackupFailedFmt, err)}
+		return 0, &partialRestoreError{cause: err}
 	}
 	if preferences := document.ShortcutPreferences; preferences != nil {
 		saved := make([]savedShortcut, 0, len(preferences.Shortcuts))
@@ -452,7 +460,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			state.shortcuts.migrateChangedDefaults(func(chord keymap.Chord) bool { return state.snippetNamed(chord) != "" })
 		}
 		if err := state.saveWithResultMode(false); err != nil {
-			return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupFailedFmt, err)}
+			return len(state.hosts), &partialRestoreError{cause: err}
 		}
 	}
 	state.reloadOtherWindows()
@@ -460,7 +468,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	var incomplete error
 	if scope.allowsKnownHosts() {
 		if err := state.mergeKnownHosts(document.KnownHosts); err != nil {
-			incomplete = &partialRestoreError{fmt.Sprintf(state.messages.Tools.BackupFailedFmt, err)}
+			incomplete = &partialRestoreError{cause: err}
 		}
 	}
 	if opened != nil {
@@ -485,7 +493,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			// A snapshot restore replaces the selected categories, not only the
 			// names that happen to be in the snapshot.
 			if exported, err := opened.Export(); err != nil {
-				return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupSecretsFailedFmt, state.vaultErrorText(err))}
+				return len(state.hosts), &partialRestoreError{cause: err, secrets: true}
 			} else {
 				for _, secret := range exported {
 					if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) || present[secret.Name] {
@@ -496,7 +504,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			}
 		}
 		if err := opened.Apply(changes); err != nil {
-			return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupSecretsFailedFmt, state.vaultErrorText(err))}
+			return len(state.hosts), &partialRestoreError{cause: err, secrets: true}
 		}
 		if storedKeysChanged {
 			state.reloadStoredIdentities()
@@ -672,7 +680,7 @@ func (state *State) openRestoreBackup() {
 				var partial *partialRestoreError
 				switch {
 				case errors.As(err, &partial):
-					state.status = partial.message
+					state.status = state.backupErrorText(partial)
 				case err != nil:
 					return state.backupErrorText(err)
 				default:

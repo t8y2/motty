@@ -3690,6 +3690,7 @@ var englishTools = ToolsMessages{
 	BackupSaveTitle:                      "Save backup",
 	BackupSavedFmt:                       "Backup saved to %s.",
 	BackupFailedFmt:                      "Backup failed: %s",
+	BackupPartialRestoreFmt:              "The backup was only partially restored: %s",
 	BackupRestoreTitle:                   "Restore a backup",
 	BackupRestoreDescription:             "This replaces the shared configuration on this computer with the backup's. The current one is kept in config.db.before-restore.",
 	BackupRestoreConfirm:                 "Restore",
