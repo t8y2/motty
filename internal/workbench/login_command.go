@@ -902,6 +902,17 @@ func (login *loginCommand) dynamicPromptReady(t *terminal, now time.Duration) bo
 	return t.atInteractiveShellPrompt()
 }
 
+// cursorStampChanged reports whether the live cursor line has changed since
+// snapshotBeforeSend ran for the active step. Out-of-band updates such as
+// window-title OSC sequences leave the stamp unchanged.
+func (login *loginCommand) cursorStampChanged(t *terminal) bool {
+	if t == nil || t.screen == nil {
+		return false
+	}
+	curID, curVer := t.screen.LiveCursorStamp()
+	return curID != login.beforeLineID || curVer != login.beforeLineVersion
+}
+
 // dynamicShellTakeover reports whether a running post-login step on an
 // integrated parent shell appears to have handed control to a new interactive
 // shell (such as a custom ssh wrapper, alias, function, mosh, or kubectl exec)
@@ -917,11 +928,8 @@ func (login *loginCommand) dynamicShellTakeover(t *terminal, now time.Duration) 
 	if !login.seen || login.quietWait(now, loginCommandGrace) > 0 {
 		return false
 	}
-	if !login.commandStarted {
-		curID, curVer := t.screen.LiveCursorStamp()
-		if curID == login.beforeLineID && curVer == login.beforeLineVersion {
-			return false
-		}
+	if !login.cursorStampChanged(t) {
+		return false
 	}
 	return login.dynamicPromptReady(t, now)
 }
@@ -945,7 +953,7 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 	}
 	if t.login.useQuietFallback(t) && !(t.promptStarted && !t.promptIdle()) && t.login.seen && t.login.quietWait(now, loginCommandQuiet) == 0 {
 		if t.login.dynamicTakeover {
-			return t.login.dynamicPromptReady(t, now)
+			return t.login.cursorStampChanged(t) && t.login.dynamicPromptReady(t, now)
 		}
 		rowText := strings.TrimSpace(t.loginPromptLine())
 		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !awaitsConfirmationPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
@@ -1217,29 +1225,27 @@ func (state *State) runLoginCommand(session *Session) {
 				return
 			}
 		} else {
-			if !t.login.isWorkspaceStep {
-				if t.promptStarted && !t.promptIdle() && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 {
-					if t.login.hasRemainingSteps() {
-						state.abortLoginCommands(session, loginAbortAbnormalPrompt)
-					} else {
-						t.login.finish()
-					}
-					return
-				}
-				// A password prompt nobody answers is not typed into while the
-				// next line waits for the host's prompt: the person can still answer it.
-				if !t.login.waitsForPrompt(t) && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() && cmdhistory.PasswordPrompt(t.loginPromptLine()) {
+			if t.promptStarted && !t.promptIdle() && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 {
+				if t.login.hasRemainingSteps() {
 					state.abortLoginCommands(session, loginAbortAbnormalPrompt)
-					return
+				} else {
+					t.login.finish()
 				}
-				if now-t.login.sentAt >= loginCommandExecTimeout {
-					if t.login.hasRemainingSteps() {
-						state.abortLoginCommands(session, loginAbortTimeout)
-					} else {
-						t.login.finish()
-					}
-					return
+				return
+			}
+			// A password prompt nobody answers is not typed into while the
+			// next line waits for the host's prompt: the person can still answer it.
+			if !t.login.waitsForPrompt(t) && t.login.seen && t.login.quietWait(now, loginCommandGrace) == 0 && t.login.hasRemainingSteps() && cmdhistory.PasswordPrompt(t.loginPromptLine()) {
+				state.abortLoginCommands(session, loginAbortAbnormalPrompt)
+				return
+			}
+			if now-t.login.sentAt >= loginCommandExecTimeout {
+				if t.login.hasRemainingSteps() {
+					state.abortLoginCommands(session, loginAbortTimeout)
+				} else {
+					t.login.finish()
 				}
+				return
 			}
 			return
 		}

@@ -765,4 +765,103 @@ func TestMultilineLoginCommandDynamicTakeoverDoesNotSendNextStepIntoREPL(t *test
 			t.Fatalf("step 3 did not resume after leaving REPL: got %q, want %q", got, want)
 		}
 	})
+
+	t.Run("no-echo command updating title does not reuse previous prompt", func(t *testing.T) {
+		state, shell, now := loginCommandTestSession(t, "s 10.8.1.2\nnoecho-cmd\necho should-wait")
+		session := &state.sessions[0]
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		*now += loginCommandGrace
+		state.Wake()
+
+		want := "s 10.8.1.2\rnoecho-cmd\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 2 typed %q, want %q", got, want)
+		}
+
+		// Step 2 only updates the window title while the previous prompt stays on screen.
+		shell.say("\x1b]0;running noecho-cmd\x07")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("advanced on title update with previous prompt still on screen: %q", got)
+		}
+		*now += loginCommandGrace
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("advanced after grace on unchanged cursor stamp: %q", got)
+		}
+
+		// Once the command actually prints a new prompt line, step 3 proceeds.
+		shell.say("\r\n[root@target ~]# ")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+		want += "echo should-wait\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 3 did not run after new prompt appeared: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("running python REPL before workspace command times out cleanly", func(t *testing.T) {
+		state, _, _, shell := liveSession(t)
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		session.host.LoginCommand = "s 10.8.1.2\npython3"
+		session.workspaceCommand = WorkspaceCommand{Command: "cd /opt/app"}
+		session.term.integrated = true
+		session.term.commandReporting = true
+		session.term.armInitialization(state, session)
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		now += loginCommandGrace
+		state.Wake()
+
+		want := "s 10.8.1.2\rpython3\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 2 typed %q, want %q", got, want)
+		}
+		if !session.term.login.running || !session.term.login.isWorkspaceStep {
+			t.Fatalf("expected running login step followed by workspace step, got running=%v isWorkspaceStep=%v",
+				session.term.login.running, session.term.login.isWorkspaceStep)
+		}
+
+		shell.say("python3\r\nPython 3.12.0\r\n>>> ")
+		state.Wake()
+		now += loginCommandQuiet
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("typed workspace command into python REPL: %q", got)
+		}
+
+		now += loginCommandExecTimeout
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("typed workspace command into python REPL on timeout: %q", got)
+		}
+		if session.term.initializing() {
+			t.Fatal("session stayed in initialization past loginCommandExecTimeout with queued workspace command")
+		}
+		if aborted := session.LoginCommandAborted(); aborted == "" {
+			t.Fatal("expected timeout abort when running login step stopped at REPL before workspace command")
+		}
+	})
 }
