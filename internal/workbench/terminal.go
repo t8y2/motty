@@ -97,14 +97,15 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
-	commandDraft      *ui.Field
-	draftRecall       *draftRecall
-	commandFilter     terminalCommandFilter
-	expect            *expectRun
-	expectResult      string
-	expectResultUntil time.Duration
-	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
-	screen            *term.Terminal
+	commandDraft         *ui.Field
+	commandDraftInterval *ui.Field
+	draftRecall          *draftRecall
+	commandFilter        terminalCommandFilter
+	expect               *expectRun
+	expectResult         string
+	expectResultUntil    time.Duration
+	expectGuard          bool // after handoff, ignore stale automation until the next manual submission
+	screen               *term.Terminal
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
 	commandView terminalCommandView

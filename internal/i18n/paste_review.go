@@ -13,6 +13,9 @@ type PasteReviewMessages struct {
 	WaitHint            string
 	WaitUnavailable     string
 	StopFmt             string // lines sent, then total lines
+	StopCommandFmt      string // lines sent, then total lines
+	SendInterval        string
+	SendIntervalRange   string
 	Interval            string
 	IntervalDescription string
 	TooLargeFmt         string // the full line count
