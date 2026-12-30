@@ -313,6 +313,7 @@ type Client struct {
 	appleStarted       bool
 	appleMonitoring    bool
 	appleLocal         string
+	appleLocalKnown    bool
 	appleNextID        uint32
 	appleFetch         *appleFetch
 	appleBaseline      string
