@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -199,4 +200,45 @@ func TestSFTPEditCopyRequiresOneRegularRemoteFile(t *testing.T) {
 	view.lfolder.rows = []*sftpRow{view.rows[sftpRowIndex(t, view, "notes.txt")]}
 	view.local = true
 	absent()
+}
+
+// A copy is never sent back, so it may exceed the 32 MiB an external edit
+// reads: a 40 MiB file opens, and one past the open-as-copy bound is refused
+// with the copy's own message, not the external edit's.
+func TestSFTPEditCopyOverTheOpenLimitNamesTheCopy(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	clickSFTPRow(t, state, view, "notes.txt")
+	source := "/home/test/notes.txt"
+
+	remote.mu.Lock()
+	remote.files[source] = bytes.Repeat([]byte("x"), 40<<20)
+	remote.mu.Unlock()
+	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return filepath.Join(t.TempDir(), "copy.txt"), nil }
+	var opened string
+	state.options.OpenPath = func(path string) error { opened = path; return nil }
+	state.chooseSFTPMenu(editCopyAction(t, state.sftpMenuRows(session, view)))
+	waitSFTP(t, state, session, func(v *sftpView) bool { return opened != "" || v.errorText != "" })
+	if opened == "" || view.errorText != "" {
+		t.Fatalf("40 MiB copy: opened %q, error %q", opened, view.errorText)
+	}
+
+	remote.mu.Lock()
+	remote.files[source] = nil
+	delete(remote.files, source)
+	remote.entries["/home/test"] = append(remote.entries["/home/test"],
+		workbenchFileInfo{name: "huge.bin", size: 1<<30 + 1, mode: 0o644, when: time.Unix(1_700_000_000, 0)},
+	)
+	remote.mu.Unlock()
+	state.listSFTP(view, "/home/test")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && len(v.rows) == 3 })
+	clickSFTPRow(t, state, view, "huge.bin")
+	state.chooseSFTPMenu(editCopyAction(t, state.sftpMenuRows(session, view)))
+	waitSFTP(t, state, session, func(v *sftpView) bool { return v.errorText != "" })
+	if !strings.Contains(view.errorText, "huge.bin") || !strings.Contains(view.errorText, "1 GiB") {
+		t.Fatalf("over-limit copy error = %q, want the copy's own 1 GiB message", view.errorText)
+	}
+	if strings.Contains(view.errorText, "32 MiB") {
+		t.Fatalf("over-limit copy error = %q, mentions the external edit limit", view.errorText)
+	}
 }

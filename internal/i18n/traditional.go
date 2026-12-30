@@ -4196,6 +4196,7 @@ var traditionalTools = ToolsMessages{
 	ExtEditCopySavedFmt:               "副本已儲存至 %s。修改只保留在本機，遠端檔案可繼續更新。",
 	ExtEditCopyFailedFmt:              "無法儲存 %s 的本機副本。%s",
 	ExtEditCopyNewFile:                "請在 Motty 的暫存編輯目錄以外選擇新的檔名。",
+	ExtEditCopyTooLargeFmt:            "%s 超過 1 GiB，無法作為副本開啟。",
 	ExtEditOpenedFmt:                  "已用系統編輯器開啟 %s。在那裡儲存後會自動傳回伺服器。",
 	ExtEditSentFmt:                    "已把 %s 傳回伺服器。",
 	ExtEditUnsentFmt:                  "%s 還有尚未傳回伺服器的修改。",

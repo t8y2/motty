@@ -1,6 +1,7 @@
 package sftpclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -162,6 +163,58 @@ func TestOpenDocumentThatGrewSinceStat(t *testing.T) {
 		t.Fatalf("over-limit open = %v", result.Err)
 	}
 }
+
+// Opening a copy reads far more than the 32 MiB an external edit allows: the
+// copy is never sent back, so the bound only guards memory. A file the old
+// limit refused opens at MaxOpenDocumentBytes, and one over that bound is
+// refused with the copy's own error.
+func TestOpenDocumentLimitAllowsLargeFiles(t *testing.T) {
+	largeRemote := &largeStatRemote{fakeRemote: fakeRemote{closed: make(chan struct{}), files: map[string][]byte{}}, infos: map[string]os.FileInfo{}}
+	worker := NewWorker(func() (Remote, error) { return largeRemote, nil }, nil)
+	defer worker.Close()
+
+	content := bytes.Repeat([]byte("x"), 40<<20)
+	largeRemote.files["big.csv"] = content
+	largeRemote.infos["big.csv"] = fakeInfo{name: "big.csv", size: int64(len(content))}
+	result := requireQueuedResult(t, worker.OpenDocument("big.csv", MaxOpenDocumentBytes), worker, OperationOpenDocument)
+	if result.Err != nil {
+		t.Fatalf("40 MiB copy = %v, want a read past the 32 MiB external edit limit", result.Err)
+	}
+	if len(result.Data) != 40<<20 {
+		t.Fatalf("copy = %d bytes, want %d", len(result.Data), 40<<20)
+	}
+
+	largeRemote.infos["huge.csv"] = fakeInfo{name: "huge.csv", size: MaxOpenDocumentBytes + 1}
+	result = requireQueuedResult(t, worker.OpenDocument("huge.csv", MaxOpenDocumentBytes), worker, OperationOpenDocument)
+	if !errors.Is(result.Err, ErrOpenDocumentTooLarge) {
+		t.Fatalf("over-limit copy = %v, want ErrOpenDocumentTooLarge", result.Err)
+	}
+}
+
+// largeStatRemote stats files itself but serves their bytes from memory, so a
+// test can claim sizes no fixture should really allocate. The transfer stubs
+// make it a transferRemote, which is what lets readFileBytes stat before open.
+type largeStatRemote struct {
+	fakeRemote
+	infos map[string]os.FileInfo
+}
+
+func (remote *largeStatRemote) Stat(name string) (os.FileInfo, error) {
+	if info, ok := remote.infos[name]; ok {
+		return info, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func (remote *largeStatRemote) Lstat(name string) (os.FileInfo, error) { return remote.Stat(name) }
+func (remote *largeStatRemote) OpenTransferFile(string, int) (TransferFile, error) {
+	return nil, os.ErrInvalid
+}
+func (remote *largeStatRemote) Mkdir(string) error               { return os.ErrInvalid }
+func (remote *largeStatRemote) Rename(string, string) error      { return os.ErrInvalid }
+func (remote *largeStatRemote) PosixRename(string, string) error { return os.ErrInvalid }
+func (remote *largeStatRemote) Remove(string) error              { return os.ErrInvalid }
+func (remote *largeStatRemote) Chmod(string, os.FileMode) error  { return os.ErrInvalid }
 
 type shellInputEndpoint struct {
 	id       string

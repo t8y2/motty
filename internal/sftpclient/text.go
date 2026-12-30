@@ -21,6 +21,13 @@ const MaxEditFileBytes = 1 << 20
 // MaxEditFileBytes.
 const MaxExternalEditBytes = 32 << 20
 
+// MaxOpenDocumentBytes bounds the read behind "open a local copy", which never
+// sends anything back: the limit only keeps one copy from consuming all of the
+// memory, so it can sit far above the external edit's 32 MiB. A copy this large
+// is still read whole into memory; streaming it would reshape the worker's
+// result protocol for little gain.
+const MaxOpenDocumentBytes = 1 << 30
+
 var ErrPreviewFileTooLarge = errors.New("file exceeds the preview size limit")
 var ErrNotRegularFile = errors.New("sftp: preview requires a regular file")
 
@@ -30,6 +37,8 @@ func editSizeError(limit int) error {
 		return ErrEditFileTooLarge
 	case MaxExternalEditBytes:
 		return ErrExternalEditTooLarge
+	case MaxOpenDocumentBytes:
+		return ErrOpenDocumentTooLarge
 	}
 	return ErrPreviewFileTooLarge
 }
@@ -37,6 +46,7 @@ func editSizeError(limit int) error {
 var (
 	ErrEditFileTooLarge     = errors.New("sftp: remote text file exceeds 1 MiB")
 	ErrExternalEditTooLarge = errors.New("sftp: remote file exceeds 32 MiB")
+	ErrOpenDocumentTooLarge = errors.New("sftp: remote file exceeds the 1 GiB open-as-copy limit")
 	ErrUnsupportedEncoding  = errors.New("sftp: remote file is not UTF-8 text")
 	ErrRemoteChanged        = errors.New("sftp: remote file changed since it was opened")
 	ErrEndpointChanged      = errors.New("sftp: remote endpoint changed")

@@ -14,12 +14,14 @@ import (
 
 // A copy is a single bounded read. Never register it as an externalEdit:
 // that would watch local saves, send them back and remove the file on close.
+// The bound sits above the external edit's: a copy is never sent back, so the
+// limit only guards memory (see sftpclient.MaxOpenDocumentBytes).
 func (state *State) startSFTPEditCopy(view *sftpView) {
 	entry, ok := state.selectedSFTPEntry(view)
 	if !ok || view.local || view.busy || !entry.Mode.IsRegular() || browserPlatform() {
 		return
 	}
-	if view.worker == nil || !view.worker.OpenDocument(path.Join(view.path, entry.Name), sftpclient.MaxExternalEditBytes) {
+	if view.worker == nil || !view.worker.OpenDocument(path.Join(view.path, entry.Name), sftpclient.MaxOpenDocumentBytes) {
 		view.errorText = state.messages.SFTPUnavailable
 		return
 	}

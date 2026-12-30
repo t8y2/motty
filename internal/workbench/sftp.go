@@ -4237,6 +4237,17 @@ func (state *State) pumpSFTP(session *Session) {
 					view.navigation = sftpNavigation{}
 				}
 				view.refreshStatus = sftpStatus{}
+				if result.Operation == sftpclient.OperationOpenDocument {
+					// A copy the read refused (past the open-as-copy bound) is
+					// not an edit: say why in the copy's own words.
+					view.busy = false
+					if errors.Is(result.Err, sftpclient.ErrOpenDocumentTooLarge) {
+						view.errorText = fmt.Sprintf(state.messages.Tools.ExtEditCopyTooLargeFmt, view.displayFilename(path.Base(result.Path)))
+					} else {
+						view.errorText = state.formatSFTPError(result.Err)
+					}
+					continue
+				}
 				if errors.Is(result.Err, sftpclient.ErrCanceled) {
 					view.status = sftpStatus{text: state.messages.SFTPCanceled}
 				} else if locateMissing {
