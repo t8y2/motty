@@ -1,11 +1,12 @@
 ---
 title: MCP server
-description: Give external agents access to authorized SSH hosts over HTTP or stdio.
+description: Let external agents work with open Motty sessions over HTTP or connect to authorized SSH hosts over HTTP or stdio.
 ---
 Motty for desktop supports MCP over HTTP and stdio. Both use the same authorized SSH hosts,
 with separate access levels. Full access enables sudo and persistent shells on either transport.
 
-HTTP also exposes open sessions in Motty. The HTTP server is **off by default**,
+Desktop HTTP also exposes open SSH, RDP, VNC, serial and Telnet sessions in
+Motty. The HTTP server is **off by default**,
 listens on loopback only, and requires a bearer token. With stdio, the client
 starts `motty mcp-serve` directly and can use it while the Motty window is closed.
 
@@ -130,6 +131,8 @@ authorized saved hosts.
 | `terminal_duplicate` | Open an independent terminal tab on a specific existing SSH connection (desktop HTTP MCP only). |
 | `session_reconnect` | Reconnect an existing authorized SSH terminal in its original tab by `session_id` (desktop HTTP MCP only). |
 | `session_close` | Close an unlocked SSH terminal opened by `terminal_open` or `terminal_duplicate` in the same initialized MCP client session (desktop HTTP MCP only). |
+| `desktop_screenshot`, `desktop_act` | Capture the screen and send mouse or keyboard input to an open RDP or VNC session (desktop HTTP MCP only). |
+| `serial_close`, `serial_reopen` | Release a serial port or reopen it in the original tab (desktop HTTP MCP only). |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
 | `terminal_send` | Send text or keys to an authorized SSH terminal, serial console or Telnet console and return immediately (desktop HTTP MCP only). |
@@ -145,7 +148,7 @@ authorized saved hosts.
 | `note_query` | Search and read the local note library, and list its tags, folders, hosts and host groups. |
 | `note_edit` | Create, update and replace notes and manage ordinary folders. Allow all only. |
 
-The session tools respect the HTTP access level and the saved host's agent
+The SSH session tools respect the HTTP access level and the saved host's agent
 authorization. `session_reconnect` preserves the tab, its `session_id` and
 scrollback without replaying previous tool calls. It reports `ready`,
 `connecting` or `needs_attention`; check `list_sessions` for readiness and handle
@@ -285,7 +288,32 @@ session to confirm you reached the target. Motty refuses input if someone is
 typing or the menu changes during approval. Enter passwords and verification
 codes manually in the desktop app.
 
+### Open RDP and VNC sessions
+
+Open the remote desktop in Motty and connect your MCP client using the main
+token from **Settings > MCP > Motty sessions (HTTP)**. Call `list_sessions`
+and pass the desktop's full session ID as `session` to `desktop_screenshot`.
+For example, if the ID is `w1:2`, pass `{"session":"w1:2"}`.
+
+Set HTTP access to **Ask** to let the client send input after approval. For
+example, pass the following arguments to `desktop_act` to move the remote
+pointer to the center of the screen.
+
+```json
+{"session":"w1:2","actions":[{"type":"move","x":500,"y":500}]}
+```
+
+Coordinates run from 0 to 1000 across the full remote screen. Use the latest
+screenshot to locate controls and check the screenshot returned after input.
+Keep the target desktop in the active workspace. Another app can cover Motty's
+window, but minimizing it or switching workspaces stops remote input. You can
+also take over by interacting with the remote desktop in Motty.
+
 ### Device consoles (Telnet and serial)
+
+Open the console in Motty and use the same desktop HTTP client configuration.
+Get its ID from `list_sessions` and pass it as `session` to `terminal_read`,
+`terminal_exec` or `terminal_send`.
 
 A serial or Telnet console has no shell marker to wait for: `terminal_exec`
 types the line exactly as given and ends when the device's prompt returns.
@@ -298,6 +326,11 @@ A bootloader, a login prompt or another interactive question has no prompt that
 Enter (`enter`), Ctrl-C (`data: "\u0003"`) or any other character the prompt
 expects. It writes the bytes exactly as given and returns at once, and its
 approval is the same as for a command.
+
+For a serial console, pass the same ID as `session_id` to `serial_close` to
+release the port while keeping the tab open. For example, pass
+`{"session_id":"w1:3"}`. Use the same arguments with `serial_reopen` to open
+the port again in that tab. Both operations require **Ask** or **Allow all**.
 
 ## Clients that only speak stdio
 

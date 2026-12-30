@@ -1,10 +1,10 @@
 ---
 title: MCP 服务器
-description: 通过 HTTP 或 stdio 让外部代理访问已授权的 SSH 主机，在 Motty 中管理权限。
+description: 通过 HTTP 让外部代理操作 Motty 中已打开的会话，也可以通过 HTTP 或 stdio 访问已授权的 SSH 主机。
 ---
 Motty 桌面版的 MCP 服务支持 HTTP 和 stdio。两种接入方式共用已授权的 SSH 主机，分别设置访问级别。开启全部权限后，两者都能执行单次 sudo 命令和使用持久 Shell。
 
-HTTP 还可以操作 Motty 窗口中已打开的会话。HTTP 服务**默认关闭**，只监听回环地址，并要求 bearer 令牌。选择 stdio 时，客户端直接启动 `motty mcp-serve`，可以在 Motty 窗口关闭时使用。
+桌面版 HTTP MCP 还可以操作 Motty 中已打开的 SSH、RDP、VNC、串口和 Telnet 会话。HTTP 服务**默认关闭**，只监听回环地址，并要求 bearer 令牌。选择 stdio 时，客户端直接启动 `motty mcp-serve`，可以在 Motty 窗口关闭时使用。
 
 ## Docker / Web
 
@@ -107,6 +107,8 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 | `terminal_duplicate` | 复用指定 SSH 会话的连接，在新标签页打开独立终端（仅桌面 HTTP MCP）。 |
 | `session_reconnect` | 按 `session_id` 在原标签页重连已授权的 SSH 终端（仅桌面 HTTP MCP）。 |
 | `session_close` | 关闭由同一个已初始化 MCP 客户端会话调用 `terminal_open` 或 `terminal_duplicate` 打开的、未锁定的 SSH 终端（仅桌面 HTTP MCP）。 |
+| `desktop_screenshot`、`desktop_act` | 对已打开的 RDP 或 VNC 会话截图、发送键鼠输入（仅桌面 HTTP MCP）。 |
+| `serial_close`、`serial_reopen` | 释放串口设备，或在原标签页重新打开串口（仅桌面 HTTP MCP）。 |
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
 | `terminal_send` | 向已授权的 SSH 终端、串口或 Telnet 控制台发送文本或按键，立即返回（仅桌面 HTTP MCP）。 |
@@ -122,7 +124,7 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 | `note_query` | 搜索、读取本机笔记库，列出标签、文件夹、主机和主机分组。 |
 | `note_edit` | 新建、更新、替换笔记，并管理普通文件夹。仅“全部允许”。 |
 
-会话操作遵循 HTTP 访问级别和已保存主机的 Agent 授权。`session_reconnect` 保留原标签页、
+SSH 会话操作遵循 HTTP 访问级别和已保存主机的 Agent 授权。`session_reconnect` 保留原标签页、
 `session_id` 和滚屏记录，不会重放之前的工具调用，也不会重启已连接或正在连接的终端。
 返回 `ready`、`connecting` 或 `needs_attention`；可用 `list_sessions` 检查是否就绪，
 SSH 主机密钥及认证提示仍在 Motty 中处理。要通过 MCP 关闭标签页，需使用调用
@@ -232,7 +234,21 @@ MCP 会话（`Mcp-Session-Id`），其他会话读取或停止会得到“job no
 `sent` 只表示终端接受了输入。再次用 `terminal_read` 读取同一会话，确认已进入目标机。
 如果有人正在输入，或审批时菜单发生变化，Motty 会拒绝发送。密码和验证码请在桌面手动输入。
 
+### 已打开的 RDP 与 VNC 会话
+
+先在 Motty 打开远程桌面，再用**设置 > MCP > 使用 Motty 会话（HTTP）**中的主令牌连接 MCP 客户端。调用 `list_sessions` 找到完整会话 ID，作为 `session` 传给 `desktop_screenshot`。例如，会话 ID 为 `w1:2` 时，传入 `{"session":"w1:2"}`。
+
+把 HTTP 访问级别设为**询问**，批准后客户端就能发送输入。例如，向 `desktop_act` 传入以下参数可把远程鼠标指针移到屏幕中央。
+
+```json
+{"session":"w1:2","actions":[{"type":"move","x":500,"y":500}]}
+```
+
+坐标按整个远程屏幕的宽高各分 1000 份。根据最新截图定位控件，输入后查看返回的截图。目标桌面须在当前工作区。其他应用盖住 Motty 窗口时仍可操作，最小化 Motty 或切换工作区会停止输入。你也可以直接在 Motty 中操作远程桌面，接管键鼠。
+
 ### 串口与 Telnet 设备控制台
+
+先在 Motty 打开设备控制台，再使用同一套桌面 HTTP MCP 配置。从 `list_sessions` 取得会话 ID，作为 `session` 传给 `terminal_read`、`terminal_exec` 或 `terminal_send`。
 
 串口和 Telnet 控制台没有可等待的 shell 标记：`terminal_exec` 按原样输入一整行，
 设备的提示符返回时结束。设备在提示符之后异步打印的内核日志不会遮住这个提示符；
@@ -242,6 +258,8 @@ MCP 会话（`Mcp-Session-Id`），其他会话读取或停止会得到“job no
 U-Boot、登录提示或其他交互提问没有可以等待的提示符，这时用 `terminal_send`
 直接发送原始输入：单独一个回车（`enter`）、Ctrl-C（`data: "\u0003"`）或提示符
 需要的其他按键。它按原样写入字节并立刻返回，审批方式与命令相同。
+
+串口控制台还可以用 `serial_close` 释放设备并保留标签页。把会话 ID 作为 `session_id` 传入，例如 `{"session_id":"w1:3"}`。用相同参数调用 `serial_reopen` 可在原标签页重新打开串口。这两个操作都需要**询问**或**全部允许**权限。
 
 ## 只支持 stdio 的客户端
 
