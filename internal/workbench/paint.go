@@ -403,7 +403,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	workspaceSlot := chrome.workspaceSlot
 	state.paintWindowBarParts(canvas, geometry.area)
 	state.paintWindowBarScrollbar(canvas)
-	if !fullPage && chrome.lockup != (ui.Box{}) {
+	if chrome.lockup != (ui.Box{}) {
 		state.paintLockup(canvas, chrome.lockup.Rect())
 	}
 
@@ -1087,14 +1087,24 @@ func (state *State) declareShell() {
 	root.Children(func() {
 		state.declareWindowBar(&chrome.bar, false, chrome.shellBackdrop, chrome.shellGeometry, chrome.shellScroll)
 		if chrome.shellFullPage {
+			if state.verticalTabsInRail() && !state.verticalTabs.autoHide {
+				ui.Row().Grow(1).Shrink(1).Children(state.declareNavigation)
+			}
 			return
 		}
 		ui.Row().Grow(1).Shrink(1).MarginSides(0, 0, state.toolbarDockBottomReserve(false), 0).Children(func() {
-			ui.Slot().Width(state.toolbarDockSideReserveFor(true, false)).Shrink(0)
-			cardLeft := float32(0)
+			leftDock := state.toolbarDockSideReserveFor(true, false)
+			if state.tabOrientation != tabsVertical {
+				ui.Slot().Width(leftDock).Shrink(0)
+			}
 			if state.navigationRailShown() {
 				state.declareNavigation()
-			} else {
+			}
+			if state.tabOrientation == tabsVertical {
+				ui.Slot().Width(leftDock).Shrink(0)
+			}
+			cardLeft := float32(0)
+			if !state.navigationRailShown() {
 				cardLeft = sectionCardMargin
 			}
 			ground, edge := pal.workspace, pal.windowStroke
@@ -1146,8 +1156,7 @@ func (state *State) declareShell() {
 		} else {
 			state.declareDocumentTab()
 		}
-		// The sidebar is an overlay over the full-page workspace: it paints on
-		// the pane-chrome band and blocks presses on its blank surface.
+		// Only the auto-hiding sidebar needs to expand over the workspace.
 		state.declareVerticalTabsOverlay()
 	}
 	// The connection monitor's panel is part of this page too: a drawer at
@@ -2338,14 +2347,22 @@ type hostToggleBoxes struct {
 // both shows less of the list and never none of the sessions.
 func (state *State) declareNavigation() {
 	m := state.messages
-	ui.Column().Width(navigationWidth).Shrink(0).Children(func() {
+	width := state.navigationRailWidth()
+	sidebar := ui.Column().Width(width).Shrink(0).FillHeight()
+	if state.chrome.shellFullPage {
+		sidebar.Background(state.wallpaperSurface(state.pal.shell))
+	}
+	sidebar.Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
-		if !state.appNavigationPagesHidden() {
+		if !state.chrome.shellFullPage && !state.appNavigationPagesHidden() {
 			width, height := state.lockupDimensions()
 			state.chrome.lockup = ui.Slot().Size(width, height).MarginSides(15, 0, 20, 0).Self(ui.Center)
 		}
 		if state.verticalTabsInRail() {
-			state.declareVerticalTabsNav()
+			state.declareVerticalTabsNav(width)
+			if !state.verticalTabs.autoHide {
+				state.verticalTabsGripSlot().Right(0)
+			}
 		} else {
 			// A window shorter than every page row shows the rows it has room
 			// for and scrolls to the rest, leaving the logo above and Settings
@@ -2355,7 +2372,7 @@ func (state *State) declareNavigation() {
 		// Above the Settings, at the bottom of the sidebar, the lock when the
 		// application has one. A dev build also puts the component gallery there
 		// (see devDeclareNavigation).
-		if state.appNavigationPagesHidden() {
+		if state.chrome.shellFullPage || state.appNavigationPagesHidden() {
 			return
 		}
 		if state.appLockEnabled() {
