@@ -37,9 +37,10 @@ const shortcutSchemaVersion = 1
 type savedState struct {
 	WorkspaceDirectories map[string]savedWorkspaceDirectories `json:"workspace_directories,omitempty"`
 
-	RecentConnectSort   bool                        `json:"recent_connect_sort,omitempty"`
-	RecentConnections   map[string]time.Time        `json:"recent_connections,omitempty"`
-	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
+	RecentConnectSort    bool                        `json:"recent_connect_sort,omitempty"`
+	RecentConnections    map[string]time.Time        `json:"recent_connections,omitempty"`
+	ImageTransferHistory []savedImageTransferRecord  `json:"image_transfer_history,omitempty"`
+	SFTPLastDirectories  map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
 	LocalShellsExpanded   bool     `json:"local_shells_expanded,omitempty"`
@@ -906,6 +907,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		RecentConnectSort:            state.recentConnectSort,
 		LocalShellsExpanded:          state.localShellsExpanded,
 		RecentConnections:            maps.Clone(state.recentConnections),
+		ImageTransferHistory:         slices.Clone(state.imageTransferHistory),
 		SFTPLastDirectories:          cloneSFTPLastDirectories(state.sftpLastDirs),
 		SSHAgent:                     savedAgent,
 		SSHAgentPath:                 savedAgentPath,
@@ -1683,6 +1685,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
 	state.terminalFindPrefs = saved.TerminalFind.normalized()
 	state.terminalFindHistory = cleanFindHistory(saved.TerminalFindHistory)
+	state.imageTransferHistory = cleanImageTransferHistory(saved.ImageTransferHistory)
 	state.localShell = saved.LocalShell
 	state.localStartupCommands = cleanLocalStartupCommands(saved.LocalStartupCommands)
 	state.localShellArgs = cleanLocalShellArgs(saved.LocalShellArgs)

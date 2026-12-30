@@ -17,40 +17,50 @@ import (
 
 var monitorHits = tree.Feature("connection-monitor")
 var (
-	hitMonitorDivider       = tree.ID(monitorHits, "divider")
-	hitMonitorClose         = tree.ID(monitorHits, "close")
-	hitMonitorPause         = tree.ID(monitorHits, "pause")
-	hitMonitorInterval      = tree.ID(monitorHits, "interval")
-	hitMonitorMenuDismiss   = tree.ID(monitorHits, "interval-dismiss")
-	hitMonitorEvery1        = tree.ID(monitorHits, "every-1")
-	hitMonitorEvery2        = tree.ID(monitorHits, "every-2")
-	hitMonitorEvery5        = tree.ID(monitorHits, "every-5")
-	hitMonitorEvery10       = tree.ID(monitorHits, "every-10")
-	hitMonitorDisks         = tree.ID(monitorHits, "more-disks")
-	hitMonitorHardware      = tree.ID(monitorHits, "hardware")
-	hitMonitorLogins        = tree.ID(monitorHits, "logins")
-	hitMonitorOverview      = tree.ID(monitorHits, "overview")
-	hitMonitorDiskPage      = tree.ID(monitorHits, "disk-page")
-	hitMonitorNetworkPage   = tree.ID(monitorHits, "network-page")
-	hitMonitorProcessPage   = tree.ID(monitorHits, "process-page")
-	hitMonitorMemory        = tree.ID(monitorHits, "memory-collapse")
-	hitMonitorProcesses     = tree.ID(monitorHits, "processes-collapse")
-	hitMonitorProcSearch    = tree.ID(monitorHits, "processes-search")
-	hitMonitorProcSort      = tree.ID(monitorHits, "processes-sort")
-	hitMonitorSortCPU       = tree.ID(monitorHits, "sort-cpu")
-	hitMonitorSortMemory    = tree.ID(monitorHits, "sort-memory")
-	hitMonitorSortPID       = tree.ID(monitorHits, "sort-pid")
-	hitMonitorSortName      = tree.ID(monitorHits, "sort-name")
-	hitMonitorHostName      = tree.ID(monitorHits, "host-name")
-	hitMonitorHostAddress   = tree.ID(monitorHits, "host-address")
-	hitMonitorHostUser      = tree.ID(monitorHits, "host-user")
-	hitMonitorCores         = tree.ID(monitorHits, "cores")
-	hitMonitorCoresMore     = tree.ID(monitorHits, "cores-more")
-	hitMonitorDisksCollapse = tree.ID(monitorHits, "disks-collapse")
-	hitMonitorListens       = tree.ID(monitorHits, "listens-collapse")
-	hitMonitorRetry         = tree.ID(monitorHits, "retry")
-	hitMonitorScroll        = tree.ID(monitorHits, "scroll")
-	hitMonitorThumb         = tree.ID(monitorHits, "scroll-thumb")
+	hitMonitorDivider         = tree.ID(monitorHits, "divider")
+	hitMonitorClose           = tree.ID(monitorHits, "close")
+	hitMonitorPause           = tree.ID(monitorHits, "pause")
+	hitMonitorInterval        = tree.ID(monitorHits, "interval")
+	hitMonitorMenuDismiss     = tree.ID(monitorHits, "interval-dismiss")
+	hitMonitorEvery1          = tree.ID(monitorHits, "every-1")
+	hitMonitorEvery2          = tree.ID(monitorHits, "every-2")
+	hitMonitorEvery5          = tree.ID(monitorHits, "every-5")
+	hitMonitorEvery10         = tree.ID(monitorHits, "every-10")
+	hitMonitorDisks           = tree.ID(monitorHits, "more-disks")
+	hitMonitorHardware        = tree.ID(monitorHits, "hardware")
+	hitMonitorLogins          = tree.ID(monitorHits, "logins")
+	hitMonitorOverview        = tree.ID(monitorHits, "overview")
+	hitMonitorDiskPage        = tree.ID(monitorHits, "disk-page")
+	hitMonitorNetworkPage     = tree.ID(monitorHits, "network-page")
+	hitMonitorProcessPage     = tree.ID(monitorHits, "process-page")
+	hitMonitorMemory          = tree.ID(monitorHits, "memory-collapse")
+	hitMonitorProcesses       = tree.ID(monitorHits, "processes-collapse")
+	hitMonitorProcSearch      = tree.ID(monitorHits, "processes-search")
+	hitMonitorProcSort        = tree.ID(monitorHits, "processes-sort")
+	hitMonitorSortCPU         = tree.ID(monitorHits, "sort-cpu")
+	hitMonitorSortMemory      = tree.ID(monitorHits, "sort-memory")
+	hitMonitorSortPID         = tree.ID(monitorHits, "sort-pid")
+	hitMonitorSortName        = tree.ID(monitorHits, "sort-name")
+	hitMonitorNetSearch       = tree.ID(monitorHits, "network-search")
+	hitMonitorNetSort         = tree.ID(monitorHits, "network-sort")
+	hitMonitorSortNetDefault  = tree.ID(monitorHits, "sort-network-default")
+	hitMonitorSortNetActivity = tree.ID(monitorHits, "sort-network-activity")
+	hitMonitorSortNetName     = tree.ID(monitorHits, "sort-network-name")
+	hitMonitorSortNetRx       = tree.ID(monitorHits, "sort-network-rx")
+	hitMonitorSortNetTx       = tree.ID(monitorHits, "sort-network-tx")
+	hitMonitorSortNetTotalRx  = tree.ID(monitorHits, "sort-network-total-rx")
+	hitMonitorSortNetTotalTx  = tree.ID(monitorHits, "sort-network-total-tx")
+	hitMonitorNetRow          = tree.Sub(monitorHits, tree.Name("network-row"))
+	hitMonitorHostName        = tree.ID(monitorHits, "host-name")
+	hitMonitorHostAddress     = tree.ID(monitorHits, "host-address")
+	hitMonitorHostUser        = tree.ID(monitorHits, "host-user")
+	hitMonitorCores           = tree.ID(monitorHits, "cores")
+	hitMonitorCoresMore       = tree.ID(monitorHits, "cores-more")
+	hitMonitorDisksCollapse   = tree.ID(monitorHits, "disks-collapse")
+	hitMonitorListens         = tree.ID(monitorHits, "listens-collapse")
+	hitMonitorRetry           = tree.ID(monitorHits, "retry")
+	hitMonitorScroll          = tree.ID(monitorHits, "scroll")
+	hitMonitorThumb           = tree.ID(monitorHits, "scroll-thumb")
 )
 
 const monitorWidth = layoutcore.DefaultMonitorWidth
@@ -78,7 +88,6 @@ type monitorDiskText struct {
 	value                   float64
 	virtual                 bool
 }
-type monitorNetworkText struct{ name, addr, rates string }
 
 // monitorListenText is one listening socket's row: the address it binds, what
 // it speaks, and who owns it where the host says.
@@ -176,10 +185,19 @@ type monitorView struct {
 	intervalText                                             string
 	moreDisks                                                string
 	disks                                                    []monitorDiskText
-	networks                                                 []monitorNetworkText
-	listens                                                  []monitorListenText
-	listensOpen                                              bool
-	procs                                                    []monitorProcessText
+	networks                                                 []remotestats.Network
+	// networkShown is the list the card draws: the host's interfaces ordered by
+	// networkSort and narrowed by networkQuery.
+	networkShown      []remotestats.Network
+	networkQuery      string
+	networkSearch     ui.Field
+	networkSort       int
+	networkSortDir    int
+	networkSortMenu   bool
+	networkSortAnchor gfx.Rect
+	listens           []monitorListenText
+	listensOpen       bool
+	procs             []monitorProcessText
 	// procShown is the rows the list draws: procs narrowed by the search box,
 	// so clearing the query brings the whole reading back without another one.
 	procShown []monitorProcessText
@@ -503,6 +521,41 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		v.panel.sortMenu = false
 		// The host already sent these rows: the order is the panel's to change.
 		sortMonitorProcesses(&v.panel)
+	case hitMonitorNetSort:
+		v.panel.networkSortMenu = !v.panel.networkSortMenu
+	case hitMonitorSortNetDefault, hitMonitorSortNetActivity, hitMonitorSortNetName, hitMonitorSortNetRx, hitMonitorSortNetTx, hitMonitorSortNetTotalRx, hitMonitorSortNetTotalTx:
+		chosen := networkSortDefault
+		switch id {
+		case hitMonitorSortNetActivity:
+			chosen = networkSortActivity
+		case hitMonitorSortNetName:
+			chosen = networkSortName
+		case hitMonitorSortNetRx:
+			chosen = networkSortReceive
+		case hitMonitorSortNetTx:
+			chosen = networkSortSend
+		case hitMonitorSortNetTotalRx:
+			chosen = networkSortReceivedTotal
+		case hitMonitorSortNetTotalTx:
+			chosen = networkSortSentTotal
+		}
+		switch {
+		case chosen == networkSortDefault:
+			v.panel.networkSort, v.panel.networkSortDir = networkSortDefault, 1
+		case chosen == networkSortActivity:
+			v.panel.networkSort, v.panel.networkSortDir = networkSortActivity, 1
+		case v.panel.networkSort == chosen:
+			// Asking again for the order in force flips it.
+			if v.panel.networkSortDir < 0 {
+				v.panel.networkSortDir = 1
+			} else {
+				v.panel.networkSortDir = -1
+			}
+		default:
+			v.panel.networkSort, v.panel.networkSortDir = chosen, 1
+		}
+		v.panel.networkSortMenu = false
+		v.panel.refilterNetworks()
 	case hitMonitorDisksCollapse:
 		v.panel.disksCollapsed = !v.panel.disksCollapsed
 	case hitMonitorRetry:
@@ -698,14 +751,11 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 		}
 	}
 	p.moreDisks = fmt.Sprintf(m.MoreDisksFmt, max(0, len(p.disks)-visible))
-	p.networks = p.networks[:0]
-	for _, n := range p.data.Networks {
-		down, up := "—", "—"
-		if n.HasRate {
-			down, up = monitorBytes(n.ReceivePerSecond)+"/s", monitorBytes(n.SendPerSecond)+"/s"
-		}
-		p.networks = append(p.networks, monitorNetworkText{name: n.Name, addr: monitorNetworkAddress(n.Addresses), rates: down + " / " + up})
-	}
+	// The raw interfaces stay in the host's order; sortNetworks and the search
+	// query produce the copy the card draws without touching the reading.
+	p.networks = append(p.networks[:0], p.data.Networks...)
+	p.networkQuery = p.networkSearch.Text()
+	p.refilterNetworks()
 	p.listens = p.listens[:0]
 	for _, l := range p.data.Listens {
 		p.listens = append(p.listens, monitorListenText{proto: l.Proto, address: l.Address, process: l.Process, port: l.Port, pid: l.PID})
@@ -881,17 +931,14 @@ func sortMonitorProcesses(p *monitorView) {
 	})
 }
 
+// refilterNetworks rebuilds the interface rows the card draws: the host's
+// reading narrowed by the search box and ordered by the chosen sort. The raw
+// reading is kept, so clearing the query needs no new reading from the host.
+func (p *monitorView) refilterNetworks() {
+	p.networkQuery = p.networkSearch.Text()
+	p.networkShown = sortNetworks(filterNetworks(p.networks, p.networkQuery), p.networkSort, p.networkSortDir)
+}
+
 // monitorNetworkAddress is the line under an interface's name: its first two
 // addresses, IPv4 first as the collector orders them.
-func monitorNetworkAddress(addresses []string) string {
-	switch len(addresses) {
-	case 0:
-		return ""
-	case 1:
-		return addresses[0]
-	case 2:
-		return addresses[0] + " · " + addresses[1]
-	default:
-		return addresses[0] + " · " + addresses[1] + fmt.Sprintf(" +%d", len(addresses)-2)
-	}
-}
+func monitorNetworkAddress(addresses []string) string { return networkAddressLine(addresses) }

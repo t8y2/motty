@@ -75,7 +75,9 @@ func missingTemplateField(output []byte, field string) bool {
 // templateFieldError reports whether the engine rejected a template field,
 // meaning a simpler template may still work.
 func templateFieldError(output []byte) bool {
-	return strings.Contains(string(output), "can't evaluate field")
+	text := string(output)
+	return strings.Contains(text, "can't evaluate field") ||
+		strings.Contains(text, "map has no entry for key")
 }
 
 func appendEmptyCells(output []byte, cells int) []byte {

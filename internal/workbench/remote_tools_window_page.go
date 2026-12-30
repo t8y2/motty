@@ -105,6 +105,7 @@ func (w *remoteToolsWindow) declareBodyOverlays() {
 	w.ui.declareRemoteDiskUsageDialog()
 	w.ui.declareRemoteComposeConfigDialog()
 	w.ui.declareRemoteImageHistoryDialog()
+	w.ui.declareImageTransferDialog()
 	w.declareFormDialog()
 	w.declareSudoDialog()
 }

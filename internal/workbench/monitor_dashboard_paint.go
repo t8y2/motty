@@ -40,6 +40,19 @@ type dashboardRow struct {
 	gpuChoice                                       int
 	gpuAll                                          bool
 	gpuSeries                                       []dashboardGPUSeries
+	// The network page's own query and sort. The query lives in a declared field
+	// on the detailed view; the simple view shares the chosen sort but carries
+	// no search box.
+	networkSearch  ui.Field
+	networkSort    int
+	networkSortDir int
+}
+
+// dashboardNetworkRows is the detailed view's interface list: narrowed by its
+// search box, then ordered by the chosen sort. The simple view passes an empty
+// query because it has no search box; both share the sort state.
+func (r *dashboardRow) dashboardNetworkRows(query string) []remotestats.Network {
+	return sortNetworks(filterNetworks(r.snapshot.Details.Networks, query), r.networkSort, r.networkSortDir)
 }
 
 // dashboardGPUSeries is one GPU's chart data and the canvases that draw it, so
@@ -199,6 +212,10 @@ func (s *State) declareDashboardEmpty() ui.Box {
 	return s.declareEmptyPageRegion(gfx.Rect{Width: width, Height: height}, m.Empty, m.EmptyHint, m.Create, s.pal.muted, hitDashboardNew, iconGauge, true)
 }
 
+// dashboardNetworkSearchRow is the room the network page's search box and
+// activity sort toggle take under the chart.
+const dashboardNetworkSearchRow = float32(38)
+
 // dashboardBar paints one bounded metric as a progress bar, in the metric's
 // own color over the palette's track line.
 // dashboardHostHeight is a detailed card's height for a row width.
@@ -214,7 +231,8 @@ func dashboardHostHeight(r *dashboardRow, w float32) float32 {
 		return header + 178 + float32(max(1, len(r.snapshot.Details.Disks)))*38 + 44
 	}
 	if r.page == 2 {
-		return header + 178 + float32(max(1, len(r.snapshot.Details.Networks)))*38 + 44
+		n := len(r.dashboardNetworkRows(r.networkSearch.Text()))
+		return header + 178 + dashboardNetworkSearchRow + float32(max(1, n))*38 + 44
 	}
 	charts := float32((r.graphCount+dashboardGraphColumns(r, w)-1)/dashboardGraphColumns(r, w)) * 164
 	if r.graphCount == 0 {
@@ -334,7 +352,7 @@ func (s *State) dashboardHeadingRects(c *gfx.Canvas, h Host, b gfx.Rect, retry b
 }
 
 func (s *State) paintDashboardHost(c *gfx.Canvas, p *monitoring.Panel, h Host, r *dashboardRow, b gfx.Rect) {
-	_, _, amber := s.dashboardColors()
+	green, _, amber := s.dashboardColors()
 	m, pal := s.messages.Dashboard, s.pal
 	header := s.paintDashboardHeading(c, p, h, r, b)
 	body := gfx.Rect{X: b.X, Y: b.Y + header, Width: b.Width, Height: b.Height - header}
@@ -367,13 +385,18 @@ func (s *State) paintDashboardHost(c *gfx.Canvas, p *monitoring.Panel, h Host, r
 		case 1:
 			value = r.memory
 		case 2:
-			value = "↓ " + r.down + "   ↑ " + r.up
+			value = ""
 			font = 12
 		case 4:
 			g, present := r.gpu()
 			value = dashboardGPUPercent(g, present)
 		}
-		monitorRight(c, value, gfx.Rect{X: box.X + 85, Y: box.Y + 6, Width: max(0, box.Width-97), Height: 28}, font, pal.text, gfx.WeightSemibold)
+		valueRect := gfx.Rect{X: box.X + 85, Y: box.Y + 6, Width: max(0, box.Width-97), Height: 28}
+		if metric == 2 {
+			paintDashboardNetworkRates(c, r.down, r.up, valueRect, font, gfx.WeightSemibold, green, amber)
+		} else {
+			monitorRight(c, value, valueRect, font, pal.text, gfx.WeightSemibold)
+		}
 		if metric == 0 && !r.snapshot.DetailsFailed && !r.snapshot.Details.LoadUnavailable && r.snapshot.Details.CPUCount > 0 {
 			load := r.snapshot.Details.Load
 			loadText := fmt.Sprintf(s.messages.Monitor.LoadFmt, load[0], load[1], load[2])
@@ -451,6 +474,17 @@ func (s *State) paintDashboardChart(c *gfx.Canvas, p *monitoring.Panel, h Host, 
 	theme := s.Theme()
 	theme.Border = gfx.Color{}
 	focused := c.Focused() == r.chartIDs[metric]
+	// The network legend sits in the blank line above the plot instead of over
+	// the curves, and is repainted with the card so theme or language changes
+	// never leave a stale key behind.
+	if metric == 2 {
+		green, _, amber := s.dashboardColors()
+		series := []monitorChartSeries{
+			{color: green, label: s.messages.Dashboard.Receive},
+			{color: amber, label: s.messages.Dashboard.Send},
+		}
+		paintMonitorChartLegend(c, gfx.Rect{X: b.X + 4, Y: b.Y - 18, Width: b.Width - 8, Height: 16}, series, s.pal.muted, gfx.Color{})
+	}
 	// The clock and scrolling repaint without changing samples. Keep the chart
 	// in local coordinates so these frames can reuse its tessellation and text.
 	if cache.version == r.snapshot.Version && cache.size == size && cache.theme == theme && cache.language == s.language && cache.scale == c.PixelScale() && cache.focused == focused {
@@ -474,9 +508,11 @@ func (s *State) paintDashboardChart(c *gfx.Canvas, p *monitoring.Panel, h Host, 
 	for i := 0; i < count; i++ {
 		tint, name := color, label
 		if metric == 2 {
+			green, _, amber := s.dashboardColors()
 			name = s.messages.Dashboard.Receive
+			tint = green
 			if i == 1 {
-				tint = dashboardBlue
+				tint = amber
 				name = s.messages.Dashboard.Send
 			}
 		}

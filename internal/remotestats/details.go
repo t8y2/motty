@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,8 +46,17 @@ type Network struct {
 	ReceivePerSecond, SendPerSecond uint64
 	HasRate                         bool
 	// Addresses are the interface's own addresses as the platform prints them,
-	// without the prefix length: IPv4 first, then IPv6, at most four.
+	// without the prefix length: IPv4 first, then IPv6, at most eight.
 	Addresses []string
+	// MAC is the link-layer address, normalized to lowercase colon form; empty
+	// when the platform did not report one (loopback, tunnels, virtual links).
+	MAC string
+	// Gateway is the interface's default gateway, IPv4 preferred; empty when the
+	// platform did not report one.
+	Gateway string
+	// Netmask is the interface's primary IPv4 subnet mask in dotted form, or an
+	// IPv6 prefix such as "/64" for an interface without IPv4; empty when unknown.
+	Netmask string
 	// Windows formatted performance counters expose rates, not byte totals.
 	TotalsUnavailable bool
 }
@@ -384,26 +394,54 @@ awk 'NR>2 {
     if (name!="lo") printf "net\t%s\t%s\t%s\n",name,v[1],v[9]
     if (++n>=64) exit
 }' /proc/net/dev
-# The addresses of the interfaces /proc/net/dev just listed: iproute2 where it
-# is installed, the older ifconfig otherwise.
+# The addresses, link addresses and default routes of the interfaces /proc/net/dev
+# just listed: iproute2 where it is installed, ifconfig and netstat otherwise.
 if command -v ip >/dev/null 2>&1; then
 ip -o addr show 2>/dev/null | awk '{
-    name = $2; sub(/:$/, "", name)
+    name = $2; sub(/:$/, "", name); sub(/@.*/, "", name)
     if (name ~ /^lo/) next
     for (i = 3; i < NF; i++) if ($i == "inet" || $i == "inet6") {
-        address = $(i + 1); sub(/\/.*/, "", address)
-        printf "netaddr\t%s\t%s\n", name, address
+        address = $(i + 1); mask = ""
+        if (index(address, "/") > 0) { mask = address; sub(/.*\//, "", mask); sub(/\/.*/, "", address) }
+        printf "netaddr\t%s\t%s\t%s\n", name, address, mask
     }
+}'
+ip -o link show 2>/dev/null | awk '{
+    name = $2; sub(/:$/, "", name); sub(/@.*/, "", name)
+    if (name ~ /^lo/) next
+    for (i = 3; i < NF; i++) if ($i == "link/ether") printf "netlink\t%s\t%s\n", name, $(i + 1)
+}'
+ip route show default 2>/dev/null | awk '{
+    gateway = ""; name = ""
+    for (i = 1; i < NF; i++) { if ($i == "via") gateway = $(i + 1); else if ($i == "dev") name = $(i + 1) }
+    if (gateway != "" && name != "") printf "netroute\t%s\t%s\n", name, gateway
+}'
+ip -6 route show default 2>/dev/null | awk '{
+    gateway = ""; name = ""
+    for (i = 1; i < NF; i++) { if ($i == "via") gateway = $(i + 1); else if ($i == "dev") name = $(i + 1) }
+    if (gateway != "" && name != "") printf "netroute\t%s\t%s\n", name, gateway
 }'
 else
 ifconfig -a 2>/dev/null | awk '
-    /^[^ \t]/ { name = $1; sub(/:$/, "", name) }
+    /^[^ \t]/ { name = $1; sub(/:$/, "", name); sub(/@.*/, "", name) }
     name ~ /^lo/ { next }
+    $1 == "ether" || $1 == "HWaddr" { printf "netlink\t%s\t%s\n", name, $2 }
     $1 == "inet" || $1 == "inet6" {
-        address = $2; sub(/^addr:/, "", address); sub(/\/.*/, "", address); sub(/%.*/, "", address)
-        printf "netaddr\t%s\t%s\n", name, address
+        address = $2; sub(/^addr:/, "", address)
+        mask = ""
+        if (index(address, "/") > 0) { mask = address; sub(/.*\//, "", mask); sub(/\/.*/, "", address) }
+        for (i = 3; i < NF; i++) {
+            if ($i == "netmask") mask = $(i + 1)
+            else if ($i ~ /^Mask:/) { mask = $i; sub(/^Mask:/, "", mask) }
+        }
+        sub(/%.*/, "", address)
+        if (address != "") printf "netaddr\t%s\t%s\t%s\n", name, address, mask
     }
 '
+if command -v netstat >/dev/null 2>&1; then
+netstat -rn 2>/dev/null | awk '$1 == "0.0.0.0" && $2 != "0.0.0.0" && NF >= 8 { printf "netroute\t%s\t%s\n", $NF, $2 }'
+netstat -rn -6 2>/dev/null | awk '$1 == "::/0" && $2 != "::" && NF >= 7 { printf "netroute\t%s\t%s\n", $NF, $2 }'
+fi
 fi
 # The sockets this host listens on: ss where iproute2 is installed, netstat's
 # -l list where it is not (that one has no process column without root).
@@ -489,9 +527,10 @@ else
 fi
 `
 
-// maxNetworkAddresses bounds the addresses one interface may report: a host
-// with a link-local IPv6, a global one and two IPv4 aliases fills it.
-const maxNetworkAddresses = 4
+// maxNetworkAddresses bounds the addresses one interface may report: an
+// interface may carry several aliases of each family, and the network table
+// shows the first of each while the rest stay reachable in its hint.
+const maxNetworkAddresses = 8
 
 // maxListens bounds the listening sockets one host reports: a desktop with a
 // full container stack settles well below it.
@@ -512,9 +551,13 @@ func parseDetails(data []byte) (Details, error) {
 	if len(data) > maxDetailsOutput {
 		return d, ErrMalformed
 	}
-	// The interface rows and their addresses arrive in either order, so the
-	// addresses wait for the rows they name.
+	// The interface rows and their metadata arrive in either order, so the
+	// addresses and link data wait for the rows they name.
 	addresses := make(map[string][]string, 8)
+	masks4 := make(map[string]string, 8)
+	masks6 := make(map[string]string, 8)
+	macs := make(map[string]string, 8)
+	gateways := make(map[string]string, 8)
 	for _, line := range strings.Split(string(data), "\n") {
 		p := strings.SplitN(strings.TrimSuffix(line, "\r"), "\t", 10)
 		switch p[0] {
@@ -590,7 +633,8 @@ func parseDetails(data []byte) (Details, error) {
 				d.Networks = append(d.Networks, Network{Name: detailText(p[1], 64), Received: rx, Sent: tx})
 			}
 		case "netaddr":
-			if len(p) != 3 {
+			// netaddr\t<name>\t<address>[\t<mask or prefix>]
+			if len(p) < 3 || len(p) > 4 {
 				continue
 			}
 			name, address := detailText(p[1], 64), detailText(p[2], 64)
@@ -600,6 +644,35 @@ func parseDetails(data []byte) (Details, error) {
 			if list := addresses[name]; len(list) < maxNetworkAddresses && !hasAddress(list, address) {
 				addresses[name] = append(list, address)
 			}
+			rawMask := ""
+			if len(p) == 4 {
+				rawMask = detailText(p[3], 64)
+			}
+			if strings.Contains(address, ":") {
+				if masks6[name] == "" {
+					masks6[name] = normalizeNetworkMask(rawMask, true)
+				}
+			} else if masks4[name] == "" {
+				masks4[name] = normalizeNetworkMask(rawMask, false)
+			}
+		case "netlink":
+			if len(p) != 3 {
+				continue
+			}
+			name := detailText(p[1], 64)
+			if name == "" || macs[name] != "" {
+				continue
+			}
+			macs[name] = normalizeNetworkMAC(p[2])
+		case "netroute":
+			if len(p) != 3 {
+				continue
+			}
+			name := detailText(p[1], 64)
+			if name == "" || gateways[name] != "" {
+				continue
+			}
+			gateways[name] = normalizeNetworkGateway(p[2])
 		case "listen":
 			// listen\t<proto>\t<address>\t<port>\t<process>\t<pid>
 			if len(p) != 6 || len(d.Listens) >= maxListens {
@@ -662,7 +735,14 @@ func parseDetails(data []byte) (Details, error) {
 		}
 	}
 	for i := range d.Networks {
-		d.Networks[i].Addresses = networkAddresses(addresses[d.Networks[i].Name])
+		name := d.Networks[i].Name
+		d.Networks[i].Addresses = networkAddresses(addresses[name])
+		d.Networks[i].MAC = macs[name]
+		d.Networks[i].Gateway = gateways[name]
+		d.Networks[i].Netmask = masks4[name]
+		if d.Networks[i].Netmask == "" {
+			d.Networks[i].Netmask = masks6[name]
+		}
 	}
 	sort.SliceStable(d.Listens, func(i, j int) bool {
 		if d.Listens[i].Port != d.Listens[j].Port {
@@ -713,6 +793,103 @@ func networkAddresses(values []string) []string {
 		return !strings.Contains(out[i], ":") && strings.Contains(out[j], ":")
 	})
 	return out
+}
+
+// normalizeNetworkMask turns the mask spellings platforms print into the one
+// the table shows: dotted IPv4 masks, or an IPv6 prefix such as "/64". A value
+// that is not a valid mask is dropped rather than shown as if it were one.
+func normalizeNetworkMask(raw string, ipv6 bool) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "/") {
+		raw = strings.TrimPrefix(raw, "/")
+		if raw == "" {
+			return ""
+		}
+	}
+	if len(raw) > 2 && (strings.HasPrefix(raw, "0x") || strings.HasPrefix(raw, "0X")) {
+		value, err := strconv.ParseUint(raw[2:], 16, 32)
+		if err != nil {
+			return ""
+		}
+		return formatIPv4Mask(uint32(value))
+	}
+	if dotted, ok := normalizeIPv4MaskDotted(raw); ok {
+		return dotted
+	}
+	prefix, err := strconv.Atoi(raw)
+	if err != nil || prefix < 0 {
+		return ""
+	}
+	if ipv6 {
+		if prefix > 128 {
+			return ""
+		}
+		return "/" + strconv.Itoa(prefix)
+	}
+	if prefix > 32 {
+		return ""
+	}
+	return formatIPv4Mask(^uint32(0) << uint(32-prefix))
+}
+
+func normalizeIPv4MaskDotted(raw string) (string, bool) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 4 {
+		return "", false
+	}
+	var mask uint32
+	for _, part := range parts {
+		octet, err := strconv.Atoi(part)
+		if err != nil || octet < 0 || octet > 255 {
+			return "", false
+		}
+		mask = mask<<8 | uint32(octet)
+	}
+	return formatIPv4Mask(mask), true
+}
+
+func formatIPv4Mask(mask uint32) string {
+	return fmt.Sprintf("%d.%d.%d.%d", mask>>24, mask>>16&0xff, mask>>8&0xff, mask&0xff)
+}
+
+func normalizeNetworkMAC(raw string) string {
+	raw = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", ":")
+	if raw == "" {
+		return ""
+	}
+	parts := strings.Split(raw, ":")
+	if len(parts) != 6 {
+		return ""
+	}
+	for _, part := range parts {
+		if len(part) != 2 {
+			return ""
+		}
+		for i := 0; i < len(part); i++ {
+			if b := part[i]; b < '0' || b > '9' && b < 'a' || b > 'f' {
+				return ""
+			}
+		}
+	}
+	return raw
+}
+
+func normalizeNetworkGateway(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	// IPv6 link-local gateways may carry an interface zone (fe80::1%en0).
+	if zone := strings.IndexByte(raw, '%'); zone >= 0 {
+		raw = raw[:zone]
+	}
+	if ip := net.ParseIP(raw); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 func hasAddress(list []string, address string) bool {

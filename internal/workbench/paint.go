@@ -171,6 +171,8 @@ const (
 	// iconLocateHost marks the tab menu's choice that reveals the tab's host
 	// in the host tree.
 	iconLocateHost
+	// iconColumns marks the network table's column chooser.
+	iconColumns
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -3986,6 +3988,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 	iconLocateHost:          icons.LocateFixed,
+	iconColumns:             icons.Columns2,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {

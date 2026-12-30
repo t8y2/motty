@@ -534,17 +534,19 @@ const (
 // Paint reads it synchronously and never starts work or allocates background
 // resources.
 type State struct {
-	connectionTimings   connectionTimingsDialog
-	lockUI              appLockUI
-	cancelLockAction    context.CancelFunc
-	cancelSync          context.CancelFunc
-	syncGeneration      uint64
-	appProtection       *applicationProtection
-	profileDeferred     bool
-	afterProfileUnlock  func()
-	protectedChildren   []*app.ContentWindow
-	dashboard           dashboardState
-	clipboardGeneration atomic.Uint64
+	connectionTimings    connectionTimingsDialog
+	lockUI               appLockUI
+	cancelLockAction     context.CancelFunc
+	cancelSync           context.CancelFunc
+	syncGeneration       uint64
+	appProtection        *applicationProtection
+	profileDeferred      bool
+	afterProfileUnlock   func()
+	protectedChildren    []*app.ContentWindow
+	dashboard            dashboardState
+	imageTransfer        *imageTransferState
+	imageTransferHistory []savedImageTransferRecord
+	clipboardGeneration  atomic.Uint64
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
@@ -1742,6 +1744,7 @@ func (state *State) Close() {
 	state.remote.auto.enabled = false
 	state.closeRemoteProcessDetails()
 	state.closeRemoteContainerDetails()
+	state.shutdownImageTransfer()
 	state.remote.serial++
 	state.closeDashboard()
 	state.closeFontPickerPage()

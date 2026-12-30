@@ -192,6 +192,7 @@ func (state *State) declareMonitorContentWithHeader(width, height float32, showH
 		})
 		state.declareMonitorBody(session, p, width, height)
 		state.declareMonitorProcessMenu(p)
+		state.declareMonitorNetworkSortMenu(p)
 		state.declareMonitorProcessRowMenu(p)
 		state.declareMonitorProcessDetails()
 		if monitorShowsBody(session) {
@@ -207,6 +208,17 @@ func (state *State) declareMonitorProcessSearch(p *monitorView) {
 	m := state.messages.Monitor
 	ui.Row().Height(monitorProcessSearchRow).PadSides(0, 10, 0, 10).Items(ui.Center).Children(func() {
 		ui.TextField(&p.procSearch, m.ProcessSearch, m.ProcessSearchPlaceholder, ui.WithID(hitMonitorProcSearch)).
+			Height(28).FillWidth()
+	})
+}
+
+// declareMonitorNetworkSearch declares the search box the network card carries.
+// Like the process query it narrows the reading already in hand and never asks
+// the host for another one.
+func (state *State) declareMonitorNetworkSearch(p *monitorView) {
+	m := state.messages.Monitor
+	ui.Row().Height(monitorProcessSearchRow).PadSides(0, 10, 0, 10).Items(ui.Center).Children(func() {
+		ui.TextField(&p.networkSearch, m.NetworkSearch, m.NetworkSearchPlaceholder, ui.WithID(hitMonitorNetSearch)).
 			Height(28).FillWidth()
 	})
 }
@@ -340,6 +352,44 @@ func (state *State) declareMonitorProcessMenu(p *monitorView) {
 	}
 }
 
+// declareMonitorNetworkSortMenu declares the network list's sort popup, hanging
+// it off the control its card painted last: choosing an order re-sorts the rows
+// already in hand, so nothing is asked of the host.
+func (state *State) declareMonitorNetworkSortMenu(p *monitorView) {
+	if !p.networkSortMenu || p.networkSortAnchor.Width <= 0 {
+		return
+	}
+	m := state.messages.Monitor
+	ids := [...]gfx.ID{
+		hitMonitorSortNetDefault, hitMonitorSortNetActivity, hitMonitorSortNetName, hitMonitorSortNetRx,
+		hitMonitorSortNetTx, hitMonitorSortNetTotalRx, hitMonitorSortNetTotalTx,
+	}
+	keys := [...]int{
+		networkSortDefault, networkSortActivity, networkSortName, networkSortReceive,
+		networkSortSend, networkSortReceivedTotal, networkSortSentTotal,
+	}
+	labels := [...]string{
+		m.NetworkSortDefault, m.NetworkSortActivity, m.NetworkSortName, m.NetworkSortReceive,
+		m.NetworkSortSend, m.NetworkSortReceivedTotal, m.NetworkSortSentTotal,
+	}
+	open := true
+	ui.MenuAt(&open, p.networkSortAnchor, func(menu *ui.MenuItems) {
+		for index, label := range labels {
+			item := menu.Item(label).Chosen(p.networkSort == keys[index])
+			if item.Clicked() {
+				id := ids[index]
+				state.after(func() {
+					state.click(id, true)
+					state.invalidateDetachedPanels()
+				})
+			}
+		}
+	})
+	if !open {
+		p.networkSortMenu = false
+	}
+}
+
 // declareMonitorBody declares the scrollable sections, or the loading, empty
 // and unsupported states in their place.
 func (state *State) declareMonitorBody(session *Session, p *monitorView, width, height float32) {
@@ -384,6 +434,8 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 	// so the card is never a frame too tall or too short for what it shows.
 	p.procQuery = p.procSearch.Text()
 	p.refilterProcesses()
+	p.networkQuery = p.networkSearch.Text()
+	p.refilterNetworks()
 	p.contentHeight = monitorContentHeight(p, state.monitorCurrentSSHUser(session))
 	scroll := ui.Scroll().Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).
 		HitWith(hitMonitorScroll, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
@@ -398,6 +450,10 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 	scroll.Children(func() {
 		if p.page == 1 {
 			state.declareMonitorProcessPage(session, p)
+			return
+		}
+		if p.page == 3 {
+			state.declareMonitorNetworkPage(session, p)
 			return
 		}
 		ui.Slot().FillWidth().Height(p.contentHeight).Draw(func(d *ui.DrawContext) {
@@ -462,6 +518,41 @@ func (state *State) declareMonitorProcessCard(p *monitorView) {
 		state.declareMonitorProcessSearch(p)
 		ui.Slot().FillWidth().Height(monitorProcessRowsHeight(p)).Draw(func(d *ui.DrawContext) {
 			state.paintMonitorProcessRows(d.Canvas, p, d.Rect, state.monitorDrawViewport(d))
+		})
+	})
+}
+
+// declareMonitorNetworkPage declares the network tab in the pieces it scrolls
+// as: the traffic tile, the interfaces card (with its search box and sort
+// control) and the listening-ports card. The interfaces card is declared as a
+// control because a text field cannot live in a painted slot.
+func (state *State) declareMonitorNetworkPage(session *Session, p *monitorView) {
+	ui.Slot().FillWidth().Height(8 + 142 + monitorGap).Draw(func(d *ui.DrawContext) {
+		x := d.Rect.X + monitorInset
+		state.paintMonitorNetworkTile(d.Canvas, p,
+			gfx.Rect{X: x, Y: d.Rect.Y + 8, Width: max(0, d.Rect.Width-2*monitorInset), Height: 142}, true)
+	})
+	state.declareMonitorNetworkCard(p)
+	ui.Slot().FillWidth().Height(monitorGap + monitorListensHeight(p) + monitorBottomPadding).Draw(func(d *ui.DrawContext) {
+		x := d.Rect.X + monitorInset
+		state.paintMonitorListensCard(d.Canvas, p, session,
+			gfx.Rect{X: x, Y: d.Rect.Y + monitorGap, Width: max(0, d.Rect.Width-2*monitorInset), Height: monitorListensHeight(p)},
+			state.monitorDrawViewport(d))
+	})
+}
+
+func (state *State) declareMonitorNetworkCard(p *monitorView) {
+	colors := state.monitorColors()
+	card := ui.Column().FillWidth().Height(monitorNetworkCardHeight(p)).
+		MarginSides(0, monitorInset, 0, monitorInset).
+		Background(colors.surface).Radius(cornerPx(10)).Border(1, colors.border)
+	card.Children(func() {
+		ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
+			state.paintMonitorNetworkHeader(d.Canvas, p, d.Rect)
+		})
+		state.declareMonitorNetworkSearch(p)
+		ui.Slot().FillWidth().Height(monitorNetworkRowsHeight(p)).Draw(func(d *ui.DrawContext) {
+			state.paintMonitorNetworkRows(d.Canvas, p, d.Rect, state.monitorDrawViewport(d))
 		})
 	})
 }

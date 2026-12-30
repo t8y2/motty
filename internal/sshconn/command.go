@@ -616,3 +616,215 @@ func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Read
 		return cancelError()
 	}
 }
+
+// maxCommandStderr is the part of a PipeCommandResult command's standard error
+// that is retained for the caller. Standard output is streamed, not retained,
+// so only the error text is bounded.
+const maxCommandStderr = 64 << 10
+
+// stdinCopyOutcome is how copying a caller's input to a command's stdin ended.
+// aborted is set when the reader failed; otherwise a non-nil err came from the
+// command closing its stdin, as an exiting command does.
+type stdinCopyOutcome struct {
+	err     error
+	aborted bool
+}
+
+// PipeCommandResult runs one long-lived command like PipeCommand, streaming
+// its stdout only to stdout and capturing its stderr in the returned
+// ExecResult.Stderr, bounded by maxCommandStderr. stdout is never mixed with
+// stderr, so a caller streaming a tar archive receives only the archive; a nil
+// stdout discards standard output. The result's Output and Stdout are empty,
+// Truncated reports that stderr exceeded the bound, and ExitCode is the
+// command's status when it exited normally.
+//
+// stdin is copied to the command's stdin in the background and stdin is
+// closed at EOF; a nil stdin is empty. A non-zero exit status is a result, as
+// it is for Exec, while a command killed by a signal, a lost connection or a
+// canceled ctx is an error. Canceling ctx closes only this command session,
+// not the SSH connection. The command's own exit does not wait for unread
+// input. If reading stdin fails, the command session is ended so a command
+// waiting for that input does not hang, and the read error is returned. A
+// stdout write failure ends the session the same way and returns that error.
+func (conn *Conn) PipeCommandResult(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) (ExecResult, error) {
+	if command == "" {
+		return ExecResult{}, errors.New("sshconn: empty command")
+	}
+	if err := ctx.Err(); err != nil {
+		return ExecResult{}, err
+	}
+	if conn.commandSessionsDisabled() {
+		return ExecResult{}, ErrCommandRefused
+	}
+	if conn.ctx != nil {
+		select {
+		case <-conn.ctx.Done():
+			return ExecResult{}, ErrCanceled
+		default:
+		}
+	}
+	client, err := conn.SessionClient(ctx)
+	if err != nil {
+		return ExecResult{}, err
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if conn.ctx != nil {
+		stop := context.AfterFunc(conn.ctx, cancel)
+		defer stop()
+	}
+	cancelError := func() error {
+		if conn.ctx != nil && conn.ctx.Err() != nil {
+			return ErrCanceled
+		}
+		return ctx.Err()
+	}
+	session, err := openCommandSession(operationCtx, client)
+	if err != nil {
+		if operationCtx.Err() != nil {
+			return ExecResult{}, cancelError()
+		}
+		return ExecResult{}, err
+	}
+	defer func() {
+		if operationCtx.Err() != nil {
+			go func() {
+				_ = session.Signal(ssh.SIGTERM)
+				session.Close()
+			}()
+		} else {
+			session.Close()
+		}
+	}()
+	stderr := &commandOutput{limit: maxCommandStderr, separate: true}
+	stdoutErrors := make(chan error, 1)
+	if stdout != nil {
+		session.Stdout = errorReportingWriter{writer: stdout, errors: stdoutErrors}
+	}
+	session.Stderr = commandErrorOutput{stderr}
+	result := func() ExecResult {
+		captured := stderr.execResult()
+		captured.Output = nil
+		return captured
+	}
+	finish := func(waitErr error) (ExecResult, error) {
+		captured := result()
+		var exit *ssh.ExitError
+		if errors.As(waitErr, &exit) && exit.Signal() == "" {
+			captured.ExitCode = exit.ExitStatus()
+			return captured, nil
+		}
+		return captured, waitErr
+	}
+	in, err := session.StdinPipe()
+	if err != nil {
+		return result(), err
+	}
+	started := make(chan error, 1)
+	go func() {
+		if err := operationCtx.Err(); err != nil {
+			started <- err
+			return
+		}
+		started <- session.Start(command)
+	}()
+	select {
+	case err = <-started:
+	case <-operationCtx.Done():
+		return result(), cancelError()
+	}
+	if err != nil {
+		return result(), classifyCommandStartError(command, err)
+	}
+	if stdin == nil {
+		stdin = bytes.NewReader(nil)
+	}
+	stdinDone := make(chan stdinCopyOutcome, 1)
+	go func() {
+		readErr, writeErr := copyCommandStdin(in, stdin)
+		_ = in.Close()
+		switch {
+		case readErr != nil:
+			stdinDone <- stdinCopyOutcome{err: readErr, aborted: true}
+		case writeErr != nil:
+			stdinDone <- stdinCopyOutcome{err: writeErr}
+		default:
+			stdinDone <- stdinCopyOutcome{}
+		}
+	}()
+	waited := make(chan error, 1)
+	go func() { waited <- session.Wait() }()
+	for {
+		select {
+		case err = <-waited:
+			return finish(err)
+		case <-operationCtx.Done():
+			return result(), cancelError()
+		case writeErr := <-stdoutErrors:
+			stdoutErrors = nil
+			select {
+			case err = <-waited:
+				return finish(err)
+			default:
+			}
+			cancel()
+			return result(), fmt.Errorf("sshconn: write command stdout: %w", writeErr)
+		case outcome := <-stdinDone:
+			stdinDone = nil
+			if !outcome.aborted {
+				// A clean EOF closes the command's stdin. A write failure
+				// means the command closed its stdin itself, as an exiting
+				// command does; its own exit status and stderr say why.
+				continue
+			}
+			if operationCtx.Err() != nil {
+				return result(), cancelError()
+			}
+			cancel()
+			return result(), fmt.Errorf("sshconn: copy command stdin: %w", outcome.err)
+		}
+	}
+}
+
+// copyCommandStdin copies src to dst until EOF or a failure, reporting which
+// side failed: a read error is the caller's stream aborting, while a write
+// error is usually the command closing its stdin as it exits.
+func copyCommandStdin(dst io.Writer, src io.Reader) (readErr, writeErr error) {
+	buffer := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buffer)
+		if n > 0 {
+			if _, err := dst.Write(buffer[:n]); err != nil {
+				return nil, err
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, nil
+			}
+			return err, nil
+		}
+	}
+}
+
+// errorReportingWriter hands the first write failure of its writer to a
+// channel, so the command session can be ended instead of waiting on a
+// command blocked writing to a channel nobody reads.
+type errorReportingWriter struct {
+	writer io.Writer
+	errors chan<- error
+}
+
+func (writer errorReportingWriter) Write(data []byte) (int, error) {
+	written, err := writer.writer.Write(data)
+	if err == nil && written < len(data) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		select {
+		case writer.errors <- err:
+		default:
+		}
+	}
+	return written, err
+}

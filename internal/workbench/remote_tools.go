@@ -44,6 +44,7 @@ var (
 	hitRemoteRemove             = tree.ID(remoteToolsHits, "remote-remove")
 	hitRemotePull               = tree.ID(remoteToolsHits, "remote-pull")
 	hitRemoteExport             = tree.ID(remoteToolsHits, "remote-export")
+	hitRemoteImageTransfer      = tree.ID(remoteToolsHits, "remote-image-transfer")
 	hitRemoteImageTag           = tree.ID(remoteToolsHits, "remote-image-tag")
 	hitRemoteImageHistory       = tree.ID(remoteToolsHits, "remote-image-history")
 	hitRemotePruneDangling      = tree.ID(remoteToolsHits, "remote-prune-dangling")
@@ -623,6 +624,7 @@ func (state *State) openRemoteToolsTab(session *Session, tab remoteTab, switchTa
 	state.closeRemoteDiskUsage()
 	state.closeRemoteComposeConfig()
 	state.closeRemoteImageHistory()
+	state.shutdownImageTransfer()
 	state.remote = remoteToolsView{
 		session: session.ID, title: session.Title, mode: remoteModeForTab(tab), tab: tab, sort: state.remote.sort,
 		serial: state.remote.serial + 1, actionSeq: state.remote.actionSeq,
@@ -749,9 +751,18 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 	}
 	if state.remoteCRI() {
 		switch id {
-		case hitRemotePause, hitRemoteUnpause, hitRemoteRename, hitRemoteExport, hitRemoteImageTag:
+		case hitRemotePause, hitRemoteUnpause, hitRemoteRename, hitRemoteExport, hitRemoteImageTag, hitRemoteImageTransfer:
 			return
 		}
+	}
+	if id == hitRemoteImageTransfer {
+		images := state.imageTransferActionImages(allowBatch)
+		if len(images) == 0 {
+			view.status, view.failed = m.RemoteNeedSelection, true
+			return
+		}
+		state.openImageTransferPickerImages(images)
+		return
 	}
 	if remoteMutation(id) && (view.stale || view.collectedAt.IsZero()) {
 		view.status, view.failed = m.RemoteRefreshRequired, true
@@ -1787,6 +1798,7 @@ func (state *State) closeRemoteToolsSurface() {
 	state.closeRemoteDiskUsage()
 	state.closeRemoteComposeConfig()
 	state.closeRemoteImageHistory()
+	state.shutdownImageTransfer()
 	state.remote.serial++
 	state.closeModal()
 }
@@ -2692,6 +2704,10 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 				add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
 				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 			default:
+				if view.tab == remoteImages && !state.remoteCRI() {
+					blocked := state.imageTransferImagesBlockedHint(state.checkedResources())
+					add(components.ButtonAction{ID: hitRemoteImageTransfer, Label: m.RemoteImageTransfer, Variant: components.ButtonDefault, Disabled: blocked != ""})
+				}
 				removeDisabled := false
 				if view.tab == remoteImages || view.tab == remoteVolumes {
 					for _, resource := range state.checkedResources() {
@@ -2750,10 +2766,12 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			// An image row keeps the image's actions; its members have their own.
 			add(components.ButtonAction{ID: hitRemotePull, Label: m.RemotePull, Variant: components.ButtonDefault})
 			if !state.remoteCRI() {
-				_, selected := state.selectedResource()
+				image, selected := state.selectedResource()
+				blocked := state.imageTransferBlockedHint(selected, selected && image.Dangling)
 				add(components.ButtonAction{ID: hitRemoteImageHistory, Label: m.RemoteImageHistory, Variant: components.ButtonDefault, Disabled: !selected})
 				add(components.ButtonAction{ID: hitRemoteImageTag, Label: m.RemoteImageTag, Variant: components.ButtonDefault, Disabled: !selected})
 				add(components.ButtonAction{ID: hitRemoteExport, Label: m.RemoteExport, Variant: components.ButtonDefault, Disabled: !selected})
+				add(components.ButtonAction{ID: hitRemoteImageTransfer, Label: m.RemoteImageTransfer, Variant: components.ButtonDefault, Disabled: blocked != ""})
 			}
 			removeDisabled := false
 			if resource, ok := state.selectedResource(); ok {

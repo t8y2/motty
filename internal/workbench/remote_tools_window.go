@@ -388,6 +388,7 @@ func (w *remoteToolsWindow) dispose() {
 	w.ui.closeRemoteDiskUsage()
 	w.ui.closeRemoteComposeConfig()
 	w.ui.closeRemoteImageHistory()
+	w.ui.shutdownImageTransfer()
 	w.cancel()
 	w.session.sudoCommands, w.session.sudoPassword = false, ""
 	if w.owner != nil {
@@ -450,7 +451,7 @@ func (state *State) remoteToolsContext() context.Context {
 	return context.Background()
 }
 
-func (state *State) postRemoteToolsUpdate(update func(*State)) {
+func (state *State) postRemoteToolsUpdate(update func(*State)) bool {
 	if w := state.remoteWindow; w != nil {
 		// The window's updates go through the application's delivery, as the
 		// rest of the window-thread work does. The window's own state has no
@@ -460,7 +461,7 @@ func (state *State) postRemoteToolsUpdate(update func(*State)) {
 		// next pointer move or key.
 		post := w.owner.options.Post
 		if post == nil {
-			return
+			return false
 		}
 		post(func() {
 			if w.closed {
@@ -476,9 +477,9 @@ func (state *State) postRemoteToolsUpdate(update func(*State)) {
 				w.invalidate()
 			}
 		})
-		return
+		return true
 	}
-	state.aiPost(update)
+	return state.aiPost(update)
 }
 
 // typeRemoteCommand types a command Motty runs for the user into the session's

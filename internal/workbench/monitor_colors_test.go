@@ -48,6 +48,8 @@ func TestMonitorColorsFollowCustomApplicationTheme(t *testing.T) {
 		memory:     monitorDarkColors.memory,
 		disk:       monitorDarkColors.disk,
 		network:    monitorDarkColors.network,
+		netRX:      monitorDarkColors.netRX,
+		netTX:      monitorDarkColors.netTX,
 	}
 	if got != want {
 		t.Fatalf("custom dark monitor colors = %+v, want %+v", got, want)
@@ -62,9 +64,10 @@ func TestMonitorColorsFollowCustomApplicationTheme(t *testing.T) {
 		t.Fatalf("custom light surface = %+v, want %+v", got.surface, lightSurface)
 	}
 	if got.cpu != monitorLightColors.cpu || got.memory != monitorLightColors.memory ||
-		got.disk != monitorLightColors.disk || got.network != monitorLightColors.network {
-		t.Fatalf("metric colors on light surface = (%v, %v, %v, %v), want light inks",
-			got.cpu, got.memory, got.disk, got.network)
+		got.disk != monitorLightColors.disk || got.network != monitorLightColors.network ||
+		got.netRX != monitorLightColors.netRX || got.netTX != monitorLightColors.netTX {
+		t.Fatalf("metric colors on light surface = (%v, %v, %v, %v, %v, %v), want light inks",
+			got.cpu, got.memory, got.disk, got.network, got.netRX, got.netTX)
 	}
 }
 

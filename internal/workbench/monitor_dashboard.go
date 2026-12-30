@@ -57,6 +57,11 @@ var hitDashboardSimpleViewList = tree.Sub(dashboardHits, tree.Name("simple-view"
 var hitDashboardSudoList = tree.Sub(dashboardHits, tree.Name("sudo"))
 var hitDashboardSimpleDivider = tree.ID(dashboardHits, "simple-divider")
 var hitDashboardHostLabel = tree.Sub(dashboardHits, tree.Name("host-label"))
+var hitDashboardNetworkSort = tree.Sub(dashboardHits, tree.Name("network-sort"))
+var hitDashboardNetworkSearch = tree.Sub(dashboardHits, tree.Name("network-search"))
+var hitDashboardNetworkActivity = tree.Sub(dashboardHits, tree.Name("network-activity"))
+var hitDashboardNetworkCell = tree.Sub(dashboardHits, tree.Name("network-cell"))
+var hitDashboardNetworkColumns = tree.ID(dashboardHits, "network-columns")
 var dashboardIntervals = [...]int{2, 5, 10, 30, 60}
 
 // dashboardIntervalIcons is the refresh globe every interval choice shows.
@@ -128,6 +133,11 @@ type dashboardState struct {
 	simpleDragging   bool
 	simpleGrab       float32
 	simpleHead       gfx.Rect
+	// The network table's chosen columns, shared by the detailed and simple
+	// views; zero keeps the default set. The column menu hangs off the header's
+	// button.
+	networkColumns     uint16
+	networkColumnsOpen bool
 	// visible reports whether the dashboard is the page the window last
 	// painted, so a background panel does not repaint the window from another
 	// section. Paint writes it; collector goroutines read it.
@@ -720,6 +730,34 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 				} else {
 					r.page = 3
 				}
+			}
+		}
+	case id.Scope() == hitDashboardNetworkSort && p != nil:
+		n := item(id)
+		if h, ok := s.hostByID(uint32(n / 16)); ok {
+			r := s.dashboardSummary(p, h.CatalogID)
+			key := networkColumnSortKey(n % 16)
+			if key == networkSortDefault {
+				return true
+			}
+			switch {
+			case r.networkSort == key:
+				if r.networkSortDir > 0 {
+					r.networkSortDir = -1
+				} else {
+					r.networkSort, r.networkSortDir = networkSortDefault, 1
+				}
+			default:
+				r.networkSort, r.networkSortDir = key, 1
+			}
+		}
+	case id.Scope() == hitDashboardNetworkActivity && p != nil:
+		if h, ok := s.hostByID(uint32(item(id))); ok {
+			r := s.dashboardSummary(p, h.CatalogID)
+			if r.networkSort == networkSortActivity {
+				r.networkSort, r.networkSortDir = networkSortDefault, 1
+			} else {
+				r.networkSort, r.networkSortDir = networkSortActivity, 1
 			}
 		}
 	case id.Scope() == hitDashboardSudoList && p != nil:

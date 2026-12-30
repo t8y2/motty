@@ -225,7 +225,8 @@ func (state *State) declareDashboardModeAndSearch(p *monitoring.Panel, inner flo
 	if inner < 860 {
 		ui.Row().Height(42).MarginTop(22).Items(ui.Start).Children(func() {
 			declareMode()
-			declareSearch(max(inner-152, 0)).MarginLeft(16)
+			declareSearch(max(inner-194, 0)).MarginLeft(16)
+			state.declareDashboardNetworkColumnsControl()
 		})
 		ui.Row().Height(44).Items(ui.Start).Justify(ui.End).Children(func() {
 			state.declareDashboardIntervalSelect(p)
@@ -233,14 +234,54 @@ func (state *State) declareDashboardModeAndSearch(p *monitoring.Panel, inner flo
 		})
 		return
 	}
-	searchW := max(100, inner-136-16-316)
+	searchW := max(100, inner-136-16-42-316)
 	ui.Row().Height(42).MarginTop(22).Items(ui.Start).Children(func() {
 		declareMode()
 		declareSearch(searchW).MarginLeft(16)
+		state.declareDashboardNetworkColumnsControl()
 		ui.Spacer()
 		state.declareDashboardIntervalSelect(p)
 		state.declareDashboardRetentionSelect(p).MarginLeft(10)
 	})
+}
+
+// declareDashboardNetworkColumnsControl declares the network table's column
+// chooser in the panel header, shared by the detailed and simple views. Its
+// menu checkboxes toggle the chosen columns; the interface column stays on.
+func (state *State) declareDashboardNetworkColumnsControl() ui.Box {
+	d, m := &state.dashboard, state.messages.Dashboard
+	trigger := state.declareIconButton(hitDashboardNetworkColumns, iconColumns, m.NetworkColumns, false, iconButtonQuiet).
+		Size(34, 34).Shrink(0).MarginLeft(8)
+	if trigger.Clicked() {
+		d.networkColumnsOpen = !d.networkColumnsOpen
+	}
+	ui.Menu(trigger, &d.networkColumnsOpen, func(menu *ui.MenuItems) {
+		menu.WidthRange(220, 300)
+		menu.Label(m.NetworkColumnsHint)
+		mask := networkColumnsMask(d.networkColumns)
+		for _, column := range networkTableColumns {
+			columnID := column.id
+			if columnID == networkColInterface {
+				menu.Item(networkColumnLabel(m, columnID)).Checked(true).Disabled(true)
+				continue
+			}
+			item := menu.Item(networkColumnLabel(m, columnID)).Checked(mask&networkColumnBit(columnID) != 0)
+			if item.Clicked() {
+				ui.After(func() { d.networkColumns = networkColumnsToggle(d.networkColumns, columnID) })
+			}
+		}
+		menu.Separator()
+		if menu.Item(m.RestoreDisplay).Clicked() {
+			ui.After(func() { d.networkColumns = networkColumnsDefault })
+		}
+	})
+	return trigger
+}
+
+// dashboardSmallButtonWidth is the fitted width of a Small button with label,
+// for laying out a declared button over a painted row.
+func (state *State) dashboardSmallButtonWidth(label string) float32 {
+	return components.BeginButton(ui.Canvas(), state.Theme(), gfx.ID{}, gfx.Rect{}).Small().SizeToFit(label).BoundsWidth()
 }
 
 // declareDashboardIntervalSelect declares the sampling cadence as a page
@@ -424,6 +465,24 @@ func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host,
 	if controls.retryShown {
 		ui.Button(m.Retry).Hit(hitDashboardRetryList.At(int(h.ID)), m.Retry).Ghost().Small().
 			Absolute().Left(controls.retry.X).Top(y+controls.retry.Y).Size(controls.retry.Width, controls.retry.Height)
+	}
+	if !simple && r.page == 2 && h.ID != 0 && !r.snapshot.DetailsFailed {
+		header := dashboardHeadingHeight(rowWidth)
+		rowTop := y + header + 178 + 3
+		activityLabel := m.SortByActivity
+		activityW := state.dashboardSmallButtonWidth(activityLabel)
+		activity := ui.Button(activityLabel).Hit(hitDashboardNetworkActivity.At(int(h.ID)), activityLabel).Small().Shrink(0)
+		if r.networkSort == networkSortActivity {
+			activity = activity.Primary()
+		} else {
+			activity = activity.Outline()
+		}
+		activity = activity.Absolute().Left(rowWidth-12-activityW).Top(rowTop).Size(activityW, 28)
+		width := min(float32(260), max(rowWidth-activityW-32, 110))
+		ui.Row().Absolute().Left(12).Top(rowTop).Width(width).Height(30).Children(func() {
+			ui.TextField(&r.networkSearch, m.NetworkSearch, m.NetworkSearchPlaceholder,
+				ui.WithID(hitDashboardNetworkSearch.At(int(h.ID)))).Height(28).FillWidth()
+		})
 	}
 }
 

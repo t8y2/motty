@@ -318,6 +318,13 @@ func (session *Session) recordOTPSent() {
 	session.otpSent[otpEndpoint{session.endpoint, session.role}] = true
 }
 
+// reusablePasswordAnswer reports whether a saved password answer is static and
+// safe to replay on auxiliary transports. A password with an appended or
+// combined one-time code is a one-time response and stays out of that cache.
+func reusablePasswordAnswer(questions []sshconn.Question, totpName string) bool {
+	return totpName == "" && !isCombinedOTPQuestion(questions)
+}
+
 // autofill answers a question from the vault when it has the answer. A
 // password a link carried answers the first password question of its own
 // connection and is dropped at once, so it is neither saved nor tried again
@@ -401,7 +408,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		if !ok {
 			return autofillNone
 		}
-		if totpName == "" && !isCombinedOTPQuestion(session.questions) {
+		if reusablePasswordAnswer(session.questions, totpName) {
 			submitReusablePassword(session.conn, password)
 		} else {
 			session.conn.SubmitPassword(password)

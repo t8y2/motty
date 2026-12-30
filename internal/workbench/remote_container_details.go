@@ -221,6 +221,8 @@ func remoteContainerActionIcon(id gfx.ID) (gfx.Icon, bool) {
 		return lucideIcons[iconTags], true
 	case hitRemoteExport:
 		return lucideIcons[iconFileDown], true
+	case hitRemoteImageTransfer:
+		return lucideIcons[iconSFTPTransfer], true
 	case hitRemotePruneDangling:
 		return lucideIcons[iconEraser], true
 	case hitRemoteCreate:
@@ -273,6 +275,11 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 			continue
 		}
 		item := menu.Item(action.Label).Disabled(action.Disabled)
+		if action.ID == hitRemoteImageTransfer && action.Disabled {
+			if hint := state.imageTransferRowActionHint(); hint != "" {
+				item = item.Description(hint)
+			}
+		}
 		if glyph, ok := remoteContainerActionIcon(action.ID); ok {
 			item = item.Icon(glyph)
 		}

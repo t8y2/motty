@@ -38,10 +38,18 @@ func (s *State) paintMonitorTrend(c *gfx.Canvas, p *monitorView, b gfx.Rect, met
 	if metric == monitorDownload {
 		count = 2
 	}
+	colors := s.monitorColors()
 	for i := 0; i < count; i++ {
 		tint, name := color, label
-		if i == 1 {
-			tint = s.monitorColors().cpu
+		if metric == monitorDownload {
+			// The network chart's two series share one pair of colors with its
+			// legend, its rate text and the interface lamps.
+			tint, name = colors.netRX, s.messages.Monitor.Receive
+			if i == 1 {
+				tint, name = colors.netTX, s.messages.Monitor.Send
+			}
+		} else if i == 1 {
+			tint = colors.cpu
 			name = s.messages.SFTPUpload
 		}
 		cache.series[i].color, cache.series[i].label = tint, name
@@ -50,7 +58,11 @@ func (s *State) paintMonitorTrend(c *gfx.Canvas, p *monitorView, b gfx.Rect, met
 	if count == 2 {
 		cache.series[1].values = p.up[start:p.count]
 	}
-	options := monitorChartOptions{hiddenAxes: true, label: label, focused: c.Focused() == monitorChartHits[metric]}
+	options := monitorChartOptions{
+		hiddenAxes: true,
+		label:      label,
+		focused:    c.Focused() == monitorChartHits[metric],
+	}
 	if metric <= monitorDisk {
 		options.fixedY, options.yMin, options.yMax = true, 0, 100
 	}

@@ -180,8 +180,19 @@ while ($true) {
         try {
             foreach ($a in (Query 'Win32_NetworkAdapterConfiguration' | Where-Object { $_.IPEnabled -eq $true } | Select-Object -First 16)) {
                 $desc=([string]$a.Description) -replace '\[R\]','(R)' -replace '\[TM\]','(TM)'
-                $addresses=@($a.IPAddress | Where-Object { $_ -and ([string]$_).Length -le 64 } | Select-Object -First 4)
-                if ($desc -and $addresses.Count -gt 0) { $adapters[$desc]=$addresses }
+                $ips=@($a.IPAddress | Where-Object { $_ -and ([string]$_).Length -le 64 })
+                $subnets=@($a.IPSubnet | Where-Object { $_ -and ([string]$_).Length -le 64 })
+                $addresses=@($ips | Select-Object -First 8)
+                if ($desc -and $addresses.Count -gt 0) {
+                    $masks=@()
+                    for ($i=0; $i -lt $addresses.Count; $i++) { if ($i -lt $subnets.Count) { $masks+=[string]$subnets[$i] } }
+                    $gateway=''
+                    $gateways=@($a.DefaultIPGateway | Where-Object { $_ -and ([string]$_).Length -le 64 })
+                    if ($gateways.Count -gt 0) { $gateway=[string]$gateways[0] }
+                    $mac=''
+                    if ($a.MACAddress) { $mac=[string]$a.MACAddress }
+                    $adapters[$desc]=@{addr=$addresses;mask=$masks;mac=$mac;gw=$gateway}
+                }
             }
         } catch { }
         foreach ($n in (Query 'Win32_PerfFormattedData_Tcpip_NetworkInterface' | Select-Object -First 16)) {
@@ -190,7 +201,13 @@ while ($true) {
             $name=[string]$n.Name; if ($name.Length -gt 64) { $name=$name.Substring(0,64) }
             $entry=@{name=$name;rx=[uint64]$n.BytesReceivedPersec;tx=[uint64]$n.BytesSentPersec}
             $key=([string]$n.Name) -replace '\[R\]','(R)' -replace '\[TM\]','(TM)'
-            if ($adapters.ContainsKey($key)) { $entry['addr']=$adapters[$key] }
+            if ($adapters.ContainsKey($key)) {
+                $adapter=$adapters[$key]
+                $entry['addr']=$adapter['addr']
+                $entry['mask']=$adapter['mask']
+                $entry['mac']=$adapter['mac']
+                $entry['gw']=$adapter['gw']
+            }
             $net+=$entry
         }
     } catch { $netOK=$false }
@@ -251,6 +268,9 @@ func parseWindows(line []byte) (Result, error) {
 			Name   string
 			RX, TX uint64
 			Addr   []string `json:"addr"`
+			Mask   []string `json:"mask"`
+			MAC    string   `json:"mac"`
+			GW     string   `json:"gw"`
 		}
 		NetworkAvailable bool
 		GPUs             []windowsGPUReading
@@ -293,7 +313,32 @@ func parseWindows(line []byte) (Result, error) {
 		}
 		s.ReceiveBytesPerSecond += n.RX
 		s.SendBytesPerSecond += n.TX
-		d.Networks = append(d.Networks, Network{Name: detailText(n.Name, 64), ReceivePerSecond: n.RX, SendPerSecond: n.TX, HasRate: true, TotalsUnavailable: true, Addresses: networkAddresses(n.Addr)})
+		netmask := ""
+		for i, address := range n.Addr {
+			if strings.Contains(address, ":") || i >= len(n.Mask) {
+				continue
+			}
+			if mask := normalizeNetworkMask(n.Mask[i], false); mask != "" {
+				netmask = mask
+				break
+			}
+		}
+		if netmask == "" {
+			for i, address := range n.Addr {
+				if !strings.Contains(address, ":") || i >= len(n.Mask) {
+					continue
+				}
+				if mask := normalizeNetworkMask(n.Mask[i], true); mask != "" {
+					netmask = mask
+					break
+				}
+			}
+		}
+		d.Networks = append(d.Networks, Network{
+			Name: detailText(n.Name, 64), ReceivePerSecond: n.RX, SendPerSecond: n.TX, HasRate: true, TotalsUnavailable: true,
+			Addresses: networkAddresses(n.Addr), MAC: normalizeNetworkMAC(n.MAC),
+			Gateway: normalizeNetworkGateway(n.GW), Netmask: netmask,
+		})
 	}
 	for _, disk := range r.Meta.Disks {
 		if disk.Total == 0 || disk.Free > disk.Total {
