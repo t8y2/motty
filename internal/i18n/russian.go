@@ -3988,6 +3988,8 @@ var russianMessages = Messages{
 		AcceptHintTurnOff:     "Отключить эту подсказку",
 		Group:                 "Запоминание и автодополнение команд",
 		PrefixRow:             "общий префикс",
+		RemoveHistoryHost:     "Удалить команду из истории этого хоста",
+		RemoveHistoryAll:      "Удалить команду из истории всех хостов",
 		Loading:               "Загрузка путей",
 		TimeJustNow:           "только что",
 		TimeMinutesFmt:        "%d мин назад",

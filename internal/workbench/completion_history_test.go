@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,8 +11,160 @@ import (
 	"motty/internal/completion"
 	"motty/internal/pathcomp"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 )
+
+func TestCompletionHistoryRemoveDeletesOnlyTheDisplayedHistoryEntry(t *testing.T) {
+	const (
+		prefix = "motty-history-3461"
+		local  = prefix + "-local"
+		merged = prefix + "-merged"
+		other  = "another command"
+		peer   = "another-host"
+	)
+	for _, tc := range []struct {
+		name, command      string
+		wantHost, wantPeer []string
+	}{
+		{"host", local, []string{other}, []string{local, merged, other}},
+		{"merged", merged, []string{local, other}, []string{local, other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, shell, advance := shellSuggestionSession(t)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			host := historyKey(session)
+			state.history.on = true
+			store := state.historyStore()
+			for key, commands := range map[string][]string{host: {local, other}, peer: {local, merged, other}} {
+				for index, command := range commands {
+					err := store.RecordExecution(cmdhistory.Execution{Host: key, Command: command, ID: key + strconv.Itoa(index), At: time.Now()})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			state.history.ghost = make(map[string][]cmdhistory.Entry)
+			for _, key := range []string{host, ""} {
+				entries, err := store.List(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.history.ghost[key] = entries
+			}
+			echoCompletionLine(shell)
+			advance(100 * time.Millisecond)
+			typeTerminalText(state, prefix)
+			state.Wake()
+			size := gfx.Size{Width: 900, Height: 700}
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			list := &state.completion.list
+			var remove gfx.ID
+			for _, row := range list.historyRemoves {
+				if row.command == tc.command {
+					remove = row.id
+				}
+			}
+			hit, ok := hitByID(&canvas, remove)
+			if remove.IsZero() || !ok || hit.Role != gfx.RoleButton || hit.Focusable {
+				t.Fatalf("want a non-focus-stealing delete button for %q, got %+v", tc.command, hit)
+			}
+			// Keyboard/terminal input remains untouched, even if the pointer
+			// action arrives after the list has been rebuilt.
+			before := shell.typed()
+			list.candidates = slices.Clone(list.candidates)
+			for index := range list.candidates {
+				if list.candidates[index].Text == tc.command {
+					list.candidates[index].Text = other
+				}
+			}
+			state.Click(remove)
+			if !list.active {
+				t.Fatal("a stale button removed a history entry")
+			}
+			state.completionRebuild(session)
+			config := state.WindowConfig(app.Config{
+				Title: "Completion history", Width: 900, Height: 700, Tree: Tree(),
+				Paint: state.Paint, OnPointer: state.Pointer, OnResize: state.Resize,
+			})
+			view, err := headless.Open(config, nil, headless.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			remove = gfx.ID{}
+			for _, row := range list.historyRemoves {
+				if row.command == tc.command {
+					remove = row.id
+				}
+			}
+			button, ok := hitByIDSnapshot(view.Snapshot().Hits, remove)
+			if remove.IsZero() || !ok {
+				t.Fatalf("delete button for %q is missing", tc.command)
+			}
+			bounds := button.Bounds
+			if err := view.Click(bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if got := shell.typed(); got != before {
+				t.Fatalf("delete sent %q to the shell", got[len(before):])
+			}
+			if list.active || state.history.ghost != nil {
+				t.Fatal("delete left stale history suggestions")
+			}
+			for key, want := range map[string][]string{host: tc.wantHost, peer: tc.wantPeer} {
+				entries, err := store.List(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, entry := range entries {
+					got = append(got, entry.Command)
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Errorf("history for %q: got %v, want %v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCompletionHistoryHighlightsTheVisiblePrefix(t *testing.T) {
+	const command = "搜索 very-long-history-command ending.txt"
+	const label = "搜索…ending.txt"
+	style := gfx.TextStyle{Size: 12, Color: gfx.RGB(20, 30, 40)}
+	bounds := gfx.Rect{X: 20, Y: 10, Width: 150, Height: 18}
+	for _, tc := range []struct {
+		name, display, match string
+		want                 []string
+	}{
+		{"full", command, "搜索", []string{"搜索"}},
+		{"cut inside match", label, "搜索 very-long", []string{"搜索"}},
+		{"match resumes after cut", label, "搜索 very-long-history-command ending", []string{"搜索", "ending"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var canvas gfx.Canvas
+			paintCompletionMatch(&canvas, command, tc.display, len(tc.match), bounds, style)
+			rects := canvas.Rectangles()
+			if len(rects) != len(tc.want) {
+				t.Fatalf("got %d highlight spans, want %d", len(rects), len(tc.want))
+			}
+			for index, part := range tc.want {
+				start := strings.Index(tc.display, part)
+				left := canvas.TextCaretStyle(tc.display, style, start)
+				right := canvas.TextCaretStyle(tc.display, style, start+len(part))
+				got := rects[index].Bounds
+				if got.X != bounds.X+left || got.Width < right-left-1 || got.Width > right-left+1 {
+					t.Errorf("highlight for %q = %+v, want x=%v width=%v", part, got, bounds.X+left, right-left)
+				}
+			}
+		})
+	}
+}
 
 func TestHistoryCompletionShowsCommandBeforeEnter(t *testing.T) {
 	state, shell, advance := shellSuggestionSession(t)

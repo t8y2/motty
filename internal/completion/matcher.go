@@ -43,6 +43,8 @@ type Candidate struct {
 	FromCatalog bool
 	// FromHistory marks a complete command recalled from history.
 	FromHistory bool
+	// HistoryHost is its host key, or empty for a merged cross-host history row.
+	HistoryHost string
 	// Dir marks a KindPath candidate that names a folder. It has no meaning for
 	// the other kinds and is used only to choose the row's glyph.
 	Dir bool

@@ -4776,15 +4776,17 @@ var traditionalToolbars = ToolbarMessages{
 }
 
 var traditionalCompletion = CompletionMessages{
-	Group:          "學習與自動完成",
-	PrefixRow:      "公共字首",
-	Loading:        "正在讀取路徑",
-	TimeJustNow:    "剛剛",
-	TimeMinutesFmt: "%d 分鐘前",
-	TimeHoursFmt:   "%d 小時前",
-	TimeDaysFmt:    "%d 天前",
-	TimeMonthsFmt:  "%d 個月前",
-	TimeYearsFmt:   "%d 年前",
+	Group:             "學習與自動完成",
+	PrefixRow:         "公共字首",
+	RemoveHistoryHost: "從此主機的歷史記錄中刪除這條指令",
+	RemoveHistoryAll:  "從所有主機的歷史記錄中刪除這條指令",
+	Loading:           "正在讀取路徑",
+	TimeJustNow:       "剛剛",
+	TimeMinutesFmt:    "%d 分鐘前",
+	TimeHoursFmt:      "%d 小時前",
+	TimeDaysFmt:       "%d 天前",
+	TimeMonthsFmt:     "%d 個月前",
+	TimeYearsFmt:      "%d 年前",
 
 	Title:                 "自動完成候選",
 	Open:                  "開啟指令自動完成",

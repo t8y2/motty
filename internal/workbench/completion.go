@@ -38,6 +38,7 @@ var (
 	hitCompletionOpen    = tree.ID(completionHits, "completion-open")
 	hitCompletionDismiss = tree.ID(completionHits, "completion-dismiss")
 	hitCompletionList    = tree.Sub(completionHits, tree.Name("completion-list"))
+	hitCompletionRemove  = tree.Sub(completionHits, tree.Name("completion-remove"))
 
 	hitSettingsCompletionOff  = tree.ID(settingsHits, "settings-completion-off")
 	hitSettingsCompletionList = tree.ID(settingsHits, "settings-completion-list")
@@ -138,6 +139,7 @@ const (
 	completionIconGap       = float32(7)
 	completionTextEnd       = float32(8)
 	completionTextInset     = float32(8)
+	completionRemoveSize    = float32(22)
 	// completionTextStart is where a row's text begins when the list has path
 	// rows and therefore a glyph column.
 	completionTextStart = completionIconInset + completionIconSize + completionIconGap
@@ -179,7 +181,8 @@ type completionUI struct {
 	// dismissed remembers the path context the user closed with Escape.
 	dismissed completionDismiss
 
-	list completionPopup
+	list                completionPopup
+	nextHistoryRemoveID int
 }
 
 // completionAutoHold is the session whose accepted path keeps the automatic
@@ -249,6 +252,8 @@ type completionPopup struct {
 	draw        func(*ui.DrawContext)
 	slotHeight  float32
 	visibleRows int
+
+	historyRemoves [completionRows]completionHistoryRemove
 }
 
 // completionCycle keeps the candidates matched against base while selection
@@ -993,6 +998,7 @@ func (state *State) completionHistoryCandidates(session *Session, line string) [
 		// the host already matched is skipped, leaving a full cap for the other
 		// hosts' commands.
 		fullEntries := cmdhistory.SuggestAllFull(state.completionHistory(session), line, completionHistoryRows)
+		hostMatches := len(fullEntries)
 		seenCommand := make(map[string]struct{}, len(fullEntries)+completionHistoryRows)
 		for _, entry := range fullEntries {
 			seenCommand[entry.Command] = struct{}{}
@@ -1028,9 +1034,13 @@ func (state *State) completionHistoryCandidates(session *Session, line string) [
 
 		// Add individual matches
 		now := time.Now()
-		for _, entry := range fullEntries {
+		for index, entry := range fullEntries {
 			insertText := entry.Command[len(line):]
-			rows = append(rows, completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand, FromHistory: true})
+			candidate := completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand, FromHistory: true}
+			if index < hostMatches {
+				candidate.HistoryHost = historyKey(session)
+			}
+			rows = append(rows, candidate)
 		}
 	}
 	return rows
@@ -1817,6 +1827,10 @@ func (state *State) clickCompletion(id gfx.ID) bool {
 		}
 		return true
 	}
+	if id.Scope() == hitCompletionRemove {
+		state.clickCompletionHistoryRemove(id)
+		return true
+	}
 	list := &state.completion.list
 	if !list.active {
 		return false
@@ -1932,6 +1946,7 @@ func (state *State) paintCompletionNote(canvas *gfx.Canvas, body gfx.Rect) {
 
 func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visible int) {
 	list := &state.completion.list
+	clear(list.historyRemoves[visible:])
 	mainStyle := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.text}
 	descStyle := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.faint}
 	selectedText := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.onAccent}
@@ -1944,13 +1959,15 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 	for row := 0; row < visible; row++ {
 		index := list.top + row
 		if index >= len(list.candidates) {
+			clear(list.historyRemoves[row:])
 			return
 		}
 		candidate := &list.candidates[index]
 		bounds := gfx.Rect{X: body.X, Y: body.Y + float32(row)*completionRowHeight, Width: body.Width, Height: completionRowHeight}
 		id := hitCompletionList.At(index)
+		remove := state.completionHistoryRemoveAt(row, index, candidate)
 		selected := index == list.selected
-		hovered := canvas.Hovered() == id
+		hovered := canvas.Hovered() == id || !remove.IsZero() && canvas.Hovered() == remove
 		switch {
 		case selected:
 			canvas.Rounded(bounds, radius.item, state.pal.accent)
@@ -1994,16 +2011,21 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 			}
 			canvas.DrawIcon(icon, iconRect, iconColor)
 		}
-		text := gfx.Rect{X: bounds.X + textStart, Y: bounds.Y + 3, Width: bounds.Width - textStart - completionTextEnd, Height: bounds.Height - 6}
+		textEnd := completionTextEnd
+		if !remove.IsZero() {
+			state.paintCompletionHistoryRemove(canvas, remove, bounds, candidate.HistoryHost, selected)
+			textEnd += completionRemoveSize
+		}
+		text := gfx.Rect{X: bounds.X + textStart, Y: bounds.Y + 3, Width: bounds.Width - textStart - textEnd, Height: bounds.Height - 6}
 		textStyle, detailStyle := mainStyle, descStyle
 		if selected {
 			textStyle, detailStyle = selectedText, selectedDesc
 		}
 		if candidate.Desc != "" {
 			detailWidth := canvas.TextWidth(candidate.Desc, metrics.FontSizeS)
-			if detailWidth < bounds.Width*0.55 {
-				text.Width = max(text.Width-detailWidth-10, 10)
-				detail := gfx.Rect{X: bounds.X + bounds.Width - detailWidth - completionTextEnd, Y: bounds.Y + 3, Width: detailWidth, Height: bounds.Height - 6}
+			if detailWidth < min(bounds.Width*0.55, text.Width-20) {
+				text.Width -= detailWidth + 10
+				detail := gfx.Rect{X: bounds.X + bounds.Width - detailWidth - textEnd, Y: bounds.Y + 3, Width: detailWidth, Height: bounds.Height - 6}
 				canvas.Label(candidate.Desc, detail, detailStyle)
 			}
 		}
@@ -2011,7 +2033,9 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		// wider than the list is allowed to be. Cut its middle rather than its
 		// end: what tells one candidate from its neighbours is the last name,
 		// not the parent they share.
-		canvas.Label(canvas.FitLineMiddle(candidate.Text, textStyle.Size, textStyle.Weight, text.Width), text, textStyle)
+		label := canvas.FitLineMiddle(candidate.Text, textStyle.Size, textStyle.Weight, text.Width)
+		paintCompletionMatch(canvas, candidate.Text, label, completionMatchLength(candidate, list.line), text, textStyle)
+		canvas.Label(label, text, textStyle)
 	}
 }
 
