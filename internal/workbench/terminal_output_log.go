@@ -16,14 +16,26 @@ import (
 
 // outputLogStripper turns a stream of terminal output into the text it leaves
 // on the screen: printable characters (the bytes arrive already decoded to
-// UTF-8) and tabs, newlines and carriage returns are kept; escape sequences
-// and the other C0 controls are dropped. It is a streaming state machine, so a
-// sequence that straddles a chunk boundary is still stripped. A final byte
-// that ends no sequence is dropped with it, the way the emulator would.
+// UTF-8), tabs and newlines are kept; escape sequences and the other C0
+// controls are dropped. Carriage returns are normalized as a single line
+// buffer: leading or redundant CRs are dropped, CR+LF collapses to a single
+// CRLF, and a CR followed by printable text replaces the buffered line so
+// prompt redraws and progress updates leave only the final line. It is a
+// streaming state machine, so sequences and line endings that straddle chunk
+// boundaries behave identically to a single write. A final byte that ends no
+// sequence is dropped with it, the way the emulator would.
+//
+// outputLogMaxLine caps the buffered line so an unbounded single-line stream
+// cannot grow memory without limit.
+const outputLogMaxLine = 64 << 10
+
 type outputLogStripper struct {
-	state   uint8
-	midLine bool
-	afterCR bool
+	state        uint8
+	afterCR      bool // resumeLine saw a trailing '\r' already written to disk
+	pendingCR    bool // saw '\r' on the current line; wait for '\n' or replacement text
+	lineOverflow bool // prefix of the current line was already written to dst
+	line         []byte
+	lineStamp    []byte
 }
 
 const (
@@ -34,6 +46,82 @@ const (
 	logStringESC
 )
 
+func (strip *outputLogStripper) clearLine() {
+	strip.line = strip.line[:0]
+	strip.lineStamp = strip.lineStamp[:0]
+	strip.pendingCR = false
+	strip.lineOverflow = false
+}
+
+func (strip *outputLogStripper) flushLine(dst []byte) []byte {
+	dst = append(dst, strip.lineStamp...)
+	dst = append(dst, strip.line...)
+	strip.line = strip.line[:0]
+	strip.lineStamp = strip.lineStamp[:0]
+	return dst
+}
+
+func (strip *outputLogStripper) ground(dst []byte, b byte, timestamp []byte) []byte {
+	switch b {
+	case '\r':
+		if !strip.afterCR {
+			strip.pendingCR = true
+		}
+	case '\n':
+		if strip.afterCR {
+			strip.afterCR = false
+			return append(dst, '\n')
+		}
+		if !strip.lineOverflow {
+			if len(strip.line) == 0 {
+				dst = append(dst, timestamp...)
+			} else {
+				dst = strip.flushLine(dst)
+			}
+		}
+		if strip.pendingCR {
+			dst = append(dst, "\r\n"...)
+		} else {
+			dst = append(dst, '\n')
+		}
+		strip.clearLine()
+	default:
+		strip.afterCR = false
+		if strip.pendingCR {
+			if strip.lineOverflow {
+				// Earlier bytes of this oversized or resumed line are already
+				// emitted; end that segment cleanly rather than writing a bare CR.
+				dst = append(dst, "\r\n"...)
+			}
+			strip.clearLine()
+		}
+		if strip.lineOverflow {
+			return append(dst, b)
+		}
+		if len(strip.line) >= outputLogMaxLine {
+			dst = strip.flushLine(dst)
+			strip.lineOverflow = true
+			return append(dst, b)
+		}
+		if len(strip.line) == 0 && len(timestamp) != 0 {
+			strip.lineStamp = append(strip.lineStamp[:0], timestamp...)
+		}
+		strip.line = append(strip.line, b)
+	}
+	return dst
+}
+
+// finish emits any incomplete line buffered when logging stops, dropping a
+// trailing bare carriage return.
+func (strip *outputLogStripper) finish(dst []byte) []byte {
+	if !strip.lineOverflow && len(strip.line) > 0 {
+		dst = strip.flushLine(dst)
+	}
+	strip.afterCR = false
+	strip.clearLine()
+	return dst
+}
+
 func (strip *outputLogStripper) append(dst, src, timestamp []byte) []byte {
 	for _, b := range src {
 		switch strip.state {
@@ -42,14 +130,7 @@ func (strip *outputLogStripper) append(dst, src, timestamp []byte) []byte {
 			case b == 0x1b:
 				strip.state = logEscape
 			case b == '\t', b == '\n', b == '\r', b >= 0x20 && b != 0x7f:
-				if len(timestamp) != 0 {
-					if !strip.midLine && !(strip.afterCR && b == '\n') {
-						dst = append(dst, timestamp...)
-					}
-					strip.midLine = b != '\n' && b != '\r'
-					strip.afterCR = b == '\r'
-				}
-				dst = append(dst, b)
+				dst = strip.ground(dst, b, timestamp)
 			}
 		case logEscape:
 			switch {
@@ -142,19 +223,20 @@ func (format outputLogTimeFormat) layout() string {
 // Continue the file's last line across logging sessions. If the file only
 // permits writing, wait for the next line before inserting a timestamp.
 func (strip *outputLogStripper) resumeLine(file *os.File) {
-	strip.midLine = true
+	strip.lineOverflow = true
+	strip.afterCR = false
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
 	if info.Size() == 0 {
-		strip.midLine = false
+		strip.lineOverflow = false
 		return
 	}
 	var last [1]byte
 	if _, err := file.ReadAt(last[:], info.Size()-1); err == nil {
 		strip.afterCR = last[0] == '\r'
-		strip.midLine = last[0] != '\n' && !strip.afterCR
+		strip.lineOverflow = last[0] != '\n' && !strip.afterCR
 	}
 }
 
@@ -260,8 +342,12 @@ func (state *State) flushTerminalOutputLog(t *terminal) {
 }
 
 func (state *State) stopTerminalOutputLog(t *terminal) {
-	state.flushTerminalOutputLog(t)
 	logger := &t.outputLog
+	if !logger.active {
+		return
+	}
+	logger.pending = logger.strip.finish(logger.pending)
+	state.flushTerminalOutputLog(t)
 	if !logger.active {
 		return
 	}

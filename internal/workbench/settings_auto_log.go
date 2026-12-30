@@ -105,10 +105,14 @@ func (state *State) applyAutoLog(cfg autoLogSettings) {
 		case cfg.Directory != previous.Directory:
 			// Redirect only running logs. Do not resume a tab stopped by the user
 			// or start logging an older connection without its consent.
-			strip := t.outputLog.strip
+			// Preserve only the escape-sequence parser state; the old file has
+			// already received its flushed line buffer.
+			stripState := t.outputLog.strip.state
 			state.stopTerminalOutputLog(t)
 			state.startAutoOutputLog(session)
-			t.outputLog.strip = strip
+			if t.outputLog.active {
+				t.outputLog.strip.state = stripState
+			}
 		default:
 			t.outputLog.auto.days.Store(int32(cfg.retention()))
 			t.outputLog.auto.segmentMB.Store(int32(cfg.fileSizeMB()))
