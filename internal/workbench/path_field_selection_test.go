@@ -71,7 +71,7 @@ func TestTheFormPathFieldKeepsItsValue(t *testing.T) {
 func TestClickingAPathFieldSelectsTheWholePath(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.sync.url, state.sync.user, state.sync.path = "https://dav.example.com/dav", "alice", "/motty-backup"
-	state.openSyncConfigure()
+	state.openSyncConfigure(state.sync)
 	if state.form.count != 5 {
 		t.Fatalf("sync form has %d fields, want 5", state.form.count)
 	}
@@ -123,7 +123,7 @@ func TestClickingAFocusedPathFieldKeepsTheCaret(t *testing.T) {
 func TestTabbingIntoAPathFieldSelectsThePath(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.sync.url, state.sync.user, state.sync.path = "https://dav.example.com/dav", "alice", "/motty-backup"
-	state.openSyncConfigure()
+	state.openSyncConfigure(state.sync)
 	editor := &state.form.fields[3].editor
 	whole := wholeOf(editor)
 
@@ -158,7 +158,7 @@ func tabTo(t *testing.T, view *headless.Session, id gfx.ID) {
 func TestAPathFieldTabbedIntoUnderThePointerKeepsTheNextPressCaret(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.sync.url, state.sync.user, state.sync.path = "https://dav.example.com/dav", "alice", "/motty-backup"
-	state.openSyncConfigure()
+	state.openSyncConfigure(state.sync)
 	editor := &state.form.fields[3].editor
 	whole := wholeOf(editor)
 
@@ -183,7 +183,7 @@ func TestAPathFieldTabbedIntoUnderThePointerKeepsTheNextPressCaret(t *testing.T)
 func TestDraggingInsideAPathFieldKeepsTheUsersRange(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.sync.url, state.sync.user, state.sync.path = "https://dav.example.com/dav", "alice", "/motty-backup"
-	state.openSyncConfigure()
+	state.openSyncConfigure(state.sync)
 	editor := &state.form.fields[3].editor
 	whole := wholeOf(editor)
 
@@ -212,7 +212,7 @@ func TestDraggingInsideAPathFieldKeepsTheUsersRange(t *testing.T) {
 func TestDoubleClickingAPathFieldTakesItsWord(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.sync.url, state.sync.user, state.sync.path = "https://dav.example.com/dav", "alice", "/motty-backup"
-	state.openSyncConfigure()
+	state.openSyncConfigure(state.sync)
 	editor := &state.form.fields[3].editor
 	whole := wholeOf(editor)
 

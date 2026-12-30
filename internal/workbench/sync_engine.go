@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -109,7 +110,11 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		state.syncFailed(err)
 		return
 	}
+	epoch := state.syncEpoch
 	upload, err := state.mergeRemote(remote, missing)
+	if state.syncEpoch != epoch {
+		return
+	}
 	if err != nil {
 		state.syncFailed(err)
 		return
@@ -454,6 +459,11 @@ func (state *State) refreshShared() error {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
 	state.restoreShared(saved)
+	// The installation record may have changed since this window read it.
+	// Move the live target and the persistence baseline forward together.
+	if !bytes.Equal(state.base().payloads[syncConfigKey], base.payloads[syncConfigKey]) {
+		state.restoreSync(saved.Sync)
+	}
 	state.setBase(base)
 	state.hostDataChanged()
 	state.rebuildTabOptions()
