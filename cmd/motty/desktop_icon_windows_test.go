@@ -894,6 +894,9 @@ func TestDesktopShortcutNotifyUsesFlushAndSkipsFailedSave(t *testing.T) {
 	if err := updateDesktopShortcuts(executable, firstResource, "dev.motty.test", []shortcutRoot{{dir, false}}); err != nil {
 		t.Fatal(err)
 	}
+	if !desktopShortcutNotify.waitIdle(time.Second) {
+		t.Fatal("desktopShortcutNotify did not become idle")
+	}
 	mu.Lock()
 	if len(calls) != 1 || calls[0].event != 0x2000 || calls[0].flags != 0x1005 || calls[0].path != owned {
 		mu.Unlock()
@@ -913,10 +916,106 @@ func TestDesktopShortcutNotifyUsesFlushAndSkipsFailedSave(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error while shortcut was mapped")
 	}
+	if !desktopShortcutNotify.waitIdle(time.Second) {
+		t.Fatal("desktopShortcutNotify did not become idle")
+	}
 	mu.Lock()
 	if len(calls) != 0 {
 		mu.Unlock()
 		t.Fatalf("failed save emitted notify calls: %+v", calls)
 	}
 	mu.Unlock()
+}
+
+func TestDesktopShortcutDelayedNotifyDoesNotBlockWriterOrExit(t *testing.T) {
+	savedNotify := notifyDesktopShortcut
+	t.Cleanup(func() {
+		desktopShortcutNotify.waitIdle(2 * time.Second)
+		notifyDesktopShortcut = savedNotify
+	})
+
+	notifyStarted := make(chan struct{}, 4)
+	releaseNotify := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseNotify) }) }
+	t.Cleanup(release)
+	var mu sync.Mutex
+	var notifyCount int
+	notifyDesktopShortcut = func(event, flags uintptr, path string) {
+		mu.Lock()
+		notifyCount++
+		first := notifyCount == 1
+		mu.Unlock()
+		notifyStarted <- struct{}{}
+		if first {
+			<-releaseNotify
+		}
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	status, _, _ := iconCoInit.Call(0, 2)
+	if int32(status) < 0 {
+		t.Fatalf("COM %#x", status)
+	}
+	defer iconCoUninit.Call()
+
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "motty.exe")
+	if err := os.WriteFile(executable, []byte("not executed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owned := filepath.Join(dir, "Motty.lnk")
+	createTestIconShortcut(t, owned, executable, "", dir)
+
+	resA, err := writeDesktopIcon(dir, testUniqueColoredIcon(t, 0x10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resB, err := writeDesktopIcon(dir, testUniqueColoredIcon(t, 0x20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resC, err := writeDesktopIcon(dir, testUniqueColoredIcon(t, 0x30))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u := &desktopShortcutUpdater{run: applyDesktopShortcuts}
+	roots := []shortcutRoot{{dir, false}}
+
+	// First color triggers a slow shell notification that stays blocked.
+	u.submit(desktopShortcutJob{executable: executable, resource: resA, id: "dev.motty.test", roots: roots})
+	select {
+	case <-notifyStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first notification did not start")
+	}
+	if !u.wait(time.Second) {
+		t.Fatal("writer waited for blocked shell notification after first save")
+	}
+
+	// Subsequent color changes must still persist immediately and let shutdown
+	// flush finish while the first shell notification is still blocked.
+	u.submit(desktopShortcutJob{executable: executable, resource: resB, id: "dev.motty.test", roots: roots})
+	if !u.wait(time.Second) {
+		t.Fatal("writer blocked on delayed shell notification for second color")
+	}
+	u.submit(desktopShortcutJob{executable: executable, resource: resC, id: "dev.motty.test", roots: roots})
+	if !u.wait(time.Second) {
+		t.Fatal("writer blocked on delayed shell notification for third color (immediate exit)")
+	}
+	assertShortcutIcon(t, owned, resC, "dev.motty.test")
+
+	// Unblocking the first notification delivers exactly one coalesced follow-up.
+	release()
+	if !desktopShortcutNotify.waitIdle(2 * time.Second) {
+		t.Fatal("desktopShortcutNotify did not drain after unblocking")
+	}
+	mu.Lock()
+	got := notifyCount
+	mu.Unlock()
+	if got != 2 {
+		t.Fatalf("notifyCount = %d, want 2 (initial blocked + 1 coalesced follow-up)", got)
+	}
 }

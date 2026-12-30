@@ -45,7 +45,80 @@ var (
 	shortcutFlushTimeout  = 5 * time.Second
 	desktopShortcutSync   = desktopShortcutUpdater{run: applyDesktopShortcuts}
 	notifyDesktopShortcut = sendDesktopShortcutNotify
+	desktopShortcutNotify = desktopShortcutNotifier{
+		send: func(event, flags uintptr, path string) {
+			notifyDesktopShortcut(event, flags, path)
+		},
+	}
 )
+
+// desktopShortcutNotifier delivers SHChangeNotify(SHCNF_FLUSH) off the
+// shortcut writer goroutine so a slow shell component cannot block newer
+// shortcut writes or exhaust the shutdown flush timeout. Pending notifications
+// are coalesced by path so only one goroutine runs at a time.
+type desktopShortcutNotifier struct {
+	mu      sync.Mutex
+	running bool
+	pending map[string]struct{}
+	order   []string
+	send    func(event, flags uintptr, path string)
+}
+
+func (n *desktopShortcutNotifier) enqueue(path string) {
+	n.mu.Lock()
+	if n.pending == nil {
+		n.pending = make(map[string]struct{})
+	}
+	if _, exists := n.pending[path]; !exists {
+		n.pending[path] = struct{}{}
+		n.order = append(n.order, path)
+	}
+	start := !n.running
+	if start {
+		n.running = true
+	}
+	n.mu.Unlock()
+	if start {
+		go n.loop()
+	}
+}
+
+func (n *desktopShortcutNotifier) loop() {
+	for {
+		n.mu.Lock()
+		if len(n.order) == 0 {
+			n.order = nil
+			n.running = false
+			n.mu.Unlock()
+			return
+		}
+		path := n.order[0]
+		n.order = n.order[1:]
+		delete(n.pending, path)
+		sendFn := n.send
+		n.mu.Unlock()
+
+		if sendFn != nil {
+			sendFn(shcneUpdateItem, shcnfPathW|shcnfFlush, path)
+		}
+	}
+}
+
+func (n *desktopShortcutNotifier) waitIdle(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		n.mu.Lock()
+		idle := !n.running && len(n.order) == 0
+		n.mu.Unlock()
+		if idle {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
 
 const (
 	maxDesktopIconPad = 64
@@ -647,10 +720,10 @@ func updateDesktopShortcutAttempt(path, executable, resource, id string) error {
 	if err != nil || !updated {
 		return err
 	}
-	// Release all COM objects before notifying the shell and flush synchronously
-	// on the background worker so Explorer reads the saved .lnk before another
-	// switch attempts to write it.
-	notifyDesktopShortcut(shcneUpdateItem, shcnfPathW|shcnfFlush, path)
+	// Release all COM objects before notifying the shell, and deliver the
+	// flushed notification on a separate coalesced goroutine so a slow shell
+	// component cannot block newer shortcut writes or shutdown flushing.
+	desktopShortcutNotify.enqueue(path)
 	return nil
 }
 
