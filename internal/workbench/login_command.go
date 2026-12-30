@@ -706,12 +706,11 @@ func parseSudoShellSwitch(args []string) (interactiveShellSwitch, bool) {
 	return sw, true
 }
 
+func (login *loginCommand) finish() {
+	*login = loginCommand{results: login.results, remoteShell: login.remoteShell}
+}
+
 func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
-	if !login.running {
-		return
-	}
-	login.exitCode = code
-	login.hasExitCode = true
 	if login.remoteShell {
 		// Parent shell integration is never injected into remote ssh hosts, so a
 		// token-bound OSC 133;D proves the parent shell has regained control.
@@ -721,6 +720,11 @@ func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
 		login.subshellQuiet = false
 		t.submittedLines = 0
 	}
+	if !login.running {
+		return
+	}
+	login.exitCode = code
+	login.hasExitCode = true
 	if !login.outputCaptured {
 		login.capturedOutput = login.extractOutput(t, false)
 		login.outputCaptured = true
@@ -819,6 +823,9 @@ var (
 	// posixPathShellPrompt matches minimal POSIX prompts such as Alpine/BusyBox
 	// "/ # " or "~ $ " that familiarShellPrompt leaves out.
 	posixPathShellPrompt = regexp.MustCompile(`^(?:~(?:/[^\s:#$]*)?|/[^\s:#$]*)[ \t]*[$#%][ \t]*$`)
+	// posixRootShellPrompt keeps unmistakable root shell prompts that
+	// cmdhistory.ProgramPrompt also matches (such as "bash-5.1#" or "root#").
+	posixRootShellPrompt = regexp.MustCompile(`^(?:(?:ba|z|da|k|a)?sh(?:-[0-9.]+)?|root)#$`)
 )
 
 func awaitsConfirmationPrompt(row string) bool {
@@ -842,8 +849,9 @@ func (t *terminal) atInteractiveShellPrompt() bool {
 	}
 	if t.atFamiliarShellPrompt(prompt) {
 		// isTwoLineBareGTPrompt already validated the header and rejected REPLs;
-		// still reject ProgramPrompt matches such as "postgres=#".
-		if !isBareGTExitCodePrompt(prompt) && cmdhistory.ProgramPrompt(full) {
+		// still reject ProgramPrompt matches such as "postgres=#", while keeping
+		// unmistakable POSIX root prompts like "bash-5.1#" and "root#".
+		if !isBareGTExitCodePrompt(prompt) && !posixRootShellPrompt.MatchString(prompt) && cmdhistory.ProgramPrompt(full) {
 			return false
 		}
 		// Require trailing space on bare single-character prompts so progress
@@ -1013,7 +1021,7 @@ func (state *State) completeLoginStep(session *Session) bool {
 		t.sayAbovePrompt(sgrFail, msg)
 		state.status = msg
 		state.showActionWarning(m.LoginCommandField, msg)
-		t.login = loginCommand{results: t.login.results}
+		t.login.finish()
 		return false
 	}
 
@@ -1092,7 +1100,7 @@ func (state *State) abortLoginCommands(session *Session, reason loginAbortReason
 	t.sayAbovePrompt(sgrFail, msg)
 	state.status = msg
 	state.showActionWarning(m.LoginCommandField, msg)
-	t.login = loginCommand{results: t.login.results}
+	t.login.finish()
 }
 
 func (state *State) abortLoginOnDisconnect(session *Session) {
@@ -1170,7 +1178,7 @@ func (state *State) runLoginCommand(session *Session) {
 	}
 	if t.screen.Modes().AltScreen {
 		if t.login.local || !t.login.hasRemainingSteps() {
-			t.login = loginCommand{results: t.login.results} // startup handed control to a full-screen program
+			t.login.finish() // startup handed control to a full-screen program
 		} else if !t.login.isWorkspaceStep {
 			state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 		}
@@ -1195,7 +1203,7 @@ func (state *State) runLoginCommand(session *Session) {
 					if t.login.hasRemainingSteps() {
 						state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 					} else {
-						t.login = loginCommand{results: t.login.results}
+						t.login.finish()
 					}
 					return
 				}
@@ -1209,7 +1217,7 @@ func (state *State) runLoginCommand(session *Session) {
 					if t.login.hasRemainingSteps() {
 						state.abortLoginCommands(session, loginAbortTimeout)
 					} else {
-						t.login = loginCommand{results: t.login.results}
+						t.login.finish()
 					}
 					return
 				}
@@ -1240,7 +1248,7 @@ func (state *State) runLoginCommand(session *Session) {
 					if t.login.hasRemainingSteps() {
 						state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 					} else {
-						t.login = loginCommand{results: t.login.results}
+						t.login.finish()
 					}
 				}
 				return
@@ -1251,7 +1259,7 @@ func (state *State) runLoginCommand(session *Session) {
 					if t.login.hasRemainingSteps() {
 						state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 					} else {
-						t.login = loginCommand{results: t.login.results}
+						t.login.finish()
 					}
 				}
 				return
@@ -1454,7 +1462,7 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 // intact. Once a sequence has started, its own prompt handling takes over.
 func (t *terminal) takeOverInitialization() {
 	if t.login.next == 0 && !t.login.running && t.login.line != "" && !t.login.isWorkspaceStep {
-		t.login = loginCommand{results: t.login.results}
+		t.login.finish()
 		return
 	}
 	t.pauseInitialization()
@@ -1463,7 +1471,7 @@ func (t *terminal) takeOverInitialization() {
 func (t *terminal) pauseInitialization() {
 	// Once a person takes over, a deferred send must not land on their line.
 	if t.login.needsShellPrompt() && !t.login.running {
-		t.login = loginCommand{results: t.login.results}
+		t.login.finish()
 		return
 	}
 	t.login.bound = nil
@@ -1519,7 +1527,7 @@ func (state *State) sendInitializationCommand(session *Session) {
 		t.loginPassword.arm(state.now())
 	}
 	if login.local || login.isWorkspaceStep || singleLine {
-		t.login = loginCommand{results: t.login.results}
+		t.login.finish()
 		return
 	}
 	t.login.running = true

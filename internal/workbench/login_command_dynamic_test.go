@@ -305,6 +305,8 @@ func TestMultilineLoginCommandDynamicTakeoverPromptFormats(t *testing.T) {
 		{name: "alpine user tilde prompt", command: "kubectl exec -it busybox -- sh\npwd", output: "kubectl exec -it busybox -- sh\r\n~ $ "},
 		{name: "bare hash with trailing space", command: "s alpine\npwd", output: "s alpine\r\n# "},
 		{name: "bare dollar with trailing space", command: "s alpine\npwd", output: "s alpine\r\n$ "},
+		{name: "bash versioned root prompt", command: "s rootbox\npwd", output: "s rootbox\r\nbash-5.1# "},
+		{name: "bare root hash prompt", command: "s rootbox\npwd", output: "s rootbox\r\nroot# "},
 		{name: "windows powershell prompt", command: "s win\npwd", output: "s win\r\nPS C:\\Users\\ops> "},
 		{name: "windows cmd prompt", command: "s win\npwd", output: "s win\r\nC:\\Users\\ops> "},
 		{name: "two-line p10k prompt", command: "s dev\npwd", output: "s dev\r\n~/dev --- with ops@dev at 10:00:00\r\n> "},
@@ -394,6 +396,7 @@ func TestMultilineLoginCommandDynamicTakeoverIgnoresNonShellStates(t *testing.T)
 		{name: "sftp prompt", output: "s 10.8.1.2\r\nsftp> "},
 		{name: "pager prompt", output: "s 10.8.1.2\r\n--More--"},
 		{name: "bastion menu prompt", output: "s 10.8.1.2\r\nOpt> "},
+		{name: "ambiguous device hash prompt", output: "s 10.8.1.2\r\nrouter# "},
 		{name: "trailing text after cursor", output: "s 10.8.1.2\r\n[root@target ~]# foo\x1b[3D"},
 		{name: "alt screen aborts safely", output: "\x1b[?1049h[root@target ~]# ", expectAbort: true},
 		{name: "kitty keyboard mode active", kbFlags: true, output: "s 10.8.1.2\r\n\x1b[>1u[root@target ~]# "},
@@ -507,4 +510,130 @@ func TestMultilineLoginCommandPrefersParentOSC133BeforeGrace(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMultilineLoginCommandRemoteShellClearsSubmittedLinesAfterBatchEnds(t *testing.T) {
+	t.Run("multiline batch ends on remote shell", func(t *testing.T) {
+		state, shell, now := loginCommandTestSession(t, "s 10.8.1.2\ncd /opt/app\npwd")
+		session := &state.sessions[0]
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		*now += loginCommandGrace
+		state.Wake()
+
+		shell.say("cd /opt/app\r\n[root@target app]# ")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+
+		shell.say("pwd\r\n/opt/app\r\n[root@target app]# ")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+
+		if session.term.login.running || session.term.login.hasNext() {
+			t.Fatalf("expected login batch to be finished, got running=%v next=%v",
+				session.term.login.running, session.term.login.hasNext())
+		}
+		if !session.term.login.remoteShell {
+			t.Fatal("expected remoteShell to stay set after batch ended on remote host")
+		}
+
+		// User later exits the remote shell manually and parent OSC 133 returns.
+		shell.say("exit\r\nlogout\r\n")
+		promptMark(shell, token, "D;0")
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		if session.term.login.remoteShell || session.term.login.subshellQuiet {
+			t.Fatalf("OSC 133 return must clear remoteShell and subshellQuiet, got remote=%v quiet=%v",
+				session.term.login.remoteShell, session.term.login.subshellQuiet)
+		}
+		if session.term.submittedLines != 0 || !session.term.promptReady {
+			t.Fatalf("parent prompt must be ready after leaving remote shell: submittedLines=%d promptReady=%v",
+				session.term.submittedLines, session.term.promptReady)
+		}
+	})
+
+	t.Run("wrapper followed by workspace command", func(t *testing.T) {
+		state, _, _, shell := liveSession(t)
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		session.host.LoginCommand = "s 10.8.1.2"
+		session.workspaceCommand = WorkspaceCommand{Command: "cd /opt/app"}
+		session.term.integrated = true
+		session.term.commandReporting = true
+		session.term.armInitialization(state, session)
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		now += loginCommandGrace
+		state.Wake()
+		if got := shell.typed(); got != "s 10.8.1.2\rcd /opt/app\r" {
+			t.Fatalf("typed %q, want workspace command after wrapper", got)
+		}
+		if !session.term.login.remoteShell {
+			t.Fatal("expected remoteShell to be preserved after workspace step cleared login queue")
+		}
+
+		shell.say("cd /opt/app\r\n[root@target app]# exit\r\n")
+		promptMark(shell, token, "D;0")
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		if session.term.login.remoteShell || session.term.submittedLines != 0 || !session.term.promptReady {
+			t.Fatalf("parent prompt not restored after workspace remote shell exit: remote=%v submittedLines=%d promptReady=%v",
+				session.term.login.remoteShell, session.term.submittedLines, session.term.promptReady)
+		}
+	})
+
+	t.Run("single-line static ssh", func(t *testing.T) {
+		state, shell, _ := loginCommandTestSession(t, "ssh root@10.0.0.1")
+		session := &state.sessions[0]
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+		if !session.term.login.remoteShell {
+			t.Fatal("expected remoteShell to be preserved after single-line ssh")
+		}
+
+		promptMark(shell, token, "C")
+		shell.say("ssh root@10.0.0.1\r\ntarget:~# ")
+		state.Wake()
+		// Simulate manual commands typed in the remote session without parent OSC 133;C.
+		session.term.submittedLines += 2
+		promptMark(shell, token, "D;0")
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		if session.term.login.remoteShell || session.term.submittedLines != 0 || !session.term.promptReady {
+			t.Fatalf("parent prompt not restored after single-line ssh exit: remote=%v submittedLines=%d promptReady=%v",
+				session.term.login.remoteShell, session.term.submittedLines, session.term.promptReady)
+		}
+	})
 }
