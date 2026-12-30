@@ -1885,12 +1885,7 @@ func (state *State) paintAIAssistant(canvas *gfx.Canvas, bounds, list gfx.Rect, 
 	// band the selected text barely stands out from. Use the terminal's
 	// selection recipe instead, so both places look the same.
 	look.Selection = withAlpha(pal.text, 0.25)
-	ansi := func(index int) gfx.Color { return gfx.RGB(pal.ansi[index][0], pal.ansi[index][1], pal.ansi[index][2]) }
-	look.Code = [components.MarkdownCodeClasses]gfx.Color{
-		components.CodeComment: pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3),
-		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
-		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
-	}
+	look.Code = state.panelCodeColors
 	if view.md.LinkCount() > 0 && panel.linkRows < len(panel.linkTable) {
 		panel.linkTable[panel.linkRows] = aiLinkRow{base: panel.linkBase, row: index}
 		panel.linkRows++

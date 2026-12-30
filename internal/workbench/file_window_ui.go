@@ -691,7 +691,7 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 	uiState := &d.comparison.ui
 	uiState.size = size
 	if uiState.highlighter == nil {
-		uiState.highlighter = d.highlight
+		uiState.highlighter = d.highlightComparison
 	}
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, theme.Background)
@@ -1437,16 +1437,6 @@ func (d *fileDocument) comparisonPointer(event gfx.PointerEvent) gfx.EventResult
 		return gfx.EventResult{}
 	}
 	return d.comparison.ui.diff.Pointer(event)
-}
-
-func (d *fileDocument) codeColors() [components.MarkdownCodeClasses]gfx.Color {
-	return d.owner.codeColors()
-}
-
-func (s *State) codeColors() [components.MarkdownCodeClasses]gfx.Color {
-	pal := s.pal
-	ansi := func(index int) gfx.Color { return gfx.RGB(pal.ansi[index][0], pal.ansi[index][1], pal.ansi[index][2]) }
-	return [components.MarkdownCodeClasses]gfx.Color{components.CodeComment: pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3), components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6), components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1)}
 }
 
 func documentLanguage(name string) string {
