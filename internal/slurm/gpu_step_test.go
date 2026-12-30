@@ -6,12 +6,44 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
 const gpuJob = `{"jobs":[{"job_id":83,"user_name":"alice","job_state":["RUNNING"],"nodes":"gpu1","gres_detail":["gpu:a100:2(IDX:4-5)"],"job_resources":{"nodes":{"allocation":[{"name":"gpu1"}]}}}]}`
+
+func TestStepTargetsSlurm2311(t *testing.T) {
+	const raw = `{"jobs":[{
+		"job_id":83,"user_name":"alice","job_state":["RUNNING"],"nodes":"gpu[1-2]",
+		"gres_detail":["gpu:1(IDX:4)","gpu:1(IDX:0)"],
+		"job_resources":{"nodes":"gpu[1-2]","allocated_hosts":2,
+			"allocated_nodes":[{"nodename":"gpu1","sockets":{}},{"nodename":"gpu2","sockets":{}}]}
+	}]}`
+	jobs, _ := parseJobs(queue, true)
+	j := jobs[1]
+	j.Nodes = "gpu[1-2]"
+	want := []nodeTarget{{"gpu1", []int{4}}, {"gpu2", []int{0}}}
+	if got, err := nodeTargets(raw, j, true); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("23.11 GPU targets: %v, %v", got, err)
+	}
+	cpu := strings.Replace(raw, `["gpu:1(IDX:4)","gpu:1(IDX:0)"]`, "[]", 1)
+	if got, err := nodeTargets(cpu, j, false); err != nil || !reflect.DeepEqual(got, []nodeTarget{{host: "gpu1"}, {host: "gpu2"}}) {
+		t.Fatalf("23.11 CPU targets: %v, %v", got, err)
+	}
+	for _, bad := range []string{
+		strings.Replace(raw, "allocated_nodes", "missing", 1),
+		strings.Replace(raw, "gpu2", "gpu1", 1),
+		strings.Replace(raw, "gpu2", "gpu2;exit", 1),
+		strings.Replace(raw, `"nodes":"gpu[1-2]","allocated_hosts"`, `"nodes":"gpu3","allocated_hosts"`, 1),
+		strings.Replace(raw, `,"gpu:1(IDX:0)"`, "", 1),
+	} {
+		if _, err := nodeTargets(bad, j, true); err != ErrFormat {
+			t.Fatalf("bad 23.11 allocation: %v, %s", err, bad)
+		}
+	}
+}
 
 func probeFrame(fields ...string) string {
 	return base64.StdEncoding.EncodeToString([]byte(strings.Join(append(fields, "end", "", ""), "\x00")))

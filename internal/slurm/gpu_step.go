@@ -62,7 +62,8 @@ func nodeTargets(raw string, j Job, gpu bool) ([]nodeTarget, error) {
 			Nodes     string
 			GRES      []string `json:"gres_detail"`
 			Resources struct {
-				Nodes struct{ Allocation []struct{ Name string } }
+				Nodes          json.RawMessage
+				AllocatedNodes []struct{ NodeName string } `json:"allocated_nodes"`
 			} `json:"job_resources"`
 		}
 	}
@@ -70,9 +71,30 @@ func nodeTargets(raw string, j Job, gpu bool) ([]nodeTarget, error) {
 		return nil, ErrFormat
 	}
 	record := response.Jobs[0]
-	hosts := record.Resources.Nodes.Allocation
 	if strconv.FormatInt(record.ID, 10) != j.NumericID || record.User != j.User || !slices.Contains(record.State, "RUNNING") || record.Nodes != j.Nodes {
 		return nil, ErrChanged
+	}
+	// Slurm 23.11 (v0.0.40) puts the hostlist string in nodes and the
+	// ordered per-node records in allocated_nodes. Newer parsers nest the
+	// allocation under nodes. Preserve its order to pair it with gres_detail.
+	var hosts []string
+	nodes := record.Resources.Nodes
+	if len(nodes) > 0 && nodes[0] == '"' {
+		var list string
+		if json.Unmarshal(nodes, &list) != nil || list != record.Nodes {
+			return nil, ErrFormat
+		}
+		for _, node := range record.Resources.AllocatedNodes {
+			hosts = append(hosts, node.NodeName)
+		}
+	} else {
+		var current struct{ Allocation []struct{ Name string } }
+		if json.Unmarshal(nodes, &current) != nil {
+			return nil, ErrFormat
+		}
+		for _, node := range current.Allocation {
+			hosts = append(hosts, node.Name)
+		}
 	}
 	if len(hosts) == 0 || gpu && len(hosts) != len(record.GRES) {
 		return nil, ErrFormat
@@ -80,12 +102,12 @@ func nodeTargets(raw string, j Job, gpu bool) ([]nodeTarget, error) {
 	var targets []nodeTarget
 	seen := map[string]bool{}
 	count := 0
-	for i, node := range hosts {
-		if !slurmHost.MatchString(node.Name) || seen[node.Name] {
+	for i, host := range hosts {
+		if !slurmHost.MatchString(host) || seen[host] {
 			return nil, ErrFormat
 		}
-		seen[node.Name] = true
-		target := nodeTarget{host: node.Name}
+		seen[host] = true
+		target := nodeTarget{host: host}
 		if !gpu {
 			targets = append(targets, target)
 			continue
