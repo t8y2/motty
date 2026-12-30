@@ -15,7 +15,10 @@ func TestSyntaxContrast(t *testing.T) {
 		bg := components.TextEntryRecipe(state.theme, gfx.State{}).Fill
 		preview := components.MarkdownLookFor(state.theme).CodeFill
 		for class := components.CodeComment; class < components.MarkdownCodeClasses; class++ {
-			if ratio := inkContrast(state.syntaxColors[class], bg); ratio < 4.5 {
+			if ratio := inkContrast(state.panelCodeColors[class], pal.terminal); ratio < 4.5 {
+				t.Errorf("dark=%v class %d panel contrast %.2f", pal.dark, class, ratio)
+			}
+			if ratio := inkContrast(state.codeColors()[class], bg); ratio < 4.5 {
 				t.Errorf("dark=%v class %d editor contrast %.2f", pal.dark, class, ratio)
 			}
 			if ratio := inkContrast(state.previewColors[class], preview); ratio < 4.5 {

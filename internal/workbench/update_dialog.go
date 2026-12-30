@@ -314,14 +314,7 @@ func (state *State) drawUpdateNotes(d *ui.DrawContext) {
 	blue := state.pal.ansi[4] // the accent is nearly white; a link has to stand out from the text
 	look.Link = gfx.RGB(blue[0], blue[1], blue[2])
 	look.Selection = withAlpha(state.pal.text, 0.25)
-	ansi := func(index int) gfx.Color {
-		return gfx.RGB(state.pal.ansi[index][0], state.pal.ansi[index][1], state.pal.ansi[index][2])
-	}
-	look.Code = [components.MarkdownCodeClasses]gfx.Color{
-		components.CodeComment: state.pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3),
-		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
-		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
-	}
+	look.Code = state.panelCodeColors
 	notes.view.Paint(canvas, components.MarkdownPaint{
 		Look: look, X: geometry.Content.X, Y: geometry.Content.Y, Clip: view, Links: hitUpdateNotesLinks,
 	})

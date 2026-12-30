@@ -12,7 +12,7 @@ func (d *fileDocument) highlight(language, line string, dst []components.CodeEdi
 		return d.owner.highlightNoteMarkdown(language, line, dst)
 	}
 	d.ui.marks = highlightCode(language, line, d.ui.marks[:0])
-	colors := d.owner.syntaxColors
+	colors := d.owner.codeColors()
 	for _, run := range d.ui.marks {
 		if int(run.Class) < len(colors) {
 			dst = append(dst, components.CodeEditorRun{Start: run.Start, End: run.End, Color: colors[run.Class]})
@@ -72,6 +72,10 @@ func highlightXML(line string, dst []components.MarkdownCodeRun) []components.Ma
 	return dst
 }
 
+func (s *State) codeColors() [components.MarkdownCodeClasses]gfx.Color {
+	return s.syntaxColors
+}
+
 // Build the editor palette once per theme change, outside the per-line
 // highlight callback. The editor paints a text entry over the workspace.
 func (s *State) rebuildSyntaxColors() {
@@ -79,6 +83,8 @@ func (s *State) rebuildSyntaxColors() {
 	s.syntaxColors = s.buildSyntaxColors(bg)
 	s.markdownDivider = syntaxInk(s.pal.muted, bg)
 	s.previewColors = s.buildSyntaxColors(components.MarkdownLookFor(s.theme).CodeFill)
+	// Assistant replies and release notes paint code on the terminal fill.
+	s.panelCodeColors = s.buildSyntaxColors(s.pal.terminal)
 }
 
 func (s *State) buildSyntaxColors(bg gfx.Color) [components.MarkdownCodeClasses]gfx.Color {

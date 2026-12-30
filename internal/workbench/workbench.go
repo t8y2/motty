@@ -1404,6 +1404,7 @@ type State struct {
 	theme                    gfx.Theme
 	syntaxColors             [components.MarkdownCodeClasses]gfx.Color
 	previewColors            [components.MarkdownCodeClasses]gfx.Color
+	panelCodeColors          [components.MarkdownCodeClasses]gfx.Color
 	markdownDivider          gfx.Color
 	appearanceFollowTerminal bool
 	animationsOff            bool
