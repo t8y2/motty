@@ -36,6 +36,52 @@ func TestRawDeviceEquivalence(t *testing.T) {
 	}
 }
 
+func TestRawGPUSharedNode(t *testing.T) {
+	// The job owns minor 7. pmon identifies it as index 1, even though
+	// the SMI fixture lists it first. PID 11 also appears on another card.
+	const pmon = "# gpu pid sm fb\n0 11 90 800\n1 11 20 100\n1 32 70 200\n2 - - -"
+	for name, fields := range map[string][]string{
+		"nvml": {"nvml", `[{"minor":2,"used":1048576,"total":8388608,"util":99},{"minor":7,"used":2097152,"total":4194304,"util":25},{"minor":1,"used":0,"total":8388608}]`},
+		"smi": {
+			"pci", "Bus Location: 0000:ab:00.0\nDevice Minor: 7",
+			"pci", "Bus Location: 0000:cd:00.0\nDevice Minor: 2",
+			"smi", "1, 00000000:ab:00.0, Disabled, 25, 2, 4, 30, 22, Mock\n0, 00000000:cd:00.0, Disabled, 99, 1, 8, 30, 22, Mock",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			read := func(minors []int, processes string) *NodeSample {
+				t.Helper()
+				data := probeFrame(append([]string{"host", "mock1", "env", "42", "self", "0::/job_42/step_0",
+					"job", "42", "group", "1", "time", "1", "pids", "11", "pmon", processes}, fields...)...)
+				reply, err := parseProbe([]byte(data), "42", minors)
+				if err != nil || reply.Jobs["42"] == nil {
+					t.Fatal(err, reply)
+				}
+				return reply.Jobs["42"]
+			}
+			n := read([]int{7}, pmon)
+			if u, used := n.CardUsage(); len(n.Cards) != 1 || n.Cards[0].Minor != 7 || u != 25 || used != 2 || n.CardCapacityMiB() != 4 {
+				t.Fatal("wrong allocation", n.Cards)
+			}
+			if sm, mem := n.GPUUsage(); len(n.GPU) != 1 || n.GPU[0].GPU != 7 || sm != 20 || mem != 100 {
+				t.Fatal("wrong process attribution", n.GPU)
+			}
+			if n = read([]int{7, 2}, pmon); len(n.Cards) != 2 || len(n.GPU) != 2 {
+				t.Fatal("missing allocated card", n)
+			}
+			if n = read([]int{7, 5}, pmon); n.Cards != nil || n.GPU != nil {
+				t.Fatal("accepted an incomplete allocation", n)
+			}
+			if n = read([]int{7}, "# gpu pid sm fb\n0 - - -"); len(n.Cards) != 1 || n.GPU != nil {
+				t.Fatal("missing pmon data should not hide card usage or imply idle", n)
+			}
+			if n = read([]int{7}, "# gpu pid sm fb\n0 11 90 800\n1 - - -"); n.GPU == nil || len(n.GPU) != 0 {
+				t.Fatal("idle allocated card", n)
+			}
+		})
+	}
+}
+
 func TestRawProcessFallback(t *testing.T) {
 	stat := func(pid, ticks int) string {
 		return fmt.Sprintf("%d (my ) job\nwith spaces) R 1 2 3 4 5 6 7 8 9 10 %d 40 0 0 0 0 0 0 123 0", pid, ticks)

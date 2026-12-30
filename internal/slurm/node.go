@@ -35,6 +35,7 @@ type NodeSample struct {
 type GPUCard struct {
 	Host string
 
+	index                    int // NVML/nvidia-smi index used by pmon, independent of Minor
 	Minor, Util, Used, Total int
 	Temp, Power              int
 	Model                    string

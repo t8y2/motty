@@ -227,6 +227,11 @@ func parseRawProbe(data []byte, stepID string, minors []int) (probeReply, error)
 		}
 		if id == own && len(minors) > 0 {
 			n.Cards = gpu.cards(minors)
+			if len(n.Cards) == 0 {
+				// A known allocation cannot fall back to unfiltered pmon data.
+				reply.Jobs[id] = n
+				continue
+			}
 		}
 		if j.pids != nil && !j.overflow && gpu.pmon != "" {
 			n.GPU = gpu.processes(j.pids, n.Cards)

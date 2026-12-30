@@ -38,8 +38,8 @@ func gpuInt(s string) int {
 	return n
 }
 
-// A CUDA index may be remapped. Resolve the PCI bus ID against the kernel
-// device minor and require an exact match with the Slurm allocation.
+// Resolve the PCI bus ID against the kernel device minor. Keep the reported
+// index for pmon even when other visible cards are skipped.
 func (r rawGPU) smiCards() []GPUCard {
 	byBus := map[string]int{}
 	for _, info := range r.pci {
@@ -66,14 +66,15 @@ func (r rawGPU) smiCards() []GPUCard {
 	}
 	var cards []GPUCard
 	for _, f := range rows {
-		if len(f[1]) < 12 || (f[2] != "Disabled" && f[2] != "[N/A]" && f[2] != "N/A") {
-			return nil
+		index := gpuInt(f[0])
+		if index < 0 || len(f[1]) < 12 || (f[2] != "Disabled" && f[2] != "[N/A]" && f[2] != "N/A") {
+			continue
 		}
 		minor, ok := byBus[strings.ToLower(f[1][len(f[1])-12:])]
 		if !ok {
-			return nil
+			continue
 		}
-		card := GPUCard{Minor: minor, Util: gpuInt(f[3]), Used: gpuInt(f[4]), Total: gpuInt(f[5]), Temp: gpuInt(f[6]), Power: -1, Model: f[8]}
+		card := GPUCard{index: index, Minor: minor, Util: gpuInt(f[3]), Used: gpuInt(f[4]), Total: gpuInt(f[5]), Temp: gpuInt(f[6]), Power: -1, Model: f[8]}
 		if w, err := strconv.ParseFloat(f[7], 64); err == nil && w >= 0 && w < 1e6 {
 			card.Power = int(math.Round(w * 1000))
 		}
@@ -89,28 +90,46 @@ func (r rawGPU) cards(minors []int) []GPUCard {
 			return nil
 		}
 		for i := range cards {
+			// The Python probe enumerates handles in NVML index order.
+			cards[i].index = i
 			cards[i].Used >>= 20
 			cards[i].Total >>= 20
 		}
 	} else {
 		cards = r.smiCards()
 	}
-	if len(cards) != len(minors) {
-		return nil
-	}
+	// Some clusters expose every card on the node. Require each allocated
+	// device exactly once, without counting any other job's devices.
+	selected := cards[:0]
 	seen := map[int]bool{}
+	indices := map[int]bool{}
 	for _, c := range cards {
-		if !slices.Contains(minors, c.Minor) || seen[c.Minor] || c.Used < 0 || c.Total <= 0 || c.Used > c.Total || c.Util < -1 || c.Util > 100 {
+		if indices[c.index] {
+			return nil
+		}
+		indices[c.index] = true
+		if !slices.Contains(minors, c.Minor) {
+			continue
+		}
+		if seen[c.Minor] || c.Used < 0 || c.Total <= 0 || c.Used > c.Total || c.Util < -1 || c.Util > 100 {
 			return nil
 		}
 		seen[c.Minor] = true
+		selected = append(selected, c)
 	}
-	return cards
+	if len(selected) != len(minors) {
+		return nil
+	}
+	return selected
 }
 
 // pmon columns vary by driver. Match by heading and by membership of the
 // job's cgroup, not by a command name or an unverified process index.
 func (r rawGPU) processes(pids map[int]bool, cards []GPUCard) []GPUProcess {
+	allocated := make(map[int]int, len(cards))
+	for _, card := range cards {
+		allocated[card.index] = card.Minor
+	}
 	var header []string
 	seen := map[int]bool{}
 	var result []GPUProcess
@@ -135,6 +154,14 @@ func (r rawGPU) processes(pids map[int]bool, cards []GPUCard) []GPUProcess {
 		if index < 0 {
 			return nil
 		}
+		device := index
+		if len(allocated) > 0 {
+			minor, ok := allocated[index]
+			if !ok {
+				continue
+			}
+			device = minor
+		}
 		seen[index] = true
 		if column("pid") == "-" {
 			continue
@@ -150,7 +177,7 @@ func (r rawGPU) processes(pids map[int]bool, cards []GPUCard) []GPUProcess {
 		if sm > 100 {
 			sm = -1
 		}
-		result = append(result, GPUProcess{GPU: index, PID: pid, SM: sm, MiB: gpuInt(column("fb"))})
+		result = append(result, GPUProcess{GPU: device, PID: pid, SM: sm, MiB: gpuInt(column("fb"))})
 	}
 	if len(seen) == 0 || len(cards) > 0 && len(seen) != len(cards) {
 		return nil
