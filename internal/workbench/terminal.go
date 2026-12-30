@@ -2895,7 +2895,7 @@ type terminalGeometry struct {
 	area       gfx.Rect
 	left, top  float32 // where cell (0,0) sits
 	cols, rows int
-	bottomGap  float32 // space below the terminal control, in logical pixels
+	bottomGap  float32 // space below the grid, in logical pixels
 }
 
 // terminalGeometry lays the terminal out for a window size and cell size.
@@ -2927,7 +2927,7 @@ func terminalPaneGeometry(bounds gfx.Rect, cellWidth, cellHeight float32, chrome
 	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom, 0)
 	grid := terminalGeometryForArea(bounds, cellWidth, cellHeight, pad)
 	// A short split gives up its bottom margin before giving up the last
-	// usable rows. The control and the PTY lose exactly the same space.
+	// usable rows. The grid and the PTY lose exactly the same space.
 	reserved := min(chrome.bottomRows, max(grid.rows-minTerminalRows, 0))
 	grid.rows -= reserved
 	grid.bottomGap = float32(reserved) * cellHeight
