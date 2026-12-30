@@ -122,19 +122,23 @@ const (
 
 func dashboardSimpleHeight(r *dashboardRow) float32 {
 	n := 0
-	if r.simplePage == 1 {
+	step := float32(30)
+	if r.simplePage == 0 {
+		if r.visible[3] {
+			n = len(r.disks)
+			step = dashboardSimpleDiskRowHeight
+		}
+	} else if r.simplePage == 1 {
 		n = len(r.disks)
-	}
-	if r.simplePage == 2 {
+	} else if r.simplePage == 2 {
 		n = len(r.snapshot.Details.Networks)
-	}
-	if r.simplePage == 3 {
+	} else if r.simplePage == 3 {
 		n = len(r.snapshot.GPUs)
 	}
 	if r.visible[4] {
-		return max(float32(146), 40+float32(n)*30)
+		return max(float32(146), 40+float32(n)*step)
 	}
-	return max(dashboardSimpleRowLeast, 40+float32(n)*30)
+	return max(dashboardSimpleRowLeast, 40+float32(n)*step)
 }
 
 // The simple view's table has three columns: the host identity, the per-host

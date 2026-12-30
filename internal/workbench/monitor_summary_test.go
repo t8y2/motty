@@ -38,3 +38,25 @@ func TestDashboardSummaryAndChartRevisions(t *testing.T) {
 		t.Fatal("summary suppressed the next sample")
 	}
 }
+
+func TestDashboardSimpleHeightListsAllMounts(t *testing.T) {
+	r := &dashboardRow{visible: [5]bool{true, true, true, true, false}}
+	one := dashboardSimpleHeight(r)
+	r.disks = []remotestats.Disk{{Path: "/", Percent: 4}, {Path: "/home", Percent: 36}, {Path: "/mnt/mfs", Percent: 65}}
+	three := dashboardSimpleHeight(r)
+	if three <= one {
+		t.Fatalf("overview height did not grow for 3 mounts: %v -> %v", one, three)
+	}
+	if want := max(dashboardSimpleRowLeast, 40+3*dashboardSimpleDiskRowHeight); three != want {
+		t.Fatalf("overview height = %v, want %v", three, want)
+	}
+	r.visible[3] = false
+	if hidden := dashboardSimpleHeight(r); hidden != one {
+		t.Fatalf("hidden disk metric changed overview height: %v, want %v", hidden, one)
+	}
+	r.visible[3] = true
+	r.simplePage = 1
+	if page := dashboardSimpleHeight(r); page != max(dashboardSimpleRowLeast, 40+3*30) {
+		t.Fatalf("disk view height = %v, want %v", page, max(dashboardSimpleRowLeast, 40+3*30))
+	}
+}

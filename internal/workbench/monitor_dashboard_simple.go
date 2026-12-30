@@ -6,7 +6,12 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/monitoring"
+	"motty/internal/remotestats"
 )
+
+// dashboardSimpleDiskRowHeight is the vertical space one mount point takes in
+// the simple view's disk cell: path and percentage, capacity, and usage bar.
+const dashboardSimpleDiskRowHeight = float32(38)
 
 // paintDashboardSimpleHead paints the simple view's column headings. It is part
 // of the scrolled content, at the same place the hand-painted table put it.
@@ -70,12 +75,6 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 		load := r.snapshot.Details.Load
 		notes[0] = fmt.Sprintf(s.messages.Monitor.LoadFmt, load[0], load[1], load[2])
 	}
-	if len(r.disks) > 0 && !r.snapshot.DetailsFailed {
-		disk := r.disks[0]
-		texts[3] = fmt.Sprintf("%.0f%%", disk.Percent)
-		notes[3] = monitorCapacity(disk.Used, disk.Total)
-		values[3] = disk.Percent
-	}
 	if g, present := r.gpu(); len(r.snapshot.GPUs) > 0 {
 		texts[4] = dashboardGPUPercent(g, present)
 		memory, _, _, _ := dashboardGPUReading(g, present)
@@ -104,15 +103,23 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 		}
 		x := b.X + float32(n)*width
 		n++
-		monitorLabel(c, labels[metric], gfx.Rect{X: x, Y: b.Y + 8, Width: width - 12, Height: 18}, 12, pal.muted, gfx.WeightMedium)
+		label := labels[metric]
+		if metric == 3 && len(r.disks) > 1 && !r.snapshot.DetailsFailed {
+			label += " · " + fmt.Sprintf(m.MountCount, len(r.disks))
+		}
+		monitorLabel(c, label, gfx.Rect{X: x, Y: b.Y + 8, Width: width - 12, Height: 18}, 12, pal.muted, gfx.WeightMedium)
+		if metric == 3 {
+			if len(r.disks) > 0 && !r.snapshot.DetailsFailed {
+				s.paintDashboardSimpleDisks(c, r.disks, gfx.Rect{X: x, Y: b.Y + 28, Width: width - 12, Height: b.Height - 36}, amber)
+			} else {
+				monitorLabel(c, "—", gfx.Rect{X: x, Y: b.Y + 31, Width: width - 12, Height: 32}, 12, pal.muted, gfx.WeightRegular)
+			}
+			continue
+		}
 		if metric == 2 {
 			monitorLabel(c, "↓ "+r.down, gfx.Rect{X: x, Y: b.Y + 31, Width: width - 8, Height: 24}, 12, green, gfx.WeightMedium)
 			monitorLabel(c, "↑ "+r.up, gfx.Rect{X: x, Y: b.Y + 60, Width: width - 8, Height: 24}, 12, blue, gfx.WeightMedium)
 		} else {
-			mountLabel := ""
-			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
-				mountLabel = r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
-			}
 			monitorLabel(c, texts[metric], gfx.Rect{X: x, Y: b.Y + 29, Width: width - 14, Height: 27}, 18, pal.text, gfx.WeightSemibold)
 			dashboardBar(c, gfx.Rect{X: x, Y: b.Y + 61, Width: width - 20, Height: 5}, values[metric], colors[metric], pal.line)
 			monitorLabel(c, notes[metric], gfx.Rect{X: x, Y: b.Y + 72, Width: width - 14, Height: 20}, 11, pal.muted, gfx.WeightRegular)
@@ -129,10 +136,23 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 					monitorLabel(c, coreText, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
 				}
 			}
-			if mountLabel != "" {
-				monitorLabel(c, mountLabel, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
-			}
 		}
+	}
+}
+
+// paintDashboardSimpleDisks lists every non-virtual mount in the simple view's
+// disk cell, so large secondary mounts are visible without opening the details.
+func (s *State) paintDashboardSimpleDisks(c *gfx.Canvas, disks []remotestats.Disk, b gfx.Rect, color gfx.Color) {
+	pal := s.pal
+	for i, disk := range disks {
+		y := b.Y + float32(i)*dashboardSimpleDiskRowHeight
+		if y+dashboardSimpleDiskRowHeight > b.Y+b.Height+4 {
+			break
+		}
+		monitorLabel(c, disk.Path, gfx.Rect{X: b.X, Y: y, Width: b.Width - 44, Height: 16}, 12, pal.text, gfx.WeightMedium)
+		monitorRight(c, fmt.Sprintf("%.0f%%", disk.Percent), gfx.Rect{X: b.X + b.Width - 42, Y: y, Width: 40, Height: 16}, 12, pal.text, gfx.WeightSemibold)
+		monitorLabel(c, monitorCapacity(disk.Used, disk.Total), gfx.Rect{X: b.X, Y: y + 16, Width: b.Width, Height: 14}, 10, pal.muted, gfx.WeightRegular)
+		dashboardBar(c, gfx.Rect{X: b.X, Y: y + 31, Width: b.Width, Height: 4}, disk.Percent, color, pal.line)
 	}
 }
 
