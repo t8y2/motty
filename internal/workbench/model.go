@@ -400,8 +400,10 @@ type Session struct {
 	programStatus    term.ProgramStatus   // most urgent OSC 7501 record, runtime only
 	programStatusOK  bool
 	// notifyUnseen says this terminal showed a notification the user has not
-	// come back to see. The system's toast goes away; the tab keeps it.
-	notifyUnseen bool
+	// come back to see. The system's toast goes away; the tab keeps it, and
+	// its hover keeps the text in notifyUnseenHint.
+	notifyUnseen     bool
+	notifyUnseenHint string
 
 	ID          uint32
 	HostID      uint32

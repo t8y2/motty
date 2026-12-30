@@ -96,7 +96,7 @@ func (state *State) markWorkspaceProgramStatusSeen(id layoutcore.WorkspaceID) {
 		if !ok {
 			continue
 		}
-		session.notifyUnseen = false
+		state.markNotificationSeen(session)
 		if session.term == nil || session.term.screen == nil {
 			continue
 		}
@@ -111,14 +111,29 @@ func (state *State) markActiveProgramStatusSeen() {
 // programStatusHint is the hover hint of a session's most urgent record. It is
 // cached on the session because a warm tab strip must not allocate.
 func (state *State) programStatusHint(session *Session) string {
-	if session.tabProgramValid && session.tabProgramOK == session.programStatusOK &&
-		(!session.programStatusOK || session.tabProgram == session.programStatus) {
+	if !session.programStatusOK {
+		// A missed notification is the only status a program without OSC 7501 has.
+		if session.notifyUnseen {
+			return session.notifyUnseenHint
+		}
+		return ""
+	}
+	if session.tabProgramValid && session.tabProgramOK && session.tabProgram == session.programStatus {
 		return session.tabProgramLine
 	}
 	line := state.buildProgramStatusHint(session.programStatus, session.programStatusOK)
 	session.tabProgram, session.tabProgramOK = session.programStatus, session.programStatusOK
 	session.tabProgramLine, session.tabProgramValid = line, true
 	return line
+}
+
+// markNotificationSeen drops a terminal's missed notification once the user is
+// back with it.
+func (state *State) markNotificationSeen(session *Session) {
+	if !session.notifyUnseen {
+		return
+	}
+	session.notifyUnseen, session.notifyUnseenHint = false, ""
 }
 
 func (state *State) buildProgramStatusHint(status term.ProgramStatus, present bool) string {

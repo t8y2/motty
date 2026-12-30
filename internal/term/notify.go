@@ -25,7 +25,23 @@ const (
 type Notification struct {
 	Title string
 	Body  string
+	// When is the OSC 99 o key: the program's condition for showing it. The
+	// owner knows focus and visibility, so it applies the condition.
+	When NotifyOccasion
 }
+
+// NotifyOccasion is when a program wants its notification shown.
+type NotifyOccasion uint8
+
+const (
+	// NotifyAlways shows it whatever the user is looking at; the default.
+	NotifyAlways NotifyOccasion = iota
+	// NotifyUnfocused shows it only when the terminal lacks keyboard focus.
+	NotifyUnfocused
+	// NotifyInvisible shows it only when the terminal is unfocused and not on
+	// screen: another tab or page, or a window behind another application.
+	NotifyInvisible
+)
 
 // SetNotify installs the receiver of notifications. The callback runs during
 // Write and must not block.
@@ -41,14 +57,15 @@ func (t *Terminal) SetBell(bell func()) { t.bellFn = bell }
 type kittyPending struct {
 	id          string
 	title, body []byte
+	when        NotifyOccasion
 }
 
-func (t *Terminal) notify(title, body string) {
+func (t *Terminal) notify(title, body string, when NotifyOccasion) {
 	title, body = cleanNotifyText(title, maxNotifyTitle), cleanNotifyText(body, maxNotifyBody)
 	if t.notifyFn == nil || title == "" && body == "" {
 		return
 	}
-	t.notifyFn(Notification{Title: title, Body: body})
+	t.notifyFn(Notification{Title: title, Body: body, When: when})
 }
 
 // cleanNotifyText makes a notification's text safe to show: no control
@@ -86,7 +103,7 @@ func (t *Terminal) osc9(text []byte) {
 	if len(text) == 1 && text[0] >= '0' && text[0] <= '9' {
 		return
 	}
-	t.notify("", string(text))
+	t.notify("", string(text), NotifyAlways)
 }
 
 // answerKittyNotifyQuery tells a program which OSC 99 payloads are shown, so it
@@ -100,7 +117,7 @@ func (t *Terminal) answerKittyNotifyQuery(id string) {
 	}
 	b := append(t.scratch[:0], "\x1b]99;i="...)
 	b = append(b, id...)
-	b = append(b, ":p=?;p=title,body\x1b\\"...)
+	b = append(b, ":p=?;p=title,body:o=always,unfocused,invisible\x1b\\"...)
 	t.send(b)
 }
 
@@ -124,13 +141,14 @@ func (t *Terminal) osc777(text []byte) {
 	if len(parts) == 3 {
 		body = string(parts[2])
 	}
-	t.notify(title, body)
+	t.notify(title, body, NotifyAlways)
 }
 
 // osc99 is kitty's desktop notification protocol, the part that carries text:
 // 99;key=value:key=value;payload. i names the notification, d=0 says more chunks
-// follow, p says whether the payload is the title (the default) or the body, and
-// e=1 says it is base64. Actions, urgency, icons and the rest are ignored.
+// follow, p says whether the payload is the title (the default) or the body, e=1
+// says it is base64, and o says when to show it. Actions, urgency, icons and the
+// rest are ignored.
 func (t *Terminal) osc99(text []byte) {
 	separator := bytes.IndexByte(text, ';')
 	if separator < 0 {
@@ -142,6 +160,8 @@ func (t *Terminal) osc99(text []byte) {
 		isBody  bool
 		encoded bool
 		query   bool
+		when    NotifyOccasion
+		hasWhen bool
 	)
 	for _, field := range bytes.Split(text[:separator], []byte{':'}) {
 		key, value, ok := bytes.Cut(field, []byte{'='})
@@ -162,6 +182,17 @@ func (t *Terminal) osc99(text []byte) {
 			}
 		case 'e':
 			encoded = string(value) == "1"
+		case 'o':
+			// An occasion this terminal does not know is the default, as kitty
+			// treats it.
+			switch string(value) {
+			case "unfocused":
+				when, hasWhen = NotifyUnfocused, true
+			case "invisible":
+				when, hasWhen = NotifyInvisible, true
+			case "always":
+				when, hasWhen = NotifyAlways, true
+			}
 		}
 	}
 	if query {
@@ -189,6 +220,9 @@ func (t *Terminal) osc99(text []byte) {
 		t.kittyNotes = append(t.kittyNotes, kittyPending{id: id})
 		pending = &t.kittyNotes[len(t.kittyNotes)-1]
 	}
+	if hasWhen {
+		pending.when = when
+	}
 	target := &pending.title
 	limit := maxNotifyTitle
 	if isBody {
@@ -200,7 +234,8 @@ func (t *Terminal) osc99(text []byte) {
 	if !done {
 		return
 	}
-	title, body := string(pending.title), string(pending.body)
+	// pending points into kittyNotes, which the delete shifts: read it first.
+	title, body, when := string(pending.title), string(pending.body), pending.when
 	for index := range t.kittyNotes {
 		if t.kittyNotes[index].id == id {
 			t.kittyNotes = slices.Delete(t.kittyNotes, index, index+1)
@@ -210,5 +245,5 @@ func (t *Terminal) osc99(text []byte) {
 	if title == "" && body != "" {
 		title, body = body, "" // a lone body is the message
 	}
-	t.notify(title, body)
+	t.notify(title, body, when)
 }

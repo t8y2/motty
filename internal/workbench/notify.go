@@ -6,6 +6,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 // Desktop notifications a program in a terminal asks for (OSC 9, 777 and 99).
@@ -96,7 +97,7 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 		return nil
 	}
 	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok {
+	if !ok || !state.notificationOccasionMet(session, note.When) {
 		return nil
 	}
 	if state.usesTerminalDockBadge() {
@@ -110,6 +111,7 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 	session.notified, session.didNotify = now, true
 	if state.inBackground() || !state.outputTerminalVisible(session) {
 		session.notifyUnseen = true
+		session.notifyUnseenHint = notificationHint(note)
 	}
 	state.requestAttention()
 	title := session.Title
@@ -177,6 +179,23 @@ func (group *Group) refreshTerminalDockBadge() {
 	}
 }
 
+// notificationOccasionMet applies a program's condition for showing a
+// notification. A terminal is seen when it is painted in a window the user is
+// in, and focused when it is also the pane that takes the keyboard.
+func (state *State) notificationOccasionMet(session *Session, when term.NotifyOccasion) bool {
+	if when == term.NotifyAlways || state.inBackground() {
+		return true
+	}
+	if !state.outputTerminalVisible(session) {
+		return true
+	}
+	if when == term.NotifyInvisible {
+		return false
+	}
+	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	return !ok || state.deck.ActivePane(workspace) != pane
+}
+
 // requestAttention marks the window in the taskbar while the user works in
 // another application. A window in use is already seen.
 func (state *State) requestAttention() {
@@ -187,6 +206,18 @@ func (state *State) requestAttention() {
 	if err := state.options.RequestAttention(); err != nil && !errors.Is(err, app.ErrUnsupported) {
 		state.status = err.Error()
 	}
+}
+
+// notificationHint is a missed notification as the tab's hover shows it: the
+// title, then the body on its own line. The text came from the terminal, so it
+// is disarmed like a program status before it leaves the grid.
+func notificationHint(note term.Notification) string {
+	title := cleanProgramDisplayText(note.Title, 80)
+	body := cleanProgramDisplayText(note.Body, 240)
+	if title == "" || body == "" {
+		return title + body
+	}
+	return title + "\n" + body
 }
 
 func notifyString(off bool) string {

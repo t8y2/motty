@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -32,6 +33,69 @@ func TestBackgroundNotificationMarksTheTabUntilTheUserReturns(t *testing.T) {
 	state.setActiveSection(sectionTerminal)
 	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
 		t.Fatalf("returning left the mark %v", got)
+	}
+}
+
+// A program that asks to be shown only when the user is not looking (OSC 99
+// o=unfocused, o=invisible) is not shown while the user is.
+func TestNotificationOccasionFollowsWhatTheUserSees(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	var shown []string
+	session := &state.sessions[0]
+	state.options.Notify = func(n app.Notification) error {
+		shown = append(shown, strings.TrimPrefix(n.Title, session.Title+" · "))
+		return nil
+	}
+	send := func(occasion, text string) {
+		session.didNotify = false // each step is past the rate limit
+		state.applyOutput(session, []byte("\x1b]99;o="+occasion+";"+text+"\x1b\\"))
+	}
+
+	// The terminal in front of the user.
+	send("unfocused", "u1")
+	send("invisible", "i1")
+	send("always", "a1")
+	if strings.Join(shown, ",") != "a1" {
+		t.Fatalf("terminal in view showed %q, want only a1", shown)
+	}
+	if got := state.workspaceProgramAlert(state.deck.ActiveWorkspace()); got != programAlertNone {
+		t.Fatalf("a suppressed notification marked the tab %v", got)
+	}
+
+	// The window behind another application: neither focused nor seen.
+	state.windowInactive = true
+	shown = nil
+	send("unfocused", "u2")
+	send("invisible", "i2")
+	if strings.Join(shown, ",") != "u2,i2" {
+		t.Fatalf("background window showed %q", shown)
+	}
+
+	// Another page of the same window hides the terminal.
+	state.windowInactive = false
+	state.setActiveSection(sectionSettings)
+	shown = nil
+	send("unfocused", "u3")
+	send("invisible", "i3")
+	if strings.Join(shown, ",") != "u3,i3" {
+		t.Fatalf("hidden terminal showed %q", shown)
+	}
+}
+
+// The tab's hover says what the missed notification said, until it is seen.
+func TestNotificationMarkShowsItsTextOnHover(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Notify = func(app.Notification) error { return nil }
+	session := &state.sessions[0]
+	state.setActiveSection(sectionSettings)
+	state.applyOutput(session, []byte("\x1b]99;i=1:d=0;omp\x1b\\\x1b]99;i=1:p=body;Waiting \u202efor input\x1b\\"))
+	detail := state.tabHoverDetail(session)
+	if !strings.Contains(detail, "omp") || !strings.Contains(detail, "Waiting for input") {
+		t.Fatalf("hover detail = %q, want the notification", detail)
+	}
+	state.setActiveSection(sectionTerminal)
+	if detail := state.tabHoverDetail(session); strings.Contains(detail, "Waiting") {
+		t.Fatalf("seen notification still on hover: %q", detail)
 	}
 }
 
