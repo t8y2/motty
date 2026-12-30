@@ -881,7 +881,7 @@ func (s *State) declareNoteEditorBody(n *notesUI, width float32, window bool) {
 	body.Children(func() {
 		switch mode {
 		case noteSource:
-			ui.Slot().Grow(1).FillHeight().Draw(n.page.drawSource)
+			s.declareNoteSource(n, ui.Slot().Grow(1).FillHeight())
 		case notePreview:
 			contentWidth := width - 32
 			if window {
@@ -895,7 +895,7 @@ func (s *State) declareNoteEditorBody(n *notesUI, width float32, window bool) {
 			}
 			pane := (contentWidth - 16) / 2
 			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
-				ui.Slot().Grow(1).FillWidth().Draw(n.page.drawSource)
+				s.declareNoteSource(n, ui.Slot().Grow(1).FillWidth())
 			})
 			ui.Slot().Width(16)
 			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
@@ -984,7 +984,8 @@ func (s *State) declareNotePreview(n *notesUI, width float32, fill bool) {
 	area.Scrollbars().Label(s.noteText("Scroll preview", "滚动预览", "Прокрутить предпросмотр"))
 	n.page.previewArea = area
 	area.Children(func() {
-		ui.Slot().Height(max(n.previewHeight, 0)).FillWidth().Draw(n.page.drawPreview)
+		slot := ui.Slot().Height(max(n.previewHeight, 0)).FillWidth().Draw(n.page.drawPreview)
+		s.declareNotePreviewMenu(n, slot)
 	})
 }
 

@@ -747,11 +747,17 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 func (state *State) windowPage() *ui.Page {
 	chrome := &state.chrome
 	if chrome.windowPage == nil {
-		chrome.windowPage = ui.NewPage(ui.PageConfig{
+		page := ui.PageConfig{
 			Tree: &tree, Root: shellPageRoot, Theme: &state.theme, EditMenu: &state.editMenu, View: state.declareWorkbenchPage,
 			OnRetry:       state.retryWindowPage,
 			ScrollbarSize: catalogBarGutter, Styles: &ui.Styles{Switch: state.switchLook},
-		})
+		}
+		if browserPlatform() {
+			page.OnClipboardError = func(err error) {
+				state.showActionFailure(state.noteText("Clipboard", "剪贴板", "Буфер обмена"), err, state.messages.ActionFeedback.WebClipboardFailed)
+			}
+		}
+		chrome.windowPage = ui.NewPage(page)
 	}
 	return chrome.windowPage
 }
@@ -774,14 +780,21 @@ func (state *State) windowRendererConfig(config app.Config) app.Config {
 	return config
 }
 
+// CanvasConfig attaches Viva's page routes and clipboard to the workbench's
+// own painter. Both the native window and the browser host use this page.
+func (state *State) CanvasConfig(base app.Config) app.Config {
+	config := desktop.Configure(state.windowPage(), base)
+	config.Paint = base.Paint
+	return config
+}
+
 // WindowConfig returns base with the workbench page routing the shell's own
 // controls: its dialogs, choices, fields, lists and the assistant's menus take
 // their keys, pointer, wheel and text before the application's handlers. The
 // window's Paint stays its own, because it also paints the panes, the docks and
 // the bodies the page only lays out.
 func (state *State) WindowConfig(base app.Config) app.Config {
-	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
-	config.Paint = base.Paint
+	config := state.CanvasConfig(state.windowRendererConfig(base))
 	if state.options.TerminalTransparency {
 		if state.options.DynamicWindowTransparency {
 			config.WindowTransparency = func() bool {

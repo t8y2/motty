@@ -383,7 +383,10 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 	n := &v.content
 	n.view.pointer = gfx.Point{X: e.X, Y: e.Y}
 	n.view.pointerValid = e.Kind != gfx.PointerExit
-	if n.confirm != "" || n.view.menu != "" || n.view.popup != "" {
+	if n.confirm != "" || n.view.menu != "" {
+		return gfx.EventResult{}
+	}
+	if n.view.popup != "" {
 		return gfx.EventResult{}
 	}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonSecondary {
