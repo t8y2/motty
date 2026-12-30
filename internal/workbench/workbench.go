@@ -1738,6 +1738,7 @@ func (state *State) Close() {
 	state.stopVaultSSHAgent()
 	state.vaultSSHAgentEnabled = false
 	state.closed = true
+	state.sudoSFTP.clear()
 	state.closeTabPreview()
 	state.remote.auto.enabled = false
 	state.closeRemoteProcessDetails()
@@ -4848,7 +4849,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		state.submitPassword()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.modal == modalSudoSFTP && event.Key == gfx.KeyEnter && !event.Repeat && event.Target == hitSudoSFTPPassword {
+	if state.modal == modalSudoSFTP && state.sudoSFTP.confirmKey(event) {
 		state.submitSudoSFTP()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}

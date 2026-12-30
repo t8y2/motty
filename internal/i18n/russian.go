@@ -5681,6 +5681,7 @@ var russianMessages = Messages{
 	SFTPSudoHint:                          "Все операции с удалёнными файлами в этом сеансе выполняются с правами sudo.",
 	SFTPSudoPassword:                      "Пароль для sudo",
 	SudoPasswordPlaceholder:               "Введите пароль текущего пользователя или оставьте поле пустым, если sudo не требует пароля",
+	SudoPasswordUnavailable:               "Пароль недоступен",
 	SudoSessionOnlyNote:                   "Пароль хранится в памяти только до отключения и никогда не записывается на диск",
 	SudoConfirmEnable:                     "Включить sudo",
 	SFTPSudoBusy:                          "Прежде чем включить или отключить sudo, завершите или отмените текущие операции с файлами.",

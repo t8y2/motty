@@ -1820,6 +1820,7 @@ var TraditionalMessages = Messages{
 	SFTPSudoHint:                       "本工作階段的所有遠端檔案讀寫與管理操作將以 root 權限執行。",
 	SFTPSudoPassword:                   "sudo 密碼",
 	SudoPasswordPlaceholder:            "輸入目前使用者密碼，免密 sudo 可留空",
+	SudoPasswordUnavailable:            "密碼無法使用，請手動輸入",
 	SudoSessionOnlyNote:                "密碼僅在目前工作階段記憶體中暫存，中斷即清除，不會儲存至磁碟",
 	SudoConfirmEnable:                  "開啟提權",
 	SFTPSudoBusy:                       "請先完成或取消正在進行的檔案操作，再切換權限。",

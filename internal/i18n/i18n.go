@@ -1694,6 +1694,7 @@ type Messages struct {
 	SFTPSudoHint                   string
 	SFTPSudoPassword               string
 	SudoPasswordPlaceholder        string
+	SudoPasswordUnavailable        string
 	SudoSessionOnlyNote            string
 	SudoConfirmEnable              string
 	SFTPSudoBusy                   string

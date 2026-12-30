@@ -1820,6 +1820,7 @@ var ChineseMessages = Messages{
 	SFTPSudoHint:                       "本会话的所有远程文件读写与管理操作将以 root 权限执行。",
 	SFTPSudoPassword:                   "sudo 密码",
 	SudoPasswordPlaceholder:            "输入当前用户密码，免密 sudo 可留空",
+	SudoPasswordUnavailable:            "密码不可用，请手动输入",
 	SudoSessionOnlyNote:                "密码仅在当前会话内存中临时使用，断开即清除，不会落盘保存",
 	SudoConfirmEnable:                  "开启提权",
 	SFTPSudoBusy:                       "请先完成或取消正在进行的文件操作，再切换权限。",

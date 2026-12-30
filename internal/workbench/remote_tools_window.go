@@ -376,7 +376,7 @@ func (w *remoteToolsWindow) dispose() {
 	w.closed, w.ui.closed = true, true
 	wasInMainPanel := w.inMainPanel
 	w.inMainPanel = false
-	w.ui.sudoSFTP = sudoSFTPDialog{}
+	w.ui.sudoSFTP.clear()
 	w.ui.modal = modalNone
 	w.ui.remote.auto.enabled, w.ui.remote.auto.open = false, false
 	w.ui.remote.serial++
@@ -595,7 +595,7 @@ func (w *remoteToolsWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	switch w.ui.modal {
 	case modalSudoSFTP:
 		// The page's dialog owns Escape and its controls.
-		if event.Key == gfx.KeyEnter && !event.Repeat && event.Target == hitSudoSFTPPassword {
+		if w.ui.sudoSFTP.confirmKey(event) {
 			w.ui.submitSudoSFTP()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}

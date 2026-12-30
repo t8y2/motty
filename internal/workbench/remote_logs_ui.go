@@ -241,7 +241,8 @@ func (state *State) toggleRemoteLogSudo(session *Session) {
 		state.showActionError(state.messages.SudoCommandsEnable, errSudoCommandUnavailable.Error())
 		return
 	}
-	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, commands: true, logs: true}
+	state.sudoSFTP = state.newSudoDialog(session)
+	state.sudoSFTP.commands = true
 	state.modal = modalSudoSFTP
 }
 
