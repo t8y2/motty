@@ -17,10 +17,10 @@ type rdpMenuTarget struct {
 	name    string
 }
 
-// A second RDP login can evict the first. Double-clicking a saved host
+// A second RDP login can evict the first. Double-click or Enter on a host row
 // visits its desktop even when general tab reuse is off. An explicitly
 // requested new pane still gets its own session.
-func (state *State) doubleClickHost(host Host) {
+func (state *State) activateHostRow(host Host) {
 	if state.pendingPane == 0 && host.Protocol == protocolRDP && state.focusRDPHost(host) {
 		return
 	}

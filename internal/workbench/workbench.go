@@ -3720,7 +3720,7 @@ func (state *State) connectTyped() {
 	if host, handled := state.filteredHostsPageTarget(query, scope); handled {
 		if host.ID != 0 {
 			state.selectedHostID = host.ID
-			state.openHostSession(host)
+			state.activateHostRow(host)
 		}
 		return
 	}
@@ -3755,7 +3755,7 @@ func (state *State) connectQuery(query string, scope quickConnectScope) {
 			}
 		}
 		state.selectedHostID = chosen.ID
-		state.openHostSession(chosen)
+		state.activateHostRow(chosen)
 		return
 	}
 	if hiddenMatch {
@@ -5306,7 +5306,7 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		case state.isHostRow(event.Target):
 			host, _ := state.hostForRow(event.Target)
 			state.selectedHostID = host.ID
-			state.openHostSession(host)
+			state.activateHostRow(host)
 			return handled, true
 		case event.Target.IsZero():
 			if state.connectSelectedHost() {
@@ -5324,7 +5324,7 @@ func (state *State) connectSelectedHost() bool {
 	if !ok || !state.hostIsVisible(host.ID) || !state.inHostFilter(host) {
 		return false
 	}
-	state.openHostSession(host)
+	state.activateHostRow(host)
 	return true
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
 	"motty/internal/sshconn"
 )
@@ -40,6 +41,35 @@ func TestRDPHostDoubleClickReturnsToDesktop(t *testing.T) {
 	if !raised || len(other.sessions) != 0 || owner.activeSection != sectionTerminal || owner.activeSessionID != first {
 		t.Fatal("double-click in another window should raise the existing desktop")
 	}
+	for _, target := range []gfx.ID{hitHostList.At(int(other.hosts[0].ID)), {}} {
+		raised = false
+		if _, handled := other.hostsKey(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target}); !handled || !raised || len(other.sessions) != 0 {
+			t.Fatal("Enter on the host page should raise the existing desktop")
+		}
+	}
+
+	for _, query := range []string{"Desk", "Des"} {
+		other.clearSearch()
+		other.search.Insert(query)
+		raised = false
+		other.connectTyped()
+		if !raised || len(other.sessions) != 0 {
+			t.Fatalf("search %q should raise the existing desktop", query)
+		}
+	}
+	other.clearSearch()
+
+	owner.hostsPanel.open = true
+	owner.hostsPanel.stale = true
+	paintedTexts(owner)
+	row := owner.hostsPanelRowIndex(owner.hosts[0].ID)
+	if row < 0 {
+		t.Fatal("missing RDP host in session manager")
+	}
+	if _, handled := owner.hostsPanelKeyPress(gfx.KeyEvent{Key: gfx.KeyEnter, Target: owner.hostsPanel.tree.RowID(row)}); !handled || len(owner.sessions) != 1 {
+		t.Fatal("Enter in the session manager should keep the existing desktop")
+	}
+
 	// The same address can name different machines behind two proxies.
 	proxyKey := owner.sessions[0].reuseRoute.proxyKey
 	owner.sessions[0].reuseRoute.proxyKey = "previous-proxy"
