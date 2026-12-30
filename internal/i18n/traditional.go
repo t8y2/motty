@@ -4637,6 +4637,7 @@ var traditionalDesktop = DesktopMessages{
 	H264:                      "H.264 視訊編碼",
 	H264Note:                  "畫面錯亂或解碼卡頓時可關閉。若仍有色塊，請在「畫質與頻寬」中選擇「32 位色（點陣圖）」並重新連線。點陣圖傳輸可能佔用更多頻寬。",
 	QualityHeading:            "畫質與頻寬",
+	RefreshFrame:              "重新整理畫面",
 	Quality:                   "畫質",
 	QualityReconnectNote:      "更改後將重新連線此工作階段",
 	ColorDepthField:           "色深",

@@ -44,6 +44,7 @@ var (
 	hitDesktopBarDrag    = tree.ID(desktopHits, "bar-drag")
 	hitDesktopLatency    = tree.ID(desktopHits, "latency")
 	hitDesktopClipboard  = tree.ID(desktopHits, "clipboard")
+	hitDesktopRefresh    = tree.ID(desktopHits, "refresh")
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
 	hitDesktopDisplay    = tree.ID(desktopHits, "display")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
@@ -1822,6 +1823,12 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		state.setDesktopFullscreenBarAutoHide(!state.desktopBar.autoHide)
 	case hitDesktopBarDock:
 		view.dockMenu = !view.dockMenu
+	case hitDesktopRefresh:
+		if refresher, ok := view.session.(desktop.FrameRefresher); ok && !view.ended {
+			if err := refresher.RefreshFrame(); err != nil {
+				state.showActionFailure(state.messages.Desktop.RefreshFrame, err, err.Error())
+			}
+		}
 	case hitDesktopQuality:
 		if !view.ended {
 			view.qualityMenu = !view.qualityMenu
@@ -2200,6 +2207,9 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 		if view.ended {
 			fullscreen = fullscreen.Disabled(true)
 		}
+		if _, ok := view.session.(desktop.FrameRefresher); ok {
+			state.declareDesktopRefresh(session, view).Shrink(0)
+		}
 		if session.host.Protocol != protocolSPICE {
 			quality := ui.Button(m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
 			if view.ended {
@@ -2227,6 +2237,11 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 			state.declareDesktopResolutionMenu(session, view, resolution)
 		}
 	})
+}
+
+func (state *State) declareDesktopRefresh(session *Session, view *desktopView) ui.Box {
+	return state.declareIconButton(state.paneIdentity(session, hitDesktopRefresh), iconRefresh,
+		state.messages.Desktop.RefreshFrame, view.ended, iconButtonQuiet).Size(barToolSize, barToolSize)
 }
 
 // declareDesktopTool declares one text button of the desktop bar, disabled once

@@ -540,6 +540,13 @@ type Refresher interface {
 	Refresh(rect Rect) error
 }
 
+// FrameRefresher is a Session that can request all pixels of the current view
+// on demand while keeping the connection open.
+type FrameRefresher interface {
+	Session
+	RefreshFrame() error
+}
+
 // Screen is one display of a remote desktop as the server describes it: the
 // rectangle of the remote desktop's pixels it covers, and an id the server
 // keeps for that screen while it exists.

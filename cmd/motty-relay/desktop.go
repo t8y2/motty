@@ -326,7 +326,8 @@ func (state *desktopConnState) startOpen(request desktopremote.Request) {
 		state.session = session
 		state.mu.Unlock()
 		info := session.Info()
-		state.send(desktopremote.Message{Op: desktopremote.OpReady, Info: &info})
+		_, canRefresh := session.(desktop.FrameRefresher)
+		state.send(desktopremote.Message{Op: desktopremote.OpReady, Info: &info, CanRefreshFrame: canRefresh})
 		go state.present(openCtx, session, request)
 	}()
 }
@@ -400,6 +401,10 @@ func (state *desktopConnState) handleInput(session desktop.Session, message desk
 		err = session.SetClipboard(message.Text)
 	case desktopremote.OpActive:
 		session.SetActive(message.Active)
+	case desktopremote.OpRefreshFrame:
+		if refresher, ok := session.(desktop.FrameRefresher); ok {
+			err = refresher.RefreshFrame()
+		}
 	case desktopremote.OpQuality:
 		if adjuster, ok := session.(desktop.QualityAdjuster); ok {
 			err = adjuster.SetQuality(message.ColorDepth, message.Encoding)

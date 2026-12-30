@@ -4638,6 +4638,7 @@ var englishDesktop = DesktopMessages{
 	H264:                      "H.264 video",
 	H264Note:                  "Turn off H.264 if the picture is garbled or slow to decode. For tinted blocks, select 32-bit color (bitmap) under Quality and bandwidth and reconnect. Bitmap updates may use more bandwidth.",
 	QualityHeading:            "Quality and bandwidth",
+	RefreshFrame:              "Refresh Screen",
 	Quality:                   "Quality",
 	QualityReconnectNote:      "Changes reconnect this session",
 	ColorDepthField:           "Color depth",

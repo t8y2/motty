@@ -88,9 +88,9 @@ func (client *Client) tightAuthentication(config Config, requireVNC bool) (uint8
 	return selected, client.write([]byte{0, 0, 0, selected})
 }
 
-// initTightClipboard reads the interaction capabilities following ServerInit.
-// TightVNC announces and enables UTF-8 separately in each direction.
-func (client *Client) initTightClipboard() error {
+// initTightInteraction reads the clipboard and update capabilities following
+// ServerInit. TightVNC announces UTF-8 separately in each direction.
+func (client *Client) initTightInteraction() error {
 	var header [8]byte
 	if _, err := io.ReadFull(client.r, header[:]); err != nil {
 		return err
@@ -110,6 +110,9 @@ func (client *Client) initTightClipboard() error {
 	if _, err := io.CopyN(io.Discard, client.r, int64(count)*tightCapabilitySize); err != nil {
 		return err
 	}
+	client.tightContinuous = clientMessages.has(uint32(messageContinuousUpdates), "TGHTCUC_ENCU") &&
+		serverMessages.has(uint32(messageContinuousUpdates), "TGHTCUS_EOCU")
+	client.supportsContinuous = client.tightContinuous
 	client.tightClipboardSend = clientMessages.has(tightClipboardMessage, "TGHTUTF8CUTC")
 	client.tightClipboardReceive = serverMessages.has(tightClipboardMessage, "TGHTUTF8CUTS") &&
 		clientMessages.has(tightClipboardEnable, "TGHTUTF8CUTE")

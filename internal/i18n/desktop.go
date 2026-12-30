@@ -65,6 +65,7 @@ type DesktopMessages struct {
 	H264                      string
 	H264Note                  string
 	QualityHeading            string
+	RefreshFrame              string
 	Quality                   string
 	QualityReconnectNote      string
 	ColorDepthField           string

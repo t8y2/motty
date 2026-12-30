@@ -4638,6 +4638,7 @@ var chineseDesktop = DesktopMessages{
 	H264:                      "H.264 视频编码",
 	H264Note:                  "画面错乱或解码卡顿时可关闭。若仍有色块，在「画质与带宽」中选择「32 位色（位图）」并重新连接。位图传输可能占用更多带宽。",
 	QualityHeading:            "画质与带宽",
+	RefreshFrame:              "刷新画面",
 	Quality:                   "画质",
 	QualityReconnectNote:      "更改后将重新连接此会话",
 	ColorDepthField:           "色深",
