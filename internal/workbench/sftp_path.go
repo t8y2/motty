@@ -182,7 +182,7 @@ func (state *State) usesWindowsSFTPDrivePaths(view *sftpView) bool {
 		return false
 	}
 	session, ok := state.sftpSession(view)
-	if !ok || session.host.Protocol != protocolSSH {
+	if !ok || !session.host.Protocol.usesSSH() {
 		return false
 	}
 	conn := view.fileConnection(session)

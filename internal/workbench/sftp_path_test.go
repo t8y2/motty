@@ -78,47 +78,58 @@ func TestNormalizeWindowsSFTPPath(t *testing.T) {
 }
 
 func TestSubmitSFTPPathAcceptsWindowsDrivePaths(t *testing.T) {
-	now := time.Now()
-	state, _, w, _, remoteTab, remote, _ := openSFTPWorkspaceFixture(t)
-	remoteTab.session.conn.(*fakeConn).set(func(status *sshconn.Status) {
-		status.System = sshconn.SystemWindows
-	})
-	remote.mu.Lock()
-	remote.entries["/C:"] = []os.FileInfo{workbenchFileInfo{name: "Users", mode: os.ModeDir | 0o755, when: now}}
-	remote.entries["/C:/Users"] = []os.FileInfo{workbenchFileInfo{name: "Blizzard", mode: os.ModeDir | 0o755, when: now}}
-	remote.entries["/C:/Users/Blizzard"] = []os.FileInfo{workbenchFileInfo{name: "Downloads", mode: os.ModeDir | 0o755, when: now}}
-	remote.entries["/C:/Users/Blizzard/Downloads"] = nil
-	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "C:", mode: os.ModeDir | 0o755, when: now}}
-	remote.mu.Unlock()
-
-	folder := remoteTab.view.active()
-	w.navigateTab(remoteTab, "/C:/Users")
-	waitSFTPWorkspace(t, state, func() bool {
-		return !remoteTab.view.busy && folder.path == "/C:/Users"
-	})
-	for _, tc := range []struct {
-		input string
-		want  string
+	for _, protocol := range []struct {
+		name  string
+		value hostProtocol
 	}{
-		{`C:\Users\Blizzard\Downloads`, "/C:/Users/Blizzard/Downloads"},
-		{`"C:\Users\Blizzard"`, "/C:/Users/Blizzard"},
-		{`C:\`, "/C:"},
-		{`Users\Blizzard\Downloads`, "/C:/Users/Blizzard/Downloads"},
+		{"ssh", protocolSSH},
+		{"sftp", protocolSFTP},
 	} {
-		*folder.pathInput() = *text.NewEditor(tc.input)
-		state.submitSFTPPath(remoteTab.view)
-		waitSFTPWorkspace(t, state, func() bool {
-			return !remoteTab.view.busy && folder.path == tc.want
+		t.Run(protocol.name, func(t *testing.T) {
+			now := time.Now()
+			state, _, w, _, remoteTab, remote, _ := openSFTPWorkspaceFixture(t)
+			remoteTab.session.host.Protocol = protocol.value
+			remoteTab.session.conn.(*fakeConn).set(func(status *sshconn.Status) {
+				status.System = sshconn.SystemWindows
+			})
+			remote.mu.Lock()
+			remote.entries["/C:"] = []os.FileInfo{workbenchFileInfo{name: "Users", mode: os.ModeDir | 0o755, when: now}}
+			remote.entries["/C:/Users"] = []os.FileInfo{workbenchFileInfo{name: "Blizzard", mode: os.ModeDir | 0o755, when: now}}
+			remote.entries["/C:/Users/Blizzard"] = []os.FileInfo{workbenchFileInfo{name: "Downloads", mode: os.ModeDir | 0o755, when: now}}
+			remote.entries["/C:/Users/Blizzard/Downloads"] = nil
+			remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "C:", mode: os.ModeDir | 0o755, when: now}}
+			remote.mu.Unlock()
+
+			folder := remoteTab.view.active()
+			w.navigateTab(remoteTab, "/C:/Users")
+			waitSFTPWorkspace(t, state, func() bool {
+				return !remoteTab.view.busy && folder.path == "/C:/Users"
+			})
+			for _, tc := range []struct {
+				input string
+				want  string
+			}{
+				{`C:\Users\Blizzard\Downloads`, "/C:/Users/Blizzard/Downloads"},
+				{`"C:\Users\Blizzard"`, "/C:/Users/Blizzard"},
+				{`C:\`, "/C:"},
+				{`Users\Blizzard\Downloads`, "/C:/Users/Blizzard/Downloads"},
+			} {
+				*folder.pathInput() = *text.NewEditor(tc.input)
+				state.submitSFTPPath(remoteTab.view)
+				waitSFTPWorkspace(t, state, func() bool {
+					return !remoteTab.view.busy && folder.path == tc.want
+				})
+			}
+
+			// The server root has no drive prefix. A drive previously seen on this
+			// Windows connection still identifies the path syntax there.
+			w.navigateTab(remoteTab, "/")
+			waitSFTPWorkspace(t, state, func() bool { return !remoteTab.view.busy && folder.path == "/" })
+			*folder.pathInput() = *text.NewEditor("C:/Users")
+			state.submitSFTPPath(remoteTab.view)
+			waitSFTPWorkspace(t, state, func() bool { return !remoteTab.view.busy && folder.path == "/C:/Users" })
 		})
 	}
-
-	// The server root has no drive prefix. A drive previously seen on this
-	// Windows connection still identifies the path syntax there.
-	w.navigateTab(remoteTab, "/")
-	waitSFTPWorkspace(t, state, func() bool { return !remoteTab.view.busy && folder.path == "/" })
-	*folder.pathInput() = *text.NewEditor("C:/Users")
-	state.submitSFTPPath(remoteTab.view)
-	waitSFTPWorkspace(t, state, func() bool { return !remoteTab.view.busy && folder.path == "/C:/Users" })
 }
 
 func TestSubmitSFTPPathKeepsLiteralNamesOnNonWindowsRemote(t *testing.T) {
