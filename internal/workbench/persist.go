@@ -75,6 +75,7 @@ type savedState struct {
 	HideAppNavigation          bool                    `json:"hide_app_navigation,omitempty"`
 	RDPFloatingHosts           bool                    `json:"rdp_floating_hosts,omitempty"`
 	RDPConfirmFiles            bool                    `json:"rdp_confirm_files,omitempty"`
+	ExactSearch                bool                    `json:"exact_search,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -883,6 +884,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		HideAppNavigation:            state.appNavigation.hide,
 		RDPFloatingHosts:             state.rdpFloatingHosts,
 		RDPConfirmFiles:              state.rdpConfirmFiles,
+		ExactSearch:                  state.exactSearch,
 		VerticalTabsAutoHide:         state.verticalTabs.autoHide,
 		VerticalTabsGrouping:         state.verticalTabs.grouping,
 		VerticalTabsWidth:            state.verticalTabs.width,
@@ -1667,6 +1669,10 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.rdpFloatingHosts = saved.RDPFloatingHosts
 	state.rdpConfirmFiles = saved.RDPConfirmFiles
+	state.exactSearch = saved.ExactSearch
+	state.hostSearchGroups.setExact(state.exactSearch)
+	state.hostsPanel.groups.setExact(state.exactSearch)
+	state.commandPalette.filtered = false
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)

@@ -451,7 +451,8 @@ func matchesPinyinWords(name string, words []string) bool {
 		return false
 	}
 	for _, word := range words {
-		if !pinyinKeyword(word) || !pinyin.Match(name, word) {
+		normalized := normalizePinyinQuery(word)
+		if !pinyinKeyword(normalized) || !pinyin.Match(name, normalized) {
 			return false
 		}
 	}
@@ -502,9 +503,17 @@ func (state *State) refreshCommandPalette() {
 		}
 		if query != "" {
 			if palette.connect {
-				if !matchesConnectWords(entry.search, entry.label, keywords) {
+				if !matchesConnectWordsMode(entry.search, entry.label, keywords, state.exactSearch) {
 					continue
 				}
+			} else if state.exactSearch {
+				if !matchesSearchWords(entry.search, keywords) {
+					continue
+				}
+				palette.matches = append(palette.matches, commandPaletteMatch{
+					index: index, tier: paletteMatchPrimary, score: 0, length: len(entry.label),
+				})
+				continue
 			} else {
 				match, ok := scorePaletteEntry(index, entry, compiled, minScore, keywords)
 				if !ok {
