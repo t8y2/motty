@@ -1001,7 +1001,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 
 	tab = settingsTabBackupSync
 	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
-	rowSearch(settingsBackup, tools.SyncRow, tools.SyncRowNone, "sftp ssh direct lan sync")
+	if state.sync.configured() {
+		row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
+	}
+	rowSearch(settingsBackup, tools.SyncAddServer, tools.SyncRowNone, "sftp ssh direct lan sync")
 	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
