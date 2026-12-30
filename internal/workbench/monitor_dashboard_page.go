@@ -25,7 +25,9 @@ type dashboardSectionUI struct {
 type dashboardRowControls struct {
 	tabs, terminal, sudo, retry gfx.Rect
 	display, name, address      gfx.Rect
+	mounts                      gfx.Rect
 	retryShown                  bool
+	mountsShown                 bool
 }
 
 // declareDashboardWorkspace declares the dashboard in the workbench page: its
@@ -409,6 +411,15 @@ func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host,
 	}
 	state.declareDashboardDisplay(p, h, r, controls.display, y)
 	state.declareDashboardGPUControls(p, h, r, gfx.Rect{Width: rowWidth}, y)
+	if controls.mountsShown {
+		label := r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
+		ui.Button(label).HitWith(hitDashboardSimpleMounts.At(int(h.ID)), m.ShowAllMounts, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.ShowAllMounts}).
+			Ghost().Small().FontSize(10).PadX(4).Gap(4).Absolute().Left(controls.mounts.X).Top(y+controls.mounts.Y).
+			Size(controls.mounts.Width, controls.mounts.Height).Tooltip(m.ShowAllMounts).Children(func() {
+			ui.Text(label).FontSize(10).Color(state.pal.muted).Ellipsis().Grow(1)
+			ui.Icon(lucideIcons[iconChevronRight]).Size(10, 10).Color(state.pal.muted).Shrink(0)
+		})
+	}
 	if h.ID != 0 {
 		state.declareIconButton(hitDashboardTerminalList.At(int(h.ID)), iconTerminal, m.Terminal, false, iconButtonQuiet).
 			Absolute().Left(controls.terminal.X).Top(y+controls.terminal.Y).Size(controls.terminal.Width, controls.terminal.Height)
@@ -443,6 +454,13 @@ func (state *State) dashboardRowControlRects(canvas *gfx.Canvas, p *monitoring.P
 		}
 		if r.visible[4] {
 			controls.tabs.Height = 146 - 2*dashboardSimpleTabInset
+		}
+		if r.simplePage == 0 && r.visible[3] && !r.snapshot.DetailsFailed && len(r.disks) > 0 && h.ID != 0 {
+			metrics, count := state.dashboardSimpleMetricsRect(r, row)
+			if cell, ok := dashboardSimpleMetricCell(metrics, count, r, 3); ok {
+				controls.mounts = gfx.Rect{X: cell.X, Y: dashboardSimpleMountTop, Width: max(cell.Width-14, 0), Height: dashboardSimpleMountLine}
+				controls.mountsShown = controls.mounts.Width > 0
+			}
 		}
 		controls.retryShown = dashboardRetryShown(state, p, h, r)
 		controls.retry = gfx.Rect{X: 54, Y: 75, Width: max(tabs-64, 40), Height: 24}
@@ -512,6 +530,10 @@ func (state *State) paintDashboardBody(canvas *gfx.Canvas, content gfx.Rect) {
 	p := state.dashboardPanel()
 	if p == nil {
 		return
+	}
+	if !d.pendingFocus.IsZero() {
+		canvas.RequestFocusOnce(d.pendingFocus)
+		d.pendingFocus = gfx.ID{}
 	}
 	layout := &state.sectionBodies.dashboard
 	if layout.scroll.Valid() {

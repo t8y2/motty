@@ -116,6 +116,9 @@ type dashboardState struct {
 	addAnchor       gfx.Rect
 	visibleIDs      []string
 	panelOrder      []int
+	// pendingFocus is the keyboard target the next dashboard paint requests,
+	// such as the host list after opening a row's disk view.
+	pendingFocus    gfx.ID
 	panelChoice     int
 	modeChoice      int
 	intervalChoice  int
@@ -740,6 +743,7 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			if row.visible[3] {
 				row.simplePage = 1
+				d.pendingFocus = hitDashboardScroll
 			}
 		}
 

@@ -96,14 +96,12 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, h Host, r *dashboardR
 		monitorLabel(c, m.NoDisplay, b, 12, pal.muted, gfx.WeightRegular)
 		return
 	}
-	width := b.Width / float32(count)
-	n := 0
 	for _, metric := range [5]int{0, 1, 3, 2, 4} {
-		if !r.visible[metric] {
+		cell, shown := dashboardSimpleMetricCell(b, count, r, metric)
+		if !shown {
 			continue
 		}
-		x := b.X + float32(n)*width
-		n++
+		x, width := cell.X, cell.Width
 		monitorLabel(c, labels[metric], gfx.Rect{X: x, Y: b.Y + 8, Width: width - 12, Height: 18}, 12, pal.muted, gfx.WeightMedium)
 		if metric == 2 {
 			monitorLabel(c, "↓ "+r.down, gfx.Rect{X: x, Y: b.Y + 31, Width: width - 8, Height: 24}, 12, green, gfx.WeightMedium)
@@ -125,62 +123,13 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, h Host, r *dashboardR
 					monitorLabel(c, coreText, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
 				}
 			}
-			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
-				s.paintDashboardSimpleMounts(c, h, r, x, b.Y, width)
+			// The summary is a Viva button declared by the page controls when the
+			// host exists; a removed host still gets the plain label.
+			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed && h.ID == 0 {
+				mountLabel := r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
+				monitorLabel(c, mountLabel, gfx.Rect{X: x, Y: b.Y + dashboardSimpleMountTop, Width: width - 14, Height: dashboardSimpleMountLine}, 10, pal.muted, gfx.WeightRegular)
 			}
 		}
-	}
-}
-
-// paintDashboardSimpleMounts paints the overview disk cell's mount summary:
-// the primary mount's path and count on a line that opens the host's disk
-// view, then every other mount beneath it with its usage so no non-virtual
-// mount is hidden behind the "N mounts" count.
-func (s *State) paintDashboardSimpleMounts(c *gfx.Canvas, h Host, r *dashboardRow, x, top, width float32) {
-	m, pal := s.messages.Dashboard, s.pal
-	line := gfx.Rect{X: x, Y: top + dashboardSimpleMountTop, Width: max(width-14, 0), Height: dashboardSimpleMountLine}
-	if line.Width <= 0 {
-		return
-	}
-	label := r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
-	showArrow := h.ID != 0
-	id := hitDashboardSimpleMounts.At(int(h.ID))
-	if showArrow {
-		if c.Hovered() == id {
-			c.Rounded(line, radius.control, withAlpha(pal.surfaceHot, 0.6))
-		}
-		c.HitWithOptions(id, line, m.ShowAllMounts, gfx.HitOptions{
-			Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, Hint: m.ShowAllMounts,
-		})
-	}
-	labelW := line.Width
-	if showArrow {
-		labelW = max(labelW-12, 0)
-	}
-	monitorLabel(c, label, gfx.Rect{X: line.X, Y: line.Y, Width: labelW, Height: line.Height}, 10, pal.muted, gfx.WeightRegular)
-	if showArrow {
-		monitorRight(c, "›", gfx.Rect{X: line.X + line.Width - 12, Y: line.Y, Width: 12, Height: line.Height}, 10, pal.muted, gfx.WeightRegular)
-	}
-	if len(r.disks) < 2 {
-		return
-	}
-	const (
-		pctWidth = float32(30)
-		capWidth = float32(90)
-	)
-	content := line.Width
-	showCapacity := content >= 170
-	for i, disk := range r.disks[1:] {
-		y := top + dashboardSimpleMountTop + dashboardSimpleMountLine + float32(i)*dashboardSimpleMountRow
-		right := x + content
-		pathWidth := content - pctWidth - 4
-		if showCapacity {
-			capRect := gfx.Rect{X: right - pctWidth - 6 - capWidth, Y: y, Width: capWidth, Height: dashboardSimpleMountLine}
-			monitorRight(c, monitorCapacity(disk.Used, disk.Total), capRect, 10, pal.muted, gfx.WeightRegular)
-			pathWidth = capRect.X - x - 6
-		}
-		monitorLabel(c, disk.Path, gfx.Rect{X: x, Y: y, Width: max(pathWidth, 0), Height: dashboardSimpleMountLine}, 10, pal.text, gfx.WeightRegular)
-		monitorRight(c, fmt.Sprintf("%.0f%%", disk.Percent), gfx.Rect{X: right - pctWidth, Y: y, Width: pctWidth, Height: dashboardSimpleMountLine}, 10, pal.text, gfx.WeightMedium)
 	}
 }
 

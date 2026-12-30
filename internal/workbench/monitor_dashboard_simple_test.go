@@ -4,11 +4,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/monitoring"
 	"motty/internal/remotestats"
 )
 
-func TestDashboardSimpleOverviewShowsEveryMount(t *testing.T) {
+func TestDashboardSimpleOverviewMountSummaryOpensDiskView(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	host := addStreamHost(state, Host{Label: "CentOS", Address: "10.30.1.10", Port: 22, Protocol: protocolSSH})
 	panel := monitoring.Panel{ID: "panel-mounts", Name: "Mounts", Hosts: []string{host.CatalogID}, Simple: true, Interval: 5, Retention: 60}
@@ -27,29 +28,80 @@ func TestDashboardSimpleOverviewShowsEveryMount(t *testing.T) {
 	})
 	state.activeSection = sectionDashboard
 
-	_, texts := paintedTexts(state)
-	for _, disk := range disks[1:] {
-		if !contains(texts, disk.Path) {
-			t.Fatalf("simple overview disk card does not show mount %q: %v", disk.Path, texts)
-		}
-	}
-	for _, percent := range []string{"15%", "36%", "65%"} {
-		if !contains(texts, percent) {
-			t.Fatalf("simple overview disk card does not show mount usage %q: %v", percent, texts)
-		}
-	}
-
+	view := openWorkbenchHeadless(t, state)
 	row := state.dashboard.rows[panel.ID+"/"+host.CatalogID]
 	if row == nil {
 		t.Fatal("simple overview did not create the host row")
 	}
-	want := dashboardSimpleMountTop + dashboardSimpleMountLine + 3*dashboardSimpleMountRow + dashboardSimpleMountPad
-	if got := dashboardSimpleHeight(row); got < want {
-		t.Fatalf("simple overview row height = %v, want at least %v for every mount", got, want)
+	if got := dashboardSimpleHeight(row); got != dashboardSimpleRowLeast {
+		t.Fatalf("simple overview row height = %v, want compact %v", got, dashboardSimpleRowLeast)
+	}
+	if contains(view.Texts(), "/home") {
+		t.Fatal("the compact overview should not list secondary mounts before opening the disk view")
+	}
+	if !contains(view.Texts(), "/ · 4 mounts") {
+		t.Fatalf("the compact overview does not show its mount summary: %v", view.Texts())
 	}
 
-	state.Click(hitDashboardSimpleMounts.At(int(host.ID)))
+	summaryID := hitDashboardSimpleMounts.At(int(host.ID))
+	summary, ok := hitByIDSnapshot(view.Snapshot().Hits, summaryID)
+	if !ok {
+		t.Fatal("the disk mount summary is not a hit")
+	}
+	if summary.Role != gfx.RoleButton || !summary.Focusable {
+		t.Fatalf("the disk mount summary is not a focusable button: %+v", summary)
+	}
+
+	reached := false
+	for range 80 {
+		if view.Snapshot().Focused == summaryID {
+			reached = true
+			break
+		}
+		if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reached {
+		t.Fatal("keyboard focus never reached the disk mount summary")
+	}
+	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
 	if row.simplePage != 1 {
-		t.Fatalf("clicking the mount summary left simplePage = %d, want the disk view", row.simplePage)
+		t.Fatalf("activating the mount summary left simplePage = %d, want the disk view", row.simplePage)
+	}
+	if got := view.Snapshot().Focused; got != hitDashboardScroll {
+		t.Fatalf("opening the disk view left keyboard focus on %v, want the dashboard host list %v", got, hitDashboardScroll)
+	}
+	if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	diskTab := gfx.ID{}
+	for _, hit := range view.Snapshot().Hits {
+		if hit.Role == gfx.RoleTab && hit.Label == state.messages.Monitor.Disks {
+			diskTab = hit.ID
+			break
+		}
+	}
+	if diskTab.IsZero() {
+		t.Fatal("the in-place disk view has no Disks tab")
+	}
+	if got := view.Snapshot().Focused; got != diskTab {
+		t.Fatalf("the Tab after opening the disk view focused %v, want the Disks tab %v", got, diskTab)
+	}
+	for _, disk := range disks {
+		if !contains(view.Texts(), disk.Path) {
+			t.Fatalf("the in-place disk view does not show mount %q: %v", disk.Path, view.Texts())
+		}
 	}
 }
