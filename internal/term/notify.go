@@ -89,6 +89,21 @@ func (t *Terminal) osc9(text []byte) {
 	t.notify("", string(text))
 }
 
+// answerKittyNotifyQuery tells a program which OSC 99 payloads are shown, so it
+// can send a title and a body instead of one line. The id goes back to the
+// program, so only kitty's identifier characters may.
+func (t *Terminal) answerKittyNotifyQuery(id string) {
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_+-.", r)) {
+			return
+		}
+	}
+	b := append(t.scratch[:0], "\x1b]99;i="...)
+	b = append(b, id...)
+	b = append(b, ":p=?;p=title,body\x1b\\"...)
+	t.send(b)
+}
+
 func allDigits(value []byte) bool {
 	for _, b := range value {
 		if b < '0' || b > '9' {
@@ -126,6 +141,7 @@ func (t *Terminal) osc99(text []byte) {
 		done    = true
 		isBody  bool
 		encoded bool
+		query   bool
 	)
 	for _, field := range bytes.Split(text[:separator], []byte{':'}) {
 		key, value, ok := bytes.Cut(field, []byte{'='})
@@ -139,12 +155,18 @@ func (t *Terminal) osc99(text []byte) {
 			done = string(value) != "0"
 		case 'p':
 			isBody = string(value) == "body"
-			if v := string(value); v != "title" && v != "body" {
-				return // icons, close requests, queries: not ours
+			if v := string(value); v == "?" {
+				query = true
+			} else if v != "title" && v != "body" {
+				return // icons, close requests: not ours
 			}
 		case 'e':
 			encoded = string(value) == "1"
 		}
+	}
+	if query {
+		t.answerKittyNotifyQuery(id)
+		return
 	}
 	payload := text[separator+1:]
 	if encoded {

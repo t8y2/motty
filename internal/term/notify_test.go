@@ -60,6 +60,36 @@ func TestOSC99ChunksComeTogetherAndASingleBodyIsTheMessage(t *testing.T) {
 	}
 }
 
+func TestOSC99SupportQueryIsAnsweredAndShowsNothing(t *testing.T) {
+	screen := New(40, 5, 10)
+	var replies []string
+	var shown []Notification
+	screen.SetReply(func(b []byte) { replies = append(replies, string(b)) })
+	screen.SetNotify(func(n Notification) { shown = append(shown, n) })
+	// omp asks before every structured notification; it sends title and body
+	// only once the reply lists them.
+	screen.Write([]byte("\x1b]99;i=omp-probe-1:p=?;\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b]99;i=omp-probe-1:p=?;p=title,body\x1b\\" {
+		t.Fatalf("replies %q", replies)
+	}
+	if len(shown) != 0 || len(screen.kittyNotes) != 0 {
+		t.Fatalf("a query was shown %+v or held %d", shown, len(screen.kittyNotes))
+	}
+}
+
+func TestOSC99SupportQueryEchoesOnlyKittyIdentifiers(t *testing.T) {
+	screen := New(40, 5, 10)
+	var replies []string
+	screen.SetReply(func(b []byte) { replies = append(replies, string(b)) })
+	// The id is written back to the program, so it is held to kitty's
+	// identifier characters.
+	screen.Write([]byte("\x1b]99;i=a b/c:p=?;\x1b\\"))
+	screen.Write([]byte("\x1b]99;i=ok.1_-+x:p=?;\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b]99;i=ok.1_-+x:p=?;p=title,body\x1b\\" {
+		t.Fatalf("replies %q", replies)
+	}
+}
+
 func TestNotificationsSurviveBeingSplitAcrossWrites(t *testing.T) {
 	want := Notification{Title: "✳ АМНП 😀", Body: "中文 АМНП 😀"}
 	for _, end := range []string{"\x07", "\x1b\\"} {
