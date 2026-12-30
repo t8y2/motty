@@ -324,6 +324,10 @@ type AISettingsMessages struct {
 	MCPListenFailedFmt          string
 	MCPMode                     string
 	MCPModeDesc                 string
+	MCPBlocklist                string
+	MCPBlocklistDesc            string
+	MCPBlocklistInvalid         string
+	MCPHostToolsSudoOnly        string
 	MCPQuietApproval            string
 	MCPQuietApprovalDesc        string
 	MCPApprovalWaiting          string

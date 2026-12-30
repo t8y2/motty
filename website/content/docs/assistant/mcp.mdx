@@ -109,6 +109,12 @@ can access. Switching back to **Observe** or **Ask** applies to new calls at onc
 and ends the calls and background commands the higher level let start. Connected
 clients keep their sessions; none needs to reconnect.
 
+### Command blocklist
+
+Under **Settings > MCP > Command blocklist**, enter one Go regular expression per line and save. Rules match the submitted command text for single, batch, background and sudo calls, including in **Allow all**. Desktop HTTP (including named tokens) and stdio share the rules. Motty Web uses its own settings. The list is empty by default.
+
+With rules configured, MCP disables `terminal_send`, `terminal_shell_open` and `terminal_shell_send`, and closes existing MCP persistent shells. Clear and save the list to restore the tools allowed by your access level. You can continue typing in your terminal. The remote account's permissions govern what scripts and programs can do on the host.
+
 ## Tools
 
 Full access keeps a red risk warning visible even while HTTP is disabled: the

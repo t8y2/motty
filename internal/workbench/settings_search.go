@@ -959,6 +959,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
 		rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	}
+	group(settingsMCP, ai.MCPBlocklist, ai.MCPBlocklist, ai.MCPBlocklistDesc)
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	if !browserPlatform() {

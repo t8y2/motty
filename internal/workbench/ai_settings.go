@@ -21,6 +21,7 @@ import (
 
 	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
 	"motty/internal/ai/probe"
@@ -93,6 +94,8 @@ var (
 	hitAISaveInstructions    = tree.ID(aiSettingsHits, "ai-save-instructions")
 	hitAISetHistory          = tree.ID(aiSettingsHits, "ai-set-history")
 	hitAISetClearHistory     = tree.ID(aiSettingsHits, "ai-set-clear-history")
+	hitAIMCPBlocklist        = tree.ID(aiSettingsHits, "ai-mcp-blocklist")
+	hitAISaveMCPBlocklist    = tree.ID(aiSettingsHits, "ai-save-mcp-blocklist")
 	hitAISetMCPEnabled       = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
 	hitAISetMCPPort          = tree.ID(aiSettingsHits, "ai-set-mcp-port")
 	hitAISetMCPListenHost    = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
@@ -278,6 +281,9 @@ type aiSettingsUI struct {
 	modelSearch        text.Editor
 	modelSearchLast    string
 	instructions       string
+	mcpBlocklist       string
+	mcpRuleError       string
+	mcpRuleErrorDraft  string
 	modelInput         text.Editor
 	stepsInput         text.Editor
 	mcpPortInput       text.Editor
@@ -755,6 +761,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		if utf8.RuneCountInString(cfg.instructions) <= agent.MaxInstructionRunes {
 			state.aiPut("ai.instructions", cfg.instructions)
 		}
+	case id == hitAISaveMCPBlocklist:
+		state.saveMCPCommandBlocklist()
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
@@ -1202,6 +1210,27 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return &cfg.agentCmdInput
 	}
 	return nil
+}
+
+func (state *State) saveMCPCommandBlocklist() {
+	cfg := &state.ai.cfg
+	source := cfg.mcpBlocklist
+	if strings.TrimSpace(source) == "" {
+		source = ""
+	}
+	if _, err := gate.ParseCommandBlocklist(source); err != nil {
+		cfg.mcpRuleError = fmt.Sprintf(state.messages.AISettings.MCPBlocklistInvalid, err)
+		cfg.mcpRuleErrorDraft = cfg.mcpBlocklist
+		return
+	}
+	cfg.mcpRuleError = ""
+	if state.aiPut(mcpCommandBlocklistSetting, source) {
+		cfg.mcpBlocklist = source
+	} else {
+		cfg.mcpRuleError = cfg.notice
+		cfg.mcpRuleErrorDraft = cfg.mcpBlocklist
+		cfg.notice = ""
+	}
 }
 
 // aiPut stores one setting, reads everything back and tells the application.

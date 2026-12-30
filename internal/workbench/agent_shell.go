@@ -26,6 +26,11 @@ func (b *agentBackend) ShellSend(ctx context.Context, id string, input []byte) e
 	if err != nil {
 		return err
 	}
+	b.accessMu.Lock()
+	defer b.accessMu.Unlock()
+	if b.currentAccess().blocklist.Enabled() {
+		return gate.ErrRawTerminalInputBlocked
+	}
 	job.mu.Lock()
 	defer job.mu.Unlock()
 	select {

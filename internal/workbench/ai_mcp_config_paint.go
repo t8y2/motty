@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -68,6 +69,8 @@ func (page *settingsPage) mcpHostTerminals(httpReady bool) {
 			value, color = m.MCPHostToolsNeedFull, state.pal.muted
 		case !hasSSH:
 			value, color = m.MCPHostToolsNoHosts, state.pal.muted
+		case strings.TrimSpace(settings.mcpBlocklist) != "":
+			value = m.MCPHostToolsSudoOnly
 		}
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeS).Color(state.pal.text)

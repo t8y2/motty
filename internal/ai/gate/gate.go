@@ -182,7 +182,9 @@ type Gate struct {
 	// for ended desktop SSH sessions (the desktop HTTP MCP server sets it).
 	SessionReconnectEnabled bool
 	Backend                 Backend
-	Policy                  risk.Policy
+	// CommandBlocklist supplies the live policy for external MCP calls.
+	CommandBlocklist func() CommandBlocklist
+	Policy           risk.Policy
 	// Scope, when set, is the AutoUpTo of Policy that the user can change while
 	// the request runs: each decision reads it, so a change applies from the
 	// next action on. An approval already asked stays asked.
@@ -291,6 +293,9 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if g.Mode == ModeObserve && spec.Kind != tools.Read {
 		return Result{Text: "this connection is read-only: " + name + " is not allowed", IsError: true, Denied: true}
+	}
+	if tools.IsRawTerminalTool(name) && g.CommandBlocklist != nil && g.CommandBlocklist().Enabled() {
+		return Result{Text: ErrRawTerminalInputBlocked.Error(), IsError: true, Denied: true}
 	}
 	if name == tools.NameSettingsSearch || name == tools.NameSettingsSet {
 		if g.Settings == nil {
@@ -463,7 +468,7 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 			return failure(err)
 		}
 		assessment := risk.Classify(args.Command)
-		if denied := g.ask(ctx, name, tools.Exec, args.Session, args.Command, assessment); denied != nil {
+		if denied := g.askCommand(ctx, name, args.Session, args.Command, args.Command, assessment); denied != nil {
 			return *denied
 		}
 		args.RetainOutput = g.Outputs != nil && owner != ""
@@ -680,7 +685,7 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 		}
 	}
 	summary := fmt.Sprintf("on %d sessions (%s): %s", len(args.Sessions), strings.Join(targets, ", "), args.Command)
-	if denied := g.ask(ctx, name, tools.Exec, args.Sessions[0], summary, assessment, args.Sessions[1:]...); denied != nil {
+	if denied := g.askCommand(ctx, name, args.Sessions[0], args.Command, summary, assessment, args.Sessions[1:]...); denied != nil {
 		return *denied
 	}
 	if g.Target != nil {
@@ -832,7 +837,10 @@ func (g Gate) sessionLabel(id string) string {
 	return info.Title + " · " + info.Address
 }
 
-func failure(err error) Result { return Result{Text: err.Error(), IsError: true} }
+func failure(err error) Result {
+	denied := errors.Is(err, ErrCommandBlocked) || errors.Is(err, ErrInvalidCommandBlocklist) || errors.Is(err, ErrRawTerminalInputBlocked)
+	return Result{Text: err.Error(), IsError: true, Denied: denied}
+}
 
 func joinReasons(a risk.Assessment) string {
 	if len(a.Reasons) == 0 {
