@@ -6,6 +6,7 @@ type HostsPanelMessages struct {
 	FloatRDP, FloatRDPDescription                                                       string
 	ConnectSelected                                                                     string
 	ShowDetails, ShowCompact, CopyAll, Copied                                           string
+	OnlyConnected, ShowAll, NoConnected                                                 string
 	OpenSelectedTabs, SelectDescendants, EditSelected, BatchResultFmt, UnsupportedField string
 	ChooseKey, ChooseOneAuthentication, ChooseFields                                    string
 	On, Off, IdleInputProtocolDefault                                                   string
@@ -17,6 +18,7 @@ var hostsPanelEnglish = HostsPanelMessages{
 	ConnectSelected: "Open workspace",
 	Copied:          "Copied to clipboard", CopyAll: "Copy all",
 	ShowDetails: "Show full details", ShowCompact: "Back to compact list",
+	OnlyConnected: "Show connected sessions only", ShowAll: "Show all sessions", NoConnected: "No connected sessions",
 	OpenSelectedTabs: "Open selected hosts in tabs", SelectDescendants: "Select all hosts in this group",
 	EditSelected: "Edit selected hosts", BatchResultFmt: "%d succeeded, %d failed", UnsupportedField: "Field unavailable for this protocol",
 	ChooseKey: "Choose a key", ChooseOneAuthentication: "Choose a saved password or a key", ChooseFields: "Select at least one field to update",
@@ -29,6 +31,7 @@ var chineseHostsPanel = HostsPanelMessages{
 	ConnectSelected: "打开工作区",
 	Copied:          "已复制到剪贴板", CopyAll: "复制全部",
 	ShowDetails: "显示完整信息", ShowCompact: "切回简洁列表",
+	OnlyConnected: "仅显示已连接会话", ShowAll: "显示全部会话", NoConnected: "没有已连接的会话",
 	OpenSelectedTabs: "在标签页打开选中的主机", SelectDescendants: "选中此分组下的全部主机",
 	EditSelected: "编辑选中的主机", BatchResultFmt: "成功 %d 台，失败 %d 台", UnsupportedField: "该协议不支持这个设置",
 	ChooseKey: "请选择密钥", ChooseOneAuthentication: "请选择已保存的密码或密钥之一", ChooseFields: "至少选择一个要更新的字段",
