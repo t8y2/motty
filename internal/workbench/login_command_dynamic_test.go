@@ -864,4 +864,105 @@ func TestMultilineLoginCommandDynamicTakeoverDoesNotSendNextStepIntoREPL(t *test
 			t.Fatal("expected timeout abort when running login step stopped at REPL before workspace command")
 		}
 	})
+
+	t.Run("configured LoginPrompt ignores title update on previous prompt", func(t *testing.T) {
+		state, _, _, shell := liveSession(t)
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		session.host.LoginCommand = "s 10.8.1.2\nnoecho-cmd\necho should-wait"
+		session.host.LoginPrompt = `target:.*#`
+		session.term.integrated = true
+		session.term.commandReporting = true
+		session.term.armInitialization(state, session)
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\ntarget:~# ")
+		state.Wake()
+		now += loginCommandGrace
+		state.Wake()
+
+		want := "s 10.8.1.2\rnoecho-cmd\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 2 typed %q, want %q", got, want)
+		}
+		if !session.term.login.dynamicTakeover {
+			t.Fatal("expected dynamicTakeover=true after configured LoginPrompt takeover")
+		}
+
+		// No-echo step updates only the window title while target:~# stays on screen.
+		shell.say("\x1b]0;running noecho-cmd\x07")
+		state.Wake()
+		now += loginCommandQuiet
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("configured LoginPrompt advanced on title update with old prompt: %q", got)
+		}
+		now += loginCommandGrace
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("configured LoginPrompt advanced after grace on unchanged cursor stamp: %q", got)
+		}
+
+		// Once the step prints a fresh matching prompt line, step 3 proceeds.
+		shell.say("\r\ntarget:~# ")
+		state.Wake()
+		now += loginCommandQuiet
+		state.Wake()
+		want += "echo should-wait\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 3 did not run after new configured prompt appeared: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("alternate screen before queued workspace command aborts cleanly", func(t *testing.T) {
+		state, _, _, shell := liveSession(t)
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		session.host.LoginCommand = "s 10.8.1.2\nless /etc/hosts"
+		session.workspaceCommand = WorkspaceCommand{Command: "cd /opt/app"}
+		session.term.integrated = true
+		session.term.commandReporting = true
+		session.term.armInitialization(state, session)
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		now += loginCommandGrace
+		state.Wake()
+
+		want := "s 10.8.1.2\rless /etc/hosts\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 2 typed %q, want %q", got, want)
+		}
+		if !session.term.login.running || !session.term.login.isWorkspaceStep {
+			t.Fatalf("expected running login step followed by workspace step, got running=%v isWorkspaceStep=%v",
+				session.term.login.running, session.term.login.isWorkspaceStep)
+		}
+
+		shell.say("\x1b[?1049h127.0.0.1 localhost")
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("typed workspace command into alternate screen: %q", got)
+		}
+		if session.term.initializing() {
+			t.Fatal("session stayed in initialization after alternate screen with queued workspace command")
+		}
+		if aborted := session.LoginCommandAborted(); aborted == "" {
+			t.Fatal("expected abnormal prompt abort when running login step entered alternate screen before workspace command")
+		}
+	})
 }

@@ -949,7 +949,13 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 		return true
 	}
 	if t.login.waitsForPrompt(t) {
-		return !(t.promptStarted && !t.promptIdle()) && t.login.atPrompt(t, now)
+		if t.promptStarted && !t.promptIdle() {
+			return false
+		}
+		if t.login.dynamicTakeover {
+			return t.login.cursorStampChanged(t) && t.login.dynamicPromptReady(t, now)
+		}
+		return t.login.atPrompt(t, now)
 	}
 	if t.login.useQuietFallback(t) && !(t.promptStarted && !t.promptIdle()) && t.login.seen && t.login.quietWait(now, loginCommandQuiet) == 0 {
 		if t.login.dynamicTakeover {
@@ -1137,7 +1143,7 @@ func (state *State) abortLoginOnDisconnect(session *Session) {
 	t := session.term
 	// An unexecuted login command, or a multi-line batch still in flight when
 	// the shell drops, was cut short by the disconnect.
-	if !t.login.local && !t.login.isWorkspaceStep && t.login.hasRemainingSteps() {
+	if !t.login.local && (t.login.running || !t.login.isWorkspaceStep) && t.login.hasRemainingSteps() {
 		state.abortLoginCommands(session, loginAbortDisconnected)
 	}
 }
@@ -1206,7 +1212,7 @@ func (state *State) runLoginCommand(session *Session) {
 	if t.screen.Modes().AltScreen {
 		if t.login.local || !t.login.hasRemainingSteps() {
 			t.login.finish() // startup handed control to a full-screen program
-		} else if !t.login.isWorkspaceStep {
+		} else if t.login.running || !t.login.isWorkspaceStep {
 			state.abortLoginCommands(session, loginAbortAbnormalPrompt)
 		}
 		return
@@ -1291,7 +1297,14 @@ func (state *State) runLoginCommand(session *Session) {
 			}
 			if !(t.promptIdle() && !t.promptDirty && t.promptVersion > t.login.promptVersion) {
 				if t.login.waitsForPrompt(t) {
-					if !t.login.atPrompt(t, now) {
+					if t.login.dynamicTakeover {
+						if !t.login.dynamicPromptReady(t, now) {
+							if now-t.login.armedAt >= loginCommandExecTimeout && t.login.hasRemainingSteps() {
+								state.abortLoginCommands(session, loginAbortTimeout)
+							}
+							return
+						}
+					} else if !t.login.atPrompt(t, now) {
 						return
 					}
 					state.sendInitializationCommand(session)
