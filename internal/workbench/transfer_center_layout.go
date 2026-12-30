@@ -20,6 +20,12 @@ const (
 	compactFrameHeight = compactHeaderHeight + compactFooterHeight + 4*compactSpacing
 )
 
+// Only the expanded center requests focus. The compact notice can be
+// interacted with, but does not reserve the keyboard from the session.
+func (state *State) transferCenterTakesFocus() bool {
+	return state.transfers.open && !state.transfers.compact && state.transferCenterAvailable() && state.fullscreenDesktop() == nil
+}
+
 func (state *State) declareTransferCenter() {
 	center := &state.transfers
 	center.details.beginPaint()

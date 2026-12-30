@@ -1,9 +1,12 @@
 package workbench
 
 import (
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sftpclient"
 )
 
 func shellWritten(shell *fakeShell) string {
@@ -311,6 +314,47 @@ func TestTransferCenterEscapeClosesOnTerminalPage(t *testing.T) {
 		}
 		if got := driver.Snapshot().Focused; got != desktopID {
 			t.Fatalf("focused after closing transfer center = %v, want desktop %v", got, desktopID)
+		}
+	})
+
+	t.Run("compact notice action returns focus to the desktop", func(t *testing.T) {
+		state, _, session, size := desktopNotesState(t)
+		driver := desktopNotesDriver(t, state, size)
+		desktopID := hitTerminalList.At(int(session.ID))
+		destination := filepath.Join(t.TempDir(), "report.csv")
+		revealed := make(chan string, 1)
+		state.options.RevealPath = func(path string) error {
+			revealed <- path
+			return nil
+		}
+		const entryID = 1
+		state.transfers.entries = []transferEntry{
+			{id: entryID, snapshot: sftpclient.TransferSnapshot{
+				Operation: sftpclient.OperationDownload, State: sftpclient.TransferCompleted, Destination: destination,
+			}},
+		}
+		state.openTransferCenterForQueued()
+		state.rebuildTransferCenter()
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		clickPaintedHit(t, driver, hitTransfersReveal.At(entryID))
+		select {
+		case got := <-revealed:
+			if got != destination {
+				t.Fatalf("revealed %q, want %q", got, destination)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Show in folder did not open the download")
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.transfers.open || !state.transfers.compact {
+			t.Fatal("the compact notice closed")
+		}
+		if got := driver.Snapshot().Focused; got != desktopID {
+			t.Fatalf("focus after a compact notice action = %v, want desktop %v", got, desktopID)
 		}
 	})
 
