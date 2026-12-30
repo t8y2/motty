@@ -3810,7 +3810,7 @@ var chineseTools = ToolsMessages{
 	SyncErrVersionsUnavailable:           "此同步服务不支持保留更早的备份。",
 	SyncAuto:                             "自动同步",
 	SyncAutoDescription:                  "本机改动后自动同步，应用启动时同步一次。",
-	SyncRunFailedFmt:                     "上次同步失败：%s",
+	SyncRunFailedFmt:                     "上次操作失败：%s",
 	SyncWorking:                          "正在与服务器通信",
 	SyncDone:                             "已与服务器同步。",
 	SyncErrNoStore:                       "无法打开设置数据库，没有可同步的内容。",

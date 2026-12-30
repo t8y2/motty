@@ -3809,7 +3809,7 @@ var traditionalTools = ToolsMessages{
 	SyncErrVersionsUnavailable:           "此同步服務不支援保留更早的備份。",
 	SyncAuto:                             "自動同步",
 	SyncAutoDescription:                  "本機改動後自動同步，應用啟動時同步一次。",
-	SyncRunFailedFmt:                     "上次同步失敗：%s",
+	SyncRunFailedFmt:                     "上次操作失敗：%s",
 	SyncWorking:                          "正在與伺服器通訊",
 	SyncDone:                             "已與伺服器同步。",
 	SyncErrNoStore:                       "無法開啟設定資料庫，沒有可同步的內容。",
