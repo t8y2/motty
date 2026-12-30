@@ -85,6 +85,13 @@ func (entry *commandPaletteEntry) folds() bool { return entry.header && entry.fo
 // keyboard pass over it.
 func (entry *commandPaletteEntry) isLabel() bool { return entry.header && !entry.folds() }
 
+func (entry *commandPaletteEntry) primaryName() string {
+	if entry.primary == "" {
+		return entry.label
+	}
+	return entry.primary
+}
+
 type commandPalette struct {
 	search   text.Editor
 	rawQuery string
@@ -412,10 +419,7 @@ func scorePaletteField(index int, field string, tier paletteMatchTier, compiled 
 // Primary names (without wrapper prefixes such as "Snippet: ") rank above group
 // or shortcut details, which rank above command bodies and full-label fallbacks.
 func scorePaletteEntry(index int, entry *commandPaletteEntry, compiled fuzzy.Query, minScore int, words []string) (commandPaletteMatch, bool) {
-	primary := entry.primary
-	if primary == "" {
-		primary = entry.label
-	}
+	primary := entry.primaryName()
 	if match, ok := scorePaletteField(index, primary, paletteMatchPrimary, compiled, minScore, words); ok {
 		return match, true
 	}
@@ -440,6 +444,33 @@ func scorePaletteEntry(index int, entry *commandPaletteEntry, compiled fuzzy.Que
 		return commandPaletteMatch{index: index, tier: paletteMatchPrimary, score: 0, length: len(primary)}, true
 	}
 	return commandPaletteMatch{}, false
+}
+
+// scoreLiteralPaletteEntry keeps the name, detail and command ranking for
+// literal word matches. A match across fields still qualifies at the end.
+func scoreLiteralPaletteEntry(index int, entry *commandPaletteEntry, query string, words []string) (commandPaletteMatch, bool) {
+	if !matchesSearchWords(entry.search, words) {
+		return commandPaletteMatch{}, false
+	}
+	for _, candidate := range [...]struct {
+		field string
+		tier  paletteMatchTier
+	}{
+		{entry.primaryName(), paletteMatchPrimary},
+		{entry.detail, paletteMatchDetail},
+		{entry.command, paletteMatchExtra},
+	} {
+		field := strings.ToLower(candidate.field)
+		if !matchesSearchWords(field, words) {
+			continue
+		}
+		score := 1
+		if field == query {
+			score = 2
+		}
+		return commandPaletteMatch{index: index, tier: candidate.tier, score: score, length: len(candidate.field)}, true
+	}
+	return commandPaletteMatch{index: index, tier: paletteMatchExtra, length: len(entry.search)}, true
 }
 
 // matchesPinyinWords reports whether every keyword spells the name in pinyin,
@@ -476,7 +507,7 @@ func (state *State) refreshCommandPalette() {
 	var minScore int
 	if query != "" {
 		keywords = strings.Fields(query)
-		if !palette.connect {
+		if !palette.connect && !state.exactSearch {
 			compiled = fuzzy.Compile(rawQuery)
 			minScore = paletteQueryMinScore(rawQuery)
 		}
@@ -506,20 +537,17 @@ func (state *State) refreshCommandPalette() {
 				if !matchesConnectWordsMode(entry.search, entry.label, keywords, state.exactSearch) {
 					continue
 				}
-			} else if state.exactSearch {
-				if !matchesSearchWords(entry.search, keywords) {
-					continue
-				}
-				palette.matches = append(palette.matches, commandPaletteMatch{
-					index: index, tier: paletteMatchPrimary, score: 0, length: len(entry.label),
-				})
-				continue
 			} else {
-				match, ok := scorePaletteEntry(index, entry, compiled, minScore, keywords)
-				if !ok {
-					continue
+				var match commandPaletteMatch
+				var ok bool
+				if state.exactSearch {
+					match, ok = scoreLiteralPaletteEntry(index, entry, query, keywords)
+				} else {
+					match, ok = scorePaletteEntry(index, entry, compiled, minScore, keywords)
 				}
-				palette.matches = append(palette.matches, match)
+				if ok {
+					palette.matches = append(palette.matches, match)
+				}
 				continue
 			}
 		}
