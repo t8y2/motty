@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -297,5 +298,32 @@ func TestProbeEmbedding(t *testing.T) {
 	res := ProbeModel(context.Background(), provider, "text-embedding-3-small", nil, 0)
 	if res.Status != StatusSuccess {
 		t.Errorf("expected StatusSuccess for embedding, got %v (err: %s)", res.Status, res.Error)
+	}
+}
+
+func TestDirectProviderProbesSendAndScrubHeaders(t *testing.T) {
+	const credential = "custom-gateway-secret"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, r.Header.Get("X-Gateway-Key"))
+	}))
+	defer server.Close()
+	for _, test := range []struct {
+		name  string
+		probe func(context.Context, store.Provider, string, time.Duration) (time.Duration, error)
+	}{
+		{"ollama", probeOllama},
+		{"embedding", probeEmbedding},
+		{"rerank", probeRerank},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			provider := store.Provider{BaseURL: server.URL,
+				Headers: []store.ProviderHeader{{Name: "X-Gateway-Key", Value: credential}},
+			}
+			_, err := test.probe(context.Background(), provider, "model", time.Second)
+			if err == nil || !strings.Contains(err.Error(), "***") || strings.Contains(err.Error(), credential) {
+				t.Fatalf("expected the diagnostic to contain the redacted header, got %v", err)
+			}
+		})
 	}
 }
