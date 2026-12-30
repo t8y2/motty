@@ -175,7 +175,7 @@ type hostFormScroll struct {
 
 // hostFormChoiceIDs is the chosen option hit of each Choice of the host form.
 type hostFormChoiceIDs struct {
-	flow, backspace, enterKey, algo, transfer, loginPolicy gfx.ID
+	flow, backspace, deleteKey, enterKey, algo, transfer, loginPolicy gfx.ID
 }
 
 // hostFormBody is where the host form's body put each control: the slots it
@@ -185,7 +185,7 @@ type hostFormBody struct {
 	iconField, colorField, transfer, proxy, jump, advanced  ui.Box
 	vncRows                                                 ui.Box
 	flow, algo                                              ui.Box
-	backspace, enterKey                                     ui.Box
+	backspace, deleteKey, enterKey                          ui.Box
 	// proxyRow and jumpRow are the controls the proxy and jump fields place,
 	// and proxyAction and jumpAction the slots their buttons are painted in.
 	proxyRow, jumpRow       ui.Box

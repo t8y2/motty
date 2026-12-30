@@ -676,9 +676,11 @@ type ToolsMessages struct {
 	FlowHardware           string
 	FlowSoftware           string
 	FieldBackspace         string
+	FieldDeleteKey         string
+	DeleteSequenceVT220    string
 	FieldEnterKey          string
-	BackspaceDEL           string
-	BackspaceCtrlH         string
+	DeleteSequenceDEL      string
+	DeleteSequenceCtrlH    string
 	PortsPicker            string
 	PortsNone              string
 	ErrSerialLine          string

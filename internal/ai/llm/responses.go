@@ -163,6 +163,7 @@ func (p *openAIResponses) Stream(ctx context.Context, req Request) (<-chan Event
 		r.Header.Set("Content-Type", "application/json")
 		p.auth(r)
 		sessionHeader(r, req.SessionID)
+		p.extraHeader(r)
 	})
 	if err != nil {
 		return nil, err

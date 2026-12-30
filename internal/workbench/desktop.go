@@ -904,6 +904,9 @@ func (state *State) offerClipboard() {
 			}
 			state.syncClipboard(session.desk)
 			session.desk.sharedGeneration = state.clipboardGeneration.Load()
+			if wait := session.desk.files.crossHostPaste; wait != nil && wait.source != nil {
+				state.finishDesktopFileCopyPaste(session.desk, wait)
+			}
 		}
 		return
 	}
@@ -1732,6 +1735,9 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 		view.pasteSequence = 0
 		if sequence := state.options.ClipboardSequence; sequence != nil {
 			view.pasteSequence = sequence()
+		}
+		if state.waitForDesktopFileCopy(view) {
+			return
 		}
 	}
 	// A refused offer never reached the remote, so it is made again. An

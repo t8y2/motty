@@ -1050,11 +1050,10 @@ func (w *detachedPanelWindow) bodyPointer(event gfx.PointerEvent) gfx.EventResul
 			if res, handled = w.popups.pointer(event); handled {
 				return
 			}
-			if state.aiTrackPointer(event) {
-				res, handled = gfx.EventResult{Repaint: true}, true
-				return
-			}
+			repaint := state.aiTrackPointer(event)
 			res, handled = state.aiPointer(event)
+			res.Repaint = res.Repaint || repaint
+			handled = handled || repaint
 		})
 		if handled {
 			return res

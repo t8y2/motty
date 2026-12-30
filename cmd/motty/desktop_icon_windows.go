@@ -42,8 +42,92 @@ var (
 		800 * time.Millisecond,
 		800 * time.Millisecond,
 	}
-	shortcutFlushTimeout = 5 * time.Second
-	desktopShortcutSync  = desktopShortcutUpdater{run: applyDesktopShortcuts}
+	shortcutFlushTimeout  = 5 * time.Second
+	desktopShortcutSync   = desktopShortcutUpdater{run: applyDesktopShortcuts}
+	desktopShortcutNotify = desktopShortcutNotifier{send: sendDesktopShortcutNotify}
+)
+
+// desktopShortcutNotifier delivers SHChangeNotify(SHCNF_FLUSH) off the
+// shortcut writer goroutine so a slow shell component cannot block newer
+// shortcut writes or exhaust the shutdown flush timeout. Pending notifications
+// are coalesced by path so only one goroutine runs at a time.
+type desktopShortcutNotifier struct {
+	mu      sync.Mutex
+	running bool
+	pending map[string]struct{}
+	order   []string
+	send    func(event, flags uintptr, path string)
+}
+
+func (n *desktopShortcutNotifier) enqueue(path string) {
+	n.mu.Lock()
+	if n.pending == nil {
+		n.pending = make(map[string]struct{})
+	}
+	if _, exists := n.pending[path]; !exists {
+		n.pending[path] = struct{}{}
+		n.order = append(n.order, path)
+	}
+	start := !n.running
+	if start {
+		n.running = true
+	}
+	n.mu.Unlock()
+	if start {
+		go n.loop()
+	}
+}
+
+func (n *desktopShortcutNotifier) loop() {
+	for {
+		n.mu.Lock()
+		if len(n.order) == 0 {
+			n.order = nil
+			n.running = false
+			n.mu.Unlock()
+			return
+		}
+		path := n.order[0]
+		n.order = n.order[1:]
+		delete(n.pending, path)
+		sendFn := n.send
+		n.mu.Unlock()
+
+		if sendFn != nil {
+			sendFn(shcneUpdateItem, shcnfPathW|shcnfFlush, path)
+		}
+	}
+}
+
+func (n *desktopShortcutNotifier) setSend(fn func(event, flags uintptr, path string)) func(event, flags uintptr, path string) {
+	n.mu.Lock()
+	prev := n.send
+	n.send = fn
+	n.mu.Unlock()
+	return prev
+}
+
+func (n *desktopShortcutNotifier) waitIdle(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		n.mu.Lock()
+		idle := !n.running && len(n.order) == 0
+		n.mu.Unlock()
+		if idle {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+const (
+	maxDesktopIconPad = 64
+	shcneUpdateItem   = 0x2000
+	shcnfPathW        = 0x0005
+	shcnfFlush        = 0x1000
 )
 
 type desktopShortcutJob struct {
@@ -172,8 +256,15 @@ func (u *desktopShortcutUpdater) wait(timeout time.Duration) bool {
 }
 
 func flushDesktopShortcuts() {
-	if !desktopShortcutSync.wait(shortcutFlushTimeout) {
+	deadline := time.Now().Add(shortcutFlushTimeout)
+	if !desktopShortcutSync.wait(time.Until(deadline)) {
 		log.Printf("motty: desktop shortcuts: timed out waiting for final sync on shutdown")
+		return
+	}
+	if remaining := time.Until(deadline); remaining > 0 {
+		if !desktopShortcutNotify.waitIdle(remaining) {
+			log.Printf("motty: desktop shortcuts: timed out waiting for shell icon refresh on shutdown")
+		}
 	}
 }
 
@@ -264,11 +355,16 @@ func writeDesktopIcon(dir string, icon app.WindowIcon) (string, error) {
 		return "", err
 	}
 	digest := sha256.Sum256(data)
-	path, err := filepath.Abs(filepath.Join(dir, fmt.Sprintf("logo-%x.ico", digest[:12])))
+	prefix := fmt.Sprintf("logo-%x", digest[:12])
+	name, reuse, err := chooseDesktopIconName(dir, prefix, data)
 	if err != nil {
 		return "", err
 	}
-	if previous, err := os.ReadFile(path); err == nil && bytes.Equal(previous, data) {
+	path, err := filepath.Abs(filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	if reuse {
 		return path, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -291,6 +387,63 @@ func writeDesktopIcon(dir string, icon app.WindowIcon) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+func isDesktopIconVariant(name, prefix string) bool {
+	if name == prefix+".ico" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, prefix+"-")
+	if !ok {
+		return false
+	}
+	pad, ok := strings.CutSuffix(rest, ".ico")
+	return ok && pad != "" && strings.Trim(pad, "x") == ""
+}
+
+// Explorer keys a .lnk file's cached icon by (path, fileSize, floor(mtime, 2s)).
+// Assigning a distinct filename length per icon resource gives each color its
+// own .lnk file size so rapid switches within the same 2-second bucket cannot
+// collide on a stale shell cache entry.
+func chooseDesktopIconName(dir, prefix string, data []byte) (string, bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", false, err
+	}
+	var matching []string
+	usedLengths := make(map[int]bool, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "logo-") || !strings.HasSuffix(name, ".ico") {
+			continue
+		}
+		if isDesktopIconVariant(name, prefix) {
+			if previous, err := os.ReadFile(filepath.Join(dir, name)); err == nil && bytes.Equal(previous, data) {
+				matching = append(matching, name)
+				continue
+			}
+		}
+		usedLengths[len(name)] = true
+	}
+	for _, name := range matching {
+		if !usedLengths[len(name)] {
+			return name, true, nil
+		}
+	}
+	name := prefix + ".ico"
+	for pad := 1; usedLengths[len(name)] && pad <= maxDesktopIconPad; pad++ {
+		name = prefix + "-" + strings.Repeat("x", pad) + ".ico"
+	}
+	if usedLengths[len(name)] && len(matching) > 0 {
+		return matching[0], true, nil
+	}
+	if slices.Contains(matching, name) {
+		return name, true, nil
+	}
+	return name, false, nil
 }
 
 type shortcutRoot struct {
@@ -348,7 +501,8 @@ func isRetryableShortcutError(err error) bool {
 	case 0x80030020, // STG_E_SHAREVIOLATION
 		0x80030021, // STG_E_LOCKVIOLATION
 		0x80070020, // HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)
-		0x80070021: // HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION)
+		0x80070021, // HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION)
+		0x800704c8: // HRESULT_FROM_WIN32(ERROR_USER_MAPPED_FILE)
 		return true
 	}
 	return false
@@ -572,45 +726,64 @@ func updateDesktopShortcutAttempt(path, executable, resource, id string) error {
 		return nil
 	}
 
+	updated, err := saveDesktopShortcut(path, executable, resource, id)
+	if err != nil || !updated {
+		return err
+	}
+	// Release all COM objects before notifying the shell, and deliver the
+	// flushed notification on a separate coalesced goroutine so a slow shell
+	// component cannot block newer shortcut writes or shutdown flushing.
+	desktopShortcutNotify.enqueue(path)
+	return nil
+}
+
+func saveDesktopShortcut(path, executable, resource, id string) (bool, error) {
 	link, persist, err := openShortcut(path, 2 /* STGM_READWRITE */)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer iconCOM(link, 2)
 	defer iconCOM(persist, 2)
 	if !shortcutTargetsExecutable(link, executable) {
-		return nil
+		return false, nil
 	}
 	encodedResource, err := win32.UTF16PtrFromString(resource)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := iconCOM(link, 17 /* SetIconLocation */, uintptr(unsafe.Pointer(encodedResource)), 0); err != nil {
-		return err
+		return false, err
 	}
 	store, err := iconQuery(link, &iidIconProperties)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer iconCOM(store, 2)
 	encodedID, err := win32.UTF16PtrFromString(id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	value := shortcutPropVariant{Kind: 31, Text: encodedID}
 	if err := iconCOM(store, 6 /* SetValue */, uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&value))); err != nil {
-		return err
+		return false, err
 	}
 	if err := iconCOM(store, 7 /* Commit */); err != nil {
-		return err
+		return false, err
 	}
 	encodedPath, err := win32.UTF16PtrFromString(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := iconCOM(persist, 6 /* Save */, uintptr(unsafe.Pointer(encodedPath)), 1); err != nil {
-		return err
+		return false, err
 	}
-	iconNotify.Call(0x2000 /* SHCNE_UPDATEITEM */, 0x3005 /* SHCNF_PATHW | SHCNF_FLUSHNOWAIT */, uintptr(unsafe.Pointer(encodedPath)), 0)
-	return nil
+	return true, nil
+}
+
+func sendDesktopShortcutNotify(event, flags uintptr, path string) {
+	encodedPath, err := win32.UTF16PtrFromString(path)
+	if err != nil {
+		return
+	}
+	iconNotify.Call(event, flags, uintptr(unsafe.Pointer(encodedPath)), 0)
 }

@@ -52,7 +52,7 @@ func (j *agentJob) openShell(request, lifetime context.Context) error {
 	defer stop()
 	wake := make(chan struct{}, 1)
 	shell, err := j.connect.OpenShellContext(open, sshconn.ShellConfig{
-		Cols: 120, Rows: 32, Erase: j.entry.host.Backspace.byte(),
+		Cols: 120, Rows: 32, Erase: j.entry.host.DeleteKeys.EraseByte(),
 		Notify: func() {
 			select {
 			case wake <- struct{}{}:

@@ -747,11 +747,17 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 func (state *State) windowPage() *ui.Page {
 	chrome := &state.chrome
 	if chrome.windowPage == nil {
-		chrome.windowPage = ui.NewPage(ui.PageConfig{
+		page := ui.PageConfig{
 			Tree: &tree, Root: shellPageRoot, Theme: &state.theme, EditMenu: &state.editMenu, View: state.declareWorkbenchPage,
 			OnRetry:       state.retryWindowPage,
 			ScrollbarSize: catalogBarGutter, Styles: &ui.Styles{Switch: state.switchLook},
-		})
+		}
+		if browserPlatform() {
+			page.OnClipboardError = func(err error) {
+				state.showActionFailure(state.noteText("Clipboard", "剪贴板", "Буфер обмена"), err, state.messages.ActionFeedback.WebClipboardFailed)
+			}
+		}
+		chrome.windowPage = ui.NewPage(page)
 	}
 	return chrome.windowPage
 }
@@ -774,14 +780,21 @@ func (state *State) windowRendererConfig(config app.Config) app.Config {
 	return config
 }
 
+// CanvasConfig attaches Viva's page routes and clipboard to the workbench's
+// own painter. Both the native window and the browser host use this page.
+func (state *State) CanvasConfig(base app.Config) app.Config {
+	config := desktop.Configure(state.windowPage(), base)
+	config.Paint = base.Paint
+	return config
+}
+
 // WindowConfig returns base with the workbench page routing the shell's own
 // controls: its dialogs, choices, fields, lists and the assistant's menus take
 // their keys, pointer, wheel and text before the application's handlers. The
 // window's Paint stays its own, because it also paints the panes, the docks and
 // the bodies the page only lays out.
 func (state *State) WindowConfig(base app.Config) app.Config {
-	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
-	config.Paint = base.Paint
+	config := state.CanvasConfig(state.windowRendererConfig(base))
 	if state.options.TerminalTransparency {
 		if state.options.DynamicWindowTransparency {
 			config.WindowTransparency = func() bool {
@@ -4556,31 +4569,14 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				// The choices are declared after the rows they sit in: the frame that
 				// delivers a click lays out what it did before it, the choice writes
 				// its value at the end, and the next frame draws it.
-				if editor.protocol == protocolSerial {
-					// The device and line rows are the page's fields; the flow
-					// control and the Backspace key share the row under them.
+				if editor.protocol == protocolSerial || editor.protocol == protocolTelnet {
 					endpoint := b.endpoint
 					endpoint.Children(func() {
 						ui.Column().Absolute().Left(0).Right(0).Top(2 * rowHeight).Children(func() {
-							ui.Row().Height(rowHeight).Gap(8).Children(func() {
-								// A zero basis: with Grow alone the wider choice starts ahead and
-								// takes more than half the row.
-								ui.Column().Basis(0).Grow(1).Children(func() {
-									b.flow = state.declareHostFlowChoice()
-								})
-								ui.Column().Basis(0).Grow(1).Children(func() {
-									b.backspace = state.declareHostBackspaceChoice()
-								})
-							})
-						})
-					})
-				}
-				if editor.protocol == protocolTelnet {
-					// Telnet has the Backspace key alone, under its address and login.
-					endpoint := b.endpoint
-					endpoint.Children(func() {
-						ui.Column().Absolute().Left(0).Right(0).Top(2 * rowHeight).Height(rowHeight).Children(func() {
-							b.backspace = state.declareHostBackspaceChoice()
+							if editor.protocol == protocolSerial {
+								b.flow = state.declareHostFlowChoice()
+							}
+							state.declareHostDeleteKeys(&b.backspace, &b.deleteKey)
 						})
 					})
 				}
@@ -4745,7 +4741,10 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 		state.rememberHostChoice(canvas, b.flow.Rect(), &editor.form.choiceIDs.flow, state.hostFlowChoiceLabel(editor.flow))
 	}
 	if b.backspace.Valid() {
-		state.rememberHostChoice(canvas, b.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
+		state.rememberHostChoice(canvas, b.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.deleteKeys.Backspace))
+	}
+	if b.deleteKey.Valid() {
+		state.rememberHostChoice(canvas, b.deleteKey.Rect(), &editor.form.choiceIDs.deleteKey, state.hostDeleteKeyChoiceLabel(editor.deleteKeys.Delete))
 	}
 	if form.layoutAdvancedOpen && b.enterKey.Valid() {
 		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
@@ -4760,7 +4759,10 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 		state.rememberHostChoice(canvas, editor.form.algoBody.loginPolicy.Rect(), &editor.form.choiceIDs.loginPolicy, state.hostLoginPolicyChoiceLabel(editor.loginFailurePolicy))
 	}
 	if form.layoutAdvancedOpen && editor.form.algoBody.backspace.Valid() {
-		state.rememberHostChoice(canvas, editor.form.algoBody.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
+		state.rememberHostChoice(canvas, editor.form.algoBody.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.deleteKeys.Backspace))
+	}
+	if form.layoutAdvancedOpen && editor.form.algoBody.deleteKey.Valid() {
+		state.rememberHostChoice(canvas, editor.form.algoBody.deleteKey.Rect(), &editor.form.choiceIDs.deleteKey, state.hostDeleteKeyChoiceLabel(editor.deleteKeys.Delete))
 	}
 	editor.form.clipped = false
 }

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/vivaui/viva/text"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/attach"
@@ -631,7 +633,7 @@ func (state *State) aiAdoptKeys() {
 	}
 }
 
-// aiKeyedProvider returns provider with its API key and proxy password in
+// aiKeyedProvider returns provider with its vault credentials in
 // memory. When a secret is in a vault that is locked it asks for the master
 // password, runs retry once it has been given, and reports false: nothing may be
 // sent without the credentials. With no retry callback it uses only secrets
@@ -643,13 +645,17 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 		return provider, true
 	}
 	needKey := provider.APIKey == "" && provider.HasKey
+	needHeaders := provider.HasHeaderValues
 	needProxyPassword := provider.ProxyURL != "" && provider.HasProxyPassword
-	if !needKey && !needProxyPassword {
+	if !needKey && !needProxyPassword && !needHeaders {
 		return provider, true
 	}
 	opened := state.secrets.vault
 	if opened == nil {
-		return provider, retry != nil
+		if needHeaders && retry != nil {
+			state.showActionWarning(provider.Name, state.messages.AISettings.HeaderValuesUnavailable)
+		}
+		return provider, !needHeaders && retry != nil
 	}
 	if opened.NeedsConversion() {
 		if retry != nil {
@@ -674,9 +680,45 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 			provider.ProxyPassword = password
 		}
 	}
+	if needHeaders {
+		headers, ready := aiReadHeaderValues(provider, getSecret)
+		if !ready {
+			if retry != nil {
+				state.showActionWarning(provider.Name, state.messages.AISettings.HeaderValuesUnavailable)
+			}
+			return provider, false
+		}
+		provider.Headers = headers
+	}
 	available := (!needKey || provider.APIKey != "") &&
 		(!needProxyPassword || provider.ProxyPassword != "")
 	return provider, retry != nil || available
+}
+
+// aiReadHeaderValues requires every configured header to be present in the
+// vault record. An explicitly saved empty value still counts as present.
+func aiReadHeaderValues(provider store.Provider, getSecret func(string) (string, bool, error)) ([]store.ProviderHeader, bool) {
+	raw, found, err := getSecret(aiHeaderValuesSecretName(provider.ID))
+	if err != nil || !found {
+		return nil, false
+	}
+	var stored []store.ProviderHeader
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		return nil, false
+	}
+	values := make(map[string]string, len(stored))
+	for _, h := range stored {
+		values[strings.ToLower(h.Name)] = h.Value
+	}
+	headers := slices.Clone(provider.Headers)
+	for i := range headers {
+		value, found := values[strings.ToLower(headers[i].Name)]
+		if !found || !httpguts.ValidHeaderFieldValue(value) {
+			return nil, false
+		}
+		headers[i].Value = value
+	}
+	return headers, true
 }
 
 // aiModel is the provider and model requests go to, or why there is none. It is
@@ -784,6 +826,7 @@ func (state *State) aiProvider(provider store.Provider) llm.Provider {
 		BaseURL: provider.BaseURL, ModelsURL: provider.ModelsURL,
 		APIKey: provider.APIKey, AuthStyle: provider.AuthStyle,
 		ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
+		Headers: aiLLMHeaders(provider.Headers),
 	}
 	if provider.Kind == store.KindAnthropic {
 		return llm.NewAnthropic(config)
@@ -2382,4 +2425,32 @@ func (state *State) aiReasoningEffortLabel(effort string) string {
 	default:
 		return m.ReasoningAuto
 	}
+}
+
+// aiHeaderNames lists the names of a provider's headers for the sync record.
+func aiHeaderNames(headers []store.ProviderHeader) []string {
+	names := make([]string, 0, len(headers))
+	for _, h := range headers {
+		names = append(names, h.Name)
+	}
+	return names
+}
+
+// aiHeaderRecords rebuilds the provider's header rows from a sync record's
+// names. The values are vault-backed and are filled when a request runs.
+func aiHeaderRecords(names []string) []store.ProviderHeader {
+	headers := make([]store.ProviderHeader, 0, len(names))
+	for _, name := range names {
+		headers = append(headers, store.ProviderHeader{Name: name})
+	}
+	return headers
+}
+
+// aiLLMHeaders converts the store's header records to the llm client's.
+func aiLLMHeaders(headers []store.ProviderHeader) []llm.ProviderHeader {
+	out := make([]llm.ProviderHeader, 0, len(headers))
+	for _, h := range headers {
+		out = append(out, llm.ProviderHeader{Name: h.Name, Value: h.Value})
+	}
+	return out
 }
