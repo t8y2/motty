@@ -377,6 +377,7 @@ var russianMessages = Messages{
 		GPUAll:           "Показать все GPU в один столбец",
 		GPUSingle:        "Показать один GPU",
 		MountCount:       "Точек монтирования: %d",
+		ShowAllMounts:    "Показать все точки монтирования",
 		SelectMatches:    "Выбрать все подходящие хосты",
 		SortBy:           "Сортировка хостов",
 		UnavailableHosts: "Недоступные хосты",

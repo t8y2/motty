@@ -54,6 +54,7 @@ var (
 )
 var hitDashboardViewList = tree.Sub(dashboardHits, tree.Name("host-view"))
 var hitDashboardSimpleViewList = tree.Sub(dashboardHits, tree.Name("simple-view"))
+var hitDashboardSimpleMounts = tree.Sub(dashboardHits, tree.Name("simple-mounts"))
 var hitDashboardSudoList = tree.Sub(dashboardHits, tree.Name("sudo"))
 var hitDashboardSimpleDivider = tree.ID(dashboardHits, "simple-divider")
 var hitDashboardHostLabel = tree.Sub(dashboardHits, tree.Name("host-label"))
@@ -733,6 +734,13 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 		if h, ok := s.hostByID(uint32(n / 3)); ok {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			row.simplePage = n % 3
+		}
+	case id.Scope() == hitDashboardSimpleMounts && p != nil:
+		if h, ok := s.hostByID(uint32(item(id))); ok {
+			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
+			if row.visible[3] {
+				row.simplePage = 1
+			}
 		}
 
 	case id.Scope() == hitDashboardViewList && p != nil:

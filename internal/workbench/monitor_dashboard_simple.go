@@ -42,13 +42,13 @@ func (s *State) paintDashboardSimpleRow(c *gfx.Canvas, p *monitoring.Panel, h Ho
 	s.paintDashboardProblem(c, p, h, r, gfx.Rect{X: b.X + 54, Y: b.Y + 75, Width: tabs - b.X - 64, Height: 18})
 	metrics := gfx.Rect{X: data, Y: b.Y, Width: b.X + b.Width - data - 48, Height: b.Height}
 	if r.simplePage == 0 {
-		s.paintDashboardSimpleMetrics(c, r, metrics)
+		s.paintDashboardSimpleMetrics(c, h, r, metrics)
 	} else {
 		s.paintDashboardSimpleDeviceMetrics(c, r, metrics)
 	}
 	c.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 1, Width: b.Width, Height: 1}, s.pal.line)
 }
-func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gfx.Rect) {
+func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, h Host, r *dashboardRow, b gfx.Rect) {
 	m, pal := s.messages.Dashboard, s.pal
 	green, blue, amber := s.dashboardColors()
 	texts := [5]string{r.cpu, r.memory, "", "—", "—"}
@@ -109,10 +109,6 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 			monitorLabel(c, "↓ "+r.down, gfx.Rect{X: x, Y: b.Y + 31, Width: width - 8, Height: 24}, 12, green, gfx.WeightMedium)
 			monitorLabel(c, "↑ "+r.up, gfx.Rect{X: x, Y: b.Y + 60, Width: width - 8, Height: 24}, 12, blue, gfx.WeightMedium)
 		} else {
-			mountLabel := ""
-			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
-				mountLabel = r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
-			}
 			monitorLabel(c, texts[metric], gfx.Rect{X: x, Y: b.Y + 29, Width: width - 14, Height: 27}, 18, pal.text, gfx.WeightSemibold)
 			dashboardBar(c, gfx.Rect{X: x, Y: b.Y + 61, Width: width - 20, Height: 5}, values[metric], colors[metric], pal.line)
 			monitorLabel(c, notes[metric], gfx.Rect{X: x, Y: b.Y + 72, Width: width - 14, Height: 20}, 11, pal.muted, gfx.WeightRegular)
@@ -129,10 +125,62 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 					monitorLabel(c, coreText, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
 				}
 			}
-			if mountLabel != "" {
-				monitorLabel(c, mountLabel, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
+			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
+				s.paintDashboardSimpleMounts(c, h, r, x, b.Y, width)
 			}
 		}
+	}
+}
+
+// paintDashboardSimpleMounts paints the overview disk cell's mount summary:
+// the primary mount's path and count on a line that opens the host's disk
+// view, then every other mount beneath it with its usage so no non-virtual
+// mount is hidden behind the "N mounts" count.
+func (s *State) paintDashboardSimpleMounts(c *gfx.Canvas, h Host, r *dashboardRow, x, top, width float32) {
+	m, pal := s.messages.Dashboard, s.pal
+	line := gfx.Rect{X: x, Y: top + dashboardSimpleMountTop, Width: max(width-14, 0), Height: dashboardSimpleMountLine}
+	if line.Width <= 0 {
+		return
+	}
+	label := r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
+	showArrow := h.ID != 0
+	id := hitDashboardSimpleMounts.At(int(h.ID))
+	if showArrow {
+		if c.Hovered() == id {
+			c.Rounded(line, radius.control, withAlpha(pal.surfaceHot, 0.6))
+		}
+		c.HitWithOptions(id, line, m.ShowAllMounts, gfx.HitOptions{
+			Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, Hint: m.ShowAllMounts,
+		})
+	}
+	labelW := line.Width
+	if showArrow {
+		labelW = max(labelW-12, 0)
+	}
+	monitorLabel(c, label, gfx.Rect{X: line.X, Y: line.Y, Width: labelW, Height: line.Height}, 10, pal.muted, gfx.WeightRegular)
+	if showArrow {
+		monitorRight(c, "›", gfx.Rect{X: line.X + line.Width - 12, Y: line.Y, Width: 12, Height: line.Height}, 10, pal.muted, gfx.WeightRegular)
+	}
+	if len(r.disks) < 2 {
+		return
+	}
+	const (
+		pctWidth = float32(30)
+		capWidth = float32(90)
+	)
+	content := line.Width
+	showCapacity := content >= 170
+	for i, disk := range r.disks[1:] {
+		y := top + dashboardSimpleMountTop + dashboardSimpleMountLine + float32(i)*dashboardSimpleMountRow
+		right := x + content
+		pathWidth := content - pctWidth - 4
+		if showCapacity {
+			capRect := gfx.Rect{X: right - pctWidth - 6 - capWidth, Y: y, Width: capWidth, Height: dashboardSimpleMountLine}
+			monitorRight(c, monitorCapacity(disk.Used, disk.Total), capRect, 10, pal.muted, gfx.WeightRegular)
+			pathWidth = capRect.X - x - 6
+		}
+		monitorLabel(c, disk.Path, gfx.Rect{X: x, Y: y, Width: max(pathWidth, 0), Height: dashboardSimpleMountLine}, 10, pal.text, gfx.WeightRegular)
+		monitorRight(c, fmt.Sprintf("%.0f%%", disk.Percent), gfx.Rect{X: right - pctWidth, Y: y, Width: pctWidth, Height: dashboardSimpleMountLine}, 10, pal.text, gfx.WeightMedium)
 	}
 }
 

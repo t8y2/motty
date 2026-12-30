@@ -118,6 +118,12 @@ func (s *State) paintDashboardState(c *gfx.Canvas, p *monitoring.Panel, h Host, 
 const (
 	dashboardSimpleRowLeast = float32(116)
 	dashboardSimpleTabInset = float32(7)
+	// The overview disk cell lists the primary mount on one line, then every
+	// other mount beneath it.
+	dashboardSimpleMountTop  = float32(90)
+	dashboardSimpleMountLine = float32(15)
+	dashboardSimpleMountRow  = float32(15)
+	dashboardSimpleMountPad  = float32(8)
 )
 
 func dashboardSimpleHeight(r *dashboardRow) float32 {
@@ -131,10 +137,15 @@ func dashboardSimpleHeight(r *dashboardRow) float32 {
 	if r.simplePage == 3 {
 		n = len(r.snapshot.GPUs)
 	}
-	if r.visible[4] {
-		return max(float32(146), 40+float32(n)*30)
+	height := 40 + float32(n)*30
+	if r.simplePage == 0 && r.visible[3] && !r.snapshot.DetailsFailed && len(r.disks) > 1 {
+		height = max(height, dashboardSimpleMountTop+dashboardSimpleMountLine+
+			float32(len(r.disks)-1)*dashboardSimpleMountRow+dashboardSimpleMountPad)
 	}
-	return max(dashboardSimpleRowLeast, 40+float32(n)*30)
+	if r.visible[4] {
+		return max(float32(146), height)
+	}
+	return max(dashboardSimpleRowLeast, height)
 }
 
 // The simple view's table has three columns: the host identity, the per-host
