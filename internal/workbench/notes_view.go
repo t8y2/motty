@@ -59,7 +59,6 @@ type noteViewState struct {
 	menu                    string
 	menuID                  string
 	menuFolder              bool
-	editMenu                noteEditMenu
 	popup                   string
 	picker                  text.Editor
 	// windowMode is the mode a note window opens in, remembered here because

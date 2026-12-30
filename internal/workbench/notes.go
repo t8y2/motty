@@ -505,7 +505,6 @@ func (s *State) storeNoteSelection(id string) {
 		s.notes.view.tagsExpanded = false
 	}
 	s.notes.view.clearPreviewSelection()
-	s.notes.view.editMenu.open = false
 	s.notes.view.tagTokens = nil
 	s.notes.view.tokenTags = nil
 	s.notes.view.popup = ""

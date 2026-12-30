@@ -184,265 +184,21 @@ func TestNotesAsyncClipboardPreviewAndCodeCopy(t *testing.T) {
 	}
 }
 
-func TestNotesWebEditMenuCopyCutPasteAndStaleGuards(t *testing.T) {
-	withBrowserPlatform(t, true)
-	state := newTestState(t, testOptions(t))
-	state.setActiveSection(sectionNotes)
-	state.notes.list = []savedNote{
-		{ID: "note-1", Title: "Title", Body: "hello world"},
-		{ID: "note-2", Title: "Other", Body: "other"},
-	}
-	state.selectNote("note-1")
-	n := &state.notes
-	n.view.mode = noteSource
-	size := gfx.Size{Width: 1200, Height: 800}
-	state.Resize(size)
-	var canvas gfx.Canvas
-	state.Paint(&canvas, size)
+// noteMenuClipboard stands in for the browser's pending readText promise.
+type noteMenuClipboard struct{ read func(string, error) }
 
-	var writeVal string
-	var writeDone func(error)
-	state.options.SetClipboardTextAsync = func(value string, done func(error)) error {
-		writeVal, writeDone = value, done
-		return nil
-	}
-	var readDone func(string, error)
-	state.options.ClipboardTextAsync = func(done func(string, error)) error {
-		readDone = done
-		return nil
-	}
-
-	// Right-click on body opens menu and preserves selection.
-	n.body.SetSelection(text.Range{Start: 0, End: 5})
-	res, handled := state.noteEditMenuPointer(n, gfx.PointerEvent{
-		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitNoteBody, X: 400, Y: 200,
-	})
-	if !handled || !res.Handled || !n.view.editMenu.open || n.view.editMenu.target != hitNoteBody {
-		t.Fatalf("body right-click failed: handled=%v res=%+v menu=%+v", handled, res, n.view.editMenu)
-	}
-	snapshot := n.view.editMenu
-	n.view.editMenu.open = false
-
-	// Cut must not delete before async write succeeds, and keeps text if denied.
-	state.chooseNoteEditMenu(n, snapshot, hitNoteEditMenuCut)
-	if writeVal != "hello" || n.body.String() != "hello world" || writeDone == nil {
-		t.Fatalf("cut before ack: writeVal=%q body=%q", writeVal, n.body.String())
-	}
-	writeDone(errors.New("denied"))
-	if n.body.String() != "hello world" {
-		t.Fatalf("denied cut mutated body to %q", n.body.String())
-	}
-
-	// Cut ignores completion if the text changed while clipboard write was pending.
-	writeVal, writeDone = "", nil
-	state.chooseNoteEditMenu(n, snapshot, hitNoteEditMenuCut)
-	n.body.Insert("!")
-	writeDone(nil)
-	if n.body.String() != "hello world!" && n.body.String() != "! world" {
-		t.Fatalf("unexpected body after edited cut: %q", n.body.String())
-	}
-	if n.body.String() == " world" {
-		t.Fatal("stale cut deleted text after editor changed")
-	}
-
-	// Reset and verify Cut deletes on matching async success.
-	n.body = text.Editor{}
-	n.body.Insert("hello world")
-	n.body.SetSelection(text.Range{Start: 0, End: 5})
-	writeVal, writeDone = "", nil
-	state.chooseNoteEditMenu(n, snapshot, hitNoteEditMenuCut)
-	writeDone(nil)
-	if n.body.String() != " world" {
-		t.Fatalf("body after successful cut = %q, want %q", n.body.String(), " world")
-	}
-
-	// Paste folds newlines on single-line fields and ignores stale completion after note switch.
-	n.title.SetSelection(text.Range{Start: 0, End: n.title.RuneCount()})
-	state.chooseNoteEditMenu(n, noteEditMenu{
-		open: true, revision: n.view.editMenu.revision, target: hitNoteTitle, noteID: "note-1", draft: n.noteDraft, returnFocus: hitNoteTitle,
-	}, hitNoteEditMenuPaste)
-	if readDone == nil {
-		t.Fatal("title paste did not start ClipboardTextAsync")
-	}
-	readDone("line 1\nline 2", nil)
-	if got := n.title.String(); got != "line 1 line 2" {
-		t.Fatalf("title paste = %q, want single-line folded text", got)
-	}
-
-	// Paste discards stale completion if selection changes while clipboard read is pending.
-	n.title.SetSelection(text.Range{Start: 0, End: 4})
-	readDone = nil
-	state.chooseNoteEditMenu(n, noteEditMenu{
-		open: true, revision: n.view.editMenu.revision, target: hitNoteTitle, noteID: "note-1", draft: n.noteDraft, returnFocus: hitNoteTitle,
-	}, hitNoteEditMenuPaste)
-	if readDone == nil {
-		t.Fatal("title paste did not start ClipboardTextAsync for selection guard")
-	}
-	n.title.SetSelection(text.Range{Start: 7, End: n.title.RuneCount()})
-	readDone("WRONG", nil)
-	if got := n.title.String(); got != "line 1 line 2" {
-		t.Fatalf("stale paste overwrote new selection: %q", got)
-	}
-
-	// Paste discards stale completion if a newer edit menu opens while clipboard read is pending.
-	readDone = nil
-	state.chooseNoteEditMenu(n, snapshot, hitNoteEditMenuPaste)
-	if _, ok := state.noteEditMenuPointer(n, gfx.PointerEvent{
-		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitNoteBody, X: 400, Y: 200,
-	}); !ok {
-		t.Fatal("failed to open newer body edit menu")
-	}
-	n.view.editMenu.open = false
-	readDone("STALE REVISION", nil)
-	if got := n.body.String(); got != " world" {
-		t.Fatalf("stale revision paste mutated body: %q", got)
-	}
-	snapshot.revision = n.view.editMenu.revision
-
-	readDone = nil
-	state.chooseNoteEditMenu(n, snapshot, hitNoteEditMenuPaste)
-	state.selectNote("note-2")
-	readDone("SHOULD NOT PASTE", nil)
-	if got := n.body.String(); got != "other" {
-		t.Fatalf("stale paste leaked into note-2: %q", got)
-	}
-
-	// Preview right-click preserves selection and supports Copy and Select All.
-	state.selectNote("note-1")
-	n.view.mode = notePreview
-	state.Paint(&canvas, size)
-	n.view.previewSelect.Select(ui.TextPoint{Offset: 0}, ui.TextPoint{Offset: 5})
-	if res, ok := state.noteEditMenuPointer(n, gfx.PointerEvent{
-		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitNotePreviewText, X: 400, Y: 200,
-	}); !ok || !res.Handled || !n.view.editMenu.preview {
-		t.Fatalf("preview right-click failed: ok=%v res=%+v menu=%+v", ok, res, n.view.editMenu)
-	}
-	if sel := n.rendered.SelectedText(n.view.previewSelect.In(0)); sel != "world" {
-		t.Fatalf("preview selection after right-click = %q, want %q", sel, "world")
-	}
-	state.Paint(&canvas, size)
-	if !n.view.editMenu.open {
-		t.Fatal("preview edit menu closed unexpectedly on paint")
-	}
-
-	// Tag popup picker accepts right-click edit menu while popup stays open.
-	n.view.editMenu.open = false
-	n.view.popup = "tags"
-	if res, ok := state.noteEditMenuPointer(n, gfx.PointerEvent{
-		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitNotePicker, X: 300, Y: 120,
-	}); !ok || !res.Handled || !n.view.editMenu.open || n.view.editMenu.target != hitNotePicker {
-		t.Fatalf("picker right-click failed: ok=%v res=%+v menu=%+v", ok, res, n.view.editMenu)
-	}
-	n.view.editMenu.open = false
-	n.view.popup = ""
-
-	// Desktop builds do not open the custom web edit menu (avoiding duplicate native menus).
-	withBrowserPlatform(t, false)
-	n.view.editMenu.open = false
-	n.view.mode = noteSource
-	if _, ok := state.noteEditMenuPointer(n, gfx.PointerEvent{
-		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitNoteBody, X: 400, Y: 200,
-	}); ok {
-		t.Fatal("noteEditMenuPointer intercepted secondary click on desktop build")
-	}
-
-	// Confirm the web build exposes the same notes input resolver without error.
-	_ = state.NotesInput(app.TextInputContext{ID: hitNoteBody})
+func (*noteMenuClipboard) ClipboardText() (string, error) {
+	return "", errors.New("unexpected synchronous clipboard read")
 }
-
-func TestNotesWebEditMenuViewScopeAndFindCut(t *testing.T) {
-	withBrowserPlatform(t, true)
-	state := newTestState(t, testOptions(t))
-	state.setActiveSection(sectionNotes)
-	state.notes.list = []savedNote{{ID: "note-1", Title: "Title", Body: "alpha beta alpha"}}
-	state.selectNote("note-1")
-	n := &state.notes
-	n.view.mode = noteSource
-	n.view.searchOpen = true
-
-	var readDone func(string, error)
-	state.options.ClipboardTextAsync = func(done func(string, error)) error {
-		readDone = done
-		return nil
-	}
-	var writeDone func(error)
-	state.options.SetClipboardTextAsync = func(_ string, done func(error)) error {
-		writeDone = done
-		return nil
-	}
-
-	// Library search paste ignores completion once search is closed.
-	searchMenu := noteEditMenu{open: true, revision: n.view.editMenu.revision, target: hitNoteSearch, returnFocus: hitNoteSearch}
-	state.chooseNoteEditMenu(n, searchMenu, hitNoteEditMenuPaste)
-	n.view.searchOpen = false
-	readDone("stale", nil)
-	if got := n.query.String(); got != "" {
-		t.Fatalf("closed search accepted stale paste: %q", got)
-	}
-
-	// Library search paste ignores completion after switching to terminal sidebar.
-	n.view.searchOpen = true
-	readDone = nil
-	state.chooseNoteEditMenu(n, searchMenu, hitNoteEditMenuPaste)
-	state.setActiveSection(sectionTerminal)
-	state.noteSidebarState().open = true
-	readDone("stale-sidebar", nil)
-	if got := n.query.String(); got != "" {
-		t.Fatalf("library search accepted paste after switching to sidebar: %q", got)
-	}
-	if got := state.noteSidebarState().content.query.String(); got != "" {
-		t.Fatalf("sidebar search received library paste: %q", got)
-	}
-
-	// Sidebar search box is always rendered, even when searchOpen is false.
-	sideContent := &state.noteSidebarState().content
-	if !state.noteEditMenuTargetValid(sideContent, noteEditMenu{
-		open: true, target: hitNoteSearch, sidebar: true, workspace: state.deck.ActiveWorkspace(),
-	}) {
-		t.Fatal("sidebar search box rejected when searchOpen is false")
-	}
-
-	// Inactive note window view rejects edit menu completion.
-	inactive := &notesUI{windowView: true, selected: "note-1"}
-	inactive.view.searchOpen = true
-	if state.noteEditMenuTargetValid(inactive, noteEditMenu{open: true, target: hitNoteSearch}) {
-		t.Fatal("inactive windowView note accepted edit menu target")
-	}
-
-	// Back in library, Cut in the find bar refreshes and seeks the shortened query.
-	state.noteSidebarState().open = false
-	state.setActiveSection(sectionNotes)
-	n.editing.findOpen = true
-	n.editing.find.Query = text.Editor{}
-	n.editing.find.Query.Insert("alpha!")
-	n.editing.notice = "no match"
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Resize(size)
-	state.Paint(&canvas, size)
-	findTarget := n.editing.bar.Parts().At(codeeditor.PartFind)
-	if findTarget.IsZero() {
-		t.Fatal("expected non-zero PartFind ID after Paint")
-	}
-	n.editing.find.Query.SetSelection(text.Range{Start: 5, End: 6})
-	writeDone = nil
-	state.chooseNoteEditMenu(n, noteEditMenu{
-		open: true, revision: n.view.editMenu.revision, target: findTarget, findBar: true, findPart: codeeditor.PartFind, findOpen: true,
-		noteID: "note-1", draft: n.noteDraft, returnFocus: findTarget,
-	}, hitNoteEditMenuCut)
-	if writeDone == nil {
-		t.Fatal("find bar cut did not start async clipboard write")
-	}
-	writeDone(nil)
-	if got := n.editing.find.Query.String(); got != "alpha" {
-		t.Fatalf("find query after cut = %q, want %q", got, "alpha")
-	}
-	if n.editing.notice != "" {
-		t.Fatalf("find notice after cut = %q, want empty", n.editing.notice)
-	}
-	if got := editorSelectedText(&n.body); got != "alpha" {
-		t.Fatalf("body selection after find bar cut = %q, want %q", got, "alpha")
-	}
+func (*noteMenuClipboard) SetClipboardText(string) error    { return nil }
+func (*noteMenuClipboard) SetPrimarySelection(string) error { return nil }
+func (c *noteMenuClipboard) ClipboardTextAsync(done func(string, error)) error {
+	c.read = done
+	return nil
+}
+func (*noteMenuClipboard) SetClipboardTextAsync(_ string, done func(error)) error {
+	done(nil)
+	return nil
 }
 
 func TestNotesWebEditMenuClickInDocumentTab(t *testing.T) {
@@ -457,54 +213,54 @@ func TestNotesWebEditMenuClickInDocumentTab(t *testing.T) {
 	}
 	n := &doc.note.content
 	n.view.mode = noteSource
-	if state.noteTarget != nil || state.notesVisible() {
-		t.Fatalf("precondition failed: expected notesVisible()=false outside withNoteView, got noteTarget=%v notesVisible=%v", state.noteTarget, state.notesVisible())
+	clipboard := &noteMenuClipboard{}
+	page := state.windowPage()
+	host := ui.Host{
+		Tree: Tree(), Clipboard: clipboard, TextInput: state.DocumentTabInput,
+		OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut,
 	}
-
-	var readDone func(string, error)
-	state.options.ClipboardTextAsync = func(done func(string, error)) error {
-		readDone = done
-		return nil
-	}
-
-	size := gfx.Size{Width: 1200, Height: 800}
-	driver := desktopNotesDriver(t, state, size)
-
-	// Open the edit menu inside the document tab, paint to declare the menu items,
-	// then click the real menu row after withNoteView has returned.
-	n.body.SetSelection(text.Range{Start: 0, End: 5})
-	bodyHit := hitOf(t, driver, hitNoteBody)
-	if err := driver.ClickButton(bodyHit.Bounds.X+20, bodyHit.Bounds.Y+12, gfx.PointerButtonSecondary); err != nil {
+	page.Attach(&host)
+	driver, err := app.NewDriver(app.Config{
+		Tree: host.Tree, Width: 1200, Height: 800, Paint: state.Paint, OnResize: state.Resize,
+		TextInput: host.TextInput, OnPointer: host.OnPointer, OnKey: host.OnKey, OnShortcut: host.OnShortcut,
+	}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !n.view.editMenu.open {
-		t.Fatal("document tab edit menu did not open on secondary click")
+	t.Cleanup(driver.Close)
+	clickMenu := func(target gfx.ID, label string) {
+		t.Helper()
+		hit := hitOf(t, driver, target)
+		if err := driver.ClickButton(hit.Bounds.X+20, hit.Bounds.Y+12, gfx.PointerButtonSecondary); err != nil {
+			t.Fatal(err)
+		}
+		clickSidebarHit(t, driver, sidebarMenuRow(t, driver, label))
 	}
-	selectAllRow := sidebarMenuRow(t, driver, state.messages.MenuSelectAll)
-	clickSidebarHit(t, driver, selectAllRow)
-	if state.noteTarget != nil {
-		t.Fatalf("expected noteTarget to be nil after menu click, got %v", state.noteTarget)
-	}
-	if got := editorSelectedText(&n.body); got != "hello tab" {
-		t.Fatalf("document tab selection after menu Select All = %q, want %q", got, "hello tab")
+	clickMenu(hitNoteBody, state.messages.MenuSelectAll)
+	if got := n.body.Selection(); got != (text.Range{End: n.body.RuneCount()}) {
+		t.Fatalf("document tab selection after menu Select All = %v", got)
 	}
 
-	// Open again and click Paste; resolve async clipboard while noteTarget is nil.
-	n.body.SetSelection(text.Range{Start: 0, End: 5})
-	bodyHit = hitOf(t, driver, hitNoteBody)
-	if err := driver.ClickButton(bodyHit.Bounds.X+20, bodyHit.Bounds.Y+12, gfx.PointerButtonSecondary); err != nil {
-		t.Fatal(err)
+	n.body.SetSelection(text.Range{End: 5})
+	clickMenu(hitNoteBody, state.messages.MenuPaste)
+	if clipboard.read == nil || state.noteTarget != nil {
+		t.Fatal("expected the real menu click to start a pending read outside the note scope")
 	}
-	if !n.view.editMenu.open {
-		t.Fatal("document tab second edit menu did not open")
+	n.body.Paste("transient")
+	n.body.Undo()
+	n.body.SetSelection(text.Range{End: 5})
+	clipboard.read("stale", nil)
+	if got := n.body.String(); got != "hello tab" {
+		t.Fatalf("old clipboard read modified a note after undo: %q", got)
 	}
-	pasteRow := sidebarMenuRow(t, driver, state.messages.MenuPaste)
-	clickSidebarHit(t, driver, pasteRow)
-	if readDone == nil {
-		t.Fatal("document tab Paste click did not start ClipboardTextAsync")
+
+	clipboard.read = nil
+	clickMenu(hitNoteBody, state.messages.MenuPaste)
+	if clipboard.read == nil {
+		t.Fatal("second paste did not start a clipboard read")
 	}
-	readDone("hi", nil)
+	clipboard.read("hi", nil)
 	if got := n.body.String(); got != "hi tab" {
-		t.Fatalf("document tab body after menu Paste = %q, want %q", got, "hi tab")
+		t.Fatalf("document tab body after ordinary paste = %q, want hi tab", got)
 	}
 }

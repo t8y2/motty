@@ -1351,10 +1351,10 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 }
 
 func (state *State) notesOverlayOpen() bool {
-	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "" || state.notes.view.editMenu.open) {
+	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "") {
 		return true
 	}
-	return state.noteSidebarVisible() && state.noteSidebarState().content.view.editMenu.open
+	return false
 }
 
 // shortcutTerminalSession returns the live terminal eligible for shortcuts at

@@ -153,12 +153,12 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 			case notePreview:
 				s.declareNotePreview(n, max(1, width-12), true)
 			case noteSource:
-				ui.Slot().Grow(1).FillWidth().Draw(p.drawSource)
+				s.declareNoteSource(n, ui.Slot().Grow(1).FillWidth())
 			default:
 				pane := max(1, (width-12-16)/2)
 				ui.Row().Grow(1).FillWidth().Children(func() {
 					ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
-						ui.Slot().Grow(1).FillWidth().Draw(p.drawSource)
+						s.declareNoteSource(n, ui.Slot().Grow(1).FillWidth())
 					})
 					ui.Slot().Width(16)
 					ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {

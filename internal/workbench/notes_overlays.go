@@ -28,7 +28,6 @@ func (s *State) declareNoteOverlays(n *notesUI) {
 	if n.confirm != "" {
 		s.declareNoteConfirm(n)
 	}
-	s.declareNoteEditMenu(n)
 }
 
 // declareNoteMenu declares the open tree or note menu under its trigger.

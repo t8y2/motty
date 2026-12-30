@@ -116,7 +116,6 @@ func (v *noteSidebar) stopCapture() {
 	v.widthDragging, v.splitDragging = false, false
 	v.content.view.previewSelect.EndDrag()
 	v.content.view.pointerValid = false
-	v.content.view.editMenu.open = false
 	if v.content.owner == &v.content {
 		v.content.owner = nil
 	}
@@ -187,7 +186,6 @@ func (s *State) storeNoteSidebarSelection(n *notesUI, id string) bool {
 	n.selected = id
 	n.setPreviewScroll(0)
 	n.view.clearPreviewSelection()
-	n.view.editMenu.open = false
 	s.syncNoteSidebarContent(n)
 	return true
 }
@@ -385,19 +383,11 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 	n := &v.content
 	n.view.pointer = gfx.Point{X: e.X, Y: e.Y}
 	n.view.pointerValid = e.Kind != gfx.PointerExit
-	if n.confirm != "" || n.view.menu != "" || n.view.editMenu.open {
+	if n.confirm != "" || n.view.menu != "" {
 		return gfx.EventResult{}
 	}
 	if n.view.popup != "" {
-		if e.Target == hitNotePicker {
-			if r, ok := s.noteEditMenuPointer(n, e); ok {
-				return r
-			}
-		}
 		return gfx.EventResult{}
-	}
-	if r, ok := s.noteEditMenuPointer(n, e); ok {
-		return r
 	}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonSecondary {
 		rows := n.view.treeScratch.rows
