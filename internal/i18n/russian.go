@@ -2538,7 +2538,7 @@ var russianMessages = Messages{
 		BackupSaveTitle:                           "Сохранить резервную копию",
 		BackupSavedFmt:                            "Резервная копия сохранена в %s.",
 		BackupFailedFmt:                           "Не удалось создать резервную копию: %s",
-		BackupPartialRestoreFmt:                   "Данные восстановлены частично: %s",
+		BackupPartialRestoreFmt:                   "Восстановление не завершено: %s",
 		BackupRestoreTitle:                        "Восстановить из резервной копии",
 		BackupRestoreDescription:                  "Общая конфигурация на этом компьютере будет заменена конфигурацией из резервной копии. Текущая конфигурация сохранится в файле config.db.before-restore.",
 		BackupRestoreConfirm:                      "Восстановить",

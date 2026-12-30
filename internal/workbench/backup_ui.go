@@ -331,8 +331,9 @@ func (state *State) backupErrorText(err error) string {
 	return err.Error()
 }
 
-// The configuration was written, but a later restore step failed. Keep the
-// original cause so both the description and vault errors follow the UI language.
+// A restore step failed after the store accepted the change. Some data may
+// already be applied, but the failed step could also be the only one selected.
+// Keep the cause so the description and vault errors follow the UI language.
 type partialRestoreError struct {
 	cause   error
 	secrets bool
