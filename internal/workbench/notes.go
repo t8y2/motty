@@ -327,9 +327,15 @@ func (s *State) flushNoteBuffer(id string, buffer *noteDraft) bool {
 		n.conflictSuffix = ""
 	}
 	next.Title = n.title.String()
-	next.Body = n.body.String()
+	next.Body = n.bodyForSave()
 	next.Tags = noteWords(n.tags.String())
+	rememberEditorBody := func() {
+		if n.crlf {
+			n.editorBodyBaseline = n.body.String()
+		}
+	}
 	if next.Title == n.draft.Title && next.Body == n.draft.Body && slices.Equal(next.Tags, n.draft.Tags) {
+		rememberEditorBody()
 		return true
 	}
 	var err error
@@ -343,6 +349,7 @@ func (s *State) flushNoteBuffer(id string, buffer *noteDraft) bool {
 	}
 	s.notes.list[i] = next
 	n.draft = next
+	rememberEditorBody()
 	buffer.problem = ""
 	return true
 }
@@ -407,7 +414,7 @@ func (s *State) selectNote(id string) bool {
 func (s *State) restoreMainNotes(list []savedNote, folders []savedNoteFolder) {
 	n := &s.notes
 	n.hostRefreshNeeded = true
-	dirty := n.selected != "" && (n.title.String() != n.draft.Title || n.body.String() != n.draft.Body || !slices.Equal(noteWords(n.tags.String()), n.draft.Tags))
+	dirty := n.selected != "" && (n.title.String() != n.draft.Title || n.bodyChanged() || !slices.Equal(noteWords(n.tags.String()), n.draft.Tags))
 	var baseline *savedNote
 	if s.hasSaved() {
 		for i := range s.lastSaved().Notes {

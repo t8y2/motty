@@ -181,7 +181,7 @@ func (s *State) noteLinkPath(id string) string {
 // not yet moved from the editor into the note.
 func (s *State) noteMemoryBody(id string) string {
 	if d := s.noteDrafts()[id]; d != nil && s.noteIndex(id) >= 0 {
-		return d.body.String()
+		return d.bodyForSave()
 	}
 	if i := s.noteIndex(id); i >= 0 {
 		return s.notes.list[i].Body
@@ -441,7 +441,7 @@ func (s *State) noteLinkSetBodyAt(i int, id, body string, save bool) {
 	next.Updated = s.options.WallNow().UTC().Format(time.RFC3339Nano)
 	s.notes.list[i] = next
 	if d := s.noteDrafts()[id]; d != nil {
-		replaceNoteEditorValue(&d.body, body)
+		d.replaceBody(next)
 		d.draft.Body, d.draft.Revision, d.draft.Ancestors, d.draft.Updated = next.Body, next.Revision, next.Ancestors, next.Updated
 	}
 	if save {
@@ -632,6 +632,7 @@ func (s *State) noteLinkLocate(id string) {
 	}
 	s.notes.list[i].Link = &noteLink{Path: path}
 	if d := s.noteDrafts()[id]; d != nil {
+		d.replaceBody(s.notes.list[i])
 		d.draft.Link = s.notes.list[i].Link
 	}
 	st := s.noteLinkInfo(id)
@@ -649,6 +650,7 @@ func (s *State) noteLinkUnlink(id string) {
 	}
 	s.notes.list[i].Link = nil
 	if d := s.noteDrafts()[id]; d != nil {
+		d.replaceBody(s.notes.list[i])
 		d.draft.Link = nil
 	}
 	delete(s.noteLinks, id)

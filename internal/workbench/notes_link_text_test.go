@@ -67,6 +67,50 @@ func TestLinkTextNotes(t *testing.T) {
 	}
 }
 
+func TestLinkedTextPreservesLineEndingsOnEnter(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, saved string
+	}{
+		{"uniform CRLF", "\ufeffone=1\r\ntwo=2\r\n", "\ufeff\r\none=1\r\ntwo=2\r\n"},
+		{"mixed", "\ufeffone=1\r\ntwo=2\nthree=3\r\n", "\ufeff\none=1\r\ntwo=2\nthree=3\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.config")
+			if err := os.WriteFile(path, []byte(tc.original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			state := newTestState(t, freshOptions(t))
+			state.setActiveSection(sectionNotes)
+			if !state.linkNotePaths([]string{path}) {
+				t.Fatal(state.notes.error)
+			}
+			input := state.NotesInput(app.TextInputContext{ID: hitNoteBody})
+			if input == nil {
+				t.Fatal("linked file has no source input")
+			}
+			for _, event := range []app.TextEvent{
+				{Kind: app.TextSetSelection, Selection: app.TextRange{}},
+				{Kind: app.TextCommandEvent, Command: app.TextInsertNewline},
+			} {
+				if _, err := input.OnEvent(event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state.save()
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != tc.saved {
+				t.Fatalf("saved file = %q, %v; want %q", got, err, tc.saved)
+			}
+			if id := state.noteLinkedTo(path); state.noteMemoryBody(id) != strings.TrimPrefix(tc.saved, "\ufeff") {
+				t.Fatal("file and note have different saved contents")
+			}
+			if state.notes.noteDraft.changed() {
+				t.Fatal("successful save left the editor dirty")
+			}
+		})
+	}
+}
+
 func TestLinkedTextSourceMode(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.setActiveSection(sectionNotes)
