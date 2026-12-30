@@ -232,7 +232,7 @@ func (state *State) desktopMCPStartForward(previous forwardRecord) (map[string]a
 		return nil, errors.New("forward changed during this request; list forwards and try again")
 	}
 	if !state.forwardActive(forward) {
-		state.beginForwardStart(forward)
+		state.beginForwardStart(forward, nil)
 		if forward.status == forwardStoppedError || forward.status == forwardHostUnavailable {
 			if forward.lastError != "" {
 				return nil, errors.New("could not start forward: " + forward.lastError)

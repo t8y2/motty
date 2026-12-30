@@ -136,7 +136,15 @@ func (state *State) clickForwardMenu(id gfx.ID) bool {
 		return true
 	}
 	if forwardID, ok := id.In(hitForwardMenuRow); ok {
-		state.toggleForwardByID(uint32(forwardID))
+		menu := &state.forwardMenu
+		if !menu.open || menu.session != state.activeSessionID {
+			return true
+		}
+		session, found := state.sessionByIDPointer(menu.session)
+		forward, saved := state.forwardByIDPointer(uint32(forwardID))
+		if found && saved && state.sessionForwardable(session) && state.forwardsThrough(forward, session) {
+			state.toggleForward(forward, session)
+		}
 		return true
 	}
 	return false

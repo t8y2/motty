@@ -37,7 +37,7 @@ func TestForwardTunnelKeepsTheJumpRouteOfItsHost(t *testing.T) {
 			record := &forwardRecord{ID: 1, Label: "web", Mode: portforward.ModeLocal, HostLabel: routed.Label, HostAddress: "10.0.0.10",
 				HostUser: "root", HostPort: 22, DestinationHost: "127.0.0.1", DestinationPort: 18080}
 			state.forwards = append(state.forwards, *record)
-			state.beginForwardStart(record)
+			state.beginForwardStart(record, nil)
 			if len(dialed) != 1 {
 				t.Fatalf("dialed %d connections, want 1", len(dialed))
 			}

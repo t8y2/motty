@@ -76,6 +76,51 @@ func TestForwardMenuTogglesTheForwardsOfTheSessionsHost(t *testing.T) {
 	}
 }
 
+func TestForwardMenuStartsOnTheInvokingSession(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.startupReuse = false
+	first := connectToHost(t, state, world)
+	first.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	firstID := state.sessions[0].ID
+	second := connectToHost(t, state, world)
+	second.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	secondID := state.sessions[1].ID
+	addForwardRule(t, state, "Dashboard", freePort(t), "dashboard.test", 8443)
+	state.activateTab(1)
+	if state.activeSessionID != secondID {
+		t.Fatalf("active session = %d, want %d", state.activeSessionID, secondID)
+	}
+
+	view := openWorkbenchHeadless(t, state)
+	state.Click(hitForwardMenu)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	row := findPaintedText(t, view, "Dashboard")
+	if err := view.Click(row.X+10, row.Y+8); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	forward := &state.forwards[0]
+	if forward.runner == nil || forward.sessionID != secondID {
+		t.Fatalf("forward from second session = %+v, want it running on session %d", forward, secondID)
+	}
+
+	state.closeSession(firstID)
+	if forward.runner == nil {
+		t.Fatal("closing the first session stopped the second session's forward")
+	}
+	state.closeSession(secondID)
+	if state.forwardActive(forward) {
+		t.Fatal("closing the owning session left its forward running")
+	}
+}
+
 func TestForwardMenuIsOfferedOnlyOnSavedSSHHosts(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
