@@ -3041,6 +3041,7 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 func (state *State) syncTerminalFocus() {
 	var focusedID uint32
 	if !state.windowInactive && !state.appAccessBlocked() {
+		state.markVisibleNotificationsSeen()
 		if session, ok := state.terminalSideRailSession(); ok {
 			focusedID = session.ID
 			if session.notifyUnread && state.terminalVisibleForNotification() {

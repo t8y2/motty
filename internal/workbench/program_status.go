@@ -123,6 +123,21 @@ func (state *State) programStatusHint(session *Session) string {
 	return line
 }
 
+// markVisibleNotificationsSeen drops the missed notifications of the terminals
+// the user sees again as the window comes back: a terminal that stayed on
+// screen behind another application has been looked at.
+func (state *State) markVisibleNotificationsSeen() {
+	if state.inBackground() {
+		return
+	}
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		if session.notifyUnseen && state.outputTerminalVisible(session) {
+			state.markNotificationSeen(session)
+		}
+	}
+}
+
 // markNotificationSeen drops a terminal's missed notification once the user is
 // back with it.
 func (state *State) markNotificationSeen(session *Session) {

@@ -6,6 +6,8 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 )
 
 // A notification from a terminal the user is not looking at leaves its tab
@@ -123,18 +125,39 @@ func TestNotificationMarkClearsOnAKeyInThatTerminal(t *testing.T) {
 	state.options.Notify = func(app.Notification) error { return nil }
 	session := &state.sessions[0]
 	workspace := state.deck.ActiveWorkspace()
-	state.windowInactive = true // on screen, but the user is in another application
+	state.setActiveSection(sectionSettings)
 	state.applyOutput(session, []byte("\x1b]777;notify;omp;Waiting for input\x07"))
-	state.windowInactive = false
-	state.activeSection = sectionSettings
 	if got := state.workspaceProgramAlert(workspace); got != programAlertBlocked {
-		t.Fatalf("notification while the window was inactive = %v, want blocked", got)
+		t.Fatalf("notification from a hidden terminal = %v, want blocked", got)
 	}
+	// Set the section directly, without the switch that marks it seen: only
+	// the key clears the mark here.
 	state.activeSection = sectionTerminal
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyUp})
 	state.activeSection = sectionSettings
 	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
 		t.Fatalf("a key in the terminal left the mark %v", got)
+	}
+}
+
+// A terminal that stayed on screen while the window was behind another
+// application is seen as soon as the user brings the window back, before the
+// user ever leaves it; it must not mark its tab later.
+func TestNotificationMarkClearsWhenTheWindowComesBack(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Notify = func(app.Notification) error { return nil }
+	session := &state.sessions[0]
+	workspace := state.deck.ActiveWorkspace()
+	state.windowInactive = true
+	state.applyOutput(session, []byte("\x1b]99;i=1:d=0;omp\x1b\\\x1b]99;i=1:p=body;Complete\x1b\\"))
+	state.windowInactive = false
+	state.syncTerminalFocus()
+	state.setActiveSection(sectionSettings)
+	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
+		t.Fatalf("a notification seen on return marked the tab %v", got)
+	}
+	if detail := state.tabHoverDetail(session); strings.Contains(detail, "Complete") {
+		t.Fatalf("a notification seen on return stayed on hover: %q", detail)
 	}
 }
 
@@ -163,6 +186,71 @@ func TestNotificationsOffLeaveNoMark(t *testing.T) {
 	state.applyOutput(session, []byte("\x1b]9;omp: Complete\x07"))
 	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
 		t.Fatalf("notifications off, alert = %v", got)
+	}
+}
+
+// Asking the taskbar for the user is a notification too: notifications turned
+// off or kept to the Dock count do not ask.
+func TestAttentionFollowsTheNotificationSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*State)
+	}{
+		{"off", func(state *State) { state.notificationMode = terminalNotifyOff }},
+		{"dock", func(state *State) {
+			state.options.Group = NewGroup()
+			state.options.Group.SetTerminalDockBadge(func(int) {})
+			state.notificationMode = terminalNotifyDock
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, _, _ := liveSession(t)
+			state.options.Notify = func(app.Notification) error { return nil }
+			asked := 0
+			state.options.RequestAttention = func() error { asked++; return nil }
+			tc.setup(state)
+			session := &state.sessions[0]
+			state.windowInactive = true
+			state.applyOutput(session, []byte("\x1b]9;omp: Complete\x07"))
+			state.applyOutput(session, []byte(workbenchProgramStatusOSC("state=blocked:kind=question")))
+			if asked != 0 {
+				t.Fatalf("asked for attention %d times", asked)
+			}
+		})
+	}
+}
+
+// Of two panes on screen, only the one with the keyboard is focused: o=unfocused
+// reaches the other, o=invisible does not.
+func TestUnfocusedReachesTheOtherPaneOnScreen(t *testing.T) {
+	state, world, _, _ := liveSession(t)
+	if !state.splitActivePane(layoutcore.Horizontal) {
+		t.Fatal("split right")
+	}
+	state.chooseHostSection()
+	state.Click(hitHostList.At(2))
+	second := connect(t, state, world)
+	second.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	second.shell(t).say("\x1b[0m")
+	state.Wake()
+	if len(state.sessions) != 2 {
+		t.Fatalf("sessions = %d, want 2", len(state.sessions))
+	}
+	other := &state.sessions[0]
+	if !state.ActivatePane(state.sessions[1].ID) || !state.outputTerminalVisible(other) {
+		t.Fatal("the first pane is not on screen beside the active one")
+	}
+	var shown []string
+	state.options.Notify = func(n app.Notification) error {
+		shown = append(shown, strings.TrimPrefix(n.Title, other.Title+" · "))
+		return nil
+	}
+	state.applyOutput(other, []byte("\x1b]99;o=invisible;i\x1b\\"))
+	other.didNotify = false
+	state.applyOutput(other, []byte("\x1b]99;o=unfocused;u\x1b\\"))
+	if strings.Join(shown, ",") != "u" {
+		t.Fatalf("pane beside the active one showed %q, want only u", shown)
 	}
 }
 

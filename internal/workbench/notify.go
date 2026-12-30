@@ -197,9 +197,12 @@ func (state *State) notificationOccasionMet(session *Session, when term.NotifyOc
 }
 
 // requestAttention marks the window in the taskbar while the user works in
-// another application. A window in use is already seen.
+// another application. A window in use is already seen. The request is a
+// notification of its own, so it follows the notification setting: off and
+// the Dock count do not ask.
 func (state *State) requestAttention() {
-	if state.options.RequestAttention == nil || !state.inBackground() {
+	if state.options.RequestAttention == nil || !state.inBackground() ||
+		!state.usesSystemNotifications() || state.appAccessBlocked() {
 		return
 	}
 	// A platform that cannot ask leaves the tab mark alone to say it.
