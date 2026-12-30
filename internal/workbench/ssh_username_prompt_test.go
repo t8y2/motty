@@ -437,9 +437,10 @@ func TestRestoreBudgetSkipsTabsWaitingForALogin(t *testing.T) {
 	}
 }
 
-// Only a typed target still waiting for its login is restored as one: with
-// the setting off, a typed tab comes back as the account it dialed, as in main.
-func TestRestoredTypedTabIsQuickConnectOnlyWhileWaiting(t *testing.T) {
+// A typed target stays a quick connection after restart, whether it already
+// has a login or is still waiting for one. Waiting is decided by the login,
+// not by dropping quickConnect.
+func TestRestoredTypedTabStaysQuickConnect(t *testing.T) {
 	for _, prompt := range []bool{false, true} {
 		_, options := newWorld(t)
 		first := newTestState(t, options)
@@ -453,9 +454,70 @@ func TestRestoredTypedTabIsQuickConnectOnlyWhileWaiting(t *testing.T) {
 		if len(state.sessions) != 1 {
 			t.Fatalf("prompt=%v: restored %d tabs", prompt, len(state.sessions))
 		}
-		if got := state.sessions[0].host.quickConnect; got != prompt {
-			t.Fatalf("prompt=%v: restored typed tab quickConnect=%v", prompt, got)
+		session := &state.sessions[0]
+		if !session.host.quickConnect {
+			t.Fatalf("prompt=%v: restored typed tab lost quickConnect", prompt)
 		}
+		if prompt {
+			if session.host.User != "" || !state.asksSSHUsername(session.host) {
+				t.Fatalf("prompt=%v: waiting tab user=%q asks=%v", prompt, session.host.User, state.asksSSHUsername(session.host))
+			}
+		} else if session.host.User == "" || state.asksSSHUsername(session.host) {
+			t.Fatalf("prompt=%v: connected tab user=%q asks=%v", prompt, session.host.User, state.asksSSHUsername(session.host))
+		}
+	}
+}
+
+// A restored quick-connect tab that already had a username keeps that login
+// and does not raise the SSH username prompt, even with the prompt setting on.
+func TestRestoredConnectedQuickConnectTabDoesNotAskUsername(t *testing.T) {
+	world, options := newWorld(t)
+	first := newTestState(t, options)
+	first.hosts = nil
+	first.sshPromptUsername = true
+	first.defaultSSHUsername = ""
+	first.restoreConnect = restoreConnectAll
+
+	typeSearch(first, "alice@192.168.3.222")
+	first.Click(hitConnect)
+	if first.modal != modalNone || len(world.configs) != 1 || world.configs[0].User != "alice" {
+		t.Fatalf("typed login did not connect: modal=%v dials=%+v", first.modal, world.configs)
+	}
+
+	first.connectParsedInNewTab(connection{
+		target: target{host: "192.168.3.223", port: defaultPort}, protocol: protocolSSH,
+		explicitProtocol: true, quickConnect: true,
+	})
+	answerSSHUsername(t, first, "bob")
+	if len(world.configs) != 2 || world.configs[1].User != "bob" {
+		t.Fatalf("answered login did not connect: %+v", world.configs)
+	}
+	first.save()
+	dials := len(world.configs)
+
+	state := newTestState(t, options)
+	state.Wake()
+	if state.modal != modalNone {
+		t.Fatalf("restore raised a dialog: %v", state.modal)
+	}
+	if len(state.sessions) != 2 {
+		t.Fatalf("restored %d tabs", len(state.sessions))
+	}
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if !session.host.quickConnect || session.host.User == "" || session.usernameAsked || state.asksSSHUsername(session.host) {
+			t.Fatalf("restored tab asked again: asked=%v host=%+v asks=%v", session.usernameAsked, session.host, state.asksSSHUsername(session.host))
+		}
+	}
+	if len(world.configs) != dials+2 {
+		t.Fatalf("restore dialed %+v", world.configs[dials:])
+	}
+	got := map[string]bool{}
+	for _, config := range world.configs[dials:] {
+		got[config.User+"@"+config.Host] = true
+	}
+	if !got["alice@192.168.3.222"] || !got["bob@192.168.3.223"] {
+		t.Fatalf("restore did not reuse the saved logins: %+v", world.configs[dials:])
 	}
 }
 

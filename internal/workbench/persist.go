@@ -1256,7 +1256,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		} else {
 			entry = savedSession{
 				CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
+				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect,
 				CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
 				WorkspaceCommand: session.workspaceCommand,
 				savedTransport:   session.host.transport(),
@@ -2403,8 +2403,9 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return Host{}, false
 	}
-	// A typed target that was still waiting for its login asks again; only
-	// such a tab is saved as one (see QuickConnect in save).
+	// A typed target stays a quick connection after restart, so its tab can
+	// still be saved as a host. A tab that already has a login keeps it:
+	// asksSSHUsername only prompts when storedLogin is empty.
 	host.quickConnect = entry.QuickConnect
 	host.finish()
 	return host, true
