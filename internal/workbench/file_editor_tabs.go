@@ -369,9 +369,9 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
 		entry.title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-		ui.Spacer()
+		entry.spacer = ui.Spacer()
 		if !active && !hovered {
-			entry.close = ui.Slot().Size(20, 20)
+			ui.Slot().Size(20, 20)
 			return
 		}
 		var closeFill gfx.Color
@@ -381,7 +381,7 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 				closeFill = pal.tabCloseHot
 			}
 		}
-		entry.close = ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+		ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
 			HitWith(closeID, m.LabelCloseTab, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true}).Children(func() {
 			ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
 		})

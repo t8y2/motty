@@ -91,13 +91,16 @@ func (state *State) trackTabHover(event gfx.PointerEvent) bool {
 	return state.trackTabSwitch(event) || previous != bar.tooltipQuietTab
 }
 
-// inTooltipQuiet reports whether x is in the strip immediately left of the
-// close button, where the tab's hover tooltip is suppressed.
+// inTooltipQuiet reports whether x is in the part of the laid-out spacer
+// reserved for approaching Close. A collapsed spacer leaves the tab's
+// content available for hover.
 func (tab *barTab) inTooltipQuiet(x float32) bool {
-	if !tab.close.Valid() {
+	if !tab.spacer.Valid() {
 		return false
 	}
-	return x >= tab.close.Rect().X-tabCloseQuiet
+	spacer := tab.spacer.Rect()
+	right := spacer.X + spacer.Width
+	return x >= max(spacer.X, right-tabCloseQuiet) && x < right
 }
 
 // tabHintAllowed reports whether the tab's tooltip and accessibility hint are

@@ -125,6 +125,8 @@ func TestTabGapStillShowsTooltip(t *testing.T) {
 // quiet strip next to Close.
 func TestTabGapStillShowsTooltipHint(t *testing.T) {
 	state, _, _, _ := liveSession(t)
+	state.setHorizontalTabWidthMode(tabWidthUniform)
+	state.setHorizontalTabWidth(horizontalTabWidthMax)
 	workspace := state.deck.ActiveWorkspace()
 	if workspace == 0 {
 		t.Fatal("no workspace tab")
@@ -149,16 +151,17 @@ func TestTabGapStillShowsTooltipHint(t *testing.T) {
 			break
 		}
 	}
-	if !tabState.close.Valid() || !tabState.title.Valid() {
-		t.Fatal("the workspace tab has no title or close box")
+	if !tabState.spacer.Valid() || !tabState.title.Valid() {
+		t.Fatal("the workspace tab has no spacer or title")
 	}
 	title := tabState.title.Rect()
-	closeBox := tabState.close.Rect()
+	spacer := tabState.spacer.Rect()
+	closeBox := paintedHit(t, driver, tabState.closeID).Bounds
 	quietStart := closeBox.X - tabCloseQuiet
-	spacerX := quietStart - 1
-	if !strings.Contains(tab.Label, long) || spacerX <= title.X+title.Width || spacerX <= tabState.box.Rect().X {
-		t.Fatalf("need a spacer point before the quiet strip: label=%q title=%v close=%v spacerX=%g", tab.Label, title, closeBox, spacerX)
+	if !strings.Contains(tab.Label, long) || quietStart <= spacer.X {
+		t.Fatalf("need a spacer point before the quiet strip: label=%q spacer=%v close=%v", tab.Label, spacer, closeBox)
 	}
+	spacerX := (spacer.X + quietStart) / 2
 	want := sessionHandle(session.ID) + ":" + long
 	if detail := state.tabHoverDetail(session); detail != "" {
 		want += "\n" + detail
@@ -187,5 +190,35 @@ func TestTabGapStillShowsTooltipHint(t *testing.T) {
 	}
 	if got := hint(title.X + 1); got != want {
 		t.Errorf("hint on the label = %q, want %q", got, want)
+	}
+}
+
+func TestNarrowDocumentTabKeepsTooltipOverTitle(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.setHorizontalTabWidth(horizontalTabWidthMin)
+	doc := &fileDocument{owner: state, cacheKey: "notes", name: "a very long deployment checklist filename.txt"}
+	state.openDocumentInMainTab(doc)
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	id := documentTabID(doc.tabID)
+	closeHit := paintedHit(t, driver, documentTabCloseID(doc.tabID))
+	var title gfx.Rect
+	for _, tab := range state.chrome.bar.tabs {
+		if tab.id == id {
+			title = tab.title.Rect()
+			break
+		}
+	}
+	x := title.X + title.Width - 1
+	if title.Width <= 1 || x < closeHit.Bounds.X-tabCloseQuiet || x >= closeHit.Bounds.X {
+		t.Fatalf("need a narrow tab whose title reaches the close area: title=%v close=%v", title, closeHit.Bounds)
+	}
+	if err := driver.Move(x, title.Y+title.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.tooltip.Showing(); got != id {
+		t.Errorf("hovering the end of the title shows tooltip %v, want %v", got, id)
 	}
 }
