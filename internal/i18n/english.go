@@ -2066,6 +2066,16 @@ var englishAIPanel = AIPanelMessages{
 	HistoryRename:         "Rename conversation",
 	HistoryScrollbarLabel: "Conversation scroll position",
 
+	HistoryExport:           "Export conversation",
+	HistoryExportAll:        "Export all",
+	HistoryExportAllTitle:   "Export all saved conversations",
+	HistoryExportMarkdown:   "Export Markdown",
+	HistoryExportJSON:       "Export JSON",
+	HistoryExportOutput:     "Include terminal output",
+	HistoryExportOutputHint: "Terminal output may contain credentials or host information.",
+	HistoryExportMissing:    "This conversation is no longer in your saved history.",
+	HistoryExportSaved:      "AI history exported",
+
 	RenameTitle:       "Rename conversation",
 	RenameField:       "Title",
 	RenamePlaceholder: "Conversation title",

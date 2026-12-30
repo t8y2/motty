@@ -2066,6 +2066,16 @@ var traditionalAIPanel = AIPanelMessages{
 	HistoryRename:         "重新命名對話",
 	HistoryScrollbarLabel: "對話捲動位置",
 
+	HistoryExport:           "匯出對話",
+	HistoryExportAll:        "匯出全部",
+	HistoryExportAllTitle:   "匯出全部已儲存對話",
+	HistoryExportMarkdown:   "匯出 Markdown",
+	HistoryExportJSON:       "匯出 JSON",
+	HistoryExportOutput:     "包含終端機輸出",
+	HistoryExportOutputHint: "終端機輸出可能包含憑證或主機資訊。",
+	HistoryExportMissing:    "這筆對話已不在歷史記錄中。",
+	HistoryExportSaved:      "AI 對話已匯出",
+
 	RenameTitle:       "重新命名對話",
 	RenameField:       "標題",
 	RenamePlaceholder: "對話標題",

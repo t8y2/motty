@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,7 +273,14 @@ func connectionLogName(title string, at time.Time) string {
 	return exportFileName(title, "connection-log", "txt", at)
 }
 
-func writePrivateAtomic(path string, data []byte) (err error) {
+func writePrivateAtomic(path string, data []byte) error {
+	return writePrivateAtomicWith(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+func writePrivateAtomicWith(path string, write func(io.Writer) error) (err error) {
 	directory := filepath.Dir(path)
 	file, err := os.CreateTemp(directory, ".motty-log-*.tmp")
 	if err != nil {
@@ -292,7 +300,7 @@ func writePrivateAtomic(path string, data []byte) (err error) {
 	if err = restrictToOwner(temporary); err != nil {
 		return err
 	}
-	if _, err = file.Write(data); err != nil {
+	if err = write(file); err != nil {
 		return err
 	}
 	if err = file.Sync(); err != nil {

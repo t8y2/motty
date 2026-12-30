@@ -2066,6 +2066,16 @@ var chineseAIPanel = AIPanelMessages{
 	HistoryRename:         "重命名对话",
 	HistoryScrollbarLabel: "对话滚动位置",
 
+	HistoryExport:           "导出会话",
+	HistoryExportAll:        "导出全部",
+	HistoryExportAllTitle:   "导出全部已保存会话",
+	HistoryExportMarkdown:   "导出 Markdown",
+	HistoryExportJSON:       "导出 JSON",
+	HistoryExportOutput:     "包含终端输出",
+	HistoryExportOutputHint: "终端输出可能包含凭据或主机信息。",
+	HistoryExportMissing:    "这条会话已不在历史记录中。",
+	HistoryExportSaved:      "AI 会话已导出",
+
 	RenameTitle:       "重命名对话",
 	RenameField:       "标题",
 	RenamePlaceholder: "对话标题",

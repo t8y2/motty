@@ -1164,6 +1164,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 				panel.find.input.editor.Insert(query)
 			}
 		}
+	case id == hitAIHistoryExportAll:
+		if panel.history {
+			state.openAIHistoryExport(0, "")
+		}
+	case id.Scope() == hitAIHistoryExport:
+		if index, ok := id.In(hitAIHistoryExport); ok && panel.history && index < len(ai.conversations) {
+			row := ai.conversations[index]
+			if row.id() != 0 {
+				state.openAIHistoryExport(row.id(), row.Title)
+			}
+		}
 	case id.Scope() == hitAIHistoryRename:
 		if index, ok := id.In(hitAIHistoryRename); ok && index < len(ai.conversations) {
 			state.openAIRename(index)
