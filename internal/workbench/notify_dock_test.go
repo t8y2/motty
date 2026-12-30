@@ -106,7 +106,7 @@ func TestTerminalNotificationSettingsPreserveSystemDelivery(t *testing.T) {
 	screen := other.sessions[0].term.screen
 	screen.Write([]byte("\x1b]777;notify;Build;Finished\a"))
 	screen.Write([]byte("\x1b]9;Duplicate\a"))
-	if len(notes) != 1 || notes[0].Title != "Shell · Build" || notes[0].Body != "Finished" {
+	if len(notes) != 1 || notes[0].Title != "Shell (Build)" || notes[0].Body != "Finished" {
 		t.Fatalf("system delivery changed its title, body or rate limit: %+v", notes)
 	}
 	now += notifyInterval

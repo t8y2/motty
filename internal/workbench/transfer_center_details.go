@@ -230,7 +230,7 @@ func (state *State) prepareTransferDetailBodyFor(details *transferDetails, canva
 		}
 	}
 	if entry.container && !strings.HasPrefix(host, shell.ContainerTransferBadge) {
-		host = shell.ContainerTransferBadge + " · " + host
+		host = host + " (" + shell.ContainerTransferBadge + ")"
 	}
 	details.fieldCount = 0
 	add := func(name, value string, icon gfx.Icon) {
@@ -365,7 +365,7 @@ func transferDetailHost(server, address string) string {
 	if server == "" {
 		return address
 	}
-	return server + " · " + address
+	return server + " (" + address + ")"
 }
 
 func transferDetailTime(at time.Time) string {

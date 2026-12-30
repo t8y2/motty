@@ -117,7 +117,7 @@ func TestHostsBatchEditReportsX11UnavailableOverMoshAndET(t *testing.T) {
 		if host.ForwardX11 {
 			t.Fatalf("X11 forwarding was set on %s", host.Label)
 		}
-		if !strings.Contains(state.status, host.Label+" · "+state.messages.Tools.X11Forward+" · "+unavailable) {
+		if !strings.Contains(state.status, host.Label+" / "+state.messages.Tools.X11Forward+" — "+unavailable) {
 			t.Fatalf("the result does not report X11 unavailable on %s: %q", host.Label, state.status)
 		}
 	}

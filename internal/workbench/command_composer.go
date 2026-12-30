@@ -1,10 +1,14 @@
 package workbench
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -14,6 +18,9 @@ var (
 	hitComposeCheck   = tree.ID(commandsHits, "show-input")
 	hitComposeInput   = tree.Sub(commandsHits, tree.Name("draft"))
 	hitComposeSave    = tree.ID(commandsHits, "save-draft")
+	hitComposeOptions = tree.ID(commandsHits, "send-options")
+	hitComposeGap     = tree.Sub(commandsHits, tree.Name("draft-interval"))
+	hitComposeLines   = tree.ID(commandsHits, "send-lines")
 	hitComposeSend    = tree.ID(commandsHits, "send")
 	hitComposeResize  = tree.ID(commandsHits, "input-divider")
 	hitSnippetCompose = tree.ID(snippetsHits, "edit-and-run")
@@ -22,22 +29,26 @@ var (
 // Only layout belongs to the window. Each terminal owns a separate field,
 // including its undo stack, selection and any in-progress composition.
 type commandComposer struct {
-	open                    bool
+	open, lineOptions       bool
+	optionsOwner            *terminal
 	onKey                   func(gfx.KeyEvent) gfx.EventResult
 	split                   ui.SplitterState
 	height, span, pos, auto float32
 }
 
 const (
-	composerInset     float32 = 12
-	composerPrompt    float32 = 16
-	composerSend      float32 = 28
-	composerGap       float32 = 8
-	composerDivider   float32 = 8 // Reserve the entire splitter hit area.
-	composerPadBottom float32 = 6
-	composerPadTop            = composerPadBottom - composerDivider/2
-	composerMinHeight         = composerDivider + composerPadTop + composerPadBottom + composerSend
-	composerAutoRows          = 5
+	composerInset        float32 = 12
+	composerPrompt       float32 = 16
+	composerSend         float32 = 28
+	composerGap          float32 = 8
+	composerDivider      float32 = 8 // Reserve the entire splitter hit area.
+	composerPadBottom    float32 = 6
+	composerPadTop               = composerPadBottom - composerDivider/2
+	composerMinHeight            = composerDivider + composerPadTop + composerPadBottom + composerSend
+	composerAutoRows             = 5
+	composerOptionsWidth float32 = 22
+	composerStopWidth    float32 = 76
+	composerActionGap    float32 = 2
 )
 
 func (state *State) composerGround() gfx.Color {
@@ -68,6 +79,7 @@ func (t *terminal) draftField() *ui.Field {
 func (state *State) toggleComposer() {
 	c := &state.commands.composer
 	c.open = !c.open
+	c.lineOptions, c.optionsOwner = false, nil
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 	state.save()
@@ -130,7 +142,14 @@ func (state *State) syncComposerHeight(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		style := gfx.TextStyle{Size: state.Theme().Metrics.FontSizeM, Mono: true}
 		width := size.Width - state.verticalTabsReserve(size) - 2*(composerInset+composerGap) - composerPrompt - 2*composerSend - composerGap
-		rows := layout.RowCountUpToStyle(canvas, field.Text(), style, max(1, width), false, composerAutoRows)
+		value := field.Text()
+		switch {
+		case s.term.pasteQueue.draft != "":
+			width -= composerStopWidth - composerSend
+		case strings.ContainsAny(value, "\r\n"):
+			width -= composerOptionsWidth + composerActionGap
+		}
+		rows := layout.RowCountUpToStyle(canvas, value, style, max(1, width), false, composerAutoRows)
 		c.auto = composerMinHeight + float32(min(composerAutoRows, max(1, rows))-1)*(style.Size+7)
 	}
 	if before != state.composerHeight(size) {
@@ -194,21 +213,108 @@ func (state *State) declareCommandComposer() {
 				Self(ui.End).Shrink(0).Tooltip(m.SaveAsSnippet).Hit(hitComposeSave, m.SaveAsSnippet).Disabled(empty).Clicked() {
 				ui.After(func() { state.openQuickSave(s, field.Text(), true) })
 			}
-			disabled := !s.canSendDraft() || empty
-			arrow := lucideIcons[iconArrowUp]
-			arrow.Stroke = 2.6
-			send := ui.Button(m.SendCommandButton).Icon(arrow).IconOnly().Size(composerSend, composerSend).
-				Radius(composerSend/2).Self(ui.End).Shrink(0).Hit(hitComposeSend, m.SendCommandButton).Disabled(disabled)
-			if disabled {
-				send.Secondary()
-			} else {
-				send.Primary()
+			state.declareComposerSend(s, empty, strings.ContainsAny(field.Text(), "\r\n"))
+		})
+	})
+}
+
+func (state *State) declareComposerSend(s *Session, empty, multiline bool) {
+	c := &state.commands.composer
+	m := state.messages.PasteReview
+	q := &s.term.pasteQueue
+	disabled := !s.canSendDraft() || empty
+	if c.optionsOwner != s.term || state.modal != modalNone || !multiline || disabled {
+		c.lineOptions, c.optionsOwner = false, nil
+	}
+	if q.active && q.draft != "" {
+		label := fmt.Sprintf(m.StopCommandFmt, q.next, len(q.lines))
+		progress := fmt.Sprintf("%d/%d", q.next, len(q.lines))
+		ui.Button(progress).Icon(lucideIcons[iconStop]).Small().Secondary().MinWidth(composerStopWidth).Height(composerSend).
+			Self(ui.End).Shrink(0).Hit(hitPasteStop.At(int(s.ID)), progress).AccessibleName(label).Tooltip(label)
+		return
+	}
+	ui.Row().Self(ui.End).Items(ui.Center).Gap(composerActionGap).Shrink(0).Children(func() {
+		label := state.messages.Tools.SendCommandButton
+		arrow := lucideIcons[iconArrowUp]
+		arrow.Stroke = 2.6
+		send := ui.Button(label).Icon(arrow).IconOnly().Size(composerSend, composerSend).
+			Radius(composerSend/2).Shrink(0).Hit(hitComposeSend, label).Disabled(disabled)
+		if disabled {
+			send.Secondary()
+		} else {
+			send.Primary()
+		}
+		if send.Clicked() {
+			ui.After(func() { state.submitComposer(s) })
+		}
+		if multiline {
+			trigger := ui.Button(m.Lines).Icon(lucideIcons[iconChevronDown]).IconOnly().Ghost().
+				Size(composerOptionsWidth, composerSend).Shrink(0).
+				HitWith(hitComposeOptions, m.Lines, gfx.HitOptions{Expandable: true, Expanded: c.lineOptions}).
+				Tooltip(m.Lines).Disabled(disabled)
+			if trigger.Clicked() {
+				c.lineOptions, c.optionsOwner = !c.lineOptions, s.term
 			}
-			if send.Clicked() {
-				ui.After(func() { state.submitComposer(s) })
+			if c.lineOptions {
+				state.declareComposerLines(s, trigger)
+			}
+		}
+	})
+}
+
+func (state *State) declareComposerLines(s *Session, anchor ui.Box) {
+	c := &state.commands.composer
+	m := state.messages.PasteReview
+	if s.term.commandDraftInterval == nil {
+		s.term.commandDraftInterval = new(ui.Field)
+	}
+	interval := s.term.commandDraftInterval
+	gap, valid := state.composerLineGap(interval.Text())
+	intervalID := hitComposeGap.At(int(s.ID))
+	spec := ui.PopoverSpec{
+		Side: components.PopoverTop, Align: ui.End, Offset: 6,
+		Width: 216, Padding: 10, InitialFocusID: intervalID, Instant: state.animationsOff,
+	}
+	ui.Popover(anchor, &c.lineOptions, spec, func() {
+		ui.Column().FillWidth().Gap(composerGap).Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Gap(composerGap).Children(func() {
+				ui.Text(m.SendInterval).FontSize(metrics.FontSizeS).Color(state.pal.muted).Grow(1).Ellipsis()
+				ui.TextField(interval, m.SendInterval, strconv.Itoa(state.pasteLineDelayMS), ui.WithID(intervalID)).
+					Size(64, composerSend).Shrink(0)
+			})
+			if !valid {
+				ui.Text(m.SendIntervalRange).FontSize(metrics.FontSizeS).Color(state.pal.danger)
+			}
+			if ui.Button(m.Lines).Small().Primary().Height(composerSend).Self(ui.End).Hit(hitComposeLines, m.Lines).
+				Disabled(!valid || interval.GetEditor().CompositionActive()).Clicked() {
+				ui.After(func() {
+					c.lineOptions, c.optionsOwner = false, nil
+					state.submitComposerLines(s, gap)
+				})
 			}
 		})
 	})
+}
+
+func (state *State) composerLineGap(value string) (time.Duration, bool) {
+	if value == "" {
+		return time.Duration(state.pasteLineDelayMS) * time.Millisecond, true
+	}
+	delay, err := strconv.Atoi(value)
+	return time.Duration(delay) * time.Millisecond, err == nil && delay >= 1 && delay <= maxPasteLineDelayMS
+}
+
+func (state *State) submitComposerLines(s *Session, gap time.Duration) {
+	if state.modal != modalNone || !state.commands.composer.open || s != state.composerSession() || !s.canSendDraft() {
+		return
+	}
+	field := s.term.draftField()
+	value := field.Text()
+	if strings.TrimSpace(value) == "" || field.GetEditor().CompositionActive() {
+		return
+	}
+	state.completionFlushPendingCycle(s)
+	state.sendDraft(s, value, gap)
 }
 
 func (state *State) composerKey(event gfx.KeyEvent) gfx.EventResult {
@@ -309,28 +415,37 @@ func (state *State) submitComposer(s *Session) {
 		state.pasteReview.compose = true
 		return
 	}
-	state.sendDraft(s, value)
+	state.sendDraft(s, value, 0)
 }
 
-func (state *State) sendDraft(s *Session, value string) {
+func (state *State) sendDraft(s *Session, value string, gap time.Duration) {
 	owner, token := s.term, s.term.folderToken
 	if state.guardTerminalText(s, app.TextEvent{Kind: app.TextPaste, Text: value}) {
 		if state.modal == modalTerminalInput {
 			state.inputConfirmation.compose = true
+			state.inputConfirmation.draftGap = gap
 		}
 		return
 	}
-	if s.term != owner || owner.folderToken != token || !state.writeDraft(s, value) {
+	if s.term != owner || owner.folderToken != token || !state.writeDraft(s, value, gap) {
 		state.showActionWarning(state.messages.Tools.CommandInput, state.messages.Tools.SnippetCancelled)
 	}
 }
 
-// Submit after the bracketed-paste closing marker. A plain paste ending in
-// CR already submitted the last line. The terminal applies the host's CRLF.
-func (state *State) writeDraft(s *Session, value string) bool {
+func (state *State) writeDraft(s *Session, value string, gap time.Duration) bool {
 	if s != state.composerSession() || !s.canSendDraft() || strings.TrimSpace(value) == "" {
 		return false
 	}
+	if gap > 0 {
+		draft := s.term.draftField().Text()
+		if !state.startPasteQueue(s, splitPasteLines(value), pasteOptions{isolated: true, draft: draft, submitLast: true, gap: gap}) {
+			return false
+		}
+		state.pendingFocus = hitComposeInput.At(int(s.ID))
+		return true
+	}
+	// Submit after the bracketed-paste closing marker. A plain paste ending in
+	// CR already submitted the last line. The terminal applies the host's CRLF.
 	input := encodeTerminalPaste(value, s.term)
 	if len(input) == 0 {
 		return false

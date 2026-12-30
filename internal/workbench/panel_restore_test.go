@@ -108,7 +108,7 @@ func TestRestoredAssistantPanelReadsItsModel(t *testing.T) {
 	}
 	state.reloadAI()
 	state.setAIPanelOpen(true)
-	if _, ok := state.aiModelText(); !ok {
+	if !state.aiHasModel() {
 		t.Fatal("opening the assistant panel did not pick the default model")
 	}
 	state.Close()
@@ -119,7 +119,7 @@ func TestRestoredAssistantPanelReadsItsModel(t *testing.T) {
 	if !restored.aiPanelVisible() {
 		t.Fatal("the assistant panel did not come back open")
 	}
-	if _, ok := restored.aiModelText(); !ok {
+	if !restored.aiHasModel() {
 		t.Fatal("the restored assistant panel shows the setup card although a default model is configured")
 	}
 }

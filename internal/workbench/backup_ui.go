@@ -1348,7 +1348,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	page.groups(func() {
 		switch state.settingsSubTab() {
 		case settingsTabBackupScope:
-			page.group(m.SyncScopeGroup, func() {
+			page.groupAt(state.messages.SettingsTabBackupScope, "", func() {
 				page.hintRow(m.SyncScopeDescription)
 				for index, category := range syncCategories {
 					label, description := state.syncCategoryText(category)
@@ -1357,7 +1357,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			})
 			return
 		case settingsTabBackupFile:
-			page.group(m.BackupGroupFile, func() {
+			page.groupAt(state.messages.SettingsTabBackupFile, "", func() {
 				page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
 					components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
 					components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
@@ -1365,7 +1365,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			})
 			return
 		}
-		page.group(m.BackupGroupSync, func() {
+		page.groupAt(state.messages.SettingsTabBackupSync, "", func() {
 			// The services are eight buttons: in a narrow card they fold under
 			// one another instead of leaving the card.
 			state.paintSyncTargets(page, row)
@@ -1418,7 +1418,7 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 	case syncCategoryHosts:
 		return m.SyncScopeHosts, m.SyncScopeHostsDescription
 	case syncCategorySettings:
-		return m.SyncScopeSettings, m.SyncScopeSettingsDescription
+		return m.SyncScopeSettings, ""
 	case syncCategoryNotes:
 		return m.SyncScopeNotes, m.SyncScopeNotesDescription
 	case syncCategorySnippets:
@@ -1428,7 +1428,7 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 	case syncCategoryForwards:
 		return m.SyncScopeForwards, ""
 	case syncCategoryWorkspaces:
-		return m.SyncScopeWorkspaces, m.SyncScopeWorkspacesDescription
+		return m.SyncScopeWorkspaces, ""
 	case syncCategoryCredentials:
 		return m.SyncScopeCredentials, m.SyncScopeCredentialsDescription
 	case syncCategoryKeys:
@@ -1438,7 +1438,7 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 	case syncCategoryRules:
 		return m.SyncScopeRules, m.SyncScopeRulesDescription
 	case syncCategoryKnownHosts:
-		return m.SyncScopeKnownHosts, m.SyncScopeKnownHostsDescription
+		return m.SyncScopeKnownHosts, ""
 	}
 	return "", ""
 }

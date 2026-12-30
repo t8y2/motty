@@ -15,7 +15,6 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
-	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
 )
@@ -751,7 +750,7 @@ func (state *State) aiMenuOpen() bool {
 		return true
 	}
 	if panel.modelMenu {
-		if _, has := state.aiModelText(); has {
+		if state.aiHasModel() {
 			return true
 		}
 	}
@@ -876,7 +875,7 @@ func (state *State) declareAIPanelBody() {
 	pal := state.pal
 	width := panel.rect.Width - 2*aiPad
 	s := &panel.pageScratch
-	_, hasModel := state.aiModelText()
+	hasModel := state.aiHasModel()
 	s.setupLabel, s.setupSummary = m.SetupModel, m.SetupSummary
 	s.showSetup = !hasModel || ai.needLogin != ""
 	if ai.needLogin != "" {
@@ -980,31 +979,9 @@ func (state *State) declareAIPanelBody() {
 	}
 }
 
-// aiModelText is the line naming the model that answers, and whether there is one.
-func (state *State) aiModelText() (string, bool) {
-	ai, panel := &state.ai, &state.ai.panel
-	if ai.modelName == "" {
-		return "", false
-	}
-	for index := range ai.providers {
-		provider := &ai.providers[index]
-		if provider.ID != ai.modelProvider || !provider.Enabled {
-			continue
-		}
-		if store.IsCLIKind(provider.Kind) {
-			model := state.aiCurrentModel()
-			if model == nil {
-				model = &store.Model{Name: ai.modelName}
-			}
-			return provider.Name + " · " + state.aiModelLabel(true, *model), true
-		}
-		if panel.modelName != provider.Name || panel.modelID != ai.modelName {
-			panel.modelName, panel.modelID = provider.Name, ai.modelName
-			panel.modelText = provider.Name + " · " + ai.modelName
-		}
-		return panel.modelText, true
-	}
-	return "", false
+func (state *State) aiHasModel() bool {
+	provider, ok := state.aiProviderByID(state.ai.modelProvider)
+	return state.ai.modelName != "" && ok && provider.Enabled
 }
 
 func historyStyle(open bool) iconButtonStyle {

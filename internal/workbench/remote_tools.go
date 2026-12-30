@@ -420,6 +420,7 @@ type remoteRow struct {
 	usageUnknown  bool    // the volume usage lookup failed
 	containerName string  // owning container name for process scope badge
 	cpuPercent    float64 // numeric CPU% for warning highlight
+	usageText     string  // compose child metrics, displayed beside the state pill
 	memberCount   int     // compose group total member count
 	runningCount  int     // compose group running member count
 	isLastChild   bool    // last child in a compose group (for tree branch drawing)
@@ -1602,7 +1603,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 				view.status = ""
 			}
 			if view.containerUsageError != "" && view.sourceTotal > 0 {
-				view.status += " · " + fmt.Sprintf(m.RemoteContainerUsageFailedFmt, view.containerUsageError)
+				view.status += " " + fmt.Sprintf(m.RemoteContainerUsageFailedFmt, view.containerUsageError)
 			}
 			for _, resource := range resources {
 				if resource.VolumeUsageError != nil {
@@ -1666,7 +1667,7 @@ func (state *State) remoteTabEntryStatus(tab remoteTab, entry *remoteTabCache) (
 		status = empty
 	}
 	if entry.containerUsageError != "" && total > 0 {
-		status += " · " + fmt.Sprintf(state.messages.Tools.RemoteContainerUsageFailedFmt, entry.containerUsageError)
+		status += " " + fmt.Sprintf(state.messages.Tools.RemoteContainerUsageFailedFmt, entry.containerUsageError)
 	}
 	failed := false
 	for _, resource := range entry.resources {
@@ -2379,10 +2380,12 @@ func (state *State) rebuildRemoteRows() {
 				for idx, member := range children {
 					label := member.Name
 					statusCell := member.Status
+					var usageText string
 					var cpuPct float64
 					if usage, ok := view.containerUsage[member.ID]; ok {
 						cpuPct = usage.CPUPercent
-						statusCell = fmt.Sprintf("%s · CPU %s%% · %s", member.State, formatContainerCPU(usage.CPUPercent), usage.MemoryUsed)
+						usageText = fmt.Sprintf("CPU %s%% · %s", formatContainerCPU(usage.CPUPercent), usage.MemoryUsed)
+						statusCell = member.State + " " + usageText
 					}
 					shortID := member.ID
 					if len(shortID) > 8 {
@@ -2399,6 +2402,7 @@ func (state *State) rebuildRemoteRows() {
 						shortID:     shortID,
 						ports:       member.Ports,
 						cpuPercent:  cpuPct,
+						usageText:   usageText,
 						isLastChild: idx == len(children)-1,
 						cells:       [remoteMaxColumns]string{label, statusCell, member.Image},
 					})
@@ -2681,7 +2685,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 	// When rows are checked via checkboxes, switch footer to the batch context bar.
 	if allowBatch {
 		if n := state.checkedCount(); n > 0 {
-			add(components.ButtonAction{ID: hitRemoteClearSelection, Label: fmt.Sprintf(m.RemoteSelectedCountFmt, n) + " · " + m.RemoteClearSelection, Variant: components.ButtonSecondary})
+			add(components.ButtonAction{ID: hitRemoteClearSelection, Label: fmt.Sprintf("%s (%d)", m.RemoteClearSelection, n), Variant: components.ButtonSecondary})
 			switch view.tab {
 			case remoteProcesses:
 				add(components.ButtonAction{ID: hitRemoteTerminate, Label: m.RemoteTerminate, Variant: components.ButtonDefault})

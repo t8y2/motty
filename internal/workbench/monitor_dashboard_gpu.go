@@ -136,7 +136,7 @@ func (r *dashboardRow) gpu() (remotestats.GPU, bool) {
 	g := r.snapshot.GPUs[r.gpuIndex()]
 	return g.Device, g.Present
 }
-func dashboardGPUName(g remotestats.GPU) string { return fmt.Sprintf("GPU%d · %s", g.Index, g.Name) }
+func dashboardGPUName(g remotestats.GPU) string { return fmt.Sprintf("GPU%d %s", g.Index, g.Name) }
 func dashboardGPUPercent(g remotestats.GPU, present bool) string {
 	if !present || g.UtilPercent < 0 {
 		return "—"
@@ -288,7 +288,7 @@ func (s *State) declareDashboardDisplay(p *monitoring.Panel, h Host, r *dashboar
 		return
 	}
 	m := s.messages.Dashboard
-	accessible := m.Display + " · " + h.Label
+	accessible := m.Display + " (" + h.Label + ")"
 	anchor := s.declareIconButton(hitDashboardDisplay.At(int(h.ID)), iconSettings, accessible, false, iconButtonQuiet)
 	anchor.Absolute().Left(rect.X).Top(y+rect.Y).Size(rect.Width, rect.Height)
 	if anchor.Clicked() {
@@ -534,8 +534,8 @@ func (s *State) paintDashboardGPUProcesses(c *gfx.Canvas, r *dashboardRow, g rem
 	}
 	for i := 0; i < limit; i++ {
 		process := processes[i]
-		name := fmt.Sprintf("%s · PID %d", process.Name, process.PID)
-		monitorLabel(c, name, gfx.Rect{X: b.X + 12, Y: y, Width: max(b.Width-152, 60), Height: 20}, 11.5, pal.text, gfx.WeightRegular)
+		monitorProcessLabel(c, process.Name, fmt.Sprintf("PID %d", process.PID),
+			gfx.Rect{X: b.X + 12, Y: y, Width: max(b.Width-152, 60), Height: 20}, 11.5, pal.text, pal.muted)
 		memory := dashboardGPUProcessMemory(process)
 		monitorRight(c, memory, gfx.Rect{X: b.X + b.Width - 140, Y: y, Width: 128, Height: 20}, 11.5, pal.muted, gfx.WeightRegular)
 		y += 20

@@ -18,7 +18,7 @@ var (
 )
 
 const (
-	moduleWindowCardHeight = float32(62)
+	moduleWindowCardHeight = float32(48)
 	moduleWindowCardGap    = float32(8)
 	moduleWindowRowHeight  = moduleWindowCardHeight + moduleWindowCardGap
 )
@@ -67,7 +67,7 @@ func (state *State) paintModuleWindowsSettingsRow(page *settingsPage) {
 		editor.summaryFmt = mw.SummaryDetachedFmt
 		editor.summaryMain = mw.SummaryAllMain
 	}
-	page.actionRow(mw.Group, editor.summary, false,
+	page.valueActionRow(mw.Group, "", editor.summary, false,
 		components.ButtonAction{ID: hitModuleWindowsSettingsOpen, Label: state.messages.Toolbars.Customize, Variant: components.ButtonDefault})
 }
 
@@ -146,7 +146,7 @@ func (state *State) declareModuleWindowsDialog() {
 	editor.bodyHeight = min(listHeight, max(viewport.Height-250, 120))
 
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: mw.Group, Description: mw.GroupDescription,
+		Title: mw.Group,
 		Width: 660, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitModuleWindowsSettingsDismiss, CloseID: hitModuleWindowsSettingsClose,
 	})
@@ -176,19 +176,13 @@ func (state *State) declareModuleWindowsDialogEntry(row ui.ListRow) {
 	theme := state.Theme()
 	mod := detachableModule(row.Index)
 	label := state.moduleLabel(mod)
-	desc := state.moduleDescription(mod)
 	mode := state.moduleWindowMode(mod)
 	row.Element.Height(moduleWindowRowHeight).Children(func() {
 		ui.Row().FillWidth().Height(moduleWindowCardHeight).MarginBottom(moduleWindowCardGap).
 			PadSides(0, 10, 0, 12).Gap(10).Items(ui.Center).
 			Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
 			ui.Icon(lucideIcons[mod.icon()]).Size(18, 18).Color(state.pal.accent).Shrink(0)
-			ui.Column().Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
-				if desc != "" {
-					ui.Text(desc).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis()
-				}
-			})
+			ui.Text(label).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Grow(1).MinWidth(0).Ellipsis()
 			choice := ui.Choice(&mode, moduleWindowModeChoices[:], state.moduleWindowModeLabel).Shrink(0)
 			if choice.Changed() {
 				chosen := mode

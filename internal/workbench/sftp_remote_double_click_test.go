@@ -263,7 +263,7 @@ func TestRemoteDoubleClickSaveBack(t *testing.T) {
 }
 
 func TestDefaultEditorMigrationKeepsMottyDoubleClick(t *testing.T) {
-	customPath := filepath.Join(t.TempDir(), "custom-editor")
+	customPath := filepath.Join(t.TempDir(), "custom-editor"+customEditorExtension())
 	for _, tc := range []struct {
 		name   string
 		saved  savedState
