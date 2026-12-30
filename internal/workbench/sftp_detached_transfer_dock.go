@@ -1144,30 +1144,6 @@ func (w *sftpWindow) declareDockDirectionBadge(op sftpclient.Operation) {
 	})
 }
 
-// maskAutoHostPath replaces the auto-generated host directory segment (from
-// sftpDownloadByHostDate) when host privacy hides host names or addresses.
-func (state *State) maskAutoHostPath(location, autoHostDir string) string {
-	if state == nil || autoHostDir == "" || !state.hostPrivacy.enabled || (!state.hostPrivacy.maskName && !state.hostPrivacy.maskAddress) {
-		return location
-	}
-	hidden := state.messages.Tools.HostPrivacyHiddenHost
-	if hidden == "" {
-		hidden = "Hidden host"
-	}
-	sep := string(filepath.Separator)
-	masked := strings.ReplaceAll(location, sep+autoHostDir+sep, sep+hidden+sep)
-	if strings.HasSuffix(masked, sep+autoHostDir) {
-		masked = strings.TrimSuffix(masked, sep+autoHostDir) + sep + hidden
-	}
-	if sep != "/" {
-		masked = strings.ReplaceAll(masked, "/"+autoHostDir+"/", "/"+hidden+"/")
-		if strings.HasSuffix(masked, "/"+autoHostDir) {
-			masked = strings.TrimSuffix(masked, "/"+autoHostDir) + "/" + hidden
-		}
-	}
-	return masked
-}
-
 func (w *sftpWindow) dockEntryShortRoute(entry *transferEntry) string {
 	state := w.owner
 	m := state.messages.Transfers
@@ -1235,7 +1211,7 @@ func (w *sftpWindow) dockEntryDetailStatus(entry *transferEntry) dockDetailBadge
 		if entry.conflict {
 			c = pal.warning
 		}
-		return dockDetailBadge{text: entry.snapshot.Error, color: c}
+		return dockDetailBadge{text: w.owner.transferErrorText(entry), color: c}
 	}
 	if entry.finishedText != "" {
 		return dockDetailBadge{text: entry.finishedText, color: pal.muted}

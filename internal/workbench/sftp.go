@@ -2342,12 +2342,14 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			}
 			if report != nil {
 				report.rejected++
-				report.recordFailure(index, downloadFailure{source, request.localPath, reason})
+				report.recordFailure(index, downloadFailure{
+					source: source, destination: request.localPath, reason: reason, autoHostDir: request.autoHostDir,
+				})
 			}
 			continue
 		}
 		if report != nil {
-			items[transferKey{request.view, id}] = downloadItem{report: report, index: index}
+			items[transferKey{request.view, id}] = downloadItem{report: report, index: index, autoHostDir: request.autoHostDir}
 		}
 		if request.autoHostDir != "" {
 			if request.view.autoDownloadHosts == nil {

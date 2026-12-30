@@ -1245,3 +1245,58 @@ func TestDetachedSFTPTransferDockCrossWindowPrivacyRevealAndCleanup(t *testing.T
 		}
 	})
 }
+
+func TestDetachedSFTPTransferDockPrivacyMasksFailedDownload(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	const hostname = "address-hidden.example"
+	destination := filepath.Join(t.TempDir(), hostname, "2026-12-30", "notes.txt")
+	rawError := (&os.PathError{Op: "open", Path: destination, Err: os.ErrPermission}).Error()
+	entry := transferEntry{
+		autoHostDir: hostname,
+		snapshot: sftpclient.TransferSnapshot{
+			State: sftpclient.TransferFailed, Operation: sftpclient.OperationDownload,
+			Source: "/srv/notes.txt", Destination: destination, Error: rawError,
+		},
+	}
+	report := &downloadReport{total: 1}
+	item := downloadItem{report: report, autoHostDir: hostname}
+	item.update(entry.snapshot, false)
+	state.transfers.downloads.selected = report
+	state.transfers.downloads.reviewing = true
+	state.transfers.open = true
+	w := &sftpWindow{owner: state}
+
+	for _, masked := range []bool{true, false} {
+		state.hostPrivacy = hostPrivacyState{enabled: masked, maskAddress: true}
+		state.describeTransfer(&entry)
+		var canvas gfx.Canvas
+		var details transferDetails
+		state.prepareTransferDetailBodyFor(&details, &canvas, &entry, gfx.Rect{Width: 1200, Height: 740})
+		values := map[string]string{
+			"footer":  w.dockEntryDetailStatus(&entry).text,
+			"outcome": entry.outcome,
+		}
+		for _, field := range details.fields[:details.fieldCount] {
+			if field.name == state.messages.Transfers.Error {
+				values["details"] = field.value
+			}
+		}
+		var failures gfx.Canvas
+		state.Paint(&failures, gfx.Size{Width: 1400, Height: 900})
+		if failure, ok := hitByID(&failures, hitDownloadFailure.At(0)); ok {
+			values["download report"] = failure.Label
+		}
+		for _, name := range []string{"footer", "outcome", "details", "download report"} {
+			value := values[name]
+			if !strings.Contains(value, os.ErrPermission.Error()) ||
+				strings.Contains(value, hostname) == masked ||
+				strings.Contains(value, state.messages.Tools.HostPrivacyHiddenHost) != masked {
+				t.Errorf("%s with masking=%t: %q", name, masked, value)
+			}
+		}
+	}
+	if entry.snapshot.Error != rawError || report.failures[0].reason != rawError {
+		t.Fatal("privacy changed the stored transfer error")
+	}
+}

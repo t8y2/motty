@@ -944,6 +944,10 @@ func (state *State) transferRowHost(entry *transferEntry) string {
 	return transferDetailHost(server, address)
 }
 
+func (state *State) transferErrorText(entry *transferEntry) string {
+	return state.maskAutoHostPath(entry.snapshot.Error, entry.autoHostDir)
+}
+
 func (state *State) describeTransferName(entry *transferEntry) {
 	entry.rowHost = state.transferRowHost(entry)
 	entry.rowName = entry.title
@@ -1054,7 +1058,7 @@ func (state *State) describeTransfer(entry *transferEntry) {
 		}
 		entry.outcome += " · " + reason
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
-		entry.outcome += " · " + snapshot.Error
+		entry.outcome += " · " + state.transferErrorText(entry)
 	}
 }
 

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"math"
+	"path/filepath"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -56,6 +57,30 @@ func (privacy hostPrivacyState) userHidden() bool {
 
 func (privacy hostPrivacyState) notesHidden() bool {
 	return privacy.enabled && privacy.maskNotes
+}
+
+// maskAutoHostPath replaces the auto-generated host directory segment (from
+// sftpDownloadByHostDate) when host privacy hides host names or addresses.
+func (state *State) maskAutoHostPath(location, autoHostDir string) string {
+	if state == nil || autoHostDir == "" || !state.hostPrivacy.enabled || (!state.hostPrivacy.maskName && !state.hostPrivacy.maskAddress) {
+		return location
+	}
+	hidden := state.messages.Tools.HostPrivacyHiddenHost
+	if hidden == "" {
+		hidden = "Hidden host"
+	}
+	sep := string(filepath.Separator)
+	masked := strings.ReplaceAll(location, sep+autoHostDir+sep, sep+hidden+sep)
+	if strings.HasSuffix(masked, sep+autoHostDir) {
+		masked = strings.TrimSuffix(masked, sep+autoHostDir) + sep + hidden
+	}
+	if sep != "/" {
+		masked = strings.ReplaceAll(masked, "/"+autoHostDir+"/", "/"+hidden+"/")
+		if strings.HasSuffix(masked, "/"+autoHostDir) {
+			masked = strings.TrimSuffix(masked, "/"+autoHostDir) + "/" + hidden
+		}
+	}
+	return masked
 }
 
 func (state *State) hostPrivacySemanticLabel(host Host) string {

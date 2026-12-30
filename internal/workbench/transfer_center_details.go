@@ -280,7 +280,7 @@ func (state *State) prepareTransferDetailBodyFor(details *transferDetails, canva
 		add(m.FinishedAt, transferDetailTime(snapshot.FinishedAt), clock)
 	}
 	if snapshot.State == sftpclient.TransferFailed && snapshot.Error != "" {
-		add(m.Error, snapshot.Error, icons.CircleAlert)
+		add(m.Error, state.transferErrorText(entry), icons.CircleAlert)
 	}
 
 	width := min(492, bounds.Width-24)
