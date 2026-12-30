@@ -30,6 +30,7 @@ type noteEditMenu struct {
 	inlineID     string
 	inlineNew    bool
 	popup        string
+	findBar      bool
 	findPart     int
 	findOpen     bool
 	replacing    bool
@@ -45,29 +46,29 @@ func (s *State) noteEditMenuEnabled() bool {
 
 // noteTextInputTarget resolves target to a live editable note field without
 // transferring draft ownership or mutating view state.
-func (s *State) noteTextInputTarget(n *notesUI, target gfx.ID) (editor *text.Editor, singleLine bool, findPart int, ok bool) {
+func (s *State) noteTextInputTarget(n *notesUI, target gfx.ID) (editor *text.Editor, singleLine bool, findBar bool, findPart int, ok bool) {
 	if target.IsZero() || s.noteExit != nil || !s.notesVisible() || n.confirm != "" || n.view.menu != "" {
-		return nil, false, 0, false
+		return nil, false, false, 0, false
 	}
 	if n.editing.findOpen && n.selected != "" && n.noteDraft != nil && s.noteIndex(n.selected) >= 0 {
 		if part, inBar := target.In(n.editing.bar.Parts()); inBar {
 			switch part {
 			case codeeditor.PartFind:
-				return &n.editing.find.Query, true, part, true
+				return &n.editing.find.Query, true, true, part, true
 			case codeeditor.PartReplacement:
 				if n.editing.replacing {
-					return &n.editing.find.Replacement, true, part, true
+					return &n.editing.find.Replacement, true, true, part, true
 				}
 			}
-			return nil, false, 0, false
+			return nil, false, false, 0, false
 		}
 	}
 	var resolved *text.Editor
 	s.withNoteView(n, func() { resolved = s.noteViewEditor(n, target, false) })
 	if resolved == nil || target == hitNoteBody && n.view.mode == notePreview {
-		return nil, false, 0, false
+		return nil, false, false, 0, false
 	}
-	return resolved, target != hitNoteBody, 0, true
+	return resolved, target != hitNoteBody, false, 0, true
 }
 
 // notesTextInput reports whether target is a live editable note text field.
@@ -77,7 +78,7 @@ func (s *State) notesTextInput(target gfx.ID) bool {
 	if !s.notesVisible() || target.IsZero() {
 		return false
 	}
-	_, _, _, ok := s.noteTextInputTarget(s.noteContent(), target)
+	_, _, _, _, ok := s.noteTextInputTarget(s.noteContent(), target)
 	return ok
 }
 
@@ -107,7 +108,7 @@ func (s *State) noteEditMenuPointer(n *notesUI, e gfx.PointerEvent) (gfx.EventRe
 		}
 		return gfx.EventResult{Handled: true, Focus: hitNotePreviewText, Repaint: true}, true
 	}
-	editor, _, findPart, ok := s.noteTextInputTarget(n, e.Target)
+	editor, _, findBar, findPart, ok := s.noteTextInputTarget(n, e.Target)
 	if !ok {
 		return gfx.EventResult{}, false
 	}
@@ -115,7 +116,7 @@ func (s *State) noteEditMenuPointer(n *notesUI, e gfx.PointerEvent) (gfx.EventRe
 		if !s.activateNoteView(n) {
 			return gfx.EventResult{Handled: true}, true
 		}
-		editor, _, findPart, ok = s.noteTextInputTarget(n, e.Target)
+		editor, _, findBar, findPart, ok = s.noteTextInputTarget(n, e.Target)
 		if !ok {
 			return gfx.EventResult{Handled: true}, true
 		}
@@ -132,6 +133,7 @@ func (s *State) noteEditMenuPointer(n *notesUI, e gfx.PointerEvent) (gfx.EventRe
 		inlineID:    n.view.inlineID,
 		inlineNew:   n.view.inlineNew,
 		popup:       n.view.popup,
+		findBar:     findBar,
 		findPart:    findPart,
 		findOpen:    n.editing.findOpen,
 		replacing:   n.editing.replacing,
@@ -162,7 +164,13 @@ func (s *State) noteEditMenuTargetValid(n *notesUI, menu noteEditMenu) bool {
 	if s.closed || s.noteExit != nil || !s.notesVisible() || n.confirm != "" || n.view.menu != "" {
 		return false
 	}
+	if n.windowView && !s.noteWindowActive(n) {
+		return false
+	}
 	if menu.sidebar && (s.deck.ActiveWorkspace() != menu.workspace || !s.noteSidebarVisible() || &s.noteSidebarState().content != n) {
+		return false
+	}
+	if !menu.sidebar && !n.windowView && (s.activeSection != sectionNotes || s.noteSidebarVisible() || &s.notes != n) {
 		return false
 	}
 	if menu.preview {
@@ -173,13 +181,13 @@ func (s *State) noteEditMenuTargetValid(n *notesUI, menu noteEditMenu) bool {
 		return n.view.inlineID == menu.inlineID && n.view.inlineNew == menu.inlineNew && (menu.inlineID != "" || menu.inlineNew)
 	case menu.target == hitNotePicker:
 		return n.view.popup == menu.popup && menu.popup != ""
-	case menu.findPart != 0:
+	case menu.findBar:
 		return n.editing.findOpen && n.selected == menu.noteID && n.noteDraft == menu.draft && s.noteIndex(menu.noteID) >= 0 &&
 			(menu.findPart != codeeditor.PartReplacement || n.editing.replacing)
 	case menu.target == hitNoteBody || menu.target == hitNoteTitle || menu.target == hitNoteTags:
 		return n.selected == menu.noteID && n.noteDraft == menu.draft && s.noteIndex(menu.noteID) >= 0
 	case menu.target == hitNoteSearch:
-		return true
+		return menu.sidebar || n.view.searchOpen
 	}
 	return false
 }
@@ -213,7 +221,7 @@ func (s *State) declareNoteEditMenu(n *notesUI) {
 		})
 		rows.chord(keymap.Chord{Modifiers: keymap.Primary, Char: 'a'})
 	} else {
-		editor, _, _, ok := s.noteTextInputTarget(n, menu.target)
+		editor, _, _, _, ok := s.noteTextInputTarget(n, menu.target)
 		if !ok {
 			menu.open = false
 			return
@@ -254,7 +262,7 @@ func (s *State) resolveNoteEditMenuEditor(n *notesUI, menu noteEditMenu) (*text.
 			return nil, false, false
 		}
 	}
-	editor, singleLine, _, ok := s.noteTextInputTarget(n, menu.target)
+	editor, singleLine, _, _, ok := s.noteTextInputTarget(n, menu.target)
 	if !ok {
 		return nil, false, false
 	}
@@ -308,7 +316,7 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 				return
 			}
 			current.Paste("")
-			s.afterNoteEditMenuChange(n, menu)
+			s.afterNoteEditMenuChange(n, menu, before, current)
 		}, func(err error) {
 			n.error = err.Error()
 		})
@@ -326,14 +334,7 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 			}
 			before := current.String()
 			current.Paste(value)
-			if menu.findPart == codeeditor.PartFind && current.String() != before {
-				n.editing.notice = ""
-				n.editing.find.Update(n.body.String())
-				if s.activateNoteView(n) && !n.composing() && n.editing.find.Seek(&n.body) {
-					n.code.Reveal(n.body.ByteOffset(n.body.Caret()))
-				}
-			}
-			s.afterNoteEditMenuChange(n, menu)
+			s.afterNoteEditMenuChange(n, menu, before, current)
 		}
 		if read := s.options.ClipboardTextAsync; read != nil {
 			finish := func(value string, err error) {
@@ -361,7 +362,14 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 	}
 }
 
-func (s *State) afterNoteEditMenuChange(n *notesUI, menu noteEditMenu) {
+func (s *State) afterNoteEditMenuChange(n *notesUI, menu noteEditMenu, before string, current *text.Editor) {
+	if menu.findBar && menu.findPart == codeeditor.PartFind && current.String() != before {
+		n.editing.notice = ""
+		n.editing.find.Update(n.body.String())
+		if s.activateNoteView(n) && !n.composing() && n.editing.find.Seek(&n.body) {
+			n.code.Reveal(n.body.ByteOffset(n.body.Caret()))
+		}
+	}
 	if menu.target == hitNoteBody {
 		n.code.Reveal(n.body.ByteOffset(n.body.Caret()))
 	}

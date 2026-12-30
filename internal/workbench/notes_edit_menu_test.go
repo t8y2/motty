@@ -319,3 +319,98 @@ func TestNotesWebEditMenuCopyCutPasteAndStaleGuards(t *testing.T) {
 	// Confirm the web build exposes the same notes input resolver without error.
 	_ = state.NotesInput(app.TextInputContext{ID: hitNoteBody})
 }
+
+func TestNotesWebEditMenuViewScopeAndFindCut(t *testing.T) {
+	withBrowserPlatform(t, true)
+	state := newTestState(t, testOptions(t))
+	state.setActiveSection(sectionNotes)
+	state.notes.list = []savedNote{{ID: "note-1", Title: "Title", Body: "alpha beta alpha"}}
+	state.selectNote("note-1")
+	n := &state.notes
+	n.view.mode = noteSource
+	n.view.searchOpen = true
+
+	var readDone func(string, error)
+	state.options.ClipboardTextAsync = func(done func(string, error)) error {
+		readDone = done
+		return nil
+	}
+	var writeDone func(error)
+	state.options.SetClipboardTextAsync = func(_ string, done func(error)) error {
+		writeDone = done
+		return nil
+	}
+
+	// Library search paste ignores completion once search is closed.
+	searchMenu := noteEditMenu{open: true, target: hitNoteSearch, returnFocus: hitNoteSearch}
+	state.chooseNoteEditMenu(n, searchMenu, hitNoteEditMenuPaste)
+	n.view.searchOpen = false
+	readDone("stale", nil)
+	if got := n.query.String(); got != "" {
+		t.Fatalf("closed search accepted stale paste: %q", got)
+	}
+
+	// Library search paste ignores completion after switching to terminal sidebar.
+	n.view.searchOpen = true
+	readDone = nil
+	state.chooseNoteEditMenu(n, searchMenu, hitNoteEditMenuPaste)
+	state.setActiveSection(sectionTerminal)
+	state.noteSidebarState().open = true
+	readDone("stale-sidebar", nil)
+	if got := n.query.String(); got != "" {
+		t.Fatalf("library search accepted paste after switching to sidebar: %q", got)
+	}
+	if got := state.noteSidebarState().content.query.String(); got != "" {
+		t.Fatalf("sidebar search received library paste: %q", got)
+	}
+
+	// Sidebar search box is always rendered, even when searchOpen is false.
+	sideContent := &state.noteSidebarState().content
+	if !state.noteEditMenuTargetValid(sideContent, noteEditMenu{
+		open: true, target: hitNoteSearch, sidebar: true, workspace: state.deck.ActiveWorkspace(),
+	}) {
+		t.Fatal("sidebar search box rejected when searchOpen is false")
+	}
+
+	// Inactive note window view rejects edit menu completion.
+	inactive := &notesUI{windowView: true, selected: "note-1"}
+	inactive.view.searchOpen = true
+	if state.noteEditMenuTargetValid(inactive, noteEditMenu{open: true, target: hitNoteSearch}) {
+		t.Fatal("inactive windowView note accepted edit menu target")
+	}
+
+	// Back in library, Cut in the find bar refreshes and seeks the shortened query.
+	state.noteSidebarState().open = false
+	state.setActiveSection(sectionNotes)
+	n.editing.findOpen = true
+	n.editing.find.Query = text.Editor{}
+	n.editing.find.Query.Insert("alpha!")
+	n.editing.notice = "no match"
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	state.Paint(&canvas, size)
+	findTarget := n.editing.bar.Parts().At(codeeditor.PartFind)
+	if findTarget.IsZero() {
+		t.Fatal("expected non-zero PartFind ID after Paint")
+	}
+	n.editing.find.Query.SetSelection(text.Range{Start: 5, End: 6})
+	writeDone = nil
+	state.chooseNoteEditMenu(n, noteEditMenu{
+		open: true, target: findTarget, findBar: true, findPart: codeeditor.PartFind, findOpen: true,
+		noteID: "note-1", draft: n.noteDraft, returnFocus: findTarget,
+	}, hitNoteEditMenuCut)
+	if writeDone == nil {
+		t.Fatal("find bar cut did not start async clipboard write")
+	}
+	writeDone(nil)
+	if got := n.editing.find.Query.String(); got != "alpha" {
+		t.Fatalf("find query after cut = %q, want %q", got, "alpha")
+	}
+	if n.editing.notice != "" {
+		t.Fatalf("find notice after cut = %q, want empty", n.editing.notice)
+	}
+	if got := editorSelectedText(&n.body); got != "alpha" {
+		t.Fatalf("body selection after find bar cut = %q, want %q", got, "alpha")
+	}
+}
