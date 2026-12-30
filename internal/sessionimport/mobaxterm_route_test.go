@@ -1,0 +1,80 @@
+package sessionimport
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// mobaSSHLine is a session as MobaXterm writes it, with the numbered settings
+// replaced.
+func mobaSSHLine(name string, settings map[int]string) string {
+	fields := strings.Split("0%10.0.0.5%22%deploy%%-1%-1%%%%%0%0%0%%%-1%0%0%0%%1080%%0%0%1%%0%%%%0%-1%-1%0", "%")
+	for index, value := range settings {
+		fields[index] = value
+	}
+	return name + "=#109#" + strings.Join(fields, "%") + "#MobaFont%10%0%0%-1%15%236,236,236#0# #-1\r\n"
+}
+
+func TestMobaXtermKeepsKeyGatewayAndProxy(t *testing.T) {
+	dir := t.TempDir()
+	key := []string{`C:\Users\me\.ssh\id.ppk`}
+	for _, test := range []struct {
+		name     string
+		settings map[int]string
+		want     *SSHSettings
+		warnings int
+	}{
+		{"none", nil, nil, 0},
+		{"key", map[int]string{14: `_CurrentDrive_:\Users\me\.ssh\id.ppk`}, &SSHSettings{IdentityFiles: key}, 0},
+		{"key in another folder variable", map[int]string{14: `_ProfileDir_\.ssh\id.ppk`}, nil, 1},
+		{"gateway", map[int]string{8: "bastion.example.com", 9: "2222", 10: "[jump]", 15: `_CurrentDrive_:\keys\jump.ppk`},
+			&SSHSettings{Jump: &SSHJump{Host: "bastion.example.com", Port: 2222, User: "jump", KeyPath: `C:\keys\jump.ppk`}}, 0},
+		{"gateway on the default port", map[int]string{8: "bastion.example.com", 10: "me__PERCENT__corp"},
+			&SSHSettings{Jump: &SSHJump{Host: "bastion.example.com", Port: 22, User: "me%corp"}}, 0},
+		{"gateway chain", map[int]string{8: "one.example.com__PIPE__two.example.com", 9: "22__PIPE__22", 10: "a__PIPE__b", 15: "__PIPE__"}, nil, 1},
+		{"gateway with a bad port", map[int]string{8: "bastion.example.com", 9: "70000"}, nil, 1},
+		{"socks5", map[int]string{19: "2", 20: "proxy.example.com", 21: "1081", 22: "me"},
+			&SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1081", User: "me"}}, 0},
+		{"http", map[int]string{19: "3", 20: "::1", 21: "8080"},
+			&SSHSettings{Proxy: &OutboundProxy{Kind: ProxyHTTPConnect, Address: "[::1]:8080"}}, 0},
+		{"socks4", map[int]string{19: "1", 20: "proxy.example.com"}, nil, 1},
+		{"proxy without an address", map[int]string{19: "2"}, nil, 1},
+		{"long proxy login", map[int]string{19: "2", 20: "proxy.example.com", 22: strings.Repeat("a", 256)},
+			&SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080"}}, 1},
+		{"everything", map[int]string{8: "bastion.example.com", 9: "22", 10: "jump", 14: `_CurrentDrive_:\Users\me\.ssh\id.ppk`, 19: "2", 20: "proxy.example.com"},
+			&SSHSettings{
+				IdentityFiles: key,
+				Proxy:         &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080"},
+				Jump:          &SSHJump{Host: "bastion.example.com", Port: 22, User: "jump"},
+			}, 0},
+	} {
+		text := "[Bookmarks]\r\nSubRep=\r\nImgNum=42\r\n" + mobaSSHLine("db", test.settings)
+		result, err := ParseMobaXterm(write(t, dir, "s.mxtsessions", []byte(text)))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s: %+v %v", test.name, result, err)
+		}
+		if got := result.Entries[0]; got.Host != "10.0.0.5" || got.Port != 22 || got.User != "deploy" {
+			t.Errorf("%s: entry = %+v", test.name, got)
+		}
+		if got := result.Entries[0].SSHSettings; !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: settings = %+v, want %+v", test.name, got, test.want)
+		}
+		if len(result.Warnings) != test.warnings {
+			t.Errorf("%s: warnings = %q, want %d", test.name, result.Warnings, test.warnings)
+		}
+	}
+}
+
+// An older MobaXterm writes fewer settings. The terminal settings after the
+// next # must not be read in their place.
+func TestMobaXtermShortSessionLineHasNoRoute(t *testing.T) {
+	text := "[Bookmarks]\r\ndb=#109#0%10.0.0.5%22%deploy%%-1%-1%#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%2%0%-1%2%x#0#\r\n"
+	result, err := ParseMobaXterm(write(t, t.TempDir(), "s.mxtsessions", []byte(text)))
+	if err != nil || len(result.Entries) != 1 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if got := result.Entries[0].SSHSettings; got != nil || len(result.Warnings) != 0 {
+		t.Fatalf("settings = %+v, warnings = %q, want none", got, result.Warnings)
+	}
+}

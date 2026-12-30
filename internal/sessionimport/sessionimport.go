@@ -1271,8 +1271,8 @@ func netSarangGroup(relativeDir string) (string, bool) {
 // ParseMobaXterm reads an exported MobaXterm sessions file (.mxtsessions), or the
 // [Bookmarks] sections of MobaXterm.ini. A session is a line
 // Name=#icon#type%host%port%user%...; type 0 is SSH, 1 Telnet, 4 RDP and 5 VNC,
-// and the other types are counted as skipped. Folders are the SubRep of each
-// [Bookmarks] section.
+// and the other types are counted as skipped. An SSH session keeps its key file,
+// gateway and proxy. Folders are the SubRep of each [Bookmarks] section.
 func ParseMobaXterm(path string) (Result, error) {
 	return ParseMobaXtermWithEncoding(path, MobaAuto)
 }
@@ -1330,6 +1330,9 @@ func parseMobaSession(result *Result, name, value, group, source string) {
 	switch fields[0] {
 	case "0":
 		entry.User = user
+		// The terminal settings follow the next #.
+		settings, _, _ := strings.Cut(rest[hash+1:], "#")
+		entry.SSHSettings = mobaSSHSettings(result, strings.Split(settings, "%"), name, source)
 	case "1":
 		entry.Protocol = Telnet
 	case "4":
@@ -1342,6 +1345,114 @@ func parseMobaSession(result *Result, name, value, group, source string) {
 		return
 	}
 	result.add(entry)
+}
+
+// The settings of an SSH session line that say how it connects. MobaXterm adds
+// new settings at the end, so an older line has fewer of them.
+const (
+	mobaGatewayHost = 8
+	mobaGatewayPort = 9
+	mobaGatewayUser = 10
+	mobaKeyFile     = 14
+	mobaGatewayKey  = 15
+	mobaProxyType   = 19
+	mobaProxyHost   = 20
+	mobaProxyPort   = 21
+	mobaProxyUser   = 22
+)
+
+// mobaSSHSettings reads the key file, SSH gateway and proxy of an SSH session.
+// One that Motty cannot use is named in a warning, because the host is then
+// saved without it.
+func mobaSSHSettings(result *Result, fields []string, name, source string) *SSHSettings {
+	field := func(index int) string {
+		if index >= len(fields) {
+			return ""
+		}
+		return strings.TrimSpace(mobaEscapes.Replace(fields[index]))
+	}
+	var settings SSHSettings
+	if key, ok := mobaKeyPath(field(mobaKeyFile)); !ok {
+		result.warn("%s: %s: its private key path was not imported", source, name)
+	} else if key != "" {
+		settings.IdentityFiles = []string{key}
+	}
+	if host := field(mobaGatewayHost); host != "" {
+		// Several gateways are written as one list, separated by "|". That is not
+		// a usable host name, and a jump host cannot have a jump host here.
+		port, portOK := mobaPort(field(mobaGatewayPort), defaultPort)
+		user := mobaUsername(field(mobaGatewayUser))
+		if portOK && validWinSCPRouteHost(host) && !strings.Contains(host, "|") && validText(user) {
+			key, ok := mobaKeyPath(field(mobaGatewayKey))
+			if !ok {
+				result.warn("%s: %s: the private key path of its SSH gateway was not imported", source, name)
+			}
+			settings.Jump = &SSHJump{Host: strings.Trim(host, "[]"), User: user, Port: port, KeyPath: key}
+		} else {
+			result.warn("%s: %s: its SSH gateway was not imported", source, name)
+		}
+	}
+	proxy, ok := mobaProxy(field)
+	if !ok {
+		result.warn("%s: %s: its proxy was not imported", source, name)
+	}
+	if proxy != nil && len(proxy.User) > 255 {
+		// A saved proxy with a longer username is discarded on restore.
+		result.warn("%s: %s: proxy username exceeds 255 bytes and was not imported", source, name)
+		proxy.User = ""
+	}
+	settings.Proxy = proxy
+	if settings.IdentityFiles == nil && settings.Jump == nil && settings.Proxy == nil {
+		return nil
+	}
+	return &settings
+}
+
+// mobaProxy reads the proxy of an SSH session: type 0 is none, 2 SOCKS 5 and 3
+// HTTP. It returns false for the other kinds, which Motty does not have, and for
+// an address that is not usable.
+func mobaProxy(field func(int) string) (*OutboundProxy, bool) {
+	var kind ProxyKind
+	switch field(mobaProxyType) {
+	case "", "0":
+		return nil, true
+	case "2":
+		kind = ProxySOCKS5
+	case "3":
+		kind = ProxyHTTPConnect
+	default:
+		return nil, false
+	}
+	host, user := field(mobaProxyHost), field(mobaProxyUser)
+	port, ok := mobaPort(field(mobaProxyPort), 1080)
+	if !ok || !validWinSCPRouteHost(host) || !validText(user) {
+		return nil, false
+	}
+	return &OutboundProxy{Kind: kind, Address: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(port))), User: user}, true
+}
+
+func mobaPort(value string, fallback uint16) (uint16, bool) {
+	if value == "" {
+		return fallback, true
+	}
+	port, err := strconv.ParseUint(value, 10, 16)
+	return uint16(port), err == nil && port != 0
+}
+
+// mobaKeyPath returns a key path with the C drive, which MobaXterm writes as
+// _CurrentDrive_, put back. A path under another of MobaXterm's folder words,
+// such as _ProfileDir_, cannot be resolved here.
+func mobaKeyPath(path string) (string, bool) {
+	path = strings.ReplaceAll(path, "_CurrentDrive_", "C")
+	if !validText(path) {
+		return "", false
+	}
+	if rest, ok := strings.CutPrefix(path, "_"); ok {
+		if word, _, ok := strings.Cut(rest, "_"); ok && word != "" && !strings.ContainsAny(word, `/\`) {
+			return "", false
+		}
+	}
+	return path, true
 }
 
 // mobaUsername returns the login of a MobaXterm session. MobaXterm shows a

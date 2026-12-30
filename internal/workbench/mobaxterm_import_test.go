@@ -1,0 +1,37 @@
+package workbench
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"motty/internal/sessionimport"
+)
+
+// A MobaXterm session behind an SSH gateway is saved with that gateway as its
+// jump host. Without it the host would be reached directly.
+func TestSessionImportKeepsMobaXtermGateway(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	path := filepath.Join(t.TempDir(), "s.mxtsessions")
+	line := "db=#109#0%10.0.0.5%22%deploy%%-1%-1%%bastion.example.com%2222%jump%0%0%0%%%-1%0%0%0%%1080%%0%0%1#MobaFont%10#0#\r\n"
+	if err := os.WriteFile(path, []byte("[Bookmarks]\r\nSubRep=\r\nImgNum=42\r\n"+line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := sessionimport.ParseMobaXterm(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := state.sessionImportPlan(result)
+	if len(plan.hosts) != 2 || len(plan.proxies) != 1 {
+		t.Fatalf("hosts = %+v, routes = %+v", plan.hosts, plan.proxies)
+	}
+	target, jump := plan.hosts[0], plan.hosts[1]
+	if target.Address != "10.0.0.5" || jump.Address != "bastion.example.com" || jump.Port != 2222 || jump.User != "jump" {
+		t.Fatalf("target = %+v, jump = %+v", target, jump)
+	}
+	if route := plan.proxies[0]; route.TargetID != target.ID || route.JumpID != jump.ID {
+		t.Fatalf("route = %+v, target %d, jump %d", route, target.ID, jump.ID)
+	}
+}
