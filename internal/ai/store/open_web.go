@@ -15,11 +15,11 @@ import (
 // reading the whole file.
 func checkDatabase(context.Context, *sql.DB) error { return nil }
 
-// Open opens the assistant's database on the relay that serves the page. A
+// open opens the assistant's database on the relay that serves the page. A
 // page has no sqlite file, so the browser build's driver (driver_web.go) sends
 // every statement to the relay's copy, which runs this package's real store.
 // The path is kept for the caller's bookkeeping and is not used here.
-func Open(path string) (*Store, error) {
+func open(path string, migrate bool) (*Store, error) {
 	db, err := sql.Open("sqlite", "web:"+path)
 	if err != nil {
 		return nil, fmt.Errorf("ai store: open: %w", err)
@@ -28,7 +28,7 @@ func Open(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 	s := &Store{db: db}
-	if err := s.init(); err != nil {
+	if err := s.init(migrate); err != nil {
 		db.Close()
 		return nil, err
 	}

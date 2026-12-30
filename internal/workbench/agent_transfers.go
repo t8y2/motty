@@ -24,6 +24,8 @@ const maxAgentTransfers = 32
 const maxActiveAgentTransfers = 4
 
 var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client session that can check it later")
+var errOutsideTransferRoots = errors.New("local_path is outside the directories allowed for transfers")
+var errTransferRootVerifyTimeout = errors.New("transfer directory verification timed out before the transfer started")
 
 var _ gate.FileTransfers = (*agentBackend)(nil)
 
@@ -59,8 +61,11 @@ type agentTransferRoot struct {
 	// configured is absolute on this computer. The setting keeps the user's
 	// original spelling separately; validation expands a leading ~ before this
 	// runtime value is published.
-	configured string
-	resolved   string
+	configured   string
+	resolved     string
+	verifyTarget bool   // supervised saved roots can go offline or be retargeted
+	retargeted   bool   // confirmed pointing at a target other than its pinned one
+	generation   uint64 // local to a supervised worker, never part of the handshake
 }
 
 // Keep the backend and CLI error text stable. The settings form can render
@@ -100,31 +105,75 @@ func expandTransferRoot(root string) (string, error) {
 func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 	validated := make([]agentTransferRoot, 0, len(roots))
 	for _, directory := range roots {
-		root, err := expandTransferRoot(directory)
+		root, err := validateTransferRoot(directory)
 		if err != nil {
 			return nil, err
 		}
-		resolved, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			return nil, fmt.Errorf("resolve transfer root %s: %w", root, err)
-		}
-		info, err := os.Stat(resolved)
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() {
-			return nil, &transferRootValidationError{reason: transferRootNotDirectory, path: root}
-		}
-		validated = append(validated, agentTransferRoot{configured: filepath.Clean(root), resolved: filepath.Clean(resolved)})
+		validated = append(validated, root)
 	}
 	return validated, nil
 }
 
-func (b *agentBackend) transferPath(local string, upload, recursive bool) (string, error) {
-	if b.transferRootError != nil {
-		return "", b.transferRootError
+func validateTransferRoot(directory string) (agentTransferRoot, error) {
+	root, err := expandTransferRoot(directory)
+	if err != nil {
+		return agentTransferRoot{}, err
 	}
-	return resolveTransferPath(b.currentAccess().roots, local, upload, recursive)
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return agentTransferRoot{}, fmt.Errorf("resolve transfer root %s: %w", root, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return agentTransferRoot{}, err
+	}
+	if !info.IsDir() {
+		return agentTransferRoot{}, &transferRootValidationError{reason: transferRootNotDirectory, path: root}
+	}
+	return agentTransferRoot{configured: filepath.Clean(root), resolved: filepath.Clean(resolved)}, nil
+}
+
+func relativeToBase(base, local string) (string, bool) {
+	if base == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(base, local)
+	if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+		return "", false
+	}
+	return rel, true
+}
+
+func resolveUnderRoot(allowed agentTransferRoot, relative string, upload, recursive bool) (string, error) {
+	root := allowed.resolved
+	local := filepath.Join(root, relative)
+	current := root
+	parts := []string{""}
+	if relative != "." {
+		parts = append(parts, strings.Split(relative, string(filepath.Separator))...)
+	}
+	var info os.FileInfo
+	var err error
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		info, err = os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) && !upload && current != root {
+			return local, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("local symbolic links are refused: %s", current)
+		}
+		if current != local && !info.IsDir() {
+			return "", fmt.Errorf("local parent is not a directory: %s", current)
+		}
+	}
+	if upload && !info.Mode().IsRegular() && (!recursive || !info.IsDir()) {
+		return "", errors.New("upload source must be a regular file, or a directory with recursive=true")
+	}
+	return local, nil
 }
 
 func resolveTransferPath(roots []agentTransferRoot, local string, upload, recursive bool) (string, error) {
@@ -132,44 +181,38 @@ func resolveTransferPath(roots []agentTransferRoot, local string, upload, recurs
 		return "", errors.New("local_path must be absolute")
 	}
 	local = filepath.Clean(local)
-	for _, allowed := range roots {
-		relative, err := filepath.Rel(allowed.configured, local)
-		if err != nil || relative != "." && !filepath.IsLocal(relative) {
-			relative, err = filepath.Rel(allowed.resolved, local)
-			if err != nil || relative != "." && !filepath.IsLocal(relative) {
+	checked := make([]bool, len(roots))
+	for i, allowed := range roots {
+		relative, ok := relativeToBase(allowed.configured, local)
+		if !ok {
+			continue
+		}
+		checked[i] = true
+		if allowed.verifyTarget {
+			current, err := validateTransferRoot(allowed.configured)
+			if err != nil || current.resolved != allowed.resolved {
 				continue
 			}
 		}
-		root := allowed.resolved
-		local = filepath.Join(root, relative)
-		current := root
-		parts := []string{""}
-		if relative != "." {
-			parts = append(parts, strings.Split(relative, string(filepath.Separator))...)
-		}
-		var info os.FileInfo
-		for _, part := range parts {
-			current = filepath.Join(current, part)
-			info, err = os.Lstat(current)
-			if errors.Is(err, os.ErrNotExist) && !upload && current != root {
-				return local, nil
-			}
-			if err != nil {
-				return "", err
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				return "", fmt.Errorf("local symbolic links are refused: %s", current)
-			}
-			if current != local && !info.IsDir() {
-				return "", fmt.Errorf("local parent is not a directory: %s", current)
-			}
-		}
-		if upload && !info.Mode().IsRegular() && (!recursive || !info.IsDir()) {
-			return "", errors.New("upload source must be a regular file, or a directory with recursive=true")
-		}
-		return local, nil
+		return resolveUnderRoot(allowed, relative, upload, recursive)
 	}
-	return "", errors.New("local_path is outside the directories allowed for transfers")
+	for i, allowed := range roots {
+		if checked[i] {
+			continue
+		}
+		relative, ok := relativeToBase(allowed.resolved, local)
+		if !ok {
+			continue
+		}
+		if allowed.verifyTarget {
+			current, err := validateTransferRoot(allowed.configured)
+			if err != nil || current.resolved != allowed.resolved {
+				continue
+			}
+		}
+		return resolveUnderRoot(allowed, relative, upload, recursive)
+	}
+	return "", errOutsideTransferRoots
 }
 
 func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArgs, upload bool) (gate.Transfer, error) {
@@ -191,17 +234,32 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 	if owner == "" {
 		return gate.Transfer{}, errAgentNoTransferOwner
 	}
-	if access := b.currentAccess(); !access.writes() || len(access.roots) == 0 {
+	if !b.currentAccess().writes() {
+		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
+	}
+	// Share one 3-second verification budget across initial lookup, background
+	// probe waiting, and snapshot recheck while queuing. Post-dial revalidation
+	// in runTransfer gets its own independent budget.
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, savedRootVerifyTimeout)
+	defer cancelVerify()
+	if b.options.Reload.Supervised && len(b.currentAccess().roots) == 0 {
+		if _, err := b.waitPendingTransferRoot(ctx, verifyCtx, args.LocalPath); err != nil {
+			return gate.Transfer{}, err
+		}
+	}
+	access := b.currentAccess()
+	if !access.writes() || len(access.roots) == 0 {
 		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
 	}
 	host, err := b.resolve(args.Session)
 	if err != nil {
 		return gate.Transfer{}, err
 	}
-	args.LocalPath, err = b.transferPath(args.LocalPath, upload, args.Recursive)
+	resolved, err := b.transferPathLive(ctx, verifyCtx, args.LocalPath, upload, args.Recursive, b.options.Reload.Supervised)
 	if err != nil {
 		return gate.Transfer{}, err
 	}
+	args.LocalPath = resolved
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -363,7 +421,7 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	// Re-check the path once the connection is up: the local tree may have
 	// changed while dialing. The result is what the worker is given, so the
 	// checked path is the transferred one.
-	if args.LocalPath, err = b.transferPath(args.LocalPath, upload, args.Recursive); err != nil {
+	if args.LocalPath, err = b.transferPathContext(ctx, args.LocalPath, upload, args.Recursive); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
