@@ -245,7 +245,8 @@ func TestAISettingsSaveFailureKeepsWorkers(t *testing.T) {
 	term := &terminal{outputLog: terminalOutputLog{auto: writer, active: true}}
 	s.sessions = append(s.sessions, Session{term: term})
 	s.sync.url = "https://example.invalid/sync"
-	s.sync.err, s.sync.retries, s.sync.runText = "previous error", 2, "previous status"
+	previous := errors.New("previous error")
+	s.sync.err, s.sync.retries, s.sync.runText = previous, 2, "previous status"
 	s.sync.timer = time.NewTimer(time.Hour)
 	timer := s.sync.timer
 	defer s.stopSyncTimer()
@@ -276,7 +277,7 @@ func TestAISettingsSaveFailureKeepsWorkers(t *testing.T) {
 		t.Fatal("missing sync setting")
 	}
 	commit, err = preparePreference(s, row, false, t.Context())
-	if err != nil || commit() || s.sync.manual || s.sync.timer != timer || s.sync.err != "previous error" || s.sync.retries != 2 || s.sync.runText != "previous status" {
+	if err != nil || commit() || s.sync.manual || s.sync.timer != timer || s.sync.err != previous || s.sync.retries != 2 || s.sync.runText != "previous status" {
 		t.Fatalf("failed save changed sync state: %v", err)
 	}
 }

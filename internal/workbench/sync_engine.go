@@ -62,7 +62,7 @@ func (state *State) runSync(quiet bool) {
 	if !ok {
 		return
 	}
-	state.sync.working, state.sync.err, state.sync.runText = true, "", ""
+	state.sync.working, state.sync.err, state.sync.runText = true, nil, ""
 	state.sync.retryTag = ""
 	if !quiet {
 		state.status = state.messages.Tools.SyncWorking
@@ -190,7 +190,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 }
 
 func (state *State) syncDone(tag, created string) {
-	state.sync.working, state.sync.err, state.sync.retries = false, "", 0
+	state.sync.working, state.sync.err, state.sync.retries = false, nil, 0
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
 	state.sync.retryTag = ""
 	state.sync.runText = ""

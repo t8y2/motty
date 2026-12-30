@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -170,6 +171,40 @@ func TestSyncRestoreShowsProgressWhileCheckingVersions(t *testing.T) {
 	}
 	if state.sync.timer == nil {
 		t.Fatal("version lookup swallowed the scheduled automatic sync")
+	}
+}
+
+func TestSyncRestoreFailureFollowsLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.sync = syncState{url: "https://dav.example.invalid/backups", manual: true}
+	check := func(reason string) {
+		t.Helper()
+		want := fmt.Sprintf(state.messages.Tools.SyncRunFailedFmt, reason)
+		if _, run := state.syncTexts(); run != want {
+			t.Errorf("sync status = %q, want %q", run, want)
+		}
+	}
+	future := backup.Document{Format: configFormat + 1}
+	state.finishSyncRestore(state.syncEpoch, future, "", nil, false, backup.Document{})
+	check(state.messages.Tools.BackupErrTooNew)
+	state.setLanguage(i18n.Russian)
+	literal := state.messages.Tools.BackupErrTooNew
+	check(literal)
+
+	// A service diagnostic may happen to match a translation.
+	state.finishSyncRestore(state.syncEpoch, backup.Document{}, "", errors.New(literal), false, backup.Document{})
+	state.setLanguage(i18n.English)
+	check(literal)
+
+	state.syncFailed(backup.ErrWrongPassword)
+	check(state.messages.Tools.BackupErrWrong)
+	state.setLanguage(i18n.Russian)
+	check(state.messages.Tools.BackupErrWrong)
+	state.sync.manual = false
+	state.clickBackupSettings(hitSyncAuto)
+	if _, run := state.syncTexts(); run != state.messages.Tools.SyncRunNever {
+		t.Errorf("sync status after clearing failure = %q", run)
 	}
 }
 
