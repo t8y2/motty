@@ -20,6 +20,9 @@ import (
 
 const sectionCardMargin = float32(7)
 
+// sectionHeaderInset aligns the headers of the hosts and workspace pages.
+const sectionHeaderInset = float32(22)
+
 // workspaceBorder is the hairline the workspace slot draws around the page a
 // section paints, and the inset that keeps that page's content inside it.
 const workspaceBorder = float32(1)
@@ -514,9 +517,10 @@ func (state *State) sectionCardLeft() float32 {
 	return sectionCardMargin
 }
 
-// With no neighboring panel, Settings and Hosts can meet the window edges.
+// Settings can meet the window edges when the navigation rail is visible and
+// the assistant is closed.
 func (state *State) sectionFullBleed() bool {
-	return (state.activeSection == sectionSettings || state.paintsHostsPage()) && state.navigationRailShown() && !state.aiPanelVisible()
+	return state.activeSection == sectionSettings && state.navigationRailShown() && !state.aiPanelVisible()
 }
 
 // sectionCardBottom is the margin under the section card.
@@ -1096,13 +1100,12 @@ func (state *State) declareShell() {
 			ground, edge := pal.workspace, pal.windowStroke
 			if fullBleed {
 				edge = pal.line
-				if !pal.customApplicationColors && !pal.fromTerminalScheme {
-					if pal.dark {
-						ground = gfx.RGB(25, 28, 33)
-					} else if state.paintsHostsPage() {
-						ground = gfx.RGB(255, 255, 255)
-					}
+				if pal.dark && !pal.customApplicationColors && !pal.fromTerminalScheme {
+					ground = gfx.RGB(25, 28, 33)
 				}
+			}
+			if state.paintsHostsPage() && !pal.dark && !pal.customApplicationColors && !pal.fromTerminalScheme {
+				ground = pal.surface
 			}
 			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
 				Radius(cardRadius).Border(workspaceBorder, edge).Background(state.applicationGround(ground))
@@ -2506,11 +2509,10 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// rather than the other way round: a label that is wider than expected (a
 	// heavier or wider font) must not slide a button under its neighbour.
 	const (
-		toolbarMargin = float32(18)  // the toolbar row's own margin inside the section card
-		buttonGap     = float32(10)  // the air between the search box and the buttons
-		searchLeast   = float32(140) // the narrowest the search box stays a search box at
-		rowPad        = float32(18)
-		actionGap     = float32(4)
+		buttonGap   = float32(10)  // the air between the search box and the buttons
+		searchLeast = float32(140) // the narrowest the search box stays a search box at
+		rowPad      = float32(18)
+		actionGap   = float32(4)
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
@@ -2526,7 +2528,7 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
-	plan.condensed = labeled > layout.pageWidth-2*toolbarMargin
+	plan.condensed = labeled > layout.pageWidth-2*sectionHeaderInset
 	plan.connectWidth, plan.connectIcon = toolbarButtonLayout(canvas, connectLabel, 0, iconPlug, plan.condensed)
 	plan.localWidth, plan.localIcon = toolbarButtonLayout(canvas, m.LocalTerminal, iconTerminal, iconTerminal, plan.condensed)
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
@@ -2623,12 +2625,12 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 		searchLeast = float32(140)
 	)
 	searchWidth := min(max(width*0.41, 330), 485)
-	ui.Row().Absolute().Left(hostsBodyMargin).Right(hostsBodyMargin).Top(hostsToolbarTop).Height(toolbarHeight).Items(ui.Center).Children(func() {
+	ui.Row().Absolute().Left(sectionHeaderInset).Right(sectionHeaderInset).Top(hostsToolbarTop).Height(toolbarHeight).Items(ui.Center).Children(func() {
 		if !plan.condensed {
-			titleWidth := ui.Canvas().TextWidthWeight(m.NavHosts, 21, gfx.WeightSemibold)
-			available := width - 2*hostsBodyMargin - plan.connectWidth - plan.localWidth - plan.importWidth - plan.newHostWidth - state.hostFiltersWidth() - 5*buttonGap - titleWidth - 20
+			titleWidth := ui.Canvas().TextWidthWeight(m.NavHosts, 20, gfx.WeightSemibold)
+			available := width - 2*sectionHeaderInset - plan.connectWidth - plan.localWidth - plan.importWidth - plan.newHostWidth - state.hostFiltersWidth() - 5*buttonGap - titleWidth - 20
 			if available >= 220 {
-				ui.Text(m.NavHosts).FontSize(21).Weight(gfx.WeightSemibold).Color(state.pal.text).Shrink(0).MarginRight(20)
+				ui.Text(m.NavHosts).FontSize(20).Weight(gfx.WeightSemibold).Color(state.pal.text).LineHeight(28).Shrink(0).MarginRight(20)
 				searchWidth = min(searchWidth, available)
 				ui.Spacer()
 			}
@@ -2682,7 +2684,7 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 		b.newHost = state.declareButtonSized(hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
 	})
 	if state.hostFiltersBelow(width) {
-		ui.Row().Absolute().Left(hostsBodyMargin).Right(hostsBodyMargin).Top(hostsToolbarTop + toolbarHeight + hostsBodyGap).Height(toolbarHeight).
+		ui.Row().Absolute().Left(sectionHeaderInset).Right(sectionHeaderInset).Top(hostsToolbarTop + toolbarHeight + hostsBodyGap).Height(toolbarHeight).
 			Children(func() { state.declareHostsFilters() })
 	}
 }
