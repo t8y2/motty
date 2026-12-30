@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 
+	"motty/internal/backup"
 	"motty/internal/i18n"
 )
 
@@ -41,5 +44,68 @@ func TestBackupAutoSyncSwitchDisabledUntilSyncConfigured(t *testing.T) {
 	state.Click(hitSyncAuto)
 	if !state.sync.manual {
 		t.Fatal("clicking the enabled auto sync switch did not turn automatic syncing off")
+	}
+}
+
+// While a sync or a restore is on its way, the settings page's sync row must
+// say so; showing the old "last synced" time makes the page look stuck.
+func TestSyncRunningShowsProgressOnSettingsPage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.sync.url = "https://dav.example.invalid/backups"
+
+	last := time.Date(2026, 12, 24, 9, 1, 2, 0, time.Local)
+	state.sync.last = last
+	if _, run := state.syncTexts(); run == state.messages.Tools.SyncWorking {
+		t.Fatal("the row says a sync is running before one started")
+	}
+
+	state.sync.working = true
+	if _, run := state.syncTexts(); run != state.messages.Tools.SyncWorking {
+		t.Fatalf("run text while working = %q, want %q", run, state.messages.Tools.SyncWorking)
+	}
+
+	// The row goes back to the last synced time once the request has ended.
+	state.sync.working = false
+	state.sync.last = last.Add(time.Minute)
+	_, run := state.syncTexts()
+	if run == state.messages.Tools.SyncWorking || run == state.messages.Tools.SyncRunNever {
+		t.Fatalf("run text after working = %q, want the last synced line", run)
+	}
+	want := fmt.Sprintf(state.messages.Tools.SyncRunLastFmt, last.Add(time.Minute).Local().Format("2006-01-02 15:04"))
+	if run != want {
+		t.Fatalf("run text after working = %q, want %q", run, want)
+	}
+}
+
+// A restore talks to the server too: while it runs the row shows the working
+// text even with a cached "last synced" line, and after it finishes it shows
+// the new last synced time.
+func TestSyncRestoreUpdatesSettingsPageStatus(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.sync.url = "https://dav.example.invalid/backups"
+	state.sync.working = true
+
+	stale := time.Date(2026, 12, 24, 9, 1, 2, 0, time.Local)
+	state.sync.last = stale
+	state.sync.runFor = stale
+	state.sync.runText = "last synced 2026-12-24 09:01"
+	if _, run := state.syncTexts(); run != state.messages.Tools.SyncWorking {
+		t.Fatalf("run text while restoring = %q, want %q", run, state.messages.Tools.SyncWorking)
+	}
+
+	document := backup.Document{Format: configFormat}
+	state.finishSyncRestore(state.syncEpoch, document, `"v2"`, nil, false, backup.Document{})
+
+	if state.sync.working {
+		t.Fatal("the restore left the sync marked as working")
+	}
+	if state.sync.last.Equal(stale) {
+		t.Fatal("the restore did not update the last synced time")
+	}
+	want := fmt.Sprintf(state.messages.Tools.SyncRunLastFmt, state.sync.last.Local().Format("2006-01-02 15:04"))
+	if _, run := state.syncTexts(); run != want {
+		t.Fatalf("run text after restore = %q, want %q", run, want)
 	}
 }

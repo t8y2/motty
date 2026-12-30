@@ -1232,6 +1232,12 @@ func (state *State) syncTexts() (row, run string) {
 			view.rowText = fmt.Sprintf(m.SyncRowFmt, view.location())
 		}
 	}
+	// While a request is on its way the row says so instead of the time of a
+	// sync that is no longer the latest word: an empty run text would otherwise
+	// be remade into the old "last synced" line and the page would look stuck.
+	if view.working {
+		return view.rowText, m.SyncWorking
+	}
 	if view.runText == "" || !view.runFor.Equal(view.last) {
 		view.runFor = view.last
 		if view.err != "" {
