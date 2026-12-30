@@ -28,15 +28,16 @@ type autoLogSettings struct {
 func (cfg autoLogSettings) forStorage(portableRoot string) autoLogSettings {
 	if portableRoot != "" && cfg.Directory != "" {
 		if rel, err := filepath.Rel(portableRoot, cfg.Directory); err == nil && filepath.IsLocal(rel) {
-			cfg.Directory = rel
+			cfg.Directory = filepath.ToSlash(rel)
 		}
 	}
 	return cfg
 }
 
 func (cfg autoLogSettings) resolved(portableRoot string) autoLogSettings {
-	if portableRoot != "" && filepath.IsLocal(cfg.Directory) {
-		cfg.Directory = filepath.Join(portableRoot, cfg.Directory)
+	dir := filepath.FromSlash(cfg.Directory)
+	if portableRoot != "" && filepath.IsLocal(dir) {
+		cfg.Directory = filepath.Join(portableRoot, dir)
 	}
 	return cfg
 }

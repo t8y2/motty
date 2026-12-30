@@ -317,6 +317,18 @@ func TestAutoOutputLogPortableDirectory(t *testing.T) {
 		t.Fatalf("after moving portable copy: %+v, want directory %q", cfg, want)
 	}
 
+	nested := filepath.Join(options.PortableRoot, "AuditLogs", "2026")
+	state.applyAutoLog(autoLogSettings{Enabled: true, Directory: nested, Days: 7})
+	saved = state.snapshot()
+	if got := saved.AutoLog.Directory; got != "AuditLogs/2026" || state.autoLog.Directory != nested {
+		t.Fatalf("saved nested directory = %q, live = %q", got, state.autoLog.Directory)
+	}
+	restored.restoreSettings(saved)
+	want = filepath.Join(moved.PortableRoot, "AuditLogs", "2026")
+	if cfg := restored.autoLog; !cfg.Enabled || cfg.Directory != want || cfg.Days != 7 {
+		t.Fatalf("after moving nested portable copy: %+v, want directory %q", cfg, want)
+	}
+
 	outside := t.TempDir()
 	state.applyAutoLog(autoLogSettings{Enabled: true, Directory: outside})
 	if got := state.snapshot().AutoLog.Directory; got != outside {
