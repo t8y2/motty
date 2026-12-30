@@ -82,6 +82,16 @@ var settingsSearchStates = []struct {
 }{
 	{name: "default"},
 	{
+		name: "active sync server",
+		apply: func(t *testing.T, state *State) {
+			state.sync.url = "https://dav.example.invalid/backups"
+		},
+		expect: func(state *State) map[settingsCategory][]string {
+			m := state.messages.Tools
+			return map[settingsCategory][]string{settingsBackup: {m.SyncRow, m.SyncAddServer}}
+		},
+	},
+	{
 		name: "custom appearance",
 		apply: func(t *testing.T, state *State) {
 			state.appearanceMode = appearanceCustom

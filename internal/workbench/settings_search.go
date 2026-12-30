@@ -1014,7 +1014,12 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 
 	tab = settingsTabBackupSync
 	rowSearch(settingsBackup, m.SettingsTabBackupSync, "", tools.BackupGroupSync)
-	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
+	addServerDescription := tools.SyncRowNone
+	if state.sync.configured() {
+		row(settingsBackup, tools.SyncRow, "")
+		addServerDescription = ""
+	}
+	row(settingsBackup, tools.SyncAddServer, addServerDescription)
 	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
