@@ -115,6 +115,54 @@ func TestSudoPasswordPickerUnavailable(t *testing.T) {
 	}
 }
 
+func TestSudoPasswordPickerRefreshesHostBinding(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	session := &state.sessions[0]
+	session.conn = &archiveSudoTestConn{fakeConn: fake}
+	state.credentials = []credential{{ID: "shared", Name: "Operations", User: session.endpoint.User}}
+	if err := state.secrets.vault.Apply([]vault.Change{
+		{Name: state.passwordName(session), Value: "fictional-host"},
+		{Name: credentialSecretName("shared"), Value: "fictional-shared"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.toggleSudoCommands(session, false)
+	d := &state.sudoSFTP
+	if len(d.picker.candidates) != 2 || !d.picker.candidates[0].host {
+		t.Fatal("expected the host password and a shared identity")
+	}
+
+	// The host switched to a shared identity while the menu was open.
+	session.host.Credential = "shared"
+	state.pickSudoPassword(d, d.picker.candidates[0])
+	if d.password.String() != "" || d.row.Error == "" ||
+		len(d.picker.candidates) != 1 || d.picker.candidates[0].credentialID != "shared" {
+		t.Fatal("the stale host row should be rejected and the list refreshed")
+	}
+	state.pickSudoPassword(d, d.picker.candidates[0])
+	if d.password.String() != "fictional-shared" || d.row.Error != "" || session.sudoCommands {
+		t.Fatal("the refreshed identity should be selectable without reopening the dialog")
+	}
+
+	// Removing that identity before confirmation restores the host's own password.
+	state.credentials = nil
+	state.submitSudoSFTP()
+	if state.modal != modalSudoSFTP || session.sudoCommands || d.password.String() != "" || d.row.Error == "" {
+		t.Fatal("confirmation should reject and clear the removed identity")
+	}
+	if len(d.picker.candidates) != 1 || !d.picker.candidates[0].host || d.picker.candidates[0].credentialID != "" {
+		t.Fatal("expected only the host's own password after the identity was removed")
+	}
+	state.pickSudoPassword(d, d.picker.candidates[0])
+	if d.password.String() != "fictional-host" || d.row.Error != "" || session.sudoCommands {
+		t.Fatal("the refreshed host password should still require confirmation")
+	}
+	state.submitSudoSFTP()
+	if !session.sudoCommands || session.sudoPassword != "fictional-host" {
+		t.Fatal("confirmation did not use the reselected host password")
+	}
+}
+
 func TestSudoPasswordPickerManualAndPasswordless(t *testing.T) {
 	state, _, fake, _ := liveSession(t)
 	session := &state.sessions[0]

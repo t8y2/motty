@@ -43,9 +43,15 @@ func (state *State) newSudoDialog(session *Session) sudoSFTPDialog {
 	d := sudoSFTPDialog{
 		owner: state, sessionID: session.ID, endpoint: session.endpoint, transport: bindSudoTransport(session.conn),
 	}
-	d.picker.hostSecretName = state.passwordName(session)
-	d.picker.candidates = state.sudoPasswordCandidates(session)
+	d.refreshPasswordCandidates(session)
 	return d
+}
+
+// Keep the binding used to validate a selection in sync with the rows
+// offered to the user, including after a stale selection is rejected.
+func (d *sudoSFTPDialog) refreshPasswordCandidates(session *Session) {
+	d.picker.hostSecretName = d.owner.passwordName(session)
+	d.picker.candidates = d.owner.sudoPasswordCandidates(session)
 }
 
 func (d *sudoSFTPDialog) clear() {
@@ -160,7 +166,7 @@ func (d *sudoSFTPDialog) passwordUnavailable(session *Session) {
 		d.field.Wipe()
 		d.picker.chosen = nil
 	}
-	d.picker.candidates = d.owner.sudoPasswordCandidates(session)
+	d.refreshPasswordCandidates(session)
 	d.picker.focus = true
 	d.row.Error = d.owner.messages.SudoPasswordUnavailable
 }
