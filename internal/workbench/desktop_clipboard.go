@@ -305,7 +305,7 @@ func (state *State) pasteClipboardCurrent(view *desktopView) bool {
 func (state *State) finishDesktopPaste(view *desktopView) {
 	if wait := view.files.waiting; wait != nil {
 		if !state.ownsDesktopClipboard(view) || !wait.source.receive.away || time.Now().After(view.pasteDeadline) ||
-			view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus().Version != view.pasteVersion {
+			view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus().RemoteVersion != view.pasteVersion {
 			state.cancelDesktopPaste(view)
 		} else if !state.pasteClipboardCurrent(view) {
 			// The native clipboard can change before the watcher wakes us.

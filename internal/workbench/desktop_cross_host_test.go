@@ -398,7 +398,8 @@ func TestCrossHostPromiseWaitsAcrossTabSwitch(t *testing.T) {
 // clipboard while waiting for the new selection.
 func TestCrossHostPasteBeforeFileList(t *testing.T) {
 	for _, mode := range []string{
-		"tabs", "windows", "repeat announcement", "download", "new local copy",
+		"tabs", "windows", "queued list", "repeat announcement", "download", "new local copy",
+		"repeat during paste", "older pending copy", "target resync",
 		"new target copy", "leave target", "sharing off", "timeout", "cancel confirmation", "local before switch",
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -420,8 +421,24 @@ func TestCrossHostPasteBeforeFileList(t *testing.T) {
 				}
 				return nil
 			}
-			if mode == "windows" {
+			if mode == "windows" || mode == "older pending copy" {
 				options.Group = NewGroup()
+				if mode == "older pending copy" {
+					// C is first in window order but A is the newer copy.
+					c := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+					older, previous := singleHostWindow(t, "C", c, options)
+					older.WindowConfig(app.Config{}).OnActivate()
+					older.Wake()
+					older.rdpConfirmFiles = true
+					older.desktopKey(previous, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
+					c.version++
+					c.deliverList(5)
+					older.Wake()
+					older.WindowConfig(app.Config{}).OnDeactivate()
+					if !previous.desk.files.hasPending || !previous.desk.files.receive.away {
+						t.Fatal("older copy not pending")
+					}
+				}
 				from, source = singleHostWindow(t, "A", a, options)
 				to, target = singleHostWindow(t, "B", b, options)
 				to.WindowConfig(app.Config{}).OnDeactivate()
@@ -449,6 +466,13 @@ func TestCrossHostPasteBeforeFileList(t *testing.T) {
 			}
 			if from == to {
 				activateDesktopTab(t, to, target)
+				a.repeat = mode == "repeat during paste"
+				if mode == "queued list" {
+					// The protocol has answered but the workbench has not run Wake yet.
+					a.listPending = false
+					a.deliverList(5)
+					a.data = map[int][]byte{0: []byte("hello")}
+				}
 				to.desktopKey(target, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl})
 			} else {
 				from.WindowConfig(app.Config{}).OnDeactivate()
@@ -471,6 +495,9 @@ func TestCrossHostPasteBeforeFileList(t *testing.T) {
 				a.version++
 			case "new target copy":
 				b.version++
+			case "target resync":
+				b.localOffers++
+				to.Wake()
 			case "new local copy":
 				if err := options.SetClipboardText("new"); err != nil {
 					t.Fatal(err)
@@ -483,6 +510,8 @@ func TestCrossHostPasteBeforeFileList(t *testing.T) {
 				target.desk.pasteDeadline = time.Now().Add(-time.Second)
 			}
 			switch mode {
+			case "queued list":
+				// Already delivered.
 			case "download":
 				a.received = []desktop.ReceivedFiles{{Paths: copiedFiles(t, "file"), Files: 1}}
 			case "cancel confirmation":
@@ -504,7 +533,8 @@ func TestCrossHostPasteBeforeFileList(t *testing.T) {
 				}
 				return
 			}
-			if mode != "tabs" && mode != "windows" && mode != "repeat announcement" {
+			switch mode {
+			case "new target copy", "new local copy", "leave target", "sharing off", "timeout", "cancel confirmation":
 				if b.pasted() {
 					t.Fatal("pasted after cancellation")
 				}
