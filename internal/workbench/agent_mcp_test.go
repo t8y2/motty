@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -430,4 +431,65 @@ func (b *agentBackend) grantForTest(mode gate.Mode) {
 	b.accessMu.Lock()
 	defer b.accessMu.Unlock()
 	b.applyAccessLocked(&agentAccess{mode: mode, roots: b.commandRoots})
+}
+
+// Cancellation can arrive either during the grant read or after that read
+// succeeded, while loading the catalog. Only confirmed revocations may stop
+// work owned by other calls. A new grant must wait for a complete refresh.
+func TestAgentCanceledPermissionRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol hostProtocol
+		token    string
+	}{
+		{"FTP", protocolFTP, ""},
+		{"SSH", protocolSSH, ""},
+		{"Web", protocolSSH, "test-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newAgentWorld(t)
+			saveAgentState(t, w, true)
+			w.options.webToken = tc.token
+			w.catalog.hosts = []Host{
+				{ID: 1, CatalogID: "keep", Protocol: tc.protocol},
+				{ID: 2, CatalogID: "revoke", Protocol: tc.protocol},
+				{ID: 3, CatalogID: "new", Protocol: tc.protocol},
+			}
+			w.catalog.agentHosts = map[string]bool{"keep": true, "revoke": true}
+			b := w.backend()
+			transfer := func(id string) context.Context {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				b.transfers = append(b.transfers, &agentTransfer{value: gate.Transfer{Session: id}, protocol: tc.protocol, cancel: cancel})
+				return ctx
+			}
+			keep, revoke := transfer("keep"), transfer("revoke")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			apply := func(grants agentGrants, readErr error) {
+				t.Helper()
+				b.refreshMu.Lock()
+				dropped, err := b.applyAgentGrantsLocked(ctx, grants, readErr)
+				b.refreshMu.Unlock()
+				b.finishClosing(dropped)
+				if !errors.Is(err, ctx.Err()) {
+					t.Errorf("refresh returned %v, want %v", err, ctx.Err())
+				}
+			}
+			apply(agentGrants{}, ctx.Err())
+			if keep.Err() != nil || revoke.Err() != nil {
+				t.Error("canceled grant read interrupted another call")
+			}
+			ids := []string{"keep", "new"}
+			grants := agentGrants{SSH: ids}
+			if tc.protocol == protocolFTP {
+				grants = agentGrants{FTP: ids}
+			}
+			apply(grants, nil)
+			view := b.snapshot()
+			if keep.Err() != nil || revoke.Err() == nil || !view.agentHosts["keep"] || view.agentHosts["revoke"] || view.agentHosts["new"] {
+				t.Fatalf("catalog canceled: grants=%v, kept transfer=%v, revoked transfer=%v", view.agentHosts, keep.Err(), revoke.Err())
+			}
+		})
+	}
 }

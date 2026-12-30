@@ -65,6 +65,8 @@ func (c *channelConn) writeFrame(typ uint16, payload []byte) error {
 	if c.closed.Load() {
 		return errors.New("spice: connection closed")
 	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
 	var hdr [18]byte
 	n := 6
 	if c.mini {
@@ -72,14 +74,12 @@ func (c *channelConn) writeFrame(typ uint16, payload []byte) error {
 		binary.LittleEndian.PutUint32(hdr[2:6], uint32(len(payload)))
 	} else {
 		n = 18
-		serial := atomic.AddUint64(&c.serial, 1)
-		binary.LittleEndian.PutUint64(hdr[0:8], serial)
+		c.serial++
+		binary.LittleEndian.PutUint64(hdr[0:8], c.serial)
 		binary.LittleEndian.PutUint16(hdr[8:10], typ)
 		binary.LittleEndian.PutUint32(hdr[10:14], uint32(len(payload)))
 		binary.LittleEndian.PutUint32(hdr[14:18], 0) // sub_list
 	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
 	if err := writeFull(c.conn, hdr[:n]); err != nil {
 		return err
 	}

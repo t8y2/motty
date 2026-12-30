@@ -206,7 +206,10 @@ type transferDetailField struct {
 // prepareTransferDetailBody fills the fields, their wrapped lines and the
 // geometry the body paints at, exactly as the old card measured them.
 func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transferEntry, bounds gfx.Rect) {
-	details := &state.transfers.details
+	state.prepareTransferDetailBodyFor(&state.transfers.details, canvas, entry, bounds)
+}
+
+func (state *State) prepareTransferDetailBodyFor(details *transferDetails, canvas *gfx.Canvas, entry *transferEntry, bounds gfx.Rect) {
 	m, shell := state.messages.Transfers, state.messages.SFTPWindow
 	theme := state.Theme()
 	snapshot := entry.snapshot
@@ -217,13 +220,16 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 	} else if direction == transferRemoteCopy {
 		from = shell.Remote
 	}
-	host := transferDetailHost(entry.server, entry.address)
-	if direction == transferRemoteCopy {
-		if source := transferDetailHost(entry.sourceServer, entry.sourceAddress); source != "" {
-			host = source + " → " + host
+	host := state.transferRowHost(entry)
+	if host == "" && !state.hostPrivacy.enabled {
+		host = transferDetailHost(entry.server, entry.address)
+		if direction == transferRemoteCopy {
+			if source := transferDetailHost(entry.sourceServer, entry.sourceAddress); source != "" {
+				host = source + " → " + host
+			}
 		}
 	}
-	if entry.container {
+	if entry.container && !strings.HasPrefix(host, shell.ContainerTransferBadge) {
 		host = shell.ContainerTransferBadge + " · " + host
 	}
 	details.fieldCount = 0
@@ -248,7 +254,7 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 		add(m.LocalPath, localPath, folder)
 		add(m.RemotePath, snapshot.Destination, folder)
 	case transferDownload:
-		add(m.LocalPath, snapshot.Destination, folder)
+		add(m.LocalPath, state.maskAutoHostPath(snapshot.Destination, entry.autoHostDir), folder)
 		add(m.RemotePath, snapshot.Source, folder)
 	case transferRemoteCopy:
 		add(m.SourcePath, snapshot.Source, folder)
@@ -274,7 +280,7 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 		add(m.FinishedAt, transferDetailTime(snapshot.FinishedAt), clock)
 	}
 	if snapshot.State == sftpclient.TransferFailed && snapshot.Error != "" {
-		add(m.Error, snapshot.Error, icons.CircleAlert)
+		add(m.Error, state.transferErrorText(entry), icons.CircleAlert)
 	}
 
 	width := min(492, bounds.Width-24)
@@ -304,7 +310,10 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 
 // drawTransferDetailBody paints the fields into the card body the page placed.
 func (state *State) drawTransferDetailBody(d *ui.DrawContext) {
-	details := &state.transfers.details
+	state.drawTransferDetailBodyFor(&state.transfers.details, hitTransfersDetailCard, d)
+}
+
+func (state *State) drawTransferDetailBodyFor(details *transferDetails, cardID gfx.ID, d *ui.DrawContext) {
 	canvas, theme := d.Canvas, state.Theme()
 	// The page's Popover lays its border inside the surface and reserves the
 	// space, while the old card painted the same border within the surface and
@@ -321,7 +330,7 @@ func (state *State) drawTransferDetailBody(d *ui.DrawContext) {
 		X: content.X - border - pad, Y: content.Y - border - pad,
 		Width: content.Width + 2*(border+pad), Height: content.Height + 2*(border+pad),
 	}
-	canvas.HitWithOptions(hitTransfersDetailCard, card, state.messages.Transfers.Details,
+	canvas.HitWithOptions(cardID, card, state.messages.Transfers.Details,
 		gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	canvas.Label(state.messages.Transfers.Details,
 		gfx.Rect{X: inner.X, Y: inner.Y, Width: inner.Width, Height: titleLine},

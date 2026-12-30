@@ -153,8 +153,7 @@ func (state *State) queuePickedSFTPUpload(view *sftpView, file app.FileRef) uint
 	}
 	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, file.Name())}
 	view.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(view)
 	state.refreshSFTPTransfers(view)
 	return id
 }
@@ -245,8 +244,7 @@ func (state *State) queuePickedSFTPFolderDownload(view *sftpView, entry sftpclie
 	}
 	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, view.displayFilename(entry.Name))}
 	view.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(view)
 	state.refreshSFTPTransfers(view)
 }
 
@@ -265,8 +263,7 @@ func (state *State) queuePickedSFTPDownload(view *sftpView, entry sftpclient.Ent
 	}
 	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, view.displayFilename(entry.Name))}
 	view.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(view)
 	state.refreshSFTPTransfers(view)
 }
 
@@ -358,8 +355,7 @@ func (state *State) queuePickedPageUploadTreeNow(view *sftpView, files []app.Fil
 	}
 	if len(batch) > 0 {
 		view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, files[0].Name())}
-		state.transfers.host = nil
-		state.openTransferCenterForQueued()
+		state.notifyTransferQueued(view)
 		state.refreshSFTPTransfers(view)
 	}
 	view.recordUploadBatch(batch)

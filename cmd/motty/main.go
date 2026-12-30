@@ -98,14 +98,14 @@ func main() {
 	// exits. A headless test run is its own world and never meets the real one.
 	if os.Getenv("VIVA_HEADLESS") != "" {
 		if err := headlessClaim(datadir.Current().Dir); err != nil {
-			fatal(err)
+			fatal(duringStartup, err)
 		}
 	} else {
 		primary, claim, err := claimLaunchAs(datadir.Current().Dir, elevatedRun, handoff, func(more []string) {
 			windows.launch(more)
 		})
 		if err != nil {
-			fatal(err)
+			fatal(duringStartup, err)
 		} else if !primary {
 			explainSecondaryLaunch(os.Stderr)
 			return
@@ -130,8 +130,10 @@ func main() {
 	// Security-key agents started for a connection are stopped on quit; a
 	// connection normally does this itself, but a quit can outrun one.
 	defer workbench.ShutdownSecurityKeyAgents()
+	defer flushDesktopShortcuts()
 	var hotkeys *globalToggle
 	var unregisterIconFont func()
+	stage := duringStartup
 	err := app.RunApplication(func(application *app.Application) error {
 		// The Dock tile appears with the first window; choose the icon before
 		// that so a saved color is shown from the start instead of the green
@@ -238,6 +240,7 @@ func main() {
 		if err != nil {
 			return err
 		}
+		stage = afterStartup
 		for id := 2; id <= restored; id++ {
 			if openErr := openWindowAt(id); openErr != nil {
 				log.Printf("motty: restore window %d: %v", id, openErr)
@@ -266,7 +269,7 @@ func main() {
 	// well so a failed shutdown does not leave one running.
 	workbench.ShutdownSecurityKeyAgents()
 	if err != nil {
-		fatal(err)
+		fatal(stage, err)
 	}
 	log.Print("motty: exiting normally")
 }
@@ -579,6 +582,11 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return state != nil && state.ProfileLocked()
 		})
 	}
+	location := datadir.Current()
+	var portableRoot string
+	if location.Portable {
+		portableRoot = filepath.Dir(location.Dir)
+	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
 		DevelopmentSource:         importSource,
@@ -614,7 +622,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return preview, nil
 		},
 		CloseWindow:        func() { requestClose(func() { mainWindow.Close() }) },
-		KnownHostsPath:     knownHostsPath(datadir.Current().Dir),
+		KnownHostsPath:     knownHostsPath(location.Dir),
+		PortableRoot:       portableRoot,
 		Keystore:           keystore(),
 		PreferredLanguages: preferredLanguages,
 		TerminalSymbolFont: terminalSymbolFontFamily,

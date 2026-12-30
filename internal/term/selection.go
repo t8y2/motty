@@ -128,10 +128,8 @@ func (t *Terminal) BlockRange(anchor, focus Point) string {
 
 // lineBase is the line number of retained-buffer index 0.
 func (t *Terminal) lineBase() uint64 {
-	if t.onAlt {
-		return t.scrolled + 1
-	}
-	return t.scrolled - uint64(t.histCount) + 1
+	h := t.activeHistory()
+	return h.scrolled - uint64(h.histCount) + 1
 }
 
 func (t *Terminal) clampPoint(point Point, base, count uint64) Point {
@@ -225,12 +223,21 @@ func (t *Terminal) WrapWidth(before, after Row) int {
 // the last cell unwritten, and that one cell is not text, so it goes. Other
 // blanks at the wrap are spaces the program wrote and stay.
 func (t *Terminal) wrapEnd(before, after Row) int {
-	end := t.cols - 1
-	if end > 0 && len(after.Cells) > 0 && after.Cells[0].Attr&WideHead != 0 &&
-		(end >= len(before.Cells) || before.Cells[end].R == 0 && before.Cells[end].Attr&WideTail == 0) {
-		return end - 1
+	var last, first Cell
+	if len(before.Cells) >= t.cols {
+		last = before.Cells[t.cols-1]
 	}
-	return end
+	if len(after.Cells) > 0 {
+		first = after.Cells[0]
+	}
+	return wrapWidth(t.cols, last, first) - 1
+}
+
+func wrapWidth(cols int, last, first Cell) int {
+	if cols > 1 && first.Attr&WideHead != 0 && last.R == 0 && last.Attr&WideTail == 0 {
+		return cols - 1
+	}
+	return cols
 }
 
 // wordColumns is the inclusive column range and kind of the run around column.

@@ -332,6 +332,9 @@ func (state *State) adoptCompletion() {
 	// is used.
 	if state.history.suggestOff && !state.completion.manual {
 		state.adoptCompletionHistory()
+		if state.commands.composer.open {
+			state.composerHistory(state.composerSession())
+		}
 		return
 	}
 	state.loadCompletionCatalog()
@@ -460,6 +463,11 @@ func (state *State) requestCompletionHistory(session *Session) {
 func (state *State) forgetCompletionHistory() {
 	state.completion.generation++
 	state.history.ghost = nil
+	for i := range state.sessions {
+		if t := state.sessions[i].term; t != nil {
+			t.restoreDraft()
+		}
+	}
 }
 
 // catalogProvenance is the command catalog as the diagnostics report names it:
@@ -1841,8 +1849,8 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 		list.open = false
 		return
 	}
-	cursor := session.term.presentedCursor()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	cursor, geometry := session.term.caretLayout(geometry, cellWidth, cellHeight)
 	// The rows answer the whole command line, not the word at the cursor, so
 	// the list hangs from the input's first cell — just past the prompt — and
 	// its left edge stays put while typing or stepping through candidates moves

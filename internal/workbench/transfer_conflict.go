@@ -360,6 +360,7 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 	case hitTransferConflictCancel:
 		view.conflictPrompt = transferBatch{}
 		view.invalidateDetached()
+		state.invalidateTransferDocks()
 	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
 		if len(view.conflictPrompt.pending) > 0 && view.worker != nil {
 			state.refreshSFTPTransfers(view)
@@ -396,6 +397,7 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		// Conflicts that arrived after this prompt need their own choice.
 		state.showTransferConflict(view)
 		view.invalidateDetached()
+		state.invalidateTransferDocks()
 	default:
 		return false
 	}

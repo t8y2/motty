@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/cmdhistory"
 	"motty/internal/fuzzy"
+	layoutcore "motty/internal/workspace"
 )
 
 // Command history: the lines typed in terminals, kept to search and reuse.
@@ -395,12 +396,40 @@ func (state *State) historyPanelWidth(frameWidth float32) float32 {
 	return min(max(width, historyPanelMinWidth), min(historyPanelMaxWidth, frameWidth*historyPanelMaxShare))
 }
 
+// The open preference belongs to the window. Suppress it only while all
+// sessions in this workspace are remote desktops, including during dial.
+// Moving focus inside a mixed split must not resize the desktop.
+func (state *State) historyPanelAllowed(workspace layoutcore.WorkspaceID) bool {
+	if state.terminalOnly {
+		return false
+	}
+	var panes [layoutcore.MaxPanes]layoutcore.Pane
+	hasDesktop := false
+	for _, pane := range state.deck.Panes(workspace, panes[:0]) {
+		if pane.SessionID == 0 {
+			continue
+		}
+		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+		if !ok {
+			continue
+		}
+		if session.desk == nil && !session.host.isDesktop() && !session.dialedProtocol.isDesktop() {
+			return true
+		}
+		hasDesktop = true
+	}
+	return !hasDesktop
+}
+
 // historyPanelVisible reports whether the window shows the panel now.
 func (state *State) historyPanelVisible() bool {
 	return state.terminalPage() && state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).docked(sidePanelHistory)
 }
 
 func (state *State) toggleHistoryPanel() {
+	if !state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
+		return
+	}
 	panel := &state.history.panel
 	panel.open = !panel.open
 	panel.resizing = false

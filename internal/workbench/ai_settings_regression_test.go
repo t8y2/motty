@@ -564,6 +564,7 @@ func TestAISettingsMCPProtectsOwnConnection(t *testing.T) {
 		{"mcp_enabled", false},
 		{"mcp_mode", aiChoiceKey(gate.ModeObserve)},
 		{"mcp_port", 19876},
+		{"mcp_approval_notify", true},
 	} {
 		row, found := roundTripRow(s, tc.id)
 		if !found {

@@ -79,6 +79,7 @@ func canCalculateSFTPFolderSize(view *sftpView) bool {
 }
 
 func (folder *sftpFolder) stopSizeCalculation() {
+	folder.pendingSizes = nil
 	if folder.cancelSize != nil {
 		folder.cancelSize()
 		folder.cancelSize = nil
@@ -107,18 +108,96 @@ func (state *State) calculateSFTPDirectorySize(view *sftpView) {
 	for i := range folder.allRows {
 		row := &folder.allRows[i]
 		if _, ok := roots[row.entry.Name]; ok {
+			if row.sizeKnown && folder.orderedBy.column == int(sftpColumnSize) {
+				folder.sizeOrderDirty = true
+			}
+			row.sizeKnown = false
+			row.widths.size = 0
+			folder.columnFit.valid = false
 			row.metadata()[sftpColumnSize-1] = state.messages.SFTPWindow.CalculatingSize
 		}
 	}
-	folder.cancelSize = state.calculateSFTPSizes(view, local, roots, func(results map[string]sftpSizeResult) {
+	folder.cancelSize = state.calculateSFTPSizes(view, local, roots, folder.queueDirectorySize)
+}
+
+// Collect deliveries on the window thread. One frame can see a whole batch
+// of results, including those received while a drag held the row identities.
+func (folder *sftpFolder) queueDirectorySize(name string, result sftpSizeResult) {
+	if folder.pendingSizes == nil {
+		folder.pendingSizes = make(map[string]sftpSizeResult)
+	}
+	folder.pendingSizes[name] = result
+}
+
+// flushDirectorySizes runs before declaring the list. A drag holds row
+// indices from the initial press through the drop. Keep this queue separate
+// from deferred listings so a size update cannot replace a pending refresh.
+// The return value asks the sidebar to restore an exact pixel offset.
+func (view *sftpView) flushDirectorySizes(folder *sftpFolder) bool {
+	if len(folder.pendingSizes) == 0 && !folder.sizeOrderDirty {
+		return false
+	}
+	w, tab := view.detached, view.paneTab
+	if folder.searchShown || view.panelDrag.state.GetPressed() || view.marquee.armed ||
+		w != nil && (w.drag.armed || w.drag.active || w.foreign.active || w.marquee.armed) {
+		return false
+	}
+	if len(folder.pendingSizes) != 0 {
 		for i := range folder.allRows {
 			row := &folder.allRows[i]
-			if result, ok := results[row.entry.Name]; ok && row.entry.Mode.Type() == os.ModeDir {
-				row.entry.Size = result.size
-				row.metadata()[sftpColumnSize-1] = result.text
+			result, ok := folder.pendingSizes[row.entry.Name]
+			if !ok || row.entry.Mode.Type() != os.ModeDir {
+				continue
 			}
+			known := result.size >= 0
+			if folder.orderedBy.column == int(sftpColumnSize) && (known != row.sizeKnown || known && row.entry.Size != result.size) {
+				folder.sizeOrderDirty = true
+			}
+			row.sizeKnown = known
+			if known {
+				row.entry.Size = result.size
+			}
+			row.widths.size = 0
+			folder.columnFit.valid = false
+			row.metadata()[sftpColumnSize-1] = result.text
 		}
-	})
+		folder.pendingSizes = nil
+	}
+	if !folder.sizeOrderDirty {
+		return false
+	}
+	order := folder.sortOrder
+	if w != nil && tab != nil {
+		order = tab.sort
+		w.markTabSelectionChanged(tab)
+	}
+	first, offset := folder.first, folder.scrollOffset
+	if w != nil && tab != nil {
+		offset = tab.offset
+	}
+	folder.filterRows(order, false, folder.filterPlace())
+	folder.listNeedsSeed = true
+	if first == 0 && offset == 0 {
+		folder.first = 0
+	}
+	if first == folder.first {
+		return false
+	}
+	// Keep the same part of the top row visible, even after a partial
+	// wheel step. Explicit navigation still owns its pending alignment.
+	folder.scrollOffset = max(0, offset+float32(folder.first-first)*sftpRowHeight)
+	if w != nil && tab != nil {
+		tab.offset = folder.scrollOffset
+		if side, ok := w.sideOfTab(tab); ok && w.activeTabOn(side) == tab {
+			w.ui.offset[side] = tab.offset
+		}
+		return false
+	}
+	if folder.listPendingFirst >= 0 {
+		folder.listPendingFirst = folder.first
+		return false
+	}
+	return true
 }
 
 func (state *State) calculateSFTPFolderSize(view *sftpView, properties *sftpFileProperties) {
@@ -128,8 +207,8 @@ func (state *State) calculateSFTPFolderSize(view *sftpView, properties *sftpFile
 		root = filepath.Join(properties.folder, name)
 	}
 	properties.folderSize = state.messages.SFTPWindow.CalculatingSize
-	properties.cancelSize = state.calculateSFTPSizes(view, properties.local, map[string]string{name: root}, func(results map[string]sftpSizeResult) {
-		properties.folderSize = results[name].text
+	properties.cancelSize = state.calculateSFTPSizes(view, properties.local, map[string]string{name: root}, func(_ string, result sftpSizeResult) {
+		properties.folderSize = result.text
 	})
 }
 
@@ -229,12 +308,8 @@ func (state *State) calculateSFTPPropertiesSize(view *sftpView, folder *sftpFold
 	// marking has to outlive a single delivery: a folder that could not be read
 	// keeps the total marked as short even after a readable one follows it.
 	incomplete := false
-	properties.cancelSize = state.calculateSFTPSizes(view, properties.local, roots, func(results map[string]sftpSizeResult) {
-		for _, result := range results {
-			// The partial flag has to survive later deliveries, which is why it
-			// is folded rather than assigned.
-			incomplete = properties.selection.addSize(result) || incomplete
-		}
+	properties.cancelSize = state.calculateSFTPSizes(view, properties.local, roots, func(_ string, result sftpSizeResult) {
+		incomplete = properties.selection.addSize(result) || incomplete
 		properties.selection.total = formatBytes(properties.selection.size)
 		if incomplete {
 			properties.selection.total = fmt.Sprintf(state.messages.SFTPWindow.FolderSizePartialFmt, properties.selection.total)

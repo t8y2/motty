@@ -135,6 +135,9 @@ const (
 	// reconnect arrow, which dials the same one again.
 	iconSwitchConnection
 	iconLocalProxy
+	// iconPortForwards is the toolbar's button for the session's forwards, which
+	// can sit next to iconSwitchConnection.
+	iconPortForwards
 	// The solid folders mark a group in the host trees, open or closed.
 	iconFolderSolid
 	iconFolderSolidOpen
@@ -1003,7 +1006,7 @@ func (state *State) windowFrameColor() gfx.Color {
 	if state.chrome.shellFullPage {
 		return state.applicationGround(state.pal.workspace)
 	}
-	if state.sectionFullBleed() && state.pal.dark && !state.pal.customApplicationColors {
+	if state.sectionFullBleed() && state.pal.dark && !state.pal.customApplicationColors && !state.pal.fromTerminalScheme {
 		return state.applicationGround(gfx.RGB(21, 24, 29))
 	}
 	return state.applicationGround(state.pal.shell)
@@ -1055,6 +1058,11 @@ func (state *State) declareShell() {
 		return
 	}
 	chrome, pal := &state.chrome, state.pal
+	fullBleed := state.sectionFullBleed()
+	cardRadius := radius.surface
+	if fullBleed {
+		cardRadius = 0
+	}
 	root := ui.Column().Fill()
 	if !chrome.shellBackdrop {
 		root.Background(state.windowFrameColor())
@@ -1072,18 +1080,19 @@ func (state *State) declareShell() {
 			} else {
 				cardLeft = sectionCardMargin
 			}
-			ground, edge, corner := pal.workspace, pal.windowStroke, radius.surface
-			if state.sectionFullBleed() {
-				corner = 0
+			ground, edge := pal.workspace, pal.windowStroke
+			if fullBleed {
 				edge = pal.line
-				if pal.dark && !pal.customApplicationColors {
-					ground = gfx.RGB(25, 28, 33)
-				} else if state.paintsHostsPage() && !pal.customApplicationColors {
-					ground = gfx.RGB(255, 255, 255)
+				if !pal.customApplicationColors && !pal.fromTerminalScheme {
+					if pal.dark {
+						ground = gfx.RGB(25, 28, 33)
+					} else if state.paintsHostsPage() {
+						ground = gfx.RGB(255, 255, 255)
+					}
 				}
 			}
 			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
-				Radius(corner).Border(workspaceBorder, edge).Background(state.applicationGround(ground))
+				Radius(cardRadius).Border(workspaceBorder, edge).Background(state.applicationGround(ground))
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
 			// rows here rather than in a page of its own.
@@ -1136,7 +1145,7 @@ func (state *State) declareShell() {
 	state.declareToolbarDockSides()
 	state.declareTransferCenter()
 	if !chrome.shellFullPage && state.activeSection == sectionSettings {
-		state.declareSettingsWorkspace()
+		state.declareSettingsWorkspace(cardRadius)
 	}
 	state.declareAIPanel()
 	state.declareAIApprovalPopup()
@@ -1150,6 +1159,7 @@ func (state *State) declareShell() {
 	state.declareImportSessions()
 	state.declareImportAgent()
 	state.declareMobaEncoding()
+	state.declareFileZillaEncryption()
 	state.declareSessionImportPreview()
 	state.declareDevelopmentImport()
 	state.declareWorkspaceDraft()
@@ -3956,6 +3966,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconNotebook:            icons.Notebook,
 	iconSnippets:            icons.Zap,
 	iconLocalProxy:          icons.Waypoints,
+	iconPortForwards:        icons.Route,
 	iconSFTPTransfer:        icons.SftpTransfer,
 	iconSFTPBrowseSync:      icons.SftpSync,
 	iconSFTPProfiles:        icons.SftpProfiles,
@@ -4240,22 +4251,18 @@ func (state *State) declareHostDialog() {
 	width := state.hostDialogWidthFor(viewport)
 	target := state.editor.sectionTargets()
 	form.sections = state.editor.animateSections(target)
-	bodyWidth := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", 0).Body.Width
-	if split {
-		bodyWidth = max(bodyWidth-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
-	}
-	availWidth := max(bodyWidth-8, 0)
-	bodyHeight := state.hostFormHeight(target, split, availWidth)
-	if split {
-		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
-	}
+	bodyHeight := float32(hostSplitBodyHeight)
 	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
-	if bodyHeight > layout.Body.Height {
-		bodyHeight = state.hostFormHeight(target, split, max(availWidth-12, 0))
-		if split {
-			bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
-		}
+	if !split {
+		// Only the compact form sizes the dialog to its contents. Reserve
+		// scrollbar space when measuring rows that can wrap.
+		availWidth := max(layout.Body.Width-8, 0)
+		bodyHeight = state.hostFormHeight(target, false, availWidth)
 		layout = dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+		if bodyHeight > layout.Body.Height {
+			bodyHeight = state.hostFormHeight(target, false, max(availWidth-12, 0))
+			layout = dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+		}
 	}
 	body := layout.Body
 	if split {
@@ -4380,10 +4387,10 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 	editor := &state.editor
 	form := &editor.form
 	b := &editor.form.body
-	ssh := editor.protocol == protocolSSH
+	ssh := editor.protocol.usesSSH()
 	wsl := editor.protocol == protocolWSL
 	local := editor.protocol == protocolLocal
-	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl || local
+	advancedHost := editor.protocol.hasAdvancedSection()
 	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl && !local
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
@@ -4479,7 +4486,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				})
 				connectionOptions := func() {
 					state.declareLoginSteps()
-					transfer := ssh && !editor.bootTerminal()
+					transfer := editor.protocol == protocolSSH && !editor.bootTerminal()
 					if transfer || state.hostShowsEncoding() {
 						ui.Row().Height(rowHeight).Gap(12).Children(func() {
 							if transfer {
@@ -4504,7 +4511,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				if !ssh {
 					connectionOptions()
 				}
-				if terminalHost {
+				if advancedHost {
 					b.advanced = ui.Column().FillWidth()
 					advanced := b.advanced
 					advanced.Children(func() {
@@ -4708,7 +4715,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	state.paintHostGroupPicker(canvas, b.group.Rect())
 	state.paintHostTags(canvas, b.tags.Rect())
 	state.paintHostSectionHeader(canvas, hitDialogDetails, b.detailsHeader, b.detailsIcon, form.sections.details)
-	if protocol != protocolSSH || form.layoutAdvancedOpen {
+	if !protocol.usesSSH() || form.layoutAdvancedOpen {
 		if b.proxy.Valid() {
 			state.paintHostProxyRow(canvas)
 		}
@@ -4719,7 +4726,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if vncHost {
 		state.paintVNCRows(canvas)
 	}
-	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL || protocol == protocolLocal {
+	if protocol.hasAdvancedSection() {
 		if form.layoutAdvancedOpen && b.startHeader.Valid() {
 			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, form.sections.folders)
 			if b.startBrowse.Valid() && editor.startFoldersOpen {

@@ -301,7 +301,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	if !ok {
 		chrome = terminalChrome{top: infoBarHeight}
 	}
-	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
+	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t, bounds.Width))
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder, rule := state.splitPaneHeader(!inactive)
@@ -352,7 +352,10 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			t.handlers.Cursor = t.pointerCursor()
 			t.handlers.TextSelection = t.accessibleSelection(geometry, state.cellWidth, state.cellHeight, false)
 			terminal := ui.Control(label, &t.handlers)
-			if session.ID == state.activeSessionID && !t.find.open {
+			// AutoFocus re-requests focus on every declaration; skip it while the
+			// non-modal transfer center popover is open so it does not pull focus
+			// back from the popover and let Escape leak into the shell.
+			if session.ID == state.activeSessionID && !t.find.open && !state.transferCenterTakesFocus() {
 				terminal.AutoFocus()
 			}
 			terminal.Grow(1).FillWidth().Background(state.terminalGround()).Draw(t.controlDraw)
@@ -378,7 +381,7 @@ func (state *State) drawTerminalControl(d *ui.DrawContext, sessionID uint32) {
 		return
 	}
 	session.term.expireSync()
-	geometry := terminalGeometryForArea(d.Rect, state.cellWidth, state.cellHeight, state.paddingFor(session.term))
+	geometry := terminalGeometryForArea(d.Rect, state.cellWidth, state.cellHeight, state.paddingFor(session.term, d.Rect.Width))
 	state.paintGridControl(d.Canvas, session, geometry, terminalGridFocused(d.Canvas, session, d.State.Focused))
 	// A row dragged from the docked file panel types its path here instead of
 	// moving a file, so the terminal offers itself as a target and says so while

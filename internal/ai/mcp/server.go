@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,7 +68,7 @@ const (
 )
 
 const instructions = "Tools to inspect and operate the terminal sessions the user has open in Motty. " +
-	"Call list_sessions first to get a session id. list_hosts lists saved SSH hosts explicitly opened to agents, " +
+	"Call list_sessions first to get a session id. list_hosts lists saved SSH and file-only FTP/FTPS hosts explicitly opened to agents, " +
 	"including hosts without a session; its host ids are not terminal session ids. Commands and file changes may need the user's approval " +
 	"in the Motty window; such a call waits for the answer and is refused if the user declines. " +
 	"When this shell was reached by ssh from a jump host, SFTP is not that shell: use rzsz_upload and rzsz_download. The remote needs rz and sz. " +
@@ -711,6 +712,9 @@ func buildToolsListFor(specs []tools.Spec) (json.RawMessage, error) {
 		Annotations annotations     `json:"annotations"`
 	}
 	yes, no := true, false
+	// Use the final catalog: a client allowlist may exclude uploads even
+	// when the user has authorized a local transfer directory.
+	upload := slices.ContainsFunc(specs, func(sp tools.Spec) bool { return sp.Name == tools.NameSFTPUpload })
 	list := make([]entry, 0, len(specs))
 	for _, sp := range specs {
 		a := annotations{ReadOnlyHint: sp.Kind == tools.Read, DestructiveHint: &yes}
@@ -722,6 +726,14 @@ func buildToolsListFor(specs []tools.Spec) (json.RawMessage, error) {
 		schema := sp.Schema
 		if len(schema) == 0 || string(schema) == "null" {
 			schema = json.RawMessage(`{"type":"object"}`)
+		}
+		if sp.Name == tools.NameSFTPWrite {
+			sp.Description += " UTF-8 text only. Base64 is written literally."
+			if upload {
+				sp.Description += " Use sftp_upload for binary files, including on FTP/FTPS hosts."
+			} else {
+				sp.Description += " Binary uploads are unavailable to this client. Check the transfer folder and permissions in Motty Settings > MCP."
+			}
 		}
 		list = append(list, entry{sp.Name, sp.Description, schema, a})
 	}

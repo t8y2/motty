@@ -291,13 +291,26 @@ type connection struct {
 	quickConnect bool
 }
 
+// A file link can name an existing SSH account. Prefer a separately saved
+// SFTP account at the same endpoint without changing older SSH-only catalogs.
+func (state *State) resolveFileTarget(parsed connection) connection {
+	if parsed.files && parsed.protocol == protocolSSH {
+		for _, host := range state.hosts {
+			if host.Protocol == protocolSFTP && targetNamesEndpoint(host, parsed) {
+				parsed.protocol = protocolSFTP
+				break
+			}
+		}
+	}
+	return parsed
+}
+
 // targetNamesHost reports whether a typed target names this saved host: the same
 // protocol at the same endpoint under the same login. Text that named no
 // protocol may also name a saved host of another protocol at the endpoint, which
 // is what targetNamesEndpoint answers.
 func targetNamesHost(host Host, parsed connection) bool {
-	return host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-		(parsed.user == "" || parsed.user == host.User)
+	return host.Protocol == parsed.protocol && targetNamesEndpoint(host, parsed)
 }
 
 // targetNamesEndpoint is targetNamesHost without the protocol: what text that

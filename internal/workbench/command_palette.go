@@ -85,6 +85,13 @@ func (entry *commandPaletteEntry) folds() bool { return entry.header && entry.fo
 // keyboard pass over it.
 func (entry *commandPaletteEntry) isLabel() bool { return entry.header && !entry.folds() }
 
+func (entry *commandPaletteEntry) primaryName() string {
+	if entry.primary == "" {
+		return entry.label
+	}
+	return entry.primary
+}
+
 type commandPalette struct {
 	search   text.Editor
 	rawQuery string
@@ -302,7 +309,9 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.Tools.RemoteContainersMenu, hitContainerToolsOpenOnly)
 			palette.add(messages.Tools.RemoteProcessesMenu, hitProcessToolsOpenOnly)
 		}
-		palette.add(messages.History.Title, hitHistoryOpen)
+		if state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
+			palette.add(messages.History.Title, hitHistoryOpen)
+		}
 		palette.add(messages.Completion.Title, hitCompletionOpen)
 		palette.add(messages.ConnRetry, hitConnRetry)
 		palette.add(messages.ConnExportLog, hitConnExport)
@@ -410,10 +419,7 @@ func scorePaletteField(index int, field string, tier paletteMatchTier, compiled 
 // Primary names (without wrapper prefixes such as "Snippet: ") rank above group
 // or shortcut details, which rank above command bodies and full-label fallbacks.
 func scorePaletteEntry(index int, entry *commandPaletteEntry, compiled fuzzy.Query, minScore int, words []string) (commandPaletteMatch, bool) {
-	primary := entry.primary
-	if primary == "" {
-		primary = entry.label
-	}
+	primary := entry.primaryName()
 	if match, ok := scorePaletteField(index, primary, paletteMatchPrimary, compiled, minScore, words); ok {
 		return match, true
 	}
@@ -440,6 +446,33 @@ func scorePaletteEntry(index int, entry *commandPaletteEntry, compiled fuzzy.Que
 	return commandPaletteMatch{}, false
 }
 
+// scoreLiteralPaletteEntry keeps the name, detail and command ranking for
+// literal word matches. A match across fields still qualifies at the end.
+func scoreLiteralPaletteEntry(index int, entry *commandPaletteEntry, query string, words []string) (commandPaletteMatch, bool) {
+	if !matchesSearchWords(entry.search, words) {
+		return commandPaletteMatch{}, false
+	}
+	for _, candidate := range [...]struct {
+		field string
+		tier  paletteMatchTier
+	}{
+		{entry.primaryName(), paletteMatchPrimary},
+		{entry.detail, paletteMatchDetail},
+		{entry.command, paletteMatchExtra},
+	} {
+		field := strings.ToLower(candidate.field)
+		if !matchesSearchWords(field, words) {
+			continue
+		}
+		score := 1
+		if field == query {
+			score = 2
+		}
+		return commandPaletteMatch{index: index, tier: candidate.tier, score: score, length: len(candidate.field)}, true
+	}
+	return commandPaletteMatch{index: index, tier: paletteMatchExtra, length: len(entry.search)}, true
+}
+
 // matchesPinyinWords reports whether every keyword spells the name in pinyin,
 // the way the connect picker searches hosts, so "gj" finds 关机. A keyword that
 // is not lower-case Latin letters or digits is left to the text search; words
@@ -449,7 +482,8 @@ func matchesPinyinWords(name string, words []string) bool {
 		return false
 	}
 	for _, word := range words {
-		if !pinyinKeyword(word) || !pinyin.Match(name, word) {
+		normalized := normalizePinyinQuery(word)
+		if !pinyinKeyword(normalized) || !pinyin.Match(name, normalized) {
 			return false
 		}
 	}
@@ -473,7 +507,7 @@ func (state *State) refreshCommandPalette() {
 	var minScore int
 	if query != "" {
 		keywords = strings.Fields(query)
-		if !palette.connect {
+		if !palette.connect && !state.exactSearch {
 			compiled = fuzzy.Compile(rawQuery)
 			minScore = paletteQueryMinScore(rawQuery)
 		}
@@ -500,15 +534,20 @@ func (state *State) refreshCommandPalette() {
 		}
 		if query != "" {
 			if palette.connect {
-				if !matchesConnectWords(entry.search, entry.label, keywords) {
+				if !matchesConnectWordsMode(entry.search, entry.label, keywords, state.exactSearch) {
 					continue
 				}
 			} else {
-				match, ok := scorePaletteEntry(index, entry, compiled, minScore, keywords)
-				if !ok {
-					continue
+				var match commandPaletteMatch
+				var ok bool
+				if state.exactSearch {
+					match, ok = scoreLiteralPaletteEntry(index, entry, query, keywords)
+				} else {
+					match, ok = scorePaletteEntry(index, entry, compiled, minScore, keywords)
 				}
-				palette.matches = append(palette.matches, match)
+				if ok {
+					palette.matches = append(palette.matches, match)
+				}
 				continue
 			}
 		}
@@ -580,6 +619,7 @@ func (state *State) newHostFallback(rawQuery string) (commandPaletteEntry, bool)
 	if err != nil {
 		return commandPaletteEntry{}, false
 	}
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, typed) || strings.EqualFold(host.Address, typed) {
 			return commandPaletteEntry{}, false
@@ -609,6 +649,9 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 // parsed connection target.
 func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	editor := &state.editor
+	if parsed.files && parsed.protocol == protocolSSH {
+		parsed.protocol = protocolSFTP
+	}
 	if parsed.protocol != editor.protocol {
 		editor.setProtocol(parsed.protocol)
 	}
@@ -963,15 +1006,18 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		if len(palette.visible) == 0 {
 			return gfx.EventResult{Handled: true}, true
 		}
-		selected = min(max(selected, 0), len(palette.visible)-1)
 		selected = palette.choiceAt(selected, direction)
 		if selected < 0 {
-			// The move ran past the end of the list: it lands on the last
-			// choice there is, not on nothing.
+			// New-tab arrows continue from the opposite edge. For page jumps
+			// and other palettes, scan back from the edge we just passed.
+			wrap := palette.connect && !palette.switching() && (event.Key == gfx.KeyUp || event.Key == gfx.KeyDown)
+			if !wrap {
+				direction = -direction
+			}
 			if direction > 0 {
-				selected = palette.choiceAt(len(palette.visible)-1, -1)
-			} else {
 				selected = palette.choiceAt(0, 1)
+			} else {
+				selected = palette.choiceAt(len(palette.visible)-1, -1)
 			}
 		}
 		if selected < 0 {

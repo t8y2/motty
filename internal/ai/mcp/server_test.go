@@ -1058,3 +1058,48 @@ func TestMasterLoopbackOnlyAllowsLocalMasterAndRemoteNamedClient(t *testing.T) {
 		t.Fatalf("remote unknown token: got %d want 401", rec.Code)
 	}
 }
+
+func TestWriteRejectsInvalidUTF8BeforeOverwrite(t *testing.T) {
+	backend := &fakeBackend{}
+	_, server := newServer(t, gate.Gate{Backend: backend, Mode: gate.ModeAllowAll}, nil)
+	write := func(content string) callOut {
+		return call(t, server.URL, tools.NameSFTPWrite, `{"session":"1","path":"/image","overwrite":true,"content":"`+content+`"}`)
+	}
+	if got := write("\x89PNG"); !got.IsError || backend.writes.Load() != 0 {
+		t.Fatalf("invalid UTF-8 reached the writer: %+v, writes=%d", got, backend.writes.Load())
+	}
+	if got := write("文字�"); got.IsError || backend.writes.Load() != 1 {
+		t.Fatalf("valid UTF-8: %+v, writes=%d", got, backend.writes.Load())
+	}
+}
+
+func TestWriteGuidanceTracksAuthorizedUploads(t *testing.T) {
+	specs := tools.Headless(tools.HeadlessOptions{WriteFiles: true, LocalFiles: true})
+	write, _ := tools.Lookup(tools.NameSFTPWrite)
+	server, httpServer := newServer(t, okGate(&fakeBackend{}), nil)
+	for _, catalog := range [][]tools.Spec{{write}, specs, {write}} {
+		if _, err := server.SetTools(catalog); err != nil {
+			t.Fatal(err)
+		}
+		reply := rpc(t, httpServer.URL, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		var list struct {
+			Tools []struct{ Name, Description string }
+		}
+		if err := json.Unmarshal(reply.Result, &list); err != nil {
+			t.Fatal(err)
+		}
+		var description string
+		var canUpload bool
+		for _, tool := range list.Tools {
+			switch tool.Name {
+			case tools.NameSFTPWrite:
+				description = tool.Description
+			case tools.NameSFTPUpload:
+				canUpload = true
+			}
+		}
+		if !strings.Contains(description, "Base64") || strings.Contains(description, tools.NameSFTPUpload) != canUpload || (!canUpload && !strings.Contains(description, "transfer folder")) {
+			t.Fatalf("upload=%v: %q", canUpload, description)
+		}
+	}
+}

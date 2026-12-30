@@ -116,7 +116,7 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 		w.invalidate()
 		return
 	}
-	if state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
+	if s.host.isSSH() && state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
 		s.conn, _ = state.shareFrom(s, s.host, 0)
 		s.shared = s.conn != nil
 	}

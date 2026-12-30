@@ -36,6 +36,7 @@ type sftpCrumb struct {
 type sftpRow struct {
 	entry                sftpclient.Entry
 	sortName             string
+	sizeKnown            bool // directory size was calculated; ignored for non-directories
 	selected             bool
 	label                string                       // decoded name, when different from the entry
 	columns              *[sftpColumnCount - 1]string // formatted metadata for displayed entries
@@ -44,7 +45,8 @@ type sftpRow struct {
 	appIcon              *fileIconSlot                // the system's icon for a local application bundle, once it has answered
 	typeIcon             *fileIconSlot                // the system's icon for this file type, shared by every row with the extension
 	hidden               bool
-	matchStart, matchEnd int // byte range highlighted by the current folder filter
+	widths               sftpRowWidths // measured labels survive filtering and sorting
+	matchStart, matchEnd int           // byte range highlighted by the current folder filter
 	// where is the folder a search result is in, relative to where the search
 	// began; "" for a row of the folder itself.
 	where string
@@ -104,6 +106,7 @@ type sftpFolder struct {
 	orderedBy        sftpWindowSort
 	visibleAt        []int      // display position by listing index, -1 when filtered out
 	rows             []*sftpRow // visible permutation of allRows, never a copy
+	columnFit        sftpColumnFit
 	crumbs           []sftpCrumb
 	selected         int
 	anchor           int // where a Shift-click range starts: the row last chosen without Shift
@@ -155,11 +158,13 @@ type sftpFolder struct {
 	// reading of them, and searchShown says the list shows its results rather
 	// than rows (see sftp_search.go). reveal is the entry to select in the
 	// folder the next navigation lands in.
-	deep        bool
-	search      *sftpSearch
-	searchShown bool
-	reveal      sftpReveal
-	cancelSize  context.CancelFunc
+	deep           bool
+	search         *sftpSearch
+	searchShown    bool
+	reveal         sftpReveal
+	cancelSize     context.CancelFunc
+	pendingSizes   map[string]sftpSizeResult
+	sizeOrderDirty bool
 }
 
 // A count records what the action reported, not what is selected or visible
@@ -179,10 +184,11 @@ const (
 )
 
 type sftpView struct {
-	conflictPrompt transferBatch
-	conflictAuto   map[uint64]transferAutoDecision
-	uploadBatchSeq uint64
-	uploadBatches  map[uint64]uploadBatchRef
+	conflictPrompt    transferBatch
+	conflictAuto      map[uint64]transferAutoDecision
+	autoDownloadHosts map[uint64]string
+	uploadBatchSeq    uint64
+	uploadBatches     map[uint64]uploadBatchRef
 
 	detached  *sftpWindow  // optional dual-pane workspace owner; transport/navigation stay per view
 	paneTab   *sftpPaneTab // owning sub-tab inside the dual-pane workspace
@@ -558,8 +564,14 @@ func (state *State) openSFTP(session *Session) {
 	startPath := remoteStart
 	useStartup := remoteStart != ""
 	if !useStartup && fallback == "" {
+		// Only override a host-wide restore. Without one, list the default
+		// home first so a prompt reporting that same folder preserves
+		// endpoint re-verification. Normal following handles a later cd.
 		if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
 			startPath = lastRemote
+			if cwd, ok := state.followedTerminalDirectory(session); ok {
+				startPath = cwd
+			}
 			useStartup = true
 		}
 	}
@@ -2134,9 +2146,10 @@ func (state *State) downloadSFTPWith(view *sftpView, run sftpclient.ArchiveComma
 // downloadSFTPInto queues the selected entries into directory, applying the
 // server and date layout when that setting is on.
 func (state *State) downloadSFTPInto(view *sftpView, selected []sftpRow, directory string, run sftpclient.ArchiveCommand) {
+	var autoHostDir string
 	if state.sftpDownloadByHostDate {
 		var err error
-		directory, err = state.datedSFTPDownloadDirectory(view, directory)
+		directory, autoHostDir, err = state.datedSFTPDownloadDirectory(view, directory)
 		if err != nil {
 			view.errorText = fmt.Sprintf(state.messages.Tools.FilesDownloadOrganizeFailedFmt, directory, err)
 			return
@@ -2146,7 +2159,8 @@ func (state *State) downloadSFTPInto(view *sftpView, selected []sftpRow, directo
 	for index := range selected {
 		requests = append(requests, sftpDownloadRequest{
 			view: view, remoteDir: view.path, entry: selected[index].entry, archiveCommand: run,
-			localPath: filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
+			localPath:   filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
+			autoHostDir: autoHostDir,
 		})
 	}
 	state.queueSFTPDownloads(view, requests)
@@ -2154,22 +2168,23 @@ func (state *State) downloadSFTPInto(view *sftpView, selected []sftpRow, directo
 
 // datedSFTPDownloadDirectory uses the server this browser is connected to. A
 // saved host may already have been edited for its next connection.
-func (state *State) datedSFTPDownloadDirectory(view *sftpView, directory string) (string, error) {
+func (state *State) datedSFTPDownloadDirectory(view *sftpView, directory string) (string, string, error) {
 	session, _ := state.sftpSession(view)
 	if view.dedicated != nil && view.dedicated.ready {
 		session = &view.dedicated.session
 	}
 	if session == nil || session.endpoint.Host == "" {
-		return directory, errors.New(state.messages.SFTPUnavailable)
+		return directory, "", errors.New(state.messages.SFTPUnavailable)
 	}
-	relative := filepath.Join(sftpclient.SafeLocalComponent(session.endpoint.Host), state.wallNow().Local().Format(time.DateOnly))
+	hostDir := sftpclient.SafeLocalComponent(session.endpoint.Host)
+	relative := filepath.Join(hostDir, state.wallNow().Local().Format(time.DateOnly))
 	target := filepath.Join(directory, relative)
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return target, err
+		return target, hostDir, err
 	}
 	defer root.Close()
-	return target, root.MkdirAll(relative, 0o755)
+	return target, hostDir, root.MkdirAll(relative, 0o755)
 }
 
 func (state *State) ensureSFTPDownloadDirectory(view *sftpView) (string, bool) {
@@ -2217,6 +2232,7 @@ type sftpDownloadRequest struct {
 	remoteDir      string
 	entry          sftpclient.Entry
 	localPath      string
+	autoHostDir    string
 	policy         sftpclient.ExistingPolicy
 	target         *sftpclient.DownloadTarget
 	localLink      bool // A picked link permits a numbered copy only.
@@ -2297,6 +2313,7 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 	queued := 0
 	var firstError string
 	refresh := make(map[*sftpView]bool)
+	originTasks := make(map[transferKey]struct{}, len(requests))
 	report := owner.transfers.downloads.start(requests)
 	var items map[transferKey]downloadItem
 	if report != nil {
@@ -2325,13 +2342,22 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			}
 			if report != nil {
 				report.rejected++
-				report.recordFailure(index, downloadFailure{source, request.localPath, reason})
+				report.recordFailure(index, downloadFailure{
+					source: source, destination: request.localPath, reason: reason, autoHostDir: request.autoHostDir,
+				})
 			}
 			continue
 		}
 		if report != nil {
-			items[transferKey{request.view, id}] = downloadItem{report: report, index: index}
+			items[transferKey{request.view, id}] = downloadItem{report: report, index: index, autoHostDir: request.autoHostDir}
 		}
+		if request.autoHostDir != "" {
+			if request.view.autoDownloadHosts == nil {
+				request.view.autoDownloadHosts = make(map[uint64]string)
+			}
+			request.view.autoDownloadHosts[id] = request.autoHostDir
+		}
+		originTasks[transferKey{request.view, id}] = struct{}{}
 		queued++
 		refresh[request.view] = true
 	}
@@ -2342,13 +2368,13 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, filepath.Dir(requests[0].localPath)))}
 		}
 		view.errorText = ""
-		owner.transfers.host = nil
-		owner.openTransferCenterForQueued()
+		origin := detachedOriginForView(view)
+		owner.notifyTransferQueuedFrom(origin)
 		for source := range refresh {
 			// Bind the selection on the first scan. Fast downloads may already
 			// be finished and disappear during this very refresh.
 			source.transfers = source.worker.Transfers(source.transfers)
-			owner.syncQueuedTransfers(source, items)
+			owner.syncQueuedTransfersWithOrigin(source, items, origin, originTasks)
 		}
 	}
 	if owner != state {
@@ -2531,8 +2557,7 @@ func (state *State) queueUploadPath(view *sftpView, localPath string, recursive 
 	}
 	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, base)}
 	view.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(view)
 	state.refreshSFTPTransfers(view)
 	return id
 }
@@ -2680,6 +2705,10 @@ func (state *State) queueRemoteCopiesNow(dest *sftpView, source remoteCopySource
 // failed server-run copy falls back straight into it, never into the direct
 // attempt again.
 func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) (queued, rejected int) {
+	return state.queueStreamedCopiesWithOrigin(dest, source, sourceDir, targetDir, entries, detachedOriginForView(dest), false)
+}
+
+func (state *State) queueStreamedCopiesWithOrigin(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry, explicitOrigin *sftpWindow, isFallback bool) (queued, rejected int) {
 	if dest == nil || dest.worker == nil || source.open == nil ||
 		sourceDir == "" || targetDir == "" || dest.busy {
 		return 0, len(entries)
@@ -2723,9 +2752,17 @@ func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource,
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
-	state.refreshSFTPTransfers(dest)
+	if isFallback {
+		dest.transfers = dest.worker.Transfers(dest.transfers)
+		state.syncQueuedTransfersWithOrigin(dest, nil, explicitOrigin, map[transferKey]struct{}{{dest, id}: {}})
+		if w := detachedOriginForWindow(explicitOrigin); w != nil {
+			w.invalidate()
+		}
+		state.invalidateWindow()
+	} else {
+		state.notifyTransferQueuedFrom(explicitOrigin)
+		state.refreshSFTPTransfers(dest)
+	}
 	return len(entries) - rejected, rejected
 }
 
@@ -4293,9 +4330,7 @@ func sftpTransfersActive(transfers []sftpclient.TransferSnapshot) bool {
 	return false
 }
 
-// sftpModifiedLayout is the modification time both file lists show. The
-// columns measure this same layout, so a wider interface font or text size
-// cannot cut the time off.
+// sftpModifiedLayout is the modification time both file lists show.
 const sftpModifiedLayout = "2006/01/02 15:04"
 
 func prepareSFTPRows(rows []sftpRow, entries []sftpclient.Entry) []sftpRow {
@@ -4340,17 +4375,25 @@ func (row *sftpRow) columnText(key sftpColumnKey) string {
 	return row.metadata()[key-1]
 }
 
-// Format once on first use. Sorting and filtering read the raw entry, so
-// opening a large directory only formats the rows that actually paint.
+// The width pass reads just these labels without populating the metadata
+// cache for every file in a large directory. A calculated folder size lives
+// in the cache and takes precedence over the directory placeholder.
+func (row *sftpRow) sizeText() string {
+	if row.columns != nil {
+		return row.columns[sftpColumnSize-1]
+	}
+	if row.entry.IsDir() {
+		return "—"
+	}
+	return formatBytes(row.entry.Size)
+}
+
+// Retain the complete metadata only for entries that actually paint.
 func (row *sftpRow) metadata() *[sftpColumnCount - 1]string {
 	if row.columns == nil {
 		entry := row.entry
-		size := "—"
-		if !entry.IsDir() {
-			size = formatBytes(entry.Size)
-		}
 		row.columns = &[sftpColumnCount - 1]string{
-			sftpColumnSize - 1:        size,
+			sftpColumnSize - 1:        row.sizeText(),
 			sftpColumnModified - 1:    entry.ModTime.Local().Format(sftpModifiedLayout),
 			sftpColumnOwner - 1:       sftpOwnershipValue(entry.Owner, entry.UID, entry.HasOwner),
 			sftpColumnGroup - 1:       sftpOwnershipValue(entry.Group, entry.GID, entry.HasOwner),

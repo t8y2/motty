@@ -782,7 +782,12 @@ type hostSearchGroups struct {
 	words  []string
 	kind   hostConnectionType
 	tag    string
+	exact  bool
 	folded map[string]bool
+}
+
+func (search *hostSearchGroups) setExact(exact bool) {
+	search.exact = exact
 }
 
 func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType, tag string) {
@@ -795,7 +800,7 @@ func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType, 
 
 func (search *hostSearchGroups) matches(host Host) bool {
 	return search.kind.matches(host) && matchesHostTag(host.Tags, search.tag) &&
-		(len(search.words) == 0 || matchesHost(host, search.words))
+		(len(search.words) == 0 || matchesHostWithMode(host, search.words, search.exact))
 }
 
 func (search *hostSearchGroups) expanded(group hostGroup) bool {

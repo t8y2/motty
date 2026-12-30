@@ -505,6 +505,60 @@ func TestConnectPickerQuickConnectSmartAppendAvoidsNoise(t *testing.T) {
 	}
 }
 
+func TestConnectPickerArrowWrap(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.Click(hitNewTab)
+	setCommandPaletteQuery(state, "192.0.2.42")
+	palette := &state.commandPalette
+	check := func(key gfx.Key, want hostProtocol) {
+		t.Helper()
+		result := state.Key(gfx.KeyEvent{Key: key, Target: hitCommandPaletteSearch})
+		if !result.Handled || result.Focus != hitCommandPaletteSearch {
+			t.Fatalf("%v did not keep focus in the search field", key)
+		}
+		entry := palette.entries[palette.visible[palette.selected]]
+		if entry.quickConnect == nil || entry.quickConnect.protocol != want {
+			t.Fatalf("after %v selected %q, want protocol %v", key, entry.detail, want)
+		}
+	}
+	check(gfx.KeyUp, protocolVNC)
+	check(gfx.KeyPageDown, protocolVNC)
+	check(gfx.KeyDown, protocolSSH)
+	check(gfx.KeyPageUp, protocolSSH)
+	check(gfx.KeyDown, protocolTelnet)
+}
+
+func TestConnectPickerArrowWrapSkipsRecentHeading(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	for i := 0; i < commandPaletteVisibleRows+2; i++ {
+		addStreamHost(state, Host{Label: fmt.Sprintf("Fleet-%02d", i), Address: fmt.Sprintf("192.0.2.%d", i+1), User: "tester", Group: "Servers"})
+	}
+	state.recentConnectSort = true
+	state.Click(hitNewTab)
+	setCommandPaletteQuery(state, "Fleet")
+	paintedTexts(state)
+	palette := &state.commandPalette
+	if !palette.entries[palette.visible[0]].isLabel() || palette.selected != 1 {
+		t.Fatal("expected a heading before the first matching host")
+	}
+	last := len(palette.visible) - 1
+	state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Target: hitCommandPaletteSearch})
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, palette.rowID(last)); !ok || palette.selected != last {
+		t.Fatal("Up did not reveal and select the last host")
+	}
+	state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitCommandPaletteSearch})
+	if palette.selected != 1 {
+		t.Fatalf("Down selected row %d, want the host after the heading", palette.selected)
+	}
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
+	if len(world.configs) != 1 || world.configs[0].Host != "192.0.2.1" {
+		t.Fatal("Enter did not connect to the first host after wrapping")
+	}
+}
+
 func TestConnectPickerQuickConnectKeyboardSelectAndDial(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)

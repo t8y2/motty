@@ -61,6 +61,7 @@ const (
 	shortcutPaneResizeUp
 	shortcutPaneResizeDown
 	shortcutDisconnect
+	shortcutAddSelectionToAI
 	shortcutActionCount
 )
 
@@ -142,6 +143,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutFilesPath, keymap.Chord{Modifiers: primary, Char: 'l'})
 	shortcuts.chords.Set(shortcutSFTP, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 's'})
 	shortcuts.chords.Set(shortcutAssistant, assistantChord())
+	shortcuts.chords.Set(shortcutAddSelectionToAI, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'u'})
 	shortcuts.chords.Set(shortcutHostsPanel, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'b'})
 	shortcuts.chords.Set(shortcutZoomIn, keymap.Chord{Modifiers: primary, Char: '='})
 	shortcuts.chords.Set(shortcutZoomOut, keymap.Chord{Modifiers: primary, Char: '-'})
@@ -466,6 +468,8 @@ func (action shortcutAction) String() string {
 		return "sftp"
 	case shortcutAssistant:
 		return "assistant"
+	case shortcutAddSelectionToAI:
+		return "add_selection_to_ai"
 	case shortcutHostsPanel:
 		return "hosts_panel"
 	case shortcutZoomIn:
@@ -569,6 +573,15 @@ func (state *State) workspaceShortcut(chord keymap.Chord, target gfx.ID) shortcu
 	}
 	// Outside a live session the chord still belongs to its usual context,
 	// such as Save in a document tab. Keep routing it as an unbound key.
+	if action == shortcutHistory && state.modal == modalNone && !state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
+		return shortcutNone
+	}
+	if action == shortcutAddSelectionToAI && state.modal == modalNone {
+		session := state.focusedShortcutTerminal(target)
+		if state.elevated || session == nil || !session.term.selection.selected || state.popupMenuOpen() || state.shortcutTextInput(target) {
+			return shortcutNone
+		}
+	}
 	if action == shortcutDisconnect && state.modal == modalNone && state.disconnectShortcutSession(target) == nil {
 		return shortcutNone
 	}
@@ -702,6 +715,14 @@ func (state *State) disconnectShortcut(target gfx.ID) gfx.EventResult {
 
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
+	if held := &state.ai.panel.selectionShortcut; *held == chord {
+		if !event.Repeat {
+			*held = keymap.Chord{}
+		}
+		if event.Repeat || event.Release {
+			return gfx.EventResult{Handled: true}
+		}
+	}
 	action := state.workspaceShortcut(chord, event.Target)
 	if !state.shortcutStaysInTerminal(action) && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
 		// Decline both the press and the release. The focused terminal encodes
@@ -908,6 +929,11 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	}
 	if action == shortcutDisconnect {
 		return state.disconnectShortcut(event.Target)
+	}
+	if action == shortcutAddSelectionToAI {
+		state.ai.panel.selectionShortcut = chord
+		state.addTerminalSelectionToAI(state.focusedShortcutTerminal(event.Target))
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	return state.executeShortcut(action)
 }

@@ -32,6 +32,16 @@ type AIPanelMessages struct {
 	HistoryRename         string
 	HistoryScrollbarLabel string
 
+	HistoryExport           string
+	HistoryExportAll        string
+	HistoryExportAllTitle   string
+	HistoryExportMarkdown   string
+	HistoryExportJSON       string
+	HistoryExportOutput     string
+	HistoryExportOutputHint string
+	HistoryExportMissing    string
+	HistoryExportSaved      string
+
 	// The rename dialog of a saved conversation.
 	RenameTitle       string
 	RenameField       string

@@ -15,7 +15,7 @@ import (
 	"motty/internal/i18n"
 )
 
-var mcpSettingIDs = [...]string{"mcp_enabled", "mcp_mode", "mcp_port"}
+var mcpSettingIDs = [...]string{"mcp_enabled", "mcp_mode", "mcp_port", "mcp_approval_notify"}
 
 const externalMCPSettingsReason = "External MCP clients cannot change MCP settings because doing so may interrupt the current MCP connection. Change this setting in Motty or with the built-in AI assistant."
 
@@ -228,10 +228,14 @@ func tabActionDetails(s *State, source *aiBackend, item map[string]any) {
 
 // desktopSettings binds approval and the final compare-and-save to the same window.
 func desktopSettings(s *State, source *aiBackend, window *hubWindow, writable, external bool) func(context.Context, string, []byte) gate.Result {
-	return desktopSettingsWithApprover(s, source, window, writable, external, s.aiApprover)
+	approve := s.aiApprover
+	if window != nil {
+		approve = window.approve
+	}
+	return desktopSettingsWithApprover(s, source, writable, external, approve)
 }
 
-func desktopSettingsWithApprover(s *State, source *aiBackend, window *hubWindow, writable, external bool, approve gate.Approver) func(context.Context, string, []byte) gate.Result {
+func desktopSettingsWithApprover(s *State, source *aiBackend, writable, external bool, approve gate.Approver) func(context.Context, string, []byte) gate.Result {
 	return func(ctx context.Context, name string, raw []byte) gate.Result {
 		a, err := tools.DecodeSettings(name, raw)
 		if err != nil {
@@ -266,9 +270,6 @@ func desktopSettingsWithApprover(s *State, source *aiBackend, window *hubWindow,
 			}
 			if _, err := preparePreference(s, row, a.Value, ctx); err != nil {
 				return gate.Request{}, err
-			}
-			if window != nil && window.show != nil {
-				window.show()
 			}
 			return gate.Request{Tool: name, Kind: tools.HostWrite, Summary: preferenceSummary(s, row, a.Value)}, nil
 		})

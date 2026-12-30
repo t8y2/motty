@@ -232,7 +232,7 @@ func (state *State) desktopMCPStartForward(previous forwardRecord) (map[string]a
 		return nil, errors.New("forward changed during this request; list forwards and try again")
 	}
 	if !state.forwardActive(forward) {
-		state.beginForwardStart(forward)
+		state.beginForwardStart(forward, nil)
 		if forward.status == forwardStoppedError || forward.status == forwardHostUnavailable {
 			if forward.lastError != "" {
 				return nil, errors.New("could not start forward: " + forward.lastError)
@@ -314,13 +314,8 @@ func desktopForwardSummary(lang i18n.Language, tool string, forward forwardRecor
 		net.JoinHostPort(forward.listenHost(), strconv.Itoa(int(forward.LocalPort))), destination)
 }
 
-func desktopSetApprover(access *gate.Gate, window *hubWindow, state *State) {
-	access.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
-		if window.show != nil {
-			state.aiPost(func(*State) { window.show() })
-		}
-		return state.aiApprover(ctx, request)
-	}
+func desktopSetApprover(access *gate.Gate, window *hubWindow) {
+	access.Approver = window.approve
 }
 
 // runDesktopForwardTool runs only on the HTTP hub, where the forwards are
@@ -400,7 +395,7 @@ func (hub *AIHub) runDesktopForwardUpdate(ctx context.Context, state *State, win
 	summary := fmt.Sprintf(format,
 		plan.forward.Label, plan.host.Label, mcpDisplayAddress(plan.host.Address), plan.host.Port,
 		destination(plan.forward), destination(plan.next))
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: tools.NameForwardUpdate, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
 		Summary: summary, Assessment: risk.Assessment{Level: risk.Medium},
@@ -450,7 +445,7 @@ func (hub *AIHub) runDesktopForwardCreate(ctx context.Context, state *State, win
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: tools.NameForwardCreate, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
 		Summary:    desktopForwardSummary(plan.language, tools.NameForwardCreate, plan.forward, plan.host),
@@ -490,7 +485,7 @@ func (hub *AIHub) runDesktopForwardRemove(ctx context.Context, state *State, win
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: tools.NameForwardRemove, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
 		Summary:    desktopForwardSummary(plan.language, tools.NameForwardRemove, plan.forward, plan.host),
@@ -538,7 +533,7 @@ func (hub *AIHub) runDesktopForwardRuntime(ctx context.Context, state *State, wi
 		return desktopHostFailure(err)
 	}
 
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
 		Summary:    desktopForwardSummary(plan.language, name, plan.forward, plan.host),

@@ -53,6 +53,9 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
 		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
+		// Last, so that a rail that was just full folds this away and not a tool
+		// people already find there.
+		{"port-forwarding", hitForwardMenu, iconPortForwards},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
@@ -344,6 +347,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.LocalProxy.Title
 	case hitSFTPDetach:
 		return m.SFTPWindow.Open
+	case hitForwardMenu:
+		return m.ForwardTitle
 	case hitSFTPUpload:
 		return m.SFTPUpload
 	case hitSFTPUploadDirectory:

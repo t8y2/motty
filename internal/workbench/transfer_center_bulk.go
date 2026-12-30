@@ -120,18 +120,60 @@ func (state *State) openTransferCenterForQueued() {
 	center.open, center.compact, center.scroll = true, true, 0
 }
 
+// detachedOriginForView returns the detached dual-pane SFTP window owning
+// source, or nil when the view belongs to the main window (side panel,
+// terminal, or a currently docked dual-pane workspace).
+func detachedOriginForView(source *sftpView) *sftpWindow {
+	if source == nil {
+		return nil
+	}
+	return detachedOriginForWindow(source.detached)
+}
+
+func detachedOriginForWindow(w *sftpWindow) *sftpWindow {
+	if w == nil || w.closed || !w.detached {
+		return nil
+	}
+	return w
+}
+
+// notifyTransferQueued routes newly queued transfers to the originating window.
+// Transfers started from a detached dual-pane files window are recorded in the
+// main window's transfer center silently (never waking its popup) and shown in
+// the detached window's bottom transfer dock instead.
+func (state *State) notifyTransferQueued(source *sftpView) {
+	state.notifyTransferQueuedFrom(detachedOriginForView(source))
+}
+
+func (state *State) notifyTransferQueuedFrom(origin *sftpWindow) {
+	if w := detachedOriginForWindow(origin); w != nil {
+		if w.transferDock.collapsed {
+			w.transferDock.collapsed = false
+			if w.owner != nil {
+				w.owner.save()
+			}
+		}
+		w.invalidate()
+		return
+	}
+	state.transfers.host = nil
+	state.openTransferCenterForQueued()
+}
+
 func (state *State) showTransferConflict(view *sftpView) {
 	center := &state.transfers
 	center.details.dismiss()
 	state.applyPendingTransferConflicts(view, 0)
 	if state.pruneTransferConflict(view) {
 		view.invalidateDetached()
+		state.invalidateTransferDocks()
 		return
 	}
 	view.conflictPrompt = state.captureViewTransferBatch(view, sftpclient.ExistingReplace)
 	if len(view.conflictPrompt.targets) > 0 {
 		view.conflictPrompt.pending = state.captureViewBatchPending(view, view.conflictPrompt.targets)
 		view.invalidateDetached()
+		state.invalidateTransferDocks()
 	}
 }
 

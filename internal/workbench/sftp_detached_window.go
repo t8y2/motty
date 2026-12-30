@@ -99,6 +99,7 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 		return
 	}
 	w.chipDrag.cancel()
+	w.transferDock.clearTransient()
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
@@ -123,6 +124,7 @@ func (state *State) closeDetachedSFTPWorkspace() {
 		return
 	}
 	w.chipDrag.cancel()
+	w.transferDock.clearTransient()
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
@@ -137,6 +139,12 @@ func (state *State) closeDetachedSFTPWorkspace() {
 func (state *State) invalidateDetachedSFTPWorkspace() {
 	if state.sftpWorkspaceDetached() {
 		state.sftpWorkspace.detachedWindow.Load().Invalidate()
+	}
+}
+
+func (state *State) invalidateTransferDocks() {
+	for _, member := range state.dropStates() {
+		member.invalidateDetachedSFTPWorkspace()
 	}
 }
 
@@ -167,6 +175,26 @@ func (w *sftpWindow) declareDetachedWindowView() {
 		Width:  bounds.Width,
 		Height: max(bounds.Height-standaloneTitlebarHeight, 0),
 	}
+	if w.transferDock.syncSplit(bodyBounds.Height) {
+		ui.After(func() { state.save() })
+	}
+	upperH, dockH, showSplit := w.transferDock.clampedHeight(bodyBounds.Height)
+	upperBounds := gfx.Rect{
+		X:      bodyBounds.X,
+		Y:      bodyBounds.Y,
+		Width:  bodyBounds.Width,
+		Height: upperH,
+	}
+	dockY := bodyBounds.Y + upperH
+	if showSplit {
+		dockY += sftpTransferDockSplitThickness
+	}
+	dockBounds := gfx.Rect{
+		X:      bodyBounds.X,
+		Y:      dockY,
+		Width:  bodyBounds.Width,
+		Height: dockH,
+	}
 	ui.Column().Fill().Children(func() {
 		declareDetachedTitlebar(state.pal, detachedTitlebarSpec{
 			icon:      lucideIcons[iconFolderOpen],
@@ -185,7 +213,41 @@ func (w *sftpWindow) declareDetachedWindowView() {
 		})
 		ui.Slot().Grow(1).FillWidth()
 	})
-	state.declareSFTPWorkspaceIn(w, bodyBounds)
+	state.declareSFTPWorkspaceIn(w, upperBounds)
+	w.declareDetachedTransferDock(dockBounds)
+	// Declare the vertical splitter after both panels so its 8px grab strip
+	// and 3px hover/press bar are not occluded by upper rows or the dock header.
+	ui.Column().Absolute().Left(bodyBounds.X).Top(bodyBounds.Y).Width(bodyBounds.Width).Height(bodyBounds.Height).Children(func() {
+		ui.Slot().Height(upperH).FillWidth().Shrink(0)
+		if showSplit {
+			usable := max(bodyBounds.Height-sftpTransferDockSplitThickness, 0)
+			minUpper, minDock := sftpTransferDockMinUpperHeight, sftpTransferDockMinHeight
+			if usable < minUpper+minDock && usable > 0 {
+				minUpper = usable * 0.55
+				minDock = usable - minUpper
+			}
+			ui.Splitter(&w.transferDock.split).SplitterThickness(sftpTransferDockSplitThickness).
+				Mins(minUpper, minDock).Background(state.sftpPaneDivider()).
+				Label(state.messages.Transfers.DockResize).
+				Hit(hitSFTPTransferDockSplit, state.messages.Transfers.DockResize)
+		} else if dockH > 0 {
+			ui.Divider().Height(1).FillWidth().Background(state.sftpPaneDivider())
+		}
+		ui.Slot().Height(dockH).FillWidth().Shrink(0)
+	})
+	if w.transferDock.split.Dragging() || w.transferDock.splitDrag {
+		ui.After(func() {
+			if w.transferDock.split.Dragging() {
+				w.transferDock.splitDrag = true
+				return
+			}
+			if w.transferDock.splitDrag {
+				w.transferDock.splitDrag = false
+				state.save()
+			}
+		})
+	}
+	w.declareDetachedTransferDockPreview(bounds)
 }
 
 func (w *sftpWindow) detachedSubtitle() string {
@@ -254,6 +316,8 @@ func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Co
 	previousDeactivate := cfg.OnDeactivate
 	cfg.OnDeactivate = func() gfx.EventResult {
 		w.detachedInactive = true
+		w.transferDock.clearPressed()
+		w.transferDock.details.dismiss()
 		if previousDeactivate != nil {
 			return previousDeactivate()
 		}
@@ -300,17 +364,16 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	full := gfx.Rect{Width: size.Width, Height: size.Height}
 	canvas.Fill(full, state.sftpPaneListBg())
-	bodyBounds := gfx.Rect{
-		X:      0,
-		Y:      standaloneTitlebarHeight,
-		Width:  size.Width,
-		Height: max(size.Height-standaloneTitlebarHeight, 0),
-	}
 	w.ensureDetachedPage().Draw(canvas, full, w.declareDetachedWindowView)
-	if bodyBounds.Width > 0 && bodyBounds.Height > 0 {
-		canvas.Clip(bodyBounds)
-		w.paintTabDetails(canvas, bodyBounds)
+	w.recordTransferDockDetailAnchors(canvas)
+	paneBounds := w.ui.bounds
+	if paneBounds.Width > 0 && paneBounds.Height > 0 {
+		canvas.Clip(paneBounds)
+		w.paintTabDetails(canvas, paneBounds)
 		canvas.Unclip()
+	}
+	if state.sftpTooltipHitInside(canvas, full) {
+		w.ui.tooltip.Paint(canvas, state.Theme(), full, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 }
 
@@ -318,6 +381,9 @@ func (w *sftpWindow) detachedClick(id gfx.ID) {
 	// Dock-back and pin are handled once by declareDetachedTitlebar's
 	// btn.Clicked(); the workspace body must not see their hit IDs.
 	if id == hitSFTPDetachedDock || id == hitSFTPDetachedPin {
+		return
+	}
+	if w.clickTransferDock(id) {
 		return
 	}
 	w.click(id)
@@ -412,6 +478,7 @@ func (w *sftpWindow) onDetachedClosed() {
 	w.detached = false
 	w.detachedInactive = false
 	w.detachedWindow.Store(nil)
+	w.transferDock.clearTransient()
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	if w.owner != nil {

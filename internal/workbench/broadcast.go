@@ -650,6 +650,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.toggleBroadcastPause(state.activeSessionID)
 	case state.clickBroadcastMenu(id):
 	case state.clickTerminalEncoding(id):
+	case state.clickForwardMenu(id):
 	case id.Scope() == hitSettingsSchemeList || id.Scope() == hitSchemeDrawerList:
 		index := item(id)
 		if index < state.schemeTotal() {
@@ -687,6 +688,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsOutputSaveTime:
 		state.outputSaveTime = !state.outputSaveTime
 		state.save()
+	case id == hitSettingsGutterDate:
+		if state.setTerminalGutterDate(!state.terminalGutterDate) {
+			state.save()
+		}
 	case id == hitSettingsGutterMillis:
 		if state.setTerminalGutterMillis(!state.terminalGutterMillis) {
 			state.save()
@@ -719,6 +724,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsWordWrap:
 		state.toggleTerminalWordWrap()
+	case id == hitSettingsAlternateScrollback:
+		state.terminalAlternateScrollback = !state.terminalAlternateScrollback
+		state.applyTerminalScrollback()
+		state.save()
 	case id == hitSettingsKeepMargins:
 		state.terminalKeepMargins = !state.terminalKeepMargins
 		state.applyTerminalPadding()

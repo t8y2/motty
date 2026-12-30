@@ -19,11 +19,10 @@ const (
 )
 
 // tabLabel follows the active pane without changing the saved workspace name.
-// A local tab whose pane runs a coding agent takes the agent's name while the
-// setting asks for the connection name: the mark beside it already says which
-// program is in front, and the connection returns when the agent exits.
+// In connection mode a local shell can temporarily show a foreground SSH
+// destination or coding agent. The connection returns when the program exits.
 func (state *State) tabLabel(workspace layoutcore.WorkspaceInfo) string {
-	if name := state.agentTabName(workspace); name != "" {
+	if name := state.foregroundTabName(workspace); name != "" {
 		return name
 	}
 	if title := state.multiHostTabLabel(workspace); title != "" {
@@ -76,12 +75,15 @@ func (state *State) multiHostTabLabel(workspace layoutcore.WorkspaceInfo) string
 			continue
 		}
 		key := tabHostKey{hostID: session.HostID}
+		name := session.host.Label
 		if session.HostID == localHostID {
 			key.localShell = session.host.localShell
+			if host := session.foreground.sshHost; host != "" {
+				key.address, name = host, host
+			}
 		} else if session.HostID == 0 {
 			key.address, key.protocol = session.Address, session.dialedProtocol
 		}
-		name := session.host.Label
 		if name == "" {
 			name = session.Title
 		}
@@ -130,10 +132,10 @@ func (state *State) pruneTabHostTitles() {
 	})
 }
 
-// agentTabName is the coding agent a local tab shows in place of its connection
-// name, or "" when the tab's own name stands: another tab-name source is
-// selected, the user named the tab, or the pane in front is not a local agent.
-func (state *State) agentTabName(workspace layoutcore.WorkspaceInfo) string {
+// foregroundTabName leaves the stored name intact. A split tab lists each
+// SSH destination in pane order, while an active agent keeps its own badge
+// and title across the whole tab.
+func (state *State) foregroundTabName(workspace layoutcore.WorkspaceInfo) string {
 	if (state.tabTitleMode != tabTitleConnection && state.tabTitleMode != "") || workspace.Named {
 		return ""
 	}
@@ -141,14 +143,19 @@ func (state *State) agentTabName(workspace layoutcore.WorkspaceInfo) string {
 	if session != nil && session.term != nil && session.term.triggerTitle != "" {
 		return ""
 	}
-	if session == nil || !session.isLocal() || session.agent == agentNone {
+	if session == nil || !session.isLocal() {
 		return ""
 	}
-	return agentName(session.agent)
+	if session.foreground.agent != agentNone {
+		return agentName(session.foreground.agent)
+	}
+	if session.foreground.sshHost != "" && workspace.PaneCount == 1 && state.workspaceTitleAutomatic(workspace) {
+		return session.foreground.sshHost
+	}
+	return ""
 }
 
-// tabBaseLabel is the name the tab-name setting gives the tab, without an agent
-// passing through it. Renaming and saving start from this, so a transient agent
+// Renaming and saving start from tabBaseLabel so a foreground program
 // never becomes the tab's own name.
 func (state *State) tabBaseLabel(workspace layoutcore.WorkspaceInfo) string {
 	if !workspace.Named {

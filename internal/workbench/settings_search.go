@@ -201,7 +201,7 @@ type settingsIndexShape struct {
 	transparent, interfaceFont         bool
 	horizontalTabs, containerCustom    bool
 	customEditor, downloadDirectory    bool
-	vault, aiLoaded, aiFailed          bool
+	agentShell, aiLoaded, aiFailed     bool
 	routeLoaded, routeCool, routeProbe bool
 	closeAction, jmsHandler            bool
 	providerID, providerName, provider string
@@ -237,7 +237,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		containerCustom:   state.containerShellMode == containerShellCustom,
 		customEditor:      !browserPlatform() && state.customEditorSettingVisible(),
 		downloadDirectory: state.sftpDownloadDirectory != "",
-		vault:             state.secrets.vault != nil,
+		agentShell:        state.vaultSSHAgentShellVisible(),
 		aiLoaded:          state.ai.storeTried,
 		aiFailed:          state.ai.storeErr != nil,
 		routeLoaded:       state.ai.routes.loaded,
@@ -440,6 +440,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 	row(settingsGeneral, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription)
+	row(settingsGeneral, m.SettingsSearchMode, m.SettingsSearchModeDescription)
 	if state.options.D3D11Renderer {
 		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
 	}
@@ -576,6 +577,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
+	rowSearch(settingsTerminal, tools.GutterDate, "", "日期 年月日 时间戳 date timestamp")
 	rowSearch(settingsTerminal, tools.GutterMillis, "", "毫秒 时间戳 串口 日志 毫秒级 millisecond milliseconds timestamp time serial ms")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
 	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
@@ -639,6 +641,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
 	}
 	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
+	rowSearch(settingsTerminal, tools.AltScrollback, tools.AltScrollbackDescription, "tmux screen 滚动条 捲軸 scrollbar")
 	if !browserPlatform() {
 		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 串口 自动日志 轮转 分卷 自动儲存 終端日誌 輸出日誌 串列 自動日誌 輪轉 auto save terminal log serial rotation")
 		row(settingsTerminal, tools.AutoLogFolder, "")
@@ -673,11 +676,21 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 
 	// The pages with sections are listed section by section, in the order they
 	// are painted, so the results come in page order.
-	group(settingsConnection, m.SettingsSecHostDefaults, m.SettingsSecHostDefaults, "")
+	// Keep the previous section titles searchable after shortening the headings.
+	hostDefaults, reliability, lifecycle := "New host defaults", "Connection reliability", "Session lifecycle"
+	switch state.language {
+	case i18n.Chinese:
+		hostDefaults, reliability, lifecycle = "新建主机默认值", "连接可靠性", "会话生命周期"
+	case i18n.TraditionalChinese:
+		hostDefaults, reliability, lifecycle = "新增主機預設值", "連線可靠性", "工作階段生命週期"
+	case i18n.Russian:
+		hostDefaults, reliability, lifecycle = "Параметры новых хостов", "Надёжность подключения", "Запуск и завершение сеанса"
+	}
+	rowSearch(settingsConnection, m.SettingsSecHostDefaults, "", hostDefaults)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
 	row(settingsConnection, m.SettingsPromptSSHUsername, m.SettingsPromptSSHUsernameDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
-	group(settingsConnection, m.SettingsSecReliability, m.SettingsSecReliability, "")
+	rowSearch(settingsConnection, m.SettingsSecReliability, "", reliability)
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
 	// it by still finds it. The alias follows the language, as the rest of the
@@ -693,7 +706,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsSSHDebugLog, m.SettingsSSHDebugLogDescription)
-	group(settingsConnection, m.SettingsSecLifecycle, m.SettingsSecLifecycle, "")
+	rowSearch(settingsConnection, m.SettingsSecLifecycle, "", lifecycle)
 	// The row is named for when the choice acts; users look for the tab it
 	// closes, so the words for that still find it.
 	closeOnEndAlias := "close tab exit"
@@ -784,8 +797,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
+	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
+	row(settingsFiles, tools.FilesEditorTabLimit, tools.FilesEditorTabLimitDescription)
 	if !browserPlatform() {
-		group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 		row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
 		if state.customEditorSettingVisible() {
 			row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
@@ -941,6 +955,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
 	if !browserPlatform() {
+		row(settingsMCP, ai.MCPQuietApproval, ai.MCPQuietApprovalDesc)
 		row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
 		rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	}
@@ -975,12 +990,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// words and open that row.
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
+	group(settingsSecurity, m.SettingsVault, m.SettingsVault, "")
+	row(settingsSecurity, m.SettingsVaultContents, m.SettingsVaultEmpty)
 	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
-	if state.secrets.vault != nil {
-		if m.SettingsGroupSecurity != m.SettingsVault {
-			group(settingsSecurity, m.SettingsGroupSecurity, m.SettingsGroupSecurity, "")
-		}
-		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
+	if state.vaultSSHAgentShellVisible() {
+		row(settingsSecurity, m.VaultSSHAgentShellSelect, m.VaultSSHAgentShellTestReady)
 	}
 
 	tab = settingsTabBackupSync

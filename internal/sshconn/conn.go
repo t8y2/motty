@@ -90,6 +90,9 @@ type HostKeyInfo struct {
 	Known []string
 	// File is the known-hosts file that holds (or will hold) the entry.
 	File string
+	// AutoTrusted says accept-new saved this first connection's key without
+	// asking. The connection continues and the key is now in File.
+	AutoTrusted bool
 }
 
 // Endpoint identifies one SSH account.
@@ -292,6 +295,9 @@ type KeepAliveConfig struct {
 	// such as bastions that accept only an interactive shell or file
 	// transfers. Non-TCP streams retain the request-based probe as a fallback.
 	UseTCP bool
+	// SendIgnore supplements TCP probes on file-only connections with idle
+	// SSH traffic for intermediaries that expire streams without payload.
+	SendIgnore bool
 }
 
 // Config describes one connection attempt.
@@ -1310,7 +1316,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	// off: a link change still asks Verify, and a busy transfer is evidence the
 	// transport is up whether or not the user asked for probes.
 	var monitored *aliveSocket
-	if !tcpKeepAlive {
+	var idle *idleFileSocket
+	if tcpKeepAlive && keepAlive.SendIgnore {
+		idle = &idleFileSocket{Conn: socket, started: time.Now()}
+		socket = idle
+	} else if !tcpKeepAlive {
 		monitored = &aliveSocket{Conn: socket, received: make(chan struct{}, 1)}
 		socket = monitored
 		if endpoint.normalized() == target {
@@ -1437,7 +1447,9 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		conn.update(func(status *Status) { status.Negotiated = negotiated })
 	}
 	client := ssh.NewClient(sshConn, channels, requests)
-	if monitored != nil && keepAlive.Interval > 0 && keepAlive.CountMax != nil {
+	if idle != nil {
+		conn.startIdleIgnore(client, idle, keepAlive.Interval)
+	} else if monitored != nil && keepAlive.Interval > 0 && keepAlive.CountMax != nil {
 		conn.startCountKeepAlive(client, monitored, keepAlive)
 	}
 	return client, string(sshConn.ServerVersion()), nil

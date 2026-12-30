@@ -237,7 +237,7 @@ func (state *State) declareTransferDirection(direction transferDirection, compac
 func (state *State) declareTransferResult(entry *transferEntry, width float32, statusID gfx.ID, queue bool) {
 	pal := state.pal
 	snapshot := entry.snapshot
-	outcome, statusHint := entry.outcome, snapshot.Error
+	outcome, statusHint := entry.outcome, state.transferErrorText(entry)
 	if queue && snapshot.State == sftpclient.TransferFailed && !entry.conflict {
 		outcome = entry.status
 	}
