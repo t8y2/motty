@@ -1033,11 +1033,15 @@ func (state *State) hostsPanelOwnsTreeFocus(id gfx.ID) bool {
 }
 
 // connectHostsPanelHost opens a host the same way the hosts page does.
-func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
+func (state *State) connectHostsPanelHost(host Host, doubleClick bool) gfx.EventResult {
 	state.hostsPanel.chooseOne(host.ID)
 	state.selectedHostID = host.ID
 	state.pendingWorkspace, state.pendingPane = 0, 0
-	state.openHostSession(host)
+	if doubleClick {
+		state.doubleClickHost(host)
+	} else {
+		state.openHostSession(host)
+	}
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
 }
 
@@ -1111,7 +1115,7 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 			state.selectHostsPanelRow(host.ID, event.Modifiers&gfx.ModifierShift != 0)
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: event.Target}, true
 		case event.Button == gfx.PointerButtonPrimary && event.DoubleClick():
-			return state.connectHostsPanelHost(host), true
+			return state.connectHostsPanelHost(host, true), true
 		case event.Button == gfx.PointerButtonSecondary:
 			batch := len(panel.batch.ids) > 0 && panel.highlights(host.ID)
 			panel.selected = host.ID
@@ -1162,5 +1166,5 @@ func (state *State) hostsPanelKeyPress(event gfx.KeyEvent) (gfx.EventResult, boo
 	if !ok || event.Key != gfx.KeyEnter || event.Modifiers != 0 {
 		return gfx.EventResult{}, false
 	}
-	return state.connectHostsPanelHost(host), true
+	return state.connectHostsPanelHost(host, false), true
 }
