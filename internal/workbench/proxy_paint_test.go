@@ -138,8 +138,8 @@ func TestProxyRowHoverPaintsRowHighlight(t *testing.T) {
 func TestProxyHopsUseAvailableRouteWidth(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.hosts = append(state.hosts,
-		Host{ID: 101, Label: "production-bastion", Protocol: protocolSSH, Address: "192.168.100.201", Port: 2222},
-		Host{ID: 102, Label: "production-database", Protocol: protocolSSH, Address: "192.168.100.202", Port: 22022})
+		Host{ID: 101, Label: "production-bastion", Protocol: protocolSSH, Address: "10.0.0.1", Port: 2222},
+		Host{ID: 102, Label: "production-database", Protocol: protocolSSH, Address: "10.0.0.2", Port: 22})
 	for i := range state.hosts {
 		state.hosts[i].finish()
 	}
@@ -147,31 +147,65 @@ func TestProxyHopsUseAvailableRouteWidth(t *testing.T) {
 	state.refreshProxies()
 	state.setActiveSection(sectionProxies)
 
+	hops := state.proxies[0].hops
+	if len(hops) != 2 {
+		t.Fatal("missing route hops")
+	}
 	for _, width := range []float32{960, 1700} {
 		var canvas gfx.Canvas
 		state.Paint(&canvas, gfx.Size{Width: width, Height: 800})
+		row, rowOK := canvas.HitBounds(hitProxyRowList.At(0))
+		status, statusOK := canvas.HitBounds(hitProxyRowSwitchList.At(1))
 		edit, editOK := canvas.HitBounds(hitProxyRowEditList.At(1))
 		remove, removeOK := canvas.HitBounds(hitProxyRowDeleteList.At(1))
-		if !editOK || !removeOK || edit.X+edit.Width > remove.X || remove.X+remove.Width > width || edit.Y != remove.Y {
-			t.Fatalf("width %v: edit %v, delete %v", width, edit, remove)
+		if !rowOK || !statusOK || !editOK || !removeOK || edit.Right() > remove.X || remove.Right() > row.Right() || edit.Y != remove.Y {
+			t.Fatalf("width %v: row %v, status %v, edit %v, delete %v", width, row, status, edit, remove)
 		}
-		if width == 1700 {
-			if len(state.proxies[0].hops) != 2 {
-				t.Fatal("missing route hops")
-			}
-			status, _ := canvas.HitBounds(hitProxyRowSwitchList.At(1))
-			for _, hop := range state.proxies[0].hops {
-				for _, want := range []string{hop.Label, hop.Address} {
-					found := false
-					for _, label := range canvas.Texts() {
-						if label.Value == want && label.Bounds.X > status.X && label.Bounds.X+label.Bounds.Width <= edit.X {
-							found = true
-						}
-					}
-					if !found {
-						t.Errorf("wide route truncated %q", want)
-					}
+
+		// Only the hop labels to the right of the switch belong to the
+		// topology. The host names also appear in the fixed columns.
+		inPath := func(label gfx.Text) bool {
+			return label.HasClip && label.ClipOf.X >= status.Right() &&
+				label.Bounds.Y >= row.Y && label.Bounds.Bottom() <= row.Bottom() &&
+				label.Bounds.X < label.ClipOf.Right() && label.Bounds.Right() > label.ClipOf.X
+		}
+		if width == 960 {
+			// A narrow path can truncate text or clip a hop altogether.
+			// Any visible path text must stop before the actions.
+			for _, label := range canvas.Texts() {
+				if inPath(label) && label.ClipOf.Right() > edit.X {
+					t.Errorf("width %v: path clip %v overlaps edit %v", width, label.ClipOf, edit)
 				}
+			}
+			continue
+		}
+
+		pathText := func(value string) (gfx.Text, bool) {
+			for _, label := range canvas.Texts() {
+				if label.Value == value && inPath(label) {
+					return label, true
+				}
+			}
+			return gfx.Text{}, false
+		}
+		first, firstOK := pathText(hops[0].Address)
+		last, lastOK := pathText(hops[1].Address)
+		path := first.ClipOf
+		if !firstOK || !lastOK || last.ClipOf != path || path.Right() > edit.X {
+			t.Fatalf("width %v: path clip %v does not cover both hops before edit %v", width, path, edit)
+		}
+
+		// The first address gives the leading inset. The last should leave
+		// only comparable room on the right, with the path next to the actions.
+		leftGap := first.Bounds.X - path.X
+		rightGap := path.Right() - last.Bounds.Right()
+		if rightGap < 0 || rightGap > leftGap+1 || edit.X-path.Right() > edit.Width {
+			t.Errorf("width %v: path leaves %.1f on the left and %.1f on the right, with %.1f before edit",
+				width, leftGap, rightGap, edit.X-path.Right())
+		}
+		for _, hop := range hops {
+			if label, ok := pathText(hop.Label); !ok || label.ClipOf != path || label.Bounds.Right() > path.Right() {
+				t.Errorf("wide route truncated %q", hop.Label)
 			}
 		}
 	}
