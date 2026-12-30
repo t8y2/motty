@@ -44,12 +44,7 @@ var (
 	}
 	shortcutFlushTimeout  = 5 * time.Second
 	desktopShortcutSync   = desktopShortcutUpdater{run: applyDesktopShortcuts}
-	notifyDesktopShortcut = sendDesktopShortcutNotify
-	desktopShortcutNotify = desktopShortcutNotifier{
-		send: func(event, flags uintptr, path string) {
-			notifyDesktopShortcut(event, flags, path)
-		},
-	}
+	desktopShortcutNotify = desktopShortcutNotifier{send: sendDesktopShortcutNotify}
 )
 
 // desktopShortcutNotifier delivers SHChangeNotify(SHCNF_FLUSH) off the
@@ -102,6 +97,14 @@ func (n *desktopShortcutNotifier) loop() {
 			sendFn(shcneUpdateItem, shcnfPathW|shcnfFlush, path)
 		}
 	}
+}
+
+func (n *desktopShortcutNotifier) setSend(fn func(event, flags uintptr, path string)) func(event, flags uintptr, path string) {
+	n.mu.Lock()
+	prev := n.send
+	n.send = fn
+	n.mu.Unlock()
+	return prev
 }
 
 func (n *desktopShortcutNotifier) waitIdle(timeout time.Duration) bool {
@@ -253,8 +256,15 @@ func (u *desktopShortcutUpdater) wait(timeout time.Duration) bool {
 }
 
 func flushDesktopShortcuts() {
-	if !desktopShortcutSync.wait(shortcutFlushTimeout) {
+	deadline := time.Now().Add(shortcutFlushTimeout)
+	if !desktopShortcutSync.wait(time.Until(deadline)) {
 		log.Printf("motty: desktop shortcuts: timed out waiting for final sync on shutdown")
+		return
+	}
+	if remaining := time.Until(deadline); remaining > 0 {
+		if !desktopShortcutNotify.waitIdle(remaining) {
+			log.Printf("motty: desktop shortcuts: timed out waiting for shell icon refresh on shutdown")
+		}
 	}
 }
 

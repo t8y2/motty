@@ -851,12 +851,10 @@ func TestDesktopShortcutUserMappedFileRetries(t *testing.T) {
 }
 
 func TestDesktopShortcutNotifyUsesFlushAndSkipsFailedSave(t *testing.T) {
-	savedNotify := notifyDesktopShortcut
+	if !desktopShortcutNotify.waitIdle(2 * time.Second) {
+		t.Fatal("desktopShortcutNotify did not become idle before test")
+	}
 	savedDelays := shortcutRetryDelays
-	t.Cleanup(func() {
-		notifyDesktopShortcut = savedNotify
-		shortcutRetryDelays = savedDelays
-	})
 	shortcutRetryDelays = []time.Duration{5 * time.Millisecond}
 
 	type notifyCall struct {
@@ -866,11 +864,16 @@ func TestDesktopShortcutNotifyUsesFlushAndSkipsFailedSave(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var calls []notifyCall
-	notifyDesktopShortcut = func(event, flags uintptr, path string) {
+	savedSend := desktopShortcutNotify.setSend(func(event, flags uintptr, path string) {
 		mu.Lock()
 		calls = append(calls, notifyCall{event: event, flags: flags, path: path})
 		mu.Unlock()
-	}
+	})
+	t.Cleanup(func() {
+		desktopShortcutNotify.waitIdle(2 * time.Second)
+		desktopShortcutNotify.setSend(savedSend)
+		shortcutRetryDelays = savedDelays
+	})
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -928,20 +931,16 @@ func TestDesktopShortcutNotifyUsesFlushAndSkipsFailedSave(t *testing.T) {
 }
 
 func TestDesktopShortcutDelayedNotifyDoesNotBlockWriterOrExit(t *testing.T) {
-	savedNotify := notifyDesktopShortcut
-	t.Cleanup(func() {
-		desktopShortcutNotify.waitIdle(2 * time.Second)
-		notifyDesktopShortcut = savedNotify
-	})
-
+	if !desktopShortcutNotify.waitIdle(2 * time.Second) {
+		t.Fatal("desktopShortcutNotify did not become idle before test")
+	}
 	notifyStarted := make(chan struct{}, 4)
 	releaseNotify := make(chan struct{})
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseNotify) }) }
-	t.Cleanup(release)
 	var mu sync.Mutex
 	var notifyCount int
-	notifyDesktopShortcut = func(event, flags uintptr, path string) {
+	savedSend := desktopShortcutNotify.setSend(func(event, flags uintptr, path string) {
 		mu.Lock()
 		notifyCount++
 		first := notifyCount == 1
@@ -950,7 +949,12 @@ func TestDesktopShortcutDelayedNotifyDoesNotBlockWriterOrExit(t *testing.T) {
 		if first {
 			<-releaseNotify
 		}
-	}
+	})
+	t.Cleanup(func() {
+		release()
+		desktopShortcutNotify.waitIdle(2 * time.Second)
+		desktopShortcutNotify.setSend(savedSend)
+	})
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
