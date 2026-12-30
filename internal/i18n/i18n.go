@@ -1501,6 +1501,9 @@ type Messages struct {
 
 	// Local SSH port forwarding.
 	ForwardTitle                  string
+	ForwardSessionTitle           string
+	ForwardSessionClose           string
+	ForwardSessionDescription     string
 	ForwardDescription            string
 	ForwardAdd                    string
 	ForwardRemove                 string

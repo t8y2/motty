@@ -1790,6 +1790,7 @@ func (state *State) Close() {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		session.mcpDuplicate.report(errAIClosed)
+		state.stopSessionOnlyForwards(session, false)
 		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
@@ -3315,6 +3316,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 		state.stopBitwardenUnlock()
 	}
 	state.stopSessionForwards(session.ID, false)
+	state.stopSessionOnlyForwards(session, false)
 	if session.term != nil {
 		// Closing removes the session before the next pump can report shell
 		// termination. Complete any waiter and start background result expiry.

@@ -1633,6 +1633,9 @@ var TraditionalMessages = Messages{
 	KeyHide:                     "隱藏私密金鑰",
 
 	ForwardTitle:                  "連接埠轉發",
+	ForwardSessionTitle:           "工作階段連接埠轉發",
+	ForwardSessionDescription:     "此規則使用目前的 SSH 連線，關閉終端機時會自動移除。",
+	ForwardSessionClose:           "關閉工作階段連接埠轉發",
 	ForwardDescription:            "透過 SSH 建立本機、遠端、SOCKS5、HTTP CONNECT 或遠端 SOCKS5 監聽。",
 	ForwardAdd:                    "新增轉發",
 	ForwardRemove:                 "移除",

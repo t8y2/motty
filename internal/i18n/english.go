@@ -1633,6 +1633,9 @@ var EnglishMessages = Messages{
 	KeyHide:                     "Hide private key",
 
 	ForwardTitle:                  "Port Forwarding",
+	ForwardSessionTitle:           "Session Port Forwarding",
+	ForwardSessionDescription:     "This rule uses the current SSH connection and is removed when you close the terminal.",
+	ForwardSessionClose:           "Close session port forwarding",
 	ForwardDescription:            "Route TCP listeners across SSH with local, remote, SOCKS5, HTTP CONNECT, or remote SOCKS5 rules.",
 	ForwardAdd:                    "New Forward",
 	ForwardRemove:                 "Remove",

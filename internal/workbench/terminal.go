@@ -2911,7 +2911,8 @@ type terminalChrome struct {
 	top        float32
 	bottomRows int
 	// bottom is a strip under the terminal: the container a shell runs in.
-	bottom float32
+	bottom       float32
+	forwardPanel bool
 }
 
 func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
@@ -2924,7 +2925,7 @@ func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chro
 
 func terminalPaneGeometry(bounds gfx.Rect, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
 	bounds.Y += chrome.top
-	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom, 0)
+	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom-sessionForwardPanelHeight(bounds, chrome, cellHeight), 0)
 	grid := terminalGeometryForArea(bounds, cellWidth, cellHeight, pad)
 	// A short split gives up its bottom margin before giving up the last
 	// usable rows. The grid and the PTY lose exactly the same space.
@@ -2980,6 +2981,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if session.containerName != "" {
 		chrome.bottom = containerBarHeight
 	}
+	chrome.forwardPanel = session.forwards != nil && session.forwards.open
 	return chrome, true
 }
 

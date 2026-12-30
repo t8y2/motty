@@ -391,6 +391,7 @@ type Session struct {
 	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
 	mcpOwner         string
 	remoteLogs       *remoteLogView
+	forwards         *sessionForwards
 	pendingSnippet   *boundSnippet
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session

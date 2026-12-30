@@ -302,6 +302,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		chrome = terminalChrome{top: infoBarHeight}
 	}
 	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t, bounds.Width))
+	forwardHeight := sessionForwardPanelHeight(bounds, chrome, state.cellHeight)
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder, rule := state.splitPaneHeader(!inactive)
@@ -355,7 +356,8 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			// AutoFocus re-requests focus on every declaration; skip it while the
 			// non-modal transfer center popover is open so it does not pull focus
 			// back from the popover and let Escape leak into the shell.
-			if session.ID == state.activeSessionID && !t.find.open && !state.transferCenterTakesFocus() {
+			forwardFocused := forwardHeight > 0 && tree.Within(ui.Canvas().Focused().Scope(), sessionForwardPanelScope(session))
+			if session.ID == state.activeSessionID && !t.find.open && !state.transferCenterTakesFocus() && !forwardFocused {
 				terminal.AutoFocus()
 			}
 			// The background and vertical scrollbar span the bottom margin,
@@ -366,6 +368,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 				state.declareContainerBar(session, chrome.bottom)
 			}
 		})
+		if forwardHeight > 0 {
+			state.declareSessionForwardPanel(session, forwardHeight)
+		}
 		state.declarePasteStop(session, bounds.Width, chrome.top)
 		state.declareTOTPWait(session, bounds.Width, chrome.top)
 		state.declareExpectProgress(session, bounds.Width, chrome.top)

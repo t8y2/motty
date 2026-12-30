@@ -1633,6 +1633,9 @@ var ChineseMessages = Messages{
 	KeyHide:                     "隐藏私钥",
 
 	ForwardTitle:                  "端口转发",
+	ForwardSessionTitle:           "会话端口转发",
+	ForwardSessionDescription:     "此规则使用当前 SSH 连接，关闭终端时自动移除。",
+	ForwardSessionClose:           "关闭会话端口转发",
 	ForwardDescription:            "通过 SSH 建立本地、远程、SOCKS5、HTTP CONNECT 或远程 SOCKS5 监听。",
 	ForwardAdd:                    "新建转发",
 	ForwardRemove:                 "移除",
