@@ -74,23 +74,11 @@ func (state *State) paintDebugEditor(canvas *gfx.Canvas, theme gfx.Theme, bounds
 // and the same palette a file window uses.
 func (state *State) debugHighlight(language, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
 	state.dev.marks = highlightCode(language, line, state.dev.marks[:0])
-	colors := state.debugCodeColors()
+	colors := state.codeColors()
 	for _, run := range state.dev.marks {
 		if int(run.Class) < len(colors) {
 			dst = append(dst, components.CodeEditorRun{Start: run.Start, End: run.End, Color: colors[run.Class]})
 		}
 	}
 	return dst
-}
-
-// debugCodeColors is the palette the gallery's highlighting draws from, taken
-// from the theme's ANSI colors as the file window takes them.
-func (state *State) debugCodeColors() [components.MarkdownCodeClasses]gfx.Color {
-	pal := state.pal
-	ansi := func(index int) gfx.Color { return gfx.RGB(pal.ansi[index][0], pal.ansi[index][1], pal.ansi[index][2]) }
-	return [components.MarkdownCodeClasses]gfx.Color{
-		components.CodeComment: pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3),
-		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
-		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
-	}
 }

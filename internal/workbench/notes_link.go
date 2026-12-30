@@ -20,7 +20,7 @@ import (
 	"motty/internal/configstore"
 )
 
-// A linked note keeps its text in a Markdown file instead of the library. The
+// A linked note keeps its text in a text file instead of the library. The
 // file is the single source of truth: the note holds the last text seen in it so
 // the note stays readable when the file cannot be reached, and a save writes the
 // file. What the note and the file last agreed on is remembered as a hash, so
@@ -38,7 +38,7 @@ var (
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 var (
-	errLinkNotUTF8    = errors.New("Markdown must be UTF-8")
+	errLinkNotUTF8    = errors.New("linked file must be UTF-8")
 	errLinkTooLarge   = errors.New("the file exceeds 1 MiB")
 	errLinkNotRegular = errors.New("not a regular file")
 )
@@ -181,7 +181,7 @@ func (s *State) noteLinkPath(id string) string {
 // not yet moved from the editor into the note.
 func (s *State) noteMemoryBody(id string) string {
 	if d := s.noteDrafts()[id]; d != nil && s.noteIndex(id) >= 0 {
-		return d.body.String()
+		return d.bodyForSave()
 	}
 	if i := s.noteIndex(id); i >= 0 {
 		return s.notes.list[i].Body
@@ -193,14 +193,26 @@ func (s *State) noteLinkMessage(err error) string {
 	return noteLinkMessage(err, s.noteText)
 }
 
-// linkNotes links Markdown files chosen by the user as notes.
+func (s *State) linkNoteFileLabel() string {
+	return s.noteText("Link text file", "链接文本文件", "Связать с текстовым файлом")
+}
+
+// Only explicitly chosen files get the wider filter. Linking a folder still
+// picks up Markdown alone, leaving unrelated configuration files untouched.
+func (s *State) noteFileFilters() []app.FileFilter {
+	return []app.FileFilter{{
+		Name:    s.noteText("Text files", "文本文件", "Текстовые файлы"),
+		Pattern: "*.md;*.markdown;*.txt;*.json;*.xml;*.config",
+	}}
+}
+
 func (s *State) linkNotes() {
 	if !s.flushNoteDraft() {
 		return
 	}
 	paths, err := s.options.OpenFiles(app.OpenFileOptions{
-		Title: s.noteText("Link Markdown file", "链接 Markdown 文件", "Связать с файлом Markdown"), AllowMultiple: true,
-		Filters: []app.FileFilter{{Name: s.noteText("Markdown", "Markdown", "Markdown"), Pattern: "*.md;*.markdown"}},
+		Title: s.linkNoteFileLabel(), AllowMultiple: true,
+		Filters: s.noteFileFilters(),
 	})
 	if errors.Is(err, app.ErrCanceled) {
 		return
@@ -212,7 +224,7 @@ func (s *State) linkNotes() {
 	s.linkNotePaths(paths)
 }
 
-// linkNotePaths links Markdown files, from either the picker or a path the
+// linkNotePaths links text files, from either the picker or a path the
 // operating system opened Motty with. The caller must already have flushed the
 // current note draft. The file remains the single source of truth.
 func (s *State) linkNotePaths(paths []string) bool {
@@ -429,7 +441,7 @@ func (s *State) noteLinkSetBodyAt(i int, id, body string, save bool) {
 	next.Updated = s.options.WallNow().UTC().Format(time.RFC3339Nano)
 	s.notes.list[i] = next
 	if d := s.noteDrafts()[id]; d != nil {
-		replaceNoteEditorValue(&d.body, body)
+		d.replaceBody(next)
 		d.draft.Body, d.draft.Revision, d.draft.Ancestors, d.draft.Updated = next.Body, next.Revision, next.Ancestors, next.Updated
 	}
 	if save {
@@ -593,7 +605,7 @@ func (s *State) noteLinkFork(id string) {
 
 // noteLinkLocate points a note whose file is gone at another file.
 func (s *State) noteLinkLocate(id string) {
-	paths, err := s.options.OpenFiles(app.OpenFileOptions{Title: s.noteText("Locate Markdown file", "重新定位 Markdown 文件", "Найти файл Markdown")})
+	paths, err := s.options.OpenFiles(app.OpenFileOptions{Title: s.noteText("Locate text file", "重新定位文本文件", "Найти текстовый файл")})
 	if errors.Is(err, app.ErrCanceled) {
 		return
 	}
@@ -620,6 +632,7 @@ func (s *State) noteLinkLocate(id string) {
 	}
 	s.notes.list[i].Link = &noteLink{Path: path}
 	if d := s.noteDrafts()[id]; d != nil {
+		d.replaceBody(s.notes.list[i])
 		d.draft.Link = s.notes.list[i].Link
 	}
 	st := s.noteLinkInfo(id)
@@ -637,6 +650,7 @@ func (s *State) noteLinkUnlink(id string) {
 	}
 	s.notes.list[i].Link = nil
 	if d := s.noteDrafts()[id]; d != nil {
+		d.replaceBody(s.notes.list[i])
 		d.draft.Link = nil
 	}
 	delete(s.noteLinks, id)

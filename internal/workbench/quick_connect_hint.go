@@ -83,6 +83,7 @@ type quickConnectScope struct {
 	tag     string
 	group   string
 	groupOn bool
+	allow   func(Host) bool
 }
 
 func (state *State) hostsPageConnectionScope() quickConnectScope {
@@ -91,7 +92,8 @@ func (state *State) hostsPageConnectionScope() quickConnectScope {
 
 func (scope quickConnectScope) matches(host Host) bool {
 	return scope.kind.matches(host) && matchesHostTag(host.Tags, scope.tag) &&
-		(!scope.groupOn || hostGroupWithin(strings.TrimSpace(host.Group), scope.group))
+		(!scope.groupOn || hostGroupWithin(strings.TrimSpace(host.Group), scope.group)) &&
+		(scope.allow == nil || scope.allow(host))
 }
 
 // applyProtocol resolves an explicit protocol or a toolbar default once for
@@ -111,7 +113,7 @@ func (scope *quickConnectScope) applyProtocol(parsed *connection) {
 		return
 	}
 	parsed.protocol = protocol
-	parsed.files = protocol == protocolFTP
+	parsed.files = protocol.filesOnly()
 	parsed.terminal = terminal
 	parsed.explicitProtocol = true
 	if !parsed.explicitPort {
@@ -156,6 +158,7 @@ func (state *State) inspectQuickConnectQuery(raw string, scope quickConnectScope
 		return quickConnectPreview{}
 	}
 	scope.applyProtocol(&parsed)
+	parsed = state.resolveFileTarget(parsed)
 	endpointHidden := false
 	for _, host := range state.hosts {
 		if targetNamesHost(host, parsed) {
@@ -213,6 +216,41 @@ func (state *State) hostsPageVisibleHostCount() int {
 	return count
 }
 
+// filteredHostsPageTarget resolves a non-explicit hosts-page search query
+// against the currently visible hosts matching scope when no saved host matches
+// query exactly by label or address. It returns handled=true when the query
+// should resolve to the returned host (or stay on the filtered list when
+// host.ID == 0) instead of falling through to quick-connect.
+func (state *State) filteredHostsPageTarget(query string, scope quickConnectScope) (Host, bool) {
+	for _, host := range state.hosts {
+		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			return Host{}, false
+		}
+	}
+	// A target such as [2001:db8::1] names the unbracketed endpoint.
+	// Let the normal resolver enforce its scope before considering notes.
+	if parsed, err := parseConnection(query); err == nil &&
+		(parsed.explicitProtocol || parsed.user != "" || parsed.explicitPort || !strings.EqualFold(parsed.host, query)) {
+		return Host{}, false
+	}
+	match, count := 0, 0
+	for _, index := range state.visible {
+		host := &state.hosts[index]
+		if !scope.matches(*host) {
+			continue
+		}
+		if host.ID == state.selectedHostID {
+			return *host, true
+		}
+		match = index
+		count++
+	}
+	if count == 1 {
+		return state.hosts[match], true
+	}
+	return Host{}, count > 1
+}
+
 // submitHostsPageSearch executes the hosts page's search/connect action using
 // the same scoped target decision shared by the preview, toolbar Connect
 // button, empty-state quick-connect button, and Enter in hitSearch.
@@ -221,21 +259,28 @@ func (state *State) submitHostsPageSearch() {
 		state.connectSelectedHost()
 		return
 	}
-	if state.hostsPageQuickConnectPreview().canConnect || state.hostsPageVisibleHostCount() == 0 {
-		state.connectTyped()
-		return
-	}
-	state.connectSelectedHost()
+	state.connectTyped()
 }
 
 // hostsPageQuickConnectPreview evaluates the hosts page's search query under
 // its active connection-type, group, and tag filters.
 func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
-	return state.inspectQuickConnectQuery(
-		state.typedQuery(),
-		state.hostsPageConnectionScope(),
-		state.hostsPageVisibleHostCount() == 0,
-	)
+	query := state.typedQuery()
+	scope := state.hostsPageConnectionScope()
+	if query != "" {
+		if host, handled := state.filteredHostsPageTarget(query, scope); handled {
+			if host.ID == 0 {
+				return quickConnectPreview{}
+			}
+			return quickConnectPreview{
+				canConnect:    true,
+				isTemporary:   false,
+				protocolLabel: state.hostProtocolChoiceLabel(host.Protocol),
+				displayTarget: redactLaunchText(query),
+			}
+		}
+	}
+	return state.inspectQuickConnectQuery(query, scope, state.hostsPageVisibleHostCount() == 0)
 }
 
 // hostsPanelQuickConnectPreview evaluates the sidebar hosts panel's search
@@ -245,7 +290,7 @@ func (state *State) hostsPanelQuickConnectPreview() quickConnectPreview {
 	panel := &state.hostsPanel
 	return state.inspectQuickConnectQuery(
 		panel.search.Text(),
-		quickConnectScope{kind: panel.kind},
+		state.hostsPanelQuickConnectScope(),
 		len(panel.hosts) == 0,
 	)
 }
@@ -473,7 +518,7 @@ func (state *State) clickQuickConnectHint(id gfx.ID) bool {
 		query := strings.TrimSpace(panel.search.Text())
 		if query != "" && state.hostsPanelQuickConnectPreview().canConnect {
 			state.pendingWorkspace, state.pendingPane = 0, 0
-			state.connectQuery(query, quickConnectScope{kind: panel.kind})
+			state.connectQuery(query, state.hostsPanelQuickConnectScope())
 		}
 		return true
 	}

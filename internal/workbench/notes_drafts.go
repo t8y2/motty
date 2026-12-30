@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/text"
+	"motty/internal/filecontent"
 )
 
 // Content and undo history belong to a note. Native windows own only views.
@@ -19,6 +20,11 @@ type noteDraft struct {
 	lastChange        time.Duration
 	problem           string
 	owner             *notesUI
+
+	// For a uniform CRLF text file, the editor uses LF while draft.Body
+	// retains the serialized bytes used by the store and disk conflict checks.
+	crlf               bool
+	editorBodyBaseline string
 }
 
 type noteEditorSelection struct {
@@ -36,8 +42,49 @@ func (d *noteDraft) composing() bool {
 	return false
 }
 func (d *noteDraft) changed() bool {
-	return d.title.String() != d.draft.Title || d.body.String() != d.draft.Body || !slices.Equal(noteWords(d.tags.String()), d.draft.Tags) || d.conflictSuffix != ""
+	return d.title.String() != d.draft.Title || d.bodyChanged() || !slices.Equal(noteWords(d.tags.String()), d.draft.Tags) || d.conflictSuffix != ""
 }
+func (d *noteDraft) bodyChanged() bool {
+	if d.crlf {
+		return d.body.String() != d.editorBodyBaseline
+	}
+	return d.body.String() != d.draft.Body
+}
+
+func (d *noteDraft) bodyForSave() string {
+	value := d.body.String()
+	if d.crlf {
+		if value == d.editorBodyBaseline {
+			return d.draft.Body
+		}
+		return filecontent.NormalizeLineEndings(value, "\r\n")
+	}
+	return value
+}
+
+func (d *noteDraft) loadBody(note savedNote) string {
+	linkedText := note.Link != nil && !isMarkdownName(note.Link.Path)
+	d.crlf = linkedText && (filecontent.UsesOnlyCRLF(note.Body) ||
+		d.crlf && note.Body == d.draft.Body)
+	d.editorBodyBaseline = ""
+	if d.crlf {
+		d.editorBodyBaseline = filecontent.NormalizeLineEndings(note.Body, "\n")
+		return d.editorBodyBaseline
+	}
+	return note.Body
+}
+
+func (d *noteDraft) replaceBody(note savedNote) {
+	// A refresh of our own save already has the right contents. In
+	// particular, do not rewrite the buffer and add a new undo unit.
+	if note.Body == d.draft.Body && !d.bodyChanged() &&
+		(d.draft.Link == nil && note.Link == nil ||
+			d.draft.Link != nil && note.Link != nil && d.draft.Link.Path == note.Link.Path) {
+		return
+	}
+	replaceNoteEditorValue(&d.body, d.loadBody(note))
+}
+
 func (s *State) noteDrafts() map[string]*noteDraft {
 	if s.notes.drafts == nil {
 		s.notes.drafts = map[string]*noteDraft{}
@@ -57,7 +104,7 @@ func (s *State) noteBuffer(id string) *noteDraft {
 	}
 	d := &noteDraft{draft: s.notes.list[s.noteIndex(id)]}
 	d.title.Insert(d.draft.Title)
-	d.body.Insert(d.draft.Body)
+	d.body.Insert(d.loadBody(d.draft))
 	d.tags.Insert(strings.Join(d.draft.Tags, ", "))
 	drafts[id] = d
 	return d
@@ -169,7 +216,7 @@ func (s *State) invalidateNoteViews() {
 // Apply persisted metadata without replacing an editor or its undo history.
 func applyNoteIncoming(d *noteDraft, note savedNote) {
 	replaceNoteEditorValue(&d.title, note.Title)
-	replaceNoteEditorValue(&d.body, note.Body)
+	d.replaceBody(note)
 	replaceNoteEditorValue(&d.tags, strings.Join(note.Tags, ", "))
 	d.draft = note
 }

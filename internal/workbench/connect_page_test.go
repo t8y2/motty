@@ -148,6 +148,73 @@ func TestAHostAlreadyInKnownHostsIsSaidToMatch(t *testing.T) {
 	if got := state.sessions[0].details[stageHostKey]; !strings.Contains(got, "known_hosts") {
 		t.Fatalf("host key row says %q", got)
 	}
+	for _, event := range state.sessions[0].connectionStory {
+		if event.kind == connectionEventHostKeyAutoTrusted {
+			t.Fatal("a known host was logged as auto-trusted")
+		}
+	}
+}
+
+// A key accept-new saved unasked is reported as auto-trusted, never as a key
+// that was already in known_hosts, and the connection log records it once.
+func TestAnAutoTrustedHostKeyIsReportedAndLogged(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	key := testHostKey
+	key.AutoTrusted = true
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseAuthenticating; s.HostKey = key })
+	state.Wake()
+	session := &state.sessions[0]
+	got := session.details[stageHostKey]
+	if got == state.messages.ConnDetailKnownHost || !strings.Contains(got, key.Type) || !strings.Contains(got, key.Fingerprint) {
+		t.Fatalf("auto-trusted host key row says %q", got)
+	}
+	// Later authentication phases keep the same status and must not log it again.
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhasePasswordPrompt; s.Attempt = 1 })
+	state.Wake()
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseAuthenticating })
+	state.Wake()
+	count := 0
+	for _, event := range session.connectionStory {
+		if event.kind == connectionEventHostKeyAutoTrusted {
+			count++
+			if !strings.Contains(event.detail, key.Fingerprint) || !strings.Contains(event.detail, key.Type) {
+				t.Fatalf("auto-trust log detail = %q", event.detail)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("auto-trust events = %d, want 1", count)
+	}
+	if log := string(appendConnectionLog(nil, session)); !strings.Contains(log, "Auto-trusted and saved new host key") || !strings.Contains(log, key.Fingerprint) {
+		t.Fatalf("connection log omits the auto-trusted key:\n%s", log)
+	}
+}
+
+// An auto-trusted jump host key is named as the jump's in the connection log.
+func TestAnAutoTrustedJumpHostKeyIsNamedInTheLog(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	key := testHostKey
+	key.AutoTrusted = true
+	fake.set(func(s *sshconn.Status) {
+		s.Phase = sshconn.PhaseAuthenticating
+		s.HostKey = key
+		s.EndpointRole = sshconn.EndpointProxyJump
+		s.Endpoint = sshconn.Endpoint{Host: "bastion.example", Port: 2222, User: "ops"}
+	})
+	state.Wake()
+	for _, event := range state.sessions[0].connectionStory {
+		if event.kind == connectionEventHostKeyAutoTrusted {
+			if !strings.Contains(event.detail, "jump ops@bastion.example:2222") {
+				t.Fatalf("jump auto-trust detail = %q", event.detail)
+			}
+			return
+		}
+	}
+	t.Fatal("the jump host's auto-trusted key was not logged")
 }
 
 func TestTheTerminalTakesOverWhenTheShellFirstSpeaks(t *testing.T) {

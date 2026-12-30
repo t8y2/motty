@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -98,14 +99,14 @@ func main() {
 	// exits. A headless test run is its own world and never meets the real one.
 	if os.Getenv("VIVA_HEADLESS") != "" {
 		if err := headlessClaim(datadir.Current().Dir); err != nil {
-			fatal(err)
+			fatal(duringStartup, err)
 		}
 	} else {
 		primary, claim, err := claimLaunchAs(datadir.Current().Dir, elevatedRun, handoff, func(more []string) {
 			windows.launch(more)
 		})
 		if err != nil {
-			fatal(err)
+			fatal(duringStartup, err)
 		} else if !primary {
 			explainSecondaryLaunch(os.Stderr)
 			return
@@ -130,8 +131,10 @@ func main() {
 	// Security-key agents started for a connection are stopped on quit; a
 	// connection normally does this itself, but a quit can outrun one.
 	defer workbench.ShutdownSecurityKeyAgents()
+	defer flushDesktopShortcuts()
 	var hotkeys *globalToggle
 	var unregisterIconFont func()
+	stage := duringStartup
 	err := app.RunApplication(func(application *app.Application) error {
 		// The Dock tile appears with the first window; choose the icon before
 		// that so a saved color is shown from the start instead of the green
@@ -171,6 +174,18 @@ func main() {
 		windowGroup.SetTransferProgress(func(_ int, fraction float32) {
 			application.SetProgress(fraction)
 		})
+		if runtime.GOOS == "darwin" {
+			windowGroup.SetTerminalDockBadge(func(unread int) {
+				label := buildinfo.DockBadge
+				if unread > 0 {
+					if label != "" {
+						label += " "
+					}
+					label += strconv.Itoa(unread)
+				}
+				application.SetDockBadge(label)
+			})
+		}
 		firstWindow := true
 		// openWindowAt opens the window filed under id. A new window takes the
 		// next number, which is what the New Window command and a torn-off tab
@@ -238,15 +253,11 @@ func main() {
 		if err != nil {
 			return err
 		}
+		stage = afterStartup
 		for id := 2; id <= restored; id++ {
 			if openErr := openWindowAt(id); openErr != nil {
 				log.Printf("motty: restore window %d: %v", id, openErr)
 			}
-		}
-		// A development copy is told apart on its Dock icon, where every window
-		// shows it, rather than by renaming the product in the interface.
-		if buildinfo.DockBadge != "" {
-			application.SetDockBadge(buildinfo.DockBadge)
 		}
 		// Putting the icon in the status area costs about 60 ms, which would
 		// otherwise be part of how long the window takes to appear.
@@ -266,7 +277,7 @@ func main() {
 	// well so a failed shutdown does not leave one running.
 	workbench.ShutdownSecurityKeyAgents()
 	if err != nil {
-		fatal(err)
+		fatal(stage, err)
 	}
 	log.Print("motty: exiting normally")
 }
@@ -573,11 +584,17 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}
 	}
-	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon)
+	taskbarRelaunchName := desktopTaskbarRelaunchName()
+	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon, taskbarRelaunchName)
 	if hotkeys != nil {
 		openContentWindow = hotkeys.WrapOpenContentWindow(openContentWindow, func() bool {
 			return state != nil && state.ProfileLocked()
 		})
+	}
+	location := datadir.Current()
+	var portableRoot string
+	if location.Portable {
+		portableRoot = filepath.Dir(location.Dir)
 	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
@@ -614,7 +631,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return preview, nil
 		},
 		CloseWindow:        func() { requestClose(func() { mainWindow.Close() }) },
-		KnownHostsPath:     knownHostsPath(datadir.Current().Dir),
+		KnownHostsPath:     knownHostsPath(location.Dir),
+		PortableRoot:       portableRoot,
 		Keystore:           keystore(),
 		PreferredLanguages: preferredLanguages,
 		TerminalSymbolFont: terminalSymbolFontFamily,
@@ -724,21 +742,22 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 
 	var err error
 	config := app.Config{
-		Title:          state.WindowTitle(mainWindowTitle()),
-		Class:          desktopWindowClass(),
-		Icon:           desktopWindowIcon(state.WindowIcon()),
-		Tree:           workbench.Tree(),
-		Width:          width,
-		Height:         height,
-		MinWidth:       workbench.MinimumWindowWidth,
-		MinHeight:      workbench.MinimumWindowHeight,
-		Origin:         origin,
-		Maximized:      maximized,
-		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: workbench.TitlebarHeight,
-		WindowControls: state.WindowControlsStyle,
-		TextInput:      resolveInput,
-		Invalidator:    &invalidator,
+		Title:               state.WindowTitle(mainWindowTitle()),
+		Class:               desktopWindowClass(),
+		TaskbarRelaunchName: taskbarRelaunchName,
+		Icon:                desktopWindowIcon(state.WindowIcon()),
+		Tree:                workbench.Tree(),
+		Width:               width,
+		Height:              height,
+		MinWidth:            workbench.MinimumWindowWidth,
+		MinHeight:           workbench.MinimumWindowHeight,
+		Origin:              origin,
+		Maximized:           maximized,
+		WindowMode:          app.WindowCustomTitlebar,
+		TitlebarHeight:      workbench.TitlebarHeight,
+		WindowControls:      state.WindowControlsStyle,
+		TextInput:           resolveInput,
+		Invalidator:         &invalidator,
 		OnWake: func() {
 			state.Wake()
 			status.refresh()
@@ -795,6 +814,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		state.SetShortcutCapture(mainWindow.CaptureSystemShortcuts)
 		state.SetFullscreenControl(mainWindow.SetFullscreen)
 		state.SetMonitorControl(mainWindow.Monitors, mainWindow.SetFullscreenAllMonitors)
+		state.SetFullscreenMonitorControl(mainWindow.SetFullscreenOnMonitor)
 		if !elevatedRun {
 			hub.Add(state, mainWindow.Show)
 		}
@@ -831,12 +851,13 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 }
 
 // wrapContentWindowIcon gives standalone content windows the same desktop
-// identity and Windows icon resource as the main workbench window so taskbar
-// buttons follow the configured logo color.
+// identity, relaunch target and icon as the main workbench window so they
+// share its Windows taskbar button.
 func wrapContentWindowIcon(
 	open func(app.Config, *gfx.Canvas) (*app.ContentWindow, error),
 	windowClass func() string,
 	resolveIcon func(app.WindowIcon) app.WindowIcon,
+	taskbarRelaunchName string,
 ) func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
 	if open == nil {
 		return nil
@@ -844,6 +865,9 @@ func wrapContentWindowIcon(
 	return func(config app.Config, canvas *gfx.Canvas) (*app.ContentWindow, error) {
 		if config.Class == "" && windowClass != nil {
 			config.Class = windowClass()
+			if config.TaskbarRelaunchName == "" {
+				config.TaskbarRelaunchName = taskbarRelaunchName
+			}
 		}
 		if config.Icon.Size > 0 && len(config.Icon.RGBA) > 0 && resolveIcon != nil {
 			config.Icon = resolveIcon(config.Icon)

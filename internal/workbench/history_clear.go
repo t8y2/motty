@@ -120,10 +120,10 @@ func (state *State) startHistoryClear(store *cmdhistory.Queue) {
 // Late reads are invalidated before applying a newly recorded command.
 func (state *State) historyChanged(key, command string, used time.Time) {
 	for _, peer := range state.historyPeers() {
-		peer.completion.generation++
 		if command == "" {
-			peer.history.ghost = nil
+			peer.forgetCompletionHistory()
 		} else {
+			peer.completion.generation++
 			peer.noteGhostCommand(key, command, used)
 		}
 		peer.closeCompletionList()

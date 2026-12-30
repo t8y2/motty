@@ -257,6 +257,7 @@ func (state *State) rebuildTerminalLook() {
 		look.epoch = state.termEpoch
 		state.termPal = look
 	}
+	state.rebuildSyntaxColors()
 	for index := range state.sessions {
 		state.reportTerminalColors(state.sessions[index].term)
 	}
@@ -288,6 +289,7 @@ func paletteFromScheme(fallback *palette, scheme *colorScheme) palette {
 	} else {
 		pal = lightPalette
 	}
+	pal.fromTerminalScheme = true
 	if fallback != nil {
 		pal.hideApplicationBackground = fallback.hideApplicationBackground
 	}
@@ -377,7 +379,6 @@ const (
 	schemeCardHeight   = float32(54)
 	schemeCardGap      = float32(10)
 	schemeColumns      = 4
-	schemePicksPad     = float32(18)
 	schemeCardMinWidth = float32(136) // four swatches and room for the name beside the check
 	schemeSearchHeight = float32(38)
 
@@ -456,9 +457,8 @@ func (state *State) paintSchemeSettings(page *settingsPage) {
 func (state *State) paintSchemePicks(page *settingsPage) {
 	m, pal := state.messages.Tools, state.pal
 	page.group(m.SchemeGroup, func() {
-		page.rows++
-		ui.Column().PadSides(14, schemePicksPad, 22, schemePicksPad).EllipsisTooltip(true).Children(func() {
-			ui.Paragraph(m.SchemeDescription, 0).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
+		page.separator()
+		ui.Column().PadSides(14, settingsRowPadX, 22, settingsRowPadX).EllipsisTooltip(true).Children(func() {
 			look := m.SchemeLookDark
 			if state.terminalSchemeAppearance() == appearanceLight {
 				look = m.SchemeLookLight
@@ -577,8 +577,8 @@ func (state *State) declareToolbarSchemeMenu(menu *ui.MenuItems) {
 		state.schemeMenuItem(menu, index, active)
 	}
 	dark, light := state.communitySchemeIndices()
-	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeDark), dark, active)
-	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeLight), light, active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s (%s)", m.SchemeCommunity, m.SchemeDark), dark, active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s (%s)", m.SchemeCommunity, m.SchemeLight), light, active)
 	state.schemeMenuGroup(menu, m.SchemeMine, state.userSchemeIndices(), active)
 }
 
@@ -654,7 +654,7 @@ func (state *State) schemeQuickPicks() []int {
 // paintSchemeCards fits up to four cards per row. An incomplete last row keeps
 // its cards the width of the others.
 func (state *State) paintSchemeCards(page *settingsPage, indices []int) {
-	room := page.width - 2*schemePicksPad
+	room := page.width - 2*settingsRowPadX
 	columns := min(schemeColumns, max(1, int((room+schemeCardGap)/(schemeCardMinWidth+schemeCardGap))))
 	for start := 0; start < len(indices); start += columns {
 		end := min(start+columns, len(indices))

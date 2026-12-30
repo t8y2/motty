@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -288,6 +289,108 @@ func TestAISettingsCatalog(t *testing.T) {
 	result = readAISettings(s, nil, tools.SettingsArgs{Query: "terminal_font_size"}, false, &saved, &s.ai.settings, false)
 	if !strings.Contains(result.Text, `"current":17`) {
 		t.Fatal(result.Text)
+	}
+}
+
+func TestAISettingsHintsFollowLiveValues(t *testing.T) {
+	s, _ := assistantTestSession(t, &scriptedModel{})
+	m := s.messages.AISettings
+	live := defaultAISettings()
+	check := func(id string, want any, hint string) {
+		t.Helper()
+		result := readAISettings(s, nil, tools.SettingsArgs{Query: id}, true, nil, &live, false)
+		var page struct {
+			Results []struct {
+				Current     any
+				Description string
+			}
+		}
+		if err := json.Unmarshal(result.Structured, &page); err != nil || len(page.Results) != 1 ||
+			page.Results[0].Current != want || page.Results[0].Description != hint {
+			t.Fatalf("%s: expected %v and hint %q, got %s", id, want, hint, result.Text)
+		}
+	}
+	for _, tc := range []struct {
+		mode        gate.Mode
+		value, hint string
+	}{
+		{gate.ModeObserve, "observe", ""},
+		{gate.ModeAsk, "ask", m.MCPModeDesc},
+		{gate.ModeAllowAll, "allow-all", ""},
+	} {
+		live.mcpMode = tc.mode
+		check("mcp_mode", tc.value, tc.hint)
+		check("agent_mode", "observe", "")
+	}
+	live.agentMode = gate.ModeAsk
+	check("agent_mode", "ask", m.AgentModeDesc)
+	live.agentMode = gate.ModeAllowAll
+	check("agent_mode", "allow-all", "")
+	live.contextLines = 0
+	check("ai_context_lines", float64(0), m.ContextOffHint)
+	live.contextLines = 60
+	check("ai_context_lines", float64(60), "")
+}
+
+func TestAISettingsAnimationsOffCompatibility(t *testing.T) {
+	s, _ := assistantTestSession(t, &scriptedModel{})
+	s.animationsOff = false
+	s.pristine.AnimationsOff = true
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
+		s.language = lang
+		s.messages = i18n.For(lang)
+		for _, query := range []string{"animations_off", s.messages.SettingsAnimations, s.messages.SettingsAnimationsOff, "reduce motion"} {
+			result := readAISettings(s, nil, tools.SettingsArgs{Query: query}, true, nil, &s.ai.settings, false)
+			var page struct {
+				Results []struct {
+					ID, Title        string
+					Path             []string
+					Current, Default any
+				}
+			}
+			if err := json.Unmarshal(result.Structured, &page); err != nil {
+				t.Fatal(err)
+			}
+			// "reduce motion" also matches cursor smoothing in English.
+			matches := 0
+			for _, got := range page.Results {
+				if got.ID != "animations_off" {
+					continue
+				}
+				matches++
+				if len(got.Path) == 0 || got.Path[len(got.Path)-1] != s.messages.SettingsAnimations {
+					t.Fatalf("query %q: unexpected UI path %v", query, got.Path)
+				}
+				if got.Title != s.messages.SettingsAnimationsOff || got.Current != false || got.Default != true {
+					t.Fatalf("query %q: %+v", query, got)
+				}
+			}
+			if matches != 1 {
+				t.Fatalf("query %q: got %d results for animations_off", query, matches)
+			}
+		}
+	}
+
+	// Existing callers send true to disable animations and false to enable them.
+	for _, off := range []bool{true, false} {
+		row, err := checkedPreference(s, tools.SettingsArgs{ID: "animations_off", Expected: !off})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if off {
+			m := s.messages.AIPanel
+			want := "[" + s.messages.SettingsAnimations + "]\n" + fmt.Sprintf(m.SettingsChangeFmt, m.SettingsOn, m.SettingsOff)
+			if summary := preferenceSummary(s, row, off); !strings.HasSuffix(summary, want) {
+				t.Fatalf("approval does not match the visible toggle: %s", summary)
+			}
+		}
+		result, approved := applyRoundTripSetting(t, s, row, off, true)
+		if !approved || result.IsError || s.animationsOff != off {
+			t.Fatalf("write animations_off=%v: state=%v, result=%s", off, s.animationsOff, result.Text)
+		}
+		if _, err := checkedPreference(s, tools.SettingsArgs{ID: "animations_off", Expected: off}); err != nil {
+			t.Fatalf("read back animations_off=%v: %v", off, err)
+		}
 	}
 }
 

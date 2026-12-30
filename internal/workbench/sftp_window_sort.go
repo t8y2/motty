@@ -61,6 +61,8 @@ func (w *sftpWindow) sortFolderToTopOnSide(side int) {
 // then the previous order may be wrong (for example after resolving links).
 func (folder *sftpFolder) setListingRows(rows []sftpRow) {
 	folder.allRows = rows
+	folder.columnFit = sftpColumnFit{}
+	folder.sizeOrderDirty = false
 	folder.rowOrder = nil
 	folder.visibleAt = nil
 }
@@ -68,7 +70,9 @@ func (folder *sftpFolder) setListingRows(rows []sftpRow) {
 // Keep allRows in the order the worker supplied for sameResolvedSFTPListing.
 // Filtering only removes entries, so every query can walk the same permutation.
 func (folder *sftpFolder) orderedIndexes(order sftpWindowSort) []int {
-	if folder.rowOrder != nil && folder.orderedBy == order {
+	// A size change invalidates only the permutation sorted by size. Keep
+	// the index storage and the folded names until the listing changes.
+	if folder.rowOrder != nil && folder.orderedBy == order && !folder.sizeOrderDirty {
 		return folder.rowOrder
 	}
 	if folder.rowOrder == nil {
@@ -87,6 +91,7 @@ func (folder *sftpFolder) orderedIndexes(order sftpWindowSort) []int {
 		return order.compare(&folder.allRows[i], &folder.allRows[j])
 	})
 	folder.orderedBy = order
+	folder.sizeOrderDirty = false
 	return folder.rowOrder
 }
 
@@ -106,9 +111,21 @@ func (order sftpWindowSort) compare(a, b *sftpRow) int {
 	result := 0
 	switch sftpColumnKey(order.column) {
 	case sftpColumnSize:
-		if !a.entry.IsDir() {
-			result = cmp.Compare(a.entry.Size, b.entry.Size)
+		if a.entry.IsDir() {
+			if a.sizeKnown != b.sizeKnown {
+				if a.sizeKnown {
+					return -1
+				}
+				return 1
+			}
+			if !a.sizeKnown {
+				if res := strings.Compare(a.sortName, b.sortName); res != 0 {
+					return res
+				}
+				return strings.Compare(a.entry.Name, b.entry.Name)
+			}
 		}
+		result = cmp.Compare(a.entry.Size, b.entry.Size)
 	case sftpColumnKey(sftpSortCreated):
 		if a.entry.CreatedTime.IsZero() != b.entry.CreatedTime.IsZero() {
 			if a.entry.CreatedTime.IsZero() {

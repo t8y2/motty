@@ -528,7 +528,7 @@ func (state *State) locateSFTPTerminal(view *sftpView) {
 	if view.terminalPath == "" {
 		view.terminalSyncSkipped = false
 		if view.local || !state.waitForErasedLocate(view) {
-			view.status = state.messages.Tools.FilesLocateTerminalSkipped
+			view.status = sftpStatus{text: state.messages.Tools.FilesLocateTerminalSkipped}
 		}
 		return
 	}
@@ -540,7 +540,7 @@ func (state *State) locateSFTPTerminal(view *sftpView) {
 	state.queueSFTPListing(view, view.terminalPath, nav)
 	if !view.busy {
 		view.terminalPath, view.terminalLocate = "", false
-		view.status = state.messages.Tools.FilesLocateTerminalSkipped
+		view.status = sftpStatus{text: state.messages.Tools.FilesLocateTerminalSkipped}
 	}
 }
 
@@ -603,7 +603,7 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	if view.terminalSyncSkipped {
 		view.terminalSyncSkipped = false
 		if state.sftpTerminalFollow {
-			view.status = state.terminalFollowSkippedText(view)
+			view.status = sftpStatus{text: state.terminalFollowSkippedText(view)}
 		}
 	}
 	if view.terminalPath == "" {
@@ -657,9 +657,9 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	// could change the prompt between checking and sending the command.
 	if !ready || !pathOK || session.term.promptVersion != version || session.term.transferHoldsInput ||
 		!session.term.sendInput([]byte(command), false, true) {
-		view.status = state.terminalFollowSkippedText(view)
+		view.status = sftpStatus{text: state.terminalFollowSkippedText(view)}
 		if locate {
-			view.status = state.messages.Tools.FilesLocateTerminalSkipped
+			view.status = sftpStatus{text: state.messages.Tools.FilesLocateTerminalSkipped}
 		}
 		return
 	}

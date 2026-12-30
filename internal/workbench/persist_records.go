@@ -331,6 +331,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_trail_slow_ms":   true,
 	"terminal_copy_on_select":         true,
 	"terminal_shortcut_priority":      true,
+	"terminal_ctrl_c_mode":            true,
 	"terminal_ctrl_w_close_tab":       true,
 	// How the editing chords reach a remote desktop is a preference about the
 	// keys, not about this computer: a second Mac wants the same choice. Where
@@ -359,8 +360,10 @@ var syncedSettings = map[string]bool{
 	"custom_schemes":                  true,
 	"terminal_padding":                true,
 	"linux_ssh_bottom_rows":           true,
+	"terminal_alternate_scrollback":   true,
 	"terminal_keep_margins":           true,
 	"terminal_gutter":                 true,
+	"terminal_gutter_date":            true,
 	"terminal_gutter_millis":          true,
 	"terminal_word_wrap_off":          true,
 	"output_save_time":                true,
@@ -387,6 +390,7 @@ var syncedSettings = map[string]bool{
 	"copy_credential_confirm":     true,
 	"sftp_parallel":               true,
 	"file_preview_mb":             true,
+	"editor_tab_limit":            true,
 	"sftp_keep_times":             true,
 	"sftp_follow":                 true,
 	"sftp_terminal_follow":        true,
@@ -1520,9 +1524,8 @@ func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
 }
 
 // mergeSFTPLastDir combines one host's remembered folders from two windows.
-// Remote and local writes are merged independently by their own timestamps, so
-// a window that navigated remote while another stayed local cannot overwrite a
-// newer folder on the other side.
+// Each folder is merged by its own timestamp. Browsing or uploading in one
+// window cannot overwrite a newer folder used for a different purpose.
 func mergeSFTPLastDir(prev, cur savedSFTPLastDir) savedSFTPLastDir {
 	prev = normalizeSFTPLastDir(prev)
 	cur = normalizeSFTPLastDir(cur)
@@ -1560,7 +1563,11 @@ func mergeSFTPLastDir(prev, cur savedSFTPLastDir) savedSFTPLastDir {
 	default:
 		merged.Local, merged.LocalUpdated = cur.Local, cur.LocalUpdated
 	}
-	merged.Updated = laterSFTPLastDirTime(merged.RemoteUpdated, merged.LocalUpdated)
+	merged.Upload, merged.UploadUpdated = cur.Upload, cur.UploadUpdated
+	if cur.Upload == "" || prev.UploadUpdated.After(cur.UploadUpdated) {
+		merged.Upload, merged.UploadUpdated = prev.Upload, prev.UploadUpdated
+	}
+	merged.Updated = merged.latestDirectoryUpdate()
 	return merged
 }
 
@@ -1632,6 +1639,11 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 			change.Put = append(change.Put, entry)
 			change.Expected[key] = nil
 			continue
+		}
+		if key == syncConfigKey {
+			// A target's credentials and progress belong to the same revision as
+			// its selected ID. They cannot be patched into a concurrent switch.
+			change.Expected[key] = previous
 		}
 		before, err := projectRecord(key, previous)
 		if err != nil {
@@ -1853,6 +1865,8 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 			return nil, fresh, newConfigBase(), loadReport{outcome: loadUnreadable, kept: kept}, fmt.Errorf("open %s: %w", path, err)
 		}
 		return store, fresh, newConfigBase(), loadReport{outcome: loadUnreadable, kept: kept}, nil
+	case errors.Is(err, configstore.ErrBusy):
+		return nil, fresh, newConfigBase(), loadReport{outcome: loadBusy, err: err}, fmt.Errorf("open %s: %w", path, err)
 	case err != nil:
 		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("open %s: %w", path, err)
 	}
@@ -1860,16 +1874,28 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 	if err != nil {
 		// A lock or a failed read does not make the profile disposable.
 		store.Close()
-		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read %s: %w", path, err)
+		var report loadReport
+		if errors.Is(err, configstore.ErrBusy) {
+			report = loadReport{outcome: loadBusy, err: err}
+		}
+		return nil, fresh, newConfigBase(), report, fmt.Errorf("read %s: %w", path, err)
 	}
 	if migrated, migrationErr := migrateLocalToolbars(store, entries, local[localKey]); migrationErr != nil {
 		store.Close()
-		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate toolbar preferences: %w", migrationErr)
+		var report loadReport
+		if errors.Is(migrationErr, configstore.ErrBusy) {
+			report = loadReport{outcome: loadBusy, err: migrationErr}
+		}
+		return nil, fresh, newConfigBase(), report, fmt.Errorf("migrate toolbar preferences: %w", migrationErr)
 	} else if migrated {
 		entries, local, err = store.Load()
 		if err != nil {
 			store.Close()
-			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated toolbar preferences: %w", err)
+			var report loadReport
+			if errors.Is(err, configstore.ErrBusy) {
+				report = loadReport{outcome: loadBusy, err: err}
+			}
+			return nil, fresh, newConfigBase(), report, fmt.Errorf("read migrated toolbar preferences: %w", err)
 		}
 	}
 	saved, base, err = joinState(entries, local[localKey])
@@ -1877,13 +1903,21 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 		migrated, migrationErr := migrateLocalDeviceSettings(store, base, local[localKey])
 		if migrationErr != nil {
 			store.Close()
-			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate installation settings: %w", migrationErr)
+			var report loadReport
+			if errors.Is(migrationErr, configstore.ErrBusy) {
+				report = loadReport{outcome: loadBusy, err: migrationErr}
+			}
+			return nil, fresh, newConfigBase(), report, fmt.Errorf("migrate installation settings: %w", migrationErr)
 		}
 		if migrated {
 			entries, local, err = store.Load()
 			if err != nil {
 				store.Close()
-				return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated installation settings: %w", err)
+				var report loadReport
+				if errors.Is(err, configstore.ErrBusy) {
+					report = loadReport{outcome: loadBusy, err: err}
+				}
+				return nil, fresh, newConfigBase(), report, fmt.Errorf("read migrated installation settings: %w", err)
 			}
 			saved, base, err = joinState(entries, local[localKey])
 		}

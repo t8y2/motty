@@ -67,7 +67,7 @@ func (state *State) declareHostAlgorithmPicker() {
 		label := labels[i]
 		usingDefaults := group.usesDefaults(p.selected)
 		if usingDefaults {
-			label += " · " + m.AlgoUsingDefaults
+			label += " (" + m.AlgoUsingDefaults + ")"
 		}
 		header := ui.Row().FillWidth().Height(algorithmRowHeight).Items(ui.Center).Gap(8).
 			Radius(radius.control).Hover(ui.Look{}.Background(state.pal.surfaceSoft)).Focus(ui.Look{}.Ring(1.5, state.pal.focus)).
@@ -96,7 +96,7 @@ func (state *State) declareHostAlgorithmPicker() {
 
 func (state *State) clickHostAlgorithmPicker(id gfx.ID) bool {
 	editor := &state.editor
-	if editor.protocol != protocolSSH || editor.algoMode != algoCustom || !editor.advancedOpen {
+	if !editor.protocol.usesSSH() || editor.algoMode != algoCustom || !editor.advancedOpen {
 		return false
 	}
 	p := &editor.form.algoPicker

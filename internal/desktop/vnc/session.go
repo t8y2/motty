@@ -66,6 +66,7 @@ type Session struct {
 }
 
 var _ desktop.Session = (*Session)(nil)
+var _ desktop.FrameRefresher = (*Session)(nil)
 var _ desktop.QualityAdjuster = (*Session)(nil)
 var _ desktop.PointerSource = (*Session)(nil)
 var _ desktop.AccountSource = (*Session)(nil)
@@ -176,11 +177,14 @@ func (session *Session) SetViewRegion(rect desktop.Rect) error {
 	session.mu.Unlock()
 	session.frame.SetView(rect)
 	if rect.Empty() {
-		session.client.SetRequestRegion(0, 0, 0, 0)
-	} else {
-		session.client.SetRequestRegion(rect.X, rect.Y, rect.Width, rect.Height)
+		return session.client.SetRequestRegion(0, 0, 0, 0)
 	}
-	return nil
+	return session.client.SetRequestRegion(rect.X, rect.Y, rect.Width, rect.Height)
+}
+
+// RefreshFrame requests the entire visible region from the VNC server.
+func (session *Session) RefreshFrame() error {
+	return session.client.RefreshFrame()
 }
 
 // framebufferPoint is a point of the picture the session shows (a region of

@@ -254,6 +254,32 @@ func TestDesktopSSHSendPromptedUser(t *testing.T) {
 	}
 }
 
+func TestDesktopSSHSendUnconfirmedInputAfterNestedExit(t *testing.T) {
+	hub, s, active, target := desktopSendFixture(t)
+	session := &s.sessions[1]
+	tr := session.term
+	s.applyOutputPart(session, []byte("\r\n[target@server ~]$ "), false, false)
+	if !tr.send([]byte{4}) {
+		t.Fatal("manual EOF failed")
+	}
+	s.applyOutputPart(session, []byte("logout\r\nConnection to server closed.\r\n[ops@gateway]# "), false, false)
+
+	g := hub.gate()
+	const args = `{"session":"w1:2","data":"pwd","enter":true}`
+	res := g.Run(t.Context(), tools.NameTerminalSend, []byte(args))
+	if !res.IsError || !strings.Contains(res.Text, "the terminal input state is unknown") ||
+		!strings.Contains(res.Text, "finish or cancel") || target.typed() != "\x04" || active.typed() != "" {
+		t.Fatalf("result=%+v active=%q target=%q", res, active.typed(), target.typed())
+	}
+	if !tr.send([]byte{3}) {
+		t.Fatal("manual interrupt failed")
+	}
+	res = g.Run(t.Context(), tools.NameTerminalSend, []byte(args))
+	if res.IsError || target.typed() != "\x04\x03pwd\r" {
+		t.Fatalf("after interrupt: result=%+v target=%q", res, target.typed())
+	}
+}
+
 func TestDesktopSSHSendAfterCtrlU(t *testing.T) {
 	hub, s, _, target := desktopSendFixture(t)
 	tr := s.sessions[1].term

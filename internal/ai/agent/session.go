@@ -53,7 +53,7 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 	var usage llm.Usage
 	var done, escalated bool
 	var protocolErr error
-	steps, refused, limitRefused := 0, 0, 0
+	steps, refused, limitRefused, blocked := 0, 0, 0, 0
 	inflight := false
 	callback := func(callCtx context.Context, call llm.ToolCall) gate.Result {
 		toolMu.Lock()
@@ -151,6 +151,26 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 			if event.SessionID != "" {
 				emit(Event{Kind: EventSession, SessionID: event.SessionID, Step: steps + 1})
 			}
+		case llm.EventToolBlocked:
+			if event.ToolCall == nil || event.ToolCall.Name == "" {
+				break
+			}
+			blocked++
+			call := llm.ToolCall{
+				ID:        fmt.Sprintf("cli_blocked_%d", blocked),
+				Name:      event.ToolCall.Name,
+				Arguments: "{}",
+			}
+			reason := strings.TrimSpace(event.Text)
+			if reason == "" {
+				reason = "Blocked by CLI before reaching Motty"
+			}
+			if cfg.RedactToolResults {
+				reason = Redact(reason)
+			}
+			reason = truncate(reason, 512)
+			emit(Event{Kind: EventToolStart, Call: call, Step: steps + 1})
+			emit(Event{Kind: EventToolDone, Call: call, Result: gate.Result{Text: reason, IsError: true, Denied: true}, Step: steps + 1})
 		case llm.EventDone:
 			if inflight {
 				protocolErr = errors.New("agent: completion while tool is running")

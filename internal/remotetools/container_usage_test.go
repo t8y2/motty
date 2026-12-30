@@ -66,9 +66,11 @@ func TestContainerNetIOBytesSumsBothDirections(t *testing.T) {
 		want uint64
 		ok   bool
 	}{
-		{"1kB / 648B", 1024 + 648, true},
+		{"1kB / 648B", 1000 + 648, true},
 		{"0B / 0B", 0, true},
-		{"2GB / 1GB", 3 << 30, true},
+		{"999kB / 0B", 999_000, true},
+		{"1MB / 0B", 1_000_000, true},
+		{"2GB / 1GB", 3_000_000_000, true},
 		{"512MiB / 256MiB", (512 + 256) << 20, true},
 		{"648B", 0, false},
 		{"1.2kB / nope", 0, false},

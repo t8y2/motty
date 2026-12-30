@@ -145,6 +145,7 @@ type Session struct {
 
 var _ desktop.Session = (*Session)(nil)
 var _ desktop.FileReceiver = (*Session)(nil)
+var _ desktop.FileImageClipboard = (*Session)(nil)
 var _ desktop.FileLister = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
 var _ desktop.ImageReceiver = (*Session)(nil)
@@ -1008,6 +1009,17 @@ func (session *Session) SetClipboardFiles(paths []string) (desktop.FileOffer, er
 	return result, translateClipboardError(err)
 }
 
+// SetClipboardFilesWithImage offers files of this computer alongside a PNG
+// picture in the same remote clipboard update (see desktop.FileImageClipboard).
+func (session *Session) SetClipboardFilesWithImage(paths []string, png []byte) (desktop.FileOffer, error) {
+	if !session.clipboardShared() {
+		return desktop.FileOffer{}, desktop.ErrClipboardOff
+	}
+	offer, err := session.client.SetClipboardFilesWithImage(paths, png)
+	result := desktop.FileOffer{Files: offer.Files, Folders: offer.Folders, Bytes: offer.Bytes, Skipped: offer.Skipped, FirstSkipped: offer.FirstSkipped}
+	return result, translateClipboardError(err)
+}
+
 // SetClipboardFileSources offers files whose bytes come from elsewhere to the
 // server's clipboard (see desktop.FileClipboard): the server reads each one
 // through its Open only when its user pastes it.
@@ -1329,7 +1341,8 @@ func (session *Session) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
 	status := session.client.ClipboardOfferStatus()
 	return desktop.ClipboardOfferStatus{
 		Version: status.Version, Ready: status.Ready, Pending: status.Pending, Accepted: status.Accepted, Rejected: status.Rejected,
-		FileListPending: status.FileListPending,
+		RemoteVersion: status.RemoteVersion, FileOfferStart: status.FileOfferStart,
+		HasFiles: status.HasFiles, FileListPending: status.FileListPending,
 	}
 }
 

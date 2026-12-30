@@ -653,8 +653,8 @@ func (state *State) paintHelpIcon(canvas *gfx.Canvas, id gfx.ID, hint string, bo
 func (state *State) paintHighlightSettings(page *settingsPage) {
 	m := state.messages.Tools
 	page.group(m.HighlightGroup, func() {
-		page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
-		page.actionRow(m.HighlightRules, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
+		page.toggleRow(m.HighlightEnabled, "", !state.highlighting.off, hitSettingsHighlightToggle)
+		page.valueActionRow(m.HighlightRules, "", fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
 			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 	})
 }

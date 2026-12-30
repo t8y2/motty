@@ -229,7 +229,7 @@ func (state *State) rebuildSnippetTreeRows() {
 		}
 		if query != "" {
 			if !strings.Contains(strings.ToLower(entry.Name), query) &&
-				!pinyin.Match(entry.Name, query) &&
+				(state.exactSearch || !pinyin.Match(entry.Name, normalizePinyinQuery(query))) &&
 				!strings.Contains(strings.ToLower(entry.Group), query) &&
 				!strings.Contains(strings.ToLower(entry.Command), query) &&
 				!strings.Contains(strings.ToLower(entry.Note), query) &&
@@ -720,7 +720,6 @@ func (state *State) declareSnippetsWorkspace() {
 			ui.Row().MinHeight(58).Gap(10).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
 				ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
 					ui.Text(m.SnippetsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-					state.declareCatalogDescription(m.SnippetsPageDescription)
 				})
 				transferLabel := state.messages.ImportMenu
 				transferWidth := toolbarButtonWidth(ui.Canvas(), transferLabel, false)
@@ -729,7 +728,7 @@ func (state *State) declareSnippetsWorkspace() {
 				state.declareButtonSized(hitSnippetAdd, m.SnippetAdd, iconPlus, true, false, true, toolbarFont, false).Size(addWidth, toolbarHeight)
 			})
 			state.declareSnippetTransferMenu(transferButton)
-			view.empty = state.reserveEmptyPage(bounds, m.SnippetEmpty, m.SnippetEmptySub, m.SnippetAdd, hitSnippetAdd, iconSnippets, true)
+			view.empty = state.reserveEmptyPage(bounds, m.SnippetEmpty, "", m.SnippetAdd, hitSnippetAdd, iconSnippets, true)
 		})
 		body.Clip().DrawOver(view.draw)
 		return
@@ -836,7 +835,10 @@ func (state *State) declareSnippetsTree(width float32) {
 	})
 	ui.Divider().Height(1).Background(state.pal.line)
 	ui.Row().Height(32).PadSides(0, 10, 0, 12).Items(ui.Center).Children(func() {
-		ui.Text(form.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).Grow(1).Ellipsis()
+		ui.Text(form.countText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.faint).Grow(1).MinWidth(0).Ellipsis()
+		if len(form.visible) > 0 {
+			ui.Text(m.SnippetDoubleClickHint).FontSize(metrics.FontSizeS).Color(state.pal.muted).Shrink(0).MarginSides(0, 0, 0, 6)
+		}
 	})
 }
 
@@ -1240,6 +1242,9 @@ func (state *State) paintSnippetsWorkspace(canvas *gfx.Canvas) {
 // setActiveSection switches the active workbench section and flushes any
 // pending inline snippet edits when leaving the Snippets page.
 func (state *State) setActiveSection(section uint8) {
+	if section != state.activeSection {
+		state.cancelCtrlCArm()
+	}
 	section = state.terminalOnlySection(section)
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
@@ -1254,6 +1259,7 @@ func (state *State) setActiveSection(section uint8) {
 	}
 	if state.activeSection == sectionSettings && section != sectionSettings {
 		state.closeSettingsDemo()
+		state.ai.cfg.loginCheck = nil
 	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
@@ -1526,7 +1532,7 @@ func snippetShortcutReachesTerminal(chord keymap.Chord) bool {
 	}
 	keyText := string([]byte{chord.Char})
 	event := gfx.KeyEvent{Key: chord.Key, Modifiers: chord.Modifiers, Text: keyText}
-	return len(term.EncodeKeyEvent(event, 0, false, 0)) > 0
+	return len(term.EncodeKeyEvent(event, 0, false, term.DeleteKeys{})) > 0
 }
 
 func (state *State) initInlineGroupPicker(value string) {

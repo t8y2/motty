@@ -18,6 +18,7 @@ import (
 	"motty/internal/gist"
 	"motty/internal/i18n"
 	"motty/internal/knownhosts"
+	"motty/internal/repofile"
 	"motty/internal/sshconn"
 	"motty/internal/syncrelay"
 	"motty/internal/vault"
@@ -65,6 +66,9 @@ const (
 // every window, and every browser using a relay, sees the same account; its
 // passwords and tokens are in the saved-passwords vault.
 type savedSync struct {
+	ID       string         `json:"id,omitempty"`
+	Revision uint64         `json:"revision,omitempty"`
+	Inactive []savedSync    `json:"inactive,omitempty"`
 	Kind     string         `json:"kind,omitempty"` // "" is WebDAV
 	URL      string         `json:"url"`
 	User     string         `json:"user,omitempty"`
@@ -81,7 +85,9 @@ type savedSync struct {
 
 // syncState is the cloud service and what is known of the file on it.
 type syncState struct {
-	kind syncKind
+	id       string
+	revision uint64
+	kind     syncKind
 	// url, user and path are the WebDAV server.
 	url, user, path   string
 	allowInsecureHTTP bool
@@ -123,59 +129,39 @@ type syncState struct {
 	textLanguage     i18n.Language
 }
 
-// restoreSync replaces the account this window syncs with. What the engine has
-// in hand belongs to the window running it rather than to the account: a start
-// waiting on its timer, a request on its way, the retries and what the progress
-// row says carry on, which is what lets the settings be loaded again when
-// another window changes the account.
-func (state *State) restoreSync(saved *savedSync) {
-	work := state.sync
-	defer func() {
-		state.sync.working, state.sync.again, state.sync.err = work.working, work.again, work.err
-		state.sync.retries, state.sync.waitingForVault, state.sync.holdBack = work.retries, work.waitingForVault, work.holdBack
-		state.sync.timer = work.timer
-		state.sync.rowText, state.sync.runText, state.sync.runFor = work.rowText, work.runText, work.runFor
-		state.sync.textLanguage = work.textLanguage
-	}()
-	state.sync = syncState{}
+func (saved *savedSync) target() syncState {
 	if saved == nil {
-		return
+		return syncState{}
 	}
-	next := syncState{etag: saved.ETag, manual: saved.Manual, allowInsecureHTTP: saved.AllowInsecureHTTP}
+	next := syncState{id: saved.ID, revision: saved.Revision, etag: saved.ETag, manual: saved.Manual, allowInsecureHTTP: saved.AllowInsecureHTTP}
 	switch saved.Kind {
 	case savedKindS3:
 		if saved.S3 == nil {
-			return
+			return syncState{manual: saved.Manual}
 		}
 		next.kind, next.s3 = syncS3, saved.S3.settings()
 	case savedKindGist:
 		if saved.Gist == nil {
-			return
+			return syncState{manual: saved.Manual}
 		}
 		next.kind, next.gist = syncGist, saved.Gist.settings()
 	case savedKindRepofile:
 		if saved.Repofile == nil {
-			return
+			return syncState{manual: saved.Manual}
 		}
 		next.kind, next.repofile = syncRepofile, saved.Repofile.settings()
 	default:
 		next.url, next.user, next.path = saved.URL, saved.User, saved.Path
 	}
 	if !next.configured() {
-		return
+		return syncState{manual: saved.Manual}
 	}
-	state.sync = next
-	if when, err := time.Parse(time.RFC3339, saved.LastSync); err == nil {
-		state.sync.last = when
-	}
+	next.last, _ = time.Parse(time.RFC3339, saved.LastSync)
+	return next
 }
 
-func (state *State) savedSyncValue() *savedSync {
-	view := &state.sync
-	if !view.configured() {
-		return nil
-	}
-	saved := &savedSync{ETag: view.etag, Manual: view.manual, AllowInsecureHTTP: view.allowInsecureHTTP}
+func (view syncState) savedTarget() savedSync {
+	saved := savedSync{ID: view.id, Revision: view.revision, ETag: view.etag, Manual: view.manual, AllowInsecureHTTP: view.allowInsecureHTTP}
 	switch view.kind {
 	case syncS3:
 		saved.Kind, saved.S3 = savedKindS3, view.s3.saved()
@@ -195,6 +181,9 @@ func (state *State) savedSyncValue() *savedSync {
 // excludedFromBackup says whether a saved secret stays out of backups: the
 // logins that reach the backup itself.
 func excludedFromBackup(name string) bool {
+	if strings.HasPrefix(name, syncTargetSecretPrefix) {
+		return true
+	}
 	switch name {
 	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret:
 		return true
@@ -688,14 +677,14 @@ func (state *State) openRestoreBackup() {
 
 // --- WebDAV --------------------------------------------------------------
 
-func (state *State) openSyncConfigure() {
+func (state *State) openSyncConfigure(current syncState) {
 	m := state.messages.Tools
 	form := state.openForm(formDialog{
 		title: m.SyncDialogTitle, description: m.SyncDialogDescription, submit: m.SyncSave,
-		run:        (*State).runSyncConfigure,
-		test:       (*State).runWebdavFormTest,
+		run:        func(state *State, form *formDialog) string { return state.runSyncConfigure(current, form) },
+		test:       func(state *State, form *formDialog) string { return state.runWebdavFormTest(current, form) },
 		checkLabel: m.SyncAllowInsecureHTTP, checkDescription: m.SyncInsecureHTTPDescription,
-		checked: state.sync.kind == syncWebDAV && state.sync.allowInsecureHTTP,
+		checked: current.allowInsecureHTTP,
 	},
 		formField{label: m.SyncURL, placeholder: "https://dav.example.com/dav"},
 		formField{label: m.SyncUser},
@@ -703,46 +692,27 @@ func (state *State) openSyncConfigure() {
 		formField{label: m.SyncPath, placeholder: defaultSyncPath, path: true},
 		formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true},
 	)
-	form.set(0, state.sync.url)
-	form.set(1, state.sync.user)
-	form.set(3, state.sync.path)
+	form.set(0, current.url)
+	form.set(1, current.user)
+	form.set(3, current.path)
+	state.markSavedSyncSecrets(form, current, 2, 4)
 }
 
-func (state *State) runSyncConfigure(form *formDialog) string {
+func (state *State) runSyncConfigure(current syncState, form *formDialog) string {
 	m := state.messages.Tools
-	address := strings.TrimSpace(form.value(0))
-	if address == "" {
-		state.clearSync()
-		return ""
+	address, user, path := strings.TrimSpace(form.value(0)), strings.TrimSpace(form.value(1)), strings.TrimSpace(form.value(3))
+	if address == "" || user == "" {
+		return m.SyncErrFields
 	}
-	user, path := strings.TrimSpace(form.value(1)), strings.TrimSpace(form.value(3))
 	if path == "" {
 		path = defaultSyncPath
 	}
 	webdavPassword, backupPassword := form.value(2), form.value(4)
-	configured := state.sync.kind == syncWebDAV && state.sync.url != ""
-	if user == "" || (!configured && (webdavPassword == "" || backupPassword == "")) {
-		return m.SyncErrFields
-	}
-	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
-		return m.BackupErrPasswordShort
-	}
 	if _, err := webdav.New(webdav.Config{URL: address, User: user, Password: "x", Path: path, AllowInsecureHTTP: form.checked}, nil); err != nil {
 		return webdavAddressError(m, err)
 	}
-	if message := state.keepSyncSecrets(webdavPasswordSecret, webdavPassword, backupPassword); message != "" {
-		return message
-	}
-	if !configured || address != state.sync.url || path != state.sync.path {
-		state.switchSync(syncState{kind: syncWebDAV, url: address, user: user, path: path})
-	} else {
-		state.sync.user = user
-	}
-	state.sync.allowInsecureHTTP = form.checked
-	state.sync.rowText = ""
-	state.save()
-	state.testSync()
-	return ""
+	next := syncState{kind: syncWebDAV, url: address, user: user, path: path, allowInsecureHTTP: form.checked}
+	return state.saveSyncTarget(current, next, webdavPassword, backupPassword)
 }
 
 // webdavAddressError says what is wrong with a server address. The error from
@@ -753,17 +723,6 @@ func webdavAddressError(m i18n.ToolsMessages, err error) string {
 		return m.SyncErrInsecure
 	}
 	return m.SyncErrAddress
-}
-
-func (state *State) clearSync() {
-	state.syncEpoch++
-	state.sync = syncState{}
-	if opened := state.secrets.vault; opened != nil {
-		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret} {
-			_ = opened.Delete(name)
-		}
-	}
-	state.save()
 }
 
 // syncLogin builds the store a request to the cloud needs. It reports false,
@@ -793,7 +752,12 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 			state.sync.waitingForVault = true
 			return fail(m.BackupErrVault)
 		}
-		state.openVaultUnlock(nil, retry)
+		epoch := state.syncEpoch
+		state.openVaultUnlock(nil, func() {
+			if state.syncEpoch == epoch {
+				retry()
+			}
+		})
 		return nil, "", false
 	}
 	if quiet {
@@ -821,7 +785,7 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 	}
 	if err == nil {
 		var foundBackup bool
-		backupPassword, foundBackup, err = opened.Get(backupPasswordSecret)
+		backupPassword, foundBackup, err = opened.Get(state.sync.backupSecretName())
 		foundSecret = foundSecret && foundBackup
 	}
 	if err != nil || !foundSecret {
@@ -856,22 +820,30 @@ func (state *State) syncFailed(err error) {
 
 // testSync checks the server in the background and says so on the status line.
 func (state *State) testSync() {
+	epoch := state.syncEpoch
 	store, _, ok := state.syncLogin(state.testSync, false)
 	if !ok {
 		return
 	}
+	state.sync.working = true
 	state.status = state.messages.Tools.SyncWorking
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	state.cancelSync = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
 		err := store.Test(ctx)
 		state.aiPost(func(state *State) {
+			if state.syncEpoch != epoch {
+				return
+			}
+			state.cancelSync = nil
 			if err != nil {
 				state.syncFailed(err)
 				return
 			}
+			state.sync.working, state.sync.again = false, false
 			state.status = state.messages.Tools.SyncTestOK
-			state.scheduleSync() // a service just set up has not been synced yet
+			state.scheduleSync()
 		})
 	}()
 }
@@ -879,22 +851,26 @@ func (state *State) testSync() {
 // runWebdavFormTest tests the WebDAV login exactly as typed, without saving
 // it. A blank password falls back to the saved one, as saving would. The
 // result returns to this open form; stale results after Cancel are dropped.
-func (state *State) runWebdavFormTest(form *formDialog) string {
+func (state *State) runWebdavFormTest(current syncState, form *formDialog) string {
 	m := state.messages.Tools
 	address := strings.TrimSpace(form.value(0))
 	user, path := strings.TrimSpace(form.value(1)), strings.TrimSpace(form.value(3))
 	if path == "" {
 		path = defaultSyncPath
 	}
-	if user == "" {
+	if address == "" || user == "" {
 		return m.SyncErrFields
 	}
 	password := form.value(2)
 	if password == "" {
-		if state.sync.kind != syncWebDAV || !state.hasSyncSecret(webdavPasswordSecret) {
+		if !state.syncTargetIsCurrent(current) {
+			return m.SyncTargetChanged
+		}
+		next := syncState{url: address, user: user, allowInsecureHTTP: form.checked}
+		if !current.configured() || !current.sameLogin(next) || state.secrets.vault == nil {
 			return m.SyncErrFields
 		}
-		secret, found, err := state.secrets.vault.Get(webdavPasswordSecret)
+		secret, found, err := state.secrets.vault.Get(current.secretName())
 		if err != nil {
 			return state.backupErrorText(err)
 		}
@@ -940,7 +916,7 @@ func (state *State) openSyncRestore() {
 		state.status = m.SyncErrNothingSelected
 		return
 	}
-	store, password, ok := state.syncLogin(func() { state.openSyncRestore() }, false)
+	store, password, ok := state.syncLogin(state.openSyncRestore, false)
 	if !ok {
 		return
 	}
@@ -952,17 +928,25 @@ func (state *State) openSyncRestore() {
 	}
 	// Asking for the copies is a request of its own; the dialog opens when it
 	// answers. A service that cannot list them still restores its newest backup.
+	state.sync.working = true
 	state.status = m.SyncRestoreVersions
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	state.cancelSync = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
 		versions, err := versioned.Versions(ctx)
 		state.aiPost(func(state *State) {
+			if state.syncEpoch != epoch {
+				return
+			}
+			state.cancelSync = nil
+			state.sync.working = false
+			if state.sync.again {
+				state.sync.again = false
+				state.scheduleSync()
+			}
 			if state.status == m.SyncRestoreVersions {
 				state.status = ""
-			}
-			if state.syncEpoch != epoch || state.sync.working {
-				return
 			}
 			if err != nil {
 				versions = nil
@@ -1056,8 +1040,9 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 	}
 	state.sync.working, state.sync.runText = true, ""
 	state.status = m.SyncWorking
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	state.cancelSync = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
 		var data []byte
 		tag := ""
@@ -1099,9 +1084,9 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 	if state.syncEpoch != epoch {
 		// The service was changed or cleared while the download ran; the new one
 		// owns the working flag and nothing of this belongs to it.
-		state.status = state.messages.Tools.SyncRestoreChanged
 		return
 	}
+	state.cancelSync = nil
 	state.sync.working, state.sync.runText = false, ""
 	again := state.sync.again
 	state.sync.again = false
@@ -1131,18 +1116,17 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 	}
 	state.sync.holdBack = true
 	_, err = state.applyBackupScopeRestamp(remote, state.syncScope, restamp)
+	if state.syncEpoch != epoch {
+		return
+	}
 	// What the restore itself asks of the sync engine (a saved password changed
 	// by the vault is posted from the vault) is queued ahead of this.
 	if !state.aiPost(func(state *State) { state.sync.holdBack = false }) {
 		state.sync.holdBack = false
 	}
-	var partial *partialRestoreError
-	switch {
-	case errors.As(err, &partial):
-		state.status = partial.message
-		return
-	case err != nil:
-		state.status = state.backupErrorText(err)
+	if err != nil {
+		state.sync.err = state.backupErrorText(err)
+		state.status = state.sync.err
 		return
 	}
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
@@ -1160,19 +1144,19 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 	case hitBackupRestore:
 		state.openRestoreBackup()
 	case hitSyncConfigure:
-		state.openSyncConfigure()
+		state.openSyncConfigure(syncState{})
 	case hitSyncConfigureS3:
-		state.openS3Configure()
+		state.openS3Configure(syncState{})
 	case hitSyncConfigureGist:
-		state.openGistConfigure()
+		state.openSnippetConfigure(gist.GitHub, syncState{})
 	case hitSyncConfigureGitee:
-		state.openGiteeConfigure()
+		state.openSnippetConfigure(gist.Gitee, syncState{})
 	case hitSyncConfigureGitea:
-		state.openGiteaConfigure()
+		state.openRepositoryConfigure(repofile.Gitea, syncState{})
 	case hitSyncConfigureGitLab:
-		state.openGitLabConfigure()
+		state.openRepositoryConfigure(repofile.GitLab, syncState{})
 	case hitSyncConfigureCNB:
-		state.openCNBConfigure()
+		state.openRepositoryConfigure(repofile.CNB, syncState{})
 	case hitSyncNow:
 		if state.sync.configured() {
 			state.syncNow()
@@ -1192,6 +1176,9 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 			}
 		}
 	default:
+		if state.clickSyncTarget(id) {
+			return true
+		}
 		if index, ok := id.In(hitSyncCategories); ok && index >= 0 && index < len(syncCategories) {
 			state.toggleSyncCategory(syncCategories[index])
 			return true
@@ -1232,6 +1219,12 @@ func (state *State) syncTexts() (row, run string) {
 			view.rowText = fmt.Sprintf(m.SyncRowFmt, view.location())
 		}
 	}
+	// While a request is on its way the row says so instead of the time of a
+	// sync that is no longer the latest word: an empty run text would otherwise
+	// be remade into the old "last synced" line and the page would look stuck.
+	if view.working {
+		return view.rowText, m.SyncWorking
+	}
 	if view.runText == "" || !view.runFor.Equal(view.last) {
 		view.runFor = view.last
 		if view.err != "" {
@@ -1251,7 +1244,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	page.groups(func() {
 		switch state.settingsSubTab() {
 		case settingsTabBackupScope:
-			page.group(m.SyncScopeGroup, func() {
+			page.groupAt(state.messages.SettingsTabBackupScope, "", func() {
 				page.hintRow(m.SyncScopeDescription)
 				for index, category := range syncCategories {
 					label, description := state.syncCategoryText(category)
@@ -1260,7 +1253,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			})
 			return
 		case settingsTabBackupFile:
-			page.group(m.BackupGroupFile, func() {
+			page.groupAt(state.messages.SettingsTabBackupFile, "", func() {
 				page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
 					components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
 					components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
@@ -1268,10 +1261,11 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			})
 			return
 		}
-		page.group(m.BackupGroupSync, func() {
+		page.groupAt(state.messages.SettingsTabBackupSync, "", func() {
 			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
-			page.actionRowFlow(m.SyncRow, row, false,
+			state.paintSyncTargets(page, row)
+			page.actionRowFlow(m.SyncAddServer, "", false,
 				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonDefault},
@@ -1302,7 +1296,7 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 	case syncCategoryHosts:
 		return m.SyncScopeHosts, m.SyncScopeHostsDescription
 	case syncCategorySettings:
-		return m.SyncScopeSettings, m.SyncScopeSettingsDescription
+		return m.SyncScopeSettings, ""
 	case syncCategoryNotes:
 		return m.SyncScopeNotes, m.SyncScopeNotesDescription
 	case syncCategorySnippets:
@@ -1312,7 +1306,7 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 	case syncCategoryForwards:
 		return m.SyncScopeForwards, ""
 	case syncCategoryWorkspaces:
-		return m.SyncScopeWorkspaces, m.SyncScopeWorkspacesDescription
+		return m.SyncScopeWorkspaces, ""
 	case syncCategoryCredentials:
 		return m.SyncScopeCredentials, m.SyncScopeCredentialsDescription
 	case syncCategoryKeys:
@@ -1322,7 +1316,7 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 	case syncCategoryRules:
 		return m.SyncScopeRules, m.SyncScopeRulesDescription
 	case syncCategoryKnownHosts:
-		return m.SyncScopeKnownHosts, m.SyncScopeKnownHostsDescription
+		return m.SyncScopeKnownHosts, ""
 	}
 	return "", ""
 }

@@ -165,6 +165,7 @@ var (
 	hitStateNoticeClose        = tree.ID(shellHits, "state-notice-close")
 	hitStateNoticeOK           = tree.ID(shellHits, "state-notice-ok")
 	hitStateNoticeReveal       = tree.ID(shellHits, "state-notice-reveal")
+	hitStateNoticeRetry        = tree.ID(shellHits, "state-notice-retry")
 )
 
 // hitShortcutDesktopCtrl is the Settings switch of desktopCommandAsCtrl.
@@ -278,6 +279,7 @@ var (
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
+	hitSettingsGutterDate               = tree.ID(settingsHits, "settings-gutter-date")
 	hitSettingsGutterMillis             = tree.ID(settingsHits, "settings-gutter-millis")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
@@ -296,6 +298,7 @@ var (
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
+	hitSettingsAlternateScrollback      = tree.ID(settingsHits, "settings-alternate-scrollback")
 	hitSettingsKeepMargins              = tree.ID(settingsHits, "settings-keep-margins")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkDetect               = tree.ID(settingsHits, "settings-link-detect")
@@ -545,8 +548,9 @@ type State struct {
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
-	clipboardDirty atomic.Bool
-	clipboardHold  desktopClipboardHold
+	clipboardDirty      atomic.Bool
+	clipboardHold       desktopClipboardHold
+	clipboardImageCache desktopClipboardImageCache
 	// desktopPromise is the clipboard file promise when this window is not in
 	// a group; a grouped window uses the group's copy.
 	desktopPromise desktopPromisedClipboard
@@ -633,6 +637,7 @@ type State struct {
 	// window's save can replace them.
 	windowID          int
 	stateNotice       stateNotice
+	profileRetry      <-chan *profileLoad
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
@@ -684,6 +689,7 @@ type State struct {
 	appNavigation    appNavigationState
 	rdpFloatingHosts bool
 	rdpConfirmFiles  bool
+	exactSearch      bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool
@@ -893,6 +899,7 @@ type State struct {
 	sessionImport      sessionImportPreview
 	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
+	fileZillaFTPMode   fileZillaEncryptionPrompt
 	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
@@ -1201,10 +1208,12 @@ type State struct {
 	directCopies map[directCopyKey]func() bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
-	filePreviewMB   int
-	filePreviewEdit numberStepperEdit
-	sftpColumns     sftpColumnPreferences
-	sftpHeaderTexts [sftpColumnCount]sftpHeaderText
+	filePreviewMB      int
+	filePreviewEdit    numberStepperEdit
+	editorTabLimit     int
+	editorTabLimitEdit numberStepperEdit
+	sftpColumns        sftpColumnPreferences
+	sftpHeaderTexts    [sftpColumnCount]sftpHeaderText
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
@@ -1212,47 +1221,53 @@ type State struct {
 	// sftpColumnModifiedText and sftpColumnShortText are what the modification
 	// time and its year-less form measure at the current interface font and
 	// text size, refreshed on every paint.
-	sftpColumnDraggedWidths sftpColumnMetrics
-	sftpColumnWidthsChosen  bool
-	sftpColumnNameMinWidth  float32
-	sftpColumnDrag          sftpColumnHeaderDrag
-	sftpColumnModifiedText  float32
-	sftpColumnShortText     float32
-	sftpFilesSettings       sftpFilesSettingsCache
-	sftpDownloadDirectory   string
-	sftpDownloadByHostDate  bool
-	terminalReceiveQuiet    bool // terminal receives skip the offer dialog; needs a default download folder
-	szOverwrite             bool
-	sftpDropRZOff           bool           // dropped terminal files use SFTP instead of rz
-	defaultEditor           ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
-	defaultEditorOpensFiles bool           // false until Default editor also chooses remote double-clicks
-	customEditorPath        string
-	monitorRect             gfx.Rect
-	monitorUI               monitorPageUI
-	monitorMenu             bool
-	monitorMenuSession      uint32
-	monitorWidth            float32
-	monitorPanelAutoOpen    bool
-	sftpPanelWidth          float32
-	sftpDrawerMiddleClick   bool
-	sftpBookmarks           []sftpBookmark
-	sftpLocalBookmarks      []string
-	secrets                 secretsUI
-	vaultSSHAgent           *sshagent.Service
-	vaultSSHAgentBroker     *sshagent.Broker
-	vaultSSHAgentEnabled    bool
-	vaultSSHAgentRequests   chan sshAgentSignRequest
-	vaultSSHAgentPending    *sshAgentSignRequest
-	shareConnections        shareConnectionsPolicy
-	tooltip                 components.HoverTooltip
-	selectTypeahead         selectTypeahead
-	restorePending          bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
-	forwardStartPending     bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
-	savedActiveWorkspace    layoutcore.WorkspaceID // the tab that was active in the saved window
-	preparingInitialLocal   bool                   // local startup sessions use the background shell path
-	startupTextSession      uint32                 // the one terminal holding early input for the focused control
-	terminalClipboard       terminalClipboardPolicy
-	terminalIntense         terminalIntense
+	sftpColumnDraggedWidths     sftpColumnMetrics
+	sftpColumnWidthsChosen      bool
+	sftpColumnNameMinWidth      float32
+	sftpColumnDrag              sftpColumnHeaderDrag
+	sftpColumnModifiedText      float32
+	sftpColumnShortText         float32
+	sftpFilesSettings           sftpFilesSettingsCache
+	sftpDownloadDirectory       string
+	sftpDownloadByHostDate      bool
+	terminalReceiveQuiet        bool // terminal receives skip the offer dialog; needs a default download folder
+	szOverwrite                 bool
+	sftpDropRZOff               bool           // dropped terminal files use SFTP instead of rz
+	defaultEditor               ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
+	defaultEditorOpensFiles     bool           // false until Default editor also chooses remote double-clicks
+	customEditorPath            string
+	monitorRect                 gfx.Rect
+	monitorUI                   monitorPageUI
+	monitorMenu                 bool
+	monitorMenuSession          uint32
+	monitorWidth                float32
+	monitorPanelAutoOpen        bool
+	sftpPanelWidth              float32
+	sftpDrawerMiddleClick       bool
+	sftpBookmarks               []sftpBookmark
+	sftpLocalBookmarks          []string
+	secrets                     secretsUI
+	vaultSSHAgent               *sshagent.Service
+	vaultSSHAgentBroker         *sshagent.Broker
+	vaultSSHAgentEnabled        bool
+	vaultSSHAgentRequests       chan sshAgentSignRequest
+	vaultSSHAgentPending        *sshAgentSignRequest
+	vaultSSHAgentShells         []vaultSSHAgentShell
+	vaultSSHAgentShellPath      string
+	vaultSSHAgentShellCheck     uint64
+	vaultSSHAgentShellRunning   bool
+	vaultSSHAgentShellTestIndex int
+	vaultSSHAgentShellCancel    context.CancelFunc
+	shareConnections            shareConnectionsPolicy
+	tooltip                     components.HoverTooltip
+	selectTypeahead             selectTypeahead
+	restorePending              bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
+	forwardStartPending         bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
+	savedActiveWorkspace        layoutcore.WorkspaceID // the tab that was active in the saved window
+	preparingInitialLocal       bool                   // local startup sessions use the background shell path
+	startupTextSession          uint32                 // the one terminal holding early input for the focused control
+	terminalClipboard           terminalClipboardPolicy
+	terminalIntense             terminalIntense
 
 	terminalDirectoryDirty bool
 	// terminalCursorSteady keeps the terminal cursor from blinking.
@@ -1274,6 +1289,8 @@ type State struct {
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
+	terminalCtrlCMode                             terminalCtrlCMode
+	ctrlCGuard                                    ctrlCGuard
 	terminalShortcutPriority                      bool
 	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab
 	// while a terminal holds the keyboard, instead of Ctrl+W going to the shell
@@ -1388,6 +1405,11 @@ type State struct {
 	pal                      *palette
 	uiPal                    palette
 	theme                    gfx.Theme
+	comparisonColors         [components.MarkdownCodeClasses]gfx.Color
+	syntaxColors             [components.MarkdownCodeClasses]gfx.Color
+	previewColors            [components.MarkdownCodeClasses]gfx.Color
+	panelCodeColors          [components.MarkdownCodeClasses]gfx.Color
+	markdownDivider          gfx.Color
 	appearanceFollowTerminal bool
 	animationsOff            bool
 	terminalScrollbarSize    scrollbarSize
@@ -1417,21 +1439,23 @@ type State struct {
 	empty emptyStateUI
 	// sectionBodies are the catalog sections' declared slots, painted once the
 	// workbench page has laid them out.
-	sectionBodies       sectionBodies
-	terminalPad         terminalPad
-	terminalBottomRows  int
-	terminalKeepMargins bool
+	sectionBodies               sectionBodies
+	terminalPad                 terminalPad
+	terminalBottomRows          int
+	terminalAlternateScrollback bool
+	terminalKeepMargins         bool
 	// terminalGutter is the per-line number/time strip and terminalGutterMillis
 	// adds milliseconds to its timestamps; wallClock overrides the unix
 	// millisecond time source it stamps lines with.
 	terminalGutter       terminalGutter
+	terminalGutterDate   bool
 	terminalGutterMillis bool
 	wallClock            func() int64
 	outputSaveTime       bool
 	outputLogTimestamp   outputLogTimeFormat
 	autoLog              autoLogSettings
 	finishingLogs        []*autoOutputWriter
-	notifyOff            bool
+	notificationMode     terminalNotificationMode
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
@@ -1498,6 +1522,7 @@ type State struct {
 	jmsHandlerPendingPrevious string
 	jmsHandlerPendingHandler  string
 	sync                      syncState
+	syncInactive              []syncState
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
@@ -1553,6 +1578,7 @@ type State struct {
 	broadcastRows []uint32
 	broadcastMenu broadcastMenu
 	encodingMenu  encodingMenu
+	forwardMenu   forwardMenu
 
 	// wrapped is scratch for text broken into lines while painting.
 	wrapped [failureLines]string
@@ -1663,6 +1689,7 @@ type State struct {
 	sshUsernamePrompt           sshUsernamePrompt
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
+	bitwarden                   bitwardenState
 	triggers                    triggerUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI
@@ -1705,6 +1732,7 @@ func (state *State) Close() {
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
+	state.abandonProfileRetry()
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
 	state.noteActiveLocalDirectory()
@@ -1771,6 +1799,7 @@ func (state *State) Close() {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		session.mcpDuplicate.report(errAIClosed)
+		state.stopSessionOnlyForwards(session, false)
 		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
@@ -1867,6 +1896,7 @@ func New(options Options) *State {
 		sftpParallel:            DefaultSFTPParallel,
 		sftpShowHidden:          true,
 		filePreviewMB:           defaultFilePreviewMB,
+		editorTabLimit:          defaultEditorTabLimit,
 		sftpColumns:             defaultSFTPColumnPreferences(),
 		sftpDownloadDirectory:   defaultDownloadDirectory(),
 		defaultEditor:           editorMotty,
@@ -1966,7 +1996,66 @@ func (state *State) loadApplicationProfile() {
 	// state, not capture the shared value as that window's default.
 	state.pristine.ConnectionDebugLog = false
 	state.persisted.defaults = defaultsOf(state.pristine)
-	config, saved, configBase, report, err := state.openProfile()
+	state.finishProfileLoad(state.openProfile())
+}
+
+// finishProfileLoad applies both startup and retry results on the window thread.
+// A retry restores the same settings and starts the same services as a normal
+// open, but the session journal and assistant already belong to this window.
+func (state *State) finishProfileLoad(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.saveBlocked = report.outcome == loadBusy || report.outcome == loadTooNew
+	if report.outcome == loadBusy {
+		// Until we know the saved capture preference, do not record sessions.
+		saved.SessionLogsOff = true
+	}
+	state.applyLoadedProfile(config, saved, configBase, report, err)
+	// The metadata journal opens before the first Wake, which is when restored
+	// tabs are dialed: recovery of a previous run's rows must happen first.
+	if !state.elevated {
+		if state.sessionLogs.done == nil {
+			state.initSessionLogs()
+		} else {
+			state.setSessionLogsEnabled(!state.sessionLogsOff)
+		}
+	}
+	// Dialing waits for the first Wake: the window does not exist yet, so the
+	// connection's wake-ups would have nowhere to go and its progress would
+	// never reach the screen.
+	state.restorePending = state.startupWanted()
+	state.forwardStartPending = state.claimAutoStartForwards()
+	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
+	switch {
+	case err != nil:
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+	case report.workspaceErr != nil:
+		state.status = fmt.Sprintf(state.messages.DevelopmentWorkspaceRestoreFailedFmt, report.workspaceErr)
+	default:
+		state.status = state.messages.StatusReadyIdle
+	}
+	state.syncPending = state.sync.configured() && !state.sync.manual
+	state.stateFileOutcome = report.describe()
+	state.explainStateFile(report)
+	state.explainFailedUpdate()
+	state.explainPreviousCrash()
+	state.syncVisible()
+	state.refreshHostGroups()
+	state.refreshHostSelection()
+	if state.ai.inbox == nil {
+		state.initAI()
+	}
+	state.restoreAssistantPanelModel()
+	if state.bg.waiting {
+		state.decodeBackground(state.bg.serial)
+	}
+	state.validateTerminalFont()
+	state.validateInterfaceFont()
+	state.loginOn = state.settingsLoginEnabled()
+	state.starting = false
+	state.sshSyncStart()
+	state.offerDevelopmentImport()
+}
+
+func (state *State) applyLoadedProfile(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
 	state.persisted.store, state.persisted.base = config, configBase
 	if config != nil && state.secrets.vault != nil {
 		state.secrets.vault.SetStamper(func() (string, error) {
@@ -1996,45 +2085,6 @@ func (state *State) loadApplicationProfile() {
 	if report.outcome == loadOK && err == nil && !state.elevated {
 		backupState(state.options.StatePath, config, saved)
 	}
-	// The metadata journal opens before the first Wake, which is when restored
-	// tabs are dialed: recovery of a previous run's rows must happen first.
-	if !state.elevated {
-		state.initSessionLogs()
-	}
-	// Dialing waits for the first Wake: the window does not exist yet, so the
-	// connection's wake-ups would have nowhere to go and its progress would
-	// never reach the screen.
-	state.restorePending = state.startupWanted()
-	state.forwardStartPending = state.claimAutoStartForwards()
-	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
-	switch {
-	case err != nil:
-		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
-	case report.workspaceErr != nil:
-		state.status = fmt.Sprintf(state.messages.DevelopmentWorkspaceRestoreFailedFmt, report.workspaceErr)
-	default:
-		state.status = state.messages.StatusReadyIdle
-	}
-	state.syncPending = state.sync.configured() && !state.sync.manual
-	state.stateFileOutcome = report.describe()
-	state.explainStateFile(report)
-	state.explainFailedUpdate()
-	state.explainPreviousCrash()
-	state.syncVisible()
-	state.refreshHostGroups()
-	state.refreshHostSelection()
-	if state.ai.inbox == nil {
-		state.initAI()
-	}
-	if state.bg.waiting {
-		state.decodeBackground(state.bg.serial)
-	}
-	state.validateTerminalFont()
-	state.validateInterfaceFont()
-	state.loginOn = state.settingsLoginEnabled()
-	state.starting = false
-	state.sshSyncStart()
-	state.offerDevelopmentImport()
 }
 
 // setAppearance selects the palette and rebuilds the component theme once, so
@@ -2262,7 +2312,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
 			return &state.editor.alternateShell
 		}
-		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
+		if hit == hitDialogAlgorithms && state.editor.protocol.usesSSH() && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
 		if hit == hitDialogSetEnv && state.editor.protocol == protocolSSH && !state.editor.bootTerminal() {
@@ -2511,6 +2561,7 @@ func (state *State) WindowControlsStyle() app.WindowControlsStyle {
 
 // Click applies one stable hit action and plays the motion of the row's icon.
 func (state *State) Click(id gfx.ID) {
+	state.cancelCtrlCArm()
 	defer state.syncWindowTitle()
 	if state.appAccessBlocked() || state.modal == modalAppLock {
 		state.clickAppLock(id)
@@ -2542,8 +2593,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.tabInlineActive() && id != hitTabInline && id != hitTabList.At(int(state.tabInline.workspace)) {
 		state.commitTabInline()
 	}
-	// A press anywhere but on the preview stepper settles the number being
-	// typed there, as the assistant page's stepper does.
+	// Settle a typed number before handling clicks outside its stepper.
+	if state.editorTabLimitEdit.editing && id != hitSettingsEditorTabLimitValue && id != hitSettingsEditorTabLimitMinus && id != hitSettingsEditorTabLimitPlus {
+		state.commitEditorTabLimitEdit()
+	}
 	if state.filePreviewEdit.editing && id != hitSettingsPreviewValue && id != hitSettingsPreviewMinus && id != hitSettingsPreviewPlus {
 		state.commitFilePreviewEdit()
 	}
@@ -2614,7 +2667,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickTransferCenter(id) {
 		return
 	}
-	if state.clickRunningTransfer(id) || state.clickDesktopReceiveCancel(id) || state.clickDesktopReceiveAccept(id) {
+	if state.clickRunningTransfer(id) || state.clickDesktopFileCancel(id) || state.clickDesktopReceiveAccept(id) {
 		return
 	}
 	if state.aiClick(id) {
@@ -2684,6 +2737,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalMobaEncoding:
 		state.clickMobaEncoding(id)
+		return
+	case modalFileZillaEncryption:
+		state.clickFileZillaEncryption(id)
 		return
 	case modalNewForward:
 		state.clickForwardDialog(id)
@@ -3263,7 +3319,12 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	// so the terminal PhaseClosed is never observed; the row is finalized here.
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	state.cancelReconnect(session)
+	state.stopBitwardenLookup(session.ID)
+	if state.bitwarden.unlockSession == session.ID {
+		state.stopBitwardenUnlock()
+	}
 	state.stopSessionForwards(session.ID, false)
+	state.stopSessionOnlyForwards(session, false)
 	if session.term != nil {
 		// Closing removes the session before the next pump can report shell
 		// termination. Complete any waiter and start background result expiry.
@@ -3317,6 +3378,9 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
+	if session.notifyUnread {
+		defer state.options.Group.refreshTerminalDockBadge()
+	}
 	state.sessions = slices.Delete(state.sessions, index, index+1)
 	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
@@ -3605,7 +3669,9 @@ func (state *State) syncVisible() {
 	if hostsChanged {
 		state.refreshHostTagChoices()
 	}
-	filterChanged := state.hostSearchType != state.hostSearchGroups.kind || !strings.EqualFold(state.hostSearchTag, state.hostSearchGroups.tag)
+	filterChanged := state.hostSearchType != state.hostSearchGroups.kind ||
+		!strings.EqualFold(state.hostSearchTag, state.hostSearchGroups.tag) ||
+		state.exactSearch != state.hostSearchGroups.exact
 	if !hostsChanged && !filterChanged && query == state.visibleQuery {
 		return
 	}
@@ -3620,6 +3686,7 @@ func (state *State) syncVisible() {
 			state.selectedHostID = 0
 		}
 	}
+	state.hostSearchGroups.setExact(state.exactSearch)
 	state.hostSearchGroups.setQuery(query, state.hostSearchType, state.hostSearchTag)
 	state.visible = state.visible[:0]
 	if state.visible == nil {
@@ -3651,11 +3718,24 @@ func (state *State) typedQuery() string {
 }
 
 // connectTyped connects to what the search box holds: a saved host named
-// exactly by its label or address, or else a target written as
-// [user@]host[:port]. Text that is neither shows a warning and
-// connects nowhere.
+// exactly by its label or address, the single or selected visible host matching
+// a filter query, or else a target written as [user@]host[:port]. Text that is
+// neither shows a warning and connects nowhere.
 func (state *State) connectTyped() {
-	state.connectQuery(state.typedQuery(), state.hostsPageConnectionScope())
+	query := state.typedQuery()
+	if query == "" {
+		return
+	}
+	state.syncVisible()
+	scope := state.hostsPageConnectionScope()
+	if host, handled := state.filteredHostsPageTarget(query, scope); handled {
+		if host.ID != 0 {
+			state.selectedHostID = host.ID
+			state.activateHostRow(host)
+		}
+		return
+	}
+	state.connectQuery(query, scope)
 }
 
 // connectQuery connects to what a search box holds for a host list narrowed by
@@ -3686,7 +3766,7 @@ func (state *State) connectQuery(query string, scope quickConnectScope) {
 			}
 		}
 		state.selectedHostID = chosen.ID
-		state.openHostSession(chosen)
+		state.activateHostRow(chosen)
 		return
 	}
 	if hiddenMatch {
@@ -3724,7 +3804,7 @@ func (state *State) setLinkPassword(host *Host, password string) {
 	if password == "" {
 		return
 	}
-	if host.isSSH() {
+	if host.Protocol.usesSSH() {
 		host.Auth = authPassword
 	}
 	state.nextLinkOrigin++
@@ -3769,9 +3849,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		return true
 	}
 	// Typing out a saved host in full is opening that host.
+	parsed = state.resolveFileTarget(parsed)
 	for _, host := range state.hosts {
-		if host.Protocol == parsed.protocol && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-			(parsed.user == "" || parsed.user == host.User) && open(host) {
+		if targetNamesHost(host, parsed) && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && open(host) {
 			return
 		}
 	}
@@ -3836,7 +3916,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
 	}
-	if terminal && protocol == protocolSSH && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
+	if (terminal && protocol == protocolSSH || protocol == protocolSFTP) && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
 		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port
@@ -3848,7 +3928,7 @@ func (state *State) quickConnectAccount(protocol hostProtocol, address string, p
 // prompt. Other protocols leave the account empty.
 func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 	switch protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
 			return username
 		}
@@ -3865,7 +3945,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if (files || host.Protocol == protocolFTP) && host.fileEndpoint() && state.sftpManagersAvailable() {
+	if (files || host.Protocol.filesOnly()) && host.fileEndpoint() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -3892,6 +3972,9 @@ func (state *State) hostForRow(id gfx.ID) (Host, bool) {
 // Pointer handles the pointer events the runtime does not turn into clicks. A
 // double click on a host row connects to it.
 func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
+	if event.Kind == gfx.PointerDown {
+		state.cancelCtrlCArm()
+	}
 	if state.trackTabHover(event) {
 		defer func() { outcome.Repaint = true }()
 	}
@@ -4074,6 +4157,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.paneTitleMenuPointer(event); handled {
 		return result
 	}
+	if result, handled := state.paneTabsDoubleClick(event); handled {
+		return result
+	}
 	if result, handled := state.tabMiddlePointer(event); handled {
 		return result
 	}
@@ -4114,6 +4200,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	// An assistant drawer is painted over the page when the window is too narrow
 	// to dock it. It therefore owns pointer input before a full-page file tab.
 	if result, handled := state.aiPointer(event); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsEditorTabLimitValue, state.beginEditorTabLimitEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsPreviewValue, state.beginFilePreviewEdit); handled {
@@ -4386,6 +4475,7 @@ func fieldForDialogHit(id gfx.ID) hostField {
 
 // Key provides roving keyboard focus for terminal tabs.
 func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	state.observeCtrlCKey(event)
 	// A key press belongs to the tab in front, not to a hover that has not
 	// fired yet; typing or switching tabs must not be undone by its timer.
 	state.tabHover = windowTabHover{}
@@ -4869,6 +4959,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.Protocol.filesOnly() {
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	if host.isWeb() {
 		state.openWebHost(host)
 		return nil
@@ -4927,21 +5021,7 @@ func (state *State) openHostSession(host Host) *Session {
 		// Prefer an open connection (including one still dialing) over a retry,
 		// and keep the active matching session when several were opened explicitly.
 		if !state.canReconnect(session) {
-			if !routeValid || !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) ||
-				session.reuseRoute.proxyKey != route.proxyKey || session.reuseRoute.jumpPath != route.jumpPath ||
-				!slices.EqualFunc(session.reuseRoute.jumpPolicies, route.jumpPolicies, jumpPolicy.equal) {
-				continue
-			}
-			// An active SSH session still has the authentication and probe
-			// policy it dialed with, even after the saved host has been edited.
-			algoMode, algoList := host.savedAlgo()
-			if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
-				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
-				!session.reuseOptions.Equal(host.SSHOptions) ||
-				session.dialedHostAuth != host.Auth ||
-				session.dialedHostIdentity != host.Identity ||
-				session.dialedHostCredential != host.Credential ||
-				session.dialedHostIdentitiesOnly != host.IdentitiesOnly) {
+			if !routeValid || !session.matchesDialedPolicy(host, dialed, route) {
 				continue
 			}
 			if existing == nil || state.canReconnect(existing) || session.ID == state.activeSessionID {
@@ -4992,6 +5072,27 @@ func (state *State) sessionOnSerialDevice(device string) *Session {
 	return nil
 }
 
+// matchesDialedPolicy compares the route and connection options in effect
+// when the session was opened with the ones a new connection would use.
+func (session *Session) matchesDialedPolicy(host, dialed Host, route connectionRoute) bool {
+	if !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) || !session.reuseRoute.equal(route) {
+		return false
+	}
+	// An active SSH session still has the authentication and probe
+	// policy it dialed with, even after the saved host has been edited.
+	algoMode, algoList := host.savedAlgo()
+	if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
+		(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
+		!session.reuseOptions.Equal(host.SSHOptions) ||
+		session.dialedHostAuth != host.Auth ||
+		session.dialedHostIdentity != host.Identity ||
+		session.dialedHostCredential != host.Credential ||
+		session.dialedHostIdentitiesOnly != host.IdentitiesOnly) {
+		return false
+	}
+	return true
+}
+
 // openWebHost opens a web-link host: through its jump route in the isolated
 // SSH browser when one applies, and otherwise in the system browser.
 func (state *State) openWebHost(host Host) {
@@ -5019,7 +5120,7 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
-	if host.Protocol == protocolFTP {
+	if host.Protocol.filesOnly() {
 		state.openHostSFTPWindow(host)
 		return nil
 	}
@@ -5062,6 +5163,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.splitFrom = splitFrom
 	session.duplicatePending = duplicate.workspace != 0
 	session.duplicateReturnWorkspace = duplicate.workspace
+	session.duplicateReturnSession = duplicate.source
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	session.pendingSnippet = pending
@@ -5217,7 +5319,7 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		case state.isHostRow(event.Target):
 			host, _ := state.hostForRow(event.Target)
 			state.selectedHostID = host.ID
-			state.openHostSession(host)
+			state.activateHostRow(host)
 			return handled, true
 		case event.Target.IsZero():
 			if state.connectSelectedHost() {
@@ -5235,7 +5337,7 @@ func (state *State) connectSelectedHost() bool {
 	if !ok || !state.hostIsVisible(host.ID) || !state.inHostFilter(host) {
 		return false
 	}
-	state.openHostSession(host)
+	state.activateHostRow(host)
 	return true
 }
 

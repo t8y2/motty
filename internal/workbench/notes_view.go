@@ -18,6 +18,25 @@ const (
 	noteSplit   noteMode = "split"
 )
 
+// A linked text file always opens as source. Keep the user's Markdown
+// preference intact when switching back to a library note.
+func (n *notesUI) sourceLanguage() string {
+	if n.noteDraft == nil || n.draft.Link == nil || isMarkdownName(n.draft.Link.Path) {
+		return "markdown"
+	}
+	if lang := documentLanguage(n.draft.Link.Path); lang != "" {
+		return lang
+	}
+	return "text"
+}
+
+func (n *notesUI) displayMode() noteMode {
+	if n.sourceLanguage() != "markdown" {
+		return noteSource
+	}
+	return n.view.mode
+}
+
 type noteViewState struct {
 	splitScroll                                          noteSplitScroll
 	codeActions                                          noteCodeActions

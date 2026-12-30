@@ -107,7 +107,52 @@ func (s *State) aiPostAttachment(owner *aiConversation, fn func(*State)) {
 	})
 }
 
+// Background conversations are in the order the user left them. Only a
+// primary target is a binding: extra references must not make a shortcut
+// select a conversation whose commands default to a different terminal.
+func (ai *aiState) terminalConversation(handle string) *aiConversation {
+	if ai.selected.target.ID == handle {
+		return ai.selected
+	}
+	for i := len(ai.background) - 1; i >= 0; i-- {
+		if c := ai.background[i]; c.target.ID == handle {
+			return c
+		}
+	}
+	return nil
+}
+
+func (s *State) aiSelectTerminalConversation(session *Session) {
+	ai := &s.ai
+	handle := sessionHandle(session.ID)
+	next := ai.terminalConversation(handle)
+	if next == ai.selected {
+		return
+	}
+	if next == nil {
+		// The initial composer follows the visible terminal until something
+		// pins it. Keep its draft when it already belongs to this terminal.
+		if !ai.targetSet && s.aiTarget().ID == handle {
+			s.aiSetSelected([]uint32{session.ID})
+			return
+		}
+		next = &aiConversation{mode: ai.mode, targetSet: true, target: s.aiSessionInfo(session)}
+	}
+	s.aiSwitchConversation(next)
+}
+
+func (c *aiConversation) hasDraft() bool {
+	return c.input.RuneCount() != 0 || len(c.attachments) != 0 || c.attaching != 0
+}
+
 func (s *State) aiSwitchConversation(next *aiConversation) {
+	old := s.ai.selected
+	s.aiChangeConversation(next, old.hasDraft() || old.target.ID != "" && old.convTitle != "")
+}
+
+// A reset after truncating history must not park the discarded transcript.
+// In-flight work always keeps its original owner.
+func (s *State) aiChangeConversation(next *aiConversation, keep bool) {
 	ai := &s.ai
 	s.settleAIHistory()
 	s.aiCancelEdit()
@@ -129,13 +174,21 @@ func (s *State) aiSwitchConversation(next *aiConversation) {
 		}
 		return a.external
 	})
-	if old.busy() {
+	if old.busy() || keep {
+		if old.updated.IsZero() {
+			old.updated = s.wallNow()
+		}
 		s.routePause()
 		ai.background = append(ai.background, old)
 	} else {
 		s.routeCancel()
 	}
 	ai.selectConversation(next)
+	if old.target.ID != "" {
+		ai.background = slices.DeleteFunc(ai.background, func(c *aiConversation) bool {
+			return c.target.ID == old.target.ID && ai.canRelease(c)
+		})
+	}
 	ai.conversations = nil
 	panel := &ai.panel
 	panel.confirmBound = false
@@ -151,8 +204,12 @@ func (s *State) aiSwitchConversation(next *aiConversation) {
 // draft available until the user visits or deletes it.
 func (ai *aiState) canRelease(c *aiConversation) bool {
 	if c == ai.selected || c.busy() || c.conv == 0 || c.historyWrite != nil ||
-		c.notice != "" || c.needLogin != "" || c.routing.retry != nil || c.input.RuneCount() != 0 ||
-		len(c.attachments) != 0 || c.attaching != 0 || !ai.settings.keepHistory {
+		c.notice != "" || c.needLogin != "" || c.routing.retry != nil || c.hasDraft() || !ai.settings.keepHistory {
+		return false
+	}
+	// A saved transcript cannot restore a live connection binding. Retain
+	// the most recently visited conversation per open terminal.
+	if c.target.ID != "" && ai.terminalConversation(c.target.ID) == c {
 		return false
 	}
 	return c.lastRun != nil && c.lastRun.phase == aiRunCompleted
@@ -171,14 +228,23 @@ func (ai *aiState) historyEntries(saved []store.Conversation, query string) []ai
 		if c == ai.selected && !c.busy() && c.conv != 0 {
 			return
 		}
-		if c.convTitle == "" && !c.busy() {
-			return
+		title := c.convTitle
+		if title == "" && !c.busy() {
+			// An unsent draft parked by a terminal selection must remain
+			// reachable even after its terminal closes. Never persist it.
+			if c == ai.selected || !c.hasDraft() {
+				return
+			}
+			title = aiConversationTitle(c.input.String(), c.target.Title)
+			if title == "" && len(c.attachments) != 0 {
+				title = c.attachments[0].file.Name
+			}
 		}
-		if query != "" && !c.matchesHistory(query) && !slices.ContainsFunc(saved, func(row store.Conversation) bool { return row.ID == c.conv }) {
+		if query != "" && !c.matchesHistory(title, query) && !slices.ContainsFunc(saved, func(row store.Conversation) bool { return row.ID == c.conv }) {
 			return
 		}
 		entries = append(entries, aiHistoryEntry{
-			Conversation: store.Conversation{ID: c.conv, Title: c.convTitle, Updated: c.updated}, live: c,
+			Conversation: store.Conversation{ID: c.conv, Title: title, Updated: c.updated}, live: c,
 		})
 	})
 	slices.SortStableFunc(entries, func(a, b aiHistoryEntry) int { return b.Updated.Compare(a.Updated) })

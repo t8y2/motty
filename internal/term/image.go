@@ -29,6 +29,7 @@ const (
 // TerminalImage is one immutable decoded image. Pix is premultiplied BGRA,
 // top row first, and remains valid until the image is deleted or evicted.
 type TerminalImage struct {
+	protocolID    uint32
 	Pix           []byte
 	Width, Height int
 	Stride        int
@@ -57,20 +58,24 @@ type ImagePlacement struct {
 	// iTerm2 pictures do: text written over those cells removes it. A Kitty
 	// placement floats above the text until its delete command arrives.
 	Cells bool
+	// Virtual is a Kitty prototype. Only its Unicode cells have positions.
+	Virtual bool
 }
 
 type storedImage struct {
-	image      TerminalImage
-	protocolID uint32
-	kitty      bool
-	cells      bool
+	image TerminalImage
+	kitty bool
+	cells bool
 }
 
 type imageStore struct {
-	images     []*storedImage
-	placements []ImagePlacement
-	bytes      int
-	nextPlace  uint64
+	// Built on demand. Entries are indices, never references to evicted pixels.
+	virtual      map[kittyKey]int
+	virtualDirty bool
+	images       []*storedImage
+	placements   []ImagePlacement
+	bytes        int
+	nextPlace    uint64
 	// bound counts the images that live in their cells, so the print path can
 	// skip the per-placement check while only Kitty placements exist.
 	bound int
@@ -94,26 +99,11 @@ func (t *Terminal) ImageRow(lineID uint64) (int, bool) {
 	if lineID == 0 {
 		return 0, false
 	}
-	if t.onAlt {
-		for row, line := range t.alt.lines {
-			if line.id == lineID {
-				return row, true
-			}
-		}
+	row, ok := t.screenRow(lineID)
+	if !ok {
 		return 0, false
 	}
-	top := t.histCount - t.view
-	for index := 0; index < t.histCount; index++ {
-		if t.histAt(index).id == lineID {
-			return index - top, true
-		}
-	}
-	for row, line := range t.main.lines {
-		if line.id == lineID {
-			return t.histCount + row - top, true
-		}
-	}
-	return 0, false
+	return row + t.ViewOffset(), true
 }
 
 // mainLineRow returns the row of lineID relative to the live main screen
@@ -227,9 +217,10 @@ func (t *Terminal) screenRow(lineID uint64) (int, bool) {
 			return row, true
 		}
 	}
-	for index := 0; index < t.histCount; index++ {
-		if t.histAt(index).id == lineID {
-			return index - t.histCount, true
+	h := t.activeHistory()
+	for index := 0; index < h.histCount; index++ {
+		if h.histAt(index).id == lineID {
+			return index - h.histCount, true
 		}
 	}
 	return 0, false
@@ -288,6 +279,7 @@ func (t *Terminal) cursorBelowImage(heightPx int) {
 	}
 	t.cy = min(t.cy+rows, t.bot)
 	t.pend = false
+	t.crAtStart = false
 }
 
 // cursorAfterImage applies the Kitty protocol's default cursor policy: the
@@ -300,6 +292,7 @@ func (t *Terminal) cursorAfterImage(columns, rows, sourceWidth, sourceHeight int
 		return
 	}
 	t.pend = false
+	t.crAtStart = false
 	switch x := t.cx + columns; {
 	case x >= t.cols:
 		t.cx = 0
@@ -328,9 +321,8 @@ func (t *Terminal) acceptImage(pixels []byte, width, height int, protocolID uint
 		store.deleteAt(0)
 	}
 	image := &storedImage{
-		image:      TerminalImage{Pix: pixels, Width: width, Height: height, Stride: width * 4, ID: nextTerminalImageID.Add(1)},
-		protocolID: protocolID,
-		cells:      cells,
+		image: TerminalImage{protocolID: protocolID, Pix: pixels, Width: width, Height: height, Stride: width * 4, ID: nextTerminalImageID.Add(1)},
+		cells: cells,
 	}
 	store.images = append(store.images, image)
 	store.bytes += len(pixels)
@@ -384,7 +376,16 @@ func (t *Terminal) placeImageRegionAt(image *storedImage, lineID uint64, column 
 // on it, exactly as they did when decoding was synchronous. The placement shows
 // nothing until attachImagePlacement gives it pixels.
 func (t *Terminal) reserveImagePlacement(lineID uint64, column int, sourceX, sourceY, sourceWidth, sourceHeight, widthCells, heightCells, widthPixels, heightPixels int, protocolPlacement uint32, z int32) (uint64, bool) {
-	if lineID == 0 || !t.hasLine(lineID) {
+	return t.reservePlacement(ImagePlacement{
+		LineID: lineID, Column: column, WidthCells: widthCells, HeightCells: heightCells,
+		WidthPixels: widthPixels, HeightPixels: heightPixels,
+		SourceX: sourceX, SourceY: sourceY, SourceWidth: sourceWidth, SourceHeight: sourceHeight,
+		ProtocolID: protocolPlacement, Z: z,
+	})
+}
+
+func (t *Terminal) reservePlacement(p ImagePlacement) (uint64, bool) {
+	if !p.Virtual && !t.hasLine(p.LineID) {
 		return 0, false
 	}
 	if t.images == nil {
@@ -392,19 +393,18 @@ func (t *Terminal) reserveImagePlacement(lineID uint64, column int, sourceX, sou
 	}
 	store := t.images
 	if len(store.placements) >= maxImagePlacements {
+		store.virtualDirty = true
 		copy(store.placements, store.placements[1:])
 		store.placements = store.placements[:len(store.placements)-1]
 	}
 	store.nextPlace++
-	id := store.nextPlace
-	store.placements = append(store.placements, ImagePlacement{
-		ID: id, LineID: lineID, Column: column,
-		WidthCells: clampInt(widthCells, 0, maxCols), HeightCells: clampInt(heightCells, 0, maxRows),
-		WidthPixels: clampInt(widthPixels, 0, maxImageWidth), HeightPixels: clampInt(heightPixels, 0, maxImageHeight),
-		SourceX: sourceX, SourceY: sourceY, SourceWidth: sourceWidth, SourceHeight: sourceHeight,
-		ProtocolID: protocolPlacement, Z: z,
-	})
-	return id, true
+	p.ID = store.nextPlace
+	p.WidthCells = clampInt(p.WidthCells, 0, maxCols)
+	p.HeightCells = clampInt(p.HeightCells, 0, maxRows)
+	p.WidthPixels = clampInt(p.WidthPixels, 0, maxImageWidth)
+	p.HeightPixels = clampInt(p.HeightPixels, 0, maxImageHeight)
+	store.placements = append(store.placements, p)
+	return p.ID, true
 }
 
 // attachImagePlacement gives a reserved placement its pixels and clamps the
@@ -422,6 +422,9 @@ func (t *Terminal) attachImagePlacement(id uint64, image *storedImage, adjust fu
 			continue
 		}
 		placement.Image = &image.image
+		if placement.Virtual {
+			t.images.virtualDirty = true
+		}
 		placement.SourceX = clampInt(placement.SourceX, 0, width-1)
 		placement.SourceY = clampInt(placement.SourceY, 0, height-1)
 		if placement.SourceWidth <= 0 {
@@ -463,7 +466,7 @@ func (store *imageStore) deleteProtocol(id uint32) {
 		return
 	}
 	for index := len(store.images) - 1; index >= 0; index-- {
-		if store.images[index].protocolID == id {
+		if store.images[index].image.protocolID == id {
 			store.deleteAt(index)
 		}
 	}
@@ -494,6 +497,7 @@ func (store *imageStore) deleteAll() {
 	if store == nil {
 		return
 	}
+	store.virtualDirty = true
 	clear(store.images)
 	clear(store.placements)
 	store.images = store.images[:0]
@@ -502,6 +506,9 @@ func (store *imageStore) deleteAll() {
 }
 
 func (store *imageStore) retainPlacements(kept []ImagePlacement) {
+	if len(kept) != len(store.placements) {
+		store.virtualDirty = true
+	}
 	clear(store.placements[len(kept):])
 	store.placements = kept
 }

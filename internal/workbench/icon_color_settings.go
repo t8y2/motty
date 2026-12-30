@@ -8,7 +8,12 @@ import (
 // The label stays available on hover and as the radio's accessible name.
 func (state *State) paintIconColorSetting(page *settingsPage) {
 	m, pal := state.messages, state.pal
-	const pitch = float32(31)
+	const (
+		pitch       = float32(32)
+		outlineSize = float32(28)
+		dotSize     = float32(22)
+		checkSize   = float32(14)
+	)
 	view := &state.settings
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: hitSettingsPictureIcon, count: len(settingsIconColorChoices)})
 	page.lineSlot(gfx.ID{}, m.SettingsIconColor, "", pitch*float32(len(settingsIconColorChoices)), true, func() {
@@ -19,7 +24,7 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 				selected := state.iconColor == option
 				target := ui.Column().Size(pitch, pitch).Center()
 				target.Children(func() {
-					outline := ui.Column().Size(28, 28).Radius(14).Center()
+					outline := ui.Column().Size(outlineSize, outlineSize).Radius(outlineSize / 2).Center()
 					if selected || page.canvas().Hovered() == id {
 						ink := pal.muted
 						if selected {
@@ -28,12 +33,21 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 						outline.Ring(1, ink)
 					}
 					if page.canvas().FocusVisible() == id {
-						target.Radius(16).Ring(2, pal.focus)
+						target.Radius(pitch/2).Ring(2, pal.focus)
 					}
 					outline.Children(func() {
-						dot := ui.Column().Size(23, 23).Radius(12).Center().Background(pictureRGB(iconSwatch[option]))
+						dot := ui.Column().Size(dotSize, dotSize).Radius(dotSize / 2).Background(pictureRGB(iconSwatch[option]))
 						if selected {
-							dot.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(15, 15).Color(pictureLight) })
+							dot.Draw(func(d *ui.DrawContext) {
+								// Center the checkmark on the snapped dot, not the logical box.
+								box := d.Canvas.SnapBox(d.Rect, dotSize/2)
+								d.Canvas.DrawIcon(lucideIcons[iconCheck], gfx.Rect{
+									X:      box.X + (box.Width-checkSize)/2,
+									Y:      box.Y + (box.Height-checkSize)/2,
+									Width:  checkSize,
+									Height: checkSize,
+								}, d.Fade(pictureLight))
+							})
 						}
 					})
 				})

@@ -82,6 +82,10 @@ func (state *State) typed(session *Session, input []byte) bool {
 // typedKey sends bytes a key encoder produced for the session's program. They
 // go out as encoded, so a modified Enter chord keeps its bytes on a CR LF host.
 func (state *State) typedKey(session *Session, input []byte) bool {
+	return state.typedKeyWithBroadcast(session, input, true)
+}
+
+func (state *State) typedKeyWithBroadcast(session *Session, input []byte, broadcast bool) bool {
 	if len(input) > 0 && !userInterrupts(input) {
 		state.completionFlushPendingCycle(session)
 	}
@@ -89,7 +93,7 @@ func (state *State) typedKey(session *Session, input []byte) bool {
 	if accepted {
 		state.wakeTypingBehindProbe(session)
 	}
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && broadcast && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false, true)
 	}
 	return accepted
@@ -98,15 +102,15 @@ func (state *State) typedKey(session *Session, input []byte) bool {
 // typedKeyState is typed for keys that carry key state instead of typing: a
 // bare modifier or a release. The panes of a broadcasting tab need the same
 // state, but their selection and view stay where the user put them.
-func (state *State) typedKeyState(session *Session, input []byte) bool {
+func (state *State) typedKeyState(session *Session, input []byte, broadcast bool) bool {
 	accepted := session.term.sendKeyState(input)
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && broadcast && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, false, false, true)
 	}
 	return accepted
 }
 
-func (state *State) typedWin32Key(session *Session, input, logical []byte, typing bool) bool {
+func (state *State) typedWin32Key(session *Session, input, logical []byte, typing, broadcast bool) bool {
 	if session.term.transferHoldsInput {
 		return false
 	}
@@ -118,7 +122,7 @@ func (state *State) typedWin32Key(session *Session, input, logical []byte, typin
 	if accepted && typing {
 		state.wakeTypingBehindProbe(session)
 	}
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && broadcast && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, logical, typing, unknown, true)
 	}
 	return accepted
@@ -650,6 +654,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.toggleBroadcastPause(state.activeSessionID)
 	case state.clickBroadcastMenu(id):
 	case state.clickTerminalEncoding(id):
+	case state.clickForwardMenu(id):
 	case id.Scope() == hitSettingsSchemeList || id.Scope() == hitSchemeDrawerList:
 		index := item(id)
 		if index < state.schemeTotal() {
@@ -687,6 +692,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsOutputSaveTime:
 		state.outputSaveTime = !state.outputSaveTime
 		state.save()
+	case id == hitSettingsGutterDate:
+		if state.setTerminalGutterDate(!state.terminalGutterDate) {
+			state.save()
+		}
 	case id == hitSettingsGutterMillis:
 		if state.setTerminalGutterMillis(!state.terminalGutterMillis) {
 			state.save()
@@ -719,6 +728,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsWordWrap:
 		state.toggleTerminalWordWrap()
+	case id == hitSettingsAlternateScrollback:
+		state.terminalAlternateScrollback = !state.terminalAlternateScrollback
+		state.applyTerminalScrollback()
+		state.save()
 	case id == hitSettingsKeepMargins:
 		state.terminalKeepMargins = !state.terminalKeepMargins
 		state.applyTerminalPadding()
@@ -747,7 +760,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.terminalLinkPlainClick = !state.terminalLinkPlainClick
 		state.save()
 	case id == hitSettingsNotifyToggle:
-		if state.setNotifications(state.notifyOff) {
+		if state.setNotifications(state.notificationMode == terminalNotifyOff) {
 			state.save()
 		}
 	case id == hitSettingsPasteImageToggle:

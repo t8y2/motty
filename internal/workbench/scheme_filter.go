@@ -60,8 +60,8 @@ func (state *State) schemeDrawerGroups() []schemeDrawerGroup {
 	return []schemeDrawerGroup{
 		{schemeFilterMine, m.SchemeMine, state.userSchemeIndices()},
 		{schemeFilterBuiltin, m.SchemeBuiltin, builtins},
-		{schemeFilterCommunityDark, m.SchemeCommunity + " · " + m.SchemeDark, dark},
-		{schemeFilterCommunityLight, m.SchemeCommunity + " · " + m.SchemeLight, light},
+		{schemeFilterCommunityDark, m.SchemeCommunity + " (" + m.SchemeDark + ")", dark},
+		{schemeFilterCommunityLight, m.SchemeCommunity + " (" + m.SchemeLight + ")", light},
 	}
 }
 

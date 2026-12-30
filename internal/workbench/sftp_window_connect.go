@@ -116,7 +116,7 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 		w.invalidate()
 		return
 	}
-	if state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
+	if s.host.isSSH() && state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
 		s.conn, _ = state.shareFrom(s, s.host, 0)
 		s.shared = s.conn != nil
 	}
@@ -271,9 +271,9 @@ func (state *State) connectionSessions() func(func(*Session) bool) {
 			}
 		}
 		if w := state.sftpWorkspace; w != nil && !w.closed {
-			for _, tab := range w.allTabs() {
-				if !tab.isLocal() && tab.ownsConnection && !tab.pendingConnect {
-					if !yield(&tab.session) {
+			for side := range w.panes {
+				for _, tab := range w.panes[side].tabs {
+					if tab != nil && !tab.closed && !tab.isLocal() && tab.ownsConnection && !tab.pendingConnect && !yield(&tab.session) {
 						return
 					}
 				}

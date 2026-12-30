@@ -1,13 +1,9 @@
 package probe
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	neturl "net/url"
 	"strings"
 	"time"
@@ -272,36 +268,27 @@ func probeCLIModel(ctx context.Context, modelName string, client llm.Provider, t
 	return Result{Status: StatusFailed, Error: "empty CLI reply", Timestamp: time.Now()}
 }
 
-func probeHTTPClient(provider store.Provider, timeout time.Duration) *http.Client {
-	client := llm.NewHTTPClient(llm.Config{ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword})
-	client.Timeout = timeout
-	return client
+func probeHTTP(ctx context.Context, provider store.Provider, endpoint string, body []byte, timeout time.Duration) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cfg := llm.Config{
+		APIKey: provider.APIKey, ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
+		Headers: make([]llm.ProviderHeader, 0, len(provider.Headers)),
+	}
+	for _, header := range provider.Headers {
+		cfg.Headers = append(cfg.Headers, llm.ProviderHeader{Name: header.Name, Value: header.Value})
+	}
+	start := time.Now()
+	if err := llm.ProbeJSON(ctx, cfg, endpoint, body); err != nil {
+		return 0, err
+	}
+	return time.Since(start), nil
 }
 
 func probeOllama(ctx context.Context, provider store.Provider, modelName string, timeout time.Duration) (time.Duration, error) {
-	start := time.Now()
 	url := ollamaAPIBase(provider.BaseURL) + "/api/show"
 	bodyBytes, _ := json.Marshal(map[string]string{"name": modelName})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if provider.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+provider.APIKey)
-	}
-
-	client := probeHTTPClient(provider, timeout)
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
-	}
-	return time.Since(start), nil
+	return probeHTTP(ctx, provider, url, bodyBytes, timeout)
 }
 
 // ollamaAPIBase is the server root of an Ollama endpoint. The presets name it
@@ -320,7 +307,6 @@ func ollamaAPIBase(baseURL string) string {
 }
 
 func probeEmbedding(ctx context.Context, provider store.Provider, modelName string, timeout time.Duration) (time.Duration, error) {
-	start := time.Now()
 	base := strings.TrimRight(provider.BaseURL, "/")
 	if base == "" {
 		base = "https://api.openai.com/v1"
@@ -334,30 +320,10 @@ func probeEmbedding(ctx context.Context, provider store.Provider, modelName stri
 		"input": "ping",
 	}
 	bodyBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if provider.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+provider.APIKey)
-	}
-
-	client := probeHTTPClient(provider, timeout)
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
-	}
-	return time.Since(start), nil
+	return probeHTTP(ctx, provider, url, bodyBytes, timeout)
 }
 
 func probeRerank(ctx context.Context, provider store.Provider, modelName string, timeout time.Duration) (time.Duration, error) {
-	start := time.Now()
 	base := strings.TrimRight(provider.BaseURL, "/")
 	if base == "" {
 		base = "https://api.siliconflow.cn/v1"
@@ -369,24 +335,5 @@ func probeRerank(ctx context.Context, provider store.Provider, modelName string,
 		"documents": []string{"test"},
 	}
 	bodyBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if provider.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+provider.APIKey)
-	}
-
-	client := probeHTTPClient(provider, timeout)
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
-	}
-	return time.Since(start), nil
+	return probeHTTP(ctx, provider, url, bodyBytes, timeout)
 }

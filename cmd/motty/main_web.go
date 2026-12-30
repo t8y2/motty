@@ -113,7 +113,7 @@ func main() {
 		// compile; the first frame paints within a frame of here.
 		booted.Invoke()
 	}
-	err := app.RunCanvas(app.Config{
+	err := app.RunCanvas(state.CanvasConfig(app.Config{
 		Title:       "Motty",
 		Width:       1400,
 		Height:      900,
@@ -135,7 +135,7 @@ func main() {
 		OnShortcut: state.Shortcut,
 		OnScroll:   state.Scroll,
 		OnResize:   state.Resize,
-	}, nil)
+	}), nil)
 	if err != nil {
 		js.Global().Call("alert", err.Error())
 	}

@@ -202,3 +202,50 @@ func TestHostListGroupControlsLeaveWithAChosenGroup(t *testing.T) {
 		t.Fatal("the tree's expand-all is gone with a chosen group")
 	}
 }
+
+func TestHostSideDoubleClickTogglesSubgroupsOnce(t *testing.T) {
+	state := hostSideFoldState(t)
+	clickHostControl(t, state, hitHostSideCollapseAll)
+	team := hostSideRowOf(state, "Team")
+	if team < 0 {
+		t.Fatal("missing Team group")
+	}
+	row := state.hostSide.tree.RowID(team)
+	disclosure := state.hostSide.tree.DisclosureID(team)
+	click := func(id gfx.ID, count int) {
+		t.Helper()
+		canvas, _ := paintAt(state, hostSideFoldWindow)
+		if _, ok := hitByID(canvas, id); !ok {
+			t.Fatalf("target %v is not painted", id)
+		}
+		canvas.BeginEventPass(id, gfx.ClickInfo{Clicks: count})
+		state.Paint(canvas, hostSideFoldWindow)
+		canvas.EndEventPass()
+		canvas.RunAfterPaint()
+	}
+	check := func(step string, expanded bool) {
+		t.Helper()
+		if got := hostSideRowOf(state, "Team/Dev") >= 0; got != expanded {
+			t.Fatalf("%s: subtree expanded = %v, want %v", step, got, expanded)
+		}
+		if !state.hostFilterOn || state.hostFilter != "Team" {
+			t.Fatalf("%s: selected group = %q, want Team", step, state.hostFilter)
+		}
+		if state.hostGroups[state.hostGroupIndex("Team")].Expanded {
+			t.Fatalf("%s: sidebar gesture opened the group in the main list", step)
+		}
+	}
+
+	click(row, 1)
+	check("first click on the row", false)
+	click(row, 2)
+	check("second click on the row", true)
+	click(row, 1)
+	check("first click on an expanded row", true)
+	click(row, 2)
+	check("second click on an expanded row", false)
+	click(disclosure, 1)
+	check("first click on the disclosure", true)
+	click(disclosure, 2)
+	check("second click on the disclosure", true)
+}

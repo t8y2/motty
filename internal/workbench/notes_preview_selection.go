@@ -24,7 +24,7 @@ func notePreviewSelectionPointerContent(e gfx.PointerEvent, n *notesUI) gfx.Even
 		// A press ends a drag whose release was never seen; only one on the
 		// preview text begins another.
 		v.previewSelect.EndDrag()
-		if e.Target != hitNotePreviewText {
+		if e.Target != hitNotePreviewText || e.Button == gfx.PointerButtonSecondary {
 			return gfx.EventResult{}
 		}
 	} else if !v.previewSelect.Dragging() {
@@ -67,11 +67,16 @@ func (s *State) notePreviewShortcutContent(e gfx.KeyEvent, n *notesUI) gfx.Event
 	if !e.Release && !e.Repeat {
 		if all {
 			v.previewSelect.Select(ui.TextPoint{}, ui.TextPoint{Offset: n.rendered.TextLen()})
-		} else if value := n.rendered.SelectedText(v.previewSelect.In(0)); value != "" && s.options.SetClipboardText != nil {
-			if err := s.options.SetClipboardText(value); err != nil {
-				n.error = err.Error()
-			}
+		} else {
+			s.copyNotePreview(n, n.rendered.SelectedText(v.previewSelect.In(0)))
 		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+func (s *State) copyNotePreview(n *notesUI, value string) {
+	if value == "" || s.options.SetClipboardText == nil && s.options.SetClipboardTextAsync == nil {
+		return
+	}
+	s.writeClipboardText(value, nil, func(err error) { n.error = err.Error() })
 }

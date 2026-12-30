@@ -908,7 +908,7 @@ func (state *State) containerOverviewItems(container remotetools.Container) []co
 				label: m.RemoteContainerMounts,
 				value: src + " → " + processText(mount.Destination),
 				kind:  "mount",
-				extra: mount.Type + " · " + mode,
+				extra: mount.Type + " (" + mode + ")",
 			})
 		}
 	}
@@ -931,7 +931,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 	if len(shortID) > 12 {
 		shortID = shortID[:12]
 	}
-	subtitle := ct.Name + " · " + ct.Image + " · " + shortID
+	subtitle := ct.Name + " (" + shortID + ")  " + ct.Image
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), contentWidth, subtitle, bodyHeight) - smallDialogFooterAdjust(*ui.PageTheme())
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteContainerDetailsTitle, Description: subtitle, Width: contentWidth,

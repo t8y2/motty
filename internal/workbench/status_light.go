@@ -74,6 +74,22 @@ func (state *State) sessionLight(session *Session) (lightKind, gfx.Color) {
 	return lightBusy, pal.warning
 }
 
+// hostConnected reports whether host has at least one session in the
+// connected state its status light shows.
+func (state *State) hostConnected(host Host) bool {
+	kind, _ := state.hostLight(host)
+	return kind == lightOn
+}
+
+func (state *State) anyHostConnected() bool {
+	for _, host := range state.hosts {
+		if state.hostConnected(host) {
+			return true
+		}
+	}
+	return false
+}
+
 // hostLight is the light of a saved host: that of its session, or an idle ring
 // when no connection has been made to it.
 func (state *State) hostLight(host Host) (lightKind, gfx.Color) {

@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ type connectionEventKind uint8
 const (
 	connectionEventConnectStarted connectionEventKind = iota
 	connectionEventHostKeyPrompt
+	connectionEventHostKeyAutoTrusted
 	connectionEventAuthenticating
 	connectionEventConnected
 	connectionEventClosed
@@ -57,6 +59,15 @@ func (state *State) recordConnectionStatus(session *Session, previous sshconn.Ph
 	case sshconn.PhaseHostKeyPrompt:
 		state.recordConnectionEvent(session, connectionEventHostKeyPrompt, "")
 	case sshconn.PhaseAuthenticating, sshconn.PhaseKeyPassphrasePrompt, sshconn.PhasePasswordPrompt:
+		// accept-new reports the saved key on the first transition out of the
+		// handshake; later authentication phases keep the same status.
+		if status.Phase == sshconn.PhaseAuthenticating && previous == sshconn.PhaseConnecting && status.HostKey.AutoTrusted {
+			detail := status.HostKey.Type + " " + status.HostKey.Fingerprint
+			if status.EndpointRole == sshconn.EndpointProxyJump && status.Endpoint.Host != "" {
+				detail += " · jump " + formatEndpoint(status.Endpoint)
+			}
+			state.recordConnectionEvent(session, connectionEventHostKeyAutoTrusted, detail)
+		}
 		state.recordConnectionEvent(session, connectionEventAuthenticating, "")
 	case sshconn.PhaseConnected:
 		detail := status.Method
@@ -160,6 +171,8 @@ func connectionEventText(event connectionEvent) string {
 		text = "Connection started"
 	case connectionEventHostKeyPrompt:
 		text = "Waiting for host key verification"
+	case connectionEventHostKeyAutoTrusted:
+		text = "Auto-trusted and saved new host key"
 	case connectionEventAuthenticating:
 		text = "Authenticating"
 	case connectionEventConnected:
@@ -260,7 +273,14 @@ func connectionLogName(title string, at time.Time) string {
 	return exportFileName(title, "connection-log", "txt", at)
 }
 
-func writePrivateAtomic(path string, data []byte) (err error) {
+func writePrivateAtomic(path string, data []byte) error {
+	return writePrivateAtomicWith(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+func writePrivateAtomicWith(path string, write func(io.Writer) error) (err error) {
 	directory := filepath.Dir(path)
 	file, err := os.CreateTemp(directory, ".motty-log-*.tmp")
 	if err != nil {
@@ -280,7 +300,7 @@ func writePrivateAtomic(path string, data []byte) (err error) {
 	if err = restrictToOwner(temporary); err != nil {
 		return err
 	}
-	if _, err = file.Write(data); err != nil {
+	if err = write(file); err != nil {
 		return err
 	}
 	if err = file.Sync(); err != nil {

@@ -26,20 +26,8 @@ func (s *State) openNoteWindow(id string) {
 	}
 	m := &s.fileWindows
 	key := "note:" + id
-	if d := m.documents[key]; d != nil {
-		if d.inMainTab {
-			s.activateDocumentTab(d.tabID)
-			return
-		}
-		m.activate(key)
+	if !s.beginDocumentOpen(key, nil) {
 		return
-	}
-	if len(m.documents) >= 8 {
-		s.fileOpenNotice(nil, s.messages.FileWindow.CannotOpen, s.messages.FileWindow.TooMany, components.ToastWarning)
-		return
-	}
-	if m.documents == nil {
-		m.documents = make(map[string]*fileDocument)
 	}
 	d := &fileDocument{owner: s, cacheKey: key, ready: true, local: true, note: &noteWindow{id: id}}
 	d.syncNoteWindow()
@@ -184,7 +172,7 @@ func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
 			ui.Row().FillWidth().Height(barTabHeight).Gap(8).Shrink(0).Items(ui.Center).Children(func() {
 				label := d.name
 				if d.source != "" {
-					label = d.source + " · " + d.name
+					label = d.name + " (" + d.source + ")"
 				}
 				ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
 					Ellipsis().LineHeight(20).Grow(1).Shrink(1).MinWidth(0)
@@ -226,7 +214,7 @@ func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI, width floa
 // the mode switch.
 func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	v := &n.view
-	mode := v.mode
+	mode := n.displayMode()
 	if mode == noteSplit && width < 640 {
 		mode = noteSource
 	}
@@ -247,13 +235,13 @@ func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	body.Children(func() {
 		switch mode {
 		case noteSource:
-			ui.Slot().Grow(1).FillHeight().Draw(n.page.drawSource)
+			s.declareNoteSource(n, ui.Slot().Grow(1).FillHeight())
 		case notePreview:
 			s.declareNotePreview(n, width, true)
 		default:
 			pane := (width - 16) / 2
 			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
-				ui.Slot().Grow(1).FillWidth().Draw(n.page.drawSource)
+				s.declareNoteSource(n, ui.Slot().Grow(1).FillWidth())
 			})
 			ui.Slot().Width(16)
 			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {

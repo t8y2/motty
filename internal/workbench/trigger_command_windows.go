@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func prepareTriggerCommand(command *exec.Cmd) {
+func prepareLocalShellCommand(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	command.Cancel = func() error {
 		if command.Process == nil {

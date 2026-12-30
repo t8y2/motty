@@ -286,7 +286,7 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 		}
 		label := state.hostPrivacySemanticLabel(previous)
 		if field := incompatibleBatchHostField(previous, form); field >= 0 {
-			failures = append(failures, label+" · "+form.fields[field].label+" · "+m.HostsPanel.UnsupportedField)
+			failures = append(failures, label+" / "+form.fields[field].label+" — "+m.HostsPanel.UnsupportedField)
 			continue
 		}
 		updated := previous
@@ -314,7 +314,7 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 		if form.selectedFields[batchLoginCommand] {
 			updated.LoginCommand = strings.TrimSpace(form.value(batchLoginCommand))
 			if updated.loginSteps.Approval != "" && hasLoginCommand(updated.LoginCommand) {
-				failures = append(failures, label+" · "+state.expectText().conflict)
+				failures = append(failures, label+" — "+state.expectText().conflict)
 				continue
 			}
 		}
@@ -331,11 +331,11 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 		var editor hostEditor
 		editor.load(updated)
 		if validation := editor.validate(state.hosts, previous.ID, m); validation != "" {
-			failures = append(failures, label+" · "+validation)
+			failures = append(failures, label+" — "+validation)
 			continue
 		}
 		if err := state.saveEditedHost(updated, previous, true); err != nil {
-			failures = append(failures, label+" · "+m.ActionFeedback.SaveFailed)
+			failures = append(failures, label+" — "+m.ActionFeedback.SaveFailed)
 			continue
 		}
 		count++
@@ -350,9 +350,9 @@ func incompatibleBatchHostField(host Host, form *formDialog) int {
 		return batchUser
 	case form.selectedFields[batchPort] && (host.Protocol == protocolSerial || host.Protocol == protocolWSL || host.Protocol == protocolWeb || host.Protocol == protocolLocal):
 		return batchPort
-	case form.selectedFields[batchCredential] && !(host.isSSH() && host.Auth.usesPassword() || host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.Protocol.isDesktop()):
+	case form.selectedFields[batchCredential] && !(host.Protocol.usesSSH() && host.Auth.usesPassword() || host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.Protocol.isDesktop()):
 		return batchCredential
-	case form.selectedFields[batchKey] && !host.isSSH():
+	case form.selectedFields[batchKey] && !host.Protocol.usesSSH():
 		return batchKey
 	case form.selectedFields[batchLoginSnippet] && (!host.isSSH() || host.bootTerminal()):
 		return batchLoginSnippet

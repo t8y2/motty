@@ -146,3 +146,30 @@ func TestAIHTTPRecoveryUsesProviderProxy(t *testing.T) {
 		})
 	}
 }
+
+func TestAIHTTPProxyRejectsCrossOriginRedirectWithCustomHeaders(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("relay followed a cross-origin redirect with custom credentials")
+	}))
+	defer other.Close()
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "gateway-token" {
+			t.Error("relay dropped the header on the original request")
+		}
+		http.Redirect(w, r, other.URL, http.StatusFound)
+	}))
+	defer provider.Close()
+	payload, err := json.Marshal(aiHTTPRequest{
+		URL: provider.URL, CustomHeaders: true,
+		Headers: map[string][]string{"X-API-Key": {"gateway-token"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/ai/http?token=token", strings.NewReader(string(payload)))
+	w := httptest.NewRecorder()
+	newAIHTTPProxy().serveOne(w, req, "token")
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("redirect returned %d", w.Code)
+	}
+}

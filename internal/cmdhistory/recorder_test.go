@@ -736,3 +736,56 @@ func TestSuggestAllReturnsUpToMaxMatchesNewestFirst(t *testing.T) {
 		t.Fatal("a command that is already complete has nothing to add")
 	}
 }
+
+func TestSubmittedEcho(t *testing.T) {
+	const command = "echo 你好 world"
+	s := newShell(t, 12)
+	s.prompt("host$ ")
+	at, _ := s.screen.CurrentLogical()
+	s.rec.Submitted([]byte("\x1b[200~"+command+"\x1b[201~\r"), s.screen)
+	for _, chunk := range []string{"echo ", "你好", " world", "\r"} {
+		s.out(chunk)
+		if got, _ := s.rec.SubmittedEcho(s.screen); got != "" {
+			t.Fatalf("premature record %q", got)
+		}
+	}
+	s.out("\n" + strings.Repeat("output\r\n", 20) + "host$ ")
+	if got, line := s.rec.SubmittedEcho(s.screen); got != command || line != at {
+		t.Fatalf("got %q at %d, want %q at %d", got, line, command, at)
+	}
+	if got, _ := s.rec.SubmittedEcho(s.screen); got != "" {
+		t.Fatalf("recorded twice: %q", got)
+	}
+}
+
+func TestSubmittedEchoRejectsUnverifiedInput(t *testing.T) {
+	for _, tc := range []struct{ name, prompt, input, echo string }{
+		{"silent", "host$ ", "hidden", "\r\nhidden"},
+		{"partial", "host$ ", "hidden", "hid"},
+		{"concealed", "host$ ", "hidden", "\x1b[8mhidden\x1b[0m"},
+		{"password", "Password: ", "hidden", "hidden"},
+		{"wrapped password", "Enter password now: ", "hidden", "hidden"},
+		{"token", "host$ ", "TOKEN=value", "TOKEN=value"},
+		{"space", "host$ ", " private", " private"},
+		{"multiple", "host$ ", "abc\rdef", "abc"},
+		{"changed prompt", "host$ ", "pwd", "\rother$ pwd"},
+		{"reset", "host$ ", "pwd", "pwd"},
+		{"interrupted", "host$ ", "pwd", "pwd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newShell(t, 14)
+			s.prompt(tc.prompt)
+			s.rec.Submitted([]byte(tc.input+"\r"), s.screen)
+			switch tc.name {
+			case "reset":
+				s.rec.Reset()
+			case "interrupted":
+				s.send("x")
+			}
+			s.out(tc.echo + "\r\nhost$ ")
+			if got, _ := s.rec.SubmittedEcho(s.screen); got != "" {
+				t.Fatalf("recorded %q", got)
+			}
+		})
+	}
+}

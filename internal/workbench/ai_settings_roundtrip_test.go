@@ -36,10 +36,10 @@ close_on_end close_window_confirm command_accept_hint command_completion_mode co
 command_tab_cycle connection_debug_log connection_keepalive_seconds connection_reconnect connection_timeout_seconds
 container_shell_mode copy_credential_confirm corners d3d11_low_memory_uploads default_editor
 default_ssh_agent_forward default_ssh_auto_record default_ssh_forward_x11 default_ssh_idle_seconds default_ssh_no_history
-default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl file_preview_mb
+default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl editor_tab_limit exact_search file_preview_mb
 hide_app_navigation highlight_enabled horizontal_tab_width horizontal_tab_width_mode icon_color
 interface_background_opacity interface_font interface_text_size keep_windows_on_exit language
-linux_ssh_bottom_rows local_start mcp_enabled mcp_mode mcp_port
+linux_ssh_bottom_rows local_start mcp_approval_notify mcp_enabled mcp_mode mcp_port
 monitor_panel_auto_open network_proxy number_duplicate_tabs output_log_timestamp output_save_time
 rdp_confirm_files rdp_floating_hosts relaunch_action restore_connect session_logs sftp_clear_uploads
 sftp_columns sftp_compress_folders sftp_default_sort sftp_directory_tree sftp_download_by_host_date sftp_drop_rz
@@ -48,12 +48,12 @@ sftp_path_input sftp_pinned_tab sftp_rename_on_click sftp_terminal_follow sftp_t
 sftp_transfer_auto_open share_connections shell_integration sidebar_hidden ssh_agent
 startup_enabled startup_reuse sync_auto sz_overwrite tab_double_click
 tab_hover_delay_ms tab_icons tab_ip_suffix tab_number_keys tab_numbers tab_orientation
-tab_title_mode terminal_bell terminal_blur terminal_clipboard terminal_close_confirm
-terminal_command_blocks terminal_copy_on_select terminal_ctrl_v_paste terminal_ctrl_w_close_tab terminal_cursor
+tab_title_mode terminal_alternate_scrollback terminal_bell terminal_blur terminal_clipboard terminal_close_confirm
+terminal_command_blocks terminal_copy_on_select terminal_ctrl_c_mode terminal_ctrl_v_paste terminal_ctrl_w_close_tab terminal_cursor
 terminal_cursor_blink terminal_cursor_override terminal_cursor_thickness terminal_cursor_trail
 terminal_cursor_trail_dwell_ms terminal_cursor_trail_fast_ms terminal_cursor_trail_slow_ms terminal_cursor_trail_threshold terminal_find_background terminal_find_foreground
 terminal_find_opacity terminal_find_origin terminal_font_fallbacks terminal_font_family terminal_font_size
-terminal_gutter terminal_gutter_millis terminal_input_click terminal_intense terminal_keep_margins terminal_ligatures terminal_line_height_percent
+terminal_gutter terminal_gutter_date terminal_gutter_millis terminal_input_click terminal_intense terminal_keep_margins terminal_ligatures terminal_line_height_percent
 terminal_link_detect terminal_link_plain_click terminal_middle_click_paste terminal_notifications terminal_only terminal_option terminal_padding
 terminal_password_hint terminal_paste_confirm terminal_paste_image terminal_paste_line_delay_ms terminal_receive_quiet
 terminal_right_click_paste terminal_scheme terminal_scrollback terminal_scrollbar_size terminal_shortcut_priority
@@ -128,7 +128,7 @@ func roundTripTarget(s *State, row aiPreference) (any, error) {
 			return 80, nil
 		case "terminal_font_size", "interface_text_size", "horizontal_tab_width",
 			"terminal_blur", "terminal_transparency", "default_ssh_port", "x11_display",
-			"file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
+			"editor_tab_limit", "file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
 			"terminal_paste_line_delay_ms", "background_blur", "background_visibility":
 			return v + 1, nil
 		}
@@ -576,7 +576,7 @@ func TestAISettingsNativePaths(t *testing.T) {
 		}
 		t.Cleanup(func() { vault.Forget(path) })
 		s.secrets.vault = opened
-		s.openSyncConfigure()
+		s.openSyncConfigure(syncState{})
 		s.form.set(0, server.URL)
 		s.form.set(1, "test-user")
 		s.form.set(2, "test-service-password")
@@ -593,7 +593,7 @@ func TestAISettingsNativePaths(t *testing.T) {
 		if err := s.reloadSettings(); err != nil || s.sync.url != server.URL || s.sync.user != "test-user" || s.sync.path != "motty-test" {
 			t.Fatalf("WebDAV configuration did not persist: %v", err)
 		}
-		for _, name := range []string{webdavPasswordSecret, backupPasswordSecret} {
+		for _, name := range []string{s.sync.secretName(), s.sync.backupSecretName()} {
 			if _, found, err := opened.Get(name); err != nil || !found {
 				t.Fatalf("test secret did not persist: %v", err)
 			}

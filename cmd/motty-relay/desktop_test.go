@@ -32,6 +32,7 @@ type fakeDesktop struct {
 	encoding  desktop.Encoding
 	shared    *bool
 	nextCopy  bool
+	refreshed bool
 	lockKeys  desktop.LockKeys
 	bells     int
 }
@@ -104,6 +105,13 @@ func (s *fakeDesktop) Close() error {
 	s.mu.Unlock()
 	return nil
 }
+func (s *fakeDesktop) RefreshFrame() error {
+	s.mu.Lock()
+	s.refreshed = true
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *fakeDesktop) SetQuality(depth int, encoding desktop.Encoding) error {
 	s.mu.Lock()
 	s.quality, s.encoding = depth, encoding
@@ -212,6 +220,9 @@ func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 				t.Fatal(err)
 			}
 			if message.Op == desktopremote.OpReady && message.Info != nil && message.Info.Protocol == "VNC" {
+				if !message.CanRefreshFrame {
+					t.Fatal("relay did not advertise the session's refresh capability")
+				}
 				ready = true
 			}
 			continue
@@ -236,6 +247,7 @@ func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 	send(desktopremote.Message{Op: desktopremote.OpText, Text: "typed"})
 	send(desktopremote.Message{Op: desktopremote.OpSetClipboard, Text: "copied"})
 	send(desktopremote.Message{Op: desktopremote.OpActive, Active: true})
+	send(desktopremote.Message{Op: desktopremote.OpRefreshFrame})
 	send(desktopremote.Message{Op: desktopremote.OpQuality, ColorDepth: 16, Encoding: desktop.EncodingHextile})
 	send(desktopremote.Message{Op: desktopremote.OpShared, Shared: true})
 	send(desktopremote.Message{Op: desktopremote.OpShared, Shared: true, KeepLocal: true})
@@ -247,7 +259,7 @@ func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 		done := opened.pointer == [2]int{12, 34} && opened.buttons == desktop.ButtonLeft &&
 			opened.wheel == (desktop.Wheel{Y: 3}) && opened.key != nil && opened.key.Key == desktop.KeyEnter &&
 			opened.text == "typed" && opened.clipboard == "copied" && opened.active &&
-			opened.quality == 16 && opened.encoding == desktop.EncodingHextile &&
+			opened.refreshed && opened.quality == 16 && opened.encoding == desktop.EncodingHextile &&
 			opened.shared != nil && *opened.shared && opened.nextCopy && opened.lockKeys.CapsLock
 		opened.mu.Unlock()
 		if done {

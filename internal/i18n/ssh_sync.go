@@ -5,15 +5,14 @@ package i18n
 type SSHSyncMessages struct {
 	Group string
 
-	ToggleRow         string
-	ToggleDescription string
-	FileRow           string
-	FileChoose        string
-	FileReset         string
-	FilePickerTitle   string
-	NowRow            string
-	NowNever          string
-	NowButton         string
+	ToggleRow       string
+	FileRow         string
+	FileChoose      string
+	FileReset       string
+	FilePickerTitle string
+	NowRow          string
+	NowNever        string
+	NowButton       string
 
 	ResultTitle string
 	Disabled    string
@@ -40,15 +39,14 @@ type SSHSyncMessages struct {
 var englishSSHSync = SSHSyncMessages{
 	Group: "SSH config",
 
-	ToggleRow:         "Sync with SSH config",
-	ToggleDescription: "Keeps your OpenSSH config and these hosts in step both ways. Hosts made here go in a marked block of the file, and a copy of the file is kept before the first change.",
-	FileRow:           "SSH config file",
-	FileChoose:        "Choose",
-	FileReset:         "Default",
-	FilePickerTitle:   "Choose the SSH config file to sync",
-	NowRow:            "Sync now",
-	NowNever:          "Not synced yet.",
-	NowButton:         "Sync now",
+	ToggleRow:       "Two-way SSH config sync",
+	FileRow:         "SSH config file",
+	FileChoose:      "Choose",
+	FileReset:       "Default",
+	FilePickerTitle: "Choose the SSH config file to sync",
+	NowRow:          "Sync status",
+	NowNever:        "Not synced yet.",
+	NowButton:       "Sync now",
 
 	ResultTitle: "SSH Config Sync",
 	Disabled:    "SSH config sync is off.",
@@ -75,15 +73,14 @@ var englishSSHSync = SSHSyncMessages{
 var chineseSSHSync = SSHSyncMessages{
 	Group: "SSH 配置",
 
-	ToggleRow:         "与 SSH 配置同步",
-	ToggleDescription: "与 OpenSSH 配置文件双向同步，首次修改前自动备份。",
-	FileRow:           "SSH 配置文件",
-	FileChoose:        "选择",
-	FileReset:         "默认",
-	FilePickerTitle:   "选择要同步的 SSH 配置文件",
-	NowRow:            "立即同步",
-	NowNever:          "尚未同步。",
-	NowButton:         "立即同步",
+	ToggleRow:       "与 SSH 配置双向同步",
+	FileRow:         "SSH 配置文件",
+	FileChoose:      "选择",
+	FileReset:       "默认",
+	FilePickerTitle: "选择要同步的 SSH 配置文件",
+	NowRow:          "同步状态",
+	NowNever:        "尚未同步。",
+	NowButton:       "立即同步",
 
 	ResultTitle: "SSH 配置同步",
 	Disabled:    "SSH 配置同步已关闭。",

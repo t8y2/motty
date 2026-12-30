@@ -77,7 +77,7 @@ func (state *State) openCommandTab(source *Session, label, command string) error
 	}
 	created.inheritDialedSSHPolicy(source)
 	if label != "" {
-		state.renameSession(created, title+" · "+label)
+		state.renameSession(created, label+" ("+title+")")
 		state.rebuildTabOptions()
 		state.save()
 	}
@@ -120,7 +120,7 @@ func (state *State) openLocalCommandTab(source *Session, label, command string) 
 		return errors.New("unable to create a new terminal tab")
 	}
 	if label != "" {
-		state.renameSession(created, title+" · "+label)
+		state.renameSession(created, label+" ("+title+")")
 		state.rebuildTabOptions()
 		state.save()
 	}

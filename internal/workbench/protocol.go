@@ -23,6 +23,7 @@ import (
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/telnet"
+	"motty/internal/term"
 )
 
 // A host is reached over SSH unless it says otherwise. Telnet and a serial port
@@ -43,6 +44,7 @@ const (
 	protocolWeb
 	protocolSPICE
 	protocolFTP
+	protocolSFTP
 )
 
 const (
@@ -50,8 +52,13 @@ const (
 	defaultImplicitFTPPort = 990
 )
 
+// SFTP shares SSH authentication and routing, but is never a shell or jump host.
+func (p hostProtocol) usesSSH() bool { return p == protocolSSH || p == protocolSFTP }
+
+func (p hostProtocol) filesOnly() bool { return p == protocolFTP || p == protocolSFTP }
+
 func (host Host) fileEndpoint() bool {
-	return (host.isSSH() && !host.bootTerminal() || host.Protocol == protocolFTP) && host.ID != localHostID
+	return (host.isSSH() && !host.bootTerminal() || host.Protocol.filesOnly()) && host.ID != localHostID
 }
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
@@ -80,7 +87,7 @@ const (
 	defaultETPort = 2022
 )
 
-// isSSH reports whether the host is reached over SSH.
+// isSSH reports whether the host is an SSH terminal, including Mosh and ET.
 func (host Host) isSSH() bool { return host.Protocol == protocolSSH }
 
 // isWeb reports whether the host is a web link opened in the system browser
@@ -95,7 +102,9 @@ func (host Host) interactiveOnly() bool { return host.InteractiveOnly || host.De
 // command sessions must not be sent: the host is kept to its interactive
 // session, or its server refused command probes. File transports remain
 // available unless interactiveOnly is set.
-func (host Host) probesDisabled() bool { return host.interactiveOnly() || host.ProbesRefused }
+func (host Host) probesDisabled() bool {
+	return host.Protocol == protocolSFTP || host.interactiveOnly() || host.ProbesRefused
+}
 
 func (host Host) isWSL() bool { return host.Protocol == protocolWSL }
 
@@ -166,7 +175,7 @@ func (protocol hostProtocol) isDesktop() bool {
 }
 
 func (protocol hostProtocol) supportsPasswordTOTP() bool {
-	return protocol == protocolSSH || protocol == protocolRDP
+	return protocol.usesSSH() || protocol == protocolRDP
 }
 
 func (protocol hostProtocol) hasEnterKeyChoice() bool {
@@ -187,7 +196,7 @@ func (host Host) desktopReadOnly() bool {
 // supportsPasswordTOTP reports whether the host authenticates with a password
 // that can carry a TOTP suffix.
 func (host Host) supportsPasswordTOTP() bool {
-	return host.Protocol == protocolRDP || host.Protocol == protocolSSH && host.Auth.usesPassword()
+	return host.Protocol == protocolRDP || host.Protocol.usesSSH() && host.Auth.usesPassword()
 }
 
 // applyNewHostDefaults fills the choices a freshly created host starts with,
@@ -204,7 +213,9 @@ func (host *Host) applyNewHostDefaults() {
 // an SSH host, whose connection the route extends, a remote desktop, whose
 // port the route's jump host forwards, or a web link, which opens in the SSH
 // browser through the route's jump host. A jump itself is always an SSH host.
-func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() || host.isWeb() }
+func (host Host) isRouteTarget() bool {
+	return host.Protocol.usesSSH() || host.isDesktop() || host.isWeb()
+}
 
 // tunneled reports whether the host is reached through an SSH connection of its
 // own: a remote desktop whose server is only listening on the SSH server's own
@@ -223,7 +234,7 @@ func (session *Session) hasServer() bool {
 // over SFTP, this computer's for a local terminal, or the Android device's
 // through adb.
 func (session *Session) canBrowseFiles() bool {
-	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB || session.host.Protocol == protocolFTP
+	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB || session.host.Protocol.filesOnly()
 }
 
 // hostSixelMode is a host's Sixel advertisement override: default follows the
@@ -262,7 +273,7 @@ func parseHostSixelMode(value string) hostSixelMode {
 type savedTransport struct {
 	FTPMode       ftpclient.TLSMode `json:"ftp_mode,omitempty"`
 	ContainerTool string            `json:"container_tool,omitempty"`
-	Protocol      string            `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
+	Protocol      string            `json:"protocol,omitempty"`    // Empty for SSH, otherwise the protocol name in lowercase.
 	AutoMirror    bool              `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory  string            `json:"wsl_directory,omitempty"`
 	WSLNoGUI      bool              `json:"wsl_no_gui,omitempty"`
@@ -278,14 +289,12 @@ type savedTransport struct {
 	// Encoding is the charset of the remote shell's byte stream or an FTP
 	// server's file names. Empty (or "UTF-8") is the default; any other value
 	// names a charset.Encodings entry.
-	Encoding string `json:"encoding,omitempty"`
-	Line     string `json:"line,omitempty"` // serial: "115200 8N1"
-	Flow     string `json:"flow,omitempty"` // serial: "rtscts" or "xonxoff"
-	// Backspace is "ctrl-h" for a serial, Telnet or SSH host whose Backspace
-	// key sends BS instead of DEL; empty (or missing) sends DEL, as a host that
-	// never chose one always did.
-	Backspace string `json:"backspace,omitempty"`
-	EnterCRLF bool   `json:"enter_crlf,omitempty"`
+	Encoding  string              `json:"encoding,omitempty"`
+	Line      string              `json:"line,omitempty"`       // serial: "115200 8N1"
+	Flow      string              `json:"flow,omitempty"`       // serial: "rtscts" or "xonxoff"
+	Backspace term.DeleteSequence `json:"backspace,omitempty"`  // Default: DEL
+	DeleteKey term.DeleteSequence `json:"delete_key,omitempty"` // Default: VT220 Delete
+	EnterCRLF bool                `json:"enter_crlf,omitempty"`
 	// Proxy is nil when this host inherits the global outbound proxy. An entry
 	// whose kind is "direct" explicitly bypasses it.
 	Proxy *savedOutboundProxy `json:"proxy,omitempty"`
@@ -387,6 +396,7 @@ type savedTransport struct {
 	NoAudio           bool   `json:"no_audio,omitempty"`
 	Microphone        bool   `json:"microphone,omitempty"`
 	AllMonitors       bool   `json:"all_monitors,omitempty"`
+	FullscreenMonitor string `json:"fullscreen_monitor,omitempty"`
 	SharedFolder      string `json:"shared_folder,omitempty"`
 	SharedDrives      string `json:"shared_drives,omitempty"`
 	AlternateShell    string `json:"alternate_shell,omitempty"`
@@ -439,6 +449,9 @@ func (host Host) transport() savedTransport {
 	if host.isSSH() {
 		transport.ContainerTool = host.ContainerTool
 	}
+	if hostHasDeleteKeys(host.Protocol, host.Terminal) {
+		transport.Backspace, transport.DeleteKey = host.DeleteKeys.Backspace, host.DeleteKeys.Delete
+	}
 	// UTF-8 is the empty value, so a host that never chose a charset keeps its
 	// old record byte-for-byte.
 	if host.Encoding != "" && host.Encoding != charset.UTF8 {
@@ -458,9 +471,6 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential, Encoding: transport.Encoding}
 	case protocolTelnet:
 		transport.Protocol = "telnet"
-		if host.Backspace == backspaceCtrlH {
-			transport.Backspace = "ctrl-h"
-		}
 		return transport
 	case protocolVNC:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.ReadOnly = "vnc", host.ViaSSH, host.Clipboard, host.Chromeless, host.ReadOnly
@@ -480,7 +490,7 @@ func (host Host) transport() savedTransport {
 		transport.Console = host.Console
 		transport.NoAudio = host.NoAudio
 		transport.Microphone = host.Microphone
-		transport.AllMonitors = host.AllMonitors
+		transport.AllMonitors, transport.FullscreenMonitor = host.AllMonitors, host.FullscreenMonitor
 		transport.SharedFolder = host.SharedFolder
 		transport.SharedDrives = host.SharedDrives.letters()
 		transport.AlternateShell = host.AlternateShell
@@ -508,9 +518,6 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "web"}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
-		if host.Backspace == backspaceCtrlH {
-			transport.Backspace = "ctrl-h"
-		}
 		switch host.Line.Flow {
 		case serial.FlowHardware:
 			transport.Flow = "rtscts"
@@ -527,20 +534,22 @@ func (host Host) transport() savedTransport {
 		if host.ETPort != defaultETPort {
 			transport.ETPort = host.ETPort
 		}
-	} else if host.Backspace == backspaceCtrlH {
-		transport.Backspace = "ctrl-h"
 	}
 	transport.Algorithms, transport.AlgorithmList = mode, list
 	transport.Authentication, transport.Identity = host.Auth.saved(), host.Identity
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
 	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
+	transport.PromptUsername = host.PromptUsername
+	if host.Protocol == protocolSFTP {
+		transport.Protocol = "sftp"
+		return transport
+	}
 	transport.ShareTabs = host.ShareTabs && !host.bootTerminal()
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.Sixel = host.SixelMode.saved()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP
-	transport.PromptUsername = host.PromptUsername
 	transport.SkipGlobalLogin = host.SkipGlobalLogin
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
@@ -580,11 +589,9 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.applyIdleKeepAlive(transport)
 	host.ContainerTool = ""
 	host.EnterCRLF = false
+	host.DeleteKeys = term.DeleteKeys{}
 	switch transport.Protocol {
-	case "", "ssh":
-		host.Protocol = protocolSSH
-		host.ContainerTool = transport.ContainerTool
-		host.EnterCRLF = transport.EnterCRLF
+	case "", "ssh", "sftp":
 		if !transport.SSHOptions.Valid() {
 			return false
 		}
@@ -599,6 +606,18 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			host.Identity = ""
 		}
 		host.IdentitiesOnly = transport.IdentitiesOnly
+		host.PromptUsername = transport.PromptUsername
+		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
+		if !host.applyAlgo(transport.Algorithms, transport.AlgorithmList) {
+			return false
+		}
+		if transport.Protocol == "sftp" {
+			host.Protocol, host.Transfer = protocolSFTP, transferSFTP
+			return true
+		}
+		host.Protocol = protocolSSH
+		host.ContainerTool = transport.ContainerTool
+		host.EnterCRLF = transport.EnterCRLF
 		host.ForwardX11 = transport.ForwardX11
 		host.AgentForward = transport.AgentForward
 		host.InteractiveOnly = transport.InteractiveOnly
@@ -607,7 +626,6 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.AutoRecord = transport.AutoRecord
 		host.SixelMode = parseHostSixelMode(transport.Sixel)
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
-		host.PromptUsername = transport.PromptUsername
 		host.SkipGlobalLogin = transport.SkipGlobalLogin
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
 		host.LoginSnippet = transport.LoginSnippet
@@ -643,12 +661,10 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		default:
 			return false
 		}
-		host.Backspace = backspaceDEL
 		if !host.bootTerminal() {
-			host.Backspace = restoredBackspace(transport.Backspace)
+			host.DeleteKeys = transport.deleteKeys()
 		}
-		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
-		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
+		return host.applyTransfer(transport.Transfer)
 	case "ftp":
 		switch transport.FTPMode {
 		case ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff:
@@ -659,7 +675,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "telnet":
 		host.Protocol = protocolTelnet
 		host.EnterCRLF = transport.EnterCRLF
-		host.Backspace = restoredBackspace(transport.Backspace)
+		host.DeleteKeys = transport.deleteKeys()
 	case "vnc":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless, host.ReadOnly = protocolVNC, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.ReadOnly
 		host.ShowLocalPointer = transport.ShowLocalPointer
@@ -681,7 +697,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Console = transport.Console
 		host.NoAudio = transport.NoAudio
 		host.Microphone = transport.Microphone
-		host.AllMonitors = transport.AllMonitors
+		host.AllMonitors, host.FullscreenMonitor = transport.AllMonitors, transport.FullscreenMonitor
 		host.SharedFolder = transport.SharedFolder
 		host.SharedDrives = parseDriveLetters(transport.SharedDrives)
 		host.AlternateShell = transport.AlternateShell
@@ -729,20 +745,26 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		}
 		host.Protocol, host.Line = protocolSerial, line
 		host.EnterCRLF = transport.EnterCRLF
-		host.Backspace = restoredBackspace(transport.Backspace)
+		host.DeleteKeys = transport.deleteKeys()
 	default:
 		return false
 	}
 	return true
 }
 
-// restoredBackspace reads the saved Backspace key. A missing value, or one
-// that names no choice, opens on the default, as the flow control does.
-func restoredBackspace(saved string) backspaceKey {
-	if saved == "ctrl-h" {
-		return backspaceCtrlH
+// deleteKeys restores the non-default mappings. Missing or unrecognized
+// values use the key's default, including the original empty Backspace value.
+func (transport savedTransport) deleteKeys() term.DeleteKeys {
+	var keys term.DeleteKeys
+	switch transport.Backspace {
+	case term.DeleteSequenceCtrlH, term.DeleteSequenceVT220:
+		keys.Backspace = transport.Backspace
 	}
-	return backspaceDEL
+	switch transport.DeleteKey {
+	case term.DeleteSequenceDEL, term.DeleteSequenceCtrlH:
+		keys.Delete = transport.DeleteKey
+	}
+	return keys
 }
 
 // validEndpoint reports whether address can name a destination of the protocol:
@@ -1078,6 +1100,12 @@ func hostTarget(host Host) string {
 		return host.Address
 	case protocolWeb:
 		return host.Address
+	case protocolSFTP:
+		address := host.Address
+		if host.Port != defaultPort || strings.Contains(address, ":") {
+			address = net.JoinHostPort(address, strconv.Itoa(int(host.Port)))
+		}
+		return "sftp://" + address
 	case protocolFTP:
 		scheme := "ftps"
 		if host.FTPMode == ftpclient.TLSOff {

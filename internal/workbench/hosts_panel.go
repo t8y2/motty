@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ var (
 	// hitHostsPanelRows is not a control: it is the identity one animated scalar
 	// is kept under, so every host row grows together instead of per row.
 	hitHostsPanelRows = tree.ID(hostsPanelHits, "rows")
+	// hitHostsPanelConnected switches the session manager's list to connected
+	// sessions only.
+	hitHostsPanelConnected = tree.ID(hostsPanelHits, "connected-only")
 )
 
 // The session manager is the saved hosts and their groups as a tree beside the
@@ -100,12 +104,15 @@ type hostsPanel struct {
 	hintOpen                      bool
 	hintIndex                     int
 	kind                          hostConnectionType
+	connectedOnly                 bool
+	connectedHosts                map[uint32]struct{}
+	connectedScratch              map[uint32]struct{}
 	// body is the room below the header and search box; bounds is the whole
 	// panel, where a secondary press off a row offers the catalog's top-level
 	// actions.
 	body   gfx.Rect
 	bounds gfx.Rect
-	// stale says the rows no longer follow the catalog or the search.
+	// stale says the rows no longer follow the catalog, search or connection filter.
 	stale  bool
 	groups hostSearchGroups
 	hosts  []int
@@ -164,6 +171,12 @@ func (state *State) refitForHostsPanel() {
 }
 
 func (state *State) clickHostsPanel(id gfx.ID) bool {
+	if i, ok := id.In(hitHostDetailCopy); ok {
+		if uint32(i) == state.hostDetail.showing {
+			state.copyHostDetails()
+		}
+		return true
+	}
 	switch id {
 	case hitHostsPanel:
 		if state.hostsPanelRevealable() {
@@ -173,8 +186,40 @@ func (state *State) clickHostsPanel(id gfx.ID) bool {
 	case hitHostsPanelDetailed:
 		state.toggleHostsPanelDetailed()
 		return true
+	case hitHostsPanelConnected:
+		state.toggleHostsPanelConnectedOnly()
+		return true
 	}
 	return false
+}
+
+func (state *State) toggleHostsPanelConnectedOnly() {
+	panel := &state.hostsPanel
+	panel.connectedOnly = !panel.connectedOnly
+	panel.stale = true
+}
+
+// syncHostsPanelConnections checks the same sessions as hostLight, including
+// those owned by other tools. Only a change to the set of connected hosts
+// invalidates the rows, so one of several sessions can close without a rebuild.
+func (state *State) syncHostsPanelConnections() {
+	panel := &state.hostsPanel
+	if !panel.connectedOnly {
+		return
+	}
+	if panel.connectedScratch == nil {
+		panel.connectedScratch = make(map[uint32]struct{})
+	}
+	clear(panel.connectedScratch)
+	for session := range state.connectionSessions() {
+		if kind, _ := state.sessionLight(session); session.HostID != 0 && kind == lightOn {
+			panel.connectedScratch[session.HostID] = struct{}{}
+		}
+	}
+	if !maps.Equal(panel.connectedHosts, panel.connectedScratch) {
+		panel.connectedHosts, panel.connectedScratch = panel.connectedScratch, panel.connectedHosts
+		panel.stale = true
+	}
 }
 
 // toggleHostsPanelDetailed turns the connection line under each host's name on
@@ -244,16 +289,24 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
+	panel.groups.setExact(state.exactSearch)
+	panel.groups.setConnectedOnly(panel.connectedOnly)
 	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
-		if panel.groups.matches(host) {
+		if state.hostsPanelHostMatches(&panel.groups, host) {
 			panel.hosts = append(panel.hosts, index)
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
 	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, false)
 	state.pruneHostsPanelBatch()
+}
+
+// hostsPanelHostMatches applies the panel's search, connection-type and
+// connected-only filters to one host.
+func (state *State) hostsPanelHostMatches(filter *hostSearchGroups, host Host) bool {
+	return filter.matches(host) && (!filter.connectedOnly || state.hostConnected(host))
 }
 
 // hostsPanelExpansionActions says which of expand-all and collapse-all would
@@ -265,7 +318,7 @@ func (state *State) hostsPanelExpansionActions() (expand, collapse bool) {
 	if panel.groups.query != "" || state.namedHostGroups() == 0 {
 		return false, false
 	}
-	if panel.groups.kind == connectionAll {
+	if !panel.groups.filtered() {
 		for _, group := range state.hostGroups {
 			expand = expand || !group.Expanded
 			collapse = collapse || group.Expanded
@@ -296,7 +349,7 @@ func (state *State) setHostsPanelGroupsExpanded(expanded bool) {
 	if !expanded {
 		panel.batch.includesHidden = false
 	}
-	if panel.groups.kind == connectionAll {
+	if !panel.groups.filtered() {
 		state.setHostGroupsExpanded(expanded)
 		return
 	}
@@ -564,6 +617,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 	panel := state.hostsPanelFns()
 	placement := state.windowDockPlan(state.viewport).at[sidePanelHosts]
 	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
+		state.hostDetail.dismiss()
 		panel.bounds, panel.body = gfx.Rect{}, gfx.Rect{}
 		return
 	}
@@ -608,6 +662,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				})
 			}
 		})
+		state.syncHostsPanelConnections()
 		if panel.stale {
 			state.rebuildHostsPanelRows()
 		}
@@ -653,6 +708,11 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			if state.hostTypeSelect(&panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
 				panel.stale = true
 			}
+			connectedHint, connectedStyle := m.HostsPanel.OnlyConnected, iconButtonQuiet
+			if panel.connectedOnly {
+				connectedHint, connectedStyle = m.HostsPanel.ShowAll, iconButtonActive
+			}
+			state.declareIconButton(hitHostsPanelConnected, iconPlug, connectedHint, false, connectedStyle).Size(28, 28)
 			// The rows follow this frame's search before the buttons ask whether
 			// the bulk controls are available.
 			if panel.stale {
@@ -690,6 +750,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 func (state *State) declareHostsPanelBody(panel *hostsPanel, preview quickConnectPreview) {
 	m, pal := state.messages, state.pal
 	if len(panel.rows) == 0 {
+		state.hostDetail.dismiss()
 		if preview.isTemporary {
 			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
 			action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)
@@ -706,6 +767,8 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel, preview quickConnec
 		text := m.NoMatches
 		if len(state.hosts) == 0 {
 			text = m.HostsEmpty
+		} else if panel.connectedOnly && !state.anyHostConnected() {
+			text = m.HostsPanel.NoConnected
 		}
 		ui.Column().Grow(1).FillWidth().Items(ui.Center).PadSides(24, 16, 0, 16).Children(func() {
 			ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted)
@@ -718,7 +781,12 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel, preview quickConnec
 	panel.hostRow, panel.hostReveal = state.hostsPanelRowMetrics()
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
-	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	tree := ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	// The tree owns the disclosure hit area, so inset the whole hierarchy.
+	// Flat rows already supply this spacing in hostsPanelHostLead.
+	if panel.rows[0].Kind == hostTreeGroup {
+		tree.MarginLeft(hostsPanelSidePad)
+	}
 	if panel.reveal != 0 {
 		if row := state.hostsPanelRowIndex(panel.reveal); row >= 0 {
 			// The scroll is asked for after the tree declared these rows: a
@@ -969,7 +1037,7 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 	state.hostsPanel.chooseOne(host.ID)
 	state.selectedHostID = host.ID
 	state.pendingWorkspace, state.pendingPane = 0, 0
-	state.openHostSession(host)
+	state.activateHostRow(host)
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
 }
 
@@ -979,12 +1047,20 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 // "ssh user@host" or "telnet host" (see looksLikeConnectionTarget). A plain
 // search word stays a filter.
 func (state *State) hostsPanelQueryConnects(query string) bool {
-	panel := &state.hostsPanel
 	return state.inspectQuickConnectQuery(
 		query,
-		quickConnectScope{kind: panel.kind},
-		len(panel.hosts) == 0,
+		state.hostsPanelQuickConnectScope(),
+		len(state.hostsPanel.hosts) == 0,
 	).canConnect
+}
+
+func (state *State) hostsPanelQuickConnectScope() quickConnectScope {
+	panel := &state.hostsPanel
+	scope := quickConnectScope{kind: panel.kind}
+	if panel.connectedOnly {
+		scope.allow = state.hostConnected
+	}
+	return scope
 }
 
 // submitHostsPanelSearch acts on Enter in the session manager's search box. A
@@ -1000,10 +1076,10 @@ func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
 	}
 	query := strings.TrimSpace(panel.search.Text())
 	if query != "" && state.hostsPanelQueryConnects(query) {
-		kind := panel.kind
+		scope := state.hostsPanelQuickConnectScope()
 		ui.After(func() {
 			state.pendingWorkspace, state.pendingPane = 0, 0
-			state.connectQuery(query, quickConnectScope{kind: kind})
+			state.connectQuery(query, scope)
 		})
 		return
 	}

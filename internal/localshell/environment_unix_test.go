@@ -32,7 +32,8 @@ func TestShellLocaleFillsOnlyAnEnvironmentThatNamesNoLocale(t *testing.T) {
 }
 
 // The shell must describe this terminal, not the one this program happened to
-// be started from, and it must keep one copy of each variable it sets.
+// be started from, drop an inherited ARGV0 (such as the one exported by the
+// AppImage runtime), and keep one copy of each variable it sets.
 func TestTerminalEnvironmentDescribesThisTerminal(t *testing.T) {
 	inherited := []string{
 		"TERM=screen-256color",
@@ -40,6 +41,7 @@ func TestTerminalEnvironmentDescribesThisTerminal(t *testing.T) {
 		"TERM_PROGRAM=iTerm.app",
 		"TERM_PROGRAM_VERSION=3.5.0",
 		"FORCE_HYPERLINK=0",
+		"ARGV0=/home/me/motty.AppImage",
 		"HOME=/home/me",
 	}
 	got := terminalEnvironment(inherited, []string{"HTTP_PROXY=http://proxy"})
@@ -103,4 +105,29 @@ func TestShellReportsThisTerminal(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("no environment output: %q", output)
+}
+
+// An ARGV0 inherited from the launcher (for example an AppImage runtime) must
+// not reach a local shell, where zsh would pass it as argv[0] to every external
+// command it starts.
+func TestShellDropsInheritedARGV0(t *testing.T) {
+	t.Setenv("ARGV0", "/home/me/motty.AppImage")
+	shell, err := Start(Config{Shell: "/bin/sh", Args: []string{"-c", `printf 'argv0=%s set=%s' "${ARGV0-}" "${ARGV0+yes}"`}, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	var output []byte
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		output = shell.Drain(output)
+		if strings.Contains(string(output), "set=") {
+			if got := strings.TrimSpace(string(output)); got != "argv0= set=" {
+				t.Fatalf("output = %q, want %q", got, "argv0= set=")
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no ARGV0 output: %q", output)
 }

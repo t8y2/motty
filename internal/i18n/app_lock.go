@@ -9,7 +9,7 @@ type AppLockMessages struct {
 	UnlockToReview                                                             string
 	Password, PasswordPlaceholder, UnlockPassword, UnlockSystem, Divider       string
 	Working, Required, Mismatch, NewPassword, ConfirmPassword, CurrentPassword string
-	SettingsTitle, SettingsDescription, DisabledDescription, ChangePassword    string
+	SettingsTitle, SettingsDescription, ChangePassword                         string
 	SystemTitle, SystemDescription, SystemDisabled, SystemUnavailable          string
 	SystemForeground, SystemPrompt, PasswordTooLong                            string
 	EnableTitle, ChangeTitle, DisableTitle                                     string

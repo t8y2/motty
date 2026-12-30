@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"path/filepath"
 	"time"
 
 	"github.com/vivaui/viva/components"
@@ -8,11 +9,31 @@ import (
 	"github.com/vivaui/viva/text/find"
 )
 
+func (s *State) highlightNoteSource(language, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
+	if language == "markdown" {
+		return s.highlightNoteMarkdown(language, line, dst)
+	}
+	var scratch [16]components.MarkdownCodeRun
+	marks := highlightCode(language, line, scratch[:0])
+	colors := s.codeColors()
+	for _, run := range marks {
+		if int(run.Class) < len(colors) {
+			dst = append(dst, components.CodeEditorRun{Start: run.Start, End: run.End, Color: colors[run.Class]})
+		}
+	}
+	return dst
+}
+
 func (s *State) paintNoteSource(c *gfx.Canvas, n *notesUI, b gfx.Rect) {
 	n.sourceBounds = b
 	value := n.body.String()
 	sel, _ := n.noteSelections()
-	snap := components.CodeEditorSnapshot{ID: hitNoteBody, Label: s.noteText("Markdown source", "Markdown 源码", "Исходный текст Markdown"), Value: value, Focused: c.Focused() == hitNoteBody, Wrap: true, LineNumbers: true, SelectionStart: aiByteOffset(value, sel.Start), SelectionEnd: aiByteOffset(value, sel.End), Caret: aiByteOffset(value, sel.End), ShowCaret: sel.Start == sel.End, Language: "markdown", Highlight: s.highlightNoteMarkdown, ScrollbarID: hitNoteSourceScroll}
+	language := n.sourceLanguage()
+	label := s.noteText("Markdown source", "Markdown 源码", "Исходный текст Markdown")
+	if language != "markdown" {
+		label = filepath.Base(n.draft.Link.Path)
+	}
+	snap := components.CodeEditorSnapshot{ID: hitNoteBody, Label: label, Value: value, Focused: c.Focused() == hitNoteBody, Wrap: true, LineNumbers: true, SelectionStart: aiByteOffset(value, sel.Start), SelectionEnd: aiByteOffset(value, sel.End), Caret: aiByteOffset(value, sel.End), ShowCaret: sel.Start == sel.End, Language: language, Highlight: s.highlightNoteSource, ScrollbarID: hitNoteSourceScroll}
 	snap.CurrentLine, snap.MatchBrackets = true, true
 	snap.FontSize, snap.MonoFace, snap.TabWidth = noteFontSize, s.terminalFontFace, 4
 	if n.editing.findOpen {
@@ -44,7 +65,7 @@ func (s *State) paintNotePreviewAt(c *gfx.Canvas, content, viewport gfx.Rect, n 
 	height := n.previewLayout.height
 	c.HitWithOptions(hitNotePreviewText, gfx.Rect{X: viewport.X, Y: viewport.Y, Width: viewport.Width, Height: min(viewport.Height, max(0, content.Y+height+12-viewport.Y))}, s.noteText("Preview text", "预览文本", "Текст предпросмотра"), gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true, ReadOnly: true, Cursor: gfx.PointerCursorText})
 	look := components.MarkdownLookFor(s.Theme())
-	look.Code = s.codeColors()
+	look.Code = s.previewColors
 	n.rendered.Paint(c, components.MarkdownPaint{Selection: n.view.previewSelect.In(0), Look: look, X: content.X + 6, Y: content.Y + 6, Clip: viewport, Links: hitNoteLinks})
 	s.paintNoteCodeCopies(c, n, gfx.Point{X: content.X + 6, Y: content.Y + 6}, viewport)
 	s.paintNoteImagesContent(c, gfx.Rect{X: content.X, Y: content.Y, Width: viewport.Width - 12, Height: viewport.Height}, content.Y+height+12, n)

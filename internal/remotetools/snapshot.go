@@ -23,7 +23,7 @@ type ProcessSnapshot struct {
 }
 
 func snapshotCommand(legacy bool) string {
-	command := "LC_ALL=C ps -e -o pid= -o ppid= -o user= -o state= -o pcpu= -o pmem= -o rss= -o vsz= -o etime= -o args= 2>&1"
+	command := psTextLocale + "ps -e -o pid= -o ppid= -o user= -o state= -o pcpu= -o pmem= -o rss= -o vsz= -o etime= -o args= 2>&1"
 	if legacy {
 		command = legacyProcessCommand
 	}

@@ -44,6 +44,7 @@ var (
 	hitDesktopBarDrag    = tree.ID(desktopHits, "bar-drag")
 	hitDesktopLatency    = tree.ID(desktopHits, "latency")
 	hitDesktopClipboard  = tree.ID(desktopHits, "clipboard")
+	hitDesktopRefresh    = tree.ID(desktopHits, "refresh")
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
 	hitDesktopDisplay    = tree.ID(desktopHits, "display")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
@@ -371,6 +372,7 @@ func (view *desktopView) close() {
 		view.pasteStop = nil
 	}
 	view.files.epoch.Add(1)
+	view.files.stopGuestFiles()
 	view.haltAI(desktopDisconnected)
 	untrackDesktopPicture(view)
 	if view.session != nil {
@@ -788,6 +790,7 @@ func (state *State) pumpDesktop(session *Session) {
 	}
 	view.session.Bells() // a bell has no sound to make here
 	state.finishFileOffers(view)
+	state.pumpGuestFiles(view)
 	// Drain the previous download before accepting a newer list. A late
 	// completion must never inherit the newer copy's permission.
 	receivedFiles := false
@@ -836,6 +839,7 @@ func (state *State) pumpDesktop(session *Session) {
 // sync that offers the local clipboard to the remote must not send it back.
 func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
 	view.imageReceive.revoke()
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
 	view.sentClip = ""
 	state.dropPendingRemoteFiles(view)
@@ -886,6 +890,11 @@ func (state *State) offerClipboard() {
 				view := session.desk
 				samePaste := view.files.pasteAfter && view.pasteSequence != 0 && state.pasteClipboardCurrent(view)
 				if !samePromise && !samePaste {
+					if view.files.busy() {
+						// The offer in flight is abandoned by the epoch bump;
+						// clear sentKey so syncClipboard offers it again.
+						view.files.sentKey = ""
+					}
 					view.files.epoch.Add(1)
 				}
 			}
@@ -896,6 +905,9 @@ func (state *State) offerClipboard() {
 			}
 			state.syncClipboard(session.desk)
 			session.desk.sharedGeneration = state.clipboardGeneration.Load()
+			if wait := session.desk.files.crossHostPaste; wait != nil && wait.source != nil {
+				state.finishDesktopFileCopyPaste(session.desk, wait)
+			}
 		}
 		return
 	}
@@ -909,6 +921,13 @@ func (state *State) syncClipboard(view *desktopView) {
 		return
 	}
 	state.syncDesktopSharing(view)
+	// A file manager can also publish the local paths as plain text.
+	// Keep both local until an explicit paste on a guest-agent desktop.
+	if _, ok := view.session.(desktop.GuestFiles); ok {
+		if paths, err := state.options.ClipboardFiles(); len(paths) > 0 || guestFilesReadFailed(err) {
+			return
+		}
+	}
 	if view.files.remote != nil && state.syncClipboardFiles(view) {
 		return
 	}
@@ -966,11 +985,16 @@ func (state *State) syncClipboardImage(view *desktopView) {
 
 // clipboardImage reads the picture on the system clipboard, if one is there.
 func (state *State) clipboardImage() (png []byte, digest imageDigest, ok bool) {
-	png, err := state.options.ClipboardImagePNG()
+	png, digest, ok, _ = state.readClipboardImage()
+	return png, digest, ok
+}
+
+func (state *State) readClipboardImage() (png []byte, digest imageDigest, ok bool, err error) {
+	png, err = state.options.ClipboardImagePNG()
 	if err != nil || len(png) == 0 {
-		return nil, imageDigest{}, false
+		return nil, imageDigest{}, false, err
 	}
-	return png, imageDigest(sha256.Sum256(png)), true
+	return png, imageDigest(sha256.Sum256(png)), true, nil
 }
 
 // heldKey is a key the remote side has down: the local key that is holding it
@@ -1713,6 +1737,9 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 		if sequence := state.options.ClipboardSequence; sequence != nil {
 			view.pasteSequence = sequence()
 		}
+		if state.waitForDesktopFileCopy(view) {
+			return
+		}
 	}
 	// A refused offer never reached the remote, so it is made again. An
 	// offer that is not accepted because the remote copied since is not:
@@ -1720,6 +1747,19 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 	if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && confirmer.ClipboardOfferStatus().Rejected {
 		view.sentClip, view.sentImage = "", imageDigest{}
 		view.files.sentKey, view.files.offeredKey = "", ""
+	}
+	if guest, ok := view.session.(desktop.GuestFiles); ok {
+		copy := state.desktopClipboardCopy(view)
+		paths, err := state.options.ClipboardFiles()
+		if guestFilesReadFailed(err) {
+			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+			return
+		}
+		view.files.revokePaste()
+		if len(paths) > 0 {
+			state.pasteGuestFiles(view, guest, paths, copy)
+			return
+		}
 	}
 	if state.pasteFiles(view) {
 		return
@@ -1783,6 +1823,12 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		state.setDesktopFullscreenBarAutoHide(!state.desktopBar.autoHide)
 	case hitDesktopBarDock:
 		view.dockMenu = !view.dockMenu
+	case hitDesktopRefresh:
+		if refresher, ok := view.session.(desktop.FrameRefresher); ok && !view.ended {
+			if err := refresher.RefreshFrame(); err != nil {
+				state.showActionFailure(state.messages.Desktop.RefreshFrame, err, err.Error())
+			}
+		}
 	case hitDesktopQuality:
 		if !view.ended {
 			view.qualityMenu = !view.qualityMenu
@@ -1861,6 +1907,9 @@ func (state *State) setDesktopClipboard(view *desktopView, shared bool) {
 		return
 	}
 	state.cancelDesktopPaste(view)
+	if !shared {
+		view.files.stopGuestFiles()
+	}
 	view.clipboard = shared
 	keepLocal := false
 	if view.isVNC() {
@@ -2158,6 +2207,9 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 		if view.ended {
 			fullscreen = fullscreen.Disabled(true)
 		}
+		if _, ok := view.session.(desktop.FrameRefresher); ok {
+			state.declareDesktopRefresh(session, view).Shrink(0)
+		}
 		if session.host.Protocol != protocolSPICE {
 			quality := ui.Button(m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
 			if view.ended {
@@ -2185,6 +2237,11 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 			state.declareDesktopResolutionMenu(session, view, resolution)
 		}
 	})
+}
+
+func (state *State) declareDesktopRefresh(session *Session, view *desktopView) ui.Box {
+	return state.declareIconButton(state.paneIdentity(session, hitDesktopRefresh), iconRefresh,
+		state.messages.Desktop.RefreshFrame, view.ended, iconButtonQuiet).Size(barToolSize, barToolSize)
 }
 
 // declareDesktopTool declares one text button of the desktop bar, disabled once
@@ -2300,12 +2357,10 @@ func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *
 			// The facts take what room the chord leaves; the clipboard switch
 			// keeps its room and follows them, where a host that does not share
 			// shows the copy this opens.
-			ui.Row().Grow(1).Shrink(1).Items(ui.Center).Children(func() {
+			ui.Row().Grow(1).Shrink(1).Items(ui.Center).Gap(10).Children(func() {
 				if facts := state.desktopStripFacts(view, session); facts != "" {
 					ui.Text(facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
-					if !view.readOnly {
-						ui.Text(" · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
-					}
+
 				}
 				if !view.readOnly {
 					state.declareDesktopClipboardSwitch(session, view)
@@ -2529,6 +2584,11 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 		return
 	}
 	state.desktopFocus = gfx.ID{}
+	// Do not override the non-modal transfer center popover's focus request or
+	// focus inside it; closing the center re-arms focusPending for the desktop.
+	if state.transferCenterTakesFocus() {
+		return
+	}
 	if focused := canvas.Focused(); !focused.IsZero() && focused != claim {
 		if state.hostsPanelOwnsTreeFocus(focused) || state.noteSidebarOwnsFocus(focused) {
 			return
@@ -2674,7 +2734,7 @@ func (state *State) desktopStripFacts(view *desktopView, session *Session) strin
 			scale *= max(view.pixelScale, 1) // a picture drawn pixel for pixel is at 100%
 		}
 		if percent := int(math.Round(float64(scale) * 100)); percent != 100 {
-			size += fmt.Sprintf(" · %d%%", percent)
+			size += fmt.Sprintf(" (%d%%)", percent)
 		}
 		parts = append(parts, size)
 	}

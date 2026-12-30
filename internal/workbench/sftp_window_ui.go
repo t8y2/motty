@@ -168,7 +168,6 @@ func (w *sftpWindow) workspaceGround() gfx.Color {
 }
 
 func (w *sftpWindow) declarePanes(body gfx.Rect, parts bool) {
-	w.owner.measureSFTPColumnText(ui.Canvas())
 	width := w.paneSplitWidth(body.Width)
 	w.ui.split.Pos = width
 	secondWidth := max(body.Width-width-sftpWindowSplitExtent, 0)
@@ -302,7 +301,7 @@ func (w *sftpWindow) hasStatusBar() bool {
 			continue
 		}
 		v := tab.view
-		if v.deletingRemote() || v.compression != nil || v.extracting || v.busy || v.localBusy || v.errorText != "" && w.listingErrorText(tab) == "" || v.status != "" {
+		if v.deletingRemote() || v.compression != nil || v.extracting || v.busy || v.localBusy || v.errorText != "" && w.listingErrorText(tab) == "" || v.status.text != "" {
 			return true
 		}
 		if !tab.isLocal() && !tab.connected() && !tab.pendingConnect && tab.view.worker != nil {
@@ -351,7 +350,7 @@ func (w *sftpWindow) declareStatusLine() {
 	}
 	if status == "" && activeTab != nil && activeTab.view != nil {
 		v := activeTab.view
-		status = v.status
+		status = v.status.text
 		if v.errorText != "" && w.listingErrorText(activeTab) == "" {
 			status = v.errorText
 		}
@@ -372,8 +371,8 @@ func (w *sftpWindow) declareStatusLine() {
 	if status == "" && otherTab != nil && otherTab.view != nil {
 		if otherTab.view.errorText != "" && w.listingErrorText(otherTab) == "" {
 			status = otherTab.view.errorText
-		} else if otherTab.view.status != "" {
-			status = otherTab.view.status
+		} else if otherTab.view.status.text != "" {
+			status = otherTab.view.status.text
 		}
 	}
 	if status == "" && w.browse.enabled {
@@ -604,6 +603,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		view.reconcileSFTPRename(ui.Canvas(), blocked)
 	}
 	folder := tab.folder()
+	view.flushDirectorySizes(folder)
 	theme, m := w.owner.Theme(), w.owner.messages
 	bounds := s.bounds
 	compact := bounds.Height < 230
@@ -619,37 +619,6 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 	columnAreaWidth := max(viewportRowWidth-16, 0)
 	prefs, compactColumns := w.owner.sftpPanelColumnPreferences(columnAreaWidth, sftpColumnNameGap, local)
 	s.columns, s.compactColumns = prefs, compactColumns
-	columns := w.owner.sftpPanelColumnMetrics(prefs, columnAreaWidth, sftpColumnNameGap, compactColumns)
-	if !prefs.resizeAvailable() {
-		size, modified := float32(62), w.dateWidth(bounds.Width)
-		if prefs.enabled(sftpColumnSize) {
-			columns[sftpColumnName] += columns[sftpColumnSize] - size
-			columns[sftpColumnSize] = size
-		}
-		if prefs.enabled(sftpColumnModified) {
-			columns[sftpColumnName] += columns[sftpColumnModified] - modified
-			columns[sftpColumnModified] = modified
-		}
-		if columnAreaWidth > 0 && columns[sftpColumnName] < sftpColumnMinName {
-			columns[sftpColumnName] = sftpColumnMinName
-		}
-	}
-	if w.ui.columnFitPending[side] {
-		divider := w.ui.columnFitDivider[side]
-		if s.columnsResizable() && divider < prefs.visibleOptional() {
-			fit := w.owner.sftpColumnFitWidthFor(prefs, folder, ui.Canvas(), divider)
-			columns = w.owner.applySFTPColumnResizeFor(prefs, columns, divider, fit, columnAreaWidth, sftpColumnNameGap)
-		}
-		w.ui.columnFitPending[side] = false
-	}
-	w.ui.columnWidths[side] = columns
-	contentRowWidth := max(viewportRowWidth, w.owner.sftpColumnTotalWidthFor(prefs, columns, sftpColumnNameGap)+16)
-	overflowX := contentRowWidth > viewportRowWidth
-	maxScrollX := float32(0)
-	if overflowX {
-		maxScrollX = contentRowWidth - viewportRowWidth
-	}
-	s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
 	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
 		s.recordButton(w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton), id)
 	}
@@ -771,6 +740,35 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				w.owner.declareLocalCoverage(folder, sftpWindowCoverage[side])
 			}
 		})
+
+		// A filter edit above can change the visible rows on this frame.
+		dateLayout := sftpModifiedLayout
+		if bounds.Width < sftpPaneShortDateWidth {
+			dateLayout = sftpModifiedLayout[5:10]
+		} else if compactColumns || columnAreaWidth < 360 {
+			dateLayout = sftpModifiedLayout[5:]
+		}
+		w.owner.measureSFTPColumnText(ui.Canvas(), prefs)
+		widths := folder.fitColumns(ui.Canvas(), prefs, dateLayout)
+		columns := w.owner.sftpPanelColumnMetrics(prefs, columnAreaWidth, sftpColumnNameGap, compactColumns, widths)
+		if w.ui.columnFitPending[side] {
+			divider := w.ui.columnFitDivider[side]
+			if s.columnsResizable() && divider < prefs.visibleOptional() {
+				fit := w.owner.sftpColumnFitWidthFor(prefs, folder, ui.Canvas(), divider)
+				columns = w.owner.applySFTPColumnResizeFor(prefs, columns, divider, fit, columnAreaWidth, sftpColumnNameGap)
+			}
+			w.ui.columnFitPending[side] = false
+		}
+		dateLayout = folder.columnFit.displayDateLayout(columns[sftpColumnModified])
+		w.ui.columnWidths[side] = columns
+		contentRowWidth := max(viewportRowWidth, w.owner.sftpColumnTotalWidthFor(prefs, columns, sftpColumnNameGap)+16)
+		overflowX := contentRowWidth > viewportRowWidth
+		maxScrollX := float32(0)
+		if overflowX {
+			maxScrollX = contentRowWidth - viewportRowWidth
+		}
+		s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
+
 		ui.Row().Height(24).FillWidth().Shrink(0).Background(controlBg).Items(ui.Center).Children(func() {
 			s.header = ui.Row().Width(viewportRowWidth).Height(20).Clip()
 			headerInset := sftpMarqueeGutter
@@ -840,7 +838,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					bottomPad = catalogBarGutter
 				}
 				s.list = ui.List(&folder.list, len(folder.rows), func(row ui.ListRow) {
-					w.declareListRow(row, side, tab, bounds.Width, contentRowWidth, columns)
+					w.declareListRow(row, side, tab, contentRowWidth, columns, dateLayout)
 				}).Grow(1).SmoothWheel().Sideways().MinContentWidth(contentRowWidth).PadSides(s.listTopPad, catalogBarGutter+sftpMarqueeGutter, bottomPad+sftpMarqueeGutter, sftpMarqueeGutter).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
 				folder.seedSFTPListCurrent()
 				if folder.list.Changed() {
@@ -856,13 +854,13 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		count := selection.count
 		format := m.SFTPItemsFmt
 		if !local {
-			format = w.owner.sftpItemsFormat(view)
+			format = w.owner.sftpItemsFormat(view.listingCountKind())
 		}
 		status := fmt.Sprintf(format, len(folder.rows))
 		if folder.filterInputEditor().String() != "" {
 			status = fmt.Sprintf(m.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))
 			if !local && view.approximate {
-				status += " · " + fmt.Sprintf(w.owner.sftpItemsFormat(view), len(folder.rows))
+				status += " · " + fmt.Sprintf(w.owner.sftpItemsFormat(view.listingCountKind()), len(folder.rows))
 			}
 		}
 		if count > 0 {
@@ -918,7 +916,7 @@ func (w *sftpWindow) declareParentRow(side int, width float32) ui.Box {
 	return box
 }
 
-func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, paneWidth, rowWidth float32, columns sftpColumnMetrics) {
+func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, rowWidth float32, columns sftpColumnMetrics, dateLayout string) {
 	folder := tab.folder()
 	if folder == nil || row.Index < 0 || row.Index >= len(folder.rows) {
 		return
@@ -966,28 +964,11 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, 
 			}
 			text := entry.columnText(column.Key)
 			if column.Key == sftpColumnModified {
-				full := w.owner.sftpColumnModifiedText
-				switch {
-				case paneWidth < sftpPaneShortDateWidth && len(text) >= 10:
-					text = text[5:10]
-				case full > 0 && columns[column.Key] < full && len(text) > 5:
-					text = text[5:]
-				}
+				text = sftpDateText(text, dateLayout)
 			}
 			ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().TextEnd().Shrink(0)
 		}
 	})
-}
-
-func (w *sftpWindow) dateWidth(width float32) float32 {
-	base, content := float32(118), w.owner.sftpColumnModifiedText
-	if width < sftpPaneShortDateWidth {
-		base, content = 76, w.owner.sftpColumnShortText
-	}
-	if content > 0 {
-		base = max(base, content+sftpColumnNameGap)
-	}
-	return base
 }
 
 func (w *sftpWindow) windowMenuRows() menuRows {

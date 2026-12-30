@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -137,42 +138,114 @@ func (state *State) pickFileContentLimited(options app.OpenFileOptions, limit in
 // write error. A page's save dialog answers through a Promise, so a caller
 // must not assume done has run when this returns.
 func (state *State) saveFileContent(options app.SaveFileOptions, data []byte, done func(name string, err error)) {
+	state.chooseFileSave(options, func(path string, sink *app.FileSink, err error) {
+		switch {
+		case err != nil:
+			done("", err)
+		case sink != nil:
+			state.writeFileSink(sink, data, done)
+		case path != "":
+			if err := writePrivateAtomic(path, data); err != nil {
+				done("", err)
+				return
+			}
+			done(path, nil)
+		default:
+			done("", nil)
+		}
+	})
+}
+
+// chooseFileSave returns either a native path or a browser sink. A canceled
+// picker returns neither, and the callback runs on the window thread.
+func (state *State) chooseFileSave(options app.SaveFileOptions, done func(string, *app.FileSink, error)) {
 	if state.options.SaveTo != nil {
 		err := state.options.SaveTo(options, func(sink *app.FileSink, err error) {
-			state.aiPost(func(*State) {
-				if errors.Is(err, app.ErrCanceled) {
-					done("", nil)
-					return
+			posted := state.aiPost(func(*State) {
+				switch {
+				case errors.Is(err, app.ErrCanceled):
+					done("", nil, nil)
+				case err != nil:
+					done("", nil, err)
+				case sink == nil:
+					done("", nil, errors.New("the save dialog gave no file"))
+				default:
+					done("", sink, nil)
 				}
-				if err != nil || sink == nil {
-					if err == nil {
-						err = errors.New("the save dialog gave no file")
-					}
-					done("", err)
-					return
-				}
-				state.writeFileSink(sink, data, done)
 			})
+			if !posted && sink != nil {
+				_ = sink.Abort(func(error) {})
+			}
 		})
 		if err != nil {
-			state.aiPost(func(*State) { done("", err) })
+			state.aiPost(func(*State) { done("", nil, err) })
 		}
 		return
 	}
 	path, err := state.options.SaveFile(options)
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		done("", nil)
+	if errors.Is(err, app.ErrCanceled) {
+		done("", nil, nil)
 		return
 	}
-	if err != nil {
-		done("", err)
-		return
+	done(path, nil, err)
+}
+
+// saveGeneratedFile selects the destination before starting the work. The
+// generator runs off the window thread and streams into the chosen file.
+func (state *State) saveGeneratedFile(options app.SaveFileOptions, generate func(io.Writer) error, done func(string, error)) {
+	invalidate := state.options.Invalidate
+	state.chooseFileSave(options, func(path string, sink *app.FileSink, err error) {
+		if err != nil || path == "" && sink == nil {
+			done("", err)
+			return
+		}
+		go func() {
+			var err error
+			if sink != nil {
+				path, err = sink.Name(), generateFileSink(sink, generate)
+			} else {
+				err = writePrivateAtomicWith(path, generate)
+			}
+			state.aiPostWithInvalidator(func(*State) { done(path, err) }, invalidate)
+		}()
+	})
+}
+
+// fileSinkWriter waits on a browser file operation from the generator
+// goroutine. Writes are serialized and the file is committed after generation.
+type fileSinkWriter struct {
+	sink *app.FileSink
+}
+
+func (w fileSinkWriter) Write(data []byte) (int, error) {
+	done := make(chan error, 1)
+	if err := w.sink.Write(data, func(err error) { done <- err }); err != nil {
+		return 0, err
 	}
-	if err := writePrivateAtomic(path, data); err != nil {
-		done("", err)
-		return
+	if err := <-done; err != nil {
+		return 0, err
 	}
-	done(path, nil)
+	return len(data), nil
+}
+
+func generateFileSink(sink *app.FileSink, generate func(io.Writer) error) (err error) {
+	defer func() {
+		if err != nil {
+			_ = sink.Abort(func(error) {})
+		}
+	}()
+	writer := bufio.NewWriterSize(fileSinkWriter{sink}, 64<<10)
+	if err = generate(writer); err != nil {
+		return err
+	}
+	if err = writer.Flush(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	if err = sink.Close(func(err error) { done <- err }); err != nil {
+		return err
+	}
+	return <-done
 }
 
 // writeFileSink writes data into a page's file sink and commits it.

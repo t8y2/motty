@@ -160,6 +160,9 @@ func (state *State) rebuildLocalShellMenu() {
 		}
 	}
 	menu.choices = append(choices, menu.distros...)
+	if state.vaultSSHAgentEnabled {
+		state.rebuildVaultSSHAgentShells()
+	}
 }
 
 // localCustomShellIcon is the chosen icon of a custom shell, or hostIconAuto

@@ -107,7 +107,7 @@ func (t *terminal) releasePromptWait() {
 // thread.
 func (state *State) startJob(owner string, args tools.TerminalExecArgs, calls context.Context) (gate.JobStatus, error) {
 	args.Background = true
-	exec, err := state.beginExec(args)
+	exec, err := state.beginAgentExec(args, calls != nil)
 	if err != nil {
 		return gate.JobStatus{}, err
 	}

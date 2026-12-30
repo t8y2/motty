@@ -63,7 +63,7 @@ func (state *State) openHostOn(canvas *gfx.Canvas, id gfx.ID, host Host) {
 		return
 	}
 	state.selectedHostID = host.ID
-	state.openHostSession(host)
+	state.activateHostRow(host)
 	canvas.Consume()
 }
 
@@ -118,7 +118,7 @@ func (state *State) declareHostMenu() {
 	connectLabel := messages.Connect
 	if host.isWeb() {
 		connectLabel = messages.OpenLink
-	} else if host.Protocol == protocolFTP {
+	} else if host.Protocol.filesOnly() {
 		connectLabel = messages.SFTPWindow.Open
 		busy = !state.sftpManagersAvailable()
 	}

@@ -243,8 +243,17 @@ func (b *agentBackend) canReload() bool {
 }
 
 func (backend *agentBackend) validateTools() error {
+	if len(backend.options.AllowedTools) == 0 {
+		return nil
+	}
+	// Validate the client's options against what it could use with its
+	// access level. A command blocklist temporarily removes interactive
+	// tools from the catalog without invalidating an existing client.
+	access := *backend.currentAccess()
+	access.blocklist = gate.CommandBlocklist{}
+	access.catalog = backend.toolCatalog(access.offers(backend.options))
 	for _, name := range backend.options.AllowedTools {
-		if !backend.currentAccess().allows(name) {
+		if !access.allows(name) {
 			return fmt.Errorf("--allow-tool %q is unknown or unavailable with the current access and transfer settings", name)
 		}
 	}
@@ -306,14 +315,14 @@ func mergeTransferRoots(first, extra []agentTransferRoot) []agentTransferRoot {
 // readAgentCatalog reads the saved state without changing it and builds the
 // catalog of the hosts in it.
 func readAgentCatalog(statePath string) (hostCatalog, error) {
-	return readAgentCatalogKeeping(statePath, nil)
+	return readAgentCatalogKeeping(context.Background(), statePath, nil)
 }
 
 // readAgentCatalogKeeping is readAgentCatalog for a server that is already
 // running: a host of previous keeps the run-local number it has, and a host new
 // to the state is numbered after the highest one in use.
-func readAgentCatalogKeeping(statePath string, previous []Host) (hostCatalog, error) {
-	entries, local, err := configstore.ReadOnly(statePath, configFormat)
+func readAgentCatalogKeeping(ctx context.Context, statePath string, previous []Host) (hostCatalog, error) {
+	entries, local, err := configstore.ReadOnlyContext(ctx, statePath, configFormat)
 	var tooNew *configstore.TooNewError
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -515,7 +524,26 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 		key = configstore.WebGrantsKey
 	}
 	grants, err := readAgentPermissions(ctx, b.options.StatePath, key)
+	dropped, err := b.applyAgentGrantsLocked(ctx, grants, err)
+	// Closing a connection can wait on a dial that holds entry.mu, so do it
+	// after releasing refreshMu: otherwise a call with no host work at all waits
+	// behind that dial.
+	b.refreshMu.Unlock()
+	b.finishClosing(dropped)
+	return err
+}
+
+func agentReadCanceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// applyAgentGrantsLocked reconciles a permission read with the host catalog.
+// The caller holds refreshMu across both reads and publication.
+func (b *agentBackend) applyAgentGrantsLocked(ctx context.Context, grants agentGrants, err error) ([]*agentEntry, error) {
 	if err != nil {
+		if agentReadCanceled(err) {
+			return nil, err
+		}
 		// Only a passing failure keeps the last set. Everything else — a store
 		// that is not this store, a malformed page, a parse error, a file that
 		// is gone when it existed at startup, a newer format — is a definite
@@ -526,8 +554,7 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 			// catalog) keeps its startup set: it never had a file to lose, and
 			// a missing file is not a failure to report.
 			if !b.stateKnown {
-				b.refreshMu.Unlock()
-				return nil
+				return nil, nil
 			}
 			transient = false
 		}
@@ -538,25 +565,32 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 			if b.options.Log != nil {
 				fmt.Fprintf(b.options.Log, "motty mcp-serve: keeping the hosts open to agents: %v\n", err)
 			}
-			b.refreshMu.Unlock()
 			// The caller must be able to refuse the call: a permission set that
 			// could not be read is not a permission set that allows anything.
-			return err
+			return nil, err
 		}
 		grants = agentGrants{}
 	}
-	catalog, catalogErr := b.refreshCatalog()
+	catalog, catalogErr := b.refreshCatalog(ctx)
+	canceled := agentReadCanceled(catalogErr)
+	allowFTP := b.options.webToken == "" && (catalogErr == nil || canceled)
 	ssh, ftp := agentHostSet(grants.SSH), agentHostSet(grants.FTP)
 	permitted := make(map[string]bool, len(ssh)+len(ftp))
 	for _, host := range catalog.hosts {
-		if host.isSSH() && ssh[host.CatalogID] || host.Protocol == protocolFTP && b.options.webToken == "" && catalogErr == nil && ftp[host.CatalogID] {
+		// An interrupted catalog read must not grant access to stale hosts
+		// or stop unrelated work. Honor revocations from the completed grant
+		// read by intersecting those grants with the previous permissions.
+		if canceled && !catalog.agentHosts[host.CatalogID] {
+			continue
+		}
+		if host.isSSH() && ssh[host.CatalogID] || host.Protocol == protocolFTP && allowFTP && ftp[host.CatalogID] {
 			permitted[host.CatalogID] = true
 		}
 	}
 	if b.hostScope != nil {
 		maps.DeleteFunc(permitted, func(id string, _ bool) bool { return !b.hostScope[id] })
 	}
-	if catalogErr != nil && b.options.webToken != "" {
+	if catalogErr != nil && !canceled && b.options.webToken != "" {
 		// Never route a Web approval to a stale catalog entry.
 		permitted = nil
 	}
@@ -566,15 +600,10 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 	catalog.agentHosts = permitted
 	b.view.Store(&catalog)
 	dropped := b.closeUnpermitted(&catalog)
-	// Closing a connection can wait on a dial that holds entry.mu, so do it
-	// after releasing refreshMu: otherwise a call with no host work at all waits
-	// behind that dial.
-	b.refreshMu.Unlock()
-	b.finishClosing(dropped)
-	if b.options.webToken != "" {
-		return catalogErr
+	if canceled || b.options.webToken != "" {
+		return dropped, catalogErr
 	}
-	return nil
+	return dropped, nil
 }
 
 // refreshCatalog re-reads the hosts themselves, so a host created or edited in
@@ -582,14 +611,14 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 // server running for days. It holds refreshMu. A read that fails keeps the last
 // catalog: the permission set above is what decides who may be used, and a
 // host this server cannot describe is simply not listed.
-func (b *agentBackend) refreshCatalog() (hostCatalog, error) {
+func (b *agentBackend) refreshCatalog(ctx context.Context) (hostCatalog, error) {
 	old := b.snapshot()
 	if !b.stateKnown {
 		return old, nil
 	}
-	catalog, err := readAgentCatalogKeeping(b.options.StatePath, old.hosts)
+	catalog, err := readAgentCatalogKeeping(ctx, b.options.StatePath, old.hosts)
 	if err != nil {
-		if b.options.Log != nil {
+		if b.options.Log != nil && !agentReadCanceled(err) {
 			fmt.Fprintf(b.options.Log, "motty mcp-serve: keeping the hosts read earlier: %v\n", err)
 		}
 		return old, err
@@ -990,6 +1019,9 @@ func (b *agentBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (g
 	}
 	limited, cancel := context.WithTimeout(ctx, execTimeout(args.TimeoutSeconds))
 	defer cancel()
+	if err := b.currentAccess().blocklist.Check(tools.NameTerminalExecMany, args.Command); err != nil {
+		return gate.ExecResult{}, err
+	}
 	result, err := conn.Exec(limited, args.Command, maxExecOutput)
 	output := strings.ToValidUTF8(string(result.Output), "�")
 	switch {
@@ -1346,7 +1378,7 @@ func (b *agentBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (stri
 // opens the store read-only; an edit is a compare-and-swap against the records
 // another process may have changed, and never writes a secret.
 func (b *agentBackend) QueryHosts(ctx context.Context, a tools.HostQueryArgs) (string, error) {
-	return b.hosts.Query(a)
+	return b.hosts.Query(ctx, a)
 }
 
 func (b *agentBackend) EditHost(ctx context.Context, a tools.HostEditArgs) (string, error) {
@@ -1402,13 +1434,16 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 		access := b.currentAccess()
 		call := agentGate
 		call.Mode = access.mode
+		call.CommandBlocklist = func() gate.CommandBlocklist { return b.currentAccess().blocklist }
 		if b.options.webToken != "" {
 			var targets approvedWebTargets
 			ctx = context.WithValue(ctx, webApprovalKey{}, &targets)
 			call.Approver = b.webApprover(raw, &targets)
 		}
 		result := gate.Result{Text: "tool is not enabled for this client", IsError: true, Denied: true}
-		if access.allows(name) {
+		if tools.IsRawTerminalTool(name) && access.blocklist.Enabled() {
+			result.Text = gate.ErrRawTerminalInputBlocked.Error()
+		} else if access.allows(name) {
 			result = call.Run(withCallAccess(ctx, access), name, raw)
 		}
 		b.audit(ctx, log, name, raw, result)

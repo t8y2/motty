@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -45,6 +46,9 @@ type aiExec struct {
 	// pendingDue bounds that wait; an unsent command never receives Ctrl-C.
 	pending    []byte
 	pendingDue time.Duration
+	// mcpCommand is set on an unsent external command so the live rule can
+	// be rechecked when the prompt accepts it.
+	mcpCommand string
 	// promptCheck is the armed screen-proof check for a command waiting on a
 	// nested shell's prompt; nil when none is armed.
 	promptCheck   *time.Timer
@@ -146,6 +150,23 @@ func (t *terminal) shellKind() shellkind.Kind {
 		return k.Kind()
 	}
 	return shellkind.Unknown
+}
+
+// beginAgentExec applies the live desktop MCP policy on the window thread,
+// including for calls that were waiting in the inbox when the rules changed.
+func (state *State) beginAgentExec(args tools.TerminalExecArgs, external bool) (*aiExec, error) {
+	if external {
+		if hub := state.ai.desktopMCPHub; hub != nil {
+			if err := hub.commandBlocklist().Check(tools.NameTerminalExec, args.Command); err != nil {
+				return nil, err
+			}
+		}
+	}
+	exec, err := state.beginExec(args)
+	if external && err == nil && len(exec.pending) != 0 {
+		exec.mcpCommand = args.Command
+	}
+	return exec, err
 }
 
 // beginExec types the command into the session's terminal. Window thread.
@@ -282,10 +303,143 @@ func (t *terminal) cleanNestedPromptNow() bool {
 		return false
 	}
 	prompt := strings.TrimSpace(before)
-	if familiarShellPrompt.MatchString(prompt) {
+	if t.atFamiliarShellPrompt(prompt) {
 		return true
 	}
 	return t.shellKind() == shellkind.PowerShell && windowsPowerShellPrompt.MatchString(prompt)
+}
+
+const (
+	// bareGTDirSeg matches a path segment without whitespace adjacent to '/'.
+	bareGTDirSeg = `[^\s/\]]+(?:[ \t]+[^\s/\]]+)*`
+	// bareGTBrainyDir matches a bash-it brainy directory path (~, ~/..., /, /...)
+	// without allowing whitespace directly before or after '/'.
+	bareGTBrainyDir = `(?:~(?:/` + bareGTDirSeg + `)*|/(?:` + bareGTDirSeg + `(?:/` + bareGTDirSeg + `)*)?)`
+	bareGTClock     = `\[(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]`
+	// Brainy prints a ref followed by typed counters and a final clean/dirty
+	// mark. Free text here can be a question ending just before the clock.
+	bareGTRef = `[\p{L}\p{N}._+@-]+(?:/[\p{L}\p{N}._+@-]+)*`
+	bareGTGit = `±[ \t]+(?:(?:tag|detached):)?` + bareGTRef +
+		`(?:[ \t]+[→⇢][ \t]+` + bareGTRef + `)?` +
+		`(?:[ \t]+↑\d*)?(?:[ \t]+↓\d*)?(?:[ \t]+\{\d+\})?(?:[ \t]+[SU?]:\d+){0,3}`
+	bareGTSCM = `(?:○|(?:` + bareGTGit +
+		`|☿[ \t]+` + bareGTRef + `:[0-9a-fA-F]+` +
+		`|⑆[ \t]+` + bareGTRef +
+		`|⌛(?:[ \t]+[OCD]:\d+){0,3}[ \t]*:\d*)[ \t]+[✓✗])`
+
+	// Only recognize named theme fields. Plain bracketed labels can be
+	// menu options. Some layouts place the battery before the clock.
+	bareGTPercent         = `(?:100|[1-9]?\d)`
+	bareGTBattery         = `[ \t]+(?:\[(?:AC|` + bareGTPercent + `[%+-]?)\]|` + bareGTPercent + `%)`
+	bareGTClockAndBattery = `(?:[ \t]+` + bareGTClock + `(?:` + bareGTBattery + `)?|` + bareGTBattery + `[ \t]+` + bareGTClock + `)`
+	// At most one Python environment, Ruby version and todo count, in
+	// Brainy's order. Repeated environment-like labels can be choices.
+	bareGTExtras = `(?:[ \t]+\[(?:[A-Za-z0-9._-]*py-\d[A-Za-z0-9._-]*|\([A-Za-z0-9._-]+\))\])?` +
+		`(?:[ \t]+\[rb-[A-Za-z0-9._-]+\])?(?:[ \t]+\[t:\d+\])?`
+	// With no SCM indicator, require the clock even if other fields exist.
+	bareGTBrainyTail = `(?P<brainy_mid>` +
+		`[ \t]+` + bareGTSCM + bareGTExtras + `(?:` + bareGTClockAndBattery + `|` + bareGTBattery + `)?` +
+		`|` + bareGTExtras + bareGTClockAndBattery + `)`
+
+	// bareGTP10kDir disallows spaces so unbracketed prose before "---" cannot match.
+	bareGTP10kDir  = `(?:~(?:/[^\s]+)*|/(?:[^\s/][^\s]*)?)`
+	bareGTP10kHost = `with[ \t]+[\p{L}\p{N}._-]+@[\p{L}\p{N}._-]+`
+	bareGTP10kSeg  = `(?:` + bareGTP10kHost + `|took[ \t]+(?:\d+(?:ms|[dhms]))+|on[ \t]+` + bareGTRef + `|via[ \t]+[A-Za-z0-9._-]+(?:[ \t]+v?\d+(?:\.\d+)*)?|in[ \t]+(?:\d+(?:ms|[dhms]))+)`
+	bareGTP10kMid  = `(?P<p10k_mid>(?:` + bareGTP10kSeg + `[ \t]+(?:\|[ \t]+)?)*)`
+	bareGTP10kEnd  = `(?:at[ \t]+(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?|` + bareGTP10kHost + `)`
+)
+
+var (
+	// bareGTShellHeaderStrict matches only complete header rows of supported
+	// two-line ASCII POSIX prompts:
+	//   - bash-it's brainy theme: "[user@host] [/path]" or "user@host [/path]"
+	//     followed by an SCM and/or clock segment (plus optional structured
+	//     python/ruby/todo/battery segments);
+	//   - Powerlevel10k lean two-line headers: "~/dir ---- <segments> at HH:MM:SS"
+	//     (or "with user@host").
+	// Standalone bracketed rows (e.g. "[Y / N]", "[1 / 3]", "[GET /health]",
+	// "[/opt/cursor]") and loose prefixes ("/tmp", "~", "user@host") stay
+	// pending because interactive prompts and progress output share those shapes
+	// (#4478).
+	bareGTShellHeaderStrict = regexp.MustCompile(
+		`^(?:` +
+			`(?:\[[^\s@\[\]]+@[^\s@\[\]]+\]|[^\s@\[\]]+@[^\s@\[\]]+)[ \t]+\[` + bareGTBrainyDir + `\]` + bareGTBrainyTail +
+			`|` + bareGTP10kDir + `[ \t]+-{3,}[ \t]+` + bareGTP10kMid + bareGTP10kEnd +
+			`)$`,
+	)
+	bareGTBrainyMidIdx = bareGTShellHeaderStrict.SubexpIndex("brainy_mid")
+	bareGTP10kMidIdx   = bareGTShellHeaderStrict.SubexpIndex("p10k_mid")
+	// bareGTCommandHeader rejects a single-line prompt that already carries a
+	// command (with or without whitespace) before a PS2 ">" continuation line
+	// (e.g. "root@host:~# echo \"hi", "user@host:~$cat <<EOF",
+	// "[root@host] $ for x in 1 2; do", "~ % cat <<EOF", or "root@host> cmd").
+	bareGTCommandHeader = regexp.MustCompile(`[#$][ \t]*\S|^(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+|~(?:/[^\s]*)?|/[^\s]*)[ \t]*%[ \t]*\S|>[ \t]*\S`)
+)
+
+func isBareGTExitCodePrompt(trimmed string) bool {
+	if trimmed == ">" {
+		return true
+	}
+	if !strings.HasSuffix(trimmed, ">") {
+		return false
+	}
+	prefix := trimmed[:len(trimmed)-1]
+	codeStr := strings.TrimRight(prefix, " \t")
+	if len(codeStr) == len(prefix) || codeStr == "" || len(codeStr) > 3 || codeStr[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(codeStr); i++ {
+		if codeStr[i] < '0' || codeStr[i] > '9' {
+			return false
+		}
+	}
+	code, err := strconv.Atoi(codeStr)
+	return err == nil && code >= 1 && code <= 255
+}
+
+// isTwoLineBareGTPrompt allows a bare ">" (or brainy "<exitcode> >") prompt
+// line from a two-line ASCII POSIX theme to satisfy assistant prompt-readiness
+// checks when the live logical line directly above is a shell prompt header,
+// complementing isPOSIXBareGTPrompt in terminal_injection.go (#4478).
+func (t *terminal) isTwoLineBareGTPrompt(trimmed string) bool {
+	if t == nil || t.screen == nil || !isBareGTExitCodePrompt(trimmed) {
+		return false
+	}
+	if kind := t.shellKind(); kind != shellkind.Unknown && kind != shellkind.POSIX {
+		return false
+	}
+	prev, ok := t.screen.LiveLogicalLineAbove(4096)
+	if !ok {
+		return false
+	}
+	prev = strings.TrimSpace(prev)
+	if prev == "" || shellAwaitsAnswer(prev) || strings.HasSuffix(prev, "\\") {
+		return false
+	}
+	if bareGTCommandHeader.MatchString(prev) {
+		return false
+	}
+	matches := bareGTShellHeaderStrict.FindStringSubmatch(prev)
+	if matches == nil {
+		return false
+	}
+	// Check PasswordPrompt only on the optional mid-segments, not on the
+	// user/host/cwd fields, so legitimate paths like "/home/dev/tokenizer"
+	// stay accepted while embedded password text is still rejected.
+	if bareGTBrainyMidIdx >= 0 && cmdhistory.PasswordPrompt(matches[bareGTBrainyMidIdx]) {
+		return false
+	}
+	if bareGTP10kMidIdx >= 0 && cmdhistory.PasswordPrompt(matches[bareGTP10kMidIdx]) {
+		return false
+	}
+	return true
+}
+
+func (t *terminal) atFamiliarShellPrompt(trimmed string) bool {
+	if familiarShellPrompt.MatchString(trimmed) {
+		return true
+	}
+	return t.isTwoLineBareGTPrompt(trimmed)
 }
 
 func (t *terminal) nestedSubmittedOK() bool {
@@ -397,7 +551,7 @@ func (t *terminal) atCleanNestedPrompt() bool {
 	}
 	prompt := strings.TrimSpace(before)
 	return prompt != "" && strings.TrimSpace(full) == prompt &&
-		!cmdhistory.PasswordPrompt(full) && familiarShellPrompt.MatchString(prompt)
+		!cmdhistory.PasswordPrompt(full) && t.atFamiliarShellPrompt(prompt)
 }
 
 func (t *terminal) atCleanKnownOrNestedPrompt() bool {
@@ -433,7 +587,7 @@ func (t *terminal) cleanCtrlLRedrawnPrompt() (string, bool) {
 		return trimmed, true
 	}
 	if (!t.folderIntegrationSeen || t.commandActive || !t.promptReturned) &&
-		!t.inputGuard.active && t.nestedSubmittedOK() && familiarShellPrompt.MatchString(trimmed) {
+		!t.inputGuard.active && t.nestedSubmittedOK() && t.atFamiliarShellPrompt(trimmed) {
 		return trimmed, true
 	}
 	return "", false
@@ -776,7 +930,7 @@ func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, wasDirty, w
 	if t.folderIntegrationSeen && t.promptReturned && !t.commandActive && t.knownPrompt != "" && trimmed == t.knownPrompt {
 		return trimmed, wasPending || (wasDirty && !t.execRowEchoed), true
 	}
-	if !t.inputGuard.active && t.nestedSubmittedOK() && familiarShellPrompt.MatchString(trimmed) {
+	if !t.inputGuard.active && t.nestedSubmittedOK() && t.atFamiliarShellPrompt(trimmed) {
 		return trimmed, wasPending || (wasDirty && !t.execRowEchoed), true
 	}
 	return "", false, false
@@ -1106,6 +1260,13 @@ func (state *State) sendPendingExec(t *terminal) {
 	if exec.promptCheck != nil {
 		exec.promptCheck.Stop()
 		exec.promptCheck = nil
+	}
+	if hub := state.ai.desktopMCPHub; hub != nil && exec.mcpCommand != "" {
+		if err := hub.commandBlocklist().Check(tools.NameTerminalExec, exec.mcpCommand); err != nil {
+			exec.startErr = err
+			t.finishExec(endStop)
+			return
+		}
 	}
 	if !state.sendExec(t, p) {
 		exec.startErr = errExecRefuse

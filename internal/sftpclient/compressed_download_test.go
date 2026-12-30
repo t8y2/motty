@@ -6,7 +6,9 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,6 +66,50 @@ func TestCompressedDownloadTree(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 1 {
 		t.Fatalf("staging leak: %v %v", entries, err)
+	}
+}
+
+func TestCompressedDownloadVerbosePacking(t *testing.T) {
+	worker, src, run := archiveTestServer(t)
+	dst := filepath.Join(t.TempDir(), "saved")
+	const count = 128
+	for i := range count {
+		name := fmt.Sprintf("document-%03d-with-a-long-name.txt", i)
+		if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The packing command uses env to launch tar. Put a verbose tar on PATH
+	// and send the listing to stdout even on systems where tar uses stderr.
+	tarPath, err := exec.LookPath("tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tar"), []byte("#!/bin/sh\nexec \"$TEST_TAR\" -v \"$@\" 2>&1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_TAR", tarPath)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	verbose := func(ctx context.Context, cmd string, limit int) ([]byte, error) {
+		out, err := run(ctx, cmd, limit)
+		if err == nil && len(out) > limit {
+			return nil, fmt.Errorf("command output exceeds %d bytes", limit)
+		}
+		return out, err
+	}
+	id, ok := worker.QueueCompressedDownload(src, dst, true, ExistingFail, nil, verbose)
+	if !ok {
+		t.Fatal("folder not queued")
+	}
+	if result := archiveResult(t, worker, id); result.Err != nil || result.Files != count {
+		t.Fatalf("verbose packing: %+v", result)
+	}
+	for i := range count {
+		name := fmt.Sprintf("document-%03d-with-a-long-name.txt", i)
+		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != name {
+			t.Fatalf("%s = %q, %v", name, data, err)
+		}
 	}
 }
 

@@ -101,10 +101,9 @@ func (state *State) queueCompressedUploadBundle(view *sftpView, locals []string,
 		view.errorText = state.messages.SFTPUnavailable
 		return 0
 	}
-	view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf(state.messages.SFTPItemsFmt, len(locals)))
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf(state.messages.SFTPItemsFmt, len(locals)))}
 	view.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
+	state.notifyTransferQueued(view)
 	state.refreshSFTPTransfers(view)
 	return id
 }
