@@ -465,7 +465,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 		add(settingsEntry{category: settingsGeneral, anchor: m.SettingsSidebar, label: m.HideAppNavigation, search: m.SettingsSidebar})
 		if state.options.OpenContentWindow != nil {
 			mw := m.ModuleWindows
-			moduleAlias := "模块窗口行为 模組視窗行為 module window behavior separate window pop out detach floating process container docker podman 独立窗口 弹出 分离 弹窗 进程 容器 視窗 彈出 行程"
+			moduleAlias := "模块窗口行为 模組視窗行為 module window behavior поведение окон модулей separate window pop out detach floating process container docker podman 独立窗口 弹出 分离 弹窗 进程 容器 視窗 彈出 行程"
 			rowSearch(settingsGeneral, mw.Group, "", moduleAlias)
 			for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
 				group(settingsGeneral, mw.Group, state.moduleLabel(mod), "")

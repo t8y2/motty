@@ -1995,6 +1995,24 @@ func TestSettingsSearchFindsAIRoutingRowsAfterTheStoreLoads(t *testing.T) {
 	}
 }
 
+func TestSettingsSearchFormerRussianModuleLabel(t *testing.T) {
+	opts := freshOptions(t)
+	opts.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+		t.Fatal("search opened a module window")
+		return nil, nil
+	}
+	s := newTestState(t, opts)
+	s.setLanguage(i18n.Russian)
+	s.Click(hitSettings)
+	for _, query := range []string{"Поведение окон модулей", "поведение окон"} {
+		s.clearSettingsSearch()
+		s.settings.search.Insert(query)
+		if !s.settingsSearching() || s.settings.count != 1 || s.settings.results[0].anchor != s.messages.ModuleWindows.Group {
+			t.Errorf("search for %q did not identify %q", query, s.messages.ModuleWindows.Group)
+		}
+	}
+}
+
 func TestSettingsSearchOldLabelsAndTabMode(t *testing.T) {
 	s := newTestState(t, freshOptions(t))
 	s.Click(hitSettings)
