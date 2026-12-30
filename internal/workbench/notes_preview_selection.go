@@ -67,10 +67,10 @@ func (s *State) notePreviewShortcutContent(e gfx.KeyEvent, n *notesUI) gfx.Event
 	if !e.Release && !e.Repeat {
 		if all {
 			v.previewSelect.Select(ui.TextPoint{}, ui.TextPoint{Offset: n.rendered.TextLen()})
-		} else if value := n.rendered.SelectedText(v.previewSelect.In(0)); value != "" && s.options.SetClipboardText != nil {
-			if err := s.options.SetClipboardText(value); err != nil {
+		} else if value := n.rendered.SelectedText(v.previewSelect.In(0)); value != "" && (s.options.SetClipboardText != nil || s.options.SetClipboardTextAsync != nil) {
+			s.writeClipboardText(value, nil, func(err error) {
 				n.error = err.Error()
-			}
+			})
 		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: true}

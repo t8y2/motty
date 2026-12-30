@@ -46,8 +46,19 @@ func (s *State) notesPointer(e gfx.PointerEvent) (result gfx.EventResult) {
 		v.previewSelect.EndDrag()
 		return gfx.EventResult{}
 	}
-	if n.confirm != "" || v.menu != "" || v.popup != "" {
+	if n.confirm != "" || v.menu != "" || v.editMenu.open {
 		return gfx.EventResult{}
+	}
+	if v.popup != "" {
+		if e.Target == hitNotePicker {
+			if r, ok := s.noteEditMenuPointer(n, e); ok {
+				return r
+			}
+		}
+		return gfx.EventResult{}
+	}
+	if r, ok := s.noteEditMenuPointer(n, e); ok {
+		return r
 	}
 	// A secondary press on a tree row opens its actions, as the hand-painted
 	// tree did, anchored under the row's action button.
@@ -201,6 +212,11 @@ func (s *State) notesKey(e gfx.KeyEvent) gfx.EventResult {
 func (s *State) noteViewKey(n *notesUI, e gfx.KeyEvent) gfx.EventResult {
 	v := &n.view
 	if e.Key == gfx.KeyEscape {
+		if v.editMenu.open {
+			v.editMenu.open = false
+			v.editMenu.pendingFocus = v.editMenu.returnFocus
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: v.editMenu.returnFocus}
+		}
 		if v.menu != "" || v.popup != "" {
 			v.menu = ""
 			v.popup = ""
