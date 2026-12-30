@@ -546,7 +546,7 @@ func (state *State) deliverSnippet(entry snippet, command string, session *Sessi
 func (state *State) startBackgroundSnippet(conn Connection, name, title, command string) {
 	m := state.messages.Tools
 	runID := backgroundSnippetRunID.Add(1)
-	noticeTitle := fmt.Sprintf("%s · %s · %s · %d", m.SnippetsTitle, name, title, runID)
+	noticeTitle := fmt.Sprintf("%s #%d  %s (%s)", m.SnippetsTitle, runID, name, title)
 	runSummary := fmt.Sprintf(m.SnippetBGRunFmt, name, title)
 	state.fileNotices.update(noticeTitle, snippetBackgroundNotice(runSummary, nil), components.ToastInfo)
 	go func() {

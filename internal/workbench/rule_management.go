@@ -279,9 +279,9 @@ func (state *State) highlightRuleDetail(rule highlightRule) string {
 	case rule.CaseSensitive:
 		detail = tools.HighlightKindTextCase
 	}
-	detail = state.colorName(rule.Color) + " · " + detail
+	detail = state.colorName(rule.Color) + " " + detail
 	if state.highlightRuleName(rule) != rule.Pattern {
-		detail += " · " + rule.Pattern
+		detail += "  " + rule.Pattern
 	}
 	return detail
 }
@@ -290,10 +290,11 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 	index := row.Index
 	manager, m := &state.ruleManager, state.messages.Autofill
 	name, detail := state.ruleManagerRowName(index), ""
+	var scope, pattern string
 	on := true
 	if manager.kind == ruleDeleteAutofill {
 		rule := state.autofillRules.rules[index]
-		scope := m.ScopeAll
+		scope = m.ScopeAll
 		if len(rule.Scope) > 0 {
 			scope = fmt.Sprintf(m.ScopeFmt, strings.Join(rule.Scope, ", "))
 		}
@@ -307,15 +308,16 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 		if rule.SkipConfirm {
 			detail += " · " + m.SkipConfirm
 		}
-		detail += " · " + scope + " · " + rule.Pattern
+		pattern = rule.Pattern
 		on = rule.Enabled
 	} else if manager.kind == ruleDeleteTrigger {
 		rule := state.triggers.rules[index]
-		scope := m.ScopeAll
+		scope = m.ScopeAll
 		if len(rule.Scope) > 0 {
 			scope = fmt.Sprintf(m.ScopeFmt, strings.Join(rule.Scope, ", "))
 		}
-		detail = state.triggerActionName(rule.Kind()) + " · " + scope + " · " + rule.Pattern
+		detail = state.triggerActionName(rule.Kind())
+		pattern = rule.Pattern
 		on = rule.Enabled
 	} else {
 		rule := state.highlighting.rules[index]
@@ -351,7 +353,13 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 		}
 		info.Children(func() {
 			ui.Text(name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(textColor).MaxLines(1)
-			ui.Text(detail).FontSize(metrics.FontSizeS).Color(state.pal.muted).MaxLines(1)
+			ui.Row().FillWidth().Gap(10).Items(ui.Center).Children(func() {
+				for _, value := range []string{detail, scope, pattern} {
+					if value != "" {
+						ui.Text(value).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().EllipsisTooltip(true)
+					}
+				}
+			})
 		})
 		toggle := ui.Slot().Size(52, 32).Shrink(0)
 		toggle.Children(func() {

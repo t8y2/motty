@@ -43,7 +43,7 @@ func TestHostGridProtocolLeavesConnectionLineFree(t *testing.T) {
 			name = label.Bounds
 		case "RDP":
 			protocol = label.Bounds
-		case "Administrator · 192.0.2.14":
+		case "Administrator@192.0.2.14":
 			connection = label.Bounds
 		}
 	}

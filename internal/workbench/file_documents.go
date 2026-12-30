@@ -241,9 +241,12 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		return
 	}
 	name := view.displayFilename(path.Base(location))
-	source := session.Title + " · " + session.Address
+	source := session.Title
+	if session.Address != "" && session.Address != session.Title {
+		source += " (" + session.Address + ")"
+	}
 	if containerName != "" {
-		source = session.Title + " · " + containerName + " · " + location
+		source += " / " + containerName
 	}
 	if local {
 		name = filepath.Base(location)

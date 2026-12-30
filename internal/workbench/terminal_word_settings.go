@@ -8,7 +8,7 @@ import (
 
 func (page *settingsPage) wordSeparatorsRow() {
 	label := page.state.messages.Tools.WordSeparatorsRow
-	slot := page.lineFor(hitSettingsWordSeparators, label, page.state.messages.Tools.WordSeparatorsDescription, 100, nil)
+	slot := page.lineFor(hitSettingsWordSeparators, label, "", 100, nil)
 	page.add(settingsControl{kind: controlWordSeparators, slot: slot, id: hitSettingsWordSeparators})
 }
 

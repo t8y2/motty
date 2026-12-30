@@ -270,7 +270,7 @@ func (state *State) importKeys() {
 		return
 	}
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title: state.messages.KeyImportTitle, AllowMultiple: true, ShowHiddenFiles: true,
+		Title: state.messages.KeyImportPickerTitle, AllowMultiple: true, ShowHiddenFiles: true,
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		state.status = state.messages.KeyImportCanceled
@@ -299,7 +299,7 @@ type keyImportSource struct {
 func (state *State) pickKeyFiles() {
 	m := state.messages
 	err := state.options.PickFiles(app.OpenFileOptions{
-		Title: m.KeyImportTitle, AllowMultiple: true, ShowHiddenFiles: true,
+		Title: m.KeyImportPickerTitle, AllowMultiple: true, ShowHiddenFiles: true,
 	}, func(files []app.FileRef, err error) {
 		state.aiPost(func(*State) {
 			if state.handleKeyPickerError(err) {

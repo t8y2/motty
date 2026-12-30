@@ -733,9 +733,13 @@ func (state *State) hostCardConnection(host Host) string {
 		if host.User == "" {
 			return host.target
 		}
-		return host.User + " · " + host.target
+		return host.User + "@" + host.target
 	}
-	return state.hostSubtitle(host) + " · " + host.target
+	user := state.hostSubtitle(host)
+	if user == "" {
+		return host.target
+	}
+	return user + "@" + host.target
 }
 
 // Reserve the entire port suffix before eliding a long account or address.

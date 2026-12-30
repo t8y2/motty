@@ -33,7 +33,7 @@ type transferHost struct {
 
 func newTransferHost(server, address string) *transferHost {
 	id := transferConnectionIDs.Add(1)
-	return &transferHost{unknown: id, label: fmt.Sprintf("%s · %s · #%d", server, address, id)}
+	return &transferHost{unknown: id, label: fmt.Sprintf("%s (%s) #%d", server, address, id)}
 }
 
 func transferHostFor(session *Session) *transferHost {
@@ -44,9 +44,9 @@ func transferHostFor(session *Session) *transferHost {
 	if session.Address == "" {
 		return newTransferHost(server, session.Address)
 	}
-	label := server + " · " + session.Address
+	label := server + " (" + session.Address + ")"
 	if session.host.CatalogID != "" {
-		label += " · " + session.host.CatalogID
+		label += " #" + session.host.CatalogID
 	}
 	return &transferHost{catalog: session.host.CatalogID, address: session.Address, label: label}
 }

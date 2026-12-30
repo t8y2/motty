@@ -46,7 +46,7 @@ const (
 
 func (state *State) paintPasteLineDelaySetting(page *settingsPage) {
 	m := state.messages.PasteReview
-	page.lineWith(m.Interval, m.IntervalDescription, 110, func() {
+	page.lineWith(m.Interval, "", 110, func() {
 		state.pasteLineDelayEdit.declare(hitSettingsPasteLineDelayValue, m.Interval, 110, state.pasteLineDelayMS, 9)
 	})
 }
