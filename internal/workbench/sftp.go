@@ -168,11 +168,20 @@ type sftpFolder struct {
 }
 
 // A count records what the action reported, not what is selected or visible
-// when the panel next paints. Plain feedback (including system errors) is literal.
+// when the panel next paints. A composed summary keeps its counts in the same
+// way, so the current catalog can format it on every paint. Plain feedback
+// (including system errors) is literal.
 type sftpStatus struct {
 	text  string
 	kind  sftpCountKind
 	count int
+	// total is the second count of a filter or search summary; shown, failed,
+	// truncated and detail are the other search facts the summary reports.
+	total     int
+	shown     int
+	failed    int
+	truncated bool
+	detail    string
 }
 
 type sftpCountKind uint8
@@ -181,6 +190,10 @@ const (
 	sftpItems sftpCountKind = iota + 1
 	sftpSCPItems
 	sftpContainerItems
+	sftpFilterCount
+	sftpSearchMatches
+	sftpSearchScanning
+	sftpSearchUnavailable
 )
 
 type sftpView struct {
