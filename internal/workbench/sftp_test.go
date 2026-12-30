@@ -646,6 +646,68 @@ func TestSFTPUploadUsesOpenFilesAndRefreshesDirectory(t *testing.T) {
 	}
 }
 
+func TestSFTPUploadPickerStartsInLastSelectedDirectory(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	directory := t.TempDir()
+	source := filepath.Join(directory, "source.txt")
+	if err := os.WriteFile(source, []byte("upload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.options.OpenFiles = func(options app.OpenFileOptions) ([]string, error) {
+		if options.InitialDirectory != "" {
+			t.Fatalf("first upload starts in %q, want the native default", options.InitialDirectory)
+		}
+		return []string{source}, nil
+	}
+	state.Click(hitSFTPUpload)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return !view.busy && sftpRowIndexOrNegative(view, "source.txt") >= 0
+	})
+
+	browsing := t.TempDir()
+	state.rememberSFTPLastLocal(session.host, session.Address, browsing)
+	restarted := newTestState(t, state.options)
+	state.sftpLastDirs = restarted.sftpLastDirs
+	if got := state.lastSFTPLocalDir(session.host, session.Address); !sameLocalFolder(got, browsing) {
+		t.Fatalf("local browsing directory after upload = %q, want %q", got, browsing)
+	}
+	unrelated := Host{CatalogID: "unrelated", Protocol: protocolSSH}
+	if got := state.lastSFTPUploadDir(unrelated, "other:22"); got != "" {
+		t.Fatalf("unrelated host starts in %q, want the native default", got)
+	}
+	pickerCalled := false
+	state.options.OpenDirectories = func(options app.OpenDirectoryOptions) ([]string, error) {
+		pickerCalled = true
+		if !sameLocalFolder(options.InitialDirectory, directory) {
+			t.Fatalf("folder upload starts in %q, want %q", options.InitialDirectory, directory)
+		}
+		return nil, app.ErrCanceled
+	}
+	state.Click(hitSFTPUploadDirectory)
+	if !pickerCalled {
+		t.Fatal("folder upload picker was not opened")
+	}
+	if got := state.lastSFTPUploadDir(session.host, session.Address); !sameLocalFolder(got, directory) {
+		t.Fatalf("canceled picker changed the remembered directory to %q", got)
+	}
+
+	if err := os.RemoveAll(directory); err != nil {
+		t.Fatal(err)
+	}
+	pickerCalled = false
+	state.options.OpenFiles = func(options app.OpenFileOptions) ([]string, error) {
+		pickerCalled = true
+		if options.InitialDirectory != "" {
+			t.Fatalf("picker starts in the removed directory %q", options.InitialDirectory)
+		}
+		return nil, app.ErrCanceled
+	}
+	state.Click(hitSFTPUpload)
+	if !pickerCalled {
+		t.Fatal("file upload picker was not opened after the previous directory was removed")
+	}
+}
+
 func TestSFTPMultiSelectDownloadsFilesAndDirectories(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
