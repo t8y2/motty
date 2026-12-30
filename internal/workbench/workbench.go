@@ -5060,9 +5060,7 @@ func (state *State) sessionOnSerialDevice(device string) *Session {
 // matchesDialedPolicy compares the route and connection options in effect
 // when the session was opened with the ones a new connection would use.
 func (session *Session) matchesDialedPolicy(host, dialed Host, route connectionRoute) bool {
-	if !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) ||
-		session.reuseRoute.proxyKey != route.proxyKey || session.reuseRoute.jumpPath != route.jumpPath ||
-		!slices.EqualFunc(session.reuseRoute.jumpPolicies, route.jumpPolicies, jumpPolicy.equal) {
+	if !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) || !session.reuseRoute.equal(route) {
 		return false
 	}
 	// An active SSH session still has the authentication and probe

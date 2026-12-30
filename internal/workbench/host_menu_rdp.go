@@ -35,7 +35,14 @@ func (state *State) focusRDPHost(host Host) bool {
 	var owner *State
 	var target *Session
 	state.eachRDPHostSession(host, func(window *State, session *Session) {
-		if session.host.linkOrigin != host.linkOrigin || !session.matchesDialedPolicy(host, host, route) {
+		if session.host.linkOrigin != host.linkOrigin {
+			return
+		}
+		if session.reconnectPending {
+			if !window.matchesRDPHostRetry(session.host, host, route) {
+				return
+			}
+		} else if !session.matchesDialedPolicy(host, host, route) {
 			return
 		}
 		// Prefer this window and keep the active pane among duplicates.
@@ -52,6 +59,22 @@ func (state *State) focusRDPHost(host Host) bool {
 	}
 	owner.invalidateWindow()
 	return true
+}
+
+// A pending retry dials the session's current host through its owner's catalog.
+func (state *State) matchesRDPHostRetry(next, host Host, route connectionRoute) bool {
+	if reusePolicyFor(next) != reusePolicyFor(host) || !next.SSHOptions.Equal(host.SSHOptions) ||
+		next.Auth != host.Auth || next.Identity != host.Identity ||
+		next.Credential != host.Credential || next.IdentitiesOnly != host.IdentitiesOnly {
+		return false
+	}
+	nextAlgoMode, nextAlgoList := next.savedAlgo()
+	algoMode, algoList := host.savedAlgo()
+	if nextAlgoMode != algoMode || nextAlgoList != algoList {
+		return false
+	}
+	nextRoute, valid := state.reuseRouteFor(next)
+	return valid && nextRoute.equal(route)
 }
 
 func (state *State) rdpHostMenuSessions(host Host) (live []rdpMenuTarget, busy bool) {
