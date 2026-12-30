@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 
 	"motty/internal/ftpclient"
@@ -51,8 +52,13 @@ type ftpConn struct {
 // newFTPConn starts the login and returns at once, the way a Telnet or serial
 // tab's connection does.
 func (state *State) newFTPConn(host Host, notify func()) *ftpConn {
-	host.User = state.login(host)
-	needsPassword := host.User != "anonymous" || host.linkPassword != ""
+	if host.PromptCredentials {
+		// Only an explicit "anonymous" answer may choose anonymous login.
+		host.User, host.Credential = "", ""
+	} else {
+		host.User = state.login(host)
+	}
+	needsPassword := host.PromptCredentials || host.User != "anonymous" || host.linkPassword != ""
 	host.linkPassword = ""
 	ctx, cancel := context.WithCancel(context.Background())
 	open := state.openFTP
@@ -62,7 +68,7 @@ func (state *State) newFTPConn(host Host, notify func()) *ftpConn {
 	conn := &ftpConn{host: host, notify: notify, open: open, ctx: ctx, cancel: cancel,
 		answers: make(chan []string, 1),
 		status: sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting,
-			Endpoint: sshconn.Endpoint{Host: host.Address, Port: host.Port, User: state.login(host)}}}
+			Endpoint: sshconn.Endpoint{Host: host.Address, Port: host.Port, User: host.User}}}
 	go conn.run(needsPassword)
 	return conn
 }
@@ -79,22 +85,21 @@ func (state *State) ftpDialer(host Host) func(context.Context, Host, string) (*f
 func (catalog *hostCatalog) ftpDialer(host Host, proxy *sshconn.Proxy, direct func(context.Context, string, string) (net.Conn, error)) func(context.Context, Host, string) (*ftpclient.Client, error) {
 	config := ftpclient.Config{
 		Address:  net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port))),
-		User:     host.User,
 		TLS:      host.FTPMode,
 		Encoding: host.Encoding,
 		Timeout:  catalog.connectionTimeout,
 	}
 	if direct != nil {
 		config.Dialer = func(ctx context.Context, address string) (net.Conn, error) { return direct(ctx, "tcp", address) }
-	} else if proxy.Uses(config.Address) {
-		timeout := config.Timeout
-		config.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
-			return proxy.DialAs(ctx, timeout, address, host.User)
-		}
 	}
-	return func(ctx context.Context, _ Host, password string) (*ftpclient.Client, error) {
+	return func(ctx context.Context, account Host, password string) (*ftpclient.Client, error) {
 		c := config
-		c.Password = password
+		c.User, c.Password = account.User, password
+		if direct == nil && proxy.Uses(c.Address) {
+			c.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
+				return proxy.DialAs(ctx, config.Timeout, address, account.User)
+			}
+		}
 		return ftpclient.Dial(ctx, c)
 	}
 }
@@ -103,8 +108,11 @@ func (conn *ftpConn) run(needsPassword bool) {
 	if needsPassword && !conn.ask() {
 		return
 	}
-	for {
-		session, err := conn.open(conn.ctx, conn.host, conn.secret())
+	for conn.ctx.Err() == nil {
+		conn.mu.Lock()
+		host, password := conn.host, conn.password
+		conn.mu.Unlock()
+		session, err := conn.open(conn.ctx, host, password)
 		if err == nil {
 			// Hand the authenticated control socket to the first browser. A
 			// listing should not cost a second login or consume a second ticket.
@@ -135,12 +143,6 @@ func (conn *ftpConn) run(needsPassword bool) {
 	}
 }
 
-func (conn *ftpConn) secret() string {
-	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	return conn.password
-}
-
 // publish reports a phase the window can act on.
 func (conn *ftpConn) publish(phase sshconn.Phase, err error) {
 	conn.mu.Lock()
@@ -151,6 +153,9 @@ func (conn *ftpConn) publish(phase sshconn.Phase, err error) {
 	conn.status.Version++
 	conn.status.Phase = phase
 	conn.status.Err = err
+	if phase == sshconn.PhaseFailed && conn.host.PromptCredentials {
+		conn.host.User, conn.password = "", ""
+	}
 	if phase == sshconn.PhaseConnected {
 		conn.status.Method = "ftp"
 	}
@@ -175,6 +180,10 @@ func (conn *ftpConn) ask() bool {
 	conn.status.Attempt = conn.attempt
 	conn.status.Prompt = conn.prompt
 	conn.status.Questions = []sshconn.Question{{Secret: true}}
+	if conn.host.PromptCredentials {
+		conn.host.User, conn.password = "", ""
+		conn.status.Questions = loginQuestions()
+	}
 	conn.mu.Unlock()
 	if conn.notify != nil {
 		conn.notify()
@@ -189,7 +198,10 @@ func (conn *ftpConn) ask() bool {
 			conn.mu.Unlock()
 			return false
 		}
-		conn.password = answers[0]
+		if conn.host.PromptCredentials {
+			conn.host.User = answers[0]
+		}
+		conn.password = answers[len(answers)-1]
 		conn.status.Version++
 		conn.status.Phase = sshconn.PhaseConnecting
 		conn.status.Questions = nil
@@ -204,16 +216,22 @@ func (conn *ftpConn) ask() bool {
 // on first use and gives it up when the panel closes it, so a listing and a
 // transfer never wait on each other.
 func (conn *ftpConn) OpenSFTP() (sftpclient.Remote, error) {
-	password := conn.secret()
+	// A lazy backend must not retain a password after cancellation or
+	// silently dial as anonymous while the account question is still open.
 	open := func() (sftpclient.FTPAccount, error) {
 		conn.mu.Lock()
+		if conn.ctx.Err() != nil || conn.status.Phase != sshconn.PhaseConnected {
+			conn.mu.Unlock()
+			return nil, net.ErrClosed
+		}
+		host, password := conn.host, conn.password
 		first := conn.initial
 		conn.initial = nil
 		conn.mu.Unlock()
 		if first != nil {
 			return first, nil
 		}
-		session, err := conn.open(conn.ctx, conn.host, password)
+		session, err := conn.open(conn.ctx, host, password)
 		if err != nil {
 			return nil, err
 		}
@@ -264,12 +282,15 @@ func (conn *ftpConn) SubmitPassword(password string) { conn.SubmitAnswers([]stri
 func (conn *ftpConn) SubmitAnswers(answers []string) {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
-	if conn.status.Phase != sshconn.PhasePasswordPrompt || conn.ctx.Err() != nil {
+	if conn.status.Phase != sshconn.PhasePasswordPrompt || conn.ctx.Err() != nil || len(answers) != len(conn.status.Questions) {
+		return
+	}
+	if conn.host.PromptCredentials && strings.TrimSpace(answers[0]) == "" {
 		return
 	}
 	conn.status.Phase = sshconn.PhaseConnecting
 	conn.status.Version++
-	conn.answers <- answers
+	conn.answers <- append([]string(nil), answers...)
 }
 
 // Cancel stops the login and gives up every session the panel still holds.
@@ -280,6 +301,9 @@ func (conn *ftpConn) Cancel() {
 	conn.sessions = nil
 	conn.initial = nil
 	conn.password = ""
+	if conn.host.PromptCredentials {
+		conn.host.User = ""
+	}
 	conn.status.Version++
 	conn.status.Phase = sshconn.PhaseClosed
 	conn.mu.Unlock()

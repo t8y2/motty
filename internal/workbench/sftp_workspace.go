@@ -1449,7 +1449,11 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	if prevAddress == "" {
 		prevAddress = tab.session.Address
 	}
-	endpointChanged := source.Address != "" && prevAddress != "" && source.Address != prevAddress
+	// Two interactive FTP logins can share the exact same address. Do not
+	// follow the old account's paths or send its unsaved edits to a new one.
+	previous, _ := tab.boundConn.(*ftpConn)
+	newLogin := source.promptCredentials || previous != nil && previous.host.PromptCredentials
+	endpointChanged := newLogin || source.Address != "" && prevAddress != "" && source.Address != prevAddress
 
 	state.abandonSFTPDelete(tab.view, true)
 	if tab.view.worker != nil {
@@ -1482,6 +1486,10 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 		w.browse.enabled, w.browse.pending = false, nil
 	}
 
+	if newLogin {
+		tab.view.transferAddress = source.Address
+		tab.view.transferHost = transferHostFor(source)
+	}
 	if !tab.ownsConnection {
 		tab.sourceConn = source.conn
 		tab.session.HostID = source.HostID
@@ -1528,6 +1536,10 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.resetSharedFiles()
 	for _, document := range state.fileWindows.documents {
 		if document.view == tab.view && !document.local && !document.closed && document.worker != nil {
+			if newLogin {
+				document.markEndpointStale()
+				continue
+			}
 			document.worker.Close()
 			document.openRemoteWorker(tab.view.acquireFiles())
 		}
@@ -1955,6 +1967,9 @@ func sameRemoteServerTab(a, b *sftpPaneTab) bool {
 	if a.boundConn != nil && a.boundConn == b.boundConn {
 		return true
 	}
+	if a.session.promptCredentials || b.session.promptCredentials {
+		return false
+	}
 	if a.hostID != 0 && a.hostID == b.hostID {
 		return true
 	}
@@ -2144,6 +2159,9 @@ func (state *State) savedSFTPWorkspace() *savedSFTPWorkspace {
 					entry.Path = hostView.sftpFolder.path
 				} else {
 					entry.Path = tab.initialPath
+				}
+				if tab.session.promptCredentials || tab.session.host.PromptCredentials {
+					entry.Path = "" // the home directory can name the temporary user
 				}
 			}
 			if tab.id == pane.activeTabID {

@@ -234,6 +234,20 @@ func (state *State) newTelnetLogin(session *Session) *telnetLogin {
 	if session == nil || session.host.Protocol != protocolTelnet {
 		return nil
 	}
+	if session.promptCredentials {
+		conn, ok := session.conn.(*streamConn)
+		if !ok {
+			return nil
+		}
+		conn.mu.Lock()
+		login := conn.login
+		conn.login = nil
+		conn.mu.Unlock()
+		if login != nil {
+			login.start = state.now()
+		}
+		return login
+	}
 	username := strings.TrimSpace(state.storedLogin(session.host))
 	password := ""
 	hasPassword := false

@@ -18,8 +18,10 @@ func (state *State) openHostSFTPWindow(host Host) {
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
 	w := state.ensureSFTPWorkspaceOnEntry(false)
 	state.clearBroadcast()
-	if host.ID != 0 {
-		if existing, side := w.findOpenTabForHost(host); existing != nil {
+	// A new interactive FTP login may be a different account. Focusing
+	// another account's tab would bypass that choice.
+	if host.ID != 0 && !host.PromptCredentials {
+		if existing, side := w.findOpenTabForHost(host); existing != nil && !existing.session.promptCredentials {
 			w.selectPaneTab(side, existing.id)
 			if existing.pendingConnect {
 				w.connectPendingTab(existing, false)
@@ -59,6 +61,9 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 		return
 	}
 	s := &tab.session
+	if s.host.Protocol == protocolFTP {
+		s.host.PromptCredentials = tab.owner.owner.promptCredentialsOnDial(s)
+	}
 	if !automatic && s.host.PromptUsername {
 		if s.conn != nil {
 			s.conn.Cancel()
@@ -98,8 +103,22 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	s.questions, s.role = nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
+	s.promptCredentials = s.host.Protocol == protocolFTP && s.host.PromptCredentials
+	if s.promptCredentials {
+		s.host.linkPassword = ""
+		s.pendingCredentialHostID, s.pendingCredentialID = 0, ""
+		s.filledSecret = ""
+		s.forgetTypedPassword()
+		tab.initialPath, tab.restoredPath = "", false
+	}
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
 	if s.host.Protocol == protocolFTP {
+		s.dialedProtocol = protocolFTP
+		s.Address = state.sessionAddress(s.host)
+		if tab.view.worker == nil {
+			tab.view.transferAddress = s.Address
+			tab.view.transferHost = transferHostFor(s)
+		}
 		s.conn = state.newFTPConn(s.host, state.notifyFor(s))
 		s.relay.set(w.invalidate)
 		state.pumpSFTPConnections()

@@ -133,6 +133,7 @@ type Host struct {
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
 	PromptUsername     bool // Ask before each new SSH login, independent of the global default.
+	PromptCredentials  bool // Ask for this connection's target credentials, independently of any SSH tunnel.
 	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
 	// LoginSnippet is the record ID of the snippet loaded into each new Bash or
@@ -294,6 +295,7 @@ type reuseHostPolicy struct {
 	setEnv            string
 	encoding          string
 	user              string
+	promptCredentials bool
 	localShell        string
 	wslDirectory      string
 	wslNoGUI          bool
@@ -334,6 +336,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, deviceConsole: host.DeviceConsole,
+		promptCredentials: host.PromptCredentials,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -744,8 +747,11 @@ type Session struct {
 	// by frame, kept for the connection log and the diagnostics report.
 	lastTransferTrace []string
 
-	// usernameAsked marks a tab whose SSH host names no login while the
-	// username prompt setting is on: it waits on its page for one.
+	// The prompt policy belongs to the dial even if the saved host changes.
+	promptCredentials bool
+	// Only this RDP tab may reuse its answer on resize or a redirected retry.
+	rdpLogin rdpLogin
+	// usernameAsked marks a tab waiting for its login name before dialing.
 	// usernameQueued says the question waits its turn among the prompts (see
 	// showNextPrompt).
 	usernameAsked  bool

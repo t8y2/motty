@@ -54,6 +54,10 @@ const (
 // SFTP shares SSH authentication and routing, but is never a shell or jump host.
 func (p hostProtocol) usesSSH() bool { return p == protocolSSH || p == protocolSFTP }
 
+func (p hostProtocol) supportsPromptCredentials() bool {
+	return p == protocolTelnet || p == protocolRDP || p == protocolVNC || p == protocolFTP
+}
+
 func (p hostProtocol) filesOnly() bool { return p == protocolFTP || p == protocolSFTP }
 
 func (host Host) fileEndpoint() bool {
@@ -349,6 +353,7 @@ type savedTransport struct {
 	LoginCommand       string `json:"login_command,omitempty"`
 	SetEnv             string `json:"set_env,omitempty"`
 	PromptUsername     bool   `json:"prompt_username,omitempty"`
+	PromptCredentials  bool   `json:"prompt_credentials,omitempty"`
 	SkipGlobalLogin    bool   `json:"skip_global_login,omitempty"`
 	LoginCommandPolicy string `json:"login_command_policy,omitempty"`
 	// LoginSnippet is the record ID of the snippet loaded at login.
@@ -444,8 +449,9 @@ type savedDesktopRegion struct {
 func (host Host) transport() savedTransport {
 	transport := savedTransport{Proxy: savedHostProxy(host.Proxy), Credential: host.Credential,
 		ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass,
-		AppendTOTP: host.supportsPasswordTOTP() && host.AppendTOTP,
-		EnterCRLF:  host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
+		AppendTOTP:        host.supportsPasswordTOTP() && host.AppendTOTP,
+		PromptCredentials: host.Protocol.supportsPromptCredentials() && host.PromptCredentials,
+		EnterCRLF:         host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
 	if host.isSSH() {
 		transport.ContainerTool = host.ContainerTool
 	}
@@ -465,7 +471,8 @@ func (host Host) transport() savedTransport {
 	}
 	switch host.Protocol {
 	case protocolFTP:
-		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential, Encoding: transport.Encoding}
+		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass,
+			Credential: host.Credential, Encoding: transport.Encoding, PromptCredentials: host.PromptCredentials}
 	case protocolTelnet:
 		transport.Protocol = "telnet"
 		if host.Backspace == backspaceCtrlH {
@@ -572,6 +579,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Proxy = restoredHostProxy(transport.Proxy)
 	host.Credential = strings.TrimSpace(transport.Credential)
 	host.AppendTOTP = false
+	host.PromptCredentials = false
 	host.InteractiveSFTP = false
 	host.ProxyProfile = strings.TrimSpace(transport.ProxyProfile)
 	host.ProxyBypass = strings.TrimSpace(transport.ProxyBypass)
@@ -754,6 +762,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	default:
 		return false
 	}
+	host.PromptCredentials = host.Protocol.supportsPromptCredentials() && transport.PromptCredentials
 	return true
 }
 
@@ -897,8 +906,8 @@ var errNoServer = errors.New("workbench: not available without an SSH server")
 
 // streamConn is the Connection of a Telnet or serial tab. It dials in the
 // background, so the tab shows the connection page while it waits, and hands the
-// stream to the terminal once it is up. There are no credentials to ask for:
-// whoever answers, a login prompt appears in the terminal itself.
+// stream to the terminal once it is up. A Telnet login, when requested, is
+// handed to the terminal's prompt detector only after the dial succeeds.
 type streamConn struct {
 	method string
 	notify func()
@@ -912,6 +921,8 @@ type streamConn struct {
 	mu     sync.Mutex
 	status sshconn.Status
 	shell  Shell
+	login  *telnetLogin
+	start  func(string)
 }
 
 // newStreamConn starts dialing host and returns at once.
@@ -928,7 +939,21 @@ func (state *State) newStreamConn(host Host, notify func()) *streamConn {
 	if open == nil {
 		open = openStream
 	}
-	go conn.run(ctx, open, request)
+	if host.Protocol == protocolTelnet && host.PromptCredentials {
+		request.Host.User, request.Host.Credential, request.Host.linkPassword = "", "", ""
+		conn.status.Phase, conn.status.Prompt, conn.status.Attempt = sshconn.PhasePasswordPrompt, 1, 1
+		conn.status.Endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port}
+		conn.status.Questions = loginQuestions()
+		conn.start = func(user string) {
+			request.Host.User = user
+			go conn.run(ctx, open, request)
+		}
+		if notify != nil {
+			notify()
+		}
+	} else {
+		go conn.run(ctx, open, request)
+	}
 	return conn
 }
 
@@ -944,6 +969,9 @@ func (conn *streamConn) serialTarget() (string, serial.Settings, bool) {
 func (conn *streamConn) run(ctx context.Context, open func(context.Context, streamRequest) (Shell, error), request streamRequest) {
 	shell, err := open(ctx, request)
 	conn.mu.Lock()
+	if err != nil {
+		conn.login = nil
+	}
 	switch {
 	case ctx.Err() != nil:
 		// Cancelled while dialing: nobody is waiting for the result.
@@ -977,19 +1005,42 @@ func (conn *streamConn) Status() sshconn.Status {
 func (conn *streamConn) TrustHostKey(bool)          {}
 func (conn *streamConn) RejectHostKey()             {}
 func (conn *streamConn) SubmitPassword(string)      {}
-func (conn *streamConn) SubmitAnswers([]string)     {}
 func (conn *streamConn) SubmitKeyPassphrase(string) {}
 func (conn *streamConn) SkipIdentity()              {}
+
+func (conn *streamConn) SubmitAnswers(answers []string) {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if conn.start == nil || len(answers) != 2 {
+		return
+	}
+	conn.login = newTelnetLogin(answers[0], answers[1], true, 0)
+	conn.status.Version++
+	conn.status.Phase, conn.status.Questions = sshconn.PhaseConnecting, nil
+	conn.start(answers[0])
+	conn.start = nil
+}
 
 // Cancel stops dialing, or lets go of a stream the terminal has not taken.
 func (conn *streamConn) Cancel() {
 	conn.cancel()
 	conn.mu.Lock()
+	waiting := conn.start != nil
+	if waiting {
+		conn.start = nil
+		conn.status.Version++
+		conn.status.Questions = nil
+		conn.status.Phase, conn.status.Err = sshconn.PhaseClosed, sshconn.ErrCanceled
+	}
+	conn.login = nil
 	shell := conn.shell
 	conn.shell = nil
 	conn.mu.Unlock()
 	if shell != nil {
 		shell.Close()
+	}
+	if waiting && conn.notify != nil {
+		conn.notify()
 	}
 }
 

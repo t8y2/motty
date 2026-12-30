@@ -38,15 +38,22 @@ func (state *State) preparePassword(session *Session) {
 		questions = []sshconn.Question{{Secret: true}}
 	}
 	state.passwordQuestions = questions
+	state.passwordFields = make([]text.Editor, len(questions))
+	state.passwordInputs = nil
+	state.passwordError = ""
+	state.passwordCredential = ""
+	state.passwordCredentialOpen = false
+	state.passwordCredentialAnchor = gfx.Rect{}
+	if session.asksCredentials() {
+		state.prepareConnectionCredentials(session)
+		return
+	}
+	passwordName := state.passwordName(session)
+	var accountError error
 	vncCredentials := isVNCCredentialsQuestion(session)
 	if vncCredentials {
 		state.passwordQuestions = append([]sshconn.Question(nil), questions...)
 		state.passwordQuestions[0].Text = state.messages.Desktop.VNCSystemUser
-	}
-	state.passwordFields = make([]text.Editor, len(questions))
-	passwordName := state.passwordName(session)
-	var accountError error
-	if vncCredentials {
 		owner := state.secretOwner(session.host, session.endpoint, session.role)
 		username := strings.TrimPrefix(session.endpoint.User, vncAccountPrefix)
 		if username == "" && session.attempt == 1 {
@@ -65,11 +72,6 @@ func (state *State) preparePassword(session *Session) {
 			passwordName = state.passwordSecret(session.host, endpoint, session.role)
 		}
 	}
-	state.passwordInputs = nil
-	state.passwordError = ""
-	state.passwordCredential = ""
-	state.passwordCredentialOpen = false
-	state.passwordCredentialAnchor = gfx.Rect{}
 	state.offerToSave()
 	totpName := state.promptPasswordTOTP(session, questions)
 	state.passwordVerificationOnly = passwordQuestionIndex(questions) < 0
@@ -338,6 +340,10 @@ func (state *State) submitPassword() {
 	for index := range state.passwordFields {
 		answers[index] = state.passwordFields[index].String()
 	}
+	if session.asksCredentials() {
+		state.submitConnectionCredentials(session, answers)
+		return
+	}
 	totpName := state.promptPasswordTOTP(session, state.passwordQuestions)
 	passwordIndex := basePasswordInputIndex(state.passwordQuestions, totpName)
 	usingCredential := state.passwordCredential != "" && passwordIndex >= 0 && passwordIndex < len(answers)
@@ -421,7 +427,7 @@ func (state *State) submitPassword() {
 // passwordCredentialCandidates 返回排序后的共享凭证列表：匹配当前连接用户名或未指定
 // 用户名的凭证排在前面，其余凭证排在后面，全部展示供用户选择。
 func (state *State) passwordCredentialCandidates(session *Session) []credential {
-	if len(state.credentials) == 0 || (session != nil && state.bitwardenAuth(session)) {
+	if len(state.credentials) == 0 || session.asksCredentials() || (session != nil && state.bitwardenAuth(session)) {
 		return nil
 	}
 	user := ""
@@ -517,7 +523,7 @@ func (state *State) updatePasswordCanSave(session *Session) {
 // clickPasswordCredential 处理连接密码弹窗中共享凭证下拉选择器的点击事件。
 func (state *State) clickPasswordCredential(id gfx.ID) bool {
 	session := state.promptSession()
-	if session != nil && state.bitwardenAuth(session) {
+	if session.asksCredentials() || session != nil && state.bitwardenAuth(session) {
 		return false
 	}
 	previous := state.passwordCredential

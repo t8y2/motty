@@ -922,6 +922,14 @@ const maxBannerLines = 8
 // whose host names no login may wait for one first (see waitForSSHUsername).
 func (state *State) startConnection(session *Session, host Host) {
 	host = state.withAskedUser(session.host, host).forNewLogin()
+	if host.PromptCredentials && host.Protocol == protocolRDP {
+		// The Windows account is needed to start the handshake. Its password
+		// still waits for the RDP server's question, after certificate checks.
+		session.usernameSuggested = ""
+		state.queueUsername(session, host)
+		return
+	}
+	session.rdpLogin = rdpLogin{}
 	if state.waitForSSHUsername(session, host) {
 		return
 	}
@@ -1023,6 +1031,10 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		session.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen && !session.autoRestore
 	}
 	session.restored, session.restoreNote = false, ""
+	session.promptCredentials = host.PromptCredentials && host.Protocol.supportsPromptCredentials()
+	if session.promptCredentials {
+		host.linkPassword = ""
+	}
 	session.host = host
 	session.dialedProtocol, session.dialedTerminal = host.Protocol, host.Terminal
 	session.freezeDialedSSHPolicy(host)
@@ -2289,6 +2301,10 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	if state.modal == modalSSHUsername && state.sshUsernamePrompt.rdp {
+		state.sshUsernamePrompt.editor = text.Editor{}
+		state.sshUsernamePrompt.rdp = false
+	}
 	if state.modal == modalStateNotice {
 		state.abandonProfileRetry()
 	}
@@ -2427,6 +2443,7 @@ func (state *State) closeModal() {
 	state.passwordFields = nil
 	state.passwordInputs = nil
 	state.passwordQuestions = nil
+	state.passwordDescription = ""
 	state.passwordError = ""
 	state.passwordCredential = ""
 	state.passwordCredentialOpen = false

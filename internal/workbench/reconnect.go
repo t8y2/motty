@@ -132,7 +132,8 @@ func (state *State) queueReconnect(session *Session) bool {
 }
 
 func (state *State) updateReconnect(session *Session, status sshconn.Status) {
-	if (session.host.PromptUsername || !session.redialable()) && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
+	if (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) &&
+		(session.host.PromptUsername || session.promptCredentials || state.promptCredentialsOnDial(session) || !session.redialable()) {
 		session.established = false
 		state.cancelReconnect(session)
 		return
@@ -178,6 +179,11 @@ func (state *State) updateReconnect(session *Session, status sshconn.Status) {
 
 func (state *State) takeDueReconnect(session *Session, now time.Duration) bool {
 	if !session.reconnectPending || now < session.reconnectDue {
+		return false
+	}
+	// The user may have enabled prompting while this retry was pending.
+	if state.promptCredentialsOnDial(session) {
+		state.cancelReconnect(session)
 		return false
 	}
 	if session.reconnectStop != nil {

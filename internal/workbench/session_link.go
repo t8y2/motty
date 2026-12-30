@@ -275,6 +275,7 @@ func (state *State) disconnect(session *Session) {
 		return
 	}
 	session.disconnected = true
+	session.rdpLogin = rdpLogin{}
 	session.closeSSHBrowser()
 	session.stopRemoteLogs()
 	state.cancelReconnect(session)

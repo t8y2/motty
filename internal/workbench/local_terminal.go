@@ -359,7 +359,7 @@ func (state *State) sessionAddress(host Host) string {
 		return name
 	case host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
 		return host.Address
-	case host.Protocol == protocolTelnet || host.isDesktop():
+	case host.Protocol == protocolTelnet || host.isDesktop() || host.Protocol == protocolFTP && host.PromptCredentials:
 		return fmt.Sprintf("%s:%d", host.Address, host.Port)
 	case state.asksSSHUsername(host):
 		// The login is not known until the tab asks for it.

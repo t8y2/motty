@@ -57,7 +57,7 @@ func normalizeSFTPLastDir(entry savedSFTPLastDir) savedSFTPLastDir {
 }
 
 func sftpLastDirKey(host Host, address string) string {
-	if host.ID == localHostID || host.isWSL() || host.isLocalShell() {
+	if host.ID == localHostID || host.isWSL() || host.isLocalShell() || host.Protocol == protocolFTP && host.PromptCredentials {
 		return ""
 	}
 	if host.CatalogID != "" {

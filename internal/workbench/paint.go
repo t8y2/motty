@@ -5227,9 +5227,8 @@ func (state *State) declarePasswordBody() {
 	state.chrome.passwordSave = ui.Box{}
 	passwordIndex := state.passwordBaseIndex
 	hasCredentials := len(state.credentials) > 0
-	if session := state.promptSession(); session != nil && state.bitwardenAuth(session) {
-		// A Bitwarden host's password comes from Bitwarden: no shared
-		// credential source may bind to this endpoint.
+	if session := state.promptSession(); session != nil && (session.asksCredentials() || state.bitwardenAuth(session)) {
+		// Neither a manual one-off login nor Bitwarden can bind a shared identity.
 		hasCredentials = false
 	}
 	column := ui.Column().Fill().PadSides(2, passwordBodyInset/2, 0, passwordBodyInset/2)
@@ -5361,6 +5360,9 @@ const (
 // questions is one, otherwise a later step such as choosing or entering a
 // second factor.
 func (state *State) passwordTitle() string {
+	if len(state.passwordQuestions) == 2 && state.promptSession().asksCredentials() {
+		return state.messages.ConnStepLogin
+	}
 	if len(state.passwordQuestions) > 0 && state.passwordVerificationOnly {
 		return state.messages.VerificationTitle
 	}

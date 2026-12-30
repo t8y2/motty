@@ -60,6 +60,7 @@ var (
 	hitDialogADBDevices           = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
 	hitDialogADBDetect            = tree.ID(hostProtocolUiHits, "dialog-adb-detect")
 	hitDialogPromptUsername       = tree.ID(hostProtocolUiHits, "dialog-prompt-username")
+	hitDialogPromptCredentials    = tree.ID(hostProtocolUiHits, "dialog-prompt-credentials")
 	hitDialogADBAutoMirror        = tree.ID(hostProtocolUiHits, "dialog-adb-auto-mirror")
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
@@ -421,6 +422,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.password = ui.Slot().Grow(1)
 				state.declareHostPasswordField(slots.password, m.FieldPassword)
 			})
+			state.declareDialogCheck(hitDialogPromptCredentials, m.HostPromptCredentials, editor.promptCredentials, 0, dialogRowGap)
 			if editor.protocol == protocolFTP {
 				old := editor.defaultPortText(protocolFTP)
 				choice := state.ftpEncryptionChoice(rowHeight, &editor.ftpMode)
@@ -476,6 +478,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.password = ui.Slot().Grow(1)
 				state.declareHostPasswordField(slots.password, m.FieldVNCPassword)
 			})
+			state.declareDialogCheck(hitDialogPromptCredentials, m.HostPromptCredentials, editor.promptCredentials, 0, dialogRowGap)
 		case protocolSSH, protocolSFTP:
 			ui.Row().Height(addressRowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -535,6 +538,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.password = ui.Slot().Grow(1)
 				state.declareHostPasswordField(slots.password, m.FieldPassword)
 			})
+			state.declareDialogCheck(hitDialogPromptCredentials, m.HostPromptCredentials, editor.promptCredentials, 0, dialogRowGap)
 			state.declarePasswordTOTP()
 		default:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
@@ -576,9 +580,13 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 // declareHostTextField declares one labelled text field of the endpoint block in
 // the page and remembers it for the form's tab ring.
 func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, secret bool, height float32) {
+	prompt := state.editor.promptCredentials && !(state.editor.protocol == protocolVNC && state.editor.viaSSH)
+	if id == hitDialogUser && prompt {
+		placeholder = state.messages.FieldUserAskedOnConnect
+	}
 	parent.Children(func() {
 		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height,
-			Disabled: id == hitDialogUser && state.editor.protocol.usesSSH() && state.editor.promptUsername})
+			Disabled: id == hitDialogUser && (prompt || state.editor.protocol.usesSSH() && state.editor.promptUsername)})
 	})
 	state.editor.form.body.addField(id, field)
 }
@@ -819,6 +827,12 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 	if editor.form.passwordControl.Valid() {
 		password = editor.form.passwordControl.Rect()
 	}
+	if editor.promptCredentials && editor.protocol.supportsPromptCredentials() {
+		components.PaintInputGroup(canvas, state.Theme(), password, components.InputGroupSnapshot{
+			ID: hitDialogPassword, Label: m.FieldPassword, Placeholder: m.FieldUserAskedOnConnect, Disabled: true,
+		})
+		return
+	}
 	switch editor.protocol {
 	case protocolSSH, protocolSFTP:
 		if editor.auth == authAgent && slots.authentication.Valid() {
@@ -865,6 +879,10 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		return true
 	case id == hitDialogPromptUsername && editor.protocol.usesSSH():
 		editor.promptUsername = !editor.promptUsername
+		state.dialogError = ""
+		return true
+	case id == hitDialogPromptCredentials && editor.protocol.supportsPromptCredentials():
+		editor.promptCredentials = !editor.promptCredentials
 		state.dialogError = ""
 		return true
 	case id == hitDialogADBAutoMirror:
@@ -1295,6 +1313,9 @@ const (
 
 func (state *State) hostEndpointHeight(availWidth float32) float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
+	if state.editor.protocol.supportsPromptCredentials() {
+		height += dialogCheckHeight + dialogRowGap
+	}
 	if state.editor.protocol == protocolFTP && !browserPlatform() {
 		height += dialogCheckHeight + dialogRowGap
 	}

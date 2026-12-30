@@ -340,7 +340,7 @@ func (state *State) startSessionLog(session *Session, host Host) {
 		return
 	}
 	account := ""
-	if !host.PromptUsername {
+	if !host.PromptUsername && !host.PromptCredentials {
 		account = sessionLogText(state.login(host))
 	}
 	record := sessionlog.Record{
