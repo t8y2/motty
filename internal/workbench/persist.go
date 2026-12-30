@@ -1669,10 +1669,14 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.rdpFloatingHosts = saved.RDPFloatingHosts
 	state.rdpConfirmFiles = saved.RDPConfirmFiles
-	state.exactSearch = saved.ExactSearch
-	state.hostSearchGroups.setExact(state.exactSearch)
-	state.hostsPanel.groups.setExact(state.exactSearch)
-	state.commandPalette.filtered = false
+	if state.exactSearch != saved.ExactSearch {
+		state.exactSearch = saved.ExactSearch
+		state.applySearchMode()
+	} else {
+		state.hostSearchGroups.setExact(state.exactSearch)
+		state.hostsPanel.groups.setExact(state.exactSearch)
+		state.commandPalette.filtered = false
+	}
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
