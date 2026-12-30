@@ -251,16 +251,18 @@ func TestPtyDirectoryIntegrationHoldsZshPromptSPForTheFirstPrompt(t *testing.T) 
 		t.Skipf("zsh unavailable: %v", err)
 	}
 	for _, tc := range []struct {
-		name      string
-		line      string
-		initialSP string
-		wantAfter string
-		reinject  bool
+		name               string
+		line               string
+		initialSP          string
+		wantAfter          string
+		reinject           bool
+		reinjectAfterFirst bool
 	}{
 		{name: "pty-on", line: PtyDirectoryIntegration("issue4555", ""), initialSP: "setopt prompt_sp", wantAfter: "on"},
 		{name: "subshell-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on"},
 		{name: "subshell-off", line: SubshellDirectoryIntegration("issue4555"), initialSP: "unsetopt prompt_sp", wantAfter: "off"},
 		{name: "subshell-reinject-preserves-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on", reinject: true},
+		{name: "subshell-reinject-after-first-preserves-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on", reinjectAfterFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.line == "" {
@@ -270,11 +272,15 @@ func TestPtyDirectoryIntegrationHoldsZshPromptSPForTheFirstPrompt(t *testing.T) 
 			if tc.reinject {
 				secondInject = tc.line
 			}
+			midInject := ""
+			if tc.reinjectAfterFirst {
+				midInject = tc.line + "__motty_oscdir\n"
+			}
 			script := tc.initialSP + "\n" + tc.line + secondInject + `
 [[ -o prompt_sp ]] && print 'AFTER_INJECT=on' || print 'AFTER_INJECT=off'
 __motty_oscdir
 [[ -o prompt_sp ]] && print 'DURING_FIRST=on' || print 'DURING_FIRST=off'
-__motty_oscdir
+` + midInject + `__motty_oscdir
 [[ -o prompt_sp ]] && print 'AFTER_SECOND=on' || print 'AFTER_SECOND=off'
 `
 			var stderr strings.Builder
