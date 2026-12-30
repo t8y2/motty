@@ -222,7 +222,7 @@ func remoteContainerActionIcon(id gfx.ID) (gfx.Icon, bool) {
 	case hitRemoteExport:
 		return lucideIcons[iconFileDown], true
 	case hitRemoteImageTransfer:
-		return lucideIcons[iconUpload], true
+		return lucideIcons[iconSFTPTransfer], true
 	case hitRemotePruneDangling:
 		return lucideIcons[iconEraser], true
 	case hitRemoteCreate:

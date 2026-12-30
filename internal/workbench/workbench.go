@@ -1744,6 +1744,7 @@ func (state *State) Close() {
 	state.remote.auto.enabled = false
 	state.closeRemoteProcessDetails()
 	state.closeRemoteContainerDetails()
+	state.shutdownImageTransfer()
 	state.remote.serial++
 	state.closeDashboard()
 	state.closeFontPickerPage()

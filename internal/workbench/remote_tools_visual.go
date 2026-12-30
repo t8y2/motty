@@ -1663,10 +1663,10 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 				iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, rowDisabled)
 				iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, rowDisabled)
 				if hint := state.imageTransferBlockedHint(true, record.dangling); hint != "" {
-					iconCustomHint(m.RemoteImageTransfer, hint, lucideIcons[iconUpload], rp.muted, true, func() {})
+					iconCustomHint(m.RemoteImageTransfer, hint, lucideIcons[iconSFTPTransfer], rp.muted, true, func() {})
 				} else {
 					rowKey := record.key
-					iconCustomAct(m.RemoteImageTransfer, lucideIcons[iconUpload], rp.muted, rowDisabled, func() {
+					iconCustomAct(m.RemoteImageTransfer, lucideIcons[iconSFTPTransfer], rp.muted, rowDisabled, func() {
 						ui.After(func() {
 							state.remote.selected = rowKey
 							if image, ok := state.selectedResource(); ok {

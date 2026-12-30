@@ -175,20 +175,10 @@ func (s *State) paintDashboardSimpleDeviceMetrics(c *gfx.Canvas, h Host, r *dash
 // box (the simple view shares the chosen sort and columns but keeps the host's
 // whole list).
 func (s *State) paintDashboardSimpleNetworkTable(c *gfx.Canvas, h Host, r *dashboardRow, b gfx.Rect) {
-	m, pal := s.messages.Dashboard, s.pal
+	pal := s.pal
 	rxColor, _, txColor := s.dashboardColors()
 	columns := networkVisibleColumns(s.dashboard.networkColumns)
-	rects := networkColumnRects(b.X, b.Width, columns, 0, 10)
-	for i, column := range columns {
-		cell := gfx.Rect{X: rects[i].X, Y: b.Y + 8, Width: rects[i].Width, Height: 18}
-		text := networkColumnLabel(m, column.id) + networkSortIndicator(column.sortKey, r.networkSort, r.networkSortDir)
-		if column.numeric {
-			monitorRight(c, text, cell, 11, pal.muted, gfx.WeightMedium)
-		} else {
-			monitorLabel(c, text, cell, 11, pal.muted, gfx.WeightMedium)
-		}
-		c.HitWithOptions(hitDashboardNetworkSort.At(int(h.ID)*16+column.id), cell, text, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	}
+	rects := s.paintDashboardNetworkHeader(c, h, r, b, columns, 0, 10, b.Y+8, 18, 11)
 	rows := r.dashboardNetworkRows("")
 	for row, n := range rows {
 		y := b.Y + 30 + float32(row)*30

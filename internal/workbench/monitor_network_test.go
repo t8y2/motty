@@ -4,8 +4,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/monitoring"
 	"motty/internal/remotestats"
+	"motty/internal/systemid"
 )
 
 func TestNetworkAddressFormatting(t *testing.T) {
@@ -258,24 +260,6 @@ func TestSortNetworksTotalsUnavailableLast(t *testing.T) {
 	}
 }
 
-func TestNetworkSortIndicators(t *testing.T) {
-	if got := networkSortIndicator(networkSortName, networkSortName, 1); got != " ↑" {
-		t.Fatalf("name ascending = %q", got)
-	}
-	if got := networkSortIndicator(networkSortName, networkSortName, -1); got != " ↓" {
-		t.Fatalf("name descending = %q", got)
-	}
-	if got := networkSortIndicator(networkSortReceive, networkSortReceive, 1); got != " ↓" {
-		t.Fatalf("receive descending = %q", got)
-	}
-	if got := networkSortIndicator(networkSortReceive, networkSortReceive, -1); got != " ↑" {
-		t.Fatalf("receive ascending = %q", got)
-	}
-	if got := networkSortIndicator(networkSortReceive, networkSortName, 1); got != " ↕" {
-		t.Fatalf("inactive = %q", got)
-	}
-}
-
 func TestDashboardNetworkRowsFilterAndSort(t *testing.T) {
 	row := &dashboardRow{snapshot: monitoring.Snapshot{Details: remotestats.Details{Networks: []remotestats.Network{
 		{Name: "eth0", HasRate: true, ReceivePerSecond: 10, Addresses: []string{"10.0.0.20"}},
@@ -304,6 +288,67 @@ func TestDashboardNetworkHeightReservesSearchRow(t *testing.T) {
 	want := dashboardHeadingHeight(w) + 178 + dashboardNetworkSearchRow + 38 + 44
 	if got != want {
 		t.Fatalf("network card height = %v, want %v", got, want)
+	}
+}
+
+func TestDashboardNetworkSortHeaderFocusAndKeyboard(t *testing.T) {
+	for _, simple := range []bool{false, true} {
+		name := "detailed"
+		if simple {
+			name = "simple"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.activeSection = sectionDashboard
+			host := Host{ID: 1, CatalogID: "h1", Label: "prod", Address: "10.0.0.2", User: "u", Port: 22, Protocol: protocolSSH, System: systemid.Linux}
+			state.hosts = []Host{host}
+			panel := monitoring.Panel{ID: "panel-net", Name: "net", Hosts: []string{host.CatalogID}, Interval: 5, Retention: 60, Simple: simple}
+			panel.Normalize()
+			state.dashboard.panels = []monitoring.Panel{panel}
+			state.dashboard.active = panel.ID
+			state.dashboard.running = map[string]bool{panel.ID: true}
+			state.dashboard.engine.Set(panel, true)
+			state.dashboard.engine.Details(host.CatalogID, remotestats.Details{Networks: []remotestats.Network{
+				{Name: "eth0", HasRate: true, ReceivePerSecond: 10, Addresses: []string{"10.0.0.20"}},
+				{Name: "eth1", HasRate: true, ReceivePerSecond: 90, Addresses: []string{"10.0.0.2"}},
+			}}, false)
+			state.dashboard.engine.SetStatus(host.CatalogID, monitoring.Live)
+			row := state.dashboardSummary(&state.dashboard.panels[0], host.CatalogID)
+			row.page, row.simplePage = 2, 2
+			view := openWorkbenchHeadless(t, state)
+			headerID := hitDashboardNetworkSort.At(int(host.ID)*16 + networkColInterface)
+			hit, ok := hitByIDSnapshot(view.Snapshot().Hits, headerID)
+			if !ok || hit.Role != gfx.RoleButton || !hit.Focusable {
+				t.Fatalf("network sort header hit = %+v, ok %v; want a focusable button", hit, ok)
+			}
+			driver := view.Driver()
+			reached := false
+			for range 160 {
+				if err := driver.Key(gfx.KeyTab, 0); err != nil {
+					t.Fatal(err)
+				}
+				if view.Snapshot().Focused == headerID {
+					reached = true
+					break
+				}
+			}
+			if !reached {
+				t.Fatalf("Tab never focused the network sort header (last focus %v)", view.Snapshot().Focused)
+			}
+			if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+				t.Fatal(err)
+			}
+			row = state.dashboardSummary(&state.dashboard.panels[0], host.CatalogID)
+			if row.networkSort != networkSortName || row.networkSortDir != 1 {
+				t.Fatalf("Enter sort = %d/%d, want interface ascending", row.networkSort, row.networkSortDir)
+			}
+			if err := driver.Key(gfx.KeySpace, 0); err != nil {
+				t.Fatal(err)
+			}
+			if row.networkSort != networkSortName || row.networkSortDir != -1 {
+				t.Fatalf("Space sort = %d/%d, want interface descending", row.networkSort, row.networkSortDir)
+			}
+		})
 	}
 }
 

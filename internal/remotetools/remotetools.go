@@ -41,10 +41,13 @@ var (
 	ErrMalformed = errors.New("remotetools: unexpected output")
 )
 
-// Failure is a command the server refused, with what it said.
+// Failure is a command the server refused, with what it said. Detail keeps
+// the complete output when Message is its first line, so callers can recognize
+// multi-line engine errors.
 type Failure struct {
 	Message string
 	Err     error
+	Detail  string
 }
 
 func (failure *Failure) Error() string { return failure.Message }

@@ -75,6 +75,26 @@ func ReadImageInfo(ctx context.Context, runner Runner, runtime Runtime, referenc
 	return ImageInfo{}, failure
 }
 
+// IsImageNotFound reports whether an inspect failure says the engine does not
+// hold the image, rather than a transport, engine or parse failure. Only this
+// answer may be treated as an absent tag before loading.
+func IsImageNotFound(err error) bool {
+	var failure *Failure
+	if !errors.As(err, &failure) {
+		return false
+	}
+	message := strings.ToLower(failure.Message)
+	if failure.Detail != "" {
+		message += "\n" + strings.ToLower(failure.Detail)
+	}
+	for _, phrase := range []string{"no such image", "image not known", "no such object", "image not found"} {
+		if strings.Contains(message, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // parseImageInfo reads the pipe-separated fields of an image inspect template.
 func parseImageInfo(output []byte, fields int) (ImageInfo, error) {
 	firstLine := ""
@@ -376,7 +396,7 @@ func engineCommandFailure(output []byte, err error) error {
 	if line == "" {
 		return err
 	}
-	return &Failure{Message: line, Err: err}
+	return &Failure{Message: line, Err: err, Detail: text}
 }
 
 // NormalizePlatform puts an OS, architecture and variant into the canonical

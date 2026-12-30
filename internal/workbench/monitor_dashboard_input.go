@@ -130,6 +130,13 @@ func (s *State) dashboardKey(e gfx.KeyEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: next, FocusVisible: true}
 		}
 	}
+	// Both dashboard network views use the same focusable Viva header; Enter
+	// or Space on a focused header sorts exactly as clicking it does.
+	if (e.Key == gfx.KeyEnter || e.Key == gfx.KeySpace) && !e.Repeat && e.Target.Scope() == hitDashboardNetworkSort {
+		if s.clickDashboard(e.Target) {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	// The viewport itself moves by the arrow keys, Home and End, as the
 	// hand-painted scroll area did; page keys scroll it from any of the page's
 	// controls, so following a long panel does not first require Tab-ing to the

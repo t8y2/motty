@@ -515,25 +515,6 @@ func networkColumnRects(x, width float32, columns []networkColumn, inset, gap fl
 	return rects
 }
 
-// networkSortIndicator is the arrow a sortable header shows: inactive columns
-// show the neutral double arrow, the active column shows the direction of its
-// first comparison (numeric columns start high to low, text columns A to Z).
-func networkSortIndicator(key, active int, dir int) string {
-	if key != active {
-		return " ↕"
-	}
-	numeric := key == networkSortActivity || key == networkSortReceive || key == networkSortSend ||
-		key == networkSortReceivedTotal || key == networkSortSentTotal
-	ascending := dir < 0
-	if !numeric {
-		ascending = dir >= 0
-	}
-	if ascending {
-		return " ↑"
-	}
-	return " ↓"
-}
-
 // paintDashboardNetworkRates draws the overview card's down/up values in the
 // network pair's colors instead of one neutral string.
 func paintDashboardNetworkRates(c *gfx.Canvas, down, up string, b gfx.Rect, size, weight float32, rx, tx gfx.Color) {

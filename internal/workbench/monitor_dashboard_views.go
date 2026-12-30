@@ -210,6 +210,51 @@ func (s *State) paintDashboardProblem(c *gfx.Canvas, p *monitoring.Panel, h Host
 		s.paintDashboardState(c, p, h, r, b)
 	}
 }
+
+// paintDashboardNetworkHeader paints the shared sortable Viva header for both
+// dashboard network views. Its cells are focusable RoleButton hits, so Tab
+// reaches them and Enter or Space activates the same sort as a click. It
+// returns the column rectangles the rows below align to.
+func (s *State) paintDashboardNetworkHeader(c *gfx.Canvas, h Host, r *dashboardRow, b gfx.Rect, columns []networkColumn, inset, gap, y, height, fontSize float32) []gfx.Rect {
+	rects := networkColumnRects(b.X, b.Width, columns, inset, gap)
+	if len(rects) == 0 {
+		return rects
+	}
+	m, tools := s.messages.Dashboard, s.messages.Tools
+	tableColumns := make([]components.TableColumn, len(columns))
+	headers := make([]components.TableHeader, len(columns))
+	for index, column := range columns {
+		alignment := components.TableAlignLeft
+		if column.numeric {
+			alignment = components.TableAlignRight
+		}
+		sort := components.TableSortNone
+		description := tools.RemoteSortAction
+		if r.networkSort == column.sortKey && r.networkSort != networkSortDefault {
+			ascending := r.networkSortDir >= 0
+			if column.numeric {
+				ascending = r.networkSortDir < 0
+			}
+			if ascending {
+				sort, description = components.TableSortAscending, tools.RemoteSortAscending
+			} else {
+				sort, description = components.TableSortDescending, tools.RemoteSortDescending
+			}
+		}
+		tableColumns[index] = components.TableColumn{Width: rects[index].Width + gap, Alignment: alignment}
+		headers[index] = components.TableHeader{
+			ID: hitDashboardNetworkSort.At(int(h.ID)*16 + column.id), Label: networkColumnLabel(m, column.id),
+			Sort: sort, Description: description,
+		}
+	}
+	pad := gap / 2
+	usable := max(0, b.Width-2*inset)
+	table := components.BeginTable(c, s.Theme(), gfx.Rect{X: b.X + inset - pad, Y: y, Width: usable, Height: height}, tableColumns).
+		HeaderHeight(height).FontSize(fontSize).CellPadding(pad).Foreground(s.pal.muted)
+	table.SortableHeader(headers)
+	return rects
+}
+
 func (s *State) paintDashboardDeviceView(c *gfx.Canvas, p *monitoring.Panel, h Host, r *dashboardRow, b gfx.Rect) {
 	m, pal := s.messages.Dashboard, s.pal
 	label := m.Network
@@ -261,17 +306,7 @@ func (s *State) paintDashboardDeviceView(c *gfx.Canvas, p *monitoring.Panel, h H
 		// on the right.
 		y += dashboardNetworkSearchRow
 		columns := networkVisibleColumns(s.dashboard.networkColumns)
-		rects := networkColumnRects(b.X, b.Width, columns, 8, 8)
-		for i, column := range columns {
-			cell := gfx.Rect{X: rects[i].X, Y: y, Width: rects[i].Width, Height: 28}
-			text := networkColumnLabel(m, column.id) + networkSortIndicator(column.sortKey, r.networkSort, r.networkSortDir)
-			if column.numeric {
-				monitorRight(c, text, cell, 12, pal.muted, gfx.WeightMedium)
-			} else {
-				monitorLabel(c, text, cell, 12, pal.muted, gfx.WeightMedium)
-			}
-			c.HitWithOptions(hitDashboardNetworkSort.At(int(h.ID)*16+column.id), cell, text, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-		}
+		rects := s.paintDashboardNetworkHeader(c, h, r, b, columns, 8, 8, y, 28, 12)
 		y += 30
 		rows := r.dashboardNetworkRows(r.networkSearch.Text())
 		if len(rows) == 0 {

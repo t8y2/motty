@@ -192,6 +192,34 @@ func TestReadImageInfoReportEngineFailuresAndRefusals(t *testing.T) {
 	}
 }
 
+func TestIsImageNotFoundDistinguishesAbsentTagFromEngineFailures(t *testing.T) {
+	for _, message := range []string{
+		"Error response from daemon: No such image: nginx:1",
+		"Error: nginx:1: image not known",
+		"FATA[0000] image not found",
+	} {
+		if !IsImageNotFound(&Failure{Message: message}) {
+			t.Errorf("%q must be recognized as an absent image", message)
+		}
+	}
+	// nerdctl prints the not-found reason on a later line; the failure keeps
+	// the full output so it still counts as an absent image.
+	multiLine := engineCommandFailure([]byte("1 errors:\nno such image: nginx:1\n"), errors.New("exit status 1"))
+	if !IsImageNotFound(multiLine) {
+		t.Fatalf("multi-line nerdctl error %q must be recognized as an absent image", multiLine.Error())
+	}
+	for _, err := range []error{
+		&Failure{Message: "Error response from daemon: daemon unavailable"},
+		&Failure{Message: "permission denied while trying to connect to the Docker daemon"},
+		errors.New("i/o timeout"),
+		nil,
+	} {
+		if IsImageNotFound(err) {
+			t.Errorf("%v must not be treated as an absent image", err)
+		}
+	}
+}
+
 func TestReadEnginePlatformReadsDockerInfo(t *testing.T) {
 	runner := &scriptedRunner{results: []scriptedResult{{output: "linux/x86_64\n"}}}
 	platform, err := ReadEnginePlatform(context.Background(), runner, RuntimeDocker)

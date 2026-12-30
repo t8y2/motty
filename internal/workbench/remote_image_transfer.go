@@ -14,7 +14,6 @@ import (
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
 	"motty/internal/systemid"
-	"motty/internal/vault"
 )
 
 const (
@@ -35,6 +34,8 @@ var (
 	errImageTransferMismatch        = errors.New("workbench: target architecture does not match the image")
 	errImageTransferUnsupportedConn = errors.New("workbench: connection does not support streamed image transfer")
 	errImageTransferNoTarget        = errors.New("workbench: no target host selected")
+	errImageTransferReplaceNeeded   = errors.New("workbench: target tag replacements need confirmation")
+	errImageTransferReplaceChanged  = errors.New("workbench: target tag changed before loading")
 )
 
 func imageTransferRuntimeSupported(runtime remotetools.Runtime) bool {
@@ -81,7 +82,8 @@ func imageTransferSameID(first, second string) bool {
 	normalize := func(id string) string {
 		return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(id)), "sha256:")
 	}
-	return normalize(first) == normalize(second)
+	left := normalize(first)
+	return left != "" && left == normalize(second)
 }
 
 type imageTransferTargetStatus uint8
@@ -131,6 +133,10 @@ type imageTransferTarget struct {
 	repoTags map[string][]string
 	repoTag  map[string]string
 	repoID   map[string]string
+	// confirmedReplace records the target image ID the user confirmed for a
+	// tag replacement, keyed by source reference. A replacement whose target
+	// ID changed before loading must be confirmed again.
+	confirmedReplace map[string]string
 	// Inline login prompt state for a background connection.
 	authKey         uint64
 	authPhase       sshconn.Phase
@@ -170,6 +176,9 @@ type imageTransferTask struct {
 	imageRef string
 	expected remotetools.ImageInfo
 	target   *imageTransferTarget
+	// confirmedReplaceID is the conflicting target image ID the user confirmed
+	// before the batch started, so loading may replace exactly that image.
+	confirmedReplaceID string
 }
 
 type imageTransferTaskResult struct {
@@ -239,6 +248,8 @@ type imageTransferJobParams struct {
 	targetConn Connection
 	imageRef   string
 	expected   remotetools.ImageInfo
+	// confirmedReplaceID is the target image ID confirmed for replacement.
+	confirmedReplaceID string
 }
 
 type imageTransferJob struct {
@@ -436,6 +447,10 @@ func (state *State) imageTransferErrorText(err error) string {
 		return m.RemoteImageTransferUnsupportedConn
 	case errors.Is(err, errImageTransferNoTarget):
 		return m.RemoteImageTransferNoTargetSelected
+	case errors.Is(err, errImageTransferReplaceNeeded):
+		return m.RemoteImageTransferReplacementUnconfirmed
+	case errors.Is(err, errImageTransferReplaceChanged):
+		return m.RemoteImageTransferReplacementChanged
 	case errors.Is(err, errImageTransferBadRoute):
 		return m.RemoteImageTransferBadRoute
 	case errors.Is(err, context.Canceled):
@@ -661,7 +676,7 @@ func (state *State) openImageTransferPickerImages(images []remotetools.Resource)
 		if !imageTransferHostUsable(host, session.host.CatalogID) || seen[host.CatalogID] {
 			continue
 		}
-		if owner.connectedSessionForHost(host) == nil {
+		if owner.connectedSessionForHost(host, nil) == nil {
 			continue
 		}
 		seen[host.CatalogID] = true
@@ -771,6 +786,7 @@ func (state *State) launchImageTransferTargetProbe(owner *State, it *imageTransf
 	target.err = nil
 	target.runtime, target.platform = 0, remotetools.EnginePlatform{}
 	target.existing, target.repoTags, target.repoTag, target.repoID = nil, nil, nil, nil
+	target.confirmedReplace = nil
 	target.status = imageTransferTargetProbing
 	sem := it.probeSem
 	if sem == nil {
@@ -778,7 +794,7 @@ func (state *State) launchImageTransferTargetProbe(owner *State, it *imageTransf
 		it.probeSem = sem
 	}
 	references := it.imageTransferReferences()
-	if session := owner.connectedSessionForHost(target.host); session != nil && session.conn != nil {
+	if session := owner.connectedSessionForHost(target.host, nil); session != nil && session.conn != nil {
 		target.probedSession = session.ID
 		target.conn = session.conn
 		target.ownedConn = false
@@ -953,6 +969,7 @@ func (state *State) cancelImageTransferTargetAuth(target *imageTransferTarget) {
 	target.err = context.Canceled
 	target.runtime, target.platform = 0, remotetools.EnginePlatform{}
 	target.existing, target.repoTags, target.repoTag, target.repoID = nil, nil, nil, nil
+	target.confirmedReplace = nil
 	delete(it.selected, target)
 	state.invalidateImageTransfer()
 }
@@ -978,13 +995,14 @@ func (state *State) refreshImageTransferTargets(it *imageTransferState) {
 	owner := imageTransferWorkbench(state)
 	for _, target := range it.targets {
 		if target.probedSession != 0 {
-			live := owner.connectedSessionForHost(target.host)
+			live := owner.connectedSessionForHost(target.host, nil)
 			if live == nil || live.conn == nil {
 				state.releaseImageTransferTarget(target)
 				target.status = imageTransferTargetError
 				target.err = sshconn.ErrDisconnected
 				target.runtime, target.platform = 0, remotetools.EnginePlatform{}
 				target.existing, target.repoTags, target.repoTag, target.repoID = nil, nil, nil, nil
+				target.confirmedReplace = nil
 				continue
 			}
 			if live.ID != target.probedSession {
@@ -1002,7 +1020,7 @@ func (state *State) refreshImageTransferTargets(it *imageTransferState) {
 			continue
 		}
 		if target.status == imageTransferTargetError && !target.ownedConn && target.conn == nil {
-			if live := owner.connectedSessionForHost(target.host); live != nil && live.conn != nil {
+			if live := owner.connectedSessionForHost(target.host, nil); live != nil && live.conn != nil {
 				state.launchImageTransferTargetProbe(owner, it, target, it.probeCtx, it.probeGen)
 			}
 		}
@@ -1032,27 +1050,15 @@ func imageTransferTargetIndexes(it *imageTransferState, query string) []int {
 	return indexes
 }
 
-// imageTransferTargetVersionNote reports how the target's existing copy or
-// repository versions compare with the image being sent: same ID, a different
-// image under the same tag, or a higher or lower version tag in the same
-// repository.
-func (state *State) imageTransferTargetVersionNote(target *imageTransferTarget) (string, gfx.Color, bool) {
-	it := state.imageTransferState()
+// imageTransferTargetVersionHint reports how another tag of the same repository
+// on the target compares with the image being sent, when the exact reference is
+// not already present.
+func (state *State) imageTransferTargetVersionHint(target *imageTransferTarget, source *imageTransferSource) (string, gfx.Color, bool) {
+	if target == nil || source == nil {
+		return "", gfx.Color{}, false
+	}
 	m := state.messages.Tools
-	if target == nil || target.status != imageTransferTargetReady {
-		return "", gfx.Color{}, false
-	}
-	source := imageTransferFirstCompatibleSource(it, target)
-	if source == nil {
-		return "", gfx.Color{}, false
-	}
 	rp := state.remoteColors()
-	if existing, ok := target.existing[source.key]; ok {
-		if imageTransferSameID(existing.ID, source.info.ID) {
-			return m.RemoteImageTransferVersionSame, rp.green, true
-		}
-		return m.RemoteImageTransferVersionDifferent, rp.amber, true
-	}
 	sourceTag := remotetools.ImageTag(source.key)
 	sourceVersion, sourceOK := remotetools.ParseImageVersion(sourceTag)
 	repoTag, repoID := target.repoTag[source.key], target.repoID[source.key]
@@ -1074,6 +1080,137 @@ func (state *State) imageTransferTargetVersionNote(target *imageTransferTarget) 
 		}
 		return fmt.Sprintf(m.RemoteImageTransferVersionSameNumberFmt, repoTag, sourceTag), rp.amber, true
 	}
+}
+
+// imageTransferTargetImageCheck is one source image's result on a target: its
+// card line, whether it will be skipped, loaded or replace a conflicting tag,
+// and whether that replacement has been confirmed for the exact target ID.
+type imageTransferTargetImageCheck struct {
+	ref        string
+	compatible bool
+	present    bool
+	replace    bool
+	existingID string
+	confirmed  bool
+	note       string
+	color      gfx.Color
+}
+
+// imageTransferTargetImageChecks reports every ready source image's result on
+// target. A batch target card shows all of them, so an early skip never hides
+// a later tag conflict that still needs the user's replacement confirmation.
+func (state *State) imageTransferTargetImageChecks(target *imageTransferTarget) []imageTransferTargetImageCheck {
+	it := state.imageTransferState()
+	m := state.messages.Tools
+	if target == nil || target.status != imageTransferTargetReady || it == nil {
+		return nil
+	}
+	rp := state.remoteColors()
+	platform := imageTransferEngineText(target.platform)
+	checks := make([]imageTransferTargetImageCheck, 0, len(it.images))
+	for _, source := range it.images {
+		if !source.infoReady || source.dangling {
+			continue
+		}
+		check := imageTransferTargetImageCheck{ref: source.key}
+		if !remotetools.PlatformMatches(source.info, target.platform) {
+			check.note = fmt.Sprintf(m.RemoteImageTransferTargetImageIncompatibleFmt, source.key, imageTransferImageText(source.info), platform)
+			check.color = rp.muted
+			checks = append(checks, check)
+			continue
+		}
+		check.compatible = true
+		if existing, ok := target.existing[source.key]; ok && strings.TrimSpace(existing.ID) != "" {
+			check.existingID = existing.ID
+			if imageTransferSameID(existing.ID, source.info.ID) {
+				check.present = true
+				check.note = fmt.Sprintf(m.RemoteImageTransferTargetImagePresentFmt, source.key)
+				check.color = rp.green
+			} else {
+				check.replace = true
+				check.confirmed = target.confirmedReplace != nil &&
+					imageTransferSameID(target.confirmedReplace[source.key], existing.ID)
+				check.note = fmt.Sprintf(m.RemoteImageTransferTargetImageReplaceFmt, source.key)
+				check.color = rp.amber
+			}
+		} else if hint, color, ok := state.imageTransferTargetVersionHint(target, source); ok {
+			check.note = source.key + " · " + hint
+			check.color = color
+		} else {
+			check.note = fmt.Sprintf(m.RemoteImageTransferTargetImageNewFmt, source.key)
+			check.color = rp.muted
+		}
+		checks = append(checks, check)
+	}
+	return checks
+}
+
+// imageTransferUnconfirmedReplacements lists the source references that would
+// overwrite a conflicting target tag without a matching replacement
+// confirmation. Starting waits until every one is confirmed for its current ID.
+func (state *State) imageTransferUnconfirmedReplacements(it *imageTransferState) []string {
+	if it == nil {
+		return nil
+	}
+	var refs []string
+	seen := make(map[string]bool)
+	for _, target := range it.targets {
+		if !it.selected[target] || !state.imageTransferTargetEligible(target) ||
+			!state.imageTransferTargetConnected(target) {
+			continue
+		}
+		for _, source := range it.images {
+			if source == nil || !source.infoReady || source.dangling ||
+				!remotetools.PlatformMatches(source.info, target.platform) {
+				continue
+			}
+			existing, ok := target.existing[source.key]
+			if !ok || strings.TrimSpace(existing.ID) == "" || imageTransferSameID(existing.ID, source.info.ID) {
+				continue
+			}
+			if target.confirmedReplace != nil && imageTransferSameID(target.confirmedReplace[source.key], existing.ID) {
+				continue
+			}
+			if !seen[source.key] {
+				seen[source.key] = true
+				refs = append(refs, source.key)
+			}
+		}
+	}
+	return refs
+}
+
+// toggleImageTransferReplacement confirms or withdraws one replacement for the
+// target image ID the card showed.
+func (state *State) toggleImageTransferReplacement(target *imageTransferTarget, it *imageTransferState, ref, existingID string) {
+	if target == nil || it == nil || state.imageTransfer != it || target.status != imageTransferTargetReady ||
+		!state.imageTransferTargetConnected(target) {
+		return
+	}
+	existing, ok := target.existing[ref]
+	if !ok || !imageTransferSameID(existing.ID, existingID) {
+		return
+	}
+	compatible := false
+	for _, source := range it.images {
+		if source != nil && source.key == ref && source.infoReady && !source.dangling &&
+			remotetools.PlatformMatches(source.info, target.platform) {
+			compatible = true
+			break
+		}
+	}
+	if !compatible {
+		return
+	}
+	if target.confirmedReplace == nil {
+		target.confirmedReplace = make(map[string]string)
+	}
+	if imageTransferSameID(target.confirmedReplace[ref], existingID) {
+		delete(target.confirmedReplace, ref)
+	} else {
+		target.confirmedReplace[ref] = existingID
+	}
+	state.invalidateImageTransfer()
 }
 
 func (state *State) closeImageTransfer() {
@@ -1273,6 +1410,7 @@ func (state *State) probeImageTransferTarget(it *imageTransferState, gen uint32,
 			target.runtime, target.platform, target.err = result.runtime, result.platform, result.err
 			target.existing, target.repoTags = result.existing, result.repoTags
 			target.repoTag, target.repoID = result.repoTag, result.repoID
+			target.confirmedReplace = nil
 			if result.err != nil {
 				target.status = imageTransferTargetError
 			} else {
@@ -1291,57 +1429,82 @@ func waitImageTransferAuthReply(ctx context.Context, reply <-chan imageTransferA
 	}
 }
 
-// imageTransferVault returns the workbench vault when its data key is already in
-// memory, so a background target dial can answer a saved credential without
-// opening an unlock prompt.
-func imageTransferVault(state *State) *vault.Vault {
-	vaultFile := imageTransferWorkbench(state).secrets.vault
-	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() {
-		return nil
-	}
-	return vaultFile
+// imageTransferCredential is one saved answer resolved on the window thread.
+// reusable is true only for a static saved password that carries no one-time
+// factor, so a later auxiliary transport may replay it.
+type imageTransferCredential struct {
+	value    string
+	reusable bool
 }
 
-// imageTransferSavedPassword answers the first plain password question from the
-// host's saved password or shared credential, including a saved TOTP when the
-// host appends one. A refused or multi-factor prompt is left to the user.
-func (state *State) imageTransferSavedPassword(host Host, status sshconn.Status) (string, bool) {
-	vaultFile := imageTransferVault(state)
-	if vaultFile == nil || status.Attempt > 1 || status.Round > 1 {
-		return "", false
+// imageTransferResolveOnWindowThread runs credential resolution on the window
+// thread that owns the target's vault and host catalog, exactly as the session
+// login's autofill does. The dial goroutine never reads that mutable state.
+func (state *State) imageTransferResolveOnWindowThread(ctx context.Context, resolve func(*State) (imageTransferCredential, bool)) (imageTransferCredential, bool) {
+	type outcome struct {
+		credential imageTransferCredential
+		ok         bool
 	}
-	owner := imageTransferWorkbench(state)
-	totpName := owner.hostCatalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole)
+	done := make(chan outcome, 1)
+	if !state.postRemoteToolsUpdate(func(s *State) {
+		credential, ok := resolve(imageTransferWorkbench(s))
+		done <- outcome{credential: credential, ok: ok}
+	}) {
+		return imageTransferCredential{}, false
+	}
+	select {
+	case result := <-done:
+		return result.credential, result.ok
+	case <-ctx.Done():
+		return imageTransferCredential{}, false
+	}
+}
+
+// imageTransferSavedPassword resolves the first plain password question from
+// the host's saved password or shared credential, including a saved TOTP when
+// the host appends one. It runs on the window thread. A refused or multi-factor
+// prompt is left to the user, and a password-plus-TOTP answer is never reusable.
+func (state *State) imageTransferSavedPassword(host Host, status sshconn.Status) (imageTransferCredential, bool) {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() ||
+		status.Attempt > 1 || status.Round > 1 {
+		return imageTransferCredential{}, false
+	}
+	totpName := state.hostCatalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole)
 	if !isPasswordQuestion(status.Questions, totpName != "") {
-		return "", false
+		return imageTransferCredential{}, false
 	}
-	name := owner.hostCatalog.passwordSecret(host, status.Endpoint, status.EndpointRole)
+	name := state.hostCatalog.passwordSecret(host, status.Endpoint, status.EndpointRole)
 	if name == "" {
-		return "", false
+		return imageTransferCredential{}, false
 	}
 	saved, found, err := vaultFile.GetIfKeyLoaded(name)
 	if err != nil || !found || saved == "" {
-		return "", false
+		return imageTransferCredential{}, false
 	}
-	value, ok := owner.passwordWithTOTP(saved, totpName)
+	value, ok := state.passwordWithTOTP(saved, totpName)
 	if !ok {
-		return "", false
+		return imageTransferCredential{}, false
 	}
-	return value, true
+	// Share the session login's reusability rule: only a plain saved password
+	// with no appended or combined one-time code may be replayed.
+	reusable := reusablePasswordAnswer(status.Questions, totpName)
+	return imageTransferCredential{value: value, reusable: reusable}, true
 }
 
-// imageTransferSavedPassphrase answers the first passphrase question from a
-// saved key passphrase.
-func (state *State) imageTransferSavedPassphrase(status sshconn.Status) (string, bool) {
-	vaultFile := imageTransferVault(state)
-	if vaultFile == nil || status.Attempt > 1 || status.IdentityPath == "" {
-		return "", false
+// imageTransferSavedPassphrase resolves the first passphrase question from a
+// saved key passphrase on the window thread.
+func (state *State) imageTransferSavedPassphrase(status sshconn.Status) (imageTransferCredential, bool) {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() ||
+		status.Attempt > 1 || status.IdentityPath == "" {
+		return imageTransferCredential{}, false
 	}
 	saved, found, err := vaultFile.GetIfKeyLoaded(passphraseSecretName(status.IdentityPath))
 	if err != nil || !found || saved == "" {
-		return "", false
+		return imageTransferCredential{}, false
 	}
-	return saved, true
+	return imageTransferCredential{value: saved}, true
 }
 
 // connectImageTransferTarget drives a background target connection through its
@@ -1402,6 +1565,7 @@ func (state *State) connectImageTransferTarget(it *imageTransferState, gen uint3
 			target.probeStop = nil
 			target.authReply = nil
 			target.existing, target.repoTags, target.repoTag, target.repoID = nil, nil, nil, nil
+			target.confirmedReplace = nil
 			clearImageTransferAuth(target)
 		})
 	}
@@ -1446,6 +1610,7 @@ func (state *State) connectImageTransferTarget(it *imageTransferState, gen uint3
 				target.runtime, target.platform, target.err = result.runtime, result.platform, nil
 				target.existing, target.repoTags = result.existing, result.repoTags
 				target.repoTag, target.repoID = result.repoTag, result.repoID
+				target.confirmedReplace = nil
 				target.status = imageTransferTargetReady
 				target.conn = conn
 				target.ownedConn = true
@@ -1485,9 +1650,19 @@ func (state *State) connectImageTransferTarget(it *imageTransferState, gen uint3
 		case sshconn.PhasePasswordPrompt:
 			if status.Prompt != answeredPrompt {
 				answeredPrompt = status.Prompt
-				if password, ok := state.imageTransferSavedPassword(host, status); ok {
-					submitReusablePassword(conn, password)
+				snapshot := status
+				snapshot.Questions = append([]sshconn.Question(nil), status.Questions...)
+				if credential, ok := state.imageTransferResolveOnWindowThread(ctx, func(owner *State) (imageTransferCredential, bool) {
+					return owner.imageTransferSavedPassword(host, snapshot)
+				}); ok {
+					if credential.reusable {
+						submitReusablePassword(conn, credential.value)
+					} else {
+						conn.SubmitPassword(credential.value)
+					}
 					break
+				} else if ctx.Err() != nil {
+					return
 				}
 				postAuth(status, false)
 				answer, ok := waitImageTransferAuthReply(ctx, reply)
@@ -1503,9 +1678,14 @@ func (state *State) connectImageTransferTarget(it *imageTransferState, gen uint3
 		case sshconn.PhaseKeyPassphrasePrompt:
 			if status.Prompt != answeredPrompt {
 				answeredPrompt = status.Prompt
-				if passphrase, ok := state.imageTransferSavedPassphrase(status); ok {
-					conn.SubmitKeyPassphrase(passphrase)
+				snapshot := status
+				if credential, ok := state.imageTransferResolveOnWindowThread(ctx, func(owner *State) (imageTransferCredential, bool) {
+					return owner.imageTransferSavedPassphrase(snapshot)
+				}); ok {
+					conn.SubmitKeyPassphrase(credential.value)
 					break
+				} else if ctx.Err() != nil {
+					return
 				}
 				postAuth(status, false)
 				answer, ok := waitImageTransferAuthReply(ctx, reply)
@@ -1572,7 +1752,13 @@ func (state *State) imageTransferPlannedTasks(it *imageTransferState) []imageTra
 			if !source.infoReady || source.dangling || !remotetools.PlatformMatches(source.info, target.platform) {
 				continue
 			}
-			tasks = append(tasks, imageTransferTask{imageRef: source.key, expected: source.info, target: target})
+			task := imageTransferTask{imageRef: source.key, expected: source.info, target: target}
+			if existing, ok := target.existing[source.key]; ok && strings.TrimSpace(existing.ID) != "" &&
+				!imageTransferSameID(existing.ID, source.info.ID) &&
+				target.confirmedReplace != nil && imageTransferSameID(target.confirmedReplace[source.key], existing.ID) {
+				task.confirmedReplaceID = existing.ID
+			}
+			tasks = append(tasks, task)
 		}
 	}
 	return tasks
@@ -1584,6 +1770,9 @@ func (state *State) imageTransferCanStart(it *imageTransferState) bool {
 	}
 	session, ok := state.remoteSession()
 	if !ok || session.conn == nil || session.ID != it.sourceSessionID || session.sudoCommands {
+		return false
+	}
+	if len(state.imageTransferUnconfirmedReplacements(it)) > 0 {
 		return false
 	}
 	return len(state.imageTransferPlannedTasks(it)) > 0
@@ -1649,6 +1838,10 @@ func (state *State) startImageTransfer() {
 		state.failImageTransferBeforeStart(it, errImageTransferUnsupportedConn)
 		return
 	}
+	if len(state.imageTransferUnconfirmedReplacements(it)) > 0 {
+		state.failImageTransferBeforeStart(it, errImageTransferReplaceNeeded)
+		return
+	}
 	tasks := state.imageTransferPlannedTasks(it)
 	if len(tasks) == 0 {
 		state.failImageTransferBeforeStart(it, errImageTransferMismatch)
@@ -1709,6 +1902,7 @@ func (state *State) startImageTransferTask(it *imageTransferState, batch *imageT
 		sourceConn: session.conn, sourceSystem: commandSystem(session).String(),
 		sourceTool: session.host.ContainerTool, targetHost: task.target.host,
 		targetConn: task.target.conn, imageRef: task.imageRef, expected: task.expected,
+		confirmedReplaceID: task.confirmedReplaceID,
 	}
 	if state.remote.mode == remoteModeContainers {
 		params.sourceContext = state.remote.dockerContext
@@ -1799,6 +1993,19 @@ func (state *State) retryImageTransfer() {
 	it := state.imageTransfer
 	if it == nil || it.batch == nil || !it.batch.done {
 		return
+	}
+	// A replacement refused because the target tag changed needs a fresh probe
+	// and confirmation; retrying the stored task would reuse the stale ID and
+	// fail again. Returning to target selection lets the user confirm the new tag.
+	for _, result := range it.batch.results {
+		if errors.Is(result.err, errImageTransferReplaceChanged) {
+			it.batch = nil
+			it.job = nil
+			_ = imageTransferWorkbench(state).loadVaultIdentities()
+			state.startImageTransferProbes(it)
+			state.invalidateImageTransfer()
+			return
+		}
 	}
 	tasks := make([]imageTransferTask, 0)
 	for _, result := range it.batch.results {
@@ -1901,16 +2108,31 @@ func (state *State) runImageTransferJob(ctx context.Context, job *imageTransferJ
 		finishWithError(errImageTransferMismatch)
 		return
 	}
-	// A target that already resolves this reference to the same image needs no
-	// stream; skip it and report that the image is already there. An inspect
-	// failure (normally "no such image") falls through to the transfer.
-	if existing, inspectErr := remotetools.ReadImageInfo(ctx, resolvedTarget, targetRuntime, params.imageRef); inspectErr == nil && imageTransferSameID(existing.ID, info.ID) {
-		job.mu.Lock()
-		job.bytes = info.Size
-		job.speed = 0
-		job.mu.Unlock()
-		finish(imageTransferStagePresent, nil, false, false)
+	// Recheck the target immediately before loading. A target that already
+	// resolves this reference to the same image needs no stream; skip it. A
+	// different image under the reference may be overwritten only when its exact
+	// ID is the replacement the user confirmed; a tag that appeared or changed
+	// since the probe must be confirmed again rather than silently overwritten.
+	// Only an explicit "image not found" answer may be treated as an absent tag;
+	// any other inspect failure aborts rather than risking an unchecked overwrite.
+	existing, inspectErr := remotetools.ReadImageInfo(ctx, resolvedTarget, targetRuntime, params.imageRef)
+	if inspectErr != nil && !remotetools.IsImageNotFound(inspectErr) {
+		finishWithError(inspectErr)
 		return
+	}
+	if inspectErr == nil {
+		if imageTransferSameID(existing.ID, info.ID) {
+			job.mu.Lock()
+			job.bytes = info.Size
+			job.speed = 0
+			job.mu.Unlock()
+			finish(imageTransferStagePresent, nil, false, false)
+			return
+		}
+		if params.confirmedReplaceID == "" || !imageTransferSameID(params.confirmedReplaceID, existing.ID) {
+			finishWithError(errImageTransferReplaceChanged)
+			return
+		}
 	}
 
 	saveCmd, ok := remotetools.SaveStreamCommand(sourceRuntime, params.imageRef)

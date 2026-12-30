@@ -152,6 +152,9 @@ func (state *State) declareImageTransferDialog() {
 					})
 				}
 			}
+			if len(state.imageTransferUnconfirmedReplacements(it)) > 0 {
+				ui.Text(m.RemoteImageTransferReplaceRequired).FontSize(11).Color(rp.amber).FillWidth()
+			}
 			state.declareImageTransferHistory(rp)
 		})
 	})
@@ -206,17 +209,15 @@ func (state *State) declareImageTransferDialog() {
 
 func (state *State) declareImageTransferTargetCard(it *imageTransferState, index int, rp remoteVisualColors) {
 	target := it.targets[index]
+	m := state.messages.Tools
 	selectable := target.status == imageTransferTargetReady && state.imageTransferTargetConnected(target) &&
 		state.imageTransferTargetEligible(target)
 	retryable := target.status == imageTransferTargetError
 	selected := selectable && it.selected[target]
 	title := state.imageTransferHostTitle(target.host)
 	detail := state.imageTransferTargetDetail(target)
-	note, noteColor, hasNote := state.imageTransferTargetVersionNote(target)
-	height := float32(48)
-	if hasNote {
-		height = 64
-	}
+	checks := state.imageTransferTargetImageChecks(target)
+	height := float32(48) + float32(16*len(checks))
 	ui.Column().FillWidth().Gap(4).Children(func() {
 		card := ui.ButtonBase(title).FillWidth().Height(height).Radius(10).Ghost().
 			Disabled(!selectable && !retryable)
@@ -256,8 +257,8 @@ func (state *State) declareImageTransferTargetCard(it *imageTransferState, index
 					}
 					ui.Text(title).FontSize(12.5).Weight(gfx.WeightSemibold).Color(textColor).Ellipsis().FillWidth()
 					ui.Text(detail).FontSize(11).Color(detailColor).Ellipsis().FillWidth()
-					if hasNote {
-						ui.Text(note).FontSize(11).Color(noteColor).Ellipsis().FillWidth()
+					for _, check := range checks {
+						ui.Text(check.note).FontSize(11).Color(check.color).Ellipsis().FillWidth()
 					}
 				})
 				if selectable {
@@ -294,6 +295,26 @@ func (state *State) declareImageTransferTargetCard(it *imageTransferState, index
 		}
 		if target.status == imageTransferTargetAuth {
 			state.declareImageTransferAuthPanel(target, index, rp)
+		}
+		for _, check := range checks {
+			if !check.replace {
+				continue
+			}
+			check := check
+			ui.Row().FillWidth().PadSides(10, 10, 0, 10).Gap(6).Items(ui.Center).Children(func() {
+				ui.Spacer()
+				label := fmt.Sprintf(m.RemoteImageTransferReplaceConfirmFmt, check.ref)
+				if check.confirmed {
+					label = fmt.Sprintf(m.RemoteImageTransferReplaceConfirmedFmt, check.ref)
+				}
+				btn := ui.Button(label).Ghost().Small().Shrink(0).Disabled(!selectable)
+				if check.confirmed {
+					btn = btn.Icon(lucideIcons[iconCheck])
+				}
+				if btn.Clicked() {
+					ui.After(func() { state.toggleImageTransferReplacement(target, it, check.ref, check.existingID) })
+				}
+			})
 		}
 	})
 }
