@@ -555,6 +555,9 @@ const (
 	barDragGap = float32(28)
 	barTabMin  = float32(96)
 	barTabMax  = float32(170)
+	// tabCloseQuiet limits the part of the spacer immediately before Close
+	// where the hover tooltip stays hidden.
+	tabCloseQuiet = float32(10)
 )
 
 // tabGlideMotion is how a horizontal tab slides to the place its neighbours'
@@ -579,21 +582,21 @@ type windowBar struct {
 	title           ui.Box
 	titleLabel      string
 	tabs            []barTab
-	tooltipGapTab   gfx.ID
+	tooltipQuietTab gfx.ID
 }
 
 type barTab struct {
-	badge, light ui.Box
-	box          ui.Box // the tab's place, for a file drag looking for a target
-	keepLabelEnd bool
-	foreground   gfx.Color
-	title        ui.Box
-	output       outputAlertKind
-	program      programAlertKind
-	label        string
-	number       string // the tab's number, empty for a tab no number key reaches
-	workspace    layoutcore.WorkspaceInfo
-	fileSession  uint32
+	badge, light, spacer ui.Box
+	box                  ui.Box // the tab's place, for a file drag looking for a target
+	keepLabelEnd         bool
+	foreground           gfx.Color
+	title                ui.Box
+	output               outputAlertKind
+	program              programAlertKind
+	label                string
+	number               string // the tab's number, empty for a tab no number key reaches
+	workspace            layoutcore.WorkspaceInfo
+	fileSession          uint32
 	// settings marks the settings page's tab, which has no session or workspace.
 	settings     bool
 	document     bool
@@ -1503,8 +1506,9 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	// Every tab shows its full name as a tooltip on hover, so a long, elided
 	// label (a deep path or a long host label among many tabs) stays readable.
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
+	// Editing leaves the name to the field, and the spacer's quiet strip
+	// yields to Close.
 	if !editing && state.tabHintAllowed(id) {
-		// Keep the keyboard hint even when the pointer is on the spacer.
 		tabOptions.Hint = state.workspaceTabHint(workspace, label, entry.number)
 	}
 	if editing {
@@ -1573,7 +1577,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 		}
 		entry.light = ui.Slot().Size(9, 20).MarginSides(0, 0, 0, 7)
 		if !vertical {
-			ui.Spacer()
+			entry.spacer = ui.Spacer()
 		}
 		if !active && !hovered {
 			ui.Slot().Size(20, 20)
