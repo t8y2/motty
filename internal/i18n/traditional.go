@@ -4854,8 +4854,8 @@ var traditionalCodeEditor = CodeEditorMessages{
 }
 
 var traditionalDashboard = DashboardMessages{
-	MountCount: "%d 個掛載點",
-	Display:    "顯示資訊", DisplayHint: "隱藏後停止對應採集", DisplayViews: "簡潔與詳細檢視共用", RestoreDisplay: "恢復預設", NoDisplay: "尚未選擇顯示資訊", Fan: "風扇", GPUUnavailable: "主機尚未報告 GPU",
+	MountCount: "%d 個掛載點", ShowAllMounts: "檢視全部掛載點",
+	Display: "顯示資訊", DisplayHint: "隱藏後停止對應採集", DisplayViews: "簡潔與詳細檢視共用", RestoreDisplay: "恢復預設", NoDisplay: "尚未選擇顯示資訊", Fan: "風扇", GPUUnavailable: "主機尚未報告 GPU",
 	GPUAll: "縱向排列多卡資料", GPUSingle: "單卡檢視",
 	SelectMatches: "全選符合主機", SortBy: "排序方式",
 	UnavailableHosts: "不可用主機",
