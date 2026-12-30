@@ -287,18 +287,20 @@ type loginCommand struct {
 	autofillPrompt *autofill.Rule
 
 	// Active running post-login command tracking.
-	running        bool
-	activeIndex    int
-	activeLine     string
-	sentAt         time.Duration
-	commandStarted bool
-	hasExitCode    bool
-	exitCode       int
-	beforeLines    []string
-	beforePrompt   string
-	outputCaptured bool
-	capturedOutput string
-	results        []LoginCommandResult
+	running           bool
+	activeIndex       int
+	activeLine        string
+	sentAt            time.Duration
+	commandStarted    bool
+	hasExitCode       bool
+	exitCode          int
+	beforeLines       []string
+	beforePrompt      string
+	beforeLineID      uint64
+	beforeLineVersion uint64
+	outputCaptured    bool
+	capturedOutput    string
+	results           []LoginCommandResult
 }
 
 func (login *loginCommand) arm(line string) {
@@ -713,8 +715,11 @@ func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
 	if login.remoteShell {
 		// Parent shell integration is never injected into remote ssh hosts, so a
 		// token-bound OSC 133;D proves the parent shell has regained control.
+		// Lines sent to the remote shell never emitted parent OSC 133;C, so
+		// clear their stale submission debt before the parent prompt returns.
 		login.remoteShell = false
 		login.subshellQuiet = false
+		t.submittedLines = 0
 	}
 	if !login.outputCaptured {
 		login.capturedOutput = login.extractOutput(t, false)
@@ -734,6 +739,8 @@ func (login *loginCommand) snapshotBeforeSend(t *terminal) {
 	if t == nil || t.screen == nil {
 		login.beforeLines = nil
 		login.beforePrompt = ""
+		login.beforeLineID = 0
+		login.beforeLineVersion = 0
 		return
 	}
 	text := string(t.screen.AppendRetainedText(nil))
@@ -743,6 +750,7 @@ func (login *loginCommand) snapshotBeforeSend(t *terminal) {
 		login.beforeLines = strings.Split(text, "\n")
 	}
 	login.beforePrompt = strings.TrimSpace(t.loginPromptLine())
+	login.beforeLineID, login.beforeLineVersion = t.screen.LiveCursorStamp()
 }
 
 func (login *loginCommand) extractOutput(t *terminal, stripTrailingPrompt bool) string {
@@ -806,10 +814,94 @@ func (state *State) loginQuiet(session *Session) time.Duration {
 	return loginCommandQuiet
 }
 
-var sshConfirmationPrompt = regexp.MustCompile(`(?i)\(\s*yes/no(?:/\[fingerprint\])?\s*\)\s*\?\s*$|continue connecting\b|please type\s+'yes'|\byes/no/\[fingerprint\]`)
+var (
+	sshConfirmationPrompt = regexp.MustCompile(`(?i)\(\s*yes/no(?:/\[fingerprint\])?\s*\)\s*\?\s*$|continue connecting\b|please type\s+'yes'|\byes/no/\[fingerprint\]`)
+	// posixPathShellPrompt matches minimal POSIX prompts such as Alpine/BusyBox
+	// "/ # " or "~ $ " that familiarShellPrompt leaves out.
+	posixPathShellPrompt = regexp.MustCompile(`^(?:~(?:/[^\s:#$]*)?|/[^\s:#$]*)[ \t]*[$#%][ \t]*$`)
+)
 
 func awaitsConfirmationPrompt(row string) bool {
 	return awaitsReplyPrompt.MatchString(row) || sshConfirmationPrompt.MatchString(row)
+}
+
+func (t *terminal) atInteractiveShellPrompt() bool {
+	if t.screen == nil {
+		return false
+	}
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	if prompt == "" || strings.TrimSpace(full) != prompt {
+		return false
+	}
+	if cmdhistory.PasswordPrompt(full) || menuPrompt.MatchString(prompt) || assetPrompt.MatchString(prompt) {
+		return false
+	}
+	if t.atFamiliarShellPrompt(prompt) {
+		// isTwoLineBareGTPrompt already validated the header and rejected REPLs;
+		// still reject ProgramPrompt matches such as "postgres=#".
+		if !isBareGTExitCodePrompt(prompt) && cmdhistory.ProgramPrompt(full) {
+			return false
+		}
+		// Require trailing space on bare single-character prompts so progress
+		// characters like "#" cannot be mistaken for a shell prompt.
+		if (prompt == "#" || prompt == "$" || prompt == "%") &&
+			!strings.HasSuffix(before, " ") && !strings.HasSuffix(before, "\t") {
+			return false
+		}
+		return true
+	}
+	if cmdhistory.ProgramPrompt(full) {
+		return false
+	}
+	return posixPathShellPrompt.MatchString(prompt) ||
+		windowsPowerShellPrompt.MatchString(prompt) ||
+		windowsCmdPrompt.MatchString(prompt)
+}
+
+// dynamicShellTakeover reports whether a running post-login step on an
+// integrated parent shell appears to have handed control to a new interactive
+// shell (such as a custom ssh wrapper, alias, function, mosh, or kubectl exec)
+// without emitting the parent shell's OSC 133 markers. OSC 133 keeps priority
+// for loginCommandGrace before any screen-line prompt fallback applies.
+func (login *loginCommand) dynamicShellTakeover(t *terminal, now time.Duration) bool {
+	if !login.running || !login.hasNext() || login.local || login.useQuietFallback(t) || login.hasExitCode {
+		return false
+	}
+	if t.screen == nil || t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
+		return false
+	}
+	if t.promptStarted && !t.promptIdle() {
+		return false
+	}
+	if !login.seen || login.quietWait(now, loginCommandGrace) > 0 {
+		return false
+	}
+	if !login.commandStarted {
+		curID, curVer := t.screen.LiveCursorStamp()
+		if curID == login.beforeLineID && curVer == login.beforeLineVersion {
+			return false
+		}
+	}
+	fullLine := t.loginPromptLine()
+	if cmdhistory.PasswordPrompt(fullLine) || awaitsConfirmationPrompt(fullLine) {
+		return false
+	}
+	if login.prompt != nil {
+		return login.atPrompt(t, now)
+	}
+	before, _, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	if login.isEchoOfActiveLine(prompt) || login.isEchoOfActiveLine(strings.TrimSpace(fullLine)) {
+		return false
+	}
+	return t.atInteractiveShellPrompt()
 }
 
 func (state *State) loginStepFinished(session *Session, now time.Duration) bool {
@@ -833,6 +925,16 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !awaitsConfirmationPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
 			return true
 		}
+	}
+	if t.login.dynamicShellTakeover(t, now) {
+		// Treat dynamically detected shells as potentially remote until the
+		// parent shell's token-bound OSC 133 returns, keeping parent password
+		// autofill and integration injection disabled.
+		t.login.subshellQuiet = true
+		t.login.remoteShell = true
+		t.loginPassword = loginPasswordWatch{}
+		t.injection.subshell = subshellInjection{}
+		return true
 	}
 	return false
 }
@@ -1050,7 +1152,7 @@ func (login *loginCommand) shellReady(t *terminal, now time.Duration) bool {
 	if login.waitsForPrompt(t) {
 		return login.atPrompt(t, now)
 	}
-	return t.idleShellPrompt() || windowsPowerShellPrompt.MatchString(row) || windowsCmdPrompt.MatchString(row)
+	return t.atInteractiveShellPrompt()
 }
 
 // runLoginCommand types the initialization command when the shell is ready.
@@ -1237,6 +1339,14 @@ func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 			if wait := t.login.quietWait(now, loginCommandQuiet); t.login.seen && wait > 0 {
 				canvas.RequestFrameIn(wait)
 			} else if remaining := t.login.armedAt + loginCommandExecTimeout - now; remaining > 0 {
+				canvas.RequestFrameIn(remaining)
+			}
+			continue
+		}
+		if t != nil && t.login.running && t.login.hasNext() && !t.login.local && !t.login.paused && !t.login.useQuietFallback(t) && !t.login.hasExitCode && t.login.seen && t.shell != nil && !t.ended {
+			if grace := t.login.quietWait(now, loginCommandGrace); grace > 0 {
+				canvas.RequestFrameIn(grace)
+			} else if remaining := t.login.sentAt + loginCommandExecTimeout - now; remaining > 0 {
 				canvas.RequestFrameIn(remaining)
 			}
 			continue
