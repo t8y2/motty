@@ -1147,7 +1147,7 @@ var ChineseMessages = Messages{
 	ErrHostWake:                          "请填写 6 字节 MAC 地址，例如 00:1a:2b:3c:4d:5e；唤醒地址须为地址，可带端口",
 	WakeHostSent:                         "已发送唤醒包",
 	WakeHostFailed:                       "无法发送唤醒包",
-	WakeHostFailedDetail:                 "请检查 MAC 地址、唤醒地址和本机的网络连接",
+	WakeHostFailedDetailFmt:              "未发送到 %s。请检查 MAC 地址、唤醒地址和本机的网络连接",
 	HostTagsEmpty:                        "暂无标签，输入即可创建",
 	HostGroupsEmpty:                      "暂无匹配分组，输入即可创建",
 	HostGroupCreatePrefix:                "创建分组：",

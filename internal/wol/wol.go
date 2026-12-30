@@ -10,10 +10,13 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // DefaultPort is the UDP port a packet goes to when the target names none.
 const DefaultPort = "9"
+
+const defaultPortNumber = 9
 
 var errMAC = errors.New("wol: not a 6-byte MAC address")
 
@@ -57,8 +60,8 @@ func packet(mac net.HardwareAddr) []byte {
 }
 
 // Send wakes the machine with the given MAC address. An empty target sends one
-// packet to the broadcast address of every network this computer is on, so a
-// machine is reached whichever adapter it sits behind.
+// packet out of every adapter, to the broadcast address of each network it is on,
+// so a machine is reached whichever adapter it sits behind.
 func Send(ctx context.Context, mac net.HardwareAddr, target string) error {
 	if len(mac) != 6 {
 		return errMAC
@@ -70,19 +73,19 @@ func Send(ctx context.Context, mac net.HardwareAddr, target string) error {
 		}
 		return send(ctx, mac, net.JoinHostPort(host, port))
 	}
-	addresses := broadcastAddresses()
-	if len(addresses) == 0 {
-		addresses = []netip.Addr{netip.AddrFrom4([4]byte{255, 255, 255, 255})}
+	links := localLinks()
+	if len(links) == 0 {
+		return send(ctx, mac, net.JoinHostPort("255.255.255.255", DefaultPort))
 	}
 	var failures []error
-	for _, address := range addresses {
-		if err := send(ctx, mac, net.JoinHostPort(address.String(), DefaultPort)); err != nil {
+	for _, link := range links {
+		if err := link.send(ctx, packet(mac)); err != nil {
 			failures = append(failures, err)
 		}
 	}
 	// One network that refuses the packet, such as a VPN, does not stop it from
 	// reaching the machine on another.
-	if len(failures) == len(addresses) {
+	if len(failures) == len(links) {
 		return errors.Join(failures...)
 	}
 	return nil
@@ -98,14 +101,40 @@ func send(ctx context.Context, mac net.HardwareAddr, address string) error {
 	return err
 }
 
-// broadcastAddresses lists the IPv4 broadcast address of each network the
-// running adapters are on.
-func broadcastAddresses() []netip.Addr {
+// link is one IPv4 network an adapter is on. Two adapters can be on separate
+// networks with the same addresses, so the broadcast address alone does not say
+// which one a packet leaves through.
+type link struct {
+	adapter   int
+	address   netip.Addr
+	broadcast netip.AddrPort
+}
+
+// send broadcasts a packet on the link. The socket is tied to the adapter as
+// well as to its address: Linux and macOS pick the adapter from the destination
+// and ignore which one the source address belongs to.
+func (l link) send(ctx context.Context, packet []byte) error {
+	config := net.ListenConfig{Control: func(_, _ string, socket syscall.RawConn) error {
+		var pinErr error
+		err := socket.Control(func(fd uintptr) { pinErr = pinToAdapter(fd, l.adapter) })
+		return errors.Join(err, pinErr)
+	}}
+	conn, err := config.ListenPacket(ctx, "udp4", netip.AddrPortFrom(l.address, 0).String())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.WriteTo(packet, net.UDPAddrFromAddrPort(l.broadcast))
+	return err
+}
+
+// localLinks lists the IPv4 networks of the running adapters.
+func localLinks() []link {
 	adapters, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	var found []netip.Addr
+	var found []link
 	for _, adapter := range adapters {
 		if adapter.Flags&net.FlagUp == 0 || adapter.Flags&net.FlagBroadcast == 0 || adapter.Flags&net.FlagLoopback != 0 {
 			continue
@@ -116,8 +145,8 @@ func broadcastAddresses() []netip.Addr {
 		}
 		for _, address := range addresses {
 			if network, ok := address.(*net.IPNet); ok {
-				if broadcast, ok := broadcastOf(network); ok {
-					found = append(found, broadcast)
+				if l, ok := linkOf(adapter.Index, network); ok {
+					found = append(found, l)
 				}
 			}
 		}
@@ -125,17 +154,22 @@ func broadcastAddresses() []netip.Addr {
 	return found
 }
 
-// broadcastOf is the last address of an IPv4 network. A /31 or /32, such as a
+// linkOf is the link of an adapter with the given address and mask. Its
+// broadcast address is the last one of the network. A /31 or /32, such as a
 // VPN's, has none.
-func broadcastOf(network *net.IPNet) (netip.Addr, bool) {
+func linkOf(adapter int, network *net.IPNet) (link, bool) {
 	ip := network.IP.To4()
 	ones, bits := network.Mask.Size()
 	if ip == nil || bits != 32 || ones > 30 {
-		return netip.Addr{}, false
+		return link{}, false
 	}
 	var last [4]byte
 	for i := range last {
 		last[i] = ip[i] | ^network.Mask[i]
 	}
-	return netip.AddrFrom4(last), true
+	return link{
+		adapter:   adapter,
+		address:   netip.AddrFrom4([4]byte(ip)),
+		broadcast: netip.AddrPortFrom(netip.AddrFrom4(last), defaultPortNumber),
+	}, true
 }

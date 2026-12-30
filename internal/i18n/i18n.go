@@ -965,7 +965,7 @@ type Messages struct {
 	ErrHostWake                          string
 	WakeHostSent                         string
 	WakeHostFailed                       string
-	WakeHostFailedDetail                 string
+	WakeHostFailedDetailFmt              string
 	HostTagsEmpty                        string
 	HostGroupsEmpty                      string
 	HostGroupCreatePrefix                string

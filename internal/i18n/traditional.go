@@ -1147,7 +1147,7 @@ var TraditionalMessages = Messages{
 	ErrHostWake:                          "請填寫 6 位元組 MAC 位址，例如 00:1a:2b:3c:4d:5e；喚醒位址須為位址，可帶連接埠",
 	WakeHostSent:                         "已傳送喚醒封包",
 	WakeHostFailed:                       "無法傳送喚醒封包",
-	WakeHostFailedDetail:                 "請檢查 MAC 位址、喚醒位址和本機的網路連線",
+	WakeHostFailedDetailFmt:              "未傳送到 %s。請檢查 MAC 位址、喚醒位址和本機的網路連線",
 	HostTagsEmpty:                        "暫無標籤，輸入即可建立",
 	HostGroupsEmpty:                      "暫無符合群組，輸入即可建立",
 	HostGroupCreatePrefix:                "建立群組：",

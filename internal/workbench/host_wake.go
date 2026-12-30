@@ -3,9 +3,12 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/ui"
@@ -18,9 +21,13 @@ var (
 	hitDialogWakeTarget = tree.ID(hostProtocolUiHits, "dialog-wake-target")
 )
 
-// wakeSendTimeout bounds the name lookup of a wake-up address; the packets
-// themselves are not answered.
-const wakeSendTimeout = 10 * time.Second
+const (
+	// wakeSendTimeout bounds the name lookup of one host's wake-up address; the
+	// packets themselves are not answered.
+	wakeSendTimeout = 10 * time.Second
+	// wakeSendsAtOnce keeps a large selection from opening a socket per host.
+	wakeSendsAtOnce = 16
+)
 
 // wakeSupported is false in the web build: a browser cannot send UDP. A host
 // edited there keeps the MAC address it was saved with.
@@ -95,35 +102,61 @@ func (state *State) wakeHosts(hosts []Host) {
 	if len(hosts) == 0 {
 		return
 	}
-	names := make([]string, len(hosts))
-	for i, host := range hosts {
-		names[i] = host.Label
-	}
-	detail := strings.Join(names, ", ")
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), wakeSendTimeout)
-		defer cancel()
-		var failures []error
-		for _, host := range hosts {
-			mac, err := wol.ParseMAC(host.WakeMAC)
-			if err == nil {
-				err = wol.Send(ctx, mac, host.WakeTarget)
-			}
-			failures = append(failures, err)
-		}
-		err := errors.Join(failures...)
+		results := sendWakePackets(hosts, wakeSendTimeout, wol.Send)
 		if state.options.Post == nil {
 			return
 		}
 		state.options.Post(func() {
-			if state.callbacksClosed.Load() {
-				return
+			if !state.callbacksClosed.Load() {
+				state.showWakeResults(hosts, results)
 			}
-			if err != nil {
-				state.showActionFailure(state.messages.WakeHostFailed, err, state.messages.WakeHostFailedDetail)
-				return
-			}
-			state.showActionInfo(state.messages.WakeHostSent, detail)
 		})
 	}()
+}
+
+// sendWakePackets sends every host its packet and returns one result per host.
+// Each host has the whole timeout to itself, so an address that is slow to look
+// up takes nothing from the others.
+func sendWakePackets(hosts []Host, timeout time.Duration, send func(context.Context, net.HardwareAddr, string) error) []error {
+	results := make([]error, len(hosts))
+	slots := make(chan struct{}, wakeSendsAtOnce)
+	var sends sync.WaitGroup
+	for i, host := range hosts {
+		slots <- struct{}{}
+		sends.Go(func() {
+			defer func() { <-slots }()
+			mac, err := wol.ParseMAC(host.WakeMAC)
+			if err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				err = send(ctx, mac, host.WakeTarget)
+			}
+			results[i] = err
+		})
+	}
+	sends.Wait()
+	return results
+}
+
+// showWakeResults names the hosts a packet was sent to and, apart from them, the
+// ones it could not be sent to.
+func (state *State) showWakeResults(hosts []Host, results []error) {
+	var sent, failed []string
+	var failures []error
+	for i, host := range hosts {
+		if err := results[i]; err != nil {
+			failed = append(failed, host.Label)
+			failures = append(failures, fmt.Errorf("%s: %w", host.Label, err))
+			continue
+		}
+		sent = append(sent, host.Label)
+	}
+	m := state.messages
+	if len(sent) > 0 {
+		state.showActionInfo(m.WakeHostSent, strings.Join(sent, ", "))
+	}
+	if len(failed) > 0 {
+		state.showActionFailure(m.WakeHostFailed, errors.Join(failures...), fmt.Sprintf(m.WakeHostFailedDetailFmt, strings.Join(failed, ", ")))
+	}
 }

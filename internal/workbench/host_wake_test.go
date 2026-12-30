@@ -1,8 +1,11 @@
 package workbench
 
 import (
+	"context"
+	"errors"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,6 +85,42 @@ func TestHostMenuWakesOnlyHostsWithAMACAddress(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no result was reported")
 	}
+	if state.status != "NAS" {
+		t.Fatalf("status = %q", state.status)
+	}
+}
+
+func TestWakeGivesEachHostItsOwnTimeAndNamesTheFailures(t *testing.T) {
+	hosts := []Host{
+		{ID: 1, Label: "Slow", WakeMAC: "00:1a:2b:3c:4d:5e", WakeTarget: "slow"},
+		{ID: 2, Label: "NAS", WakeMAC: "00:1a:2b:3c:4d:5f"},
+		{ID: 3, Label: "Broken", WakeMAC: "nonsense"},
+	}
+	for id := uint32(4); id < 4+2*wakeSendsAtOnce; id++ {
+		hosts = append(hosts, Host{ID: id, Label: "Slow too", WakeMAC: "00:1a:2b:3c:4d:5e", WakeTarget: "slow"})
+	}
+	hosts = append(hosts, Host{Label: "Router", WakeMAC: "00:1a:2b:3c:4d:60"})
+	results := sendWakePackets(hosts, 50*time.Millisecond, func(ctx context.Context, _ net.HardwareAddr, target string) error {
+		if target == "slow" {
+			<-ctx.Done()
+		}
+		return ctx.Err()
+	})
+	for i, host := range hosts {
+		switch {
+		case host.WakeTarget == "slow" && !errors.Is(results[i], context.DeadlineExceeded),
+			host.Label == "Broken" && results[i] == nil,
+			(host.Label == "NAS" || host.Label == "Router") && results[i] != nil:
+			t.Errorf("%s: %v", host.Label, results[i])
+		}
+	}
+
+	state := newTestState(t, testOptions(t))
+	state.showWakeResults(hosts[:3], results[:3])
+	if !strings.Contains(state.status, "Slow, Broken") || strings.Contains(state.status, "NAS") {
+		t.Fatalf("status = %q", state.status)
+	}
+	state.showWakeResults(hosts[1:2], results[1:2])
 	if state.status != "NAS" {
 		t.Fatalf("status = %q", state.status)
 	}

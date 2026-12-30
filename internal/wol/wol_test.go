@@ -3,6 +3,9 @@ package wol
 import (
 	"bytes"
 	"net"
+	"net/netip"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
@@ -40,7 +43,7 @@ func TestSplitTarget(t *testing.T) {
 	}
 }
 
-func TestBroadcastOf(t *testing.T) {
+func TestLinkOf(t *testing.T) {
 	for text, want := range map[string]string{
 		"192.168.1.78/24": "192.168.1.255",
 		"10.20.30.40/20":  "10.20.31.255",
@@ -54,10 +57,52 @@ func TestBroadcastOf(t *testing.T) {
 			t.Fatal(err)
 		}
 		network.IP = ip
-		got, ok := broadcastOf(network)
-		if ok != (want != "") || ok && got.String() != want {
-			t.Errorf("broadcastOf(%s) = %v, %v, want %q", text, got, ok, want)
+		got, ok := linkOf(4, network)
+		if ok != (want != "") || ok && (got.broadcast.String() != want+":9" || got.address.String() != ip.String() || got.adapter != 4) {
+			t.Errorf("linkOf(4, %s) = %v, %v, want %q", text, got, ok, want)
 		}
+	}
+}
+
+// A packet follows the adapter it is meant for, not the destination address. The
+// loopback address shows the difference on a computer with one network: only the
+// loopback adapter leads to it.
+func TestLinkSendsThroughItsAdapter(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS delivers to a loopback address whichever adapter the socket is tied to")
+	}
+	listener, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	target := listener.LocalAddr().(*net.UDPAddr).AddrPort()
+	received := func(wait time.Duration) string {
+		_ = listener.SetReadDeadline(time.Now().Add(wait))
+		buffer := make([]byte, 16)
+		n, _, _ := listener.ReadFrom(buffer)
+		return string(buffer[:n])
+	}
+
+	adapters, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopback := slices.IndexFunc(adapters, func(a net.Interface) bool { return a.Flags&net.FlagLoopback != 0 })
+	if loopback < 0 {
+		t.Skip("no loopback adapter")
+	}
+	for _, other := range localLinks() {
+		other.address, other.broadcast = netip.IPv4Unspecified(), target
+		// Refusing the packet is as good as sending it elsewhere.
+		_ = other.send(t.Context(), []byte("other"))
+	}
+	own := link{adapter: adapters[loopback].Index, address: netip.IPv4Unspecified(), broadcast: target}
+	if err := own.send(t.Context(), []byte("loopback")); err != nil {
+		t.Fatal(err)
+	}
+	if got := received(5 * time.Second); got != "loopback" {
+		t.Fatalf("the first packet to arrive is %q", got)
 	}
 }
 

@@ -1147,7 +1147,7 @@ var EnglishMessages = Messages{
 	ErrHostWake:                          "Enter a 6-byte MAC address such as 00:1a:2b:3c:4d:5e, and an address with an optional port as the wake-up address",
 	WakeHostSent:                         "Wake-up packet sent",
 	WakeHostFailed:                       "Could not send the wake-up packet",
-	WakeHostFailedDetail:                 "Check the MAC address, the wake-up address and this computer's network connection",
+	WakeHostFailedDetailFmt:              "Not sent to %s. Check the MAC address, the wake-up address and this computer's network connection",
 	HostTagsEmpty:                        "Type to create a tag",
 	HostGroupsEmpty:                      "Type to create a group",
 	HostGroupCreatePrefix:                "Create group: ",
