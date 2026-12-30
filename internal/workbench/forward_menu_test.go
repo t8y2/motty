@@ -19,6 +19,9 @@ func TestForwardMenuTogglesTheForwardsOfTheSessionsHost(t *testing.T) {
 
 	view := openWorkbenchHeadless(t, state)
 	state.Click(hitForwardMenu)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +99,9 @@ func TestForwardMenuStartsOnTheInvokingSession(t *testing.T) {
 
 	view := openWorkbenchHeadless(t, state)
 	state.Click(hitForwardMenu)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
