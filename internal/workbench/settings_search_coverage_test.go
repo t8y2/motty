@@ -1995,7 +1995,7 @@ func TestSettingsSearchFindsAIRoutingRowsAfterTheStoreLoads(t *testing.T) {
 	}
 }
 
-func TestSettingsSearchFormerRussianModuleLabel(t *testing.T) {
+func TestSettingsSearchFormerRussianLabels(t *testing.T) {
 	opts := freshOptions(t)
 	opts.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
 		t.Fatal("search opened a module window")
@@ -2003,13 +2003,26 @@ func TestSettingsSearchFormerRussianModuleLabel(t *testing.T) {
 	}
 	s := newTestState(t, opts)
 	s.setLanguage(i18n.Russian)
+	s.tabOrientation = tabsVertical
+	s.localShellMenu.loaded = true
 	s.Click(hitSettings)
-	for _, query := range []string{"Поведение окон модулей", "поведение окон"} {
-		s.clearSettingsSearch()
-		s.settings.search.Insert(query)
-		if !s.settingsSearching() || s.settings.count != 1 || s.settings.results[0].anchor != s.messages.ModuleWindows.Group {
-			t.Errorf("search for %q did not identify %q", query, s.messages.ModuleWindows.Group)
+	m := s.messages
+	check := func(query, want string) {
+		t.Helper()
+		if got := settingsSearchEnter(t, s, query, gfx.Size{Width: 1200, Height: 700}); got != want {
+			t.Errorf("%q opened %q, want %q", query, got, want)
 		}
+	}
+	check("Поведение окон модулей", m.ModuleWindows.Group)
+	check("поведение окон", m.ModuleWindows.Group)
+	check("Группировать вертикальные вкладки", m.SettingsTabsGrouping)
+	check("Удалённый буфер обмена (OSC 52)", m.SettingsTerminalClipboard)
+	check("По умолчанию показывать панель SFTP", m.Tools.FilesPanelAutoOpen)
+	check("Предельный размер файла для предпросмотра", m.Tools.FilesPreviewLimit)
+	check("Наблюдение", m.AISettings.MCPMode)
+	if !browserPlatform() {
+		check("Синхронизировать сейчас", m.SSHSync.NowRow)
+		check("Локальная папка для передачи файлов", m.AISettings.MCPTransferDirectory)
 	}
 }
 

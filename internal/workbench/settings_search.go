@@ -526,7 +526,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 		row(settingsAppearance, m.SettingsHorizontalTabWidth, "")
 	} else {
 		row(settingsAppearance, m.SettingsTabsAutoHide, "")
-		row(settingsAppearance, m.SettingsTabsGrouping, "")
+		rowSearch(settingsAppearance, m.SettingsTabsGrouping, "", "группировать вертикальные вкладки")
 	}
 
 	if state.options.SetGlobalToggleShortcut != nil {
@@ -617,7 +617,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
 	row(settingsTerminal, tools.WordSeparatorsRow, "")
 	group(settingsTerminal, m.SettingsSecClipboard, m.SettingsSecClipboard, "")
-	rowSearch(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription, "远端剪贴板 遠端剪貼簿 OSC 52 OSC52")
+	rowSearch(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription, "远端剪贴板 遠端剪貼簿 OSC 52 OSC52 удалённый буфер обмена (OSC 52)")
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
 	rowSearch(settingsTerminal, m.PasteReview.Interval, "", "逐行粘贴 逐行貼上 毫秒 ms")
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
@@ -770,7 +770,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	if !browserPlatform() {
 		rowSearch(settingsConnection, state.messages.SSHSync.ToggleRow, "", "与 SSH 配置同步 與 SSH 設定同步 Sync with SSH config OpenSSH")
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")
-		row(settingsConnection, state.messages.SSHSync.NowRow, "")
+		rowSearch(settingsConnection, m.SSHSync.NowRow, "", "синхронизировать сейчас")
 	}
 	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
 	// The section and its one row share the name; the row's entry finds both.
@@ -795,7 +795,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	row(settingsConnection, tools.IdleKeepAliveField, "")
 
 	group(settingsFiles, m.SettingsSecSFTPPanel, m.SettingsSecSFTPPanel, "")
-	row(settingsFiles, tools.FilesPanelAutoOpen, "")
+	rowSearch(settingsFiles, tools.FilesPanelAutoOpen, "", "по умолчанию показывать панель SFTP")
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	rowSearch(settingsFiles, tools.FilesFollowSetup, "", "bash zsh 目录上报 目錄回報")
@@ -808,7 +808,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	row(settingsFiles, tools.FilesDefaultSort, "")
 	rowSearch(settingsFiles, m.SettingsFileRenameOnClick, "", "改名 重命名 重新命名 rename")
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
-	rowSearch(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription, "文件预览上限 檔案預覽上限 file preview limit")
+	rowSearch(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription, "文件预览上限 檔案預覽上限 file preview limit предельный размер файла для предпросмотра")
 	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 	row(settingsFiles, tools.FilesEditorTabLimit, tools.FilesEditorTabLimitDescription)
 	if !browserPlatform() {
@@ -967,7 +967,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	}
 	rowSearch(settingsMCP, ai.MCPConfig, "", "HTTP stdio")
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
-	row(settingsMCP, ai.MCPMode, aiModeHint(settings.mcpMode, ai.MCPModeDesc))
+	rowSearch(settingsMCP, ai.MCPMode, aiModeHint(settings.mcpMode, ai.MCPModeDesc), "наблюдение запрашивать")
 	if !browserPlatform() {
 		row(settingsMCP, ai.MCPQuietApproval, ai.MCPQuietApprovalDesc)
 		row(settingsMCP, ai.AgentMode, aiModeHint(settings.agentMode, ai.AgentModeDesc))
@@ -989,7 +989,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	if !browserPlatform() {
 		// The folder serves the HTTP server's transfers; its name alone heads the
 		// page's row, and the server's name finds it too.
-		rowSearch(settingsMCP, ai.MCPTransferDirectory, "", "SFTP HTTP MCP 传输目录 傳輸目錄 transfer folder")
+		rowSearch(settingsMCP, ai.MCPTransferDirectory, "", "SFTP HTTP MCP 传输目录 傳輸目錄 transfer folder локальная папка для передачи файлов")
 	}
 	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
