@@ -40,6 +40,13 @@ type DesktopMessages struct {
 	AllMonitorsNote           string
 	AllMonitorsUnavailable    string
 	FullscreenOnConnect       string
+
+	FullscreenDisplay             string
+	FullscreenCurrentDisplay      string
+	FullscreenAllDisplays         string
+	FullscreenDisconnectedDisplay string
+	FullscreenDisplayUnavailable  string
+
 	SharedFolder              string
 	SharedFolderPlaceholder   string
 	SharedDrives              string

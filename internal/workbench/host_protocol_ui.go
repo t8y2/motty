@@ -33,6 +33,7 @@ var (
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
+	hitDialogFullscreenDisplay    = tree.ID(hostProtocolUiHits, "dialog-fullscreen-display")
 	hitDialogAllMonitorsHelp      = tree.ID(hostProtocolUiHits, "dialog-all-monitors-help")
 	hitDialogAutoFullscreen       = tree.ID(hostProtocolUiHits, "dialog-auto-fullscreen")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
@@ -918,6 +919,7 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.microphone = !editor.microphone
 	case id == hitDialogAllMonitors:
 		editor.allMonitors = !editor.allMonitors
+		editor.fullscreenMonitor = ""
 	case id == hitDialogAutoFullscreen:
 		editor.autoFullscreen = !editor.autoFullscreen
 	case editor.protocol == protocolRDP && editor.toggleSharedDrive(id):
@@ -1395,6 +1397,9 @@ const (
 
 // hostVNCRowsBody is where the desktop switches' body put each checkbox row.
 type hostVNCRowsBody struct {
+	fullscreenDisplayChoice                                                                  fullscreenDisplayChoice
+	fullscreenDisplayField                                                                   ui.FormFieldState
+	fullscreenDisplay                                                                        ui.Box
 	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help, allMonitorsHelp ui.Box
 	sharedBrowse                                                                             ui.Box
 }
@@ -1643,7 +1648,11 @@ func rdpRowsHeight() float32 {
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolRDP {
-		return rdpRowsHeight() + state.editor.driveRowsHeight() + desktopQualityRowsHeight(protocolRDP)
+		height := rdpRowsHeight() + state.editor.driveRowsHeight() + desktopQualityRowsHeight(protocolRDP)
+		if state.showFullscreenDisplayChoice() {
+			height += hostFormRowHeight - (12 + dialogCheckHeight)
+		}
+		return height
 	}
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
@@ -1671,7 +1680,12 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 		if b.h264Help.Valid() {
 			state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
 		}
-		state.paintHelpIcon(canvas, hitDialogAllMonitorsHelp, m.AllMonitorsNote, b.allMonitorsHelp.Rect())
+		if b.fullscreenDisplay.Valid() {
+			state.rememberHostControl(hitDialogFullscreenDisplay, b.fullscreenDisplay.Rect())
+		}
+		if b.allMonitorsHelp.Valid() {
+			state.paintHelpIcon(canvas, hitDialogAllMonitorsHelp, m.AllMonitorsNote, b.allMonitorsHelp.Rect())
+		}
 		state.paintHelpIcon(canvas, hitDialogRawNTLMHelp, m.RawNTLMNote, b.rawNTLMHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
@@ -1722,6 +1736,10 @@ func (state *State) declareHostVNCRows() {
 					state.declareAlternateShellRow()
 					state.declareSharedFolderRow()
 					state.declareSharedDrives()
+					continue
+				}
+				if row.id == hitDialogAllMonitors && state.showFullscreenDisplayChoice() {
+					state.declareFullscreenDisplayChoice(b)
 					continue
 				}
 				label := row.label(m)

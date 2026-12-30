@@ -4611,6 +4611,13 @@ var chineseDesktop = DesktopMessages{
 	AllMonitorsNote:           "会话全屏时覆盖本机所有显示器。服务器须接受相应数量的显示器；macOS 还需在“系统设置 › 桌面与程序坞”关闭“显示器具有单独的空间”。",
 	AllMonitorsUnavailable:    "当前无法覆盖所有显示器，全屏只使用了一个显示器。服务器须接受相应数量的显示器；macOS 还需在“系统设置 › 桌面与程序坞”关闭“显示器具有单独的空间”。",
 	FullscreenOnConnect:       "连接时全屏",
+
+	FullscreenDisplay:             "全屏显示器",
+	FullscreenCurrentDisplay:      "当前显示器",
+	FullscreenAllDisplays:         "所有显示器",
+	FullscreenDisconnectedDisplay: "不可用的显示器",
+	FullscreenDisplayUnavailable:  "所选显示器不可用，已改在当前显示器全屏。",
+
 	SharedFolder:              "作为驱动器共享的本地文件夹",
 	SharedFolderPlaceholder:   "选择或输入文件夹路径",
 	SharedDrives:              "共享本地驱动器（远端可读写整盘）",

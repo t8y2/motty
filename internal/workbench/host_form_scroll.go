@@ -12,7 +12,8 @@ var hitHostFormViewport = tree.ID(hostFormHits, "viewport")
 var hitHostFormScrollbar = tree.ID(hostFormHits, "scrollbar")
 
 type hostFormScroll struct {
-	offset, grab float32
+	fullscreenDisplays []fullscreenDisplayChoice
+	offset, grab       float32
 	// pageScroll is the body's page scroll area as of this paint: the form reads
 	// and moves its offset instead of keeping a scroll of its own. viewport is
 	// where the body lies, for the pickers' clip and the tab ring's reveal.

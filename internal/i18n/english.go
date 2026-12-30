@@ -4611,6 +4611,13 @@ var englishDesktop = DesktopMessages{
 	AllMonitorsNote:           "Covers every monitor when the session is fullscreen. The server must accept that many monitors. On macOS, turn off “Displays have separate Spaces” in System Settings › Desktop & Dock.",
 	AllMonitorsUnavailable:    "Cannot cover every monitor, so fullscreen used one. The server must accept that many monitors; on macOS, turn off “Displays have separate Spaces” in System Settings › Desktop & Dock.",
 	FullscreenOnConnect:       "Open in fullscreen",
+
+	FullscreenDisplay:             "Fullscreen display",
+	FullscreenCurrentDisplay:      "Current display",
+	FullscreenAllDisplays:         "All displays",
+	FullscreenDisconnectedDisplay: "Unavailable display",
+	FullscreenDisplayUnavailable:  "The selected display is unavailable. Using the current display.",
+
 	SharedFolder:              "Local folder shared as a drive",
 	SharedFolderPlaceholder:   "Choose or enter a folder path",
 	SharedDrives:              "Share drives (remote read and write access to the entire drive)",

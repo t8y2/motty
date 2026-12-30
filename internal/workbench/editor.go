@@ -216,6 +216,7 @@ type hostEditor struct {
 	// Standard RDP Security, TLS without NLA, raw NTLM tokens for a server that
 	// mishandles SPNEGO, and the legacy TLS suites an old server needs.
 	reconnectOnResize                                                                                                                                           bool
+	fullscreenMonitor                                                                                                                                           string
 	autoFullscreen                                                                                                                                              bool
 	viaSSH, clipboard, readOnly, showLocalPointer, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
 	// spiceTLS is a SPICE host's switch to connect to the server's TLS port.
@@ -679,6 +680,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.noAudio = host.Protocol == protocolRDP && host.NoAudio
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
 	editor.allMonitors = host.Protocol == protocolRDP && host.AllMonitors
+	editor.fullscreenMonitor = ""
+	if host.Protocol == protocolRDP && !editor.allMonitors {
+		editor.fullscreenMonitor = host.FullscreenMonitor
+	}
 	editor.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
 	editor.spiceTLS = host.Protocol == protocolSPICE && host.SpiceTLS
@@ -805,7 +810,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Console = editor.console
 		host.NoAudio = editor.noAudio
 		host.Microphone = editor.microphone
-		host.AllMonitors = editor.allMonitors
+		host.AllMonitors, host.FullscreenMonitor = editor.allMonitors, editor.fullscreenMonitor
 		host.AutoFullscreen = editor.autoFullscreen
 		host.SharedFolder = strings.TrimSpace(editor.sharedFolder.String())
 		host.SharedDrives = editor.sharedDrives
@@ -996,7 +1001,7 @@ func (editor *hostEditor) reset() {
 	// choice is only read for a VNC or RDP host, so a terminal form keeps it too.
 	editor.clipboard = true
 	editor.reconnectOnResize = false
-	editor.autoFullscreen = false
+	editor.autoFullscreen, editor.fullscreenMonitor = false, ""
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.spiceTLS = false
 	editor.standardFallback = false

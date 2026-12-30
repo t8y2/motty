@@ -4610,6 +4610,13 @@ var traditionalDesktop = DesktopMessages{
 	AllMonitorsNote:           "工作階段全螢幕時覆蓋本機所有顯示器。伺服器須接受相應數量的顯示器；macOS 還需在「系統設定 › 桌面與程式塢」關閉「顯示器具有單獨的空間」。",
 	AllMonitorsUnavailable:    "目前無法覆蓋所有顯示器，全螢幕只使用了一個顯示器。伺服器須接受相應數量的顯示器；macOS 還需在「系統設定 › 桌面與程式塢」關閉「顯示器具有單獨的空間」。",
 	FullscreenOnConnect:       "連線時全螢幕",
+
+	FullscreenDisplay:             "全螢幕顯示器",
+	FullscreenCurrentDisplay:      "目前的顯示器",
+	FullscreenAllDisplays:         "所有顯示器",
+	FullscreenDisconnectedDisplay: "無法使用的顯示器",
+	FullscreenDisplayUnavailable:  "選取的顯示器無法使用，已改在目前的顯示器以全螢幕顯示。",
+
 	SharedFolder:              "作為磁碟機共用的本機資料夾",
 	SharedFolderPlaceholder:   "選擇或輸入資料夾路徑",
 	SharedDrives:              "共用本機磁碟機（遠端可讀寫整個磁碟）",

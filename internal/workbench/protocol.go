@@ -396,6 +396,7 @@ type savedTransport struct {
 	NoAudio           bool   `json:"no_audio,omitempty"`
 	Microphone        bool   `json:"microphone,omitempty"`
 	AllMonitors       bool   `json:"all_monitors,omitempty"`
+	FullscreenMonitor string `json:"fullscreen_monitor,omitempty"`
 	SharedFolder      string `json:"shared_folder,omitempty"`
 	SharedDrives      string `json:"shared_drives,omitempty"`
 	AlternateShell    string `json:"alternate_shell,omitempty"`
@@ -489,7 +490,7 @@ func (host Host) transport() savedTransport {
 		transport.Console = host.Console
 		transport.NoAudio = host.NoAudio
 		transport.Microphone = host.Microphone
-		transport.AllMonitors = host.AllMonitors
+		transport.AllMonitors, transport.FullscreenMonitor = host.AllMonitors, host.FullscreenMonitor
 		transport.SharedFolder = host.SharedFolder
 		transport.SharedDrives = host.SharedDrives.letters()
 		transport.AlternateShell = host.AlternateShell
@@ -696,7 +697,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Console = transport.Console
 		host.NoAudio = transport.NoAudio
 		host.Microphone = transport.Microphone
-		host.AllMonitors = transport.AllMonitors
+		host.AllMonitors, host.FullscreenMonitor = transport.AllMonitors, transport.FullscreenMonitor
 		host.SharedFolder = transport.SharedFolder
 		host.SharedDrives = parseDriveLetters(transport.SharedDrives)
 		host.AlternateShell = transport.AlternateShell

@@ -234,6 +234,7 @@ type Host struct {
 	NoAudio           bool
 	Microphone        bool
 	AllMonitors       bool
+	FullscreenMonitor string // Local monitor ID used in single-monitor fullscreen.
 	StandardSecurity  bool
 	StandardFallback  bool
 	TLSOnly           bool // use TLS without CredSSP
@@ -305,6 +306,7 @@ type reuseHostPolicy struct {
 	noAudio           bool
 	microphone        bool
 	allMonitors       bool
+	fullscreenMonitor string
 	standardSecurity  bool
 	standardFallback  bool
 	tlsOnly           bool
@@ -329,7 +331,7 @@ type reuseHostPolicy struct {
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, deleteKeys: host.DeleteKeys, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
-		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
+		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, fullscreenMonitor: host.FullscreenMonitor, standardSecurity: host.StandardSecurity,
 		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
