@@ -3726,7 +3726,7 @@ func (state *State) connectTyped() {
 	if host, handled := state.filteredHostsPageTarget(query, scope); handled {
 		if host.ID != 0 {
 			state.selectedHostID = host.ID
-			state.openHostSession(host)
+			state.activateHostRow(host)
 		}
 		return
 	}
@@ -3761,7 +3761,7 @@ func (state *State) connectQuery(query string, scope quickConnectScope) {
 			}
 		}
 		state.selectedHostID = chosen.ID
-		state.openHostSession(chosen)
+		state.activateHostRow(chosen)
 		return
 	}
 	if hiddenMatch {
@@ -5016,21 +5016,7 @@ func (state *State) openHostSession(host Host) *Session {
 		// Prefer an open connection (including one still dialing) over a retry,
 		// and keep the active matching session when several were opened explicitly.
 		if !state.canReconnect(session) {
-			if !routeValid || !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) ||
-				session.reuseRoute.proxyKey != route.proxyKey || session.reuseRoute.jumpPath != route.jumpPath ||
-				!slices.EqualFunc(session.reuseRoute.jumpPolicies, route.jumpPolicies, jumpPolicy.equal) {
-				continue
-			}
-			// An active SSH session still has the authentication and probe
-			// policy it dialed with, even after the saved host has been edited.
-			algoMode, algoList := host.savedAlgo()
-			if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
-				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
-				!session.reuseOptions.Equal(host.SSHOptions) ||
-				session.dialedHostAuth != host.Auth ||
-				session.dialedHostIdentity != host.Identity ||
-				session.dialedHostCredential != host.Credential ||
-				session.dialedHostIdentitiesOnly != host.IdentitiesOnly) {
+			if !routeValid || !session.matchesDialedPolicy(host, dialed, route) {
 				continue
 			}
 			if existing == nil || state.canReconnect(existing) || session.ID == state.activeSessionID {
@@ -5079,6 +5065,27 @@ func (state *State) sessionOnSerialDevice(device string) *Session {
 		return session
 	}
 	return nil
+}
+
+// matchesDialedPolicy compares the route and connection options in effect
+// when the session was opened with the ones a new connection would use.
+func (session *Session) matchesDialedPolicy(host, dialed Host, route connectionRoute) bool {
+	if !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) || !session.reuseRoute.equal(route) {
+		return false
+	}
+	// An active SSH session still has the authentication and probe
+	// policy it dialed with, even after the saved host has been edited.
+	algoMode, algoList := host.savedAlgo()
+	if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
+		(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
+		!session.reuseOptions.Equal(host.SSHOptions) ||
+		session.dialedHostAuth != host.Auth ||
+		session.dialedHostIdentity != host.Identity ||
+		session.dialedHostCredential != host.Credential ||
+		session.dialedHostIdentitiesOnly != host.IdentitiesOnly) {
+		return false
+	}
+	return true
 }
 
 // openWebHost opens a web-link host: through its jump route in the isolated
@@ -5307,7 +5314,7 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		case state.isHostRow(event.Target):
 			host, _ := state.hostForRow(event.Target)
 			state.selectedHostID = host.ID
-			state.openHostSession(host)
+			state.activateHostRow(host)
 			return handled, true
 		case event.Target.IsZero():
 			if state.connectSelectedHost() {
@@ -5325,7 +5332,7 @@ func (state *State) connectSelectedHost() bool {
 	if !ok || !state.hostIsVisible(host.ID) || !state.inHostFilter(host) {
 		return false
 	}
-	state.openHostSession(host)
+	state.activateHostRow(host)
 	return true
 }
 
