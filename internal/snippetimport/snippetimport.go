@@ -343,6 +343,29 @@ func normalizeKey(key string) string {
 		return "page_up"
 	case "pgdn", "pagedown", "page down":
 		return "page_down"
+	// The X key names GNOME writes in an accelerator, such as <Super>backslash.
+	case "grave":
+		return "`"
+	case "minus":
+		return "-"
+	case "equal":
+		return "="
+	case "bracketleft":
+		return "["
+	case "bracketright":
+		return "]"
+	case "backslash":
+		return "\\"
+	case "semicolon":
+		return ";"
+	case "apostrophe":
+		return "'"
+	case "comma":
+		return ","
+	case "period":
+		return "."
+	case "slash":
+		return "/"
 	}
 	return lower
 }

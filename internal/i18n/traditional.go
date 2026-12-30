@@ -954,7 +954,7 @@ var TraditionalMessages = Messages{
 	ShortcutGlobalToggle:                    "喚出或隱藏視窗",
 	ShortcutsGlobalRemappedFmt:              "桌面實際綁定了 %s。如需變更，請前往系統鍵盤設定。",
 	ShortcutsGlobalUnverified:               "無法確認可用的全域快速鍵，請檢查系統鍵盤設定。",
-	ShortcutsGlobalInvalid:                  "請使用 Control、Command 或 Alt 搭配字母、數字、空格、Enter、Tab、Esc 或 F1–F12。",
+	ShortcutsGlobalInvalid:                  "請使用 Control、Command 或 Alt 搭配字母、數字、標點、空格、Enter、Tab、Esc 或 F1–F12。",
 	ShortcutsGlobalUnsupported:              "目前桌面環境不支援全域快速鍵；Wayland 使用者可嘗試切換至 X11 工作階段。",
 	ShortcutsGlobalRegisterFailedFmt:        "無法註冊該全域快速鍵（%s），可能已被系統或其他應用程式佔用。",
 	ShortcutCommandPalette:                  "開啟指令面板",

@@ -134,6 +134,44 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 	}
 }
 
+func TestGlobalToggleAcceptsPunctuation(t *testing.T) {
+	const hyper = gfx.ModifierControl | gfx.ModifierAlt | gfx.ModifierShift | gfx.ModifierMeta
+	for _, test := range []struct {
+		modifiers gfx.Modifiers
+		text, key string
+	}{
+		{gfx.ModifierMeta, "`", "`"}, {gfx.ModifierMeta, "-", "-"}, {gfx.ModifierMeta, "=", "="},
+		{gfx.ModifierMeta, "[", "["}, {gfx.ModifierMeta, "]", "]"}, {gfx.ModifierMeta, "\\", "\\"},
+		{gfx.ModifierMeta, ";", ";"}, {gfx.ModifierMeta, "'", "'"}, {gfx.ModifierMeta, ",", ","},
+		{gfx.ModifierMeta, ".", "."}, {gfx.ModifierMeta, "/", "/"},
+		// Shift changes the character the event carries, not the key.
+		{hyper, "~", "`"}, {hyper, "`", "`"}, {hyper, "|", "\\"}, {hyper, "?", "/"}, {hyper, "!", "1"}, {hyper, ")", "0"},
+		// Without Shift these characters name no key; without a modifier they are typing.
+		{gfx.ModifierMeta, "|", ""}, {gfx.ModifierShift, "|", ""}, {0, "\\", ""},
+	} {
+		chord, _ := keymap.FromEvent(gfx.KeyEvent{Modifiers: test.modifiers, Text: test.text})
+		global, ok := chordToGlobalShortcut(chord)
+		if ok != (test.key != "") || global.Key != test.key {
+			t.Errorf("%v+%s = %+v, %v, want key %q", test.modifiers, test.text, global, ok, test.key)
+		}
+	}
+
+	// The recorded chord registers, is shown, and survives a restart.
+	var registered app.GlobalShortcut
+	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
+	state.options.SetGlobalToggleShortcut = func(key app.GlobalShortcut, _ bool) error { registered = key; return nil }
+	state.openGlobalShortcutCapture()
+	chord := keymap.Chord{Modifiers: gfx.ModifierMeta, Char: '\\'}
+	state.captureGlobalShortcut(gfx.KeyEvent{}, chord)
+	if state.shortcutError != "" || registered != (app.GlobalShortcut{Modifiers: gfx.ModifierMeta, Key: "\\"}) {
+		t.Fatalf("capture registered %+v, error %q", registered, state.shortcutError)
+	}
+	state.restoreGlobalToggleShortcut(state.savedGlobalToggleShortcut())
+	if state.globalToggleShortcut != chord {
+		t.Fatalf("restored %+v, want %+v", state.globalToggleShortcut, chord)
+	}
+}
+
 func TestGlobalToggleReservesDormantKey(t *testing.T) {
 	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
 	state.options.GlobalShortcutPortal = &GlobalShortcutPortal{}

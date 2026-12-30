@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -50,6 +51,12 @@ func defaultGlobalToggleShortcut() keymap.Chord {
 const globalShortcutRequiredModifiers = gfx.ModifierControl | gfx.ModifierAlt | gfx.ModifierMeta
 const globalShortcutAllowedModifiers = globalShortcutRequiredModifiers | gfx.ModifierShift
 
+// The digit and punctuation keys of a US keyboard, and what Shift types on each.
+const (
+	unshiftedKeyChars = "`1234567890-=[]\\;',./"
+	shiftedKeyChars   = "~!@#$%^&*()_+{}|:\"<>?"
+)
+
 // chordToGlobalShortcut converts a keymap.Chord into an app.GlobalShortcut that
 // Viva's system-wide hotkey backends accept. It requires at least one of
 // Control, Alt or Command (Shift may be combined with them) so a global binding
@@ -62,12 +69,19 @@ func chordToGlobalShortcut(chord keymap.Chord) (app.GlobalShortcut, bool) {
 		return app.GlobalShortcut{}, false
 	}
 	if chord.Key == gfx.KeyUnknown {
+		char := chord.Char
+		if chord.Modifiers&gfx.ModifierShift != 0 {
+			// The event carries the character Shift types; the OS wants the key.
+			if at := strings.IndexByte(shiftedKeyChars, char); at >= 0 {
+				char = unshiftedKeyChars[at]
+			}
+		}
 		switch {
-		case chord.Char >= 'a' && chord.Char <= 'z':
-			return app.GlobalShortcut{Modifiers: chord.Modifiers, Key: string(chord.Char - ('a' - 'A'))}, true
-		case chord.Char >= '0' && chord.Char <= '9':
-			return app.GlobalShortcut{Modifiers: chord.Modifiers, Key: string(chord.Char)}, true
-		case chord.Char == ' ':
+		case char >= 'a' && char <= 'z':
+			return app.GlobalShortcut{Modifiers: chord.Modifiers, Key: string(char - ('a' - 'A'))}, true
+		case strings.IndexByte(unshiftedKeyChars, char) >= 0:
+			return app.GlobalShortcut{Modifiers: chord.Modifiers, Key: string(char)}, true
+		case char == ' ':
 			return app.GlobalShortcut{Modifiers: chord.Modifiers, Key: "SPACE"}, true
 		default:
 			return app.GlobalShortcut{}, false

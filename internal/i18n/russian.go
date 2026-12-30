@@ -4832,7 +4832,7 @@ var russianMessages = Messages{
 	ShortcutGlobalToggle:                    "Показать или скрыть окно",
 	ShortcutsGlobalRemappedFmt:              "Среда рабочего стола назначила сочетание клавиш %s. Изменить его можно в настройках клавиатуры.",
 	ShortcutsGlobalUnverified:               "Не удалось проверить, работает ли сочетание клавиш. Проверьте настройки клавиатуры в среде рабочего стола.",
-	ShortcutsGlobalInvalid:                  "Используйте Control, Command или Alt в сочетании с буквой, цифрой, пробелом, Enter, Tab, Esc или F1–F12.",
+	ShortcutsGlobalInvalid:                  "Используйте Control, Command или Alt в сочетании с буквой, цифрой, знаком препинания, пробелом, Enter, Tab, Esc или F1–F12.",
 	ShortcutsGlobalUnsupported:              "В этом сеансе рабочего стола глобальные сочетания клавиш не поддерживаются. Если вы используете Wayland, попробуйте переключиться на сеанс X11.",
 	ShortcutsGlobalRegisterFailedFmt:        "Не удалось зарегистрировать глобальное сочетание клавиш (%s). Возможно, его уже использует система или другое приложение.",
 	ShortcutCommandPalette:                  "Открыть командную палитру",
