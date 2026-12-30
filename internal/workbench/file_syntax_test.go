@@ -552,3 +552,50 @@ func TestDocumentFormatXMLShortcutAndUndo(t *testing.T) {
 		}
 	}
 }
+
+func TestFileComparisonKeepsSyntaxColors(t *testing.T) {
+	for _, tc := range []struct {
+		name, left, right string
+		comparisonColor   func(*State) gfx.Color
+	}{
+		{"config.yml", "# server comment", "# draft comment", func(state *State) gfx.Color {
+			return state.pal.faint
+		}},
+		{"draft.md", "# server heading", "# draft heading", func(state *State) gfx.Color {
+			rgb := state.pal.ansi[5]
+			return gfx.RGB(rgb[0], rgb[1], rgb[2])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newSyntaxTestDocument(t, tc.name, tc.right)
+			d.owner.setAppearance(appearanceLight)
+			d.comparison.active = true
+			d.comparison.result = components.DiffCodeLines(tc.left, tc.right)
+			var canvas gfx.Canvas
+			d.paintComparison(&canvas, gfx.Size{Width: 1120, Height: 720})
+			want := tc.comparisonColor(d.owner)
+			for _, line := range []string{tc.left, tc.right} {
+				found := false
+				for _, text := range canvas.Texts() {
+					if text.Value != line {
+						continue
+					}
+					runs := canvas.TextRuns(text)
+					found = len(runs) != 0
+					if found && runs[0].Color != want {
+						t.Errorf("comparison %q uses %v, want original ink %v", line, runs[0].Color, want)
+					}
+					break
+				}
+				if !found {
+					t.Errorf("comparison row %q has no syntax ink", line)
+				}
+			}
+			bg := components.TextEntryRecipe(d.owner.theme, gfx.State{}).Fill
+			runs := d.highlight(d.syntaxLanguage(), tc.right, nil)
+			if len(runs) == 0 || inkContrast(runs[0].Color, bg) < 4.5 {
+				t.Errorf("editor syntax %q is missing or lacks contrast: %+v", tc.right, runs)
+			}
+		})
+	}
+}

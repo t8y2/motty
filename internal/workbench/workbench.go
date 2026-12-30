@@ -1402,6 +1402,7 @@ type State struct {
 	pal                      *palette
 	uiPal                    palette
 	theme                    gfx.Theme
+	comparisonColors         [components.MarkdownCodeClasses]gfx.Color
 	syntaxColors             [components.MarkdownCodeClasses]gfx.Color
 	previewColors            [components.MarkdownCodeClasses]gfx.Color
 	panelCodeColors          [components.MarkdownCodeClasses]gfx.Color

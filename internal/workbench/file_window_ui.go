@@ -691,7 +691,7 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 	uiState := &d.comparison.ui
 	uiState.size = size
 	if uiState.highlighter == nil {
-		uiState.highlighter = d.highlight
+		uiState.highlighter = d.highlightComparison
 	}
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, theme.Background)
