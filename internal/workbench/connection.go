@@ -263,6 +263,9 @@ type Options struct {
 	// KnownHostsPath is where trusted host keys are remembered. Empty means
 	// motty/known_hosts under the user's config directory.
 	KnownHostsPath string
+	// PortableRoot is the directory containing the portable executable.
+	// Installed copies and explicit profiles leave it empty.
+	PortableRoot string
 	// SSHConfigPath is the OpenSSH config the sync with it reads and writes. Empty
 	// means .ssh/config under the user's home directory.
 	SSHConfigPath string
