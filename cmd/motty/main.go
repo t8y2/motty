@@ -576,7 +576,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}
 	}
-	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon)
+	taskbarRelaunchName := desktopTaskbarRelaunchName()
+	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon, taskbarRelaunchName)
 	if hotkeys != nil {
 		openContentWindow = hotkeys.WrapOpenContentWindow(openContentWindow, func() bool {
 			return state != nil && state.ProfileLocked()
@@ -733,21 +734,22 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 
 	var err error
 	config := app.Config{
-		Title:          state.WindowTitle(mainWindowTitle()),
-		Class:          desktopWindowClass(),
-		Icon:           desktopWindowIcon(state.WindowIcon()),
-		Tree:           workbench.Tree(),
-		Width:          width,
-		Height:         height,
-		MinWidth:       workbench.MinimumWindowWidth,
-		MinHeight:      workbench.MinimumWindowHeight,
-		Origin:         origin,
-		Maximized:      maximized,
-		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: workbench.TitlebarHeight,
-		WindowControls: state.WindowControlsStyle,
-		TextInput:      resolveInput,
-		Invalidator:    &invalidator,
+		Title:               state.WindowTitle(mainWindowTitle()),
+		Class:               desktopWindowClass(),
+		TaskbarRelaunchName: taskbarRelaunchName,
+		Icon:                desktopWindowIcon(state.WindowIcon()),
+		Tree:                workbench.Tree(),
+		Width:               width,
+		Height:              height,
+		MinWidth:            workbench.MinimumWindowWidth,
+		MinHeight:           workbench.MinimumWindowHeight,
+		Origin:              origin,
+		Maximized:           maximized,
+		WindowMode:          app.WindowCustomTitlebar,
+		TitlebarHeight:      workbench.TitlebarHeight,
+		WindowControls:      state.WindowControlsStyle,
+		TextInput:           resolveInput,
+		Invalidator:         &invalidator,
 		OnWake: func() {
 			state.Wake()
 			status.refresh()
@@ -840,12 +842,13 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 }
 
 // wrapContentWindowIcon gives standalone content windows the same desktop
-// identity and Windows icon resource as the main workbench window so taskbar
-// buttons follow the configured logo color.
+// identity, relaunch target and icon as the main workbench window so they
+// share its Windows taskbar button.
 func wrapContentWindowIcon(
 	open func(app.Config, *gfx.Canvas) (*app.ContentWindow, error),
 	windowClass func() string,
 	resolveIcon func(app.WindowIcon) app.WindowIcon,
+	taskbarRelaunchName string,
 ) func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
 	if open == nil {
 		return nil
@@ -853,6 +856,9 @@ func wrapContentWindowIcon(
 	return func(config app.Config, canvas *gfx.Canvas) (*app.ContentWindow, error) {
 		if config.Class == "" && windowClass != nil {
 			config.Class = windowClass()
+			if config.TaskbarRelaunchName == "" {
+				config.TaskbarRelaunchName = taskbarRelaunchName
+			}
 		}
 		if config.Icon.Size > 0 && len(config.Icon.RGBA) > 0 && resolveIcon != nil {
 			config.Icon = resolveIcon(config.Icon)

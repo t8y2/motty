@@ -284,6 +284,15 @@ func applyDesktopShortcuts(job desktopShortcutJob, cancel <-chan struct{}) error
 	return updateDesktopShortcutsCancelable(executable, job.resource, job.id, roots, cancel)
 }
 
+func desktopTaskbarRelaunchName() string {
+	// Explorer starts the executable outside this process's environment.
+	// A custom data directory or elevated shell needs its own launch context.
+	if os.Getenv(datadir.Variable) != "" || elevatedRun {
+		return ""
+	}
+	return buildinfo.ProductName
+}
+
 func desktopWindowClass() string {
 	id, err := claimInstanceID(datadir.Current().Dir)
 	if err != nil {
