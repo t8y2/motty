@@ -195,6 +195,29 @@ func TestOutputLogTimestampsWithCarriageReturnNormalization(t *testing.T) {
 		}
 	})
 
+	t.Run("resume after existing trailing CR completes CRLF before printable text", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "existing-cr-text.log")
+		if err := os.WriteFile(path, []byte("old\r"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
+		term := newTerminal(80, 24)
+		term.shell = &fakeShell{done: make(chan struct{})}
+		session := &Session{ID: 4, Title: "debian", term: term}
+		state.toggleTerminalOutputLog(session)
+		state.appendTerminalOutputLog(term, []byte("next\r\n"))
+		state.stopTerminalOutputLog(term)
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "old\r\n[2026-12-30 09:54:15] next\r\n"
+		if string(data) != want {
+			t.Fatalf("log = %q, want %q", data, want)
+		}
+	})
+
 	t.Run("resume after existing partial line keeps prefix on CR redraw", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "existing-partial.log")
 		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {

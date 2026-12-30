@@ -86,7 +86,11 @@ func (strip *outputLogStripper) ground(dst []byte, b byte, timestamp []byte) []b
 		}
 		strip.clearLine()
 	default:
-		strip.afterCR = false
+		if strip.afterCR {
+			// Complete the trailing CR already on disk before buffering the next line.
+			dst = append(dst, '\n')
+			strip.afterCR = false
+		}
 		if strip.pendingCR {
 			if strip.lineOverflow {
 				// Earlier bytes of this oversized or resumed line are already
