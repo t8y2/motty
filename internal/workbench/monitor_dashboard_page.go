@@ -366,6 +366,8 @@ func (state *State) declareDashboardBody(p *monitoring.Panel, inner float32) {
 // viewport can show: its view tabs and its terminal, sudo and retry actions.
 func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []string, rowW float32) {
 	d := &state.dashboard
+	focusDisks := d.pendingDiskFocus
+	d.pendingDiskFocus = nil
 	height := d.body.Height
 	if height <= 0 {
 		height = max(state.catalogSectionBounds().Height-160, 200)
@@ -387,14 +389,14 @@ func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []strin
 		}
 		row := gfx.Rect{X: 0, Y: y, Width: rowW - 12, Height: rowHeight}
 		controls := state.dashboardRowControlRects(ui.Canvas(), p, h, r, row, exists, p.Simple)
-		state.declareDashboardRowControlBoxes(p, h, r, controls, p.Simple, y, row.Width)
+		state.declareDashboardRowControlBoxes(p, h, r, controls, p.Simple, r == focusDisks, y, row.Width)
 		y += rowHeight
 	}
 }
 
 // declareDashboardRowControlBoxes puts a row's controls at their content
 // offsets, over the painted card.
-func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host, r *dashboardRow, controls dashboardRowControls, simple bool, y, rowWidth float32) {
+func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host, r *dashboardRow, controls dashboardRowControls, simple, focusDisks bool, y, rowWidth float32) {
 	m := state.messages.Dashboard
 	labels := [4]string{state.messages.Monitor.Overview, state.messages.Monitor.Disks, state.messages.Monitor.Network, state.messages.Monitor.GPU}
 	view := func(index int) string { return labels[index] }
@@ -403,8 +405,11 @@ func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host,
 	if simple {
 		// The view column is 40 wide: the strip shows only its icons, and the
 		// labels stay its accessible names and hover hints.
-		ui.Tabs(&r.simplePage, values, view).TabIcons(icon).TabIconOnly().Vertical().
+		tabs := ui.Tabs(&r.simplePage, values, view).TabIcons(icon).TabIconOnly().Vertical().
 			Absolute().Left(controls.tabs.X).Top(y+controls.tabs.Y).Size(controls.tabs.Width, controls.tabs.Height)
+		if focusDisks && r.simplePage == 1 {
+			tabs.RequestSelectedTabFocus()
+		}
 	} else {
 		ui.Tabs(&r.page, values, view).TabIcons(icon).
 			Absolute().Left(controls.tabs.X).Top(y+controls.tabs.Y).Size(controls.tabs.Width, controls.tabs.Height)
@@ -530,12 +535,6 @@ func (state *State) paintDashboardBody(canvas *gfx.Canvas, content gfx.Rect) {
 	p := state.dashboardPanel()
 	if p == nil {
 		return
-	}
-	// A row control that changes the row's content (the disk summary opening
-	// its disk view) hands the keyboard back to the host list.
-	if !d.pendingFocus.IsZero() {
-		canvas.RequestFocusOnce(d.pendingFocus)
-		d.pendingFocus = gfx.ID{}
 	}
 	layout := &state.sectionBodies.dashboard
 	if layout.scroll.Valid() {

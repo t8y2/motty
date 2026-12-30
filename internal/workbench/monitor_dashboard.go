@@ -116,13 +116,12 @@ type dashboardState struct {
 	addAnchor       gfx.Rect
 	visibleIDs      []string
 	panelOrder      []int
-	// pendingFocus is the keyboard target the next dashboard paint requests,
-	// such as the host list after opening a row's disk view.
-	pendingFocus    gfx.ID
-	panelChoice     int
-	modeChoice      int
-	intervalChoice  int
-	retentionChoice int
+	// pendingDiskFocus keeps focus on the row whose mount summary opened Disks.
+	pendingDiskFocus *dashboardRow
+	panelChoice      int
+	modeChoice       int
+	intervalChoice   int
+	retentionChoice  int
 	// The simple view's host column: its width once the user drags the
 	// divider, the drag's pointer offset, the header's painted origin and a
 	// double click waiting for the next paint to measure the names.
@@ -738,14 +737,12 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			row.simplePage = n % 3
 		}
-	case id.Scope() == hitDashboardSimpleMounts && p != nil:
+	case id.Scope() == hitDashboardSimpleMounts && p != nil && p.Simple:
 		if h, ok := s.hostByID(uint32(item(id))); ok {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			if row.visible[3] {
 				row.simplePage = 1
-				// The summary button disappears with the overview; keep the
-				// keyboard in the host list, one Tab from the row's Disks tab.
-				d.pendingFocus = hitDashboardScroll
+				d.pendingDiskFocus = row
 			}
 		}
 
