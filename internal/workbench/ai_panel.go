@@ -875,7 +875,7 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 	// order (Monitor > Files > Processes > Containers).
 	plan := state.workspaceDockPlan(workspace, size)
 	switch keep {
-	case sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers:
+	case sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers, sidePanelSlurm:
 		if state.workspaceDrawerCandidate(keep, workspace, plan) {
 			state.preferredDrawerPanel = keep
 		} else if state.preferredDrawerPanel == keep {

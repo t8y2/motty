@@ -56,6 +56,9 @@ type remoteToolsWindow struct {
 }
 
 func remoteToolModule(mode remoteToolsMode) detachableModule {
+	if mode == remoteModeSlurm {
+		return moduleSlurm
+	}
 	if mode == remoteModeProcesses {
 		return moduleProcesses
 	}
@@ -122,7 +125,10 @@ func (state *State) toggleVisibleDockedRemoteTool(session *Session, mode remoteT
 }
 
 func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, switchTab bool) {
-	mode := remoteModeForTab(tab)
+	state.openRemoteToolMode(session, tab, switchTab, remoteModeForTab(tab))
+}
+
+func (state *State) openRemoteToolMode(session *Session, tab remoteTab, switchTab bool, mode remoteToolsMode) {
 	owners := []*State{state}
 	if group := state.options.Group; group != nil {
 		group.mu.Lock()
@@ -182,6 +188,9 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 		columnWidths:    &w.owner.remoteColumnWidths,
 		shellCustomLast: state.remote.shellCustomLast,
 	}
+	if mode == remoteModeSlurm {
+		w.ui.remote.slurm = newSlurmView()
+	}
 	hostInMain := !state.terminalOnly && state.moduleWindowMode(w.module()) == moduleModeMain
 	if hostInMain {
 		state.remoteWindows = append(state.remoteWindows, w)
@@ -203,6 +212,9 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 }
 
 func (w *remoteToolsWindow) windowTitle() string {
+	if w.mode == remoteModeSlurm {
+		return "Slurm"
+	}
 	m := w.ui.messages.Tools
 	if w.mode == remoteModeProcesses {
 		return m.RemoteProcessesTitle
@@ -388,6 +400,9 @@ func (w *remoteToolsWindow) dispose() {
 	w.ui.closeRemoteDiskUsage()
 	w.ui.closeRemoteComposeConfig()
 	w.ui.closeRemoteImageHistory()
+	if v := w.ui.remote.slurm; v != nil {
+		v.stopCollectors()
+	}
 	w.cancel()
 	w.session.sudoCommands, w.session.sudoPassword = false, ""
 	if w.owner != nil {
@@ -567,8 +582,7 @@ func (w *remoteToolsWindow) actMode(id gfx.ID, allowBatch bool) {
 		case id == hitRemoteClose || id == hitRemoteDismiss:
 			w.close()
 		case id == hitRemoteAutoToggle:
-			w.ui.remote.auto.enabled = !w.ui.remote.auto.enabled
-			w.ui.remote.auto.restart()
+			w.ui.toggleRemoteAuto()
 		case id.Scope() == hitRemoteIntervals:
 			if index := item(id); index >= 0 && index < len(remoteRefreshIntervals) {
 				w.ui.remote.auto.interval = remoteRefreshIntervals[index]
@@ -590,6 +604,15 @@ func (w *remoteToolsWindow) actMode(id gfx.ID, allowBatch bool) {
 func (w *remoteToolsWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if w.closed {
 		return gfx.EventResult{Handled: true}
+	}
+	if w.mode == remoteModeSlurm && event.Key == gfx.KeyEscape {
+		// Leave Escape to Viva's popup dismissal when a menu owns focus.
+		if event.Release || !w.inMainPanel && w.page != nil && len(w.page.GetMenus()) > 0 {
+			return gfx.EventResult{}
+		}
+		if w.ui.remote.slurm.back() {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 	}
 	w.ui.shortcuts = w.owner.shortcuts
 	switch w.ui.modal {

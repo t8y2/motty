@@ -198,7 +198,7 @@ func (state *State) detachSidePanelForSessionAt(panel sidePanel, sessionID uint3
 	if state == nil || state.closed || state.terminalOnly || state.options.OpenContentWindow == nil {
 		return false
 	}
-	if panel == sidePanelProcesses || panel == sidePanelContainers {
+	if panel.isRemoteTool() {
 		return state.popOutDockedRemoteToolPanel(panel, drop)
 	}
 	mod, ok := sidePanelDetachable(panel)
@@ -348,7 +348,7 @@ func (state *State) dockSidePanelToMain(panel sidePanel, edge *components.DockEd
 	if state == nil || state.closed || panel >= sidePanelCount {
 		return
 	}
-	if panel == sidePanelProcesses || panel == sidePanelContainers {
+	if panel.isRemoteTool() {
 		state.dockRemoteToolPanelToMain(panel, edge)
 		return
 	}

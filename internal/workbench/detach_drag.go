@@ -316,7 +316,7 @@ func (state *State) drawForeignModuleDrag(d *ui.DrawContext) {
 			if drag.edge == components.DockBottom {
 				extent = state.panelBottomHeight(panel, area.Height)
 			} else if extent <= 0 {
-				if panel == sidePanelProcesses || panel == sidePanelContainers {
+				if panel.isRemoteTool() {
 					extent = state.remotePanelPreferredWidth(panel, area.Width)
 				} else {
 					extent = dockBottomDefault

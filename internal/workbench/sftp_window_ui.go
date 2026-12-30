@@ -1017,6 +1017,9 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 				if action == hitSFTPEditExternal && !local {
 					item.Disabled = item.Disabled || !w.owner.externalEditReady()
 				}
+				if action == hitSFTPMenuSlurm {
+					item.Disabled = item.Disabled || tab.view.slurmSending
+				}
 				if action == hitSFTPExecute && !local {
 					item.Disabled = item.Disabled || !w.owner.canExecuteRemoteSFTP(&tab.session, tab.view)
 				}

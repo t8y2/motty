@@ -954,6 +954,9 @@ func (state *State) remoteStatusLabel(rawState, fallback string) string {
 // =============================================================================
 
 func (w *remoteToolsWindow) remoteTitlebarMeta(rp remoteVisualColors) (iconGlyph gfx.Icon, iconColor gfx.Color, badgeText string, badgeBg, badgeFg gfx.Color) {
+	if w.mode == remoteModeSlurm {
+		return lucideIcons[iconHosts], rp.blue, "", rp.card, rp.muted
+	}
 	iconGlyph = lucideIcons[iconDocker]
 	iconColor = rp.blue
 	badgeBg, badgeFg = rp.card, rp.muted

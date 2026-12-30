@@ -733,6 +733,19 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		monitorAutoAlias = "мониторинг ресурсов открывать автоматически при подключении"
 	}
 	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
+	sm := state.slurmText()
+	group(settingsConnection, "Slurm", "Slurm", "")
+	rowSearch(settingsConnection, sm.Mode, "", "Slurm TCP srun GPU "+strings.Join(sm.Modes[:], " "))
+	slurmOpt := state.slurmPrefs.effective(Host{})
+	if slurmOpt.Mode != "tcp" {
+		rowSearch(settingsConnection, sm.Collector, "", "Shell Bash Python 3 "+sm.Shell)
+	}
+	if slurmOpt.Collector != "shell" {
+		row(settingsConnection, sm.Python, "")
+	}
+	if slurmOpt.Mode == "tcp" {
+		row(settingsConnection, sm.Ports, "")
+	}
 	group(settingsConnection, m.SettingsSecProxy, m.SettingsSecProxy, "")
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)

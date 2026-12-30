@@ -18,6 +18,7 @@ var sftpMenuHits = tree.Feature("sftp-menu")
 var (
 	hitSFTPMenuDismiss            = tree.ID(sftpMenuHits, "sftp-menu-dismiss")
 	hitSFTPMenuOpen               = tree.ID(sftpMenuHits, "sftp-menu-open")
+	hitSFTPMenuSlurm              = tree.ID(sftpMenuHits, "sftp-menu-slurm")
 	hitSFTPMenuExecute            = tree.ID(sftpMenuHits, "sftp-menu-execute")
 	hitSFTPMenuDownload           = tree.ID(sftpMenuHits, "sftp-menu-download")
 	hitSFTPMenuDownloadTo         = tree.ID(sftpMenuHits, "sftp-menu-download-to")
@@ -50,6 +51,8 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 	switch id {
 	case hitSFTPMenuOpen:
 		return hitSFTPOpenEntry, true
+	case hitSFTPMenuSlurm:
+		return hitSFTPMenuSlurm, true
 	case hitSFTPMenuExecute:
 		return hitSFTPExecute, true
 	case hitSFTPMenuDownload:
@@ -223,6 +226,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		rows.add(components.ContextMenuItem{ID: hitSFTPMenuOpen, Label: messages.SFTPOpen, Icon: icon(iconFolderOpen), Disabled: busy})
 		if !local && sftpEntryExecutable(session, selected) {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuExecute, Label: messages.SFTPExecute, Icon: icon(iconPlay), Disabled: busy || !state.canExecuteRemoteSFTP(session, view)})
+		}
+		if !local && slurmScript(session, view) != "" {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuSlurm, Label: state.slurmText().SFTPSubmit, Icon: icon(iconPlay), Disabled: busy || view.slurmSending})
 		}
 		if local && selected.Mode.IsRegular() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy})

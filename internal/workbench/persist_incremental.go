@@ -394,6 +394,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.AutoRecord == right.AutoRecord && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
 		left.PromptUsername == right.PromptUsername && left.SkipGlobalLogin == right.SkipGlobalLogin && left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginSnippet == right.LoginSnippet && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
 		left.SFTPLocalStart == right.SFTPLocalStart && left.SFTPRemoteStart == right.SFTPRemoteStart &&
+		left.SlurmMode == right.SlurmMode &&
 		left.ContainerTool == right.ContainerTool &&
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&
 		left.IdleInputCustom == right.IdleInputCustom &&

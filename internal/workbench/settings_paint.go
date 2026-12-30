@@ -1123,6 +1123,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintStartupSettings(page)
 			page.toggleRow(messages.SettingsMonitorAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorAutoOpen)
 		})
+		state.paintSlurmSettings(page)
 		page.group(messages.SettingsSecProxy, func() {
 			settingsChoiceRow(page, messages.SettingsNetworkProxy, messages.SettingsNetworkProxyDescription, &state.networkProxy, settingsNetworkProxyChoices[:], state.settingsNetworkProxyLabel,
 				func() { state.save() }, nil)

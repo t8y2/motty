@@ -141,7 +141,8 @@ type savedState struct {
 	// MonitorPanelAutoOpen shows the resource monitor beside a workspace when
 	// its session connects. It is off by default, so no state written before
 	// the choice existed starts sampling on its own.
-	MonitorPanelAutoOpen bool `json:"monitor_panel_auto_open,omitempty"`
+	Slurm                slurmPreferences `json:"slurm,omitzero"`
+	MonitorPanelAutoOpen bool             `json:"monitor_panel_auto_open,omitempty"`
 	// X11RemoteAccess is how far the built-in X11 server's TCP port reaches:
 	// "off" (the default, no port), "local" (this computer only) or "lan"
 	// (every interface). X11Display is the display number of that port: TCP
@@ -944,6 +945,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		ConnectionKeepAliveOff:       state.connectionKeepAlive == 0,
 		ConnectionReconnect:          state.connectionReconnect.String(),
 		ConnectionDebugLog:           state.sshDebugLogEnabled(),
+		Slurm:                        state.slurmPrefs,
 		MonitorPanelAutoOpen:         state.monitorPanelAutoOpen,
 		X11RemoteAccess:              state.x11RemoteMode.String(),
 		X11Server:                    state.x11Server.String(),
@@ -1890,6 +1892,10 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
+	state.slurmPrefs = saved.Slurm
+	state.slurmPrefs.Mode = slurmHostMode(saved.Slurm.Mode)
+	state.slurmPorts.SetText(saved.Slurm.PortRange)
+	state.slurmPython.SetText(saved.Slurm.Python)
 	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
 	state.x11RemoteMode = x11RemoteAccessFromString(saved.X11RemoteAccess)
 	state.x11Server = x11ServerModeFromString(saved.X11Server)

@@ -364,7 +364,7 @@ func (state *State) panelBottomHeight(panel sidePanel, room float32) float32 {
 	height := state.panelDocks[panel].height
 	if height <= 0 {
 		height = dockBottomDefault
-		if panel == sidePanelAssistant || panel == sidePanelProcesses || panel == sidePanelContainers {
+		if panel == sidePanelAssistant || panel.isRemoteTool() {
 			// The title row and enough vertical space for tables or conversation.
 			height = aiBottomDefault
 		}
@@ -461,6 +461,7 @@ type savedPanelDocks struct {
 	Mux        savedPanelDock `json:"mux,omitzero"`
 	History    savedPanelDock `json:"history,omitzero"`
 	Processes  savedPanelDock `json:"processes,omitzero"`
+	Slurm      savedPanelDock `json:"slurm,omitzero"`
 	Containers savedPanelDock `json:"containers,omitzero"`
 }
 
@@ -484,6 +485,8 @@ func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
 		return &docks.Processes
 	case sidePanelContainers:
 		return &docks.Containers
+	case sidePanelSlurm:
+		return &docks.Slurm
 	}
 	return &docks.Mux
 }
@@ -505,7 +508,7 @@ func (state *State) savedPanelDocks() *savedPanelDocks {
 			out.StackShare = dock.share
 			out.StackAnchor = dock.anchor
 		}
-		if panel == sidePanelProcesses || panel == sidePanelContainers {
+		if panel.isRemoteTool() {
 			out.Width = state.remotePanelWidth[remotePanelSlot(panel)]
 		}
 	}
@@ -532,7 +535,7 @@ func (state *State) restorePanelDocks(saved *savedPanelDocks) {
 			}
 		}
 		state.panelDocks[panel] = dock
-		if panel == sidePanelProcesses || panel == sidePanelContainers {
+		if panel.isRemoteTool() {
 			state.remotePanelWidth[remotePanelSlot(panel)] = max(in.Width, 0)
 		}
 	}
@@ -581,6 +584,8 @@ func panelDockName(panel sidePanel) string {
 		return "processes"
 	case sidePanelContainers:
 		return "containers"
+	case sidePanelSlurm:
+		return "slurm"
 	}
 	return ""
 }
@@ -605,6 +610,7 @@ var dockDividerIDs = [sidePanelCount]gfx.ID{
 	sidePanelHistory:    hitHistoryPanelDivider,
 	sidePanelProcesses:  hitRemoteProcessesDivider,
 	sidePanelContainers: hitRemoteContainersDivider,
+	sidePanelSlurm:      hitSlurmDivider,
 }
 
 // dockStackHits names the horizontal dividers between stacked panels.
@@ -758,7 +764,7 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 			return -1
 		}
 		state.refreshWorkspaceViews()
-	case sidePanelProcesses, sidePanelContainers:
+	case sidePanelProcesses, sidePanelContainers, sidePanelSlurm:
 		slot := remotePanelSlot(panel)
 		width = fit(min(remotePanelMinWidth, room.Width*0.7), min(remotePanelMaxWidth, room.Width*0.75))
 		if width == state.remotePanelWidth[slot] {
@@ -1175,7 +1181,7 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 // workspaceDockOrder is the order the panels of a workspace stand in from their
 // edge inward.
 var workspaceDockOrder = [...]sidePanel{
-	sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory, sidePanelProcesses, sidePanelContainers,
+	sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory, sidePanelProcesses, sidePanelContainers, sidePanelSlurm,
 }
 
 // paintPanelOuterEdge draws a docked panel's 1px boundary on the side where a
@@ -1290,6 +1296,14 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		}
 		spec.Rank = 6
 		level.add(sidePanelContainers, spec)
+	}
+	if state.dockedRemoteToolForWorkspace(workspace, remoteModeSlurm) != nil && fits(sidePanelSlurm, size.Width >= contextDrawerAt) {
+		spec := state.dockSpec(sidePanelSlurm, state.remotePanelPreferredWidth(sidePanelSlurm, bounds.Width), bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = min(remotePanelMinWidth, spec.Extent)
+		}
+		spec.Rank = 7
+		level.add(sidePanelSlurm, spec)
 	}
 	return level.solve(state, bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 }

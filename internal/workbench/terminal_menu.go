@@ -432,6 +432,9 @@ func (state *State) declareTerminalMenu() {
 	if state.remoteToolsOffered(session) {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTools, Label: messages.Tools.RemoteContainersMenu, Icon: icon(iconDocker)})
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuProcesses, Label: messages.Tools.RemoteProcessesMenu, Icon: icon(iconProcess)})
+		if state.slurmOffered(session) {
+			rows.add(components.ContextMenuItem{ID: hitSlurmOpen, Label: "Slurm", Icon: icon(iconHosts)})
+		}
 	}
 	reconnect, restart, disconnect := state.canReconnect(session), state.canReconnectLive(session), state.canDisconnect(session)
 	if reconnect || restart || disconnect {
@@ -562,6 +565,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.openXYSetup(session)
 	case hitTerminalMenuTools:
 		state.openContainerToolsWindow(session)
+	case hitSlurmOpen:
+		state.openSlurm(session)
 	case hitTerminalMenuProcesses:
 		state.openProcessToolsWindow(session)
 	case hitTerminalMenuStats:

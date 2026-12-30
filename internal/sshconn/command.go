@@ -530,9 +530,23 @@ func streamLines(reader *bufio.Reader, maxLineBytes int, skipLongLines bool, lin
 // background and the caller closes it when it is done with the command; the
 // command's exit does not wait for it. A non-zero exit is an *ssh.ExitError.
 func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
-	if command == "" {
-		return errors.New("sshconn: empty command")
+	return conn.pipeOn(ctx, nil, command, stdin, stdout)
+}
+
+// PipeRelayCommand starts a fixed-target relay on the innermost authenticated
+// login hop. Without a jump the connected host itself is the login node.
+func (conn *Conn) PipeRelayCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
+	owner := conn
+	if conn.owner != nil {
+		owner = conn.owner
 	}
+	owner.mu.Lock()
+	hop := owner.proxyJumpClient
+	owner.mu.Unlock()
+	return conn.pipeOn(ctx, hop, command, stdin, stdout)
+}
+
+func (conn *Conn) pipeOn(ctx context.Context, client *ssh.Client, command string, stdin io.Reader, stdout io.Writer) error {
 	if command == "" {
 		return errors.New("sshconn: empty command")
 	}
@@ -542,16 +556,15 @@ func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Read
 	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
-	if conn.ctx != nil {
-		select {
-		case <-conn.ctx.Done():
-			return ErrCanceled
-		default:
-		}
+	if conn.ctx != nil && conn.ctx.Err() != nil {
+		return ErrCanceled
 	}
-	client, err := conn.SessionClient(ctx)
-	if err != nil {
-		return err
+	if client == nil {
+		var err error
+		client, err = conn.SessionClient(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	operationCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

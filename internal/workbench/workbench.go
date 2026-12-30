@@ -591,10 +591,10 @@ type State struct {
 	fileTabStrip          tabStrip
 	fileManagerRect       gfx.Rect
 	remoteWindows         []*remoteToolsWindow
-	remotePanelWidth      [2]float32
-	remotePanelRects      [2]gfx.Rect
-	remotePanelDrawerOpen [2]bool
-	remotePanelOverDraw   [2]func(*ui.DrawContext)
+	remotePanelWidth      [remotePanelCount]float32
+	remotePanelRects      [remotePanelCount]gfx.Rect
+	remotePanelDrawerOpen [remotePanelCount]bool
+	remotePanelOverDraw   [remotePanelCount]func(*ui.DrawContext)
 	// preferredDrawerPanel remembers which workspace panel (Monitor, Files,
 	// Processes, or Containers) should claim the single modal drawer slot when
 	// a narrow viewport cannot dock more than one of them side by side.
@@ -1240,6 +1240,9 @@ type State struct {
 	monitorMenu                 bool
 	monitorMenuSession          uint32
 	monitorWidth                float32
+	slurmPrefs                  slurmPreferences
+	slurmPython                 ui.Field
+	slurmPorts                  ui.Field
 	monitorPanelAutoOpen        bool
 	sftpPanelWidth              float32
 	sftpDrawerMiddleClick       bool

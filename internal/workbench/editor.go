@@ -76,6 +76,7 @@ type hostEditor struct {
 	// encoding is the remote charset the host's shells or FTP file names use:
 	// empty is UTF-8.
 	encoding      string
+	slurmMode     string
 	containerTool string
 	icon          hostIcon
 	color         text.Editor
@@ -589,6 +590,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.tagPicker = hostTagPicker{}
 	editor.groupPicker = hostGroupPicker{}
 	editor.encoding = host.Encoding
+	editor.slurmMode = host.SlurmMode
 	editor.containerTool = host.ContainerTool
 	editor.icon = hostIconAuto
 	editor.port = text.Editor{}
@@ -645,7 +647,7 @@ func (editor *hostEditor) load(host Host) {
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.Protocol.usesSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.SkipGlobalLogin || host.LoginCommand != "" || host.LoginSnippet != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
-	if host.Protocol.usesSSH() && (host.ContainerTool != "" || host.isSSH() && host.Transfer != transferAuto || host.SFTPLocalStart != "" || host.SFTPRemoteStart != "" || host.Encoding != "" || host.Proxy != nil || host.ProxyBypass != "" || host.ProxyProfile != "" || host.loginSteps.key() != "") {
+	if host.Protocol.usesSSH() && (host.SlurmMode != "" || host.ContainerTool != "" || host.isSSH() && host.Transfer != transferAuto || host.SFTPLocalStart != "" || host.SFTPRemoteStart != "" || host.Encoding != "" || host.Proxy != nil || host.ProxyBypass != "" || host.ProxyProfile != "" || host.loginSteps.key() != "") {
 		editor.advancedOpen = true
 	}
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
@@ -894,6 +896,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.FTPMode = editor.ftpMode
 	}
 	if host.isSSH() {
+		host.SlurmMode = editor.slurmMode
 		host.ContainerTool = editor.containerTool
 	}
 	if idleKeepAliveProtocol(editor.protocol) {
@@ -947,6 +950,7 @@ func (editor *hostEditor) reset() {
 	editor.tagPicker = hostTagPicker{}
 	editor.groupPicker = hostGroupPicker{}
 	editor.encoding = ""
+	editor.slurmMode = ""
 	editor.containerTool = ""
 	editor.icon, editor.iconChosen, editor.system = hostIconAuto, false, sshconn.SystemUnknown
 	editor.port = text.Editor{}
