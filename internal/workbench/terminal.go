@@ -3649,8 +3649,7 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 		// before the platform's line edits, which would rewrite it. The program
 		// keeps its keys only where it negotiated a keyboard protocol of its
 		// own; win32 input records are how a local console shell receives keys.
-		if t.screen.KeyboardFlags() == 0 && state.ghostKey(session, event) {
-			t.noteAcceptedKey(event)
+		if state.ghostKey(session, event) {
 			return handled
 		}
 		if letter, ok := term.CommandLineEdit(event.Key, event.Modifiers); ok && keymap.Primary == gfx.ModifierMeta &&
@@ -3719,8 +3718,7 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 		return t.scrollPage(event.Key)
 	}
 	modes := t.screen.Modes()
-	if t.screen.KeyboardFlags() == 0 && state.ghostKey(session, event) {
-		t.noteAcceptedKey(event)
+	if state.ghostKey(session, event) {
 		return handled
 	}
 	if event.Key == gfx.KeyEnter && event.Modifiers == 0 {

@@ -267,6 +267,64 @@ func TestCtrlCCopyProtectionHeadless(t *testing.T) {
 	}
 }
 
+func TestCtrlCCopyProtectionAcceptSuggestionBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mode       completionMode
+		suggestion bool
+	}{
+		{"list", completionList, true},
+		{"inline", completionInline, true},
+		{"no suggestion", completionInline, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, shell, advance := shellSuggestionSession(t)
+			state.terminalCtrlCMode = ctrlCAll
+			state.setCompletionMode(tc.mode)
+			state.shortcuts.chords.Unbind(shortcutCopy)
+			state.shortcuts.chords.Set(shortcutAcceptSuggestion, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
+			if tc.suggestion {
+				state.snippets.list = []snippet{{Name: "example", Command: "printf hello"}}
+			}
+			var line string
+			shell.onWrite = func(input []byte) {
+				line += string(input)
+				shell.say("\r$ " + line)
+			}
+			advance(100 * time.Millisecond)
+			typeTerminalText(state, "printf ")
+			state.Wake()
+			if tc.mode == completionList {
+				if !state.completion.list.active {
+					t.Fatal("expected a visible completion list")
+				}
+			} else if _, shown := state.commandGhost(&state.sessions[0]); shown != tc.suggestion {
+				t.Fatalf("inline suggestion visible=%t, want %t", shown, tc.suggestion)
+			}
+			before := len(shell.typed())
+			event := ctrlCEvent(terminalHit(state, 0))
+			routeCtrlCEvent(state, event)
+			if tc.suggestion {
+				if got := shell.typed()[before:]; got != "hello" {
+					t.Fatalf("accept suggestion sent %q, want %q", got, "hello")
+				}
+				if state.ctrlCGuard.armed != nil {
+					t.Fatal("accepting a suggestion armed an interrupt")
+				}
+				return
+			}
+			if got := shell.typed()[before:]; got != "" {
+				t.Fatalf("first press without a suggestion sent %q", got)
+			}
+			advance(100 * time.Millisecond)
+			routeCtrlCEvent(state, event)
+			if got := shell.typed()[before:]; got != "\x03" {
+				t.Fatalf("double press without a suggestion sent %q, want Ctrl+C", got)
+			}
+		})
+	}
+}
+
 func ctrlCSplit(t *testing.T) (*State, *fakeShell, *fakeShell) {
 	t.Helper()
 	state, world, _, localShell := liveSession(t)

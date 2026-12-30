@@ -718,12 +718,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 			state.cancelCtrlCArm()
 			return result
 		}
-		if protected, handled := state.ctrlCShortcut(event); handled {
+		if protected, handled := state.ctrlCShortcut(event, chord); handled {
 			return protected
 		}
 		return result
 	}
-	if result, handled := state.ctrlCShortcut(event); handled {
+	if result, handled := state.ctrlCShortcut(event, chord); handled {
 		return result
 	}
 	return state.routeShortcut(event, chord, action)

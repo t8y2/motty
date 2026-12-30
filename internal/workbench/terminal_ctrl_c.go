@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 )
 
 // The zero value preserves the traditional behavior, including existing profiles
@@ -70,7 +71,7 @@ func (state *State) ctrlCProtected(session *Session) bool {
 }
 
 // ctrlCShortcut protects Copy and any Ctrl+C left to the terminal.
-func (state *State) ctrlCShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
+func (state *State) ctrlCShortcut(event gfx.KeyEvent, chord keymap.Chord) (gfx.EventResult, bool) {
 	session := state.runningTerminalSession(event.Target)
 	if session == nil || !state.ctrlCProtected(session) ||
 		state.terminalMenu.open || state.openMenuScroll() != nil ||
@@ -90,6 +91,20 @@ func (state *State) ctrlCShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	// a completed gesture. Legacy terminals need not deliver key-up at all.
 	if event.Repeat {
 		return handled, true
+	}
+	// The shortcut router leaves Accept suggestion to the terminal UI. Give
+	// it the chord before protecting a Ctrl+C that would reach the shell.
+	if chord == state.shortcuts.chords.Chord(shortcutAcceptSuggestion) {
+		if state.completion.list.sessionID == session.ID {
+			if result, handled := state.completionKey(event); handled {
+				state.cancelCtrlCArm()
+				return result, true
+			}
+		}
+		if state.ghostKey(session, event) {
+			state.cancelCtrlCArm()
+			return handled, true
+		}
 	}
 	if terminal.selection.selected {
 		state.cancelCtrlCArm()
