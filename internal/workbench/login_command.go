@@ -1371,22 +1371,27 @@ func (state *State) runLoginCommand(session *Session) {
 	state.sendInitializationCommand(session)
 }
 
-// requestLoginCommandFrames schedules the existing quiet fallback only while
-// an unreported prompt still has an initialization command waiting.
+// requestLoginCommandFrames wakes the window for login command deadlines and
+// for prompt checks that need time to settle.
 func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 	now := state.now()
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		t := session.term
-		if t != nil && t.totpWait != nil {
+		if t == nil || t.shell == nil || t.ended || t.totpWait != nil {
 			continue
 		}
-		if t != nil && t.login.needsShellPrompt() && t.login.armedAt > 0 && !t.login.paused && !t.ended && t.shell != nil {
+		if t.login.running {
+			// A silent step still has an execution deadline, even when it is the last one.
+			if remaining := t.login.sentAt + loginCommandExecTimeout - now; remaining > 0 {
+				canvas.RequestFrameIn(remaining)
+			}
+		} else if t.login.needsShellPrompt() && t.login.armedAt > 0 && !t.login.paused {
 			if remaining := t.login.armedAt + loginCommandExecTimeout - now; remaining > 0 {
 				canvas.RequestFrameIn(remaining)
 			}
 		}
-		if t != nil && t.login.hasNext() && !t.login.paused && !t.login.running && !t.login.waitPrompt && t.login.waitsForPrompt(t) && t.login.armedAt > 0 && t.shell != nil && !t.ended {
+		if t.login.hasNext() && !t.login.paused && !t.login.running && !t.login.waitPrompt && t.login.waitsForPrompt(t) && t.login.armedAt > 0 {
 			// The first line waits for the host's prompt: look again once the
 			// output has settled, and at the latest when the wait times out.
 			if wait := t.login.quietWait(now, loginCommandQuiet); t.login.seen && wait > 0 {
@@ -1396,15 +1401,13 @@ func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 			}
 			continue
 		}
-		if t != nil && t.login.running && t.login.hasNext() && !t.login.local && !t.login.paused && !t.login.useQuietFallback(t) && !t.login.hasExitCode && t.login.seen && t.shell != nil && !t.ended {
+		if t.login.running && t.login.hasNext() && !t.login.local && !t.login.paused && !t.login.useQuietFallback(t) && !t.login.hasExitCode && t.login.seen {
 			if grace := t.login.quietWait(now, loginCommandGrace); grace > 0 {
 				canvas.RequestFrameIn(grace)
-			} else if remaining := t.login.sentAt + loginCommandExecTimeout - now; remaining > 0 {
-				canvas.RequestFrameIn(remaining)
 			}
 			continue
 		}
-		if t == nil || !t.login.hasNext() || t.login.paused || (t.login.waitPrompt && t.login.isWorkspaceStep && !t.login.subshellQuiet) || !t.login.seen || !t.login.useQuietFallback(t) || t.shell == nil || t.ended {
+		if !t.login.hasNext() || t.login.paused || (t.login.waitPrompt && t.login.isWorkspaceStep && !t.login.subshellQuiet) || !t.login.seen || !t.login.useQuietFallback(t) {
 			continue
 		}
 		if t.login.waitPrompt || t.login.running {
@@ -1412,12 +1415,8 @@ func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 				canvas.RequestFrameIn(wait)
 			} else if grace := t.login.quietWait(now, loginCommandGrace); grace > 0 {
 				canvas.RequestFrameIn(grace)
-			} else if t.login.running || (t.login.dynamicTakeover && t.login.armedAt > 0) {
-				deadline := t.login.sentAt
-				if !t.login.running {
-					deadline = t.login.armedAt
-				}
-				if remaining := deadline + loginCommandExecTimeout - now; remaining > 0 {
+			} else if !t.login.running && t.login.dynamicTakeover && t.login.armedAt > 0 {
+				if remaining := t.login.armedAt + loginCommandExecTimeout - now; remaining > 0 {
 					canvas.RequestFrameIn(remaining)
 				}
 			}

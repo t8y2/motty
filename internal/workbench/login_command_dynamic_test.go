@@ -638,6 +638,61 @@ func TestMultilineLoginCommandRemoteShellClearsSubmittedLinesAfterBatchEnds(t *t
 	})
 }
 
+func TestMultilineLoginCommandDynamicTakeoverSchedulesSilentStepDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		next      string
+		wantAbort bool
+	}{
+		{name: "queued command", next: "\necho queued", wantAbort: true},
+		{name: "final command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, shell, now := loginCommandTestSession(t, "s target\nread -rs reply"+tc.next)
+			session := &state.sessions[0]
+			token := session.term.folderToken
+
+			promptMark(shell, token, "A")
+			shell.say("[ops@jump ~]$ ")
+			promptMark(shell, token, "B")
+			state.Wake()
+
+			promptMark(shell, token, "C")
+			shell.say("s target\r\n[root@target ~]# ")
+			state.Wake()
+			*now += loginCommandGrace
+			state.Wake()
+
+			const sent = "s target\rread -rs reply\r"
+			if got := shell.typed(); got != sent {
+				t.Fatalf("typed %q, want %q", got, sent)
+			}
+			if login := &session.term.login; !login.dynamicTakeover || !login.running || login.seen {
+				t.Fatalf("expected a silent step after takeover, got takeover=%v running=%v output=%v", login.dynamicTakeover, login.running, login.seen)
+			}
+
+			var canvas gfx.Canvas
+			state.requestLoginCommandFrames(&canvas)
+			delay, scheduled := canvas.NextFrame()
+			if !scheduled || delay != loginCommandExecTimeout {
+				t.Fatalf("silent step scheduled a frame at %v (%v), want %v", delay, scheduled, loginCommandExecTimeout)
+			}
+			*now += delay
+			state.Wake()
+
+			if session.term.initializing() {
+				t.Fatal("silent step still initializing after its deadline")
+			}
+			if got := session.LoginCommandAborted() != ""; got != tc.wantAbort {
+				t.Fatalf("abort reported = %v, want %v", got, tc.wantAbort)
+			}
+			if got := shell.typed(); got != sent {
+				t.Fatalf("typed %q after deadline, want %q", got, sent)
+			}
+		})
+	}
+}
+
 func TestMultilineLoginCommandDynamicTakeoverDoesNotSendNextStepIntoREPL(t *testing.T) {
 	t.Run("second step opens python REPL", func(t *testing.T) {
 		state, shell, now := loginCommandTestSession(t, "s 10.8.1.2\npython3\necho should-not-run")
