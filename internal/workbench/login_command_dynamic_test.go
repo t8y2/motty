@@ -637,3 +637,132 @@ func TestMultilineLoginCommandRemoteShellClearsSubmittedLinesAfterBatchEnds(t *t
 		}
 	})
 }
+
+func TestMultilineLoginCommandDynamicTakeoverDoesNotSendNextStepIntoREPL(t *testing.T) {
+	t.Run("second step opens python REPL", func(t *testing.T) {
+		state, shell, now := loginCommandTestSession(t, "s 10.8.1.2\npython3\necho should-not-run")
+		session := &state.sessions[0]
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		*now += loginCommandGrace
+		state.Wake()
+
+		want := "s 10.8.1.2\rpython3\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 2 typed %q, want %q", got, want)
+		}
+		if !session.term.login.dynamicTakeover {
+			t.Fatal("expected dynamicTakeover=true after dynamic takeover")
+		}
+
+		// Second step enters Python REPL; neither quiet nor grace may advance step 3.
+		shell.say("python3\r\nPython 3.12.0\r\n>>> ")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("typed step 3 into python REPL after quiet delay: %q", got)
+		}
+		*now += loginCommandGrace
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("typed step 3 into python REPL after grace delay: %q", got)
+		}
+		if !session.term.login.running {
+			t.Fatal("step 2 must stay running while waiting at python REPL")
+		}
+
+		// Timeout aborts remaining commands safely without typing into the REPL.
+		*now += loginCommandExecTimeout
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("typed step 3 into python REPL on timeout: %q", got)
+		}
+		if aborted := session.LoginCommandAborted(); aborted == "" {
+			t.Fatal("expected timeout abort when REPL never returned to a shell prompt")
+		}
+	})
+
+	t.Run("wait-only send gate rejects REPL prompt", func(t *testing.T) {
+		state, shell, now := loginCommandTestSession(t, "s 10.8.1.2\npython3\necho should-not-run")
+		session := &state.sessions[0]
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		*now += loginCommandGrace
+		state.Wake()
+
+		want := "s 10.8.1.2\rpython3\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 2 typed %q, want %q", got, want)
+		}
+
+		// Even if step 2 already completed, the wait-only send gate must refuse >>>.
+		session.term.login.running = false
+		shell.say("python3\r\n>>> ")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("wait-only send gate typed step 3 into REPL: %q", got)
+		}
+		*now += loginCommandExecTimeout
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("wait-only send gate typed step 3 into REPL on timeout: %q", got)
+		}
+		if aborted := session.LoginCommandAborted(); aborted == "" {
+			t.Fatal("expected timeout abort on wait-only send gate stuck at REPL")
+		}
+	})
+
+	t.Run("resumes when REPL exits back to shell prompt", func(t *testing.T) {
+		state, shell, now := loginCommandTestSession(t, "s 10.8.1.2\npython3\necho after-repl")
+		session := &state.sessions[0]
+		token := session.term.folderToken
+
+		promptMark(shell, token, "A")
+		shell.say("[ops@jump ~]$ ")
+		promptMark(shell, token, "B")
+		state.Wake()
+
+		promptMark(shell, token, "C")
+		shell.say("s 10.8.1.2\r\n[root@target ~]# ")
+		state.Wake()
+		*now += loginCommandGrace
+		state.Wake()
+
+		shell.say("python3\r\n>>> ")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+		if got := shell.typed(); got != "s 10.8.1.2\rpython3\r" {
+			t.Fatalf("typed step 3 into python REPL: %q", got)
+		}
+
+		// Once the user exits the REPL back to the remote shell prompt, step 3 proceeds.
+		shell.say("exit()\r\n[root@target ~]# ")
+		state.Wake()
+		*now += loginCommandQuiet
+		state.Wake()
+		want := "s 10.8.1.2\rpython3\recho after-repl\r"
+		if got := shell.typed(); got != want {
+			t.Fatalf("step 3 did not resume after leaving REPL: got %q, want %q", got, want)
+		}
+	})
+}

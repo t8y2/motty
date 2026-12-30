@@ -279,6 +279,12 @@ type loginCommand struct {
 	// subshell integration injection stay disabled until the parent shell's
 	// OSC 133 prompt returns.
 	remoteShell bool
+	// dynamicTakeover marks a session that entered quiet fallback via dynamic
+	// prompt detection rather than a static su/sudo/ssh switch. While set,
+	// every subsequent automated step must also prove the cursor sits at a
+	// shell prompt (not a REPL, pager, menu, or arbitrary output) before
+	// advancing or sending.
+	dynamicTakeover bool
 	// prompt is the host's login prompt, or nil for none. Where the shell does
 	// not report its prompt, a line is typed only once the cursor line matches
 	// it, instead of once the output has merely been quiet.
@@ -718,6 +724,7 @@ func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
 		// clear their stale submission debt before the parent prompt returns.
 		login.remoteShell = false
 		login.subshellQuiet = false
+		login.dynamicTakeover = false
 		t.submittedLines = 0
 	}
 	if !login.running {
@@ -870,29 +877,12 @@ func (t *terminal) atInteractiveShellPrompt() bool {
 		windowsCmdPrompt.MatchString(prompt)
 }
 
-// dynamicShellTakeover reports whether a running post-login step on an
-// integrated parent shell appears to have handed control to a new interactive
-// shell (such as a custom ssh wrapper, alias, function, mosh, or kubectl exec)
-// without emitting the parent shell's OSC 133 markers. OSC 133 keeps priority
-// for loginCommandGrace before any screen-line prompt fallback applies.
-func (login *loginCommand) dynamicShellTakeover(t *terminal, now time.Duration) bool {
-	if !login.running || !login.hasNext() || login.local || login.useQuietFallback(t) || login.hasExitCode {
-		return false
-	}
+// dynamicPromptReady reports whether the current terminal screen shows a safe,
+// non-echo shell prompt (or the host's configured LoginPrompt) after dynamic
+// takeover has replaced parent OSC 133 tracking.
+func (login *loginCommand) dynamicPromptReady(t *terminal, now time.Duration) bool {
 	if t.screen == nil || t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return false
-	}
-	if t.promptStarted && !t.promptIdle() {
-		return false
-	}
-	if !login.seen || login.quietWait(now, loginCommandGrace) > 0 {
-		return false
-	}
-	if !login.commandStarted {
-		curID, curVer := t.screen.LiveCursorStamp()
-		if curID == login.beforeLineID && curVer == login.beforeLineVersion {
-			return false
-		}
 	}
 	fullLine := t.loginPromptLine()
 	if cmdhistory.PasswordPrompt(fullLine) || awaitsConfirmationPrompt(fullLine) {
@@ -912,6 +902,30 @@ func (login *loginCommand) dynamicShellTakeover(t *terminal, now time.Duration) 
 	return t.atInteractiveShellPrompt()
 }
 
+// dynamicShellTakeover reports whether a running post-login step on an
+// integrated parent shell appears to have handed control to a new interactive
+// shell (such as a custom ssh wrapper, alias, function, mosh, or kubectl exec)
+// without emitting the parent shell's OSC 133 markers. OSC 133 keeps priority
+// for loginCommandGrace before any screen-line prompt fallback applies.
+func (login *loginCommand) dynamicShellTakeover(t *terminal, now time.Duration) bool {
+	if !login.running || !login.hasNext() || login.local || login.useQuietFallback(t) || login.hasExitCode {
+		return false
+	}
+	if t.promptStarted && !t.promptIdle() {
+		return false
+	}
+	if !login.seen || login.quietWait(now, loginCommandGrace) > 0 {
+		return false
+	}
+	if !login.commandStarted {
+		curID, curVer := t.screen.LiveCursorStamp()
+		if curID == login.beforeLineID && curVer == login.beforeLineVersion {
+			return false
+		}
+	}
+	return login.dynamicPromptReady(t, now)
+}
+
 func (state *State) loginStepFinished(session *Session, now time.Duration) bool {
 	t := session.term
 	if !t.login.running {
@@ -920,6 +934,7 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 	if t.promptIdle() && !t.promptDirty && t.promptVersion > t.login.promptVersion {
 		t.login.subshellQuiet = false
 		t.login.remoteShell = false
+		t.login.dynamicTakeover = false
 		return true
 	}
 	if t.login.hasExitCode && ((t.login.exitCode != 0 && t.login.policy == loginFailureStop) || (!t.login.hasNext() || t.login.isWorkspaceStep)) {
@@ -929,6 +944,9 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 		return !(t.promptStarted && !t.promptIdle()) && t.login.atPrompt(t, now)
 	}
 	if t.login.useQuietFallback(t) && !(t.promptStarted && !t.promptIdle()) && t.login.seen && t.login.quietWait(now, loginCommandQuiet) == 0 {
+		if t.login.dynamicTakeover {
+			return t.login.dynamicPromptReady(t, now)
+		}
 		rowText := strings.TrimSpace(t.loginPromptLine())
 		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !awaitsConfirmationPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
 			return true
@@ -940,6 +958,7 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 		// autofill and integration injection disabled.
 		t.login.subshellQuiet = true
 		t.login.remoteShell = true
+		t.login.dynamicTakeover = true
 		t.loginPassword = loginPasswordWatch{}
 		t.injection.subshell = subshellInjection{}
 		return true
@@ -1285,9 +1304,16 @@ func (state *State) runLoginCommand(session *Session) {
 				if rowText == "" || awaitsConfirmationPrompt(rowText) || t.login.isEchoOfActiveLine(rowText) {
 					return
 				}
+				if t.login.dynamicTakeover && !t.login.dynamicPromptReady(t, now) {
+					if now-t.login.armedAt >= loginCommandExecTimeout && t.login.hasRemainingSteps() {
+						state.abortLoginCommands(session, loginAbortTimeout)
+					}
+					return
+				}
 			} else {
 				t.login.subshellQuiet = false
 				t.login.remoteShell = false
+				t.login.dynamicTakeover = false
 			}
 		}
 		state.sendInitializationCommand(session)
@@ -1367,8 +1393,12 @@ func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 				canvas.RequestFrameIn(wait)
 			} else if grace := t.login.quietWait(now, loginCommandGrace); grace > 0 {
 				canvas.RequestFrameIn(grace)
-			} else if t.login.running {
-				if remaining := t.login.sentAt + loginCommandExecTimeout - now; remaining > 0 {
+			} else if t.login.running || (t.login.dynamicTakeover && t.login.armedAt > 0) {
+				deadline := t.login.sentAt
+				if !t.login.running {
+					deadline = t.login.armedAt
+				}
+				if remaining := deadline + loginCommandExecTimeout - now; remaining > 0 {
 					canvas.RequestFrameIn(remaining)
 				}
 			}
