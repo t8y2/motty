@@ -187,6 +187,7 @@ type savedState struct {
 	TerminalRightClickPaste      bool         `json:"terminal_right_click_paste,omitempty"`
 	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"`
 	TerminalCtrlVPasteOff        bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
+	TerminalCtrlCMode            string       `json:"terminal_ctrl_c_mode,omitempty"`
 	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle             bool         `json:"terminal_tab_title,omitempty"`
 	TerminalShowLatency          bool         `json:"terminal_show_latency,omitempty"`
@@ -973,6 +974,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalRightClickPaste:      state.terminalRightClickPaste,
 		TerminalMiddleClickPasteOff:  state.terminalMiddleClickPasteOff,
 		TerminalCtrlVPasteOff:        state.terminalCtrlVPasteOff,
+		TerminalCtrlCMode:            string(state.terminalCtrlCMode),
 		TabTitleMode:                 state.tabTitleMode,
 		TerminalShowLatency:          state.terminalShowLatency,
 		TerminalToolbarPosition:      state.terminalToolbarPosition.String(),
@@ -1916,6 +1918,8 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
 	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
+	state.terminalCtrlCMode = normalizeTerminalCtrlCMode(terminalCtrlCMode(saved.TerminalCtrlCMode))
+	state.cancelCtrlCArm()
 	state.tabIPSuffix = saved.TabIPSuffix
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode

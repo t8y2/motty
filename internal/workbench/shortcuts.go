@@ -518,6 +518,7 @@ func shortcutActionFromString(value string) shortcutAction {
 // to app.Config.OnShortcut so ordinary pages can own shortcuts without moving
 // text insertion, dead keys, or IME composition out of the native text path.
 func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	state.observeCtrlCKey(event)
 	// Keyboard input cancels a pending hover switch before it can take the
 	// keyboard away from the tab the user just chose.
 	state.tabHover = windowTabHover{}
@@ -724,6 +725,29 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		}
 	}
 	action := state.workspaceShortcut(chord, event.Target)
+	if chord.Char != 'c' || chord.Modifiers != gfx.ModifierControl {
+		return state.routeShortcut(event, chord, action)
+	}
+	// Let a custom action or snippet take the chord first. A binding alone
+	// doesn't mean it handled the key: Cut and terminal priority can decline it.
+	if action != shortcutCopy {
+		result := state.routeShortcut(event, chord, action)
+		if result.Handled {
+			state.cancelCtrlCArm()
+			return result
+		}
+		if protected, handled := state.ctrlCShortcut(event, chord); handled {
+			return protected
+		}
+		return result
+	}
+	if result, handled := state.ctrlCShortcut(event, chord); handled {
+		return result
+	}
+	return state.routeShortcut(event, chord, action)
+}
+
+func (state *State) routeShortcut(event gfx.KeyEvent, chord keymap.Chord, action shortcutAction) gfx.EventResult {
 	if !state.shortcutStaysInTerminal(action) && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
 		// Decline both the press and the release. The focused terminal encodes
 		// them according to the shell's keyboard protocol.

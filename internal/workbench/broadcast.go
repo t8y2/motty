@@ -82,6 +82,10 @@ func (state *State) typed(session *Session, input []byte) bool {
 // typedKey sends bytes a key encoder produced for the session's program. They
 // go out as encoded, so a modified Enter chord keeps its bytes on a CR LF host.
 func (state *State) typedKey(session *Session, input []byte) bool {
+	return state.typedKeyWithBroadcast(session, input, true)
+}
+
+func (state *State) typedKeyWithBroadcast(session *Session, input []byte, broadcast bool) bool {
 	if len(input) > 0 && !userInterrupts(input) {
 		state.completionFlushPendingCycle(session)
 	}
@@ -89,7 +93,7 @@ func (state *State) typedKey(session *Session, input []byte) bool {
 	if accepted {
 		state.wakeTypingBehindProbe(session)
 	}
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && broadcast && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false, true)
 	}
 	return accepted
@@ -98,15 +102,15 @@ func (state *State) typedKey(session *Session, input []byte) bool {
 // typedKeyState is typed for keys that carry key state instead of typing: a
 // bare modifier or a release. The panes of a broadcasting tab need the same
 // state, but their selection and view stay where the user put them.
-func (state *State) typedKeyState(session *Session, input []byte) bool {
+func (state *State) typedKeyState(session *Session, input []byte, broadcast bool) bool {
 	accepted := session.term.sendKeyState(input)
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && broadcast && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, false, false, true)
 	}
 	return accepted
 }
 
-func (state *State) typedWin32Key(session *Session, input, logical []byte, typing bool) bool {
+func (state *State) typedWin32Key(session *Session, input, logical []byte, typing, broadcast bool) bool {
 	if session.term.transferHoldsInput {
 		return false
 	}
@@ -118,7 +122,7 @@ func (state *State) typedWin32Key(session *Session, input, logical []byte, typin
 	if accepted && typing {
 		state.wakeTypingBehindProbe(session)
 	}
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && broadcast && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, logical, typing, unknown, true)
 	}
 	return accepted

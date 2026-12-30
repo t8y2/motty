@@ -368,7 +368,7 @@ func firstWord(text string) string {
 // shipped default, and Alt or Control with Right takes one word whatever the
 // binding is.
 func (state *State) ghostKey(session *Session, event gfx.KeyEvent) bool {
-	if event.Release || event.Repeat {
+	if event.Release || event.Repeat || session.term.screen.KeyboardFlags() != 0 {
 		return false
 	}
 	chord, ok := keymap.FromEvent(event)
@@ -376,17 +376,22 @@ func (state *State) ghostKey(session *Session, event gfx.KeyEvent) bool {
 		return false
 	}
 	accept := state.shortcuts.chords.Chord(shortcutAcceptSuggestion)
-	if accept.Valid() && chord == accept {
-		return state.acceptGhost(session, false)
+	var word bool
+	switch {
+	case accept.Valid() && chord == accept,
+		accept == (keymap.Chord{Key: gfx.KeyRight}) && chord == (keymap.Chord{Key: gfx.KeyEnd}):
+		// Accept the whole suggestion.
+	case event.Key == gfx.KeyRight && event.Modifiers != 0 &&
+		event.Modifiers&^(gfx.ModifierAlt|gfx.ModifierControl) == 0:
+		word = true
+	default:
+		return false
 	}
-	if accept == (keymap.Chord{Key: gfx.KeyRight}) && chord == (keymap.Chord{Key: gfx.KeyEnd}) {
-		return state.acceptGhost(session, false)
+	if !state.acceptGhost(session, word) {
+		return false
 	}
-	if event.Key == gfx.KeyRight && event.Modifiers != 0 &&
-		event.Modifiers&^(gfx.ModifierAlt|gfx.ModifierControl) == 0 {
-		return state.acceptGhost(session, true)
-	}
-	return false
+	session.term.noteAcceptedKey(event)
+	return true
 }
 
 // paintGhost draws the suggestion after the cursor, clipped before whatever

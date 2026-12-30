@@ -336,6 +336,7 @@ func (state *State) syncActiveSession() {
 	state.syncCachedWorkspacePane(workspaceID, paneID)
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok {
+		state.cancelCtrlCArm()
 		state.activeSessionID = 0
 		state.syncDetachedModules()
 		state.syncTerminalFocus()
@@ -349,6 +350,7 @@ func (state *State) syncActiveSession() {
 		state.ensureContextSFTP()
 	}
 	if previous != state.activeSessionID {
+		state.cancelCtrlCArm()
 		state.muxTerminalSwitched()
 	}
 	state.syncDetachedModules()
