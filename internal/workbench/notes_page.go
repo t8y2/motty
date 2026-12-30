@@ -632,7 +632,7 @@ func (s *State) declareNoteLibrary(n *notesUI, width float32) {
 		{hitNoteSearchToggle, s.noteText("Search notes", "搜索笔记", "Поиск заметок"), icons.Search},
 		{hitNoteFolderAdd, s.noteText("New folder", "新建文件夹", "Новая папка"), icons.FolderPlus},
 		{hitNoteImport, s.noteText("Import Markdown", "导入 Markdown", "Импорт Markdown"), icons.Upload},
-		{hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件", "Связать с файлом Markdown"), icons.Link},
+		{hitNoteLinkFile, s.linkNoteFileLabel(), icons.Link},
 		{hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹", "Связать с папкой Markdown"), icons.FolderOpen},
 		{hitNoteExportAll, s.noteText("Export ZIP", "导出 ZIP", "Экспорт в ZIP"), icons.Download},
 		{hitNoteExpandAll, s.noteExpandLabel(), noteExpandIcon(s.noteCanExpandAll())},
@@ -758,7 +758,10 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) {
 	p := &n.page
 	hasImages := len(n.noteImageRefs()) > 0
-	actionsWidth := float32(4*(28+6) + 96) // Four buttons with gaps and the mode switch.
+	actionsWidth := float32(3 * (28 + 6))
+	if n.sourceLanguage() == "markdown" {
+		actionsWidth += 34 + 96 // Outline and view mode switch.
+	}
 	if hasImages {
 		actionsWidth += 34
 	}
@@ -822,6 +825,9 @@ func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) 
 // declareNoteModeSwitch declares the source, split and preview choices of one
 // note view, selected from the view's own mode.
 func (s *State) declareNoteModeSwitch(n *notesUI) {
+	if n.sourceLanguage() != "markdown" {
+		return
+	}
 	p, v := &n.page, &n.view
 	modes := &p.modes
 	modes.Reset()
@@ -850,7 +856,7 @@ func (s *State) declareNoteEditorBody(n *notesUI, width float32, window bool) {
 			ui.Divider().Height(1).MarginSides(4, 16, 0, 16).Background(s.pal.line)
 		}
 	}
-	mode := v.mode
+	mode := n.displayMode()
 	if mode == noteSplit && width < 640 {
 		mode = noteSource
 	}
@@ -929,8 +935,15 @@ func (s *State) declareNoteFormattingIn(n *notesUI, width float32, window, flow 
 	if linked, ok := s.noteLinkStatus(n.selected, func(text string) float32 { return ui.Canvas().TextWidth(text, 11) }, width-40); ok {
 		status = linked
 	}
+	labels := noteFormatLabels
+	if n.sourceLanguage() != "markdown" {
+		if flow {
+			return
+		}
+		labels = nil
+	}
 	tools := float32(0)
-	for i := range noteFormatLabels {
+	for i := range labels {
 		if len(noteFormatIcon(i).Commands) > 0 {
 			tools += 26
 		} else {
@@ -949,7 +962,7 @@ func (s *State) declareNoteFormattingIn(n *notesUI, width float32, window, flow 
 		row = ui.Row().Height(26)
 	}
 	row.MarginSides(formatTop, formatRight, 0, formatLeft).Items(ui.Center).Children(func() {
-		for i, label := range noteFormatLabels {
+		for i, label := range labels {
 			icon := noteFormatIcon(i)
 			name := s.noteFormatName(i)
 			var button ui.Box

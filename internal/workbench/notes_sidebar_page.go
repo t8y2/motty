@@ -111,7 +111,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 	if s.noteIndex(n.selected) < 0 {
 		return
 	}
-	mode := v.mode
+	mode := n.displayMode()
 	if mode != noteSource && mode != notePreview && mode != noteSplit {
 		mode = notePreview
 	}

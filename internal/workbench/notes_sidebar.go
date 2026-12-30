@@ -122,9 +122,9 @@ func (v *noteSidebar) stopCapture() {
 }
 func (s *State) noteBrowserNote(note savedNote) savedNote {
 	if buffer := s.notes.drafts[note.ID]; buffer != nil {
-		note.Title, note.Body, note.Tags = buffer.title.String(), buffer.body.String(), noteWords(buffer.tags.String())
+		note.Title, note.Body, note.Tags = buffer.title.String(), buffer.bodyForSave(), noteWords(buffer.tags.String())
 	} else if note.ID == s.notes.selected && s.notes.noteDraft != nil {
-		note.Title, note.Body, note.Tags = s.notes.title.String(), s.notes.body.String(), noteWords(s.notes.tags.String())
+		note.Title, note.Body, note.Tags = s.notes.title.String(), s.notes.bodyForSave(), noteWords(s.notes.tags.String())
 	}
 	return note
 }

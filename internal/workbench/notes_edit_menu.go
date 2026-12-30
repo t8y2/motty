@@ -36,7 +36,7 @@ func (s *State) notesTextInput(target gfx.ID) bool {
 	if part, inBar := target.In(n.editing.bar.Parts()); inBar && n.editing.findOpen {
 		return part == codeeditor.PartFind || part == codeeditor.PartReplacement && n.editing.replacing
 	}
-	if target == hitNoteBody && n.view.mode == notePreview {
+	if target == hitNoteBody && n.displayMode() == notePreview {
 		return false
 	}
 	return s.noteViewEditor(n, target, false) != nil
@@ -50,7 +50,7 @@ func (s *State) declareNoteSource(n *notesUI, slot ui.Box) {
 	draft := n.noteDraft
 	resolve := func() *text.Editor {
 		if draft == nil || n.noteDraft != draft || !s.noteEditViewVisible(n) ||
-			n.view.mode == notePreview || n.confirm != "" || n.view.menu != "" || n.view.popup != "" {
+			n.displayMode() == notePreview || n.confirm != "" || n.view.menu != "" || n.view.popup != "" {
 			return nil
 		}
 		return &draft.body
