@@ -1568,6 +1568,7 @@ type State struct {
 	broadcastRows []uint32
 	broadcastMenu broadcastMenu
 	encodingMenu  encodingMenu
+	forwardMenu   forwardMenu
 
 	// wrapped is scratch for text broken into lines while painting.
 	wrapped [failureLines]string

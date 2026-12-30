@@ -650,6 +650,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.toggleBroadcastPause(state.activeSessionID)
 	case state.clickBroadcastMenu(id):
 	case state.clickTerminalEncoding(id):
+	case state.clickForwardMenu(id):
 	case id.Scope() == hitSettingsSchemeList || id.Scope() == hitSchemeDrawerList:
 		index := item(id)
 		if index < state.schemeTotal() {
