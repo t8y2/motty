@@ -1003,7 +1003,13 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 	})
 	page.group(messages.SettingsSecAlerts, func() {
 		page.toggleRow(state.messages.Tools.BellRow, state.messages.Tools.BellDescription, !state.terminalBellOff, hitSettingsBellToggle)
-		page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
+		if state.terminalDockBadgeAvailable() {
+			mode := state.notificationMode
+			settingsChoiceRow(page, messages.Tools.NotifyRow, state.terminalNotificationDescription(), &mode, terminalNotificationChoices[:], state.terminalNotificationLabel,
+				func() { state.setNotificationMode(mode); state.save() }, nil)
+		} else {
+			page.toggleRow(messages.Tools.NotifyRow, state.terminalNotificationDescription(), state.notificationMode != terminalNotifyOff, hitSettingsNotifyToggle)
+		}
 		page.toggleRow(state.messages.Tools.LatencyRow, state.messages.Tools.LatencyDescription, state.terminalShowLatency, hitSettingsLatencyToggle)
 	})
 	page.group(messages.SettingsSecConfirm, func() {

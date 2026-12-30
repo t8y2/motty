@@ -624,7 +624,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
 	row(settingsTerminal, tools.BellRow, tools.BellDescription)
-	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	row(settingsTerminal, tools.NotifyRow, state.terminalNotificationDescription())
 	row(settingsTerminal, tools.LatencyRow, tools.LatencyDescription)
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	row(settingsTerminal, tools.CloseConfirmRow, "")

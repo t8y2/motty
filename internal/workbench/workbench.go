@@ -1447,7 +1447,7 @@ type State struct {
 	outputLogTimestamp   outputLogTimeFormat
 	autoLog              autoLogSettings
 	finishingLogs        []*autoOutputWriter
-	notifyOff            bool
+	notificationMode     terminalNotificationMode
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
@@ -3370,6 +3370,9 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
+	if session.notifyUnread {
+		defer state.options.Group.refreshTerminalDockBadge()
+	}
 	state.sessions = slices.Delete(state.sessions, index, index+1)
 	state.aiForgetClosedSession(id)
 	state.syncActiveSession()

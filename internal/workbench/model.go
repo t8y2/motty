@@ -608,8 +608,9 @@ type Session struct {
 	// of asking it again. A new terminal connection forgets it.
 	fileConnectionSeparate bool
 	// notified is when this terminal last had a notification shown.
-	notified  time.Duration
-	didNotify bool
+	notified     time.Duration
+	didNotify    bool
+	notifyUnread bool
 	// belled is when this terminal last rang the bell.
 	belled  time.Duration
 	didBell bool

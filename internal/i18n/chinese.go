@@ -3118,8 +3118,11 @@ var chineseTools = ToolsMessages{
 
 	CopyCredentialConfirmRow: "复制密码前确认",
 
-	NotifyRow:         "桌面通知",
-	NotifyDescription: "允许终端程序发送系统通知（OSC 9 / 777 / 99）。",
+	NotifyRow:             "桌面通知",
+	NotifyDescription:     "允许终端程序发送系统通知（OSC 9 / 777 / 99）。",
+	NotifyDockDescription: "后台会话收到终端通知或响铃时，可在 Dock 图标上显示角标。",
+	NotifySystem:          "系统通知",
+	NotifyDock:            "Dock 角标",
 
 	ProxyRow:                    "出站代理",
 	ProxyConfigure:              "配置",

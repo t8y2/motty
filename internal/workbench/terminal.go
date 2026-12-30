@@ -3042,6 +3042,10 @@ func (state *State) syncTerminalFocus() {
 	if !state.windowInactive && !state.appAccessBlocked() {
 		if session, ok := state.terminalSideRailSession(); ok {
 			focusedID = session.ID
+			if session.notifyUnread && state.terminalVisibleForNotification() {
+				session.notifyUnread = false
+				state.options.Group.refreshTerminalDockBadge()
+			}
 		}
 	}
 	for i := range state.sessions {

@@ -3087,8 +3087,11 @@ var englishTools = ToolsMessages{
 	FontFallbackClear:       "Clear",
 	FontFallbackPickerTitle: "Fallback font",
 
-	NotifyRow:         "Desktop notifications",
-	NotifyDescription: "Show a system notification when a program in the terminal asks for one (OSC 9, 777 and 99).",
+	NotifyRow:             "Desktop notifications",
+	NotifyDescription:     "Show a system notification when a program in the terminal asks for one (OSC 9, 777 and 99).",
+	NotifyDockDescription: "Terminal alerts and bells can mark background sessions on the Dock icon.",
+	NotifySystem:          "System notification",
+	NotifyDock:            "Dock badge",
 
 	PasteImageRow:           "Paste images into terminals",
 	PasteImageDescription:   "When the clipboard holds only an image, save it to the local cache or upload it to ~/.cache/motty/paste on the SSH server, then paste its path for programs such as Codex. Files are kept for a week.",

@@ -1010,7 +1010,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalIntense:              state.terminalIntense.String(),
 		TerminalLineHeightPercent:    int(state.terminalLineHeight.Value),
 		TerminalScrollbarSize:        state.terminalScrollbarSize.String(),
-		TerminalNotifications:        notifyString(state.notifyOff),
+		TerminalNotifications:        string(state.notificationMode),
 		TerminalPasteImage:           notifyString(state.pasteImageOff),
 		ContainerShellMode:           state.containerShellMode.String(),
 		ContainerShellCommand:        state.containerShellCommand,
@@ -2002,7 +2002,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.setAppearance(look)
 	}
 	state.rebuildTerminalLook()
-	state.notifyOff = saved.TerminalNotifications == "off"
+	state.setNotificationMode(terminalNotificationModeFromString(saved.TerminalNotifications))
 	state.pasteImageOff = saved.TerminalPasteImage == "off"
 	state.containerShellMode = parseContainerShellMode(saved.ContainerShellMode, saved.ContainerPreferBash)
 	state.containerShellCommand = strings.TrimSpace(saved.ContainerShellCommand)

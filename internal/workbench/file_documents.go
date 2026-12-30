@@ -1621,7 +1621,7 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 // window that owns the notice is hidden behind another application, such as a
 // full-screen external editor that saved the file back to the server.
 func (state *State) notifyInactiveFileNotice(inactive bool, title, detail string) {
-	if !inactive || state.notifyOff || state.appAccessBlocked() || detail == "" {
+	if !inactive || !state.usesSystemNotifications() || state.appAccessBlocked() || detail == "" {
 		return
 	}
 	_ = state.options.Notify(app.Notification{Title: title, Body: detail})

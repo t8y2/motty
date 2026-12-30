@@ -3118,8 +3118,11 @@ var traditionalTools = ToolsMessages{
 
 	CopyCredentialConfirmRow: "複製密碼前確認",
 
-	NotifyRow:         "桌面通知",
-	NotifyDescription: "允許終端機程式傳送系統通知（OSC 9 / 777 / 99）。",
+	NotifyRow:             "桌面通知",
+	NotifyDescription:     "允許終端機程式傳送系統通知（OSC 9 / 777 / 99）。",
+	NotifyDockDescription: "背景工作階段收到終端機通知或響鈴時，可在 Dock 圖像上顯示角標。",
+	NotifySystem:          "系統通知",
+	NotifyDock:            "Dock 角標",
 
 	ProxyRow:                    "出站代理",
 	ProxyConfigure:              "設定",

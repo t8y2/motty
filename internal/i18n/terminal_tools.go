@@ -432,8 +432,11 @@ type ToolsMessages struct {
 	FontFallbackPickerTitle string
 
 	// Notifications.
-	NotifyRow         string
-	NotifyDescription string
+	NotifyRow             string
+	NotifyDescription     string
+	NotifyDockDescription string
+	NotifySystem          string
+	NotifyDock            string
 
 	// Pasting an image into a terminal on a server.
 	PasteImageRow           string

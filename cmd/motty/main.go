@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -173,6 +174,18 @@ func main() {
 		windowGroup.SetTransferProgress(func(_ int, fraction float32) {
 			application.SetProgress(fraction)
 		})
+		if runtime.GOOS == "darwin" {
+			windowGroup.SetTerminalDockBadge(func(unread int) {
+				label := buildinfo.DockBadge
+				if unread > 0 {
+					if label != "" {
+						label += " "
+					}
+					label += strconv.Itoa(unread)
+				}
+				application.SetDockBadge(label)
+			})
+		}
 		firstWindow := true
 		// openWindowAt opens the window filed under id. A new window takes the
 		// next number, which is what the New Window command and a torn-off tab
@@ -245,11 +258,6 @@ func main() {
 			if openErr := openWindowAt(id); openErr != nil {
 				log.Printf("motty: restore window %d: %v", id, openErr)
 			}
-		}
-		// A development copy is told apart on its Dock icon, where every window
-		// shows it, rather than by renaming the product in the interface.
-		if buildinfo.DockBadge != "" {
-			application.SetDockBadge(buildinfo.DockBadge)
 		}
 		// Putting the icon in the status area costs about 60 ms, which would
 		// otherwise be part of how long the window takes to appear.
