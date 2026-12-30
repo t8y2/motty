@@ -13,7 +13,7 @@ import (
 )
 
 // This file is the note library without a window: the persisted records, the
-// versions, the compare-and-swap commit and the linked Markdown files. The
+// versions, the compare-and-swap commit and the linked text files. The
 // window (State) supplies its view, its drafts and its editors; a headless MCP
 // server supplies a snapshot of the store and no view. Both go through the same
 // validation and commit code, so a note means the same thing on every path.
@@ -885,7 +885,7 @@ func noteLinkWriteFile(st *noteLinkState, path, body string, text func(en, zh, r
 func noteLinkMessage(err error, text func(en, zh, ru string) string) string {
 	switch {
 	case errors.Is(err, errLinkNotUTF8):
-		return text("Markdown must be UTF-8.", "Markdown 文件必须使用 UTF-8 编码。", "Файл Markdown должен быть в кодировке UTF-8.")
+		return text("The linked file must be UTF-8.", "链接的文件必须使用 UTF-8 编码。", "Связанный файл должен быть в кодировке UTF-8.")
 	case errors.Is(err, errLinkTooLarge):
 		return text("The file exceeds 1 MiB.", "文件超过 1 MiB。", "Размер файла превышает 1 МиБ.")
 	case errors.Is(err, errLinkNotRegular):

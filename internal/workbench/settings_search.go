@@ -448,6 +448,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	row(settingsGeneral, m.SettingsToastPosition, "")
 	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
 	rowSearch(settingsGeneral, m.SettingsWorkspaceMaxPanes, "", "分屏 分割窗格 split panes")
+	row(settingsGeneral, m.SettingsSearchMode, m.SettingsSearchModeDescription)
 	if state.options.D3D11Renderer {
 		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory 显卡内存优化 顯卡記憶體最佳化")
 	}
@@ -603,6 +604,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	tab = settingsTabTerminalInput
 	group(settingsTerminal, m.SettingsSecKeyboard, m.SettingsSecKeyboard, "")
 	rowSearch(settingsTerminal, m.SettingsTerminalOption, "", "Option Meta Esc")
+	row(settingsTerminal, m.SettingsTerminalCtrlCMode, m.SettingsTerminalCtrlCDescription)
 	if platformPastesOnCtrlV() {
 		rowSearch(settingsTerminal, tools.CtrlVPasteRow, "", "Ctrl+Shift+V")
 	}
@@ -630,7 +632,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	rowSearch(settingsTerminal, m.SettingsTabNumberKeys, "", "编号快捷键 編號快捷鍵 数字键 數字鍵 1–9")
 	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
 	rowSearch(settingsTerminal, tools.BellRow, "", "BEL 响铃 響鈴")
-	rowSearch(settingsTerminal, tools.NotifyRow, "", "OSC 9 OSC 777 OSC 99")
+	rowSearch(settingsTerminal, tools.NotifyRow, state.terminalNotificationDescription(), "OSC 9 OSC 777 OSC 99")
 	rowSearch(settingsTerminal, tools.LatencyRow, "", "显示延迟 顯示延遲 RTT 延迟 延遲")
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	rowSearch(settingsTerminal, tools.CloseConfirmRow, "", "关闭运行中的会话前确认")
@@ -816,7 +818,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 		}
 	}
 	group(settingsFiles, m.SettingsSecRemoteDesktop, m.SettingsSecRemoteDesktop, "")
-	rowSearch(settingsFiles, m.SettingsRDPConfirmFiles, "", "远程桌面 遠端桌面 remote desktop clipboard")
+	rowSearch(settingsFiles, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription, "远程桌面 遠端桌面 remote desktop clipboard")
 	group(settingsFiles, m.SettingsSecTransfer, m.SettingsSecTransfer, "")
 	row(settingsFiles, tools.FilesTransferAutoOpen, "")
 	rowSearch(settingsFiles, tools.FilesClearCompleted, "", "上传和下载完成后自动清除记录 上傳和下載完成後自動清除記錄")
@@ -967,9 +969,11 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, aiModeHint(settings.mcpMode, ai.MCPModeDesc))
 	if !browserPlatform() {
+		row(settingsMCP, ai.MCPQuietApproval, ai.MCPQuietApprovalDesc)
 		row(settingsMCP, ai.AgentMode, aiModeHint(settings.agentMode, ai.AgentModeDesc))
 		rowSearch(settingsMCP, ai.MCPHostTerminals, "", "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	}
+	group(settingsMCP, ai.MCPBlocklist, ai.MCPBlocklist, ai.MCPBlocklistDesc)
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	if !browserPlatform() {

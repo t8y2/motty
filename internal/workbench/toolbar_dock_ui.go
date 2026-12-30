@@ -561,6 +561,8 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 		return true
 	case hitLocalProxyOpen:
 		return state.localProxyActionVisible(session)
+	case hitForwardMenu:
+		return state.sessionForwardable(session)
 	case hitRemoteStats:
 		_, _, offered := state.remoteStatsToggle(session)
 		return offered
@@ -590,6 +592,9 @@ func (state *State) toolbarDockSideBoundsFor(size gfx.Size, left bool) gfx.Rect 
 	right := bounds.X + bounds.Width
 	if !state.terminalPage() && !state.hasHostedTab() {
 		bounds.X = 0
+		if state.tabOrientation == tabsVertical {
+			bounds.X = state.navigationRailWidth()
+		}
 	}
 	bounds.Height = max(bounds.Height-state.toolbarDockBottomReserve(state.terminalPage()), 0)
 	extent := state.terminalToolbarMetrics().railExtent

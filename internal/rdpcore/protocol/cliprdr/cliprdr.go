@@ -229,9 +229,10 @@ type Handler struct {
 	// every CB_FORMAT_LIST are encoded and sent under it, so the server sees
 	// the capabilities first and the lists in the order the clipboard changed.
 	// It is taken before mu and is held while those PDUs are sent.
-	offerMu      sync.Mutex
-	shareEpoch   uint64
-	offerVersion uint64
+	offerMu       sync.Mutex
+	shareEpoch    uint64
+	offerVersion  uint64
+	remoteVersion uint64 // last server announcement, untouched by local offers
 	// Format announcements belonging to a single, still unresolved file
 	// selection. Every PDU still has its own offerVersion and read epoch.
 	fileOfferStart  uint64
@@ -710,6 +711,7 @@ func (h *Handler) handleFormatList(payload []byte) {
 	h.mu.Lock()
 	h.shareEpoch++
 	h.offerVersion++
+	h.remoteVersion = h.offerVersion
 	h.offerPending, h.offerAccepted, h.offerRejected = false, false, false
 	formats := h.decodeFormatListLocked(payload)
 	hasText, hasImage, fileListID, contentsID := formatKinds(formats)
@@ -1034,8 +1036,12 @@ func (h *Handler) RequestRemoteImage() error {
 // OfferStatus identifies the latest announcement, including its server response.
 // Responses have no wire ID; they are matched in announcement order.
 type OfferStatus struct {
+	// RemoteVersion changes only when the server announces a new clipboard.
+	RemoteVersion uint64
 	// FileOfferStart is the first announcement of the current file selection.
 	FileOfferStart uint64
+	// HasFiles identifies file formats even while the descriptors are being decoded.
+	HasFiles bool
 	// FileListPending means the current remote selection still awaits its descriptors.
 	FileListPending                    bool
 	Version                            uint64
@@ -1057,7 +1063,8 @@ func (h *Handler) OfferStatus() OfferStatus {
 		fileListPending = last.listOnly && last.epoch == h.shareEpoch && last.generation == h.downloadGeneration
 	}
 	return OfferStatus{
-		FileOfferStart: first, FileListPending: fileListPending, Version: h.offerVersion, Ready: h.enabled && h.ready,
+		FileOfferStart: first, HasFiles: first != 0 && h.remoteHasFiles, FileListPending: fileListPending,
+		Version: h.offerVersion, RemoteVersion: h.remoteVersion, Ready: h.enabled && h.ready,
 		Pending: h.offerPending, Accepted: h.enabled && h.ready && h.offerAccepted, Rejected: h.offerRejected,
 	}
 }

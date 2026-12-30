@@ -7,31 +7,50 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-// The bytes the Backspace key can stand for. DEL is the erase character of
-// every modern Unix, which an sshd also tells the pty when Motty names it
-// (sshconn), and is what the key sends unless a host chooses otherwise. A
-// device console with a line editor of its own may erase on BS alone, which no
-// handshake can tell the terminal, so a serial or Telnet host can choose it.
 const (
 	DeleteByte byte = 0x7f
 	CtrlHByte  byte = 0x08
 )
 
+// DeleteSequence is a legacy sequence for a physical Backspace or Delete key.
+type DeleteSequence string
+
+const (
+	DeleteSequenceDefault DeleteSequence = ""
+	DeleteSequenceDEL     DeleteSequence = "del"
+	DeleteSequenceCtrlH   DeleteSequence = "ctrl-h"
+	DeleteSequenceVT220   DeleteSequence = "vt220"
+)
+
+// DeleteKeys configures legacy Backspace and Delete independently. Its zero
+// value sends DEL for Backspace and CSI 3 ~ for Delete.
+type DeleteKeys struct {
+	Backspace DeleteSequence
+	Delete    DeleteSequence
+}
+
+// EraseByte is the single byte used for PTY VERASE and shell line editing.
+// A VT220 sequence requires the remote program to interpret it. The PTY
+// retains its normal DEL erase byte in that case.
+func (keys DeleteKeys) EraseByte() byte {
+	if keys.Backspace == DeleteSequenceCtrlH {
+		return CtrlHByte
+	}
+	return DeleteByte
+}
+
 // EncodeKey turns a raw key event into the bytes a program reading a terminal
 // expects, following xterm. Named keys encode by Key; a chord such as Control+C
-// arrives with Key unknown and its character in text. backspace is the byte the
-// Backspace key stands for (DeleteByte or CtrlHByte; zero is DeleteByte). It
-// returns nil for keys that mean nothing to the program (a Command chord that is not one of the
-// line edits below belongs to the application, which is why this path sends
-// nothing for it; EncodeKeyEvent decides who owns the chord when the program
-// reports kitty keys).
-func EncodeKey(key gfx.Key, modifiers gfx.Modifiers, text string, appCursorKeys bool, backspace byte) []byte {
+// arrives with Key unknown and its character in text. Command chords other
+// than the recognized line edits return nil here. EncodeKeyEvent handles them
+// when the program negotiated kitty keys.
+func EncodeKey(key gfx.Key, modifiers gfx.Modifiers, text string, appCursorKeys bool, deleteKeys DeleteKeys) []byte {
 	if modifiers&gfx.ModifierMeta != 0 {
 		letter, ok := CommandLineEdit(key, modifiers)
 		if !ok {
 			return nil
 		}
-		return EncodeKey(gfx.KeyUnknown, gfx.ModifierControl, letter, appCursorKeys, backspace)
+		return EncodeKey(gfx.KeyUnknown, gfx.ModifierControl, letter, appCursorKeys, deleteKeys)
 	}
 	shift := modifiers&gfx.ModifierShift != 0
 	alt := modifiers&gfx.ModifierAlt != 0
@@ -48,9 +67,6 @@ func EncodeKey(key gfx.Key, modifiers gfx.Modifiers, text string, appCursorKeys 
 		parameter += 4
 	}
 
-	if backspace == 0 {
-		backspace = DeleteByte
-	}
 	prefix := func(b []byte) []byte { // Alt sends Escape first
 		if alt {
 			return append([]byte{0x1b}, b...)
@@ -97,7 +113,10 @@ func EncodeKey(key gfx.Key, modifiers gfx.Modifiers, text string, appCursorKeys 
 		if control {
 			return prefix([]byte{0x17})
 		}
-		return prefix([]byte{backspace})
+		if deleteKeys.Backspace == DeleteSequenceVT220 {
+			return tilde(3)
+		}
+		return prefix([]byte{deleteKeys.EraseByte()})
 	case gfx.KeySpace:
 		if control {
 			return prefix([]byte{0})
@@ -118,6 +137,14 @@ func EncodeKey(key gfx.Key, modifiers gfx.Modifiers, text string, appCursorKeys 
 	case gfx.KeyInsert:
 		return tilde(2)
 	case gfx.KeyDelete:
+		if parameter == 1 {
+			switch deleteKeys.Delete {
+			case DeleteSequenceDEL:
+				return []byte{DeleteByte}
+			case DeleteSequenceCtrlH:
+				return []byte{CtrlHByte}
+			}
+		}
 		return tilde(3)
 	case gfx.KeyPageUp:
 		return tilde(5)

@@ -11,7 +11,8 @@ import (
 var sameInEveryLanguage = map[string]bool{
 	"FontPickerSampleSymbols": true, "ProxySOCKS5": true, "ProxyHTTP": true, "ProtocolSSH": true, "ProtocolTelnet": true,
 	"ProtocolMosh": true, "ProtocolET": true, "ProtocolADB": true, "ProtocolFTP": true,
-	"FieldDevicePlaceholder": true, "FieldLinePlaceholder": true, "FlowHardware": true, "FlowSoftware": true, "BackspaceDEL": true, "BackspaceCtrlH": true,
+	"FieldDevicePlaceholder": true, "FieldLinePlaceholder": true, "FlowHardware": true, "FlowSoftware": true,
+	"DeleteSequenceVT220": true, "DeleteSequenceDEL": true, "DeleteSequenceCtrlH": true,
 	"AlgoCustomPlaceholder": true, "RemoteColPID": true, "RemoteColCPU": true, "RemoteColID": true, "RemoteTabCompose": true,
 	"RemoteDurationFmt": true, "RemoteStatusNone": true,
 	"RemoteContainerNetworkColIPv4": true, "RemoteContainerNetworkColMAC": true, "RemoteContainerNetworkFieldPlaceholder": true,

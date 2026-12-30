@@ -177,15 +177,16 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 	if state.directCopies == nil {
 		state.directCopies = make(map[directCopyKey]func() bool)
 	}
+	origin := detachedOriginForView(dest)
 	state.directCopies[directCopyKey{dest, id}] = func() bool {
-		queued, _ := state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+		queued, _ := state.queueStreamedCopiesWithOrigin(dest, source, sourceDir, targetDir, entries, origin, true)
 		return queued > 0
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
-	state.refreshSFTPTransfers(dest)
+	state.notifyTransferQueuedFrom(origin)
+	dest.transfers = dest.worker.Transfers(dest.transfers)
+	state.syncQueuedTransfersWithOrigin(dest, nil, origin, map[transferKey]struct{}{{dest, id}: {}})
 	return true
 }
 
@@ -296,15 +297,16 @@ func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySourc
 	if state.directCopies == nil {
 		state.directCopies = make(map[directCopyKey]func() bool)
 	}
+	origin := detachedOriginForView(dest)
 	state.directCopies[directCopyKey{dest, id}] = func() bool {
-		queued, _ := state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+		queued, _ := state.queueStreamedCopiesWithOrigin(dest, source, sourceDir, targetDir, entries, origin, true)
 		return queued > 0
 	}
 	dest.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)}
 	dest.errorText = ""
-	state.transfers.host = nil
-	state.openTransferCenterForQueued()
-	state.refreshSFTPTransfers(dest)
+	state.notifyTransferQueuedFrom(origin)
+	dest.transfers = dest.worker.Transfers(dest.transfers)
+	state.syncQueuedTransfersWithOrigin(dest, nil, origin, map[transferKey]struct{}{{dest, id}: {}})
 	return true
 }
 

@@ -55,14 +55,16 @@ func (state *State) selectVisibleHostsPanelRows() {
 
 func (panel *hostsPanel) currentFilter() hostSearchGroups {
 	raw := panel.search.Text()
-	if !panel.stale && raw == "" && panel.groups.query == "" && panel.groups.kind == panel.kind {
+	if !panel.stale && raw == "" && panel.groups.query == "" && panel.groups.kind == panel.kind &&
+		panel.groups.connectedOnly == panel.connectedOnly {
 		return panel.groups
 	}
 	query := strings.TrimSpace(strings.ToLower(raw))
-	if query == panel.groups.query && panel.kind == panel.groups.kind {
+	if query == panel.groups.query && panel.kind == panel.groups.kind && panel.connectedOnly == panel.groups.connectedOnly {
 		return panel.groups
 	}
 	var filter hostSearchGroups
+	filter.setConnectedOnly(panel.connectedOnly)
 	filter.setQuery(raw, panel.kind, "")
 	return filter
 }
@@ -71,7 +73,7 @@ func (state *State) hostsPanelGroupHasMatches(group string) bool {
 	group = normalizeHostGroupPath(group)
 	filter := state.hostsPanel.currentFilter()
 	for _, host := range state.hosts {
-		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && filter.matches(host) {
+		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && state.hostsPanelHostMatches(&filter, host) {
 			return true
 		}
 	}
@@ -93,11 +95,13 @@ func (state *State) selectHostsPanelGroup(group string) {
 // subgroups, in the order the panel shows them.
 func (state *State) hostsPanelGroupIDs(group string) []uint32 {
 	panel := &state.hostsPanel
+	panel.groups.setExact(state.exactSearch)
+	panel.groups.setConnectedOnly(panel.connectedOnly)
 	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	group = normalizeHostGroupPath(group)
 	indexes := make([]int, 0, len(state.hosts))
 	for index, host := range state.hosts {
-		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && panel.groups.matches(host) {
+		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && state.hostsPanelHostMatches(&panel.groups, host) {
 			indexes = append(indexes, index)
 		}
 	}
@@ -201,7 +205,7 @@ func (state *State) pruneHostsPanelBatch() {
 		group := normalizeHostGroupPath(batch.group)
 		batch.ids = slices.DeleteFunc(batch.ids, func(id uint32) bool {
 			host, ok := state.hostByID(id)
-			if !ok || !filter.matches(host) {
+			if !ok || !state.hostsPanelHostMatches(&filter, host) {
 				return true
 			}
 			if visible[id] {

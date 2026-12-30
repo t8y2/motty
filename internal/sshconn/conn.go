@@ -90,6 +90,9 @@ type HostKeyInfo struct {
 	Known []string
 	// File is the known-hosts file that holds (or will hold) the entry.
 	File string
+	// AutoTrusted says accept-new saved this first connection's key without
+	// asking. The connection continues and the key is now in File.
+	AutoTrusted bool
 }
 
 // Endpoint identifies one SSH account.

@@ -29,4 +29,6 @@ type TransferCenterMessages struct {
 	PauseAll, ResumeAll, PauseVisible, ResumeVisible                                         string
 	Direction, AllDirections, Search, Details, FileName, Size, Speed, Elapsed, Remaining     string
 	LocalPath, RemotePath, SourcePath, TargetPath, QueuedAt, StartedAt, FinishedAt, Error    string
+	DockTitle, DockRoute, DockStatus, DockTime, DockActions, DockAttention                   string
+	DockToggle, DockResize, DockStatusFilter, DockLocal                                      string
 }

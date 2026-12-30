@@ -35,6 +35,17 @@ func (state *State) savedAssistantPanel() *savedAssistantPanel {
 	return &saved
 }
 
+// restoreAssistantPanelModel opens the assistant's database when the panel
+// came back open from the window record. Its model line reads what the
+// database holds, which an open by hand reads in setAIPanelOpen; a restored
+// panel skipped that and showed the setup card for a configured model.
+func (state *State) restoreAssistantPanelModel() {
+	if state.elevated || !state.aiPanelVisible() {
+		return
+	}
+	_, _ = state.aiStore()
+}
+
 func (state *State) restoreAssistantPanel(saved *savedAssistantPanel) {
 	if saved == nil {
 		return

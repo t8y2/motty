@@ -40,6 +40,13 @@ type DesktopMessages struct {
 	AllMonitorsNote           string
 	AllMonitorsUnavailable    string
 	FullscreenOnConnect       string
+
+	FullscreenDisplay             string
+	FullscreenCurrentDisplay      string
+	FullscreenAllDisplays         string
+	FullscreenDisconnectedDisplay string
+	FullscreenDisplayUnavailable  string
+
 	SharedFolder              string
 	SharedFolderPlaceholder   string
 	SharedDrives              string
@@ -58,6 +65,7 @@ type DesktopMessages struct {
 	H264                      string
 	H264Note                  string
 	QualityHeading            string
+	RefreshFrame              string
 	Quality                   string
 	QualityReconnectNote      string
 	ColorDepthField           string

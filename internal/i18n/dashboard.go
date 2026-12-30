@@ -3,7 +3,7 @@ package i18n
 type DashboardMessages struct {
 	Display, DisplayHint, DisplayViews, RestoreDisplay, NoDisplay, Fan, GPUUnavailable  string
 	GPUAll, GPUSingle                                                                   string
-	MountCount                                                                          string
+	MountCount, ShowAllMounts                                                           string
 	SelectMatches, SortBy                                                               string
 	UnavailableHosts                                                                    string
 	NamePlaceholder, NotePlaceholder                                                    string
@@ -22,8 +22,8 @@ type DashboardMessages struct {
 }
 
 var chineseDashboard = DashboardMessages{
-	MountCount: "%d 个挂载点",
-	Display:    "显示信息", DisplayHint: "隐藏后停止对应采集", DisplayViews: "简洁与详细视图共用", RestoreDisplay: "恢复默认", NoDisplay: "尚未选择显示信息", Fan: "风扇", GPUUnavailable: "主机尚未报告 GPU",
+	MountCount: "%d 个挂载点", ShowAllMounts: "查看全部挂载点",
+	Display: "显示信息", DisplayHint: "隐藏后停止对应采集", DisplayViews: "简洁与详细视图共用", RestoreDisplay: "恢复默认", NoDisplay: "尚未选择显示信息", Fan: "风扇", GPUUnavailable: "主机尚未报告 GPU",
 	GPUAll: "纵向排列多卡数据", GPUSingle: "单卡视图",
 	SelectMatches: "全选匹配主机", SortBy: "排序方式",
 	UnavailableHosts: "不可用主机",
@@ -40,8 +40,8 @@ var chineseDashboard = DashboardMessages{
 	CPU: "CPU", Memory: "内存", Disk: "磁盘", Network: "网络收发", Receive: "接收", Send: "发送", Read: "读取", Write: "写入", Terminal: "打开终端", Retry: "重试", PickerHint: "可跨分组选择 SSH 主机。创建后点击“开始监控”才会连接并采集。", ResizeColumn: "调整列宽",
 }
 var englishDashboard = DashboardMessages{
-	MountCount: "%d mounts",
-	Display:    "Display information", DisplayHint: "Only selected metrics are collected", DisplayViews: "Shared by both views", RestoreDisplay: "Restore defaults", NoDisplay: "No information selected", Fan: "Fan", GPUUnavailable: "No GPU reported by this host",
+	MountCount: "%d mounts", ShowAllMounts: "Show all mounts",
+	Display: "Display information", DisplayHint: "Only selected metrics are collected", DisplayViews: "Shared by both views", RestoreDisplay: "Restore defaults", NoDisplay: "No information selected", Fan: "Fan", GPUUnavailable: "No GPU reported by this host",
 	GPUAll: "Show every GPU in a vertical column", GPUSingle: "Single GPU view",
 	SelectMatches: "Select all matches", SortBy: "Sort hosts by",
 	UnavailableHosts: "Unavailable hosts",

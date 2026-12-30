@@ -78,8 +78,10 @@ func (state *State) ensureHostGridDrag() *hostGridDrag {
 // grid is one Control whose Draw paints every visible card and group header, so
 // their parts are declared in the page and the page routes their drag.
 type hostGridPaintState struct {
-	draw func(*ui.DrawContext)
-	tips []hostTipCache
+	draw          func(*ui.DrawContext)
+	tips          []hostTipCache
+	glideWidth    float32
+	glideWidthSet bool
 }
 
 // ensureHostGridPaint makes the grid's draw callback, once.
@@ -374,6 +376,15 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 	cardWidth := (viewport.Width - float32(columns-1)*hostCardGap) / float32(columns)
 	state.beginHostSortPaint(canvas, viewport)
 	paint := state.ensureHostGridPaint()
+	// Card widths and column wrapping follow viewport.Width; snap instead of
+	// gliding whenever it changes so resizing does not rebase springs across
+	// every column. Coordinates are relative to the viewport origin and scroll
+	// so chrome shifts and scrolling never trigger a glide.
+	glideMotion := gfx.Motion{}
+	if paint.glideWidthSet && paint.glideWidth == viewport.Width {
+		glideMotion = rowGlideMotion
+	}
+	paint.glideWidth, paint.glideWidthSet = viewport.Width, true
 	tipIndex := 0
 	y := viewport.Y - state.hostsScroll
 	bottom := viewport.Y + viewport.Height
@@ -397,7 +408,7 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				// groups changes how tall the groups above it are, or when the
 				// group itself reorders, the way a list row slides to its place.
 				poseID := hitHostGridGroupPose.ID(tree.Name(group.Name))
-				canvas.BeginGlide(poseID, 0, gfx.Point{X: cell.X, Y: cell.Y + state.hostsScroll}, rowGlideMotion)
+				canvas.BeginGlide(poseID, 0, gfx.Point{X: cell.X - viewport.X, Y: cell.Y - viewport.Y + state.hostsScroll}, glideMotion)
 				if canvas.Hovered() == id {
 					canvas.Rounded(cell, radius.control, state.pal.surfaceSoft)
 				}
@@ -436,7 +447,7 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				// Slot 1 of the group's pose identity: the divider glides with
 				// its group rather than jumping under it.
 				poseID := hitHostGridGroupPose.ID(tree.Name(state.hostGroups[groupIndex].Name))
-				canvas.BeginGlide(poseID, 1, gfx.Point{X: cell.X, Y: cell.Y + state.hostsScroll}, rowGlideMotion)
+				canvas.BeginGlide(poseID, 1, gfx.Point{X: cell.X - viewport.X, Y: cell.Y - viewport.Y + state.hostsScroll}, glideMotion)
 				state.paintHostGridSectionDivider(canvas, cell, groupIndex, rows[index].Depth)
 				canvas.EndPose()
 			}
@@ -462,7 +473,7 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				host := state.hosts[rows[index+column].HostIndex]
 				// A card glides from where it was to where a reorder or a move
 				// between groups puts it, the way a list row slides to its place.
-				canvas.BeginGlide(hitHostList.At(int(host.ID)), 0, gfx.Point{X: card.X, Y: card.Y + state.hostsScroll}, rowGlideMotion)
+				canvas.BeginGlide(hitHostList.At(int(host.ID)), 0, gfx.Point{X: card.X - viewport.X, Y: card.Y - viewport.Y + state.hostsScroll}, glideMotion)
 				if tipIndex >= len(paint.tips) {
 					paint.tips = append(paint.tips, hostTipCache{})
 				}

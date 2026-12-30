@@ -142,7 +142,7 @@ func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 			return nil, err
 		}
 		args.Session = sessionHandle(session.ID)
-		exec, err := b.state.beginExec(args)
+		exec, err := b.state.beginAgentExec(args, ctx.Value(hubCallsKey{}) != nil)
 		if err == nil {
 			exec.run = b.run
 		}

@@ -23,6 +23,25 @@ type autoLogSettings struct {
 	KeepFiles  int    `json:"keep_files,omitempty"`
 }
 
+// Keep the live path absolute for the writer, picker and Reveal action.
+// Only folders inside a portable copy should move with its executable.
+func (cfg autoLogSettings) forStorage(portableRoot string) autoLogSettings {
+	if portableRoot != "" && cfg.Directory != "" {
+		if rel, err := filepath.Rel(portableRoot, cfg.Directory); err == nil && filepath.IsLocal(rel) {
+			cfg.Directory = filepath.ToSlash(rel)
+		}
+	}
+	return cfg
+}
+
+func (cfg autoLogSettings) resolved(portableRoot string) autoLogSettings {
+	dir := filepath.FromSlash(cfg.Directory)
+	if portableRoot != "" && filepath.IsLocal(dir) {
+		cfg.Directory = filepath.Join(portableRoot, dir)
+	}
+	return cfg
+}
+
 func (cfg autoLogSettings) retention() int {
 	switch cfg.Days {
 	case 7, 30, 90, -1:

@@ -733,6 +733,8 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 		})
 		page.group(messages.SettingsSecWorkspace, func() {
 			state.paintWorkspacePanesSetting(page)
+			settingsChoiceRow(page, messages.SettingsSearchMode, messages.SettingsSearchModeDescription, &state.exactSearch, settingsSearchModeChoices[:], state.settingsSearchModeLabel,
+				func() { state.applySearchMode(); state.save() }, nil)
 			if state.options.D3D11Renderer {
 				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
 			}
@@ -953,6 +955,8 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 	page.group(messages.SettingsSecKeyboard, func() {
 		settingsChoiceRow(page, messages.SettingsTerminalOption, "", &state.terminalOption, settingsOptionChoices[:], state.settingsOptionLabel,
 			func() { state.save() }, nil)
+		settingsChoiceRow(page, messages.SettingsTerminalCtrlCMode, messages.SettingsTerminalCtrlCDescription, &state.terminalCtrlCMode, terminalCtrlCChoices[:], state.terminalCtrlCLabel,
+			func() { state.cancelCtrlCArm(); state.save() }, nil)
 		if platformPastesOnCtrlV() {
 			page.toggleRow(state.messages.Tools.CtrlVPasteRow, "", !state.terminalCtrlVPasteOff, hitSettingsCtrlVPaste)
 		}
@@ -1007,7 +1011,13 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 	})
 	page.group(messages.SettingsSecAlerts, func() {
 		page.toggleRow(state.messages.Tools.BellRow, "", !state.terminalBellOff, hitSettingsBellToggle)
-		page.toggleRow(state.messages.Tools.NotifyRow, "", !state.notifyOff, hitSettingsNotifyToggle)
+		if state.terminalDockBadgeAvailable() {
+			mode := state.notificationMode
+			settingsChoiceRow(page, messages.Tools.NotifyRow, state.terminalNotificationDescription(), &mode, terminalNotificationChoices[:], state.terminalNotificationLabel,
+				func() { state.setNotificationMode(mode); state.save() }, nil)
+		} else {
+			page.toggleRow(messages.Tools.NotifyRow, state.terminalNotificationDescription(), state.notificationMode != terminalNotifyOff, hitSettingsNotifyToggle)
+		}
 		page.toggleRow(state.messages.Tools.LatencyRow, "", state.terminalShowLatency, hitSettingsLatencyToggle)
 	})
 	page.group(messages.SettingsSecConfirm, func() {

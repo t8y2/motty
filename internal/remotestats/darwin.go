@@ -95,7 +95,7 @@ func StartDarwin(runner Runner, notify func(), seconds int, selected ...Metrics)
 }
 
 // StartDetailsDarwin is StartDetailsWithInterval for a macOS host.
-func StartDetailsDarwin(runner DetailRunner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
+func StartDetailsDarwin(runner Runner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
 	script := detailsCommandDarwin
 	if len(selected) > 0 {
 		if selection(selected)&(Disks|NetworkIO) == 0 {

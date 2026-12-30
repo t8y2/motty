@@ -308,7 +308,7 @@ func (hub *AIHub) runDesktopLocalProxyStart(ctx context.Context, state *State, w
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	format := "Start the local proxy tunnel\nSession: %s (%s)\nServer: %s (%s:%d)\nLocal HTTP proxy: 127.0.0.1:%d exposed on the server's loopback"
 	if plan.language == i18n.Russian {
 		format = "Запустить туннель локального прокси\nСеанс: %s (%s)\nСервер: %s (%s:%d)\nЛокальный HTTP-прокси 127.0.0.1:%d станет доступен на петлевом интерфейсе сервера"
@@ -386,7 +386,7 @@ func (hub *AIHub) runDesktopLocalProxyStop(ctx context.Context, state *State, wi
 	if !plan.connected || plan.snapshot.Phase == localProxyDisconnected {
 		return desktopForwardResult(localProxyMCPViewOf(plan.handle, plan.snapshot))
 	}
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	format := "Stop the local proxy tunnel\nSession: %s (%s)\nServer: %s (%s:%d)"
 	if plan.language == i18n.Russian {
 		format = "Остановить туннель локального прокси\nСеанс: %s (%s)\nСервер: %s (%s:%d)"

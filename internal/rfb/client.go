@@ -76,6 +76,7 @@ const (
 	// that supports it answers a client asking for both with it and never with
 	// encodingDesktopSize.
 	encodingExtendedDesktopSize int32 = -308
+	encodingContinuousUpdates   int32 = -313
 	// encodingFence and encodingUltraVNCKeepAlive are the pseudo-encodings of
 	// the two idle keepalives a server may offer (see keepAlive). Fence is the
 	// RFB extension RealVNC and TigerVNC speak; the other is UltraVNC's.
@@ -101,7 +102,7 @@ const AllDisplays uint32 = 0xFFFFFFFF
 
 // DefaultEncodings is the preference order sent to the server: the most
 // compact first, Raw last as what every server must support.
-var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingExtendedDesktopSize, encodingDesktopSize, encodingDisplayInfo2, encodingExtendedClipboard, encodingCursor, encodingFence, encodingUltraVNCKeepAlive}
+var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingExtendedDesktopSize, encodingDesktopSize, encodingDisplayInfo2, encodingExtendedClipboard, encodingCursor, encodingFence, encodingContinuousUpdates, encodingUltraVNCKeepAlive}
 
 // PreferEncoding is DefaultEncodings with encoding moved to the front, which is
 // how a client tells the server which one to use when it supports several. The
@@ -264,10 +265,12 @@ type Client struct {
 
 	writeMu sync.Mutex
 
-	mu      sync.Mutex
-	active  bool // the user can see the desktop: ask for updates
-	waiting bool // an update arrived while inactive, so none is asked for yet
-	running bool
+	mu                  sync.Mutex
+	active              bool // the user can see the desktop
+	running             bool
+	updates             updateMode
+	supportsContinuous  bool
+	requestedContinuous bool
 
 	// format is the pixel format the updates being decoded are in, which every
 	// decoder reads and only the goroutine that runs Run touches. wireFormat is
@@ -277,9 +280,8 @@ type Client struct {
 	format        PixelFormat
 	wireFormat    PixelFormat
 	formatChanged bool
-	// pending is a quality change waiting for the reply to the request that is
-	// outstanding, and refresh makes the next request ask for the whole desktop
-	// so that the picture is redrawn in the new format.
+	// pending waits for a boundary at which the old pixel format is no longer
+	// in use. refresh asks for all pixels of the current region the next time.
 	pending *qualityChange
 	refresh bool
 
@@ -290,7 +292,7 @@ type Client struct {
 	clip         []byte
 
 	// Tight framing and its clipboard capabilities are set during Connect.
-	tight, tightClipboardSend, tightClipboardReceive bool
+	tight, tightClipboardSend, tightClipboardReceive, tightContinuous bool
 
 	// clipSettled is set once it is known whether the server speaks the extended
 	// clipboard; until then SendClipboard holds the text in clipPending.
@@ -311,6 +313,7 @@ type Client struct {
 	appleStarted       bool
 	appleMonitoring    bool
 	appleLocal         string
+	appleLocalKnown    bool
 	appleNextID        uint32
 	appleFetch         *appleFetch
 	appleBaseline      string
@@ -593,7 +596,7 @@ func (client *Client) init(config Config) error {
 	}
 	client.Name = printable(name)
 	if client.tight {
-		if err := client.initTightClipboard(); err != nil {
+		if err := client.initTightInteraction(); err != nil {
 			return fmt.Errorf("rfb: reading Tight interaction capabilities: %w", err)
 		}
 	}
@@ -602,6 +605,7 @@ func (client *Client) init(config Config) error {
 	if encodings == nil {
 		encodings = DefaultEncodings
 	}
+	client.requestedContinuous = client.tightContinuous || slices.Contains(encodings, encodingContinuousUpdates)
 	client.format, client.wireFormat = config.PixelFormat, config.PixelFormat
 	message := append(make([]byte, 0, 20+4+4*len(encodings)+4), client.format.message()...)
 	message = append(message, encodingsMessage(encodings)...)
@@ -666,121 +670,6 @@ func (client *Client) write(message []byte) error {
 
 // Close closes the connection, which ends Run.
 func (client *Client) Close() error { return client.conn.Close() }
-
-// SetActive says whether anyone can see the desktop. While it is false the
-// client asks for no more updates, so a hidden tab costs the server and the
-// network nothing; when it becomes true the next request goes out at once.
-func (client *Client) SetActive(active bool) {
-	client.mu.Lock()
-	client.active = active
-	resume := active && client.waiting && client.running
-	client.waiting = false
-	client.mu.Unlock()
-	if resume {
-		_ = client.request(true)
-	}
-}
-
-type qualityChange struct {
-	format    PixelFormat
-	encodings []int32
-}
-
-// SetQuality changes the pixel format and the encodings in order of preference
-// of a connection that is running, with the same meaning as Config.PixelFormat
-// and Config.Encodings (nil encodings are DefaultEncodings). The whole desktop
-// is then sent again, in the new format.
-//
-// A server answers a FramebufferUpdateRequest in the format it has when it
-// answers, so a client cannot tell in which format a reply to a request that is
-// already outstanding comes. SetQuality therefore never overlaps one: this
-// client keeps at most one request outstanding, and the change is sent when
-// its reply has been read (or at once, if none is outstanding because the
-// desktop is hidden), before the next request is made. Every update after
-// that is in the new format and none before it is.
-func (client *Client) SetQuality(format PixelFormat, encodings []int32) error {
-	if encodings == nil {
-		encodings = DefaultEncodings
-	}
-	change := qualityChange{format: format, encodings: encodings}
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	if client.running && !client.waiting {
-		client.pending = &change
-		return nil
-	}
-	return client.applyQualityLocked(change)
-}
-
-// applyQualityLocked sends the change; no request is outstanding. client.mu is
-// held, which keeps Run from making one meanwhile.
-func (client *Client) applyQualityLocked(change qualityChange) error {
-	message := make([]byte, 0, 20+4+4*len(change.encodings))
-	message = append(message, change.format.message()...)
-	message = append(message, encodingsMessage(change.encodings)...)
-	client.wireFormat, client.formatChanged, client.refresh = change.format, true, true
-	return client.write(message)
-}
-
-// SetRequestRegion limits the framebuffer updates the client asks the server
-// for to the rectangle at (x, y) of width x height in framebuffer pixels; a
-// zero width or height asks for the whole desktop again. The next request is
-// for all of the area, as the client may have none of what lies in it yet.
-// Updates the server sends outside the region are still decoded: a server is
-// free to send more than was asked.
-func (client *Client) SetRequestRegion(x, y, width, height int) {
-	client.mu.Lock()
-	client.regionX, client.regionY, client.regionWidth, client.regionHeight = x, y, width, height
-	client.refresh = true
-	client.mu.Unlock()
-}
-
-// regionLocked is the rectangle the next request asks for: the region set by
-// SetRequestRegion cut to the framebuffer, or the whole framebuffer when none
-// was set or none of it is left. client.mu is held.
-func (client *Client) regionLocked() (x, y, width, height int) {
-	if client.regionWidth > 0 && client.regionHeight > 0 {
-		left, top := max(client.regionX, 0), max(client.regionY, 0)
-		right := min(client.regionX+client.regionWidth, client.width)
-		bottom := min(client.regionY+client.regionHeight, client.height)
-		if right > left && bottom > top {
-			return left, top, right - left, bottom - top
-		}
-	}
-	return 0, 0, client.width, client.height
-}
-
-// clampRegionLocked forgets a region the framebuffer of width x height no
-// longer holds, so that requests ask for the whole new desktop. client.mu is
-// held.
-func (client *Client) clampRegionLocked(width, height int) {
-	if client.regionWidth > 0 && client.regionHeight > 0 &&
-		(client.regionX < 0 || client.regionY < 0 ||
-			client.regionX+client.regionWidth > width || client.regionY+client.regionHeight > height) {
-		client.regionX, client.regionY, client.regionWidth, client.regionHeight = 0, 0, 0, 0
-	}
-}
-
-// request asks for the desktop to be sent: only what changed when incremental,
-// and all of it right after a change of quality or of the region asked for.
-func (client *Client) request(incremental bool) error {
-	client.mu.Lock()
-	x, y, width, height := client.regionLocked()
-	if client.refresh {
-		incremental, client.refresh = false, false
-	}
-	client.mu.Unlock()
-	var flag byte
-	if incremental {
-		flag = 1
-	}
-	message := [10]byte{3, flag}
-	binary.BigEndian.PutUint16(message[2:], uint16(x))
-	binary.BigEndian.PutUint16(message[4:], uint16(y))
-	binary.BigEndian.PutUint16(message[6:], uint16(width))
-	binary.BigEndian.PutUint16(message[8:], uint16(height))
-	return client.write(message[:])
-}
 
 // SelectDisplay asks a macOS Screen Sharing server to show one of its displays
 // alone (an id from DisplayInfo), or every display together when id is
@@ -931,13 +820,10 @@ func clamp(value, low, high int) int { return max(low, min(value, high)) }
 // update, and for the next as each is applied, never in a loop of its own.
 func (client *Client) Run(sink Sink) error {
 	sink.Resize(client.width, client.height)
-	client.mu.Lock()
-	client.running = true
-	client.mu.Unlock()
 	done := make(chan struct{})
 	client.keepAliveDone = done
 	defer close(done)
-	if err := client.request(false); err != nil {
+	if err := client.firstUpdate(); err != nil {
 		return err
 	}
 	for {
@@ -972,12 +858,11 @@ func (client *Client) Run(sink Sink) error {
 				err = fmt.Errorf("%w: message type %d", ErrProtocol, kind)
 			}
 		case messageDisplayInfo2:
-			err = client.decodeDisplayInfo(sink)
-			client.mu.Lock()
-			// The picture of the new display or size is asked for in full with
-			// the next request, once the one outstanding is answered.
-			client.refresh = true
-			client.mu.Unlock()
+			if err = client.decodeDisplayInfo(sink); err == nil {
+				err = client.RefreshFrame()
+			}
+		case messageContinuousUpdates:
+			err = client.endContinuousUpdates()
 		case tightClipboardMessage >> 24:
 			err = client.tightCutText(sink, kind)
 		case 248:
@@ -1154,6 +1039,7 @@ func (client *Client) update(sink Sink) error {
 		client.format, client.formatChanged = client.wireFormat, false
 	}
 	client.mu.Unlock()
+	widthBefore, heightBefore := client.width, client.height
 	resized := false
 	for index := 0; index < count; index++ {
 		var rect [12]byte
@@ -1220,23 +1106,5 @@ func (client *Client) update(sink Sink) error {
 		}
 	}
 	sink.Flush()
-	client.mu.Lock()
-	active := client.active
-	client.waiting = !active
-	var qualityErr error
-	if client.pending != nil {
-		qualityErr = client.applyQualityLocked(*client.pending)
-		client.pending = nil
-	}
-	client.mu.Unlock()
-	if qualityErr != nil {
-		return qualityErr
-	}
-	if resized {
-		return client.request(false)
-	}
-	if active {
-		return client.request(true)
-	}
-	return nil
+	return client.framebufferUpdated(resized, widthBefore != client.width || heightBefore != client.height)
 }

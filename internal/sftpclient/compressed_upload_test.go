@@ -3,6 +3,7 @@ package sftpclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,6 +135,41 @@ func TestCompressedUploadTreeAndConflict(t *testing.T) {
 		}
 		checkArchiveCleanup(t, parent)
 	}
+}
+
+func TestCompressedUploadVerboseExtraction(t *testing.T) {
+	worker, parent, run := archiveTestServer(t)
+	src, dst := t.TempDir(), filepath.Join(parent, "project")
+	const count = 256
+	for i := range count {
+		name := fmt.Sprintf("file-%03d", i)
+		if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A server may run verbose tar (e.g. TAR_OPTIONS=-v). Put the listing
+	// on stdout even on systems where tar normally writes it to stderr.
+	verbose := func(ctx context.Context, cmd string, limit int) ([]byte, error) {
+		out, err := run(ctx, `tar() { command tar -v "$@" 2>&1; }; `+cmd, limit)
+		if err == nil && len(out) > limit {
+			return nil, fmt.Errorf("command output exceeds %d bytes", limit)
+		}
+		return out, err
+	}
+	id, ok := worker.QueueCompressedUpload(src, dst, true, verbose)
+	if !ok {
+		t.Fatal("folder not queued")
+	}
+	if result := archiveResult(t, worker, id); result.Err != nil || result.Files != count {
+		t.Fatalf("verbose extraction: %+v", result)
+	}
+	for i := range count {
+		name := fmt.Sprintf("file-%03d", i)
+		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != name {
+			t.Fatalf("%s = %q, %v", name, data, err)
+		}
+	}
+	checkArchiveCleanup(t, parent)
 }
 
 func TestCompressedUploadFailedExtractionAndRetry(t *testing.T) {

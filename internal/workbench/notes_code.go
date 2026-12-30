@@ -86,13 +86,18 @@ func (s *State) clickNoteCodeCopy(id gfx.ID, n *notesUI) bool {
 			continue
 		}
 		v.copied = gfx.ID{}
-		if s.options.SetClipboardText == nil {
+		if s.options.SetClipboardText == nil && s.options.SetClipboardTextAsync == nil {
 			n.error = s.noteText("Clipboard unavailable", "剪贴板不可用", "Буфер обмена недоступен")
-		} else if err := s.options.SetClipboardText(target.text); err != nil {
-			v.copied = gfx.ID{}
-			n.error = err.Error()
 		} else {
-			v.copied, v.copiedAt = id, s.now()
+			source, noteID := v.source, n.selected
+			s.writeClipboardText(target.text, func() {
+				if n.selected == noteID && n.view.codeActions.source == source {
+					n.view.codeActions.copied, n.view.codeActions.copiedAt = id, s.now()
+				}
+			}, func(err error) {
+				n.view.codeActions.copied = gfx.ID{}
+				n.error = err.Error()
+			})
 		}
 		break
 	}

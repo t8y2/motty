@@ -76,7 +76,7 @@ func appleStatus(t *testing.T) []byte {
 	return message
 }
 
-func appleClipboardSend(t *testing.T, id uint32, text string) []byte {
+func appleClipboardSend(t *testing.T, id uint32, text string, otherItems ...[]byte) []byte {
 	t.Helper()
 	uti := []byte("public.utf8-plain-text")
 	archive := binary.BigEndian.AppendUint32(nil, 1)
@@ -86,6 +86,9 @@ func appleClipboardSend(t *testing.T, id uint32, text string) []byte {
 	archive = binary.BigEndian.AppendUint32(archive, 0)
 	archive = binary.BigEndian.AppendUint32(archive, uint32(len(text)))
 	archive = append(archive, text...)
+	for _, item := range otherItems {
+		archive = append(archive, item...)
+	}
 	var compressed bytes.Buffer
 	writer := zlib.NewWriter(&compressed)
 	if _, err := writer.Write(archive); err != nil {
@@ -150,7 +153,16 @@ func TestAppleClipboardSessionUsesScreenSharingProtocol(t *testing.T) {
 
 	server.Write(appleStatus(t))
 	id := readFetch(t, server)
-	server.Write(appleClipboardSend(t, id, "来自 Mac"))
+	// A packed scrap can contain multiple items. An item without usable
+	// text still has to be consumed before the clipboard reply is delivered.
+	imageItem := []byte{
+		0, 0, 0, 1, // one flavor
+		0, 0, 0, 10, 'p', 'u', 'b', 'l', 'i', 'c', '.', 'p', 'n', 'g',
+		0, 0, 0, 0, // flags
+		0, 0, 0, 0, // tags
+		0, 0, 0, 1, 0x89, // image data
+	}
+	server.Write(appleClipboardSend(t, id, "来自 Mac", imageItem))
 	waitRemoteClipboard(t, session, "来自 Mac")
 
 	if err := session.SetClipboard("to Mac"); err != nil {

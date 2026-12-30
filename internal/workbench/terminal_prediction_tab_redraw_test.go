@@ -81,7 +81,7 @@ func TestWorkbenchEnterEndsPredictionInputBoundary(t *testing.T) {
 	advance(80 * time.Millisecond)
 	shell.say("\r\n" + prompt)
 	state.Wake()
-	if got := session.term.prediction.inputStart(session.term.screen); got != 0 {
+	if got, known := session.term.prediction.inputStart(session.term.screen); known {
 		t.Fatalf("new prompt inherited erase boundary %d", got)
 	}
 }

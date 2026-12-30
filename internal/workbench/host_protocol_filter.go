@@ -33,7 +33,7 @@ func (state *State) hostFiltersWidth() float32 {
 
 // Keep room for the search field even with the icon-only toolbar.
 func (state *State) hostFiltersBelow(width float32) bool {
-	return width < 2*hostsBodyMargin+140+state.hostFiltersWidth()+4*toolbarIconButton+5*hostFilterGap
+	return width < 2*sectionHeaderInset+140+state.hostFiltersWidth()+4*toolbarIconButton+5*hostFilterGap
 }
 
 var hostTypeFilters = append([]hostConnectionType{connectionAll}, hostConnectionChoices[:]...)

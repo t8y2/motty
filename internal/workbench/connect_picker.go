@@ -411,8 +411,15 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 // in the row's text or spells its name in pinyin, so "bj" and "beijing" both
 // find 北京. Addresses and group names are searched as text only.
 func matchesConnectWords(search, label string, keywords []string) bool {
+	return matchesConnectWordsMode(search, label, keywords, false)
+}
+
+// matchesConnectWordsMode matches every keyword as a literal substring, and
+// when exact is false also allows pinyin matches against label (stripping IME
+// syllable separators such as ' in "t'y").
+func matchesConnectWordsMode(search, label string, keywords []string, exact bool) bool {
 	for _, keyword := range keywords {
-		if !strings.Contains(search, keyword) && !pinyin.Match(label, keyword) {
+		if !strings.Contains(search, keyword) && (exact || !pinyin.Match(label, normalizePinyinQuery(keyword))) {
 			return false
 		}
 	}

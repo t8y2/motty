@@ -20,24 +20,27 @@ import (
 // that already holds the page's trust performs the request and streams the
 // answer back.
 func platformClient(cfg Config) *http.Client {
-	var transport relayTransport
-	if cfg.ProxyURL != "" {
-		transport = relayTransport{proxyURL: cfg.ProxyURL, proxyPassword: cfg.ProxyPassword}
-	}
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: relayTransport{
+		proxyURL: cfg.ProxyURL, proxyPassword: cfg.ProxyPassword,
+		customHeaders: len(cfg.Headers) != 0,
+	}}
 }
 
 // relayRequest is the body of POST /ai/http.
 type relayRequest struct {
 	ProxyURL      string              `json:"proxyUrl,omitempty"`
 	ProxyPassword string              `json:"proxyPassword,omitempty"`
+	CustomHeaders bool                `json:"customHeaders,omitempty"`
 	Method        string              `json:"method"`
 	URL           string              `json:"url"`
 	Headers       map[string][]string `json:"headers"`
 	Body          string              `json:"body"`
 }
 
-type relayTransport struct{ proxyURL, proxyPassword string }
+type relayTransport struct {
+	proxyURL, proxyPassword string
+	customHeaders           bool
+}
 
 func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	body := []byte(nil)
@@ -51,10 +54,11 @@ func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	payload, err := json.Marshal(relayRequest{
 		ProxyURL: t.proxyURL, ProxyPassword: t.proxyPassword,
-		Method:  req.Method,
-		URL:     req.URL.String(),
-		Headers: req.Header,
-		Body:    base64.StdEncoding.EncodeToString(body),
+		CustomHeaders: t.customHeaders,
+		Method:        req.Method,
+		URL:           req.URL.String(),
+		Headers:       req.Header,
+		Body:          base64.StdEncoding.EncodeToString(body),
 	})
 	if err != nil {
 		return nil, err

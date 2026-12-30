@@ -278,8 +278,11 @@ func (b *agentBackend) execCommand(ctx context.Context, args tools.HostExecArgs,
 	}
 	var executed sshconn.ExecResult
 	if sudo {
-		executed, err = b.execSudo(limited, entry.host, conn, command)
+		executed, err = b.execSudo(limited, entry.host, conn, command, args.Command)
 	} else {
+		if err := b.currentAccess().blocklist.Check(tools.NameTerminalExec, args.Command); err != nil {
+			return result, err
+		}
 		executed, err = conn.Exec(limited, command, maxExecOutput)
 	}
 	result.Output = strings.ToValidUTF8(string(executed.Output), "�")
@@ -295,7 +298,7 @@ func (b *agentBackend) execCommand(ctx context.Context, args tools.HostExecArgs,
 	return result, fmt.Errorf("SSH command failed: %w", err)
 }
 
-func (b *agentBackend) execSudo(ctx context.Context, host Host, conn *sshconn.Conn, command string) (sshconn.ExecResult, error) {
+func (b *agentBackend) execSudo(ctx context.Context, host Host, conn *sshconn.Conn, command, submitted string) (sshconn.ExecResult, error) {
 	catalog := b.snapshot()
 	current, ok := catalog.hostByCatalogID(host.CatalogID)
 	if !ok || current.Address != host.Address || current.Port != host.Port || current.User != host.User || current.Credential != host.Credential || current.Auth != host.Auth {
@@ -321,6 +324,9 @@ func (b *agentBackend) execSudo(ctx context.Context, host Host, conn *sshconn.Co
 		if !b.currentAccess().writes() || !b.view.Load().permitsProtocol(host.CatalogID, protocolSSH) {
 			return sshconn.ExecResult{}, errAgentLowered
 		}
+	}
+	if err := b.currentAccess().blocklist.Check(tools.NameTerminalSudoExec, submitted); err != nil {
+		return sshconn.ExecResult{}, err
 	}
 	return conn.ExecSudo(ctx, command, password, maxExecOutput)
 }

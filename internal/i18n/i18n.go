@@ -360,6 +360,11 @@ type Messages struct {
 	SettingsOutputAlerts                string
 	SettingsFileRenameOnClick           string
 	SettingsRDPConfirmFiles             string
+	SettingsRDPConfirmFilesDescription  string
+	SettingsSearchMode                  string
+	SettingsSearchModeDescription       string
+	SettingsSearchModeFuzzy             string
+	SettingsSearchModeExact             string
 	SettingsOutputAlertsDescription     string
 	SettingsTabOrientation              string
 	SettingsHorizontalTabWidth          string
@@ -487,6 +492,11 @@ type Messages struct {
 	SettingsToolbarSizeSmall                string
 	SettingsToolbarSizeMedium               string
 	SettingsToolbarSizeLarge                string
+	SettingsTerminalCtrlCMode               string
+	SettingsTerminalCtrlCDescription        string
+	SettingsTerminalCtrlCClassic            string
+	SettingsTerminalCtrlCLocal              string
+	SettingsTerminalCtrlCAll                string
 	SettingsTerminalOption                  string
 	SettingsTerminalOptionText              string
 	SettingsTerminalOptionMeta              string
@@ -1456,6 +1466,9 @@ type Messages struct {
 
 	// Local SSH port forwarding.
 	ForwardTitle                  string
+	ForwardSessionTitle           string
+	ForwardSessionClose           string
+	ForwardSessionDescription     string
 	ForwardAdd                    string
 	ForwardRemove                 string
 	ForwardStart                  string
@@ -1854,6 +1867,7 @@ type Messages struct {
 	ConnDetailJumpReadyFmt     string
 	ConnDetailServerFmt        string
 	ConnDetailKnownHost        string
+	ConnDetailAutoTrustedFmt   string
 	ConnDetailKeyAskFmt        string
 	ConnDetailAgent            string
 	ConnDetailKeyPassphraseFmt string

@@ -465,3 +465,30 @@ func TestChooseWSLHostDoesNotPanic(t *testing.T) {
 		t.Fatal("choosing WSL did not start listing distributions")
 	}
 }
+
+func TestHostTypeSidebarSelectionClearsScrollbar(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openNewHostDialog()
+	chooseNewHostType(state, connectionTelnet)
+	driver := modalEventDriverSize(t, state, 1700, 600)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := hitByIDInSnapshot(driver.Snapshot(), hitHostTypeChoice.At(int(connectionTelnet)))
+	if !ok || !row.Selected {
+		t.Fatal("missing selected Telnet row")
+	}
+	if err := driver.Move(row.Bounds.X+10, row.Bounds.Y+10); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	bar, ok := hitByIDInSnapshot(driver.Snapshot(), hitHostTypeSidebarScroll)
+	if !ok {
+		t.Fatal("missing connection type scrollbar")
+	}
+	if row.Bounds.X+row.Bounds.Width > bar.Bounds.X {
+		t.Fatalf("selected row %+v overlaps scrollbar %+v", row.Bounds, bar.Bounds)
+	}
+}

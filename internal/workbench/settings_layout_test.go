@@ -75,7 +75,7 @@ func TestSettingsGeneralAndAppearanceAreInSections(t *testing.T) {
 		m.SettingsSecLanguage:  {m.SettingsLanguage, m.SettingsInterface},
 		m.SettingsSecStartExit: {m.Tools.GeneralLogin, m.Tools.GeneralTrayIcon, m.Tools.GeneralKeepWindows},
 		m.SettingsSecNotify:    {m.SettingsOutputAlerts, m.SettingsToastPosition},
-		m.SettingsSecWorkspace: {m.SettingsWorkspaceMaxPanes},
+		m.SettingsSecWorkspace: {m.SettingsWorkspaceMaxPanes, m.SettingsSearchMode},
 		m.SettingsSecToolbars:  {m.Toolbars.Window, m.SettingsToolbarPosition, m.SettingsSidebar},
 	})
 	check(settingsAppearance, map[string][]string{

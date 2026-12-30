@@ -27,8 +27,8 @@ func TestPastedInputKeepsPredictionOffContainerPrompt(t *testing.T) {
 			input := state.TerminalInput(app.TextInputContext{ID: terminalHit(state, 0), Terminal: true})
 			uuid := "2bd2507a-b286-428d-acfa-b2d1d72b4276"
 			input.OnEvent(app.TextEvent{Kind: app.TextPaste, Text: uuid})
-			if got := terminal.prediction.inputStart(terminal.screen); got != start {
-				t.Fatalf("paste boundary = %d, want %d", got, start)
+			if got, known := terminal.prediction.inputStart(terminal.screen); !known || got != start {
+				t.Fatalf("paste boundary = %d (known=%v), want %d", got, known, start)
 			}
 			shell.say(uuid)
 			state.Wake()
@@ -49,7 +49,7 @@ func TestPastedInputKeepsPredictionOffContainerPrompt(t *testing.T) {
 			}
 			// A different physical row must never inherit the old prompt boundary.
 			terminal.screen.Write([]byte("\r\n$ "))
-			if got := terminal.prediction.inputStart(terminal.screen); got != 0 {
+			if got, known := terminal.prediction.inputStart(terminal.screen); known {
 				t.Fatalf("new row inherited boundary %d", got)
 			}
 		})

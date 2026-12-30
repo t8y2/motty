@@ -331,6 +331,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_trail_slow_ms":   true,
 	"terminal_copy_on_select":         true,
 	"terminal_shortcut_priority":      true,
+	"terminal_ctrl_c_mode":            true,
 	"terminal_ctrl_w_close_tab":       true,
 	// How the editing chords reach a remote desktop is a preference about the
 	// keys, not about this computer: a second Mac wants the same choice. Where

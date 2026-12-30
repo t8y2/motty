@@ -153,7 +153,7 @@ func TestProvidersModelsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.Providers()
-	if err != nil || len(got) != 1 || got[0] != p {
+	if err != nil || len(got) != 1 || !sameProviderRecord(got[0], p) {
 		t.Fatalf("%v %v", got, err)
 	}
 	if err := s.SaveProvider(Provider{ID: "bad", Kind: "nope"}); !errors.Is(err, ErrInvalid) {
@@ -1040,4 +1040,20 @@ func TestModelAutoReasoningDefaultOverride(t *testing.T) {
 	if len(models) != 1 || models[0].Reasoning == nil || models[0].Reasoning.Default != "low" || models[0].ReasoningDefaultOverride != "" {
 		t.Fatalf("manual reasoning did not clear auto default: %+v", models)
 	}
+}
+
+// sameProviderRecord compares two provider records; the Headers slice keeps
+// Provider from comparing with ==.
+func sameProviderRecord(a, b Provider) bool {
+	aH, bH := a.Headers, b.Headers
+	a.Headers, b.Headers = nil, nil
+	same := a.ID == b.ID && a.Name == b.Name && a.Kind == b.Kind && a.BaseURL == b.BaseURL &&
+		a.ModelsURL == b.ModelsURL && a.ProxyURL == b.ProxyURL && a.CLIPath == b.CLIPath &&
+		a.AuthStyle == b.AuthStyle && a.APIFormat == b.APIFormat &&
+		a.HasKey == b.HasKey && a.HasProxyPassword == b.HasProxyPassword && a.Enabled == b.Enabled &&
+		a.ModelsRefreshedAt.Equal(b.ModelsRefreshedAt) && a.ModelsInvalidated == b.ModelsInvalidated
+	if !same {
+		return false
+	}
+	return slices.Equal(aH, bH)
 }

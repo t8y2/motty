@@ -608,7 +608,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			}
 		})
 		page.group(sec.SettingsSecRemoteDesktop, func() {
-			page.toggleRow(sec.SettingsRDPConfirmFiles, "", state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
+			page.toggleRow(sec.SettingsRDPConfirmFiles, sec.SettingsRDPConfirmFilesDescription, state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
 		})
 		page.group(sec.SettingsSecTransfer, func() {
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)

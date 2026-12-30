@@ -31,7 +31,7 @@ func (s *State) noteFormatName(i int) string {
 	return s.noteText(en[i], zh[i], ru[i])
 }
 func (s *State) formatNote(i int) {
-	if i < 0 || i >= len(noteFormatLabels) || s.noteContent().composing() {
+	if i < 0 || i >= len(noteFormatLabels) || s.noteContent().sourceLanguage() != "markdown" || s.noteContent().composing() {
 		return
 	}
 	if !s.activateNoteView(s.noteContent()) {

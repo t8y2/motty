@@ -1341,7 +1341,8 @@ func (session *Session) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
 	status := session.client.ClipboardOfferStatus()
 	return desktop.ClipboardOfferStatus{
 		Version: status.Version, Ready: status.Ready, Pending: status.Pending, Accepted: status.Accepted, Rejected: status.Rejected,
-		FileListPending: status.FileListPending,
+		RemoteVersion: status.RemoteVersion, FileOfferStart: status.FileOfferStart,
+		HasFiles: status.HasFiles, FileListPending: status.FileListPending,
 	}
 }
 

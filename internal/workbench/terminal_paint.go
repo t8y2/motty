@@ -65,7 +65,7 @@ type barTool struct {
 // maxBarTools is how many tools the shared rail can hold: transfer, Files, save
 // output, export log, export recording, record, the resource monitor, remote
 // tools, close, the two splits and broadcast.
-const maxBarTools = 32 // includes relocated window actions
+const maxBarTools = 40 // includes relocated window actions
 
 const (
 	terminalToolRailExtent = float32(40)
@@ -149,6 +149,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 			}
 		}
 		tools = append(tools, tool)
+	}
+	if state.sessionForwardable(session) {
+		style := iconButtonQuiet
+		if state.sessionForwarding(session) {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitForwardMenu, icon: iconPortForwards, hint: state.messages.ForwardTitle, style: style})
 	}
 	tools = append(tools, barTool{id: hitConnExport, icon: iconFileDown, hint: state.messages.ConnExportLog, style: iconButtonQuiet})
 	tools = append(tools, barTool{id: hitTerminalRecordingExport, icon: iconFilm, hint: state.messages.RecordingExport, disabled: len(session.term.recording.events) == 0, style: iconButtonQuiet})

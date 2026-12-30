@@ -2,6 +2,12 @@ package tools
 
 import "encoding/json"
 
+// IsRawTerminalTool reports whether a tool exposes a byte stream whose
+// resulting command cannot be checked as a complete submission.
+func IsRawTerminalTool(name string) bool {
+	return name == NameTerminalSend || name == NameTerminalShellOpen || name == NameTerminalShellSend
+}
+
 var sudoSpec = Spec{
 	Name: NameTerminalSudoExec, Kind: Exec,
 	Description: "Run one command as root using sudo on an authorized SSH host from list_hosts. Omit the sudo prefix. Motty can answer the prompt with the saved login password when enabled. Never supply credentials. Returns the exit status and bounded output.",

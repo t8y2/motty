@@ -93,11 +93,11 @@ func TestEncodeKey(t *testing.T) {
 		{"ctrl+backspace of a Ctrl+H host still deletes a word", gfx.KeyBackspace, control, "", false, CtrlHByte, "\x17"},
 		{"ctrl+8 of a Ctrl+H host is still DEL", gfx.KeyUnknown, control, "8", false, CtrlHByte, "\x7f"},
 	} {
-		backspace := test.backspace
-		if backspace == 0 {
-			backspace = DeleteByte
+		var keys DeleteKeys
+		if test.backspace == CtrlHByte {
+			keys.Backspace = DeleteSequenceCtrlH
 		}
-		got := string(EncodeKey(test.key, test.modifiers, test.text, test.appCursor, backspace))
+		got := string(EncodeKey(test.key, test.modifiers, test.text, test.appCursor, keys))
 		if got != test.want {
 			t.Errorf("%s: %q, want %q", test.name, got, test.want)
 		}

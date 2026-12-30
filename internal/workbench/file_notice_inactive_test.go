@@ -68,12 +68,12 @@ func TestInactiveFileNoticesUseSystemNotification(t *testing.T) {
 
 	state.windowInactive = true
 	state.fileWindows.windowInactive = true
-	state.notifyOff = true
+	state.notificationMode = terminalNotifyOff
 	state.fileOpenNotice(nil, "notes.txt", "Notifications off", components.ToastSuccess)
 	if len(notes) != 7 {
 		t.Fatalf("disabled notifications sent: %+v", notes)
 	}
-	state.notifyOff = false
+	state.notificationMode = terminalNotifySystem
 
 	state.appProtection = &applicationProtection{}
 	state.appProtection.locked.Store(true)
@@ -166,7 +166,7 @@ func TestBackgroundFileSaveConflictsNotify(t *testing.T) {
 		notes[1].Title != "external.txt" || notes[1].Body != message {
 		t.Fatalf("background conflict notifications = %+v", notes)
 	}
-	state.notifyOff = true
+	state.notificationMode = terminalNotifyOff
 	conflict(true)
 	if len(notes) != 2 {
 		t.Fatalf("disabled notifications sent a save conflict: %+v", notes)
