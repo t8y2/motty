@@ -257,17 +257,47 @@ func TestNotesWebEditMenuCopyCutPasteAndStaleGuards(t *testing.T) {
 	}
 
 	// Paste folds newlines on single-line fields and ignores stale completion after note switch.
+	n.title.SetSelection(text.Range{Start: 0, End: n.title.RuneCount()})
 	state.chooseNoteEditMenu(n, noteEditMenu{
-		open: true, target: hitNoteTitle, noteID: "note-1", draft: n.noteDraft, returnFocus: hitNoteTitle,
+		open: true, revision: n.view.editMenu.revision, target: hitNoteTitle, noteID: "note-1", draft: n.noteDraft, returnFocus: hitNoteTitle,
 	}, hitNoteEditMenuPaste)
 	if readDone == nil {
 		t.Fatal("title paste did not start ClipboardTextAsync")
 	}
-	n.title.SetSelection(text.Range{Start: 0, End: n.title.RuneCount()})
 	readDone("line 1\nline 2", nil)
 	if got := n.title.String(); got != "line 1 line 2" {
 		t.Fatalf("title paste = %q, want single-line folded text", got)
 	}
+
+	// Paste discards stale completion if selection changes while clipboard read is pending.
+	n.title.SetSelection(text.Range{Start: 0, End: 4})
+	readDone = nil
+	state.chooseNoteEditMenu(n, noteEditMenu{
+		open: true, revision: n.view.editMenu.revision, target: hitNoteTitle, noteID: "note-1", draft: n.noteDraft, returnFocus: hitNoteTitle,
+	}, hitNoteEditMenuPaste)
+	if readDone == nil {
+		t.Fatal("title paste did not start ClipboardTextAsync for selection guard")
+	}
+	n.title.SetSelection(text.Range{Start: 7, End: n.title.RuneCount()})
+	readDone("WRONG", nil)
+	if got := n.title.String(); got != "line 1 line 2" {
+		t.Fatalf("stale paste overwrote new selection: %q", got)
+	}
+
+	// Paste discards stale completion if a newer edit menu opens while clipboard read is pending.
+	readDone = nil
+	state.chooseNoteEditMenu(n, snapshot, hitNoteEditMenuPaste)
+	if _, ok := state.noteEditMenuPointer(n, gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitNoteBody, X: 400, Y: 200,
+	}); !ok {
+		t.Fatal("failed to open newer body edit menu")
+	}
+	n.view.editMenu.open = false
+	readDone("STALE REVISION", nil)
+	if got := n.body.String(); got != " world" {
+		t.Fatalf("stale revision paste mutated body: %q", got)
+	}
+	snapshot.revision = n.view.editMenu.revision
 
 	readDone = nil
 	state.chooseNoteEditMenu(n, snapshot, hitNoteEditMenuPaste)
@@ -342,7 +372,7 @@ func TestNotesWebEditMenuViewScopeAndFindCut(t *testing.T) {
 	}
 
 	// Library search paste ignores completion once search is closed.
-	searchMenu := noteEditMenu{open: true, target: hitNoteSearch, returnFocus: hitNoteSearch}
+	searchMenu := noteEditMenu{open: true, revision: n.view.editMenu.revision, target: hitNoteSearch, returnFocus: hitNoteSearch}
 	state.chooseNoteEditMenu(n, searchMenu, hitNoteEditMenuPaste)
 	n.view.searchOpen = false
 	readDone("stale", nil)
@@ -397,7 +427,7 @@ func TestNotesWebEditMenuViewScopeAndFindCut(t *testing.T) {
 	n.editing.find.Query.SetSelection(text.Range{Start: 5, End: 6})
 	writeDone = nil
 	state.chooseNoteEditMenu(n, noteEditMenu{
-		open: true, target: findTarget, findBar: true, findPart: codeeditor.PartFind, findOpen: true,
+		open: true, revision: n.view.editMenu.revision, target: findTarget, findBar: true, findPart: codeeditor.PartFind, findOpen: true,
 		noteID: "note-1", draft: n.noteDraft, returnFocus: findTarget,
 	}, hitNoteEditMenuCut)
 	if writeDone == nil {
@@ -412,5 +442,69 @@ func TestNotesWebEditMenuViewScopeAndFindCut(t *testing.T) {
 	}
 	if got := editorSelectedText(&n.body); got != "alpha" {
 		t.Fatalf("body selection after find bar cut = %q, want %q", got, "alpha")
+	}
+}
+
+func TestNotesWebEditMenuClickInDocumentTab(t *testing.T) {
+	withBrowserPlatform(t, true)
+	state := newTestState(t, testOptions(t))
+	state.notes.list = []savedNote{{ID: "doc-1", Title: "Tab Note", Body: "hello tab"}}
+	state.setActiveSection(sectionTerminal)
+	state.openNoteWindow("doc-1")
+	doc := state.activeDocumentTabWindow()
+	if doc == nil || doc.note == nil {
+		t.Fatal("expected active note document tab")
+	}
+	n := &doc.note.content
+	n.view.mode = noteSource
+	if state.noteTarget != nil || state.notesVisible() {
+		t.Fatalf("precondition failed: expected notesVisible()=false outside withNoteView, got noteTarget=%v notesVisible=%v", state.noteTarget, state.notesVisible())
+	}
+
+	var readDone func(string, error)
+	state.options.ClipboardTextAsync = func(done func(string, error)) error {
+		readDone = done
+		return nil
+	}
+
+	size := gfx.Size{Width: 1200, Height: 800}
+	driver := desktopNotesDriver(t, state, size)
+
+	// Open the edit menu inside the document tab, paint to declare the menu items,
+	// then click the real menu row after withNoteView has returned.
+	n.body.SetSelection(text.Range{Start: 0, End: 5})
+	bodyHit := hitOf(t, driver, hitNoteBody)
+	if err := driver.ClickButton(bodyHit.Bounds.X+20, bodyHit.Bounds.Y+12, gfx.PointerButtonSecondary); err != nil {
+		t.Fatal(err)
+	}
+	if !n.view.editMenu.open {
+		t.Fatal("document tab edit menu did not open on secondary click")
+	}
+	selectAllRow := sidebarMenuRow(t, driver, state.messages.MenuSelectAll)
+	clickSidebarHit(t, driver, selectAllRow)
+	if state.noteTarget != nil {
+		t.Fatalf("expected noteTarget to be nil after menu click, got %v", state.noteTarget)
+	}
+	if got := editorSelectedText(&n.body); got != "hello tab" {
+		t.Fatalf("document tab selection after menu Select All = %q, want %q", got, "hello tab")
+	}
+
+	// Open again and click Paste; resolve async clipboard while noteTarget is nil.
+	n.body.SetSelection(text.Range{Start: 0, End: 5})
+	bodyHit = hitOf(t, driver, hitNoteBody)
+	if err := driver.ClickButton(bodyHit.Bounds.X+20, bodyHit.Bounds.Y+12, gfx.PointerButtonSecondary); err != nil {
+		t.Fatal(err)
+	}
+	if !n.view.editMenu.open {
+		t.Fatal("document tab second edit menu did not open")
+	}
+	pasteRow := sidebarMenuRow(t, driver, state.messages.MenuPaste)
+	clickSidebarHit(t, driver, pasteRow)
+	if readDone == nil {
+		t.Fatal("document tab Paste click did not start ClipboardTextAsync")
+	}
+	readDone("hi", nil)
+	if got := n.body.String(); got != "hi tab" {
+		t.Fatalf("document tab body after menu Paste = %q, want %q", got, "hi tab")
 	}
 }

@@ -22,6 +22,8 @@ var (
 // text input or preview surface on platforms without native text menus (Web).
 type noteEditMenu struct {
 	open         bool
+	seq          uint64
+	revision     uint64
 	at           gfx.Point
 	target       gfx.ID
 	preview      bool
@@ -44,10 +46,29 @@ func (s *State) noteEditMenuEnabled() bool {
 	return browserPlatform()
 }
 
+func (s *State) noteEditViewVisible(n *notesUI) bool {
+	if n == nil || s.closed || s.noteExit != nil {
+		return false
+	}
+	if n.windowView {
+		return s.noteWindowActive(n)
+	}
+	if s.modalBlocksPanel() {
+		return false
+	}
+	if s.noteSidebarBlocked() {
+		return s.activeSection == sectionNotes && &s.notes == n
+	}
+	if s.activeSection == sectionNotes && &s.notes == n {
+		return true
+	}
+	return s.activeSection == sectionTerminal && s.fullscreenDesktop() == nil && s.notesPanelOpen() && &s.noteSidebarState().content == n
+}
+
 // noteTextInputTarget resolves target to a live editable note field without
 // transferring draft ownership or mutating view state.
 func (s *State) noteTextInputTarget(n *notesUI, target gfx.ID) (editor *text.Editor, singleLine bool, findBar bool, findPart int, ok bool) {
-	if target.IsZero() || s.noteExit != nil || !s.notesVisible() || n.confirm != "" || n.view.menu != "" {
+	if target.IsZero() || !s.noteEditViewVisible(n) || n.confirm != "" || n.view.menu != "" {
 		return nil, false, false, 0, false
 	}
 	if n.editing.findOpen && n.selected != "" && n.noteDraft != nil && s.noteIndex(n.selected) >= 0 {
@@ -94,9 +115,12 @@ func (s *State) noteEditMenuPointer(n *notesUI, e gfx.PointerEvent) (gfx.EventRe
 	}
 	sidebar := n != &s.notes && !n.windowView
 	at := gfx.Point{X: e.X, Y: e.Y}
+	next := n.view.editMenu.seq + 1
 	if e.Target == hitNotePreviewText {
 		n.view.editMenu = noteEditMenu{
 			open:        true,
+			seq:         next,
+			revision:    next,
 			at:          at,
 			target:      hitNotePreviewText,
 			preview:     true,
@@ -126,6 +150,8 @@ func (s *State) noteEditMenuPointer(n *notesUI, e gfx.PointerEvent) (gfx.EventRe
 	}
 	n.view.editMenu = noteEditMenu{
 		open:        true,
+		seq:         next,
+		revision:    next,
 		at:          at,
 		target:      e.Target,
 		noteID:      n.selected,
@@ -161,16 +187,16 @@ func placeNoteCodeCaret(n *notesUI, editor *text.Editor, at gfx.Point) {
 }
 
 func (s *State) noteEditMenuTargetValid(n *notesUI, menu noteEditMenu) bool {
-	if s.closed || s.noteExit != nil || !s.notesVisible() || n.confirm != "" || n.view.menu != "" {
+	if !s.noteEditViewVisible(n) || n.confirm != "" || n.view.menu != "" {
 		return false
 	}
-	if n.windowView && !s.noteWindowActive(n) {
+	if n.view.editMenu.revision != menu.revision {
 		return false
 	}
-	if menu.sidebar && (s.deck.ActiveWorkspace() != menu.workspace || !s.noteSidebarVisible() || &s.noteSidebarState().content != n) {
+	if menu.sidebar && (s.deck.ActiveWorkspace() != menu.workspace || &s.noteSidebarState().content != n) {
 		return false
 	}
-	if !menu.sidebar && !n.windowView && (s.activeSection != sectionNotes || s.noteSidebarVisible() || &s.notes != n) {
+	if !menu.sidebar && !n.windowView && (s.activeSection != sectionNotes || &s.notes != n) {
 		return false
 	}
 	if menu.preview {
@@ -305,6 +331,7 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 			return
 		}
 		sel := editor.Selection()
+		caret := editor.Caret()
 		value := editorSelectedText(editor)
 		if value == "" {
 			return
@@ -312,7 +339,7 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 		before := editor.String()
 		s.writeClipboardText(value, func() {
 			current, _, ready := s.resolveNoteEditMenuEditor(n, menu)
-			if !ready || current.SelectionCount() != 1 || current.String() != before || current.Selection() != sel {
+			if !ready || !noteEditMatches(current, before, sel, caret) {
 				return
 			}
 			current.Paste("")
@@ -321,9 +348,15 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 			n.error = err.Error()
 		})
 	case hitNoteEditMenuPaste:
+		if editor.SelectionCount() != 1 {
+			return
+		}
+		sel := editor.Selection()
+		caret := editor.Caret()
+		before := editor.String()
 		applyPaste := func(value string) {
 			current, singleLine, ready := s.resolveNoteEditMenuEditor(n, menu)
-			if !ready {
+			if !ready || !noteEditMatches(current, before, sel, caret) {
 				return
 			}
 			if singleLine {
@@ -332,7 +365,6 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 			if value == "" {
 				return
 			}
-			before := current.String()
 			current.Paste(value)
 			s.afterNoteEditMenuChange(n, menu, before, current)
 		}
@@ -360,6 +392,13 @@ func (s *State) chooseNoteEditMenu(n *notesUI, menu noteEditMenu, id gfx.ID) {
 		}
 		applyPaste(value)
 	}
+}
+
+func noteEditMatches(editor *text.Editor, before string, sel text.Range, caret int) bool {
+	return editor.SelectionCount() == 1 &&
+		editor.Selection() == sel &&
+		editor.Caret() == caret &&
+		editor.String() == before
 }
 
 func (s *State) afterNoteEditMenuChange(n *notesUI, menu noteEditMenu, before string, current *text.Editor) {
