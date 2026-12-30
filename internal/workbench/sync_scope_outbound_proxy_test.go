@@ -1174,7 +1174,7 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 			t.Fatal(sessionA.status)
 		}
 		approve := func(context.Context, gate.Request) (bool, string, error) { return true, "", nil }
-		handler := desktopSettingsWithApprover(sessionB, nil, nil, true, false, approve)
+		handler := desktopSettingsWithApprover(sessionB, nil, true, false, approve)
 
 		// Calling settings_set with stale expected_current=false, value=false must conflict instead of returning "unchanged".
 		staleRes := handler(context.Background(), tools.NameSettingsSet, []byte(`{"id":"sync_scope_outbound_proxy","expected_current":false,"value":false}`))
@@ -2298,7 +2298,7 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 
 		// Desktop AI settings_search must mark sync_scope_outbound_proxy unavailable and omit bogus "current".
 		approve := func(context.Context, gate.Request) (bool, string, error) { return true, "", nil }
-		desktopHandler := desktopSettingsWithApprover(session, nil, nil, true, false, approve)
+		desktopHandler := desktopSettingsWithApprover(session, nil, true, false, approve)
 		desktopRes := desktopHandler(context.Background(), tools.NameSettingsSearch, []byte(`{"query":"sync_scope_outbound_proxy"}`))
 		if desktopRes.IsError || !strings.Contains(desktopRes.Text, `"unavailable_reason":"sync settings unavailable"`) || strings.Contains(desktopRes.Text, `"current":`) {
 			t.Fatalf("desktop AI settings_search should omit current and report unavailable, got isError=%v text=%s", desktopRes.IsError, desktopRes.Text)
@@ -3028,8 +3028,16 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 		if msg := httpPeer.runWebdavFormTest(&httpPeer.form); msg != httpPeer.messages.Tools.SyncErrAccountChanged {
 			t.Fatalf("stale open form test after allowInsecureHTTP revocation = %q, want SyncErrAccountChanged", msg)
 		}
+		httpPeer.form.set(2, "explicit-password")
+		if msg := httpPeer.runWebdavFormTest(&httpPeer.form); msg != httpPeer.messages.Tools.SyncErrAccountChanged {
+			t.Fatalf("stale open form test with explicit password after allowInsecureHTTP revocation = %q, want SyncErrAccountChanged", msg)
+		}
+		httpPeer.form.set(2, "")
 		if msg := httpPeer.runSyncConfigure(&httpPeer.form); msg != httpPeer.messages.Tools.SyncErrAccountChanged {
 			t.Fatalf("stale open form save after allowInsecureHTTP revocation = %q, want SyncErrAccountChanged", msg)
+		}
+		if syncRetryable(vault.ErrConflict) {
+			t.Fatal("vault.ErrConflict should not be auto-retried before reload")
 		}
 		if st.sync.allowInsecureHTTP {
 			t.Fatal("stale open form reverted allowInsecureHTTP revocation")

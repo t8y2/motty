@@ -1322,15 +1322,18 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 	if _, err := webdav.New(webdav.Config{URL: address, User: user, Password: "x", Path: path, AllowInsecureHTTP: form.checked}, nil); err != nil {
 		return webdavAddressError(m, err)
 	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return state.backupErrorText(err)
+	}
+	if state.syncFormTargetChanged() {
+		return m.SyncErrAccountChanged
+	}
 	password := form.value(2)
 	if password == "" {
-		if err := state.refreshSyncScopeFromStore(); err != nil {
-			return state.backupErrorText(err)
-		}
-		if state.syncFormStale() {
+		if state.sync.staleCredentials {
 			return m.SyncErrAccountChanged
 		}
-		sameTarget := !state.sync.staleCredentials && state.sync.kind == syncWebDAV &&
+		sameTarget := state.sync.kind == syncWebDAV &&
 			state.sync.url == address && state.sync.user == user && state.sync.path == path
 		if !sameTarget || !state.hasSyncSecret(webdavPasswordSecret) {
 			if state.sync.staleCredentials {
