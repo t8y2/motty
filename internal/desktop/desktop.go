@@ -903,7 +903,10 @@ type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 // ClipboardOfferStatus describes the current remote format announcement.
 type ClipboardOfferStatus struct {
 	Version                            uint64
+	RemoteVersion                      uint64 // last server announcement, unaffected by local offers
+	FileOfferStart                     uint64 // first announcement of the current file selection
 	Ready, Pending, Accepted, Rejected bool
+	HasFiles                           bool // current remote announcement contains file formats
 	FileListPending                    bool // waiting for the current remote file descriptors
 }
 type ClipboardConfirmer interface {

@@ -254,6 +254,13 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 }
 
 func (state *State) cancelDesktopPaste(view *desktopView) {
+	view.files.crossHostPaste = nil
+	state.resetDesktopPastePhase(view)
+}
+
+// resetDesktopPastePhase moves between source, preparation and acknowledgement
+// waits without dropping the cross-host paste's destination version.
+func (state *State) resetDesktopPastePhase(view *desktopView) {
 	view.files.pasteAfter = false
 	view.files.pastePreparing = false
 	if view.pasteStop != nil {
@@ -264,26 +271,35 @@ func (state *State) cancelDesktopPaste(view *desktopView) {
 	view.pasteVersion = 0
 }
 
+func (view *desktopView) pasteTargetCurrent(status desktop.ClipboardOfferStatus) bool {
+	paste := view.files.crossHostPaste
+	return paste == nil || paste.targetVersion == status.RemoteVersion
+}
+
 func (state *State) queueDesktopPaste(view *desktopView) {
 	if !state.ownsDesktopClipboard(view) {
+		state.cancelDesktopPaste(view)
 		return
 	}
 	confirmer, ok := view.session.(desktop.ClipboardConfirmer)
 	if !ok {
+		state.cancelDesktopPaste(view)
 		view.pasteChord()
 		return
 	}
 	status := confirmer.ClipboardOfferStatus()
-	if !status.Ready || status.Rejected {
+	if !status.Ready || status.Rejected || !view.pasteTargetCurrent(status) {
+		state.cancelDesktopPaste(view)
 		return
 	}
-	state.cancelDesktopPaste(view)
 	if !status.Pending {
-		// Nothing of ours awaits the server: the remote clipboard holds what
-		// was offered and accepted, or what the remote copied since.
+		// Nothing of ours awaits the server: a normal paste uses the remote
+		// clipboard as it is. A cross-host paste has also verified its target.
+		state.cancelDesktopPaste(view)
 		view.pasteChord()
 		return
 	}
+	state.resetDesktopPastePhase(view)
 	view.pasteVersion = status.Version
 	view.pasteGeneration = state.clipboardGeneration.Load()
 	view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
@@ -302,6 +318,22 @@ func (state *State) pasteClipboardCurrent(view *desktopView) bool {
 }
 
 func (state *State) finishDesktopPaste(view *desktopView) {
+	if paste := view.files.crossHostPaste; paste != nil && (paste.source != nil || view.files.pasteAfter) {
+		status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()
+		if !state.ownsDesktopClipboard(view) || !view.pasteTargetCurrent(status) {
+			state.cancelDesktopPaste(view)
+			return
+		}
+		if paste.source != nil {
+			if !paste.source.receive.away || time.Now().After(view.pasteDeadline) {
+				state.cancelDesktopPaste(view)
+			} else if !state.pasteClipboardCurrent(view) {
+				// The native clipboard can change before the watcher wakes us.
+				state.clipboardDirty.Store(true)
+			}
+			return
+		}
+	}
 	if view.files.pasteAfter {
 		drop := !state.ownsDesktopClipboard(view)
 		if !drop && view.files.pastePreparing {
@@ -323,6 +355,10 @@ func (state *State) finishDesktopPaste(view *desktopView) {
 		return
 	}
 	status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()
+	if !view.pasteTargetCurrent(status) {
+		state.cancelDesktopPaste(view)
+		return
+	}
 	if time.Now().After(view.pasteDeadline) || !status.Ready || status.Rejected {
 		// The remote may not hold the offer: the next paste makes it again.
 		state.cancelDesktopPaste(view)
