@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -146,7 +147,7 @@ func isWindowsRemoteDrivePath(p string) bool {
 	return len(p) >= 3 && p[0] == '/' && isASCIILetter(p[1]) && p[2] == ':' && (len(p) == 3 || p[3] == '/')
 }
 
-func (folder *sftpFolder) usesWindowsRemotePaths() bool {
+func (folder *sftpFolder) hasDrivePath() bool {
 	if isWindowsRemoteDrivePath(folder.path) {
 		return true
 	}
@@ -158,24 +159,40 @@ func (folder *sftpFolder) usesWindowsRemotePaths() bool {
 	return false
 }
 
-// normalizeRemotePathInput adapts Windows drive-letter paths (such as
-// "C:\Users\name" or "C:/Users/name") into SFTP paths ("/C:/Users/name") only
-// when the remote folder is already known to use Windows drive paths. On POSIX
-// servers backslashes and colons remain literal path characters.
-func normalizeRemotePathInput(folder *sftpFolder, input string) string {
-	if folder == nil || !folder.usesWindowsRemotePaths() || input == "" {
+// normalizeWindowsSFTPPath adapts paths typed in the address bar of a Windows
+// SFTP server that exposes drives under a leading slash.
+func normalizeWindowsSFTPPath(input string) string {
+	if len(input) >= 2 && isASCIILetter(input[0]) && input[1] == ':' {
+		if len(input) == 2 || input[2] == '\\' || input[2] == '/' {
+			return "/" + strings.ReplaceAll(input, `\`, "/")
+		}
 		return input
-	}
-	if len(input) >= 2 && isASCIILetter(input[0]) && input[1] == ':' && (len(input) == 2 || input[2] == '\\' || input[2] == '/') {
-		return "/" + strings.ReplaceAll(input, `\`, "/")
 	}
 	if len(input) >= 3 && input[0] == '/' && isASCIILetter(input[1]) && input[2] == ':' && (len(input) == 3 || input[3] == '\\' || input[3] == '/') {
 		return strings.ReplaceAll(input, `\`, "/")
 	}
-	if input[0] != '\\' && strings.ContainsRune(input, '\\') {
+	if input != "" && input[0] != '\\' && strings.ContainsRune(input, '\\') {
 		return strings.ReplaceAll(input, `\`, "/")
 	}
 	return input
+}
+
+func (state *State) usesWindowsSFTPDrivePaths(view *sftpView) bool {
+	if view.container || !view.sftpFolder.hasDrivePath() {
+		return false
+	}
+	session, ok := state.sftpSession(view)
+	if !ok || session.host.Protocol != protocolSSH {
+		return false
+	}
+	conn := view.fileConnection(session)
+	if conn == nil {
+		return false
+	}
+	// POSIX directories can look like drive paths. The active file transport
+	// must identify Windows before that path shape is used.
+	status := conn.Status()
+	return status.Phase == sshconn.PhaseConnected && status.System == sshconn.SystemWindows
 }
 
 func (state *State) submitSFTPPath(view *sftpView) {
@@ -187,8 +204,8 @@ func (state *State) submitSFTPPath(view *sftpView) {
 		return
 	}
 	if !view.local {
-		if !view.container {
-			destination = normalizeRemotePathInput(folder, destination)
+		if state.usesWindowsSFTPDrivePaths(view) {
+			destination = normalizeWindowsSFTPPath(destination)
 		}
 		raw, err := folder.remotePathFromInput(destination)
 		if err != nil {
