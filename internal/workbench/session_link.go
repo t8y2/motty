@@ -295,7 +295,6 @@ func (state *State) disconnect(session *Session) {
 	// line would otherwise hand the window back to the connection page, which
 	// would call this deliberate end a failed connection.
 	state.goLive(session)
-	state.hostsPanelConnectionsChanged()
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.tone = toneBusy
 	if session.finished == 0 {

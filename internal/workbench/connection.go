@@ -1627,9 +1627,6 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	previousPhase := session.phase
 	session.version = status.Version
 	session.phase = status.Phase
-	if previousPhase != status.Phase {
-		state.hostsPanelConnectionsChanged()
-	}
 	state.adoptAuthPrompt(session, status)
 	session.securityKey = status.SecurityKey
 	session.busy = false
@@ -1885,7 +1882,6 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	terminal.recording.stop()
 	state.stopTerminalOutputLog(terminal)
 	terminal.ended = true
-	state.hostsPanelConnectionsChanged()
 	terminal.pasteQueue = terminalPasteQueue{}
 	terminal.preedit = app.TextState{}
 	if state.modal == modalPasteReview && state.modalSession == session.ID {

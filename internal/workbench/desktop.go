@@ -735,7 +735,6 @@ func (state *State) endDesktop(session *Session) {
 	session.desk.cursorInverted = nil
 	session.desk.releaseInput()
 	session.term.ended = true
-	state.hostsPanelConnectionsChanged()
 }
 
 // desktopVisible reports whether anyone can see the session's picture: the

@@ -3369,7 +3369,6 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
 	state.sessions = slices.Delete(state.sessions, index, index+1)
-	state.hostsPanelConnectionsChanged()
 	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
 	state.fitTerminals()

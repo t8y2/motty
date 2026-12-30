@@ -2242,7 +2242,6 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	}
 	if err != nil {
 		t.ended = true
-		state.hostsPanelConnectionsChanged()
 		t.say(sgrFail, state.shellFailureLine(err))
 		session.tone = toneFail
 		session.err, session.shellFailed = err, true
@@ -2368,7 +2367,6 @@ func (state *State) goLive(session *Session) {
 	if t := session.term; !t.live {
 		t.live = true
 		session.finished = state.now()
-		state.hostsPanelConnectionsChanged()
 	}
 }
 
@@ -2804,7 +2802,6 @@ func (state *State) shellEnded(session *Session) {
 	t.recording.stop()
 	state.stopTerminalOutputLog(t)
 	t.ended = true
-	state.hostsPanelConnectionsChanged()
 	t.pasteQueue = terminalPasteQueue{}
 	t.prediction.reset()
 	t.preedit = app.TextState{}

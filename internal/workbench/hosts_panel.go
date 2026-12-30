@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -104,12 +105,14 @@ type hostsPanel struct {
 	hintIndex                     int
 	kind                          hostConnectionType
 	connectedOnly                 bool
+	connectedHosts                map[uint32]struct{}
+	connectedScratch              map[uint32]struct{}
 	// body is the room below the header and search box; bounds is the whole
 	// panel, where a secondary press off a row offers the catalog's top-level
 	// actions.
 	body   gfx.Rect
 	bounds gfx.Rect
-	// stale says the rows no longer follow the catalog or the search.
+	// stale says the rows no longer follow the catalog, search or connection filter.
 	stale  bool
 	groups hostSearchGroups
 	hosts  []int
@@ -196,11 +199,26 @@ func (state *State) toggleHostsPanelConnectedOnly() {
 	panel.stale = true
 }
 
-// hostsPanelConnectionsChanged refreshes the connected-only view when a
-// session starts or stops being connected.
-func (state *State) hostsPanelConnectionsChanged() {
-	if state.hostsPanel.connectedOnly {
-		state.hostsPanel.stale = true
+// syncHostsPanelConnections checks the same sessions as hostLight, including
+// those owned by other tools. Only a change to the set of connected hosts
+// invalidates the rows, so one of several sessions can close without a rebuild.
+func (state *State) syncHostsPanelConnections() {
+	panel := &state.hostsPanel
+	if !panel.connectedOnly {
+		return
+	}
+	if panel.connectedScratch == nil {
+		panel.connectedScratch = make(map[uint32]struct{})
+	}
+	clear(panel.connectedScratch)
+	for session := range state.connectionSessions() {
+		if kind, _ := state.sessionLight(session); session.HostID != 0 && kind == lightOn {
+			panel.connectedScratch[session.HostID] = struct{}{}
+		}
+	}
+	if !maps.Equal(panel.connectedHosts, panel.connectedScratch) {
+		panel.connectedHosts, panel.connectedScratch = panel.connectedScratch, panel.connectedHosts
+		panel.stale = true
 	}
 }
 
@@ -644,6 +662,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				})
 			}
 		})
+		state.syncHostsPanelConnections()
 		if panel.stale {
 			state.rebuildHostsPanelRows()
 		}

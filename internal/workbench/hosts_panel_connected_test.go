@@ -94,20 +94,51 @@ func TestHostsPanelConnectedOnlyRefreshesWhenSessionDisconnects(t *testing.T) {
 
 	state.hostsPanel.connectedOnly = true
 	state.hostsPanel.stale = true
-	state.rebuildHostsPanelRows()
+	paintedTexts(state)
 	if len(hostsPanelHostLabels(state)) != 1 {
 		t.Fatal("connected host missing before disconnect")
 	}
 
-	state.hostsPanel.stale = false
 	state.disconnect(session)
-	if !state.hostsPanel.stale {
-		t.Fatal("disconnecting a session did not refresh the connected-only view")
-	}
-	state.rebuildHostsPanelRows()
+	paintedTexts(state)
 	if got := hostsPanelHostLabels(state); len(got) != 0 {
 		t.Fatalf("connected-only rows after disconnect = %v, want none", got)
 	}
+}
+
+func TestHostsPanelConnectedOnlyTracksStandaloneSFTP(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	openHostsPanelForTest(t, state)
+
+	host := state.hosts[1]
+	workspace := state.ensureSFTPWorkspaceOnEntry(false)
+	tab := workspace.openRemoteTabFromHost(1, host, "", false)
+	if tab == nil || !tab.ownsConnection || len(world.conns) != 2 {
+		t.Fatal("expected a standalone SFTP connection")
+	}
+	conn := world.conns[1]
+	conn.sftp = testSFTPRemote()
+	state.Click(hitHostsPanelConnected)
+
+	expectHost := func(want bool) {
+		t.Helper()
+		state.Wake()
+		paintedTexts(state)
+		if got := hostsPanelHostLabels(state); slices.Contains(got, host.Label) != want {
+			t.Fatalf("hosts %v, want %q visible = %t", got, host.Label, want)
+		}
+	}
+
+	expectHost(false)
+	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	expectHost(true)
+	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseClosed })
+	expectHost(false)
+	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	expectHost(true)
+	workspace.removePaneTab(tab, false)
+	expectHost(false)
 }
 
 func TestHostsPanelConnectedOnlyNarrowsGroupsAndQuickConnect(t *testing.T) {
