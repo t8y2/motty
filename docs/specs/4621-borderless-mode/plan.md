@@ -7,7 +7,7 @@
 ## 交付顺序
 
 1. **PR1 · Viva**：实现运行时独立控制自定义标题栏按钮与边框的能力。由框架负责平台差异、命中测试和无障碍信息。
-2. **审核门槛**：PR1 自查和 CI 通过，审核意见已解决，维护者审核通过或合并后再开始 PR2。不能用本地自查代替上游审核。PR2 提交前将 CI 的 `VIVA_REF` 指向包含该功能的上游提交。
+2. **并行开发、串行交付**：PR1 审核期间使用本地 Viva 分支开发和验收 PR2。正式提交 PR2 前，等待 PR1 的 CI 和审核通过、意见全部解决并合并，将 CI 的 `VIVA_REF` 指向包含该功能的上游提交，再执行集成回归。
 3. **PR2 · Motty**：接入框架，完成外观设置、布局、悬浮交互和产品回归测试。两个 PR 相互引用，只有 PR2 关闭 Motty #4621。
 
 ## 交互约定
@@ -21,6 +21,7 @@
 | 开启，顶栏悬浮或固定 | 显示 | 隐藏 | 0 | 拖动空白处移动窗口，复用标签和窗口按钮 |
 
 - 鼠标在顶部中央、缩放区内侧短暂停留时显示顶栏。离开后收起。拖选文本和指针捕获期间不触发；菜单、重命名、拖动或键盘焦点仍在顶栏内时不收起。浮动栏提供固定、取消固定和退出入口。
+- 浮动栏使用水平标签，原侧栏和底栏工具、工作区内的标签切换可从「更多」访问。广播输入时保持顶栏可见，避免隐藏多会话输入警告。
 - 命令面板提供开启/退出无边框和显示/隐藏顶栏操作，沿用 `Ctrl+Shift+P`（macOS 为 `Command+Shift+P`）及用户改键。保持现有终端、标签切换和窗口关闭行为，不抢占新快捷键。
 - 仅普通主窗口的终端工作区生效。支持本地、SSH、串口等终端及纯终端分屏，保留分隔线、必要的状态提醒和弹窗。设置、主机管理、空标签、SFTP、文档、含远程桌面的工作区、锁屏、管理员窗口和独立子窗口保留原界面。返回终端时重新应用偏好。
 - 暂时隐藏左右和底部停靠工具栏、垂直标签及已展开的附属面板，不改停靠配置、不销毁会话或关闭独立窗口。退出时恢复原布局。用户主动打开的工具应可访问，不让焦点落到隐藏控件。
@@ -35,6 +36,7 @@ PR1 的 `app.Config.WindowChrome func() app.WindowChrome` 返回 `HideControls`�
 - Windows：在 `internal/platform/windows` 区分 DWM 的 `DWMWA_COLOR_NONE` 与默认色；Windows 10 关闭内部描边，边框单独切换也应重绘。恢复时重新读取主题色。
 - Linux：停止绘制 Viva 内边框；X11 与 Wayland 保留原生移动、缩放路径。注意 [Viva #670](https://github.com/vivaui/viva/issues/670) 的 Wayland 缩放基线。
 - macOS：同步原生交通灯与 Viva 内描边，验证切换全屏和恢复窗口后状态；系统自有阴影、圆角不作为应用边框处理。
+- 空白终端隐藏最后一个按钮后，画面可能只剩背景图。`internal/framebuild` 跳过已处理的背景图后重新检查图片和文本迭代器，避免空帧越界。
 - 测试：同一窗口内依次隐藏、单独显示按钮、完整恢复；覆盖点击透传、缩放、全屏、最大化、边框单独切换和未启用时的行为。记录绘制、输入基准与分配，执行 Viva `CONTRIBUTING.md` 检查。原生桌面结果与交叉编译结果分开记录。
 
 复验：在 Viva 仓库运行 `go run ./cmd/titlebar-demo`，依次按 `F2`、`F3`、`F2`、`F3`，观察仅隐藏按钮、全部隐藏、仅隐藏边框和完整恢复。比较窗口位置、尺寸和焦点；隐藏后拖动顶部和各边角，恢复后测试最小化和关闭回调。平台验证记录见 [PR1](https://github.com/vivaui/viva/pull/745)。
@@ -46,7 +48,7 @@ PR1 的 `app.Config.WindowChrome func() app.WindowChrome` 返回 `HideControls`�
 | 改动位置 | 实现要点 |
 | --- | --- |
 | `internal/workbench/borderless.go`、`workbench.go` | 本机偏好 `enabled` 与窗口临时状态 `over`、`pinned` 分开。集中判断适用范围、顶栏可见性与布局占位。切页/锁屏时清理悬浮、拖动和旧命中状态。 |
-| `cmd/motty/main.go` | 只给主窗口配置动态装饰回调，避免影响共用样式和边框取色函数的独立窗口。 |
+| `internal/workbench/paint.go` 的 `State.WindowConfig` | 在 `cmd/motty/main.go` 已使用的主窗口配置中接入动态装饰回调，不影响共用 `CanvasConfig` 的独立窗口。 |
 | `paint.go`、`vertical_tabs.go`、`toolbar_dock_ui.go` | 收起时跳过标签、工具栏的声明、绘制、滚动和命中；展开时复用 `declareWindowBar`、`paintWindowBarParts` 和 `MovesWindow`，通过覆盖层显示。参考 `desktop_fullscreen.go` 的悬停处理，不共用其会话状态。 |
 | `workspace_ui.go`、`dock_plan.go`、`workspace_header.go`、`terminal.go` | 统一终端工作区、面板、背景终端和鼠标坐标的可用范围。无边框时顶栏、垂直标签和工具栏占位归零；保留终端内边距。实际布局改变时才调用已有的 `fitTerminals`，避免悬浮或切页反复调整 PTY。 |
 | `background.go` | 终端背景绘制目标改为整个窗口，沿用裁剪、透明、模糊和全局背景逻辑；浮动顶栏不影响背景。 |

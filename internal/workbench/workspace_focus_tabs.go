@@ -30,7 +30,7 @@ func (state *State) declareWorkspaceFocusTabs(content gfx.Rect) {
 	if state.focusTabs.drag.pane != 0 && !state.workspaceFocusDragValid() {
 		state.focusTabs.drag = workspaceFocusDrag{}
 	}
-	if !state.terminalPage() || !state.deck.PaneMaximized(id) {
+	if !state.terminalPage() || !state.deck.PaneMaximized(id) || state.borderlessActive() {
 		return
 	}
 	frame := state.workspaceFocusTabsBounds(id, state.viewport)

@@ -87,6 +87,7 @@ func (state *State) toggleCommandPin(index int) {
 		p.ids = append(p.ids, entry.recordID)
 		p.reveal = entry.recordID
 		state.commands.composer.open = true
+		state.borderless.composer = state.borderlessActive()
 	}
 	state.refreshCommandPins()
 	state.fitTerminals()
@@ -95,7 +96,7 @@ func (state *State) toggleCommandPin(index int) {
 }
 
 func (state *State) visibleCommandPin(index int) bool {
-	if !state.commands.composer.open || state.composerSession() == nil || !state.commands.pins.pinned(index) || index < 0 || index >= len(state.snippets.list) {
+	if !state.composerShown() || state.composerSession() == nil || !state.commands.pins.pinned(index) || index < 0 || index >= len(state.snippets.list) {
 		return false
 	}
 	entry := &state.snippets.list[index]
@@ -112,7 +113,9 @@ func (state *State) measureCommandPins(canvas *gfx.Canvas, size gfx.Size) {
 	p.reserve, p.leading, p.total = 0, 0, 0
 	p.bounds = gfx.Rect{}
 	p.scroll = nil
-	if c.composer.open && len(p.indices) > 0 && state.composerSession() != nil {
+	if state.borderless.composer && !state.terminalPage() {
+		p.reserve = previous // Keep only the background grid reservation, not the hits.
+	} else if state.composerShown() && len(p.indices) > 0 && state.composerSession() != nil {
 		state.layoutCommandPins(canvas, size)
 	}
 	if len(p.visible) == 0 {
@@ -127,12 +130,12 @@ func (state *State) measureCommandPins(canvas *gfx.Canvas, size gfx.Size) {
 func (state *State) layoutCommandPins(canvas *gfx.Canvas, size gfx.Size) {
 	c := &state.commands
 	p := &c.pins
-	integrated := c.shown && c.placement == commandsPlacementBottom
+	integrated := state.commandsShown() && c.placement == commandsPlacementBottom
 	height := commandsBarHeight
 	if integrated {
 		height = state.commandsDrawerHeight()
 	}
-	if (size.Height-windowBarHeight-height)*commandsMaxBarShare < composerMinHeight {
+	if (size.Height-state.windowBarReserve()-height)*commandsMaxBarShare < composerMinHeight {
 		return
 	}
 	visibility := state.commandVisibility()

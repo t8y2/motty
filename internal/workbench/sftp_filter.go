@@ -102,6 +102,9 @@ func (folder *sftpFolder) selectFilterQuery() {
 // SFTPInput resolves the terminal file panel's editors in either window.
 // The filter callback derives visible rows after each text-system mutation.
 func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
+	if !state.filesPanelAcceptsInput() {
+		return nil
+	}
 	if input := state.panelContainerInput(context); input != nil {
 		return input
 	}
@@ -278,7 +281,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			session, local, ok = panelSession, target, true
 		}
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.dialogOpen() {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.dialogOpen() || !state.filesPanelAcceptsInput() {
 		return gfx.EventResult{}, false
 	}
 	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {

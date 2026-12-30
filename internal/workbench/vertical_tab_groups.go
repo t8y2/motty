@@ -75,7 +75,7 @@ type verticalTabGrouping struct {
 }
 
 func (state *State) verticalTabsGrouped() bool {
-	return state.tabOrientation == tabsVertical && state.verticalTabs.grouping
+	return state.windowTabOrientation() == tabsVertical && state.verticalTabs.grouping
 }
 
 func (state *State) setVerticalTabsGrouping(enabled bool) bool {

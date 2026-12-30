@@ -40,6 +40,7 @@ type remoteToolsWindow struct {
 	closed      bool
 	docking     bool
 	inMainPanel bool
+	borderless  bool
 	windowGen   uint64
 	chipDrag    detachedChipDrag
 
@@ -107,6 +108,11 @@ func (state *State) toggleVisibleDockedRemoteTool(session *Session, mode remoteT
 		return false
 	}
 	if w := state.activeDockedRemoteTool(mode); w != nil && w.connection == session.conn {
+		if state.panelHidden(w.sidePanel()) {
+			w.borderless = true
+			state.panelDockChanged()
+			return true
+		}
 		// If a narrow viewport temporarily hid this panel behind another drawer,
 		// clicking its toolbar button promotes it to the visible drawer instead
 		// of disposing a running tool instance the user cannot see.
@@ -144,6 +150,7 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 						window.ui.remote.stale = false
 					}
 					state.activateWorkspaceForConnection(window.connection)
+					window.borderless = state.borderlessActive()
 					state.reconcileWorkspacePanels(state.viewport, window.sidePanel())
 					state.setActiveSection(sectionTerminal)
 					window.ui.refreshRemoteTools()

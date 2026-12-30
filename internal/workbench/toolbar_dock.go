@@ -346,7 +346,7 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			}
 		})
 	}
-	// The compact pane-tools menu and the single-pane broadcast pause are
+	// The compact pane-tools menu and the broadcast pause are
 	// synthesized after catalog ordering and have no customizable entry of
 	// their own. Keep them with the terminal's default rail.
 	if zone == state.defaultToolbarDockZone(toolbarTerminal) {
@@ -495,20 +495,28 @@ func (state *State) refitToolbarDock() {
 }
 
 // Keep a useful tab area; excess top actions remain available in the menu.
-func (state *State) toolbarTopLimit(canvas *gfx.Canvas) int {
+func (state *State) toolbarTopLimit(canvas *gfx.Canvas, broadcastLabel string) int {
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
 	insets := max(padLeft, leading) + max(padRight, trailing)
-	return max(2, int((state.viewport.Width-insets-state.toolbarTopReserve(canvas))/(barButtonSize+2)))
+	room := state.viewport.Width - insets - state.toolbarTopReserve(canvas)
+	if broadcastLabel != "" && state.borderlessActive() {
+		room -= broadcastControlWidth(canvas, broadcastLabel)
+		return max(1, int(room/(barButtonSize+2))) // More may be the only tool that fits.
+	}
+	return max(2, int(room/(barButtonSize+2)))
 }
 
 const toolbarDockTopOuterMargin = float32(10)
 
 func (state *State) toolbarTopReserve(canvas *gfx.Canvas) float32 {
 	reserve := float32(240)
+	if state.borderlessActive() {
+		reserve += 2 * barButtonSize
+	}
 	if !state.terminalOnly && state.pinnedSFTPTabVisible() && canvas != nil {
-		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount()) + pinnedSFTPTabMarginLeft + pinnedSFTPTabMarginRight
-		if state.tabOrientation != tabsVertical {
+		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount(), false) + pinnedSFTPTabMarginLeft + pinnedSFTPTabMarginRight
+		if state.windowTabOrientation() != tabsVertical {
 			reserve += pinnedSFTPTabDividerWidth + pinnedSFTPTabDividerLeft + pinnedSFTPTabDividerRight
 		}
 	}

@@ -259,7 +259,6 @@ type terminal struct {
 	// paintFinding, paintInSplit and paintInactive are the shapes the last
 	// declaration made, which the pane's details are painted in after the page.
 	paintFinding, paintInSplit, paintInactive bool
-	paintCommandNoticeShown                   bool
 	paintBarBackground                        gfx.Color
 	paintGeometry                             terminalGeometry
 	paintSpinner, paintLight                  ui.Box
@@ -2970,7 +2969,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	// not. The active pane leaves that strip blank, but reserving it here keeps
 	// switching panes from resizing either PTY or clearing a selection. The
 	// find bar floats over the grid, so opening it changes no chrome.
-	if inSplit {
+	if inSplit && !state.borderlessSession(sessionID) {
 		chrome.top = infoBarHeight
 	}
 	if state.terminalInputNoticeVisibleInWorkspace(session) {
@@ -2982,7 +2981,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if session.containerName != "" {
 		chrome.bottom = containerBarHeight
 	}
-	chrome.forwardPanel = session.forwards != nil && session.forwards.open
+	chrome.forwardPanel = state.sessionForwardPanelShown(session)
 	return chrome, true
 }
 
@@ -3008,12 +3007,9 @@ func (state *State) terminalInputNoticeVisibleInWorkspace(session *Session) bool
 	return false
 }
 
-// terminalToolbarSession reports the active terminal whose eventual return to
-// the terminal page needs the shared rail's width. It intentionally does not
-// depend on activeSection: background terminals must already be fitted to the
-// rail while settings or another page covers them.
-func (state *State) terminalToolbarSession() (*Session, bool) {
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
+// Background terminals need the rail's width even while another page covers them.
+func (state *State) toolbarSessionFor(id uint32) (*Session, bool) {
+	session, ok := state.sessionByIDPointer(id)
 	if !ok || session.term == nil || session.restored || session.desk != nil {
 		return nil, false
 	}
@@ -3028,7 +3024,7 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 	if state.activeSection != sectionTerminal {
 		return nil, false
 	}
-	session, ok := state.terminalToolbarSession()
+	session, ok := state.toolbarSessionFor(state.activeSessionID)
 	if !ok || state.showsProgress(session) {
 		return nil, false
 	}
@@ -4112,14 +4108,14 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		return result
 	}
 	tabScroll := &state.tabStrip
-	if state.tabOrientation == tabsVertical && state.fileTabCount() > 0 &&
+	if state.windowTabOrientation() == tabsVertical && state.fileTabCount() > 0 &&
 		pointInRect(event.X, event.Y, state.fileTabStrip.area) {
 		tabScroll = &state.fileTabStrip
 	}
 	if result, handled := tabScroll.scroll(event); handled {
 		return result
 	}
-	if state.fileTabVerticalRailAt(event.X, event.Y) {
+	if state.fileTabVerticalRailAt(event.X, event.Y) || event.Y < windowBarHeight && state.borderlessActive() && state.borderlessBarVisible() {
 		return gfx.EventResult{Handled: true}
 	}
 	if result, handled := state.sftpTabScroll(event); handled {
@@ -4139,12 +4135,10 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if result, handled := state.scrollCommandsBar(event); handled {
 		return result
 	}
-	// An open file dialog owns the wheel over its backdrop; only its own list
-	// takes it, and the panel behind does not move.
+	// scrollWindow already routed the dialog's list. Routing from a terminal
+	// control back through the page would call this handler recursively.
 	if state.sftpFileDialogOpen() {
-		result := state.windowPage().RouteWheel(event)
-		result.Handled = true
-		return result
+		return gfx.EventResult{Handled: true}
 	}
 	// A wheel over a control of the files panel belongs to the panel's list. The
 	// panel is part of the workbench page now, so the event already has window

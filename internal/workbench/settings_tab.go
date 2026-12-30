@@ -21,7 +21,7 @@ var (
 // is the way in and out, so the tab only exists in the horizontal layout. The
 // tab stays open meanwhile and is back when the tabs are moved to the top.
 func (state *State) settingsTabShown() bool {
-	return state.settingsTab && state.tabOrientation == tabsHorizontal
+	return state.settingsTab && state.windowTabOrientation() == tabsHorizontal
 }
 
 // settingsTabCount is how many tabs the settings page adds to the bar.

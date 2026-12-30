@@ -43,7 +43,7 @@ type windowBarScroll struct {
 // windowBarStrip is the strip whose tabs are in the title bar: the sessions and
 // file managers with horizontal tabs, only the file managers with vertical ones.
 func (state *State) windowBarStrip() *tabStrip {
-	if state.tabOrientation == tabsVertical {
+	if state.windowTabOrientation() == tabsVertical {
 		return &state.fileTabStrip
 	}
 	return &state.tabStrip
@@ -128,7 +128,13 @@ func (state *State) declareWindowBarTabArrows() {
 	if strip.max <= 0 {
 		return
 	}
-	room := state.chrome.geometry.row.Width
+	geometry := state.chrome.geometry
+	room := geometry.row.Width
+	// On a crowded broadcast bar the picker still reaches every tab. Do not
+	// overlay arrows on the active tab's title and close button.
+	if geometry.showTabPicker && geometry.broadcastLabel != "" && state.borderlessActive() && room < windowTabMinWidth(geometry)+2*barButtonSize {
+		return
+	}
 	showPrev := strip.offset > 0
 	showNext := strip.offset < strip.max
 	if showPrev && showNext && room < 2*barButtonSize {

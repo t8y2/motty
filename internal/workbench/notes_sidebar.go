@@ -100,7 +100,7 @@ func (s *State) noteSidebarFor(id layoutcore.WorkspaceID) *noteSidebar {
 func (s *State) notesPanelOpen() bool { return s.notesPanelOpenFor(s.deck.ActiveWorkspace()) }
 func (s *State) notesPanelOpenFor(id layoutcore.WorkspaceID) bool {
 	v := s.noteSidebars[id]
-	return v != nil && v.open
+	return v != nil && v.open && !s.panelHiddenFor(sidePanelNotes, id)
 }
 func (s *State) notePreviewState() *notesUI {
 	if s.noteTarget != nil {

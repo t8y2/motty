@@ -22,8 +22,10 @@ func TestFocusedTerminalKeepsClipboardWhileTakingApplicationShortcuts(t *testing
 		name        string
 		pasteCtrlV  bool
 		passThrough bool
+		borderless  bool
 	}{
 		{name: "ctrl-v-goes-to-program"},
+		{name: "borderless-terminal", borderless: true},
 		{name: "ctrl-v-pastes", pasteCtrlV: true},
 		{name: "setting-sends-ctrl-v-to-program", pasteCtrlV: true, passThrough: true},
 	} {
@@ -40,6 +42,7 @@ func TestFocusedTerminalKeepsClipboardWhileTakingApplicationShortcuts(t *testing
 			state.shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 't'})
 			state.terminalShortcutPriority = true
 			state.terminalCtrlVPasteOff = tc.passThrough
+			state.setBorderless(tc.borderless)
 			window, err := headless.Open(state.WindowConfig(app.Config{
 				Title: "Terminal clipboard shortcuts", Width: 1100, Height: 740,
 				Paint: state.Paint, TextInput: state.TerminalInput,

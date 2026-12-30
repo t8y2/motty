@@ -502,8 +502,11 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
 	row(settingsAppearance, m.SettingsTextSize, "")
-	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
+	if state.canSetBorderless() || state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
+	}
+	if state.canSetBorderless() {
+		rowSearch(settingsAppearance, m.SettingsBorderlessMode, m.SettingsBorderlessDescription, "borderless frameless titlebar tabs toolbar 无边框")
 	}
 	if state.options.WindowControls {
 		rowSearch(settingsAppearance, m.SettingsWindowButtons, "", "window buttons traffic lights close minimize maximize titlebar")

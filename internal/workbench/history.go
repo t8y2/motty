@@ -431,7 +431,8 @@ func (state *State) toggleHistoryPanel() {
 		return
 	}
 	panel := &state.history.panel
-	panel.open = !panel.open
+	panel.open = !panel.open || state.panelHidden(sidePanelHistory)
+	state.borderless.panels[sidePanelHistory] = panel.open
 	panel.resizing = false
 	state.refitForPanelEdge()
 	if panel.open {
@@ -442,7 +443,7 @@ func (state *State) toggleHistoryPanel() {
 
 // showHistoryPanel opens the panel if it is closed and refreshes its rows.
 func (state *State) showHistoryPanel() {
-	if !state.history.panel.open {
+	if !state.history.panel.open || state.panelHidden(sidePanelHistory) {
 		state.toggleHistoryPanel()
 		return
 	}

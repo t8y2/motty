@@ -168,6 +168,7 @@ func (b *remoteLogBuffer) snapshot(s *remoteLogSnapshot) {
 }
 
 type remoteLogView struct {
+	borderless         bool
 	cancel             context.CancelFunc
 	buffer             *remoteLogBuffer
 	snapshot           remoteLogSnapshot

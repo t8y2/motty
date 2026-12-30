@@ -92,7 +92,7 @@ func (state *State) declareForwardMenu() {
 	var rows menuRows
 	rows.add(components.ContextMenuItem{
 		ID: hitForwardMenuSession, Label: state.messages.ForwardSessionTitle,
-		Kind: components.ContextMenuCheckbox, Checked: session.forwards != nil && session.forwards.open,
+		Kind: components.ContextMenuCheckbox, Checked: state.sessionForwardPanelShown(session),
 	})
 	rows.separate()
 	savedRows := 0

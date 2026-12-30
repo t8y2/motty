@@ -191,13 +191,13 @@ func (state *State) registerToolbarDockTool(canvas *gfx.Canvas, tool barTool, zo
 
 // Both ends share the titlebar budget and one overflow menu. Give any slots
 // unused by the shorter group to the longer one.
-func (state *State) prepareToolbarDockTop(canvas *gfx.Canvas) {
+func (state *State) prepareToolbarDockTop(canvas *gfx.Canvas, broadcastLabel string) {
 	dock := &state.toolbarDock
 	left, right := &dock.topLeft, &dock.topRight
 	left.tools = state.toolbarDockTools(toolbarDockTopLeft, &left.buffer)
 	right.tools = state.toolbarDockTools(toolbarDockTop, &right.buffer)
-	limit := state.toolbarTopLimit(canvas)
-	dock.topOverflow = len(left.tools)+len(right.tools) > limit
+	limit := state.toolbarTopLimit(canvas, broadcastLabel)
+	dock.topOverflow = len(left.tools)+len(right.tools) > limit || state.borderlessActive()
 	if dock.topOverflow {
 		limit--
 	}
@@ -344,13 +344,38 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas, group *toolbarDockTo
 // for its log. The picture replaces that terminal, not those in other panes.
 type toolbarLayout struct {
 	*State
+	background layoutcore.WorkspaceID
 	desktop    *Session
 	chromeless bool
 }
 
+func (layout toolbarLayout) workspace() layoutcore.WorkspaceID {
+	if layout.background != 0 {
+		return layout.background
+	}
+	return layout.deck.ActiveWorkspace()
+}
+
+func (layout toolbarLayout) terminalToolbarSession() (*Session, bool) {
+	if layout.background != 0 {
+		return layout.toolbarSessionFor(layout.workspaceActiveSessionID(layout.background))
+	}
+	return layout.toolbarSessionFor(layout.activeSessionID)
+}
+
+func (layout toolbarLayout) notesVisible() bool {
+	if layout.background != 0 {
+		return layout.notesPanelOpenFor(layout.background) && !layout.sidePanelDetached(sidePanelNotes)
+	}
+	return layout.noteSidebarVisible()
+}
+
 func (layout toolbarLayout) desktopHasNotesToggle() bool {
 	hasBar := layout.desktopInfoBarSession() != nil
-	if layout.desktop != nil && layout.activeSessionID == layout.desktop.ID {
+	if layout.background != 0 {
+		session := layout.workspaceContextSession(layout.background)
+		hasBar = session != nil && session.desk != nil && !session.desk.chromeless && !session.desk.fullscreen
+	} else if layout.desktop != nil && layout.activeSessionID == layout.desktop.ID {
 		hasBar = !layout.chromeless
 	}
 	if !hasBar {
@@ -368,8 +393,11 @@ func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float3
 
 func (layout toolbarLayout) sideReserve(left, includeTerminal bool) float32 {
 	state := layout.State
-	terminal, _ := state.terminalToolbarSession()
-	if (terminal == nil || terminal == layout.desktop) && state.noteSidebarVisible() && !layout.desktopHasNotesToggle() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
+	if includeTerminal && layout.background == 0 && state.borderlessActive() {
+		return 0
+	}
+	terminal, _ := layout.terminalToolbarSession()
+	if (terminal == nil || terminal == layout.desktop) && layout.notesVisible() && !layout.desktopHasNotesToggle() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
 		return state.terminalToolbarMetrics().railExtent
 	}
 	if includeTerminal && layout.toolbarRailReservedOnSide(left) {
@@ -402,21 +430,21 @@ func (layout toolbarLayout) sideReserve(left, includeTerminal bool) float32 {
 // workspace stands for it.
 func (layout toolbarLayout) toolbarRailReservedOnSide(left bool) bool {
 	state := layout.State
-	active, activeLive := state.terminalToolbarSession()
-	if activeLive && active != layout.desktop && state.terminalToolbarShowsOnSide(active, left) {
+	active, activeLive := layout.terminalToolbarSession()
+	if activeLive && active != layout.desktop && layout.terminalToolbarShowsOnSide(active, left) {
 		return true
 	}
-	workspaceID := state.deck.ActiveWorkspace()
+	workspaceID := layout.workspace()
 	if workspaceID == 0 {
 		return false
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session == layout.desktop || session.ID == state.activeSessionID || session.term == nil || session.restored || session.desk != nil {
+		if session == layout.desktop || session == active || session.term == nil || session.restored || session.desk != nil {
 			continue
 		}
 		workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-		if ok && workspace == workspaceID && state.terminalToolbarShowsOnSide(session, left) {
+		if ok && workspace == workspaceID && layout.terminalToolbarShowsOnSide(session, left) {
 			return true
 		}
 	}
@@ -435,10 +463,10 @@ func (state *State) toolbarRailSession() (session *Session, active bool) {
 
 func (layout toolbarLayout) railSession() (session *Session, active bool) {
 	state := layout.State
-	if state.activeSection != sectionTerminal {
+	if layout.background == 0 && state.activeSection != sectionTerminal {
 		return nil, false
 	}
-	if own, ok := state.terminalToolbarSession(); ok && own != layout.desktop {
+	if own, ok := layout.terminalToolbarSession(); ok && own != layout.desktop {
 		// The connection page owns the pane while the shell comes up, but the
 		// terminal object already exists: keep the rail's tools in place,
 		// disabled, instead of leaving the room they reserved blank.
@@ -451,7 +479,7 @@ func (layout toolbarLayout) railSession() (session *Session, active bool) {
 // terminal, even though another pane holds the keyboard.
 func (layout toolbarLayout) firstLiveWorkspaceSession() *Session {
 	state := layout.State
-	workspaceID := state.deck.ActiveWorkspace()
+	workspaceID := layout.workspace()
 	if workspaceID == 0 {
 		return nil
 	}
@@ -473,11 +501,12 @@ func (layout toolbarLayout) firstLiveWorkspaceSession() *Session {
 // sample. It runs on the steady-state paint path, so it scans preferences
 // directly; a tool this does not know yet counts as offered rather than
 // vanishing from the rail (see terminalToolbarOffers).
-func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool {
+func (layout toolbarLayout) terminalToolbarShowsOnSide(session *Session, left bool) bool {
+	state := layout.State
 	if session == nil || state.terminalOnly {
 		return false
 	}
-	managed := state.workspaceManaged(state.deck.ActiveWorkspace())
+	managed := state.workspaceManaged(layout.workspace())
 	capacity := workspacePaneToolsCapacity(state.viewport.Width)
 	compactCount := 0
 	compactMenu := false
@@ -491,7 +520,7 @@ func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool
 		if spec.id == hitToolbarLatency {
 			visible = state.terminalShowLatency
 		}
-		if !visible || !state.terminalToolbarOffers(session, spec.id) {
+		if !visible || !layout.terminalToolbarOffers(session, spec.id) {
 			continue
 		}
 		// Every enabled entry is painted where its placement puts it, as on a
@@ -546,11 +575,16 @@ func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool
 // switch does not name is offered: a catalog entry added later must not
 // disappear from the rail just because this list was not updated.
 func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
+	return toolbarLayout{State: state}.terminalToolbarOffers(session, id)
+}
+
+func (layout toolbarLayout) terminalToolbarOffers(session *Session, id gfx.ID) bool {
+	state := layout.State
 	switch id {
 	case hitSFTPDetach:
 		return session.hasServer()
 	case hitHistoryOpen:
-		return state.historyPanelAllowed(state.deck.ActiveWorkspace())
+		return state.historyPanelAllowed(layout.workspace())
 	case hitComposeToggle:
 		return session.term != nil && !session.host.isDesktop() && !session.dialedProtocol.isDesktop()
 	case hitADBMirror:
@@ -617,8 +651,11 @@ func (state *State) toolbarDockBottomReserve(includeTerminal bool) float32 {
 
 func (layout toolbarLayout) bottomReserve(includeTerminal bool) float32 {
 	state := layout.State
+	if includeTerminal && layout.background == 0 && state.borderlessActive() {
+		return 0
+	}
 	session, active := layout.railSession()
-	notesFallback := session == nil && state.noteSidebarVisible() && !layout.desktopHasNotesToggle()
+	notesFallback := session == nil && layout.notesVisible() && !layout.desktopHasNotesToggle()
 	for _, entry := range state.toolbars.dock {
 		if !toolbarDockAtBottom(entry.Zone) {
 			continue

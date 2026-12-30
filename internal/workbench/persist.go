@@ -59,6 +59,7 @@ type savedState struct {
 	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	WindowButtons              string                  `json:"window_buttons,omitempty"`
+	BorderlessMode             bool                    `json:"borderless_mode,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
@@ -866,6 +867,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		LogoSize:                     state.logoSize.saved(),
 		Corners:                      state.cornerStyle.saved(),
 		WindowButtons:                state.windowButtons.saved(),
+		BorderlessMode:               state.borderless.enabled,
 		TerminalTransparency:         int(state.terminalTransparency.Value),
 		TerminalBlur:                 int(state.terminalBlur.Value),
 		D3D11LowMemoryUploads:        state.d3d11LowMemoryUploads,
@@ -1679,6 +1681,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.hostsPanel.groups.setExact(state.exactSearch)
 		state.commandPalette.filtered = false
 	}
+	state.setBorderless(saved.BorderlessMode)
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)

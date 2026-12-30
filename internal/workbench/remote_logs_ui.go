@@ -68,7 +68,7 @@ func (state *State) serverLogsRailTool(session *Session, active bool) (barTool, 
 		return barTool{}, false
 	}
 	style := iconButtonQuiet
-	if active && session.remoteLogs != nil {
+	if active && session.remoteLogs != nil && (session.remoteLogs.borderless || !state.borderlessActive()) {
 		style = iconButtonActive
 	}
 	return barTool{id: hitServerLogs, icon: iconFileClock, hint: state.messages.RemoteLogs.Title,
@@ -84,10 +84,16 @@ func (state *State) clickRemoteLogs(id gfx.ID) bool {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if ok && session.remoteLogs != nil {
+	if !ok {
+		return true
+	}
+	if state.workspaceRemoteLogs(state.deck.ActiveWorkspace()) != nil {
 		state.closeRemoteLogs(session)
-	} else if ok && session.canViewRemoteLogs() {
-		session.remoteLogs = &remoteLogView{follow: true, height: 360, pathSplit: ui.SplitterState{Pos: 280}}
+	} else if session.remoteLogs != nil || session.canViewRemoteLogs() {
+		if session.remoteLogs == nil {
+			session.remoteLogs = &remoteLogView{follow: true, height: 360, pathSplit: ui.SplitterState{Pos: 280}}
+		}
+		session.remoteLogs.borderless = state.borderlessActive()
 		state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
 	}
 	return true
@@ -101,7 +107,8 @@ func (state *State) closeRemoteLogs(session *Session) {
 
 func (state *State) workspaceRemoteLogs(id layoutcore.WorkspaceID) *remoteLogView {
 	pane, _ := state.deck.Pane(id, state.deck.ActivePane(id))
-	if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok {
+	if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session.remoteLogs != nil &&
+		(session.remoteLogs.borderless || !state.borderlessWorkspace(id)) {
 		return session.remoteLogs
 	}
 	return nil
@@ -147,10 +154,10 @@ func (state *State) remoteLogResize(event gfx.PointerEvent) gfx.EventResult {
 
 func (state *State) declareRemoteLogs() {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.remoteLogs == nil {
+	view := state.workspaceRemoteLogs(state.deck.ActiveWorkspace())
+	if !ok || view == nil {
 		return
 	}
-	view := session.remoteLogs
 	frame := state.workspaceBoundsAboveLogs(state.deck.ActiveWorkspace(), state.viewport)
 	height := view.extent(frame.Height)
 	if height <= 0 || frame.Width <= 0 {

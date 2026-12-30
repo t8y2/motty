@@ -156,7 +156,8 @@ func (state *State) hostsPanelVisible() bool {
 
 func (state *State) toggleHostsPanel() {
 	panel := &state.hostsPanel
-	panel.open = !panel.open
+	panel.open = !panel.open || state.panelHidden(sidePanelHosts)
+	state.borderless.panels[sidePanelHosts] = panel.open
 	panel.resizing = false
 	panel.stale = true
 	state.refitForHostsPanel()
@@ -973,7 +974,7 @@ func (state *State) hostsPanelDrop(panel *hostsPanel, move ui.TreeMove) {
 // hostsPanelLive says the session manager is still the page's to change when a
 // drop's deferred move runs: a modal or another page took over in between.
 func (state *State) hostsPanelLive() bool {
-	return state.terminalPage() && state.hostsPanel.open && state.modal == modalNone
+	return state.terminalPage() && state.hostsPanel.open && !state.panelHidden(sidePanelHosts) && state.modal == modalNone
 }
 
 // manageHostsFromPanel leaves the terminals for the hosts page, where the
@@ -1094,7 +1095,7 @@ func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
 // on the same row and would open the host a second time.
 func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	panel := &state.hostsPanel
-	if !panel.open {
+	if !panel.open || state.panelHidden(sidePanelHosts) {
 		return gfx.EventResult{}, false
 	}
 	if state.modal != modalNone || !state.terminalPage() {

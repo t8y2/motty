@@ -31,13 +31,7 @@ func (state *State) monitorPlacement(size gfx.Size) (components.DockPlacement, g
 	}
 	context, _ := state.deck.Context(workspace)
 	extent := state.panelDrawerExtent(sidePanelMonitor, state.monitorPreferredWidth(context), size)
-	switch state.panelEdge(sidePanelMonitor) {
-	case components.DockLeft:
-		return components.DockPlacement{}, gfx.Rect{X: 0, Y: 0, Width: extent, Height: size.Height}, true
-	case components.DockRight:
-		return components.DockPlacement{}, gfx.Rect{X: max(size.Width-extent, 0), Y: 0, Width: extent, Height: size.Height}, true
-	}
-	return components.DockPlacement{}, gfx.Rect{X: 0, Y: max(size.Height-extent, 0), Width: size.Width, Height: extent}, true
+	return components.DockPlacement{}, state.panelDrawerBounds(sidePanelMonitor, extent, size), true
 }
 
 // monitorBaseBounds is the monitor's rectangle: its place beside the panes when
@@ -71,6 +65,7 @@ func (state *State) declareIndependentMonitor() {
 		ui.Drawer(&open, "", ui.DrawerSpec{
 			Side:         side,
 			Size:         drawerSize,
+			Inset:        state.panelDrawerInset(),
 			NonModal:     state.aiApprovalPopupVisible(),
 			InitialFocus: hitMonitorClose,
 		}, func() {

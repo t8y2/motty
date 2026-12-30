@@ -657,6 +657,7 @@ func (state *State) declareAIDockedPanel(size gfx.Size) {
 func (state *State) declareAIDrawer(size gfx.Size) {
 	panel := &state.ai.panel
 	viewport := state.visibleWorkspacePixelBounds(size)
+	viewport = viewport.Inset(gfx.Insets{Top: state.borderlessBarOverlap(viewport.Y)})
 	side := state.panelDrawerSide(sidePanelAssistant)
 	extent := state.panelDrawerExtent(sidePanelAssistant, state.aiPreferredWidth(size), size)
 	var bounds, gap gfx.Rect

@@ -202,11 +202,8 @@ func (state *State) sftpFileDialogOpen() bool {
 	if w := state.activeSFTPWindow(); w != nil && !w.closed {
 		return w.openDialogTab() != nil
 	}
-	if state.activeSection != sectionTerminal || state.sidePanelDetached(sidePanelFiles) {
-		return false
-	}
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	return ok && session.files != nil && session.files.dialog != sftpDialogNone
+	session := state.contextSession()
+	return session != nil && session.files != nil && session.files.dialogOpen() && state.filesPanelAcceptsInput()
 }
 
 func (state *State) cycleWindowTabs(delta int) bool {
@@ -250,8 +247,16 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		return state.activateWindowTab(tab)
 	}
 	tabs := state.visualWorkspaceTabs()
-	regular := len(tabs) + state.fileTabCount()
+	// The floating bar can offer Settings even though its own page restores
+	// the vertical rail. Keep that stop in the cycle on both sides of the switch.
+	regular := len(tabs) + state.documentTabCount()
+	settings := state.settingsTab && state.borderless.enabled && slices.ContainsFunc(tabs, func(tab layoutcore.WorkspaceInfo) bool {
+		return state.borderlessWorkspace(tab.ID)
+	})
 	count := regular + offset
+	if settings {
+		count++
+	}
 	if count < 2 {
 		return false
 	}
@@ -263,8 +268,8 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		if index := state.documentTabIndex(state.activeDocumentTab); index >= 0 {
 			current = len(tabs) + index + offset
 		}
-	case state.activeSection == sectionSettings && state.settingsTabShown():
-		current = state.settingsTabIndex() + offset
+	case state.activeSection == sectionSettings && settings:
+		current = regular + offset
 	case state.activeSection == sectionTerminal:
 		active := state.deck.ActiveWorkspace()
 		if idx := slices.IndexFunc(tabs, func(tab layoutcore.WorkspaceInfo) bool {
@@ -283,6 +288,10 @@ func (state *State) cycleWindowTabs(delta int) bool {
 	}
 	if pinnedStop && next == 0 {
 		return activatePinned()
+	}
+	if settings && next-offset == regular {
+		state.openSettings()
+		return true
 	}
 	return state.activateVerticalTabAt(tabs, next-offset)
 }

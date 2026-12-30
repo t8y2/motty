@@ -226,6 +226,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.discardBlurredStartupText(canvas.Focused())
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
+	enteringBorderless := state.borderless.workspace == 0
+	state.syncBorderless(canvas)
 	if state.appLocked() {
 		state.paintAppLockPage(canvas, size)
 		return
@@ -351,25 +353,16 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	documentTab := state.activeDocumentTabWindow() != nil
 	fullPage := terminal || fileManager || documentTab
 	chrome := &state.chrome
-	geometry := state.windowBarGeometry(canvas, size.Width)
-	activeIndex := -1
-	if active, ok := state.activeWindowTab(); ok {
-		activeIndex = state.windowTabIndex(active)
-	}
-	scroll := float32(0)
-	if state.tabOrientation == tabsHorizontal {
-		count := state.windowTabCount()
-		scroll = state.tabStrip.layoutIndex(geometry.area, geometry.contentWidth(count), count, activeIndex, geometry.tabWidth+barGap, geometry.tabWidth, geometry.layoutWidths)
-	} else if state.fileTabCount() > 0 {
-		fileTabs := state.fileTabCount()
-		scroll = state.fileTabStrip.layoutIndex(geometry.area, float32(fileTabs)*(geometry.tabWidth+barGap), fileTabs, activeIndex-len(state.workspaceTabs), geometry.tabWidth+barGap, geometry.tabWidth, nil)
+	borderless := state.borderlessActive()
+	var geometry barGeometry
+	var scroll float32
+	if !borderless || state.borderlessBarVisible() {
+		geometry = state.windowBarGeometry(canvas, size.Width)
+		scroll = state.layoutWindowBarTabs(geometry, terminal)
 	} else {
-		state.fileTabStrip.area = gfx.Rect{}
-		state.fileTabStrip.max = 0
-		state.fileTabStrip.offset = 0
-		if !terminal {
-			state.tabStrip.area = gfx.Rect{}
-		}
+		chrome.bar = windowBar{tabs: chrome.bar.tabs[:0]}
+		state.tabStrip.area, state.fileTabStrip.area = gfx.Rect{}, gfx.Rect{}
+		state.windowBarScroll = windowBarScroll{}
 	}
 	// The section and assistant are sibling cards, separated by the same margin
 	// the cards keep from the window's edges. The assistant stands on the edge it
@@ -389,6 +382,40 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	chrome.shellCardRight = cardRight
 	chrome.shellCardAssistant = cardAssistant
 	chrome.shellCardBottom = cardBottom
+	state.paintShell(canvas, size, terminal, fileManager, documentTab, borderless)
+	// A preference sync can hide the focused panel in another window.
+	if enteringBorderless && borderless && state.modal == modalNone && canvas.FocusOnce().IsZero() && !canvas.Focused().IsZero() {
+		if _, visible := canvas.HitBounds(canvas.Focused()); !visible {
+			canvas.RequestFocusOnce(state.activeTerminalFocusHit())
+		}
+	}
+}
+
+func (state *State) layoutWindowBarTabs(geometry barGeometry, terminal bool) float32 {
+	activeIndex := -1
+	if active, ok := state.activeWindowTab(); ok {
+		activeIndex = state.windowTabIndex(active)
+	}
+	scroll := float32(0)
+	if state.windowTabOrientation() == tabsHorizontal {
+		count := state.windowTabCount()
+		scroll = state.tabStrip.layoutIndex(geometry.area, geometry.contentWidth(count), count, activeIndex, geometry.tabWidth+barGap, geometry.tabWidth, geometry.layoutWidths)
+	} else if state.fileTabCount() > 0 {
+		fileTabs := state.fileTabCount()
+		scroll = state.fileTabStrip.layoutIndex(geometry.area, float32(fileTabs)*(geometry.tabWidth+barGap), fileTabs, activeIndex-len(state.workspaceTabs), geometry.tabWidth+barGap, geometry.tabWidth, nil)
+	} else {
+		state.fileTabStrip.area = gfx.Rect{}
+		state.fileTabStrip.max = 0
+		state.fileTabStrip.offset = 0
+		if !terminal {
+			state.tabStrip.area = gfx.Rect{}
+		}
+	}
+	return scroll
+}
+
+func (state *State) paintShell(canvas *gfx.Canvas, size gfx.Size, terminal, fileManager, documentTab, borderless bool) {
+	chrome := &state.chrome
 	// The files panel is declared in the page and asks for its More menu as it
 	// paints, so the menu lifecycle starts before the page. The embedded file
 	// header also paints a popup: starting before workspace content keeps its
@@ -401,8 +428,22 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		state.verticalTabs.slotRect = state.verticalTabs.slot.Rect()
 	}
 	workspaceSlot := chrome.workspaceSlot
-	state.paintWindowBarParts(canvas, geometry.area)
-	state.paintWindowBarScrollbar(canvas)
+	if chrome.shellGeometry.valid {
+		if borderless {
+			canvas.PushLayer(uint16(ui.LayerPaneChrome))
+		}
+		state.paintWindowBarParts(canvas, chrome.shellGeometry.area)
+		state.paintWindowBarScrollbar(canvas)
+		if borderless {
+			canvas.PopLayer()
+			bounds, ok := canvas.HitBounds(canvas.FocusVisible())
+			keyboard := ok && bounds.Bottom() <= windowBarHeight
+			if state.borderless.keyboard && !keyboard {
+				canvas.RequestFrameIn(time.Millisecond)
+			}
+			state.borderless.keyboard = keyboard
+		}
+	}
 	if chrome.lockup != (ui.Box{}) {
 		state.paintLockup(canvas, chrome.lockup.Rect())
 	}
@@ -441,7 +482,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	if !terminal {
 		state.paintToolbarDockSide(canvas, size)
 	}
-	state.paintToolbarDockBottom(canvas)
+	if !borderless {
+		state.paintToolbarDockBottom(canvas)
+	}
 	viewport := state.windowRect()
 	if !state.sidePanelDetached(sidePanelAssistant) {
 		state.paintAITargetSelect(canvas, aiTargetSelectFrame{
@@ -624,6 +667,7 @@ type barGeometry struct {
 	tabCount          int
 	showTabPicker     bool
 	pinnedSFTPVisible bool
+	compactSFTP       bool
 	pinnedSFTPCount   int
 	barButtons        int
 	leftButtons       int
@@ -712,7 +756,7 @@ func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked,
 // geometry.layoutWidths. The buffer is kept on chrome so a repaint measures text
 // but allocates nothing.
 func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
-	if state.tabOrientation != tabsHorizontal || state.horizontalTabWidthMode == tabWidthUniform {
+	if state.windowTabOrientation() != tabsHorizontal || state.horizontalTabWidthMode == tabWidthUniform {
 		return nil
 	}
 	count := state.windowTabCount()
@@ -802,6 +846,7 @@ func (state *State) CanvasConfig(base app.Config) app.Config {
 // the bodies the page only lays out.
 func (state *State) WindowConfig(base app.Config) app.Config {
 	config := state.CanvasConfig(state.windowRendererConfig(base))
+	config.WindowChrome = state.windowChrome
 	if state.options.TerminalTransparency {
 		if state.options.DynamicWindowTransparency {
 			config.WindowTransparency = func() bool {
@@ -862,6 +907,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	config.OnDeactivate = func() gfx.EventResult {
 		state.cancelCtrlCArm()
 		state.tabHover = windowTabHover{}
+		state.borderless.over, state.borderless.due = false, 0
 		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
@@ -931,7 +977,10 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 			}
 			return gfx.EventResult{Handled: !pointInRect(event.X, event.Y, buttons)}
 		}
-		return pointer(event)
+		changed := state.trackBorderlessBar(event)
+		result := pointer(event)
+		result.Repaint = result.Repaint || changed
+		return result
 	}
 	config.TextInput = func(context app.TextInputContext) *app.TextInput {
 		state.discardBlurredStartupText(context.ID)
@@ -1001,6 +1050,11 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	// panels below run: they overlap the transfer center and page popovers, and
 	// the page knows which panel is on top and what it can scroll.
 	if result, handled := state.windowPage().RouteOverlayWheel(event); handled {
+		return result
+	}
+	if event.Y < windowBarHeight && state.borderlessActive() && state.borderlessBarVisible() {
+		result, _ := state.tabStrip.scroll(event)
+		result.Handled = true
 		return result
 	}
 	panel := &state.ai.panel
@@ -1103,7 +1157,9 @@ func (state *State) declareShell() {
 		root.Background(state.windowFrameColor())
 	}
 	root.Children(func() {
-		state.declareWindowBar(&chrome.bar, false, chrome.shellBackdrop, chrome.shellGeometry, chrome.shellScroll)
+		if !state.borderlessActive() {
+			state.declareWindowBar(&chrome.bar, false, chrome.shellBackdrop, chrome.shellGeometry, chrome.shellScroll)
+		}
 		if chrome.shellFullPage {
 			if state.verticalTabsInRail() && !state.verticalTabs.autoHide {
 				ui.Row().Grow(1).Shrink(1).Children(state.declareNavigation)
@@ -1184,8 +1240,14 @@ func (state *State) declareShell() {
 	// The bottom strip and each side rail are containers of this page too, at
 	// the outer bands their reserves keep free. Their tools are painted by the
 	// window after the page, into the slots these declarations leave.
-	state.declareToolbarDockBottom()
-	state.declareToolbarDockSides()
+	if state.borderlessActive() {
+		if chrome.shellGeometry.valid {
+			state.declareBorderlessBar()
+		}
+	} else {
+		state.declareToolbarDockBottom()
+		state.declareToolbarDockSides()
+	}
 	state.declareTransferCenter()
 	if !chrome.shellFullPage && state.activeSection == sectionSettings {
 		state.declareSettingsWorkspace(cardRadius)
@@ -1241,13 +1303,13 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
-	state.prepareToolbarDockTop(canvas)
-	buttons := state.windowBarButtons()
-	leftButtons := state.toolbarDock.topLeft.visible
 	var broadcastLabel string
-	if state.broadcastOn() && state.terminalPage() && !state.workspaceManaged(state.deck.ActiveWorkspace()) {
+	if state.broadcastOn() && state.terminalPage() && (state.borderlessActive() || !state.workspaceManaged(state.deck.ActiveWorkspace())) {
 		broadcastLabel = state.activeBroadcastLabel()
 	}
+	state.prepareToolbarDockTop(canvas, broadcastLabel)
+	buttons := state.windowBarButtons()
+	leftButtons := state.toolbarDock.topLeft.visible
 	tabCount := len(state.workspaceTabs) + state.fileTabCount()
 	pinnedSFTPVisible := state.pinnedSFTPTabVisible()
 	pinnedSFTPCount := state.pinnedSFTPCount()
@@ -1261,7 +1323,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		geometry.pinnedSFTPVisible == pinnedSFTPVisible &&
 		geometry.pinnedSFTPCount == pinnedSFTPCount &&
 		geometry.barButtons == buttons && geometry.leftButtons == leftButtons && geometry.broadcastLabel == broadcastLabel &&
-		geometry.orientation == state.tabOrientation &&
+		geometry.orientation == state.windowTabOrientation() &&
 		geometry.locked == locked &&
 		geometry.numbers == state.tabNumbers &&
 		geometry.leading == leading && geometry.trailing == trailing &&
@@ -1275,7 +1337,17 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		chrome.probePage = ui.NewPage(ui.PageConfig{Root: shellProbeRoot, Theme: &state.theme})
 		chrome.probeView = state.declareProbeBar
 	}
-	chrome.probePage.Draw(canvas, gfx.Rect{Width: width, Height: windowBarHeight}, chrome.probeView)
+	probe := gfx.Rect{Width: width, Height: windowBarHeight}
+	chrome.probePage.Draw(canvas, probe, chrome.probeView)
+	// Keep the transfer icon and badge if the label would crowd the active tab.
+	minimum := windowTabMinWidth(chrome.probeInput)
+	if tabCount > 1 {
+		minimum += 3 * barButtonSize // picker and both scroll arrows
+	}
+	if pinnedSFTPVisible && broadcastLabel != "" && state.borderlessActive() && chrome.probeArea.Rect().Width < minimum {
+		chrome.probeInput.compactSFTP = true
+		chrome.probePage.Draw(canvas, probe, chrome.probeView)
+	}
 	// The probe settled each tab's width after sharing the room among them; it is
 	// what to draw at and scroll by. The requested widths, kept as their own copy,
 	// are part of the key the next paint compares to decide whether to lay out again.
@@ -1286,8 +1358,9 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	*geometry = barGeometry{
 		width: width, tabCount: tabCount, pinnedSFTPVisible: pinnedSFTPVisible, pinnedSFTPCount: pinnedSFTPCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
 		locked:         locked,
+		compactSFTP:    chrome.probeInput.compactSFTP,
 		numbers:        state.tabNumbers,
-		orientation:    state.tabOrientation,
+		orientation:    state.windowTabOrientation(),
 		broadcastLabel: broadcastLabel,
 		area:           chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: state.horizontalTabMaxWidth(),
 		tabWidths:    append(geometry.tabWidths[:0], tabWidths...),
@@ -1302,7 +1375,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	}
 	// Reserve the picker only after the probe finds overflow at the tabs'
 	// minimum widths. The picker must not be what causes the overflow.
-	if state.tabOrientation == tabsHorizontal && tabCount > 1 && geometry.contentWidth(tabCount)-barGap > geometry.area.Width {
+	if state.windowTabOrientation() == tabsHorizontal && tabCount > 1 && geometry.contentWidth(tabCount)-barGap > geometry.area.Width {
 		geometry.showTabPicker = true
 		geometry.area.Width = max(geometry.area.Width-barButtonSize, 0)
 		geometry.row.Width = max(geometry.row.Width-barButtonSize, 0)
@@ -1366,14 +1439,15 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		if !state.terminalOnly {
 			if state.pinnedSFTPTabVisible() {
 				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap, 0, 0)
-				state.declarePinnedSFTPTab(bar, probe)
+				state.declarePinnedSFTPTab(bar, probe, geometry.compactSFTP)
 			} else {
 				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
 			}
 		}
 		state.declareElevatedBadge()
 		state.declareToolbarDockTop(probe, toolbarDockTopLeft)
-		if state.tabOrientation == tabsVertical {
+		vertical := state.windowTabOrientation() == tabsVertical
+		if vertical {
 			if probe {
 				ui.Spacer()
 			} else {
@@ -1391,11 +1465,11 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		// Horizontal tabs keep a drag strip after the new-tab button; vertical
 		// tabs already leave the title slot empty for moving the window.
 		tabRoomRight := barGap
-		if state.tabOrientation != tabsVertical {
+		if !vertical {
 			tabRoomRight += barDragGap
 		}
 		tabRoom := ui.Stack().Grow(1).MarginSides(0, tabRoomRight, 0, 0)
-		if state.tabOrientation == tabsVertical && visibleFileTabs == 0 {
+		if vertical && visibleFileTabs == 0 {
 			tabRoom.Grow(0).Width(barButtonSize)
 		}
 		tabRoom.Children(func() {
@@ -1420,7 +1494,7 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 						settingsDeclared = true
 					}
 					for index := range state.workspaceTabs {
-						if state.tabOrientation == tabsVertical {
+						if vertical {
 							break
 						}
 						workspace := state.workspaceTabs[index]
@@ -1482,6 +1556,14 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		}
 		if geometry.broadcastLabel != "" {
 			bar.broadcast = ui.Slot().Size(broadcastControlWidth(ui.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
+		}
+		if state.borderlessActive() {
+			icon, hint := iconPin, m.Desktop.FullscreenBarPin
+			if state.borderless.pinned {
+				icon, hint = iconPinOff, m.Desktop.FullscreenBarAutoHide
+			}
+			state.barButton(probe, hitBorderlessPin, icon, hint)
+			state.barButton(probe, hitBorderlessToggle, iconPanelsTopLeft, m.ExitBorderlessMode)
 		}
 		state.declareToolbarDockTop(probe, toolbarDockTop)
 	})
@@ -1882,11 +1964,12 @@ const (
 	pinnedSFTPTabDividerRight = float32(8)
 )
 
-func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
-	m := state.messages.SFTPWindow
+func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int, compact bool) float32 {
 	const padX = float32(10)
-	width := padX*2 + 14 + 6 + float32(math.Ceil(float64(canvas.TextWidthWeight(m.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
-	width += 6 + state.pinnedSFTPSlotWidth(canvas, count)
+	width := padX*2 + 14 + 6 + state.pinnedSFTPSlotWidth(canvas, count)
+	if !compact {
+		width += 6 + float32(math.Ceil(float64(canvas.TextWidthWeight(state.messages.SFTPWindow.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
+	}
 	if state.sftpWorkspaceDetached() {
 		width += 6 + 11
 	}
@@ -1906,12 +1989,12 @@ func (state *State) pinnedSFTPCloseHint(count int) string {
 // replaces the count badge with a close button; closing it closes all sub-tabs
 // after confirmation and hides the tab for this window. In horizontal tab mode
 // a vertical divider separates it from connection tabs.
-func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
+func (state *State) declarePinnedSFTPTab(bar *windowBar, probe, compact bool) {
 	pal, m := state.pal, state.messages.SFTPWindow
-	showDivider := state.tabOrientation != tabsVertical
+	showDivider := state.windowTabOrientation() != tabsVertical
 	count := state.pinnedSFTPCount()
 	slotW := state.pinnedSFTPSlotWidth(ui.Canvas(), count)
-	width := state.pinnedSFTPWidth(ui.Canvas(), count)
+	width := state.pinnedSFTPWidth(ui.Canvas(), count, compact)
 	if probe {
 		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, pinnedSFTPTabMarginRight, 0, pinnedSFTPTabMarginLeft)
 		if showDivider {
@@ -1956,7 +2039,9 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 			PadSides(0, 10, 0, 10).Gap(6).Items(ui.Center).Radius(radius.item).Background(fill).
 			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
 			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
-			ui.Text(m.TabTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(20).Shrink(0)
+			if !compact {
+				ui.Text(m.TabTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(20).Shrink(0)
+			}
 			if showClose {
 				var closeFill gfx.Color
 				closeColor := fg
@@ -2414,7 +2499,7 @@ const (
 // navigation rail, under the page rows: the tabs are down the sidebar and there
 // is a session to list.
 func (state *State) verticalTabsInRail() bool {
-	return state.tabOrientation == tabsVertical && len(state.workspaceTabs) > 0
+	return state.windowTabOrientation() == tabsVertical && len(state.workspaceTabs) > 0
 }
 
 // declareNavigationPages declares the sidebar's page rows in order. In the

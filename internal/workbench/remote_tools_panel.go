@@ -127,7 +127,7 @@ func (state *State) workspaceContextSession(workspace layoutcore.WorkspaceID) *S
 	if workspace == 0 {
 		return nil
 	}
-	if workspace == state.deck.ActiveWorkspace() {
+	if workspace == state.deck.ActiveWorkspace() && state.terminalPage() {
 		return state.contextSession()
 	}
 	paneID := state.deck.ActivePane(workspace)
@@ -205,6 +205,7 @@ func (state *State) openRemoteToolInMainPanel(w *remoteToolsWindow) {
 	w.inMainPanel = true
 	w.invalidate = state.invalidateWindow
 	state.setActiveSection(sectionTerminal)
+	w.borderless = state.borderlessActive()
 	state.reconcileWorkspacePanels(state.viewport, w.sidePanel())
 	state.panelDockChanged()
 	state.invalidateWindow()
@@ -239,6 +240,7 @@ func (state *State) dockRemoteToolToPanel(w *remoteToolsWindow, edge *components
 		dock.edge, dock.set = *edge, true
 	}
 	state.setActiveSection(sectionTerminal)
+	w.borderless = state.borderlessActive()
 	state.reconcileWorkspacePanels(state.viewport, w.sidePanel())
 	state.panelDockChanged()
 	if state.options.Raise != nil {
@@ -313,7 +315,7 @@ func (state *State) workspaceDrawerCandidate(panel sidePanel, workspace layoutco
 	if state == nil || workspace == 0 || state.activeSection != sectionTerminal {
 		return false
 	}
-	if plan.docked(panel) {
+	if plan.docked(panel) || state.panelHidden(panel) {
 		return false
 	}
 	switch panel {
@@ -402,13 +404,7 @@ func (state *State) remoteToolPanelPlacement(panel sidePanel, size gfx.Size) (co
 		return placement, placement.Panel, false
 	}
 	extent := state.panelDrawerExtent(panel, state.remotePanelPreferredWidth(panel, size.Width), size)
-	switch state.panelEdge(panel) {
-	case components.DockLeft:
-		return components.DockPlacement{}, gfx.Rect{X: 0, Y: 0, Width: extent, Height: size.Height}, true
-	case components.DockRight:
-		return components.DockPlacement{}, gfx.Rect{X: max(size.Width-extent, 0), Y: 0, Width: extent, Height: size.Height}, true
-	}
-	return components.DockPlacement{}, gfx.Rect{X: 0, Y: max(size.Height-extent, 0), Width: size.Width, Height: extent}, true
+	return components.DockPlacement{}, state.panelDrawerBounds(panel, extent, size), true
 }
 
 func (state *State) declareDockedRemoteToolsPanels() {
@@ -513,6 +509,7 @@ func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot i
 		ui.Drawer(&state.remotePanelDrawerOpen[slot], "", ui.DrawerSpec{
 			Side:         side,
 			Size:         drawerSize,
+			Inset:        state.panelDrawerInset(),
 			NonModal:     state.aiApprovalPopupVisible(),
 			InitialFocus: closeID,
 		}, func() {

@@ -240,7 +240,7 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuClose, Label: messages.LabelCloseTab, Icon: icon(iconClose), Keys: closeKeys})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCloseOthers, Label: messages.MenuCloseOtherTabs, Icon: icon(iconCloseOthers), Disabled: len(state.workspaceTabs) < 2})
 	closeFollowing, closeIcon := messages.MenuCloseTabsToRight, uint8(iconCloseRight)
-	if state.tabOrientation == tabsVertical {
+	if state.windowTabOrientation() == tabsVertical {
 		closeFollowing, closeIcon = messages.MenuCloseTabsBelow, iconChevronDown
 	}
 	following := state.paintedWorkspaceTabsAfter(state.tabMenu.workspace)

@@ -78,7 +78,7 @@ func (state *State) trackTabHover(event gfx.PointerEvent) bool {
 	switch {
 	case event.Kind == gfx.PointerExit:
 		bar.tooltipQuietTab = gfx.ID{}
-	case event.Kind == gfx.PointerMove && event.Device == gfx.PointerMouse && state.tabOrientation == tabsHorizontal:
+	case event.Kind == gfx.PointerMove && event.Device == gfx.PointerMouse && state.windowTabOrientation() == tabsHorizontal:
 		bar.tooltipQuietTab = gfx.ID{}
 		for i := range bar.tabs {
 			tab := &bar.tabs[i]

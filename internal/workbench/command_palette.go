@@ -239,6 +239,20 @@ func (state *State) rebuildCommandPalette() {
 	}
 	if !state.elevated {
 		palette.add(messages.NavSettings, hitSettings)
+		if state.canSetBorderless() {
+			label := messages.EnterBorderlessMode
+			if state.borderless.enabled {
+				label = messages.ExitBorderlessMode
+			}
+			palette.add(label, hitBorderlessToggle)
+			if state.borderlessActive() && !state.broadcastOn() {
+				label = messages.ShowBorderlessBar
+				if state.borderlessBarVisible() {
+					label = messages.HideBorderlessBar
+				}
+				palette.add(label, hitBorderlessBar)
+			}
+		}
 		if full {
 			palette.add(messages.SettingsInterfaceTerminalOnlyOn, hitTerminalOnlyToggle)
 		} else {

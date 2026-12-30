@@ -49,6 +49,10 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 		if !s.uiFont.supported {
 			return "interface fonts cannot be changed on this platform"
 		}
+	case "borderless_mode":
+		if !s.canSetBorderless() {
+			return "requires a non-elevated desktop window"
+		}
 	case "window_buttons":
 		if !s.options.WindowControls {
 			return "window controls are managed by the platform"
@@ -574,6 +578,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 				s.applicationTheme.Opacity = nil
 			}
 		}
+	case "borderless_mode":
+		change = func() { s.setBorderless(on) }
 	case "window_buttons":
 		change = func() { s.windowButtons = settingsWindowButtonChoices[idx] }
 	case "terminal_transparency":

@@ -39,8 +39,7 @@ var (
 	// hitBroadcastMenuPanes names one row of the picker, by the session in the
 	// pane the row is for.
 	hitBroadcastMenuPanes = tree.Sub(broadcastHits, tree.Name("broadcast-menu-pane"))
-	// hitBroadcastPause toggles the pause of a single-pane terminal's broadcast
-	// from its toolbar, where no pane bar carries the mark.
+	// hitBroadcastPause toggles the active connection when pane bars are absent.
 	hitBroadcastPause = tree.ID(broadcastHits, "broadcast-pause")
 	// hitPaneBroadcastPauseList names the broadcast mark on a pane's bar, by the
 	// session in the pane, so a connection can pause or resume its own broadcast.

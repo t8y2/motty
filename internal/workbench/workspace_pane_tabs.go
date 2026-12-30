@@ -44,7 +44,7 @@ func (state *State) refreshWorkspacePaneTabs(id layoutcore.WorkspaceID) {
 func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
 	state.workspacePaneTabsBox = ui.Box{}
 	workspaceID := state.deck.ActiveWorkspace()
-	if state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) || state.activeSection != sectionTerminal {
+	if state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) || state.activeSection != sectionTerminal || state.borderlessActive() {
 		return
 	}
 	active := state.workspacePaneTabActive

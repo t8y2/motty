@@ -321,7 +321,7 @@ func (state *State) declareSnippetSend() {
 func (state *State) declareSnippetSendFooter() {
 	sender, m := &state.snippetSend, state.messages.Tools
 	if state.commandBarSwitchShown() {
-		state.declareDialogCheck(hitCommandsBarToggle, m.CommandsBarShow, state.commands.shown, 0, 0)
+		state.declareDialogCheck(hitCommandsBarToggle, m.CommandsBarShow, state.commandsShown(), 0, 0)
 	}
 	ui.Spacer().Grow(1)
 	state.declareDialogCheck(hitSendRun, m.SendRun, sender.runs(), 0, 0)

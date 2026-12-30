@@ -136,9 +136,9 @@ func (state *State) declareCommandPaletteBody() {
 			}
 			if state.commandBarSwitchShown() {
 				if !state.toolbarVisible(toolbarTerminal, hitComposeToggle) {
-					state.declareDialogCheck(hitComposeCheck, state.messages.Tools.ShowCommandInput, state.commands.composer.open, 0, 6)
+					state.declareDialogCheck(hitComposeCheck, state.messages.Tools.ShowCommandInput, state.composerShown(), 0, 6)
 				}
-				if state.commands.shown {
+				if state.commandsShown() {
 					state.declareCommandPalettePlacement()
 					ui.Spacer().Height(6).Grow(0).Shrink(0)
 				}
@@ -406,7 +406,7 @@ func (state *State) snippetPickerBodyHeight() float32 {
 		if !state.toolbarVisible(toolbarTerminal, hitComposeToggle) {
 			height += dialogCheckHeight + 6
 		}
-		if state.commands.shown {
+		if state.commandsShown() {
 			height += 32
 		}
 	}

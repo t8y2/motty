@@ -50,12 +50,16 @@ func (layout toolbarLayout) contentBounds(size gfx.Size, includeTerminal bool) g
 		// there; the commands bar takes its room from what they leave.
 		frameWidth := bounds.Width
 		bounds = state.windowDockPlanIn(bounds).content
-		sidebar := state.commandsSidebarExtent(frameWidth, bounds.Width)
-		if state.commands.sidebarLeft {
-			bounds.X += sidebar
-		}
-		bounds.Width = max(bounds.Width-sidebar, 0)
+		bounds = state.withoutCommandsSidebar(bounds, state.commandsSidebarExtent(frameWidth, bounds.Width))
 	}
+	return bounds
+}
+
+func (state *State) withoutCommandsSidebar(bounds gfx.Rect, width float32) gfx.Rect {
+	if state.commands.sidebarLeft {
+		bounds.X += width
+	}
+	bounds.Width = max(bounds.Width-width, 0)
 	return bounds
 }
 
@@ -66,7 +70,10 @@ func (state *State) toolbarDockFrame(size gfx.Size, includeTerminal bool) gfx.Re
 }
 
 func (layout toolbarLayout) frame(size gfx.Size, includeTerminal bool) gfx.Rect {
-	bounds := layout.fullWorkspacePixelBounds(size)
+	return layout.withoutRails(layout.fullWorkspacePixelBounds(size), includeTerminal)
+}
+
+func (layout toolbarLayout) withoutRails(bounds gfx.Rect, includeTerminal bool) gfx.Rect {
 	left := layout.sideReserve(true, includeTerminal)
 	right := layout.sideReserve(false, includeTerminal)
 	bounds.X += left
@@ -76,13 +83,13 @@ func (layout toolbarLayout) frame(size gfx.Size, includeTerminal bool) gfx.Rect 
 }
 
 func (state *State) fullWorkspacePixelBounds(size gfx.Size) gfx.Rect {
-	left := state.verticalTabsReserve(size)
-	bounds := gfx.Rect{X: left, Y: windowBarHeight, Width: max(size.Width-left, 0), Height: max(size.Height-windowBarHeight, 0)}
+	left, top := state.verticalTabsReserve(size), state.windowBarReserve()
+	bounds := gfx.Rect{X: left, Y: top, Width: max(size.Width-left, 0), Height: max(size.Height-top, 0)}
 	// A bottom command bar lives in the content area's lowest strip, so the
 	// workspace root accounts for it; every derived panel then sits above it.
 	// The side form is subtracted from the terminals' own column in
 	// toolbarDockContentBounds, so the panels beside it keep their full height.
-	if reserve := state.commandsDrawerHeight() + state.composerHeight(size) + state.commands.pins.reserve; reserve > 0 {
+	if reserve := state.commandsDrawerHeight() + state.composerHeight(size) + state.commands.pins.reserve; state.terminalPage() && reserve > 0 {
 		bounds.Height = max(0, bounds.Height-reserve)
 	}
 	return bounds
@@ -109,7 +116,7 @@ func (state *State) workspacePixelBoundsIn(workspaceID layoutcore.WorkspaceID, c
 	if view := state.workspaceRemoteLogs(workspaceID); view != nil {
 		bounds.Height -= view.extent(bounds.Height)
 	}
-	if state.deck.PaneMaximized(workspaceID) {
+	if state.deck.PaneMaximized(workspaceID) && !state.borderlessWorkspace(workspaceID) {
 		bounds.Height = max(0, bounds.Height-workspacePaneTabsHeight)
 	}
 	return bounds
@@ -120,7 +127,7 @@ func (state *State) workspaceBoundsAboveLogs(workspaceID layoutcore.WorkspaceID,
 }
 
 func (state *State) workspaceBoundsAboveLogsIn(workspaceID layoutcore.WorkspaceID, bounds gfx.Rect) gfx.Rect {
-	if state.workspaceManaged(workspaceID) {
+	if state.workspaceManaged(workspaceID) && !state.borderlessWorkspace(workspaceID) {
 		reserve := workspaceHeaderHeight
 		if state.workspaceTabbed(workspaceID) && !state.deck.PaneMaximized(workspaceID) {
 			reserve += workspacePaneTabsHeight
@@ -391,7 +398,7 @@ func (state *State) declareContextPanel() {
 	size := state.viewport
 	workspace := state.deck.ActiveWorkspace()
 	context, ok := state.deck.Context(workspace)
-	if !ok || !context.Open || state.sidePanelDetached(sidePanelFiles) || context.Kind != layoutcore.ContextSFTP {
+	if !ok || !context.Open || state.panelHidden(sidePanelFiles) || state.sidePanelDetached(sidePanelFiles) || context.Kind != layoutcore.ContextSFTP {
 		return
 	}
 	session := state.contextSession()
@@ -403,7 +410,8 @@ func (state *State) declareContextPanel() {
 		// A narrow window shows the panel as a drawer over the workspace. The
 		// page declares its chrome, its body and the panel between them, so the
 		// panel paints after the surface and inside its focus and layer.
-		viewport := state.baseWorkspacePixelBounds(size)
+		inset := state.panelDrawerInset()
+		viewport := state.baseWorkspacePixelBounds(size).Inset(inset)
 		description := ""
 		if session != nil {
 			description = session.Title
@@ -413,7 +421,7 @@ func (state *State) declareContextPanel() {
 		body := drawerPanelBody(viewport, side, extent, description)
 		state.contextDrawerOpen = true
 		closed := ui.Drawer(&state.contextDrawerOpen, state.messages.SFTPFiles, ui.DrawerSpec{
-			Side: side, Size: extent, Description: description,
+			Side: side, Size: extent, Description: description, Inset: inset,
 		}, func() {
 			state.declareContextPanelBody(body, gfx.Point{X: body.X, Y: body.Y}, session)
 		}, nil)

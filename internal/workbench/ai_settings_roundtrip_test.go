@@ -31,7 +31,7 @@ const expectedPreferenceIDs = `
 agent_host_mode agent_mode ai_attachment_text_mib ai_auto_run ai_context_lines
 ai_history ai_max_steps ai_redact ai_send_key ai_target_limit
 animations_off appearance_follow_terminal auto_log_retention_days auto_output_log background_blur
-background_enabled background_global background_hide_application background_output_alerts background_visibility close_action
+background_enabled background_global background_hide_application background_output_alerts background_visibility borderless_mode close_action
 close_on_end close_window_confirm command_accept_hint command_completion_mode command_history
 command_tab_cycle connection_debug_log connection_keepalive_seconds connection_reconnect connection_timeout_seconds
 container_shell_mode copy_credential_confirm corners d3d11_low_memory_uploads default_editor
@@ -296,6 +296,8 @@ func roundTripPlatformBlocked(s *State, id string) bool {
 	switch id {
 	case "d3d11_low_memory_uploads":
 		return !s.options.D3D11Renderer
+	case "borderless_mode":
+		return browserPlatform() || s.elevated
 	case "window_buttons":
 		return !s.options.WindowControls
 	case "terminal_transparency":

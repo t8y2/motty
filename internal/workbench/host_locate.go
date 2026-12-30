@@ -11,7 +11,7 @@ import (
 // and selected.
 func (state *State) locateHostInTree(host Host) {
 	if state.hostsPanelRevealable() {
-		if !state.hostsPanel.open {
+		if !state.hostsPanel.open || state.panelHidden(sidePanelHosts) {
 			state.toggleHostsPanel()
 		}
 		state.revealHostInHostsPanel(host)
