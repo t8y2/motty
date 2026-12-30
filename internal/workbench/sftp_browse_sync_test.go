@@ -34,6 +34,7 @@ func TestSFTPBrowseSyncClimbAboveDifferentRootsAndBackRestoresOriginalPair(t *te
 		"/srv/logs":        {},
 		"/srv/web":         {workbenchFileInfo{name: "app", mode: os.ModeDir | 0o755, when: now}, workbenchFileInfo{name: "other", mode: os.ModeDir | 0o755, when: now}},
 		"/srv/web/other":   {},
+		"/srv/web/project": {},
 		"/srv/web/app":     {workbenchFileInfo{name: "sub", mode: os.ModeDir | 0o755, when: now}},
 		"/srv/web/app/sub": {},
 	}
@@ -139,6 +140,20 @@ func TestSFTPBrowseSyncClimbAboveDifferentRootsAndBackRestoresOriginalPair(t *te
 	})
 	if !w.browse.enabled || w.browse.roots != origRoots || w.browse.climbed != [2]string{} {
 		t.Fatalf("after returning under original roots: enabled=%t roots=%v climbed=%v", w.browse.enabled, w.browse.roots, w.browse.climbed)
+	}
+
+	// The sibling named "project" would alias the original local root. Let
+	// remote navigation proceed independently, with no local read or prompt.
+	w.navigateTab(remoteTab, "/srv/web")
+	waitSFTPWorkspace(t, state, func() bool {
+		return w.browse.pending == nil && !w.navigationBusy() && remoteTab.folder().path == "/srv/web" && localTab.folder().path == localClients
+	})
+	w.navigateTab(remoteTab, "/srv/web/project")
+	waitSFTPWorkspace(t, state, func() bool {
+		return w.browse.pending == nil && !w.navigationBusy() && remoteTab.folder().path == "/srv/web/project"
+	})
+	if w.browse.enabled || localTab.folder().path != localClients || localTab.view.dialog != sftpDialogNone {
+		t.Fatalf("ambiguous sibling: synced=%t local=%q dialog=%v", w.browse.enabled, localTab.folder().path, localTab.view.dialog)
 	}
 }
 
@@ -308,6 +323,22 @@ func TestBrowseDestinationTabsPreservesRootsAndRejectsUnsafeMappings(t *testing.
 	// maps along the deepest paired spine ancestor (/srv/web <-> <base>/tmp/clients).
 	if got, nextClimbed, ok := browseDestinationTabs(remoteTab, localTab, 1, roots, climbed, "/srv/web/other"); !ok || nextClimbed != climbed || got != filepath.Join(localClients, "other") {
 		t.Fatalf("intermediate spine sibling = (%q, climbed=%v, ok=%t)", got, nextClimbed, ok)
+	}
+	for _, tt := range []struct {
+		name, destination string
+		side              int
+	}{
+		{"remote into original local root", "/srv/web/project", 1},
+		{"local into original remote root", filepath.Join(localClients, "app"), 0},
+		{"remote into intermediate local subtree", "/srv/clients/other", 1},
+		{"local into intermediate remote subtree", filepath.Join(localTmp, "web", "other"), 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tabs := [2]*sftpPaneTab{localTab, remoteTab}
+			if got, next, ok := browseDestinationTabs(tabs[tt.side], tabs[1-tt.side], tt.side, roots, climbed, tt.destination); ok || got != "" || next != [2]string{} {
+				t.Fatalf("ambiguous mapping = (%q, climbed=%v, ok=%t)", got, next, ok)
+			}
+		})
 	}
 	// Remote <-> Remote climbing two levels with distinct component names.
 	if got, nextClimbed, ok := browseDestinationTabs(remoteTab, otherRemoteTab, 0, [2]string{"/srv/web/app", "/data/clients/project"}, [2]string{}, "/srv"); !ok || nextClimbed != [2]string{"/srv", "/data"} || got != "/data" {

@@ -230,7 +230,8 @@ func browseCounterpartTabs(src, dst *sftpPaneTab, srcSide int, roots [2]string, 
 //  2. Strict ancestor of roots: climb the counterpart by the same number of
 //     levels and record the climbed pair without overwriting roots.
 //  3. Below a previously climbed ancestor: map relative to the deepest paired
-//     ancestor along the spine from roots up to climbed.
+//     ancestor along the spine from roots up to climbed. Reject mappings
+//     into a narrower pair on the destination side.
 func browseDestinationTabs(src, dst *sftpPaneTab, srcSide int, roots, climbed [2]string, destination string) (counterpart string, nextClimbed [2]string, ok bool) {
 	if counterpart, ok = browseCounterpartTabs(src, dst, srcSide, roots, destination); ok {
 		return counterpart, [2]string{}, true
@@ -256,6 +257,7 @@ func browseDestinationTabs(src, dst *sftpPaneTab, srcSide int, roots, climbed [2
 	if _, inside := browseCounterpartTabs(src, dst, srcSide, climbed, destination); !inside {
 		return "", [2]string{}, false
 	}
+	narrowerDestination := roots[1-srcSide]
 	for steps := 1; steps <= climbedSteps; steps++ {
 		ancSrc, okSrc := climbPanePath(src.isLocal(), roots[srcSide], steps)
 		ancDst, okDst := climbPanePath(dst.isLocal(), roots[1-srcSide], steps)
@@ -265,8 +267,15 @@ func browseDestinationTabs(src, dst *sftpPaneTab, srcSide int, roots, climbed [2
 		var pair [2]string
 		pair[srcSide], pair[1-srcSide] = ancSrc, ancDst
 		if counterpart, ok = browseCounterpartTabs(src, dst, srcSide, pair, destination); ok {
+			// A sibling must stay outside the next narrower pairing on the
+			// other pane, or navigation there would resolve against that pair.
+			_, underNarrowerPair := ancestorSteps(dst.isLocal(), counterpart, narrowerDestination)
+			if underNarrowerPair || samePanePath(dst.isLocal(), counterpart, narrowerDestination) {
+				return "", [2]string{}, false
+			}
 			return counterpart, climbed, true
 		}
+		narrowerDestination = ancDst
 	}
 	return "", [2]string{}, false
 }
