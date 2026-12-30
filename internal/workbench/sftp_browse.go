@@ -18,6 +18,7 @@ type sftpBrowseSync struct {
 	enabled                        bool
 	tabIDs                         [2]uint64
 	roots                          [2]string
+	climbed                        [2]string
 	pending                        *sftpBrowseRequest
 	creating                       *sftpBrowseRequest
 	descriptionRoots               [2]string
@@ -27,9 +28,11 @@ type sftpBrowseSync struct {
 type sftpBrowseRequest struct {
 	tabs               [2]*sftpPaneTab
 	paths              [2]string
+	climbed            [2]string
 	side               int
 	second             bool
 	rebase             bool
+	updateClimbed      bool
 	enable             bool
 	confirm, attempted bool
 }
@@ -53,6 +56,7 @@ func (w *sftpWindow) toggleBrowseSync() {
 	if w.browse.enabled {
 		w.stopBrowseCounterpart()
 		w.browse.enabled = false
+		w.browse.climbed = [2]string{}
 		w.browse.pending = nil
 		return
 	}
@@ -68,6 +72,7 @@ func (w *sftpWindow) toggleBrowseSync() {
 	} else if counterpart, ok := browseCounterpartTabs(l, r, 0, w.browse.roots, lPath); !ok || cleanPanePath(r.isLocal(), counterpart) != rPath {
 		w.browse.roots = [2]string{lPath, rPath}
 	}
+	w.browse.climbed = [2]string{}
 	w.browse.enabled = true
 }
 
@@ -218,25 +223,52 @@ func browseCounterpartTabs(src, dst *sftpPaneTab, srcSide int, roots [2]string, 
 }
 
 // browseDestinationTabs maps a synchronized navigation destination to the
-// counterpart tab. Descendants stay under the current paired roots; climbing
-// to a strict ancestor climbs the counterpart by the same number of levels and
-// rebases the paired roots once both listings commit.
-func browseDestinationTabs(src, dst *sftpPaneTab, srcSide int, roots [2]string, destination string) (counterpart string, rebase, ok bool) {
+// counterpart tab while preserving the original paired roots.
+//
+// Mapping precedence:
+//  1. At or below roots: map relative to roots and clear any climbed ancestor.
+//  2. Strict ancestor of roots: climb the counterpart by the same number of
+//     levels and record the climbed pair without overwriting roots.
+//  3. Below a previously climbed ancestor: map relative to the deepest paired
+//     ancestor along the spine from roots up to climbed.
+func browseDestinationTabs(src, dst *sftpPaneTab, srcSide int, roots, climbed [2]string, destination string) (counterpart string, nextClimbed [2]string, ok bool) {
 	if counterpart, ok = browseCounterpartTabs(src, dst, srcSide, roots, destination); ok {
-		return counterpart, false, true
+		return counterpart, [2]string{}, true
 	}
 	if src == nil || dst == nil {
-		return "", false, false
+		return "", [2]string{}, false
 	}
-	steps, ok := ancestorSteps(src.isLocal(), roots[srcSide], destination)
+	if steps, isAncestor := ancestorSteps(src.isLocal(), roots[srcSide], destination); isAncestor {
+		if counterpart, ok = climbPanePath(dst.isLocal(), roots[1-srcSide], steps); ok {
+			nextClimbed[srcSide] = cleanPanePath(src.isLocal(), destination)
+			nextClimbed[1-srcSide] = counterpart
+			return counterpart, nextClimbed, true
+		}
+		return "", [2]string{}, false
+	}
+	if climbed[0] == "" || climbed[1] == "" {
+		return "", [2]string{}, false
+	}
+	climbedSteps, ok := ancestorSteps(src.isLocal(), roots[srcSide], climbed[srcSide])
 	if !ok {
-		return "", false, false
+		return "", [2]string{}, false
 	}
-	counterpart, ok = climbPanePath(dst.isLocal(), roots[1-srcSide], steps)
-	if !ok {
-		return "", false, false
+	if _, inside := browseCounterpartTabs(src, dst, srcSide, climbed, destination); !inside {
+		return "", [2]string{}, false
 	}
-	return counterpart, true, true
+	for steps := 1; steps <= climbedSteps; steps++ {
+		ancSrc, okSrc := climbPanePath(src.isLocal(), roots[srcSide], steps)
+		ancDst, okDst := climbPanePath(dst.isLocal(), roots[1-srcSide], steps)
+		if !okSrc || !okDst {
+			break
+		}
+		var pair [2]string
+		pair[srcSide], pair[1-srcSide] = ancSrc, ancDst
+		if counterpart, ok = browseCounterpartTabs(src, dst, srcSide, pair, destination); ok {
+			return counterpart, climbed, true
+		}
+	}
+	return "", [2]string{}, false
 }
 
 func (w *sftpWindow) stopBrowseCounterpart() {
@@ -275,13 +307,15 @@ func (w *sftpWindow) startBrowseNavigationForTab(tab *sftpPaneTab, destination s
 		other := w.visibleTabOn(1 - side)
 		if other == nil || !other.ready() || w.browse.tabIDs[side] != tab.id || w.browse.tabIDs[1-side] != other.id {
 			w.browse.enabled = false
+			w.browse.climbed = [2]string{}
 		} else {
-			counterpart, rebase, mapped := browseDestinationTabs(tab, other, side, w.browse.roots, destination)
+			counterpart, nextClimbed, mapped := browseDestinationTabs(tab, other, side, w.browse.roots, w.browse.climbed, destination)
 			if !mapped {
 				w.browse.enabled = false
+				w.browse.climbed = [2]string{}
 				w.notices.show(w.owner.messages.SFTPWindow.BrowseSync, w.owner.messages.SFTPWindow.BrowseOutside, components.ToastInfo)
 			} else {
-				req := &sftpBrowseRequest{side: side, rebase: rebase, enable: rebase}
+				req := &sftpBrowseRequest{side: side, updateClimbed: true, climbed: nextClimbed}
 				req.tabs[side], req.tabs[1-side] = tab, other
 				req.paths[side], req.paths[1-side] = destination, counterpart
 				w.browse.pending = req
@@ -343,6 +377,9 @@ func (w *sftpWindow) browseListingCommittedForView(view *sftpView, directory str
 	if request.rebase && request.tabs[0] != nil && request.tabs[1] != nil {
 		w.browse.tabIDs = [2]uint64{request.tabs[0].id, request.tabs[1].id}
 		w.browse.roots, w.browse.enabled = request.paths, request.enable
+		w.browse.climbed = [2]string{}
+	} else if request.updateClimbed {
+		w.browse.climbed = request.climbed
 	}
 }
 
@@ -365,7 +402,7 @@ func (w *sftpWindow) browseListingFailedForView(view *sftpView, directory string
 		view.dialog = sftpDialogBrowseCreateDirectory
 		return true
 	}
-	w.browse.pending, w.browse.enabled = nil, false
+	w.browse.pending, w.browse.enabled, w.browse.climbed = nil, false, [2]string{}
 	view.pathRequest, view.errorText = "", ""
 	view.setItemCountStatus(sftpItems, len(tab.folder().rows))
 	m := w.owner.messages.SFTPWindow
@@ -375,7 +412,7 @@ func (w *sftpWindow) browseListingFailedForView(view *sftpView, directory string
 
 func (w *sftpWindow) cancelBrowseDirectoryPrompt() {
 	if request := w.browse.pending; request != nil && request.confirm {
-		w.browse.pending, w.browse.enabled = nil, false
+		w.browse.pending, w.browse.enabled, w.browse.climbed = nil, false, [2]string{}
 		if tab := request.tabs[request.side]; tab != nil && tab.view != nil {
 			tab.view.pathRequest, tab.view.errorText = "", ""
 		}
@@ -419,7 +456,7 @@ func (w *sftpWindow) createBrowseDirectory() {
 }
 
 func (w *sftpWindow) browseDirectoryFailed(tab *sftpPaneTab, directory string, err error) {
-	w.browse.pending, w.browse.enabled = nil, false
+	w.browse.pending, w.browse.enabled, w.browse.climbed = nil, false, [2]string{}
 	if tab != nil && tab.view != nil {
 		tab.view.pathRequest, tab.view.errorText = "", ""
 		tab.view.setItemCountStatus(sftpItems, len(tab.folder().rows))
@@ -477,7 +514,7 @@ func (w *sftpWindow) cancelBrowseNavigationForView(view *sftpView, directory str
 	if request.tabs[request.side] != view.paneTab || request.paths[request.side] != directory {
 		return
 	}
-	w.browse.pending, w.browse.enabled = nil, false
+	w.browse.pending, w.browse.enabled, w.browse.climbed = nil, false, [2]string{}
 }
 
 func (w *sftpWindow) openPairedBookmarkForTab(tab *sftpPaneTab, bookmark sftpBookmark) {
