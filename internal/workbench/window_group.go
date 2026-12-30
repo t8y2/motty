@@ -54,6 +54,14 @@ type Group struct {
 	// updateRun is the process's background update download and install. Its
 	// directory and installation are shared, so every window works with one run.
 	updateRun *updateRun
+	// transferEntryIDs allocates unique transfer entry IDs across all windows
+	// in this group so cross-window entries never collide in detached docks or
+	// when a tab's transfers are adopted by another window.
+	transferEntryIDs atomic.Int64
+}
+
+func (g *Group) nextTransferEntryID() int {
+	return int(g.transferEntryIDs.Add(1))
 }
 
 // NewGroup returns an empty group.
@@ -294,13 +302,13 @@ func (group *Group) leave(state *State) {
 			removedShare = true
 		}
 	}
-	var members []*State
-	if removedShare {
-		members = append(members, group.members...)
+	var remaining []*State
+	if removedShare || left {
+		remaining = append(remaining, group.members...)
 	}
 	group.mu.Unlock()
 	if removedShare {
-		for _, member := range members {
+		for _, member := range remaining {
 			if member == nil || member == state || member.closed || member.callbacksClosed.Load() {
 				continue
 			}
@@ -311,6 +319,15 @@ func (group *Group) leave(state *State) {
 		}
 	}
 	if left {
+		for _, member := range remaining {
+			if member == nil || member == state || member.closed || member.callbacksClosed.Load() {
+				continue
+			}
+			if member.sftpWorkspace != nil {
+				member.sftpWorkspace.transferDock.dropState(state)
+			}
+			member.invalidateDetachedSFTPWorkspace()
+		}
 		// The work the window was doing left with it: the icon stands for the
 		// windows that remain.
 		group.reportTransferProgress()

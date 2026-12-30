@@ -200,9 +200,11 @@ type savedSFTPWorkspacePane struct {
 }
 
 type savedSFTPWorkspace struct {
-	Initialized bool                      `json:"initialized"`
-	SplitRatio  float32                   `json:"split_ratio,omitempty"`
-	Panes       [2]savedSFTPWorkspacePane `json:"panes"`
+	Initialized           bool                      `json:"initialized"`
+	SplitRatio            float32                   `json:"split_ratio,omitempty"`
+	TransferDockHeight    float32                   `json:"transfer_dock_height,omitempty"`
+	TransferDockCollapsed bool                      `json:"transfer_dock_collapsed,omitempty"`
+	Panes                 [2]savedSFTPWorkspacePane `json:"panes"`
 }
 
 func (tab *sftpPaneTab) isLocal() bool {
@@ -1785,7 +1787,8 @@ func invalidateDirectoryTreeState(tree *sftpDirectoryTree) {
 // transferBetweenTabs queues transfers in all 4 combinations:
 // Local -> Remote (upload), Remote -> Local (download), Remote -> Remote
 // (server-run direct copy with streamed memory fallback), and Local -> Local.
-// Every remote transfer opens the unified Transfer Center automatically.
+// All remote transfers are recorded in the unified transfer history; whether a
+// progress notice opens depends on the originating window and user preferences.
 func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
 	w.transferBetweenTabsWith(src, dst, entries, sourceDir, targetDir, nil)
 }
@@ -1879,8 +1882,7 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 		if queued > 0 {
 			dst.view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))}
 			dst.view.errorText = ""
-			state.transfers.host = nil
-			state.openTransferCenterForQueued()
+			state.notifyTransferQueuedFrom(w)
 			state.refreshSFTPTransfers(dst.view)
 		}
 		if queued < len(entries) {
@@ -2106,6 +2108,10 @@ func (state *State) savedSFTPWorkspace() *savedSFTPWorkspace {
 	if w.ui.split.Ratio > 0.1 && w.ui.split.Ratio < 0.9 {
 		snap.SplitRatio = w.ui.split.Ratio
 	}
+	if w.transferDock.height >= sftpTransferDockMinHeight {
+		snap.TransferDockHeight = w.transferDock.height
+	}
+	snap.TransferDockCollapsed = w.transferDock.collapsed
 	for side := range 2 {
 		pane := &w.panes[side]
 		savedPane := &snap.Panes[side]
@@ -2162,6 +2168,10 @@ func (state *State) restoreSFTPWorkspace(saved *savedSFTPWorkspace) {
 	if saved.SplitRatio > 0.1 && saved.SplitRatio < 0.9 {
 		w.ui.split.Ratio = saved.SplitRatio
 	}
+	if saved.TransferDockHeight >= sftpTransferDockMinHeight {
+		w.transferDock.height = saved.TransferDockHeight
+	}
+	w.transferDock.collapsed = saved.TransferDockCollapsed
 	for side := range 2 {
 		pane := &w.panes[side]
 		for _, existing := range pane.tabs {

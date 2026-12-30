@@ -346,6 +346,8 @@ var ChineseMessages = Messages{
 		PauseAll: "全部暂停", ResumeAll: "全部继续", PauseVisible: "暂停筛选项", ResumeVisible: "继续筛选项",
 		Direction: "方向", AllDirections: "全部方向", Search: "搜索文件名", Details: "传输详情", FileName: "文件名", Size: "传输量", Speed: "速度", Elapsed: "已用时间", Remaining: "剩余时间",
 		LocalPath: "本地路径", RemotePath: "远程路径", SourcePath: "来源路径", TargetPath: "目标路径", QueuedAt: "入队时间", StartedAt: "开始时间", FinishedAt: "结束时间", Error: "失败原因",
+		DockTitle: "传输进度", DockRoute: "来源 → 目标", DockStatus: "进度 / 状态", DockTime: "剩余 / 用时", DockActions: "操作", DockAttention: "待处理 / 失败",
+		DockToggle: "折叠或展开传输进度", DockResize: "调整传输进度面板高度", DockStatusFilter: "按传输状态筛选", DockLocal: "本机",
 	},
 	LocalProxy: chineseLocalProxy,
 	CodeEditor: chineseCodeEditor,
