@@ -45,11 +45,8 @@ type Host struct {
 	// the SSH port, which the bootstrap uses.
 	ETPort uint16
 	Line   serial.Settings
-	// Backspace is the byte the Backspace key sends: DEL, or Ctrl+H for a
-	// console whose line editor erases on BS alone, or an SSH server that
-	// expects BS. It is also the pty's erase character for an SSH host.
-	// Meaningful only where hostAsksBackspace says the host has the choice.
-	Backspace backspaceKey
+	// DeleteKeys specifies the legacy Backspace and Delete sequences for the host.
+	DeleteKeys term.DeleteKeys
 	// EnterCRLF sends CR LF for a plain Enter. The default sends CR.
 	EnterCRLF bool
 	// A WSL host uses Address for its distribution and User for the Linux
@@ -289,7 +286,7 @@ type Host struct {
 
 type reuseHostPolicy struct {
 	line              serial.Settings
-	backspace         backspaceKey
+	deleteKeys        term.DeleteKeys
 	enterCRLF         bool
 	setEnv            string
 	encoding          string
@@ -330,7 +327,7 @@ type reuseHostPolicy struct {
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
-	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
+	policy := reuseHostPolicy{line: host.Line, deleteKeys: host.DeleteKeys, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, deviceConsole: host.DeviceConsole,
@@ -346,33 +343,13 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	return policy
 }
 
-// hostAsksBackspace reports whether the form lets a host of the protocol and
-// terminal choose its Backspace key. A serial line and Telnet have no handshake
-// for the erase character, so a console whose line editor erases on BS alone
-// needs the choice made per host. An SSH host has the choice too, for a server
-// whose terminals erase with Ctrl+H; a mosh terminal runs on mosh-server, not on
-// the SSH pty, so it has none; the same holds for Eternal Terminal.
-func hostAsksBackspace(protocol hostProtocol, terminal hostTerminal) bool {
+// hostHasDeleteKeys reports which hosts expose the legacy Backspace and
+// Delete mappings. Mosh and Eternal Terminal retain their standard mappings.
+func hostHasDeleteKeys(protocol hostProtocol, terminal hostTerminal) bool {
 	if protocol == protocolSSH {
 		return terminal == terminalSSH
 	}
 	return protocol == protocolSerial || protocol == protocolTelnet
-}
-
-// backspaceKey is the byte such a host's Backspace key sends: DEL, the
-// terminal's own, or Ctrl+H.
-type backspaceKey uint8
-
-const (
-	backspaceDEL backspaceKey = iota
-	backspaceCtrlH
-)
-
-func (key backspaceKey) byte() byte {
-	if key == backspaceCtrlH {
-		return term.CtrlHByte
-	}
-	return term.DeleteByte
 }
 
 // desktopEffects is the effects an RDP host asks for: its own, or the defaults.

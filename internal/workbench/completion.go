@@ -1639,7 +1639,7 @@ func (state *State) completionFlushCycle(session *Session) bool {
 	if owner == nil {
 		return false
 	}
-	if edit := completionLineEdit(list.cycle.line, target, owner.term.backspace.byte()); edit != nil {
+	if edit := completionLineEdit(list.cycle.line, target, owner.term.deleteKeys.EraseByte()); edit != nil {
 		state.completion.typingCycle = true
 		accepted := owner.term.sendInput(edit, false, true)
 		state.completion.typingCycle = false
@@ -1682,7 +1682,7 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 	if owner == nil || !state.completionEligible(owner) {
 		return false
 	}
-	if edit := completionLineEdit(current, target, owner.term.backspace.byte()); edit != nil {
+	if edit := completionLineEdit(current, target, owner.term.deleteKeys.EraseByte()); edit != nil {
 		state.completion.typingCycle = true
 		accepted := owner.term.sendInput(edit, false, true)
 		state.completion.typingCycle = false

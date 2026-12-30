@@ -4569,31 +4569,14 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				// The choices are declared after the rows they sit in: the frame that
 				// delivers a click lays out what it did before it, the choice writes
 				// its value at the end, and the next frame draws it.
-				if editor.protocol == protocolSerial {
-					// The device and line rows are the page's fields; the flow
-					// control and the Backspace key share the row under them.
+				if editor.protocol == protocolSerial || editor.protocol == protocolTelnet {
 					endpoint := b.endpoint
 					endpoint.Children(func() {
 						ui.Column().Absolute().Left(0).Right(0).Top(2 * rowHeight).Children(func() {
-							ui.Row().Height(rowHeight).Gap(8).Children(func() {
-								// A zero basis: with Grow alone the wider choice starts ahead and
-								// takes more than half the row.
-								ui.Column().Basis(0).Grow(1).Children(func() {
-									b.flow = state.declareHostFlowChoice()
-								})
-								ui.Column().Basis(0).Grow(1).Children(func() {
-									b.backspace = state.declareHostBackspaceChoice()
-								})
-							})
-						})
-					})
-				}
-				if editor.protocol == protocolTelnet {
-					// Telnet has the Backspace key alone, under its address and login.
-					endpoint := b.endpoint
-					endpoint.Children(func() {
-						ui.Column().Absolute().Left(0).Right(0).Top(2 * rowHeight).Height(rowHeight).Children(func() {
-							b.backspace = state.declareHostBackspaceChoice()
+							if editor.protocol == protocolSerial {
+								b.flow = state.declareHostFlowChoice()
+							}
+							state.declareHostDeleteKeys(&b.backspace, &b.deleteKey)
 						})
 					})
 				}
@@ -4758,7 +4741,10 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 		state.rememberHostChoice(canvas, b.flow.Rect(), &editor.form.choiceIDs.flow, state.hostFlowChoiceLabel(editor.flow))
 	}
 	if b.backspace.Valid() {
-		state.rememberHostChoice(canvas, b.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
+		state.rememberHostChoice(canvas, b.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.deleteKeys.Backspace))
+	}
+	if b.deleteKey.Valid() {
+		state.rememberHostChoice(canvas, b.deleteKey.Rect(), &editor.form.choiceIDs.deleteKey, state.hostDeleteKeyChoiceLabel(editor.deleteKeys.Delete))
 	}
 	if form.layoutAdvancedOpen && b.enterKey.Valid() {
 		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
@@ -4773,7 +4759,10 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 		state.rememberHostChoice(canvas, editor.form.algoBody.loginPolicy.Rect(), &editor.form.choiceIDs.loginPolicy, state.hostLoginPolicyChoiceLabel(editor.loginFailurePolicy))
 	}
 	if form.layoutAdvancedOpen && editor.form.algoBody.backspace.Valid() {
-		state.rememberHostChoice(canvas, editor.form.algoBody.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
+		state.rememberHostChoice(canvas, editor.form.algoBody.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.deleteKeys.Backspace))
+	}
+	if form.layoutAdvancedOpen && editor.form.algoBody.deleteKey.Valid() {
+		state.rememberHostChoice(canvas, editor.form.algoBody.deleteKey.Rect(), &editor.form.choiceIDs.deleteKey, state.hostDeleteKeyChoiceLabel(editor.deleteKeys.Delete))
 	}
 	editor.form.clipped = false
 }

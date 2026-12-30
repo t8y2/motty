@@ -381,7 +381,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
 		left.LocalDirectory == right.LocalDirectory &&
 		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
-		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace && left.EnterCRLF == right.EnterCRLF &&
+		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace && left.DeleteKey == right.DeleteKey && left.EnterCRLF == right.EnterCRLF &&
 		sameSavedValue(left.Proxy, right.Proxy) &&
 		left.ProxyProfile == right.ProxyProfile && left.ProxyBypass == right.ProxyBypass &&
 		left.Algorithms == right.Algorithms && left.AlgorithmList == right.AlgorithmList &&

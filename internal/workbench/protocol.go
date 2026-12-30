@@ -23,6 +23,7 @@ import (
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/telnet"
+	"motty/internal/term"
 )
 
 // A host is reached over SSH unless it says otherwise. Telnet and a serial port
@@ -288,14 +289,12 @@ type savedTransport struct {
 	// Encoding is the charset of the remote shell's byte stream or an FTP
 	// server's file names. Empty (or "UTF-8") is the default; any other value
 	// names a charset.Encodings entry.
-	Encoding string `json:"encoding,omitempty"`
-	Line     string `json:"line,omitempty"` // serial: "115200 8N1"
-	Flow     string `json:"flow,omitempty"` // serial: "rtscts" or "xonxoff"
-	// Backspace is "ctrl-h" for a serial, Telnet or SSH host whose Backspace
-	// key sends BS instead of DEL; empty (or missing) sends DEL, as a host that
-	// never chose one always did.
-	Backspace string `json:"backspace,omitempty"`
-	EnterCRLF bool   `json:"enter_crlf,omitempty"`
+	Encoding  string              `json:"encoding,omitempty"`
+	Line      string              `json:"line,omitempty"`       // serial: "115200 8N1"
+	Flow      string              `json:"flow,omitempty"`       // serial: "rtscts" or "xonxoff"
+	Backspace term.DeleteSequence `json:"backspace,omitempty"`  // Default: DEL
+	DeleteKey term.DeleteSequence `json:"delete_key,omitempty"` // Default: VT220 Delete
+	EnterCRLF bool                `json:"enter_crlf,omitempty"`
 	// Proxy is nil when this host inherits the global outbound proxy. An entry
 	// whose kind is "direct" explicitly bypasses it.
 	Proxy *savedOutboundProxy `json:"proxy,omitempty"`
@@ -449,6 +448,9 @@ func (host Host) transport() savedTransport {
 	if host.isSSH() {
 		transport.ContainerTool = host.ContainerTool
 	}
+	if hostHasDeleteKeys(host.Protocol, host.Terminal) {
+		transport.Backspace, transport.DeleteKey = host.DeleteKeys.Backspace, host.DeleteKeys.Delete
+	}
 	// UTF-8 is the empty value, so a host that never chose a charset keeps its
 	// old record byte-for-byte.
 	if host.Encoding != "" && host.Encoding != charset.UTF8 {
@@ -468,9 +470,6 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential, Encoding: transport.Encoding}
 	case protocolTelnet:
 		transport.Protocol = "telnet"
-		if host.Backspace == backspaceCtrlH {
-			transport.Backspace = "ctrl-h"
-		}
 		return transport
 	case protocolVNC:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.ReadOnly = "vnc", host.ViaSSH, host.Clipboard, host.Chromeless, host.ReadOnly
@@ -518,9 +517,6 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "web"}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
-		if host.Backspace == backspaceCtrlH {
-			transport.Backspace = "ctrl-h"
-		}
 		switch host.Line.Flow {
 		case serial.FlowHardware:
 			transport.Flow = "rtscts"
@@ -537,8 +533,6 @@ func (host Host) transport() savedTransport {
 		if host.ETPort != defaultETPort {
 			transport.ETPort = host.ETPort
 		}
-	} else if host.Backspace == backspaceCtrlH {
-		transport.Backspace = "ctrl-h"
 	}
 	transport.Algorithms, transport.AlgorithmList = mode, list
 	transport.Authentication, transport.Identity = host.Auth.saved(), host.Identity
@@ -594,6 +588,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.applyIdleKeepAlive(transport)
 	host.ContainerTool = ""
 	host.EnterCRLF = false
+	host.DeleteKeys = term.DeleteKeys{}
 	switch transport.Protocol {
 	case "", "ssh", "sftp":
 		if !transport.SSHOptions.Valid() {
@@ -665,9 +660,8 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		default:
 			return false
 		}
-		host.Backspace = backspaceDEL
 		if !host.bootTerminal() {
-			host.Backspace = restoredBackspace(transport.Backspace)
+			host.DeleteKeys = transport.deleteKeys()
 		}
 		return host.applyTransfer(transport.Transfer)
 	case "ftp":
@@ -680,7 +674,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "telnet":
 		host.Protocol = protocolTelnet
 		host.EnterCRLF = transport.EnterCRLF
-		host.Backspace = restoredBackspace(transport.Backspace)
+		host.DeleteKeys = transport.deleteKeys()
 	case "vnc":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless, host.ReadOnly = protocolVNC, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.ReadOnly
 		host.ShowLocalPointer = transport.ShowLocalPointer
@@ -750,20 +744,26 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		}
 		host.Protocol, host.Line = protocolSerial, line
 		host.EnterCRLF = transport.EnterCRLF
-		host.Backspace = restoredBackspace(transport.Backspace)
+		host.DeleteKeys = transport.deleteKeys()
 	default:
 		return false
 	}
 	return true
 }
 
-// restoredBackspace reads the saved Backspace key. A missing value, or one
-// that names no choice, opens on the default, as the flow control does.
-func restoredBackspace(saved string) backspaceKey {
-	if saved == "ctrl-h" {
-		return backspaceCtrlH
+// deleteKeys restores the non-default mappings. Missing or unrecognized
+// values use the key's default, including the original empty Backspace value.
+func (transport savedTransport) deleteKeys() term.DeleteKeys {
+	var keys term.DeleteKeys
+	switch transport.Backspace {
+	case term.DeleteSequenceCtrlH, term.DeleteSequenceVT220:
+		keys.Backspace = transport.Backspace
 	}
-	return backspaceDEL
+	switch transport.DeleteKey {
+	case term.DeleteSequenceDEL, term.DeleteSequenceCtrlH:
+		keys.Delete = transport.DeleteKey
+	}
+	return keys
 }
 
 // validEndpoint reports whether address can name a destination of the protocol:
