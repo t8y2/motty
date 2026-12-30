@@ -904,7 +904,7 @@ func (state *State) offerClipboard() {
 			}
 			state.syncClipboard(session.desk)
 			session.desk.sharedGeneration = state.clipboardGeneration.Load()
-			if wait := session.desk.files.waiting; wait != nil {
+			if wait := session.desk.files.crossHostPaste; wait != nil && wait.source != nil {
 				state.finishDesktopFileCopyPaste(session.desk, wait)
 			}
 		}

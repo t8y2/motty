@@ -399,12 +399,15 @@ func TestCrossHostPromiseWaitsAcrossTabSwitch(t *testing.T) {
 func TestCrossHostPasteBeforeFileList(t *testing.T) {
 	for _, mode := range []string{
 		"tabs", "windows", "queued list", "repeat announcement", "download", "new local copy",
-		"repeat during paste", "older pending copy", "target resync",
-		"new target copy", "leave target", "sharing off", "timeout", "cancel confirmation", "local before switch",
+		"repeat during paste", "older pending copy", "target resync", "target acknowledgement",
+		"new target copy", "new target copy during offer", "leave target", "sharing off", "timeout", "cancel confirmation", "local before switch",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			a := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
 			b := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+			if mode == "new target copy during offer" {
+				b.version = 0 // B has not announced a clipboard yet.
+			}
 			clip := &clipboardFilesFixture{text: "old"}
 			download := mode == "download" || mode == "local before switch"
 			options := clip.options(!download)
@@ -525,8 +528,26 @@ func TestCrossHostPasteBeforeFileList(t *testing.T) {
 				a.data = map[int][]byte{0: []byte("hello")}
 			}
 			from.Wake()
+			switch mode {
+			case "new target copy during offer":
+				// A has published the native clipboard and Motty has started B's
+				// file offer. B copies before the next Wake consumes the result.
+				b.version++
+			case "target acknowledgement":
+				// Offering A's files changes the local offer version, but B
+				// has not announced a new remote clipboard.
+				b.localOffers++
+				b.offerPending = true
+			}
 			to.Wake()
 			waitUntil(t, to, "offer completed", func() bool { return !target.desk.files.busy() })
+			if mode == "target acknowledgement" {
+				if b.pasted() {
+					t.Fatal("pasted before B acknowledged the file offer")
+				}
+				b.offerPending, b.offerAccepted = false, true
+				to.Wake()
+			}
 			if mode == "download" {
 				if !b.pasted() || len(b.offered()) != 1 || !slices.Equal(b.offered()[0], clip.files()) {
 					t.Fatalf("paste=%t offers=%v", b.pasted(), b.offered())
@@ -534,7 +555,7 @@ func TestCrossHostPasteBeforeFileList(t *testing.T) {
 				return
 			}
 			switch mode {
-			case "new target copy", "new local copy", "leave target", "sharing off", "timeout", "cancel confirmation":
+			case "new target copy", "new target copy during offer", "new local copy", "leave target", "sharing off", "timeout", "cancel confirmation":
 				if b.pasted() {
 					t.Fatal("pasted after cancellation")
 				}

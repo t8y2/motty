@@ -13,10 +13,11 @@ import (
 
 type fileCopyDesktop struct {
 	*promisingDesktop
-	first, version           uint64
-	listPending, invalidated bool
-	repeat                   bool
-	localOffers              uint64
+	first, version              uint64
+	listPending, invalidated    bool
+	repeat                      bool
+	localOffers                 uint64
+	offerPending, offerAccepted bool
 }
 
 func (remote *fileCopyDesktop) ClipboardFileVersions() (uint64, uint64) {
@@ -31,6 +32,7 @@ func (remote *fileCopyDesktop) ClipboardOfferStatus() desktop.ClipboardOfferStat
 	status := desktop.ClipboardOfferStatus{
 		Version: version + remote.localOffers, RemoteVersion: version, FileOfferStart: first, Ready: true,
 		HasFiles: remote.hasList || remote.listPending, FileListPending: remote.listPending,
+		Pending: remote.offerPending, Accepted: remote.offerAccepted,
 	}
 	if remote.repeat {
 		remote.repeat = false

@@ -43,11 +43,12 @@ type desktopFileWrite struct {
 	promise    uint64 // zero for downloaded paths
 }
 
-// A paste in another desktop can precede the source's file descriptors or
-// download. Only a verified clipboard write for that selection may resume it.
+// A cross-host paste keeps the destination's remote clipboard version until
+// the paste is sent. The source is kept only until its write is verified.
 type desktopFilePaste struct {
-	source *desktopFiles
-	copy   desktopClipboardCopy
+	source        *desktopFiles
+	copy          desktopClipboardCopy
+	targetVersion uint64
 }
 
 func (state *State) waitForDesktopFileCopy(view *desktopView) bool {
@@ -103,8 +104,8 @@ func (state *State) waitForDesktopFileCopy(view *desktopView) bool {
 	if latest == nil {
 		return false
 	}
-	view.files.waiting = latest
-	view.pasteVersion = target.ClipboardOfferStatus().RemoteVersion
+	latest.targetVersion = target.ClipboardOfferStatus().RemoteVersion
+	view.files.crossHostPaste = latest
 	view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
 	view.pasteStop = state.scheduleWake(desktopPasteTimeout)
 	return true
@@ -117,14 +118,17 @@ func (state *State) finishDesktopFileCopyPaste(view *desktopView, wait *desktopF
 	if sequence == view.pasteSequence {
 		return
 	}
-	state.cancelDesktopPaste(view)
+	status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()
 	r := &wait.source.receive
 	// Windows may repeat the format list before answering the request.
-	if sequence == 0 || sequence != r.written.sequence || r.accepted.first != wait.copy.first ||
+	if !state.ownsDesktopClipboard(view) || !r.away || time.Now().After(view.pasteDeadline) || !view.pasteTargetCurrent(status) ||
+		sequence == 0 || sequence != r.written.sequence || r.accepted.first != wait.copy.first ||
 		r.accepted.sequence != wait.copy.sequence || r.accepted.generation != wait.copy.generation ||
 		view.files.sentKey == "" || view.files.sentKey != wait.source.sentKey {
+		state.cancelDesktopPaste(view)
 		return
 	}
+	wait.source = nil
 	view.pasteSequence = sequence
 	state.pressPasteWhenOffered(view, r.written.promise != 0)
 }
