@@ -170,12 +170,25 @@ func TestSudoPasswordPickerRefreshesHostBinding(t *testing.T) {
 }
 
 func TestSudoPasswordPickerRechecksSavedHost(t *testing.T) {
-	for _, change := range []string{"address", "port", "account", "dashboard-address", "dashboard-binding"} {
-		t.Run(change, func(t *testing.T) {
+	for _, tc := range []struct {
+		change, stage string
+		keepPassword  bool
+	}{
+		{"address", "pick", false},
+		{"address", "submit", false},
+		{"account", "pick", false},
+		{"account", "submit", false},
+		{"port", "pick", false},
+		// An unchanged password must also be rejected when its owner changes.
+		{"account", "submit-unchanged", true},
+		{"dashboard-address", "submit", true},
+		{"dashboard-binding", "submit", true},
+	} {
+		t.Run(tc.change+"/"+tc.stage, func(t *testing.T) {
 			state, _, fake, _ := liveSession(t)
 			session := &state.sessions[0]
 			session.conn = &archiveSudoTestConn{fakeConn: fake}
-			if change == "dashboard-address" || change == "dashboard-binding" {
+			if tc.change == "dashboard-address" || tc.change == "dashboard-binding" {
 				// Monitoring holds a separate copy of the host, even after a catalog edit.
 				source := &dashboardSource{session: Session{
 					ID: 901, host: session.host, endpoint: session.endpoint, phase: session.phase, conn: session.conn,
@@ -197,7 +210,7 @@ func TestSudoPasswordPickerRechecksSavedHost(t *testing.T) {
 				t.Fatal("expected the original host and a matching shared identity")
 			}
 			row := d.picker.candidates[0]
-			beforeSubmit := change == "account" || d.dashboard
+			beforeSubmit := tc.stage != "pick"
 			if beforeSubmit {
 				state.pickSudoPassword(d, row)
 				if d.password.String() != "fictional-original" {
@@ -207,7 +220,7 @@ func TestSudoPasswordPickerRechecksSavedHost(t *testing.T) {
 
 			// The catalog ID and the live SSH connection both survive the edit.
 			host := session.host
-			switch change {
+			switch tc.change {
 			case "address", "dashboard-address":
 				host.Address = "elsewhere.example"
 			case "dashboard-binding":
@@ -218,13 +231,17 @@ func TestSudoPasswordPickerRechecksSavedHost(t *testing.T) {
 				host.User = "other"
 			}
 			state.replaceHost(state.hostIndex(host.ID), session.host, host)
-			if beforeSubmit {
-				// Even an unchanged password is no longer for this connection.
-				state.submitSudoSFTP()
-			} else {
+			if session.conn != d.transport.conn || session.endpoint != d.endpoint || session.phase != sshconn.PhaseConnected {
+				t.Fatal("the original SSH connection must stay open through the edit")
+			}
+			if !tc.keepPassword {
 				if err := state.secrets.vault.Set(name, "fictional-replacement"); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if beforeSubmit {
+				state.submitSudoSFTP()
+			} else {
 				state.pickSudoPassword(d, row)
 			}
 			if state.modal != modalSudoSFTP || session.sudoCommands || d.password.String() != "" || d.row.Error == "" {
