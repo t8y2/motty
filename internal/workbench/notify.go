@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -107,6 +108,10 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 		return nil // a program that notifies in a loop is shown the first time only
 	}
 	session.notified, session.didNotify = now, true
+	if state.inBackground() || !state.outputTerminalVisible(session) {
+		session.notifyUnseen = true
+	}
+	state.requestAttention()
 	title := session.Title
 	if note.Title != "" {
 		title += " (" + note.Title + ")"
@@ -169,6 +174,18 @@ func (group *Group) refreshTerminalDockBadge() {
 	if group.dockUnread != unread {
 		group.dockUnread = unread
 		group.setDockBadge(unread)
+	}
+}
+
+// requestAttention marks the window in the taskbar while the user works in
+// another application. A window in use is already seen.
+func (state *State) requestAttention() {
+	if state.options.RequestAttention == nil || !state.inBackground() {
+		return
+	}
+	// A platform that cannot ask leaves the tab mark alone to say it.
+	if err := state.options.RequestAttention(); err != nil && !errors.Is(err, app.ErrUnsupported) {
+		state.status = err.Error()
 	}
 }
 

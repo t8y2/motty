@@ -3625,6 +3625,7 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 	t := session.term
 	if !event.Release && !event.Repeat {
 		t.screen.MarkProgramStatusSeen()
+		session.notifyUnseen = false
 	}
 	// The find bar closes from the terminal grid too, not only from its own
 	// field: Escape there dismissed the search instead of being typed into the

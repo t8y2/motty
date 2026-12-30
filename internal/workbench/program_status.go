@@ -48,9 +48,14 @@ func (state *State) updateProgramStatus(session *Session, status term.ProgramSta
 	if session.programStatusOK == present && (!present || session.programStatus == status) {
 		return
 	}
+	blocked := present && status.State == term.ProgramBlocked
+	newlyBlocked := blocked && !(session.programStatusOK && session.programStatus.State == term.ProgramBlocked)
 	session.programStatus, session.programStatusOK = status, present
 	if !present {
 		session.programStatus = term.ProgramStatus{}
+	}
+	if newlyBlocked {
+		state.requestAttention()
 	}
 	session.tabProgramValid = false
 	session.tabDetailValid = false
@@ -67,8 +72,14 @@ func (state *State) workspaceProgramAlert(id layoutcore.WorkspaceID) programAler
 	for i := range state.sessions {
 		session := &state.sessions[i]
 		owner, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-		if ok && owner == id && !state.outputTerminalVisible(session) {
-			kind = max(kind, programAlertFor(session.programStatus, session.programStatusOK))
+		if !ok || owner != id || state.outputTerminalVisible(session) {
+			continue
+		}
+		if session.programStatusOK {
+			// What the program reports outranks what its notification implies.
+			kind = max(kind, programAlertFor(session.programStatus, true))
+		} else if session.notifyUnseen {
+			kind = max(kind, programAlertBlocked)
 		}
 	}
 	return kind
@@ -82,7 +93,11 @@ func (state *State) markWorkspaceProgramStatusSeen(id layoutcore.WorkspaceID) {
 	}
 	for _, pane := range state.deck.Panes(id, nil) {
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
-		if !ok || session.term == nil || session.term.screen == nil {
+		if !ok {
+			continue
+		}
+		session.notifyUnseen = false
+		if session.term == nil || session.term.screen == nil {
 			continue
 		}
 		session.term.screen.MarkProgramStatusSeen()

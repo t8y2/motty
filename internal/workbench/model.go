@@ -399,6 +399,9 @@ type Session struct {
 	outputAlert      terminalOutputAlert  // runtime only; connection status stays independent
 	programStatus    term.ProgramStatus   // most urgent OSC 7501 record, runtime only
 	programStatusOK  bool
+	// notifyUnseen says this terminal showed a notification the user has not
+	// come back to see. The system's toast goes away; the tab keeps it.
+	notifyUnseen bool
 
 	ID          uint32
 	HostID      uint32
