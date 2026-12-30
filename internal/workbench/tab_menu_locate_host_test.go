@@ -404,6 +404,55 @@ func TestTabMenuSaveQuickConnectHost(t *testing.T) {
 	t.Fatal("saved quick connection missing after restart")
 }
 
+func TestTabMenuSaveQuickConnectHostAfterRestart(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	typeSearch(state, "alice@build.example.org:2222")
+	state.Click(hitConnect)
+	if len(state.sessions) != 1 || !state.canSaveTabHost(&state.sessions[0]) {
+		t.Fatal("connected quick connection cannot be saved before restart")
+	}
+	state.Close()
+
+	restored := newTestState(t, options)
+	if len(restored.sessions) != 1 {
+		t.Fatalf("restored %d tabs", len(restored.sessions))
+	}
+	session := &restored.sessions[0]
+	if session.HostID != 0 || session.host.ID != 0 || !session.host.quickConnect {
+		t.Fatalf("restored tab = HostID %d host %+v", session.HostID, session.host)
+	}
+	if !restored.canSaveTabHost(session) {
+		t.Fatal("restarted quick connection lost Save Host")
+	}
+	restored.tabMenu = tabMenu{open: true, workspace: restored.deck.ActiveWorkspace()}
+	canvas, _ := paintedTexts(restored)
+	if hit, ok := hitByLabelRole(canvas, restored.messages.SaveHost, gfx.RoleMenuItem); !ok || hit.Disabled {
+		t.Fatal("missing Save Host on the restarted quick connection")
+	}
+	before := len(restored.hosts)
+	restored.chooseTabMenu(hitTabMenuSaveHost)
+	if restored.modal != modalNewHost || restored.hostDialogMode != hostDialogAdd || len(restored.hosts) != before {
+		t.Fatal("Save Host should ask for confirmation in the new host form")
+	}
+	if restored.editor.address.String() != "build.example.org" || restored.editor.user.String() != "alice" || restored.editor.port.String() != "2222" {
+		t.Fatal("form did not use the restored tab's endpoint")
+	}
+	restored.editor.label.Insert("Build")
+	restored.Click(hitDialogSubmit)
+	if len(restored.hosts) != before+1 {
+		t.Fatalf("save: hosts=%d error=%q", len(restored.hosts), restored.dialogError)
+	}
+	restored.Close()
+	again := newTestState(t, options)
+	for _, host := range again.hosts {
+		if host.Address == "build.example.org" && host.User == "alice" && host.Port == 2222 && host.Label == "Build" {
+			return
+		}
+	}
+	t.Fatal("saved quick connection missing after restart")
+}
+
 func TestTabMenuSaveHostOnlyForQuickConnections(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	checkHidden := func() {
@@ -425,4 +474,25 @@ func TestTabMenuSaveHostOnlyForQuickConnections(t *testing.T) {
 	state.connectParsedInNewTab(connection{target: target{host: "quick.example.org", port: 22}, quickConnect: true})
 	state.setTerminalOnly(true)
 	checkHidden()
+}
+
+func TestTabMenuSaveHostHiddenAfterRestartForNonQuickConnect(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.connectParsedInNewTab(connection{target: target{host: "external.example.org", port: 22}})
+	state.Close()
+
+	restored := newTestState(t, options)
+	if len(restored.sessions) != 1 {
+		t.Fatalf("restored %d tabs", len(restored.sessions))
+	}
+	session := &restored.sessions[0]
+	if session.HostID != 0 || session.host.quickConnect || restored.canSaveTabHost(session) {
+		t.Fatalf("external launch restored as a quick connection: HostID %d host %+v", session.HostID, session.host)
+	}
+	restored.tabMenu = tabMenu{open: true, workspace: restored.deck.ActiveWorkspace()}
+	canvas, _ := paintedTexts(restored)
+	if _, ok := hitByLabelRole(canvas, restored.messages.SaveHost, gfx.RoleMenuItem); ok {
+		t.Fatal("restarted external launch offered Save Host")
+	}
 }
