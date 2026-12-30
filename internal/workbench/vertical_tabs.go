@@ -155,12 +155,12 @@ type verticalTabs struct {
 	// that rectangle from the previous paint.
 	slot     ui.Box
 	slotRect gfx.Rect
-	// pageCompact, pageTerminal and pageSideRail are what the declared rows and
-	// chrome read for the paint in progress; a Draw callback takes no arguments.
+	// The Draw callbacks read these values for the paint in progress.
 	// scroll and content are the list's offset and extent.
 	pageCompact  bool
 	pageTerminal bool
-	pageSideRail bool
+	pageOverlay  bool
+	pageInset    float32
 	scroll       float32
 	content      float32
 	// The Draw callbacks are method values kept once, so a warm paint allocates
@@ -397,103 +397,76 @@ func verticalTabsKeyboardFocused(canvas *gfx.Canvas) bool {
 	return focus.Scope() == hitTabList || focus.Scope() == hitVerticalTabGroups || focus == hitVerticalTabsPin || focus == hitVerticalTabsNew || focus == hitVerticalTabsResize
 }
 
-// declareVerticalTabsOverlay declares the sidebar as a page overlay over the
-// workspace. Its first element is a full-bounds group: it is the accessible
-// region of the sidebar and the press target of its blank surface, so a press
-// there stays out of the terminal or file page beneath. The rows and chrome
-// declared after it take their own presses and their own Tab places; the group
-// takes no Tab stop. The overlay paints on LayerPaneChrome, under every menu and
-// dialog Viva or the window paints. Wheel routing stays the window's own: a
-// press target stops presses only (see State.Scroll).
+// declareVerticalTabsOverlay expands the auto-hiding sidebar over the
+// workspace. Its blank surface takes presses so they stay out of the pane
+// below it; keyboard focus goes straight to the sidebar's controls.
 func (state *State) declareVerticalTabsOverlay() {
-	if state.tabOrientation != tabsVertical {
-		return
-	}
-	terminal := state.terminalPage()
-	hostedTab := state.hasHostedTab()
-	if !terminal && !hostedTab {
-		return
-	}
 	view := &state.verticalTabs
-	size := gfx.Size{Width: ui.PageBounds().Width, Height: ui.PageBounds().Height}
-	width := state.verticalTabsReserve(size)
-	compact := view.autoHide && !view.over && !view.resizing && !state.tabMenu.open && !state.tabDrag.pressed &&
-		!verticalTabsKeyboardFocused(ui.Canvas()) && !state.tabInlineActive()
-	resizable := !view.autoHide
-	if view.autoHide {
-		// The sidebar overlays the workspace, so its width may move without
-		// resizing a PTY: it opens and closes with a spring that keeps its
-		// velocity when the pointer comes back mid-way. The content stays full
-		// until the bar has closed to its rail, so it does not rearrange while
-		// it narrows.
-		target := width
-		if !compact {
-			target = state.expandedVerticalTabsWidth(size)
-		}
-		motion := verticalTabsSlideMotion
-		if view.resizing {
-			motion = gfx.Motion{}
-		}
-		width = ui.Canvas().Animate(hitVerticalTabs, verticalTabsWidthSlot, target, motion)
-		// Start a drag from the settled edge so pressing it never snaps the
-		// opening animation to a different width.
-		resizable = !compact && width >= target-0.5 && width <= target+0.5
-		compact = compact && width <= target+0.5
+	if !state.sessionNavigationFolded() || !view.autoHide {
+		return
 	}
+	page := ui.PageBounds()
+	size := gfx.Size{Width: page.Width, Height: page.Height}
+	width := state.verticalTabsReserve(size)
+	compact := !view.over && !view.resizing && !state.tabMenu.open && !state.tabDrag.pressed &&
+		!verticalTabsKeyboardFocused(ui.Canvas()) && !state.tabInlineActive()
+	// Expanding over the workspace leaves the PTY at its settled size.
+	target := width
+	if !compact {
+		target = state.expandedVerticalTabsWidth(size)
+	}
+	motion := verticalTabsSlideMotion
+	if view.resizing {
+		motion = gfx.Motion{}
+	}
+	width = ui.Canvas().Animate(hitVerticalTabs, verticalTabsWidthSlot, target, motion)
+	// Only a fully expanded sidebar can be resized without a jump.
+	resizable := !compact && width >= target-0.5 && width <= target+0.5
+	compact = compact && width <= target+0.5
 	if width <= 0 {
-		view.bounds = gfx.Rect{}
 		return
 	}
 	bounds := gfx.Rect{Y: windowBarHeight, Width: width, Height: max(size.Height-windowBarHeight, 0)}
-	view.bounds, view.pageTerminal, view.pageSideRail = bounds, terminal, true
+	view.bounds, view.pageTerminal, view.pageOverlay = bounds, state.terminalPage(), true
 	view.ensureDraws(state)
 	overlay := bounds
 	if resizable {
-		// Most of the grab strip is outside the sidebar, clear of its
-		// scrollbar and tab controls. The line itself is part of the grip.
+		// Leave the scrollbar inside the sidebar clear of the grip.
 		overlay.Width += verticalTabsGrip - 1
 	}
-	background := state.pal.shell
-	if !view.autoHide {
-		background = state.wallpaperSurface(background)
-	}
 	ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: overlay}).Children(func() {
-		ui.Stack().Width(width).FillHeight().Background(background).Clip().Children(func() {
-			// The group is declared first, so the rows and chrome after it win
-			// their own presses; SkipFocus keeps the rail out of Tab.
+		ui.Stack().Width(width).FillHeight().Background(state.pal.shell).Clip().Children(func() {
 			ui.Slot().Fill().HitWith(hitVerticalTabs, state.messages.TrayTitle,
 				gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-			state.declareVerticalTabsContent(bounds.Width, bounds.Height, gfx.Point{X: bounds.X, Y: bounds.Y}, 0, compact)
+			state.declareVerticalTabsContent(bounds, 0, 0, compact)
 		})
 		if resizable {
-			ui.Slot().Absolute().Left(width-1).Top(0).Width(verticalTabsGrip).Height(bounds.Height).
-				HitWith(hitVerticalTabsResize, state.messages.VerticalTabsResize,
-					gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal})
+			state.verticalTabsGripSlot().Left(width - 1)
 		}
 	})
 }
 
-// declareVerticalTabsNav declares the sidebar in the navigation rail, where it
-// needs no overlay: the section page is painted after the rail and starts to its
-// right, so nothing covers it and no press can slip through to the workspace.
-// The rows are still page elements, and their page-coordinate geometry is read
-// back from the previous paint's slot. The page rows scroll with the session
-// rows: a window too short for both shows less of the list, never none of the
-// sessions.
-func (state *State) declareVerticalTabsNav() {
+func (state *State) verticalTabsGripSlot() ui.Box {
+	return ui.Slot().Absolute().Top(0).Bottom(0).Width(verticalTabsGrip).
+		HitWith(hitVerticalTabsResize, state.messages.VerticalTabsResize,
+			gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal})
+}
+
+// declareVerticalTabsNav is the session list in the shell sidebar. On a
+// management page its navigation rows scroll with the sessions.
+func (state *State) declareVerticalTabsNav(width float32) {
 	view := &state.verticalTabs
-	// The rail keeps the width of the navigation column: its page rows bring the
-	// rail's own side insets, and the list insets what is its own.
-	width := navigationWidth
 	bounds := view.slotRect
-	if bounds.Width <= 0 {
-		bounds = gfx.Rect{Width: width}
-	}
-	view.bounds, view.pageTerminal, view.pageSideRail = bounds, false, false
+	bounds.Width = width
+	view.bounds, view.pageTerminal, view.pageOverlay = bounds, state.terminalPage(), false
 	view.ensureDraws(state)
-	view.slot = ui.Column().Grow(1).Basis(0).MarginSides(0, 0, 8, 0).Clip().Background(state.wallpaperSurface(state.pal.shell))
+	lead := float32(0)
+	if !state.chrome.shellFullPage {
+		lead = state.navigationLead()
+	}
+	view.slot = ui.Column().Grow(1).Basis(0).MarginSides(0, 0, 8, 0).Clip()
 	view.slot.Children(func() {
-		state.declareVerticalTabsContent(bounds.Width, bounds.Height, gfx.Point{X: bounds.X, Y: bounds.Y}, state.navigationLead(), false)
+		state.declareVerticalTabsContent(bounds, lead, verticalTabsNavInset, false)
 	})
 }
 
@@ -516,13 +489,11 @@ func (state *State) navigationLead() float32 {
 // scroll ahead of the tabs (see tabStrip.lead): the overlay has none and keeps
 // the title fixed above the rows; in the rail the page rows are that lead and
 // the title scrolls after them.
-func (state *State) declareVerticalTabsContent(width, height float32, origin gfx.Point, lead float32, compact bool) {
+func (state *State) declareVerticalTabsContent(bounds gfx.Rect, lead, inset float32, compact bool) {
 	view, strip := &state.verticalTabs, &state.tabStrip
-	inset, title := railInset(lead), railTitle(lead)
-	list := gfx.Rect{
-		X: origin.X + inset + verticalTabsListLeft, Y: origin.Y + title,
-		Width: max(width-2*inset-verticalTabsListLeft-verticalTabsListRight, 0), Height: max(height-title-verticalTabsFooter, 0),
-	}
+	view.pageInset = inset
+	width, title := bounds.Width, railTitle(lead)
+	list := verticalTabListBounds(bounds, inset, title)
 	active := state.deck.ActiveWorkspace()
 	pitch := verticalTabHeight + barGap
 	rows := state.workspaceTabs
@@ -540,9 +511,13 @@ func (state *State) declareVerticalTabsContent(width, height float32, origin gfx
 		extent.Height = max(ui.PageBounds().Height, 0)
 	}
 	if strip.lead != lead {
-		// Moving between the rail and the overlay: the rail shows its pages
-		// from the top, the overlay its first row.
-		strip.lead, strip.offset = lead, -lead
+		strip.lead = lead
+		if lead > 0 {
+			strip.offset = -lead
+		} else {
+			strip.offset = max(strip.offset, 0)
+			strip.hasRevealedIndex = false
+		}
 	}
 	scroll := strip.layout(extent, content+barGap, rows, pitch, verticalTabHeight, active)
 	view.pageCompact = compact
@@ -550,7 +525,7 @@ func (state *State) declareVerticalTabsContent(width, height float32, origin gfx
 	view.tabs = view.tabs[:0]
 	ui.Column().Fill().Clip().Children(func() {
 		if lead == 0 {
-			ui.Slot().Height(verticalTabsHeader).Shrink(0).Draw(view.headerDraw)
+			ui.Slot().Height(verticalTabsHeader).Shrink(0).MarginSides(0, inset, 0, inset).Draw(view.headerDraw)
 		}
 		ui.Column().Grow(1).Basis(0).Shrink(1).Clip().Children(func() {
 			ui.Column().Absolute().Left(0).Top(-(scroll + lead)).Width(width).Children(func() {
@@ -583,13 +558,12 @@ func (state *State) declareVerticalTabsContent(width, height float32, origin gfx
 	})
 }
 
-// railInset is the room the list keeps from each side of the navigation rail's
-// slot, which the overlay does not need: the page rows bring it themselves.
-func railInset(lead float32) float32 {
-	if lead > 0 {
-		return verticalTabsNavInset
+func verticalTabListBounds(bounds gfx.Rect, inset, title float32) gfx.Rect {
+	return gfx.Rect{
+		X: bounds.X + inset + verticalTabsListLeft, Y: bounds.Y + title,
+		Width:  max(bounds.Width-2*inset-verticalTabsListLeft-verticalTabsListRight, 0),
+		Height: max(bounds.Height-title-verticalTabsFooter, 0),
 	}
-	return 0
 }
 
 // railTitle is the height of the title fixed above the rows: the overlay's. In
@@ -679,25 +653,22 @@ func (state *State) drawVerticalTabsScrollbar(d *ui.DrawContext) {
 		hitVerticalTabsBar, m.VerticalTabsScrollbar, "", view.over || view.barDrag, false)
 }
 
-// drawVerticalTabsSeparator paints the line that parts the sidebar from the rest
-// of the window: the window's right edge for the rail over the workspace. For
-// the list declared in the navigation rail it has no line: the page rows follow
-// the lockup there as they do when the tabs are across the top, and the sessions'
-// title scrolls with them.
+// drawVerticalTabsSeparator records inline list geometry for wheel and drag
+// routing and paints the grip edge when the sidebar can be resized.
 func (state *State) drawVerticalTabsSeparator(d *ui.DrawContext) {
 	view, pal := &state.verticalTabs, state.pal
 	bounds := d.Rect
-	if !view.pageSideRail {
+	if !view.pageOverlay {
 		// The rail list is laid out now; the declaration had only the previous
 		// paint's rectangle. Keep the page-coordinate geometry current for the
 		// wheel and the drag, without moving the rows this paint already placed.
 		view.bounds = bounds
-		lead, inset := state.tabStrip.lead, railInset(state.tabStrip.lead)
-		list := gfx.Rect{X: bounds.X + inset + verticalTabsListLeft, Y: bounds.Y + railTitle(lead), Width: max(bounds.Width-2*inset-verticalTabsListLeft-verticalTabsListRight, 0), Height: max(bounds.Height-railTitle(lead)-verticalTabsFooter, 0)}
+		lead := state.tabStrip.lead
+		list := verticalTabListBounds(bounds, view.pageInset, railTitle(lead))
 		state.tabStrip.area, state.tabStrip.origin = list, list.Y
 		state.tabStrip.max = max(view.content-list.Height, -lead)
 	}
-	if view.pageSideRail {
+	if view.pageOverlay || !view.autoHide {
 		line := pal.line
 		if view.resizing || d.Canvas.Hovered() == hitVerticalTabsResize || d.Canvas.FocusVisible() == hitVerticalTabsResize {
 			line = pal.accent

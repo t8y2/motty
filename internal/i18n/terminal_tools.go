@@ -432,8 +432,11 @@ type ToolsMessages struct {
 	FontFallbackPickerTitle string
 
 	// Notifications.
-	NotifyRow         string
-	NotifyDescription string
+	NotifyRow             string
+	NotifyDescription     string
+	NotifyDockDescription string
+	NotifySystem          string
+	NotifyDock            string
 
 	// Pasting an image into a terminal on a server.
 	PasteImageRow           string
@@ -676,9 +679,11 @@ type ToolsMessages struct {
 	FlowHardware           string
 	FlowSoftware           string
 	FieldBackspace         string
+	FieldDeleteKey         string
+	DeleteSequenceVT220    string
 	FieldEnterKey          string
-	BackspaceDEL           string
-	BackspaceCtrlH         string
+	DeleteSequenceDEL      string
+	DeleteSequenceCtrlH    string
 	PortsPicker            string
 	PortsNone              string
 	ErrSerialLine          string
@@ -1101,6 +1106,14 @@ type ToolsMessages struct {
 	BackupErrVault                       string
 	BackupSecretsFailedFmt               string
 	SyncRow                              string
+	SyncAddServer                        string
+	SyncUseServer                        string
+	SyncEdit                             string
+	SyncStop                             string
+	SyncRemove                           string
+	SyncRemoveServer                     string
+	SyncRemoveServerFmt                  string
+	SyncTargetChanged                    string
 	SyncRowNone                          string
 	SyncRowFmt                           string
 	SyncConfigure                        string
@@ -1182,7 +1195,7 @@ type ToolsMessages struct {
 	S3PathStyle                          string
 	S3LoginTitle                         string
 	S3LoginDescription                   string
-	S3Next, S3Back, S3Stop               string
+	S3Next, S3Back                       string
 	S3AccessKey                          string
 	S3Secret                             string
 	S3ErrFields                          string

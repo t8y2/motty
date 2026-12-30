@@ -95,9 +95,11 @@ func (state *State) paintTerminalScrollbar(canvas *gfx.Canvas, session *Session,
 	theme.MutedForeground = withAlpha(state.termPal.termFG, 0.55*fade)
 	session.term.pageIdentity(session.ID)
 	id := session.term.parts.At(terminalPartScrollbar)
-	bar := state.terminalScrollGeometry(session, geometry.area)
+	area := geometry.area
+	area.Height += geometry.bottomGap
+	bar := state.terminalScrollGeometry(session, area)
 	paintScrollbarBar(canvas, theme, bar, true, id, state.messages.Tools.ScrollbarLabel, "", true, false)
-	state.dragTerminalScrollbar(canvas, session, geometry)
+	state.dragTerminalScrollbar(canvas, session, bar, geometry.area.Height)
 }
 
 // dragTerminalScrollbar hands the press on the bar to viva's scrollbar: a press on
@@ -105,22 +107,20 @@ func (state *State) paintTerminalScrollbar(canvas *gfx.Canvas, session *Session,
 // a time, repeating while it is held and stopping when the thumb reaches the
 // pointer. The terminal keeps its view in the screen, so the gesture's offset is
 // read back as rows and applied there.
-func (state *State) dragTerminalScrollbar(canvas *gfx.Canvas, session *Session, geometry terminalGeometry) {
+func (state *State) dragTerminalScrollbar(canvas *gfx.Canvas, session *Session, bar base.ScrollAreaGeometry, pageHeight float32) {
 	t := session.term
 	if state.modal != modalNone || state.activeSection != sectionTerminal || state.cellHeight <= 0 {
 		return
 	}
 	screen := t.screen
-	// The bar's own geometry already relates the content to the viewport the way
-	// LayoutScrollArea measured them, padding included, so the gesture reads the
-	// same numbers the bar was painted with instead of counting rows again.
-	area := state.terminalScrollGeometry(session, geometry.area)
-	t.scrollDrag.Content = area.Content.Height
-	t.scrollDrag.Viewport = area.Viewport.Height
-	t.scrollDrag.Offset = area.OffsetY
+	// A track press pages by the grid height, excluding the bottom margin.
+	// Dragging uses the full track and the same history range as painting.
+	t.scrollDrag.Content = pageHeight + bar.MaxOffsetY
+	t.scrollDrag.Viewport = pageHeight
+	t.scrollDrag.Offset = bar.OffsetY
 	before := t.scrollDrag.Offset
 	frame := base.Frame{Surface: canvas}
-	frame.DragScrollbar(&t.scrollDrag, t.parts.At(terminalPartScrollbar), area, base.AxisY)
+	frame.DragScrollbar(&t.scrollDrag, t.parts.At(terminalPartScrollbar), bar, base.AxisY)
 	if t.scrollDrag.Offset == before {
 		// The gesture did not move the thumb, so there is nothing to apply.
 		// Reading the offset back anyway would relate the presented snapshot

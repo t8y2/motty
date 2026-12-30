@@ -1689,7 +1689,7 @@ func (state *State) runSFTPServerConfigure(form *formDialog, enableOnSave bool) 
 	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
 		return m.BackupErrPasswordShort
 	}
-	if message := state.keepSyncSecrets(sftpServerPasswordSecret, password, backupPassword); message != "" {
+	if message := state.saveSFTPServerSecrets(password, backupPassword); message != "" {
 		return message
 	}
 	if clearPassword {
@@ -1713,6 +1713,29 @@ func (state *State) runSFTPServerConfigure(form *formDialog, enableOnSave bool) 
 		state.setAgentHostMode(agentHostModeAll)
 		state.save()
 		state.syncWebAgentHosts()
+	}
+	return ""
+}
+
+func (state *State) saveSFTPServerSecrets(password, backupPassword string) string {
+	m := state.messages.Tools
+	opened := state.secrets.vault
+	if opened == nil {
+		return m.SyncErrNeedsVault
+	}
+	for _, entry := range [...]struct{ name, value string }{
+		{sftpServerPasswordSecret, password},
+		{backupPasswordSecret, backupPassword},
+	} {
+		if entry.value == "" {
+			continue
+		}
+		if err := opened.Set(entry.name, entry.value); err != nil {
+			if errors.Is(err, vault.ErrNeedsConversion) {
+				return m.BackupErrVault
+			}
+			return fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err))
+		}
 	}
 	return ""
 }

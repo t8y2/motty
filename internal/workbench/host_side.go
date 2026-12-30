@@ -447,29 +447,34 @@ func (state *State) hostSideCanDrop(from, to int, where ui.TreeDrop) bool {
 // hostSideChanges applies what the user did to the tree in this declaration:
 // choosing the all-hosts row clears the filter, choosing the ungrouped row or a
 // group narrows the list beside it to those hosts or that group's contents, and
-// a dragged group moves where it was dropped. A group's chevron opens or closes
-// its subgroups in the tree alone, leaving the list beside it as it is.
+// a dragged group moves where it was dropped. Clicking a group's chevron or
+// double-clicking its row opens or closes its subgroups in the tree alone.
 func (state *State) hostSideChanges() {
 	side := &state.hostSide
-	fold := treeClickOnce(ui.Canvas())
-	if i, ok := side.tree.Toggled(); ok && fold {
+	doubleClick := !treeClickOnce(ui.Canvas())
+	if i, ok := side.tree.Toggled(); ok && !doubleClick {
 		if row, found := state.hostSideEntry(i); found && row.Kind == hostSideRowGroup {
 			group := row.GroupIndex
 			ui.After(func() { state.toggleHostSideGroup(group) })
 		}
 	}
-	if i, ok := side.tree.Chosen(); ok && fold {
+	if i, ok := side.tree.Chosen(); ok {
 		if row, found := state.hostSideEntry(i); found {
-			switch row.Kind {
-			case hostSideRowAll:
+			switch {
+			case doubleClick:
+				if row.Branch {
+					group := row.GroupIndex
+					ui.After(func() { state.toggleHostSideGroup(group) })
+				}
+			case row.Kind == hostSideRowAll:
 				if state.hostFilterOn {
 					ui.After(func() { state.setHostFilter(false, "") })
 				}
-			case hostSideRowUngrouped:
+			case row.Kind == hostSideRowUngrouped:
 				if !state.hostFilterOn || !hostGroupIsBucket(state.hostFilter) {
 					ui.After(func() { state.setHostFilter(true, "") })
 				}
-			case hostSideRowGroup:
+			case row.Kind == hostSideRowGroup:
 				name := state.hostGroups[row.GroupIndex].Name
 				ui.After(func() { state.setHostFilter(true, name) })
 			}

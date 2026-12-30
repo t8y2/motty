@@ -133,7 +133,7 @@ func (d *fileDocument) prepareMarkdown() {
 		CodeImage:  codeImage,
 	}
 	look := components.MarkdownLookFor(d.owner.Theme())
-	look.Code = d.codeColors()
+	look.Code = d.owner.previewColors
 	m.view.Look = look
 	m.view.Selection = m.selection.In(0)
 	if m.view.Pointer == nil {

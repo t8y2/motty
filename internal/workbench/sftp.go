@@ -2472,12 +2472,21 @@ func (state *State) uploadSFTPDirectory(view *sftpView) {
 }
 
 func (state *State) pickNativeUpload(view *sftpView, recursive bool, run sftpclient.ArchiveCommand) {
+	session, hasSession := state.sftpSession(view)
+	var initialDirectory string
+	if hasSession {
+		initialDirectory = state.lastSFTPUploadDir(session.host, session.Address)
+	}
 	var localPaths []string
 	var err error
 	if recursive {
-		localPaths, err = state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
+		localPaths, err = state.options.OpenDirectories(app.OpenDirectoryOptions{
+			Title: state.messages.SFTPUploadDirectoryTitle, InitialDirectory: initialDirectory,
+		})
 	} else {
-		localPaths, err = state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
+		localPaths, err = state.options.OpenFiles(app.OpenFileOptions{
+			Title: state.messages.SFTPUploadTitle, InitialDirectory: initialDirectory, AllowMultiple: true,
+		})
 	}
 	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
 		return
@@ -2485,6 +2494,9 @@ func (state *State) pickNativeUpload(view *sftpView, recursive bool, run sftpcli
 	if len(localPaths) == 0 {
 		view.status = sftpStatus{text: state.messages.SFTPUploadCanceled}
 		return
+	}
+	if hasSession {
+		state.rememberSFTPLastUpload(session.host, session.Address, filepath.Dir(localPaths[0]))
 	}
 	var firstError string
 	var batch []uint64

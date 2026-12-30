@@ -121,6 +121,9 @@ func (b hubBackend) PrepareSend(ctx context.Context, args tools.TerminalSendArgs
 	id := sessionHandle(target.id)
 	write := func() (int, error) {
 		return aiCall(state, ctx, func() (int, error) {
+			if b.hub.commandBlocklist().Enabled() {
+				return 0, gate.ErrRawTerminalInputBlocked
+			}
 			// Include output queued during approval in the screen check.
 			if target.hostID != "" && target.term.takeOutput != nil {
 				target.term.takeOutput()

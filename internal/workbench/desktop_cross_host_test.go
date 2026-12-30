@@ -393,6 +393,186 @@ func TestCrossHostPromiseWaitsAcrossTabSwitch(t *testing.T) {
 	}
 }
 
+// The source has announced files, but the descriptors are still on the wire
+// when the user switches to B and presses Paste. B must not paste the old
+// clipboard while waiting for the new selection.
+func TestCrossHostPasteBeforeFileList(t *testing.T) {
+	for _, mode := range []string{
+		"tabs", "windows", "queued list", "repeat announcement", "download", "new local copy",
+		"repeat during paste", "older pending copy", "target resync", "target acknowledgement",
+		"new target copy", "new target copy during offer", "leave target", "sharing off", "timeout", "cancel confirmation", "local before switch",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			a := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+			b := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+			if mode == "new target copy during offer" {
+				b.version = 0 // B has not announced a clipboard yet.
+			}
+			clip := &clipboardFilesFixture{text: "old"}
+			download := mode == "download" || mode == "local before switch"
+			options := clip.options(!download)
+			var from, to *State
+			var source, target *Session
+			options.SetClipboardFilePromises = func([]app.FilePromise, func()) error {
+				if err := options.SetClipboardText(""); err != nil {
+					return err
+				}
+				if options.Group != nil {
+					options.Group.ClipboardChanged()
+				} else {
+					from.ClipboardChanged()
+				}
+				return nil
+			}
+			if mode == "windows" || mode == "older pending copy" {
+				options.Group = NewGroup()
+				if mode == "older pending copy" {
+					// C is first in window order but A is the newer copy.
+					c := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+					older, previous := singleHostWindow(t, "C", c, options)
+					older.WindowConfig(app.Config{}).OnActivate()
+					older.Wake()
+					older.rdpConfirmFiles = true
+					older.desktopKey(previous, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
+					c.version++
+					c.deliverList(5)
+					older.Wake()
+					older.WindowConfig(app.Config{}).OnDeactivate()
+					if !previous.desk.files.hasPending || !previous.desk.files.receive.away {
+						t.Fatal("older copy not pending")
+					}
+				}
+				from, source = singleHostWindow(t, "A", a, options)
+				to, target = singleHostWindow(t, "B", b, options)
+				to.WindowConfig(app.Config{}).OnDeactivate()
+				from.WindowConfig(app.Config{}).OnActivate()
+				from.Wake()
+			} else {
+				from, source, target = crossHostState(t, a, b, options)
+				to = from
+				activateDesktopTab(t, from, source)
+			}
+			from.desktopKey(source, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
+			a.version++
+			a.listPending = true
+			if download || mode == "cancel confirmation" {
+				from.rdpConfirmFiles = mode == "cancel confirmation"
+				a.listPending = false
+				a.deliverList(5)
+				from.Wake()
+			}
+			if mode == "local before switch" {
+				// The native clipboard has changed, but the watcher is late.
+				if err := options.SetClipboardText("fresh"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if from == to {
+				activateDesktopTab(t, to, target)
+				a.repeat = mode == "repeat during paste"
+				if mode == "queued list" {
+					// The protocol has answered but the workbench has not run Wake yet.
+					a.listPending = false
+					a.deliverList(5)
+					a.data = map[int][]byte{0: []byte("hello")}
+				}
+				to.desktopKey(target, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl})
+			} else {
+				from.WindowConfig(app.Config{}).OnDeactivate()
+				to.WindowConfig(app.Config{}).OnActivate()
+				to.Wake()
+				to.executeShortcut(shortcutPaste)
+			}
+			if mode == "local before switch" {
+				if !b.pasted() || !slices.Contains(b.sentTexts(), "fresh") {
+					t.Fatal("stale download blocked the new local paste")
+				}
+				return
+			}
+			if b.pasted() {
+				t.Fatal("pasted the previous clipboard while the source copy was still pending")
+			}
+			switch mode {
+			case "repeat announcement":
+				a.first = a.version
+				a.version++
+			case "new target copy":
+				b.version++
+			case "target resync":
+				b.localOffers++
+				to.Wake()
+			case "new local copy":
+				if err := options.SetClipboardText("new"); err != nil {
+					t.Fatal(err)
+				}
+			case "leave target":
+				to.WindowConfig(app.Config{}).OnDeactivate()
+			case "sharing off":
+				from.setDesktopClipboard(source.desk, false)
+			case "timeout":
+				target.desk.pasteDeadline = time.Now().Add(-time.Second)
+			}
+			switch mode {
+			case "queued list":
+				// Already delivered.
+			case "download":
+				a.received = []desktop.ReceivedFiles{{Paths: copiedFiles(t, "file"), Files: 1}}
+			case "cancel confirmation":
+				from.clickDesktopFileCancel(hitDesktopFileCancelFor.At(int(source.ID)))
+				if len(a.downloadedVersions()) != 0 || !slices.Equal(a.releasedVersions(), []uint64{41}) {
+					t.Fatal("cancelled list not released")
+				}
+			default:
+				a.listPending = false
+				a.deliverList(5)
+				a.data = map[int][]byte{0: []byte("hello")}
+			}
+			from.Wake()
+			switch mode {
+			case "new target copy during offer":
+				// A has published the native clipboard and Motty has started B's
+				// file offer. B copies before the next Wake consumes the result.
+				b.version++
+			case "target acknowledgement":
+				// Offering A's files changes the local offer version, but B
+				// has not announced a new remote clipboard.
+				b.localOffers++
+				b.offerPending = true
+			}
+			to.Wake()
+			waitUntil(t, to, "offer completed", func() bool { return !target.desk.files.busy() })
+			if mode == "target acknowledgement" {
+				if b.pasted() {
+					t.Fatal("pasted before B acknowledged the file offer")
+				}
+				b.offerPending, b.offerAccepted = false, true
+				to.Wake()
+			}
+			if mode == "download" {
+				if !b.pasted() || len(b.offered()) != 1 || !slices.Equal(b.offered()[0], clip.files()) {
+					t.Fatalf("paste=%t offers=%v", b.pasted(), b.offered())
+				}
+				return
+			}
+			switch mode {
+			case "new target copy", "new target copy during offer", "new local copy", "leave target", "sharing off", "timeout", "cancel confirmation":
+				if b.pasted() {
+					t.Fatal("pasted after cancellation")
+				}
+				return
+			}
+			if !b.pasted() || len(a.promisedReads()) != 0 {
+				t.Fatalf("paste=%t, premature reads=%v", b.pasted(), a.promisedReads())
+			}
+			offers := b.offeredSources()
+			if len(offers) != 1 || len(offers[0]) != 1 || offers[0][0].Name != "file" ||
+				offers[0][0].Size != 5 || readSourceFile(t, offers[0][0]) != "hello" {
+				t.Fatalf("unexpected offer %v", offers)
+			}
+		})
+	}
+}
+
 // A promise replaced on the local clipboard is not pasted into another host.
 func TestCrossHostReleasedPromiseIsNotPasted(t *testing.T) {
 	remoteA := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}

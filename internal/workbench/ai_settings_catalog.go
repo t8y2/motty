@@ -277,6 +277,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	tab = settingsTabTerminalInput
 	section = m.SettingsSecKeyboard
 	add("terminal_option", m.SettingsTerminalOption, s.settingsOptionLabel(s.terminalOption), s.settingsOptionLabel(terminalOptionModeFromString(p.TerminalOption)), aiChoiceLabels(settingsOptionChoices[:], s.settingsOptionLabel))
+	add("terminal_ctrl_c_mode", m.SettingsTerminalCtrlCMode, s.terminalCtrlCLabel(s.terminalCtrlCMode), s.terminalCtrlCLabel(normalizeTerminalCtrlCMode(terminalCtrlCMode(p.TerminalCtrlCMode))), aiChoiceLabels(terminalCtrlCChoices[:], s.terminalCtrlCLabel))
 	addBool("terminal_ctrl_v_paste", t.CtrlVPasteRow, &s.terminalCtrlVPasteOff, !p.TerminalCtrlVPasteOff, true)
 	section = m.SettingsSecMouse
 	addBool("terminal_input_click", t.InputClickRow, &s.terminalInputClickOff, !p.TerminalInputClickOff, true)
@@ -316,7 +317,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	addBool("number_duplicate_tabs", m.SettingsNumberDuplicateTabs, &s.numberDuplicateTabs, p.NumberDuplicateTabs, false)
 	section = m.SettingsSecAlerts
 	addBool("terminal_bell", t.BellRow, &s.terminalBellOff, !p.TerminalBellOff, true)
-	add("terminal_notifications", t.NotifyRow, !s.notifyOff, p.TerminalNotifications != "off")
+	add("terminal_notifications", t.NotifyRow, s.notificationMode != terminalNotifyOff, p.TerminalNotifications != string(terminalNotifyOff))
 	add("terminal_show_latency", t.LatencyRow, s.terminalShowLatency, p.TerminalShowLatency)
 	section = m.SettingsSecConfirm
 	addBool("terminal_close_confirm", t.CloseConfirmRow, &s.closeConfirmOff, p.TerminalCloseConfirm != "off", true)

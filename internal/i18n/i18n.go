@@ -507,6 +507,11 @@ type Messages struct {
 	SettingsToolbarSizeSmall                 string
 	SettingsToolbarSizeMedium                string
 	SettingsToolbarSizeLarge                 string
+	SettingsTerminalCtrlCMode                string
+	SettingsTerminalCtrlCDescription         string
+	SettingsTerminalCtrlCClassic             string
+	SettingsTerminalCtrlCLocal               string
+	SettingsTerminalCtrlCAll                 string
 	SettingsTerminalOption                   string
 	SettingsTerminalOptionDescription        string
 	SettingsTerminalOptionText               string
@@ -1501,6 +1506,9 @@ type Messages struct {
 
 	// Local SSH port forwarding.
 	ForwardTitle                  string
+	ForwardSessionTitle           string
+	ForwardSessionClose           string
+	ForwardSessionDescription     string
 	ForwardDescription            string
 	ForwardAdd                    string
 	ForwardRemove                 string

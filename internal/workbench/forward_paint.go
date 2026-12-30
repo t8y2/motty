@@ -288,7 +288,13 @@ func (state *State) declareForwardDialog() {
 	// Four rows of fields, the shell-relay box for a forward that dials through
 	// the server with its relay command when it is on, and the two boxes under
 	// them.
-	bodyHeight := withError(4*dialogRowHeight(ui.PageTheme())+2*dialogCheckRowHeight, state.forwardDialogError)
+	description := messages.ForwardDialogDescription
+	bodyHeight := 4*dialogRowHeight(ui.PageTheme()) + 2*dialogCheckRowHeight
+	if state.forwardEditor.sessionID != 0 {
+		description = messages.ForwardSessionDescription
+		bodyHeight = 3 * dialogRowHeight(ui.PageTheme())
+	}
+	bodyHeight = withError(bodyHeight, state.forwardDialogError)
 	if modeUsesServerDestination(state.forwardEditor.mode) {
 		bodyHeight += dialogCheckRowHeight
 		if state.forwardEditor.viaShell {
@@ -300,10 +306,10 @@ func (state *State) declareForwardDialog() {
 	}
 	viewport := dialogViewport()
 	width := state.forwardDialogWidth()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, messages.ForwardDialogDescription, bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, description, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: dialogTitle, Description: messages.ForwardDialogDescription,
+		Title: dialogTitle, Description: description,
 		Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitForwardDialogClose, InitialFocusID: hitForwardDialogLabel,
 	})
@@ -336,15 +342,17 @@ func (state *State) declareForwardDialogBody() {
 	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
 		state.declareForwardDialogField(hitForwardDialogLabel, forwardFieldLabel, messages.ForwardFieldName, "").FillWidth()
-		ui.FormField(&editor.hostRow, messages.ForwardFieldHost).Height(rowHeight).Children(func() {
-			choices := state.forwardHostChoices()
-			ui.Combobox(&editor.hostChoice, choices, state.hostPickerName, messages.ForwardFieldHost).
-				Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
-				Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).FillWidth()
-		})
-		if editor.hostChoice != editor.hostID {
-			state.applyForwardHostChoice(editor.hostChoice)
-			editor.hostChoice = editor.hostID
+		if editor.sessionID == 0 {
+			ui.FormField(&editor.hostRow, messages.ForwardFieldHost).Height(rowHeight).Children(func() {
+				choices := state.forwardHostChoices()
+				ui.Combobox(&editor.hostChoice, choices, state.hostPickerName, messages.ForwardFieldHost).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
+					Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).FillWidth()
+			})
+			if editor.hostChoice != editor.hostID {
+				state.applyForwardHostChoice(editor.hostChoice)
+				editor.hostChoice = editor.hostID
+			}
 		}
 		ui.Column().Height(rowHeight).Children(func() { state.declareForwardMode() })
 		ui.Row().Height(rowHeight).Children(func() {
@@ -380,8 +388,10 @@ func (state *State) declareForwardDialogBody() {
 				state.declareForwardDialogField(hitForwardDialogRelay, forwardFieldRelay, messages.ForwardFieldRelay, messages.ForwardRelayPlaceholder).FillWidth()
 			}
 		}
-		_, b.autoStartHelp = state.declareDialogCheckHelp(hitForwardDialogAutoStart, messages.ForwardFieldAutoStart, state.forwardEditor.autoStart, dialogCheckGapAbove, dialogCheckGapBelow)
-		_, b.resumeHelp = state.declareDialogCheckHelp(hitForwardDialogResume, messages.ForwardFieldResume, state.forwardEditor.resume, dialogCheckGapAbove, dialogCheckGapBelow)
+		if editor.sessionID == 0 {
+			_, b.autoStartHelp = state.declareDialogCheckHelp(hitForwardDialogAutoStart, messages.ForwardFieldAutoStart, editor.autoStart, dialogCheckGapAbove, dialogCheckGapBelow)
+			_, b.resumeHelp = state.declareDialogCheckHelp(hitForwardDialogResume, messages.ForwardFieldResume, editor.resume, dialogCheckGapAbove, dialogCheckGapBelow)
+		}
 		if state.forwardDialogError != "" {
 			ui.Text(state.forwardDialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
 		}
@@ -397,8 +407,10 @@ func (state *State) paintForwardDialogFields(canvas *gfx.Canvas, mode portforwar
 	if modeUsesServerDestination(mode) {
 		state.paintHelpIcon(canvas, hitForwardDialogViaShellHelp, messages.ForwardViaShellHelp, b.viaShellHelp.Rect())
 	}
-	state.paintHelpIcon(canvas, hitForwardDialogAutoStartHelp, messages.ForwardAutoStartHelp, b.autoStartHelp.Rect())
-	state.paintHelpIcon(canvas, hitForwardDialogResumeHelp, messages.ForwardResumeHelp, b.resumeHelp.Rect())
+	if state.forwardEditor.sessionID == 0 {
+		state.paintHelpIcon(canvas, hitForwardDialogAutoStartHelp, messages.ForwardAutoStartHelp, b.autoStartHelp.Rect())
+		state.paintHelpIcon(canvas, hitForwardDialogResumeHelp, messages.ForwardResumeHelp, b.resumeHelp.Rect())
+	}
 }
 
 // forwardModeChoices are the kinds of forward the dialog offers.

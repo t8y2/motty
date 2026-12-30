@@ -16,7 +16,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/configstore"
 	"motty/internal/i18n"
@@ -117,9 +116,19 @@ func (state *State) resolveSFTPSyncHost(hostID string) (Host, bool) {
 	return Host{}, false
 }
 
-// sftpSyncLocation formats the SFTP sync destination for Settings display.
+// sftpSyncLocation formats the active SFTP sync destination for Settings display.
 func (state *State) sftpSyncLocation() string {
-	settings := state.sync.sftp
+	return state.sftpSyncLocationFor(state.sync.sftp)
+}
+
+func (state *State) syncTargetLocation(target syncState) string {
+	if target.kind == syncSFTP {
+		return state.sftpSyncLocationFor(target.sftp)
+	}
+	return target.location()
+}
+
+func (state *State) sftpSyncLocationFor(settings sftpSyncSettings) string {
 	remotePath := settings.effectivePath()
 	host, ok := state.resolveSFTPSyncHost(settings.hostID)
 	if !ok {
@@ -790,19 +799,13 @@ func resolveSFTPHostChoice(raw string, items []sftpHostChoice) (string, bool) {
 	return "", false
 }
 
-func (state *State) openSFTPConfigure() {
+func (state *State) openSFTPConfigure(current syncState) {
 	m := state.messages.Tools
 	items, choices, notes := state.sftpHostChoices()
 	form := state.openForm(formDialog{
 		title: m.SFTPSyncDialogTitle, description: m.SFTPSyncDialogDescription, submit: m.SyncSave,
-		submitLabel: func(form *formDialog) string {
-			if strings.TrimSpace(form.value(0)) == "" {
-				return m.S3Stop
-			}
-			return m.SyncSave
-		},
-		run:  func(state *State, form *formDialog) string { return state.runSFTPConfigure(form, items) },
-		test: func(state *State, form *formDialog) string { return state.runSFTPFormTest(form, items, "") },
+		run:  func(state *State, form *formDialog) string { return state.runSFTPConfigure(current, form, items) },
+		test: func(state *State, form *formDialog) string { return state.runSFTPFormTest(current, form, items, "") },
 	},
 		formField{label: m.SFTPSyncHost, placeholder: m.SFTPSyncHostPlaceholder, choices: choices, choiceNotes: notes},
 		formField{label: m.SFTPSyncPort, placeholder: m.SFTPSyncPortPlaceholder},
@@ -810,24 +813,25 @@ func (state *State) openSFTPConfigure() {
 		formField{label: m.SFTPSyncPollInterval, placeholder: "3"},
 		formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true},
 	)
-	if state.sync.kind == syncSFTP {
+	if current.kind == syncSFTP {
 		for _, item := range items {
-			if item.hostID == state.sync.sftp.hostID {
+			if item.hostID == current.sftp.hostID {
 				form.set(0, item.choice)
 				break
 			}
 		}
-		if state.sync.sftp.port > 0 {
-			form.set(1, strconv.Itoa(int(state.sync.sftp.port)))
+		if current.sftp.port > 0 {
+			form.set(1, strconv.Itoa(int(current.sftp.port)))
 		}
-		if state.sync.sftp.path != "" {
-			form.set(2, state.sync.sftp.path)
+		if current.sftp.path != "" {
+			form.set(2, current.sftp.path)
 		}
-		if state.sync.sftp.pollIntervalSec < 0 {
+		if current.sftp.pollIntervalSec < 0 {
 			form.set(3, "0")
-		} else if state.sync.sftp.pollIntervalSec > 0 {
-			form.set(3, strconv.Itoa(state.sync.sftp.pollIntervalSec))
+		} else if current.sftp.pollIntervalSec > 0 {
+			form.set(3, strconv.Itoa(current.sftp.pollIntervalSec))
 		}
+		state.markSavedSyncSecrets(form, current, 0, 4)
 	}
 }
 
@@ -875,42 +879,24 @@ func parseSFTPFormSettings(form *formDialog, items []sftpHostChoice, m i18n.Tool
 	}, false, ""
 }
 
-func (state *State) runSFTPConfigure(form *formDialog, items []sftpHostChoice) string {
+func (state *State) runSFTPConfigure(current syncState, form *formDialog, items []sftpHostChoice) string {
 	m := state.messages.Tools
 	settings, clearing, errText := parseSFTPFormSettings(form, items, m)
 	if errText != "" {
 		return errText
 	}
 	if clearing {
-		state.clearSync()
-		return ""
-	}
-	backupPassword := form.value(4)
-	haveBackup := state.hasSyncSecret(backupPasswordSecret)
-	if backupPassword == "" && !haveBackup {
-		return m.GistErrBackupPassword
-	}
-	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
-		return m.BackupErrPasswordShort
+		return m.SFTPSyncErrHostMissing
 	}
 	if host, ok := state.hostByCatalogID(settings.hostID); !ok || !host.isSSH() {
 		return m.SFTPSyncErrHostMissing
 	} else if host.InteractiveOnly {
 		return m.SFTPSyncErrInteractiveOnly
 	}
-	if message := state.keepSyncSecrets("", "", backupPassword); message != "" {
-		return message
-	}
-	if state.sync.kind != syncSFTP || state.sync.sftp != settings {
-		state.switchSync(syncState{kind: syncSFTP, sftp: settings})
-	}
-	state.sync.rowText = ""
-	state.save()
-	state.testSync()
-	return ""
+	return state.saveSyncTarget(current, syncState{kind: syncSFTP, sftp: settings}, "", form.value(4))
 }
 
-func (state *State) runSFTPFormTest(form *formDialog, items []sftpHostChoice, acceptFingerprint string) string {
+func (state *State) runSFTPFormTest(current syncState, form *formDialog, items []sftpHostChoice, acceptFingerprint string) string {
 	m := state.messages.Tools
 	settings, clearing, errText := parseSFTPFormSettings(form, items, m)
 	if errText != "" {
@@ -943,7 +929,7 @@ func (state *State) runSFTPFormTest(form *formDialog, items []sftpHostChoice, ac
 			var hostKeyErr *sftpsync.HostKeyError
 			if err != nil && errors.As(err, &hostKeyErr) && !hostKeyErr.Info.Changed && hostKeyErr.Info.Fingerprint != acceptFingerprint {
 				if state.modal == modalForm && state.formSerial == serial {
-					state.openSFTPHostKeyConfirm(hostKeyErr.Info, draftValues, items)
+					state.openSFTPHostKeyConfirm(current, hostKeyErr.Info, draftValues, items)
 					return
 				}
 			}
@@ -956,20 +942,20 @@ func (state *State) runSFTPFormTest(form *formDialog, items []sftpHostChoice, ac
 // openSFTPHostKeyConfirm lets the user verify a first-time SFTP server host key
 // fingerprint (e.g. comparing with the peer Motty's SFTP server panel) and
 // persist it to known_hosts without needing to open an interactive shell first.
-func (state *State) openSFTPHostKeyConfirm(info sshconn.HostKeyInfo, draftValues [5]string, items []sftpHostChoice) {
+func (state *State) openSFTPHostKeyConfirm(current syncState, info sshconn.HostKeyInfo, draftValues [5]string, items []sftpHostChoice) {
 	m := state.messages.Tools
 	state.clearFormTestStatus()
 	desc := fmt.Sprintf(m.SFTPSyncTrustDescriptionFmt, info.Address, info.Type, info.Fingerprint)
 	reopen := func(state *State, trustedFingerprint string) {
 		freshItems, _, _ := state.sftpHostChoices()
-		state.openSFTPConfigure()
+		state.openSFTPConfigure(current)
 		for i, v := range draftValues {
 			state.form.set(i, v)
 		}
 		if trustedFingerprint != "" {
 			state.form.testRunning = true
 			state.status = m.SyncTestRunning
-			if errText := state.runSFTPFormTest(&state.form, freshItems, trustedFingerprint); errText != "" {
+			if errText := state.runSFTPFormTest(current, &state.form, freshItems, trustedFingerprint); errText != "" {
 				state.form.testRunning = false
 				state.form.dialogError = errText
 			}

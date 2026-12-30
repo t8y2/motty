@@ -1284,9 +1284,19 @@ func (state *State) declareAIMessages() {
 		state.declareAIFind()
 	}
 	ui.Row().Fill().DrawOver(panel.messageChrome).Children(func() {
-		list := ui.List(&panel.messageList, count, panel.messageRow).Grow(1).MinWidth(0).FillHeight().Label(m.ListLabel)
-		panel.body.messageContent = list
+		panel.messageList.Passive = true
+		list := ui.List(&panel.messageList, count, panel.messageRow).Grow(1).MinWidth(0).FillHeight()
 		scroll := list.ScrollState()
+		cursor := gfx.PointerCursorDefault
+		switch {
+		case scroll.ContentDragging():
+			cursor = gfx.PointerCursorGrabbing
+		case scroll.Max() > 0:
+			cursor = gfx.PointerCursorGrab
+		}
+		list.HitWith(hitAIMessageViewport, m.ListLabel, gfx.HitOptions{Role: gfx.RoleGroup, Cursor: cursor}).
+			Focus(ui.Look{}.Ring(metrics.FocusRing(), state.pal.focus))
+		panel.body.messageContent = list
 		switch {
 		case panel.scrollToEnd:
 			scroll.ScrollToEnd()
@@ -1559,16 +1569,23 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 	}
 }
 
+// aiMessageScrollFocus reports whether the focused hit belongs to the transcript.
+func aiMessageScrollFocus(id gfx.ID) bool {
+	switch id.Scope() {
+	case hitAICopies, hitAILinks, hitAIEdit, hitAIRows, hitAIToolCommandCopy, hitAIToolOutputCopy:
+		return true
+	default:
+		_, _, onText := aiTextTarget(id)
+		return onText || id == hitAIMessageViewport || id == hitAICopyAnswer || id == hitAIRunStatus
+	}
+}
+
 // A focused message or its controls can scroll out of the list. Give another
-// visible text block the page and copy keys, or let the scrollbar handle paging.
+// visible text block the scroll and copy keys, or focus the stable viewport.
 func (state *State) keepAIMessageFocus(canvas *gfx.Canvas, reused bool) {
 	focused := canvas.Focused()
-	switch focused.Scope() {
-	case hitAICopies, hitAILinks, hitAIEdit, hitAIRows, hitAIToolCommandCopy, hitAIToolOutputCopy:
-	default:
-		if _, _, onText := aiTextTarget(focused); !onText && focused != hitAICopyAnswer && focused != hitAIRunStatus {
-			return
-		}
+	if focused == hitAIMessageViewport || !aiMessageScrollFocus(focused) {
+		return
 	}
 	if state.modalBlocksPanel() || state.aiMenuShown() || !canvas.FocusOnce().IsZero() || canvas.FocusRelease() == focused {
 		return
@@ -1584,7 +1601,7 @@ func (state *State) keepAIMessageFocus(canvas *gfx.Canvas, reused bool) {
 			return
 		}
 	}
-	canvas.RequestFocusOnce(hitAIMessageBar)
+	canvas.RequestFocusOnce(hitAIMessageViewport)
 }
 
 // aiThinking reports whether row index is a thought the model is still writing:
@@ -1868,12 +1885,7 @@ func (state *State) paintAIAssistant(canvas *gfx.Canvas, bounds, list gfx.Rect, 
 	// band the selected text barely stands out from. Use the terminal's
 	// selection recipe instead, so both places look the same.
 	look.Selection = withAlpha(pal.text, 0.25)
-	ansi := func(index int) gfx.Color { return gfx.RGB(pal.ansi[index][0], pal.ansi[index][1], pal.ansi[index][2]) }
-	look.Code = [components.MarkdownCodeClasses]gfx.Color{
-		components.CodeComment: pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3),
-		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
-		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
-	}
+	look.Code = state.panelCodeColors
 	if view.md.LinkCount() > 0 && panel.linkRows < len(panel.linkTable) {
 		panel.linkTable[panel.linkRows] = aiLinkRow{base: panel.linkBase, row: index}
 		panel.linkRows++

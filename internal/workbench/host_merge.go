@@ -107,18 +107,44 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 		}
 	}
 
-	if saved.Sync != nil && saved.Sync.SFTP != nil && saved.Sync.SFTP.HostID != "" {
-		resolved := state.resolveMerged(saved.Sync.SFTP.HostID)
-		if resolved != saved.Sync.SFTP.HostID {
-			syncCopy := *saved.Sync
-			sftpCopy := *saved.Sync.SFTP
-			sftpCopy.HostID = resolved
-			syncCopy.SFTP = &sftpCopy
+	if saved.Sync != nil {
+		syncCopy := *saved.Sync
+		syncChanged := false
+		if syncCopy.SFTP != nil && syncCopy.SFTP.HostID != "" {
+			if resolved := state.resolveMerged(syncCopy.SFTP.HostID); resolved != syncCopy.SFTP.HostID {
+				sftpCopy := *syncCopy.SFTP
+				sftpCopy.HostID = resolved
+				syncCopy.SFTP = &sftpCopy
+				syncChanged = true
+			}
+		}
+		if len(syncCopy.Inactive) > 0 {
+			inactiveCopy := slices.Clone(syncCopy.Inactive)
+			for i := range inactiveCopy {
+				if inactiveCopy[i].SFTP != nil && inactiveCopy[i].SFTP.HostID != "" {
+					if resolved := state.resolveMerged(inactiveCopy[i].SFTP.HostID); resolved != inactiveCopy[i].SFTP.HostID {
+						sftpCopy := *inactiveCopy[i].SFTP
+						sftpCopy.HostID = resolved
+						inactiveCopy[i].SFTP = &sftpCopy
+						syncChanged = true
+					}
+				}
+			}
+			if syncChanged {
+				syncCopy.Inactive = inactiveCopy
+			}
+		}
+		if syncChanged {
 			saved.Sync = &syncCopy
 		}
 	}
 	if state.sync.kind == syncSFTP && state.sync.sftp.hostID != "" {
 		state.sync.sftp.hostID = state.resolveMerged(state.sync.sftp.hostID)
+	}
+	for i := range state.syncInactive {
+		if state.syncInactive[i].kind == syncSFTP && state.syncInactive[i].sftp.hostID != "" {
+			state.syncInactive[i].sftp.hostID = state.resolveMerged(state.syncInactive[i].sftp.hostID)
+		}
 	}
 
 	for _, merge := range merges {

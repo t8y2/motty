@@ -377,6 +377,7 @@ func (p *openAI) Stream(ctx context.Context, req Request) (<-chan Event, error) 
 		r.Header.Set("Content-Type", "application/json")
 		p.auth(r)
 		sessionHeader(r, req.SessionID)
+		p.extraHeader(r)
 	})
 	if err != nil {
 		return nil, err
@@ -403,6 +404,7 @@ func (p *openAI) Models(ctx context.Context) ([]ModelInfo, error) {
 		if p.key != "" {
 			r.Header.Set("Authorization", "Bearer "+p.key)
 		}
+		p.extraHeader(r)
 	})
 	if err != nil {
 		return nil, err

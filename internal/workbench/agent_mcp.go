@@ -243,8 +243,17 @@ func (b *agentBackend) canReload() bool {
 }
 
 func (backend *agentBackend) validateTools() error {
+	if len(backend.options.AllowedTools) == 0 {
+		return nil
+	}
+	// Validate the client's options against what it could use with its
+	// access level. A command blocklist temporarily removes interactive
+	// tools from the catalog without invalidating an existing client.
+	access := *backend.currentAccess()
+	access.blocklist = gate.CommandBlocklist{}
+	access.catalog = backend.toolCatalog(access.offers(backend.options))
 	for _, name := range backend.options.AllowedTools {
-		if !backend.currentAccess().allows(name) {
+		if !access.allows(name) {
 			return fmt.Errorf("--allow-tool %q is unknown or unavailable with the current access and transfer settings", name)
 		}
 	}
@@ -1010,6 +1019,9 @@ func (b *agentBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (g
 	}
 	limited, cancel := context.WithTimeout(ctx, execTimeout(args.TimeoutSeconds))
 	defer cancel()
+	if err := b.currentAccess().blocklist.Check(tools.NameTerminalExecMany, args.Command); err != nil {
+		return gate.ExecResult{}, err
+	}
 	result, err := conn.Exec(limited, args.Command, maxExecOutput)
 	output := strings.ToValidUTF8(string(result.Output), "�")
 	switch {
@@ -1422,13 +1434,16 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 		access := b.currentAccess()
 		call := agentGate
 		call.Mode = access.mode
+		call.CommandBlocklist = func() gate.CommandBlocklist { return b.currentAccess().blocklist }
 		if b.options.webToken != "" {
 			var targets approvedWebTargets
 			ctx = context.WithValue(ctx, webApprovalKey{}, &targets)
 			call.Approver = b.webApprover(raw, &targets)
 		}
 		result := gate.Result{Text: "tool is not enabled for this client", IsError: true, Denied: true}
-		if access.allows(name) {
+		if tools.IsRawTerminalTool(name) && access.blocklist.Enabled() {
+			result.Text = gate.ErrRawTerminalInputBlocked.Error()
+		} else if access.allows(name) {
 			result = call.Run(withCallAccess(ctx, access), name, raw)
 		}
 		b.audit(ctx, log, name, raw, result)

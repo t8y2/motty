@@ -118,6 +118,10 @@ func (s *State) paintDashboardState(c *gfx.Canvas, p *monitoring.Panel, h Host, 
 const (
 	dashboardSimpleRowLeast = float32(116)
 	dashboardSimpleTabInset = float32(7)
+	// The overview disk cell's mount summary line sits under the capacity note
+	// and opens the host's in-place disk view.
+	dashboardSimpleMountTop  = float32(90)
+	dashboardSimpleMountLine = float32(18)
 )
 
 func dashboardSimpleHeight(r *dashboardRow) float32 {
@@ -135,6 +139,39 @@ func dashboardSimpleHeight(r *dashboardRow) float32 {
 		return max(float32(146), 40+float32(n)*30)
 	}
 	return max(dashboardSimpleRowLeast, 40+float32(n)*30)
+}
+
+// dashboardSimpleMetricsRect is the metrics area of a simple row and how many
+// metric cells it divides into.
+func (state *State) dashboardSimpleMetricsRect(r *dashboardRow, row gfx.Rect) (gfx.Rect, int) {
+	_, data := dashboardSimpleColumns(row, state.dashboardSimpleHostColumn(row))
+	count := 0
+	for _, shown := range r.visible {
+		if shown {
+			count++
+		}
+	}
+	return gfx.Rect{X: data, Y: row.Y, Width: max(row.X+row.Width-data-48, 0), Height: row.Height}, count
+}
+
+// dashboardSimpleMetricCell returns one metric's cell inside a simple row's
+// metrics area, following the table's metric order and skipping hidden cells.
+func dashboardSimpleMetricCell(metrics gfx.Rect, count int, r *dashboardRow, metric int) (gfx.Rect, bool) {
+	if count == 0 {
+		return gfx.Rect{}, false
+	}
+	width := metrics.Width / float32(count)
+	index := 0
+	for _, shownMetric := range [5]int{0, 1, 3, 2, 4} {
+		if !r.visible[shownMetric] {
+			continue
+		}
+		if shownMetric == metric {
+			return gfx.Rect{X: metrics.X + float32(index)*width, Y: metrics.Y, Width: width, Height: metrics.Height}, true
+		}
+		index++
+	}
+	return gfx.Rect{}, false
 }
 
 // The simple view's table has three columns: the host identity, the per-host

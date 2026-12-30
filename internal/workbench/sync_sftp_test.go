@@ -26,6 +26,10 @@ import (
 	"motty/internal/vault"
 )
 
+func (state *State) switchSync(next syncState) {
+	state.replaceSyncTarget(next)
+}
+
 func pumpSyncUntil(t *testing.T, timeout time.Duration, states []*State, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

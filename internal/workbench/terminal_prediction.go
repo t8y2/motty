@@ -409,8 +409,10 @@ func (prediction *terminalPrediction) addInput(t *terminal, input []byte, now ti
 		prediction.reset()
 		return wasVisible
 	}
-	if prediction.phase == terminalPredictionIdle && prediction.inputStart(screen) == 0 {
-		prediction.recordInputStart(screen, prediction.anchorX)
+	if prediction.phase == terminalPredictionIdle {
+		if _, known := prediction.inputStart(screen); !known {
+			prediction.recordInputStart(screen, prediction.anchorX)
+		}
 	}
 	prevCount := prediction.opCount
 	for offset := 0; offset < len(input); {
@@ -451,7 +453,10 @@ func (prediction *terminalPrediction) addInput(t *terminal, input []byte, now ti
 // and control sequences cannot establish an insertion boundary.
 func (prediction *terminalPrediction) rememberInputStart(t *terminal, input []byte) {
 	input = bytes.TrimSuffix(bytes.TrimPrefix(input, []byte("\x1b[200~")), []byte("\x1b[201~"))
-	if len(input) == 0 || !predictionContextSafe(t) || prediction.inputStart(t.screen) != 0 {
+	if len(input) == 0 || !predictionContextSafe(t) {
+		return
+	}
+	if _, known := prediction.inputStart(t.screen); known {
 		return
 	}
 	if _, _, ok := predictionMeasure(input); !ok {
@@ -483,28 +488,26 @@ func (prediction *terminalPrediction) forgetInputStart() {
 	prediction.inputStartPrompt = ""
 }
 
-// inputStart is the column where typing on this row began, or zero when the
-// row has no recorded start. The boundary belongs to the row: a reset that
-// stays on the same input line keeps it. Bash lists completion matches on new
-// rows and repaints the prompt with the same input line below them, so a new
-// row inherits the boundary only when it still begins with the same prompt
-// text; a different prompt starts without one.
-func (prediction *terminalPrediction) inputStart(screen *term.Terminal) int {
-	if prediction.inputStartX <= 0 {
-		return 0
+// inputStart returns the recorded column where typing on this row began. A
+// prediction reset on the same row keeps that boundary. When a line editor
+// lists completion matches and redraws the input on a new row, the boundary
+// follows only if the new row starts with the same prompt text.
+func (prediction *terminalPrediction) inputStart(screen *term.Terminal) (column int, known bool) {
+	if prediction.inputStartRowID == 0 {
+		return 0, false
 	}
 	cols, _ := screen.Size()
 	if cols != prediction.inputStartCols {
-		return 0
+		return 0, false
 	}
 	id, _ := screen.LiveCursorStamp()
 	if id != prediction.inputStartRowID {
 		if !prediction.rowStartsWithPrompt(screen) {
-			return 0
+			return 0, false
 		}
 		prediction.inputStartRowID = id
 	}
-	return prediction.inputStartX
+	return prediction.inputStartX, true
 }
 
 func (prediction *terminalPrediction) rowStartsWithPrompt(screen *term.Terminal) bool {
@@ -522,17 +525,13 @@ func (prediction *terminalPrediction) rowStartsWithPrompt(screen *term.Terminal)
 
 // A shell marker can also cover recalled text that was already on the line
 // when typing began. Only use it on the same physical line as the cursor.
-func (prediction *terminalPrediction) atInputStart(screen *term.Terminal) bool {
-	start := prediction.inputStart(screen)
+func (prediction *terminalPrediction) editStart(screen *term.Terminal) (column int, known bool) {
 	if input, ok := screen.InputStart(); ok {
 		if cursor, ok := screen.CursorPoint(); ok && input.Line == cursor.Line {
-			start = input.Column
+			return input.Column, true
 		}
 	}
-	if prediction.opCount > 0 {
-		return prediction.predCursorX <= start
-	}
-	return prediction.anchorX <= start
+	return prediction.inputStart(screen)
 }
 
 // key records a predicted editing or cursor-movement key (Backspace, Delete,
@@ -551,7 +550,19 @@ func (prediction *terminalPrediction) key(t *terminal, logical []byte, now time.
 	if !proceed {
 		return true, wasVisible != prediction.visibleAt(now)
 	}
-	if (kind == predictionOpBackspace || kind == predictionOpLeft) && prediction.atInputStart(screen) {
+	start, known := prediction.editStart(screen)
+	if !known {
+		// Echo can confirm an edit without locating the input start. For
+		// example, a recalled history entry can be erased without any typing
+		// on that row. Wait for the server to edit such rows.
+		prediction.reset()
+		return true, wasVisible
+	}
+	x := prediction.anchorX
+	if prediction.opCount > 0 {
+		x = prediction.predCursorX
+	}
+	if x < start || (x == start && (kind == predictionOpBackspace || kind == predictionOpLeft)) {
 		// The key is already on its way to the shell. Keep any pending
 		// edits visible until their echoes arrive, even on repeated keys.
 		return true, false

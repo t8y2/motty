@@ -416,7 +416,7 @@ func TestAgentSudoAfterLogin(t *testing.T) {
 	check("unlock them in Motty")
 	before := world.keys.unlockedLoadCount()
 	b.grantForTest(gate.ModeObserve)
-	if _, err := b.execSudo(ctx, world.catalog.hosts[0], nil, "id"); err != errAgentLowered {
+	if _, err := b.execSudo(ctx, world.catalog.hosts[0], nil, "id", "id"); err != errAgentLowered {
 		t.Fatalf("sudo after downgrade: %v", err)
 	}
 	if world.keys.unlockedLoadCount() != before {
@@ -526,6 +526,64 @@ func TestAgentShellOpenFailure(t *testing.T) {
 	defer entry.mu.Unlock()
 	if entry.active != 0 {
 		t.Fatalf("failed shell retained %d uses", entry.active)
+	}
+}
+
+func TestAgentMCPCommandBlocklist(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.AllHosts = true
+	world.options.SudoNoPassword = true
+	world.options.AllowShell = true
+	world.server.shellHandler = func(ch ssh.Channel) { _, _ = io.Copy(io.Discard, ch) }
+	b, call := testAgentDispatch(t, world)
+	saveAgentHosts(t, world, []savedHost{
+		{ID: "host_web", Label: "web", Address: "127.0.0.1", Port: world.server.port, User: "ops", savedTransport: savedTransport{Authentication: "password"}},
+		{ID: "host_worker", Label: "worker", Address: "127.0.0.1", Port: world.server.port, User: "ops", savedTransport: savedTransport{Authentication: "password"}},
+	}, []string{"host_web", "host_worker"})
+	ctx := gate.WithOutputOwner(t.Context(), "client")
+	shell := call(ctx, tools.NameTerminalShellOpen, []byte(`{"session":"host_web"}`))
+	var job struct {
+		ID string `json:"job_id"`
+	}
+	if shell.IsError || json.Unmarshal(shell.Structured, &job) != nil || job.ID == "" {
+		t.Fatalf("open: %+v", shell)
+	}
+	active := b.findJob(job.ID)
+	if err := b.auditLog.SetSetting(mcpCommandBlocklistSetting, "^sudo\\b\n\\bblocked\\b"); err != nil {
+		t.Fatal(err)
+	}
+	for _, callArgs := range []struct{ tool, args, reason string }{
+		{tools.NameTerminalExec, `{"session":"host_web","command":"echo blocked","cwd":"/tmp"}`, gate.ErrCommandBlocked.Error()},
+		{tools.NameTerminalExecMany, `{"sessions":["host_web","host_worker"],"command":"echo blocked"}`, gate.ErrCommandBlocked.Error()},
+		{tools.NameTerminalStart, `{"session":"host_web","command":"echo blocked"}`, gate.ErrCommandBlocked.Error()},
+		{tools.NameTerminalSudoExec, `{"session":"host_web","command":"id"}`, gate.ErrCommandBlocked.Error()},
+		{tools.NameTerminalShellOpen, `{}`, gate.ErrRawTerminalInputBlocked.Error()},
+		{tools.NameTerminalShellSend, fmt.Sprintf(`{"job_id":%q,"data":"echo blocked","enter":true}`, job.ID), gate.ErrRawTerminalInputBlocked.Error()},
+	} {
+		result := call(ctx, callArgs.tool, []byte(callArgs.args))
+		if !result.Denied || !strings.Contains(result.Text, callArgs.reason) {
+			t.Errorf("%s: %+v", callArgs.tool, result)
+		}
+	}
+	if got := world.server.ran(); len(got) != 0 {
+		t.Fatalf("blocked commands reached SSH: %v", got)
+	}
+	select {
+	case <-active.done:
+	case <-time.After(time.Second):
+		t.Fatal("persistent shell still active")
+	}
+	if access := b.currentAccess(); access.allows(tools.NameTerminalShellOpen) || access.allows(tools.NameTerminalShellSend) {
+		t.Fatal("raw shell tools still advertised")
+	}
+	if result := call(ctx, tools.NameTerminalExec, []byte(`{"session":"host_web","command":"echo allowed"}`)); result.IsError {
+		t.Fatal(result.Text)
+	}
+	if err := b.auditLog.SetSetting(mcpCommandBlocklistSetting, ""); err != nil {
+		t.Fatal(err)
+	}
+	if result := call(ctx, tools.NameTerminalShellOpen, []byte(`{"session":"host_web"}`)); result.IsError {
+		t.Fatalf("clearing the rules did not restore shell access: %+v", result)
 	}
 }
 

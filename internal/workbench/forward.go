@@ -60,6 +60,8 @@ type forwardRecord struct {
 	ViaShell bool
 	Relay    string
 
+	sessionOnly   bool
+	sessionStart  *sessionForwardStart
 	runner        *portforward.Forward
 	runnerVersion uint64
 	sessionID     uint32
@@ -378,6 +380,10 @@ func forwardFailureText(messages i18n.Messages, forward forwardRecord, err error
 }
 
 func (forward *forwardRecord) stop() {
+	if forward.sessionStart != nil {
+		forward.sessionStart.cancel()
+		forward.sessionStart = nil
+	}
 	if forward.runner != nil {
 		runner := forward.runner
 		if portforward.ListensRemotely(forward.Mode) {
@@ -413,6 +419,7 @@ type forwardEditor struct {
 	destinationHost text.Editor
 	destinationPort text.Editor
 	hostID          uint32
+	sessionID       uint32
 	// hostChoice is the page host combobox's value: when the user picks a host
 	// it changes, and the dialog adopts it.
 	hostChoice uint32
@@ -570,7 +577,14 @@ func (editor *forwardEditor) validate(state *State) string {
 	if editor.value(forwardFieldLabel) == "" {
 		return state.messages.ErrForwardNameRequired
 	}
-	if _, ok := state.hostByID(editor.hostID); !ok {
+	rules := state.forwards
+	if editor.sessionID != 0 {
+		session, ok := state.sessionByIDPointer(editor.sessionID)
+		if !ok || !state.sessionForwardable(session) || session.forwards == nil {
+			return state.messages.ForwardConnectionClosed
+		}
+		rules = session.forwards.rules
+	} else if _, ok := state.hostByID(editor.hostID); !ok {
 		if editor.editing {
 			return state.messages.ErrForwardHostMissing
 		}
@@ -598,7 +612,7 @@ func (editor *forwardEditor) validate(state *State) string {
 	}
 	// A port may sit on several forwards: the catalog keeps only names unique,
 	// and which of them gets to listen is decided when a forward starts.
-	for _, forward := range state.forwards {
+	for _, forward := range rules {
 		if editor.editing && forward.ID == editor.forwardID {
 			continue
 		}
@@ -716,6 +730,11 @@ func (state *State) submitForwardDialog() {
 	if state.forwardDialogError = state.forwardEditor.validate(state); state.forwardDialogError != "" {
 		return
 	}
+	if state.forwardEditor.sessionID != 0 {
+		session, _ := state.sessionByIDPointer(state.forwardEditor.sessionID)
+		state.submitSessionForwardDialog(session)
+		return
+	}
 	host, _ := state.hostByID(state.forwardEditor.hostID)
 	if state.forwardEditor.editing {
 		for index := range state.forwards {
@@ -772,6 +791,7 @@ func (state *State) submitForwardDialog() {
 
 func (state *State) closeForwardDialog() {
 	state.modal = modalNone
+	state.modalSession = 0
 	state.forwardDialogError = ""
 	state.forwardEditor = forwardEditor{}
 }
@@ -1011,7 +1031,9 @@ func (state *State) failForward(forward *forwardRecord, message string) {
 	forward.lastError = message
 	forward.refresh(state.messages, state.forwardHostAvailable(*forward))
 	state.publishForward(forward)
-	state.releaseForwardTunnel(tunnelID)
+	if !forward.sessionOnly {
+		state.releaseForwardTunnel(tunnelID)
+	}
 	state.status = fmt.Sprintf(state.messages.ForwardStartFailedFmt, message)
 }
 
@@ -1024,23 +1046,30 @@ func (state *State) startForward(forward *forwardRecord, session *Session) {
 	forward.reviveSessionID = 0
 	forward.lastError = ""
 	forward.refusedNotified = false
-	if message := state.forwardPortConflict(*forward); message != "" {
-		state.failForward(forward, message)
-		return
+	if !forward.sessionOnly {
+		if message := state.forwardPortConflict(*forward); message != "" {
+			state.failForward(forward, message)
+			return
+		}
 	}
 	if portforward.ListensRemotely(forward.Mode) {
 		state.startRemoteForward(forward, session)
 		return
 	}
-	dial := session.conn.DialContext
+	conn := session.conn
+	dial := conn.DialContext
 	if forward.ViaShell {
 		// The server refuses forwarded channels but gives a shell: each accepted
 		// connection starts the relay program there, and that shell's input and
 		// output are the stream.
 		command := forward.relayCommand()
 		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			return session.conn.DialShellContext(ctx, command, address)
+			return conn.DialShellContext(ctx, command, address)
 		}
+	}
+	notify := state.options.Invalidate
+	if forward.sessionOnly {
+		notify = state.notifyFor(session)
 	}
 	runner, err := portforward.Start(portforward.Config{
 		ListenAddress:    forward.listenAddress(),
@@ -1049,7 +1078,7 @@ func (state *State) startForward(forward *forwardRecord, session *Session) {
 		AllowNonLoopback: true,
 		ListenLocal:      state.options.ListenLocal,
 		Dial:             dial,
-		Notify:           state.options.Invalidate,
+		Notify:           notify,
 	})
 	if err != nil {
 		state.failForward(forward, err.Error())
@@ -1076,6 +1105,14 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 	listenAddress := forward.listenAddress()
 	destination := forward.destination()
 	listen := session.conn.Listen
+	mode := forward.Mode
+	notify := state.options.Invalidate
+	var request *sessionForwardStart
+	if forward.sessionOnly {
+		request = &sessionForwardStart{}
+		forward.sessionStart = request
+		notify = state.notifyFor(session)
+	}
 	// A remote listener opens on the server and dials its destination from the
 	// client. A page has no stack to dial with, so its client side is the relay.
 	dial := (&net.Dialer{}).DialContext
@@ -1086,15 +1123,20 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 		runner, err := portforward.Start(portforward.Config{
 			ListenAddress:    listenAddress,
 			Destination:      destination,
-			Mode:             forward.Mode,
+			Mode:             mode,
 			AllowNonLoopback: true,
 			Listen:           listen,
 			Dial:             dial,
-			Notify:           state.options.Invalidate,
+			Notify:           notify,
 		})
-		state.forwardStarts <- forwardStartResult{forwardID: forwardID, startID: startID, runner: runner, err: err}
-		if state.options.Invalidate != nil {
-			state.options.Invalidate()
+		result := forwardStartResult{forwardID: forwardID, startID: startID, runner: runner, err: err}
+		if request != nil {
+			request.deliver(result)
+		} else {
+			state.forwardStarts <- result
+		}
+		if notify != nil {
+			notify()
 		}
 	}()
 }
@@ -1179,6 +1221,9 @@ func (state *State) stopSessionForwards(sessionID uint32, failed bool) {
 		session, ok := state.sessionByIDPointer(sessionID)
 		resume = ok && session.reconnectPending
 		revive = ok && session.reconnectExhausted
+		if ok {
+			state.stopSessionOnlyForwards(session, true)
+		}
 	}
 	for index := range state.forwards {
 		forward := &state.forwards[index]
@@ -1243,6 +1288,9 @@ func (state *State) reviveSessionForwards(sessionID uint32) {
 // automatic retry does not lose them; those running over the connection that is
 // being replaced stop.
 func (state *State) redialSessionForwards(sessionID uint32) {
+	if session, ok := state.sessionByIDPointer(sessionID); ok {
+		state.stopSessionOnlyForwards(session, true)
+	}
 	for index := range state.forwards {
 		forward := &state.forwards[index]
 		if forward.mirrorOwner != nil || forward.sessionID != sessionID || forward.pending {
@@ -1293,21 +1341,25 @@ func (state *State) pumpForwards() {
 	state.pumpForwardStarts()
 	state.releaseWaitingForwards()
 	for index := range state.forwards {
-		forward := &state.forwards[index]
-		if forward.runner == nil {
-			continue
-		}
-		status := forward.runner.Status()
-		if status.Version == forward.runnerVersion {
-			continue
-		}
-		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
-		if status.LastError != nil && sshconn.IsChannelRefused(status.LastError) && !forward.refusedNotified {
-			forward.refusedNotified = true
-			state.showActionWarning(forward.Label, forwardFailureText(state.messages, *forward, status.LastError))
-		}
-		state.publishForward(forward)
+		state.refreshRunningForward(&state.forwards[index])
 	}
+	state.pumpSessionForwards()
+}
+
+func (state *State) refreshRunningForward(forward *forwardRecord) {
+	if forward.runner == nil {
+		return
+	}
+	status := forward.runner.Status()
+	if status.Version == forward.runnerVersion {
+		return
+	}
+	forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+	if !forward.sessionOnly && status.LastError != nil && sshconn.IsChannelRefused(status.LastError) && !forward.refusedNotified {
+		forward.refusedNotified = true
+		state.showActionWarning(forward.Label, forwardFailureText(state.messages, *forward, status.LastError))
+	}
+	state.publishForward(forward)
 }
 
 func (state *State) pumpForwardStarts() {
@@ -1321,25 +1373,31 @@ func (state *State) pumpForwardStarts() {
 				}
 				continue
 			}
-			forward.starting = false
-			forward.startID = 0
-			if result.err != nil {
-				message := result.err.Error()
-				if sshconn.IsRemoteForwardRefused(result.err) {
-					message = state.messages.ForwardRemoteRefusedHint
-					state.showActionWarning(forward.Label, message)
-				}
-				state.failForward(forward, message)
-				continue
-			}
-			forward.runner = result.runner
-			forward.refresh(state.messages, true)
-			state.publishForward(forward)
-			state.status = fmt.Sprintf(state.messages.ForwardStartedFmt, forward.displayListener(state.messages), forward.displayDestination(state.messages))
+			state.applyForwardStartResult(forward, result)
 		default:
 			return
 		}
 	}
+}
+
+func (state *State) applyForwardStartResult(forward *forwardRecord, result forwardStartResult) {
+	forward.starting = false
+	forward.startID = 0
+	if result.err != nil {
+		message := result.err.Error()
+		if sshconn.IsRemoteForwardRefused(result.err) {
+			message = state.messages.ForwardRemoteRefusedHint
+			if !forward.sessionOnly {
+				state.showActionWarning(forward.Label, message)
+			}
+		}
+		state.failForward(forward, message)
+		return
+	}
+	forward.runner = result.runner
+	forward.refresh(state.messages, true)
+	state.publishForward(forward)
+	state.status = fmt.Sprintf(state.messages.ForwardStartedFmt, forward.displayListener(state.messages), forward.displayDestination(state.messages))
 }
 
 // forwardBindAddressFrom is the device-local address this forward should use,
@@ -1508,6 +1566,9 @@ func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
 }
 
 func (state *State) forwardHostAvailable(forward forwardRecord) bool {
+	if forward.sessionOnly {
+		return true
+	}
 	_, ok := state.forwardHost(forward)
 	return ok
 }

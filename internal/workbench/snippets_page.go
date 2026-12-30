@@ -1240,6 +1240,9 @@ func (state *State) paintSnippetsWorkspace(canvas *gfx.Canvas) {
 // setActiveSection switches the active workbench section and flushes any
 // pending inline snippet edits when leaving the Snippets page.
 func (state *State) setActiveSection(section uint8) {
+	if section != state.activeSection {
+		state.cancelCtrlCArm()
+	}
 	section = state.terminalOnlySection(section)
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
@@ -1527,7 +1530,7 @@ func snippetShortcutReachesTerminal(chord keymap.Chord) bool {
 	}
 	keyText := string([]byte{chord.Char})
 	event := gfx.KeyEvent{Key: chord.Key, Modifiers: chord.Modifiers, Text: keyText}
-	return len(term.EncodeKeyEvent(event, 0, false, 0)) > 0
+	return len(term.EncodeKeyEvent(event, 0, false, term.DeleteKeys{})) > 0
 }
 
 func (state *State) initInlineGroupPicker(value string) {

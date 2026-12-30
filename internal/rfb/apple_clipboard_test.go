@@ -295,6 +295,13 @@ func TestAppleClipboardSendCarriesUTF8AndIgnoresEcho(t *testing.T) {
 	s.write(appleTestClipboardSend(t, id, appleTestTextArchive("copied on the Mac")))
 	waitCanvasText(t, sink, "copied on the Mac")
 
+	// Now the Mac copies the same text we originally sent. A different
+	// intervening copy proves this is no longer an echo of our write.
+	s.write(appleStatus(1, 2))
+	id = readAppleFetch(t, s)
+	s.write(appleTestClipboardSend(t, id, appleTestTextArchive(text)))
+	waitCanvasText(t, sink, text)
+
 	// An empty text clears the Mac's pasteboard with no archive items.
 	go client.SendClipboard("")
 	header = s.read(16)
@@ -405,8 +412,10 @@ func TestAppleClipboardArchiveReading(t *testing.T) {
 		appleTestBlock("public.png", [][2]string{{"MIME", "image/png"}}, []byte{0x89, 'P'}),
 		appleTestBlock("public.rtf", nil, []byte("{\\rtf1}")),
 		appleTestBlock("com.apple.traditional-mac-plain-text", nil, []byte("alias")),
-		appleTestBlock("public.utf8-plain-text", [][2]string{{"k", "v"}}, []byte("caption")),
 	)
+	archive = append(archive, appleTestArchive(
+		appleTestBlock("public.utf8-plain-text", [][2]string{{"k", "v"}}, []byte("caption")),
+	)...)
 	if text, ok := appleArchiveText(archive); !ok || text != "caption" {
 		t.Fatalf("archive text = %q, %v", text, ok)
 	}
@@ -418,9 +427,9 @@ func TestAppleClipboardArchiveReading(t *testing.T) {
 		t.Fatal("an archive with trailing bytes was accepted")
 	}
 	if _, ok := appleArchiveText([]byte{0xff, 0xff, 0xff, 0xff}); ok {
-		t.Fatal("a huge item count was accepted")
+		t.Fatal("a huge flavor count was accepted")
 	}
-	hugeTags := append(u32(1), u32(0)...)  // one item, empty UTI
+	hugeTags := append(u32(1), u32(0)...)  // one flavor, empty UTI
 	hugeTags = append(hugeTags, u32(0)...) // flags
 	hugeTags = append(hugeTags, 0xff, 0xff, 0xff, 0xff)
 	if _, ok := appleArchiveText(hugeTags); ok {

@@ -332,7 +332,7 @@ func (s *State) acceptNoteCommit(n savedNote, payload, local []byte) {
 	}
 	if d := s.notes.drafts[n.ID]; d != nil {
 		replaceNoteEditorValue(&d.title, n.Title)
-		replaceNoteEditorValue(&d.body, n.Body)
+		d.replaceBody(n)
 		replaceNoteEditorValue(&d.tags, strings.Join(n.Tags, ", "))
 		d.draft = n
 		d.problem = ""
@@ -508,7 +508,7 @@ func (s *State) refreshNoteQuery(id string) error {
 			s.notes.list[i] = n
 			if d := s.notes.drafts[n.ID]; d != nil {
 				replaceNoteEditorValue(&d.title, n.Title)
-				replaceNoteEditorValue(&d.body, n.Body)
+				d.replaceBody(n)
 				replaceNoteEditorValue(&d.tags, strings.Join(n.Tags, ", "))
 				d.draft = n
 			}

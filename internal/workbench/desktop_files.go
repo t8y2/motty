@@ -31,9 +31,10 @@ var hitSettingsRDPConfirmFiles = tree.ID(settingsHits, "rdp-confirm-files")
 
 // desktopFiles is a desktop session's side of that transfer.
 type desktopFiles struct {
-	receive desktopFileReceive
-	upload  *guestUpload
-	paste   *guestPaste
+	receive        desktopFileReceive
+	crossHostPaste *desktopFilePaste
+	upload         *guestUpload
+	paste          *guestPaste
 	// remote is the session when its protocol can take files, nil for one that
 	// cannot (VNC).
 	remote desktop.FileClipboard
@@ -344,7 +345,7 @@ func (state *State) pasteFiles(view *desktopView) bool {
 // has no paste timeout.
 func (state *State) pressPasteWhenOffered(view *desktopView, waitingPromise bool) bool {
 	if view.files.busy() {
-		state.cancelDesktopPaste(view)
+		state.resetDesktopPastePhase(view)
 		view.files.pasteAfter = true
 		view.files.pastePreparing = waitingPromise
 		if !waitingPromise {
@@ -356,6 +357,8 @@ func (state *State) pressPasteWhenOffered(view *desktopView, waitingPromise bool
 	}
 	if view.files.dropped || view.files.sentKey == view.files.offeredKey && view.files.sentKey != "" {
 		state.queueDesktopPaste(view)
+	} else {
+		state.cancelDesktopPaste(view)
 	}
 	return true
 }
@@ -542,18 +545,21 @@ func (state *State) finishFileOffers(view *desktopView) {
 		}
 	}
 	if files.pasteAfter && len(results) > 0 && !files.busy() {
-		preparing := files.pastePreparing
-		state.cancelDesktopPaste(view)
 		ready := pasted || files.offeredKey != "" && files.offeredKey == files.sentKey
 		if ready && state.ownsDesktopClipboard(view) {
-			if preparing {
-				if _, seq, ok := state.livePromisedFiles(); ok && promiseFilesKey(seq) == files.sentKey {
-					state.queueDesktopPaste(view)
-				}
-			} else if state.pasteClipboardCurrent(view) {
+			var current bool
+			if files.pastePreparing {
+				_, seq, ok := state.livePromisedFiles()
+				current = ok && promiseFilesKey(seq) == files.sentKey
+			} else {
+				current = state.pasteClipboardCurrent(view)
+			}
+			if current {
 				state.queueDesktopPaste(view)
+				return
 			}
 		}
+		state.cancelDesktopPaste(view)
 	}
 }
 
