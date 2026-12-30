@@ -579,6 +579,6 @@ func sameProvider(a, b store.Provider) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.Kind == b.Kind && a.BaseURL == b.BaseURL &&
 		a.ModelsURL == b.ModelsURL && a.ProxyURL == b.ProxyURL && a.CLIPath == b.CLIPath &&
 		a.AuthStyle == b.AuthStyle && a.APIFormat == b.APIFormat &&
-		a.HasKey == b.HasKey && a.HasProxyPassword == b.HasProxyPassword && a.Enabled == b.Enabled &&
+		a.HasKey == b.HasKey && a.HasProxyPassword == b.HasProxyPassword && a.HasHeaderValues == b.HasHeaderValues && a.Enabled == b.Enabled &&
 		slices.Equal(a.Headers, b.Headers)
 }

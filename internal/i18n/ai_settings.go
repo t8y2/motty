@@ -65,14 +65,16 @@ type AISettingsMessages struct {
 	// The provider's extra request headers: one name-and-value pair per row,
 	// the buttons that add and remove a row, and the note and error the form
 	// shows about them.
-	FormHeader             string
-	FormHeaderPH           string
-	FormHeaderValue        string
-	FormHeaderValuePH      string
-	FormHeaderHelp         string
-	FormHeaderAdd          string
-	FormHeaderRemove       string
-	ErrFormHeader          string
+	FormHeader              string
+	FormHeaderPH            string
+	FormHeaderValue         string
+	FormHeaderValuePH       string
+	FormHeaderHelp          string
+	FormHeaderAdd           string
+	FormHeaderRemove        string
+	ErrFormHeader           string
+	HeaderValuesUnavailable string
+
 	FormKey                string
 	FormKeyPH              string
 	FormKeySaved           string

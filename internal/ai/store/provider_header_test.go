@@ -46,7 +46,7 @@ func TestProviderCustomHeaderRoundTrip(t *testing.T) {
 
 func TestProviderCustomHeaderRejectsBadName(t *testing.T) {
 	s, _ := openTemp(t)
-	for _, name := range []string{"X Bad", "X:Bad", "X\tBad", "Xé"} {
+	for _, name := range []string{"X Bad", "X:Bad", "X/Bad", "X\tBad", "Xé"} {
 		p := Provider{ID: "p1", Name: "Bad", Kind: KindOpenAI, BaseURL: "https://x.example.com", Headers: []ProviderHeader{{Name: name, Value: "v"}}}
 		if err := s.SaveProvider(p); !errors.Is(err, ErrInvalid) {
 			t.Errorf("header %q: err = %v, want ErrInvalid", name, err)
@@ -59,5 +59,18 @@ func TestProviderCustomHeaderRejectedForCLIKind(t *testing.T) {
 	p := Provider{ID: "cli1", Name: "CLI", Kind: KindCodexCLI, Headers: []ProviderHeader{{Name: "X-Custom-Header", Value: "v"}}}
 	if err := s.SaveProvider(p); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("CLI provider with header: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestProviderRejectsAmbiguousOrInvalidHeaderValues(t *testing.T) {
+	s, _ := openTemp(t)
+	for _, headers := range [][]ProviderHeader{
+		{{Name: "X-Gateway"}, {Name: "x-gateway"}},
+		{{Name: "X-Gateway", Value: "multiline\r\nvalue"}},
+	} {
+		p := Provider{ID: "p1", Name: "Gateway", Kind: KindOpenAI, Headers: headers}
+		if err := s.SaveProvider(p); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("expected ErrInvalid, got %v", err)
+		}
 	}
 }

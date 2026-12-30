@@ -39,6 +39,16 @@ type savedAIProvider struct {
 	Models          []savedAIModel `json:"models,omitempty"`
 }
 
+func (entry savedAIProvider) provider() store.Provider {
+	return store.Provider{
+		ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL,
+		ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword,
+		AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat,
+		Headers: aiHeaderRecords(entry.Headers), HasHeaderValues: entry.HasHeaderValues,
+		HasKey: entry.HasKey, Enabled: entry.Enabled,
+	}
+}
+
 type savedAIModel struct {
 	Name        string `json:"name"`
 	Enabled     bool   `json:"enabled,omitempty"`
@@ -125,7 +135,7 @@ func (state *State) importAIProviderCollections(http, cli *[]savedAIProvider) {
 			continue
 		}
 		wanted[entry.ID] = true
-		provider := store.Provider{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL, ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword, AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat, Headers: aiHeaderRecords(entry.Headers), HasKey: entry.HasKey, Enabled: entry.Enabled}
+		provider := entry.provider()
 		for _, local := range current {
 			if local.ID == entry.ID && local.Kind == entry.Kind {
 				provider.CLIPath = local.CLIPath
@@ -190,7 +200,7 @@ func (state *State) adoptRecordedProviders(db *store.Store) {
 			continue
 		}
 		present[entry.ID] = true
-		_ = db.SaveProvider(store.Provider{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL, ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword, AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat, Headers: aiHeaderRecords(entry.Headers), HasKey: entry.HasKey, Enabled: entry.Enabled})
+		_ = db.SaveProvider(entry.provider())
 		models := make([]store.Model, 0, len(entry.Models))
 		for _, model := range entry.Models {
 			models = append(models, store.Model{

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/vivaui/viva/text"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/attach"
@@ -631,7 +633,7 @@ func (state *State) aiAdoptKeys() {
 	}
 }
 
-// aiKeyedProvider returns provider with its API key and proxy password in
+// aiKeyedProvider returns provider with its vault credentials in
 // memory. When a secret is in a vault that is locked it asks for the master
 // password, runs retry once it has been given, and reports false: nothing may be
 // sent without the credentials. With no retry callback it uses only secrets
@@ -650,7 +652,10 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 	}
 	opened := state.secrets.vault
 	if opened == nil {
-		return provider, retry != nil
+		if needHeaders && retry != nil {
+			state.showActionWarning(provider.Name, state.messages.AISettings.HeaderValuesUnavailable)
+		}
+		return provider, !needHeaders && retry != nil
 	}
 	if opened.NeedsConversion() {
 		if retry != nil {
@@ -676,31 +681,44 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 		}
 	}
 	if needHeaders {
-		if raw, found, err := getSecret(aiHeaderValuesSecretName(provider.ID)); err == nil && found {
-			provider.Headers = aiHeaderValuesFromVault(raw, provider.Headers)
+		headers, ready := aiReadHeaderValues(provider, getSecret)
+		if !ready {
+			if retry != nil {
+				state.showActionWarning(provider.Name, state.messages.AISettings.HeaderValuesUnavailable)
+			}
+			return provider, false
 		}
+		provider.Headers = headers
 	}
 	available := (!needKey || provider.APIKey != "") &&
 		(!needProxyPassword || provider.ProxyPassword != "")
 	return provider, retry != nil || available
 }
 
-// aiHeaderValuesFromVault applies the vault's header values to the record's
-// header names, matched by name. A stored value without a name in the record
-// is dropped: the name was the config, and it is gone.
-func aiHeaderValuesFromVault(raw string, headers []store.ProviderHeader) []store.ProviderHeader {
+// aiReadHeaderValues requires every configured header to be present in the
+// vault record. An explicitly saved empty value still counts as present.
+func aiReadHeaderValues(provider store.Provider, getSecret func(string) (string, bool, error)) ([]store.ProviderHeader, bool) {
+	raw, found, err := getSecret(aiHeaderValuesSecretName(provider.ID))
+	if err != nil || !found {
+		return nil, false
+	}
 	var stored []store.ProviderHeader
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
-		return headers
+		return nil, false
 	}
 	values := make(map[string]string, len(stored))
 	for _, h := range stored {
-		values[h.Name] = h.Value
+		values[strings.ToLower(h.Name)] = h.Value
 	}
+	headers := slices.Clone(provider.Headers)
 	for i := range headers {
-		headers[i].Value = values[headers[i].Name]
+		value, found := values[strings.ToLower(headers[i].Name)]
+		if !found || !httpguts.ValidHeaderFieldValue(value) {
+			return nil, false
+		}
+		headers[i].Value = value
 	}
-	return headers
+	return headers, true
 }
 
 // aiModel is the provider and model requests go to, or why there is none. It is

@@ -29,6 +29,8 @@ import (
 	"motty/internal/aiproviderimport"
 	"motty/internal/vault"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
@@ -192,7 +194,6 @@ const (
 	aiFormFocusURL
 	aiFormFocusModelsURL
 	aiFormFocusProxy
-	aiFormFocusHeader
 	aiFormFocusHeaderValue
 	aiFormFocusKey
 )
@@ -210,8 +211,7 @@ type aiHeaderRow struct {
 // aiFormFocusHeaderNames and aiFormFocusHeaderValues give the header rows'
 // editors focus values of their own: values bound to one field must be
 // unique, and the rows count grows while the form is open. The named values
-// above stay below these, so error focusing (aiFormFocusHeader) still lands
-// on the rows' region; the exact row is not asked for.
+// above stay below these, so validation can focus the indexed field.
 func aiFormFocusHeaderNames(i int) aiFormFocus {
 	return aiFormFocus(100 + 2*i)
 }
@@ -243,6 +243,8 @@ type aiSettingsUI struct {
 	modelsURL      text.Editor
 	proxyURL       text.Editor
 	headers        []*aiHeaderRow
+	savedHeaders   []store.ProviderHeader
+	headersUnread  bool // the vault could not supply the existing values
 	apiKey         text.Editor
 	cliPath        text.Editor
 	cliAutoPath    string
@@ -987,7 +989,7 @@ func (state *State) aiCloseDialog() {
 	cfg.formFocus = aiFormFocusNone
 	cfg.notice = ""
 	cfg.name, cfg.baseURL, cfg.modelsURL, cfg.proxyURL, cfg.apiKey = text.Editor{}, text.Editor{}, text.Editor{}, text.Editor{}, text.Editor{}
-	cfg.headers = nil
+	cfg.headers, cfg.savedHeaders, cfg.headersUnread = nil, nil, false
 	cfg.cliPath, cfg.authStyle, cfg.apiFormat = text.Editor{}, "", ""
 	cfg.cliAutoPath, cfg.cliPathMissing = "", false
 	cfg.proxyHadPassword = false
@@ -1373,7 +1375,9 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.baseURL.Insert(provider.BaseURL)
 	cfg.modelsURL.Insert(provider.ModelsURL)
 	cfg.proxyURL.Insert(provider.ProxyURL)
-	state.aiResetHeaderRows(state.aiHeaderRowsForForm(provider))
+	headers, read := state.aiHeaderRowsForForm(provider)
+	cfg.headersUnread = !read
+	state.aiResetHeaderRows(headers)
 	cfg.cliPath.Insert(provider.CLIPath)
 	if provider.HasKey && !store.IsCLIKind(provider.Kind) {
 		state.prefillProviderKey(provider.ID)
@@ -1401,20 +1405,47 @@ func (state *State) prefillProviderKey(providerID string) {
 	cfg.keySaved, cfg.savedKey = true, value
 }
 
-// aiHeaderRowsForForm returns the provider's header rows with the values the
-// vault holds, for the edit form. A vault that cannot answer leaves the values
-// empty, as prefillProviderKey does for the key: an unopened vault must not be
-// woken just to show what is saved.
-func (state *State) aiHeaderRowsForForm(provider store.Provider) []store.ProviderHeader {
+// aiHeaderRowsForForm leaves unavailable values blank and reports whether they
+// are known, so a blank placeholder cannot overwrite a saved value.
+func (state *State) aiHeaderRowsForForm(provider store.Provider) ([]store.ProviderHeader, bool) {
+	if !provider.HasHeaderValues {
+		return provider.Headers, true
+	}
 	opened := state.secrets.vault
-	if opened == nil || opened.Len() == 0 || opened.NeedsConversion() || !provider.HasHeaderValues {
-		return provider.Headers
+	if opened != nil && opened.Len() != 0 && !opened.NeedsConversion() {
+		if headers, read := aiReadHeaderValues(provider, opened.Get); read {
+			return headers, true
+		}
 	}
-	raw, found, err := opened.Get(aiHeaderValuesSecretName(provider.ID))
-	if err != nil || !found {
-		return provider.Headers
+	return provider.Headers, false
+}
+
+// aiKeepUnreadHeaderValues treats an existing blank field like an unread API
+// key. Preserve its latest value if the vault is now readable. An explicit
+// replacement or row removal can proceed without reading the old value.
+func (state *State) aiKeepUnreadHeaderValues(provider store.Provider, headers []store.ProviderHeader) bool {
+	var saved []store.ProviderHeader
+	for i, header := range headers {
+		matches := func(other store.ProviderHeader) bool {
+			return strings.EqualFold(header.Name, other.Name)
+		}
+		if header.Value != "" || !slices.ContainsFunc(state.ai.cfg.savedHeaders, matches) {
+			continue
+		}
+		if saved == nil {
+			var read bool
+			saved, read = state.aiHeaderRowsForForm(provider)
+			if !read {
+				return false
+			}
+		}
+		j := slices.IndexFunc(saved, matches)
+		if j < 0 {
+			return false
+		}
+		headers[i].Value = saved[j].Value
 	}
-	return aiHeaderValuesFromVault(raw, provider.Headers)
+	return true
 }
 
 // aiResetHeaderRows fills the form's header rows from the provider's headers,
@@ -1422,9 +1453,11 @@ func (state *State) aiHeaderRowsForForm(provider store.Provider) []store.Provide
 // button appends one, and saving drops a pair whose name is empty.
 func (state *State) aiResetHeaderRows(headers []store.ProviderHeader) {
 	cfg := &state.ai.cfg
-	cfg.headers = nil
+	cfg.headers, cfg.savedHeaders = nil, nil
 	for _, h := range headers {
-		cfg.headers = append(cfg.headers, state.aiNewHeaderRow(h.Name, h.Value))
+		row := state.aiNewHeaderRow(h.Name, h.Value)
+		cfg.headers = append(cfg.headers, row)
+		cfg.savedHeaders = append(cfg.savedHeaders, store.ProviderHeader{Name: row.name.String(), Value: row.value.String()})
 	}
 }
 
@@ -1458,7 +1491,7 @@ func printableLine(r rune) bool { return !unicode.IsControl(r) }
 // headerNameRune accepts what a header name may hold: a bare token, no colon,
 // no space, no control or non-ASCII rune. The store rejects the rest.
 func headerNameRune(r rune) bool {
-	return r > ' ' && r < 0x7f && r != ':'
+	return r < 0x7f && httpguts.ValidHeaderFieldName(string(r))
 }
 
 // headerValueRune accepts what a header value may hold: printable runes and
@@ -1469,34 +1502,6 @@ func headerValueRune(r rune) bool {
 
 // modelNameRune accepts what a model name may hold.
 func modelNameRune(r rune) bool { return !unicode.IsControl(r) && !unicode.IsSpace(r) }
-
-// headersEqual compares two header lists by name and value; slices.Equal
-// works too, but the helper keeps the comparison's intent readable.
-func headersEqual(a, b []store.ProviderHeader) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// validHeaderName reports whether name is a bare token: no colon, space,
-// control or non-ASCII rune, matching what the store accepts.
-func validHeaderName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for _, r := range name {
-		if r <= ' ' || r >= 0x7f || r == ':' {
-			return false
-		}
-	}
-	return true
-}
 
 func newProviderID() string {
 	var b [8]byte
@@ -1533,19 +1538,20 @@ func (state *State) aiSubmitProvider() {
 	// The header rows: pairs with a name carry, blank rows are dropped, and a
 	// name that is not a bare token sends the user back to its row.
 	var headers []store.ProviderHeader
-	for _, row := range cfg.headers {
+	for i, row := range cfg.headers {
 		headerName := strings.TrimSpace(row.name.String())
 		headerValue := row.value.String()
 		if headerName == "" {
 			continue
 		}
-		if !validHeaderName(headerName) {
+		if !httpguts.ValidHeaderFieldName(headerName) {
 			cfg.formErr = m.ErrFormHeader
-			cfg.formFocus = aiFormFocusHeader
+			cfg.formFocus = aiFormFocusHeaderNames(i)
 			return
 		}
 		headers = append(headers, store.ProviderHeader{Name: headerName, Value: headerValue})
 	}
+	headersChanged := !slices.Equal(headers, cfg.savedHeaders)
 	// keepsKey is an empty field on a provider whose saved key the form could
 	// not read (a vault it could not open): that is "keep what is saved", not
 	// "no key". An empty field on a form that showed the key is the user
@@ -1601,30 +1607,34 @@ func (state *State) aiSubmitProvider() {
 		if keepsKey {
 			provider.APIKey, provider.HasKey = old.APIKey, old.HasKey
 		}
+		if !headersChanged {
+			provider.Headers, provider.HasHeaderValues = old.Headers, old.HasHeaderValues
+		}
 		connectionChanged = provider.Kind != old.Kind || provider.BaseURL != old.BaseURL || provider.ModelsURL != old.ModelsURL ||
 			provider.ProxyURL != old.ProxyURL || proxyPassword != "" || keyChanged || provider.AuthStyle != old.AuthStyle ||
-			!headersEqual(provider.Headers, old.Headers) || provider.HasHeaderValues != old.HasHeaderValues ||
+			headersChanged ||
 			provider.CLIPath != old.CLIPath
 		resetAuth = cliProvider && (provider.Kind != old.Kind || provider.CLIPath != old.CLIPath)
 	}
-	// A header value authenticates the request, so it is vault material like
-	// the key: the record keeps the names, the vault one secret with all the
-	// values of this provider as a JSON list. A change of names or values
-	// rewrites it; a provider left without headers drops the secret.
-	headerValues := make([]store.ProviderHeader, 0, len(headers))
-	for _, h := range headers {
-		headerValues = append(headerValues, h)
-	}
-	encodedHeaderValues, err := json.Marshal(headerValues)
-	if err != nil {
-		cfg.formErr = fmt.Sprintf(m.ErrFormSaveFmt, err.Error())
+	if headersChanged && cfg.headersUnread && !state.aiKeepUnreadHeaderValues(old, headers) {
+		cfg.formErr = m.HeaderValuesUnavailable
 		return
 	}
+	// Only a deliberate header edit replaces the vault record. Removing all
+	// rows clears it; saving other provider settings leaves it alone.
 	var headerChanges []vault.Change
-	if len(headers) > 0 {
-		headerChanges = append(headerChanges, vault.Change{Name: aiHeaderValuesSecretName(provider.ID), Value: string(encodedHeaderValues)})
-	} else if editing && (len(old.Headers) > 0 || old.HasHeaderValues) {
-		headerChanges = append(headerChanges, vault.Change{Name: aiHeaderValuesSecretName(provider.ID), Delete: true})
+	if headersChanged {
+		secret := aiHeaderValuesSecretName(provider.ID)
+		if len(headers) == 0 {
+			headerChanges = append(headerChanges, vault.Change{Name: secret, Delete: true})
+		} else {
+			encoded, err := json.Marshal(headers)
+			if err != nil {
+				cfg.formErr = fmt.Sprintf(m.ErrFormSaveFmt, err.Error())
+				return
+			}
+			headerChanges = append(headerChanges, vault.Change{Name: secret, Value: string(encoded)})
+		}
 	}
 	// A proxy password is a secret like the API key: the URL keeps only the
 	// address and user name, and the password goes to the vault.

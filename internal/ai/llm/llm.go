@@ -1,7 +1,6 @@
 // Package llm is a small streaming client for two LLM wire protocols:
 // OpenAI-compatible Chat Completions and Anthropic Messages. It uses only the
-// standard library, never logs, and never lets the API key or proxy password
-// reach an error message or an event.
+// standard library, never logs, and scrubs provider credentials from errors.
 package llm
 
 import (
@@ -230,7 +229,8 @@ type Config struct {
 	// asked for, such as a gateway's tenant header. A pair takes effect when
 	// its name is set; the user's headers are set after the built-in ones, so
 	// they win over defaults this client would otherwise send.
-	Headers []ProviderHeader // Client is used for all requests. Nil selects a client with no overall
+	Headers []ProviderHeader
+	// Client is used for all requests. Nil selects a client with no overall
 	// timeout but with dial, TLS and response-header timeouts.
 	Client *http.Client
 	// MaxResponseBytes bounds the total bytes of one SSE stream (default 16 MiB).
@@ -291,10 +291,7 @@ type base struct {
 }
 
 func newBase(cfg Config, endpoint string) base {
-	c := cfg.Client
-	if c == nil {
-		c = defaultClient(cfg)
-	}
+	c := NewHTTPClient(cfg)
 	m := cfg.MaxResponseBytes
 	if m <= 0 {
 		m = defaultMaxResponse
@@ -341,18 +338,33 @@ func defaultClient(cfg Config) *http.Client {
 	}}
 }
 
-// scrub removes the API key and proxy password (raw and JSON-escaped) from s.
+// scrub removes API keys, proxy passwords and custom header values, including
+// their JSON-escaped forms. Prefer longer matches when credentials overlap.
 func (b *base) scrub(s string) string {
-	for _, secret := range []string{b.key, b.proxyPass} {
+	secrets := make([]string, 0, 2+len(b.headers))
+	secrets = append(secrets, b.key, b.proxyPass)
+	for _, header := range b.headers {
+		secrets = append(secrets, header.Value)
+	}
+	var variants []string
+	for _, secret := range secrets {
 		if secret == "" {
 			continue
 		}
-		s = strings.ReplaceAll(s, secret, "***")
+		variants = append(variants, secret)
 		if esc, err := json.Marshal(secret); err == nil && len(esc) > 2 {
-			s = strings.ReplaceAll(s, string(esc[1:len(esc)-1]), "***")
+			variants = append(variants, string(esc[1:len(esc)-1]))
 		}
 	}
-	return s
+	if len(variants) == 0 {
+		return s
+	}
+	sort.SliceStable(variants, func(i, j int) bool { return len(variants[i]) > len(variants[j]) })
+	replacements := make([]string, 0, 2*len(variants))
+	for _, variant := range variants {
+		replacements = append(replacements, variant, "***")
+	}
+	return strings.NewReplacer(replacements...).Replace(s)
 }
 
 type scrubbedError struct {
@@ -364,11 +376,12 @@ func (e *scrubbedError) Error() string { return e.msg }
 func (e *scrubbedError) Unwrap() error { return e.err }
 
 func (b *base) scrubErr(err error) error {
-	if err == nil || (b.key == "" && b.proxyPass == "") {
-		return err
+	if err == nil {
+		return nil
 	}
-	if m := err.Error(); strings.Contains(m, b.key) || (b.proxyPass != "" && strings.Contains(m, b.proxyPass)) || b.scrub(m) != m {
-		return &scrubbedError{msg: b.scrub(m), err: errors.Unwrap(err)}
+	message := err.Error()
+	if scrubbed := b.scrub(message); scrubbed != message {
+		return &scrubbedError{msg: scrubbed, err: errors.Unwrap(err)}
 	}
 	return err
 }
@@ -391,7 +404,7 @@ func (b *base) do(ctx context.Context, method, url string, body []byte, hdr func
 	if resp.StatusCode/100 != 2 {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: b.snippet(snippet)}
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Status: b.scrub(resp.Status), Body: b.snippet(snippet)}
 	}
 	return resp, nil
 }

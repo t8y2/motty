@@ -5,8 +5,8 @@
 // Security notes: provider API keys are not stored here any more. They live in
 // the encrypted saved-passwords vault; the store only remembers whether a
 // provider has one (Provider.HasKey). Provider proxy passwords are kept the
-// same way (Provider.HasProxyPassword); the proxy URL itself keeps only the
-// address and user name. The legacy api_key column of schema v1
+// same way (Provider.HasProxyPassword), as are custom header values. The proxy
+// URL keeps only the address and user name. The legacy api_key column of schema v1
 // is kept so old databases can be migrated, but nothing writes it, and
 // LegacyKeys/ClearLegacyKey let the caller move and wipe what is left. The
 // file and its parent directory are created with owner-only permissions
@@ -28,6 +28,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // Sentinel errors.
@@ -428,8 +430,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	if !ValidAPIFormat(p.APIFormat) {
 		return fmt.Errorf("%w: unsupported API format", ErrInvalid)
 	}
-	// A header name is a bare token: no colon, no space, no control or
-	// non-ASCII rune. A pair with an empty name is dropped, and the same name
+	// Use the HTTP field-name syntax. A pair with an empty name is dropped, and the same name
 	// twice is an error: which value would a request carry? The values are
 	// vault-backed and never reach the store; they are stripped here, so a
 	// caller passing them in memory cannot leak them into the database.
@@ -440,15 +441,17 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 		if name == "" {
 			continue
 		}
-		for _, r := range name {
-			if r <= ' ' || r >= 0x7f || r == ':' {
-				return fmt.Errorf("%w: the header name %q is not a bare token", ErrInvalid, name)
-			}
+		if !httpguts.ValidHeaderFieldName(name) {
+			return fmt.Errorf("%w: the header name %q is not a bare token", ErrInvalid, name)
 		}
-		if seen[name] {
+		if !httpguts.ValidHeaderFieldValue(h.Value) {
+			return fmt.Errorf("%w: the header %q has an invalid value", ErrInvalid, name)
+		}
+		canonical := strings.ToLower(name)
+		if seen[canonical] {
 			return fmt.Errorf("%w: the header %q appears twice", ErrInvalid, name)
 		}
-		seen[name] = true
+		seen[canonical] = true
 		headers = append(headers, ProviderHeader{Name: name})
 	}
 	if p.HasHeaderValues && len(headers) == 0 {

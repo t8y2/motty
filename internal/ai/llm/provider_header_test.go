@@ -1,8 +1,12 @@
 package llm
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -58,5 +62,60 @@ func TestCustomHeaderOverridesBuiltinHeader(t *testing.T) {
 	collect(t, ch)
 	if hdr.Get("anthropic-version") != "9999-custom" {
 		t.Fatalf("version header %q, want the custom value", hdr.Get("anthropic-version"))
+	}
+}
+
+func TestProviderHeaderCredentialsAreScrubbed(t *testing.T) {
+	const secret = `gateway-secret-"quoted"`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, r.Header.Get("X-Gateway-Key"), http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	for _, proto := range protos {
+		t.Run(proto.name, func(t *testing.T) {
+			cfg := Config{BaseURL: server.URL, Headers: []ProviderHeader{{Name: "X-Gateway-Key", Value: secret}}}
+			client := proto.new(cfg)
+			_, streamErr := client.Stream(bg, simpleReq)
+			_, modelsErr := client.Models(bg)
+			for _, err := range []error{streamErr, modelsErr} {
+				if err == nil || strings.Contains(err.Error(), "gateway-secret") || !strings.Contains(err.Error(), "***") {
+					t.Fatalf("expected a redacted HTTP error, got %v", err)
+				}
+			}
+			b := newBase(cfg, server.URL)
+			escaped, err := json.Marshal(secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.scrubErr(errors.New(string(escaped[1 : len(escaped)-1]))); err.Error() != "***" {
+				t.Fatalf("expected an escaped transport error to be redacted, got %v", err)
+			}
+		})
+	}
+}
+
+func TestProviderHeaderStaysOnItsOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("provider followed a cross-origin redirect")
+	}))
+	defer other.Close()
+	var withinOrigin atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Gateway-Key") != "gateway-token" {
+			t.Error("gateway header was lost on the original origin")
+		}
+		if r.URL.Path == "/v1/models" {
+			http.Redirect(w, r, "/latest/models", http.StatusFound)
+			return
+		}
+		withinOrigin.Store(true)
+		http.Redirect(w, r, other.URL, http.StatusFound)
+	}))
+	defer server.Close()
+	provider := NewOpenAI(Config{BaseURL: server.URL + "/v1",
+		Headers: []ProviderHeader{{Name: "X-Gateway-Key", Value: "gateway-token"}},
+	})
+	if _, err := provider.Models(bg); err == nil || !withinOrigin.Load() {
+		t.Fatalf("expected a same-origin redirect followed by a rejected cross-origin redirect, got %v", err)
 	}
 }
