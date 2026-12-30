@@ -254,6 +254,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 }
 
 func (state *State) cancelDesktopPaste(view *desktopView) {
+	view.files.waiting = nil
 	view.files.pasteAfter = false
 	view.files.pastePreparing = false
 	if view.pasteStop != nil {
@@ -302,6 +303,16 @@ func (state *State) pasteClipboardCurrent(view *desktopView) bool {
 }
 
 func (state *State) finishDesktopPaste(view *desktopView) {
+	if wait := view.files.waiting; wait != nil {
+		if !state.ownsDesktopClipboard(view) || !wait.source.receive.away || time.Now().After(view.pasteDeadline) ||
+			view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus().Version != view.pasteVersion {
+			state.cancelDesktopPaste(view)
+		} else if !state.pasteClipboardCurrent(view) {
+			// The native clipboard can change before the watcher wakes us.
+			state.clipboardDirty.Store(true)
+		}
+		return
+	}
 	if view.files.pasteAfter {
 		drop := !state.ownsDesktopClipboard(view)
 		if !drop && view.files.pastePreparing {

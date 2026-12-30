@@ -42,6 +42,76 @@ type desktopFileWrite struct {
 	promise    uint64 // zero for downloaded paths
 }
 
+// A paste in another desktop can precede the source's file descriptors or
+// download. Only a verified clipboard write for that selection may resume it.
+type desktopFilePaste struct {
+	source *desktopFiles
+	copy   desktopClipboardCopy
+}
+
+func (state *State) waitForDesktopFileCopy(view *desktopView) bool {
+	target, ok := view.session.(desktop.ClipboardConfirmer)
+	if !ok || view.pasteSequence == 0 || view.files.remote == nil {
+		return false
+	}
+	windows := []*State{state}
+	if group := state.options.Group; group != nil {
+		windows = group.windows()
+	}
+	for _, window := range windows {
+		for i := range window.sessions {
+			source := window.sessions[i].desk
+			if source == nil || source == view || !source.files.receive.away || !source.isRDP() {
+				continue
+			}
+			r := &source.files.receive
+			if r.departure.sequence != view.pasteSequence || !window.fileReceiveTarget(source) {
+				continue
+			}
+			confirmer, ok := source.session.(desktop.ClipboardConfirmer)
+			if !ok {
+				continue
+			}
+			status := confirmer.ClipboardOfferStatus()
+			copy := window.desktopClipboardCopy(source)
+			if copy.version != status.Version || copy.sequence != view.pasteSequence ||
+				!window.permitsFileCopy(source, copy, false) {
+				continue
+			}
+			// A local copy can supersede an accepted list before focus leaves
+			// the source, even when the watcher has not reported it yet.
+			if !status.FileListPending && (copy != r.accepted || !r.downloading && !source.files.hasPending) {
+				continue
+			}
+			view.files.waiting = &desktopFilePaste{source: &source.files, copy: copy}
+			view.pasteVersion = target.ClipboardOfferStatus().Version
+			view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
+			view.pasteStop = state.scheduleWake(desktopPasteTimeout)
+			return true
+		}
+	}
+	return false
+}
+
+// Resume only after offerClipboard has invalidated old reads and started the
+// new offer. Starting it earlier can invalidate that very offer on RDP.
+func (state *State) finishDesktopFileCopyPaste(view *desktopView, wait *desktopFilePaste) {
+	sequence := state.options.ClipboardSequence()
+	if sequence == view.pasteSequence {
+		return
+	}
+	state.cancelDesktopPaste(view)
+	r := &wait.source.receive
+	// Windows may repeat the format list before answering the request.
+	if sequence == 0 || sequence != r.written.sequence || r.accepted.first != wait.copy.first ||
+		r.accepted.sequence != wait.copy.sequence || r.accepted.generation != wait.copy.generation ||
+		view.files.sentKey == "" || view.files.sentKey != wait.source.sentKey {
+		return
+	}
+	view.pasteSequence = sequence
+	state.pressPasteWhenOffered(view, r.written.promise != 0)
+}
+
 func (state *State) desktopClipboardCopy(view *desktopView) desktopClipboardCopy {
 	copy := desktopClipboardCopy{generation: state.clipboardGeneration.Load()}
 	if source, ok := view.session.(desktop.FileAnnouncements); ok {

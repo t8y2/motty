@@ -32,6 +32,7 @@ var hitSettingsRDPConfirmFiles = tree.ID(settingsHits, "rdp-confirm-files")
 // desktopFiles is a desktop session's side of that transfer.
 type desktopFiles struct {
 	receive desktopFileReceive
+	waiting *desktopFilePaste
 	upload  *guestUpload
 	paste   *guestPaste
 	// remote is the session when its protocol can take files, nil for one that
