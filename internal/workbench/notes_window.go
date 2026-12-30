@@ -214,7 +214,7 @@ func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI, width floa
 // the mode switch.
 func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	v := &n.view
-	mode := v.mode
+	mode := n.displayMode()
 	if mode == noteSplit && width < 640 {
 		mode = noteSource
 	}

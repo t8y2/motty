@@ -258,7 +258,7 @@ func (s *State) noteViewEditor(n *notesUI, id gfx.ID, activate bool) *text.Edito
 		}
 		return &n.title
 	case hitNoteBody:
-		if n.windowView && n.view.mode == notePreview {
+		if n.windowView && n.displayMode() == notePreview {
 			return nil
 		}
 		if activate && !s.activateNoteView(n) || !activate && n.owner != n && n.composing() {

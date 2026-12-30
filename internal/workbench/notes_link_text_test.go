@@ -66,3 +66,52 @@ func TestLinkTextNotes(t *testing.T) {
 		t.Fatal("could not locate the renamed file")
 	}
 }
+
+func TestLinkedTextSourceMode(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.setActiveSection(sectionNotes)
+	n := &state.notes
+	n.view.mode = notePreview
+	for ext, want := range map[string]string{"txt": "txt", "JSON": "json", "xml": "xml", "config": "ini", "md": "markdown", "markdown": "markdown"} {
+		path := filepath.Join(t.TempDir(), "sample."+ext)
+		if err := os.WriteFile(path, []byte("{\"name\": \"**text**\"}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !state.linkNotePaths([]string{path}) {
+			t.Fatal(n.error)
+		}
+		if got := n.sourceLanguage(); got != want {
+			t.Errorf("%s language = %q, want %q", ext, got, want)
+		}
+		if want == "markdown" {
+			if n.displayMode() != notePreview {
+				t.Error("lost Markdown preview preference")
+			}
+			continue
+		}
+		if n.displayMode() != noteSource {
+			t.Errorf("expected source for %s", ext)
+		}
+		before := n.body.String()
+		state.formatNote(1)
+		if n.body.String() != before {
+			t.Errorf("formatted a %s file as Markdown", ext)
+		}
+		canvas, _ := paintedTexts(state)
+		found := false
+		for _, hit := range canvas.Hits() {
+			if hit.ID == hitNoteBody {
+				found = true
+			}
+			if _, ok := hit.ID.In(hitNoteFormats); ok {
+				t.Errorf("Markdown formatting shown for %s", ext)
+			}
+			if _, ok := hit.ID.In(hitNoteModes); ok {
+				t.Errorf("Markdown mode switch shown for %s", ext)
+			}
+		}
+		if !found {
+			t.Errorf("missing source editor for %s", ext)
+		}
+	}
+}
