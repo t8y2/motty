@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -139,6 +140,44 @@ func unquoteSFTPPath(input string) string {
 	return input
 }
 
+// isWindowsRemoteDrivePath reports whether p is a Windows SFTP server path
+// with a leading slash and drive prefix (for example "/C:" or "/C:/Users").
+func isWindowsRemoteDrivePath(p string) bool {
+	return len(p) >= 3 && p[0] == '/' && isASCIILetter(p[1]) && p[2] == ':' && (len(p) == 3 || p[3] == '/')
+}
+
+func (folder *sftpFolder) usesWindowsRemotePaths() bool {
+	if isWindowsRemoteDrivePath(folder.path) {
+		return true
+	}
+	for _, visit := range folder.history.entries {
+		if isWindowsRemoteDrivePath(visit.path) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeRemotePathInput adapts Windows drive-letter paths (such as
+// "C:\Users\name" or "C:/Users/name") into SFTP paths ("/C:/Users/name") only
+// when the remote folder is already known to use Windows drive paths. On POSIX
+// servers backslashes and colons remain literal path characters.
+func normalizeRemotePathInput(folder *sftpFolder, input string) string {
+	if folder == nil || !folder.usesWindowsRemotePaths() || input == "" {
+		return input
+	}
+	if len(input) >= 2 && isASCIILetter(input[0]) && input[1] == ':' && (len(input) == 2 || input[2] == '\\' || input[2] == '/') {
+		return "/" + strings.ReplaceAll(input, `\`, "/")
+	}
+	if len(input) >= 3 && input[0] == '/' && isASCIILetter(input[1]) && input[2] == ':' && (len(input) == 3 || input[3] == '\\' || input[3] == '/') {
+		return strings.ReplaceAll(input, `\`, "/")
+	}
+	if input[0] != '\\' && strings.ContainsRune(input, '\\') {
+		return strings.ReplaceAll(input, `\`, "/")
+	}
+	return input
+}
+
 func (state *State) submitSFTPPath(view *sftpView) {
 	folder := view.active()
 	destination := unquoteSFTPPath(folder.pathInput().String())
@@ -148,6 +187,9 @@ func (state *State) submitSFTPPath(view *sftpView) {
 		return
 	}
 	if !view.local {
+		if !view.container {
+			destination = normalizeRemotePathInput(folder, destination)
+		}
 		raw, err := folder.remotePathFromInput(destination)
 		if err != nil {
 			state.showSFTPPathErrorAt(view, destination, err)
