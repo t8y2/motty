@@ -1003,7 +1003,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
 		OutputSaveTime:               state.outputSaveTime,
-		AutoLog:                      state.autoLog,
+		AutoLog:                      state.autoLog.forStorage(state.options.PortableRoot),
 		OutputLogTimestamp:           string(state.outputLogTimestamp),
 		TerminalIntense:              state.terminalIntense.String(),
 		TerminalLineHeightPercent:    int(state.terminalLineHeight.Value),
@@ -1690,7 +1690,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
-	state.applyAutoLog(saved.AutoLog)
+	state.applyAutoLog(saved.AutoLog.resolved(state.options.PortableRoot))
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort

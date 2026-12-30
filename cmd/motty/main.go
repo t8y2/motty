@@ -582,6 +582,11 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return state != nil && state.ProfileLocked()
 		})
 	}
+	location := datadir.Current()
+	var portableRoot string
+	if location.Portable {
+		portableRoot = filepath.Dir(location.Dir)
+	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
 		DevelopmentSource:         importSource,
@@ -617,7 +622,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return preview, nil
 		},
 		CloseWindow:        func() { requestClose(func() { mainWindow.Close() }) },
-		KnownHostsPath:     knownHostsPath(datadir.Current().Dir),
+		KnownHostsPath:     knownHostsPath(location.Dir),
+		PortableRoot:       portableRoot,
 		Keystore:           keystore(),
 		PreferredLanguages: preferredLanguages,
 		TerminalSymbolFont: terminalSymbolFontFamily,
