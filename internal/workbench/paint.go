@@ -1671,18 +1671,31 @@ func (state *State) tabHoverDetail(session *Session) string {
 	}
 	label := state.messages.FieldTags
 	program := state.programStatusHint(session)
+	// A status line such as "Done · omp" does not say what finished; the
+	// missed notification does, so the hover shows both.
+	missed := ""
+	if session.notifyUnseen {
+		missed = session.notifyUnseenHint
+	}
 	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
 		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label &&
-		session.tabDetailProgram == program {
+		session.tabDetailProgram == program && session.tabDetailMissed == missed {
 		return session.tabDetail
 	}
 	session.tabDetailAddress, session.tabDetailProtocol = address, protocol
 	session.tabDetailTags, session.tabDetailNotes = tags, notes
 	session.tabDetailLabel, session.tabDetailProgram = label, program
+	session.tabDetailMissed = missed
 	session.tabDetailValid = true
 	var builder strings.Builder
 	if program != "" {
 		builder.WriteString(program)
+	}
+	if missed != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(missed)
 	}
 	if protocol != "" || address != "" {
 		if builder.Len() > 0 {

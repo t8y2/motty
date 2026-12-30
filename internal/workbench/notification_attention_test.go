@@ -99,6 +99,25 @@ func TestNotificationMarkShowsItsTextOnHover(t *testing.T) {
 	}
 }
 
+// omp also reports OSC 7501, whose "done" line says nothing about what
+// finished. The hover still carries the missed notification beside it.
+func TestNotificationTextShowsBesideProgramStatusOnHover(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Notify = func(app.Notification) error { return nil }
+	session := &state.sessions[0]
+	state.setActiveSection(sectionSettings)
+	state.applyOutput(session, []byte(workbenchProgramStatusOSC("state=done:app=omp")))
+	state.applyOutput(session, []byte("\x1b]99;i=1:d=0;Fix the parser\x1b\\\x1b]99;i=1:p=body;Complete\x1b\\"))
+	detail := state.tabHoverDetail(session)
+	if !strings.Contains(detail, state.messages.ProgramStatus.Done+" · omp") || !strings.Contains(detail, "Fix the parser") || !strings.Contains(detail, "Complete") {
+		t.Fatalf("hover detail = %q, want the status and the notification", detail)
+	}
+	state.setActiveSection(sectionTerminal)
+	if detail := state.tabHoverDetail(session); strings.Contains(detail, "Fix the parser") {
+		t.Fatalf("seen notification still on hover: %q", detail)
+	}
+}
+
 func TestNotificationMarkClearsOnAKeyInThatTerminal(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.options.Notify = func(app.Notification) error { return nil }

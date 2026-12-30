@@ -112,10 +112,6 @@ func (state *State) markActiveProgramStatusSeen() {
 // cached on the session because a warm tab strip must not allocate.
 func (state *State) programStatusHint(session *Session) string {
 	if !session.programStatusOK {
-		// A missed notification is the only status a program without OSC 7501 has.
-		if session.notifyUnseen {
-			return session.notifyUnseenHint
-		}
 		return ""
 	}
 	if session.tabProgramValid && session.tabProgramOK && session.tabProgram == session.programStatus {

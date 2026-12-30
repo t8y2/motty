@@ -434,6 +434,7 @@ type Session struct {
 	tabDetailNotes    string
 	tabDetailLabel    string
 	tabDetailProgram  string
+	tabDetailMissed   string
 	tabDetailValid    bool
 	// tabProgram caches the OSC 7501 status line in the same detail block.
 	tabProgram      term.ProgramStatus
