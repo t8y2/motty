@@ -326,12 +326,7 @@ func integrationActivation(name, token, file, dir string) string {
 // ptyThemeSeparatorZsh is the compact single-line form of promptThemeSeparator
 // for ptyDirectoryInstall, keeping the assembled PTY line well below Linux's
 // 4096-byte canonical input limit even with a long startup directory and token.
-const ptyThemeSeparatorZsh = `__motty_th(){ ((${+_p9k_empty_line_idx}))&&[[ -z ${_p9k_t[3]-} ]]&&{ _motty_ti=$_p9k_empty_line_idx;typeset -gi _p9k_empty_line_idx=3;_motty_tf=1;};};__motty_tr(){ [[ -n ${_motty_tf-} ]]&&{ unset _motty_tf;typeset -gi _p9k_empty_line_idx=$_motty_ti;unset _motty_ti;};};`
-
-// maxPtyIntegrationBytes is Linux's canonical input line budget (MAX_CANON /
-// N_TTY_BUF_SIZE). A longer line typed into a PTY with ICANON enabled truncates
-// the trailing motty-ready marker.
-const maxPtyIntegrationBytes = 4096
+const ptyThemeSeparatorZsh = `__motty_th(){ if ((${+_p9k_empty_line_idx}))&&[[ -z ${_p9k_t[3]-} ]];then _motty_ti=$_p9k_empty_line_idx;typeset -gi _p9k_empty_line_idx=3;_motty_tf=1;fi;};__motty_tr(){ if [[ -n ${_motty_tf-} ]];then unset _motty_tf;typeset -gi _p9k_empty_line_idx=$_motty_ti;unset _motty_ti;fi;};`
 
 // ptyDirectoryInstall is the reporting hook the pty-only integration installs.
 // It is written to be parsed by both Bash and Zsh without naming either in
@@ -390,11 +385,7 @@ func ptyDirectoryIntegration(token, directory, report string) string {
 	// buffered as typeahead, as it could reorder later lines of a multi-line
 	// paste; the hook's own semicolons keep the statements separate.
 	install := strings.ReplaceAll(ptyDirectoryInstall, "\n", "; ")
-	line := guard + start + strings.Replace(install, "__MOTTY_DIRECTORY__", report, 1) + restore
-	if len(line) >= maxPtyIntegrationBytes {
-		return ""
-	}
-	return line
+	return guard + start + strings.Replace(install, "__MOTTY_DIRECTORY__", report, 1) + restore
 }
 
 // PtyShellIntegration returns PtyDirectoryIntegration for this connection and

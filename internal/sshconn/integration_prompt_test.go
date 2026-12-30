@@ -314,8 +314,10 @@ func TestPtyDirectoryIntegrationCanonicalLineBudget(t *testing.T) {
 	if line == "" {
 		t.Fatal("PtyDirectoryIntegration dropped a 350-byte startup directory")
 	}
-	if len(line) >= 4096 || strings.Count(line, "\n") != 1 {
-		t.Fatalf("assembled line = %d bytes (limit < 4096), newlines = %d", len(line), strings.Count(line, "\n"))
+	// Linux's canonical input buffer holds up to 4096 bytes including the
+	// trailing newline delimiter.
+	if len(line) > 4096 || strings.Count(line, "\n") != 1 {
+		t.Fatalf("assembled line = %d bytes (limit <= 4096), newlines = %d", len(line), strings.Count(line, "\n"))
 	}
 	if !strings.Contains(line, "cd -- "+shellQuote(dir350)) {
 		t.Fatalf("assembled line omitted startup directory cd command")
@@ -323,16 +325,57 @@ func TestPtyDirectoryIntegrationCanonicalLineBudget(t *testing.T) {
 	if !strings.Contains(line, "motty-ready;"+token) {
 		t.Fatalf("assembled line omitted ready marker")
 	}
-	// An oversized startup directory that cannot fit in the canonical input
-	// buffer must not be emitted truncated.
-	hugeDir := "/" + strings.Repeat("d", 1200)
-	if got := PtyDirectoryIntegration(token, hugeDir); got != "" {
-		t.Fatalf("expected oversized directory line to be rejected, got %d bytes", len(got))
+	// Non-canonical line editors (such as Zsh ZLE) accept lines longer than
+	// MAX_CANON; long startup directories must keep both the cd and hook rather
+	// than being discarded.
+	dir700 := "/" + strings.Repeat("d", 699)
+	longLine := PtyDirectoryIntegration(token, dir700)
+	if longLine == "" {
+		t.Fatal("PtyDirectoryIntegration discarded a 700-byte startup directory")
 	}
-	// Also test the exact quoting expansion boundary: single quotes expand 4x.
-	quotedDir := "/" + strings.Repeat("a'", 120)
-	if got := PtyDirectoryIntegration(token, quotedDir); got != "" && len(got) >= 4096 {
-		t.Fatalf("quoted directory line exceeded canonical limit: %d bytes", len(got))
+	if !strings.Contains(longLine, "cd -- "+shellQuote(dir700)) {
+		t.Fatalf("long assembled line omitted startup directory cd command")
+	}
+	if !strings.Contains(longLine, "motty-ready;"+token) {
+		t.Fatalf("long assembled line omitted ready marker")
+	}
+}
+
+func TestPtyDirectoryIntegrationZshErrExitKeepsShellAlive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{name: "pty", line: PtyDirectoryIntegration("issue4555", "")},
+		{name: "subshell", line: SubshellDirectoryIntegration("issue4555")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Run with ERR_EXIT enabled and no Powerlevel10k state; both
+			// __motty_th (first prompt) and __motty_tr (second prompt) must
+			// return 0 so the shell stays alive.
+			script := "setopt ERR_EXIT\n" + tc.line + `
+__motty_oscdir
+__motty_oscdir
+print 'STILL_ALIVE=1'
+`
+			var stderr strings.Builder
+			cmd := exec.Command(zsh, "-f", "-c", script)
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("zsh with ERR_EXIT exited: %v\nstdout: %q\nstderr: %s", err, out, stderr.String())
+			}
+			if !strings.Contains(string(out), "STILL_ALIVE=1") {
+				t.Fatalf("shell did not reach end of script: %q", out)
+			}
+		})
 	}
 }
 
