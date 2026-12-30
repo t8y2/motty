@@ -440,19 +440,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return nil, fmt.Errorf("configure sync first")
 		}
 		return func() bool {
-			before := s.sync.manual
-			s.sync.manual = !on
-			if !s.saveResult() {
-				s.sync.manual = before
-				return false
-			}
-			s.sync.err, s.sync.retries, s.sync.runText = nil, 0, ""
-			if on {
-				s.scheduleSync()
-			} else {
-				s.stopSyncTimer()
-			}
-			return true
+			return s.setSyncAuto(on)
 		}, nil
 	}
 	if strings.HasPrefix(row.id, "sync_scope_") {

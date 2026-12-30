@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,9 @@ type syncState struct {
 	working bool
 	// manual is set when syncing only happens when the user asks for it.
 	manual bool
+	// pendingAutoSeq identifies an automatic-sync toggle waiting on the
+	// background persistence worker; manual changes only after it commits.
+	pendingAutoSeq uint64
 	// Keep the cause so a language change can reformat the last failure.
 	err error
 	// again is set when something changed while a sync was running.
@@ -1210,17 +1214,7 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 	case hitSyncRestore:
 		state.openSyncRestore()
 	case hitSyncAuto:
-		if state.sync.configured() {
-			state.sync.manual = !state.sync.manual
-			state.sync.err, state.sync.retries, state.sync.runText = nil, 0, ""
-			if state.sync.manual {
-				state.stopSyncTimer()
-			}
-			state.save()
-			if !state.sync.manual {
-				state.scheduleSync()
-			}
-		}
+		state.clickSyncAuto()
 	default:
 		if state.clickSyncTarget(id) {
 			return true
@@ -1234,19 +1228,87 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 	return true
 }
 
+// clickSyncAuto persists the toggled automatic-sync preference on the
+// background persistence worker when available so a busy store cannot stall the
+// window thread, and updates live state only after the write commits.
+func (state *State) clickSyncAuto() {
+	if !state.sync.configured() {
+		return
+	}
+	enabled := state.sync.manual
+	if !state.asyncSaves() || state.saveRefused() || state.persist.applying {
+		state.setSyncAuto(enabled)
+		return
+	}
+	epoch := state.syncEpoch
+	snapshot := state.snapshotForSave(state.persist.catalog, false)
+	if snapshot.Sync == nil {
+		return
+	}
+	snapshot.Sync.Manual = !enabled
+	var seq uint64
+	seq = state.queueSaveSyncAuto(snapshot, func(err error) {
+		if state.sync.pendingAutoSeq == seq {
+			state.sync.pendingAutoSeq = 0
+		}
+		if err != nil || state.syncEpoch != epoch || !state.sync.configured() {
+			return
+		}
+		state.applySyncAuto(enabled)
+	})
+	state.sync.pendingAutoSeq = seq
+}
+
+// setSyncAuto updates automatic syncing only after the preference reaches the
+// store, keeping the previous failure, retry count, and timer if saving fails.
+func (state *State) setSyncAuto(enabled bool) bool {
+	if !state.sync.configured() {
+		return false
+	}
+	before := state.sync.manual
+	var beforeSync []byte
+	if base := state.base(); base != nil {
+		beforeSync = base.payloads[syncConfigKey]
+	}
+	state.sync.manual = !enabled
+	if !state.saveResult() {
+		var afterSync []byte
+		if base := state.base(); base != nil {
+			afterSync = base.payloads[syncConfigKey]
+		}
+		// A conflict refresh may have already replaced state.sync with a newer
+		// target or preference from disk; only roll back if the baseline stayed put.
+		if bytes.Equal(afterSync, beforeSync) {
+			state.sync.manual = before
+		}
+		return false
+	}
+	state.applySyncAuto(enabled)
+	return true
+}
+
+func (state *State) applySyncAuto(enabled bool) {
+	state.sync.manual = !enabled
+	state.sync.err, state.sync.retries, state.sync.runText = nil, 0, ""
+	if !state.sync.manual {
+		state.scheduleSync()
+	} else {
+		state.stopSyncTimer()
+	}
+}
+
 // toggleSyncCategory opens or closes one kind of content for this computer. The
 // choice is local: closing never deletes anything here or on the server, and
 // opening asks for a sync so that what was held back is exchanged soon.
 func (state *State) toggleSyncCategory(category syncCategory) bool {
-	state.syncScope = state.syncScope.toggled(category)
-	if state.syncScope.allows(category) {
-		state.sync.err, state.sync.retries, state.sync.runText = nil, 0, ""
-	}
+	previous := state.syncScope
+	state.syncScope = previous.toggled(category)
 	if !state.saveResult() {
-		state.syncScope = state.syncScope.toggled(category)
+		state.syncScope = previous
 		return false
 	}
 	if state.syncScope.allows(category) {
+		state.sync.err, state.sync.retries, state.sync.runText = nil, 0, ""
 		state.scheduleSync()
 	}
 	return true
