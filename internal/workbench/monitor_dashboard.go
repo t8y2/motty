@@ -743,6 +743,8 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			if row.visible[3] {
 				row.simplePage = 1
+				// The summary button disappears with the overview; keep the
+				// keyboard in the host list, one Tab from the row's Disks tab.
 				d.pendingFocus = hitDashboardScroll
 			}
 		}

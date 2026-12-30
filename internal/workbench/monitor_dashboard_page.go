@@ -531,6 +531,8 @@ func (state *State) paintDashboardBody(canvas *gfx.Canvas, content gfx.Rect) {
 	if p == nil {
 		return
 	}
+	// A row control that changes the row's content (the disk summary opening
+	// its disk view) hands the keyboard back to the host list.
 	if !d.pendingFocus.IsZero() {
 		canvas.RequestFocusOnce(d.pendingFocus)
 		d.pendingFocus = gfx.ID{}
