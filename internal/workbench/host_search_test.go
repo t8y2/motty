@@ -25,16 +25,16 @@ func TestMatchesHostPinyinAndMixedQueries(t *testing.T) {
 		{"beijingwin", true},
 		{"bj win", true},
 		{"windows", true},
-		{"sc", true},      // Group: 生产环境
-		{"hxsjk", true},   // Tags: 核心数据库
-		{"cq", true},      // Notes: 重庆备用节点
-		{"zq", true},      // Polyphone: 重庆
-		{"10.0.0", true},  // Address literal substring
-		{"bj sc", true},   // Cross-field: Label + Group
-		{"sh", true},      // Group: 生产环境 (sheng...)
-		{"gz", false},     // Unrelated pinyin
-		{"bjsh", false},   // Mismatched mixed pinyin
-		{"bk", false},     // Non-Han label stays literal
+		{"sc", true},     // Group: 生产环境
+		{"hxsjk", true},  // Tags: 核心数据库
+		{"cq", true},     // Notes: 重庆备用节点
+		{"zq", true},     // Polyphone: 重庆
+		{"10.0.0", true}, // Address literal substring
+		{"bj sc", true},  // Cross-field: Label + Group
+		{"sh", true},     // Group: 生产环境 (sheng...)
+		{"gz", false},    // Unrelated pinyin
+		{"bjsh", false},  // Mismatched mixed pinyin
+		{"bk", false},    // Non-Han label stays literal
 	}
 
 	for _, tc := range cases {
