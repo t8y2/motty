@@ -7,18 +7,18 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-func paintedRectColorAt(canvas *gfx.Canvas, bounds gfx.Rect) (gfx.Color, bool) {
-	var found gfx.Color
+func paintedRectAt(canvas *gfx.Canvas, bounds gfx.Rect) (gfx.Rectangle, bool) {
+	var found gfx.Rectangle
 	ok := false
 	for _, rect := range canvas.Rectangles() {
 		if rect.Bounds == bounds && rect.Color.Alpha > 0 {
-			found, ok = rect.Color, true
+			found, ok = rect, true
 		}
 	}
 	return found, ok
 }
 
-func TestFullBleedSectionsFollowTerminalColorScheme(t *testing.T) {
+func TestSectionChromeFollowsTerminalColorScheme(t *testing.T) {
 	size := gfx.Size{Width: 1280, Height: 800}
 	windowBounds := gfx.Rect{Width: size.Width, Height: size.Height}
 
@@ -89,7 +89,8 @@ func TestFullBleedSectionsFollowTerminalColorScheme(t *testing.T) {
 				section   uint8
 				fullBleed bool
 			}{
-				{"hosts", sectionHosts, true},
+				{"hosts", sectionHosts, false},
+				{"workspaces", sectionWorkspaces, false},
 				{"forwards", sectionForwards, false},
 				{"settings", sectionSettings, true},
 			} {
@@ -102,20 +103,28 @@ func TestFullBleedSectionsFollowTerminalColorScheme(t *testing.T) {
 				if got := state.windowFrameColor(); got != wantFrame {
 					t.Fatalf("%s: windowFrameColor() = %v, want %v", sec.name, got, wantFrame)
 				}
-				if got, ok := paintedRectColorAt(&canvas, windowBounds); !ok || got != wantFrame {
-					t.Fatalf("%s: window frame rect color = %v (found=%t), want %v", sec.name, got, ok, wantFrame)
+				if rect, ok := paintedRectAt(&canvas, windowBounds); !ok || rect.Color != wantFrame {
+					t.Fatalf("%s: window frame rect color = %v (found=%t), want %v", sec.name, rect.Color, ok, wantFrame)
 				}
 				wsBounds := state.chrome.workspaceSlot.Rect()
 				wsFill := wsBounds.Inset(gfx.All(workspaceBorder))
-				if got, ok := paintedRectColorAt(&canvas, wsFill); !ok || got != wantWorkspace {
-					t.Fatalf("%s: workspace rect color = %v (found=%t), want %v", sec.name, got, ok, wantWorkspace)
+				rect, ok := paintedRectAt(&canvas, wsFill)
+				if !ok || rect.Color != wantWorkspace {
+					t.Fatalf("%s: workspace rect color = %v (found=%t), want %v", sec.name, rect.Color, ok, wantWorkspace)
+				}
+				wantRadius := radius.surface - workspaceBorder
+				if sec.fullBleed {
+					wantRadius = 0
+				}
+				if rect.Radius != wantRadius {
+					t.Fatalf("%s: workspace fill radius = %v, want %v", sec.name, rect.Radius, wantRadius)
 				}
 			}
 		})
 	}
 }
 
-func TestFullBleedSectionsKeepBuiltInColorsWithoutSchemePalette(t *testing.T) {
+func TestSectionChromeKeepsBuiltInColorsWithoutSchemePalette(t *testing.T) {
 	size := gfx.Size{Width: 1280, Height: 800}
 	windowBounds := gfx.Rect{Width: size.Width, Height: size.Height}
 
@@ -135,8 +144,8 @@ func TestFullBleedSectionsKeepBuiltInColorsWithoutSchemePalette(t *testing.T) {
 			followTerminal: false,
 			schemeID:       "gruvbox-dark",
 			section:        sectionHosts,
-			wantFrame:      gfx.RGB(21, 24, 29),
-			wantWorkspace:  gfx.RGB(25, 28, 33),
+			wantFrame:      darkPalette.shell,
+			wantWorkspace:  darkPalette.workspace,
 			wantSeg:        ui.SegmentStyle{Track: gfx.RGB(36, 39, 46), Selected: gfx.RGB(49, 54, 65), Borderless: true},
 		},
 		{
@@ -156,7 +165,7 @@ func TestFullBleedSectionsKeepBuiltInColorsWithoutSchemePalette(t *testing.T) {
 			schemeID:       "solarized-light",
 			section:        sectionHosts,
 			wantFrame:      lightPalette.shell,
-			wantWorkspace:  gfx.RGB(255, 255, 255),
+			wantWorkspace:  lightPalette.surface,
 			wantSeg:        ui.SegmentStyle{Track: lightPalette.surfaceHot, Selected: lightPalette.surface, Borderless: true},
 		},
 		{
@@ -180,19 +189,19 @@ func TestFullBleedSectionsKeepBuiltInColorsWithoutSchemePalette(t *testing.T) {
 
 			var canvas gfx.Canvas
 			state.Paint(&canvas, size)
-			if !state.sectionFullBleed() {
-				t.Fatal("expected sectionFullBleed() to be true")
+			if got, want := state.sectionFullBleed(), tc.section == sectionSettings; got != want {
+				t.Fatalf("sectionFullBleed() = %t, want %t", got, want)
 			}
 			if got := state.windowFrameColor(); got != tc.wantFrame {
 				t.Fatalf("windowFrameColor() = %v, want %v", got, tc.wantFrame)
 			}
-			if got, ok := paintedRectColorAt(&canvas, windowBounds); !ok || got != tc.wantFrame {
-				t.Fatalf("window frame rect color = %v (found=%t), want %v", got, ok, tc.wantFrame)
+			if rect, ok := paintedRectAt(&canvas, windowBounds); !ok || rect.Color != tc.wantFrame {
+				t.Fatalf("window frame rect color = %v (found=%t), want %v", rect.Color, ok, tc.wantFrame)
 			}
 			wsBounds := state.chrome.workspaceSlot.Rect()
 			wsFill := wsBounds.Inset(gfx.All(workspaceBorder))
-			if got, ok := paintedRectColorAt(&canvas, wsFill); !ok || got != tc.wantWorkspace {
-				t.Fatalf("workspace rect color = %v (found=%t), want %v", got, ok, tc.wantWorkspace)
+			if rect, ok := paintedRectAt(&canvas, wsFill); !ok || rect.Color != tc.wantWorkspace {
+				t.Fatalf("workspace rect color = %v (found=%t), want %v", rect.Color, ok, tc.wantWorkspace)
 			}
 			if got := state.pal.settingsSegments(); got != tc.wantSeg {
 				t.Fatalf("settingsSegments() = %+v, want %+v", got, tc.wantSeg)
