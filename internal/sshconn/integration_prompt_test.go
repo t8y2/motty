@@ -307,6 +307,35 @@ __motty_oscdir
 	}
 }
 
+func TestPtyDirectoryIntegrationCanonicalLineBudget(t *testing.T) {
+	token := strings.Repeat("a", 26)
+	dir350 := "/" + strings.Repeat("d", 349)
+	line := PtyDirectoryIntegration(token, dir350)
+	if line == "" {
+		t.Fatal("PtyDirectoryIntegration dropped a 350-byte startup directory")
+	}
+	if len(line) >= 4096 || strings.Count(line, "\n") != 1 {
+		t.Fatalf("assembled line = %d bytes (limit < 4096), newlines = %d", len(line), strings.Count(line, "\n"))
+	}
+	if !strings.Contains(line, "cd -- "+shellQuote(dir350)) {
+		t.Fatalf("assembled line omitted startup directory cd command")
+	}
+	if !strings.Contains(line, "motty-ready;"+token) {
+		t.Fatalf("assembled line omitted ready marker")
+	}
+	// An oversized startup directory that cannot fit in the canonical input
+	// buffer must not be emitted truncated.
+	hugeDir := "/" + strings.Repeat("d", 1200)
+	if got := PtyDirectoryIntegration(token, hugeDir); got != "" {
+		t.Fatalf("expected oversized directory line to be rejected, got %d bytes", len(got))
+	}
+	// Also test the exact quoting expansion boundary: single quotes expand 4x.
+	quotedDir := "/" + strings.Repeat("a'", 120)
+	if got := PtyDirectoryIntegration(token, quotedDir); got != "" && len(got) >= 4096 {
+		t.Fatalf("quoted directory line exceeded canonical limit: %d bytes", len(got))
+	}
+}
+
 // assertPromptRun runs script in bash and checks that two prompts are reported
 // without a shell error, that the first prompt carries the replacement erase,
 // and that the second one no longer does.
