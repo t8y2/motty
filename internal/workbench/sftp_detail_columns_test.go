@@ -1,10 +1,12 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+
 	"motty/internal/sftpclient"
 )
 
@@ -19,62 +21,62 @@ func TestSFTPDetailColumnsFitTheirDisplayedText(t *testing.T) {
 	view := &sftpView{}
 	folder := view.active()
 	modified := time.Date(2026, 12, 29, 10, 0, 0, 0, time.Local)
-	entries := []sftpclient.Entry{
-		{Name: "a.txt", Size: 10, Mode: 0o644, ModTime: modified},
-		{Name: "b.txt", Size: 1<<30 + (1 << 20), Mode: 0o777, ModTime: modified},
-	}
-	folder.setListingRows(prepareSFTPRows(nil, entries))
+	short := sftpclient.Entry{Name: "a.txt", Size: 10, Mode: 0o644, ModTime: modified}
+	wide := sftpclient.Entry{Name: "b.txt", Size: 1 << 30, Mode: 0o777, ModTime: modified.Add(time.Hour)}
+	folder.setListingRows(prepareSFTPRows(nil, []sftpclient.Entry{short, wide}))
 	folder.filterRows(folder.sortOrder, true, sftpFilterPlace{})
 
+	const (
+		permissionWidth = 20
+		sizeWidth       = 40
+		modifiedWidth   = 120
+	)
+	// Model a proportional font in which the second row contains the widest
+	// cell of each column and the permission sample is narrower than that cell.
+	cellWidths := map[string]float32{
+		"0000":                                           18,
+		sftpPermissionText(short.Mode):                   18,
+		sftpPermissionText(wide.Mode):                    permissionWidth,
+		formatBytes(short.Size):                          30,
+		formatBytes(wide.Size):                           sizeWidth,
+		short.ModTime.Local().Format(sftpModifiedLayout): 90,
+		wide.ModTime.Local().Format(sftpModifiedLayout):  modifiedWidth,
+	}
 	var canvas gfx.Canvas
 	canvas.SetMeasurer(func(text string, size, weight float32) float32 {
-		switch {
-		case text == "0000" || text == "0777" || text == "0644":
-			return 20 // four digits
-		case text == "1.5 GB" || text == "10 B":
-			return 40 // the widest size in the listing
-		case text == "2026/12/29 10:00":
-			return 120 // the widest modified time
-		case containsSortArrow(text):
-			return 22 // the sortable header, narrower than every cell
-		default:
-			return 10
+		if width, ok := cellWidths[text]; ok {
+			return width
 		}
+		if strings.ContainsAny(text, "↑↓") {
+			return 22
+		}
+		return 10
 	})
 	prefs := state.sftpColumns
 	state.measureSFTPColumnText(&canvas, prefs)
 	fit := folder.fitColumns(&canvas, prefs, sftpModifiedLayout)
 	columns := state.sftpPanelColumnMetrics(prefs, 900, sftpColumnNameGap, false, fit)
 
-	want := func(content, header float32) float32 { return max(content+sftpColumnNameGap, header) }
 	for _, check := range [...]struct {
 		key     sftpColumnKey
 		content float32
 		name    string
 	}{
-		{sftpColumnPermissions, 20, "permissions"},
-		{sftpColumnSize, 40, "size"},
-		{sftpColumnModified, 120, "modified"},
+		{sftpColumnPermissions, permissionWidth, "permissions"},
+		{sftpColumnSize, sizeWidth, "size"},
+		{sftpColumnModified, modifiedWidth, "modified"},
 	} {
-		if header := state.sftpHeaderTexts[check.key].width; header > 22+sftpColumnHeaderInset {
-			t.Fatalf("%s header measured %v, want the test's narrow header", check.name, header)
+		want := check.content + sftpColumnNameGap
+		if header := state.sftpHeaderTexts[check.key].width; header >= want {
+			t.Fatalf("%s header width %v leaves no room to test a cell width of %v", check.name, header, want)
 		}
-		if got, want := columns[check.key], want(check.content, state.sftpHeaderTexts[check.key].width); got != want {
+		if got := columns[check.key]; got != want {
 			t.Errorf("%s column = %v, want %v: the column does not fit its displayed text exactly", check.name, got, want)
 		}
 	}
 	// The permissions column must not be held at the old 32px floor: four
-	// digits and their gap measure 28 here.
+	// digits with this font and their gap fit below that minimum.
 	if columns[sftpColumnPermissions] >= sftpColumnMinPermissions {
 		t.Fatalf("permissions column = %v, want the four-digit width below the old %v floor", columns[sftpColumnPermissions], sftpColumnMinPermissions)
 	}
-}
-
-func containsSortArrow(text string) bool {
-	for _, r := range text {
-		if r == '↑' || r == '↓' {
-			return true
-		}
-	}
-	return false
 }
