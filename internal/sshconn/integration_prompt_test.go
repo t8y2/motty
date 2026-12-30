@@ -237,6 +237,70 @@ print
 	}
 }
 
+// TestPtyDirectoryIntegrationHoldsZshPromptSPForTheFirstPrompt guards issue
+// #4555: nested subshells (such as `sudo -i` into root zsh with a multi-line
+// theme) use the pty directory hook. Without the one-prompt PROMPT_SP hold
+// from issue #960, zsh prints PROMPT_EOL_MARK and wraps a row of spaces before
+// redrawing the prompt, leaving the first prompt duplicated above it.
+func TestPtyDirectoryIntegrationHoldsZshPromptSPForTheFirstPrompt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		line      string
+		initialSP string
+		wantAfter string
+		reinject  bool
+	}{
+		{name: "pty-on", line: PtyDirectoryIntegration("issue4555", ""), initialSP: "setopt prompt_sp", wantAfter: "on"},
+		{name: "subshell-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on"},
+		{name: "subshell-off", line: SubshellDirectoryIntegration("issue4555"), initialSP: "unsetopt prompt_sp", wantAfter: "off"},
+		{name: "subshell-reinject-preserves-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on", reinject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.line == "" {
+				t.Fatal("integration returned an empty line")
+			}
+			secondInject := ""
+			if tc.reinject {
+				secondInject = tc.line
+			}
+			script := tc.initialSP + "\n" + tc.line + secondInject + `
+[[ -o prompt_sp ]] && print 'AFTER_INJECT=on' || print 'AFTER_INJECT=off'
+__motty_oscdir
+[[ -o prompt_sp ]] && print 'DURING_FIRST=on' || print 'DURING_FIRST=off'
+__motty_oscdir
+[[ -o prompt_sp ]] && print 'AFTER_SECOND=on' || print 'AFTER_SECOND=off'
+`
+			var stderr strings.Builder
+			cmd := exec.Command(zsh, "-f", "-c", script)
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("zsh failed: %v\nstdout: %s\nstderr: %s", err, out, stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("zsh wrote to stderr: %q", stderr.String())
+			}
+			text := string(out)
+			if !strings.Contains(text, "AFTER_INJECT=off") {
+				t.Errorf("PROMPT_SP was not turned off right after injection: %q", text)
+			}
+			if !strings.Contains(text, "DURING_FIRST=off") {
+				t.Errorf("PROMPT_SP turned back on too early (during replacement prompt): %q", text)
+			}
+			if want := "AFTER_SECOND=" + tc.wantAfter; !strings.Contains(text, want) {
+				t.Errorf("want %q after second prompt, got %q", want, text)
+			}
+		})
+	}
+}
+
 // assertPromptRun runs script in bash and checks that two prompts are reported
 // without a shell error, that the first prompt carries the replacement erase,
 // and that the second one no longer does.
