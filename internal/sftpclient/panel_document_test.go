@@ -176,7 +176,7 @@ func TestOpenDocumentLimitAllowsLargeFiles(t *testing.T) {
 	content := bytes.Repeat([]byte("x"), 40<<20)
 	largeRemote.files["big.csv"] = content
 	largeRemote.infos["big.csv"] = fakeInfo{name: "big.csv", size: int64(len(content))}
-	result := requireQueuedResult(t, worker.OpenDocument("big.csv", MaxOpenDocumentBytes), worker, OperationOpenDocument)
+	result := requireQueuedResult(t, worker.OpenCopy("big.csv"), worker, OperationOpenCopy)
 	if result.Err != nil {
 		t.Fatalf("40 MiB copy = %v, want a read past the 32 MiB external edit limit", result.Err)
 	}
@@ -185,9 +185,30 @@ func TestOpenDocumentLimitAllowsLargeFiles(t *testing.T) {
 	}
 
 	largeRemote.infos["huge.csv"] = fakeInfo{name: "huge.csv", size: MaxOpenDocumentBytes + 1}
-	result = requireQueuedResult(t, worker.OpenDocument("huge.csv", MaxOpenDocumentBytes), worker, OperationOpenDocument)
+	result = requireQueuedResult(t, worker.OpenCopy("huge.csv"), worker, OperationOpenCopy)
 	if !errors.Is(result.Err, ErrOpenDocumentTooLarge) {
 		t.Fatalf("over-limit copy = %v, want ErrOpenDocumentTooLarge", result.Err)
+	}
+}
+
+// A preview's limit is just a number the caller chose: matching another
+// operation's bound (1 MiB, 32 MiB or 1 GiB) must not report that operation's
+// error to the file window.
+func TestOpenDocumentPreviewLimitErrorDoesNotDependOnItsValue(t *testing.T) {
+	largeRemote := &largeStatRemote{
+		fakeRemote: fakeRemote{closed: make(chan struct{}), files: map[string][]byte{}},
+		infos: map[string]os.FileInfo{
+			"huge.csv": fakeInfo{name: "huge.csv", size: MaxOpenDocumentBytes + 1},
+		},
+	}
+	worker := NewWorker(func() (Remote, error) { return largeRemote, nil }, nil)
+	defer worker.Close()
+
+	for _, limit := range []int{10, MaxEditFileBytes, MaxExternalEditBytes, MaxOpenDocumentBytes} {
+		result := requireQueuedResult(t, worker.OpenDocument("huge.csv", limit), worker, OperationOpenDocument)
+		if !errors.Is(result.Err, ErrPreviewFileTooLarge) {
+			t.Fatalf("preview limit %d = %v, want ErrPreviewFileTooLarge", limit, result.Err)
+		}
 	}
 }
 

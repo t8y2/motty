@@ -21,12 +21,12 @@ func (state *State) startSFTPEditCopy(view *sftpView) {
 	if !ok || view.local || view.busy || !entry.Mode.IsRegular() || browserPlatform() {
 		return
 	}
-	if view.worker == nil || !view.worker.OpenDocument(path.Join(view.path, entry.Name), sftpclient.MaxOpenDocumentBytes) {
+	if view.worker == nil || !view.worker.OpenCopy(path.Join(view.path, entry.Name)) {
 		view.errorText = state.messages.SFTPUnavailable
 		return
 	}
 	view.busy = true
-	view.operation = sftpclient.OperationOpenDocument
+	view.operation = sftpclient.OperationOpenCopy
 	view.editCopyEditor = state.configuredFileEditor()
 	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPEditOpeningFmt, view.displayFilename(entry.Name))}
 	view.errorText = ""

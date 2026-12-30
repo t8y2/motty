@@ -31,18 +31,6 @@ const MaxOpenDocumentBytes = 1 << 30
 var ErrPreviewFileTooLarge = errors.New("file exceeds the preview size limit")
 var ErrNotRegularFile = errors.New("sftp: preview requires a regular file")
 
-func editSizeError(limit int) error {
-	switch limit {
-	case MaxEditFileBytes:
-		return ErrEditFileTooLarge
-	case MaxExternalEditBytes:
-		return ErrExternalEditTooLarge
-	case MaxOpenDocumentBytes:
-		return ErrOpenDocumentTooLarge
-	}
-	return ErrPreviewFileTooLarge
-}
-
 var (
 	ErrEditFileTooLarge     = errors.New("sftp: remote text file exceeds 1 MiB")
 	ErrExternalEditTooLarge = errors.New("sftp: remote file exceeds 32 MiB")
@@ -51,6 +39,19 @@ var (
 	ErrRemoteChanged        = errors.New("sftp: remote file changed since it was opened")
 	ErrEndpointChanged      = errors.New("sftp: remote endpoint changed")
 )
+
+// errReadLimit stops a revision read at the bound its document was opened
+// under; for a save it means the remote file changed past that bound.
+var errReadLimit = errors.New("sftp: remote file exceeds the document read limit")
+
+// documentRead says how one bounded read reports a file past its bound or not a
+// regular file. The operation owns these errors rather than deriving them from
+// limit: a preview limit may numerically equal another operation's bound.
+type documentRead struct {
+	limit      int
+	tooLarge   error
+	notRegular error
+}
 
 // errEditOwnerUnpreserved marks a save that cannot give the replacement the
 // original file's owner. The caller then writes in place, which keeps the
@@ -187,7 +188,9 @@ func (worker *Worker) checkDocumentRevision(client Remote, remotePath string, re
 	if err := worker.checkDocumentEndpoint(client, remotePath, revision); err != nil {
 		return err
 	}
-	current, err := worker.readFileBytes(client, remotePath, generation, limit)
+	current, err := worker.readFileBytes(client, remotePath, generation, documentRead{
+		limit: limit, tooLarge: errReadLimit, notRegular: ErrNotRegularFile,
+	})
 	if err != nil {
 		if editReadMeansConflict(err) {
 			return fmt.Errorf("%w: %s", ErrRemoteChanged, remotePath)
@@ -377,18 +380,21 @@ func (worker *Worker) replaceDocumentInPlace(client Remote, advanced transferRem
 }
 
 func editReadMeansConflict(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrEditFileTooLarge) || errors.Is(err, ErrExternalEditTooLarge) || errors.Is(err, ErrPreviewFileTooLarge) || errors.Is(err, ErrUnsupportedEncoding) || errors.Is(err, ErrNotRegularFile)
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, errReadLimit) || errors.Is(err, ErrEditFileTooLarge) || errors.Is(err, ErrExternalEditTooLarge) || errors.Is(err, ErrPreviewFileTooLarge) || errors.Is(err, ErrUnsupportedEncoding) || errors.Is(err, ErrNotRegularFile)
 }
 
 func (worker *Worker) readEditBytes(client Remote, remotePath string, generation uint64) ([]byte, error) {
-	return worker.readFileBytes(client, remotePath, generation, MaxEditFileBytes)
+	return worker.readFileBytes(client, remotePath, generation, documentRead{
+		limit: MaxEditFileBytes, tooLarge: ErrEditFileTooLarge, notRegular: ErrUnsupportedEncoding,
+	})
 }
 
-func (worker *Worker) readFileBytes(client Remote, remotePath string, generation uint64, limit int) ([]byte, error) {
+func (worker *Worker) readFileBytes(client Remote, remotePath string, generation uint64, read documentRead) ([]byte, error) {
 	if remotePath == "" {
 		return nil, fmt.Errorf("sftp: remote text path is empty")
 	}
 	const packetSize = 32 << 10
+	limit := read.limit
 	capacity := min(limit, packetSize)
 	var singlePacket bool
 	if advanced, ok := client.(transferRemote); ok {
@@ -399,13 +405,10 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
-			if limit != MaxEditFileBytes {
-				return nil, fmt.Errorf("%w: %s", ErrNotRegularFile, remotePath)
-			}
-			return nil, fmt.Errorf("%w: %s", ErrUnsupportedEncoding, remotePath)
+			return nil, fmt.Errorf("%w: %s", read.notRegular, remotePath)
 		}
 		if info.Size() > int64(limit) {
-			return nil, editSizeError(limit)
+			return nil, read.tooLarge
 		}
 		// WriteTo stats the path again just to choose sequential reads for
 		// files that fit in one packet. We already have that hint. Still
@@ -423,7 +426,7 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		// One request at a time costs a round trip per 32 KiB, which a distant
 		// server turns into seconds for a few megabytes. WriteTo keeps a window
 		// of reads in flight and delivers them in order, as downloads do.
-		sink := &boundedBytes{worker: worker, generation: generation, limit: limit}
+		sink := &boundedBytes{worker: worker, generation: generation, limit: limit, tooLarge: read.tooLarge}
 		_, err := writerTo.WriteTo(sink)
 		switch {
 		case sink.err != nil:
@@ -447,7 +450,7 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		count, readErr := source.Read(buffer)
 		if count > 0 {
 			if len(content)+count > limit {
-				return nil, editSizeError(limit)
+				return nil, read.tooLarge
 			}
 			content = append(content, buffer[:count]...)
 		}
@@ -469,6 +472,7 @@ type boundedBytes struct {
 	worker     *Worker
 	generation uint64
 	limit      int
+	tooLarge   error
 	data       []byte
 	started    bool
 	err        error
@@ -480,7 +484,7 @@ func (sink *boundedBytes) Write(chunk []byte) (int, error) {
 		return 0, sink.err
 	}
 	if len(sink.data)+len(chunk) > sink.limit {
-		sink.err = editSizeError(sink.limit)
+		sink.err = sink.tooLarge
 		return 0, sink.err
 	}
 	sink.started = true

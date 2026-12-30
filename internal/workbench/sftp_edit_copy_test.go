@@ -3,14 +3,17 @@ package workbench
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sftpclient"
 )
 
 const editCopyLabel = "Edit a local copy…"
@@ -240,5 +243,56 @@ func TestSFTPEditCopyOverTheOpenLimitNamesTheCopy(t *testing.T) {
 	}
 	if strings.Contains(view.errorText, "32 MiB") {
 		t.Fatalf("over-limit copy error = %q, mentions the external edit limit", view.errorText)
+	}
+}
+
+// gatedCopyOpenRemote holds a copy's file open until the test releases it, so
+// cancellation can happen while the read is waiting on the server.
+type gatedCopyOpenRemote struct {
+	*workbenchSFTPRemote
+	opened  chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (remote *gatedCopyOpenRemote) Open(name string) (io.ReadCloser, error) {
+	remote.once.Do(func() { close(remote.opened) })
+	<-remote.release
+	return remote.workbenchSFTPRemote.Open(name)
+}
+
+// Canceling an open copy is not a failed copy: the panel shows its localized
+// canceled status and no error text.
+func TestSFTPEditCopyCancelIsNotAnError(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	clickSFTPRow(t, state, view, "notes.txt")
+	gated := &gatedCopyOpenRemote{workbenchSFTPRemote: remote, opened: make(chan struct{}), release: make(chan struct{})}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(gated.release)
+		}
+	}
+	t.Cleanup(release)
+	view.worker.Close()
+	view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return gated, nil }, nil)
+	state.chooseSFTPMenu(editCopyAction(t, state.sftpMenuRows(session, view)))
+	select {
+	case <-gated.opened:
+	case <-time.After(waitBudget()):
+		t.Fatal("copy did not start reading")
+	}
+	state.cancelSFTPOperation(view)
+	release()
+	waitSFTP(t, state, session, func(v *sftpView) bool {
+		return !v.busy && (v.status.text == state.messages.SFTPCanceled || v.errorText != "")
+	})
+	if view.errorText != "" {
+		t.Fatalf("canceled copy error = %q, want none", view.errorText)
+	}
+	if view.status.text != state.messages.SFTPCanceled {
+		t.Fatalf("canceled copy status = %q, want %q", view.status.text, state.messages.SFTPCanceled)
 	}
 }
