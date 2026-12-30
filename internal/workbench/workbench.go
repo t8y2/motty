@@ -2285,6 +2285,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogGroup {
 			return &state.hostGroupPicker().control.Query
 		}
+		if state.editor.promptedLoginField(hit) {
+			return nil
+		}
 		if isDialogField(hit) {
 			return state.editor.field(fieldForDialogHit(hit))
 		}

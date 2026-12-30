@@ -57,10 +57,10 @@ type dialogFieldSpec struct {
 	Anchor   *gfx.Rect
 }
 
-// declare declares the field over editor, the one the application reads, and
-// returns the text's box.
+// declare binds the field to the application's editor. Pass nil for a
+// disabled placeholder that uses its own empty editor.
 func (f *dialogField) declare(state *State, editor *text.Editor, spec dialogFieldSpec) {
-	if !f.bound {
+	if !f.bound && editor != nil {
 		f.input.Bind(editor)
 		f.bound = true
 	}

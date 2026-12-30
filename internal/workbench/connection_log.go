@@ -65,8 +65,8 @@ func (state *State) recordConnectionStatus(session *Session, previous sshconn.Ph
 			detail := status.HostKey.Type + " " + status.HostKey.Fingerprint
 			if status.EndpointRole == sshconn.EndpointProxyJump && status.Endpoint.Host != "" {
 				hop := formatEndpoint(status.Endpoint)
-				// With no separate SSH host, RDP uses its Windows login for
-				// the tunnel too. Log the trusted gateway, not the typed user.
+				// The saved SSH account can have the same name as the
+				// one-off Windows login. Keep that name out of the log.
 				if session.rdpLogin.user != "" && status.Endpoint.User == session.rdpLogin.user {
 					hop = fmt.Sprintf("%s:%d", status.Endpoint.Host, status.Endpoint.Port)
 				}

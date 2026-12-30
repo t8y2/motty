@@ -759,9 +759,8 @@ const rdpCertificatesFile = "rdp_certificates"
 
 // gatewayFor is the SSH host a tunneled desktop goes through: the saved SSH host
 // at its address, with the same account for VNC, so its port, algorithms and
-// jump route apply, or else plain SSH on the default port signing in as the
-// account the form names. An RDP record names the Windows account, which is the
-// SSH login of the same machine; this computer's account is never assumed.
+// jump route apply. Otherwise plain SSH uses the host's saved account or the
+// usual SSH default. A one-off Windows login belongs only to the RDP handshake.
 func (state *State) gatewayFor(host Host) Host {
 	if host.Protocol == protocolRDP {
 		for _, saved := range state.hosts {
@@ -865,9 +864,6 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 	case routed:
 		// Stopped: the host goes straight to its desktop, as an SSH host does.
 	case host.tunneled():
-		if host.Protocol == protocolRDP && host.PromptCredentials {
-			host.User = session.rdpLogin.user
-		}
 		gateway := state.gatewayFor(host)
 		config, _ = state.sshConfigFor(session, gateway) // a broken route has no host, and dialing says so
 		tunneled = true

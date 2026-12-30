@@ -422,6 +422,10 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.password = ui.Slot().Grow(1)
 				state.declareHostPasswordField(slots.password, m.FieldPassword)
 			})
+			if editor.protocol == protocolTelnet {
+				// The form places the keyboard controls in the third row.
+				ui.Slot().Height(rowHeight)
+			}
 			state.declareDialogCheck(hitDialogPromptCredentials, m.HostPromptCredentials, editor.promptCredentials, 0, dialogRowGap)
 			if editor.protocol == protocolFTP {
 				old := editor.defaultPortText(protocolFTP)
@@ -577,16 +581,25 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 	}
 }
 
+// promptedLoginField identifies fields supplied at connection time. For
+// VNC over SSH the form's username still belongs to the tunnel.
+func (editor *hostEditor) promptedLoginField(id gfx.ID) bool {
+	if !editor.promptCredentials || !editor.protocol.supportsPromptCredentials() {
+		return false
+	}
+	return id == hitDialogPassword || id == hitDialogUser && !(editor.protocol == protocolVNC && editor.viaSSH)
+}
+
 // declareHostTextField declares one labelled text field of the endpoint block in
 // the page and remembers it for the form's tab ring.
 func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, secret bool, height float32) {
-	prompt := state.editor.promptCredentials && !(state.editor.protocol == protocolVNC && state.editor.viaSSH)
-	if id == hitDialogUser && prompt {
+	prompt := state.editor.promptedLoginField(id)
+	if prompt {
 		placeholder = state.messages.FieldUserAskedOnConnect
 	}
 	parent.Children(func() {
 		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height,
-			Disabled: id == hitDialogUser && (prompt || state.editor.protocol.usesSSH() && state.editor.promptUsername)})
+			Disabled: prompt || id == hitDialogUser && state.editor.protocol.usesSSH() && state.editor.promptUsername})
 	})
 	state.editor.form.body.addField(id, field)
 }
@@ -791,15 +804,19 @@ func (state *State) declareHostADBDevicesSelect(parent ui.Box, rowHeight float32
 	})
 }
 
-// declareHostPasswordField declares the password row's title as a page form
-// field and keeps the slot its hand-painted addons and text go in.
+// declareHostPasswordField leaves the saved password and any draft out of
+// the disabled field. Switching back restores the shared-password control.
 func (state *State) declareHostPasswordField(parent ui.Box, title string) {
 	form := &state.editor.form
+	if state.editor.promptedLoginField(hitDialogPassword) {
+		state.declareHostTextField(parent, &form.passwordField, hitDialogPassword, nil, title, "", false, hostFormRowHeight)
+		return
+	}
 	parent.Children(func() {
 		// The title labels the hand-painted control: a press on it focuses and
 		// clicks the field, as BeginField's For did.
-		form.passwordField.For = hitDialogPassword
-		ui.FormField(&form.passwordField, title).FillWidth().Height(float32(hostFormRowHeight)).Children(func() {
+		form.passwordField.row.For = hitDialogPassword
+		ui.FormField(&form.passwordField.row, title).FillWidth().Height(float32(hostFormRowHeight)).Children(func() {
 			form.passwordControl = ui.Slot().Fill()
 		})
 	})
@@ -822,16 +839,13 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 	if otp.scan.Valid() && (!otp.header.Valid() || editor.otpOpen) {
 		state.paintOTPRows()
 	}
+	if editor.promptedLoginField(hitDialogPassword) {
+		return
+	}
 	slots := &editor.form.body.endpointSlots
 	password := slots.password.Rect()
 	if editor.form.passwordControl.Valid() {
 		password = editor.form.passwordControl.Rect()
-	}
-	if editor.promptCredentials && editor.protocol.supportsPromptCredentials() {
-		components.PaintInputGroup(canvas, state.Theme(), password, components.InputGroupSnapshot{
-			ID: hitDialogPassword, Label: m.FieldPassword, Placeholder: m.FieldUserAskedOnConnect, Disabled: true,
-		})
-		return
 	}
 	switch editor.protocol {
 	case protocolSSH, protocolSFTP:

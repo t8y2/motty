@@ -18,6 +18,7 @@ import (
 	"motty/internal/rfb"
 	"motty/internal/sshconn"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 )
 
@@ -71,6 +72,80 @@ func TestHostPromptCredentialsRoundTrip(t *testing.T) {
 					t.Fatal("disabled option changed the legacy record")
 				}
 				host = saved
+			}
+		})
+	}
+}
+
+func TestHostPromptCredentialsPasswordField(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol hostProtocol
+		viaSSH   bool
+	}{
+		{"Telnet", protocolTelnet, false}, {"RDP", protocolRDP, false},
+		{"VNC", protocolVNC, false}, {"VNC via SSH", protocolVNC, true}, {"FTP", protocolFTP, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.openHostDialog()
+			state.editor.setProtocol(tc.protocol)
+			state.editor.viaSSH = tc.viaSSH
+			state.editor.password.Insert("fixed-secret")
+			driver := modalEventDriverSize(t, state, 1400, 900)
+			if err := driver.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			clickPaintedHit(t, driver, hitDialogPassword)
+			clickPaintedHit(t, driver, hitDialogPromptCredentials)
+			if err := driver.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			input := paintedHit(t, driver, hitDialogPassword)
+			if input.Role != gfx.RoleTextField || !input.Disabled || input.Value != "" || state.EditorFor(hitDialogPassword) != nil {
+				t.Fatal("expected an empty disabled password field without an editable secret")
+			}
+			// Neither the field nor its label should move focus to the hidden draft.
+			for _, hit := range driver.Snapshot().Hits {
+				if hit.ID != hitDialogPassword {
+					continue
+				}
+				if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				if driver.Snapshot().Focused == hitDialogPassword {
+					t.Fatal("disabled password took focus")
+				}
+			}
+			previous, next := hitDialogPort, hitDialogPromptCredentials
+			if tc.viaSSH {
+				previous = hitDialogUser // the SSH account is still editable
+			}
+			if tc.protocol == protocolTelnet {
+				next = state.editor.form.choiceIDs.backspace
+				keys := paintedHit(t, driver, next)
+				prompt := paintedHit(t, driver, hitDialogPromptCredentials)
+				if prompt.Bounds.Y < keys.Bounds.Bottom() {
+					t.Fatal("the Telnet credential checkbox overlaps the keyboard settings")
+				}
+			}
+			clickPaintedHit(t, driver, previous)
+			if err := driver.Key(gfx.KeyTab, 0); err != nil {
+				t.Fatal(err)
+			}
+			if driver.Snapshot().Focused != next {
+				t.Error("Tab did not skip the disabled login fields")
+			}
+			if err := driver.Key(gfx.KeyTab, gfx.ModifierShift); err != nil {
+				t.Fatal(err)
+			}
+			if driver.Snapshot().Focused != previous {
+				t.Error("Shift+Tab did not return to the previous editable field")
+			}
+			clickPaintedHit(t, driver, hitDialogPromptCredentials)
+			clickPaintedHit(t, driver, hitDialogPassword)
+			if driver.Snapshot().Focused != hitDialogPassword || state.editor.password.String() != "fixed-secret" {
+				t.Fatal("switching back did not restore the editable password")
 			}
 		})
 	}
@@ -684,14 +759,29 @@ func TestVNCPromptCredentialsViaSSH(t *testing.T) {
 		return newFollowingDesktop(640, 480, false), nil
 	}
 	s := state.openHostSession(host)
-	if len(world.configs) != 1 || world.configs[0].User != gateway.User {
-		t.Fatal("the VNC prompt changed the SSH tunnel account")
+	inner := connectDesktopGateway(t, state, world, sshconn.Endpoint{Host: gateway.Address, User: gateway.User, Port: gateway.Port})
+	waitCredentials(t, state, s, 2)
+	answerCredentials(t, state, "desktop-only", "desktop-pass")
+	waitUntil(t, state, "VNC over SSH", func() bool { return s.desk != nil })
+	if len(got) != 1 || <-got != [3]string{"", "desktop-only", "desktop-pass"} || len(inner.passwords) != 1 {
+		t.Fatal("VNC and SSH exchanged credentials")
+	}
+}
+
+func connectDesktopGateway(t *testing.T, state *State, world *world, gateway sshconn.Endpoint) *fakeConn {
+	t.Helper()
+	if len(world.configs) != 1 {
+		t.Fatal("expected one SSH tunnel")
+	}
+	cfg := world.configs[0]
+	if cfg.Host != gateway.Host || cfg.User != gateway.User || cfg.Port != gateway.Port {
+		t.Fatal("the desktop prompt changed the SSH gateway or its account")
 	}
 	inner := world.conns[0]
 	inner.set(func(status *sshconn.Status) {
 		status.Phase = sshconn.PhasePasswordPrompt
 		status.Attempt = 1
-		status.Endpoint = sshconn.Endpoint{Host: gateway.Address, User: gateway.User, Port: gateway.Port}
+		status.Endpoint = gateway
 		status.Questions = []sshconn.Question{{Secret: true}}
 	})
 	world.configs[0].Notify()
@@ -701,24 +791,62 @@ func TestVNCPromptCredentialsViaSSH(t *testing.T) {
 	}
 	inner.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
 	world.configs[0].Notify()
-	waitCredentials(t, state, s, 2)
-	answerCredentials(t, state, "desktop-only", "desktop-pass")
-	waitUntil(t, state, "VNC over SSH", func() bool { return s.desk != nil })
-	if len(got) != 1 || <-got != [3]string{"", "desktop-only", "desktop-pass"} || len(inner.passwords) != 1 {
-		t.Fatal("VNC and SSH exchanged credentials")
+	return inner
+}
+
+func TestRDPPromptCredentialsViaSSH(t *testing.T) {
+	for _, tc := range []struct {
+		name, savedUser, gatewayUser string
+		savedSSHPort                 uint16
+	}{
+		{"fallback", "ssh-only", "ssh-only", 0},
+		{"default SSH login", "", "local-user", 0},
+		{"saved SSH host", "fixed", "gateway-user", 2222},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.hostCatalog.systemUser = "local-user"
+			host := addStreamHost(state, Host{Protocol: protocolRDP, Address: "rdp.example", User: tc.savedUser, ViaSSH: true, PromptCredentials: true})
+			gateway := sshconn.Endpoint{Host: host.Address, Port: defaultPort, User: tc.gatewayUser}
+			if tc.savedSSHPort != 0 {
+				gateway.Port = tc.savedSSHPort
+				addStreamHost(state, Host{Protocol: protocolSSH, Address: gateway.Host, Port: gateway.Port, User: gateway.User})
+			}
+			if err := state.secrets.vault.Set(state.passwordSecret(host, gateway, sshconn.EndpointProxyJump), "gateway-pass"); err != nil {
+				t.Fatal(err)
+			}
+			login := make(chan [2]string, 1)
+			state.dialDesktop = func(_ context.Context, req desktopRequest) (desktop.Session, error) {
+				password, err := req.Ask()
+				if err != nil {
+					return nil, err
+				}
+				login <- [2]string{req.Host.User, password}
+				return newFollowingDesktop(640, 480, false), nil
+			}
+			s := state.openHostSession(host)
+			const windows = "CORP\\desktop"
+			answerSSHUsername(t, state, windows)
+			inner := connectDesktopGateway(t, state, world, gateway)
+			waitCredentials(t, state, s, 1)
+			answerCredentials(t, state, "desktop-pass")
+			waitUntil(t, state, "RDP over SSH", func() bool { return s.desk != nil })
+			if len(login) != 1 || <-login != [2]string{windows, "desktop-pass"} || len(inner.passwords) != 1 || s.host.User != host.User {
+				t.Fatal("RDP and SSH exchanged credentials")
+			}
+		})
 	}
 }
 
 func TestRDPPromptCredentialsTunnelLog(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
-	host := addStreamHost(state, Host{Protocol: protocolRDP, Address: "rdp.example", ViaSSH: true, PromptCredentials: true})
-	s := state.openHostSession(host)
+	// The saved gateway and the prompted Windows account may have the same name.
 	const user = "temporary-windows-user"
+	host := addStreamHost(state, Host{Protocol: protocolRDP, Address: "rdp.example", User: user, ViaSSH: true, PromptCredentials: true})
+	s := state.openHostSession(host)
 	answerSSHUsername(t, state, user)
-	if len(world.configs) != 1 || world.configs[0].User != user {
-		t.Fatal("an RDP host without a saved SSH gateway must use its Windows account")
-	}
 	key := testHostKey
 	key.AutoTrusted = true
 	world.conns[0].set(func(status *sshconn.Status) {
