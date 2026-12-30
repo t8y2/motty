@@ -2241,6 +2241,9 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	if state.modal == modalForm {
+		state.syncFormOpen = false
+	}
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}
 	}

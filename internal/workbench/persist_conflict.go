@@ -182,25 +182,24 @@ func rebaseSyncAccount(merged map[configstore.Key]configstore.Entry, previousBas
 		return configstore.ErrConflict
 	}
 	currentSvc := syncStateFromSaved(currentSaved)
-	if !sameSyncService(staleSvc, currentSvc) {
+	if !sameSyncService(staleSvc, currentSvc) || staleSvc.credentialID != currentSvc.credentialID {
 		if sameSyncAccountConfig(staleSvc, desiredSvc) {
-			// Another session switched services while this window only updated
-			// runtime metadata (ETag/last sync) for the old service; keep the
-			// new service untouched.
+			// Another session switched services or rotated credentials while
+			// this window only updated runtime metadata (ETag/last sync) for
+			// the old one; keep the new account untouched.
 			return nil
 		}
 		return configstore.ErrConflict
 	}
-	if !sameSyncService(staleSvc, desiredSvc) {
+	if !sameSyncService(staleSvc, desiredSvc) || staleSvc.credentialID != desiredSvc.credentialID {
 		if !sameSyncAccountConfig(staleSvc, currentSvc) {
-			// Another session rotated credentials or security settings on the
-			// old service while this window switched to a different service.
+			// Another session changed security settings on the old service
+			// while this window switched services or rotated credentials.
 			return configstore.ErrConflict
 		}
-		// This window switched to a different service while another session
-		// only updated runtime metadata (ETag/last sync) on the old service;
-		// take the new service's record cleanly so old progress never leaks
-		// onto the new account.
+		// This window switched services or rotated credentials while another
+		// session only updated runtime metadata on the old service; take the
+		// new record cleanly so old progress never leaks onto the new account.
 		merged[syncAccountKey] = put
 		return nil
 	}

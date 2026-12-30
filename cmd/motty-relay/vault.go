@@ -17,7 +17,7 @@ func registerVault(mux *http.ServeMux, service *websession.Service, dir, token s
 		path: filepath.Join(dir, "vault.json"),
 		keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
 	}
-	mux.HandleFunc("/vault", serveStoredFile(reader.path, 8<<20, token, reader.invalidate))
+	mux.HandleFunc("/vault", serveStoredFileWithKey(reader.path, reader.keys.Path, 8<<20, token, reader.invalidate))
 	mux.HandleFunc("/vault-key", serveStoredFile(reader.keys.Path, 4096, token, reader.invalidate))
 	service.StoredKey = storedkeys.KeyReader(reader)
 	service.StoredCertificate = storedkeys.CertificateReader(reader)

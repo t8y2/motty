@@ -3,6 +3,8 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,10 +57,11 @@ var (
 )
 
 const (
-	webdavPasswordSecret = "webdav:password"
-	backupPasswordSecret = "backup:password"
-	defaultSyncPath      = "motty/backup.mottybak"
-	syncTimeout          = 90 * time.Second
+	webdavPasswordSecret   = "webdav:password"
+	backupPasswordSecret   = "backup:password"
+	syncCredentialIDSecret = "sync:credential-id"
+	defaultSyncPath        = "motty/backup.mottybak"
+	syncTimeout            = 90 * time.Second
 )
 
 // savedSync is the cloud service the installation syncs with: WebDAV by
@@ -78,6 +81,9 @@ type savedSync struct {
 	// Manual is set when the user turned automatic syncing off.
 	Manual            bool `json:"manual,omitempty"`
 	AllowInsecureHTTP bool `json:"allow_insecure_http,omitempty"`
+	// CredentialID pairs this sync account with the matching sync:credential-id
+	// record in the vault so authentication refuses stale or mismatched secrets.
+	CredentialID string `json:"credential_id,omitempty"`
 }
 
 // syncState is the cloud service and what is known of the file on it.
@@ -86,6 +92,7 @@ type syncState struct {
 	// url, user and path are the WebDAV server.
 	url, user, path   string
 	allowInsecureHTTP bool
+	credentialID      string
 	s3                s3Settings
 	gist              gistSettings
 	repofile          repofileSettings
@@ -121,8 +128,7 @@ type syncState struct {
 	// staleCredentials is set when another session replaced or configured the
 	// cloud sync service in the shared store, because this session's in-memory
 	// vault may still hold credentials for a different service. Sync, cloud
-	// restore, and credential reuse stay blocked until this session reloads or
-	// saves fresh credentials itself.
+	// restore, and credential reuse stay blocked until this session reloads.
 	staleCredentials bool
 
 	rowText, runText string
@@ -154,7 +160,42 @@ func sameSyncService(left, right syncState) bool {
 
 func sameSyncAccountConfig(left, right syncState) bool {
 	return sameSyncService(left, right) &&
-		left.allowInsecureHTTP == right.allowInsecureHTTP
+		left.allowInsecureHTTP == right.allowInsecureHTTP &&
+		left.credentialID == right.credentialID
+}
+
+func newSyncCredentialID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+// syncCredentialsMatchVault reports whether opened holds credentials belonging
+// to state.sync. A bound account requires the exact matching sync:credential-id
+// entry in the vault; an unbound legacy account is accepted only when the vault
+// does not carry a binding for a different account.
+func (state *State) syncCredentialsMatchVault(opened *vault.Vault) (bool, error) {
+	if opened == nil {
+		return false, nil
+	}
+	storedID, found, err := opened.Get(syncCredentialIDSecret)
+	if err != nil {
+		return false, err
+	}
+	if state.sync.credentialID == "" {
+		return !found || storedID == "", nil
+	}
+	return found && storedID == state.sync.credentialID, nil
+}
+
+func (state *State) syncFormTargetChanged() bool {
+	return state.syncFormOpen && !sameSyncAccountConfig(state.sync, state.syncFormTarget)
+}
+
+func (state *State) syncFormStale() bool {
+	return state.sync.staleCredentials || state.syncFormTargetChanged()
 }
 
 func syncStateFromSaved(saved *savedSync) syncState {
@@ -165,6 +206,7 @@ func syncStateFromSaved(saved *savedSync) syncState {
 		etag:              saved.ETag,
 		manual:            saved.Manual,
 		allowInsecureHTTP: saved.AllowInsecureHTTP,
+		credentialID:      saved.CredentialID,
 	}
 	switch saved.Kind {
 	case savedKindS3:
@@ -210,7 +252,7 @@ func (state *State) restoreSync(saved *savedSync) {
 		state.sync = next
 		return
 	}
-	if sameSyncService(work, next) {
+	if sameSyncService(work, next) && work.credentialID == next.credentialID {
 		next.working, next.again, next.err = work.working, work.again, work.err
 		next.retries, next.waitingForVault, next.holdBack = work.retries, work.waitingForVault, work.holdBack
 		next.timer = work.timer
@@ -255,6 +297,7 @@ func (state *State) savedSyncValue() *savedSync {
 		ETag:              view.etag,
 		Manual:            view.manual,
 		AllowInsecureHTTP: view.allowInsecureHTTP,
+		CredentialID:      view.credentialID,
 	}
 	switch view.kind {
 	case syncS3:
@@ -276,7 +319,7 @@ func (state *State) savedSyncValue() *savedSync {
 // logins that reach the backup itself.
 func excludedFromBackup(name string) bool {
 	switch name {
-	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret:
+	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret, syncCredentialIDSecret:
 		return true
 	}
 	return false
@@ -375,6 +418,8 @@ func (state *State) backupErrorText(err error) string {
 		return m.BackupErrVault
 	case errors.Is(err, vault.ErrTooLarge):
 		return state.messages.VaultTooLarge
+	case errors.Is(err, vault.ErrConflict):
+		return state.messages.VaultConflict
 	case errors.Is(err, cloudsync.ErrUnauthorized):
 		// The service's own words (an S3 error code, GitHub's message) follow.
 		if _, detail, found := strings.Cut(err.Error(), " ("); found {
@@ -812,12 +857,21 @@ func (state *State) runSyncConfigure(form *formDialog) string {
 	if err := state.refreshSyncScopeFromStore(); err != nil {
 		return state.backupErrorText(err)
 	}
+	if state.syncFormTargetChanged() {
+		return m.SyncErrAccountChanged
+	}
 	sameTarget := !state.sync.staleCredentials && state.sync.kind == syncWebDAV &&
 		state.sync.url == address && state.sync.user == user && state.sync.path == path
 	if webdavPassword == "" && !(sameTarget && state.hasSyncSecret(webdavPasswordSecret)) {
+		if state.sync.staleCredentials {
+			return m.SyncErrAccountChanged
+		}
 		return m.SyncErrFields
 	}
 	if backupPassword == "" && !(sameTarget && state.hasSyncSecret(backupPasswordSecret)) {
+		if state.sync.staleCredentials {
+			return m.SyncErrAccountChanged
+		}
 		return m.SyncErrFields
 	}
 	return state.commitSyncConfigure(
@@ -827,11 +881,13 @@ func (state *State) runSyncConfigure(form *formDialog) string {
 }
 
 // commitSyncConfigure saves newly entered sync credentials and account settings
-// together through Vault.ApplyWithCommit. If another session already replaced
-// the sync account, this session stops until reloaded rather than writing a
-// stale in-memory vault over the peer's secrets.
+// together through Vault.ApplyWithCommit. If another session modified the vault
+// or changed the account while this form was open, this session refuses to
+// overwrite the peer's secrets; a reloaded session with a matching vault may
+// recover from a binding mismatch by supplying full fresh credentials.
 func (state *State) commitSyncConfigure(next syncState, secretName, secret, backupPassword string) string {
 	m := state.messages.Tools
+	fullCredentials := (secretName == "" || secret != "") && backupPassword != ""
 	switch {
 	case state.appAccessBlocked():
 		return state.backupErrorText(errAppLocked)
@@ -842,12 +898,18 @@ func (state *State) commitSyncConfigure(next syncState, secretName, secret, back
 		return fmt.Sprintf(state.messages.StatusSaveFailedFmt, errors.New("configuration was written by a newer build"))
 	case !state.hasStore() || state.pauseSave > 0:
 		return m.SyncErrNoStore
-	case state.sync.staleCredentials:
+	case state.syncFormTargetChanged():
+		return m.SyncErrAccountChanged
+	case state.sync.staleCredentials && !fullCredentials:
 		return m.SyncErrAccountChanged
 	}
 	opened := state.secrets.vault
 	if opened == nil {
 		return m.SyncErrNeedsVault
+	}
+	credID, idErr := newSyncCredentialID()
+	if idErr != nil {
+		return fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(idErr))
 	}
 	buildChanges := func(current syncState) []vault.Change {
 		var changes []vault.Change
@@ -860,6 +922,7 @@ func (state *State) commitSyncConfigure(next syncState, secretName, secret, back
 		if backupPassword != "" {
 			changes = append(changes, vault.Change{Name: backupPasswordSecret, Value: backupPassword})
 		}
+		changes = append(changes, vault.Change{Name: syncCredentialIDSecret, Value: credID})
 		return changes
 	}
 	attempt := func() (commitErr, err error) {
@@ -872,11 +935,11 @@ func (state *State) commitSyncConfigure(next syncState, secretName, secret, back
 			if sameSyncService(prev, next) {
 				updated = prev
 				updated.allowInsecureHTTP = next.allowInsecureHTTP
-				updated.staleCredentials = false
 			} else {
 				updated.working = false
-				updated.staleCredentials = false
 			}
+			updated.credentialID = credID
+			updated.staleCredentials = false
 			updated.rowText = ""
 			state.sync = updated
 			if saveErr := state.saveWithResultWithoutRefresh(); saveErr != nil {
@@ -886,11 +949,7 @@ func (state *State) commitSyncConfigure(next syncState, secretName, secret, back
 			}
 			return nil
 		}
-		if len(changes) == 0 {
-			err = commit()
-		} else {
-			err = opened.ApplyWithCommit(changes, commit)
-		}
+		err = opened.ApplyWithCommit(changes, commit)
 		if err == nil {
 			if prev.timer != nil {
 				prev.timer.Stop()
@@ -917,7 +976,7 @@ func (state *State) commitSyncConfigure(next syncState, secretName, secret, back
 	_, beforeOpaqueSync := state.base().opaque[syncAccountKey]
 
 	commitErr, err := attempt()
-	if errors.Is(commitErr, configstore.ErrConflict) {
+	if errors.Is(commitErr, configstore.ErrConflict) && !errors.Is(err, vault.ErrRollbackFailed) && !errors.Is(err, vault.ErrConflict) {
 		if refreshErr := state.refreshShared(); refreshErr != nil {
 			return fmt.Sprintf(state.messages.StatusSaveFailedFmt, errors.Join(commitErr, refreshErr))
 		}
@@ -944,6 +1003,18 @@ func (state *State) commitSyncConfigure(next syncState, secretName, secret, back
 		}
 	}
 	if err != nil {
+		if errors.Is(err, vault.ErrConflict) || errors.Is(err, vault.ErrRollbackFailed) {
+			_ = state.refreshShared()
+			if errors.Is(err, vault.ErrRollbackFailed) && state.sync.configured() {
+				state.sync.staleCredentials = true
+				if state.options.Group != nil {
+					state.options.Group.markVaultSyncStale(opened)
+				}
+			}
+			if state.sync.staleCredentials {
+				return m.SyncErrAccountChanged
+			}
+		}
 		if commitErr != nil {
 			return fmt.Sprintf(state.messages.StatusSaveFailedFmt, commitErr)
 		}
@@ -982,7 +1053,7 @@ func (state *State) clearSync() string {
 	if err := state.refreshSyncScopeFromStore(); err != nil {
 		return state.backupErrorText(err)
 	}
-	if state.sync.staleCredentials || (state.syncFormOpen && !sameSyncService(state.sync, state.syncFormTarget)) {
+	if state.syncFormTargetChanged() {
 		return m.SyncErrAccountChanged
 	}
 	deleteChanges := []vault.Change{
@@ -994,8 +1065,24 @@ func (state *State) clearSync() string {
 		{Name: gitlabTokenSecret, Delete: true},
 		{Name: cnbTokenSecret, Delete: true},
 		{Name: backupPasswordSecret, Delete: true},
+		{Name: syncCredentialIDSecret, Delete: true},
 	}
 	opened := state.secrets.vault
+	if state.sync.staleCredentials {
+		if opened == nil || opened.Len() == 0 {
+			return m.SyncErrAccountChanged
+		}
+		hasAnySyncSecret := false
+		for _, ch := range deleteChanges {
+			if _, found, err := opened.Get(ch.Name); err == nil && found {
+				hasAnySyncSecret = true
+				break
+			}
+		}
+		if !hasAnySyncSecret {
+			return m.SyncErrAccountChanged
+		}
+	}
 	attempt := func() (commitErr, err error) {
 		state.settleSaves()
 		beforeSaved := *state.lastSaved()
@@ -1038,7 +1125,7 @@ func (state *State) clearSync() string {
 	_, beforeOpaqueSync := state.base().opaque[syncAccountKey]
 
 	commitErr, err := attempt()
-	if errors.Is(commitErr, configstore.ErrConflict) {
+	if errors.Is(commitErr, configstore.ErrConflict) && !errors.Is(err, vault.ErrRollbackFailed) && !errors.Is(err, vault.ErrConflict) {
 		if refreshErr := state.refreshShared(); refreshErr != nil {
 			return fmt.Sprintf(state.messages.StatusSaveFailedFmt, errors.Join(commitErr, refreshErr))
 		}
@@ -1059,6 +1146,18 @@ func (state *State) clearSync() string {
 		}
 	}
 	if err != nil {
+		if errors.Is(err, vault.ErrConflict) || errors.Is(err, vault.ErrRollbackFailed) {
+			_ = state.refreshShared()
+			if errors.Is(err, vault.ErrRollbackFailed) && state.sync.configured() {
+				state.sync.staleCredentials = true
+				if state.options.Group != nil {
+					state.options.Group.markVaultSyncStale(opened)
+				}
+			}
+			if state.sync.staleCredentials {
+				return m.SyncErrAccountChanged
+			}
+		}
 		if commitErr != nil {
 			return fmt.Sprintf(state.messages.StatusSaveFailedFmt, commitErr)
 		}
@@ -1136,6 +1235,17 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 			return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
 		}
 		return fail(state.sync.fieldsError(m))
+	}
+	matched, err := state.syncCredentialsMatchVault(opened)
+	if err != nil {
+		return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
+	}
+	if !matched {
+		state.sync.staleCredentials = true
+		if state.options.Group != nil {
+			state.options.Group.markVaultSyncStale(opened)
+		}
+		return fail(m.SyncErrAccountChanged)
 	}
 	store, err = state.sync.newStore(secret)
 	if err != nil {
@@ -1217,9 +1327,15 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 		if err := state.refreshSyncScopeFromStore(); err != nil {
 			return state.backupErrorText(err)
 		}
+		if state.syncFormStale() {
+			return m.SyncErrAccountChanged
+		}
 		sameTarget := !state.sync.staleCredentials && state.sync.kind == syncWebDAV &&
 			state.sync.url == address && state.sync.user == user && state.sync.path == path
 		if !sameTarget || !state.hasSyncSecret(webdavPasswordSecret) {
+			if state.sync.staleCredentials {
+				return m.SyncErrAccountChanged
+			}
 			return m.SyncErrFields
 		}
 		secret, found, err := state.secrets.vault.Get(webdavPasswordSecret)

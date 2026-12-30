@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"crypto/hmac"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -21,10 +22,47 @@ type FileKeystore struct {
 	Path string
 }
 
+// newKeyStorer is implemented by file-backed keystores so first-time creation
+// of a data key refuses to overwrite a key written concurrently by another
+// session.
+type newKeyStorer interface {
+	storeNew(service, account string, secret []byte) error
+}
+
+// matchingKeyDeleter removes a key file only when its bytes still match secret,
+// so a failed legacy conversion cleans up its own key without deleting a peer's.
+type matchingKeyDeleter interface {
+	deleteMatching(service, account string, secret []byte) error
+}
+
+// fileKeyDigester reports the digest of the stored key file bytes for secret.
+type fileKeyDigester interface {
+	keyFileDigest(secret []byte) (string, bool)
+}
+
+func fileKeyBytes(secret []byte) []byte {
+	return []byte(hex.EncodeToString(secret) + "\n")
+}
+
 // Store writes the key. The service and account name the system's entry and mean
 // nothing to a file that holds one key.
 func (store FileKeystore) Store(_, _ string, secret []byte) error {
-	return writeFileAtomic(store.Path, []byte(hex.EncodeToString(secret)+"\n"))
+	return writeFileAtomic(store.Path, fileKeyBytes(secret))
+}
+
+func (store FileKeystore) storeNew(_, _ string, secret []byte) error {
+	return writeFileAtomicIfMatch(store.Path, "", fileKeyBytes(secret))
+}
+
+func (store FileKeystore) deleteMatching(_, _ string, secret []byte) error {
+	return removeFileIfMatch(store.Path, contentDigest(fileKeyBytes(secret)))
+}
+
+func (store FileKeystore) keyFileDigest(secret []byte) (string, bool) {
+	if store.Path == "" || len(secret) == 0 {
+		return "", false
+	}
+	return contentDigest(fileKeyBytes(secret)), true
 }
 
 // Load reads the key, or reports ErrKeystoreNotFound when there is no file.
@@ -80,6 +118,14 @@ func (store SealedFileKeystore) Store(_, _ string, secret []byte) error {
 		return err
 	}
 	return writeFileAtomic(store.Path, []byte(hex.EncodeToString(sealed)+"\n"))
+}
+
+func (store SealedFileKeystore) storeNew(_, _ string, secret []byte) error {
+	sealed, err := store.Sealer.Seal(secret)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomicIfMatch(store.Path, "", []byte(hex.EncodeToString(sealed)+"\n"))
 }
 
 // Load reads and opens the key, or reports ErrKeystoreNotFound when there is no file.
@@ -170,6 +216,36 @@ func (store FallbackKeystore) Store(service, account string, secret []byte) erro
 		return store.Overflow.Store(service, account, secret)
 	}
 	return err
+}
+
+func (store FallbackKeystore) storeNew(service, account string, secret []byte) error {
+	err := store.System.Store(service, account, secret)
+	switch {
+	case errors.Is(err, ErrKeystoreUnavailable):
+		return store.File.storeNew(service, account, secret)
+	case errors.Is(err, ErrKeystoreFull) && store.Overflow != nil:
+		if storer, ok := store.Overflow.(newKeyStorer); ok {
+			return storer.storeNew(service, account, secret)
+		}
+		return store.Overflow.Store(service, account, secret)
+	}
+	return err
+}
+
+func (store FallbackKeystore) deleteMatching(service, account string, secret []byte) error {
+	if current, err := store.System.LoadIfUnlocked(service, account); err == nil && hmac.Equal(current, secret) {
+		return store.System.Delete(service, account)
+	}
+	if store.Overflow != nil {
+		if current, err := store.Overflow.LoadIfUnlocked(service, account); err == nil && hmac.Equal(current, secret) {
+			return store.Overflow.Delete(service, account)
+		}
+	}
+	return store.File.deleteMatching(service, account, secret)
+}
+
+func (store FallbackKeystore) keyFileDigest(secret []byte) (string, bool) {
+	return store.File.keyFileDigest(secret)
 }
 
 // Delete forgets the key wherever it is.

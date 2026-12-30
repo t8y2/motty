@@ -50,10 +50,12 @@ func (vault *Vault) LegacyForTests(password string) error {
 	if file.Records == nil {
 		file.Records = []record{}
 	}
-	if err := writeFile(vault.path, file); err != nil {
+	digest, err := writeFileUnconditional(vault.path, file)
+	if err != nil {
 		return err
 	}
 	vault.file = file
+	vault.digest = digest
 	if vault.keys != nil {
 		err = errors.Join(err, vault.keys.Delete(KeyService, KeyAccount))
 	}

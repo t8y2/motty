@@ -537,6 +537,8 @@ func (state *State) vaultErrorText(err error) string {
 		return state.messages.VaultWrongPassword
 	case errors.Is(err, vault.ErrTooLarge):
 		return state.messages.VaultTooLarge
+	case errors.Is(err, vault.ErrConflict):
+		return state.messages.VaultConflict
 	}
 	return err.Error()
 }
@@ -675,6 +677,12 @@ func (state *State) clickVaultForget(id gfx.ID) {
 			state.status = state.messages.VaultCleared
 			state.secrets.identitiesLoaded = false
 			state.reloadStoredIdentities()
+			if err := state.refreshSyncScopeFromStore(); err == nil {
+				state.sync.staleCredentials = false
+				if state.options.Group != nil {
+					state.options.Group.syncVaultCleared(state)
+				}
+			}
 		}
 		if returningHost {
 			state.modal = modalNewHost

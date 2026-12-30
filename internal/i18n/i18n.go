@@ -649,6 +649,7 @@ type Messages struct {
 	VaultSaveFailedFmt                       string
 	VaultKeyLost                             string
 	VaultTooLarge                            string
+	VaultConflict                            string
 	VaultUnavailable                         string
 	VaultCorruptFmt                          string
 	VaultCleared                             string

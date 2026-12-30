@@ -836,6 +836,7 @@ var ChineseMessages = Messages{
 	VaultSaveFailedFmt:                        "无法保存密码:%v",
 	VaultKeyLost:                              "已保存密码的密钥已丢失。「全部忘记」会清空所有已保存的密码，之后可重新保存。",
 	VaultTooLarge:                             "已保存密码的存储文件已达大小上限。请删除不再使用的密码后重试。",
+	VaultConflict:                             "另一会话已更改已保存的密码，请重新加载后再保存。",
 	VaultUnavailable:                          "无法在数据目录里创建保存密钥的文件,所以不能保存密码。",
 	VaultCorruptFmt:                           "已保存密码的文件无法读取,已改名为 %s。",
 	VaultCleared:                              "已忘记全部已保存的密码。",

@@ -836,6 +836,7 @@ var TraditionalMessages = Messages{
 	VaultSaveFailedFmt:                        "無法儲存密碼：%v",
 	VaultKeyLost:                              "已儲存密碼的金鑰已丟失。「全部忘記」會清空所有已儲存的密碼，之後可重新儲存。",
 	VaultTooLarge:                             "已儲存密碼的儲存檔案已達大小上限。請刪除不再使用的密碼後重試。",
+	VaultConflict:                             "另一工作階段已變更已儲存的密碼，請重新載入後再儲存。",
 	VaultUnavailable:                          "無法在資料目錄裡建立儲存金鑰的檔案，所以不能儲存密碼。",
 	VaultCorruptFmt:                           "已儲存密碼的檔案無法讀取，已改名為 %s。",
 	VaultCleared:                              "已忘記全部已儲存的密碼。",

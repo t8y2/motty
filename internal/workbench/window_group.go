@@ -262,7 +262,7 @@ func (group *Group) observeVaultSyncOnRestore(opened *vault.Vault, target syncSt
 		group.vaultSync[opened] = groupVaultSync{target: target, stale: false}
 		return false
 	}
-	if entry.stale || !sameSyncService(entry.target, target) {
+	if entry.stale || !sameSyncService(entry.target, target) || entry.target.credentialID != target.credentialID {
 		entry.stale = true
 		group.vaultSync[opened] = entry
 		return true
@@ -286,6 +286,30 @@ func (group *Group) syncAccountSaved(origin *State) {
 			continue
 		}
 		if member.secrets.vault == origin.secrets.vault && sameSyncAccountConfig(member.sync, origin.sync) {
+			member.sync.staleCredentials = false
+		}
+	}
+}
+
+// syncVaultCleared clears stale-credential state across windows sharing a vault
+// that origin just emptied with Vault.Clear, after refreshing their sync config.
+func (group *Group) syncVaultCleared(origin *State) {
+	if group == nil || origin == nil || origin.secrets.vault == nil {
+		return
+	}
+	group.recordVaultSync(origin.secrets.vault, origin.sync)
+	group.mu.Lock()
+	members := make([]*State, len(group.members))
+	copy(members, group.members)
+	group.mu.Unlock()
+	for _, member := range members {
+		if member == origin || member.closed || member.callbacksClosed.Load() {
+			continue
+		}
+		if member.secrets.vault != origin.secrets.vault {
+			continue
+		}
+		if err := member.refreshSyncScopeFromStore(); err == nil && sameSyncAccountConfig(member.sync, origin.sync) {
 			member.sync.staleCredentials = false
 		}
 	}
