@@ -133,10 +133,7 @@ type terminal struct {
 	encodingHintFmt  string
 	encodingHintKey  string
 	encodingHintText string
-	// backspace is the byte the Backspace key sends: DEL unless the session's
-	// host chose Ctrl+H. Zero is that default, which a terminal with no session
-	// of its own (the AI CLI sign-in) sends.
-	backspace backspaceKey
+	deleteKeys       term.DeleteKeys
 	// enterCRLF says the host's Enter sends CR LF instead of CR. Every line
 	// break in input the terminal sends for the user, pasted ones included,
 	// uses it.
@@ -2055,7 +2052,7 @@ func (state *State) openShell(session *Session) {
 		return // its session is being looked for first
 	}
 	size := state.terminalSize(t.screen.Size())
-	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.Backspace.byte()}
+	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.DeleteKeys.EraseByte()}
 	// Local directory restoration needs reports even with file-panel following
 	// off. SSH also needs reports for automatic completion, independently of
 	// file-panel following and path tabs. A host confined to the interactive
@@ -2266,7 +2263,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// A new shell is a new byte stream: choose its charset and drop any partial
 	// character a previous shell left in the decoder.
 	t.setEncoding(session.host.Encoding)
-	t.backspace = session.host.Backspace
+	t.deleteKeys = session.host.DeleteKeys
 	t.enterCRLF = session.host.EnterCRLF
 	if t.decoder != nil {
 		t.decoder.Reset()
@@ -2898,7 +2895,7 @@ type terminalGeometry struct {
 	area       gfx.Rect
 	left, top  float32 // where cell (0,0) sits
 	cols, rows int
-	bottomGap  float32 // space below the terminal control, in logical pixels
+	bottomGap  float32 // space below the grid, in logical pixels
 }
 
 // terminalGeometry lays the terminal out for a window size and cell size.
@@ -2914,7 +2911,8 @@ type terminalChrome struct {
 	top        float32
 	bottomRows int
 	// bottom is a strip under the terminal: the container a shell runs in.
-	bottom float32
+	bottom       float32
+	forwardPanel bool
 }
 
 func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
@@ -2927,10 +2925,10 @@ func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chro
 
 func terminalPaneGeometry(bounds gfx.Rect, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
 	bounds.Y += chrome.top
-	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom, 0)
+	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom-sessionForwardPanelHeight(bounds, chrome, cellHeight), 0)
 	grid := terminalGeometryForArea(bounds, cellWidth, cellHeight, pad)
 	// A short split gives up its bottom margin before giving up the last
-	// usable rows. The control and the PTY lose exactly the same space.
+	// usable rows. The grid and the PTY lose exactly the same space.
 	reserved := min(chrome.bottomRows, max(grid.rows-minTerminalRows, 0))
 	grid.rows -= reserved
 	grid.bottomGap = float32(reserved) * cellHeight
@@ -2983,6 +2981,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if session.containerName != "" {
 		chrome.bottom = containerBarHeight
 	}
+	chrome.forwardPanel = session.forwards != nil && session.forwards.open
 	return chrome, true
 }
 
@@ -3043,6 +3042,10 @@ func (state *State) syncTerminalFocus() {
 	if !state.windowInactive && !state.appAccessBlocked() {
 		if session, ok := state.terminalSideRailSession(); ok {
 			focusedID = session.ID
+			if session.notifyUnread && state.terminalVisibleForNotification() {
+				session.notifyUnread = false
+				state.options.Group.refreshTerminalDockBadge()
+			}
 		}
 	}
 	for i := range state.sessions {
@@ -3721,8 +3724,13 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		t.noteAcceptedKey(event)
 		return handled
 	}
-	if event.Key == gfx.KeyEnter && event.Modifiers == 0 {
-		return state.terminalEnter(session, event)
+	switch event.Key {
+	case gfx.KeyEnter:
+		if event.Modifiers == 0 {
+			return state.terminalKeyPerPane(session, event)
+		}
+	case gfx.KeyBackspace, gfx.KeyDelete:
+		return state.terminalKeyPerPane(session, event)
 	}
 	var bytes []byte
 	win32Key := false
@@ -3808,16 +3816,16 @@ func (t *terminal) encodeTerminalKey(event gfx.KeyEvent) ([]byte, bool) {
 			return packet, true
 		}
 	}
-	return term.EncodeKeyEventWithModifyOtherKeys(event, t.screen.KeyboardFlags(), t.screen.ModifyOtherKeys(), modes.AppCursorKeys, t.backspace.byte()), false
+	return term.EncodeKeyEventWithModifyOtherKeys(event, t.screen.KeyboardFlags(), t.screen.ModifyOtherKeys(), modes.AppCursorKeys, t.deleteKeys), false
 }
 
-// Each pane encodes a physical Enter for its own host and keyboard protocol.
-// The editor, history and completion still see a single logical return.
-func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.EventResult {
+// Each pane encodes a configurable key for its own host and keyboard protocol.
+func (state *State) terminalKeyPerPane(source *Session, event gfx.KeyEvent) gfx.EventResult {
 	result := gfx.EventResult{Handled: true}
 	if source.term.transferHoldsInput {
 		return result
 	}
+	enter := event.Key == gfx.KeyEnter
 	send := func(target *Session) bool {
 		t := target.term
 		wire, win32 := t.encodeTerminalKey(event)
@@ -3831,15 +3839,25 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		if win32 {
 			logical = term.Win32LogicalKey(event)
 		}
+		scrolled := t.scrolledBack()
+		proof := t.inputLine && !target.isLocal()
 		if target == source {
-			result.Repaint = t.prepareTypedKey(logical)
+			if enter {
+				result.Repaint = t.prepareTypedKey(logical)
+			}
 			if len(logical) > 0 {
-				state.completionFlushPendingCycle(source)
+				state.completionFlushPendingCycle(target)
 			}
 		}
-		accepted := t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		accepted := t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, !enter)
 		if accepted {
 			state.wakeTypingBehindProbe(target)
+		}
+		if target == source && !enter {
+			result.Repaint = scrolled
+			if accepted {
+				result.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
+			}
 		}
 		return accepted
 	}
@@ -4284,7 +4302,7 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 			key, lines = gfx.KeyUp, -lines
 		}
 		for range min(lines, 5) {
-			t.send(term.EncodeKey(key, 0, "", modes.AppCursorKeys, term.DeleteByte))
+			t.send(term.EncodeKey(key, 0, "", modes.AppCursorKeys, term.DeleteKeys{}))
 		}
 		return gfx.EventResult{Handled: true}
 	}

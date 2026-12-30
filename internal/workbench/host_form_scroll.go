@@ -12,7 +12,8 @@ var hitHostFormViewport = tree.ID(hostFormHits, "viewport")
 var hitHostFormScrollbar = tree.ID(hostFormHits, "scrollbar")
 
 type hostFormScroll struct {
-	offset, grab float32
+	fullscreenDisplays []fullscreenDisplayChoice
+	offset, grab       float32
 	// pageScroll is the body's page scroll area as of this paint: the form reads
 	// and moves its offset instead of keeping a scroll of its own. viewport is
 	// where the body lies, for the pickers' clip and the tab ring's reveal.
@@ -175,7 +176,7 @@ type hostFormScroll struct {
 
 // hostFormChoiceIDs is the chosen option hit of each Choice of the host form.
 type hostFormChoiceIDs struct {
-	flow, backspace, enterKey, algo, transfer, loginPolicy gfx.ID
+	flow, backspace, deleteKey, enterKey, algo, transfer, loginPolicy gfx.ID
 }
 
 // hostFormBody is where the host form's body put each control: the slots it
@@ -185,7 +186,7 @@ type hostFormBody struct {
 	iconField, colorField, transfer, proxy, jump, advanced  ui.Box
 	vncRows                                                 ui.Box
 	flow, algo                                              ui.Box
-	backspace, enterKey                                     ui.Box
+	backspace, deleteKey, enterKey                          ui.Box
 	// proxyRow and jumpRow are the controls the proxy and jump fields place,
 	// and proxyAction and jumpAction the slots their buttons are painted in.
 	proxyRow, jumpRow       ui.Box

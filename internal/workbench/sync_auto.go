@@ -89,6 +89,12 @@ func (state *State) autoSync() {
 	if state.closed || !state.sync.configured() || state.sync.manual {
 		return
 	}
+	if state.sync.working {
+		// A request can start after the timer was armed. Keep the scheduled
+		// work for when the current request releases the sync slot.
+		state.sync.again = true
+		return
+	}
 	state.runSync(true)
 }
 

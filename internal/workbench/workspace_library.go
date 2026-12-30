@@ -223,7 +223,7 @@ func (state *State) declareWorkspaceLibrary() {
 	newWidth, newIcon := toolbarButtonLayout(ui.Canvas(), m.WorkspaceNew, iconPlus, iconPlus, bounds.Width < 520)
 	view := &state.sectionBodies.workspaceLibrary
 	*view = workspaceLibrarySectionUI{newWidth: newWidth, newIcon: newIcon, condensed: bounds.Width < 520}
-	padding := float32(22)
+	padding := sectionHeaderInset
 	if bounds.Width < 340 {
 		padding = 12
 	}

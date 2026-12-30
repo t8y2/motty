@@ -138,6 +138,9 @@ func (state *State) toolbarVisible(group toolbarGroup, id gfx.ID) bool {
 	if group == toolbarTerminal && id == hitToolbarLatency {
 		return state.terminalShowLatency
 	}
+	if group == toolbarWindow && id == hitAppNavigation && state.sessionNavigationFolded() {
+		return true
+	}
 	return state.toolbars.entryEnabled(group, id)
 }
 

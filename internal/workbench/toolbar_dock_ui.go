@@ -592,6 +592,9 @@ func (state *State) toolbarDockSideBoundsFor(size gfx.Size, left bool) gfx.Rect 
 	right := bounds.X + bounds.Width
 	if !state.terminalPage() && !state.hasHostedTab() {
 		bounds.X = 0
+		if state.tabOrientation == tabsVertical {
+			bounds.X = state.navigationRailWidth()
+		}
 	}
 	bounds.Height = max(bounds.Height-state.toolbarDockBottomReserve(state.terminalPage()), 0)
 	extent := state.terminalToolbarMetrics().railExtent

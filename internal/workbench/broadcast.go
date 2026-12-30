@@ -756,7 +756,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.terminalLinkPlainClick = !state.terminalLinkPlainClick
 		state.save()
 	case id == hitSettingsNotifyToggle:
-		if state.setNotifications(state.notifyOff) {
+		if state.setNotifications(state.notificationMode == terminalNotifyOff) {
 			state.save()
 		}
 	case id == hitSettingsPasteImageToggle:

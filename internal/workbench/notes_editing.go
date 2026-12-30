@@ -302,20 +302,25 @@ func (s *State) noteFindBarText(n *notesUI, context app.TextInputContext) *app.T
 			event.Text = text.SingleLine(event.Text)
 		}
 		event.Apply(editor)
-		if editor.String() != before {
-			if part == codeeditor.PartFind {
-				edit.notice = ""
-				edit.find.Update(n.body.String())
-				if s.activateNoteView(n) && !n.composing() && edit.find.Seek(&n.body) {
-					n.code.Reveal(n.body.ByteOffset(n.body.Caret()))
-				}
-			}
-			n.captureNoteSelection()
-			s.invalidateNoteViews()
-		}
+		s.noteFindTextChanged(n, part, before, editor)
 		return app.TextStateOf(editor), nil
 	}
 	return input
+}
+
+func (s *State) noteFindTextChanged(n *notesUI, part int, before string, editor *text.Editor) {
+	if editor.String() == before {
+		return
+	}
+	if part == codeeditor.PartFind {
+		n.editing.notice = ""
+		n.editing.find.Update(n.body.String())
+		if s.activateNoteView(n) && !n.composing() && n.editing.find.Seek(&n.body) {
+			n.code.Reveal(n.body.ByteOffset(n.body.Caret()))
+		}
+	}
+	n.captureNoteSelection()
+	s.invalidateNoteViews()
 }
 
 // noteWindowActive reports whether the window that shows n is the active note
@@ -458,6 +463,7 @@ func (s *State) declareNoteFindBar(n *notesUI) {
 	}
 	codeeditor.FindBarView(s.noteText("Find in note", "在当前笔记中查找", "Найти в заметке"), &edit.bar).
 		FillWidth().MarginSides(0, 16, 6, 16)
+	s.declareNoteFindMenus(n)
 	if edit.findFocus {
 		ui.Canvas().RequestFocusOnce(edit.bar.Parts().At(codeeditor.PartFind))
 		edit.findFocus = false

@@ -255,12 +255,15 @@ func (state *State) navigationRailShown() bool {
 	return !state.terminalOnly && !state.appNavigationPagesHidden() || state.verticalTabsInRail()
 }
 
-// navigationRailWidth is the width the sidebar takes from such a page.
+// navigationRailWidth is the width of the sidebar laid out by the shell.
 func (state *State) navigationRailWidth() float32 {
-	if state.navigationRailShown() {
-		return navigationWidth
+	if !state.navigationRailShown() {
+		return 0
 	}
-	return 0
+	if state.tabOrientation == tabsVertical {
+		return state.expandedVerticalTabsWidth(state.viewport)
+	}
+	return navigationWidth
 }
 
 // navPageShown reports whether the sidebar has a row for the page.

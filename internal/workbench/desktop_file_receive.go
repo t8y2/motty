@@ -31,6 +31,7 @@ type desktopFileReceive struct {
 	// sharing revokes it.
 	away        bool
 	departure   desktopClipboardCopy
+	departed    time.Time
 	ignored     uint64
 	accepted    desktopClipboardCopy
 	downloading bool
@@ -40,6 +41,96 @@ type desktopFileWrite struct {
 	generation uint64 // immediately before writing
 	sequence   uint32 // native sequence immediately after writing
 	promise    uint64 // zero for downloaded paths
+}
+
+// A cross-host paste keeps the destination's remote clipboard version until
+// the paste is sent. The source is kept only until its write is verified.
+type desktopFilePaste struct {
+	source        *desktopFiles
+	copy          desktopClipboardCopy
+	targetVersion uint64
+}
+
+func (state *State) waitForDesktopFileCopy(view *desktopView) bool {
+	target, ok := view.session.(desktop.ClipboardConfirmer)
+	if !ok || view.pasteSequence == 0 || view.files.remote == nil {
+		return false
+	}
+	windows := []*State{state}
+	if group := state.options.Group; group != nil {
+		windows = group.windows()
+	}
+	var latest *desktopFilePaste
+	for _, window := range windows {
+		for i := range window.sessions {
+			source := window.sessions[i].desk
+			if source == nil || source == view || !source.files.receive.away || !source.isRDP() {
+				continue
+			}
+			r := &source.files.receive
+			if r.departure.sequence != view.pasteSequence || !window.fileReceiveTarget(source) {
+				continue
+			}
+			confirmer, ok := source.session.(desktop.ClipboardConfirmer)
+			if !ok {
+				continue
+			}
+			status := confirmer.ClipboardOfferStatus()
+			// A repeated announcement can arrive between two status calls.
+			// Read the formats and their versions from the same snapshot.
+			copy := desktopClipboardCopy{
+				first: status.FileOfferStart, version: status.Version,
+				generation: window.clipboardGeneration.Load(), sequence: view.pasteSequence,
+			}
+			if !window.permitsFileCopy(source, copy, false) {
+				continue
+			}
+			// The wire request ends before descriptor decoding and the next
+			// Wake. Follow the announcement until we actually take the list.
+			awaitingList := status.HasFiles && copy.version != r.accepted.version && !r.ignores(copy)
+			// A local copy can supersede an accepted list before focus leaves
+			// the source, even when the watcher has not reported it yet.
+			receiving := copy == r.accepted && (r.downloading || source.files.hasPending)
+			if !awaitingList && !receiving {
+				continue
+			}
+			// Several windows can have unfinished copies of the same native
+			// sequence. Prefer the one the user most recently left.
+			if latest == nil || r.departed.After(latest.source.receive.departed) {
+				latest = &desktopFilePaste{source: &source.files, copy: copy}
+			}
+		}
+	}
+	if latest == nil {
+		return false
+	}
+	latest.targetVersion = target.ClipboardOfferStatus().RemoteVersion
+	view.files.crossHostPaste = latest
+	view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
+	view.pasteStop = state.scheduleWake(desktopPasteTimeout)
+	return true
+}
+
+// Resume only after offerClipboard has invalidated old reads and started the
+// new offer. Starting it earlier can invalidate that very offer on RDP.
+func (state *State) finishDesktopFileCopyPaste(view *desktopView, wait *desktopFilePaste) {
+	sequence := state.options.ClipboardSequence()
+	if sequence == view.pasteSequence {
+		return
+	}
+	status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()
+	r := &wait.source.receive
+	// Windows may repeat the format list before answering the request.
+	if !state.ownsDesktopClipboard(view) || !r.away || time.Now().After(view.pasteDeadline) || !view.pasteTargetCurrent(status) ||
+		sequence == 0 || sequence != r.written.sequence || r.accepted.first != wait.copy.first ||
+		r.accepted.sequence != wait.copy.sequence || r.accepted.generation != wait.copy.generation ||
+		view.files.sentKey == "" || view.files.sentKey != wait.source.sentKey {
+		state.cancelDesktopPaste(view)
+		return
+	}
+	wait.source = nil
+	view.pasteSequence = sequence
+	state.pressPasteWhenOffered(view, r.written.promise != 0)
 }
 
 func (state *State) desktopClipboardCopy(view *desktopView) desktopClipboardCopy {
@@ -137,6 +228,7 @@ func (state *State) syncFileReceiveFocus(view *desktopView, active bool) {
 			copy.sequence != 0 && view.sharedGeneration == copy.generation
 		if r.away {
 			r.departure = copy
+			r.departed = time.Now()
 		} else {
 			r.revoke()
 		}
@@ -186,11 +278,14 @@ func (state *State) fileReceiveTarget(view *desktopView) bool {
 	return (state.selectedDesktop(view) && !state.windowInactive) || view.files.receive.away
 }
 
+func (r *desktopFileReceive) ignores(copy desktopClipboardCopy) bool {
+	return r.ignored != 0 && copy.first != 0 && copy.first <= r.ignored && r.ignored <= copy.version
+}
+
 func (state *State) acceptFileList(view *desktopView) bool {
 	r := &view.files.receive
 	copy := state.desktopClipboardCopy(view)
-	if !state.fileReceiveTarget(view) || !state.fileGenerationCurrent(view, copy, view.sharedGeneration) ||
-		(r.ignored != 0 && copy.first != 0 && copy.first <= r.ignored && r.ignored <= copy.version) {
+	if !state.fileReceiveTarget(view) || !state.fileGenerationCurrent(view, copy, view.sharedGeneration) || r.ignores(copy) {
 		return false
 	}
 	focused := state.selectedDesktop(view) && !state.windowInactive

@@ -1235,6 +1235,8 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		page.mcpHostTerminals(ready)
 	})
 
+	state.paintMCPCommandBlocklist(page)
+
 	page.group(m.MCPSecScope, func() {
 		page.mcpAgentHostsFrame()
 		if !browserPlatform() {
@@ -1289,6 +1291,23 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	})
 
 	state.paintAIAgentActivity(page)
+}
+
+func (state *State) paintMCPCommandBlocklist(page *settingsPage) {
+	m, cfg := state.messages.AISettings, &state.ai.cfg
+	page.group(m.MCPBlocklist, func() {
+		ui.Column().PadY(18).PadX(settingsRowPadX).Gap(10).Children(func() {
+			ui.Wrap(m.MCPBlocklistDesc).FontSize(metrics.FontSizeS).Color(state.pal.muted)
+			ui.TextArea(&cfg.mcpBlocklist, m.MCPBlocklist, `\b(reboot|shutdown)\b`, ui.WithID(hitAIMCPBlocklist), ui.ShowScrollbar()).Mono().FillWidth().Height(100)
+			if cfg.mcpRuleError != "" && cfg.mcpRuleErrorDraft == cfg.mcpBlocklist {
+				ui.Wrap(cfg.mcpRuleError).FontSize(metrics.FontSizeS).Color(state.pal.danger)
+			}
+			ui.Row().Children(func() {
+				ui.Spacer()
+				page.button(hitAISaveMCPBlocklist, m.FormSave, aiButtonPrimary, cfg.mcpBlocklist == state.ai.settings.mcpBlocklist)
+			})
+		})
+	})
 }
 
 func (page *settingsPage) mcpAccessWarning(message string) {

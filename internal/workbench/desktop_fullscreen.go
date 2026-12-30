@@ -149,6 +149,11 @@ func (state *State) SetMonitorControl(list func() ([]app.Monitor, error), span f
 	state.winChrome.monitors, state.winChrome.setFullscreenAll = list, span
 }
 
+// SetFullscreenMonitorControl connects single-display targeting to Viva.
+func (state *State) SetFullscreenMonitorControl(set func(string) error) {
+	state.winChrome.setFullscreenOnMonitor = set
+}
+
 // SetWindowFullscreen follows native changes, including the system's exit action.
 func (state *State) SetWindowFullscreen(fullscreen bool) {
 	state.winChrome.fullscreen = fullscreen
@@ -233,6 +238,20 @@ func (state *State) requestDesktopFullscreen(session *Session, enter bool) error
 		return chrome.setFullscreen(false)
 	}
 	chrome.spanMonitors = nil
+	if session.host.Protocol == protocolRDP && !session.host.AllMonitors && session.host.FullscreenMonitor != "" {
+		err := app.ErrUnsupported
+		if chrome.setFullscreenOnMonitor != nil {
+			err = chrome.setFullscreenOnMonitor(session.host.FullscreenMonitor)
+		}
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, app.ErrMonitorUnavailable) && !errors.Is(err, app.ErrUnsupported) {
+			return err
+		}
+		m := state.messages.Desktop
+		state.showActionWarning(m.FullscreenDisplay, m.FullscreenDisplayUnavailable)
+	}
 	monitors, serverLimited := state.desktopSpan(session)
 	if len(monitors) > 1 {
 		// The window reports its fullscreen state while the request runs, so

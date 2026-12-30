@@ -447,7 +447,7 @@ func (s *State) routeProbe(m routeModel) {
 			if r.probeGeneration != generation {
 				return
 			}
-			if current, ok := st.routeTarget(m); !ok || current != p {
+			if current, ok := st.routeTarget(m); !ok || !sameProvider(current, p) {
 				return
 			}
 			success := res.Status == probe.StatusSuccess
@@ -571,4 +571,14 @@ func (s *State) routeIdle() {
 		s.routeAccept(q, true)
 	}
 	return
+}
+
+// sameProvider reports whether two provider records describe the same
+// connection. The Headers slice cannot compare with ==.
+func sameProvider(a, b store.Provider) bool {
+	return a.ID == b.ID && a.Name == b.Name && a.Kind == b.Kind && a.BaseURL == b.BaseURL &&
+		a.ModelsURL == b.ModelsURL && a.ProxyURL == b.ProxyURL && a.CLIPath == b.CLIPath &&
+		a.AuthStyle == b.AuthStyle && a.APIFormat == b.APIFormat &&
+		a.HasKey == b.HasKey && a.HasProxyPassword == b.HasProxyPassword && a.HasHeaderValues == b.HasHeaderValues && a.Enabled == b.Enabled &&
+		slices.Equal(a.Headers, b.Headers)
 }

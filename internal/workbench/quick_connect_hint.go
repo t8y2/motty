@@ -83,6 +83,7 @@ type quickConnectScope struct {
 	tag     string
 	group   string
 	groupOn bool
+	allow   func(Host) bool
 }
 
 func (state *State) hostsPageConnectionScope() quickConnectScope {
@@ -91,7 +92,8 @@ func (state *State) hostsPageConnectionScope() quickConnectScope {
 
 func (scope quickConnectScope) matches(host Host) bool {
 	return scope.kind.matches(host) && matchesHostTag(host.Tags, scope.tag) &&
-		(!scope.groupOn || hostGroupWithin(strings.TrimSpace(host.Group), scope.group))
+		(!scope.groupOn || hostGroupWithin(strings.TrimSpace(host.Group), scope.group)) &&
+		(scope.allow == nil || scope.allow(host))
 }
 
 // applyProtocol resolves an explicit protocol or a toolbar default once for
@@ -288,7 +290,7 @@ func (state *State) hostsPanelQuickConnectPreview() quickConnectPreview {
 	panel := &state.hostsPanel
 	return state.inspectQuickConnectQuery(
 		panel.search.Text(),
-		quickConnectScope{kind: panel.kind},
+		state.hostsPanelQuickConnectScope(),
 		len(panel.hosts) == 0,
 	)
 }
@@ -516,7 +518,7 @@ func (state *State) clickQuickConnectHint(id gfx.ID) bool {
 		query := strings.TrimSpace(panel.search.Text())
 		if query != "" && state.hostsPanelQuickConnectPreview().canConnect {
 			state.pendingWorkspace, state.pendingPane = 0, 0
-			state.connectQuery(query, quickConnectScope{kind: panel.kind})
+			state.connectQuery(query, state.hostsPanelQuickConnectScope())
 		}
 		return true
 	}

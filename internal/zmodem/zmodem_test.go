@@ -1274,11 +1274,57 @@ func TestSenderHonorsReceiverBufferAndDuplexLimits(t *testing.T) {
 	}
 }
 
-func TestWindowProbeRequiresItsOwnPosition(t *testing.T) {
+func TestSlidingWindowAcceptsDelayedAcknowledgementAfterTimeout(t *testing.T) {
+	const window = 32 << 10
+	random := rand.New(rand.NewSource(4071))
+	files := testFiles(random, 4*window)
+	target := &memTarget{}
+	sender, receiver := NewSender(files, SendOptions{}), NewReceiver(target)
+	sender.Feed(start())
+	receiver.Feed(sender.TakeOutput(nil))
+	sender.Feed(receiver.TakeOutput(nil))
+	receiver.Feed(sender.TakeOutput(nil))
+
+	firstAck := appendHexHeader(nil, zACK, positionBytes(window/4))
+	if replies := receiver.TakeOutput(nil); !bytes.HasPrefix(replies, firstAck) {
+		t.Fatalf("first receiver acknowledgement has the wrong offset: %x", replies)
+	}
+
+	// The first cumulative ACK arrives only after the sender probes the
+	// end of the window. The remaining acknowledgements were lost.
+	sender.Timeout()
+	receiver.Feed(sender.TakeOutput(nil))
+	receiver.TakeOutput(nil)
+	if got := receiver.Progress().Done; got != window {
+		t.Fatalf("timeout probe advanced the receiver to %d", got)
+	}
+	sender.Feed(firstAck)
+	if got := sender.Progress().Done; got != window+window/4 {
+		t.Fatalf("delayed ACK moved sender to %d, want %d", got, window+window/4)
+	}
+
+	receiver.Feed(sender.TakeOutput(nil))
+	for range maxTimeouts {
+		sender.Timeout()
+		sender.TakeOutput(nil)
+		sender.Feed(firstAck)
+		if got := sender.TakeOutput(nil); len(got) != 0 {
+			t.Fatalf("duplicate ACK produced %d bytes", len(got))
+		}
+	}
+	sender.Feed(receiver.TakeOutput(nil))
+	(&link{random: random}).run(t, sender, receiver, nil)
+	if sender.Err() != nil || receiver.Err() != nil || !bytes.Equal(target.files[files[0].Name].Bytes(), contentOf(files[0])) {
+		t.Fatalf("recovery failed: sender %v, receiver %v", sender.Err(), receiver.Err())
+	}
+}
+
+func TestSynchronousWindowProbeRequiresItsOwnPosition(t *testing.T) {
 	const window = 32 << 10
 	for _, recover := range []bool{false, true} {
 		s := NewSender(testFiles(rand.New(rand.NewSource(4071)), 4*window), SendOptions{})
-		s.Feed(appendHexHeader(start(), zRPOS, positionBytes(0)))
+		ready := appendHexHeader(nil, zRINIT, [4]byte{0, 128, 0, canFDX | canOVIO | canFC32})
+		s.Feed(appendHexHeader(ready, zRPOS, positionBytes(0)))
 		s.TakeOutput(nil)
 		for range maxTimeouts {
 			s.Timeout()

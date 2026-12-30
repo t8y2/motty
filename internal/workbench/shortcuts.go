@@ -857,6 +857,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result := state.notePreviewShortcut(event); result.Handled {
 		return result
 	}
+	if action.clipboard() && state.notesTextInput(event.Target) {
+		return gfx.EventResult{}
+	}
 	if state.noteSidebarVisible() && tree.Within(event.Target.Scope(), notesHits) && event.Target != hitNoteSearch && action.clipboard() {
 		return gfx.EventResult{Handled: true}
 	}
@@ -1348,7 +1351,10 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 }
 
 func (state *State) notesOverlayOpen() bool {
-	return state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "")
+	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "") {
+		return true
+	}
+	return false
 }
 
 // shortcutTerminalSession returns the live terminal eligible for shortcuts at

@@ -46,6 +46,9 @@ type aiExec struct {
 	// pendingDue bounds that wait; an unsent command never receives Ctrl-C.
 	pending    []byte
 	pendingDue time.Duration
+	// mcpCommand is set on an unsent external command so the live rule can
+	// be rechecked when the prompt accepts it.
+	mcpCommand string
 	// promptCheck is the armed screen-proof check for a command waiting on a
 	// nested shell's prompt; nil when none is armed.
 	promptCheck   *time.Timer
@@ -147,6 +150,23 @@ func (t *terminal) shellKind() shellkind.Kind {
 		return k.Kind()
 	}
 	return shellkind.Unknown
+}
+
+// beginAgentExec applies the live desktop MCP policy on the window thread,
+// including for calls that were waiting in the inbox when the rules changed.
+func (state *State) beginAgentExec(args tools.TerminalExecArgs, external bool) (*aiExec, error) {
+	if external {
+		if hub := state.ai.desktopMCPHub; hub != nil {
+			if err := hub.commandBlocklist().Check(tools.NameTerminalExec, args.Command); err != nil {
+				return nil, err
+			}
+		}
+	}
+	exec, err := state.beginExec(args)
+	if external && err == nil && len(exec.pending) != 0 {
+		exec.mcpCommand = args.Command
+	}
+	return exec, err
 }
 
 // beginExec types the command into the session's terminal. Window thread.
@@ -1240,6 +1260,13 @@ func (state *State) sendPendingExec(t *terminal) {
 	if exec.promptCheck != nil {
 		exec.promptCheck.Stop()
 		exec.promptCheck = nil
+	}
+	if hub := state.ai.desktopMCPHub; hub != nil && exec.mcpCommand != "" {
+		if err := hub.commandBlocklist().Check(tools.NameTerminalExec, exec.mcpCommand); err != nil {
+			exec.startErr = err
+			t.finishExec(endStop)
+			return
+		}
 	}
 	if !state.sendExec(t, p) {
 		exec.startErr = errExecRefuse

@@ -432,8 +432,11 @@ type ToolsMessages struct {
 	FontFallbackPickerTitle string
 
 	// Notifications.
-	NotifyRow         string
-	NotifyDescription string
+	NotifyRow             string
+	NotifyDescription     string
+	NotifyDockDescription string
+	NotifySystem          string
+	NotifyDock            string
 
 	// Pasting an image into a terminal on a server.
 	PasteImageRow           string
@@ -676,9 +679,11 @@ type ToolsMessages struct {
 	FlowHardware           string
 	FlowSoftware           string
 	FieldBackspace         string
+	FieldDeleteKey         string
+	DeleteSequenceVT220    string
 	FieldEnterKey          string
-	BackspaceDEL           string
-	BackspaceCtrlH         string
+	DeleteSequenceDEL      string
+	DeleteSequenceCtrlH    string
 	PortsPicker            string
 	PortsNone              string
 	ErrSerialLine          string

@@ -134,7 +134,7 @@ func TestEncodeKeyEventFollowsKittyProtocol(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := string(EncodeKeyEvent(test.event, test.flags, false, DeleteByte)); got != test.want {
+			if got := string(EncodeKeyEvent(test.event, test.flags, false, DeleteKeys{})); got != test.want {
 				t.Fatalf("got %q, want %q", got, test.want)
 			}
 		})
@@ -150,7 +150,7 @@ func TestKittyQueryRoundTripsWithoutBreakingLegacyKeys(t *testing.T) {
 	if strings.Join(replies, "|") != "\x1b[?1u" {
 		t.Fatalf("replies = %q", replies)
 	}
-	if got := string(EncodeKeyEvent(gfx.KeyEvent{Key: gfx.KeyEscape}, term.KeyboardFlags(), false, DeleteByte)); got != "\x1b[27u" {
+	if got := string(EncodeKeyEvent(gfx.KeyEvent{Key: gfx.KeyEscape}, term.KeyboardFlags(), false, DeleteKeys{})); got != "\x1b[27u" {
 		t.Fatalf("escape with flags = %q", got)
 	}
 }
@@ -335,7 +335,7 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := string(EncodeKeyEventWithModifyOtherKeys(test.event, test.kitty, test.mok, false, DeleteByte))
+			got := string(EncodeKeyEventWithModifyOtherKeys(test.event, test.kitty, test.mok, false, DeleteKeys{}))
 			if got != test.want {
 				t.Fatalf("got %q, want %q", got, test.want)
 			}
@@ -347,7 +347,7 @@ func BenchmarkEncodeKittyKey(b *testing.B) {
 	event := gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "c", Typed: "C"}
 	b.ReportAllocs()
 	for b.Loop() {
-		_ = EncodeKeyEvent(event, 1|2|8|16, false, DeleteByte)
+		_ = EncodeKeyEvent(event, 1|2|8|16, false, DeleteKeys{})
 	}
 }
 
@@ -363,8 +363,35 @@ func TestKittyModesKeepTheHostsBackspaceByte(t *testing.T) {
 		{1 | 2 | 4, "\b"},
 		{8, "\x1b[127u"},
 	} {
-		if got := string(EncodeKeyEvent(press, test.flags, false, CtrlHByte)); got != test.want {
+		if got := string(EncodeKeyEvent(press, test.flags, false, DeleteKeys{Backspace: DeleteSequenceCtrlH})); got != test.want {
 			t.Errorf("flags %d: got %q, want %q", test.flags, got, test.want)
 		}
+	}
+}
+
+func TestDeleteKeysPreserveNegotiatedKeyboardEncoding(t *testing.T) {
+	keys := DeleteKeys{Backspace: DeleteSequenceVT220, Delete: DeleteSequenceCtrlH}
+	for _, tt := range []struct {
+		name  string
+		event gfx.KeyEvent
+		kitty uint32
+		mok   uint8
+		want  string
+	}{
+		{"plain Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace}, 0, 0, "\x1b[3~"},
+		{"plain Delete", gfx.KeyEvent{Key: gfx.KeyDelete}, 0, 0, "\b"},
+		{"modified Delete", gfx.KeyEvent{Key: gfx.KeyDelete, Modifiers: gfx.ModifierControl}, 0, 0, "\x1b[3;5~"},
+		{"Ctrl+Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace, Modifiers: gfx.ModifierControl}, 0, 0, "\x17"},
+		{"modifyOtherKeys Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace, Modifiers: gfx.ModifierShift}, 0, 2, "\x1b[27;2;127~"},
+		{"kitty Delete", gfx.KeyEvent{Key: gfx.KeyDelete}, 1, 0, "\x1b[3~"},
+		{"kitty legacy Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace}, 1, 0, "\x7f"},
+		{"kitty all keys Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace}, 8, 0, "\x1b[127u"},
+		{"kitty Delete release", gfx.KeyEvent{Key: gfx.KeyDelete, Release: true}, 2, 0, "\x1b[3;1:3~"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := string(EncodeKeyEventWithModifyOtherKeys(tt.event, tt.kitty, tt.mok, false, keys)); got != tt.want {
+				t.Fatalf("key encoded as %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

@@ -41,6 +41,9 @@ type Group struct {
 	reportProgress   func(active int, fraction float32)
 	progressStep     int
 	progressReported bool
+	// The native Dock icon is shared by all workbench windows.
+	setDockBadge func(int)
+	dockUnread   int
 	// x11Remote is the built-in X11 server's TCP listener, which belongs to the
 	// process rather than to one window: every window of the group shares it.
 	x11Remote *x11RemoteManager
@@ -331,6 +334,7 @@ func (group *Group) leave(state *State) {
 		// The work the window was doing left with it: the icon stands for the
 		// windows that remain.
 		group.reportTransferProgress()
+		group.refreshTerminalDockBadge()
 	}
 }
 

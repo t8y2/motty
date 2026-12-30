@@ -316,7 +316,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	addBool("number_duplicate_tabs", m.SettingsNumberDuplicateTabs, &s.numberDuplicateTabs, p.NumberDuplicateTabs, false)
 	section = m.SettingsSecAlerts
 	addBool("terminal_bell", t.BellRow, &s.terminalBellOff, !p.TerminalBellOff, true)
-	add("terminal_notifications", t.NotifyRow, !s.notifyOff, p.TerminalNotifications != "off")
+	add("terminal_notifications", t.NotifyRow, s.notificationMode != terminalNotifyOff, p.TerminalNotifications != string(terminalNotifyOff))
 	add("terminal_show_latency", t.LatencyRow, s.terminalShowLatency, p.TerminalShowLatency)
 	section = m.SettingsSecConfirm
 	addBool("terminal_close_confirm", t.CloseConfirmRow, &s.closeConfirmOff, p.TerminalCloseConfirm != "off", true)

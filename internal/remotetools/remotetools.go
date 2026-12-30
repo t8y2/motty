@@ -126,14 +126,17 @@ func processCommand(key SortKey) string {
 	}
 	// Older procps treats commas after pid= as part of its header, leaving only
 	// the PID column. Separate -o options keep every column and suppress headers.
-	return "LC_ALL=C " + collectorMarker + " -o pmem= -o etime= -o args= 2>&1 | LC_ALL=C sort -k" + column + "," + column + "nr | head -n " +
+	return psTextLocale + collectorMarker + " -o pmem= -o etime= -o args= 2>&1 | LC_ALL=C sort -k" + column + "," + column + "nr | head -n " +
 		strconv.Itoa(maxProcesses+8) + " | cut -c1-" + strconv.Itoa(maxCommand+60)
 }
 
 // ownPipeline reports whether a command line is the listing's own: the shell
 // that runs it and the stages of its pipe would otherwise head the list.
+// The locale setup is longer than the short listing's command limit, so the
+// ps marker can be cut off; the locale loop variable is matched as well.
 func ownPipeline(command string) bool {
-	return strings.Contains(command, collectorMarker) ||
+	return strings.Contains(command, "_motty_ps_locale") ||
+		strings.Contains(command, collectorMarker) ||
 		strings.Contains(command, "ps -e -o pid= -o ppid= -o user= -o state=") ||
 		strings.Contains(command, "/bin/ps -A -o pid= -o user= -o pcpu=") ||
 		strings.Contains(command, "/bin/ps -A -o pid= -o ppid= -o user= -o state=") ||

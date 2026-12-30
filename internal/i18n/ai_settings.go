@@ -62,30 +62,43 @@ type AISettingsMessages struct {
 	FormProxyPH              string
 	FormProxyHelp            string
 	FormProxySaved           string
-	FormKey                  string
-	FormKeyPH                string
-	FormKeySaved             string
-	FormSave                 string
-	FormAdd                  string
-	ErrFormName              string
-	ErrFormBaseURL           string
-	ErrFormModelsURL         string
-	ErrFormProxyURL          string
-	ErrFormKey               string
-	ErrFormSaveFmt           string
-	ErrModelName             string
-	ErrModelNotChat          string
-	CLIPath                  string
-	CLIPathDefault           string
-	CLIPathDetected          string
-	CLIPathNotFound          string
-	CLIFormDescription       string
-	CLIDefaultModel          string
-	CLIModelsNote            string
-	CLIModelsUnsupported     string
-	CLIModelsFetchedFmt      string
-	CLIErrModels             string
-	CodexModelsUnavailable   string
+	// The provider's extra request headers: one name-and-value pair per row,
+	// the buttons that add and remove a row, and the note and error the form
+	// shows about them.
+	FormHeader              string
+	FormHeaderPH            string
+	FormHeaderValue         string
+	FormHeaderValuePH       string
+	FormHeaderHelp          string
+	FormHeaderAdd           string
+	FormHeaderRemove        string
+	ErrFormHeader           string
+	HeaderValuesUnavailable string
+
+	FormKey                string
+	FormKeyPH              string
+	FormKeySaved           string
+	FormSave               string
+	FormAdd                string
+	ErrFormName            string
+	ErrFormBaseURL         string
+	ErrFormModelsURL       string
+	ErrFormProxyURL        string
+	ErrFormKey             string
+	ErrFormSaveFmt         string
+	ErrModelName           string
+	ErrModelNotChat        string
+	CLIPath                string
+	CLIPathDefault         string
+	CLIPathDetected        string
+	CLIPathNotFound        string
+	CLIFormDescription     string
+	CLIDefaultModel        string
+	CLIModelsNote          string
+	CLIModelsUnsupported   string
+	CLIModelsFetchedFmt    string
+	CLIErrModels           string
+	CodexModelsUnavailable string
 
 	CLIAuthTitle            string
 	CLIAuthLogin            string
@@ -311,6 +324,10 @@ type AISettingsMessages struct {
 	MCPListenFailedFmt          string
 	MCPMode                     string
 	MCPModeDesc                 string
+	MCPBlocklist                string
+	MCPBlocklistDesc            string
+	MCPBlocklistInvalid         string
+	MCPHostToolsSudoOnly        string
 	MCPQuietApproval            string
 	MCPQuietApprovalDesc        string
 	MCPApprovalWaiting          string
