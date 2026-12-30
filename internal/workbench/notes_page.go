@@ -632,7 +632,7 @@ func (s *State) declareNoteLibrary(n *notesUI, width float32) {
 		{hitNoteSearchToggle, s.noteText("Search notes", "搜索笔记", "Поиск заметок"), icons.Search},
 		{hitNoteFolderAdd, s.noteText("New folder", "新建文件夹", "Новая папка"), icons.FolderPlus},
 		{hitNoteImport, s.noteText("Import Markdown", "导入 Markdown", "Импорт Markdown"), icons.Upload},
-		{hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件", "Связать с файлом Markdown"), icons.Link},
+		{hitNoteLinkFile, s.linkNoteFileLabel(), icons.Link},
 		{hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹", "Связать с папкой Markdown"), icons.FolderOpen},
 		{hitNoteExportAll, s.noteText("Export ZIP", "导出 ZIP", "Экспорт в ZIP"), icons.Download},
 		{hitNoteExpandAll, s.noteExpandLabel(), noteExpandIcon(s.noteCanExpandAll())},

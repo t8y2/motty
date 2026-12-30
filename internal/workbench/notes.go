@@ -48,7 +48,7 @@ type savedNote struct {
 	// ordinary later edit from two edits made independently on different devices.
 	Revision  string   `json:"revision"`
 	Ancestors []string `json:"ancestors,omitempty"`
-	// Link names the Markdown file the note's text lives in. Such a note is kept
+	// Link names the local file the note's text lives in. Such a note is kept
 	// in this device's own state, not in the shared records, because the path
 	// means nothing elsewhere; Body is then the last text seen in the file.
 	Link *noteLink `json:"link,omitempty"`
