@@ -1640,6 +1640,11 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 			change.Expected[key] = nil
 			continue
 		}
+		if key == syncConfigKey {
+			// A target's credentials and progress belong to the same revision as
+			// its selected ID. They cannot be patched into a concurrent switch.
+			change.Expected[key] = previous
+		}
 		before, err := projectRecord(key, previous)
 		if err != nil {
 			return false, err

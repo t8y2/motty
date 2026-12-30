@@ -576,7 +576,7 @@ func TestAISettingsNativePaths(t *testing.T) {
 		}
 		t.Cleanup(func() { vault.Forget(path) })
 		s.secrets.vault = opened
-		s.openSyncConfigure()
+		s.openSyncConfigure(syncState{})
 		s.form.set(0, server.URL)
 		s.form.set(1, "test-user")
 		s.form.set(2, "test-service-password")
@@ -593,7 +593,7 @@ func TestAISettingsNativePaths(t *testing.T) {
 		if err := s.reloadSettings(); err != nil || s.sync.url != server.URL || s.sync.user != "test-user" || s.sync.path != "motty-test" {
 			t.Fatalf("WebDAV configuration did not persist: %v", err)
 		}
-		for _, name := range []string{webdavPasswordSecret, backupPasswordSecret} {
+		for _, name := range []string{s.sync.secretName(), s.sync.backupSecretName()} {
 			if _, found, err := opened.Get(name); err != nil || !found {
 				t.Fatalf("test secret did not persist: %v", err)
 			}

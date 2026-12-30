@@ -1521,6 +1521,7 @@ type State struct {
 	jmsHandlerPendingPrevious string
 	jmsHandlerPendingHandler  string
 	sync                      syncState
+	syncInactive              []syncState
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
