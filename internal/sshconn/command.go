@@ -524,6 +524,25 @@ func streamLines(reader *bufio.Reader, maxLineBytes int, skipLongLines bool, lin
 	}
 }
 
+// TryReserveMonitorSessions reserves a whole group before starting any of its
+// commands. Call releaseOne once per reserved session when its command ends.
+// Leave four of OpenSSH's default ten sessions for shells and ordinary commands.
+func (conn *Conn) TryReserveMonitorSessions(n int) (releaseOne func(), ok bool) {
+	const limit = 6
+	owner := conn.Transport()
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if n <= 0 || n > limit-owner.monitorSessions {
+		return nil, false
+	}
+	owner.monitorSessions += n
+	return func() {
+		owner.mu.Lock()
+		owner.monitorSessions--
+		owner.mu.Unlock()
+	}, true
+}
+
 // PipeCommand runs one long-lived command on the authenticated server, the way
 // a script would: no terminal, stdin read from stdin and stdout written to
 // stdout, until the command exits or ctx ends. stdin is copied in the

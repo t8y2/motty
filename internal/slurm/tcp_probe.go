@@ -54,7 +54,7 @@ type relayRunner interface {
 	PipeRelayCommand(context.Context, string, io.Reader, io.Writer) error
 }
 
-func launchListener(ctx, lifetime context.Context, run pipeCommand, command, script string, boot map[string]any, ports [2]int) (*listener, error) {
+func launchListener(ctx, lifetime context.Context, runner PipeRunner, run pipeCommand, command, script string, boot map[string]any, ports [2]int) (*listener, error) {
 	config, err := listenerTLS(boot)
 	if err != nil {
 		return nil, err
@@ -69,7 +69,13 @@ func launchListener(ctx, lifetime context.Context, run pipeCommand, command, scr
 	if ctx.Err() != nil || lifetime.Err() != nil {
 		return nil, context.Canceled
 	}
-	proc := openProcess(lifetime, run, nodeTarget{}, command, false)
+	// The bootstrap pipe stays open for the listener's lifetime. Charge a
+	// second slot only when a direct connection actually needs a relay.
+	release, reserved := runner.TryReserveMonitorSessions(1)
+	if !reserved {
+		return nil, ErrSessionLimit
+	}
+	proc := openProcess(lifetime, run, nodeTarget{}, command, false, release)
 	proc.initialized = true
 	ok := false
 	defer func() {
@@ -213,7 +219,7 @@ func (r *tcpRoute) start(ctx, lifetime context.Context, runner PipeRunner, job s
 	ports, _ := portBounds(opts.PortRange)
 	boot := map[string]any{"job": job, "hosts": []string{addr.address, addr.hostname}, "gpu": len(t.minors) > 0}
 	var err error
-	r.node, err = launchListener(ctx, lifetime, runner.PipeCommand, stepCommand(job, t)+pythonCommand(opts.Python), nodeProbe+"\n"+tcpProbe, boot, ports)
+	r.node, err = launchListener(ctx, lifetime, runner, runner.PipeCommand, stepCommand(job, t)+pythonCommand(opts.Python), nodeProbe+"\n"+tcpProbe, boot, ports)
 	if err != nil {
 		return err
 	}
@@ -233,7 +239,7 @@ func (r *tcpRoute) start(ctx, lifetime context.Context, runner PipeRunner, job s
 	}
 	dest := r.node.endpoint
 	relayBoot := map[string]any{"job": job, "target": []any{dest.Addr().String(), dest.Port()}}
-	r.relay, err = launchListener(ctx, lifetime, run, pythonCommand(opts.Python), tcpProbe, relayBoot, ports)
+	r.relay, err = launchListener(ctx, lifetime, runner, run, pythonCommand(opts.Python), tcpProbe, relayBoot, ports)
 	if err != nil {
 		return err
 	}

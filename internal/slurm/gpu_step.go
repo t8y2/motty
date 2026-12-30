@@ -19,6 +19,7 @@ import (
 // PipeRunner uses an unprivileged SSH exec channel with stdin, never a PTY.
 type PipeRunner interface {
 	Runner
+	TryReserveMonitorSessions(n int) (releaseOne func(), ok bool)
 	PipeCommand(context.Context, string, io.Reader, io.Writer) error
 }
 
@@ -50,6 +51,7 @@ type probeAgent struct {
 }
 
 var ErrGPULimit = errors.New("too many sampling nodes")
+var ErrSessionLimit = errors.New("SSH monitoring session limit reached")
 var gresIndices = regexp.MustCompile(`(?:^|,)gpu(?::[^,(]+)?\(IDX:([0-9,-]+)\)`)
 var slurmHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
 
@@ -177,7 +179,7 @@ func StartStep(ctx, lifetime context.Context, r PipeRunner, j Job, opts MonitorO
 	if ctx.Err() != nil || lifetime.Err() != nil {
 		return nil, context.Canceled
 	}
-	// Leave room for normal command sessions on the shared SSH connection.
+	// Cap each job independently of the transport-wide session budget.
 	if len(targets) > 4 {
 		return nil, ErrGPULimit
 	}
@@ -197,8 +199,12 @@ func StartStep(ctx, lifetime context.Context, r PipeRunner, j Job, opts MonitorO
 		}
 		return w, nil
 	}
+	releaseOne, ok := r.TryReserveMonitorSessions(len(targets))
+	if !ok {
+		return nil, ErrSessionLimit
+	}
 	for _, target := range targets {
-		w.agents = append(w.agents, newStepAgent(lifetime, r, j.NumericID, target, opts))
+		w.agents = append(w.agents, newStepAgent(lifetime, r, j.NumericID, target, opts, releaseOne))
 	}
 	return w, nil
 }
@@ -211,7 +217,7 @@ func stepCommand(id string, t nodeTarget) string {
 	return fmt.Sprintf("LC_ALL=C srun --jobid=%s --overlap --exact --nodes=1 --ntasks=1 --cpus-per-task=1 --nodelist=%s --gres=%s --job-name=motty-monitor --immediate=5 ", id, t.host, gres)
 }
 
-func newStepAgent(lifetime context.Context, r PipeRunner, id string, t nodeTarget, opts MonitorOptions) *probeAgent {
+func newStepAgent(lifetime context.Context, r PipeRunner, id string, t nodeTarget, opts MonitorOptions, release func()) *probeAgent {
 	indices := make([]string, len(t.minors))
 	for i, n := range t.minors {
 		indices[i] = strconv.Itoa(n)
@@ -221,16 +227,12 @@ func newStepAgent(lifetime context.Context, r PipeRunner, id string, t nodeTarge
 		ids = "-"
 	}
 	cmd := stepCommand(id, t) + opts.probeCommand(true, len(indices) > 0) + " --gpu-step " + id + " " + ids
-	return openAgent(lifetime, r, t, cmd, opts.Shell)
-}
-
-func openAgent(lifetime context.Context, r PipeRunner, t nodeTarget, cmd string, shell bool) *probeAgent {
-	return openProcess(lifetime, r.PipeCommand, t, cmd, shell)
+	return openProcess(lifetime, r.PipeCommand, t, cmd, opts.Shell, release)
 }
 
 type pipeCommand func(context.Context, string, io.Reader, io.Writer) error
 
-func openProcess(lifetime context.Context, run pipeCommand, t nodeTarget, cmd string, shell bool) *probeAgent {
+func openProcess(lifetime context.Context, run pipeCommand, t nodeTarget, cmd string, shell bool, release func()) *probeAgent {
 	in, send := io.Pipe()
 	recv, out := io.Pipe()
 	ctx, cancel := context.WithCancel(context.WithoutCancel(lifetime))
@@ -239,6 +241,7 @@ func openProcess(lifetime context.Context, run pipeCommand, t nodeTarget, cmd st
 	stop := context.AfterFunc(lifetime, a.close)
 	go func() {
 		defer close(a.done)
+		defer release()
 		defer stop()
 		defer cancel()
 		defer in.Close()

@@ -65,7 +65,7 @@ func TestTCPLocal(t *testing.T) {
 	// Only replace data collection; keep the real protocol, TLS and lifecycle.
 	script = strings.Replace(script, "if __name__ == \"__main__\":", "\ndef collect(args,step,binary):\n    return b'job42' if args[0]=='42' and step and binary else b'bad'\n\nif __name__ == \"__main__\":", 1)
 	launch := func(ports [2]int) (*listener, error) {
-		return launchListener(ctx, ctx, run, "python", script, boot(), ports)
+		return launchListener(ctx, ctx, &gpuRunner{}, run, "python", script, boot(), ports)
 	}
 	l, err := launch([2]int{})
 	if err != nil {
@@ -110,7 +110,7 @@ func TestTCPLocal(t *testing.T) {
 		t.Fatal("reconnect", err)
 	}
 	r.disconnect()
-	r.relay, err = launchListener(ctx, ctx, run, "python", tcpProbe, map[string]any{"job": "42", "target": []any{"127.0.0.1", p}}, [2]int{})
+	r.relay, err = launchListener(ctx, ctx, &gpuRunner{}, run, "python", tcpProbe, map[string]any{"job": "42", "target": []any{"127.0.0.1", p}}, [2]int{})
 	if err != nil {
 		t.Fatal(err)
 	}

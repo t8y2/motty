@@ -59,6 +59,8 @@ func (c *slurmCycle) collect(ctx, lifetime context.Context, conn Connection, run
 			reason = m.BadPorts
 		case errors.Is(err, slurm.ErrGPULimit):
 			reason = m.GPULimit
+		case errors.Is(err, slurm.ErrSessionLimit):
+			reason = m.SessionLimit
 		}
 		c.retry[job.Key()] = slurmStepRetry{time.Now().Add(time.Minute), reason}
 		failed = append(failed, job.ID+" ("+reason+")")

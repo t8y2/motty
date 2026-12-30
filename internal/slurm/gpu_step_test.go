@@ -65,6 +65,8 @@ type gpuRunner struct {
 	commandsIn chan string
 }
 
+func (*gpuRunner) TryReserveMonitorSessions(int) (func(), bool) { return func() {}, true }
+
 func (r *gpuRunner) PipeCommand(ctx context.Context, cmd string, in io.Reader, out io.Writer) error {
 	r.commandsIn <- cmd
 	scanner := bufio.NewScanner(in)

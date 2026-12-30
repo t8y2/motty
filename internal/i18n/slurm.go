@@ -13,6 +13,7 @@ type SlurmMessages struct {
 	Mode, Python, Inherit, BadPython, Failure, StepActive             string
 	Modes, Descriptions                                               [4]string
 	GPUTimeout, GPUChannel, GPUMapping, GPUExited, GPUQueue, GPULimit string
+	SessionLimit                                                      string
 
 	MainMemory, GPUUsage, ProcessVRAM, MatchNodes, NodeMatches, NoNodes string
 	CardUtil, CardMemory                                                string
@@ -99,6 +100,7 @@ var slurmCatalog = map[Language]*SlurmMessages{
 		GPUExited:      "srun or sampler exited",
 		GPUQueue:       "cannot verify allocation",
 		GPULimit:       "over four nodes",
+		SessionLimit:   "SSH monitoring session limit reached",
 		Mode:           "Slurm collection mode",
 
 		Collector:  "Collector",
@@ -214,6 +216,7 @@ var slurmCatalog = map[Language]*SlurmMessages{
 		GPUExited:      "srun 或采集进程已退出",
 		GPUQueue:       "无法核验作业资源",
 		GPULimit:       "超过 4 个节点",
+		SessionLimit:   "SSH 监控会话已达上限",
 		Mode:           "Slurm 采集模式",
 
 		Collector:  "采集脚本",
@@ -329,6 +332,7 @@ var slurmCatalog = map[Language]*SlurmMessages{
 		GPUExited:      "srun 或採集程序已結束",
 		GPUQueue:       "無法核驗作業資源",
 		GPULimit:       "超過 4 個節點",
+		SessionLimit:   "SSH 監控工作階段已達上限",
 		Mode:           "Slurm 採集模式",
 
 		Collector:  "採集指令碼",
@@ -444,6 +448,7 @@ var slurmCatalog = map[Language]*SlurmMessages{
 		GPUExited:      "завершился srun или сборщик",
 		GPUQueue:       "ресурсы не подтверждены",
 		GPULimit:       "более 4 узлов",
+		SessionLimit:   "достигнут лимит сеансов мониторинга SSH",
 		Mode:           "Режим сбора Slurm",
 
 		Collector:  "Скрипт сбора",

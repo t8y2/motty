@@ -29,6 +29,74 @@ func slurmStepFrame(id string) string {
 		"nvml", `[{"minor":5,"used":52428800,"total":524288000,"util":70}]`)
 }
 
+func TestSlurmSessionLimitLeavesQueueAvailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// One interactive shell and nine single-node watches would consume all
+	// ten sessions on a default OpenSSH server without a combined budget.
+	var active atomic.Int32
+	active.Store(1)
+	var queue strings.Builder
+	for id := 101; id <= 109; id++ {
+		fmt.Fprintf(&queue, "%[1]d|%[1]d|alice|RUNNING|cpu|4|1:30|1:00:00|cn01|None|today|gres/gpu=1|job\n", id)
+	}
+	conn := &fakeConn{}
+	conn.runCommand = func(_ context.Context, cmd string, _ int) ([]byte, error) {
+		defer active.Add(-1)
+		if active.Add(1) > 10 {
+			return nil, fmt.Errorf("server session limit")
+		}
+		if _, rest, ok := strings.Cut(cmd, "--jobs="); ok {
+			id, _, _ := strings.Cut(rest, " ")
+			return fmt.Appendf(nil, `{"jobs":[{"job_id":%s,"user_name":"alice","job_state":["RUNNING"],"nodes":"cn01","gres_detail":["gpu:1(IDX:5)"],"job_resources":{"nodes":"cn01","allocated_nodes":[{"nodename":"cn01"}]}}]}`, id), nil
+		}
+		return []byte(queue.String()), nil
+	}
+	conn.pipeCommand = func(_ context.Context, cmd string, in io.Reader, out io.Writer) error {
+		active.Add(1)
+		defer active.Add(-1)
+		_, rest, _ := strings.Cut(cmd, "--jobid=")
+		id, _, _ := strings.Cut(rest, " ")
+		scan := bufio.NewScanner(in)
+		scan.Scan()
+		for scan.Scan() {
+			if _, err := fmt.Fprintln(out, slurmStepFrame(id)); err != nil {
+				return err
+			}
+		}
+		return scan.Err()
+	}
+	jobs, err := slurm.Jobs(ctx, conn, false)
+	if err != nil || len(jobs) != 9 {
+		t.Fatal(jobs, err)
+	}
+	c := slurmCycle{steps: make(slurmStepWatches)}
+	defer c.steps.stopAll()
+	m := i18n.Slurm(i18n.English)
+	samples := make(map[string]slurm.Sample)
+	msg := c.collect(ctx, ctx, conn, jobs, samples, m, slurm.MonitorOptions{GPU: true}, "slurm")
+	if len(c.steps) != 6 || active.Load() != 7 || len(samples) != 6 || strings.Count(msg, m.SessionLimit) != 3 {
+		t.Fatalf("watches=%d active=%d samples=%d failures=%q", len(c.steps), active.Load(), len(samples), msg)
+	}
+	if refreshed, err := slurm.Jobs(ctx, conn, false); err != nil || len(refreshed) != 9 {
+		t.Fatalf("queue refresh while monitoring: %v, %v", refreshed, err)
+	}
+	c.steps.stopAll()
+	for {
+		if release, ok := conn.TryReserveMonitorSessions(6); ok {
+			for range 6 {
+				release()
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("stopping watches did not return all sessions")
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
 func TestSlurmGPUIndependentRetries(t *testing.T) {
 	conn := &fakeConn{}
 	var starts atomic.Int32
@@ -489,6 +557,18 @@ func TestSlurmTCPPerJob(t *testing.T) {
 	c := slurmCycle{config: slurmPreferences{Mode: "tcp", Collector: "shell"}, steps: make(slurmStepWatches)}
 	defer c.steps.stopAll()
 	m := i18n.Slurm(i18n.Chinese)
+	release, ok := conn.TryReserveMonitorSessions(6)
+	if !ok {
+		t.Fatal("could not fill monitor budget")
+	}
+	c.sample(t.Context(), t.Context(), conn, jobs, nil, m, false)
+	if launches.Load() != 0 || strings.Count(c.failure, m.SessionLimit) != 2 || len(c.steps) != 0 {
+		t.Fatal("TCP bootstrap bypassed session budget", launches.Load(), c.failure)
+	}
+	for range 6 {
+		release()
+	}
+	clear(c.retry)
 	for range 2 {
 		c.sample(t.Context(), t.Context(), conn, jobs, nil, m, false)
 		if launches.Load() != 2 || !strings.Contains(c.failure, m.PortsBusy) || len(c.retry) != 2 || len(c.steps) != 0 {

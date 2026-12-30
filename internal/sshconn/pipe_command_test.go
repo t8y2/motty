@@ -47,6 +47,37 @@ func pipeServer(t *testing.T) *harness {
 	return connect(t, server)
 }
 
+func TestMonitorSessionsSharedByTransport(t *testing.T) {
+	h := pipeServer(t)
+	child := share(t, h.conn, nil)
+	release, ok := h.conn.TryReserveMonitorSessions(4)
+	if !ok {
+		t.Fatal("first allocation refused")
+	}
+	if _, ok := child.TryReserveMonitorSessions(3); ok {
+		t.Fatal("shared tab exceeded the transport's monitor limit")
+	}
+	releaseChild, ok := child.TryReserveMonitorSessions(2)
+	if !ok {
+		t.Fatal("failed allocation consumed capacity")
+	}
+	if _, ok := h.conn.TryReserveMonitorSessions(1); ok {
+		t.Fatal("owner ignored shared tab's allocation")
+	}
+	if _, err := h.conn.RunCommand(t.Context(), "queue", 1024); err != nil {
+		t.Fatalf("ordinary command at monitor limit: %v", err)
+	}
+	for range 4 {
+		release()
+	}
+	for range 2 {
+		releaseChild()
+	}
+	if h.conn.monitorSessions != 0 {
+		t.Fatal("session reservations leaked")
+	}
+}
+
 func TestPipeCommandTalksToALongLivedCommand(t *testing.T) {
 	h := pipeServer(t)
 	input, inputWriter := io.Pipe()

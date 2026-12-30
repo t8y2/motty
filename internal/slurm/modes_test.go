@@ -101,7 +101,7 @@ func TestProbeCancelDuringRead(t *testing.T) {
 	r := &stalledProbe{ready: make(chan struct{})}
 	lifetime, stop := context.WithCancel(t.Context())
 	defer stop()
-	a := openAgent(lifetime, r, nodeTarget{}, "test", false)
+	a := openProcess(lifetime, r.PipeCommand, nodeTarget{}, "test", false, func() {})
 	result := make(chan error, 1)
 	go func() { _, err := a.exchange(t.Context(), "sample"); result <- err }()
 	select {

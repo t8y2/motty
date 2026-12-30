@@ -28,6 +28,7 @@ import (
 // fakeConn stands in for a network connection: tests set its status the way
 // the connection goroutine would and read back what the UI answered.
 type fakeConn struct {
+	monitorTransport  *sshconn.Conn
 	mu                sync.Mutex
 	status            sshconn.Status
 	statusReads       int
@@ -231,6 +232,15 @@ func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshc
 		return sshconn.ExecResult{}, errors.New("test command executor is not configured")
 	}
 	return exec(ctx, command, limit)
+}
+
+func (fake *fakeConn) TryReserveMonitorSessions(n int) (func(), bool) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.monitorTransport == nil {
+		fake.monitorTransport = &sshconn.Conn{}
+	}
+	return fake.monitorTransport.TryReserveMonitorSessions(n)
 }
 
 func (fake *fakeConn) PipeCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
