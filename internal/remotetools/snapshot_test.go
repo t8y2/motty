@@ -3,6 +3,10 @@ package remotetools
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -64,6 +68,55 @@ func TestProcessSnapshotLongCommandsAndErrorsRemainBounded(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("snapshot discarded the server's diagnostic: %v", err)
+	}
+}
+
+func TestDarwinProcessSnapshotKeepsUTF8CommandText(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS ps rewrites non-ASCII argv in the C locale")
+	}
+	if _, err := exec.LookPath("/bin/ps"); err != nil {
+		t.Skip("no ps")
+	}
+	dir := t.TempDir()
+	name := filepath.Join(dir, "企业微信")
+	if err := os.WriteFile(name, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proc := exec.Command(name)
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = proc.Process.Kill()
+		_, _ = proc.Process.Wait()
+	})
+
+	// A French locale uses a comma decimal. The listing must still parse CPU
+	// and must not inherit that locale's ps text encoding.
+	t.Setenv("LC_ALL", "fr_FR.UTF-8")
+	snapshot, err := ReadProcessSnapshot(context.Background(), ForSystem(&shellRunner{}, "darwin"), SortCPU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *Process
+	for i := range snapshot.Processes {
+		if snapshot.Processes[i].PID == proc.Process.Pid {
+			found = &snapshot.Processes[i]
+			break
+		}
+	}
+	if found == nil {
+		if snapshot.Truncated {
+			t.Skip("process snapshot was truncated before the new process")
+		}
+		t.Fatalf("started process %d missing from snapshot of %d rows", proc.Process.Pid, len(snapshot.Processes))
+	}
+	if !strings.Contains(found.Command, "企业微信") {
+		t.Fatalf("command lost UTF-8 text: %q", found.Command)
+	}
+	if strings.Contains(found.Command, "M-") {
+		t.Fatalf("command was vis-encoded: %q", found.Command)
 	}
 }
 

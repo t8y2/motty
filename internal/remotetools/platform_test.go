@@ -655,9 +655,9 @@ func TestUnixCommandsAreWrappedForNonPOSIXLoginShells(t *testing.T) {
 			want   string
 			run    func(Runner)
 		}{
-			{"processes", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = Processes(ctx, r, SortCPU) }},
-			{"snapshot-linux", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
-			{"snapshot-darwin", "darwin", "LC_ALL=C /bin/ps -A ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"processes", "linux", psTextLocale + "ps -e ", func(r Runner) { _, _ = Processes(ctx, r, SortCPU) }},
+			{"snapshot-linux", "linux", psTextLocale + "ps -e ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"snapshot-darwin", "darwin", psTextLocale + "/bin/ps -A ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
 			{"signal", "linux", "kill -TERM 42 2>&1", func(r Runner) { _ = SendSignal(ctx, r, 42, Terminate) }},
 			{"renice", "linux", "renice 5 -p 42 2>&1", func(r Runner) { _ = Renice(ctx, r, 42, 5) }},
 			{"process-guard", "linux", "# motty-process-guard\n", func(r Runner) { _ = SendSignalToProcess(ctx, r, proc, Terminate) }},
