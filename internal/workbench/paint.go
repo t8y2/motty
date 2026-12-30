@@ -555,6 +555,10 @@ const (
 	barDragGap = float32(28)
 	barTabMin  = float32(96)
 	barTabMax  = float32(170)
+	// tabCloseQuiet is the strip immediately before a tab's close button where
+	// its hover tooltip stays hidden: approaching Close must not flash the
+	// tooltip, while the rest of the spacer still names a long tab.
+	tabCloseQuiet = float32(10)
 )
 
 // tabGlideMotion is how a horizontal tab slides to the place its neighbours'
@@ -579,21 +583,21 @@ type windowBar struct {
 	title           ui.Box
 	titleLabel      string
 	tabs            []barTab
-	tooltipGapTab   gfx.ID
+	tooltipQuietTab gfx.ID
 }
 
 type barTab struct {
-	badge, light ui.Box
-	box          ui.Box // the tab's place, for a file drag looking for a target
-	keepLabelEnd bool
-	foreground   gfx.Color
-	title        ui.Box
-	output       outputAlertKind
-	program      programAlertKind
-	label        string
-	number       string // the tab's number, empty for a tab no number key reaches
-	workspace    layoutcore.WorkspaceInfo
-	fileSession  uint32
+	badge, light, close ui.Box
+	box                 ui.Box // the tab's place, for a file drag looking for a target
+	keepLabelEnd        bool
+	foreground          gfx.Color
+	title               ui.Box
+	output              outputAlertKind
+	program             programAlertKind
+	label               string
+	number              string // the tab's number, empty for a tab no number key reaches
+	workspace           layoutcore.WorkspaceInfo
+	fileSession         uint32
 	// settings marks the settings page's tab, which has no session or workspace.
 	settings     bool
 	document     bool
@@ -1494,8 +1498,10 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	// Every tab shows its full name as a tooltip on hover, so a long, elided
 	// label (a deep path or a long host label among many tabs) stays readable.
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
+	// The spacer stays part of the tab, with a quiet strip next to Close; only
+	// editing drops the hint, because the field the tab turns into speaks for
+	// itself.
 	if !editing && state.tabHintAllowed(id) {
-		// Keep the keyboard hint even when the pointer is on the spacer.
 		tabOptions.Hint = state.workspaceTabHint(workspace, label, entry.number)
 	}
 	if editing {
@@ -1567,7 +1573,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			ui.Spacer()
 		}
 		if !active && !hovered {
-			ui.Slot().Size(20, 20)
+			entry.close = ui.Slot().Size(20, 20)
 			return
 		}
 		var closeFill gfx.Color
@@ -1577,7 +1583,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 				closeFill = pal.tabCloseHot
 			}
 		}
-		ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+		entry.close = ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
 			HitWith(closeID, m.LabelCloseTab, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true}).Children(func() {
 			ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
 		})
