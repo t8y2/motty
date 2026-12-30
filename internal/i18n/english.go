@@ -3810,7 +3810,7 @@ var englishTools = ToolsMessages{
 	SyncErrVersionsUnavailable:           "This sync service keeps no earlier backups.",
 	SyncAuto:                             "Sync automatically",
 	SyncAutoDescription:                  "A few seconds after the selected sync content changes here, and when the application starts. Other computers' changes arrive the next time this one syncs.",
-	SyncRunFailedFmt:                     "The last sync failed: %s",
+	SyncRunFailedFmt:                     "The last operation failed: %s",
 	SyncWorking:                          "Talking to the server",
 	SyncDone:                             "Synced with the server.",
 	SyncErrNoStore:                       "The settings database could not be opened, so there is nothing to sync.",

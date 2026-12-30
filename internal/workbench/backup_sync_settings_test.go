@@ -2,6 +2,11 @@ package workbench
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,5 +112,93 @@ func TestSyncRestoreUpdatesSettingsPageStatus(t *testing.T) {
 	want := fmt.Sprintf(state.messages.Tools.SyncRunLastFmt, state.sync.last.Local().Format("2006-01-02 15:04"))
 	if _, run := state.syncTexts(); run != want {
 		t.Fatalf("run text after restore = %q, want %q", run, want)
+	}
+}
+
+func TestSyncRestoreShowsProgressWhileCheckingVersions(t *testing.T) {
+	release := make(chan struct{})
+	finishLookup := sync.OnceFunc(func() { close(release) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/gists/abcdef/commits" {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-release:
+			_, _ = io.WriteString(w, `[{"version":"new"},{"version":"old"}]`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	defer finishLookup()
+
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.sync = syncState{kind: syncGist, gist: gistSettings{id: "abcdef", api: server.URL}, last: state.options.WallNow()}
+	state.syncDelay = time.Hour
+	for name, value := range map[string]string{gistTokenSecret: "test-token", backupPasswordSecret: "backup password"} {
+		if err := state.secrets.vault.Set(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.stopSyncTimer()
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsBackup)
+	state.selectSettingsTab(settingsTabBackupSync)
+	state.Click(hitSyncRestore)
+
+	if _, run := state.syncTexts(); run != state.messages.Tools.SyncWorking {
+		t.Fatalf("checking versions shows %q, want %q", run, state.messages.Tools.SyncWorking)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	for _, id := range []gfx.ID{hitSyncRestore, hitSyncNow} {
+		if hit, ok := hitByID(&canvas, id); !ok || !hit.Disabled {
+			t.Errorf("sync action %v is actionable while checking versions", id)
+		}
+	}
+	state.autoSync() // An automatic sync timer that came due during the lookup.
+	finishLookup()
+	waitUntil(t, state, "restore confirmation", func() bool {
+		return state.form.title == state.messages.Tools.SyncRestoreTitle
+	})
+	if state.form.count != 1 {
+		t.Fatal("the restore confirmation lost the older backup")
+	}
+	if _, run := state.syncTexts(); run == state.messages.Tools.SyncWorking {
+		t.Fatalf("settings still show %q after version lookup completed", run)
+	}
+	if state.sync.timer == nil {
+		t.Fatal("version lookup swallowed the scheduled automatic sync")
+	}
+}
+
+func TestSyncRestoreShowsApplyFailureOnSettingsPage(t *testing.T) {
+	for _, name := range []string{"unsupported backup", "partial restore"} {
+		t.Run(name, func(t *testing.T) {
+			options := testOptions(t)
+			document := backup.Document{Format: configFormat + 1}
+			if name == "partial restore" {
+				// The config records can be restored, but a directory used
+				// as the known-hosts file fails when its entries are merged.
+				options.KnownHostsPath = t.TempDir()
+				document = backup.Document{Format: configFormat, KnownHosts: "# restored trust records"}
+			}
+			state := newTestState(t, options)
+			state.setLanguage(i18n.English)
+			last := state.options.WallNow()
+			state.sync = syncState{url: "https://dav.example.invalid/backups", last: last, working: true}
+
+			state.finishSyncRestore(state.syncEpoch, document, `"v2"`, nil, false, backup.Document{})
+
+			want := state.messages.Tools.BackupErrTooNew
+			if name == "partial restore" {
+				want = "knownhosts:"
+			}
+			_, run := state.syncTexts()
+			if run == state.messages.Tools.SyncWorking || !strings.Contains(run, want) || !state.sync.last.Equal(last) {
+				t.Fatalf("failed restore shows %q at %v, want error containing %q and the original sync time", run, state.sync.last, want)
+			}
+		})
 	}
 }

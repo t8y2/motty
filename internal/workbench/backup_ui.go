@@ -952,17 +952,23 @@ func (state *State) openSyncRestore() {
 	}
 	// Asking for the copies is a request of its own; the dialog opens when it
 	// answers. A service that cannot list them still restores its newest backup.
+	state.sync.working = true
 	state.status = m.SyncRestoreVersions
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
 		versions, err := versioned.Versions(ctx)
 		state.aiPost(func(state *State) {
+			if state.syncEpoch != epoch {
+				return
+			}
+			state.sync.working = false
+			if state.sync.again {
+				state.sync.again = false
+				state.scheduleSync()
+			}
 			if state.status == m.SyncRestoreVersions {
 				state.status = ""
-			}
-			if state.syncEpoch != epoch || state.sync.working {
-				return
 			}
 			if err != nil {
 				versions = nil
@@ -1136,13 +1142,9 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 	if !state.aiPost(func(state *State) { state.sync.holdBack = false }) {
 		state.sync.holdBack = false
 	}
-	var partial *partialRestoreError
-	switch {
-	case errors.As(err, &partial):
-		state.status = partial.message
-		return
-	case err != nil:
-		state.status = state.backupErrorText(err)
+	if err != nil {
+		state.sync.err = state.backupErrorText(err)
+		state.status = state.sync.err
 		return
 	}
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
