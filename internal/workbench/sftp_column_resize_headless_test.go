@@ -330,7 +330,7 @@ func TestSFTPColumnFixedPanelIgnoresPendingFit(t *testing.T) {
 func TestSFTPWindowResolvesColumnsPerPane(t *testing.T) {
 	state, w, _, host, _ := dualSFTPFixture(t, 1)
 	view := host.windows[0].view
-	if err := view.Driver().Resize(1700, 900); err != nil {
+	if err := view.Driver().Resize(1440, 720); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.Rest(); err != nil {
@@ -344,12 +344,18 @@ func TestSFTPWindowResolvesColumnsPerPane(t *testing.T) {
 			t.Fatalf("remote pane is missing auto-filled column %v", key)
 		}
 	}
-	if err := view.Expect("text", "drwxr-xr-x"); err != nil {
-		t.Fatalf("remote directory permissions: %v", err)
+	texts := view.Texts()
+	if !slices.Contains(texts, "drwxr-xr-x") {
+		t.Fatal("symbolic directory permissions are truncated or missing")
 	}
-	for side, widths := range w.ui.columnWidths {
-		if widths[sftpColumnModified] < 170 {
-			t.Errorf("pane %d modified column width = %v", side, widths[sftpColumnModified])
+	for _, row := range w.testRemoteView().rows {
+		modified := row.columnText(sftpColumnModified)
+		if !slices.Contains(texts, modified) {
+			t.Fatalf("full modified timestamp %q is truncated or missing", modified)
+		}
+		permissions := row.columnText(sftpColumnPermissions)
+		if !slices.Contains(texts, permissions) {
+			t.Fatalf("symbolic permissions %q are truncated or missing", permissions)
 		}
 	}
 	w.click(sftpWindowSortHits[1].At(int(sftpColumnOwner)))

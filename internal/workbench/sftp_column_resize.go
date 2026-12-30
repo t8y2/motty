@@ -104,7 +104,7 @@ func (folder *sftpFolder) fitColumns(canvas *gfx.Canvas, prefs sftpColumnPrefere
 		return *widths
 	}
 	if showPermissions {
-		widths[sftpColumnPermissions] = canvas.TextWidth("0000", size)
+		widths[sftpColumnPermissions] = canvas.TextWidth("drwxrwxrwx", size)
 	}
 	for _, row := range folder.rows {
 		w := &row.widths
