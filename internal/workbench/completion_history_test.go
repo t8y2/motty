@@ -454,6 +454,18 @@ func TestCommandHistoryBeforePathArgument(t *testing.T) {
 					t.Fatal("history row placed above a directory row")
 				}
 			}
+			if got := completionMatchLength(&rows[0], command+" "); got != 0 {
+				t.Fatalf("highlighted %d bytes in a path with no typed prefix", got)
+			}
+			typeTerminalText(state, "dir")
+			state.Wake()
+			rows = state.completion.list.candidates
+			if len(rows) == 0 || rows[0].Text != "dir0/" || rows[0].Kind != completion.KindPath {
+				t.Fatalf("expected a path matching dir, got %+v", rows)
+			}
+			if got := completionMatchLength(&rows[0], command+" dir"); got != len("dir") {
+				t.Fatalf("highlighted %d bytes in the path, want only the typed prefix", got)
+			}
 		})
 	}
 }

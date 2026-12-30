@@ -37,6 +37,9 @@ type Candidate struct {
 	Insert string
 	Desc   string
 	Kind   Kind
+	// MatchBytes is the length of the matched prefix of a token shown on its
+	// own, for catalog and path rows.
+	MatchBytes int
 	// FromCatalog marks text built from the command catalog. The workbench
 	// revalidates exactly those insertions before typing them; suggestions
 	// learned from the user's own history are not restricted this way.
@@ -542,6 +545,7 @@ func addCandidate(result *Result, text, prefix, desc string, kind Kind) {
 		Insert:      text[len(prefix):],
 		Desc:        desc,
 		Kind:        kind,
+		MatchBytes:  len(prefix),
 		FromCatalog: true,
 	})
 }

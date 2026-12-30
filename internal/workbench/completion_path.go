@@ -267,9 +267,13 @@ func (state *State) completionPathCandidates(session *Session, line string) (can
 		return nil, loading
 	}
 	rows := pathcomp.Candidates(ctx, listing.entries)
+	matchBytes := 0
+	if !ctx.Separate {
+		matchBytes = len(ctx.Word)
+	}
 	out := make([]completion.Candidate, len(rows))
 	for index, row := range rows {
-		out[index] = completion.Candidate{Text: row.Text, Insert: row.Insert, Kind: completion.KindPath, Dir: row.Dir}
+		out[index] = completion.Candidate{Text: row.Text, Insert: row.Insert, Kind: completion.KindPath, Dir: row.Dir, MatchBytes: matchBytes}
 	}
 	return out, false
 }

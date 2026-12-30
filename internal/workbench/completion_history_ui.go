@@ -81,9 +81,8 @@ func (state *State) paintCompletionHistoryRemove(canvas *gfx.Canvas, id gfx.ID, 
 }
 
 func completionMatchLength(candidate *completion.Candidate, line string) int {
-	// Catalog rows show a single token and Insert is the unmatched tail of it.
-	if candidate.FromCatalog {
-		return len(candidate.Text) - len(candidate.Insert)
+	if candidate.FromCatalog || candidate.Kind == completion.KindPath {
+		return candidate.MatchBytes
 	}
 	if strings.HasPrefix(candidate.Text, line) {
 		return len(line)
