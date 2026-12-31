@@ -102,6 +102,7 @@ type window struct {
 	visState byte
 	visSent  bool
 
+	hasBackground    bool
 	backgroundPixmap uint32
 	backgroundPixel  uint32
 	borderPixmap     uint32
@@ -310,8 +311,11 @@ func (s *Server) applyWindowAttributesLocked(c *client, seq uint16, w *window, m
 		switch bit {
 		case cwBackPixmap:
 			w.backgroundPixmap = value
+			w.hasBackground = value != 0
 		case cwBackPixel:
 			w.backgroundPixel = value
+			w.backgroundPixmap = 0
+			w.hasBackground = true
 		case cwBorderPixmap:
 			w.borderPixmap = value
 		case cwBorderPixel:

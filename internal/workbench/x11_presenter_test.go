@@ -526,42 +526,66 @@ func TestX11PresenterForceClosesUnresponsiveDeleteWindow(t *testing.T) {
 		})
 		w := host.windows[0]
 		view := display.open[win]
+		m := state.messages
 
-		// First two closes within the grace window send WM_DELETE_WINDOW and
-		// keep the window open so double-clicks or save/cancel dialogs are safe.
+		// First close sends WM_DELETE_WINDOW and keeps the window unobstructed.
 		allowed := false
 		w.config.OnCloseRequest(func() { allowed = true })
-		if allowed || w.done {
-			t.Fatal("first close request did not wait for WM_DELETE_WINDOW")
+		if allowed || w.done || view.forceClosePrompt {
+			t.Fatalf("first close: allowed=%v done=%v prompt=%v; want all false", allowed, w.done, view.forceClosePrompt)
 		}
 		ev := c.readEvent(t, 33)
 		if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
 			t.Fatalf("unexpected ClientMessage atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
 		}
-		w.config.OnCloseRequest(func() { allowed = true })
-		if allowed || w.done {
-			t.Fatal("second close request prematurely force-closed the window")
-		}
-		c.readEvent(t, 33)
 
-		// After the force-close window expires (e.g. user cancelled a save
-		// dialog and closed again later), close resets and sends WM_DELETE_WINDOW.
-		view.deleteSentAt = time.Now().Add(-x11ForceCloseWindow - time.Second)
+		// Repeated close requests never auto-destroy; they show the explicit per-window bar.
 		w.config.OnCloseRequest(func() { allowed = true })
-		if allowed || w.done {
-			t.Fatal("close after grace window expired force-closed instead of sending WM_DELETE_WINDOW")
-		}
-		c.readEvent(t, 33)
 		w.config.OnCloseRequest(func() { allowed = true })
-		if allowed || w.done {
-			t.Fatal("second close after grace reset prematurely force-closed the window")
+		if allowed || w.done || !view.forceClosePrompt {
+			t.Fatalf("repeated close: allowed=%v done=%v prompt=%v; want prompt only", allowed, w.done, view.forceClosePrompt)
 		}
-		c.readEvent(t, 33)
 
-		// A third close within the grace window force-destroys the stuck window.
+		var canvas gfx.Canvas
+		w.config.Paint(&canvas, gfx.Size{Width: 420, Height: 240})
+		var sawForce, sawWait bool
+		for _, hit := range canvas.Hits() {
+			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseAction {
+				sawForce = true
+			}
+			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseWait {
+				sawWait = true
+			}
+		}
+		if !sawForce || !sawWait {
+			t.Fatalf("force-close bar missing buttons: force=%v wait=%v hits=%+v", sawForce, sawWait, canvas.Hits())
+		}
+
+		// Clicking "Keep waiting" dismisses the bar without closing.
+		w.config.OnPointer(gfx.PointerEvent{
+			Kind:   gfx.PointerDown,
+			Button: gfx.PointerButtonPrimary,
+			X:      view.keepWaitingRect.X + view.keepWaitingRect.Width/2,
+			Y:      view.keepWaitingRect.Y + view.keepWaitingRect.Height/2,
+		})
+		if allowed || w.done || view.forceClosePrompt {
+			t.Fatalf("keep waiting: allowed=%v done=%v prompt=%v; want all false", allowed, w.done, view.forceClosePrompt)
+		}
+
+		// Closing again re-shows the bar; clicking "Force close" destroys the window.
 		w.config.OnCloseRequest(func() { allowed = true })
+		if !view.forceClosePrompt {
+			t.Fatal("closing again did not re-show force-close bar")
+		}
+		w.config.Paint(&canvas, gfx.Size{Width: 420, Height: 240})
+		w.config.OnPointer(gfx.PointerEvent{
+			Kind:   gfx.PointerDown,
+			Button: gfx.PointerButtonPrimary,
+			X:      view.forceCloseRect.X + view.forceCloseRect.Width/2,
+			Y:      view.forceCloseRect.Y + view.forceCloseRect.Height/2,
+		})
 		if !allowed {
-			t.Fatal("third close within grace window did not allow closing unresponsive window")
+			t.Fatal("clicking Force close did not allow closing the native window")
 		}
 		host.until(t, func() bool {
 			_, ok := display.server.WindowInfo(win)

@@ -3,7 +3,6 @@ package workbench
 import (
 	"io"
 	"strconv"
-	"time"
 	"unicode"
 
 	"github.com/vivaui/viva/app"
@@ -43,23 +42,22 @@ type x11WindowView struct {
 	// undecorated is true when the X client draws its own title bar and asked
 	// for no window frame (_MOTIF_WM_HINTS); the content window then opens
 	// frameless so only the client's own chrome shows.
-	undecorated    bool
-	sentClip       string
-	deleteSentAt   time.Time
-	deleteAttempts int
-	closed         bool
+	undecorated      bool
+	sentClip         string
+	deletePending    bool
+	forceClosePrompt bool
+	allowClose       func()
+	forceCloseBar    gfx.Rect
+	forceCloseRect   gfx.Rect
+	keepWaitingRect  gfx.Rect
+	closed           bool
 }
 
-// x11ForceCloseWindow bounds repeated close clicks that escalate an
-// unanswered WM_DELETE_WINDOW to a forced destroy. Requiring three closes
-// within this window protects double-clicks and save/cancel dialogs while
-// still letting the user close a stuck window.
-const (
-	x11ForceCloseWindow   = 5 * time.Second
-	x11ForceCloseAttempts = 3
+var (
+	x11WindowHits     = tree.Feature("x11-window")
+	x11ForceCloseHits = tree.Feature("x11-force-close")
+	x11KeepWaitHits   = tree.Feature("x11-keep-waiting")
 )
-
-var x11WindowHits = tree.Feature("x11-window")
 
 // x11Builtin returns the workbench's built-in X11 display server, creating it
 // lazily. It satisfies x11fwd.Builtin.
@@ -271,7 +269,7 @@ func (view *x11WindowView) config() app.Config {
 		OnScroll:          view.scroll,
 		TextInput:         view.textInput,
 		OnCloseRequest: func(allow func()) {
-			if view.closeRequested() {
+			if view.closeRequested(allow) {
 				allow()
 			}
 		},
@@ -321,11 +319,66 @@ func (view *x11WindowView) paint(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.HitWithOptions(view.hit, area, view.titleText(), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Autofocus: true, Cursor: gfx.PointerCursorDefault,
 		})
+		view.paintForceCloseBar(canvas, size)
 		return
 	}
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.Color{Red: 0, Green: 0, Blue: 0, Alpha: 1})
 	canvas.HitWithOptions(view.hit, gfx.Rect{Width: size.Width, Height: size.Height}, "X11", gfx.HitOptions{
 		Role: gfx.RoleTerminal, Autofocus: true,
+	})
+	view.paintForceCloseBar(canvas, size)
+}
+
+func (view *x11WindowView) paintForceCloseBar(canvas *gfx.Canvas, size gfx.Size) {
+	if !view.forceClosePrompt || size.Width <= 0 || size.Height <= 0 {
+		view.forceCloseBar = gfx.Rect{}
+		view.forceCloseRect = gfx.Rect{}
+		view.keepWaitingRect = gfx.Rect{}
+		return
+	}
+	owner := view.display.owner
+	pal := owner.pal
+	m := owner.messages
+	barH := min(float32(36), size.Height)
+	bar := gfx.Rect{X: 0, Y: 0, Width: size.Width, Height: barH}
+	view.forceCloseBar = bar
+	canvas.Fill(bar, pal.surface)
+	canvas.Fill(gfx.Rect{X: 0, Y: max(barH-1, 0), Width: size.Width, Height: 1}, pal.line)
+
+	const (
+		padX     float32 = 10
+		gap      float32 = 8
+		btnPadX  float32 = 10
+		btnH     float32 = 24
+		fontSize float32 = 12
+	)
+	btnY := (barH - btnH) / 2
+	forceLabel := m.X11ForceCloseAction
+	waitLabel := m.X11ForceCloseWait
+	forceW := canvas.TextWidthWeight(forceLabel, fontSize, gfx.WeightMedium) + btnPadX*2
+	waitW := canvas.TextWidthWeight(waitLabel, fontSize, gfx.WeightRegular) + btnPadX*2
+
+	forceX := max(size.Width-padX-forceW, padX)
+	waitX := max(forceX-gap-waitW, padX)
+	forceRect := gfx.Rect{X: forceX, Y: btnY, Width: forceW, Height: btnH}
+	waitRect := gfx.Rect{X: waitX, Y: btnY, Width: waitW, Height: btnH}
+	view.forceCloseRect = forceRect
+	view.keepWaitingRect = waitRect
+
+	if textW := max(waitX-padX-gap, 0); textW > 20 {
+		canvas.Label(m.X11ForceClosePrompt, gfx.Rect{X: padX, Y: 0, Width: textW, Height: barH},
+			gfx.TextStyle{Size: fontSize, Color: pal.text})
+	}
+	canvas.RoundedBorder(waitRect, radius.control, 1, pal.line, pal.surfaceSoft)
+	canvas.LabelCenter(waitLabel, waitRect, gfx.TextStyle{Size: fontSize, Color: pal.text})
+	canvas.HitWithOptions(tree.ID(x11KeepWaitHits, strconv.FormatUint(uint64(view.id), 10)), waitRect, waitLabel, gfx.HitOptions{
+		Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand,
+	})
+
+	canvas.RoundedBorder(forceRect, radius.control, 0, gfx.Color{}, pal.danger)
+	canvas.LabelCenter(forceLabel, forceRect, gfx.TextStyle{Size: fontSize, Weight: gfx.WeightMedium, Color: gfx.Color{Red: 1, Green: 1, Blue: 1, Alpha: 1}})
+	canvas.HitWithOptions(tree.ID(x11ForceCloseHits, strconv.FormatUint(uint64(view.id), 10)), forceRect, forceLabel, gfx.HitOptions{
+		Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand,
 	})
 }
 
@@ -351,6 +404,20 @@ func (view *x11WindowView) toX(x, y float32) (int, int) {
 
 func (view *x11WindowView) onPointer(event gfx.PointerEvent) gfx.EventResult {
 	if view.closed {
+		return gfx.EventResult{Handled: true}
+	}
+	if view.forceClosePrompt && pointInRect(event.X, event.Y, view.forceCloseBar) {
+		if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+			switch {
+			case pointInRect(event.X, event.Y, view.forceCloseRect):
+				view.forceClose()
+			case pointInRect(event.X, event.Y, view.keepWaitingRect):
+				view.forceClosePrompt = false
+				if view.window != nil {
+					view.window.Invalidate()
+				}
+			}
+		}
 		return gfx.EventResult{Handled: true}
 	}
 	var bit uint8
@@ -526,23 +593,21 @@ func (view *x11WindowView) syncClipboard() {
 	view.server.SetClipboard(text)
 }
 
-func (view *x11WindowView) closeRequested() bool {
+func (view *x11WindowView) closeRequested(allow func()) bool {
 	if view.closed {
 		return true
 	}
-	now := time.Now()
-	if view.deleteSentAt.IsZero() || now.Sub(view.deleteSentAt) > x11ForceCloseWindow {
-		view.deleteAttempts = 0
-	}
-	if view.deleteAttempts+1 >= x11ForceCloseAttempts {
-		view.server.DestroyWindow(view.id)
-		view.closed = true
-		delete(view.display.open, view.id)
-		return true
+	if view.deletePending {
+		view.allowClose = allow
+		view.forceClosePrompt = true
+		if view.window != nil {
+			view.window.Invalidate()
+		}
+		return false
 	}
 	if view.server.CloseWindow(view.id) {
-		view.deleteSentAt = now
-		view.deleteAttempts++
+		view.deletePending = true
+		view.allowClose = allow
 		return false
 	}
 	view.closed = true
@@ -550,11 +615,30 @@ func (view *x11WindowView) closeRequested() bool {
 	return true
 }
 
+func (view *x11WindowView) forceClose() {
+	if view.closed {
+		return
+	}
+	allow := view.allowClose
+	view.allowClose = nil
+	view.deletePending = false
+	view.forceClosePrompt = false
+	view.closed = true
+	delete(view.display.open, view.id)
+	view.server.DestroyWindow(view.id)
+	if allow != nil {
+		allow()
+	}
+}
+
 func (view *x11WindowView) closeFromServer() {
 	if view.closed {
 		return
 	}
 	view.closed = true
+	view.deletePending = false
+	view.forceClosePrompt = false
+	view.allowClose = nil
 	delete(view.display.open, view.id)
 	if view.window != nil {
 		view.window.Close()

@@ -2228,4 +2228,83 @@ func TestCopyAreaAndCopyPlaneSendNoExposeWhenEnabled(t *testing.T) {
 	if len(filterEvents(evs, evGraphicsExpose, evNoExpose)) != 0 {
 		t.Fatalf("out-of-bounds CopyArea with graphicsExposures=false emitted events: %v", evs)
 	}
+
+	// Out-of-bounds source pixels must never copy synthetic zero into dst:
+	// - Window WITH a background (red) fills missing destination regions with its background.
+	// - Window WITHOUT a background preserves existing destination pixels (blue).
+	// - Pixmap destination preserves existing destination pixels (blue).
+	c.changeGC(gc, gcGraphicsExposures, 1)
+	fillRect := func(drawable uint32, color uint32, x, y, w, h uint16) {
+		c.changeGC(gc, gcForeground, color)
+		var rp []byte
+		put32(&rp, drawable)
+		put32(&rp, gc)
+		put16(&rp, x)
+		put16(&rp, y)
+		put16(&rp, w)
+		put16(&rp, h)
+		c.send(opPolyFillRectangle, 0, rp)
+	}
+	fillRect(srcPix, 0x00ff00, 0, 0, 8, 8) // green source
+
+	bgWin := c.base | 10
+	c.createTestWindow(bgWin, 0, 0, 16, 16, 0, 0xff0000) // red background
+	c.mapTestWindow(bgWin)
+	fillRect(bgWin, 0x0000ff, 0, 0, 16, 16) // paint blue over background
+	evs = copyAreaRect(srcPix, bgWin, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to window with background emitted no GraphicsExposure")
+	}
+	if b, g, r := testSnapshotPixel(t, server, bgWin, 4, 5); g != 0xff || r != 0 || b != 0 {
+		t.Fatalf("copied pixel in bgWin = rgb(%d,%d,%d), want green", r, g, b)
+	}
+	if b, g, r := testSnapshotPixel(t, server, bgWin, 11, 5); r != 0xff || g != 0 || b != 0 {
+		t.Fatalf("missing strip pixel in bgWin = rgb(%d,%d,%d), want red window background", r, g, b)
+	}
+
+	noBgWin := c.base | 11
+	var cp []byte
+	put32(&cp, noBgWin)
+	put32(&cp, rootWindowID)
+	put16(&cp, 0)
+	put16(&cp, 0)
+	put16(&cp, 16)
+	put16(&cp, 16)
+	put16(&cp, 0)
+	put16(&cp, 1)
+	put32(&cp, 0)
+	put32(&cp, 0) // no cwBackPixel, no cwBackPixmap -> None
+	c.send(opCreateWindow, 0, cp)
+	c.mapTestWindow(noBgWin)
+	fillRect(noBgWin, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, noBgWin, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to window without background emitted no GraphicsExposure")
+	}
+	if b, g, r := testSnapshotPixel(t, server, noBgWin, 11, 5); b != 0xff || r != 0 || g != 0 {
+		t.Fatalf("missing strip pixel in noBgWin = rgb(%d,%d,%d), want preserved blue", r, g, b)
+	}
+
+	dstPix := c.base | 12
+	p = nil
+	put32(&p, dstPix)
+	put32(&p, win)
+	put16(&p, 16)
+	put16(&p, 16)
+	c.send(opCreatePixmap, 24, p)
+	fillRect(dstPix, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, dstPix, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to pixmap emitted no GraphicsExposure")
+	}
+	server.mu.Lock()
+	pixVal := server.pixmaps[dstPix].surf.at(11, 5)
+	copiedVal := server.pixmaps[dstPix].surf.at(4, 5)
+	server.mu.Unlock()
+	if pixVal&0xffffff != 0x0000ff {
+		t.Fatalf("missing strip pixel in dstPix = %#08x, want preserved blue", pixVal)
+	}
+	if copiedVal&0xffffff != 0x00ff00 {
+		t.Fatalf("copied pixel in dstPix = %#08x, want green", copiedVal)
+	}
 }

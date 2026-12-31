@@ -974,9 +974,9 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 	if !surfaceSizeOK(width, height) {
 		return
 	}
+	srcBounds := rect{0, 0, srcT.surf.w, srcT.surf.h}
 	var missingDst []rect
-	if g.graphicsExposures {
-		srcBounds := rect{0, 0, srcT.surf.w, srcT.surf.h}
+	if g.graphicsExposures || (dstT.window != nil && dstT.window.hasBackground) {
 		srcReq := rect{srcX, srcY, width, height}
 		for _, m := range subtractRect([]rect{srcReq}, srcBounds) {
 			dr := rect{dstX + (m.X - srcX), dstY + (m.Y - srcY), m.W, m.H}
@@ -986,13 +986,29 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 	// Take a copy of the source rectangle so overlapping copies are correct.
 	tmp := newSurface(width, height, 0)
 	for y := 0; y < height; y++ {
+		sy := srcY + y
+		if sy < 0 || sy >= srcT.surf.h {
+			continue
+		}
 		for x := 0; x < width; x++ {
-			tmp.pix[y*width+x] = srcT.surf.at(srcX+x, srcY+y)
+			sx := srcX + x
+			if sx < 0 || sx >= srcT.surf.w {
+				continue
+			}
+			tmp.pix[y*width+x] = srcT.surf.at(sx, sy)
 		}
 	}
 	opaque := dstT.depth != 32
 	for y := 0; y < height; y++ {
+		srcPY := srcY + y
+		if srcPY < 0 || srcPY >= srcT.surf.h {
+			continue
+		}
 		for x := 0; x < width; x++ {
+			srcPX := srcX + x
+			if srcPX < 0 || srcPX >= srcT.surf.w {
+				continue
+			}
 			sx, sy := dstX+x, dstY+y
 			var srcPixel uint32
 			if !planeCopy {
@@ -1016,6 +1032,11 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 				continue
 			}
 			dstT.surf.set(sx, sy, applyPixel(g, srcPixel, dstT.surf.at(sx, sy), opaque, g.planeMask))
+		}
+	}
+	if dstT.window != nil && dstT.window.hasBackground {
+		for _, dr := range missingDst {
+			s.fillWindowBackgroundLocked(dstT.window, dr)
 		}
 	}
 	dstT.markRect(rect{dstX, dstY, width, height})
