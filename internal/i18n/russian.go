@@ -829,6 +829,8 @@ var russianMessages = Messages{
 		SkipAll:                "Пропустить все",
 		RunningCountFmt:        "Передаётся: %d",
 		WaitingCountFmt:        "Ожидают передачи: %d",
+		PausedCountFmt:         "Приостановлено: %d",
+		PausedNow:              "Пауза",
 		RemainingFmt:           "Осталось: %s",
 		DurationFmt:            "Затрачено: %s",
 		PauseAll:               "Приостановить все",
