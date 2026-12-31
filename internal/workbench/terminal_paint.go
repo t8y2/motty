@@ -933,7 +933,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// The suggestion and its badge stay while their own menu has the keyboard,
 	// as the reference keeps them behind the menu; the other overlays still
 	// need the terminal itself focused.
-	if !sensitive && suggesting && !composing && !predicting && t.sync == nil {
+	// The presented cursor is not visible while the projection is scrolled
+	// away from the prompt; its row is then past the last one (#4650).
+	if !sensitive && suggesting && !composing && !predicting && t.sync == nil && cursor.Visible {
 		if !ghostChecked {
 			ghostRest, hasGhost = state.commandGhost(session)
 		}

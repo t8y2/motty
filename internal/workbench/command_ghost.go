@@ -399,9 +399,11 @@ func (state *State) ghostKey(session *Session, event gfx.KeyEvent) bool {
 // It returns the cells it painted and the first column the badge beside it must
 // not cross, or painted false when nothing was drawn.
 func (state *State) paintGhost(canvas *gfx.Canvas, t *terminal, geometry terminalGeometry, cursor term.Cursor, rest string, cursorShown bool) (used, limit int, painted bool) {
-	cols, _ := t.screen.Size()
+	cols, _ := t.presentedSize()
 	limit = cols
-	cells := t.screen.Row(cursor.Y).Cells
+	// cursor is in presented coordinates: with command blocks it indexes the
+	// projection, which can run past the screen's last row (#4650).
+	cells := t.presentedRow(cursor.Y).Cells
 	for column := cursor.X; column < len(cells) && column < cols; column++ {
 		if r := cells[column].R; r != 0 && r != ' ' {
 			limit = column - 1
