@@ -100,6 +100,12 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 	trigger, status := hitTransfersDetails, hitTransfersStatus
 	id, statusID := trigger.At(entry.id), status.At(entry.id)
 	hovered := ui.Canvas().Hovered()
+	// A disabled control is not a hover target. Without this the pointer over
+	// the disabled Show in folder button falls through to the row and opens its
+	// details preview while the file manager is still starting.
+	if disabled := ui.Canvas().HoveredDisabled(); !disabled.IsZero() {
+		hovered = disabled
+	}
 	hover := hovered == rowID || hovered == id || hovered == statusID
 	if hover || details.showing == entry.id || details.pinned == entry.id {
 		row.Background(withAlpha(state.transferBlue(), 0.14)).Radius(radius.control)
