@@ -113,7 +113,7 @@ var (
 	// the command must go through terminal_exec so it waits for a clean prompt;
 	// typing raw keys into a shell can interleave with a command still stopping
 	// after a timeout or interrupt.
-	errTerminalSendShell = errors.New("terminal_send is only for a serial or Telnet device console; in a shell use terminal_exec to run a command, or terminal_start and terminal_stop for a background command")
+	errTerminalSendShell = errors.New("terminal_send is only for a device console (serial, Telnet, or an SSH host with Network device CLI enabled); in a shell use terminal_exec to run a command, or terminal_start and terminal_stop for a background command")
 )
 
 // aiSession finds the session a tool call names: "" is the active one.
