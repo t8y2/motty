@@ -1111,9 +1111,13 @@ func (state *State) describeTransferSummary() {
 				knownSize = knownSize && entry.snapshot.BytesTotal > 0
 			case sftpclient.TransferPaused:
 				paused++
-				pausedDone += entry.snapshot.BytesDone
-				pausedTotal += entry.snapshot.BytesTotal
-				pausedKnown = pausedKnown && entry.snapshot.BytesTotal > 0
+				// Pause all also pauses queued tasks before they start.
+				// Only started tasks contribute to the paused progress.
+				if !entry.snapshot.StartedAt.IsZero() {
+					pausedDone += entry.snapshot.BytesDone
+					pausedTotal += entry.snapshot.BytesTotal
+					pausedKnown = pausedKnown && entry.snapshot.BytesTotal > 0
+				}
 			}
 			done += entry.snapshot.BytesDone
 			total += entry.snapshot.BytesTotal
