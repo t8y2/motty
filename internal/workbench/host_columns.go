@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -27,6 +28,27 @@ const (
 )
 
 type hostColumnWidths [hostColCount]float32
+
+// UnmarshalJSON reads a width list only when it names every column this build
+// shows. The columns are append-only, so a list written before a column existed
+// still lands in the array, but its absolute widths describe a header that is
+// gone: a fit saved back then is replayed by layout on every paint, pinning
+// those columns and crowding the user's later drags onto whatever column is
+// left, so the list looked like it never remembered anything. Dropping such a
+// list leaves the defaults, where a drag is again what the user sees.
+func (w *hostColumnWidths) UnmarshalJSON(data []byte) error {
+	var values []float32
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	// A missing or empty list is the default layout, which decoding a fresh
+	// value already produces.
+	if len(values) != hostColCount {
+		return nil
+	}
+	copy(w[:], values)
+	return nil
+}
 
 type hostListColumns struct {
 	chosen, widths, minimum  hostColumnWidths

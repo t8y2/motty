@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -230,6 +231,39 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	paint()
 	if c.widths != fitted {
 		t.Fatalf("restored %v, want %v", c.widths, fitted)
+	}
+}
+
+// A width list that names fewer columns than the header shows was written
+// before a column was appended. Its absolute widths describe fields that moved
+// and a header that is gone, yet the array still decodes and layout replays
+// those fits on every paint, pinning columns and pushing later drags onto
+// whoever is left. Such a list is read as absent, while a list for every
+// current column keeps working.
+func TestHostColumnWidthsFromFewerColumnsAreIgnored(t *testing.T) {
+	var legacy hostColumnWidths
+	if err := json.Unmarshal([]byte(`[271,110.21484,68,68,285.6504,0]`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy != (hostColumnWidths{}) {
+		t.Fatalf("widths saved for six columns were kept: %v", legacy)
+	}
+	var saved savedState
+	if err := json.Unmarshal([]byte(`{"host_column_fits":[271,110.21484,68,68,285.6504,0]}`), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.HostColumnFits != (hostColumnWidths{}) {
+		t.Fatalf("saved fits for six columns were kept: %v", saved.HostColumnFits)
+	}
+	var current hostColumnWidths
+	if err := json.Unmarshal([]byte(`[271,110.21484,68,68,285.6504,0,140]`), &current); err != nil {
+		t.Fatal(err)
+	}
+	if current[hostColAddress] != 110.21484 || current[hostColStatus] != 0 || current[hostColUser] != 140 {
+		t.Fatalf("widths for every column were not kept: %v", current)
+	}
+	if err := json.Unmarshal([]byte(`[271,"wide"]`), &current); err == nil {
+		t.Fatal("a malformed width list was accepted")
 	}
 }
 
