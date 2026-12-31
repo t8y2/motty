@@ -125,8 +125,9 @@ type terminalInjection struct {
 	token string
 	// directory is the folder the shell starts in, for a line that is built
 	// when it is typed.
-	directory string
-	marker    []byte
+	directory         string
+	marker            []byte
+	unavailableMarker []byte
 	// echoTag identifies the activation line in the shell's output; it outlives
 	// a failed window, because the line may be echoed long after the deadline.
 	echoTag []byte
@@ -742,6 +743,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		// not what the pty line installs.
 		if probe.line == "" {
 			fallback := probeErr != nil ||
+				(probe.kind == shellkind.POSIX && probe.path == "" && probe.err == nil) ||
 				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
 			if fallback {
 				if line, ok := prober.PtyShellIntegration(token, directory); ok {
@@ -976,6 +978,7 @@ func (state *State) beginInjection(session *Session) {
 		return
 	}
 	injection.marker = sshconn.IntegrationReadyMarker(injection.token)
+	injection.unavailableMarker = sshconn.IntegrationUnavailableMarker(injection.token)
 	injection.echoTag = sshconn.IntegrationEchoTag(injection.token)
 	injection.phase = injectionSuppressing
 	injection.started = state.now()
@@ -1065,6 +1068,25 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			t.flushInjectionInput()
 		}
 		return rest, true
+	}
+	if len(injection.unavailableMarker) > 0 {
+		if index := bytes.Index(injection.buf, injection.unavailableMarker); index >= 0 {
+			rest = append([]byte(nil), injection.buf[index+len(injection.unavailableMarker):]...)
+			injection.buf = injection.buf[:0]
+			injection.phase = injectionFailed
+			injection.probe.discard = nil // the line removed the file
+			injection.echoTag = nil
+			injection.lateEcho = false
+			injection.rejectedShell = shellkind.Unknown
+			if injection.subshellActive {
+				injection.subshellActive = false
+				injection.probe, injection.parentProbe = injection.parentProbe, shellProbe{}
+			} else {
+				t.integrated = false
+			}
+			t.flushInjectionInput()
+			return rest, true
+		}
 	}
 	if injection.probe.kind != shellkind.PowerShell && injection.rejectedShell == shellkind.Unknown {
 		if kind, ok := outputShowsUnsupportedShellError(injection.buf); ok {
