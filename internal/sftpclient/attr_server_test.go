@@ -1,12 +1,16 @@
 package sftpclient
 
 import (
+	"archive/tar"
 	"cmp"
+	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path"
@@ -35,6 +39,7 @@ type attrServer struct {
 	ownerless func(name string, listing bool) bool
 	// before sees every request that changes something first, and can refuse it or
 	// hold it up. With errIgnored the server answers that it did what it did not do.
+	// The name is the one that something is put at or changed.
 	before func(method, name string) error
 	// cut gives the error that ends a listing in place of the rest of the folder.
 	cut      func() error
@@ -200,7 +205,11 @@ func (s *attrServer) Filecmd(r *sftp.Request) error {
 	} else if method == "Setstat" && flags.Permissions {
 		method = "Chmod"
 	}
-	refusal := s.before(method, r.Filepath)
+	changed := r.Filepath
+	if method == "Rename" {
+		changed = r.Target
+	}
+	refusal := s.before(method, changed)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if method == "Chown" {
@@ -292,6 +301,40 @@ func (s *attrServer) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		return cutList{list, s.cut}, nil
 	}
 	return list, nil
+}
+
+// shell is where a compressed upload runs its commands, on the files of the server.
+// The staging folder is the only word in quotes.
+func (s *attrServer) shell(_ context.Context, command string, _ int) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	words := strings.Split(command, "'")
+	switch {
+	case strings.HasPrefix(command, "mkdir "):
+		s.folder(words[1], 0o700)
+	case strings.HasPrefix(command, "chmod "): // and rm
+		maps.DeleteFunc(s.nodes, func(name string, _ *attrNode) bool { return strings.HasPrefix(name+"/", words[1]+"/") })
+	case strings.HasPrefix(command, "cd "): // and tar
+		unzipped, err := gzip.NewReader(strings.NewReader(s.nodes[words[1]+"/upload.tar.gz"].data))
+		if err != nil {
+			return nil, err
+		}
+		for archive := tar.NewReader(unzipped); ; {
+			header, err := archive.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			data, err := io.ReadAll(archive)
+			if err != nil {
+				return nil, err
+			}
+			s.nodes[path.Join(words[1], header.Name)] = &attrNode{header.FileInfo().Mode(), s.uid, s.gid, string(data)}
+		}
+	}
+	return nil, nil
 }
 
 type attrInfo struct {

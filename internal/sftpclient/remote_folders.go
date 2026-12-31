@@ -16,6 +16,11 @@ type remoteFolders struct {
 	worker                 *Worker
 	client                 transferRemote
 	generation, transferID uint64
+	// strict is for merging an archive, which has always given its folders their
+	// final mode even when it stops short, and reported a refusal. An ordinary
+	// transfer does not fail over that, as it does not for a file, but only over a
+	// request that is never answered.
+	strict bool
 
 	mu   sync.Mutex
 	list []remoteFolder // a folder comes after the one that holds it
@@ -26,6 +31,8 @@ type remoteFolders struct {
 
 type remoteFolder struct {
 	path string
+	// made is for a folder that the transfer made, this time or when it was tried before.
+	made bool
 	// now is what the folder has, unknownMode while the server has not said.
 	now os.FileMode
 	// final is what it keeps once everything is in it, and partial what it keeps
@@ -41,24 +48,26 @@ const unknownMode = os.ModeType
 // the transfer just made, which ends up with the mode of its source.
 func (folders *remoteFolders) add(source directoryMode, info os.FileInfo) error {
 	folder := remoteFolder{path: source.path, now: unknownMode}
-	folders.mu.Lock()
-	if at := slices.Index(folders.tooOpen, folder.path); at >= 0 {
-		// It is there by now, but only because the transfer made it.
-		folders.tooOpen, info = slices.Delete(folders.tooOpen, at, at+1), nil
+	if folders.recall(folder.path) {
+		// If it is there by now, then only because the transfer made it.
+		info = nil
 	}
-	folders.mu.Unlock()
 	var err error
 	switch {
 	case info != nil:
 		folder.now = chmodBits(info)
 		folder.final, folder.partial = folder.now, folder.now
 		if folder.now&0o300 != 0o300 {
-			err = folders.chmod(&folder, folder.now|0o700)
+			// A refusal is left for the write to report, which may work anyway.
+			if err = folders.setMode(&folder, folder.now|0o700); !errors.Is(err, ErrUploadFinalizeTimeout) {
+				err = nil
+			}
 		}
 	case source.skip:
 		return nil
 	default:
 		// Without a word from the server, its default is taken to be the usual one.
+		folder.made = true
 		folder.final, folder.partial = source.mode.Perm(), source.mode.Perm()&0o755
 		if !IsFTP(folders.client) {
 			err = folders.limit(&folder)
@@ -119,36 +128,73 @@ func (folders *remoteFolders) finish(cause error) error {
 		if ok && folders.request("rmdir", func() error { return remover.RemoveDirectory(name) }) == nil {
 			// What has that name from now on is not the transfer's.
 			folders.list = slices.DeleteFunc(folders.list, func(folder remoteFolder) bool { return folder.path == name })
-			continue
-		}
-		if isConcurrentSFTPFailure(cause) {
-			// Such a failure has the whole transfer run again.
-			cause = errors.New(cause.Error())
 		}
 	}
-	for _, folder := range slices.Backward(folders.list) {
+	failures := []error{cause}
+	for index := range slices.Backward(folders.list) {
 		if folders.worker.canceled(folders.generation) {
 			break
 		}
+		folder := &folders.list[index]
 		mode := folder.final
-		if cause != nil {
+		if cause != nil && !folders.strict {
 			mode = folder.partial
 		}
-		if err := folders.chmod(&folder, mode); err != nil {
-			return errors.Join(cause, err)
+		err := folders.setMode(folder, mode)
+		silent := errors.Is(err, ErrUploadFinalizeTimeout)
+		if silent || err != nil && folders.strict {
+			failures = append(failures, err)
 		}
+		if silent {
+			break
+		}
+	}
+	if len(failures) > 1 {
+		cause = errors.Join(failures...)
+	}
+	if cause != nil {
+		folders.remember()
 	}
 	return cause
 }
 
-// chmod is setMode for a mode the transfer can do without. A refusal is not a
-// transfer failure then, as it is not for a file: only a request that never
-// answers is reported.
-func (folders *remoteFolders) chmod(folder *remoteFolder, mode os.FileMode) error {
-	if err := folders.setMode(folder, mode); errors.Is(err, ErrUploadFinalizeTimeout) {
-		return err
+// remember keeps the new folders that may still be open to more accounts than their
+// source for another try of the transfer, by itself or with Retry. That one finds
+// them there, and would fill them like folders that always were.
+func (folders *remoteFolders) remember() {
+	worker := folders.worker
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	record := worker.transferLocked(folders.transferID)
+	if record == nil {
+		return
 	}
-	return nil
+	for _, folder := range folders.list {
+		if folder.made && (folder.now == unknownMode || folder.now&0o077&^folder.final != 0) {
+			record.openFolders = append(record.openFolders, folder.path)
+		}
+	}
+}
+
+// recall says whether the transfer made the folder that is there now and could not
+// close it, a moment ago or when it was tried before. The folder is new once more
+// then, so its name is taken off the lists.
+func (folders *remoteFolders) recall(name string) bool {
+	take := func(list *[]string) bool {
+		before := len(*list)
+		*list = slices.DeleteFunc(*list, func(folder string) bool { return folder == name })
+		return len(*list) < before
+	}
+	folders.mu.Lock()
+	found := take(&folders.tooOpen)
+	folders.mu.Unlock()
+	worker := folders.worker
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if record := worker.transferLocked(folders.transferID); record != nil {
+		found = take(&record.openFolders) || found
+	}
+	return found
 }
 
 // setMode does nothing for a folder that already has mode.

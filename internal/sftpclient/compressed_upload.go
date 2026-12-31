@@ -674,35 +674,19 @@ func (worker *Worker) mergeArchive(client transferRemote, next request, generati
 // existing bundled directory lists its own root and entries in plan.
 func (worker *Worker) publishArchiveTree(owners *fileOwners, next request, generation uint64, payload, rootDest string, root os.FileInfo, plan []localPlanItem, skipped *UploadSkips, policy ExistingPolicy) (err error) {
 	client := owners.client
-	var modes []directoryMode
-	defer func() {
-		for i := len(modes) - 1; i >= 0; i-- {
-			dir := modes[i]
-			if modeErr := client.Chmod(dir.path, dir.mode.Perm()); modeErr != nil {
-				err = errors.Join(err, modeErr)
-			}
-		}
-	}()
+	folders := &remoteFolders{worker: worker, client: client, generation: generation, transferID: next.id, strict: true}
+	defer func() { err = folders.finish(err) }()
 	prepare := func(dest, staged string, source os.FileInfo) error {
 		if source.Mode().Perm()&0o700 != 0o700 {
 			if err := client.Chmod(staged, 0o700); err != nil {
 				return err
 			}
 		}
-		exists, original, err := ensureRemoteDirectory(client, dest)
+		_, original, err := ensureRemoteRootState(client, dest, source, ExistingReplace)
 		if err != nil {
 			return err
 		}
-		if exists {
-			if original.Mode().Perm()&0o300 == 0o300 {
-				return nil
-			}
-			source = original
-		} else if !localPermissionBits() {
-			return nil
-		}
-		modes = append(modes, directoryMode{path: dest, mode: source.Mode()})
-		return nil
+		return folders.add(directoryMode{path: dest, mode: source.Mode(), skip: !localPermissionBits()}, original)
 	}
 	if root != nil {
 		if err := prepare(rootDest, payload, root); err != nil {

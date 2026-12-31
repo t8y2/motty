@@ -472,6 +472,9 @@ type transferRecord struct {
 	canceledByUser bool
 	// stop ends the wait of a running transfer for a subsystem.
 	stop context.CancelFunc
+	// openFolders are the folders it made and may have left open to more accounts
+	// than their source. Another try finds them there and has to know them.
+	openFolders []string
 	// interrupted is set by Interrupt, which a lost connection calls before it
 	// closes the worker. The goroutine that was running the transfer finishes
 	// without overwriting the state, so a new worker can continue it.
@@ -6530,21 +6533,10 @@ type directoryMode struct {
 	skip bool
 }
 
-// openRemoteDirectoryForWriting gives an existing destination folder the
-// owner's write and search bits while its contents are transferred. The source
-// mode is applied once they are there, so a read-only source tree, or one a
-// previous copy already made read-only, can still be filled. A refusal is left
-// for the write to report: carrying permissions is best-effort, as it is for a
-// file, and a server that refuses SETSTAT must not stop the copy by itself.
-func openRemoteDirectoryForWriting(client transferRemote, remotePath string, info os.FileInfo) {
-	if info == nil || info.Mode().Perm()&0o300 == 0o300 {
-		return
-	}
-	_ = client.Chmod(remotePath, info.Mode().Perm()|0o700)
-}
-
-// openLocalDirectoryForWriting is openRemoteDirectoryForWriting for a folder
-// this computer holds.
+// openLocalDirectoryForWriting gives an existing destination folder the owner's
+// write and search bits while its contents are downloaded, so that one an earlier
+// download made read-only can still be filled. A refusal is left for the write to
+// report.
 func openLocalDirectoryForWriting(localPath string, info os.FileInfo) {
 	if info == nil || info.Mode().Perm()&0o300 == 0o300 {
 		return
@@ -6563,24 +6555,6 @@ func applyLocalDirectoryModes(dirs []directoryMode) {
 		}
 		_ = os.Chmod(dirs[index].path, dirs[index].mode.Perm())
 	}
-}
-
-func ensureRemoteDirectory(client transferRemote, remotePath string) (existing bool, info os.FileInfo, err error) {
-	info, exists, err := remoteLstat(client, remotePath)
-	if err != nil {
-		return false, nil, err
-	}
-	if exists {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return false, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
-		}
-		if !info.IsDir() {
-			return false, nil, &ConflictError{Path: remotePath}
-		}
-		openRemoteDirectoryForWriting(client, remotePath, info)
-		return true, info, nil
-	}
-	return false, nil, client.Mkdir(remotePath)
 }
 
 func ensureLocalRoot(localPath string, policy ExistingPolicy) (existing bool, info os.FileInfo, err error) {
