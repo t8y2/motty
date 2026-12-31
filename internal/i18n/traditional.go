@@ -4789,7 +4789,7 @@ var traditionalHostsPanel = HostsPanelMessages{
 	ConnectSelected: "開啟工作區",
 	Copied:          "已複製到剪貼簿", CopyAll: "複製全部",
 	ShowDetails: "顯示完整資訊", ShowCompact: "切回簡潔列表",
-	OnlyConnected: "僅顯示已連線工作階段", ShowAll: "顯示全部工作階段", NoConnected: "沒有已連線的工作階段",
+	OnlyConnected: "僅顯示有活動連線的已儲存主機", ShowAll: "顯示全部已儲存主機", NoConnected: "沒有符合條件的主機",
 	OpenSelectedTabs: "在分頁開啟選取的主機", SelectDescendants: "選取此群組下的所有主機",
 	EditSelected: "編輯選取的主機", BatchResultFmt: "成功 %d 台，失敗 %d 台", UnsupportedField: "此協定不支援這個設定",
 	ChooseKey: "請選擇金鑰", ChooseOneAuthentication: "請選取已儲存的密碼或金鑰之一", ChooseFields: "至少選取一個要更新的欄位",
