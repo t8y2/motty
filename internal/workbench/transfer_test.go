@@ -43,12 +43,17 @@ func (c *collect) Open(info zmodem.FileInfo) (io.WriteCloser, error) {
 // the remote end on.
 func transferState(t *testing.T) (*State, *Session, *fakeShell) {
 	t.Helper()
+	return transferStateForHost(t, Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default})
+}
+
+func transferStateForHost(t *testing.T, host Host) (*State, *Session, *fakeShell) {
+	t.Helper()
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	state.options.Invalidate = func() {}
 	streams := &streamWorld{}
 	streams.install(state)
-	addStreamHost(state, Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default})
+	addStreamHost(state, host)
 	openHost(state)
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	waitUntil(t, state, "the shell", func() bool { return session.term.shell != nil })
@@ -738,9 +743,7 @@ func TestCancellingAnUploadDoesNotPrintTheReceiversLastAnswer(t *testing.T) {
 		t.Run(stop, func(t *testing.T) {
 			state, session, shell := transferState(t)
 			path := filepath.Join(t.TempDir(), "up.bin")
-			// Exceed the 512 KiB PTY upload window so the sender still awaits
-			// the first window's acknowledgement when the upload is cancelled.
-			if err := os.WriteFile(path, make([]byte, 600000), 0o600); err != nil {
+			if err := os.WriteFile(path, make([]byte, 400000), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }

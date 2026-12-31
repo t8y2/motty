@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/serial"
 	"motty/internal/zmodem"
 )
 
@@ -119,9 +120,21 @@ func TestRZSZShellCommandUsesLargeDownloadFrameAndQuiet(t *testing.T) {
 	}
 }
 
-func TestTerminalUploadCallersUseLargeWindowWithCompatibleBlocks(t *testing.T) {
+func TestTerminalUploadCallersUseTransportWindow(t *testing.T) {
+	t.Run("telnet", func(t *testing.T) {
+		host := Host{Label: "Telnet", Address: "example.test", Protocol: protocolTelnet}
+		checkTerminalUploadCallers(t, host, 512<<10)
+	})
+	t.Run("serial_9600_8N1", func(t *testing.T) {
+		line := serial.Settings{Baud: 9600, DataBits: 8, StopBits: 1}
+		host := Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: line}
+		checkTerminalUploadCallers(t, host, 32<<10)
+	})
+}
+
+func checkTerminalUploadCallers(t *testing.T, host Host, wantWindow int64) {
+	t.Helper()
 	const fileSize = 600 << 10
-	const wantWindow = 512 << 10
 	const wantBlock = 1024
 	local := filepath.Join(t.TempDir(), "payload.bin")
 	if err := os.WriteFile(local, bytes.Repeat([]byte("a"), fileSize), 0o600); err != nil {
@@ -161,6 +174,18 @@ func TestTerminalUploadCallersUseLargeWindowWithCompatibleBlocks(t *testing.T) {
 		engine.Feed(zrpos0)
 		window := engine.TakeOutput(nil)
 		sent := engine.Progress().Done
+		if host.Protocol == protocolSerial {
+			// Ten seconds on 9600 8N1 can carry this many bytes on the wire.
+			// The 32 KiB window asks for an ACK within that budget; a 512 KiB
+			// window cannot get a reply before the transfer times out.
+			const firstAckCapacity = 10 * 9600 / (1 + 8 + 1)
+			first := min(len(window), firstAckCapacity)
+			receiver.Feed(window[:first])
+			if reply := receiver.TakeOutput(nil); len(reply) == 0 {
+				t.Fatal("the receiver did not acknowledge the upload within ten seconds at 9600 8N1")
+			}
+			window = window[first:]
+		}
 		receiver.Feed(window)
 		receiver.Close()
 		return sent, target.maxChunk
@@ -199,7 +224,7 @@ func TestTerminalUploadCallersUseLargeWindowWithCompatibleBlocks(t *testing.T) {
 	}
 
 	t.Run("prepareRZSZ", func(t *testing.T) {
-		state, session, _ := transferState(t)
+		state, session, _ := transferStateForHost(t, host)
 		_, job, err := state.prepareRZSZ(session, tools.RZSZRequest{Upload: true, LocalPath: local})
 		if err != nil {
 			t.Fatal(err)
@@ -225,7 +250,7 @@ func TestTerminalUploadCallersUseLargeWindowWithCompatibleBlocks(t *testing.T) {
 	})
 
 	t.Run("uploadToTerminalWithRZ", func(t *testing.T) {
-		state, session, _ := transferState(t)
+		state, session, _ := transferStateForHost(t, host)
 		if !state.uploadToTerminalWithRZ(terminalDrop{session: session.ID, rz: true}, []string{local}) {
 			t.Fatal("uploadToTerminalWithRZ returned false")
 		}
@@ -241,7 +266,7 @@ func TestTerminalUploadCallersUseLargeWindowWithCompatibleBlocks(t *testing.T) {
 	})
 
 	t.Run("chooseFilesToSend", func(t *testing.T) {
-		state, session, _ := transferState(t)
+		state, session, _ := transferStateForHost(t, host)
 		state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{local}, nil }
 		session.transfer = fileTransfer{phase: transferOffered, sessionID: session.ID, sending: true}
 		state.chooseFilesToSend(session)

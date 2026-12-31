@@ -607,7 +607,7 @@ func (state *State) uploadToTerminalWithRZ(upload terminalDrop, paths []string) 
 		dropDirectory: state.dropDirectoryLabel(upload),
 		dropTotal:     len(paths),
 		sources:       opened,
-		engine:        zmodem.NewSender(files, terminalUploadOptions),
+		engine:        newTerminalUploadSender(session, files),
 		bytes:         total,
 	}
 	job.store(rzszSnapshot(session, job))

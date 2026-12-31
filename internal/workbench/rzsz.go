@@ -291,15 +291,17 @@ func (state *State) armRZSZ(session *Session, job *rzszJob, command string) bool
 	return true
 }
 
-// terminalUploadOptions raises the interactive PTY upload window above
-// zmodem.NewSender's conservative 32 KiB default so high-latency jump-host
-// links are not capped to 32 KiB per round trip. Keep the subpacket size at
-// 1 KiB because older Omen rz receivers advertise a zero buffer in ZRINIT
-// while reading file data in 1024-byte chunks. Receivers that advertise a
-// nonzero buffer still clamp the window and each subpacket.
-var terminalUploadOptions = zmodem.SendOptions{
-	BlockSize: 1024,
-	Window:    512 << 10,
+// newTerminalUploadSender selects a window for the session's transport. A
+// low-baud serial line can time out before a large window's first ZACK reaches
+// it, so serial keeps the default 32 KiB. Buffered PTY connections benefit
+// from a larger window over high-latency links. Keep the default 1 KiB
+// subpacket for receivers that advertise no buffer limit but require it.
+func newTerminalUploadSender(session *Session, files []zmodem.SendFile) *zmodem.Sender {
+	var options zmodem.SendOptions
+	if session.host.Protocol != protocolSerial {
+		options.Window = 512 << 10
+	}
+	return zmodem.NewSender(files, options)
 }
 
 func (state *State) prepareRZSZ(session *Session, req tools.RZSZRequest) (string, *rzszJob, error) {
@@ -318,9 +320,9 @@ func (state *State) prepareRZSZ(session *Session, req tools.RZSZRequest) (string
 		job.localPath = filepath.Clean(req.LocalPath)
 		job.remote = name
 		job.bytes = info.Size()
-		job.engine = zmodem.NewSender([]zmodem.SendFile{{
+		job.engine = newTerminalUploadSender(session, []zmodem.SendFile{{
 			Name: name, Size: info.Size(), ModTime: info.ModTime(), Mode: uint32(info.Mode().Perm()), Source: file,
-		}}, terminalUploadOptions)
+		}})
 		job.store(rzszSnapshot(session, job))
 		command, err := rzszShellCommand(true, req.Remote, req.Overwrite)
 		if err != nil {
