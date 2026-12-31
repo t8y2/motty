@@ -587,3 +587,21 @@ Host encoded-cmd
 		}
 	}
 }
+
+// "IdentityFile none" means no key file, so there is none to import.
+func TestIdentityFileNoneNamesNoKey(t *testing.T) {
+	for _, value := range []string{"none", "None"} {
+		result, err := ParseContent("config", []byte("Host box\n    IdentityFile "+value+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := result.Hosts[0]
+		if host.IdentityFile != "" {
+			t.Errorf("IdentityFile %s: key to import = %q, want none", value, host.IdentityFile)
+		}
+		// The option stays, so that the connection offers no default key.
+		if host.Options == nil || !slices.Equal(host.Options.IdentityFiles, []string{"none"}) {
+			t.Errorf("IdentityFile %s: options = %+v", value, host.Options)
+		}
+	}
+}

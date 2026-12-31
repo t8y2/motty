@@ -441,7 +441,11 @@ func (p *parser) evaluate(alias string) Host {
 				p.warn(WarningDynamicValue, d.path, d.line, d.name, "IdentityFile uses an unsupported home expansion")
 				continue
 			}
-			if first {
+			// "none" names no file. It stays among the options, where it
+			// keeps the connection from offering the default keys.
+			if strings.EqualFold(expanded, "none") {
+				expanded = "none"
+			} else if first {
 				host.IdentityFile = expanded
 			}
 			if host.Options == nil {
