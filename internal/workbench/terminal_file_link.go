@@ -75,10 +75,7 @@ func underlinedFileTarget(session *Session, position term.Position) (string, boo
 	if strings.HasPrefix(text, "~") || path.Ext(text) == "" || strings.HasSuffix(text, ".") {
 		return "", false
 	}
-	cwd, ok := session.term.screen.WorkingDirectory()
-	if !ok && session.term.reportedDirectory.Path != "" {
-		cwd, ok = session.term.reportedDirectory, true
-	}
+	cwd, ok := session.terminalFileDirectory()
 	if !ok {
 		return "", false
 	}

@@ -94,22 +94,86 @@ func TestPtyDirectoryIntegrationUpdatesStartDirectorySecurely(t *testing.T) {
 	}
 }
 
-// Relative underlined file targets must keep resolving when a PTY-only session
-// has only a token-bound reportedDirectory and no raw OSC 7 in screen state.
-func TestUnderlinedFileTargetFallsBackToReportedDirectory(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	session := &state.sessions[0]
-	tr := session.term
-	tr.resetFolderSync()
-	tr.integrated = false
+// An OSC 7 from a login script or program remains on the screen after
+// the PTY hook reports a newer directory. Files must follow the newer report.
+func TestPtyDirectoryIntegrationReplaysLatestDirectory(t *testing.T) {
+	const previous = "/home/test"
+	const current = "/home/test/docs"
+	for _, action := range []string{"open", "resume following"} {
+		t.Run(action, func(t *testing.T) {
+			state, _, fake, shell := liveSession(t)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			t.Cleanup(func() { state.closeSFTP(session) })
+			fake.mu.Lock()
+			fake.sftp = testSFTPRemote()
+			fake.mu.Unlock()
 
-	shell.say(ptyDirectoryReport(tr.folderToken, "/srv/app") + "\x1b[4mmain.go\x1b[24m")
-	state.Wake()
-	if _, ok := tr.screen.WorkingDirectory(); ok {
-		t.Fatal("expected screen WorkingDirectory to be empty without raw OSC 7")
+			if action == "resume following" {
+				state.Click(hitSFTPOpen)
+				waitSFTP(t, state, session, func(view *sftpView) bool {
+					return !view.busy && view.path == previous
+				})
+				if !state.toggleSFTPFollow(session) || !state.sftpFollowOff {
+					t.Fatal("could not turn off following")
+				}
+			}
+
+			tr := session.term
+			tr.resetFolderSync()
+			tr.integrated = false
+			shell.say("\x1b]7;file://host" + previous + "\a" + ptyDirectoryReport(tr.folderToken, current))
+			state.Wake()
+			if cwd, ok := tr.screen.WorkingDirectory(); !ok || cwd.Path != previous {
+				t.Fatalf("raw directory = %q, want stale %q", cwd.Path, previous)
+			}
+			if tr.reportedDirectory.Path != current {
+				t.Fatalf("accepted directory = %q, want %q", tr.reportedDirectory.Path, current)
+			}
+
+			if action == "open" {
+				state.Click(hitSFTPOpen)
+			} else if !state.toggleSFTPFollow(session) || state.sftpFollowOff {
+				t.Fatal("could not turn following back on")
+			}
+			if tr.reportedDirectory.Path != current {
+				t.Fatalf("replaying directory changed accepted directory to %q, want %q", tr.reportedDirectory.Path, current)
+			}
+			waitSFTP(t, state, session, func(view *sftpView) bool {
+				return !view.busy && view.path == current
+			})
+			if tr.directoryConfirmed || session.startDirectory != current {
+				t.Fatalf("replay changed directory confirmation or reconnect target: confirmed=%v target=%q", tr.directoryConfirmed, session.startDirectory)
+			}
+		})
 	}
-	got, ok := underlinedFileTarget(session, term.Position{Row: 0, Column: 0})
-	if !ok || got != path.Join("/srv/app", "main.go") {
-		t.Fatalf("underlinedFileTarget = %q, %v; want /srv/app/main.go, true", got, ok)
+}
+
+// Relative underlined file targets use the latest directory when the PTY hook
+// has sent a token-bound report after the last raw OSC 7.
+func TestUnderlinedFileTargetUsesLatestPtyDirectory(t *testing.T) {
+	const current = "/srv/app"
+	for _, test := range []struct{ name, legacy string }{
+		{name: "token-bound report only"},
+		{name: "older OSC 7 report", legacy: "/old/directory"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session := &state.sessions[0]
+			tr := session.term
+			tr.resetFolderSync()
+			tr.integrated = false
+
+			if test.legacy != "" {
+				shell.say("\x1b]7;file://host" + test.legacy + "\a")
+			}
+			shell.say(ptyDirectoryReport(tr.folderToken, current) + "\x1b[4mmain.go\x1b[24m")
+			state.Wake()
+			if cwd, ok := tr.screen.WorkingDirectory(); cwd.Path != test.legacy || ok != (test.legacy != "") {
+				t.Fatalf("raw directory = %q, %v, want %q", cwd.Path, ok, test.legacy)
+			}
+			if got, ok := underlinedFileTarget(session, term.Position{Row: 0, Column: 0}); !ok || got != path.Join(current, "main.go") {
+				t.Fatalf("underlinedFileTarget = %q, %v; want %q, true", got, ok, path.Join(current, "main.go"))
+			}
+		})
 	}
 }

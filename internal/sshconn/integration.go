@@ -332,13 +332,13 @@ const ptyThemeSeparatorZsh = `__motty_th(){ if ((${+_p9k_empty_line_idx}))&&[[ -
 // It is written to be parsed by both Bash and Zsh without naming either in
 // advance: the shell test in its last line picks the hook that shell has, and
 // the branch the other shell would take is never run. It reports the folder with
-// OSC 7 on every prompt, percent-encoding the path the way the uploaded script
-// does, and clears the hidden injection line's leftover from the first prompt.
+// a token-bound directory on every prompt, percent-encoding its path the way
+// the uploaded script does, and clears the hidden line from the first prompt.
 // When Bash has a readonly PROMPT_COMMAND (a site audit hook), it reports from
 // PS1's command substitution instead, as the uploaded Bash integration does.
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
-const ptyDirectoryInstall = `__motty_encode_path(){ local LC_ALL=C _motty_char _motty_hex _motty_i;_motty_path=;for((_motty_i=0;_motty_i<${#1};_motty_i++));do _motty_char=${1:_motty_i:1};case $_motty_char in [a-zA-Z0-9/._~-])_motty_path=$_motty_path$_motty_char;;*)printf -v _motty_hex '%%%02X' "'$_motty_char";_motty_path=$_motty_path%${_motty_hex: -2};;esac;done;}
+const ptyDirectoryInstall = `__motty_encode_path(){ local LC_ALL=C _motty_char _motty_hex _motty_i;_motty_path=;for ((_motty_i=0;_motty_i<${#1};_motty_i++));do _motty_char=${1:_motty_i:1};case $_motty_char in [a-zA-Z0-9/._~-])_motty_path=$_motty_path$_motty_char;;*)printf -v _motty_hex '%%%02X' "'$_motty_char";_motty_path=$_motty_path%${_motty_hex: -2};;esac;done;}
 __motty_oscdir(){ local _motty_status=$? _motty_a= _motty_path=;[[ $- != *a* ]]||{ set +a;_motty_a=1;};__motty_encode_path "$PWD";printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path";if [ -n "${_motty_first_prompt-}" ];then PS1=$_motty_first_prompt_erase$PS1;unset _motty_first_prompt;__motty_th;elif [ -n "${_motty_first_prompt_erase-}" ];then PS1=${PS1/"$_motty_first_prompt_erase"/};__motty_tr;[ "${_motty_sp-}" = 1 ]&&setopt prompt_sp;unset _motty_sp;fi;[[ -z $_motty_a ]]||set -a;return "$_motty_status";}
 if [ -n "${BASH_VERSION-}" ];then __motty_th(){ :;};__motty_tr(){ :;};_motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]';_motty_pc=$(declare -p PROMPT_COMMAND 2>/dev/null);_motty_pc=${_motty_pc#declare -};_motty_pc=${_motty_pc%% *};if [[ $_motty_pc == *r* ]];then _motty_ps=$(declare -p PS1 2>/dev/null);_motty_ps=${_motty_ps#declare -};_motty_ps=${_motty_ps%% *};case $_motty_ps in *r*);;*)shopt -s promptvars;case $PS1 in *__motty_oscdir*);;*)PS1='$(__motty_oscdir)'$PS1;;esac;_motty_ps1=1;_motty_first_prompt=;;esac;else case ${PROMPT_COMMAND-} in *__motty_oscdir*);;*)PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}";;esac;fi;unset _motty_pc _motty_ps;elif [ -n "${ZSH_VERSION-}" ];then ` + ptyThemeSeparatorZsh + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}';if [ -z "${_motty_sp+1}" ];then _motty_sp=;[[ -o prompt_sp ]]&&_motty_sp=1;unsetopt prompt_sp;fi;typeset -ga precmd_functions;case " ${precmd_functions[*]} " in *"__motty_oscdir"*);;*)precmd_functions+=(__motty_oscdir);;esac;fi;_motty_first_prompt=${_motty_first_prompt-1}`
 

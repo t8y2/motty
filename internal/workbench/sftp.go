@@ -562,7 +562,7 @@ func (state *State) openSFTP(session *Session) {
 	state.configureSFTPWorker(view)
 	session.files = view
 	if session.term != nil {
-		if cwd, ok := session.term.screen.WorkingDirectory(); ok {
+		if cwd, ok := session.terminalFileDirectory(); ok {
 			state.terminalDirectory(session.ID, cwd)
 		}
 	}
