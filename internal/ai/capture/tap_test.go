@@ -226,6 +226,28 @@ func TestRestoredOutputAndExplicitFooter(t *testing.T) {
 	}
 }
 
+func TestFooterEditsPreservePendingText(t *testing.T) {
+	for _, cursor := range []struct{ save, restore string }{
+		{"\x1b7", "\x1b8"},
+		{"\x1b[s", "\x1b[u"},
+	} {
+		for _, footer := range []string{"\rprogress", "progress\b!"} {
+			bar := cursor.save + "\x1b[1;7r\x1b[8;1f" + footer + cursor.restore
+			// Editing the footer must not move the write position in "un".
+			// The same controls in the command output still overwrite text.
+			before := "begin\r\nun" + bar + "packing\r\nold\rnew\r\nab\bX"
+			stream := []byte(before + "\r\n" + marker(42) + "\r\n")
+			for size := 1; size <= len(stream); size++ {
+				got := feedChunks(stream, func(int) int { return size }, 100)
+				if !got.res.Done || got.res.ExitCode != 42 || got.res.Output != "begin\nunpacking\nnew\naX" || got.display != before {
+					t.Errorf("bar %q, chunk %d: display=%q result=%+v", bar, size, got.display, got.res)
+					break
+				}
+			}
+		}
+	}
+}
+
 func TestRedrawColumnUsesDisplayCells(t *testing.T) {
 	for _, tc := range []struct {
 		text string

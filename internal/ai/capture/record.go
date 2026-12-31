@@ -418,10 +418,17 @@ func (r *recorder) ground(b byte) {
 		r.down(1)
 		r.fromLF = r.bottom == 0
 	case b == '\r':
-		r.col = 0
 		r.column = 0
+		// Footer edits move the screen cursor, but the pending text
+		// still belongs to the command's row above the margin.
+		if !r.belowMargin() {
+			r.col = 0
+		}
 	case b == '\b':
 		r.column = max(0, r.column-1)
+		if r.belowMargin() {
+			return
+		}
 		if r.col > 0 {
 			r.col--
 		}
