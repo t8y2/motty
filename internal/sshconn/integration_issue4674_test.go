@@ -47,6 +47,14 @@ func TestDirectoryHooksHandleUnsetReadonlyAndLockedPrompts(t *testing.T) {
 			wantPromptClear: true,
 		},
 		{
+			name:            "posix mode readonly unset PROMPT_COMMAND uses PS1",
+			setup:           "set -o posix; unset PROMPT_COMMAND; readonly PROMPT_COMMAND; PS1='user@host:~$ '",
+			wantMarker:      ready,
+			wantForbidden:   unavailable,
+			wantOSC7:        true,
+			wantPromptClear: true,
+		},
+		{
 			name:          "readonly PROMPT_COMMAND and PS1 reports unavailable",
 			setup:         "PROMPT_COMMAND=':'; readonly PROMPT_COMMAND; PS1='user@host:~$ '; readonly PS1",
 			wantMarker:    unavailable,
