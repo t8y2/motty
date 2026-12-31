@@ -1211,7 +1211,7 @@ var TraditionalMessages = Messages{
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "主機", Group: "群組", Name: "名稱", Address: "位址", Port: "連接埠",
 		User: "使用者", Password: "密碼", Protocol: "協議", ViaSSH: "透過 SSH", Tags: "標籤", Notes: "備註",
-		SerialLine: "串列連接埠引數", SerialFlow: "流量控制", TLS: "TLS",
+		SerialLine: "串列連接埠引數", SerialFlow: "流量控制", TLS: "TLS", Encoding: "編碼",
 	},
 	HostCatalogExcelPickerTitle:           "匯入 Excel 主機表格",
 	HostCatalogExcelImportFailed:          "無法匯入這個 Excel 檔案",

@@ -1211,7 +1211,7 @@ var ChineseMessages = Messages{
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "主机", Group: "分组", Name: "名称", Address: "地址", Port: "端口",
 		User: "用户", Password: "密码", Protocol: "协议", ViaSSH: "通过 SSH", Tags: "标签", Notes: "备注",
-		SerialLine: "串口参数", SerialFlow: "流控", TLS: "TLS",
+		SerialLine: "串口参数", SerialFlow: "流控", TLS: "TLS", Encoding: "编码",
 	},
 	HostCatalogExcelPickerTitle:           "导入 Excel 主机表格",
 	HostCatalogExcelImportFailed:          "无法导入这个 Excel 文件",

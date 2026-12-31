@@ -1211,7 +1211,7 @@ var EnglishMessages = Messages{
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "Hosts", Group: "Group", Name: "Name", Address: "Address", Port: "Port",
 		User: "User", Password: "Password", Protocol: "Protocol", ViaSSH: "Via SSH", Tags: "Tags", Notes: "Notes",
-		SerialLine: "Serial line", SerialFlow: "Serial flow", TLS: "TLS",
+		SerialLine: "Serial line", SerialFlow: "Serial flow", TLS: "TLS", Encoding: "Encoding",
 	},
 	HostCatalogExcelPickerTitle:           "Import Hosts from Excel",
 	HostCatalogExcelImportFailed:          "Could not import the Excel sheet",

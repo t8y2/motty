@@ -5068,6 +5068,7 @@ var russianMessages = Messages{
 		SerialLine: "Параметры последовательного порта",
 		SerialFlow: "Управление потоком",
 		TLS:        "TLS",
+		Encoding:   "Кодировка",
 	},
 	HostCatalogExcelPickerTitle:           "Импортировать хосты из Excel",
 	HostCatalogExcelImportFailed:          "Не удалось импортировать лист Excel",
