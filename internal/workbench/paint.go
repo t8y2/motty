@@ -4897,10 +4897,8 @@ func (state *State) declareMoveHostGroupDialog() {
 	})
 }
 
-// The delete-a-group dialog's body is the two choice rows; a refusal notice,
-// when shown, adds its measured lines above them.
 const (
-	groupDeleteChoiceRows = float32(130)
+	groupDeleteChoiceRows = float32(130) // Fixed body height of the snippet group delete dialog.
 	groupDeleteNoticeLine = float32(20)
 	groupDeleteNoticeGap  = float32(4)
 )
@@ -4909,26 +4907,15 @@ const (
 // dialog: two radio choices for what happens to the hosts in it.
 func (state *State) declareHostGroupDeleteDialog() {
 	m := state.messages.HostGroupActions
-	body := groupDeleteChoiceRows
-	if state.dialogError != "" {
-		// The reason can name a host, so it may wrap: give it as many lines as its
-		// words take at the body's width, measured the way it is drawn.
-		probe := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 480, "", body)
-		var scratch [8]string
-		lines := ui.Canvas().WrapLines(scratch[:0], state.dialogError, metrics.FontSizeS, gfx.WeightMedium, max(probe.Body.Width, 1), math.MaxInt32)
-		body += float32(len(lines))*groupDeleteNoticeLine + groupDeleteNoticeGap
-	}
-	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 480, "", body)
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 480, "", 0)
 	description := elide(ui.Canvas(), state.groupActions.path, ui.PageTheme().Metrics.FontSizeM, gfx.WeightRegular, layout.Header.Width)
-	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, body)
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.Delete, Description: description, Width: 480, Height: height, Layer: dialogLayer,
+		Title: m.Delete, Description: description, Width: 480, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitMoveGroupDismiss, CloseID: hitMoveGroupClose, InitialFocusID: hitGroupDeleteParent,
 	})
 	dialog.Body(func() {
 		choices := state.groupDeleteChoices()
-		ui.Column().Fill().Children(func() {
+		ui.Column().FillWidth().Gap(groupDeleteNoticeGap).Children(func() {
 			// A deletion the parent group cannot take is refused, and the dialog
 			// is the only place that can say why: it stays open, so the reason
 			// goes here rather than into the status line behind the scrim.
@@ -4937,12 +4924,11 @@ func (state *State) declareHostGroupDeleteDialog() {
 					ui.Paragraph(state.dialogError, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(groupDeleteNoticeLine)
 				})
 			}
-			// The body's remaining 130 pixels are the two choices' rows, as the
-			// hand-painted group stretched them: a radio centres its circle and
-			// label in the row.
-			ui.RadioGroup().Fill().Children(func() {
-				ui.Radio(&state.groupActions.ungroup, false, choices[0], ui.WithID(hitGroupDeleteParent)).Grow(1)
-				ui.Radio(&state.groupActions.ungroup, true, choices[1], ui.WithID(hitGroupDeleteUngroup)).Grow(1)
+			// Keep the standard radio height. Center the group by its natural
+			// width, capped at the dialog body so long labels still elide.
+			ui.RadioGroup().MaxWidthPercent(100).Self(ui.Center).Children(func() {
+				ui.Radio(&state.groupActions.ungroup, false, choices[0], ui.WithID(hitGroupDeleteParent)).Justify(ui.Start)
+				ui.Radio(&state.groupActions.ungroup, true, choices[1], ui.WithID(hitGroupDeleteUngroup)).Justify(ui.Start)
 			})
 		})
 	})
