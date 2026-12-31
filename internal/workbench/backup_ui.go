@@ -1327,7 +1327,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			page.lineWith(m.SyncAuto, m.SyncAutoDescription, aiSwitchWidth, func() {
 				page.switchSlot(hitSyncAuto, !state.sync.manual, !state.sync.configured(), m.SyncAuto)
 			})
-			page.actionRow(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
+			page.actionRowFlow(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
