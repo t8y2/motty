@@ -296,7 +296,11 @@ func (state *State) rebuildCommandPalette() {
 		}
 		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full {
 			if session.canViewRemoteLogs() {
-				palette.add(messages.RemoteLogs.Title, hitServerLogs)
+				title := messages.RemoteLogs.Title
+				if session.isADBLogcatHost() {
+					title = messages.RemoteLogs.LogcatTitle
+				}
+				palette.add(title, hitServerLogs)
 			}
 			if muxHost(session) {
 				palette.add(messages.Mux.Title, hitMuxToggle)

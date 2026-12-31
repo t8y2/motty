@@ -43,6 +43,10 @@ type ShellConfig struct {
 	Term string
 	// Command starts in this PTY instead of the remote login shell when nonempty.
 	Command string
+	// CommandArgv, when nonempty, starts Command directly by executable path and
+	// argument vector on native Windows local terminals instead of routing
+	// Command through a host shell.
+	CommandArgv []string
 	// Sudo starts Command under sudo, for a command that needs a privilege the
 	// login user lacks, such as a container engine's socket. Command must be
 	// nonempty: a login shell is never started this way.

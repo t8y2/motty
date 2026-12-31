@@ -48,8 +48,8 @@ func (state *State) setPasteImage(on bool) bool {
 // A container's shell sees another file system than the one the upload reaches;
 // a tmux or screen session opened from the panel runs on the host and sees it.
 func (state *State) canPasteImage(session *Session) bool {
-	return !state.pasteImageOff && (session.isLocal() || session.hasServer() && session.conn != nil &&
-		session.phase == sshconn.PhaseConnected && (session.containerCommand == "" || session.commandSeesHostFiles))
+	return !state.pasteImageOff && (session.containerCommand == "" || session.commandSeesHostFiles) &&
+		(session.isLocal() || session.hasServer() && session.conn != nil && session.phase == sshconn.PhaseConnected)
 }
 
 // pasteClipboardImage saves the image on the clipboard and reports whether it

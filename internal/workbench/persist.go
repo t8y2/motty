@@ -380,7 +380,7 @@ type savedState struct {
 	HostOrder          string           `json:"host_order,omitempty"`
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
 	HostColumnWidths   hostColumnWidths `json:"host_column_widths,omitzero"`
-	HostColumnFits     hostColumnWidths `json:"host_column_fits,omitzero"`
+	HostColumnFits     hostColumnFits   `json:"host_column_fits,omitzero"`
 	HostSideWidth      float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen       bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen     bool             `json:"hosts_panel_open,omitempty"`
@@ -564,17 +564,18 @@ type savedProxy struct {
 	// TargetID and JumpID are the catalog IDs of the two hosts. The addresses
 	// are written too, for a build that predates them and for a route saved
 	// without them; they cannot tell apart hosts that share a destination.
-	TargetID      string `json:"target_id,omitempty"`
-	JumpID        string `json:"jump_id,omitempty"`
-	TargetAddress string `json:"target_address"`
-	TargetUser    string `json:"target_user,omitempty"`
-	TargetPort    uint16 `json:"target_port"`
-	JumpAddress   string `json:"jump_address"`
-	JumpUser      string `json:"jump_user,omitempty"`
-	JumpPort      uint16 `json:"jump_port"`
-	Stopped       bool   `json:"stopped,omitempty"`
-	ViaShell      bool   `json:"via_shell,omitempty"`
-	RelayCommand  string `json:"relay_command,omitempty"`
+	TargetID         string `json:"target_id,omitempty"`
+	JumpID           string `json:"jump_id,omitempty"`
+	TargetAddress    string `json:"target_address"`
+	TargetUser       string `json:"target_user,omitempty"`
+	TargetPort       uint16 `json:"target_port"`
+	JumpAddress      string `json:"jump_address"`
+	JumpUser         string `json:"jump_user,omitempty"`
+	JumpPort         uint16 `json:"jump_port"`
+	Stopped          bool   `json:"stopped,omitempty"`
+	ViaShell         bool   `json:"via_shell,omitempty"`
+	RelayCommand     string `json:"relay_command,omitempty"`
+	RelayUnconfirmed bool   `json:"relay_unconfirmed,omitempty"`
 }
 
 type savedSession struct {
@@ -1237,6 +1238,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 			ID: route.ID, TargetID: target.CatalogID, JumpID: jump.CatalogID, TargetAddress: target.Address, TargetUser: target.User, TargetPort: target.Port,
 			JumpAddress: jump.Address, JumpUser: jump.User, JumpPort: jump.Port, Stopped: route.Stopped,
 			ViaShell: route.ViaShell, RelayCommand: route.Relay,
+			RelayUnconfirmed: route.ViaShell && route.RelayUnconfirmed,
 		})
 	}
 	// The position each saved tab gets, so a multiplexer tab can name the tab
@@ -1289,7 +1291,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
 	saved.HostColumnWidths = state.hostList.columns.chosen
-	saved.HostColumnFits = state.hostList.columns.fitted
+	saved.HostColumnFits = hostColumnFits(state.hostList.columns.fitted)
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1849,7 +1851,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
 	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
 	state.hostList.columns.chosen = saved.HostColumnWidths
-	state.hostList.columns.fitted = saved.HostColumnFits
+	state.hostList.columns.fitted = hostColumnWidths(saved.HostColumnFits)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.reloadSettingsTabs(saved.SettingsTabs)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)

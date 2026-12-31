@@ -1211,7 +1211,7 @@ var ChineseMessages = Messages{
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "主机", Group: "分组", Name: "名称", Address: "地址", Port: "端口",
 		User: "用户", Password: "密码", Protocol: "协议", ViaSSH: "通过 SSH", Tags: "标签", Notes: "备注",
-		SerialLine: "串口参数", SerialFlow: "流控", TLS: "TLS",
+		SerialLine: "串口参数", SerialFlow: "流控", TLS: "TLS", Encoding: "编码",
 	},
 	HostCatalogExcelPickerTitle:           "导入 Excel 主机表格",
 	HostCatalogExcelImportFailed:          "无法导入这个 Excel 文件",
@@ -1718,6 +1718,9 @@ var ChineseMessages = Messages{
 	ProxyRelayPreludeFmt:             "先在跳板主机的终端里输入：%s",
 	ProxyRelayNoPrelude:              "跳板主机没有设置登录后命令，将直接启动中继。",
 	ProxyViaShellTag:                 "终端中转",
+	ProxyRelayPendingApproval:        "待确认",
+	ProxyRelayUnconfirmedNote:        "此中继命令来自导入的主机目录，将在跳板主机上运行。请检查并保存以确认启用。",
+	ProxyRelayUnconfirmedStatusFmt:   "请在「%s」中编辑「%s」，检查并保存以确认导入的中继命令。",
 	ErrProxyRelay:                    "请在一行内填写中继命令。只会替换 %h、%p 和 %r，%% 表示百分号。",
 	ProxyBatchAssociate:              "批量关联设备",
 	ProxyBatchAssociateTitle:         "批量关联下游设备",

@@ -6,6 +6,19 @@ type RemoteLogMessages struct {
 	Expand, Restore, Close, NoPaths, SelectPath, NoMatches, Disconnected              string
 	InvalidPath, DuplicatePath, PathLimit, PathChanged                                string
 	Unavailable                                                                       string
+
+	LogcatTitle, LogcatBuffer, LogcatBufferDefault, LogcatLevel                  string
+	LogcatTag, LogcatTagPlaceholder                                              string
+	LogcatProcess, LogcatProcessPlaceholder, LogcatProcessApply                  string
+	LogcatProcessPick, LogcatProcessLoading, LogcatProcessEmpty                  string
+	LogcatProcessClear, LogcatProcessRefresh, LogcatWaitingProcessFmt            string
+	LogcatPause, LogcatResume, LogcatClear, LogcatRetryClear, LogcatCopySelected string
+	LogcatClearDescriptionFmt                                                    string
+	LogcatExport, LogcatExportedFmt, LogcatExportFailedFmt                       string
+	LogcatStarting, LogcatWaiting, LogcatStopped, LogcatDisconnected             string
+	LogcatPaused, LogcatPausedSkippedFmt, LogcatClearing                         string
+	LogcatClearFailedFmt, LogcatResolvingPIDFmt, LogcatProcessNotFoundFmt        string
+	LogcatInvalidProcess, LogcatUnsupported                                      string
 }
 
 var remoteLogsEnglish = RemoteLogMessages{
@@ -20,6 +33,19 @@ var remoteLogsEnglish = RemoteLogMessages{
 	DuplicatePath: "This path is already saved.", PathLimit: "Up to 64 paths can be saved.",
 	PathChanged: "The saved path changed. Reopen it and try again.",
 	Unavailable: "This server only accepts an interactive terminal session (such as a bastion), so its logs cannot be read from here. Connect to the target directly, or configure a jump host or shell relay for this host.",
+
+	LogcatTitle: "Logcat", LogcatBuffer: "Buffer", LogcatBufferDefault: "Default", LogcatLevel: "Level",
+	LogcatTag: "Tag filter", LogcatTagPlaceholder: "Tag (e.g. ActivityManager:W)",
+	LogcatProcess: "PID or package", LogcatProcessPlaceholder: "PID / package name", LogcatProcessApply: "Apply PID or package filter",
+	LogcatProcessPick: "Choose running process", LogcatProcessLoading: "Loading processes…", LogcatProcessEmpty: "No running processes",
+	LogcatProcessClear: "Clear process filter", LogcatProcessRefresh: "Refresh process list", LogcatWaitingProcessFmt: "Waiting for %s to start or restart…",
+	LogcatPause: "Pause capture", LogcatResume: "Resume capture", LogcatRetryClear: "Retry clear", LogcatClear: "Clear device logs", LogcatCopySelected: "Copy selected lines",
+	LogcatClearDescriptionFmt: "This permanently clears the selected logcat buffers (%[2]s) on device %[1]s, including entries hidden by filters.",
+	LogcatExport:              "Export logcat", LogcatExportedFmt: "Logcat exported to %s", LogcatExportFailedFmt: "Could not export logcat: %v",
+	LogcatStarting: "Starting logcat", LogcatWaiting: "Waiting for logcat output…", LogcatStopped: "Logcat stream ended", LogcatDisconnected: "ADB disconnected",
+	LogcatPaused: "Capture paused", LogcatPausedSkippedFmt: "Capture paused · %d new lines skipped", LogcatClearing: "Clearing logcat buffer…",
+	LogcatClearFailedFmt: "Could not clear logcat buffer: %v", LogcatResolvingPIDFmt: "Resolving PID for %s…", LogcatProcessNotFoundFmt: "Process not running: %s",
+	LogcatInvalidProcess: "Enter a positive PID or a valid Android package name.", LogcatUnsupported: "This connection does not support ADB logcat.",
 }
 
 var chineseRemoteLogs = RemoteLogMessages{
@@ -34,4 +60,17 @@ var chineseRemoteLogs = RemoteLogMessages{
 	DuplicatePath: "此路径已保存。", PathLimit: "最多可保存 64 个路径。",
 	PathChanged: "已保存的路径发生了变化，请重新打开后再试。",
 	Unavailable: "服务器只接受交互式终端会话（如堡垒机），无法在此读取它的日志。请直连目标主机，或在主机设置中为该主机配置跳板机或 Shell 中继。",
+
+	LogcatTitle: "Logcat 日志", LogcatBuffer: "缓冲区", LogcatBufferDefault: "默认", LogcatLevel: "日志级别",
+	LogcatTag: "Tag 过滤", LogcatTagPlaceholder: "Tag（如 ActivityManager:W）",
+	LogcatProcess: "PID 或包名", LogcatProcessPlaceholder: "PID / 包名", LogcatProcessApply: "应用 PID 或包名过滤",
+	LogcatProcessPick: "选择运行中的进程", LogcatProcessLoading: "正在加载进程列表…", LogcatProcessEmpty: "未找到运行中的进程",
+	LogcatProcessClear: "清除进程过滤", LogcatProcessRefresh: "刷新进程列表", LogcatWaitingProcessFmt: "正在等待 %s 启动或重启…",
+	LogcatPause: "暂停抓取", LogcatResume: "继续抓取", LogcatRetryClear: "重试清空", LogcatClear: "清空设备日志", LogcatCopySelected: "复制选中行",
+	LogcatClearDescriptionFmt: "将永久清空设备 %s 上所选的日志缓冲区（%s），包括被筛选隐藏的日志。",
+	LogcatExport:              "导出日志", LogcatExportedFmt: "日志已导出到 %s", LogcatExportFailedFmt: "导出日志失败：%v",
+	LogcatStarting: "正在启动 logcat", LogcatWaiting: "等待 logcat 日志输出…", LogcatStopped: "logcat 日志流已结束", LogcatDisconnected: "ADB 已断开",
+	LogcatPaused: "已暂停抓取", LogcatPausedSkippedFmt: "已暂停抓取，已跳过 %d 条新日志", LogcatClearing: "正在清空日志缓冲区…",
+	LogcatClearFailedFmt: "清空日志缓冲区失败：%v", LogcatResolvingPIDFmt: "正在解析 %s 的 PID…", LogcatProcessNotFoundFmt: "未找到运行中的进程：%s",
+	LogcatInvalidProcess: "请输入正整数 PID 或有效的 Android 包名。", LogcatUnsupported: "当前连接不支持 ADB logcat。",
 }
