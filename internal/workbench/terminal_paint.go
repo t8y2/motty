@@ -653,7 +653,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		!cursorTrailEnabled
 	if throttleEligible && !sensitive && suggesting {
 		ghostChecked = true
-		ghostRest, hasGhost = state.commandGhost(session)
+		ghostRest, hasGhost = state.commandGhost(session, cursor.Visible)
 		throttleEligible = !hasGhost
 	}
 	if remaining, hold := t.renderThrottle.shouldHold(state.now(), throttleKey, throttleEligible); hold {
@@ -935,7 +935,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// need the terminal itself focused.
 	if !sensitive && suggesting && !composing && !predicting && t.sync == nil {
 		if !ghostChecked {
-			ghostRest, hasGhost = state.commandGhost(session)
+			ghostRest, hasGhost = state.commandGhost(session, cursor.Visible)
 		}
 		if hasGhost {
 			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, ghostRest, block); painted {
