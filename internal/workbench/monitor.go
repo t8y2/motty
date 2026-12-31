@@ -295,7 +295,7 @@ func (state *State) ensureMonitor(session *Session) {
 		state.startRemoteStatsWorker(session, v)
 	}
 	if v.panel.worker == nil && v.state < remoteStatsUnsupported {
-		v.panel.worker = startMonitorDetails(runner, state.notifyFor(session), system, 5)
+		v.panel.worker = startSessionMonitorDetails(session, runner, state.notifyFor(session), 5)
 	}
 }
 

@@ -89,6 +89,7 @@ type Details struct {
 	Load             [3]float64
 	Uptime           float64
 	Kernel           string
+	OSVersion        string
 	Disks            []Disk
 	Networks         []Network
 	Listens          []Listen

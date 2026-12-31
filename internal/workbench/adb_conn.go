@@ -443,7 +443,9 @@ func (conn *adbConn) RunCommand(ctx context.Context, command string, limit int) 
 	if err != nil {
 		return nil, err
 	}
-	return conn.client.Output(ctx, executable, conn.serial, command, limit)
+	opCtx, cleanup := conn.bindContext(ctx)
+	defer cleanup()
+	return conn.client.Output(opCtx, executable, conn.serial, command, limit)
 }
 
 func (conn *adbConn) DialContext(context.Context, string, string) (net.Conn, error) {
@@ -464,8 +466,14 @@ func (conn *adbConn) Exec(context.Context, string, int) (sshconn.ExecResult, err
 	return sshconn.ExecResult{}, errNoServer
 }
 
-func (conn *adbConn) StreamCommand(context.Context, string, int, func([]byte) bool) error {
-	return errNoServer
+func (conn *adbConn) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	executable, err := conn.client.Executable()
+	if err != nil {
+		return err
+	}
+	opCtx, cleanup := conn.bindContext(ctx)
+	defer cleanup()
+	return conn.client.StreamShell(opCtx, executable, conn.serial, command, limit, line)
 }
 
 func (conn *adbConn) bindContext(ctx context.Context) (context.Context, func()) {

@@ -30,6 +30,14 @@ func (state *State) monitorHostInfo(session *Session) [3]string {
 	if !session.isLocal() && session.host.isSSH() && session.role == sshconn.EndpointTarget && session.endpoint.User != "" {
 		user = session.endpoint.User
 	}
+	if session.host.Protocol == protocolADB {
+		// ADB hosts carry no login account; the monitor shows the device's
+		// running Android user once it has been read, or the shell account.
+		user = "shell"
+		if session.stats != nil && len(session.stats.panel.data.Logins) > 0 {
+			user = session.stats.panel.data.Logins[0].User
+		}
+	}
 	address := session.host.Address
 	if distro := session.wslDistro(); distro != "" && session.HostID != localHostID {
 		address = distro

@@ -748,10 +748,17 @@ func (s *State) paintMonitorHardware(c *gfx.Canvas, p *monitorView, session *Ses
 	if p.sample.MemoryTotalBytes > 0 {
 		memoryText = monitorBytes(p.sample.MemoryTotalBytes)
 	}
+	systemName := monitorSystemName(system)
+	if session != nil && session.host.Protocol == protocolADB {
+		systemName = "Android"
+		if ver := strings.TrimSpace(p.data.OSVersion); ver != "" {
+			systemName = "Android " + ver
+		}
+	}
 	facts := [...]struct {
 		label, value string
 	}{
-		{m.HardwareSystem, monitorSystemName(system)},
+		{m.HardwareSystem, systemName},
 		{versionLabel, monitorHardwareVersion(p, system)},
 		{m.HardwareLogicalProcessors, coreText},
 		{m.HardwarePhysicalMemory, memoryText},

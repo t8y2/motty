@@ -466,8 +466,8 @@ func (s *State) startDashboardCollector(id string, source *dashboardSource) {
 	// five-second floor even when the sample cadence is faster, so a fast
 	// panel does not run df and interface counters every two seconds.
 	runner := commandRunnerFor(&source.session)
-	worker := startMonitorWorker(runner, nil, system, source.interval, source.metrics)
-	details := startMonitorDetails(runner, nil, system, max(source.interval, 5), source.metrics)
+	worker := startSessionMonitorWorker(&source.session, runner, nil, source.interval, source.metrics)
+	details := startSessionMonitorDetails(&source.session, runner, nil, max(source.interval, 5), source.metrics)
 	var detailResults <-chan remotestats.DetailResult
 	if details != nil {
 		detailResults = details.Results()
