@@ -342,6 +342,11 @@ func integrationActivation(name, token, file, dir string) string {
 // 4096-byte canonical input limit even with a long startup directory and token.
 const ptyThemeSeparatorZsh = `__motty_th(){ if ((${+_p9k_empty_line_idx}))&&[[ -z ${_p9k_t[3]-} ]];then _motty_ti=$_p9k_empty_line_idx;typeset -gi _p9k_empty_line_idx=3;_motty_tf=1;fi;};__motty_tr(){ if [[ -n ${_motty_tf-} ]];then unset _motty_tf;typeset -gi _p9k_empty_line_idx=$_motty_ti;unset _motty_ti;fi;};`
 
+// bashClearSubshellDebugTrap runs inside declaration command substitutions.
+// With functrace, the inherited DEBUG trap runs before the clearing command,
+// so redirect the enclosing group. The caller's trap stays installed.
+const bashClearSubshellDebugTrap = `{ builtin trap - DEBUG; } >/dev/null; `
+
 // ptyDirectoryInstall is the reporting hook the pty-only integration installs.
 // It is written to be parsed by both Bash and Zsh without naming either in
 // advance: the shell test in its last line picks the hook that shell has, and
@@ -354,7 +359,7 @@ const ptyThemeSeparatorZsh = `__motty_th(){ if ((${+_p9k_empty_line_idx}))&&[[ -
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path(){ local LC_ALL=C _c _h _i;_mp=;for ((_i=0;_i<${#1};_i++));do _c=${1:_i:1};case $_c in [a-zA-Z0-9/._~-])_mp=$_mp$_c;;*)printf -v _h '%%%02X' "'$_c";_mp=$_mp%${_h: -2};;esac;done;}
 __motty_oscdir(){ local _s=$? _a= _mp=;[[ $- != *a* ]]||{ set +a;_a=1;};__motty_encode_path "$PWD";printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_mp";if [ -n "${_motty_fp-}" ];then PS1=$_motty_fpe$PS1;unset _motty_fp;__motty_th;elif [ -n "${_motty_fpe-}" ];then PS1=${PS1/"$_motty_fpe"/};__motty_tr;[ "${_motty_sp-}" = 1 ]&&setopt prompt_sp;unset _motty_sp;fi;[[ -z $_a ]]||set -a;return "$_s";}
-if [ -n "${BASH_VERSION-}" ];then __motty_th(){ :;};__motty_tr(){ :;};_motty_fpe='\[\e]7777;motty-first-prompt\a\r\e[2K\]';_motty_ps1=;_motty_ro(){ local _m _n=$'\n' _r;_r="(^|$_n)(declare -[a-zA-Z]*r[a-zA-Z]*|readonly( -[a-zA-Z]+)*) $1(=|$_n|$)";_m=$(declare -p "$1" 2>/dev/null)||_m=;if [ -n "$_m" ];then _m=${_m#declare -};[[ ${_m%% *} == *r* ]];else [[ $(readonly -p 2>/dev/null) =~ $_r ]];fi;};if _motty_ro PROMPT_COMMAND;then if _motty_ro PS1;then _motty_ps1=2;else shopt -s promptvars;case $PS1 in *__motty_oscdir*);;*)PS1='$(__motty_oscdir)'$PS1;;esac;_motty_ps1=1;_motty_fp=;fi;else case ${PROMPT_COMMAND-} in *__motty_oscdir*);;*)PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}";;esac;fi;unset -f _motty_ro;elif [ -n "${ZSH_VERSION-}" ];then ` + ptyThemeSeparatorZsh + `_motty_fpe=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}';if [ -z "${_motty_sp+1}" ];then _motty_sp=;[[ -o prompt_sp ]]&&_motty_sp=1;unsetopt prompt_sp;fi;typeset -ga precmd_functions;case " ${precmd_functions[*]} " in *"__motty_oscdir"*);;*)precmd_functions+=(__motty_oscdir);;esac;fi;_motty_fp=${_motty_fp-1}`
+if [ -n "${BASH_VERSION-}" ];then __motty_th(){ :;};__motty_tr(){ :;};_motty_fpe='\[\e]7777;motty-first-prompt\a\r\e[2K\]';_motty_ps1=;_motty_ro(){ local _m _n=$'\n' _r;_r="(^|$_n)(declare -[a-zA-Z]*r[a-zA-Z]*|readonly( -[a-zA-Z]+)*) $1(=|$_n|$)";_m=$(` + bashClearSubshellDebugTrap + `builtin declare -p "$1" 2>/dev/null)||_m=;if [ -n "$_m" ];then _m=${_m#declare -};[[ ${_m%% *} == *r* ]];else [[ $(` + bashClearSubshellDebugTrap + `builtin readonly -p 2>/dev/null) =~ $_r ]];fi;};if _motty_ro PROMPT_COMMAND;then if _motty_ro PS1;then _motty_ps1=2;else shopt -s promptvars;case $PS1 in *__motty_oscdir*);;*)PS1='$(__motty_oscdir)'$PS1;;esac;_motty_ps1=1;_motty_fp=;fi;else case ${PROMPT_COMMAND-} in *__motty_oscdir*);;*)PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}";;esac;fi;unset -f _motty_ro;elif [ -n "${ZSH_VERSION-}" ];then ` + ptyThemeSeparatorZsh + `_motty_fpe=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}';if [ -z "${_motty_sp+1}" ];then _motty_sp=;[[ -o prompt_sp ]]&&_motty_sp=1;unsetopt prompt_sp;fi;typeset -ga precmd_functions;case " ${precmd_functions[*]} " in *"__motty_oscdir"*);;*)precmd_functions+=(__motty_oscdir);;esac;fi;_motty_fp=${_motty_fp-1}`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command
@@ -861,13 +866,13 @@ export -n _motty_active
 # motty-unavailable so the caller fails open without stalling input.
 _motty_var_readonly() {
     local _motty_f _motty_l _motty_re="^(declare -[a-zA-Z]*r[a-zA-Z]*|readonly( -[a-zA-Z]+)*) $1(=|$)"
-    _motty_f=$(declare -p "$1" 2>/dev/null) || _motty_f=
+    _motty_f=$(` + bashClearSubshellDebugTrap + `builtin declare -p "$1" 2>/dev/null) || _motty_f=
     if [[ -n $_motty_f ]]; then
         _motty_f=${_motty_f#declare -}
         [[ ${_motty_f%% *} == *r* ]]
         return
     fi
-    _motty_l=$(readonly -p 2>/dev/null) || return 1
+    _motty_l=$(` + bashClearSubshellDebugTrap + `builtin readonly -p 2>/dev/null) || return 1
     while [[ -n $_motty_l ]]; do
         _motty_f=${_motty_l%%$'\n'*}
         if [[ $_motty_f =~ $_motty_re ]]; then return 0; fi
@@ -895,7 +900,7 @@ if [[ $_motty_pc_ro == 1 ]]; then
         _motty_no_hooks=1
     fi
 else
-    case $(declare -p PROMPT_COMMAND 2>/dev/null) in
+    case $(` + bashClearSubshellDebugTrap + `builtin declare -p PROMPT_COMMAND 2>/dev/null) in
         'declare -a '*)
             case " ${PROMPT_COMMAND[*]} " in
                 *__motty_report*) ;;
@@ -923,7 +928,7 @@ elif [[ $_motty_pc_ro != 1 ]]; then
     # An empty Enter reruns PROMPT_COMMAND, whose first entry disarms again so
     # that its own commands never count. An array PROMPT_COMMAND (Bash 5.1+) is
     # not taken here; those versions have PS0.
-    case $(declare -p PROMPT_COMMAND 2>/dev/null) in
+    case $(` + bashClearSubshellDebugTrap + `builtin declare -p PROMPT_COMMAND 2>/dev/null) in
         'declare -a '*) ;;
         *)
             __motty_disarm() { local _motty_status=$?; _motty_armed=0; return "$_motty_status"; }

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -131,6 +132,75 @@ func TestDirectoryHooksHandleUnsetReadonlyAndLockedPrompts(t *testing.T) {
 					}
 				} else if strings.Contains(text, "\x1b]7;") || strings.Contains(text, "\x1b]777;motty-cwd;") {
 					t.Fatalf("unexpected directory report when hooks cannot be installed: %q", text)
+				}
+			})
+		}
+	}
+}
+
+func TestBashDirectoryHooksWithNoisyDebugTrap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+
+	const token = "issue4674"
+	for _, prompt := range []struct {
+		name, setup string
+	}{
+		{"writable", `PROMPT_COMMAND='printf "%s\n" USER_PROMPT_HOOK'`},
+		{"readonly-unset", "set -o posix; unset PROMPT_COMMAND; readonly PROMPT_COMMAND"},
+	} {
+		for _, mode := range []string{"pty", "upload"} {
+			t.Run(prompt.name+"/"+mode, func(t *testing.T) {
+				dir := t.TempDir()
+				line := PtyDirectoryIntegration(token, "")
+				osc := "777;motty-cwd;" + token + ";pty;"
+				if mode == "upload" {
+					body := "_motty_runtime=\n" +
+						bashWithoutAllexport(bashHooks(directoryReportFunction(false), false)+"\n"+firstPromptEraseBash) + "\n"
+					body = strings.NewReplacer("__MOTTY_INPUT_TOKEN__", token, "__MOTTY_SUFFIX__", integrationSuffix+token).Replace(body)
+					init := filepath.Join(dir, "init")
+					if err := os.WriteFile(init, []byte(body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					line = integrationActivation("bash", token, init, dir)
+					osc = "7;"
+				}
+
+				setup := "PS1='P> '; " + prompt.setup + "; set -o functrace; trap 'echo DEBUG_TRACE' DEBUG\n"
+				input := setup + line + "cd /tmp\n[[ $- == *T* ]] && echo TRACE_STILL_ENABLED\nexit\n"
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, bash, "--noprofile", "--norc", "-i")
+				cmd.Dir = "/"
+				cmd.Env = append(historyTestEnv(dir, "/dev/null"), "HOSTNAME=host")
+				cmd.Stdin = strings.NewReader(input)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("bash failed: %v\n%s", err, out)
+				}
+
+				_, afterReady, ok := strings.Cut(string(out), string(IntegrationReadyMarker(token)))
+				if !ok {
+					t.Fatalf("bash did not acknowledge the installed hook (unavailable=%v)",
+						bytes.Contains(out, IntegrationUnavailableMarker(token)))
+				}
+				report := "\x1b]" + osc + "file://host/"
+				if !strings.Contains(afterReady, report+"\a") || !strings.Contains(afterReady, report+"tmp\a") {
+					t.Fatalf("missing directory reports from interactive prompts\n%s", afterReady)
+				}
+				if strings.Contains(afterReady, "readonly variable") {
+					t.Fatalf("bash tried to modify the readonly prompt hook\n%s", afterReady)
+				}
+				if !strings.Contains(afterReady, "DEBUG_TRACE\n") || !strings.Contains(afterReady, "\nTRACE_STILL_ENABLED\n") {
+					t.Fatalf("DEBUG trap or functrace was disabled\n%s", afterReady)
+				}
+				if prompt.name == "writable" && !strings.Contains(afterReady, "USER_PROMPT_HOOK\n") {
+					t.Fatalf("bash lost the user's existing prompt hook\n%s", afterReady)
 				}
 			})
 		}
