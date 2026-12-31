@@ -1056,11 +1056,12 @@ func (state *State) refreshUpdate(dropDownload bool) {
 	if dropDownload {
 		state.clearUpdateRun()
 		state.currentUpdateRun().autoTried = ""
-	} else if state.currentUpdateRun().version == "" {
-		// With no run kept, the new format gets a fresh automatic attempt.
-		// A run kept for another package also keeps the version automatic
-		// download already tried, so it is not replaced when a check answers.
-		state.currentUpdateRun().autoTried = ""
+	} else if run := state.currentUpdateRun(); run.version == "" || run.phase == updateFailed {
+		// With no run to keep, or a failed one replaced by the new format's
+		// attempt, automatic download gets a fresh try. A run kept for another
+		// package also keeps the version automatic download already tried, so
+		// it is not replaced while it is downloading or ready.
+		run.autoTried = ""
 	}
 	state.update.checkSerial++
 	state.update.checking = false

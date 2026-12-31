@@ -524,3 +524,83 @@ func TestUpdateFormatChangeKeepsTriedVersion(t *testing.T) {
 		t.Fatalf("the format change prepared %d packages, want 1", got)
 	}
 }
+
+// TestUpdateFormatChangeClearsTriedVersionAfterFailedAttempt covers a failed
+// attempt that left the version marked as tried: choosing another format
+// clears that mark so it cannot keep the new format from being attempted.
+func TestUpdateFormatChangeClearsTriedVersionAfterFailedAttempt(t *testing.T) {
+	if runtime.GOOS != "linux" || !updatePackageSelectable() {
+		t.Skip("the package format picker is offered on supported Linux builds")
+	}
+	group := NewGroup()
+	updater := &fakeUpdateUpdater{reason: selfupdate.ReasonNone, pkg: update.PackageDeb}
+	attempts := make(chan string, 4)
+	updater.prepare = func(_ context.Context, _ *http.Client, release update.Release, _ func(selfupdate.Progress), _ func(selfupdate.Phase)) (selfupdate.Staged, error) {
+		attempts <- release.Asset.URL
+		if release.Asset.URL == debAsset().URL {
+			return selfupdate.Staged{}, fmt.Errorf("the deb download failed")
+		}
+		return readyStaged(), nil
+	}
+	debOptions := testOptions(t)
+	debOptions.Group = group
+	debOptions.Quit = func() {}
+	debOptions.Updater = updater
+	debOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: debAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	archiveOptions := testOptions(t)
+	archiveOptions.Group = group
+	archiveOptions.Quit = func() {}
+	archiveOptions.Updater = updater
+	archiveOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: downloadableAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	deb := updateOfferState(t, debOptions, debAsset())
+	archive := updateOfferState(t, archiveOptions, downloadableAsset())
+
+	// An automatic deb attempt fails and leaves the version remembered as tried.
+	deb.updateAutoDownload = true
+	deb.checkForUpdates(true)
+	waitUntil(t, deb, "the automatic deb download", func() bool {
+		return deb.update.run.phase == updateDownloading && deb.update.run.asset == debAsset().URL
+	})
+	if url := receive(t, "the automatic deb attempt", attempts); url != debAsset().URL {
+		t.Fatalf("auto-downloaded %q, want the deb release package", url)
+	}
+	waitUntil(t, deb, "the failed automatic deb", func() bool {
+		run := deb.update.run
+		return run.phase == updateIdle && run.autoTried == "9.9.9"
+	})
+
+	// A manual retry of the deb fails too, leaving a failed run marked tried.
+	deb.clickUpdateDialog(hitUpdateDownload)
+	if url := receive(t, "the manual deb attempt", attempts); url != debAsset().URL {
+		t.Fatalf("downloaded %q, want the deb release package", url)
+	}
+	waitUntil(t, deb, "the failed manual deb", func() bool { return deb.update.run.phase == updateFailed })
+	if got := deb.update.run.autoTried; got != "9.9.9" {
+		t.Fatalf("the failed run remembered %q as tried, want 9.9.9", got)
+	}
+
+	// Choosing another format drops the tried mark so the new format is not
+	// held back by the failed attempt.
+	archive.updateAutoDownload = true
+	archive.changeUpdatePackage(update.PackageArchive)
+	waitUntil(t, archive, "the recheck after switching format", func() bool {
+		return !archive.update.checking && archive.update.available &&
+			archive.update.release.Asset.URL == downloadableAsset().URL
+	})
+	if got := archive.update.run.autoTried; got != "" {
+		t.Fatalf("the format change kept %q as tried after a failed attempt", got)
+	}
+	if got := updater.prepares.Load(); got != 2 {
+		t.Fatalf("the format change prepared %d packages, want 2", got)
+	}
+}
