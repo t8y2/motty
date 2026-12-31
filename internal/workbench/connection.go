@@ -1033,6 +1033,19 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.role = sshconn.EndpointTarget
 	session.jumpPath = ""
 	session.desktopTunnel = false
+	pendingRelayTarget := session.reuseRoute.pendingRelayTarget
+	if pendingRelayTarget == "" && host.tunneled() {
+		if _, routed := state.proxyRouteForTarget(host.ID); !routed {
+			_, _, pendingRelayTarget = state.hostCatalog.resolveProxyChain(state.gatewayFor(host), true, nil)
+		}
+	}
+	if pendingRelayTarget != "" {
+		session.conn = nil
+		session.dialedTarget = session.endpoint
+		state.finishStartingConnection(session, automatic)
+		state.apply(session, sshconn.Status{Phase: sshconn.PhaseFailed, Endpoint: session.endpoint, Err: state.relayApprovalError(pendingRelayTarget)})
+		return
+	}
 	if host.isLocal() {
 		// A shell on this machine: nothing to dial, so it is connected at once.
 		if state.preparingInitialLocal {

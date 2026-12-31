@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -182,9 +183,9 @@ func parseListingLine(line string, now time.Time, named bool) (Item, bool) {
 			name, target = before, after
 		}
 	}
-	if named {
+	if named && name != "" {
 		// `ls -d` echoes the path it was given.
-		name = name[strings.LastIndex(name, "/")+1:]
+		name = path.Base(name)
 	}
 	if name == "" || (!named && checkName(name) != nil) || strings.ContainsRune(name, 0) {
 		return Item{}, false

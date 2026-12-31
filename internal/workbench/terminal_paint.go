@@ -157,7 +157,9 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		}
 		tools = append(tools, barTool{id: hitForwardMenu, icon: iconPortForwards, hint: state.messages.ForwardTitle, style: style})
 	}
-	tools = append(tools, barTool{id: hitConnExport, icon: iconFileDown, hint: state.messages.ConnExportLog, style: iconButtonQuiet})
+	if !session.isADBLogcatHost() {
+		tools = append(tools, barTool{id: hitConnExport, icon: iconFileDown, hint: state.messages.ConnExportLog, style: iconButtonQuiet})
+	}
 	tools = append(tools, barTool{id: hitTerminalRecordingExport, icon: iconFilm, hint: state.messages.RecordingExport, disabled: len(session.term.recording.events) == 0, style: iconButtonQuiet})
 	recordIcon, recordHint, recordStyle := uint8(iconRecord), state.messages.TipRecordStart, iconButtonQuiet
 	if session.term.recording.active {

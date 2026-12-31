@@ -246,11 +246,11 @@ MCP 会话（`Mcp-Session-Id`），其他会话读取或停止会得到“job no
 
 坐标按整个远程屏幕的宽高各分 1000 份。根据最新截图定位控件，输入后查看返回的截图。目标桌面须在当前工作区。其他应用盖住 Motty 窗口时仍可操作，最小化 Motty 或切换工作区会停止输入。你也可以直接在 Motty 中操作远程桌面，接管键鼠。
 
-### 串口与 Telnet 设备控制台
+### 设备控制台（串口、Telnet 与 SSH 网络设备命令行）
 
-先在 Motty 打开设备控制台，再使用同一套桌面 HTTP MCP 配置。从 `list_sessions` 取得会话 ID，作为 `session` 传给 `terminal_read`、`terminal_exec` 或 `terminal_send`。
+先在 Motty 打开设备控制台，再使用同一套桌面 HTTP MCP 配置。对于未能按横幅自动识别的 SSH 网络设备，请在主机设置中启用**网络设备命令行(交换机、路由器等,没有 shell)**并重新连接。从 `list_sessions` 取得会话 ID，作为 `session` 传给 `terminal_read`、`terminal_exec` 或 `terminal_send`。
 
-串口和 Telnet 控制台没有可等待的 shell 标记：`terminal_exec` 按原样输入一整行，
+设备控制台没有可等待的 shell 标记：`terminal_exec` 按原样输入一整行，
 设备的提示符返回时结束。设备在提示符之后异步打印的内核日志不会遮住这个提示符；
 重启进入 initramfs、主机名改变后完全不同的新提示符，也会在屏幕静止片刻后结束
 命令。

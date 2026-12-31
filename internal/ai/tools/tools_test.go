@@ -371,3 +371,22 @@ func TestDecodeListHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceConsoleToolDescriptionsMentionSSH(t *testing.T) {
+	check := func(set string, specs []Spec, name string) {
+		t.Helper()
+		for _, spec := range specs {
+			if spec.Name != name {
+				continue
+			}
+			if !strings.Contains(spec.Description, "SSH Network device CLI") {
+				t.Errorf("%s %s description = %q; want mention of SSH Network device CLI", set, name, spec.Description)
+			}
+			return
+		}
+		t.Fatalf("%s missing tool %s", set, name)
+	}
+	check("All", All(), NameTerminalExec)
+	check("Targeted", Targeted(), NameTerminalExec)
+	check("Targeted", Targeted(), NameTerminalSend)
+}

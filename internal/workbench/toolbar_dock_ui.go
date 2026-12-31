@@ -592,7 +592,9 @@ func (layout toolbarLayout) terminalToolbarOffers(session *Session, id gfx.ID) b
 		return session.term != nil && !session.host.isDesktop() && !session.dialedProtocol.isDesktop()
 	case hitADBMirror:
 		return session.host.Protocol == protocolADB
-	case hitSFTPOpen, hitConnExport, hitTerminalRecordingExport, hitTerminalRecord,
+	case hitConnExport:
+		return !session.isADBLogcatHost()
+	case hitSFTPOpen, hitTerminalRecordingExport, hitTerminalRecord,
 		hitTerminalSaveOutput, hitTerminalEncoding, hitContainerToolsOpen, hitProcessToolsOpen, hitPaneSplitVertical, hitPaneSplitHorizontal,
 		hitTerminalSnippets:
 		return true

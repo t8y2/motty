@@ -968,6 +968,7 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 		page.toggleRow(messages.Tools.LinkDetectRow, "", !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
 		page.demoToggleRow(settingsDemoLinkClick, state.messages.Tools.LinkPlainClickRow, state.messages.Tools.LinkPlainClickDescription, state.terminalLinkPlainClick, hitSettingsLinkPlainClick)
 		page.demoToggleRow(settingsDemoCopyOnSelect, state.messages.Tools.CopyOnSelectRow, "", state.terminalCopyOnSelect, hitSettingsCopyOnSelect)
+		page.toggleRow(messages.Tools.BackspaceSelectionRow, messages.Tools.BackspaceSelectionDescription, state.terminalBackspaceSelection, hitSettingsBackspaceSelection)
 		page.wordSeparatorsRow()
 	})
 	page.group(messages.SettingsSecClipboard, func() {

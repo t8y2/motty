@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -27,6 +28,23 @@ const (
 )
 
 type hostColumnWidths [hostColCount]float32
+
+// hostColumnFits stores absolute widths fitted to the full header.
+// Replaying these widths after the column set changes can prevent a divider
+// from moving. Manual widths remain valid for their individual fields.
+type hostColumnFits hostColumnWidths
+
+func (fits *hostColumnFits) UnmarshalJSON(data []byte) error {
+	var values []float32
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	*fits = hostColumnFits{}
+	if len(values) == hostColCount {
+		copy(fits[:], values)
+	}
+	return nil
+}
 
 type hostListColumns struct {
 	chosen, widths, minimum  hostColumnWidths

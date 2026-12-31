@@ -12,6 +12,18 @@ import (
 	"motty/internal/ai/tools"
 )
 
+// chooseTabMenuCopyRow chooses one of the tab menu's copy actions, which the
+// menu holds in its copy-info submenu. The menu is already open; the action
+// runs as the submenu row would defer it, and the menu closes with the choice.
+func chooseTabMenuCopyRow(t *testing.T, state *State, id gfx.ID) {
+	t.Helper()
+	if !state.tabMenu.open {
+		t.Fatal("the tab menu is not open")
+	}
+	state.chooseTabMenu(id)
+	state.tabMenu.open = false
+}
+
 func TestSessionIDUIUsesTheDesktopMCPIdentityAcrossWindows(t *testing.T) {
 	first, _, _, _ := liveSession(t)
 	second := threeVisiblePaneState(t)
@@ -46,7 +58,7 @@ func TestSessionIDUIUsesTheDesktopMCPIdentityAcrossWindows(t *testing.T) {
 		}, size, first.Paint) {
 			t.Fatal("the tab did not handle the right-click")
 		}
-		clickPageMenuRow(t, first, first.messages.CopySessionID)
+		chooseTabMenuCopyRow(t, first, hitTabMenuCopySessionID)
 		for _, numbers := range []bool{false, true} {
 			first.setTabNumbers(numbers)
 			if hint := readHint(); *firstCopy == "" || !strings.Contains(hint, " "+*firstCopy+"\n") {

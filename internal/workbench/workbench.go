@@ -284,6 +284,7 @@ var (
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
+	hitSettingsBackspaceSelection       = tree.ID(settingsHits, "settings-backspace-selection")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
@@ -1283,6 +1284,7 @@ type State struct {
 	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
 	// Control+V to the foreground program instead of pasting there, for
 	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
+	terminalBackspaceSelection                    bool
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
@@ -1655,6 +1657,7 @@ type State struct {
 	// the tools window the next command tab is a shell for.
 	pendingContainer      *sftpContainerTarget
 	pendingContainerTools *remoteToolsWindow
+	pendingContainerArgv  []string
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
 	// pendingMux is the multiplexer session the next command tab attaches to,
@@ -4542,8 +4545,10 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 					return result
 				}
 			}
-			if result := view.pathSplit.Key(event); result.Handled {
-				return result
+			if view.logcat == nil {
+				if result := view.pathSplit.Key(event); result.Handled {
+					return result
+				}
 			}
 		}
 	}
@@ -5153,7 +5158,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	container, containerTools := state.pendingContainer, state.pendingContainerTools
-	state.pendingContainer, state.pendingContainerTools = nil, nil
+	containerArgv := state.pendingContainerArgv
+	state.pendingContainer, state.pendingContainerTools, state.pendingContainerArgv = nil, nil, nil
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
 	mux := state.pendingMux
@@ -5190,9 +5196,10 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	if command != "" {
 		session.containerTools = containerTools
+		session.containerArgv = containerArgv
 		if container != nil {
 			session.containerName = container.name
-			if !sudo && !session.isLocal() {
+			if !sudo {
 				session.initialContainer = container
 			}
 		}

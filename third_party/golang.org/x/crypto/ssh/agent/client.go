@@ -484,6 +484,14 @@ func (c *client) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
 	return c.SignWithFlags(key, data, 0)
 }
 
+// signFailureError marks an SSH_AGENT_FAILURE response to a signing request.
+// It keeps the historical error message while allowing ssh's public-key loop
+// to skip a single rejected key without masking transport or protocol errors.
+type signFailureError struct{}
+
+func (signFailureError) Error() string     { return "agent: failed to sign challenge" }
+func (signFailureError) SignFailure() bool { return true }
+
 func (c *client) SignWithFlags(key ssh.PublicKey, data []byte, flags SignatureFlags) (*ssh.Signature, error) {
 	req := ssh.Marshal(signRequestAgentMsg{
 		KeyBlob: key.Marshal(),
@@ -505,7 +513,7 @@ func (c *client) SignWithFlags(key ssh.PublicKey, data []byte, flags SignatureFl
 
 		return &sig, nil
 	case *failureAgentMsg:
-		return nil, errors.New("agent: failed to sign challenge")
+		return nil, signFailureError{}
 	default:
 		return nil, fmt.Errorf("agent: failed to sign challenge, unexpected message type %T", msg)
 	}

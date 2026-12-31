@@ -174,6 +174,12 @@ const (
 	// iconLocateHost marks the tab menu's choice that reveals the tab's host
 	// in the host tree.
 	iconLocateHost
+	// The tab menu's own glyphs, compiled from the tab menu SVG sources.
+	iconRename
+	iconDuplicateTerminal
+	iconDuplicateTab
+	iconDisconnect
+	iconMoveToNewWindow
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -4152,6 +4158,11 @@ var lucideIcons = [...]gfx.Icon{
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 	iconLocateHost:          icons.LocateFixed,
+	iconRename:              icons.Rename,
+	iconDuplicateTerminal:   icons.DuplicateTerminal,
+	iconDuplicateTab:        icons.DuplicateTab,
+	iconDisconnect:          icons.Disconnect,
+	iconMoveToNewWindow:     icons.MoveToNewWindow,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
@@ -4901,6 +4912,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	if form.layoutAdvancedOpen && b.enterKey.Valid() {
 		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
+	}
+	if form.layoutAdvancedOpen && b.receiveNewline.Valid() {
+		state.rememberHostChoice(canvas, b.receiveNewline.Rect(), &editor.form.choiceIDs.receiveNewline, receiveNewlineLabel(editor.receiveCRLF))
 	}
 	if form.layoutAdvancedOpen && b.transfer.Valid() {
 		state.rememberHostChoice(canvas, b.transfer.Rect(), &editor.form.choiceIDs.transfer, state.hostTransferChoiceLabel(editor.transfer))
