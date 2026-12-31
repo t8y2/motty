@@ -2709,6 +2709,7 @@ var russianMessages = Messages{
 		RemoteTabCompose:                          "Compose",
 		RemoteDockerContext:                       "Контекст контейнеров",
 		RemoteDockerContextFmt:                    "Контекст контейнеров: %s",
+		RemoteContainerRuntime:                    "Среда выполнения",
 		RemoteColConfig:                           "Файлы конфигурации",
 		RemoteEmptyCompose:                        "Нет проектов Compose.",
 		RemoteConfirmDownTitle:                    "Остановить проект и удалить его контейнеры и сети?",

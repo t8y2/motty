@@ -3858,6 +3858,7 @@ var chineseTools = ToolsMessages{
 	RemoteTabCompose:                     "Compose",
 	RemoteDockerContext:                  "容器上下文",
 	RemoteDockerContextFmt:               "容器上下文：%s",
+	RemoteContainerRuntime:               "运行时",
 	RemoteColConfig:                      "配置文件",
 	RemoteEmptyCompose:                   "没有 Compose 项目。",
 	RemoteConfirmDownTitle:               "停用并移除此项目？",

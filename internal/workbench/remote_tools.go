@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -166,6 +167,15 @@ const (
 // containerTabChoices are the container management window's pure container
 // ecosystem tabs, without mixing host OS processes into Docker management.
 var containerTabChoices = [...]remoteTab{remoteContainers, remoteCompose, remoteImages, remoteVolumes, remoteNetworks}
+
+// containerToolForSession uses the host setting until a runtime is explicitly
+// selected in this session. An explicit empty choice requests automatic discovery.
+func containerToolForSession(session *Session) string {
+	if session.containerToolOverride != nil {
+		return *session.containerToolOverride
+	}
+	return session.host.ContainerTool
+}
 
 // remoteCRI reports whether the current server uses a CRI runtime, whose API
 // has no Compose, volume or network views.
@@ -433,6 +443,18 @@ type remoteRow struct {
 	orderValid    bool
 }
 
+// remoteActionScope identifies the remote workspace when an action starts.
+// Listing refreshes do not change it, so they cannot discard pending actions.
+type remoteActionScope struct {
+	session       uint32
+	dockerContext string
+	engineEpoch   uint64
+}
+
+func (view *remoteToolsView) actionScope() remoteActionScope {
+	return remoteActionScope{session: view.session, dockerContext: view.dockerContext, engineEpoch: view.engineEpoch}
+}
+
 type remoteToolsView struct {
 	session  uint32
 	title    string
@@ -561,6 +583,9 @@ type remoteToolsView struct {
 	// actionSeq numbers changes so an older completion cannot clear the mark a
 	// newer change on the same target left after the surface was reopened.
 	actionSeq uint64
+	// engineEpoch advances on selection changes, including a switch back to
+	// the same runtime or context, and when a modal is reopened.
+	engineEpoch uint64
 	// refreshQueued asks for one more listing read of a tab after the one in
 	// flight ends, because a change finished while that read was running.
 	refreshQueued         [6]bool
@@ -626,7 +651,7 @@ func (state *State) openRemoteToolsTab(session *Session, tab remoteTab, switchTa
 	state.closeRemoteImageHistory()
 	state.remote = remoteToolsView{
 		session: session.ID, title: session.Title, mode: remoteModeForTab(tab), tab: tab, sort: state.remote.sort,
-		serial: state.remote.serial + 1, actionSeq: state.remote.actionSeq,
+		serial: state.remote.serial + 1, actionSeq: state.remote.actionSeq, engineEpoch: state.remote.engineEpoch + 1,
 		processDetailsSerial: detailsSerial, containerDetailsSerial: containerDetailsSerial,
 	}
 	state.modal = modalRemoteTools
@@ -1213,7 +1238,7 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 }
 
 func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
-	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), session.host.ContainerTool)
+	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), containerToolForSession(session))
 	if state.remote.mode == remoteModeContainers {
 		runner = remotetools.ForContext(runner, state.remote.dockerContext)
 	}
@@ -1242,6 +1267,8 @@ func (state *State) selectDockerContext(name string) {
 		return
 	}
 	view.dockerContext = name
+	view.engineEpoch++
+	view.note = ""
 	view.dockerContextMenuOpen = false
 	state.closeRemoteContainerDetails()
 	state.closeRemoteDiskUsage()
@@ -1266,6 +1293,68 @@ func (state *State) selectDockerContext(name string) {
 		if remoteTab(tab) != remoteProcesses {
 			view.tabCache[tab] = remoteTabCache{}
 		}
+	}
+	state.refreshRemoteTools()
+}
+
+// selectRemoteContainerTool switches this session's container manager between
+// automatic discovery and a fixed CLI. The choice is not written to
+// the host: it lasts for the session, and the view is read again from scratch
+// because every cached listing belongs to the runtime that produced it.
+func (state *State) selectRemoteContainerTool(tool string) {
+	session, ok := state.remoteSession()
+	if !ok || !slices.Contains(hostContainerTools(commandSystem(session)), tool) || containerToolForSession(session) == tool {
+		return
+	}
+	if w := state.remoteWindow; w != nil {
+		owner, source, found := w.source()
+		if !found || !owner.remoteToolsOffered(source) {
+			return
+		}
+		source.containerToolOverride = &tool
+	}
+	session.containerToolOverride = &tool
+	view := &state.remote
+	view.engineEpoch++
+	view.note = ""
+	view.runtimeKnown, view.runtime = false, remotetools.RuntimeDocker
+	switch tool {
+	case "docker":
+		view.runtimeKnown, view.runtime = true, remotetools.RuntimeDocker
+	case "crictl":
+		view.runtimeKnown, view.runtime = true, remotetools.RuntimeContainerdCRI
+	}
+	switch view.tab {
+	case remoteContainers, remoteImages:
+	default:
+		if tool == "crictl" {
+			view.tab = remoteContainers
+		}
+	}
+	state.closeRemoteContainerDetails()
+	state.closeRemoteDiskUsage()
+	state.closeRemoteComposeConfig()
+	state.closeRemoteImageHistory()
+	view.dockerContext = ""
+	view.dockerContexts, view.dockerContextsLoaded = nil, false
+	view.dockerContextMenuOpen = false
+	view.selected = ""
+	clear(view.checkedKeys)
+	view.pendingActions = nil
+	view.refreshQueued, view.refreshQueuedExplicit = [6]bool{}, [6]bool{}
+	view.serial++
+	view.tabReads = [6]uint32{}
+	view.rows = nil
+	view.procs, view.containers, view.compose, view.composeGroups, view.resourceGroups, view.resources = nil, nil, nil, nil, nil, nil
+	view.containerUsage, view.containerUsageError = nil, ""
+	view.netRate = nil
+	view.processesTruncated, view.commandsTruncated = false, false
+	view.resetScroll = true
+	view.noDocker, view.needsPrivilege, view.commandRefused = false, false, false
+	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
+	view.prevUsage, view.prevUsageAt = nil, time.Time{}
+	for tab := range view.tabCache {
+		view.tabCache[tab] = remoteTabCache{}
 	}
 	state.refreshRemoteTools()
 }
@@ -1316,7 +1405,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 	unprobedGateway := session.unprobedGateway()
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
 	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded && visible
-	baseTool := session.host.ContainerTool
+	baseTool := containerToolForSession(session)
 	baseRunner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), baseTool)
 	runner := remotetools.ForContext(baseRunner, view.dockerContext)
 	if view.mode != remoteModeContainers {
@@ -1524,6 +1613,12 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 			}
 			if runtimeKnown {
 				view.runtime, view.runtimeKnown = runtime, true
+			}
+			if view.mode == remoteModeContainers && state.remoteCRI() &&
+				view.tab != remoteContainers && view.tab != remoteImages {
+				view.tab = remoteContainers
+				state.applyRemoteTab()
+				return
 			}
 			visible := view.tab == tab
 			if visible {
@@ -1740,7 +1835,7 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 	if token == 0 {
 		return
 	}
-	tab, sourceID, dockerContext := view.tab, session.ID, view.dockerContext
+	tab, scope := view.tab, view.actionScope()
 	view.failed, view.status = false, state.messages.Tools.RemoteLoading
 	runner := state.remoteCommandRunner(session)
 	go func() {
@@ -1750,7 +1845,7 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
 			state.endRemoteAction(keys, token)
-			if view.session != sourceID || view.dockerContext != dockerContext {
+			if view.actionScope() != scope {
 				return
 			}
 			if view.tab != tab || !state.remoteToolsVisible() {
@@ -2230,8 +2325,7 @@ func (state *State) runContainerTerminalAction(
 	if token == 0 {
 		return
 	}
-	sourceID := session.ID
-	dockerContext := view.dockerContext
+	scope := view.actionScope()
 	view.failed, view.status = false, state.messages.Tools.RemoteLoading
 	runner := state.remoteCommandRunner(session)
 	go func() {
@@ -2244,16 +2338,16 @@ func (state *State) runContainerTerminalAction(
 		if err == nil {
 			command, err = build(ctx, runner, runtime)
 			if err == nil {
-				command = remotetools.CommandWithContext(runtime, command, dockerContext)
+				command = remotetools.CommandWithContext(runtime, command, scope.dockerContext)
 			}
 		}
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
 			state.endRemoteAction(keys, token)
-			if !state.remoteToolsVisible() || view.session != sourceID || view.dockerContext != dockerContext || view.tab != tab {
+			if !state.remoteToolsVisible() || view.actionScope() != scope || view.tab != tab {
 				return
 			}
-			if selected != "" && view.selected != selected || state.activeSessionID != sourceID {
+			if selected != "" && view.selected != selected || state.activeSessionID != scope.session {
 				view.status, view.failed = "", false
 				return
 			}
@@ -2575,7 +2669,7 @@ func (state *State) rebuildRemoteRows() {
 			raw: [remoteMaxColumns]string{4: container.State, 6: netRaw, 7: health, 8: container.Status},
 		}
 	}
-	if view.containerGroupMode {
+	if view.containerGroupMode && !state.remoteCRI() {
 		groups := remotetools.BuildComposeGroups(nil, filtered)
 		var standalone []remotetools.Container
 		for _, c := range filtered {

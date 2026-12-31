@@ -1499,15 +1499,7 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareHostEnterKey()
 		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
-			switch tool {
-			case "":
-				return state.messages.IconAuto
-			case "docker":
-				return "Docker"
-			case "podman":
-				return "Podman"
-			}
-			return tool
+			return containerToolLabel(tool, state.messages.IconAuto)
 		})
 		choice := hostFormChoice(state.messages.HostSixel, rowHeight, &editor.sixelMode, hostSixelChoices[:], state.hostSixelChoiceLabel)
 		if choice.Changed() {
@@ -1763,12 +1755,26 @@ func (state *State) declareHostVNCRows() {
 	})
 }
 
+var containerTools = [...]string{"", "docker", "podman", "nerdctl", "crictl"}
+
 func hostContainerTools(system sshconn.RemoteSystem) []string {
-	tools := []string{"", "docker", "podman", "nerdctl", "crictl"}
 	if system == sshconn.SystemWindows {
-		return tools[:len(tools)-1]
+		return containerTools[:len(containerTools)-1]
 	}
-	return tools
+	return containerTools[:]
+}
+
+func containerToolLabel(tool, automatic string) string {
+	switch tool {
+	case "":
+		return automatic
+	case "docker":
+		return "Docker"
+	case "podman":
+		return "Podman"
+	default:
+		return tool
+	}
 }
 
 func (state *State) ftpEncryptionChoice(rowHeight float32, value *ftpclient.TLSMode) ui.Box {
