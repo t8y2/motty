@@ -510,6 +510,15 @@ func placementWindowID(place placement) int {
 	return nextWindowID()
 }
 
+// windowAttention marks window in the taskbar. A notification can arrive
+// before the window opened, and then there is nothing to mark.
+func windowAttention(window *app.Window) error {
+	if window == nil {
+		return nil
+	}
+	return window.RequestAttention()
+}
+
 func openWorkbenchWindow(application *app.Application, status *tray, hub *workbench.AIHub, hotkeys *globalToggle, newWindow func() error, background bool, place placement) error {
 	importSource, sourceErr := developmentImportSource(datadir.Current().Dir)
 	if sourceErr != nil {
@@ -636,6 +645,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		PreferredLanguages: preferredLanguages,
 		TerminalSymbolFont: terminalSymbolFontFamily,
 		Raise:              func() { mainWindow.Show() },
+		RequestAttention:   func() error { return windowAttention(mainWindow) },
 		StartAtLogin:       loginStart(),
 		StartElevated:      elevatedStarter(),
 		Elevated:           elevatedRun,

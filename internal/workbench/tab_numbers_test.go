@@ -20,7 +20,7 @@ func TestTabHintFollowsTheVisibleNumberAfterReordering(t *testing.T) {
 		var canvas gfx.Canvas
 		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 		hit, ok := hitByID(&canvas, hitTabList.At(int(workspace.ID)))
-		if detail := state.tabHoverDetail(session); detail != "" {
+		if detail := state.tabHoverDetail(session, ""); detail != "" {
 			identity += "\n" + detail
 		}
 		if !ok || hit.Hint != identity {

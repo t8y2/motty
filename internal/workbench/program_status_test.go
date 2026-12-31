@@ -31,7 +31,7 @@ func TestProgramStatusBackgroundTabAlertAndHint(t *testing.T) {
 	if session.programStatus.State != term.ProgramWorking || session.programStatus.Progress != 40 {
 		t.Fatalf("session status = %+v", session.programStatus)
 	}
-	if detail := state.tabHoverDetail(session); !strings.Contains(detail, m.Working+" 40%") {
+	if detail := state.tabHoverDetail(session, ""); !strings.Contains(detail, m.Working+" 40%") {
 		t.Fatalf("tab detail = %q", detail)
 	}
 	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
@@ -54,7 +54,7 @@ func TestProgramStatusBackgroundTabAlertAndHint(t *testing.T) {
 	if hint := state.programStatusHint(session); !strings.Contains(hint, blocked) {
 		t.Fatalf("blocked hint = %q", hint)
 	}
-	if detail := state.tabHoverDetail(session); !strings.Contains(detail, blocked) || strings.Contains(detail, m.Working+" 40%") {
+	if detail := state.tabHoverDetail(session, ""); !strings.Contains(detail, blocked) || strings.Contains(detail, m.Working+" 40%") {
 		t.Fatalf("updated tab detail = %q", detail)
 	}
 

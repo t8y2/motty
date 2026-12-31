@@ -360,6 +360,10 @@ type Options struct {
 	// Raise brings this window to the front, for a request from outside (a link,
 	// or a second launch). Nil leaves the window where it is.
 	Raise func()
+	// RequestAttention asks the desktop to mark this window while it is in the
+	// background: the taskbar button flashes on Windows, the Dock tile bounces
+	// on macOS. Nil asks for nothing.
+	RequestAttention func() error
 	// StartAtLogin reads and changes starting the program at login. Nil hides
 	// the setting.
 	StartAtLogin *LoginStart
