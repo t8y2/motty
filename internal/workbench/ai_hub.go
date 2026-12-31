@@ -235,8 +235,11 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	if err != nil {
 		return false, mode, "", 0, 0, "", stdio, root, "", err
 	}
-	token = read("ai.mcp.token")
-	if enabled && len(token) < mcp.MinTokenLen {
+	token, tokenErr := parseMCPToken(read("ai.mcp.token"))
+	if tokenErr != nil {
+		token = ""
+	}
+	if enabled && token == "" {
 		token = mcp.GenerateToken()
 		if err := db.SetSetting("ai.mcp.token", token); err != nil {
 			return false, mode, "", 0, 0, "", stdio, root, "", err
@@ -244,6 +247,32 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	}
 	blocklistSource, _, err = db.Setting(mcpCommandBlocklistSetting)
 	return enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, blocklistSource, err
+}
+
+// mcpTokenRune limits custom tokens to the RFC 6750 b64token alphabet. Besides
+// matching how bearer tokens are conventionally written, these characters need
+// no shell escaping in the exported Claude Code and CodeBuddy commands.
+func mcpTokenRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+		strings.ContainsRune("-._~+/=", r)
+}
+
+// parseMCPToken validates a user-supplied bearer token. An empty token means
+// automatic generation; otherwise it must satisfy the MCP server's rules.
+func parseMCPToken(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	if len(value) < mcp.MinTokenLen {
+		return "", fmt.Errorf("MCP token must be at least %d characters", mcp.MinTokenLen)
+	}
+	for _, r := range value {
+		if !mcpTokenRune(r) {
+			return "", errors.New("MCP token may only contain letters, digits, and - . _ ~ + / =")
+		}
+	}
+	return value, nil
 }
 
 func parseMCPListenHost(value string) (string, error) {

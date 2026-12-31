@@ -98,6 +98,7 @@ var (
 	hitAISaveMCPBlocklist    = tree.ID(aiSettingsHits, "ai-save-mcp-blocklist")
 	hitAISetMCPEnabled       = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
 	hitAISetMCPPort          = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPToken         = tree.ID(aiSettingsHits, "ai-set-mcp-token")
 	hitAISetMCPListenHost    = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
 	hitAISetMCPCopyEntry     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
 	hitAISetMCPCopy          = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
@@ -288,14 +289,16 @@ type aiSettingsUI struct {
 	stepsInput         text.Editor
 	mcpPortInput       text.Editor
 	mcpListenHostInput text.Editor
+	mcpTokenInput      text.Editor
 	agentCmdInput      text.Editor
 	// Field handles are bound once before the page declares them.
-	modelSearchField, modelField, stepsField, mcpPortField, mcpListenHostField, agentCmdField ui.Field
+	modelSearchField, modelField, stepsField, mcpPortField, mcpListenHostField, mcpTokenField, agentCmdField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
 	stepsEditing         bool
 	mcpPortEditing       bool
 	mcpListenHostEditing bool
+	mcpTokenEditing      bool
 	agentCmdEditing      bool
 	defaultModelChoice   string
 	defaultModelKeys     []string
@@ -328,6 +331,7 @@ type aiSettingsUI struct {
 	mcpVia             mcpVia // which client configuration the MCP page shows
 	mcpPortError       bool   // the port last typed was refused
 	mcpListenHostError bool   // the listen address last typed was refused
+	mcpTokenError      bool   // the token last typed was refused
 	mcpPreviewLines    []string
 	agentClient        aiMCPClient
 	agentPreviewLines  []string
@@ -485,6 +489,16 @@ func newMCPPortInput(value string) text.Editor {
 func newMCPListenHostInput(value string) text.Editor {
 	var editor text.Editor
 	editor.Restrict(printableLine, 64)
+	editor.Insert(value)
+	return editor
+}
+
+// newMCPTokenInput leaves validation to aiCommitMCPToken instead of filtering
+// runes here, so a pasted value with spaces or non-ASCII is rejected with a
+// message rather than silently rewritten.
+func newMCPTokenInput(value string) text.Editor {
+	var editor text.Editor
+	editor.Restrict(printableLine, 1024)
 	editor.Insert(value)
 	return editor
 }
@@ -647,6 +661,43 @@ func (state *State) aiCommitMCPListenHost() {
 	state.aiPut("ai.mcp.listen_host", host)
 }
 
+func (state *State) aiBeginMCPTokenEdit() {
+	cfg := &state.ai.cfg
+	if cfg.mcpTokenEditing {
+		return
+	}
+	cfg.mcpTokenInput = newMCPTokenInput(state.ai.settings.mcpToken)
+	cfg.mcpTokenInput.SetSelection(text.Range{Start: 0, End: cfg.mcpTokenInput.RuneCount()})
+	cfg.mcpTokenEditing, cfg.mcpTokenError = true, false
+}
+
+func (state *State) aiCommitMCPToken() {
+	cfg := &state.ai.cfg
+	if !cfg.mcpTokenEditing {
+		return
+	}
+	cfg.mcpTokenEditing = false
+	value := strings.TrimSpace(cfg.mcpTokenInput.String())
+	cfg.mcpTokenInput = newMCPTokenInput("")
+	token, err := parseMCPToken(value)
+	if err != nil {
+		cfg.mcpTokenError = true
+		return
+	}
+	cfg.mcpTokenError = false
+	if token == state.ai.settings.mcpToken && state.ai.mcpError == "" {
+		return
+	}
+	if token == "" {
+		if state.aiPut("ai.mcp.token", "") {
+			cfg.tokenReset = true
+			state.ai.mcpToken = ""
+		}
+		return
+	}
+	state.aiPut("ai.mcp.token", token)
+}
+
 func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if !state.aiSettingsVisible() {
 		return false
@@ -658,12 +709,16 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		// press that commits another refused one says it again just below.
 		cfg.mcpPortError = false
 		cfg.mcpListenHostError = false
+		cfg.mcpTokenError = false
 	}
 	if cfg.dialog == aiDialogNone && cfg.mcpPortEditing && id != hitAISetMCPPort {
 		state.aiCommitMCPPort()
 	}
 	if cfg.dialog == aiDialogNone && cfg.mcpListenHostEditing && id != hitAISetMCPListenHost {
 		state.aiCommitMCPListenHost()
+	}
+	if cfg.dialog == aiDialogNone && cfg.mcpTokenEditing && id != hitAISetMCPToken {
+		state.aiCommitMCPToken()
 	}
 	if cfg.dialog == aiDialogNone && cfg.agentCmdEditing && id != hitAISetAgentCommand {
 		state.aiCommitAgentCommand()
@@ -777,6 +832,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiBeginMCPPortEdit()
 	case id == hitAISetMCPListenHost:
 		state.aiBeginMCPListenHostEdit()
+	case id == hitAISetMCPToken:
+		state.aiBeginMCPTokenEdit()
 	case id == hitAISetAgentCommand:
 		state.aiBeginAgentCommandEdit()
 	case id == hitAISetMCPTransferChoose:
@@ -798,6 +855,7 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetMCPCopyToken:
 		state.aiCopyMCP(id, state.ai.mcpToken)
 	case id == hitAISetMCPReset:
+		cfg.mcpTokenError = false
 		if browserPlatform() {
 			if state.ai.settings.mcpEnabled && state.replaceWebToken(mcp.GenerateToken()) {
 				cfg.tokenReset = true
@@ -1044,6 +1102,12 @@ func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		return gfx.EventResult{Focus: hitAISetMCPListenHost, FocusVisible: true, Handled: true, Repaint: true}, true
 	}
 	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
+		event.Kind == gfx.PointerDown && event.Target == hitAISetMCPToken &&
+		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
+		state.aiBeginMCPTokenEdit()
+		return gfx.EventResult{Focus: hitAISetMCPToken, FocusVisible: true, Handled: true, Repaint: true}, true
+	}
+	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
 		event.Kind == gfx.PointerDown && event.Target == hitAISetAgentCommand &&
 		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
 		state.aiBeginAgentCommandEdit()
@@ -1123,6 +1187,22 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			case gfx.KeyEscape:
 				cfg.mcpListenHostEditing, cfg.mcpListenHostInput, cfg.mcpListenHostError = false, newMCPListenHostInput(""), false
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
+		if cfg.mcpTokenEditing && event.Target != hitAISetMCPToken {
+			state.aiCommitMCPToken()
+		}
+		if cfg.mcpTokenEditing && event.Target == hitAISetMCPToken {
+			if event.Key == gfx.KeyTab {
+				state.aiCommitMCPToken()
+			}
+			switch event.Key {
+			case gfx.KeyEnter:
+				state.aiCommitMCPToken()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case gfx.KeyEscape:
+				cfg.mcpTokenEditing, cfg.mcpTokenInput, cfg.mcpTokenError = false, newMCPTokenInput(""), false
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
 		}
@@ -1206,6 +1286,8 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return &cfg.mcpPortInput
 	case hit == hitAISetMCPListenHost:
 		return &cfg.mcpListenHostInput
+	case hit == hitAISetMCPToken:
+		return &cfg.mcpTokenInput
 	case hit == hitAISetAgentCommand:
 		return &cfg.agentCmdInput
 	}

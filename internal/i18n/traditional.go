@@ -2623,6 +2623,8 @@ var traditionalAISettings = AISettingsMessages{
 	MCPCopyFailed:               "複製失敗",
 	MCPToken:                    "存取權杖",
 	MCPTokenDesc:                "重置會中斷所有用戶端。",
+	MCPTokenAutomatic:           "自動產生",
+	MCPTokenInvalidRow:          "至少 24 個字元，僅可包含字母、數字及 - . _ ~ + / =。",
 	MCPReset:                    "重置權杖",
 	MCPResetDone:                "權杖已重置",
 

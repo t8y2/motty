@@ -84,8 +84,9 @@ var aiMCPClients = func() (clients [aiMCPClientCount]aiMCPClient) {
 
 func aiMCPClientName(client aiMCPClient) string { return aiMCPClientNames[client] }
 
-// The endpoint is a local HTTP URL; the server generates a base64url token.
-// Both are shell-safe in the existing Claude Code command on Windows and Unix.
+// The endpoint is a local HTTP URL and the token is restricted to RFC 6750
+// characters by parseMCPToken. Both are shell-safe in the existing Claude Code
+// and CodeBuddy commands on Windows and Unix.
 func aiMCPConfig(client aiMCPClient, endpoint, token string, entryOnly bool) string {
 	switch client {
 	case aiMCPClaude:

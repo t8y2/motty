@@ -174,6 +174,7 @@ type aiSettings struct {
 	// External access (MCP): whether it is enabled and the shared access level.
 	mcpEnabled      bool
 	webToken        string
+	mcpToken        string
 	mcpMode         gate.Mode
 	mcpPort         int
 	mcpListenHost   string
@@ -457,7 +458,7 @@ func mcpSwitchKey() string {
 var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
-	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host",
+	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host", "ai.mcp.token",
 	mcpQuietApprovalSetting, mcpCommandBlocklistSetting,
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
@@ -534,6 +535,11 @@ func decodeAISettings(values map[string]string) aiSettings {
 	read("ai.mcp.listen_host", func(v string) {
 		if host, err := parseMCPListenHost(v); err == nil {
 			settings.mcpListenHost = host
+		}
+	})
+	read("ai.mcp.token", func(v string) {
+		if token, err := parseMCPToken(v); err == nil {
+			settings.mcpToken = token
 		}
 	})
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })

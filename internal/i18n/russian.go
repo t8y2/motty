@@ -1474,6 +1474,8 @@ var russianMessages = Messages{
 		MCPCopyFailed:                   "Не удалось скопировать",
 		MCPToken:                        "Токен доступа",
 		MCPTokenDesc:                    "Сброс токена отключит всех клиентов.",
+		MCPTokenAutomatic:               "Автоматически",
+		MCPTokenInvalidRow:              "Используйте не менее 24 символов: только латинские буквы, цифры и - . _ ~ + / =.",
 		MCPReset:                        "Сбросить токен",
 		MCPResetDone:                    "Токен сброшен",
 		MCPConfig:                       "Конфигурация клиента",
