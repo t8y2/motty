@@ -3810,18 +3810,26 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		return !worker.handles.isThrottled(), nil
 	}
 	// An ordered plan alone does not order concurrent writes. Wait for every
-	// asset to finish before starting the root index. Serial recovery below
-	// already walks the plan in order and skips completed files.
+	// asset to finish before starting the root index files. Serial recovery
+	// below already walks the plan in order and skips completed files.
 	batch := files
-	if last := len(files) - 1; last > 0 && isRootIndexRemote(next.remote, files[last].remote) {
-		batch = files[:last]
+	split := len(files)
+	for split > 0 && isRootIndexRemote(next.remote, files[split-1].remote) {
+		split--
+	}
+	if split > 0 && split < len(files) {
+		batch = files[:split]
 	}
 	failIndex, err := runConcurrentBounded(worker, generation, next.id, batch, serial, gate, func(index int, task plannedUpload, stop <-chan struct{}) (bool, error) {
 		return uploadOne(index, task, stop, false)
 	})
 	if err == nil && len(batch) < len(files) {
-		failIndex = len(batch)
-		_, err = uploadOne(failIndex, files[failIndex], nil, false)
+		for index := len(batch); index < len(files); index++ {
+			failIndex = index
+			if _, err = uploadOne(index, files[index], nil, false); err != nil {
+				break
+			}
+		}
 	}
 	if err != nil && ((!serial && len(files) > 1) || worker.isOverlapped(next.id)) && !worker.stopped(generation, next.id) && isConcurrentSFTPFailure(err) {
 		if !worker.acquireSerialSlot(generation, next.id) {
@@ -4053,18 +4061,30 @@ func isRootIndexRemote(root, remote string) bool {
 	return path.Dir(remote) == path.Clean(root) && isIndexHTML(path.Base(remote))
 }
 
-// Keep the root entry page behind its assets when merging a site. Move only
-// a regular file, leaving directory traversal and link handling intact.
+// Keep the root entry pages behind their assets when merging a site. Move only
+// regular files, leaving directory traversal and link handling intact. Every
+// matching case variant is deferred so a case-sensitive tree cannot publish
+// one index while another still sits ahead of its assets.
 func indexLast(plan []localPlanItem, name string) {
 	wantDir, wantBase := path.Split(name)
-	for i, item := range plan {
-		dir, base := path.Split(item.relative)
-		if dir == wantDir && isIndexHTML(base) && isIndexHTML(wantBase) && !item.directory && item.link == "" {
-			copy(plan[i:], plan[i+1:])
-			plan[len(plan)-1] = item
-			return
-		}
+	if !isIndexHTML(wantBase) {
+		return
 	}
+	rest := make([]localPlanItem, 0, len(plan))
+	var deferred []localPlanItem
+	for _, item := range plan {
+		dir, base := path.Split(item.relative)
+		if dir == wantDir && isIndexHTML(base) && !item.directory && item.link == "" {
+			deferred = append(deferred, item)
+			continue
+		}
+		rest = append(rest, item)
+	}
+	if len(deferred) == 0 {
+		return
+	}
+	copy(plan, rest)
+	copy(plan[len(rest):], deferred)
 }
 
 // planTotals counts the files and bytes a plan moves. Directories and links

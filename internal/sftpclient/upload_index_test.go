@@ -15,10 +15,29 @@ import (
 	"motty/internal/scpclient"
 )
 
+func distinctIndexNames(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	upper, lower := filepath.Join(dir, "Index.html"), filepath.Join(dir, "index.html")
+	if err := os.WriteFile(upper, []byte("A"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lower, []byte("B"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotUpper, errUpper := os.ReadFile(upper)
+	gotLower, errLower := os.ReadFile(lower)
+	return errUpper == nil && errLower == nil && string(gotUpper) == "A" && string(gotLower) == "B"
+}
+
 func TestFolderMergeKeepsOldIndexWhenAssetFails(t *testing.T) {
-	for _, indexName := range []string{"index.html", "Index.html", "INDEX.HTML"} {
+	indexSets := [][]string{{"index.html"}, {"Index.html"}, {"INDEX.HTML"}}
+	if distinctIndexNames(t) {
+		indexSets = append(indexSets, []string{"Index.html", "index.html"})
+	}
+	for _, indexNames := range indexSets {
 		for _, mode := range []string{"ordinary", "compressed", "bundle"} {
-			t.Run(indexName+"/"+mode, func(t *testing.T) {
+			t.Run(strings.Join(indexNames, "+")+"/"+mode, func(t *testing.T) {
 				var worker *Worker
 				var parent string
 				var run ArchiveCommand
@@ -36,13 +55,16 @@ func TestFolderMergeKeepsOldIndexWhenAssetFails(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				index := filepath.Join(dst, indexName)
 				extra := filepath.Join(local, "readme")
-				for name, body := range map[string]string{
-					index: "old", extra: "extra",
-					filepath.Join(src, indexName): "new",
+				files := map[string]string{
+					extra:                         "extra",
 					filepath.Join(src, "main.js"): "script",
-				} {
+				}
+				for _, indexName := range indexNames {
+					files[filepath.Join(dst, indexName)] = "old-" + indexName
+					files[filepath.Join(src, indexName)] = "new-" + indexName
+				}
+				for name, body := range files {
 					if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -66,8 +88,11 @@ func TestFolderMergeKeepsOldIndexWhenAssetFails(t *testing.T) {
 				if result := queueResult(t, id, queued, worker); !errors.Is(result.Err, ErrDestinationExists) {
 					t.Fatalf("expected file/directory conflict at main.js, got %v", result.Err)
 				}
-				if data, err := os.ReadFile(index); err != nil || string(data) != "old" {
-					t.Fatalf("index after failed merge = %q, %v", data, err)
+				for _, indexName := range indexNames {
+					index := filepath.Join(dst, indexName)
+					if data, err := os.ReadFile(index); err != nil || string(data) != "old-"+indexName {
+						t.Fatalf("%s after failed merge = %q, %v", indexName, data, err)
+					}
 				}
 			})
 		}
@@ -78,60 +103,107 @@ func TestFolderMergeKeepsOldIndexWhenAssetFails(t *testing.T) {
 // concurrent queue with index.html merely sorted last can still get here early.
 type siteUploadRemote struct {
 	remote
-	indexPartial string
+	indexPartials []string
 }
 
 func (r siteUploadRemote) OpenTransferFile(name string, flags int) (TransferFile, error) {
-	if name == r.indexPartial {
+	for _, partial := range r.indexPartials {
+		if name != partial {
+			continue
+		}
 		for _, asset := range []string{"site/app.css", "site/main.js"} {
 			if _, err := r.Lstat(asset); err != nil {
 				return nil, errors.New("index started before " + asset + " was published")
 			}
 		}
+		break
 	}
 	return r.remote.OpenTransferFile(name, flags)
 }
 
 func TestFolderUploadWaitsForAssetsBeforeIndex(t *testing.T) {
-	for _, indexName := range []string{"index.html", "Index.html", "INDEX.HTML"} {
-		t.Run(indexName, func(t *testing.T) {
+	indexSets := [][]string{{"index.html"}, {"Index.html"}, {"INDEX.HTML"}}
+	if distinctIndexNames(t) {
+		indexSets = append(indexSets, []string{"Index.html", "index.html"})
+	}
+	for _, indexNames := range indexSets {
+		t.Run(strings.Join(indexNames, "+"), func(t *testing.T) {
 			src := t.TempDir()
-			for _, name := range []string{indexName, "main.js", "app.css"} {
+			for _, name := range append(append([]string{}, indexNames...), "main.js", "app.css") {
 				if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
+			partials := make([]string, len(indexNames))
+			for i, indexName := range indexNames {
+				partials[i] = remotePartialPath("site/"+indexName, filepath.Join(src, indexName))
+			}
 			worker, root := newProtocolWorkerOn(t, nil, func(r remote) Remote {
-				return siteUploadRemote{remote: r, indexPartial: remotePartialPath("site/"+indexName, filepath.Join(src, indexName))}
+				return siteUploadRemote{remote: r, indexPartials: partials}
 			})
 			id, queued := worker.QueueUpload(src, "site", true, ExistingFail)
 			if result := queueResult(t, id, queued, worker); result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			if data, err := os.ReadFile(filepath.Join(root, "site", indexName)); err != nil || string(data) != indexName {
-				t.Fatalf("published index = %q, %v", data, err)
+			for _, indexName := range indexNames {
+				if data, err := os.ReadFile(filepath.Join(root, "site", indexName)); err != nil || string(data) != indexName {
+					t.Fatalf("published %s = %q, %v", indexName, data, err)
+				}
 			}
 			files := snapshotOf(worker, id).Files
-			if last, ok := files.At(2); !ok || last.Path != indexName || last.State != TransferCompleted {
-				t.Fatalf("last transfer detail = %+v", last)
+			seenIndex := false
+			gotIndex := map[string]bool{}
+			for i := 0; i < files.Len(); i++ {
+				item, ok := files.At(i)
+				if !ok || item.State != TransferCompleted {
+					t.Fatalf("transfer detail %d = %+v", i, item)
+				}
+				isIndex := false
+				for _, indexName := range indexNames {
+					if item.Path == indexName {
+						isIndex = true
+						gotIndex[indexName] = true
+						break
+					}
+				}
+				if isIndex {
+					seenIndex = true
+					continue
+				}
+				if seenIndex {
+					t.Fatalf("asset %s transferred after a root index: %+v", item.Path, item)
+				}
+			}
+			for _, indexName := range indexNames {
+				if !gotIndex[indexName] {
+					t.Fatalf("missing transfer detail for %s", indexName)
+				}
 			}
 		})
 	}
 }
 
 func TestSCPFolderUploadSendsRootIndexLast(t *testing.T) {
-	for _, indexName := range []string{"index.html", "Index.html", "INDEX.HTML"} {
-		t.Run(indexName, func(t *testing.T) {
+	indexSets := [][]string{{"index.html"}, {"Index.html"}, {"INDEX.HTML"}}
+	if distinctIndexNames(t) {
+		indexSets = append(indexSets, []string{"Index.html", "index.html"})
+	}
+	assets := []string{"app.css", "assets/x", "main.js"}
+	for _, indexNames := range indexSets {
+		t.Run(strings.Join(indexNames, "+"), func(t *testing.T) {
 			src := t.TempDir()
 			if err := os.Mkdir(filepath.Join(src, "assets"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			for name, body := range map[string]string{
-				indexName:                    "index",
+			files := map[string]string{
 				"main.js":                    "script",
 				"app.css":                    "style",
 				filepath.Join("assets", "x"): "asset",
-			} {
+			}
+			for _, indexName := range indexNames {
+				files[indexName] = "index"
+			}
+			for name, body := range files {
 				if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -162,12 +234,27 @@ func TestSCPFolderUploadSendsRootIndexLast(t *testing.T) {
 			mu.Lock()
 			got := append([]string(nil), sent...)
 			mu.Unlock()
-			if len(got) == 0 || got[len(got)-1] != indexName {
-				t.Fatalf("SCP send order = %v, want %s last", got, indexName)
+			pos := map[string]int{}
+			for i, name := range got {
+				pos[name] = i
 			}
-			for _, name := range got[:len(got)-1] {
-				if !strings.Contains(name, "/") && strings.EqualFold(name, "index.html") {
-					t.Fatalf("SCP send order = %v, root index sent before remaining assets", got)
+			firstIndex := len(got)
+			for _, indexName := range indexNames {
+				at, ok := pos[indexName]
+				if !ok {
+					t.Fatalf("SCP send order = %v, missing %s", got, indexName)
+				}
+				if at < firstIndex {
+					firstIndex = at
+				}
+			}
+			for _, asset := range assets {
+				at, ok := pos[asset]
+				if !ok {
+					t.Fatalf("SCP send order = %v, missing asset %s", got, asset)
+				}
+				if at >= firstIndex {
+					t.Fatalf("SCP send order = %v, asset %s sent after a root index", got, asset)
 				}
 			}
 		})
