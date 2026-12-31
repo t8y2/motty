@@ -109,14 +109,15 @@ func parseLogcatLevelChar(ch byte) (level logcatLevel, silent, ok bool) {
 // Continuation lines emitted without a threadtime prefix inherit the previous
 // entry's pid, tid, level, and tag so stack traces stay grouped under filters.
 type logcatLineMeta struct {
-	pid      int
-	tid      int
-	level    logcatLevel
-	tag      string
-	message  string
-	parsed   bool
-	banner   bool
-	critical bool
+	pid       int
+	tid       int
+	targetPID int
+	level     logcatLevel
+	tag       string
+	message   string
+	parsed    bool
+	banner    bool
+	critical  bool
 }
 
 // parseLogcatThreadtime parses one `adb logcat -v threadtime` line without
@@ -174,15 +175,38 @@ func parseLogcatThreadtime(line string) (logcatLineMeta, bool) {
 		tag = strings.TrimSpace(rest)
 	}
 	meta := logcatLineMeta{
-		pid:     pid,
-		tid:     tid,
-		level:   level,
-		tag:     tag,
-		message: message,
-		parsed:  true,
+		pid:       pid,
+		tid:       tid,
+		targetPID: logcatTombstonePID(tag, message),
+		level:     level,
+		tag:       tag,
+		message:   message,
+		parsed:    true,
 	}
 	meta.critical = isLogcatCriticalLine(line, meta)
 	return meta, true
+}
+
+// logcatTombstonePID extracts the crashing process PID from a native crash
+// tombstone header (`pid: 1234, tid: 1234, name: ... >>> pkg <<<`), whose log
+// entry PID belongs to crash_dump/debuggerd instead.
+func logcatTombstonePID(tag, message string) int {
+	if !strings.EqualFold(tag, "DEBUG") || !strings.Contains(message, ">>>") {
+		return 0
+	}
+	index := strings.Index(message, "pid: ")
+	if index < 0 {
+		return 0
+	}
+	rest := message[index+len("pid: "):]
+	if end := strings.IndexAny(rest, ", "); end >= 0 {
+		rest = rest[:end]
+	}
+	pid, err := strconv.Atoi(rest)
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
 }
 
 func cutSpaceField(s string) (field, rest string, ok bool) {
@@ -591,6 +615,7 @@ type adbLogcatState struct {
 	resolvingPID    bool
 	lookupCancel    context.CancelFunc
 	lookupPackage   string
+	lookupGen       uint64
 	retracking      bool
 	retrackPackage  string
 	retrackBuffer   adb.LogcatBuffer
@@ -614,6 +639,10 @@ type adbLogcatState struct {
 	// Absolute line numbers in [parsedFirst, parsedEnd) index the metadata ring.
 	parsedFirst, parsedEnd int64
 	parsedMeta             [remoteLogBufferLines]logcatLineMeta
+	// tombstoneTarget maps a crash_dump/debuggerd PID to the crashing process
+	// PID from its latest tombstone header, so interleaved logs in the default
+	// buffer do not break targetPID inheritance.
+	tombstoneTarget map[int]int
 	// Cached parsed tag filter.
 	tagFilterRaw string
 	tagFilter    logcatTagFilter
@@ -675,6 +704,8 @@ func (view *remoteLogView) updateLogcatMatches(query string, changed bool) {
 	var prev logcatLineMeta
 	if lc.parsedEnd > 0 && first <= lc.parsedEnd {
 		prev = lc.parsedMeta[(lc.parsedEnd-1)%remoteLogBufferLines]
+	} else if len(lc.tombstoneTarget) > 0 {
+		clear(lc.tombstoneTarget)
 	}
 	// Release strings even when the byte limit evicts more lines than arrive.
 	for n := lc.parsedFirst; n < min(first, lc.parsedEnd); n++ {
@@ -685,9 +716,33 @@ func (view *remoteLogView) updateLogcatMatches(query string, changed bool) {
 		meta, ok := parseLogcatThreadtime(line)
 		if !ok && !meta.banner {
 			if prev.parsed {
-				meta = logcatLineMeta{pid: prev.pid, tid: prev.tid, level: prev.level, tag: prev.tag, message: line, parsed: true}
+				meta = logcatLineMeta{
+					pid:       prev.pid,
+					tid:       prev.tid,
+					targetPID: prev.targetPID,
+					level:     prev.level,
+					tag:       prev.tag,
+					message:   line,
+					parsed:    true,
+				}
 			}
 			meta.critical = isLogcatCriticalLine(line, meta)
+		} else if ok && strings.EqualFold(meta.tag, "DEBUG") {
+			if strings.Contains(meta.message, "*** *** *** *** ***") {
+				delete(lc.tombstoneTarget, meta.pid)
+			} else if meta.targetPID != 0 {
+				if lc.tombstoneTarget == nil {
+					lc.tombstoneTarget = make(map[int]int, 4)
+				} else if len(lc.tombstoneTarget) >= 64 {
+					clear(lc.tombstoneTarget)
+				}
+				lc.tombstoneTarget[meta.pid] = meta.targetPID
+			} else if target := lc.tombstoneTarget[meta.pid]; target != 0 {
+				// Follow-up tombstone lines (backtrace, registers, memory map)
+				// come from the same crash_dump/debuggerd entry as the header,
+				// even when other processes interleave lines in the default buffer.
+				meta.targetPID = target
+			}
 		}
 		lc.parsedMeta[n%remoteLogBufferLines] = meta
 		prev = meta
@@ -720,11 +775,19 @@ func (view *remoteLogView) updateLogcatMatches(query string, changed bool) {
 	}
 }
 
+// pidFilterNeedsClient reports whether lines must be filtered by PID in the
+// panel. adb filters a single PID on main/system when supported, but older
+// Android versions reject --pid and buffers with native crash tombstones are
+// never filtered safely on the device.
+func (lc *adbLogcatState) pidFilterNeedsClient() bool {
+	return len(lc.resolvedPIDs) > 0
+}
+
 func (lc *adbLogcatState) filterActive(query string) bool {
 	return query != "" ||
 		lc.minLevel > logcatLevelVerbose ||
 		lc.parsedTagFilter().active() ||
-		len(lc.resolvedPIDs) > 1
+		lc.pidFilterNeedsClient()
 }
 
 func (lc *adbLogcatState) filterKey(query string) string {
@@ -734,7 +797,9 @@ func (lc *adbLogcatState) filterKey(query string) string {
 	b.WriteString(strings.TrimSpace(lc.tagField.Text()))
 	b.WriteByte(0)
 	b.WriteString(query)
-	if len(lc.resolvedPIDs) > 1 {
+	b.WriteByte(0)
+	b.WriteString(string(lc.buffer))
+	if lc.pidFilterNeedsClient() {
 		b.WriteByte(0)
 		for i, pid := range lc.resolvedPIDs {
 			if i > 0 {
@@ -747,8 +812,13 @@ func (lc *adbLogcatState) filterKey(query string) string {
 }
 
 func (lc *adbLogcatState) matchesLine(meta logcatLineMeta, line, query string) bool {
-	if len(lc.resolvedPIDs) > 1 {
-		if !meta.parsed || !slices.Contains(lc.resolvedPIDs, meta.pid) {
+	if lc.pidFilterNeedsClient() {
+		if meta.parsed {
+			if !slices.Contains(lc.resolvedPIDs, meta.pid) &&
+				(meta.targetPID == 0 || !slices.Contains(lc.resolvedPIDs, meta.targetPID)) {
+				return false
+			}
+		} else if len(lc.resolvedPIDs) > 1 {
 			return false
 		}
 	}
@@ -809,6 +879,10 @@ func (view *remoteLogView) snapshotADBLogcat() {
 		if view.snapshot.err != nil {
 			lc.actionErr = view.snapshot.err.Error()
 		}
+		// The failed replacement must not arm retrack or override the restored
+		// capture when its process starts again.
+		lc.generation++
+		lc.stopRetrack()
 		lc.retrySource = lc.logcatSource
 		lc.logcatSource = lc.previousSource
 		view.buffer, lc.previous = lc.previous, nil
@@ -896,12 +970,144 @@ func (state *State) startADBLogcat(session *Session, view *remoteLogView, source
 					if session.remoteLogs != view || view.logcat != lc || lc.generation != gen || !session.canViewRemoteLogs() {
 						continue
 					}
+					if lc.previous != nil {
+						view.snapshotADBLogcat()
+						if lc.generation != gen {
+							return
+						}
+					}
 					state.startADBLogcatRetrack(session, view, trackedBuf, trackedPkg)
 					return
 				}
 			})
 		}
 	}()
+	if trackedPkg != "" {
+		interval := lc.retrackInterval
+		if interval <= 0 {
+			interval = logcatRetrackInterval
+		}
+		go watchADBLogcatPackage(conn, view, lc, source, gen, interval, ctx)
+	}
+}
+
+// watchADBLogcatPackage polls a package-filtered stream's resolved PIDs while
+// the adb process is still running. A live `adb logcat --pid=<old>` does not
+// exit when the target process is replaced, so without this poll an app
+// restart would leave the panel on a stale PID with no new output.
+func watchADBLogcatPackage(conn adbLogcatConnection, view *remoteLogView, lc *adbLogcatState, source logcatSource, gen uint64, interval time.Duration, ctx context.Context) {
+	if conn == nil || source.appliedPackage == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = logcatRetrackInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if lc.paused.Load() {
+			continue
+		}
+		pids, err := conn.ResolvePackagePIDs(ctx, source.appliedPackage)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && !errors.Is(err, adb.ErrProcessNotFound) {
+			continue
+		}
+		if err != nil {
+			pids = nil
+		}
+		if len(pids) == 0 {
+			if postADBLogcatWatchEvent(lc, view, gen, ctx, interval, func(state *State, session *Session) {
+				if view.cancel != nil {
+					view.cancel()
+					view.cancel = nil
+				}
+				// Preserve the previous capture while waiting if the canceled
+				// stream produced no lines, instead of letting snapshotADBLogcat
+				// roll back and kill retrack on the next frame.
+				if lc.previous != nil {
+					view.buffer.snapshot(&view.snapshot)
+					if len(view.snapshot.lines) == 0 {
+						view.buffer, lc.previous = lc.previous, nil
+						view.resetOutput()
+						view.buffer.snapshot(&view.snapshot)
+					} else {
+						lc.previous = nil
+					}
+				}
+				state.startADBLogcatRetrack(session, view, source.buffer, source.appliedPackage)
+			}) {
+				return
+			}
+			continue
+		}
+		if sameLogcatPIDSet(pids, source.resolvedPIDs) {
+			continue
+		}
+		updated := source
+		updated.resolvedPIDs = pids
+		if postADBLogcatWatchEvent(lc, view, gen, ctx, interval, func(state *State, session *Session) {
+			state.startADBLogcat(session, view, updated)
+		}) {
+			return
+		}
+	}
+}
+
+// postADBLogcatWatchEvent delivers a watcher action to the window that owns
+// the tab. It returns false when the tab moved to another window before the
+// callback ran, so the caller can retry on its next poll.
+func postADBLogcatWatchEvent(lc *adbLogcatState, view *remoteLogView, gen uint64, ctx context.Context, interval time.Duration, action func(*State, *Session)) bool {
+	ack := make(chan bool, 1)
+	lc.postStreamEnd(func(state *State) {
+		for index := range state.sessions {
+			session := &state.sessions[index]
+			if session.remoteLogs != view || view.logcat != lc {
+				continue
+			}
+			switch {
+			case lc.generation != gen, !session.canViewRemoteLogs(), lc.retracking:
+				ack <- true
+				return
+			case lc.clearing || lc.resolvingPID || lc.paused.Load():
+				ack <- false
+				return
+			}
+			action(state, session)
+			ack <- true
+			return
+		}
+		ack <- false
+	})
+	wait := 2 * interval
+	if wait <= 0 {
+		wait = 2 * logcatRetrackInterval
+	}
+	select {
+	case handled := <-ack:
+		return handled
+	case <-ctx.Done():
+		return true
+	case <-time.After(wait):
+		return false
+	}
+}
+
+func sameLogcatPIDSet(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	aSorted, bSorted := slices.Clone(a), slices.Clone(b)
+	slices.Sort(aSorted)
+	slices.Sort(bSorted)
+	return slices.Equal(aSorted, bSorted)
 }
 
 // restartADBLogcat retries logcat capture using the currently applied PID or
@@ -989,9 +1195,11 @@ func (state *State) requestADBLogcat(session *Session, view *remoteLogView, targ
 		return
 	}
 
-	// Keep the current stream and its filters until pidof succeeds.
-	lc.generation++
-	gen := lc.generation
+	// Keep the current stream and its filters until pidof succeeds. Use a
+	// separate generation so a failed lookup or a window detach does not
+	// invalidate the stream that was deliberately left running.
+	lc.lookupGen++
+	gen := lc.lookupGen
 	lc.setStreamPost(func(fn func(*State)) { state.aiPost(fn) })
 	lc.resolvingPID = true
 	lc.lookupPackage = pkg
@@ -1005,7 +1213,7 @@ func (state *State) requestADBLogcat(session *Session, view *remoteLogView, targ
 		lc.postStreamEnd(func(state *State) {
 			for index := range state.sessions {
 				session := &state.sessions[index]
-				if session.remoteLogs != view || view.logcat != lc || lc.generation != gen {
+				if session.remoteLogs != view || view.logcat != lc || lc.lookupGen != gen {
 					continue
 				}
 				lc.resolvingPID = false
@@ -1226,6 +1434,30 @@ func (state *State) loadADBLogcatProcesses(session *Session, view *remoteLogView
 			}
 		})
 	}()
+}
+
+// resumeADBLogcatAfterAttach restores logcat callbacks that were bound to the
+// window the tab left, and re-arms package retrack if the stream ended or the
+// wait was interrupted during the transfer.
+func (state *State) resumeADBLogcatAfterAttach(session *Session) {
+	view := session.remoteLogs
+	if view == nil || view.logcat == nil {
+		return
+	}
+	lc := view.logcat
+	if !session.canViewRemoteLogs() || lc.clearing || lc.resolvingPID {
+		return
+	}
+	if lc.retracking {
+		state.startADBLogcatRetrack(session, view, lc.retrackBuffer, lc.retrackPackage)
+		return
+	}
+	if lc.appliedPackage == "" || lc.clearFailed || lc.actionErr != "" {
+		return
+	}
+	if view.buffer == nil || view.buffer.isDone() {
+		state.startADBLogcatRetrack(session, view, lc.buffer, lc.appliedPackage)
+	}
 }
 
 // startADBLogcatRetrack polls ResolvePackagePIDs until pkg is running again,

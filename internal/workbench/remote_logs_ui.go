@@ -920,6 +920,7 @@ func (view *remoteLogView) resetOutput() {
 	if view.logcat != nil {
 		view.logcat.parsedFirst, view.logcat.parsedEnd = 0, 0
 		clear(view.logcat.parsedMeta[:])
+		clear(view.logcat.tombstoneTarget)
 		view.matchRevision, view.matches = 0, view.matches[:0]
 	}
 	view.selection.Clear()

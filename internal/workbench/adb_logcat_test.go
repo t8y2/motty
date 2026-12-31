@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -934,6 +935,420 @@ func TestADBLogcatInvalidProcessHidesRetryWhenStopped(t *testing.T) {
 	status, _, retry, shown := state.adbLogcatStatus(session, v)
 	if !shown || status != state.messages.RemoteLogs.LogcatInvalidProcess || retry {
 		t.Fatalf("status=%q retry=%v shown=%v", status, retry, shown)
+	}
+}
+
+func TestADBLogcatLiveRetrackOnPIDChange(t *testing.T) {
+	var resolveCalls atomic.Int32
+	conn := &fakeADBLogcatConn{
+		pidofFn: func(_ context.Context, pkg string) ([]int, error) {
+			if resolveCalls.Add(1) == 1 {
+				return []int{101}, nil
+			}
+			return []int{202}, nil
+		},
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			if start != nil {
+				start()
+			}
+			switch opts.PID {
+			case 101:
+				line([]byte("12-24 10:00:00.000   101   101 I App: first run"))
+			case 202:
+				line([]byte("12-24 10:00:02.000   202   202 I App: restarted"))
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	state, session := newTestADBSession(t, "pixel", conn)
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	session.remoteLogs = v
+
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "com.example.app")
+	waitForCondition(t, 2*time.Second, func() bool {
+		state.drainAI()
+		v.snapshotADBLogcat()
+		conn.mu.Lock()
+		lastPID := 0
+		if len(conn.streamCalls) > 0 {
+			lastPID = conn.streamCalls[len(conn.streamCalls)-1].PID
+		}
+		conn.mu.Unlock()
+		return lastPID == 202 && v.logcat.pidBadge() == "PID 202" &&
+			strings.Contains(v.adbLogcatExportText(), "restarted")
+	}, "live stream restarted with new PID")
+	session.stopRemoteLogs()
+}
+
+func TestADBLogcatFailedPackageReplacementDoesNotRearmRetrack(t *testing.T) {
+	conn := &fakeADBLogcatConn{
+		pidofFn: func(context.Context, string) ([]int, error) { return []int{77}, nil },
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			if start != nil {
+				start()
+			}
+			if opts.PID == 77 {
+				return errors.New("spawn failed")
+			}
+			line([]byte("12-24 10:00:00.000    10    10 I App: important"))
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	state, session := newTestADBSession(t, "pixel", conn)
+	v := &remoteLogView{logcat: newADBLogcatState(), buffer: new(remoteLogBuffer)}
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	session.remoteLogs = v
+
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "")
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		v.snapshotADBLogcat()
+		return strings.Contains(v.adbLogcatExportText(), "important")
+	}, "initial capture")
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "com.example.bad")
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		v.snapshotADBLogcat()
+		return v.logcat.actionErr == "spawn failed"
+	}, "failed package replacement")
+	time.Sleep(80 * time.Millisecond)
+	state.drainAI()
+	v.snapshotADBLogcat()
+	if got := v.adbLogcatExportText(); !strings.Contains(got, "important") || strings.Contains(got, "77") {
+		t.Fatalf("restored capture lost or overridden: %q", got)
+	}
+	if v.logcat.retracking || v.logcat.resolvedPIDs != nil {
+		t.Fatalf("discarded package source still active: retracking=%v pids=%v", v.logcat.retracking, v.logcat.resolvedPIDs)
+	}
+	conn.mu.Lock()
+	calls := len(conn.streamCalls)
+	conn.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("stream calls = %d, want 2", calls)
+	}
+	session.stopRemoteLogs()
+}
+
+func TestADBLogcatCrashBufferKeepsTargetTombstone(t *testing.T) {
+	v := &remoteLogView{logcat: newADBLogcatState(), buffer: new(remoteLogBuffer)}
+	v.logcat.buffer = adb.LogcatBufferDefault
+	v.logcat.resolvedPIDs = []int{5000}
+	lines := []string{
+		"12-24 20:45:01.100  6000  6000 F DEBUG   : pid: 4999, tid: 4999, name: com.other >>> com.other <<<",
+		"12-24 20:45:01.200  5000  5000 E AndroidRuntime: FATAL EXCEPTION: main",
+		"12-24 20:45:01.300  4000  4000 F DEBUG   : pid: 5000, tid: 5000, name: com.example.app >>> com.example.app <<<",
+		"12-24 20:45:01.300  7000  7000 I Other   : interleaved main buffer noise",
+		"12-24 20:45:01.301  4000  4000 F DEBUG   :       #00 pc 000000000001a2b4  /system/lib64/libc.so",
+		"12-24 20:45:02.000  4000  4000 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***",
+		"12-24 20:45:02.001  4000  4000 F DEBUG   : pid: 6001, tid: 6001, name: com.another >>> com.another <<<",
+		"12-24 20:45:02.002  4000  4000 F DEBUG   :       #00 pc 000000000001b000  /system/lib64/libc.so",
+	}
+	for _, line := range lines {
+		v.buffer.append([]byte(line))
+	}
+	got := refreshedLogcatExport(v)
+	want := lines[1] + "\n" + lines[2] + "\n" + lines[4] + "\n"
+	if got != want {
+		t.Fatalf("crash/default tombstone filter =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestADBLogcatWatchZeroLinesExitKeepsRetrack(t *testing.T) {
+	var stage atomic.Int32
+	conn := &fakeADBLogcatConn{
+		pidofFn: func(_ context.Context, pkg string) ([]int, error) {
+			switch stage.Load() {
+			case 0:
+				return []int{101}, nil
+			case 1:
+				return []int{202}, nil
+			case 2:
+				return nil, adb.ErrProcessNotFound
+			default:
+				return []int{303}, nil
+			}
+		},
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			if start != nil {
+				start()
+			}
+			switch opts.PID {
+			case 101:
+				line([]byte("12-24 10:00:01.000   101   101 I App: old"))
+			case 303:
+				line([]byte("12-24 10:00:03.000   303   303 I App: recovered"))
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	state, session := newTestADBSession(t, "pixel", conn)
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	session.remoteLogs = v
+
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "com.example.app")
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		return v.buffer != nil && strings.Contains(refreshedLogcatExport(v), "old")
+	}, "initial stream")
+
+	// Restart into PID 202 (which emits 0 lines), then exit before any output.
+	stage.Store(1)
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		return slices.Equal(v.logcat.resolvedPIDs, []int{202}) && v.logcat.previous != nil
+	}, "switched to PID 202 with previous capture")
+
+	stage.Store(2)
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		v.snapshotADBLogcat()
+		return v.logcat.retracking
+	}, "entered retracking after zero-line exit")
+
+	// Subsequent UI frames must not roll back and kill retracking.
+	v.snapshotADBLogcat()
+	if !v.logcat.retracking {
+		t.Fatal("snapshotADBLogcat canceled active retracking")
+	}
+
+	stage.Store(3)
+	waitForCondition(t, 2*time.Second, func() bool {
+		state.drainAI()
+		return slices.Equal(v.logcat.resolvedPIDs, []int{303}) && strings.Contains(refreshedLogcatExport(v), "recovered")
+	}, "resumed on PID 303")
+	session.stopRemoteLogs()
+}
+
+func TestADBLogcatWatchRespectsPause(t *testing.T) {
+	var pid atomic.Int32
+	pid.Store(101)
+	conn := &fakeADBLogcatConn{
+		pidofFn: func(context.Context, string) ([]int, error) {
+			return []int{int(pid.Load())}, nil
+		},
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			if start != nil {
+				start()
+			}
+			line([]byte(fmt.Sprintf("12-24 10:00:01.000   %d   %d I App: line-%d", opts.PID, opts.PID, opts.PID)))
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	state, session := newTestADBSession(t, "pixel", conn)
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	session.remoteLogs = v
+
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "com.example.app")
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		return v.buffer != nil && strings.Contains(refreshedLogcatExport(v), "line-101")
+	}, "initial stream")
+
+	v.logcat.paused.Store(true)
+	pid.Store(202)
+	time.Sleep(60 * time.Millisecond)
+	state.drainAI()
+	if !v.logcat.paused.Load() || !slices.Equal(v.logcat.resolvedPIDs, []int{101}) {
+		t.Fatalf("watcher replaced paused stream: paused=%v pids=%v", v.logcat.paused.Load(), v.logcat.resolvedPIDs)
+	}
+
+	v.logcat.paused.Store(false)
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		return slices.Equal(v.logcat.resolvedPIDs, []int{202}) && strings.Contains(refreshedLogcatExport(v), "line-202")
+	}, "retracked after unpause")
+	session.stopRemoteLogs()
+}
+
+func TestADBLogcatBackgroundFailedReplacementDoesNotRetrack(t *testing.T) {
+	var streamCalls atomic.Int32
+	conn := &fakeADBLogcatConn{
+		pidofFn: func(_ context.Context, pkg string) ([]int, error) {
+			return []int{77}, nil
+		},
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			if start != nil {
+				start()
+			}
+			if streamCalls.Add(1) == 1 {
+				line([]byte("12-24 10:00:01.000    10    10 I App: keep"))
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return errors.New("boom")
+		},
+	}
+	state, session := newTestADBSession(t, "pixel", conn)
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	session.remoteLogs = v
+
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "")
+	waitForCondition(t, time.Second, func() bool {
+		return strings.Contains(refreshedLogcatExport(v), "keep")
+	}, "initial stream")
+
+	// Do NOT call snapshotADBLogcat (simulates an unrendered background tab).
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "com.example.bad")
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		return v.logcat.actionErr == "boom"
+	}, "background rollback on stream end")
+	if v.logcat.retracking || v.logcat.appliedPackage != "" {
+		t.Fatalf("background failed replacement armed retrack: retracking=%v pkg=%q", v.logcat.retracking, v.logcat.appliedPackage)
+	}
+	session.stopRemoteLogs()
+}
+
+func TestADBLogcatWindowTransferPreservesClearFailed(t *testing.T) {
+	conn := &fakeADBLogcatConn{
+		fakeConn: &fakeConn{},
+		clearFn:  func(context.Context, adb.LogcatBuffer) error { return errors.New("clear denied") },
+	}
+	s, _, fake, _ := liveSession(t)
+	h, _ := s.sessionByIDPointer(s.activeSessionID)
+	h.host.Protocol = protocolADB
+	conn.fakeConn = fake
+	h.conn = conn
+	dest := newTestState(t, Options{Invalidate: func() {}})
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	v.logcat.appliedProcess = "com.example.app"
+	v.logcat.appliedPackage = "com.example.app"
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	h.remoteLogs = v
+
+	s.clearADBLogcat(h, v)
+	waitForCondition(t, time.Second, func() bool {
+		s.drainAI()
+		return v.logcat.clearFailed
+	}, "clear failure recorded")
+
+	payload, ok := s.detachWorkspace(s.deck.ActiveWorkspace())
+	if !ok || !dest.attachPayload(payload, tabDrop{kind: dropReorder}) {
+		t.Fatal("transfer failed")
+	}
+	dest.drainAI()
+	if v.logcat.retracking || !v.logcat.clearFailed {
+		t.Fatalf("transfer overwrote clearFailed: retracking=%v clearFailed=%v", v.logcat.retracking, v.logcat.clearFailed)
+	}
+}
+
+func TestADBLogcatLookupFailureKeepsOldStreamRetrack(t *testing.T) {
+	var streamStarts atomic.Int32
+	firstStream := make(chan struct{})
+	conn := &fakeADBLogcatConn{
+		pidofFn: func(_ context.Context, pkg string) ([]int, error) {
+			if pkg == "com.example.b" {
+				return nil, errors.New("pidof failed")
+			}
+			return []int{101}, nil
+		},
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			if start != nil {
+				start()
+			}
+			if streamStarts.Add(1) == 1 {
+				<-firstStream
+				return nil
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	state, session := newTestADBSession(t, "pixel", conn)
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	session.remoteLogs = v
+
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "com.example.a")
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		return streamStarts.Load() == 1 && v.logcat.appliedPackage == "com.example.a"
+	}, "initial package stream")
+	state.requestADBLogcat(session, v, adb.LogcatBufferMain, "com.example.b")
+	waitForCondition(t, time.Second, func() bool { state.drainAI(); return v.logcat.actionErr == "pidof failed" }, "failed lookup")
+	close(firstStream)
+	waitForCondition(t, 2*time.Second, func() bool { state.drainAI(); return streamStarts.Load() == 2 }, "retrack after old stream ended")
+	session.stopRemoteLogs()
+}
+
+func TestADBLogcatWindowTransferRetrackAfterPendingCallback(t *testing.T) {
+	var resolveCalls atomic.Int32
+	conn := &fakeADBLogcatConn{
+		fakeConn: &fakeConn{},
+		pidofFn: func(context.Context, string) ([]int, error) {
+			if resolveCalls.Add(1) == 1 {
+				return []int{101}, nil
+			}
+			return []int{202}, nil
+		},
+	}
+	streamEnd := make(chan struct{})
+	streamStarted := make(chan struct{}, 2)
+	conn.streamFn = func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+		if start != nil {
+			start()
+		}
+		streamStarted <- struct{}{}
+		if opts.PID == 101 {
+			<-streamEnd
+			return nil
+		}
+		line([]byte("12-24 10:00:02.000   202   202 I App: restarted"))
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	s, _, fake, _ := liveSession(t)
+	h, _ := s.sessionByIDPointer(s.activeSessionID)
+	h.host.Protocol = protocolADB
+	conn.fakeConn = fake
+	h.conn = conn
+	dest := newTestState(t, Options{Invalidate: func() {}})
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	v.logcat.retrackInterval = 10 * time.Millisecond
+	h.remoteLogs = v
+	s.requestADBLogcat(h, v, adb.LogcatBufferMain, "com.example.app")
+	waitForCondition(t, time.Second, func() bool { s.drainAI(); return v.logcat.appliedProcess == "com.example.app" && v.cancel != nil }, "initial stream")
+	<-streamStarted
+
+	posted := make(chan func(), 1)
+	s.SetPost(func(f func()) { posted <- f })
+	close(streamEnd)
+	var fn func()
+	select {
+	case fn = <-posted:
+	case <-time.After(time.Second):
+		t.Fatal("no stream-end callback")
+	}
+	payload, ok := s.detachWorkspace(s.deck.ActiveWorkspace())
+	if !ok || !dest.attachPayload(payload, tabDrop{kind: dropReorder}) {
+		t.Fatal("transfer failed")
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		dest.drainAI()
+		conn.mu.Lock()
+		defer conn.mu.Unlock()
+		return len(conn.streamCalls) >= 2 && conn.streamCalls[len(conn.streamCalls)-1].PID == 202
+	}, "retrack in new window")
+	fn()
+	dest.drainAI()
+	conn.mu.Lock()
+	last := conn.streamCalls[len(conn.streamCalls)-1]
+	conn.mu.Unlock()
+	if last.PID != 202 {
+		t.Fatalf("pending old-window callback replaced stream: %+v", last)
+	}
+	for index := range dest.sessions {
+		if dest.sessions[index].remoteLogs == v {
+			dest.sessions[index].stopRemoteLogs()
+		}
 	}
 }
 

@@ -72,7 +72,7 @@ func (state *State) declareADBLogcatPanel(session *Session, view *remoteLogView,
 	view.updateMatches()
 	connected := session.canViewRemoteLogs()
 	paused := lc.paused.Load()
-	streaming := connected && view.cancel != nil && view.snapshot.ready && !view.snapshot.done && !lc.resolvingPID && !lc.clearing
+	streaming := connected && view.cancel != nil && view.snapshot.ready && !view.snapshot.done && !lc.resolvingPID && !lc.clearing && !lc.retracking
 	live := streaming && !paused
 
 	ui.Part("remote-logs")

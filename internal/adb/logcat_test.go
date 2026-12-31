@@ -20,6 +20,18 @@ func handleLogcatHelperShell(serial string, args []string) bool {
 	if marker := os.Getenv("MOTTY_ADB_ARGS_MARKER"); marker != "" {
 		_ = os.WriteFile(marker, []byte(strings.Join(append([]string{"-s", serial, "shell"}, args...), "\n")), 0o600)
 	}
+	if legacy, ok := os.LookupEnv("MOTTY_ADB_SHELL_LEGACY_STDOUT"); ok {
+		command := ""
+		if len(args) > 0 {
+			command = args[len(args)-1]
+		}
+		if strings.HasPrefix(strings.TrimSpace(command), "ps -A") {
+			// Emulate old toolbox ps: unknown options exit 0 with no rows.
+			return true
+		}
+		os.Stdout.WriteString(legacy)
+		return true
+	}
 	if out := os.Getenv("MOTTY_ADB_SHELL_STDOUT"); out != "" {
 		os.Stdout.WriteString(out)
 	}
@@ -36,6 +48,21 @@ func handleLogcatHelperShell(serial string, args []string) bool {
 func handleLogcatHelperCommand(serial string, args []string) {
 	if marker := os.Getenv("MOTTY_ADB_ARGS_MARKER"); marker != "" {
 		_ = os.WriteFile(marker, []byte(strings.Join(append([]string{"-s", serial, "logcat"}, args...), "\n")), 0o600)
+	}
+	if mode := os.Getenv("MOTTY_ADB_LOGCAT_REJECT_PID"); mode != "" {
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--pid=") {
+				if mode == "stdout" {
+					// Emulate Android 5/6 shell v1: stderr is merged into
+					// stdout and exit code is not propagated (0).
+					os.Stdout.WriteString("Unrecognized Option " + arg + "\n")
+					os.Stdout.WriteString("Usage: logcat [options] [filterspecs]\n")
+					os.Exit(0)
+				}
+				os.Stderr.WriteString("logcat: unrecognized option '" + arg + "'\n")
+				os.Exit(1)
+			}
+		}
 	}
 	if os.Getenv("MOTTY_ADB_LOGCAT_OVERSIZED") == "1" {
 		os.Stdout.WriteString("first line\n")
@@ -72,8 +99,18 @@ func TestLogcatArgsValidatesAndBuildsCommand(t *testing.T) {
 		},
 		{
 			name: "buffer and pid",
+			opts: LogcatOptions{Buffer: LogcatBufferMain, PID: 4321},
+			want: []string{"logcat", "-v", "threadtime", "-b", "main", "--pid=4321"},
+		},
+		{
+			name: "crash buffer omits pid filter",
 			opts: LogcatOptions{Buffer: LogcatBufferCrash, PID: 4321},
-			want: []string{"logcat", "-v", "threadtime", "-b", "crash", "--pid=4321"},
+			want: []string{"logcat", "-v", "threadtime", "-b", "crash"},
+		},
+		{
+			name: "default buffer omits pid filter",
+			opts: LogcatOptions{PID: 4321},
+			want: []string{"logcat", "-v", "threadtime"},
 		},
 		{
 			name:    "invalid buffer",
@@ -271,6 +308,53 @@ func TestStreamLogcatReportsStderrOnNonZeroExit(t *testing.T) {
 	}
 }
 
+func TestStreamLogcatRetriesWithoutPIDOnOldAndroid(t *testing.T) {
+	for _, mode := range []string{"1", "stdout"} {
+		t.Run("mode_"+mode, func(t *testing.T) {
+			t.Setenv("MOTTY_ADB_LOGCAT_STDOUT", "12-24 20:45:01.123  1234  5678 I Demo: hello\n")
+			t.Setenv("MOTTY_ADB_LOGCAT_REJECT_PID", mode)
+			client := Client{ADB: helperExecutable(t)}
+			var lines []string
+			err := client.StreamLogcat(context.Background(), "", "R58M123", LogcatOptions{Buffer: LogcatBufferMain, PID: 1234}, 1024, nil, func(line []byte) bool {
+				lines = append(lines, string(line))
+				return true
+			})
+			if err != nil {
+				t.Fatalf("StreamLogcat() err = %v", err)
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], "Demo: hello") {
+				t.Fatalf("lines = %q", lines)
+			}
+		})
+	}
+}
+
+func TestStreamLogcatDoesNotMisclassifyThreadtimeUsageLine(t *testing.T) {
+	want := "12-24 20:45:01.123  1234  5678 I Demo: unrecognized option --pid=1234\n"
+	t.Setenv("MOTTY_ADB_LOGCAT_STDOUT", want)
+	marker := filepath.Join(t.TempDir(), "logcat-args")
+	t.Setenv("MOTTY_ADB_ARGS_MARKER", marker)
+	client := Client{ADB: helperExecutable(t)}
+	var lines []string
+	err := client.StreamLogcat(context.Background(), "", "R58M123", LogcatOptions{Buffer: LogcatBufferMain, PID: 1234}, 1024, nil, func(line []byte) bool {
+		lines = append(lines, string(line))
+		return true
+	})
+	if err != nil {
+		t.Fatalf("StreamLogcat() err = %v", err)
+	}
+	if len(lines) != 1 || lines[0] != want {
+		t.Fatalf("lines = %q, want %q", lines, want)
+	}
+	raw, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "--pid=1234") {
+		t.Fatalf("unexpected retry without --pid: %s", string(raw))
+	}
+}
+
 func TestClearLogcatPassesBufferAndReportsError(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "clear-args")
 	t.Setenv("MOTTY_ADB_ARGS_MARKER", marker)
@@ -387,6 +471,20 @@ func TestParseProcessList(t *testing.T) {
 	wantLegacy := []LogcatProcess{{PID: 1234, Name: "com.legacy.app"}}
 	if !reflect.DeepEqual(legacyProcs, wantLegacy) {
 		t.Fatalf("legacy ParseProcessList() = %+v, want %+v", legacyProcs, wantLegacy)
+	}
+}
+
+func TestListProcessesFallsBackToLegacyPS(t *testing.T) {
+	t.Setenv("MOTTY_ADB_LOGCAT_SHELL", "1")
+	t.Setenv("MOTTY_ADB_SHELL_LEGACY_STDOUT", "USER PID PPID VSIZE RSS WCHAN PC S NAME\nu0_a55 1234 400 100000 50000 ffffffff 00000000 S com.legacy.app\n")
+	client := Client{ADB: helperExecutable(t)}
+	procs, err := client.ListProcesses(context.Background(), "", "R58M123")
+	if err != nil {
+		t.Fatalf("ListProcesses() err = %v", err)
+	}
+	want := []LogcatProcess{{PID: 1234, Name: "com.legacy.app"}}
+	if !reflect.DeepEqual(procs, want) {
+		t.Fatalf("ListProcesses() = %+v, want %+v", procs, want)
 	}
 }
 

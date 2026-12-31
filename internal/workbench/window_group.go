@@ -518,15 +518,23 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 			lc := view.logcat
 			lc.processMenu = false
 			lc.stopProcessList()
+			retrackPkg, retrackBuf := lc.retrackPackage, lc.retrackBuffer
+			wasRetracking := lc.retracking
 			lc.stopRetrack()
+			if wasRetracking {
+				// The new window resumes the wait after the tab arrives.
+				lc.retracking, lc.retrackPackage, lc.retrackBuffer = true, retrackPkg, retrackBuf
+			}
 			if lc.clearing {
 				session.stopRemoteLogs()
 			} else if lc.resolvingPID {
-				lc.lookupCancel()
-				lc.lookupCancel = nil
+				if lc.lookupCancel != nil {
+					lc.lookupCancel()
+					lc.lookupCancel = nil
+				}
 				lc.resolvingPID = false
 				lc.lookupPackage = ""
-				lc.generation++
+				lc.lookupGen++
 			}
 		}
 		payload.transfers = state.detachTransfers(session.files, payload.transfers)
@@ -738,6 +746,7 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 				moved.term.outputLog.auto.owner.Store(state)
 			}
 			state.renameSession(moved, moved.Title)
+			state.resumeADBLogcatAfterAttach(moved)
 		}
 	}
 	state.adoptTransfers(payload.transfers)

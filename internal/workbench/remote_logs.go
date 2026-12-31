@@ -160,6 +160,12 @@ func (b *remoteLogBuffer) markReady() {
 	b.mu.Unlock()
 }
 
+func (b *remoteLogBuffer) isDone() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.done
+}
+
 func (b *remoteLogBuffer) snapshot(s *remoteLogSnapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -285,6 +291,7 @@ func (session *Session) stopRemoteLogs() {
 		}
 		view.logcat.stopProcessList()
 		view.logcat.stopRetrack()
+		view.logcat.lookupGen++
 		view.logcat.generation++
 		view.logcat.resolvingPID = false
 		view.logcat.clearing = false
