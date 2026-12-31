@@ -417,6 +417,21 @@ func TestARightHandPromptAndGreySuggestionsAreNotPartOfTheCommand(t *testing.T) 
 	s.out("\x1b7\x1b[90meckout\x1b[0m\x1b8")
 	s.wantRecorded("git ch")
 
+	// A grey argument before the cursor is part of the command even when
+	// the same style is used for a suggestion after it.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	s.out("echo \x1b[90mhello\x1b[0m\x1b7\x1b[90m world\x1b[0m\x1b8")
+	s.wantRecorded("echo hello")
+
+	// A regular argument after the cursor is also part of the command.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	s.out("echo hello\x1b[5D")
+	s.wantRecorded("echo hello")
+
 	// Right-hand prompt cleared on redraw must not strip matching command text.
 	s = newShell(t, 40)
 	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")

@@ -221,14 +221,18 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 		if row == promptRow {
 			from = r.promptX
 		}
-		to := -1
 		// The cursor sits before the right prompt while the command is shorter
 		// than the room left of it: text that reaches the prompt's column is the
 		// command's own, whatever it spells.
 		if row == y && row == promptRow && x <= r.rightX && r.rightPromptAt(screen, y) {
-			to = r.rightX
+			// Only the text after the cursor can be an inline suggestion. Keep
+			// the command before it, including any grey syntax highlighting.
+			cursor := max(from, x)
+			shown.WriteString(screen.Span(row, from, cursor, false))
+			shown.WriteString(screen.Span(row, cursor, r.rightX, true))
+			continue
 		}
-		shown.WriteString(screen.Span(row, from, to, row == y))
+		shown.WriteString(screen.Span(row, from, -1, row == y))
 	}
 	text := shown.String()
 
