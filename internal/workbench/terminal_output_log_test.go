@@ -46,9 +46,34 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 			want:   "start\r\nnext\nfinal\r\n",
 		},
 		{
-			name:   "prompt redraw keeps only final line",
+			name:   "shorter CR overwrite preserves untouched suffix",
+			chunks: []string{"abcdef\rXY\r\n"},
+			want:   "XYcdef\r\n",
+		},
+		{
+			name:   "shorter UTF-8 CR overwrite preserves untouched suffix",
+			chunks: []string{"你好世界\r甲\r\n", "abcdef\r中\r\n", "你好\rAB\r\n"},
+			want:   "甲好世界\r\n中bcdef\r\nAB\r\n",
+		},
+		{
+			name:   "shorter prompt redraw without erase preserves suffix",
 			chunks: []string{"old-prompt# \r$ \r\n", "user@host:~$ \ruser@host:~$ ls\r\n"},
-			want:   "$ \r\nuser@host:~$ ls\r\n",
+			want:   "$ d-prompt# \r\nuser@host:~$ ls\r\n",
+		},
+		{
+			name:   "shorter prompt redraw with CSI K across chunks erases suffix",
+			chunks: []string{"old-prompt# ", "\r\x1b[", "K", "$ ", "\r\n"},
+			want:   "$ \r\n",
+		},
+		{
+			name:   "shorter overwrite followed by CSI 0 K across chunks erases tail",
+			chunks: []string{"abcdef\rXY", "\x1b[0", "K\r\n"},
+			want:   "XY\r\n",
+		},
+		{
+			name:   "private or non-zero CSI K does not erase suffix",
+			chunks: []string{"abcdef\rXY\x1b[?0K\r\n", "abcdef\rXY\x1b[1K\r\n", "abcdef\rXY\x1b[2K\r\n", "abcdef\rXY\x1b[256K\r\n"},
+			want:   "XYcdef\r\nXYcdef\r\nXYcdef\r\nXYcdef\r\n",
 		},
 		{
 			name:   "prompt redraw across chunks keeps only final line",
@@ -56,9 +81,14 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 			want:   "user@host:~$ whoami\r\n",
 		},
 		{
-			name:   "progress updates keep only final text",
-			chunks: []string{"Downloading 10%\rDownloading 50%\rDone!\r\n"},
+			name:   "progress updates with erase keep only final text",
+			chunks: []string{"Downloading 10%\r\x1b[KDownloading 50%\r\x1b[KDone!\r\n"},
 			want:   "Done!\r\n",
+		},
+		{
+			name:   "progress updates without erase preserve untouched suffix",
+			chunks: []string{"Downloading 10%\rDownloading 50%\rDone!\r\n"},
+			want:   "Done!oading 50%\r\n",
 		},
 		{
 			name:   "intentional blank lines preserved",
