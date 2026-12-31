@@ -1070,6 +1070,7 @@ type ToolsMessages struct {
 	BackupSaveTitle                      string
 	BackupSavedFmt                       string
 	BackupFailedFmt                      string
+	BackupPartialRestoreFmt              string
 	BackupRestoreTitle                   string
 	BackupRestoreDescription             string
 	BackupRestoreConfirm                 string
@@ -1239,6 +1240,7 @@ type ToolsMessages struct {
 	RemoteTabCompose                     string
 	RemoteDockerContext                  string
 	RemoteDockerContextFmt               string
+	RemoteContainerRuntime               string
 	RemoteColConfig                      string
 	RemoteEmptyCompose                   string
 	RemoteConfirmDownTitle               string

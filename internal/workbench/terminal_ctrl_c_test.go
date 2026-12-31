@@ -298,7 +298,7 @@ func TestCtrlCCopyProtectionAcceptSuggestionBinding(t *testing.T) {
 				if !state.completion.list.active {
 					t.Fatal("expected a visible completion list")
 				}
-			} else if _, shown := state.commandGhost(&state.sessions[0]); shown != tc.suggestion {
+			} else if _, shown := state.commandGhost(&state.sessions[0], state.sessions[0].term.presentedCursor().Visible); shown != tc.suggestion {
 				t.Fatalf("inline suggestion visible=%t, want %t", shown, tc.suggestion)
 			}
 			before := len(shell.typed())

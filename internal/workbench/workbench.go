@@ -255,7 +255,6 @@ var (
 var (
 	hitTerminalTransparency             = tree.ID(settingsHits, "terminal-transparency")
 	hitTerminalBlur                     = tree.ID(settingsHits, "terminal-blur")
-	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
 	hitCursorTrailDwell                 = tree.ID(settingsHits, "cursor-trail-dwell")
 	hitCursorTrailThreshold             = tree.ID(settingsHits, "cursor-trail-threshold")
@@ -991,8 +990,6 @@ type State struct {
 	// terminalBlur is the radius in points where the platform honors one, and
 	// an on/off value elsewhere: zero leaves the window unblurred.
 	terminalBlur ui.SliderState
-	// Viva reads the upload preference when it creates each window's renderer.
-	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.
 	playback *recordingPlayback
 	// windowComposited is whether the desktop really shows through the window,
@@ -1989,8 +1986,6 @@ func (state *State) loadApplicationProfile() {
 	state.initProxyList()
 	state.initModuleWindows()
 	state.pristine = state.snapshot()
-	// A locked startup may already have loaded the saved D3D11 preference.
-	state.pristine.D3D11LowMemoryUploads = false
 	// The detailed SSH log is a process-wide runtime switch: a second window
 	// opened while it is on must still restore its own page to the default off
 	// state, not capture the shared value as that window's default.

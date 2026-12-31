@@ -334,8 +334,6 @@ type Messages struct {
 	SettingsTransparency                string
 	SettingsTerminalBlur                string
 	SettingsTerminalBlurDescription     string
-	SettingsD3D11Memory                 string
-	SettingsD3D11MemoryDescription      string
 	SettingsCorners                     string
 	SettingsBorderlessMode              string
 	SettingsBorderlessDescription       string

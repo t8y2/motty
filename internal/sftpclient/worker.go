@@ -3809,9 +3809,28 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		progress.fileFinished(opts.skipped)
 		return !worker.handles.isThrottled(), nil
 	}
-	failIndex, err := runConcurrentBounded(worker, generation, next.id, files, serial, gate, func(index int, task plannedUpload, stop <-chan struct{}) (bool, error) {
+	// An ordered plan alone does not order concurrent writes. Wait for every
+	// asset to finish before starting the root index files. Serial recovery
+	// below already walks the plan in order and skips completed files.
+	batch := files
+	split := len(files)
+	for split > 0 && isRootIndexRemote(next.remote, files[split-1].remote) {
+		split--
+	}
+	if split > 0 && split < len(files) {
+		batch = files[:split]
+	}
+	failIndex, err := runConcurrentBounded(worker, generation, next.id, batch, serial, gate, func(index int, task plannedUpload, stop <-chan struct{}) (bool, error) {
 		return uploadOne(index, task, stop, false)
 	})
+	if err == nil && len(batch) < len(files) {
+		for index := len(batch); index < len(files); index++ {
+			failIndex = index
+			if _, err = uploadOne(index, files[index], nil, false); err != nil {
+				break
+			}
+		}
+	}
 	if err != nil && ((!serial && len(files) > 1) || worker.isOverlapped(next.id)) && !worker.stopped(generation, next.id) && isConcurrentSFTPFailure(err) {
 		if !worker.acquireSerialSlot(generation, next.id) {
 			return ErrCanceled
@@ -3932,7 +3951,7 @@ func (worker *Worker) legacyUpload(client Remote, localPath, remotePath string, 
 
 // localPlanItem is one entry a local directory upload will move, with the
 // local path and the slash-separated path it takes below the transfer root. A
-// directory's plan is in walk order, so a parent precedes its children. A
+// directory's plan puts parents before their children. A
 // symbolic link inside the directory carries its target text in link.
 type localPlanItem struct {
 	local     string
@@ -4030,7 +4049,42 @@ func planLocalChecked(localPath string, recursive bool, check func() bool) (os.F
 	if err != nil {
 		return nil, nil, err
 	}
+	indexLast(plan, "index.html")
 	return info, plan, nil
+}
+
+func isIndexHTML(name string) bool {
+	return strings.EqualFold(name, "index.html")
+}
+
+func isRootIndexRemote(root, remote string) bool {
+	return path.Dir(remote) == path.Clean(root) && isIndexHTML(path.Base(remote))
+}
+
+// Keep the root entry pages behind their assets when merging a site. Move only
+// regular files, leaving directory traversal and link handling intact. Every
+// matching case variant is deferred so a case-sensitive tree cannot publish
+// one index while another still sits ahead of its assets.
+func indexLast(plan []localPlanItem, name string) {
+	wantDir, wantBase := path.Split(name)
+	if !isIndexHTML(wantBase) {
+		return
+	}
+	rest := make([]localPlanItem, 0, len(plan))
+	var deferred []localPlanItem
+	for _, item := range plan {
+		dir, base := path.Split(item.relative)
+		if dir == wantDir && isIndexHTML(base) && !item.directory && item.link == "" {
+			deferred = append(deferred, item)
+			continue
+		}
+		rest = append(rest, item)
+	}
+	if len(deferred) == 0 {
+		return
+	}
+	copy(plan, rest)
+	copy(plan[len(rest):], deferred)
 }
 
 // planTotals counts the files and bytes a plan moves. Directories and links

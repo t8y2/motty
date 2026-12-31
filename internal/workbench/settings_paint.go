@@ -735,9 +735,6 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			state.paintWorkspacePanesSetting(page)
 			settingsChoiceRow(page, messages.SettingsSearchMode, messages.SettingsSearchModeDescription, &state.exactSearch, settingsSearchModeChoices[:], state.settingsSearchModeLabel,
 				func() { state.applySearchMode(); state.save() }, nil)
-			if state.options.D3D11Renderer {
-				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
-			}
 		})
 		// The toolbars and the sidebar are not in the terminal-only window,
 		// so their layouts wait, untouched, for the full one.

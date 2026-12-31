@@ -27,7 +27,7 @@ var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
 			"language", "terminal_only", "hidden_nav", "nav_order",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"background_output_alerts", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"terminal_toolbar_position", "workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "exact_search", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
