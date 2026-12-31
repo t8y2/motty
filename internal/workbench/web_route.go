@@ -29,9 +29,13 @@ type webRouteBrowser struct {
 // when a route applies. A stopped route, like no route, returns false so the
 // link opens directly; a broken route is refused instead of going direct.
 func (state *State) openRoutedWebHost(host Host) bool {
-	chain, valid := state.hostCatalog.proxyChainFor(host)
+	chain, valid, pendingRelayTarget := state.hostCatalog.resolveProxyChain(host, true, nil)
 	if !valid {
-		state.showActionError(state.messages.OpenLink, state.messages.HostTestBrokenRoute)
+		reason := state.messages.HostTestBrokenRoute
+		if pendingRelayTarget != "" {
+			reason = state.relayApprovalError(pendingRelayTarget).Error()
+		}
+		state.showActionError(state.messages.OpenLink, reason)
 		return true
 	}
 	if len(chain) == 0 {

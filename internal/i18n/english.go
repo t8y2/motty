@@ -1720,7 +1720,7 @@ var EnglishMessages = Messages{
 	ProxyViaShellTag:                 "shell relay",
 	ProxyRelayPendingApproval:        "Pending approval",
 	ProxyRelayUnconfirmedNote:        "This relay command came from an imported host catalog and will run on the jump host. Review and save to approve it.",
-	ProxyRelayUnconfirmedStatus:      "Review and save this jump route to approve its imported relay command: ",
+	ProxyRelayUnconfirmedStatusFmt:   "Open %s and edit “%s” to review and approve the imported relay command.",
 	ErrProxyRelay:                    "Enter the relay command on one line. Only %h, %p and %r are filled in, and %% for a percent sign.",
 	ProxyBatchAssociate:              "Batch Associate",
 	ProxyBatchAssociateTitle:         "Batch Associate Devices",

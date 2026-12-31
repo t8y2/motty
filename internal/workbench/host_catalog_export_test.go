@@ -647,3 +647,47 @@ func TestHostCatalogExcelImportsLegacyWorkbookWithoutEncodingColumn(t *testing.T
 		t.Fatalf("legacy imported host = (group=%q, encoding=%q), want (Ops, '')", got.Group, got.Encoding)
 	}
 }
+
+func TestHostCatalogPendingRelayReportsTheHopAndDoesNotDial(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		protocol hostProtocol
+	}{
+		{name: "SSH"},
+		{name: "RDP", protocol: protocolRDP},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			outer := testCatalogHost(1, "outer", "Outer jump", "", "outer.example", "ops", 22, "")
+			inner := testCatalogHost(2, "inner", "Inner jump", "", "inner.example", "ops", 22, "")
+			target := testCatalogHost(3, "target", "Target", "", "target.example", "ops", 22, "")
+			target.Protocol = test.protocol
+			target.finish()
+			state.hosts = []Host{outer, inner, target}
+			state.proxies = []proxyRecord{
+				{ID: 1, TargetID: target.ID, JumpID: inner.ID},
+				{ID: 2, TargetID: inner.ID, JumpID: outer.ID, ViaShell: true, RelayUnconfirmed: true},
+			}
+			state.hostDataChanged()
+			state.refreshProxies()
+			state.connectionReconnect = reconnectForever
+
+			session := state.openHostSession(target)
+			if session == nil || session.err == nil || !strings.Contains(session.err.Error(), inner.Label) ||
+				!strings.Contains(session.err.Error(), state.messages.ProxyTitle) {
+				t.Fatalf("connection did not identify the pending route: %+v", session)
+			}
+			if len(world.conns) != 0 || session.conn != nil || session.reconnectPending {
+				t.Fatal("the pending route dialed or queued a retry before approval")
+			}
+
+			state.openEditProxyID(2)
+			state.submitProxyDialog()
+			state.reconnect(session)
+			if len(world.conns) != 1 || session.conn == nil {
+				t.Fatal("manual retry did not dial through the approved route")
+			}
+		})
+	}
+}

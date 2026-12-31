@@ -1594,7 +1594,7 @@ type Messages struct {
 	ProxyViaShellTag                 string
 	ProxyRelayPendingApproval        string
 	ProxyRelayUnconfirmedNote        string
-	ProxyRelayUnconfirmedStatus      string
+	ProxyRelayUnconfirmedStatusFmt   string
 	ErrProxyRelay                    string
 	ProxyBatchAssociate              string
 	ProxyBatchAssociateTitle         string

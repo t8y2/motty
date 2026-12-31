@@ -484,12 +484,15 @@ func (state *State) openProxyDialogForHost(targetID uint32, fromHostForm bool) {
 // proxyRouteForTarget returns the route that makes a host reachable through
 // another, if one is configured. A host is the target of at most one route.
 func (state *State) proxyRouteForTarget(targetID uint32) (proxyRecord, bool) {
-	for _, route := range state.proxies {
-		if route.TargetID == targetID {
-			return route, true
-		}
-	}
-	return proxyRecord{}, false
+	return state.hostCatalog.proxyRouteForTarget(targetID, 0)
+}
+
+type relayApprovalError string
+
+func (err relayApprovalError) Error() string { return string(err) }
+
+func (state *State) relayApprovalError(target string) relayApprovalError {
+	return relayApprovalError(fmt.Sprintf(state.messages.ProxyRelayUnconfirmedStatusFmt, state.messages.ProxyTitle, target))
 }
 
 // hostCopyRoute resolves the route a copy will inherit. It has no route ID
@@ -801,7 +804,8 @@ func (state *State) toggleProxyByID(routeID uint32) {
 			continue
 		}
 		if route.RelayUnconfirmed {
-			state.status = state.messages.ProxyRelayUnconfirmedStatus + route.label
+			target, _ := state.hostByID(route.TargetID)
+			state.status = state.relayApprovalError(target.Label).Error()
 			return
 		}
 		route.Stopped = !route.Stopped

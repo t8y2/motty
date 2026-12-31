@@ -1720,7 +1720,7 @@ var ChineseMessages = Messages{
 	ProxyViaShellTag:                 "终端中转",
 	ProxyRelayPendingApproval:        "待确认",
 	ProxyRelayUnconfirmedNote:        "此中继命令来自导入的主机目录，将在跳板主机上运行。请检查并保存以确认启用。",
-	ProxyRelayUnconfirmedStatus:      "请先检查并保存以确认导入的中继命令：",
+	ProxyRelayUnconfirmedStatusFmt:   "请在「%s」中编辑「%s」，检查并保存以确认导入的中继命令。",
 	ErrProxyRelay:                    "请在一行内填写中继命令。只会替换 %h、%p 和 %r，%% 表示百分号。",
 	ProxyBatchAssociate:              "批量关联设备",
 	ProxyBatchAssociateTitle:         "批量关联下游设备",

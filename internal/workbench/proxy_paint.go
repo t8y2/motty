@@ -151,7 +151,9 @@ func (state *State) declareProxiesWorkspace() {
 			// 基于当前表体可用宽度动态分配弹性列宽，确保在 960px 最小窗口下第 5 列操作按钮区始终至少保留 76px
 			const minActionsW float32 = 76
 			const col0W float32 = 42
-			const col3W float32 = 108
+			theme := state.Theme()
+			statusControlsWidth := 24 + 8 + theme.Metrics.GapItem + 4 // switch, gap and margins
+			col3W := max(108, canvas.TextWidth(messages.ProxyRelayPendingApproval, theme.Metrics.FontSizeS)+statusControlsWidth)
 			availW := max(bounds.Width-36-float32(catalogBarGutter), 400)
 			flexW := max(availW-col0W-col3W-minActionsW, 260)
 			col1W := min(float32(180), max(float32(100), flexW*0.28))
@@ -184,7 +186,6 @@ func (state *State) declareProxiesWorkspace() {
 				listHeight -= state.proxyHubChipStripHeight(canvas, bounds.Width-36, hubs)
 			}
 			overflow := float32(count)*52 > listHeight
-			theme := state.Theme()
 			headerPad := theme.Metrics.GapItem
 			totalVis, checkedVis := state.proxyVisibleStats()
 			allChecked := totalVis > 0 && totalVis == checkedVis

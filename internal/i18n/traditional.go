@@ -1720,7 +1720,7 @@ var TraditionalMessages = Messages{
 	ProxyViaShellTag:                 "終端機中轉",
 	ProxyRelayPendingApproval:        "待確認",
 	ProxyRelayUnconfirmedNote:        "此中繼指令來自匯入的主機目錄，將在跳板主機上執行。請檢查並儲存以確認啟用。",
-	ProxyRelayUnconfirmedStatus:      "請先檢查並儲存以確認匯入的中繼指令：",
+	ProxyRelayUnconfirmedStatusFmt:   "請在「%s」中編輯「%s」，檢查並儲存以確認匯入的中繼指令。",
 	ErrProxyRelay:                    "請在一行內填寫中繼指令。只會取代 %h、%p 和 %r，%% 表示百分號。",
 	ProxyBatchAssociate:              "批次關聯裝置",
 	ProxyBatchAssociateTitle:         "批次關聯下游裝置",
