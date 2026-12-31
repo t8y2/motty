@@ -395,7 +395,7 @@ func TestSessionLogsFavoriteButtonClearsScrollbarGutter(t *testing.T) {
 	const total = 30
 	for i := 0; i < total; i++ {
 		record := sessionlog.Record{
-			ID: string(makeRecordID(i)), RunID: state.sessionLogs.runID,
+			ID: string(makeRecordID(i + 1)), RunID: state.sessionLogs.runID,
 			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
 			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
 			StartedAt: base.Add(-time.Duration(i) * time.Minute),
@@ -463,7 +463,7 @@ func TestSessionLogsFavoriteToggleUpdatesInPlaceWithoutReload(t *testing.T) {
 	const total = 55
 	for i := 0; i < total; i++ {
 		record := sessionlog.Record{
-			ID: string(makeRecordID(i)), RunID: state.sessionLogs.runID,
+			ID: string(makeRecordID(i + 1)), RunID: state.sessionLogs.runID,
 			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
 			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
 			StartedAt: base.Add(-time.Duration(i) * time.Minute),
@@ -501,12 +501,12 @@ func TestSessionLogsFavoriteToggleUpdatesInPlaceWithoutReload(t *testing.T) {
 	state.toggleSessionLogFavoriteID(targetID)
 	settleSessionLogs(t, state)
 	deadline = time.Now().Add(5 * time.Second)
-	for view.favoritePending != "" && time.Now().Before(deadline) {
+	for (view.favoritePending != "" || view.reconciling) && time.Now().Before(deadline) {
 		state.Wake()
 		time.Sleep(5 * time.Millisecond)
 	}
-	if view.favoritePending != "" {
-		t.Fatal("favorite write did not settle")
+	if view.favoritePending != "" || view.reconciling {
+		t.Fatalf("favorite write did not finish reconciling (pending=%q reconciling=%v)", view.favoritePending, view.reconciling)
 	}
 	state.Wake()
 	if view.dirty {
@@ -561,5 +561,189 @@ func TestSessionLogsFavoriteToggleUpdatesInPlaceWithoutReload(t *testing.T) {
 	state.sessionLogWriteSettled(sessionlog.Operation{Kind: sessionlog.OpSetFavorite, ID: targetID, Favorite: false}, nil)
 	if !view.dirty {
 		t.Fatal("favorite write settling off-page must mark originating view dirty")
+	}
+}
+
+func TestSessionLogsUnfavoritingExpiredRecordPrunesInPlaceKeepingLoadedPages(t *testing.T) {
+	now := time.Duration(0)
+	_, options := sessionLogTestOptions(t, &now)
+	state := newTestState(t, options)
+	if state.sessionLogs.store == nil {
+		t.Fatal("the session log store is not open")
+	}
+	base := state.wallNow()
+	const recentCount = 54
+	for i := 0; i < recentCount; i++ {
+		record := sessionlog.Record{
+			ID: string(makeRecordID(i + 1)), RunID: state.sessionLogs.runID,
+			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
+			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+			StartedAt: base.Add(-time.Duration(i+1) * time.Minute),
+			EndedAt:   base.Add(-time.Duration(i+1)*time.Minute + 30*time.Second),
+		}
+		if err := state.sessionLogs.store.Start(record); err != nil {
+			t.Fatalf("seed session log %d: %v", i, err)
+		}
+		if err := state.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
+			t.Fatalf("finish session log %d: %v", i, err)
+		}
+	}
+	// Seed a 100-day-old favorited record (exempt from retention while favorited).
+	expiredID := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	expired := sessionlog.Record{
+		ID: expiredID, RunID: state.sessionLogs.runID,
+		Host: "old.example.com", Address: "10.0.0.99", Account: "root", Port: 22,
+		Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+		Favorite:  true,
+		StartedAt: base.Add(-100 * 24 * time.Hour),
+		EndedAt:   base.Add(-100*24*time.Hour + time.Minute),
+	}
+	if err := state.sessionLogs.store.Start(expired); err != nil {
+		t.Fatalf("seed expired favorite: %v", err)
+	}
+	if err := state.sessionLogs.store.Finish(expired.ID, expired.Status, expired.EndedAt, expired.Reason); err != nil {
+		t.Fatalf("finish expired favorite: %v", err)
+	}
+
+	const totalBefore = recentCount + 1
+	state.openSessionLogs()
+	deadline := time.Now().Add(5 * time.Second)
+	for (len(state.sessionLogs.view.page) < sessionLogPageSize || state.sessionLogs.view.loading) && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	state.loadMoreSessionLogs()
+	deadline = time.Now().Add(5 * time.Second)
+	for (len(state.sessionLogs.view.page) < totalBefore || state.sessionLogs.view.loadingMore) && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	view := &state.sessionLogs.view
+	if len(view.rows) != totalBefore || view.total != totalBefore || view.matched != totalBefore {
+		t.Fatalf("unexpected pre-unfavorite state: len=%d total=%d matched=%d", len(view.rows), view.total, view.matched)
+	}
+
+	// Select the expired row and unfavorite it.
+	view.selected = expiredID
+	view.detailOpen = true
+	state.prepareSessionLogDetail()
+	state.toggleSessionLogFavoriteID(expiredID)
+	settleSessionLogs(t, state)
+	deadline = time.Now().Add(5 * time.Second)
+	for (view.favoritePending != "" || view.reconciling) && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if view.favoritePending != "" || view.reconciling {
+		t.Fatalf("unfavorite did not finish reconciling (pending=%q reconciling=%v)", view.favoritePending, view.reconciling)
+	}
+	if view.dirty || view.loading {
+		t.Fatalf("unfavorite should reconcile in place without reload (dirty=%v loading=%v)", view.dirty, view.loading)
+	}
+	// Record must be pruned immediately from SQLite and reconciled from view & counts
+	// without dropping the remaining 54 loaded rows across both pages.
+	page, err := state.sessionLogs.store.List(sessionlog.Query{})
+	if err != nil {
+		t.Fatalf("list store: %v", err)
+	}
+	if page.Total != recentCount {
+		t.Fatalf("store total after unfavoriting 100d record = %d, want %d", page.Total, recentCount)
+	}
+	if len(view.rows) != recentCount || view.total != recentCount || view.matched != recentCount {
+		t.Fatalf("view after pruning expired row: len=%d total=%d matched=%d, want %d", len(view.rows), view.total, view.matched, recentCount)
+	}
+	if view.detailOpen || view.selected != "" {
+		t.Fatalf("pruned selected row should close detail (open=%v selected=%q)", view.detailOpen, view.selected)
+	}
+}
+
+func TestSessionLogsFavoriteOutOfOrderAckAcrossTwoWindows(t *testing.T) {
+	now := time.Duration(0)
+	_, optionsA := sessionLogTestOptions(t, &now)
+	group := NewGroup()
+	optionsA.Group = group
+	optionsB := optionsA
+	stateA := newTestState(t, optionsA)
+	stateB := newTestState(t, optionsB)
+
+	recordID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	base := stateA.wallNow().Add(-10 * time.Minute)
+	record := sessionlog.Record{
+		ID: recordID, RunID: stateA.sessionLogs.runID,
+		Host: "shared.example.com", Address: "10.0.0.5", Account: "root", Port: 22,
+		Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+		StartedAt: base, EndedAt: base.Add(time.Minute),
+	}
+	if err := stateA.sessionLogs.store.Start(record); err != nil {
+		t.Fatalf("seed record: %v", err)
+	}
+	if err := stateA.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
+		t.Fatalf("finish record: %v", err)
+	}
+
+	waitLoaded := func(s *State) {
+		t.Helper()
+		s.openSessionLogs()
+		deadline := time.Now().Add(5 * time.Second)
+		for (len(s.sessionLogs.view.rows) < 1 || s.sessionLogs.view.loading) && time.Now().Before(deadline) {
+			s.Wake()
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(s.sessionLogs.view.rows) != 1 {
+			t.Fatalf("expected 1 loaded row, got %d", len(s.sessionLogs.view.rows))
+		}
+	}
+	waitReconciled := func(s *State) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for s.sessionLogs.view.reconciling && time.Now().Before(deadline) {
+			s.Wake()
+			time.Sleep(5 * time.Millisecond)
+		}
+		if s.sessionLogs.view.reconciling {
+			t.Fatal("reconcile did not finish")
+		}
+		s.Wake()
+	}
+
+	waitLoaded(stateA)
+	waitLoaded(stateB)
+
+	// Step 1: Window A commits favorite=true, but its ack delivery is delayed.
+	if err := stateA.sessionLogs.store.SetFavorite(recordID, true); err != nil {
+		t.Fatalf("window A SetFavorite(true): %v", err)
+	}
+
+	// Step 2: Window B commits favorite=false after A and its ack settles first.
+	stateB.sessionLogs.view.favoritePending = recordID
+	stateB.setSessionLogFavorite(recordID, false)
+	settleSessionLogs(t, stateB)
+	deadline := time.Now().Add(5 * time.Second)
+	for (stateB.sessionLogs.view.favoritePending != "" || stateB.sessionLogs.view.reconciling) && time.Now().Before(deadline) {
+		stateB.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	waitReconciled(stateA)
+	if stateA.sessionLogs.view.rows[0].Favorite || stateB.sessionLogs.view.rows[0].Favorite {
+		t.Fatalf("after B unfavorite: A=%v B=%v, want both false",
+			stateA.sessionLogs.view.rows[0].Favorite, stateB.sessionLogs.view.rows[0].Favorite)
+	}
+
+	// Step 3: Now deliver Window A's stale favorite=true acknowledgement.
+	stateA.sessionLogWriteSettled(sessionlog.Operation{Kind: sessionlog.OpSetFavorite, ID: recordID, Favorite: true}, nil)
+	waitReconciled(stateA)
+	waitReconciled(stateB)
+
+	// SQLite has favorite=false; neither window may flip back to true.
+	page, err := stateA.sessionLogs.store.List(sessionlog.Query{})
+	if err != nil {
+		t.Fatalf("list store: %v", err)
+	}
+	if len(page.Records) != 1 || page.Records[0].Favorite {
+		t.Fatalf("store favorite = %+v, want false", page.Records)
+	}
+	if stateA.sessionLogs.view.rows[0].Favorite || stateB.sessionLogs.view.rows[0].Favorite {
+		t.Fatalf("stale ack flipped favorite back to true: A=%v B=%v, want both false",
+			stateA.sessionLogs.view.rows[0].Favorite, stateB.sessionLogs.view.rows[0].Favorite)
 	}
 }

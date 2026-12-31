@@ -91,6 +91,10 @@ func (s *Store) SetFavorite(id string, on bool) error {
 	return s.call("favorite", RemoteFavorite{ID: id, On: on}, nil)
 }
 
+func (s *Store) Reconcile(Query, []string) (ReconcileResult, error) {
+	return ReconcileResult{}, ErrUnavailable
+}
+
 func (s *Store) Delete(id string) error {
 	return s.call("delete", RemoteDelete{ID: id}, nil)
 }
