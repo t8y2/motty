@@ -585,7 +585,7 @@ func TestGCClipStateAndCopyAreaAfterReset(t *testing.T) {
 	put16(&p, 20)
 	put16(&p, 20)
 	c.send(opCopyArea, 0, p)
-	c.sync()
+	c.syncSkippingEvents()
 	for _, pt := range [][2]int{{0, 0}, {19, 19}, {10, 10}} {
 		b, g, r := testSnapshotPixel(t, server, id, pt[0], pt[1])
 		if r != 0xff || g != 0xff || b != 0xff {
@@ -1271,7 +1271,7 @@ func TestCopyPlaneConvertsBitmapAndCopyAreaRequiresMatchingDepth(t *testing.T) {
 	put16(&payload, 1)
 	put32(&payload, 1) // plane
 	c.send(opCopyPlane, 0, payload)
-	c.sync()
+	c.syncSkippingEvents()
 
 	want := [][3]byte{
 		{0, 0, 0xff}, // pixel 0: background blue
@@ -1788,5 +1788,268 @@ func TestRenderARGB32GlyphsAndComponentAlpha(t *testing.T) {
 	}
 	if glyphPix == 0 || (glyphPix>>24)&0xff != 0xff {
 		t.Fatalf("LCD glyph pixel missing on transparent pixmap: got %#08x", glyphPix)
+	}
+}
+
+func TestClearAreaHonorsExposuresFlag(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	gc := c.base | 2
+	c.createTestWindow(win, 0, 0, 16, 16, maskExposure, 0xff0000)
+	c.createGC(gc, win)
+	c.mapTestWindow(win)
+	c.syncSkippingEvents()
+
+	fillGreen := func() {
+		c.changeGC(gc, gcForeground, 0x00ff00)
+		var p []byte
+		put32(&p, win)
+		put32(&p, gc)
+		put16(&p, 0)
+		put16(&p, 0)
+		put16(&p, 16)
+		put16(&p, 16)
+		c.send(opPolyFillRectangle, 0, p)
+		c.syncSkippingEvents()
+	}
+	clearWin := func(exposures byte) [][]byte {
+		var p []byte
+		put32(&p, win)
+		put16(&p, 2)
+		put16(&p, 3)
+		put16(&p, 6)
+		put16(&p, 5)
+		c.send(opClearArea, exposures, p)
+		return c.syncSkippingEvents()
+	}
+
+	fillGreen()
+	events := filterEvents(clearWin(0), evExpose)
+	if len(events) != 0 {
+		t.Fatalf("ClearArea(exposures=0) emitted %d Expose events, want 0", len(events))
+	}
+	if _, g, r := testSnapshotPixel(t, server, win, 2, 3); r != 0xff || g != 0 {
+		t.Fatalf("ClearArea(exposures=0) cleared pixel = rgb(%d,%d,_), want red", r, g)
+	}
+
+	fillGreen()
+	events = filterEvents(clearWin(1), evExpose)
+	if len(events) != 1 {
+		t.Fatalf("ClearArea(exposures=1) emitted %d Expose events, want 1", len(events))
+	}
+	ev := events[0]
+	gotX := int(binary.LittleEndian.Uint16(ev[8:]))
+	gotY := int(binary.LittleEndian.Uint16(ev[10:]))
+	gotW := int(binary.LittleEndian.Uint16(ev[12:]))
+	gotH := int(binary.LittleEndian.Uint16(ev[14:]))
+	if gotX != 2 || gotY != 3 || gotW != 6 || gotH != 5 {
+		t.Fatalf("ClearArea(exposures=1) Expose rect = (%d,%d %dx%d), want (2,3 6x5)", gotX, gotY, gotW, gotH)
+	}
+}
+
+func TestRenderPictureClipMaskUsesPixmapAndPreservesDepth1Semantics(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	dstPic := c.base | 2
+	maskPix := c.base | 3
+	maskGC := c.base | 4
+	c.createTestWindow(win, 0, 0, 8, 4, 0, 0)
+	c.mapTestWindow(win)
+
+	var p []byte
+	put32(&p, dstPic)
+	put32(&p, win)
+	put32(&p, formatRGB24)
+	put32(&p, 0)
+	c.send(renderMajor, 4, p) // CreatePicture
+
+	fillPic := func(r, g, b uint16) {
+		var payload []byte
+		payload = append(payload, pictOpSrc, 0, 0, 0)
+		put32(&payload, dstPic)
+		put16(&payload, r)
+		put16(&payload, g)
+		put16(&payload, b)
+		put16(&payload, 0xffff)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 8)
+		put16(&payload, 4)
+		c.send(renderMajor, 26, payload) // FillRectangles
+	}
+	fillPic(0xffff, 0, 0)
+
+	// Depth-1 clip mask (4x4): pixels 1 1 0 0 on every row, written via PutImage(Bitmap)
+	// so gcColor stores 0xff000001 for set bits and 0xff000000 for unset bits.
+	p = nil
+	put32(&p, maskPix)
+	put32(&p, win)
+	put16(&p, 4)
+	put16(&p, 4)
+	c.send(opCreatePixmap, 1, p)
+	c.createGC(maskGC, maskPix)
+	c.changeGC(maskGC, gcForeground|gcBackground, 1, 0)
+	p = nil
+	put32(&p, maskPix)
+	put32(&p, maskGC)
+	put16(&p, 4)
+	put16(&p, 4)
+	put16(&p, 0)
+	put16(&p, 0)
+	p = append(p, 0, 1, 0, 0)
+	p = append(p,
+		0b00000011, 0, 0, 0,
+		0b00000011, 0, 0, 0,
+		0b00000011, 0, 0, 0,
+		0b00000011, 0, 0, 0,
+	)
+	c.send(opPutImage, 0, p)
+
+	// Set CPClipXOrigin=1, CPClipYOrigin=0, CPClipMask=maskPix.
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, (1<<4)|(1<<5)|(1<<6))
+	put32(&p, 1)
+	put32(&p, 0)
+	put32(&p, maskPix)
+	c.send(renderMajor, 5, p) // ChangePicture
+	fillPic(0, 0, 0xffff)
+	c.sync()
+
+	for _, x := range []int{1, 2} {
+		if b, _, r := testSnapshotPixel(t, server, win, x, 1); b != 0xff || r != 0 {
+			t.Fatalf("pixel (%d,1) inside depth-1 CPClipMask = b%d r%d, want blue", x, b, r)
+		}
+	}
+	for _, x := range []int{0, 3, 4} {
+		if b, _, r := testSnapshotPixel(t, server, win, x, 1); r != 0xff || b != 0 {
+			t.Fatalf("pixel (%d,1) outside depth-1 CPClipMask = b%d r%d, want red", x, b, r)
+		}
+	}
+
+	// Clearing CPClipMask=None restores unclipped drawing.
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, 0)
+	c.send(renderMajor, 5, p)
+	fillPic(0, 0xffff, 0)
+	c.sync()
+	for _, x := range []int{0, 3, 7} {
+		if _, g, r := testSnapshotPixel(t, server, win, x, 1); g != 0xff || r != 0 {
+			t.Fatalf("pixel (%d,1) after CPClipMask=None = g%d r%d, want green", x, g, r)
+		}
+	}
+}
+
+func TestCopyAreaAndCopyPlaneSendNoExposeWhenEnabled(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	srcPix := c.base | 2
+	bmPix := c.base | 3
+	gc := c.base | 4
+	c.createTestWindow(win, 0, 0, 16, 16, 0, 0)
+	c.mapTestWindow(win)
+	var p []byte
+	put32(&p, srcPix)
+	put32(&p, win)
+	put16(&p, 8)
+	put16(&p, 8)
+	c.send(opCreatePixmap, 24, p)
+	p = nil
+	put32(&p, bmPix)
+	put32(&p, win)
+	put16(&p, 8)
+	put16(&p, 8)
+	c.send(opCreatePixmap, 1, p)
+	c.createGC(gc, win)
+
+	copyArea := func(src, dst uint32, w, h uint16) [][]byte {
+		var payload []byte
+		put32(&payload, src)
+		put32(&payload, dst)
+		put32(&payload, gc)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, w)
+		put16(&payload, h)
+		c.send(opCopyArea, 0, payload)
+		return c.syncSkippingEvents()
+	}
+	copyPlane := func(src, dst uint32) [][]byte {
+		var payload []byte
+		put32(&payload, src)
+		put32(&payload, dst)
+		put32(&payload, gc)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 4)
+		put16(&payload, 4)
+		put32(&payload, 1)
+		c.send(opCopyPlane, 0, payload)
+		return c.syncSkippingEvents()
+	}
+
+	// X11 CreateGC defaults graphics-exposures to True (libX11 elides
+	// GCGraphicsExposures=True on the wire), so a fresh GC emits NoExpose.
+	checkNoExpose := func(name string, evs [][]byte, wantDst uint32, wantMajor byte) {
+		t.Helper()
+		if len(evs) != 1 {
+			t.Fatalf("%s emitted %d NoExpose events, want 1", name, len(evs))
+		}
+		ev := evs[0]
+		if gotDst := binary.LittleEndian.Uint32(ev[4:]); gotDst != wantDst {
+			t.Fatalf("%s NoExpose drawable = %#x, want %#x", name, gotDst, wantDst)
+		}
+		if gotMinor := binary.LittleEndian.Uint16(ev[8:]); gotMinor != 0 {
+			t.Fatalf("%s NoExpose minor = %d, want 0", name, gotMinor)
+		}
+		if ev[10] != wantMajor {
+			t.Fatalf("%s NoExpose major = %d, want %d", name, ev[10], wantMajor)
+		}
+	}
+	checkNoExpose("default GC CopyArea", filterEvents(copyArea(srcPix, win, 4, 4), evNoExpose), win, opCopyArea)
+
+	// graphicsExposures=false sends no NoExpose events.
+	c.changeGC(gc, gcGraphicsExposures, 0)
+	if evs := filterEvents(copyArea(srcPix, win, 4, 4), evNoExpose); len(evs) != 0 {
+		t.Fatalf("CopyArea with graphicsExposures=false emitted %d NoExpose events, want 0", len(evs))
+	}
+	if evs := filterEvents(copyPlane(bmPix, win), evNoExpose); len(evs) != 0 {
+		t.Fatalf("CopyPlane with graphicsExposures=false emitted %d NoExpose events, want 0", len(evs))
+	}
+
+	c.changeGC(gc, gcGraphicsExposures, 1)
+	checkNoExpose("CopyArea(pixmap->window)", filterEvents(copyArea(srcPix, win, 4, 4), evNoExpose), win, opCopyArea)
+	checkNoExpose("CopyArea(window->pixmap)", filterEvents(copyArea(win, srcPix, 4, 4), evNoExpose), srcPix, opCopyArea)
+	checkNoExpose("CopyArea(zero-size)", filterEvents(copyArea(srcPix, win, 0, 0), evNoExpose), win, opCopyArea)
+	checkNoExpose("CopyPlane(bitmap->window)", filterEvents(copyPlane(bmPix, win), evNoExpose), win, opCopyPlane)
+
+	// Cross-client CopyArea delivers NoExpose to the requesting client, not the source window owner.
+	c2 := connectTestClient(t, server)
+	win2 := c2.base | 1
+	gc2 := c2.base | 2
+	c2.createTestWindow(win2, 0, 0, 8, 8, 0, 0)
+	c2.mapTestWindow(win2)
+	c2.createGC(gc2, win2)
+	c2.changeGC(gc2, gcGraphicsExposures, 1)
+	p = nil
+	put32(&p, win)
+	put32(&p, win2)
+	put32(&p, gc2)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 4)
+	put16(&p, 4)
+	c2.send(opCopyArea, 0, p)
+	checkNoExpose("cross-client CopyArea", filterEvents(c2.syncSkippingEvents(), evNoExpose), win2, opCopyArea)
+	if evs := filterEvents(c.syncSkippingEvents(), evNoExpose); len(evs) != 0 {
+		t.Fatalf("source owner received %d NoExpose events for another client's CopyArea, want 0", len(evs))
 	}
 }

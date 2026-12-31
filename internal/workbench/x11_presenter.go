@@ -259,8 +259,9 @@ func (view *x11WindowView) config() app.Config {
 		OnScroll:          view.scroll,
 		TextInput:         view.textInput,
 		OnCloseRequest: func(allow func()) {
-			view.closeRequested()
-			allow()
+			if view.closeRequested() {
+				allow()
+			}
 		},
 		OnResize: func(size gfx.Size) {
 			w, h := int(size.Width), int(size.Height)
@@ -513,13 +514,16 @@ func (view *x11WindowView) syncClipboard() {
 	view.server.SetClipboard(text)
 }
 
-func (view *x11WindowView) closeRequested() {
+func (view *x11WindowView) closeRequested() bool {
 	if view.closed {
-		return
+		return true
 	}
-	view.server.CloseWindow(view.id)
+	if view.server.CloseWindow(view.id) {
+		return false
+	}
 	view.closed = true
 	delete(view.display.open, view.id)
+	return true
 }
 
 func (view *x11WindowView) closeFromServer() {
@@ -534,8 +538,12 @@ func (view *x11WindowView) closeFromServer() {
 }
 
 func (view *x11WindowView) closedByWindow() {
+	if view.closed {
+		return
+	}
 	view.closed = true
 	if view.display.open[view.id] == view {
 		delete(view.display.open, view.id)
 	}
+	view.server.CloseWindow(view.id)
 }

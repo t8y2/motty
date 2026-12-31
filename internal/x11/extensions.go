@@ -1010,10 +1010,8 @@ func (s *Server) pictureClipsLocked(pic *picture, surf *surface, win *window) []
 		clips = intersectTranslatedRectLists(clips, pic.clipRects, pic.clipX, pic.clipY)
 	}
 	if pic.clipMask != 0 {
-		if mask, ok := s.pictures[pic.clipMask]; ok {
-			if ms, _, _, ok := s.pictureSurfaceLocked(mask); ok && ms != nil {
-				clips = s.intersectBitmapClip(clips, &pixmap{surf: ms}, pic.clipX, pic.clipY)
-			}
+		if mask, ok := s.pixmaps[pic.clipMask]; ok {
+			clips = s.intersectBitmapClip(clips, mask, pic.clipX, pic.clipY)
 		}
 	}
 	return clips

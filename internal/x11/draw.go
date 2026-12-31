@@ -39,7 +39,15 @@ type gc struct {
 }
 
 func newGC(c *client, id uint32) *gc {
-	return &gc{id: id, client: c, function: 3, planeMask: 0xffffffff, background: 1, lineWidth: 1, tileX: 0, tileY: 0}
+	return &gc{
+		id:                id,
+		client:            c,
+		function:          3,
+		planeMask:         0xffffffff,
+		background:        1,
+		lineWidth:         1,
+		graphicsExposures: true,
+	}
 }
 
 func (s *Server) createGC(c *client, seq uint16, r *requestReader) {
@@ -574,7 +582,9 @@ func (s *Server) clearArea(c *client, seq uint16, r *requestReader) {
 	}
 	s.fillWindowBackgroundLocked(wnd, rr)
 	s.markWindowDirtyLocked(wnd, rr)
-	s.sendExposeLocked(wnd, rr)
+	if c.dataByte != 0 {
+		s.sendExposeLocked(wnd, rr)
+	}
 }
 
 func (s *Server) polyFillRectangle(c *client, seq uint16, r *requestReader) {
@@ -951,7 +961,14 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 		s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
 		return
 	}
+	majorOpcode := byte(opCopyArea)
+	if planeCopy {
+		majorOpcode = opCopyPlane
+	}
 	if width <= 0 || height <= 0 {
+		if g.graphicsExposures {
+			s.sendNoExposeLocked(c, seq, dstID, majorOpcode)
+		}
 		return
 	}
 	if !surfaceSizeOK(width, height) {
@@ -993,13 +1010,22 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 		}
 	}
 	dstT.markRect(rect{dstX, dstY, width, height})
-	if srcT.window != nil && g.graphicsExposures {
-		s.sendNoExposeLocked(srcT.window.client)
+	if g.graphicsExposures {
+		s.sendNoExposeLocked(c, seq, dstID, majorOpcode)
 	}
 	s.endDrawLocked(dstT)
 }
 
-func (s *Server) sendNoExposeLocked(c *client) {}
+func (s *Server) sendNoExposeLocked(c *client, seq uint16, drawable uint32, majorOpcode byte) {
+	if c == nil {
+		return
+	}
+	ev := eventPacket(c.order, evNoExpose, seq)
+	c.order.PutUint32(ev[4:], drawable)
+	c.order.PutUint16(ev[8:], 0)
+	ev[10] = majorOpcode
+	c.send(ev)
+}
 
 func (s *Server) putImage(c *client, seq uint16, r *requestReader) {
 	format := c.dataByte
