@@ -432,6 +432,15 @@ func TestARightHandPromptAndGreySuggestionsAreNotPartOfTheCommand(t *testing.T) 
 	s.out("\x1b[2K\r$ " + wrapped)
 	s.wantRecorded(wrapped)
 
+	// A command that reaches the old right prompt's column and spells the same
+	// text there is the command's own.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	same := strings.Repeat("a", 27) + "12:00:00"
+	s.out("\x1b[2K\r$ " + same)
+	s.wantRecorded(same)
+
 	// A wrapped row keeps matching text even when the cursor is back on it.
 	s = newShell(t, 40)
 	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
