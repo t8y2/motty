@@ -2973,6 +2973,11 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if inSplit {
 		chrome.top = infoBarHeight
 	}
+	// The opt-in resource bar belongs only to a single terminal. Turning it off
+	// restores the original geometry exactly.
+	if !inSplit && state.connectionStats {
+		chrome.top += infoBarHeight
+	}
 	if state.terminalInputNoticeVisibleInWorkspace(session) {
 		chrome.top += inputNoticeHeight
 	}

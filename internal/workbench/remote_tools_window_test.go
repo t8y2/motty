@@ -401,7 +401,7 @@ func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.
 		if withStrip.area.Y+withStrip.area.Height > bounds.Height-containerBarHeight {
 			t.Fatal("the container tab's grid runs under its strip")
 		}
-		if wantRows := max(int((bounds.Height-containerBarHeight-pad.top-pad.bottom)/16), minTerminalRows) - shellChrome.bottomRows; withStrip.rows != wantRows || withStrip.rows >= without.rows {
+		if wantRows := max(int((bounds.Height-shellChrome.top-shellChrome.bottom-pad.top-pad.bottom)/16), minTerminalRows); withStrip.rows != wantRows || withStrip.rows >= without.rows {
 			t.Fatalf("the container tab has %d rows, want %d, fewer than the host's %d", withStrip.rows, wantRows, without.rows)
 		}
 		if state.activeSessionID != shell.ID {

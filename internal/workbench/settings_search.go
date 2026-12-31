@@ -631,6 +631,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	rowSearch(settingsTerminal, tools.BellRow, "", "BEL 响铃 響鈴")
 	rowSearch(settingsTerminal, tools.NotifyRow, state.terminalNotificationDescription(), "OSC 9 OSC 777 OSC 99")
 	rowSearch(settingsTerminal, tools.LatencyRow, "", "显示延迟 顯示延遲 RTT 延迟 延遲")
+	rowSearch(settingsTerminal, m.SettingsConnectionStats, m.SettingsConnectionStatsDescription, "资源监控 資源監控 CPU 内存 記憶體 磁盘 磁碟 PING")
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	rowSearch(settingsTerminal, tools.CloseConfirmRow, "", "关闭运行中的会话前确认")
 	rowSearch(settingsTerminal, tools.CloseWindowConfirmRow, "", "关闭应用窗口前确认")

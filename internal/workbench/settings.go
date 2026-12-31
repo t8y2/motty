@@ -938,6 +938,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		} else {
 			changed = state.setShareConnections(shareConnectionsOff)
 		}
+	case hitSettingsConnectionStatsToggle:
+		state.setConnectionStats(!state.connectionStats)
+		return true
 	case hitSettingsSSHDebugToggle:
 		state.setSSHDebugLog(!state.sshDebugLogEnabled())
 		changed = true

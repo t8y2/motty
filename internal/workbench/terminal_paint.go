@@ -491,7 +491,11 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 		titleColor := paneTitleColor(session, pal, active)
 		ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
-		state.declareLatencyTag(session)
+		// The connection bar owns its PING figure independently. A split pane
+		// keeps the latency badge only when that readout was requested itself.
+		if state.terminalShowLatency {
+			state.declareLatencyTag(session)
+		}
 		if session.busy {
 			spinner = ui.Slot().Size(14, 14).MarginSides(0, 9, 0, 0)
 		}

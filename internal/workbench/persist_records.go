@@ -346,6 +346,7 @@ var syncedSettings = map[string]bool{
 	"tab_ip_suffix":                   true,
 	"number_duplicate_tabs":           true,
 	"terminal_show_latency":           true,
+	"connection_stats":                true,
 	"toolbars":                        true,
 	"toast_position":                  true,
 	"terminal_bell_off":               true,

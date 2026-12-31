@@ -12,6 +12,7 @@ import (
 
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 )
 
 type remoteStatsState uint8
@@ -98,13 +99,7 @@ func (state *State) stopRemoteStats(session *Session) {
 	if session == nil || session.stats == nil {
 		return
 	}
-	state.cancelRemoteStatsRetry(session.stats)
-	if session.stats.worker != nil {
-		session.stats.worker.Close()
-	}
-	if session.stats.panel.worker != nil {
-		session.stats.panel.worker.Close()
-	}
+	state.closeRemoteStatsWorkers(session)
 	session.stats = nil
 }
 
@@ -162,7 +157,7 @@ func (state *State) retryRemoteStats(session *Session, view *remoteStatsView) {
 	view.retryAt = 0
 	view.retryStop = nil
 	view.retryOnLink = false
-	if view.panel.paused {
+	if view.panel.paused && !state.connectionStatsBarShown(session) {
 		state.cancelRemoteStatsRetry(view)
 		return
 	}
@@ -182,6 +177,16 @@ func (state *State) retryRemoteStats(session *Session, view *remoteStatsView) {
 func (state *State) pumpRemoteStats(session *Session) {
 	view := session.stats
 	if view == nil {
+		if state.connectionStatsBarShown(session) {
+			state.ensureMonitor(session)
+		}
+		return
+	}
+	// A session may be driven without a workspace in unit tests and during
+	// teardown. Only prune sampling once the deck confirms that no layout
+	// surface can own it.
+	if _, _, attached := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); attached && !state.statsWanted(session) {
+		state.stopRemoteStatsIfUnused(session)
 		return
 	}
 	if view.retryAt != 0 && state.now() >= view.retryAt {

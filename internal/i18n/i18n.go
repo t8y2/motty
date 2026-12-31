@@ -598,6 +598,8 @@ type Messages struct {
 	SettingsCloseOnEndAlways                string
 	SettingsShare                           string
 	SettingsShareDescription                string
+	SettingsConnectionStats                 string
+	SettingsConnectionStatsDescription      string
 	ConnShareDisabled                       string
 	ConnShareUnavailable                    string
 	ConnDuplicateRefused                    string
@@ -693,6 +695,10 @@ type Messages struct {
 	MenuView                                string
 	CopyHostAddress                         string
 	CopyAddressAndPort                      string
+	CopyConnectionAddress                   string
+	ConnectionStatsCPU                      string
+	ConnectionStatsRAM                      string
+	ConnectionStatsDisk                     string
 	CopyWebAddress                          string
 	CopyConnectionName                      string
 	CopyCommandBlock                        string
