@@ -527,7 +527,8 @@ func TestX11PresenterForceClosesUnresponsiveDeleteWindow(t *testing.T) {
 		w := host.windows[0]
 		view := display.open[win]
 
-		// First close sends WM_DELETE_WINDOW and keeps the window open.
+		// First two closes within the grace window send WM_DELETE_WINDOW and
+		// keep the window open so double-clicks or save/cancel dialogs are safe.
 		allowed := false
 		w.config.OnCloseRequest(func() { allowed = true })
 		if allowed || w.done {
@@ -537,20 +538,30 @@ func TestX11PresenterForceClosesUnresponsiveDeleteWindow(t *testing.T) {
 		if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
 			t.Fatalf("unexpected ClientMessage atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
 		}
+		w.config.OnCloseRequest(func() { allowed = true })
+		if allowed || w.done {
+			t.Fatal("second close request prematurely force-closed the window")
+		}
+		c.readEvent(t, 33)
 
 		// After the force-close window expires (e.g. user cancelled a save
-		// dialog and closed again later), close sends WM_DELETE_WINDOW again.
+		// dialog and closed again later), close resets and sends WM_DELETE_WINDOW.
 		view.deleteSentAt = time.Now().Add(-x11ForceCloseWindow - time.Second)
 		w.config.OnCloseRequest(func() { allowed = true })
 		if allowed || w.done {
 			t.Fatal("close after grace window expired force-closed instead of sending WM_DELETE_WINDOW")
 		}
 		c.readEvent(t, 33)
+		w.config.OnCloseRequest(func() { allowed = true })
+		if allowed || w.done {
+			t.Fatal("second close after grace reset prematurely force-closed the window")
+		}
+		c.readEvent(t, 33)
 
-		// A second close within the grace window force-destroys the stuck window.
+		// A third close within the grace window force-destroys the stuck window.
 		w.config.OnCloseRequest(func() { allowed = true })
 		if !allowed {
-			t.Fatal("second close within grace window did not allow closing unresponsive window")
+			t.Fatal("third close within grace window did not allow closing unresponsive window")
 		}
 		host.until(t, func() bool {
 			_, ok := display.server.WindowInfo(win)

@@ -43,15 +43,21 @@ type x11WindowView struct {
 	// undecorated is true when the X client draws its own title bar and asked
 	// for no window frame (_MOTIF_WM_HINTS); the content window then opens
 	// frameless so only the client's own chrome shows.
-	undecorated  bool
-	sentClip     string
-	deleteSentAt time.Time
-	closed       bool
+	undecorated    bool
+	sentClip       string
+	deleteSentAt   time.Time
+	deleteAttempts int
+	closed         bool
 }
 
-// x11ForceCloseWindow is how long a second close request on the same window
-// treats an unanswered WM_DELETE_WINDOW as unresponsive and force-destroys it.
-const x11ForceCloseWindow = 5 * time.Second
+// x11ForceCloseWindow bounds repeated close clicks that escalate an
+// unanswered WM_DELETE_WINDOW to a forced destroy. Requiring three closes
+// within this window protects double-clicks and save/cancel dialogs while
+// still letting the user close a stuck window.
+const (
+	x11ForceCloseWindow   = 5 * time.Second
+	x11ForceCloseAttempts = 3
+)
 
 var x11WindowHits = tree.Feature("x11-window")
 
@@ -525,7 +531,10 @@ func (view *x11WindowView) closeRequested() bool {
 		return true
 	}
 	now := time.Now()
-	if !view.deleteSentAt.IsZero() && now.Sub(view.deleteSentAt) <= x11ForceCloseWindow {
+	if view.deleteSentAt.IsZero() || now.Sub(view.deleteSentAt) > x11ForceCloseWindow {
+		view.deleteAttempts = 0
+	}
+	if view.deleteAttempts+1 >= x11ForceCloseAttempts {
 		view.server.DestroyWindow(view.id)
 		view.closed = true
 		delete(view.display.open, view.id)
@@ -533,6 +542,7 @@ func (view *x11WindowView) closeRequested() bool {
 	}
 	if view.server.CloseWindow(view.id) {
 		view.deleteSentAt = now
+		view.deleteAttempts++
 		return false
 	}
 	view.closed = true

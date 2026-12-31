@@ -978,12 +978,9 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 	if g.graphicsExposures {
 		srcBounds := rect{0, 0, srcT.surf.w, srcT.surf.h}
 		srcReq := rect{srcX, srcY, width, height}
-		dstBounds := rect{0, 0, dstT.surf.w, dstT.surf.h}
 		for _, m := range subtractRect([]rect{srcReq}, srcBounds) {
-			dr := rect{dstX + (m.X - srcX), dstY + (m.Y - srcY), m.W, m.H}.intersect(dstBounds)
-			if !dr.empty() {
-				missingDst = append(missingDst, dr)
-			}
+			dr := rect{dstX + (m.X - srcX), dstY + (m.Y - srcY), m.W, m.H}
+			missingDst = append(missingDst, intersectRectLists(dstT.clips, []rect{dr})...)
 		}
 	}
 	// Take a copy of the source rectangle so overlapping copies are correct.

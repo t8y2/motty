@@ -1995,6 +1995,31 @@ func TestRenderPictureClipMaskUsesPixmapAndPreservesDepth1Semantics(t *testing.T
 		t.Fatalf("depth-24 CPClipMask = type %d code %d, want BadMatch", head[0], head[1])
 	}
 
+	// An erroring ChangePicture (e.g. valid CPRepeat/CPClipXOrigin combined with
+	// an invalid CPClipMask) must not partially mutate the picture.
+	server.mu.Lock()
+	beforePic := *server.pictures[dstPic]
+	beforeClips := append([]rect(nil), beforePic.clipRects...)
+	server.mu.Unlock()
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, (1<<0)|(1<<4)|(1<<6))
+	put32(&p, 1) // CPRepeat = Normal
+	put32(&p, 9) // CPClipXOrigin = 9
+	put32(&p, c.base|99)
+	c.send(renderMajor, 5, p)
+	if head := c.read(32); head[0] != 0 || head[1] != errBadPixmap {
+		t.Fatalf("missing CPClipMask with other values = type %d code %d, want BadPixmap", head[0], head[1])
+	}
+	server.mu.Lock()
+	afterPic := *server.pictures[dstPic]
+	server.mu.Unlock()
+	if afterPic.repeat != beforePic.repeat || afterPic.clipX != beforePic.clipX || afterPic.useClipRects != beforePic.useClipRects || len(afterPic.clipRects) != len(beforeClips) {
+		t.Fatalf("failing ChangePicture partially mutated picture: got repeat=%d clipX=%d useClip=%v len=%d; want repeat=%d clipX=%d useClip=%v len=%d",
+			afterPic.repeat, afterPic.clipX, afterPic.useClipRects, len(afterPic.clipRects),
+			beforePic.repeat, beforePic.clipX, beforePic.useClipRects, len(beforeClips))
+	}
+
 	// Clearing CPClipMask=None restores unclipped drawing.
 	p = nil
 	put32(&p, dstPic)
@@ -2178,6 +2203,24 @@ func TestCopyAreaAndCopyPlaneSendNoExposeWhenEnabled(t *testing.T) {
 	if gExp = filterEvents(evs, evGraphicsExpose); len(gExp) == 0 {
 		t.Fatal("negative-origin CopyArea emitted 0 GraphicsExposure events, want >0")
 	}
+
+	// Out-of-bounds CopyArea clipped to an in-bounds GC region emits NoExpose
+	// instead of GraphicsExposure for pixels the client clipped out.
+	p = nil
+	put32(&p, gc)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 2)
+	put16(&p, 3)
+	put16(&p, 8)
+	put16(&p, 8)
+	c.send(opSetClipRectangles, 0, p)
+	evs = copyAreaRect(srcPix, win, 0, 0, 2, 3, 10, 10)
+	if gExp = filterEvents(evs, evGraphicsExpose); len(gExp) != 0 {
+		t.Fatalf("clipped out-of-bounds CopyArea emitted %d GraphicsExposure events, want 0", len(gExp))
+	}
+	checkNoExpose("clipped out-of-bounds CopyArea", filterEvents(evs, evNoExpose), win, opCopyArea)
+	c.changeGC(gc, gcClipMask, 0)
 
 	// With graphicsExposures=false, out-of-bounds CopyArea emits neither event.
 	c.changeGC(gc, gcGraphicsExposures, 0)

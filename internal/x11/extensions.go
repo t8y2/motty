@@ -511,7 +511,11 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 			s.sendErrorLocked(c, seq, errBadIDChoice, pid, 0, 0)
 			return
 		}
-		s.renderPictureValuesLocked(c, seq, pic, mask, r)
+		next := *pic
+		if !s.renderPictureValuesLocked(c, seq, &next, mask, r) {
+			return
+		}
+		*pic = next
 	case 6: // SetPictureClipRectangles
 		pid := r.u32()
 		xOrigin, yOrigin := int(r.i16()), int(r.i16())
@@ -725,7 +729,7 @@ func (s *Server) renderPictureValuesLocked(c *client, seq uint16, pic *picture, 
 		case 1 << 6:
 			if value == 0 {
 				pic.useClipRects = false
-				pic.clipRects = pic.clipRects[:0]
+				pic.clipRects = nil
 				continue
 			}
 			maskPix, ok := s.pixmaps[value]
