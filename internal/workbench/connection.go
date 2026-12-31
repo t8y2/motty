@@ -255,8 +255,6 @@ type Options struct {
 	// maximize and close buttons itself (Windows and Linux), so the user may
 	// choose their look. macOS draws its own traffic lights.
 	WindowControls bool
-	// D3D11Renderer reports whether the host uses Viva's Windows renderer.
-	D3D11Renderer bool
 	// DevelopmentSource offers a one-way import into an unused development
 	// profile. Nil disables discovery, including for explicit test profiles.
 	DevelopmentSource *DevelopmentSource

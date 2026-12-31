@@ -4350,8 +4350,6 @@ var russianMessages = Messages{
 	SettingsTransparency:                    "Прозрачность фона терминала",
 	SettingsTerminalBlur:                    "Размытие фона терминала",
 	SettingsTerminalBlurDescription:         "Нужен композитный менеджер окон с поддержкой размытия фона за окнами (KDE Plasma).",
-	SettingsD3D11Memory:                     "Оптимизация использования видеопамяти",
-	SettingsD3D11MemoryDescription:          "С некоторыми видеодрайверами расход памяти может снизиться. Чтобы применить настройку, перезапустите Motty.",
 	SettingsCorners:                         "Углы",
 	SettingsWindowButtons:                   "Кнопки окна",
 	SettingsWindowButtonsDesktop:            "Системные",

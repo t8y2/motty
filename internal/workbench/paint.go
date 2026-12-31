@@ -781,12 +781,6 @@ func (state *State) retryWindowPage() {
 	state.beginMenus()
 }
 
-// windowRendererConfig applies the device's choice when Viva creates a renderer.
-func (state *State) windowRendererConfig(config app.Config) app.Config {
-	config.D3D11LowMemoryUploads = state.options.D3D11Renderer && state.d3d11LowMemoryUploads
-	return config
-}
-
 // CanvasConfig attaches Viva's page routes and clipboard to the workbench's
 // own painter. Both the native window and the browser host use this page.
 func (state *State) CanvasConfig(base app.Config) app.Config {
@@ -801,7 +795,7 @@ func (state *State) CanvasConfig(base app.Config) app.Config {
 // window's Paint stays its own, because it also paints the panes, the docks and
 // the bodies the page only lays out.
 func (state *State) WindowConfig(base app.Config) app.Config {
-	config := state.CanvasConfig(state.windowRendererConfig(base))
+	config := state.CanvasConfig(base)
 	if state.options.TerminalTransparency {
 		if state.options.DynamicWindowTransparency {
 			config.WindowTransparency = func() bool {

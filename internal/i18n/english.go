@@ -521,8 +521,6 @@ var EnglishMessages = Messages{
 	SettingsTransparency:                    "Terminal background transparency",
 	SettingsTerminalBlur:                    "Terminal background blur",
 	SettingsTerminalBlurDescription:         "Needs a desktop compositor that blurs behind windows (KDE Plasma).",
-	SettingsD3D11Memory:                     "Graphics memory optimization",
-	SettingsD3D11MemoryDescription:          "Can reduce memory use on some graphics drivers. Restart Motty to apply this setting.",
 	SettingsCorners:                         "Corners",
 	SettingsWindowButtons:                   "Window buttons",
 	SettingsWindowButtonsDesktop:            "System",

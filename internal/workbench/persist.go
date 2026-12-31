@@ -56,7 +56,6 @@ type savedState struct {
 	LogoSize                   string                  `json:"logo_size,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
-	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	WindowButtons              string                  `json:"window_buttons,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
@@ -868,7 +867,6 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		WindowButtons:                state.windowButtons.saved(),
 		TerminalTransparency:         int(state.terminalTransparency.Value),
 		TerminalBlur:                 int(state.terminalBlur.Value),
-		D3D11LowMemoryUploads:        state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:       state.backgroundOutputAlerts,
 		TabOrientation:               state.tabOrientation.String(),
 		HorizontalTabWidth:           state.horizontalTabWidth,
@@ -2453,7 +2451,6 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		}
 	}
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
-	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
 	state.logoSize = logoSizeFromString(saved.LogoSize)
 	state.syncNativeAppearance()

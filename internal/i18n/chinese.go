@@ -521,8 +521,6 @@ var ChineseMessages = Messages{
 	SettingsTransparency:                    "终端背景透明度",
 	SettingsTerminalBlur:                    "终端背景模糊",
 	SettingsTerminalBlurDescription:         "需要支持背景模糊的桌面合成器（如 KDE Plasma）。",
-	SettingsD3D11Memory:                     "低内存渲染模式",
-	SettingsD3D11MemoryDescription:          "重启后生效。",
 	SettingsCorners:                         "边角",
 	SettingsWindowButtons:                   "窗口按钮",
 	SettingsWindowButtonsDesktop:            "跟随系统",

@@ -449,9 +449,6 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
 	rowSearch(settingsGeneral, m.SettingsWorkspaceMaxPanes, "", "分屏 分割窗格 split panes")
 	row(settingsGeneral, m.SettingsSearchMode, m.SettingsSearchModeDescription)
-	if state.options.D3D11Renderer {
-		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory 显卡内存优化 顯卡記憶體最佳化")
-	}
 	if !state.terminalOnly {
 		group(settingsGeneral, m.SettingsSecToolbars, m.SettingsSecToolbars, "")
 		// Floating RDP is set on the window toolbar's sheet, found by its row.

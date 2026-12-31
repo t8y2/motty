@@ -37,10 +37,6 @@ func sameSettingValue(current, value any) bool {
 // preferenceUnavailable reports settings that cannot currently be changed in this window.
 func preferenceUnavailable(s *State, row aiPreference) string {
 	switch row.id {
-	case "d3d11_low_memory_uploads":
-		if !s.options.D3D11Renderer {
-			return "requires the Direct3D 11 renderer"
-		}
 	case "terminal_only":
 		if s.elevated {
 			return "unavailable in an elevated window"

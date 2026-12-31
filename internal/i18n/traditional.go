@@ -521,8 +521,6 @@ var TraditionalMessages = Messages{
 	SettingsTransparency:                    "終端機背景透明度",
 	SettingsTerminalBlur:                    "終端機背景模糊",
 	SettingsTerminalBlurDescription:         "需要支援背景模糊的桌面合成器（如 KDE Plasma）。",
-	SettingsD3D11Memory:                     "低記憶體渲染模式",
-	SettingsD3D11MemoryDescription:          "重啟後生效。",
 	SettingsCorners:                         "邊角",
 	SettingsWindowButtons:                   "視窗按鈕",
 	SettingsWindowButtonsDesktop:            "跟隨系統",
