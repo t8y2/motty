@@ -116,30 +116,40 @@ var commandWrappers = map[string]commandWrapper{
 	"xargs":   {},
 }
 
+// wrapperState carries what offset learned about a wrapper's own options when
+// the next word may be either the wrapped command or another wrapper option.
+type wrapperState struct {
+	// flagsStopped is true after "--" or once the wrapper's own operands have
+	// been consumed.
+	flagsStopped bool
+	used         map[string]bool
+}
+
 // commandOffset returns the index of the command whose syntax answers tokens
 // after the wrappers in front of it, and that command's root (nil when the
 // catalog does not know it). pending is the wrapper whose wrapped command is
-// still the word being typed. A line that ends inside a wrapper's own options
-// or operands returns start, the wrapper to complete instead.
-func commandOffset(catalog *Catalog, tokens []string) (start int, root, pending *Node) {
+// still the word being typed, with state describing that wrapper's options so
+// far. A line that ends inside a wrapper's own options or operands returns
+// start, the wrapper to complete instead.
+func commandOffset(catalog *Catalog, tokens []string) (start int, root, pending *Node, state wrapperState) {
 	if len(tokens) == 0 {
-		return 0, nil, nil
+		return 0, nil, nil, wrapperState{}
 	}
 	for start = 0; ; {
 		root = catalog.Root(tokens[start])
 		if root == nil {
-			return start, nil, nil
+			return start, nil, nil, wrapperState{}
 		}
 		wrapper, ok := commandWrappers[root.Token]
 		if !ok {
-			return start, root, nil
+			return start, root, nil, wrapperState{}
 		}
-		next, atCommand := wrapper.offset(catalog, root, tokens[start+1:])
+		next, state, atCommand := wrapper.offset(catalog, root, tokens[start+1:])
 		if !atCommand {
-			return start, root, nil
+			return start, root, nil, wrapperState{}
 		}
 		if next < 0 {
-			return len(tokens), nil, root
+			return len(tokens), nil, root, state
 		}
 		start += next + 1
 	}
@@ -150,23 +160,27 @@ func commandOffset(catalog *Catalog, tokens []string) (start int, root, pending 
 // word being typed. atCommand is false while args is still inside the
 // wrapper's own options or operands; an option this catalog cannot parse also
 // stops the scan so the plain walk reports the suppression.
-func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string) (next int, atCommand bool) {
-	var expectValue, flagsStopped bool
+func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string) (next int, state wrapperState, atCommand bool) {
+	var expectValue bool
 	operands := 0
 	for i, token := range args {
 		if expectValue {
 			expectValue = false
 			continue
 		}
-		if !flagsStopped && token == "--" {
-			flagsStopped = true
+		if !state.flagsStopped && token == "--" {
+			state.flagsStopped = true
 			continue
 		}
-		if !flagsStopped && strings.HasPrefix(token, "-") && len(token) > 1 {
+		if !state.flagsStopped && strings.HasPrefix(token, "-") && len(token) > 1 {
 			flag, attached, ok := wrapperFlag(catalog, node, token)
 			if !ok || wrapper.fileFlag(token) {
-				return 0, false
+				return 0, wrapperState{}, false
 			}
+			if state.used == nil {
+				state.used = make(map[string]bool)
+			}
+			state.used[flag.Token()] = true
 			if !attached && flag.Value && !flag.Optional {
 				expectValue = true
 			}
@@ -177,14 +191,15 @@ func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string
 		}
 		if operands < wrapper.operands {
 			operands++
+			state.flagsStopped = true
 			continue
 		}
-		return i, true
+		return i, wrapperState{}, true
 	}
 	if expectValue || operands < wrapper.operands {
-		return 0, false
+		return 0, wrapperState{}, false
 	}
-	return -1, true
+	return -1, state, true
 }
 
 // wrapperFlag resolves one of a wrapper's own option tokens. attached reports
@@ -229,13 +244,18 @@ func isAssignment(token string) bool {
 }
 
 // addWrappedCommand answers the position of the command a wrapper runs. An
-// option word still belongs to the wrapper; anything else names a command.
-func addWrappedCommand(catalog *Catalog, wrapper *Node, word string, result *Result) {
+// option word still belongs to the wrapper until "--" or its own operands end;
+// anything else names a command.
+func addWrappedCommand(catalog *Catalog, wrapper *Node, word string, state wrapperState, result *Result) {
 	switch {
 	case strings.HasPrefix(word, "--"):
-		addLongFlags(catalog, wrapper, word, nil, result)
+		if !state.flagsStopped {
+			addLongFlags(catalog, wrapper, word, state.used, result)
+		}
 	case strings.HasPrefix(word, "-"):
-		addShortFlags(catalog, wrapper, word, nil, result)
+		if !state.flagsStopped {
+			addShortFlags(catalog, wrapper, word, state.used, result)
+		}
 	default:
 		addRoots(catalog, word, result)
 	}
@@ -288,11 +308,11 @@ func Complete(catalog *Catalog, line string) Result {
 		return result
 	}
 
-	start, root, pending := commandOffset(catalog, tokens)
+	start, root, pending, state := commandOffset(catalog, tokens)
 	if pending != nil {
 		// A wrapper is waiting for the command it runs: the next word is a
 		// command, unless it is spelled as one of the wrapper's own options.
-		addWrappedCommand(catalog, pending, word, &result)
+		addWrappedCommand(catalog, pending, word, state, &result)
 		return result
 	}
 	tokens = tokens[start:]
