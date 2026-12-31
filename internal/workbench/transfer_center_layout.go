@@ -18,6 +18,9 @@ const (
 	compactSpacing      = float32(8)
 	// Two gaps around the list and two insets inside it.
 	compactFrameHeight = compactHeaderHeight + compactFooterHeight + 4*compactSpacing
+	// The list container draws a 1px border on each side inside its box, so a
+	// card that leaves it out overflows by two pixels and a click scrolls it.
+	compactListBorder = float32(2)
 )
 
 // Only the expanded center requests focus. The compact notice can be
@@ -105,14 +108,12 @@ func (center *transferCenter) preferredHeight() float32 {
 
 // compactPreferredHeight shows at most three tasks. The list keeps every record
 // and scrolls when there are more, so the notice never grows with the history.
-// The list container draws a 1px border on each side inside its box; without
-// its room a full card overflows by two pixels and a click scrolls the list.
 func (center *transferCenter) compactPreferredHeight() float32 {
 	visible := min(len(center.compactRows), compactTransferVisibleRows)
 	if visible == 0 {
 		return 110
 	}
-	return compactFrameHeight + 2 + float32(visible)*compactTransferRowHeight
+	return compactFrameHeight + compactListBorder + float32(visible)*compactTransferRowHeight
 }
 
 // transferCenterArea bounds the progress notice's width, right edge and bottom.
@@ -218,10 +219,10 @@ func (state *State) declareTransferCompact(width, height float32) {
 	center.list = gfx.Rect{}
 	// Bottom panels can leave room for just one task. Move Details into the
 	// header and share the space left by that task among the gap and insets.
-	short := len(center.compactRows) > 0 && height < compactFrameHeight+compactTransferRowHeight
+	short := len(center.compactRows) > 0 && height < compactFrameHeight+compactListBorder+compactTransferRowHeight
 	spacing := compactSpacing
 	if short {
-		spacing = min(spacing, max(0, (height-compactHeaderHeight-compactTransferRowHeight)/3))
+		spacing = min(spacing, max(0, (height-compactHeaderHeight-compactTransferRowHeight-compactListBorder)/3))
 	}
 	ui.Column().FillWidth().Height(height).Gap(spacing).Children(func() {
 		ui.Row().Height(compactHeaderHeight).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
@@ -311,6 +312,7 @@ func (state *State) declareTransferBody(height float32) {
 		state.declareTransferFilters(width)
 		state.declareTransferRecovery()
 		center.directionWidth = state.transferDirectionColumnWidth()
+		center.actionsWidth = state.transferActionsColumnWidth(max(center.listWidth-10, 0))
 
 		center.listBox = ui.List(&center.listState, len(center.rows)+center.fileRows, center.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			Label(m.Title).AlwaysScrollbars().ScrollbarSize(10).HitWith(hitTransfersList, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})

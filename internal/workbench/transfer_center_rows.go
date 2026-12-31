@@ -118,7 +118,11 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 		// Every row keeps the same name, direction, result and action columns,
 		// so the first two line up across the running and finished groups.
 		const gap = float32(14)
-		nameWidth := width - directionWidth - transferResultWidth(width) - transferActionsColumn - 3*gap
+		actionsWidth := state.transfers.actionsWidth
+		if actionsWidth <= 0 {
+			actionsWidth = transferActionsColumn
+		}
+		nameWidth := width - directionWidth - transferResultWidth(width) - actionsWidth - 3*gap
 		if chevron {
 			nameWidth -= 22 + gap
 		}
@@ -180,7 +184,7 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 			ui.Text(amount).FontSize(metrics.FontSizeS).Color(pal.text).Width(128).Shrink(0).Ellipsis()
 		}
 		state.declareTransferResult(entry, width, statusID, queue)
-		state.declareTransferRowActions(entry, width >= 970 && !queue, queue)
+		state.declareTransferRowActions(entry, width >= 970 && !queue, queue, actionsWidth)
 		ui.Slot().Absolute().Bottom(0).Left(0).Right(0).Height(1).Background(withAlpha(pal.line, 0.6))
 	})
 }
@@ -280,7 +284,93 @@ func (state *State) transferDirectionColumnWidth() float32 {
 	return widest + 28
 }
 
-const transferActionsColumn = float32(76) // room for three icon buttons
+const (
+	transferActionButton = float32(24)
+	transferActionGap    = float32(2)
+	// transferActionsColumn is the room three icon buttons need; rows that ask
+	// for more (a conflict's skip/replace/resume plus remove, or the text Retry
+	// button) widen the column for every row so the icons stay aligned.
+	transferActionsColumn = 3*transferActionButton + 2*transferActionGap
+)
+
+// transferActionsWidth is the room count icon buttons need side by side.
+func transferActionsWidth(count int) float32 {
+	if count <= 0 {
+		return 0
+	}
+	return float32(count)*transferActionButton + float32(count-1)*transferActionGap
+}
+
+// transferActionsColumnWidth measures the widest action set among the listed
+// entries. The column is shared by every row, so a conflict row's fourth
+// button or a wide text Retry button never clips its neighbours.
+func (state *State) transferActionsColumnWidth(width float32) float32 {
+	wide := width >= 970
+	widest := float32(0)
+	for index := range state.transfers.entries {
+		entry := &state.transfers.entries[index]
+		if entry.removed {
+			continue
+		}
+		widest = max(widest, state.transferEntryActionsWidth(entry, wide, false))
+	}
+	if widest <= 0 {
+		return transferActionsColumn
+	}
+	return max(widest, transferActionsColumn)
+}
+
+// transferEntryActionsWidth mirrors declareTransferRowActions so the measured
+// column always matches the buttons a row actually draws.
+func (state *State) transferEntryActionsWidth(entry *transferEntry, wide, queue bool) float32 {
+	snapshot := entry.snapshot
+	if transferActive(snapshot) {
+		if entry.owner == nil {
+			return 0
+		}
+		count := 1 // cancel
+		if snapshot.Operation != sftpclient.OperationDirectCopy {
+			count++ // pause or resume
+		}
+		return transferActionsWidth(count)
+	}
+	count, textRetry := 0, false
+	if snapshot.Retryable && entry.owner != nil {
+		switch {
+		case entry.conflict:
+			count += 3 // skip, replace/recreate, resume
+		case wide:
+			textRetry = true
+		default:
+			count++ // retry
+		}
+	}
+	if queue && snapshot.Retryable && entry.owner != nil && !entry.conflict &&
+		(snapshot.Operation == sftpclient.OperationUpload || snapshot.Operation == sftpclient.OperationDownload) {
+		count++ // replace
+	}
+	if transferCanReveal(snapshot) {
+		count++ // show in folder
+	}
+	count++ // remove is always offered
+	width := transferActionsWidth(count)
+	if textRetry {
+		width += state.transferRetryActionWidth() + transferActionGap
+	}
+	return width
+}
+
+// transferRetryActionWidth is the width of the labelled Retry button: padding
+// and border around the icon, its gap and the localized label.
+func (state *State) transferRetryActionWidth() float32 {
+	text := float32(0)
+	if canvas := ui.Canvas(); canvas != nil {
+		text = canvas.TextWidthWeight(state.messages.Transfers.Retry, metrics.FontSizeS, gfx.WeightMedium)
+	}
+	// 8px padding and a 1px border on each side, a 14px icon and a 6px gap,
+	// plus a pixel of rounding.
+	return 20 + 14 + 6 + text
+}
 
 // transferResultWidth is the status column every task row shares. A running
 // task stacks its progress bar over the percentage and speed, with the
@@ -341,14 +431,14 @@ func (state *State) declareTransferResult(entry *transferEntry, width float32, s
 		})
 }
 
-func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue bool) {
+func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue bool, columnWidth float32) {
 	m, snapshot := state.messages.Transfers, entry.snapshot
 	// A file tab can remain visible behind the global center on the same canvas.
 	var mount gfx.Scope
 	actionID := func(scope gfx.Scope) gfx.ID {
 		return tree.MountID(mount, scope.At(entry.id))
 	}
-	ui.Row().Width(transferActionsColumn).Height(28).Gap(2).Items(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
+	ui.Row().Width(columnWidth).Height(28).Gap(transferActionGap).Items(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
 		if transferActive(snapshot) {
 			if entry.owner != nil {
 				// A server-run copy keeps going without this computer, so it

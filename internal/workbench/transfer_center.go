@@ -203,6 +203,7 @@ type transferCenter struct {
 	bodyDraw       func(*ui.DrawContext)
 	listWidth      float32
 	directionWidth float32
+	actionsWidth   float32
 	anchor         gfx.Rect
 	anchorZone     toolbarDockZone
 	scrollSynced   float32
