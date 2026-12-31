@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -257,7 +258,9 @@ func TestChangedSettingsMarkTheRowsThePagesGained(t *testing.T) {
 	})
 	t.Run("the RDP receive files switch", func(t *testing.T) {
 		state := newTestState(t, testOptions(t))
-		view := settingsView(t, state, settingsGeneral, settingsTabNone)
+		// Upstream moved this switch beside the file transfer rows, and its field
+		// to the Files page's Restore list with it.
+		view := settingsView(t, state, settingsFiles, settingsTabNone)
 		state.rdpConfirmFiles = true
 		state.save()
 		frame(t, view)
@@ -271,6 +274,69 @@ func TestChangedSettingsMarkTheRowsThePagesGained(t *testing.T) {
 		frame(t, view)
 		markedIs(t, state, state.messages.ScrollbackUnlimited)
 	})
+}
+
+// The appearance row is drawn as its own flow of preview cards, so the mark is
+// taken by hand there: choosing the other look marks that row, and the default
+// written back is no change.
+func TestChangedSettingsMarkTheAppearanceRow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	view := settingsView(t, state, settingsAppearance, settingsTabNone)
+	markedIs(t, state)
+
+	state.appearanceMode = appearancePinnedLight
+	state.save()
+	frame(t, view)
+	markedIs(t, state, state.messages.SettingsAppearance)
+	if rows := markedRowsOf(state); len(rows) != 1 || !stripe(t, view, rows[0]) {
+		t.Fatal("the appearance row painted no stripe")
+	}
+
+	// Choosing the look the window opened with is the default another way.
+	state.appearanceMode = appearancePinnedDark
+	state.save()
+	frame(t, view)
+	markedIs(t, state)
+
+	// Restoring the page puts the look back and takes the mark with it.
+	state.appearanceMode = appearancePinnedLight
+	state.save()
+	frame(t, view)
+	markedIs(t, state, state.messages.SettingsAppearance)
+	clickSnapshotHit(t, view, hitSettingsRestoreDefaults)
+	clickSnapshotHit(t, view, hitFormSubmit)
+	frame(t, view)
+	markedIs(t, state)
+}
+
+// A save another window made is refused, and the recovery reads the store back
+// before it writes: a setting it adopts there marks its row too.
+func TestChangedSettingsMarksFollowAConflictRecovery(t *testing.T) {
+	options := freshOptions(t)
+	options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "config.db")
+	first := newTestState(t, options)
+	second := newTestState(t, options)
+
+	// The first window moves the toolbar, which the store shares with the second.
+	if !first.setTerminalToolbarPosition(terminalToolbarLeft) {
+		t.Fatal("the toolbar did not move")
+	}
+	if err := first.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	// The second still holds the base it read: its own save is refused, and the
+	// recovery lays the first window's record over it before writing.
+	addHostLabelled(second, "second window")
+	if err := second.saveWithResult(); err != nil {
+		t.Fatalf("the recovered save failed: %v", err)
+	}
+	if second.terminalToolbarPosition != terminalToolbarLeft {
+		t.Fatalf("the recovery adopted no toolbar position: %v", second.terminalToolbarPosition)
+	}
+
+	// The page marks what the recovery wrote, not what it had before.
+	settingsView(t, second, settingsGeneral, settingsTabNone)
+	markedIs(t, second, second.messages.SettingsToolbarPosition)
 }
 
 // The rows main added alongside this branch mark the option each one edits, and

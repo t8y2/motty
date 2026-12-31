@@ -194,8 +194,7 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 		saved.TerminalOnly = state.terminalOnly // an elevated window is only ever a terminal
 	}
 	state.restoreSettings(saved)
-	// The marks and the page's Restore count follow what was just put back,
-	// before the save reads it again.
+	// The marks follow what was just put back, before the save reads it again.
 	state.refreshChangedSettings(saved)
 	state.validateTerminalFont()
 	state.validateInterfaceFont()

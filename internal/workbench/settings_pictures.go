@@ -244,6 +244,9 @@ func (state *State) paintAppearanceMode(page *settingsPage) {
 	view := &state.settings
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: hitSettingsPictureAppearance, count: len(settingsAppearanceChoices)})
 	flow := ui.Flow().FillWidth().Gap(gap).LineGap(12).MarginSides(3, 0, 13, 0)
+	// The row the cards fill is the row the option marks: nothing here goes
+	// through settingsPictureRow, so the mark is taken by hand.
+	page.markRow(flow, state.messages.SettingsAppearance)
 	page.matchAnchor(state.messages.SettingsAppearance, flow, 0)
 	flow.Children(func() {
 		for i, mode := range settingsAppearanceChoices {

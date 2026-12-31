@@ -1480,6 +1480,9 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 		state.configurationSaved(changedSavedFields(*state.lastSaved(), snapshot), shared, flushSync)
 	}
 	state.recordSaved(snapshot)
+	// The marks were refreshed before this recovery ran, from the state it has
+	// now replaced: read them again from what the recovered write put in store.
+	state.refreshChangedSettings(*state.lastSaved())
 	state.status = previous
 	return nil
 }

@@ -804,6 +804,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 		if !state.terminalOnly {
 			page.group(messages.SettingsSecToolbars, func() {
 				state.paintToolbarSettingsRows(page)
+				page.editing("terminal_toolbar_position")
 				settingsPictureRow(page, hitSettingsPictureToolbar, messages.SettingsToolbarPosition, "", &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
 					settingsPictureCard, state.pictureToolbarPosition, func() { state.applyTerminalToolbarPosition(); state.save() })
 				state.paintSidebarSettingsRow(page)
@@ -890,11 +891,6 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				page.toggleRow(messages.SettingsTabsAutoHide, "", state.verticalTabs.autoHide, hitSettingsVerticalTabsAutoHide)
 				page.editing("vertical_tabs_grouping")
 				page.toggleRow(messages.SettingsTabsGrouping, "", state.verticalTabs.grouping, hitSettingsVerticalTabsGrouping)
-			}
-			if !state.terminalOnly {
-				page.editing("terminal_toolbar_position")
-				settingsPictureRow(page, hitSettingsPictureToolbar, messages.SettingsToolbarPosition, "", &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
-					settingsPictureCard, state.pictureToolbarPosition, func() { state.applyTerminalToolbarPosition(); state.save() })
 			}
 		})
 	})
