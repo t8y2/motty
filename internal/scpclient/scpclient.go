@@ -88,6 +88,9 @@ var (
 type RemoteError struct {
 	Fatal   bool
 	Message string
+	// status is the exit status of a command. It is zero when there was none,
+	// as after a connection that dropped.
+	status int
 }
 
 func (err *RemoteError) Error() string { return "scp: remote: " + err.Message }
