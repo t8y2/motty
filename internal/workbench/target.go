@@ -2,10 +2,12 @@ package workbench
 
 import (
 	"errors"
+	"motty/internal/ftpclient"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"motty/internal/desktop/rdp"
 )
@@ -254,7 +256,8 @@ type connection struct {
 	label string
 	// viaSSH is set by the rdp+ssh:// and vnc+ssh:// forms: the desktop is
 	// reached through an SSH connection, as the host form's switch does.
-	viaSSH bool
+	viaSSH  bool
+	ftpMode ftpclient.TLSMode
 	// alternateShell is the program an RDP link asks the server to start
 	// instead of its default desktop shell (the shell query parameter). It is
 	// one-time like the link's password and never written to a saved host.
@@ -276,6 +279,11 @@ type connection struct {
 	// JumpServer jms:// terminal link) to its interactive shell without sending
 	// background exec channels.
 	interactiveOnly bool
+	interactiveSFTP bool
+	// idleKeepAlive is an interval a launch option asked the session's shell
+	// probe to use in place of the host's saved setting. Zero keeps the host's.
+	// It is never written back to a host.
+	idleKeepAlive time.Duration
 	// quickConnect marks a target started from the host search box or the
 	// new-tab picker. When it names no account, a temporary session uses the
 	// saved quick-connect account or the protocol's default login (see
@@ -283,13 +291,26 @@ type connection struct {
 	quickConnect bool
 }
 
+// A file link can name an existing SSH account. Prefer a separately saved
+// SFTP account at the same endpoint without changing older SSH-only catalogs.
+func (state *State) resolveFileTarget(parsed connection) connection {
+	if parsed.files && parsed.protocol == protocolSSH {
+		for _, host := range state.hosts {
+			if host.Protocol == protocolSFTP && targetNamesEndpoint(host, parsed) {
+				parsed.protocol = protocolSFTP
+				break
+			}
+		}
+	}
+	return parsed
+}
+
 // targetNamesHost reports whether a typed target names this saved host: the same
 // protocol at the same endpoint under the same login. Text that named no
 // protocol may also name a saved host of another protocol at the endpoint, which
 // is what targetNamesEndpoint answers.
 func targetNamesHost(host Host, parsed connection) bool {
-	return host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-		(parsed.user == "" || parsed.user == host.User)
+	return host.Protocol == parsed.protocol && targetNamesEndpoint(host, parsed)
 }
 
 // targetNamesEndpoint is targetNamesHost without the protocol: what text that
@@ -328,6 +349,20 @@ func parseConnection(input string) (connection, error) {
 		}
 	}
 	switch {
+	case len(fields) == 1 && (hasScheme(fields[0], "ftp://") || hasScheme(fields[0], "ftps://")):
+		scheme, payload, _ := strings.Cut(fields[0], "://")
+		parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, defaultFTPPort)
+		if err != nil {
+			return connection{}, err
+		}
+		mode := ftpclient.TLSOff
+		if strings.EqualFold(scheme, "ftps") {
+			mode = ftpclient.TLSRequired
+			if parsed.port == defaultImplicitFTPPort {
+				mode = ftpclient.TLSImplicit
+			}
+		}
+		return connection{target: parsed, protocol: protocolFTP, password: password, files: true, ftpMode: mode, explicitProtocol: true}, nil
 	case len(fields) == 1 && hasScheme(fields[0], "telnet://"):
 		parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(fields[0][len("telnet://"):], "/")}, true, defaultTelnetPort)
 		if err != nil {

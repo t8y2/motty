@@ -89,6 +89,11 @@ func ParseContainerUsages(output []byte) ([]ContainerUsage, error) {
 			continue
 		}
 		parts := strings.SplitN(line, "|", 7)
+		if len(parts) == 7 && strings.TrimSpace(parts[1]) == "--" {
+			// Docker could not sample this container, for example because it was
+			// removed meanwhile. The row may lack its ID; the others are good.
+			continue
+		}
 		if len(parts) != 7 || !containerIDPattern.MatchString(parts[0]) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
 		}
@@ -165,8 +170,9 @@ func ContainerNetIOBytes(value string) (uint64, bool) {
 }
 
 // parseDockerByteCount reads one side of docker stats' NET I/O or BLOCK I/O
-// figure ("648B", "1.2kB", "4.21 GB"), tolerating the SI and IEC spellings the
-// CLI has used. A negative or malformed figure is rejected rather than clamped.
+// figure ("648B", "1.2kB", "4.21 GB"). Docker prints both in SI units, where a
+// kB is 1000 bytes; the IEC spellings (KiB) count in 1024s. A negative or
+// malformed figure is rejected rather than clamped.
 func parseDockerByteCount(value string) (uint64, bool) {
 	value = strings.TrimSpace(value)
 	end := 0
@@ -189,15 +195,25 @@ func parseDockerByteCount(value string) (uint64, bool) {
 	switch strings.ToLower(strings.TrimSpace(value[end:])) {
 	case "", "b":
 		multiplier = 1
-	case "kb", "kib":
+	case "kb":
+		multiplier = 1e3
+	case "mb":
+		multiplier = 1e6
+	case "gb":
+		multiplier = 1e9
+	case "tb":
+		multiplier = 1e12
+	case "pb":
+		multiplier = 1e15
+	case "kib":
 		multiplier = 1 << 10
-	case "mb", "mib":
+	case "mib":
 		multiplier = 1 << 20
-	case "gb", "gib":
+	case "gib":
 		multiplier = 1 << 30
-	case "tb", "tib":
+	case "tib":
 		multiplier = 1 << 40
-	case "pb", "pib":
+	case "pib":
 		multiplier = 1 << 50
 	default:
 		return 0, false

@@ -21,7 +21,8 @@ import (
 )
 
 type simFS struct {
-	root string
+	root  string
+	reads *atomic.Int32
 }
 
 func (f simFS) mapPath(p string) string {
@@ -33,6 +34,9 @@ func (f simFS) mapPath(p string) string {
 }
 
 func (f simFS) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	if f.reads != nil {
+		f.reads.Add(1)
+	}
 	data, err := os.ReadFile(f.mapPath(r.Filepath))
 	if err != nil {
 		return nil, err
@@ -100,6 +104,15 @@ func (l listerAt) ListAt(dst []os.FileInfo, off int64) (int, error) {
 }
 
 func TestRealSSHBastionEndToEnd(t *testing.T) {
+	testBastionFileSession(t, false)
+}
+
+func TestInteractiveSFTPWithoutProbes(t *testing.T) {
+	testBastionFileSession(t, true)
+}
+
+func testBastionFileSession(t *testing.T, interactive bool) {
+	t.Helper()
 	bastionDir := t.TempDir()
 	assetDir := t.TempDir()
 	mustWrite := func(base, rel, body string) {
@@ -136,7 +149,7 @@ func TestRealSSHBastionEndToEnd(t *testing.T) {
 	defer ln.Close()
 
 	var switchPrimary atomic.Bool
-	var connSeq atomic.Int32
+	var connSeq, sessions, reads, unexpected atomic.Int32
 	go func() {
 		for {
 			tc, err := ln.Accept()
@@ -156,6 +169,7 @@ func TestRealSSHBastionEndToEnd(t *testing.T) {
 						_ = nc.Reject(ssh.UnknownChannelType, "unsupported")
 						continue
 					}
+					sessions.Add(1)
 					ch, sreqs, err := nc.Accept()
 					if err != nil {
 						return
@@ -187,7 +201,7 @@ func TestRealSSHBastionEndToEnd(t *testing.T) {
 									if cid == 1 && switchPrimary.Load() {
 										root = assetDir
 									}
-									fs := simFS{root: root}
+									fs := simFS{root: root, reads: &reads}
 									srv := sftp.NewRequestServer(ch, sftp.Handlers{
 										FileGet: fs, FilePut: fs, FileCmd: fs, FileList: fs,
 									})
@@ -197,6 +211,7 @@ func TestRealSSHBastionEndToEnd(t *testing.T) {
 								}
 								_ = req.Reply(false, nil)
 							default:
+								unexpected.Add(1)
 								if req.WantReply {
 									_ = req.Reply(false, nil)
 								}
@@ -215,12 +230,14 @@ func TestRealSSHBastionEndToEnd(t *testing.T) {
 	}
 	notify := make(chan struct{}, 4)
 	conn := sshconn.Dial(sshconn.Config{
-		Host:           host,
-		Port:           port,
-		User:           "tester",
-		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
-		IdentityFiles:  []string{},
-		PrimaryShell:   true,
+		Host:            host,
+		Port:            port,
+		User:            "tester",
+		KnownHostsPath:  filepath.Join(t.TempDir(), "known_hosts"),
+		IdentityFiles:   []string{},
+		PrimaryShell:    true,
+		InteractiveOnly: interactive,
+		InteractiveSFTP: interactive,
 		Notify: func() {
 			select {
 			case notify <- struct{}{}:
@@ -259,6 +276,30 @@ func TestRealSSHBastionEndToEnd(t *testing.T) {
 	}, func() {})
 	defer worker.Close()
 
+	if interactive {
+		if _, err := OpenSCP(conn); !errors.Is(err, sshconn.ErrInteractiveOnly) {
+			t.Fatalf("SCP should be refused locally: %v", err)
+		}
+		if _, err := OpenSudoSFTP(conn, ""); !errors.Is(err, sshconn.ErrInteractiveOnly) {
+			t.Fatalf("sudo should be refused locally: %v", err)
+		}
+		if sessions.Load() != 1 || !worker.List("/") {
+			t.Fatal("expected only the shell before requesting the first listing")
+		}
+		select {
+		case listing := <-worker.Results():
+			if listing.Err != nil || len(listing.Entries) == 0 {
+				t.Fatalf("listing failed: %v", listing.Err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout listing gateway")
+		}
+		if connSeq.Load() != 1 || sessions.Load() != 2 || unexpected.Load() != 0 || reads.Load() != 0 {
+			t.Fatalf("want only shell and subsystem, no probes: connections=%d channels=%d unexpected requests=%d files read=%d",
+				connSeq.Load(), sessions.Load(), unexpected.Load(), reads.Load())
+		}
+	}
+
 	if !worker.OpenText("/notes.txt") {
 		t.Fatal("OpenText failed")
 	}
@@ -271,8 +312,35 @@ func TestRealSSHBastionEndToEnd(t *testing.T) {
 	if opened.Err != nil {
 		t.Fatalf("open failed: %v", opened.Err)
 	}
-	if opened.Document.Revision.EndpointID == "" {
+	if !interactive && opened.Document.Revision.EndpointID == "" {
 		t.Fatal("expected non-empty EndpointID on bastion")
+	}
+
+	if interactive {
+		dir := t.TempDir()
+		mustWrite(dir, "upload.txt", "via sftp\n")
+		transfer := func(queued bool) {
+			t.Helper()
+			if !queued {
+				t.Fatal("could not queue transfer")
+			}
+			select {
+			case result := <-worker.Results():
+				if result.Err != nil {
+					t.Fatal(result.Err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timeout transferring file")
+			}
+		}
+		transfer(worker.Upload(filepath.Join(dir, "upload.txt"), "/file.txt"))
+		transfer(worker.Download("/file.txt", filepath.Join(dir, "download.txt")))
+		if got, err := os.ReadFile(filepath.Join(dir, "download.txt")); err != nil || string(got) != "via sftp\n" {
+			t.Fatalf("SFTP round trip = %q, %v", got, err)
+		}
+		if unexpected.Load() != 0 || connSeq.Load() != 1 {
+			t.Fatal("file transfer used a command or additional connection")
+		}
 	}
 
 	// Select asset in interactive shell.

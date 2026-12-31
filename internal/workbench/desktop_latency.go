@@ -78,7 +78,7 @@ func (state *State) paintDesktopLatency(canvas *gfx.Canvas, bounds gfx.Rect, bad
 func (state *State) declareDesktopFullscreenControls(view *desktopView, session *Session) {
 	m := state.messages.Desktop
 	canvas := ui.Canvas()
-	label := m.ExitFullscreen + " · " + desktopFullscreenChord
+	label := m.ExitFullscreen + " (" + desktopFullscreenChord + ")"
 	labelWidth := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 24
 	latency, color, hint := "", gfx.Color{}, ""
 	latencyWidth := float32(0)
@@ -90,15 +90,31 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	}
 	const pad = float32(4)
 	barHeight := barToolSize + 8
+	area := view.area
+	captureNamed := !view.readOnly && area.Width >= desktopKeyboardLabelMinWidth
+	captureWidth := float32(barToolSize)
+	if captureNamed {
+		captureLabel := m.CaptureOwnerDesktop
+		if view.released {
+			captureLabel = m.CaptureOwnerMotty
+		}
+		captureWidth = state.desktopKeyboardLabelWidth(canvas, captureLabel)
+	}
 	icons := 4
 	if view.readOnly {
 		icons = 3
 	}
+	_, canRefresh := view.session.(desktop.FrameRefresher)
+	if canRefresh {
+		icons++
+	}
 	width := 2*pad + float32(icons)*barToolSize + float32(icons)*barToolGap + labelWidth
+	if captureNamed {
+		width += captureWidth - barToolSize
+	}
 	if latencyWidth > 0 {
 		width += barToolGap + latencyWidth
 	}
-	area := view.area
 	bar := state.desktopBar.rect(area, width, barHeight)
 	if state.desktopBar.drag.active {
 		// While it is dragged the bar is where the pointer has it.
@@ -113,19 +129,22 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	s := state.paneBody(session)
 	s.fullscreenText, s.fullscreenColor, s.fullscreenHint = "", gfx.Color{}, ""
 	s.fullscreenLatency = gfx.Rect{}
-	ids := [5]gfx.ID{
+	ids := [6]gfx.ID{
 		state.paneIdentity(session, hitDesktopBarPin),
 		state.paneIdentity(session, hitDesktopFullscreen),
 		state.paneIdentity(session, hitDesktopCapture),
 		state.paneIdentity(session, hitDesktopBarDock),
 		hitPaneSwitchConnectionList.At(int(session.ID)),
 	}
+	if canRefresh {
+		ids[5] = state.paneIdentity(session, hitDesktopRefresh)
+	}
 	dragID := state.paneIdentity(session, hitDesktopBarDrag)
 	// How far out the bar is animates on its drag surface's identity. The
 	// fullscreen page lays the bar out every frame, hidden or not, so a slide
 	// starts from where the last one stopped.
 	target := float32(1)
-	if state.desktopBar.autoHide && !state.desktopBar.over && !view.dockMenu && !state.desktopBar.drag.active && !desktopBarFocused(canvas, ids) {
+	if state.desktopBar.autoHide && !state.desktopBar.over && !view.dockMenu && !state.desktopBar.drag.active && !desktopBarFocused(canvas, ids[:]) {
 		target = 0
 	}
 	shown := canvas.Animate(dragID, desktopBarRevealSlot, target, desktopBarSlideMotion)
@@ -175,12 +194,12 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	if view.readOnly {
 		ids[2] = gfx.ID{}
 	} else {
-		captureHint, style := fmt.Sprintf(m.TipCapture, desktopEscapeChord), iconButtonActive
-		if view.released {
-			captureHint, style = fmt.Sprintf(m.TipRelease, desktopEscapeChord), iconButtonQuiet
-		}
-		state.declareIconButton(ids[2], iconKeyboard, captureHint, view.ended, style).
-			Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
+		capture, _ := state.declareDesktopKeyboardSwitch(session, view, captureNamed)
+		capture.Absolute().Left(at).Top(bar.Y + pad).Opacity(fade)
+		at += captureWidth + barToolGap
+	}
+	if canRefresh {
+		state.declareDesktopRefresh(session, view).Absolute().Left(at).Top(bar.Y + pad).Opacity(fade)
 		at += barToolSize + barToolGap
 	}
 	if latency != "" {
@@ -225,7 +244,7 @@ func (state *State) paintDesktopFullscreenMarkerSurface(d *ui.DrawContext, sessi
 // desktopBarFocused reports whether the keyboard is on one of the fullscreen
 // bar's controls. An unpinned bar then stays out, as the auto-hidden sidebar
 // does while one of its rows has the keyboard.
-func desktopBarFocused(canvas *gfx.Canvas, ids [5]gfx.ID) bool {
+func desktopBarFocused(canvas *gfx.Canvas, ids []gfx.ID) bool {
 	if canvas == nil {
 		return false
 	}
@@ -233,7 +252,7 @@ func desktopBarFocused(canvas *gfx.Canvas, ids [5]gfx.ID) bool {
 	if focus.IsZero() {
 		return false
 	}
-	return slices.Contains(ids[:], focus)
+	return slices.Contains(ids, focus)
 }
 
 // paintDesktopFullscreenBar paints the fullscreen bar's surface under its

@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,7 +68,7 @@ const (
 )
 
 const instructions = "Tools to inspect and operate the terminal sessions the user has open in Motty. " +
-	"Call list_sessions first to get a session id. list_hosts lists saved SSH hosts explicitly opened to agents, " +
+	"Call list_sessions first to get a session id. list_hosts lists saved SSH and file-only FTP/FTPS hosts explicitly opened to agents, " +
 	"including hosts without a session; its host ids are not terminal session ids. Commands and file changes may need the user's approval " +
 	"in the Motty window; such a call waits for the answer and is refused if the user declines. " +
 	"When this shell was reached by ssh from a jump host, SFTP is not that shell: use rzsz_upload and rzsz_download. The remote needs rz and sz. " +
@@ -102,6 +103,9 @@ type Config struct {
 	// remote addresses. Tokens resolved via ClientServer remain accessible from
 	// non-loopback addresses.
 	MasterLoopbackOnly bool
+	// OnToolsList, if set, is called for each tools/list the server answers:
+	// it tells a caller that a client reached the server and saw its tools.
+	OnToolsList func()
 }
 
 // Server is the MCP HTTP server.
@@ -116,6 +120,7 @@ type Server struct {
 	dispatch           func(context.Context, string, []byte) gate.Result
 	allowRemote        bool
 	masterLoopbackOnly bool
+	onToolsList        func()
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
 	// tools/list and the tools/call that follows it see one consistent list.
@@ -127,6 +132,7 @@ type Server struct {
 	// initialized is set once a client sent notifications/initialized, after
 	// which the server may notify it.
 	initialized atomic.Bool
+	activeTools atomic.Int32 // includes timed-out calls still winding down
 
 	base   context.Context
 	cancel context.CancelFunc
@@ -162,6 +168,7 @@ func New(cfg Config) (*Server, error) {
 		dispatch:           cfg.Dispatch,
 		allowRemote:        cfg.AllowRemote,
 		masterLoopbackOnly: cfg.MasterLoopbackOnly,
+		onToolsList:        cfg.OnToolsList,
 		sessions:           make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
@@ -641,6 +648,9 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) []byte {
 	case "ping":
 		return resultResponse(req.ID, json.RawMessage(`{}`))
 	case "tools/list":
+		if s.onToolsList != nil {
+			s.onToolsList()
+		}
 		return resultResponse(req.ID, s.catalog.Load().list)
 	case "tools/call":
 		result, perr := s.callTool(ctx, req.Params)
@@ -660,22 +670,25 @@ func validID(id json.RawMessage) bool {
 	return false
 }
 
-func (s *Server) initialize(params json.RawMessage) json.RawMessage {
+func protocolVersion(params json.RawMessage) string {
 	var p struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
 	_ = json.Unmarshal(params, &p)
-	version := supportedVersions[0]
 	if supported(p.ProtocolVersion) {
-		version = p.ProtocolVersion
+		return p.ProtocolVersion
 	}
+	return supportedVersions[0]
+}
+
+func (s *Server) initialize(params json.RawMessage) json.RawMessage {
 	b, _ := json.Marshal(struct {
 		ProtocolVersion string         `json:"protocolVersion"`
 		Capabilities    map[string]any `json:"capabilities"`
 		ServerInfo      map[string]any `json:"serverInfo"`
 		Instructions    string         `json:"instructions"`
 	}{
-		ProtocolVersion: version,
+		ProtocolVersion: protocolVersion(params),
 		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": s.listChanged}},
 		ServerInfo:      map[string]any{"name": s.name, "version": s.ver},
 		Instructions:    s.guidance,
@@ -699,6 +712,9 @@ func buildToolsListFor(specs []tools.Spec) (json.RawMessage, error) {
 		Annotations annotations     `json:"annotations"`
 	}
 	yes, no := true, false
+	// Use the final catalog: a client allowlist may exclude uploads even
+	// when the user has authorized a local transfer directory.
+	upload := slices.ContainsFunc(specs, func(sp tools.Spec) bool { return sp.Name == tools.NameSFTPUpload })
 	list := make([]entry, 0, len(specs))
 	for _, sp := range specs {
 		a := annotations{ReadOnlyHint: sp.Kind == tools.Read, DestructiveHint: &yes}
@@ -710,6 +726,14 @@ func buildToolsListFor(specs []tools.Spec) (json.RawMessage, error) {
 		schema := sp.Schema
 		if len(schema) == 0 || string(schema) == "null" {
 			schema = json.RawMessage(`{"type":"object"}`)
+		}
+		if sp.Name == tools.NameSFTPWrite {
+			sp.Description += " UTF-8 text only. Base64 is written literally."
+			if upload {
+				sp.Description += " Use sftp_upload for binary files, including on FTP/FTPS hosts."
+			} else {
+				sp.Description += " Binary uploads are unavailable to this client. Check the transfer folder and permissions in Motty Settings > MCP."
+			}
 		}
 		list = append(list, entry{sp.Name, sp.Description, schema, a})
 	}
@@ -781,7 +805,9 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (json.Raw
 	defer context.AfterFunc(s.base, cancel)()
 
 	done := make(chan gate.Result, 1)
+	s.activeTools.Add(1)
 	go func() {
+		defer s.activeTools.Add(-1)
 		defer func() {
 			if recover() != nil {
 				done <- gate.Result{Text: "internal error while running the tool", IsError: true}

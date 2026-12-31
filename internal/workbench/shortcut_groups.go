@@ -28,7 +28,7 @@ var shortcutGroups = [...]shortcutGroup{
 		shortcutCopy, shortcutCut, shortcutPaste, shortcutSelectAll, shortcutFind,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupTabs }, []shortcutAction{
-		shortcutNewTab, shortcutDuplicateTab, shortcutCloseTab, shortcutNextTab, shortcutPreviousTab, shortcutTabNumber,
+		shortcutNewTab, shortcutDuplicateTab, shortcutCloseTab, shortcutDisconnect, shortcutNextTab, shortcutPreviousTab, shortcutTabNumber,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupPanes }, []shortcutAction{
 		shortcutPaneSplitHorizontal, shortcutPaneSplitVertical, shortcutPaneNext, shortcutPanePrevious,
@@ -37,7 +37,7 @@ var shortcutGroups = [...]shortcutGroup{
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupTerminal }, []shortcutAction{
 		shortcutLocalTerminal, shortcutDuplicateTerminal, shortcutTerminalFolder, shortcutClearScreen, shortcutWordWrap, shortcutHistory, shortcutCompletion,
-		shortcutAcceptSuggestion, shortcutBroadcast, shortcutBroadcastAll, shortcutZoomIn, shortcutZoomOut, shortcutZoomReset,
+		shortcutAcceptSuggestion, shortcutAddSelectionToAI, shortcutBroadcast, shortcutBroadcastAll, shortcutZoomIn, shortcutZoomOut, shortcutZoomReset,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupFiles }, []shortcutAction{
 		shortcutSFTP, shortcutFilesPath,

@@ -13,6 +13,7 @@ import (
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
 	"motty/internal/configstore"
+	"motty/internal/i18n"
 )
 
 const (
@@ -85,6 +86,11 @@ func (state *State) desktopMCPHost(id string) (Host, error) {
 	return Host{}, errors.New("no authorized plain SSH host with that ID")
 }
 
+func (state *State) desktopTerminalPending() bool {
+	return state.pendingWorkspace != 0 || state.pendingPane != 0 ||
+		state.pendingDirectory != "" || state.pendingSplitFrom != 0 || state.pendingDuplicate.workspace != 0
+}
+
 func desktopHostFailure(err error) gate.Result {
 	return gate.Result{Text: err.Error(), IsError: true}
 }
@@ -106,30 +112,37 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 		return desktopHostFailure(err)
 	}
 	state := window.state
-	host, err := aiCall(state, ctx, func() (Host, error) { return state.desktopMCPHost(a.ID) })
+	var language i18n.Language
+	host, err := aiCall(state, ctx, func() (Host, error) {
+		language = state.language
+		return state.desktopMCPHost(a.ID)
+	})
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	kind, summary := tools.Exec, "Open a new interactive SSH terminal"
+	open, update := "Open a new interactive SSH terminal", "Update the saved SSH profile"
+	label, login := "\nNew label: ", "\nReplace the SSH login name (value hidden)"
+	format := "%s\nHost: %s (%s:%d)"
+	if language == i18n.Russian {
+		open, update = "Открыть новый интерактивный терминал SSH", "Изменить сохранённый профиль SSH"
+		label, login = "\nНовое название: ", "\nЗаменить имя пользователя SSH (значение скрыто)"
+		format = "%s\nХост: %s (%s:%d)"
+	}
+	kind, summary := tools.Exec, open
 	if name == mcpHostUpdate {
-		kind, summary = tools.HostWrite, "Update the saved SSH profile"
+		kind, summary = tools.HostWrite, update
 		if a.Label != nil {
-			summary += "\nNew label: " + *a.Label
+			summary += label + *a.Label
 		}
 		if a.Username != nil {
-			summary += "\nReplace the SSH login name (value hidden)"
+			summary += login
 		}
 	}
 	// Keep any approval in the same window whose authorized host we resolved.
-	access.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
-		if window.show != nil {
-			state.aiPost(func(*State) { window.show() })
-		}
-		return state.aiApprover(ctx, request)
-	}
+	access.Approver = window.approve
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: kind, SessionLabel: host.Label,
-		Summary:    fmt.Sprintf("%s\nHost: %s (%s:%d)", summary, host.Label, host.Address, host.Port),
+		Summary:    fmt.Sprintf(format, summary, host.Label, host.Address, host.Port),
 		Assessment: risk.Assessment{Level: risk.Medium},
 	}); denied != nil {
 		return *denied
@@ -147,8 +160,7 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 		}
 		// These fields belong to an existing desktop action. Do not let an
 		// MCP request consume its pane, inherit a split, or share a transport.
-		if state.pendingWorkspace != 0 || state.pendingPane != 0 ||
-			state.pendingDirectory != "" || state.pendingSplitFrom != 0 || state.pendingDuplicateWorkspace != 0 {
+		if state.desktopTerminalPending() {
 			return nil, errors.New("a desktop terminal action is already pending")
 		}
 		current.ShareTabs = false

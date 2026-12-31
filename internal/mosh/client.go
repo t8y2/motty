@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"motty/internal/termoutput"
 )
 
 // InputID identifies one piece of user input. It increases with every call to
@@ -87,7 +89,11 @@ type Client struct {
 	// lastEchoAck is the newest echo ack already handed to the input queue, so
 	// a received state that only repeats it does not wake the owner.
 	lastEchoAck uint64
-	err         error
+	// pendingContent is set once the transport presents a remote state with
+	// visible screen text; deliveredContent flips when Drain hands it over.
+	pendingContent   bool
+	deliveredContent bool
+	err              error
 }
 
 type pendingInput struct {
@@ -200,6 +206,15 @@ func (c *Client) LastRecv() time.Time {
 	return c.lastRecv
 }
 
+// HasContent reports whether Drain has delivered a remote screen state that
+// contains visible (non-whitespace) text. Blank initial repaints and empty
+// ACKs do not set it.
+func (c *Client) HasContent() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deliveredContent
+}
+
 // maxOutputBacklog bounds the screen output the client holds before the owner
 // drains it. The receive loop waits at this mark instead of appending without
 // limit: a program that prints faster than the owner parses would otherwise
@@ -211,11 +226,16 @@ const maxOutputBacklog = 1 << 20
 func (c *Client) Drain(dst []byte) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.output) == 0 {
+	if c.pendingContent {
+		c.deliveredContent = true
+		c.pendingContent = false
+	}
+	empty := len(c.output) == 0
+	dst = append(dst, c.output...)
+	c.output = termoutput.AfterDrain(c.output)
+	if empty {
 		return dst
 	}
-	dst = append(dst, c.output...)
-	c.output = c.output[:0]
 	if c.room != nil {
 		c.room.Broadcast()
 	}
@@ -354,6 +374,9 @@ func (c *Client) run() {
 		if len(update) > 0 {
 			c.output = append(c.output, update...)
 			notify = true
+		}
+		if !c.deliveredContent && c.transport.PresentedHasContent() {
+			c.pendingContent = true
 		}
 		// An acknowledgement may arrive without new screen text; the owner
 		// still has to learn that its input was applied.

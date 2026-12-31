@@ -59,8 +59,12 @@ func keysymFor(event desktop.KeyEvent) uint32 {
 		return 0xffe1
 	case desktop.KeyControl:
 		return 0xffe3
+	case desktop.KeyControlRight:
+		return 0xffe4
 	case desktop.KeyAlt:
 		return 0xffe9
+	case desktop.KeyAltRight:
+		return 0xffea
 	case desktop.KeyMeta:
 		return 0xffeb // Super_L
 	case desktop.KeyCapsLock:

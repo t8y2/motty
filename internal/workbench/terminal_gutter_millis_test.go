@@ -11,14 +11,15 @@ import (
 )
 
 func TestFormatGutterMilliseconds(t *testing.T) {
+	state := &State{terminalGutterMillis: true}
 	at := time.Date(2026, 1, 2, 14, 32, 1, 123000000, time.Local).UnixMilli()
-	if line, got := formatGutter(gutterBoth, true, 7, at); line != "7" || got != "14:32:01.123" {
+	if line, got := formatGutter(gutterBoth, state.gutterTimeLayout(), 7, at); line != "7" || got != "14:32:01.123" {
 		t.Fatalf("millisecond gutter = %q, %q, want %q, %q", line, got, "7", "14:32:01.123")
 	}
-	if _, got := formatGutter(gutterTime, false, 7, at); got != "14:32:01" {
+	if _, got := formatGutter(gutterTime, (&State{}).gutterTimeLayout(), 7, at); got != "14:32:01" {
 		t.Fatalf("second gutter = %q, want %q", got, "14:32:01")
 	}
-	if _, got := formatGutter(gutterTime, true, 7, 0); got != "" {
+	if _, got := formatGutter(gutterTime, state.gutterTimeLayout(), 7, 0); got != "" {
 		t.Fatalf("unwritten line time = %q, want empty", got)
 	}
 }

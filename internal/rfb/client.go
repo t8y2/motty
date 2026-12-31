@@ -76,6 +76,7 @@ const (
 	// that supports it answers a client asking for both with it and never with
 	// encodingDesktopSize.
 	encodingExtendedDesktopSize int32 = -308
+	encodingContinuousUpdates   int32 = -313
 	// encodingFence and encodingUltraVNCKeepAlive are the pseudo-encodings of
 	// the two idle keepalives a server may offer (see keepAlive). Fence is the
 	// RFB extension RealVNC and TigerVNC speak; the other is UltraVNC's.
@@ -101,7 +102,7 @@ const AllDisplays uint32 = 0xFFFFFFFF
 
 // DefaultEncodings is the preference order sent to the server: the most
 // compact first, Raw last as what every server must support.
-var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingExtendedDesktopSize, encodingDesktopSize, encodingDisplayInfo2, encodingExtendedClipboard, encodingCursor, encodingFence, encodingUltraVNCKeepAlive}
+var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingExtendedDesktopSize, encodingDesktopSize, encodingDisplayInfo2, encodingExtendedClipboard, encodingCursor, encodingFence, encodingContinuousUpdates, encodingUltraVNCKeepAlive}
 
 // PreferEncoding is DefaultEncodings with encoding moved to the front, which is
 // how a client tells the server which one to use when it supports several. The
@@ -188,8 +189,9 @@ type Sink interface {
 
 // Config describes how to connect.
 type Config struct {
-	// Username is the system account for RSA-AES UserPass and Apple Remote
-	// Desktop (ARD) authentication. Traditional VNC Authentication ignores it.
+	// Username is the system account for RSA-AES UserPass, Apple Remote
+	// Desktop (ARD), and UltraVNC MS-Logon II authentication. Traditional VNC
+	// Authentication ignores it.
 	Username string
 	// Password is the VNC password. Empty means none: a server that asks for one
 	// then fails the connection with ErrAuthRequired.
@@ -221,6 +223,11 @@ type Config struct {
 	PixelFormat PixelFormat
 	// Timeout bounds the handshake. Zero means 20 seconds.
 	Timeout time.Duration
+	// Clipboard starts the server's clipboard exchange during the handshake
+	// for servers that need one: macOS Screen Sharing's pasteboard protocol
+	// uses ViewerInfo, SetMode and AutoPasteboard before it sends anything.
+	// Servers whose clipboard is driven by ServerCutText ignore it.
+	Clipboard bool
 }
 
 // Client is one connection to a server. Methods other than Run may be called from
@@ -235,14 +242,18 @@ type Client struct {
 	// Version is the protocol minor version used: 3, 7 or 8.
 	Version int
 	// Security is the security type used: 1 (None), 2 (VNC Authentication),
-	// 5 (RSA-AES, with authentication and session encryption), or 30 (Apple
-	// Remote Desktop authentication, which encrypts only the credentials).
+	// 5 (RSA-AES, with authentication and session encryption), 30 (Apple
+	// Remote Desktop authentication), or 113 (UltraVNC MS-Logon II). Both 30
+	// and 113 encrypt only the credentials.
 	Security int
 	// Encrypted reports protocol encryption; it does not describe an external
 	// SSH tunnel used by the caller. RSA-AES keeps all subsequent RFB encrypted.
 	// Apple Remote Desktop authentication encrypts the credentials only, so a
 	// session that used it is not reported as encrypted.
 	Encrypted bool
+	// Apple reports that the server announced Apple's vendor protocol version
+	// 003.889, as macOS Screen Sharing does. It speaks RFB 3.8 after that.
+	Apple bool
 
 	width, height int
 	timeout       time.Duration
@@ -254,10 +265,12 @@ type Client struct {
 
 	writeMu sync.Mutex
 
-	mu      sync.Mutex
-	active  bool // the user can see the desktop: ask for updates
-	waiting bool // an update arrived while inactive, so none is asked for yet
-	running bool
+	mu                  sync.Mutex
+	active              bool // the user can see the desktop
+	running             bool
+	updates             updateMode
+	supportsContinuous  bool
+	requestedContinuous bool
 
 	// format is the pixel format the updates being decoded are in, which every
 	// decoder reads and only the goroutine that runs Run touches. wireFormat is
@@ -267,9 +280,8 @@ type Client struct {
 	format        PixelFormat
 	wireFormat    PixelFormat
 	formatChanged bool
-	// pending is a quality change waiting for the reply to the request that is
-	// outstanding, and refresh makes the next request ask for the whole desktop
-	// so that the picture is redrawn in the new format.
+	// pending waits for a boundary at which the old pixel format is no longer
+	// in use. refresh asks for all pixels of the current region the next time.
 	pending *qualityChange
 	refresh bool
 
@@ -280,7 +292,7 @@ type Client struct {
 	clip         []byte
 
 	// Tight framing and its clipboard capabilities are set during Connect.
-	tight, tightClipboardSend, tightClipboardReceive bool
+	tight, tightClipboardSend, tightClipboardReceive, tightContinuous bool
 
 	// clipSettled is set once it is known whether the server speaks the extended
 	// clipboard; until then SendClipboard holds the text in clipPending.
@@ -296,11 +308,23 @@ type Client struct {
 	// means every change it wants announced with a Notify.
 	clipMax int
 
-	// fence and ultraKeepAlive report the idle keepalive the server offered.
-	// keepAliveEvery is how often it is sent (zero means keepAliveInterval;
-	// tests shorten it); keepAliveOnce starts that timer only once, if at all,
-	// and keepAliveDone ends it with Run.
-	fence          bool
+	// appleStarted, appleMonitoring and the fetch state belong to macOS
+	// Screen Sharing's pasteboard protocol (see apple_clipboard.go).
+	appleStarted       bool
+	appleMonitoring    bool
+	appleLocal         string
+	appleLocalKnown    bool
+	appleNextID        uint32
+	appleFetch         *appleFetch
+	appleBaseline      string
+	appleBaselineReady bool
+	appleChangeWaiting bool
+
+	// ultraKeepAlive reports the idle keepalive the server offered. Fences are
+	// answered passively in serverFence, never sent on a client timer.
+	// keepAliveEvery is how often the UltraVNC keepalive is sent (zero means
+	// keepAliveInterval; tests shorten it); keepAliveOnce starts that timer only
+	// once, if at all, and keepAliveDone ends it with Run.
 	ultraKeepAlive bool
 	keepAliveEvery time.Duration
 	keepAliveOnce  sync.Once
@@ -351,6 +375,7 @@ func (client *Client) handshake(config Config) error {
 	if !ok {
 		return fmt.Errorf("%w: not an RFB server (%q)", ErrProtocol, printable(banner[:]))
 	}
+	client.Apple = major == 3 && minor == 889
 	switch {
 	case major == 4 && (minor == 0 || minor == 1), major == 5 && minor == 0:
 		// RealVNC (4.1, 5.0) and Intel AMT KVM / RealVNC 4.0 announce higher
@@ -421,6 +446,8 @@ func (client *Client) handshake(config Config) error {
 	switch security {
 	case 30:
 		return client.authenticateARD(config)
+	case securityMSLogonII:
+		return client.authenticateMSLogonII(config)
 	case 5:
 		return client.authenticateRA2(config)
 	case 1:
@@ -486,6 +513,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		return 5
 	case haveAccount && has(30):
 		return 30
+	case haveAccount && has(securityMSLogonII):
+		return securityMSLogonII
 	case havePassword && has(2):
 		return 2
 	case has(1):
@@ -496,6 +525,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		// Select it even without a stored account so the caller hears
 		// ErrAuthRequired and can ask, as it does for VNC Authentication.
 		return 30
+	case has(securityMSLogonII):
+		return securityMSLogonII
 	}
 	return 0
 }
@@ -565,7 +596,7 @@ func (client *Client) init(config Config) error {
 	}
 	client.Name = printable(name)
 	if client.tight {
-		if err := client.initTightClipboard(); err != nil {
+		if err := client.initTightInteraction(); err != nil {
 			return fmt.Errorf("rfb: reading Tight interaction capabilities: %w", err)
 		}
 	}
@@ -574,13 +605,20 @@ func (client *Client) init(config Config) error {
 	if encodings == nil {
 		encodings = DefaultEncodings
 	}
+	client.requestedContinuous = client.tightContinuous || slices.Contains(encodings, encodingContinuousUpdates)
 	client.format, client.wireFormat = config.PixelFormat, config.PixelFormat
 	message := append(make([]byte, 0, 20+4+4*len(encodings)+4), client.format.message()...)
 	message = append(message, encodingsMessage(encodings)...)
 	if client.tightClipboardReceive {
 		message = binary.BigEndian.AppendUint32(message, tightClipboardEnable)
 	}
-	return client.write(message)
+	if err := client.write(message); err != nil {
+		return err
+	}
+	if config.Clipboard {
+		return client.startAppleClipboard()
+	}
+	return nil
 }
 
 // encodingsMessage is the SetEncodings message that lists encodings.
@@ -633,121 +671,6 @@ func (client *Client) write(message []byte) error {
 // Close closes the connection, which ends Run.
 func (client *Client) Close() error { return client.conn.Close() }
 
-// SetActive says whether anyone can see the desktop. While it is false the
-// client asks for no more updates, so a hidden tab costs the server and the
-// network nothing; when it becomes true the next request goes out at once.
-func (client *Client) SetActive(active bool) {
-	client.mu.Lock()
-	client.active = active
-	resume := active && client.waiting && client.running
-	client.waiting = false
-	client.mu.Unlock()
-	if resume {
-		_ = client.request(true)
-	}
-}
-
-type qualityChange struct {
-	format    PixelFormat
-	encodings []int32
-}
-
-// SetQuality changes the pixel format and the encodings in order of preference
-// of a connection that is running, with the same meaning as Config.PixelFormat
-// and Config.Encodings (nil encodings are DefaultEncodings). The whole desktop
-// is then sent again, in the new format.
-//
-// A server answers a FramebufferUpdateRequest in the format it has when it
-// answers, so a client cannot tell in which format a reply to a request that is
-// already outstanding comes. SetQuality therefore never overlaps one: this
-// client keeps at most one request outstanding, and the change is sent when
-// its reply has been read (or at once, if none is outstanding because the
-// desktop is hidden), before the next request is made. Every update after
-// that is in the new format and none before it is.
-func (client *Client) SetQuality(format PixelFormat, encodings []int32) error {
-	if encodings == nil {
-		encodings = DefaultEncodings
-	}
-	change := qualityChange{format: format, encodings: encodings}
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	if client.running && !client.waiting {
-		client.pending = &change
-		return nil
-	}
-	return client.applyQualityLocked(change)
-}
-
-// applyQualityLocked sends the change; no request is outstanding. client.mu is
-// held, which keeps Run from making one meanwhile.
-func (client *Client) applyQualityLocked(change qualityChange) error {
-	message := make([]byte, 0, 20+4+4*len(change.encodings))
-	message = append(message, change.format.message()...)
-	message = append(message, encodingsMessage(change.encodings)...)
-	client.wireFormat, client.formatChanged, client.refresh = change.format, true, true
-	return client.write(message)
-}
-
-// SetRequestRegion limits the framebuffer updates the client asks the server
-// for to the rectangle at (x, y) of width x height in framebuffer pixels; a
-// zero width or height asks for the whole desktop again. The next request is
-// for all of the area, as the client may have none of what lies in it yet.
-// Updates the server sends outside the region are still decoded: a server is
-// free to send more than was asked.
-func (client *Client) SetRequestRegion(x, y, width, height int) {
-	client.mu.Lock()
-	client.regionX, client.regionY, client.regionWidth, client.regionHeight = x, y, width, height
-	client.refresh = true
-	client.mu.Unlock()
-}
-
-// regionLocked is the rectangle the next request asks for: the region set by
-// SetRequestRegion cut to the framebuffer, or the whole framebuffer when none
-// was set or none of it is left. client.mu is held.
-func (client *Client) regionLocked() (x, y, width, height int) {
-	if client.regionWidth > 0 && client.regionHeight > 0 {
-		left, top := max(client.regionX, 0), max(client.regionY, 0)
-		right := min(client.regionX+client.regionWidth, client.width)
-		bottom := min(client.regionY+client.regionHeight, client.height)
-		if right > left && bottom > top {
-			return left, top, right - left, bottom - top
-		}
-	}
-	return 0, 0, client.width, client.height
-}
-
-// clampRegionLocked forgets a region the framebuffer of width x height no
-// longer holds, so that requests ask for the whole new desktop. client.mu is
-// held.
-func (client *Client) clampRegionLocked(width, height int) {
-	if client.regionWidth > 0 && client.regionHeight > 0 &&
-		(client.regionX < 0 || client.regionY < 0 ||
-			client.regionX+client.regionWidth > width || client.regionY+client.regionHeight > height) {
-		client.regionX, client.regionY, client.regionWidth, client.regionHeight = 0, 0, 0, 0
-	}
-}
-
-// request asks for the desktop to be sent: only what changed when incremental,
-// and all of it right after a change of quality or of the region asked for.
-func (client *Client) request(incremental bool) error {
-	client.mu.Lock()
-	x, y, width, height := client.regionLocked()
-	if client.refresh {
-		incremental, client.refresh = false, false
-	}
-	client.mu.Unlock()
-	var flag byte
-	if incremental {
-		flag = 1
-	}
-	message := [10]byte{3, flag}
-	binary.BigEndian.PutUint16(message[2:], uint16(x))
-	binary.BigEndian.PutUint16(message[4:], uint16(y))
-	binary.BigEndian.PutUint16(message[6:], uint16(width))
-	binary.BigEndian.PutUint16(message[8:], uint16(height))
-	return client.write(message[:])
-}
-
 // SelectDisplay asks a macOS Screen Sharing server to show one of its displays
 // alone (an id from DisplayInfo), or every display together when id is
 // AllDisplays. The server answers with a DisplayInfo of the new picture, whose
@@ -775,6 +698,23 @@ func (client *Client) SendPointer(x, y int, buttons uint8) error {
 	return client.write(message[:])
 }
 
+// SendWheel reports clicks wheel clicks of the button at (x, y), with the
+// buttons in held still down, in one write: each click is the wheel button
+// pressed and released. wheel is a wheel button bit (3 and 4 up and down, 5 and
+// 6 left and right) and held the buttons held (bits 0-2).
+func (client *Client) SendWheel(x, y int, held, wheel uint8, clicks int) error {
+	if clicks <= 0 {
+		return nil
+	}
+	x, y = clamp(x, 0, 65535), clamp(y, 0, 65535)
+	message := make([]byte, 0, clicks*12)
+	for range clicks {
+		message = append(message, 5, held|wheel, byte(x>>8), byte(x), byte(y>>8), byte(y))
+		message = append(message, 5, held, byte(x>>8), byte(x), byte(y>>8), byte(y))
+	}
+	return client.write(message)
+}
+
 // SendKey presses or releases the key with this X11 keysym.
 func (client *Client) SendKey(keysym uint32, down bool) error {
 	var message [8]byte
@@ -786,11 +726,15 @@ func (client *Client) SendKey(keysym uint32, down bool) error {
 	return client.write(message[:])
 }
 
-// RequestClipboard asks an extended-clipboard server for what its clipboard
-// holds now (a Peek). A server that did not agree to the extension is left
-// alone: the older cut text has no way to ask. The server answers with a
-// Notify, which the client turns into a Request for the text.
+// RequestClipboard asks a server for what its clipboard holds now. For
+// macOS Screen Sharing it starts the pasteboard exchange if needed and fetches
+// the pasteboard; for an extended-clipboard server it sends a Peek, whose
+// Notify the client turns into a Request. A server that did not agree to the
+// extension is left alone: the older cut text has no way to ask.
 func (client *Client) RequestClipboard() error {
+	if client.appleCapable() {
+		return client.requestAppleClipboard()
+	}
 	client.mu.Lock()
 	extended := client.extClipboard
 	client.mu.Unlock()
@@ -800,13 +744,28 @@ func (client *Client) RequestClipboard() error {
 	return client.write(extendedMessage(clipPeek, nil))
 }
 
+// ResumeClipboard starts a stopped clipboard exchange again without taking the
+// text the server holds now, for a macOS Screen Sharing pasteboard. Only
+// copies made from now on are delivered. Other servers need nothing here: they
+// send their clipboard when they choose to.
+func (client *Client) ResumeClipboard() error {
+	if client.appleCapable() {
+		return client.resumeAppleClipboard()
+	}
+	return nil
+}
+
 // ClearClipboard forgets the text last given to the server, so a server that
 // asks for it afterwards (an extended clipboard Request or Peek) finds nothing.
+// A macOS Screen Sharing pasteboard monitor is stopped too.
 func (client *Client) ClearClipboard() {
 	client.mu.Lock()
 	client.clip = nil
 	client.clipPending, client.clipWaiting = "", false
 	client.mu.Unlock()
+	if client.appleCapable() {
+		client.clearAppleClipboard()
+	}
 }
 
 // SendClipboard shares UTF-8 through Extended Clipboard or through TightVNC's
@@ -817,6 +776,9 @@ func (client *Client) ClearClipboard() {
 // its first framebuffer update, whichever arrives first. Only the latest
 // text given before that point is sent.
 func (client *Client) SendClipboard(text string) error {
+	if client.appleCapable() {
+		return client.sendAppleClipboard(text)
+	}
 	client.mu.Lock()
 	if !client.clipSettled {
 		client.clipPending, client.clipWaiting = text, true
@@ -858,13 +820,10 @@ func clamp(value, low, high int) int { return max(low, min(value, high)) }
 // update, and for the next as each is applied, never in a loop of its own.
 func (client *Client) Run(sink Sink) error {
 	sink.Resize(client.width, client.height)
-	client.mu.Lock()
-	client.running = true
-	client.mu.Unlock()
 	done := make(chan struct{})
 	client.keepAliveDone = done
 	defer close(done)
-	if err := client.request(false); err != nil {
+	if err := client.firstUpdate(); err != nil {
 		return err
 	}
 	for {
@@ -886,13 +845,24 @@ func (client *Client) Run(sink Sink) error {
 			err = client.cutText(sink)
 		case 13:
 			err = client.offerUltraVNCKeepAlive()
+		case messageAppleMiscStatus:
+			if client.appleCapable() {
+				err = client.appleMiscStatus()
+			} else {
+				err = fmt.Errorf("%w: message type %d", ErrProtocol, kind)
+			}
+		case messageAppleClipboardSend:
+			if client.appleCapable() {
+				err = client.appleClipboardMessage(sink)
+			} else {
+				err = fmt.Errorf("%w: message type %d", ErrProtocol, kind)
+			}
 		case messageDisplayInfo2:
-			err = client.decodeDisplayInfo(sink)
-			client.mu.Lock()
-			// The picture of the new display or size is asked for in full with
-			// the next request, once the one outstanding is answered.
-			client.refresh = true
-			client.mu.Unlock()
+			if err = client.decodeDisplayInfo(sink); err == nil {
+				err = client.RefreshFrame()
+			}
+		case messageContinuousUpdates:
+			err = client.endContinuousUpdates()
 		case tightClipboardMessage >> 24:
 			err = client.tightCutText(sink, kind)
 		case 248:
@@ -948,17 +918,14 @@ func (client *Client) keepAlive(done <-chan struct{}) {
 	}
 }
 
-// sendKeepAlive writes the keepalive the server offered. A server that offered
-// both gets the standard Fence, which it answers; the answer is read as an
-// ordinary fence.
+// sendKeepAlive writes UltraVNC's one-byte keepalive when the server offered it.
+// Active Fence keepalives are not sent: libneatvnc (used by wayvnc) deadlocks on
+// client-initiated fence requests while a framebuffer update is outstanding.
 func (client *Client) sendKeepAlive() error {
 	client.mu.Lock()
-	fence, ultra := client.fence, client.ultraKeepAlive
+	ultra := client.ultraKeepAlive
 	client.mu.Unlock()
-	switch {
-	case fence:
-		return client.write(fenceMessage(fenceRequest, nil))
-	case ultra:
+	if ultra {
 		return client.write([]byte{13})
 	}
 	return nil
@@ -974,8 +941,7 @@ func fenceMessage(flags uint32, payload []byte) []byte {
 	return append(message, payload...)
 }
 
-// serverFence reads a ServerFence and answers a request, which is also how the
-// server confirms that it speaks the extension, so the keepalive may use it.
+// serverFence reads a ServerFence and answers a request passively.
 // The extension limits a payload to maxFencePayload bytes.
 func (client *Client) serverFence() error {
 	var header [7]byte // three padding bytes and the flags
@@ -1003,10 +969,6 @@ func (client *Client) serverFence() error {
 			return err
 		}
 	}
-	client.mu.Lock()
-	client.fence = true
-	client.mu.Unlock()
-	client.startKeepAlive()
 	return nil
 }
 
@@ -1077,6 +1039,7 @@ func (client *Client) update(sink Sink) error {
 		client.format, client.formatChanged = client.wireFormat, false
 	}
 	client.mu.Unlock()
+	widthBefore, heightBefore := client.width, client.height
 	resized := false
 	for index := 0; index < count; index++ {
 		var rect [12]byte
@@ -1143,23 +1106,5 @@ func (client *Client) update(sink Sink) error {
 		}
 	}
 	sink.Flush()
-	client.mu.Lock()
-	active := client.active
-	client.waiting = !active
-	var qualityErr error
-	if client.pending != nil {
-		qualityErr = client.applyQualityLocked(*client.pending)
-		client.pending = nil
-	}
-	client.mu.Unlock()
-	if qualityErr != nil {
-		return qualityErr
-	}
-	if resized {
-		return client.request(false)
-	}
-	if active {
-		return client.request(true)
-	}
-	return nil
+	return client.framebufferUpdated(resized, widthBefore != client.width || heightBefore != client.height)
 }

@@ -116,7 +116,7 @@ func (s *State) attachProtection() {
 			}
 		}
 		config.OnKey, config.OnShortcut = forward(config.OnKey), forward(config.OnShortcut)
-		window, err := open(s.windowRendererConfig(config), canvas)
+		window, err := open(config, canvas)
 		if err == nil && window != nil {
 			s.protectedChildren = slices.DeleteFunc(s.protectedChildren, (*app.ContentWindow).Closed)
 			s.protectedChildren = append(s.protectedChildren, window)
@@ -198,9 +198,11 @@ func (s *State) sealProfile() {
 		w.secrets.unlockShown = false
 		w.stopSyncTimer()
 		w.cancelProfileSync()
-		if w.ai.run != nil {
-			w.ai.run.cancel()
-		}
+		w.ai.eachConversation(func(c *aiConversation) {
+			if c.run != nil {
+				w.aiCancelRun(c.run)
+			}
+		})
 		w.closeTabPreview()
 		w.syncShortcutCapture()
 		for _, child := range w.protectedChildren {

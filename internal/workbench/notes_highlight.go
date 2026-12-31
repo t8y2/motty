@@ -17,23 +17,23 @@ var noteMarkdownTokens = regexp.MustCompile(
 		`\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[ xX]\]|\|`)
 
 func (s *State) highlightNoteMarkdown(_ string, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
-	color := func(index int) gfx.Color {
-		v := s.pal.ansi[index]
-		return gfx.RGB(v[0], v[1], v[2])
-	}
+	return highlightMarkdownSource(line, dst, &s.syntaxColors, s.markdownDivider)
+}
+
+func highlightMarkdownSource(line string, dst []components.CodeEditorRun, colors *[components.MarkdownCodeClasses]gfx.Color, divider gfx.Color) []components.CodeEditorRun {
 	for _, span := range noteMarkdownTokens.FindAllStringIndex(line, -1) {
 		token := line[span[0]:span[1]]
 		if token[0] == '\\' {
 			continue
 		}
-		shade := color(5)
+		shade := colors[components.CodeKeyword]
 		switch token[0] {
 		case '`':
-			shade = color(2)
+			shade = colors[components.CodeString]
 		case '[', '!':
-			shade = color(4)
+			shade = colors[components.CodeKey]
 		case '|':
-			shade = s.pal.muted
+			shade = divider
 		}
 		dst = append(dst, components.CodeEditorRun{Start: span[0], End: span[1], Color: shade})
 	}

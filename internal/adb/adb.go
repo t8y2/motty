@@ -48,7 +48,7 @@ type Device struct {
 func (device Device) Label() string {
 	label := device.Serial
 	if device.Model != "" {
-		label += " · " + strings.ReplaceAll(device.Model, "_", " ")
+		label += " (" + strings.ReplaceAll(device.Model, "_", " ") + ")"
 	}
 	if device.State != "" && device.State != "device" {
 		label += " (" + device.State + ")"
@@ -432,7 +432,7 @@ func (runner Runner) Run(command string) ([]byte, error) {
 		if message == "" {
 			message = strings.TrimSpace(stdout.String())
 		}
-		return nil, fmt.Errorf("adb shell: %w: %s", err, message)
+		return stdout.Bytes(), fmt.Errorf("adb shell: %w: %s", err, message)
 	}
 	return stdout.Bytes(), nil
 }

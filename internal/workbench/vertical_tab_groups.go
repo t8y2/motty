@@ -105,6 +105,9 @@ func (state *State) verticalSessionKey(session *Session) verticalTabKey {
 	if host.isWSL() {
 		return verticalTabKey{protocol: protocolWSL, address: state.sessionAddress(host), user: host.User, catalog: catalog}
 	}
+	if host.isLocalShell() {
+		return verticalTabKey{protocol: protocolLocal, address: host.Address, catalog: catalog}
+	}
 	address := strings.TrimSpace(host.Address)
 	user := strings.TrimSpace(host.User)
 	if host.isSSH() {

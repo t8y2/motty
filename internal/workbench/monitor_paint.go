@@ -56,8 +56,12 @@ func (state *State) declareIndependentMonitor() {
 	}
 	size := state.viewport
 	placement, base, drawer := state.monitorPlacement(size)
-	state.monitorRect = base
 	if drawer {
+		if activeDrawer, ok := state.activeWorkspaceDrawerPanel(size); !ok || activeDrawer != sidePanelMonitor {
+			state.monitorRect = gfx.Rect{}
+			return
+		}
+		state.monitorRect = base
 		side := state.panelDrawerSide(sidePanelMonitor)
 		open := true
 		drawerSize := base.Width
@@ -84,11 +88,13 @@ func (state *State) declareIndependentMonitor() {
 		}
 		return
 	}
+	state.monitorRect = base
 	state.declareDockHandle(sidePanelMonitor, base, infoBarHeight)
-	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
+	dockPanelBody(sidePanelMonitor, base).
 		Draw(func(d *ui.DrawContext) {
 			state.monitorRect = d.Rect
-			state.paintMonitorSurface(d.Canvas, d.Rect)
+			state.paintMonitorSurfaceWithBackground(d.Canvas, d.Rect, true,
+				state.wallpaperSurface(state.monitorColors().background))
 		}).
 		Children(func() { state.declareMonitorContent(base.Width, base.Height) })
 	state.declareDockPlacement(sidePanelMonitor, state.messages.Monitor.Title, placement)
@@ -109,11 +115,14 @@ func (state *State) paintMonitorSurface(canvas *gfx.Canvas, b gfx.Rect) {
 }
 
 func (state *State) paintMonitorSurfaceWithHeader(canvas *gfx.Canvas, b gfx.Rect, showHeader bool) {
+	state.paintMonitorSurfaceWithBackground(canvas, b, showHeader, state.monitorColors().background)
+}
+
+func (state *State) paintMonitorSurfaceWithBackground(canvas *gfx.Canvas, b gfx.Rect, showHeader bool, background gfx.Color) {
 	if b.Width <= 0 || b.Height <= 0 {
 		return
 	}
-	colors := state.monitorColors()
-	canvas.Fill(b, colors.background)
+	canvas.Fill(b, background)
 	if showHeader {
 		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: infoBarHeight}, state.pal.workspace)
 		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + infoBarHeight - 1, Width: b.Width, Height: 1}, state.pal.line)
@@ -121,7 +130,7 @@ func (state *State) paintMonitorSurfaceWithHeader(canvas *gfx.Canvas, b gfx.Rect
 	if monitorShowsBody(state.contextSession()) {
 		// The footer band is the sections' freshness line. A panel with nothing
 		// to report has no footer, as the hand-painted one returned before it.
-		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 24, Width: b.Width, Height: 24}, colors.background)
+		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 24, Width: b.Width, Height: 24}, state.monitorColors().background)
 	}
 }
 
@@ -213,7 +222,10 @@ func (state *State) declareMonitorNavigation(p *monitorView, width float32) {
 		// are the second page and the only other one.
 		pages = []int{0, 3}
 	}
-	ui.Tabs(&p.page, pages, func(index int) string { return options[index].Label }).Size(max(width, 120), 32)
+	tabs := ui.Tabs(&p.page, pages, func(index int) string { return options[index].Label }).Size(max(width, 120), 32)
+	if tabs.Changed() {
+		p.scroll = 0
+	}
 }
 
 // declareMonitorInterval declares the refresh interval as a page button with
@@ -388,7 +400,7 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 	state.monitorUI.scroll = scroll
 	scroll.Children(func() {
 		if p.page == 1 {
-			state.declareMonitorProcessPage(session, p)
+			state.declareMonitorProcessPage(p)
 			return
 		}
 		ui.Slot().FillWidth().Height(p.contentHeight).Draw(func(d *ui.DrawContext) {
@@ -418,14 +430,10 @@ func (state *State) monitorDrawViewport(d *ui.DrawContext) gfx.Rect {
 	return d.Rect
 }
 
-// declareMonitorProcessPage declares the process tab in the pieces it scrolls
-// as: the meters, the process card, and the line that points at the tools
-// window. The card is a page control — its header, its search box and its rows
-// are declared together — because a text field cannot live in a painted slot.
-func (state *State) declareMonitorProcessPage(session *Session, p *monitorView) {
-	ui.Slot().FillWidth().Height(monitorProcessTopHeight(p)).Draw(func(d *ui.DrawContext) {
-		state.paintMonitorProcessTop(d.Canvas, p, d.Rect, state.monitorDrawViewport(d))
-	})
+// The search field lives in the process card, so the card and the hint
+// below it are separate controls in the scroll area.
+func (state *State) declareMonitorProcessPage(p *monitorView) {
+	ui.Slot().Height(8)
 	state.declareMonitorProcessCard(p)
 	ui.Slot().FillWidth().Height(monitorProcessHintHeight()).Draw(func(d *ui.DrawContext) {
 		state.paintMonitorProcessHint(d.Canvas, d.Rect, state.monitorDrawViewport(d))

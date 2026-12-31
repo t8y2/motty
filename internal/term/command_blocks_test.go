@@ -21,6 +21,61 @@ func commandTerminal() *Terminal {
 	return terminal
 }
 
+// A wrapper can exit on SIGINT while its child is still printing a backtrace.
+// The shell can also print its own notices before it reports the next prompt.
+func TestCommandBlockInterruptedBacktrace(t *testing.T) {
+	const (
+		done  = "\x1b]133;D;130;motty=t\a"
+		first = "app(+0xf853) [0x5500f853]\r\n"
+		head  = first + "\r\n/lib/libc.so.6(+0x45d10) [0x75045d10]\r\n/lib/libc.so.6(+0xa0506) [0x750a0506]\r\n"
+		wait  = "/lib/libc.so.6(epoll_wait+0x5e) [0x75002a81]\r\n"
+		entry = "/lib/libc.so.6(__libc_start_main+0x80) [0x75002a80]\r\n"
+		last  = "app(+0xeef5) [0x5500eef5]\r\n"
+		tail  = wait + "/lib/libsystemd.so.0(sd_event_wait+0x16) [0x70321abc]\r\n" +
+			"/lib/libsystemd.so.0(sd_event_run+0x15b) [0x70325abc]\r\n" +
+			"/lib/libsystemd.so.0(sd_event_loop+0x5f) [0x70326abc]\r\n" +
+			"/lib/libX.so.2(exec+0x15) [0x71002d30]\r\n/lib/libCore.so.7(exec+0x54) [0x72004250]\r\n" +
+			"app(+0xdee7) [0x5500dee7]\r\n/lib/libc.so.6(+0x2a601) [0x7502a601]\r\n" + entry + last
+		notice = "hook notice\r\n"
+	)
+	for _, tc := range []struct {
+		name, before, after, extra string
+	}{
+		{"ten frames", head, tail, tail},
+		{"notice after trace", head, tail + notice, tail},
+		{"notice interrupts trace", head, wait + notice + entry + last, ""},
+		{"notice only", head, notice, ""},
+		{"no preceding trace", "ordinary output\r\n", tail, ""},
+		{"incomplete trace", head, wait + entry, ""},
+		{"different image", head, wait + entry + "app(+0xeef5) [0x6600eef5]\r\n", ""},
+		{"new trace", head, first + tail, ""},
+		{"already at prompt", head, testBlockA + tail, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := commandTerminal()
+			tr.Write([]byte(testBlockA + "$ " + testBlockB + "wrapper\r\n" + testBlockC + "^C\r\n" + tc.before + done))
+			before := tr.CommandBlocks()
+			if len(before) != 1 || !before[0].Finished || !before[0].Foldable {
+				t.Fatalf("at D: %+v", before)
+			}
+			tr.Write([]byte(tc.after + testBlockA + "$ " + testBlockB + "unloading addon\r\n"))
+			for _, cols := range []int{40, 120} {
+				tr.Resize(cols, 8)
+				blocks := tr.CommandBlocks()
+				if len(blocks) != 1 || blocks[0].ID != before[0].ID || !blocks[0].Foldable {
+					t.Fatalf("at A: %+v", blocks)
+				}
+				b := blocks[0]
+				got := tr.SelectedRange(Point{Line: tr.RetainedLine(b.HiddenStart)}, Point{Line: tr.RetainedLine(b.End - 1), Column: cols - 1})
+				want := strings.ReplaceAll(strings.TrimSuffix("^C\r\n"+tc.before+tc.extra, "\r\n"), "\r\n", "\n")
+				if got != want {
+					t.Fatalf("width %d: hidden output = %q, want %q", cols, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestCommandBlocksCaptureTheOutputButNotTheNextPrompt(t *testing.T) {
 	terminal := commandTerminal()
 	terminal.Write([]byte(testBlockA + "$ " + testBlockB + "printf hi\r\n" + testBlockC +
@@ -68,6 +123,57 @@ func TestCommandBlockIncludesTheWholeFrameAfterAMainScreenClear(t *testing.T) {
 		if !slices.Equal(hidden, want) {
 			t.Fatalf("fold hides %q, want %q", hidden, want)
 		}
+	}
+}
+
+// The terminal starts the next prompt on a row of its own when the output did
+// not end in a newline, so the unfinished last row belongs to the command.
+func TestCommandBlockIncludesAnUnterminatedLastRow(t *testing.T) {
+	for _, test := range []struct {
+		name, output string
+		want         []string
+	}{
+		{"only row", `{"status":"ok"}`, []string{`{"status":"ok"}`}},
+		{"after other rows", "first\r\nsecond\r\nlast", []string{"first", "second", "last"}},
+		{"exactly full row", "first\r\n" + strings.Repeat("x", 40), []string{"first", strings.Repeat("x", 40)}},
+		{"soft-wrapped row", "first\r\n" + strings.Repeat("y", 50), []string{"first", strings.Repeat("y", 40), strings.Repeat("y", 10)}},
+		{"scrolls at the bottom", strings.Repeat("row\r\n", 9) + "last", append(slices.Repeat([]string{"row"}, 9), "last")},
+		{"trailing newline", "first\r\n", []string{"first"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := commandTerminal()
+			terminal.Write([]byte(testBlockA + "$ " + testBlockB + "cmd\r\n" + testBlockC + test.output +
+				testBlockD + testBlockA + "$ " + testBlockB))
+			check := func(when string) {
+				t.Helper()
+				blocks := terminal.CommandBlocks()
+				if len(blocks) != 1 || !blocks[0].Foldable {
+					t.Fatalf("%s: blocks = %+v, want one foldable block", when, blocks)
+				}
+				var hidden []string
+				for row := blocks[0].HiddenStart; row < blocks[0].End; row++ {
+					hidden = append(hidden, terminal.bufferLine(row).text(terminal.cols))
+				}
+				if !slices.Equal(hidden, test.want) {
+					t.Fatalf("%s: fold hides %q, want %q", when, hidden, test.want)
+				}
+				if got := terminal.bufferLine(blocks[0].End).text(terminal.cols); !strings.HasPrefix(got, "$") {
+					t.Fatalf("%s: row after the block = %q, want the next prompt", when, got)
+				}
+			}
+			check("at the next prompt")
+			terminal.Write([]byte("typing"))
+			check("after typing")
+		})
+	}
+}
+
+// A command that printed nothing still has nothing to fold.
+func TestCommandBlockWithoutOutputIsNotFoldable(t *testing.T) {
+	terminal := commandTerminal()
+	terminal.Write([]byte(testBlockA + "$ " + testBlockB + "true\r\n" + testBlockC + testBlockD + testBlockA + "$ " + testBlockB))
+	if blocks := terminal.CommandBlocks(); len(blocks) != 0 {
+		t.Fatalf("blocks = %+v, want none", blocks)
 	}
 }
 
@@ -135,6 +241,8 @@ func TestCommandBlocksRejectUntrustedAndPartialMarkers(t *testing.T) {
 	}
 
 	terminal.Write([]byte(testBlockA + "$ " + testBlockB + "cmd\r\n" + testBlockC))
+	// Without the prompt break (the shell was replaced), the row stays shared.
+	terminal.ForgetRunningCommand()
 	terminal.Write([]byte("no newline" + testBlockD))
 	if blocks := terminal.CommandBlocks(); len(blocks) != 0 {
 		t.Fatalf("a block ending inside a row is foldable: %+v", blocks)

@@ -72,6 +72,7 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	// a hint under a control adds one more line to its row.
 	theme := ui.PageTheme()
 	row, line := dialogRowHeight(theme), field.TextHeight(theme.Metrics)
+	metrics := theme.Metrics
 	presetHeight := float32(0) // a new provider can start from a preset
 	if cfg.editID == "" {
 		presetHeight = row
@@ -93,8 +94,15 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	if cfg.kind == store.KindOpenAI {
 		formatHeight = row
 	}
-	// name, kind, base URL, models URL and proxy take five rows; the key one more.
-	height = 2 + presetHeight + 5*row + proxyHint + authHeight + formatHeight + row + keyHint + 4
+	headerHeight := float32(0) // the header rows: one per header plus the add button
+	if !cli {
+		// A title row, one row per editor pair, and the add button's row. The
+		// form keeps at least the one blank pair ready for a new header.
+		headerHeight = row + float32(len(cfg.headers))*metrics.ControlHeight + metrics.ControlHeight
+	}
+	// name, kind, base URL, models URL, proxy and the header rows, then the
+	// key. CLI forms take only their rows.
+	height = 2 + presetHeight + 5*row + proxyHint + headerHeight + authHeight + formatHeight + row + keyHint + 4
 	return title, description, submit, height
 }
 
@@ -109,7 +117,11 @@ func (state *State) declareAIProviderFormDialog() {
 		Title: title, Description: description, Width: aiProviderFormWidth, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitAISetFormClose, InitialFocusID: hitAISetFormName,
 	})
-	dialog.Body(func() { state.declareAIProviderForm(withError(bodyHeight, cfg.formErr)) })
+	dialog.Body(func() {
+		ui.Scroll().FillWidth().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars().Children(func() {
+			state.declareAIProviderForm(withError(bodyHeight, cfg.formErr))
+		})
+	})
 	dialog.Footer(func() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetFormCancel) })
@@ -131,6 +143,7 @@ func (state *State) declareAIProviderForm(height float32) {
 	kind := cfg.kind
 	theme := ui.PageTheme()
 	row, line := dialogRowHeight(theme), field.TextHeight(theme.Metrics)
+	metrics := theme.Metrics
 	ui.Column().Height(height).PadSides(2, 4, 0, 4).Children(func() {
 		if cfg.editID == "" {
 			state.declareAIPresetField(row)
@@ -147,7 +160,9 @@ func (state *State) declareAIProviderForm(height float32) {
 			if hint != "" {
 				pathHeight = row + line
 			}
-			state.aiFormField(hitAISetFormCLIPath, &cfg.formCLIPath, m.CLIPath, m.CLIPathDefault, hint, pathHeight, aiFormFocusCLIPath, aiFormHelp{})
+			// The CLI path is a path: the keyboard's entry into it selects the
+			// whole path, so a paste replaces it (#3549).
+			state.aiFormField(hitAISetFormCLIPath, &cfg.formCLIPath, m.CLIPath, m.CLIPathDefault, hint, pathHeight, aiFormFocusCLIPath, aiFormHelp{}, ui.SelectAllOnFocus())
 		} else {
 			cfg.formKind = kind
 			if cfg.formKind != store.KindAnthropic {
@@ -173,6 +188,11 @@ func (state *State) declareAIProviderForm(height float32) {
 			}
 			state.aiFormField(hitAISetFormProxy, &cfg.formProxyURL, m.FormProxy, m.FormProxyPH, proxyHint, proxyHeight, aiFormFocusProxy,
 				aiFormHelp{hitAISetFormProxyHelp, m.FormProxyHelp})
+			// The extra request headers: one row per header, a name and the
+			// value it carries, each row with a remove button, and the add
+			// button after the last. Blank rows are dropped on save; the store
+			// rejects a name that is not a bare token or the same name twice.
+			state.aiDeclareHeaderRows(row)
 			if kind == store.KindOpenAI {
 				cfg.formFormat = cfg.apiFormat
 				if cfg.formFormat != store.APIFormatResponses {
@@ -200,6 +220,31 @@ func (state *State) declareAIProviderForm(height float32) {
 				}
 			})
 		}
+	})
+}
+
+// aiDeclareHeaderRows declares the extra request headers of the form: the
+// section title, one row per header with its remove button, and the add
+// button under the last. Each row keeps its own editors and field handles,
+// so they never go stale while rows are added or removed.
+func (state *State) aiDeclareHeaderRows(row float32) {
+	cfg, m := &state.ai.cfg, state.messages.AISettings
+	gap := ui.PageTheme().Metrics.GapItem / 2
+	state.aiFormTitle(m.FormHeader, aiFormHelp{hitAISetFormHeaderHelp, m.FormHeaderHelp})
+	for i, row := range cfg.headers {
+		// Every element bound to one field needs its own value, so each row's
+		// pair takes a value of its own above the named ones.
+		nameFocus, valueFocus := aiFormFocusHeaderNames(i), aiFormFocusHeaderValues(i)
+		ui.Row().FillWidth().Height(metrics.ControlHeight).Gap(6).Items(ui.Center).Children(func() {
+			box := ui.TextField(&row.nameField, m.FormHeader, m.FormHeaderPH, ui.WithID(hitAISetFormHeader.At(i))).Grow(2)
+			ui.FocusBind(box, &cfg.formFocus, nameFocus)
+			valueBox := ui.TextField(&row.valueField, m.FormHeaderValue, m.FormHeaderValuePH, ui.WithID(hitAISetFormHeaderValue.At(i))).Grow(3)
+			ui.FocusBind(valueBox, &cfg.formFocus, valueFocus)
+			state.declareIconButton(hitAISetFormHeaderRemove.At(i), iconTrash, m.FormHeaderRemove, false, iconButtonQuiet).Size(26, 26).Shrink(0)
+		})
+	}
+	ui.Row().FillWidth().Height(metrics.ControlHeight).Gap(6).Items(ui.Center).MarginSides(gap, 0, 0, 0).Children(func() {
+		ui.Button(m.FormHeaderAdd).Icon(lucideIcons[iconPlus]).Outline().Hit(hitAISetFormHeaderAdd, m.FormHeaderAdd)
 	})
 }
 
@@ -403,13 +448,13 @@ type aiFormHelp struct {
 
 // aiFormField declares one labelled text field of the form: the title row, the
 // control, and the hint under it, in the form's rhythm.
-func (state *State) aiFormField(id gfx.ID, field *ui.Field, title, placeholder, hint string, height float32, focus aiFormFocus, help aiFormHelp) {
+func (state *State) aiFormField(id gfx.ID, field *ui.Field, title, placeholder, hint string, height float32, focus aiFormFocus, help aiFormHelp, opts ...ui.Option) {
 	theme := ui.PageTheme()
 	m := theme.Metrics
 	gap := m.GapItem / 2
 	ui.Column().Height(height).Children(func() {
 		state.aiFormTitle(title, help)
-		box := ui.TextField(field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
+		box := ui.TextField(field, title, placeholder, append([]ui.Option{ui.WithID(id)}, opts...)...).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
 		ui.FocusBind(box, &state.ai.cfg.formFocus, focus)
 		if hint != "" {
 			ui.Text(hint).FontSize(m.FontSizeM).Color(theme.MutedForeground).LineHeight(m.FontSizeM+7).MarginSides(gap, 0, 0, 0)

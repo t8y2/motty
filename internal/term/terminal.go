@@ -1,6 +1,7 @@
 package term
 
 import (
+	"math"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -26,7 +27,7 @@ const DefaultScrollback = 5000
 // evicting the oldest when a line or byte bound is reached.
 const UnlimitedScrollback = -1
 
-// initialHistoryRingCapacity is the smallest ring an unlimited history starts
+// initialHistoryRingCapacity is the target size a history starts
 // with; it doubles as lines arrive rather than reserving a maximum up front.
 const initialHistoryRingCapacity = 256
 
@@ -39,12 +40,15 @@ func normalizeScrollbackLimit(limit int) int {
 	return max(limit, 0)
 }
 
-// nextHistoryCapacity returns a ring capacity that is at least need and at
-// least capacity doubled, never smaller than initialHistoryRingCapacity.
-func nextHistoryCapacity(capacity, need int) int {
-	capacity = max(capacity, initialHistoryRingCapacity)
+// nextHistoryCapacity returns a ring capacity that is at least need, growing geometrically
+// up to the configured line limit.
+func (h *historyRing) nextHistoryCapacity(need, limit int) int {
+	capacity := max(len(h.hist), initialHistoryRingCapacity)
 	for capacity < need {
 		capacity *= 2
+	}
+	if limit != UnlimitedScrollback {
+		return min(capacity, limit)
 	}
 	return capacity
 }
@@ -58,7 +62,7 @@ const (
 	minHistoryBytes        = 16 << 20
 	historyBytesPerLine    = 10 << 10 // ~600 columns of cells + overhead (or ~500 with links)
 	maxDefaultHistoryBytes = 1 << 30  // holds the largest choice at ~600 columns
-	historyLineOverhead    = 112      // the line struct, its slice headers and allocator slack
+	historyLineOverhead    = 120      // the line struct, its slice headers and allocator slack
 	historyCellBytes       = 16       // Cell
 	historyMarkBytes       = 8        // Mark
 	historyLinkBytes       = 4        // one uint32 element of a line's hyperlink slice
@@ -149,9 +153,9 @@ type Modes struct {
 }
 
 type pen struct {
-	fg, bg    Color
-	attr      Attr
-	hyperlink uint32
+	fg, bg, underline Color
+	attr              Attr
+	hyperlink         uint32
 }
 
 // cell returns a cell painted with the pen's colors and attributes.
@@ -189,6 +193,32 @@ type screen struct {
 	kittyStack []uint32
 }
 
+type historyRing struct {
+	// History is a ring of lines that scrolled off the top of the active
+	// screen, oldest first from histHead. len(hist) is the ring's capacity
+	// (growing on demand) and histCount is how many of those
+	// slots hold a line. histBytes is what those lines cost, so a wide terminal
+	// can be held to a memory budget and not only to a line count.
+	hist      []*line
+	histHead  int
+	histCount int
+	histBytes int
+	histSpare *line  // an evicted line to reuse, so a budget-bound history does not allocate per line
+	view      int    // how many lines the view is scrolled back
+	scrolled  uint64 // lines ever pushed into history, kept or dropped
+	// droppedContinuations counts the soft-wrap continuations among the lines
+	// the buffer has dropped, and droppedWrapped remembers whether that last
+	// dropped line continues into the oldest line the buffer now holds. Drops
+	// leave from the oldest end one line at a time, so that last dropped line
+	// is always the predecessor of the oldest retained one; with the two, the
+	// logical line numbers the gutter shows keep counting as if nothing had
+	// been dropped. See LogicalLineNumbers.
+	droppedContinuations uint64
+	droppedWrapped       bool
+	historyTruncated     bool               // a retention limit evicted rows since the last explicit clear
+	logicalNumbers       logicalNumberCache // logicalNumbers caches the line number of one buffer row between gutter frames; see LogicalLineNumbers.
+}
+
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
 	outputLine     func(string, uint64)
@@ -200,36 +230,21 @@ type Terminal struct {
 	onAlt              bool
 	altMainX, altMainY int // main-screen cursor captured when enterAlt switched to alt
 
-	// History is a ring of lines that scrolled off the top of the main
-	// screen, oldest first from histHead. len(hist) is the ring's capacity
-	// (histMax once the first line arrives) and histCount is how many of those
-	// slots hold a line. histBytes is what those lines cost, so a wide terminal
-	// can be held to a memory budget and not only to a line count.
-	hist       []*line
-	histHead   int
-	histCount  int
-	histBytes  int
-	histMax    int
-	histBudget int    // an explicit byte budget; 0 follows the line limit, see historyBudget
-	histSpare  *line  // an evicted line to reuse, so a budget-bound history does not allocate per line
-	view       int    // how many lines the view is scrolled back
-	scrolled   uint64 // lines ever pushed into history, kept or dropped
-	// droppedContinuations counts the soft-wrap continuations among the lines
-	// the buffer has dropped, and droppedWrapped remembers whether that last
-	// dropped line continues into the oldest line the buffer now holds. Drops
-	// leave from the oldest end one line at a time, so that last dropped line
-	// is always the predecessor of the oldest retained one; with the two, the
-	// logical line numbers the gutter shows keep counting as if nothing had
-	// been dropped. See LogicalLineNumbers.
-	droppedContinuations uint64
-	droppedWrapped       bool
-	logicalNumbers       logicalNumberCache // logicalNumbers caches the line number of one buffer row between gutter frames; see LogicalLineNumbers.
-	clock                func() int64       // stamps lines when they are written; nil records nothing
-	clockAt              int64              // clock() for the current Write, see clockNow
-	clockValid           bool
+	historyRing         // main history, also used by reflow while the alternate screen is active
+	altHistory          historyRing
+	alternateScrollback bool
+	decoded             []decodedRow
+	histMax             int
+	histBudget          int          // an explicit byte budget; 0 follows the line limit, see historyBudget
+	viewClip            float32      // fraction of the first history row above the viewport
+	clock               func() int64 // stamps lines when they are written; nil records nothing
+	clockAt             int64        // clock() for the current Write, see clockNow
+	clockValid          bool
 
-	cx, cy int
-	pend   bool // a character was written in the last column; wrap on the next
+	cx, cy    int
+	pend      bool // a character was written in the last column; wrap on the next
+	crAtStart bool // the cursor reached column 0 via CR on the main screen
+	crAnchor  int  // column of the cell to follow through reflow while crAtStart
 	// mainScreenCleared prevents repeated CSI 2J redraws from the same
 	// main-screen program from adding one copy of every frame to history.
 	mainScreenCleared bool
@@ -272,9 +287,10 @@ type Terminal struct {
 	kitty             *kittyTransfer
 	// imageOps are the inline images whose decode or placement has not been
 	// applied yet, in parse order; see image_decode.go.
-	imageOps   []*imageJob
-	imageBytes int
-	imageWake  func()
+	imageOps    []*imageJob
+	imageCancel chan struct{}
+	imageBytes  int
+	imageWake   func()
 
 	replyFn func([]byte)
 	// isolatedScreenReflow makes a width change reflow the visible screen
@@ -311,6 +327,7 @@ type Terminal struct {
 	inputStartSet            bool
 	inputFirstWrite          int    // column of the first text run after OSC 133 B, or -1
 	inputSawText             bool   // printable non-space text was written at/after inputStart
+	inputEchoStart           rune   // character at inputStart in the first such write
 	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
 	editRowDepth             uint64 // deepest row below the input the line editor wrote in this edit, or zero
 	editReset                bool   // the shell left bracketed paste mode for this prompt edit
@@ -390,7 +407,6 @@ func New(cols, rows, scrollback int) *Terminal {
 	t.cols = clampInt(cols, 1, maxCols)
 	t.rows = clampInt(rows, 1, maxRows)
 	t.main.lines = t.blankLines(t.rows)
-	t.alt.lines = t.blankLines(t.rows)
 	t.scr = &t.main
 	t.resetState()
 	return t
@@ -523,13 +539,56 @@ func (t *Terminal) SetDefaultColors(foreground, background [3]uint8) {
 	t.defFG, t.defBG, t.haveDefaults = foreground, background, true
 }
 
-// Scrollback is the number of history lines above the screen.
-func (t *Terminal) Scrollback() int { return t.histCount }
+// activeHistory is the history visible to selection, search and rendering.
+// Main-screen reflow always uses the main ring, even while it is hidden.
+func (t *Terminal) activeHistory() *historyRing {
+	if t.onAlt {
+		return &t.altHistory
+	}
+	return &t.historyRing
+}
+
+// SetAlternateScrollback retains rows scrolled off the top for this visit to
+// the alternate screen. Never import the main history into a full-screen app.
+func (t *Terminal) SetAlternateScrollback(enabled bool) {
+	if t.alternateScrollback == enabled {
+		return
+	}
+	t.alternateScrollback = enabled
+	if t.onAlt {
+		if !enabled {
+			t.altHistory.discardHistory(t)
+			t.altHistory.historyTruncated = false
+		}
+		t.version++
+	}
+}
+
+// AlternateScrollback reports whether the alternate screen uses local history.
+func (t *Terminal) AlternateScrollback() bool { return t.alternateScrollback }
+
+// Scrollback counts the lines available to ClearScrollback. Without local
+// alternate history this continues to refer to the main screen.
+func (t *Terminal) Scrollback() int { return t.clearableHistory().histCount }
+
+func (t *Terminal) clearableHistory() *historyRing {
+	if t.onAlt && t.alternateScrollback {
+		return &t.altHistory
+	}
+	return &t.historyRing
+}
+
+// RetainedTextTruncated reports whether a scrollback limit removed older
+// rows from the active buffer.
+func (t *Terminal) RetainedTextTruncated() bool {
+	return (!t.onAlt || t.alternateScrollback) && t.activeHistory().historyTruncated
+}
 
 // ClearScrollback drops the history above the screen and returns the view to
 // the live screen. The screen itself is untouched.
 func (t *Terminal) ClearScrollback() {
-	if t.histCount == 0 && t.view == 0 {
+	h := t.clearableHistory()
+	if h.histCount == 0 && h.view == 0 && !h.historyTruncated {
 		return
 	}
 	t.clearHistory()
@@ -586,6 +645,7 @@ func (t *Terminal) ClearScreen() bool {
 	// own, whatever the last dropped history row continued into it.
 	t.droppedWrapped = false
 	t.cy = 0
+	t.crAtStart = false
 	t.generation++
 	t.version++
 	if t.screenClearedFn != nil {
@@ -598,7 +658,7 @@ func (t *Terminal) ClearScreen() bool {
 // UnlimitedScrollback when the terminal keeps every line.
 func (t *Terminal) ScrollbackLimit() int { return t.histMax }
 
-// SetScrollbackLimit changes how many main-screen history lines are retained.
+// SetScrollbackLimit changes how many lines per history ring are retained.
 // Raising the limit preserves existing history. Lowering it drops the oldest
 // lines immediately and releases the larger pointer backing store. The byte
 // budget stays a second, independent bound; UnlimitedScrollback retains the
@@ -609,74 +669,121 @@ func (t *Terminal) SetScrollbackLimit(limit int) {
 		return
 	}
 	t.histMax = limit
+	t.historyRing.setLimit(t, limit)
+	t.altHistory.setLimit(t, limit)
+}
+
+func (h *historyRing) setLimit(t *Terminal, limit int) {
 	// The ring is rebuilt below, so a cached row number no longer names a row.
-	t.logicalNumbers.valid = false
+	h.logicalNumbers.valid = false
 	if limit == UnlimitedScrollback {
 		// The ring keeps its current capacity and grows when it fills. Nothing
 		// is dropped, so the view and the history lines stay as they were.
 		return
 	}
+	if h.hist == nil {
+		return
+	}
 	if limit == 0 {
-		t.clearHistory()
+		h.discardHistory(t)
 		t.version++
 		return
 	}
-	if t.hist == nil {
-		return
-	}
-	count := min(t.histCount, limit)
-	kept := make([]*line, limit)
-	start := t.histCount - count
+	count := min(h.histCount, limit)
+	kept := make([]*line, min(len(h.hist), limit))
+	start := h.histCount - count
 	for i := 0; i < count; i++ {
-		kept[i] = t.histAt(start + i)
+		kept[i] = h.histAt(start + i)
 	}
 	for i := 0; i < start; i++ {
-		l := t.histAt(i)
+		l := h.histAt(i)
 		if t.images != nil {
 			t.images.dropLine(l.id)
 		}
 		// The rows dropped here leave from the oldest end like dropOldest's.
-		t.noteDropped(l)
+		h.noteDropped(t, l)
 	}
-	t.hist = kept
-	t.histHead = 0
-	t.histCount = count
-	t.histBytes = t.historyBytes()
-	t.view = min(t.view, count)
-	t.trimHistory()
-	if t.main.saved.valid && t.main.saved.y < -t.histCount {
-		t.main.saved.y = -t.histCount
+	h.hist = kept
+	h.histHead = 0
+	h.histCount = count
+	h.histBytes = h.historyBytes()
+	h.view = min(h.view, count)
+	h.trimHistory(t)
+	if h == &t.historyRing && t.main.saved.valid && t.main.saved.y < -h.histCount {
+		t.main.saved.y = -h.histCount
 	}
 	t.version++
 }
 
 // ViewOffset is how many lines the view is scrolled back from the live screen.
-func (t *Terminal) ViewOffset() int { return t.view }
+func (t *Terminal) ViewOffset() int { return t.activeHistory().view }
 
 // Scroll moves the view by lines (positive goes back into history) and reports
-// whether it moved. The alternate screen has no history.
+// whether it moved.
 func (t *Terminal) Scroll(lines int) bool {
-	if t.onAlt {
+	h := t.activeHistory()
+	view := clampInt(h.view+lines, 0, h.histCount)
+	return t.setView(view, 0)
+}
+
+// ViewClip is the hidden fraction of the first row. A fractional view has
+// one additional partially visible row. Size still describes the PTY.
+func (t *Terminal) ViewClip() float32 {
+	if t.ViewOffset() == 0 {
+		return 0
+	}
+	return t.viewClip
+}
+
+func (t *Terminal) ViewRows() int {
+	if t.ViewClip() > 0 {
+		return t.rows + 1
+	}
+	return t.rows
+}
+
+// ScrollPrecise moves through history in fractional lines, positive toward
+// older output. Keep the fraction separate even in very deep scrollback.
+func (t *Terminal) ScrollPrecise(lines float32) bool {
+	if (t.onAlt && !t.alternateScrollback) || (!t.onAlt && t.modes.Mouse != MouseOff) || lines == 0 || math.IsNaN(float64(lines)) {
 		return false
 	}
-	view := clampInt(t.view+lines, 0, t.histCount)
-	if view == t.view {
+	h := t.activeHistory()
+	delta := min(float64(h.histCount), max(-float64(h.histCount), float64(lines))) - float64(t.ViewClip())
+	// Pixel-to-line conversion can miss an integral boundary by a float32 ulp.
+	if whole := math.Round(delta); math.Abs(whole-delta) < 1e-6 {
+		delta = whole
+	}
+	step := math.Ceil(delta)
+	view := h.view + int(step)
+	if view <= 0 || view > h.histCount {
+		return t.setView(clampInt(view, 0, h.histCount), 0)
+	}
+	return t.setView(view, float32(step-delta))
+}
+
+func (t *Terminal) setView(view int, clip float32) bool {
+	h := t.activeHistory()
+	if view == h.view && clip == t.viewClip {
 		return false
 	}
-	t.view = view
+	h.view, t.viewClip = view, clip
+	if view == 0 {
+		t.decoded = nil
+	}
 	t.viewVersion++
 	return true
 }
 
 // ScrollToBottom returns the view to the live screen.
-func (t *Terminal) ScrollToBottom() bool { return t.Scroll(-t.view) }
+func (t *Terminal) ScrollToBottom() bool { return t.Scroll(-t.ViewOffset()) }
 
 // Cursor is the cursor position in view coordinates. It is not Visible when
 // the application hid it or when the view is scrolled so far back that the
 // cursor line is off screen.
 func (t *Terminal) Cursor() Cursor {
-	row := t.cy + t.view
-	return Cursor{X: t.cx, Y: row, Visible: t.modes.CursorVisible && row < t.rows, Style: t.cursor, Steady: t.cursorSteady}
+	row := t.cy + t.ViewOffset()
+	return Cursor{X: t.cx, Y: row, Visible: t.modes.CursorVisible && row < t.ViewRows(), Style: t.cursor, Steady: t.cursorSteady}
 }
 
 // Row returns view row i (0 is the top).
@@ -684,6 +791,9 @@ func (t *Terminal) Row(i int) Row { return t.rowOf(t.lineAt(i)) }
 
 func (t *Terminal) rowOf(l *line) Row {
 	cells := l.cells
+	if l.packed != nil {
+		cells = t.packedCells(l)
+	}
 	if len(cells) > t.cols {
 		cells = cells[:t.cols]
 	}
@@ -704,24 +814,27 @@ func (t *Terminal) rowOf(l *line) Row {
 	for len(marks) > 0 && int(marks[len(marks)-1].Col) >= markColumns {
 		marks = marks[:len(marks)-1]
 	}
-	return Row{Cells: cells, Marks: marks, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at}
+	return Row{Cells: cells, Marks: marks, kitty: l.kitty, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at}
 }
 
 func (t *Terminal) lineAt(i int) *line {
-	k := t.histCount - t.view + i
-	if k < t.histCount {
-		return t.histAt(k)
-	}
-	return t.scr.lines[k-t.histCount]
+	h := t.activeHistory()
+	return t.bufferLine(h.histCount - h.view + i)
 }
 
-func (t *Terminal) histAt(i int) *line { return t.hist[(t.histHead+i)%len(t.hist)] }
+func (h *historyRing) histAt(i int) *line { return h.hist[(h.histHead+i)%len(h.hist)] }
 
 // lineHistoryBytes is what one line costs the history budget: its cell and mark
 // backing arrays, its hyperlink slots and the line struct itself. len, not cap,
 // would undercount the allocator's size class, so cap is what is counted.
 func lineHistoryBytes(l *line) int {
 	bytes := historyLineOverhead + cap(l.cells)*historyCellBytes + cap(l.marks)*historyMarkBytes
+	if l.packed != nil {
+		bytes += l.packed.bytes()
+	}
+	if l.kitty != nil {
+		bytes += 24 + cap(*l.kitty)*12
+	}
 	if l.hyperlinks != nil {
 		bytes += historyLinkOverhead + cap(*l.hyperlinks)*historyLinkBytes
 	}
@@ -729,10 +842,10 @@ func lineHistoryBytes(l *line) int {
 }
 
 // historyBytes is the cost of every line now in the ring.
-func (t *Terminal) historyBytes() int {
+func (h *historyRing) historyBytes() int {
 	bytes := 0
-	for i := 0; i < t.histCount; i++ {
-		bytes += lineHistoryBytes(t.histAt(i))
+	for i := 0; i < h.histCount; i++ {
+		bytes += lineHistoryBytes(h.histAt(i))
 	}
 	return bytes
 }
@@ -741,34 +854,35 @@ func (t *Terminal) historyBytes() int {
 // the line dropped before it exactly when droppedWrapped is set, so the logical
 // line numbers the gutter shows keep counting past it as if nothing had been
 // dropped. See LogicalLineNumbers.
-func (t *Terminal) noteDropped(l *line) {
+func (h *historyRing) noteDropped(t *Terminal, l *line) {
+	h.historyTruncated = true
 	if t.lineDroppedFn != nil {
 		t.lineDroppedFn(l.id)
 	}
-	if t.droppedWrapped {
-		t.droppedContinuations++
+	if h.droppedWrapped {
+		h.droppedContinuations++
 	}
-	t.droppedWrapped = l.wrapped
+	h.droppedWrapped = l.wrapped
 }
 
 // dropOldest gives back the oldest line, without touching the view: callers
 // that add a line adjust the view themselves.
-func (t *Terminal) dropOldest() {
-	l := t.hist[t.histHead]
+func (h *historyRing) dropOldest(t *Terminal) {
+	l := h.hist[h.histHead]
 	if t.images != nil {
 		t.images.dropLine(l.id)
 	}
-	t.hist[t.histHead] = nil
-	t.histBytes -= lineHistoryBytes(l)
-	t.histHead = (t.histHead + 1) % len(t.hist)
-	t.histCount--
-	if t.histCount == 0 {
-		t.histHead = 0
+	h.hist[h.histHead] = nil
+	h.histBytes -= lineHistoryBytes(l)
+	h.histHead = (h.histHead + 1) % len(h.hist)
+	h.histCount--
+	if h.histCount == 0 {
+		h.histHead = 0
 	}
-	t.noteDropped(l)
-	t.logicalNumbers.dropOldest()
-	if t.main.saved.valid && t.main.saved.y < -t.histCount {
-		t.main.saved.y = -t.histCount
+	h.noteDropped(t, l)
+	h.logicalNumbers.dropOldest()
+	if h == &t.historyRing && t.main.saved.valid && t.main.saved.y < -h.histCount {
+		t.main.saved.y = -h.histCount
 	}
 }
 
@@ -788,19 +902,19 @@ func (t *Terminal) historyBudget() int {
 // trimHistory keeps the ring within its byte budget. The line limit alone
 // cannot: a width change makes the same number of lines cost several times as
 // much, and old lines keep the width they were written at.
-func (t *Terminal) trimHistory() {
+func (h *historyRing) trimHistory(t *Terminal) {
 	if t.histMax == UnlimitedScrollback {
-		t.view = min(t.view, t.histCount)
+		h.view = min(h.view, h.histCount)
 		return
 	}
 	budget := t.historyBudget()
-	for t.histBytes > budget && t.histCount > 0 {
-		if t.histSpare == nil {
-			t.histSpare = t.hist[t.histHead]
+	for h.histBytes > budget && h.histCount > 0 {
+		if h.histSpare == nil {
+			h.histSpare = h.hist[h.histHead]
 		}
-		t.dropOldest()
+		h.dropOldest(t)
 	}
-	t.view = min(t.view, t.histCount)
+	h.view = min(h.view, h.histCount)
 }
 
 // SetDefaultCursor sets the shape the cursor takes until a program asks for
@@ -839,20 +953,21 @@ func (t *Terminal) Reset() {
 	t.keypadRedraw = false
 	t.scrollbackErased = false
 	t.kitty = nil
-	t.discardImageJobs()
+	t.DiscardPendingImages()
 	if t.images != nil {
 		t.images.deleteAll()
 	}
+	t.altHistory = historyRing{}
+	t.decoded = nil
 	t.alt.saved, t.main.saved = savedCursor{}, savedCursor{}
 	t.onAlt, t.scr = false, &t.main
 	t.altMainX, t.altMainY = 0, 0
 	t.pen = pen{}
-	for _, s := range []*screen{&t.main, &t.alt} {
-		for i, l := range s.lines {
-			s.lines[i] = t.recycle(l)
-		}
+	t.alt.lines = nil
+	for i, l := range t.main.lines {
+		t.main.lines[i] = t.recycle(l)
 	}
-	t.view = 0
+	t.view, t.viewClip = 0, 0
 	t.title = ""
 	if t.programStatus.reset() {
 		t.programStatusChanged()
@@ -875,6 +990,7 @@ func (t *Terminal) resetState() {
 	t.commands.reset()
 	t.setSync(false)
 	t.cx, t.cy, t.pend = 0, 0, false
+	t.crAtStart = false
 	t.top, t.bot = 0, t.rows-1
 	t.charsets, t.gl = [4]charset{}, 0
 	t.cursor, t.cursorSteady = t.defaultCursor, false
@@ -949,7 +1065,9 @@ func (t *Terminal) allocLine() *line { return t.recycle(&line{}) }
 
 // recycle turns l into a fresh blank line of the current width, reusing its
 // storage. Giving it a new ID keeps caches built from the old content honest.
-func (t *Terminal) recycle(l *line) *line {
+func (t *Terminal) recycle(l *line) *line { return t.recycleWithBlank(l, t.blankCell()) }
+
+func (t *Terminal) recycleWithBlank(l *line, blank Cell) *line {
 	// A recycled row is written from column zero again, so it only has to lose
 	// what it wrote: the cells past used are blank already. They can hold stale
 	// cells when the row grows back over a width it had before, so the cells a
@@ -967,13 +1085,14 @@ func (t *Terminal) recycle(l *line) *line {
 		l.cells = l.cells[:t.cols]
 	}
 	// The runtime zeroes cells faster than the blank-cell loop can store them.
-	if blank := t.blankCell(); blank == (Cell{}) {
+	if blank == (Cell{}) {
 		clear(l.cells[:to])
 		l.used = 0
 	} else {
 		l.fill(0, len(l.cells), blank)
 	}
 	l.marks = l.marks[:0]
+	l.kitty = nil
 	l.hyperlinks = nil
 	l.wrapped, l.reflowed = false, false
 	l.at = 0
@@ -1014,7 +1133,7 @@ func (t *Terminal) pushScreenToHistory() {
 	command := t.commandOutputOnErasedRows(screenPush)
 	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
-		t.pushHistory(l)
+		t.historyRing.pushHistory(t, l)
 		t.shiftSavedHistory()
 		lines[y] = t.recycle(l)
 	}
@@ -1028,7 +1147,7 @@ func (t *Terminal) pushScreenToHistory() {
 			extra = min(extra, t.histMax)
 		}
 		for range extra {
-			t.pushHistory(t.allocLine())
+			t.historyRing.pushHistory(t, t.allocLine())
 			t.shiftSavedHistory()
 		}
 	}
@@ -1047,11 +1166,8 @@ func (t *Terminal) shiftSavedHistory() {
 // character other than a space, a tab, a combining mark, or an image anchored to it.
 // A background color alone is not content, as in Windows Terminal.
 func (t *Terminal) lineHasContent(l *line) bool {
-	cells := l.cells
-	if len(cells) > t.cols {
-		cells = cells[:t.cols]
-	}
-	for _, c := range cells {
+	for i := range min(l.cellCount(), t.cols) {
+		c := l.cellAt(i)
 		if c.R != 0 && c.R != ' ' || c.tab != 0 {
 			return true
 		}
@@ -1069,13 +1185,13 @@ func (t *Terminal) lineHasContent(l *line) bool {
 // identically to unwritten cells, so dropping them stops space-padded output
 // from spending the history budget on blanks.
 func (l *line) historyUsed(limit int) int {
-	used := min(limit, len(l.cells))
+	used := min(limit, l.cellCount())
 	minUsed := 0
 	if len(l.marks) > 0 {
 		minUsed = int(l.marks[len(l.marks)-1].Col) + 1
 	}
 	for used > minUsed {
-		c := l.cells[used-1]
+		c := l.cellAt(used - 1)
 		if l.hyperlinkAt(used-1) != 0 {
 			break
 		}
@@ -1103,66 +1219,51 @@ func historyCellCapExcess(have, need int) bool {
 	return have > need+need/2+32
 }
 
-// growHistory doubles the ring's capacity, oldest line first. Only an
-// unlimited history grows; a limited one reuses the slot it evicts.
-func (t *Terminal) growHistory() {
-	capacity := nextHistoryCapacity(len(t.hist), len(t.hist)+1)
+// growHistory expands a full ring, keeping the oldest line first.
+func (h *historyRing) growHistory(t *Terminal) {
+	capacity := h.nextHistoryCapacity(len(h.hist)+1, t.histMax)
 	grown := make([]*line, capacity)
-	for i := 0; i < t.histCount; i++ {
-		grown[i] = t.histAt(i)
+	for i := 0; i < h.histCount; i++ {
+		grown[i] = h.histAt(i)
 	}
-	t.hist = grown
-	t.histHead = 0
+	h.hist = grown
+	h.histHead = 0
 }
 
 // pushHistory appends a copy of l, without its trailing blanks, to the
 // history. When the ring is full the oldest line's storage is reused; when the
 // byte budget is reached the oldest lines are dropped. An unlimited history
 // grows instead of evicting anything.
-func (t *Terminal) pushHistory(l *line) {
-	t.scrolled++
+func (h *historyRing) pushHistory(t *Terminal, l *line) {
+	h.scrolled++
 	if t.histMax == 0 {
 		// Nothing is retained, so the line is dropped as it leaves the screen.
 		if t.images != nil {
 			t.images.dropLine(l.id)
 		}
-		t.noteDropped(l)
+		h.noteDropped(t, l)
 		return
 	}
 	used := l.historyUsed(l.used)
-	if t.hist == nil {
-		capacity := t.histMax
-		if capacity == UnlimitedScrollback {
-			capacity = initialHistoryRingCapacity
-		}
-		t.hist = make([]*line, capacity)
+	if h.histCount == len(h.hist) && (t.histMax == UnlimitedScrollback || h.histCount < t.histMax) {
+		h.growHistory(t)
 	}
 	var dst *line
-	if t.histCount == len(t.hist) {
-		if t.histMax == UnlimitedScrollback {
-			t.growHistory()
-			dst = &line{}
-		} else {
-			dst = t.hist[t.histHead]
-			t.dropOldest()
-		}
-	} else if t.histSpare != nil {
-		dst, t.histSpare = t.histSpare, nil
+	if h.histCount == len(h.hist) {
+		dst = h.hist[h.histHead]
+		h.dropOldest(t)
+	} else if h.histSpare != nil {
+		dst, h.histSpare = h.histSpare, nil
 	} else {
 		dst = &line{}
 	}
-	if used == 0 {
-		if historyCellCapExcess(cap(dst.cells), 0) {
-			dst.cells = nil
-		} else {
-			dst.cells = dst.cells[:0]
-		}
-	} else {
+	if !dst.pack(l.cells[:used]) {
+		dst.packed = nil
 		if cap(dst.cells) < used || historyCellCapExcess(cap(dst.cells), used) {
 			dst.cells = make([]Cell, used)
 		}
 		dst.cells = dst.cells[:used]
-		copy(dst.cells, l.cells[:used])
+		copy(dst.cells, l.cells)
 	}
 	dst.used = used
 	if len(l.marks) == 0 {
@@ -1170,6 +1271,7 @@ func (t *Terminal) pushHistory(l *line) {
 	} else {
 		dst.marks = append(dst.marks[:0], l.marks...)
 	}
+	dst.kitty = copyKittyCells(l.kitty, used)
 	if used > 0 && l.hyperlinks != nil {
 		links := append([]uint32(nil), (*l.hyperlinks)[:used]...)
 		dst.hyperlinks = &links
@@ -1177,15 +1279,15 @@ func (t *Terminal) pushHistory(l *line) {
 		dst.hyperlinks = nil
 	}
 	dst.wrapped, dst.reflowed, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.reflowed, l.id, l.logical, l.version, l.at
-	t.hist[(t.histHead+t.histCount)%len(t.hist)] = dst
-	t.histCount++
-	t.histBytes += lineHistoryBytes(dst)
-	if t.view > 0 {
+	h.hist[(h.histHead+h.histCount)%len(h.hist)] = dst
+	h.histCount++
+	h.histBytes += lineHistoryBytes(dst)
+	if h.view > 0 {
 		// Keep the same content in view while new lines arrive.
-		t.view++
+		h.view++
 	}
-	t.trimHistory()
-	t.view = min(t.view, t.histCount)
+	h.trimHistory(t)
+	h.view = min(h.view, h.histCount)
 }
 
 // popHistory removes the newest history line and returns it widened to the
@@ -1200,8 +1302,9 @@ func (t *Terminal) popHistory() *line {
 	if t.histCount == 0 {
 		t.histHead = 0
 	}
-	l := &line{cells: append([]Cell(nil), h.cells...), marks: append([]Mark(nil), h.marks...),
+	l := &line{cells: h.appendCells(make([]Cell, 0, max(t.cols, h.cellCount())), h.cellCount()), marks: append([]Mark(nil), h.marks...),
 		wrapped: h.wrapped, reflowed: h.reflowed, id: h.id, logical: h.logical, version: h.version, at: h.at}
+	l.kitty = copyKittyCells(h.kitty, t.cols)
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
 		l.hyperlinks = &links
@@ -1213,26 +1316,41 @@ func (t *Terminal) popHistory() *line {
 }
 
 func (t *Terminal) clearHistory() {
+	h := t.clearableHistory()
+	h.discardHistory(t)
+	// An explicit clear starts a new history. Reducing the limit to zero
+	// also discards every row, but leaves the truncation visible.
+	h.historyTruncated = false
+}
+
+func (h *historyRing) discardHistory(t *Terminal) {
 	if t.images != nil {
-		for i := 0; i < t.histCount; i++ {
-			t.images.dropLine(t.histAt(i).id)
+		for i := 0; i < h.histCount; i++ {
+			t.images.dropLine(h.histAt(i).id)
 		}
 	}
 	// The cleared lines leave from the oldest end in order, like dropOldest's
 	// do, so the logical line numbers keep counting past them the same way.
-	for i := 0; i < t.histCount; i++ {
-		t.noteDropped(t.histAt(i))
+	for i := 0; i < h.histCount; i++ {
+		h.noteDropped(t, h.histAt(i))
 	}
-	t.logicalNumbers.valid = false
-	clear(t.hist)
-	t.hist, t.histHead, t.histCount, t.histBytes, t.view = nil, 0, 0, 0, 0
-	if t.main.saved.valid && t.main.saved.y < 0 {
+	h.logicalNumbers.valid = false
+	h.histSpare = nil
+	if h == &t.historyRing {
+		t.reflow = reflow{}
+	}
+	t.decoded = nil
+	clear(h.hist)
+	t.viewClip = 0
+	h.hist, h.histHead, h.histCount, h.histBytes, h.view = nil, 0, 0, 0, 0
+	if h == &t.historyRing && t.main.saved.valid && t.main.saved.y < 0 {
 		t.main.saved.y = 0
 	}
 }
 
 // index moves the cursor down one line, scrolling at the bottom margin.
 func (t *Terminal) index() {
+	t.crAtStart = false
 	switch {
 	case t.cy == t.bot:
 		t.scrollUp(1)
@@ -1243,6 +1361,7 @@ func (t *Terminal) index() {
 
 // reverseIndex moves the cursor up one line, scrolling at the top margin.
 func (t *Terminal) reverseIndex() {
+	t.crAtStart = false
 	switch {
 	case t.cy == t.top:
 		t.scrollDown(1)
@@ -1252,33 +1371,36 @@ func (t *Terminal) reverseIndex() {
 }
 
 // scrollUp scrolls the scroll region up by n, pushing lines that leave the top
-// of the main screen into the history.
+// of the active screen into its own history.
 func (t *Terminal) scrollUp(n int) {
-	t.rotate(t.top, t.bot, n, true, !t.onAlt && t.top == 0)
+	t.rotate(t.top, t.bot, n, true, t.top == 0 && (!t.onAlt || t.alternateScrollback))
 }
 
 func (t *Terminal) scrollDown(n int) { t.rotate(t.top, t.bot, n, false, false) }
 
 // rotate scrolls lines top..bottom by n, filling the vacated lines with blanks.
 func (t *Terminal) rotate(top, bottom, n int, up, toHistory bool) {
+	t.crAtStart = false
 	n = min(n, bottom-top+1)
 	lines := t.scr.lines
 	for k := 0; k < n; k++ {
 		if up {
 			l := lines[top]
 			if toHistory {
-				t.pushHistory(l)
-				t.shiftSavedHistory()
+				t.activeHistory().pushHistory(t, l)
+				if !t.onAlt {
+					t.shiftSavedHistory()
+				}
 			} else if t.images != nil {
 				t.images.dropLine(l.id)
 			}
 			copy(lines[top:bottom], lines[top+1:bottom+1])
 			lines[bottom] = t.recycle(l)
 		} else {
-			if t.images != nil {
-				t.images.dropLine(lines[top].id)
-			}
 			l := lines[bottom]
+			if t.images != nil {
+				t.images.dropLine(l.id)
+			}
 			copy(lines[top+1:bottom+1], lines[top:bottom])
 			lines[top] = t.recycle(l)
 		}
@@ -1297,10 +1419,12 @@ func (t *Terminal) Resize(cols, rows int) {
 	if cols == t.cols && rows == t.rows {
 		return
 	}
+	t.viewClip = 0
 	// A shell idle at an empty prompt repaints it on SIGWINCH; the repaint is
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
 	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
+	t.decoded = nil
 	oldCols, oldRows := t.cols, t.rows
 	t.cols = cols
 	if cols != oldCols {
@@ -1327,9 +1451,24 @@ func (t *Terminal) Resize(cols, rows int) {
 		t.resizeLines(&t.alt, rows, cursor, false, false)
 	} else {
 		t.resizeLines(&t.main, rows, cursor, true, t.isolatedScreenReflow)
-		t.resizeLines(&t.alt, rows, nil, false, false)
+		// Newly exposed rows carry the active erase color even before
+		// mode 47 first reveals the alternate grid.
+		if t.alt.lines == nil && rows > oldRows && t.pen.bg != 0 {
+			t.alt.lines = make([]*line, oldRows)
+			for i := range t.alt.lines {
+				t.alt.lines[i] = t.recycleWithBlank(&line{}, Cell{})
+			}
+		}
+		if t.alt.lines != nil {
+			t.resizeLines(&t.alt, rows, nil, false, false)
+		}
 	}
 	t.rows = rows
+	// A single unbroken stream can span the entire history. Do not
+	// retain scratch for such a run once the resize is complete.
+	if max(cap(t.reflow.cells), cap(t.reflow.glyphs), cap(t.reflow.styles)) > 2*cols*rows || cap(t.reflow.lines) > 2*(t.histCount+rows) {
+		t.reflow = reflow{}
+	}
 	// DECSTBM sets vertical margins only, so a column-only resize keeps the
 	// active scroll region and any pinned footer rows below t.bot intact (#3848).
 	if rows != oldRows {
@@ -1362,7 +1501,7 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, is
 		}
 		if useHistory {
 			for _, l := range s.lines[:drop] {
-				t.pushHistory(l)
+				t.historyRing.pushHistory(t, l)
 			}
 		} else if t.images != nil {
 			for _, l := range s.lines[:drop] {
@@ -1430,6 +1569,10 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, is
 
 // fitCols makes l exactly as wide as the terminal.
 func (t *Terminal) fitCols(l *line) {
+	l.unpack()
+	if l.kitty != nil && len(*l.kitty) != t.cols {
+		l.kitty = copyKittyCells(l.kitty, t.cols)
+	}
 	changed := false
 	switch {
 	case len(l.cells) > t.cols:
@@ -1536,13 +1679,11 @@ func (l *line) dropMarks(a, b int) {
 
 // text returns the characters of l, trailing blanks trimmed.
 func (l *line) text(cols int) string {
-	cells := l.cells
-	if len(cells) > cols {
-		cells = cells[:cols]
-	}
-	runes := make([]rune, 0, len(cells))
+	n := min(l.cellCount(), cols)
+	runes := make([]rune, 0, n)
 	m := 0
-	for x, c := range cells {
+	for x := range n {
+		c := l.cellAt(x)
 		if c.Attr&WideTail != 0 {
 			continue
 		}
@@ -1573,13 +1714,13 @@ func (t *Terminal) RowText(i int) string { return t.lineAt(i).text(t.cols) }
 // combining marks follow the cell they belong to. ok is false when the range
 // lies outside the row or starts or ends inside a wide character.
 func (t *Terminal) AppendCellText(dst []byte, y, from, to int) ([]byte, bool) {
-	if y < 0 || y >= t.rows || from < 0 || from > to || to > t.cols {
+	if y < 0 || y >= t.ViewRows() || from < 0 || from > to || to > t.cols {
 		return dst, false
 	}
 	l := t.lineAt(y)
 	cell := func(x int) Cell {
-		if x < len(l.cells) {
-			return l.cells[x]
+		if x < l.cellCount() {
+			return l.cellAt(x)
 		}
 		return Cell{}
 	}
@@ -1626,7 +1767,7 @@ func (t *Terminal) Text() string {
 }
 
 // AppendRetainedText appends the visible text retained by the active terminal
-// buffer to dst and returns the extended slice. Main-screen scrollback is
+// buffer to dst and returns the extended slice. Local scrollback is
 // included in chronological order. Soft-wrapped rows are joined; hard line
 // breaks are preserved; trailing empty rows are omitted. Concealed cells are
 // exported as spaces rather than leaking their contents.
@@ -1652,10 +1793,8 @@ func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location, 
 		}
 		lineStart := len(dst)
 		mark := 0
-		for column, cell := range line.cells {
-			if column >= t.cols {
-				break
-			}
+		for column := range min(t.cols, line.cellCount()) {
+			cell := line.cellAt(column)
 			if cell.Attr&WideTail != 0 {
 				continue
 			}
@@ -1718,7 +1857,10 @@ func (t *Terminal) SetClockMillis(now func() int64) {
 // screen has produced since the terminal started. It keeps counting as the
 // history drops its oldest lines, and is not meaningful on the alternate
 // screen.
-func (t *Terminal) LineNumber(i int) uint64 { return t.scrolled - uint64(t.view) + uint64(i) + 1 }
+func (t *Terminal) LineNumber(i int) uint64 {
+	h := t.activeHistory()
+	return h.scrolled - uint64(h.view) + uint64(i) + 1
+}
 
 // LineHasContent reports whether a retained line holds more than blank cells.
 func (t *Terminal) LineHasContent(line uint64) bool {

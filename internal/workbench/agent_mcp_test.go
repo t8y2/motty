@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,16 +46,17 @@ type agentServer struct {
 	commandHandler func(ssh.Channel, string, <-chan struct{})
 	refuseSFTP     bool
 	shellHandler   func(ssh.Channel)
+	refuseSession  atomic.Bool
 	// challenge, when set, is the keyboard-interactive login in place of the
 	// password callback.
 	challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
 }
 
 func startAgentServer(t *testing.T) *agentServer {
-	return startAgentServerWith(t, nil)
+	return startAgentServerWith(t, nil, nil)
 }
 
-func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)) *agentServer {
+func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error), shellHandler func(ssh.Channel)) *agentServer {
 	t.Helper()
 	_, private, err := newTestEd25519()
 	if err != nil {
@@ -69,7 +72,7 @@ func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.Key
 	}
 	server := &agentServer{
 		listener: listener, hostKey: signer, password: "pw", root: t.TempDir(),
-		port: uint16(listener.Addr().(*net.TCPAddr).Port), challenge: challenge,
+		port: uint16(listener.Addr().(*net.TCPAddr).Port), challenge: challenge, shellHandler: shellHandler,
 	}
 	server.group.Add(1)
 	go func() {
@@ -134,6 +137,10 @@ func (server *agentServer) handle(raw net.Conn) {
 	for newChannel := range channels {
 		if newChannel.ChannelType() != "session" {
 			newChannel.Reject(ssh.UnknownChannelType, "no")
+			continue
+		}
+		if server.refuseSession.Load() {
+			newChannel.Reject(ssh.ResourceShortage, "session limit")
 			continue
 		}
 		channel, sessionRequests, err := newChannel.Accept()
@@ -382,7 +389,11 @@ func saveAgentState(t *testing.T, world *agentWorld, open bool) {
 
 func saveAgentHosts(t *testing.T, world *agentWorld, hosts []savedHost, opened []string) {
 	t.Helper()
-	saved := savedState{Hosts: hosts, AgentHosts: opened}
+	saveAgentCatalog(t, world, savedState{Hosts: hosts, AgentHosts: opened})
+}
+
+func saveAgentCatalog(t *testing.T, world *agentWorld, saved savedState) {
+	t.Helper()
 	entries, local, _, err := splitState(saved, newConfigBase(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -420,4 +431,65 @@ func (b *agentBackend) grantForTest(mode gate.Mode) {
 	b.accessMu.Lock()
 	defer b.accessMu.Unlock()
 	b.applyAccessLocked(&agentAccess{mode: mode, roots: b.commandRoots})
+}
+
+// Cancellation can arrive either during the grant read or after that read
+// succeeded, while loading the catalog. Only confirmed revocations may stop
+// work owned by other calls. A new grant must wait for a complete refresh.
+func TestAgentCanceledPermissionRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol hostProtocol
+		token    string
+	}{
+		{"FTP", protocolFTP, ""},
+		{"SSH", protocolSSH, ""},
+		{"Web", protocolSSH, "test-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newAgentWorld(t)
+			saveAgentState(t, w, true)
+			w.options.webToken = tc.token
+			w.catalog.hosts = []Host{
+				{ID: 1, CatalogID: "keep", Protocol: tc.protocol},
+				{ID: 2, CatalogID: "revoke", Protocol: tc.protocol},
+				{ID: 3, CatalogID: "new", Protocol: tc.protocol},
+			}
+			w.catalog.agentHosts = map[string]bool{"keep": true, "revoke": true}
+			b := w.backend()
+			transfer := func(id string) context.Context {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				b.transfers = append(b.transfers, &agentTransfer{value: gate.Transfer{Session: id}, protocol: tc.protocol, cancel: cancel})
+				return ctx
+			}
+			keep, revoke := transfer("keep"), transfer("revoke")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			apply := func(grants agentGrants, readErr error) {
+				t.Helper()
+				b.refreshMu.Lock()
+				dropped, err := b.applyAgentGrantsLocked(ctx, grants, readErr)
+				b.refreshMu.Unlock()
+				b.finishClosing(dropped)
+				if !errors.Is(err, ctx.Err()) {
+					t.Errorf("refresh returned %v, want %v", err, ctx.Err())
+				}
+			}
+			apply(agentGrants{}, ctx.Err())
+			if keep.Err() != nil || revoke.Err() != nil {
+				t.Error("canceled grant read interrupted another call")
+			}
+			ids := []string{"keep", "new"}
+			grants := agentGrants{SSH: ids}
+			if tc.protocol == protocolFTP {
+				grants = agentGrants{FTP: ids}
+			}
+			apply(grants, nil)
+			view := b.snapshot()
+			if keep.Err() != nil || revoke.Err() == nil || !view.agentHosts["keep"] || view.agentHosts["revoke"] || view.agentHosts["new"] {
+				t.Fatalf("catalog canceled: grants=%v, kept transfer=%v, revoked transfer=%v", view.agentHosts, keep.Err(), revoke.Err())
+			}
+		})
+	}
 }

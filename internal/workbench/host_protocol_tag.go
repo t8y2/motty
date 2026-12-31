@@ -1,10 +1,16 @@
 package workbench
 
-import "github.com/vivaui/viva/gfx"
+import (
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/ftpclient"
+)
 
 // hostProtocolTagLabel names a host's protocol the way the host form's protocol
 // choice does, so a tag on the hosts page follows the selection made there.
 func (state *State) hostProtocolTagLabel(host Host) string {
+	if host.Protocol == protocolFTP && host.FTPMode != ftpclient.TLSOff {
+		return "FTPS"
+	}
 	if host.mosh() {
 		return state.messages.Tools.ProtocolMosh
 	}
@@ -20,7 +26,9 @@ func (state *State) hostProtocolTagLabel(host Host) string {
 func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 	index := 4 // SSH
 	switch protocol {
-	case protocolTelnet, protocolWSL:
+	case protocolFTP, protocolSFTP:
+		index = 14
+	case protocolTelnet, protocolWSL, protocolLocal:
 		index = 6
 	case protocolSerial:
 		index = 2
@@ -39,10 +47,9 @@ func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 	return gfx.RGB(c[0], c[1], c[2])
 }
 
-// paintHostProtocolTag paints a protocol's pill. The caller sizes the pill; the
-// text keeps the inset the user tags beside it use.
+// paintHostProtocolTag paints the protocol pill at the end of the title row.
 func paintHostProtocolTag(canvas *gfx.Canvas, bounds gfx.Rect, label string, color gfx.Color) {
-	canvas.Rounded(bounds, bounds.Height/2, withAlpha(color, 0.14))
-	canvas.Label(label, gfx.Rect{X: bounds.X + 7, Y: bounds.Y, Width: max(bounds.Width-14, 0), Height: bounds.Height},
+	canvas.Rounded(bounds, bounds.Height/2, withAlpha(color, 0.10))
+	canvas.LabelCenter(label, bounds,
 		gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: color})
 }

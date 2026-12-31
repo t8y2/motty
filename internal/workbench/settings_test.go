@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -213,6 +214,58 @@ func TestSettingsContentFillsTheWorkspaceSlot(t *testing.T) {
 		if got := state.settingsWorkspaceBounds(gfx.Rect{Width: size.Width, Height: size.Height}); got != want {
 			t.Fatalf("%v: settings content at %+v, workspace slot %+v", size, got, want)
 		}
+	}
+}
+
+// The category background follows the workspace at its outer corners but
+// meets the divider squarely, even when the workspace is rounded.
+func TestSettingsNavFollowsWorkspaceCorners(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hideRail bool
+		style    cornerStyle
+		rounded  bool
+	}{
+		{"rounded", true, cornersRounded, true},
+		{"square", true, cornersSquare, false},
+		{"full-bleed", false, cornersRounded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.appNavigation.hide = tc.hideRail
+			state.Click(hitSettings)
+			defer applyMetrics(state.interfaceTextSize.factor(), state.cornerStyle)
+			state.cornerStyle = tc.style
+			state.applyMetrics()
+
+			const scale = 1.5
+			view, err := headless.Open(state.WindowConfig(app.Config{
+				Title: "Motty", Width: 1280, Height: 800, Tree: Tree(), Paint: state.Paint,
+			}), nil, headless.Options{Scale: scale})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			img, err := view.Image()
+			if errors.Is(err, headless.ErrNoRenderer) {
+				t.Skip("no offscreen renderer on this platform")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Compare each end of the top and bottom edges with the flat
+			// fill between them, just inside the workspace border.
+			nav := state.settings.declared.navArea.Rect().Inset(gfx.All(workspaceBorder))
+			for _, y := range []float32{nav.Y, nav.Y + nav.Height} {
+				middle := img.RGBAAt(int((nav.X+nav.Width/2)*scale), int(y*scale))
+				left := img.RGBAAt(int(nav.X*scale), int(y*scale))
+				right := img.RGBAAt(int((nav.X+nav.Width)*scale), int(y*scale))
+				if rounded := left != middle; rounded != tc.rounded || right != middle {
+					t.Errorf("navigation edge at y=%g: left %v, middle %v, right %v, want rounded outer corner=%t", y, left, middle, right, tc.rounded)
+				}
+			}
+		})
 	}
 }
 
@@ -693,6 +746,10 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	// The language changes the row's own words, so it goes last.
 	rove(settingsGeneral, m.SettingsLanguage, state.settingsLanguageLabel(i18n.English), state.settingsLanguageLabel(i18n.Chinese),
 		func() bool { return state.language == i18n.Chinese })
+	rove(settingsGeneral, state.messages.SettingsLanguage, state.settingsLanguageLabel(i18n.Chinese), state.settingsLanguageLabel(i18n.TraditionalChinese),
+		func() bool { return state.language == i18n.TraditionalChinese })
+	rove(settingsGeneral, state.messages.SettingsLanguage, state.settingsLanguageLabel(i18n.TraditionalChinese), state.settingsLanguageLabel(i18n.Russian),
+		func() bool { return state.language == i18n.Russian && state.languageChosen })
 }
 
 func TestSettingsWorkspacePaintSchedulesNoIdleFrame(t *testing.T) {
@@ -1036,16 +1093,44 @@ func settingsTabStripHit(state *State, hit gfx.Hit) bool {
 	return false
 }
 
+func TestSettingsNavWidthFollowsLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	var canvas gfx.Canvas
+	width := func(language i18n.Language, windowWidth float32) float32 {
+		state.setLanguage(language)
+		canvas.Reset()
+		state.Paint(&canvas, gfx.Size{Width: windowWidth, Height: 760})
+		return state.settings.navRect.Width
+	}
+
+	// Switch languages in the same window so a wider list cannot stick.
+	const wide = 1280
+	ru := width(i18n.Russian, wide)
+	zh := width(i18n.Chinese, wide)
+	en := width(i18n.English, wide)
+	tw := width(i18n.TraditionalChinese, wide)
+	if !(0 < zh && zh == tw && zh < en && en < ru) {
+		t.Fatalf("settings navigation widths: zh-CN %v, zh-TW %v, en %v, ru %v", zh, tw, en, ru)
+	}
+	// A narrow window has no spare room for a language-specific expansion.
+	const narrow = 640
+	compact := width(i18n.Chinese, narrow)
+	if got := width(i18n.Russian, narrow); compact <= 0 || compact >= zh || got != compact {
+		t.Fatalf("narrow settings navigation: zh-CN %v (wide %v), ru %v", compact, zh, got)
+	}
+}
+
 func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
-	size := gfx.Size{Width: 1000, Height: 640}
+	size := gfx.Size{Width: 1000, Height: 760}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
 
 	want := []settingsCategory{settingsGeneral, settingsAppearance, settingsShortcuts,
 		settingsTerminal, settingsConnection, settingsFiles,
-		settingsAssistant, settingsMCP, settingsSecurity, settingsBackup, settingsAbout}
+		settingsAssistant, settingsMCP, settingsSecurity, settingsBackup, settingsUpdates, settingsAbout}
 	var tops []float32
 	for _, category := range want {
 		hit, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(category)))
@@ -1059,7 +1144,7 @@ func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	}
 	// A group ends with a wider step than an entry's: the line between them.
 	step := settingsNavEntryHeight + settingsNavEntryGap
-	for index := 1; index < 10; index++ {
+	for index := 1; index < len(want)-1; index++ {
 		gap := tops[index] - tops[index-1]
 		parted := index == 3 || index == 6 || index == 8
 		if parted != (gap > step+1) {
@@ -1086,7 +1171,7 @@ func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	}
 }
 
-func TestSettingsNavAboutShowsTheIconInItsColorAndANewVersion(t *testing.T) {
+func TestSettingsNavAboutShowsTheIconInItsColorAndUpdatesShowTheTag(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setIconColor(iconViolet)
 	state.Click(hitSettings)
@@ -1099,9 +1184,13 @@ func TestSettingsNavAboutShowsTheIconInItsColorAndANewVersion(t *testing.T) {
 	if !contains(texts, state.messages.About.NewVersion) {
 		t.Fatalf("no new-version tag while an update is out: %q", texts)
 	}
+	updates, _ := hitByID(canvas, hitSettingsCategoryList.At(int(settingsUpdates)))
+	if updates.Hint != state.messages.About.NewVersion {
+		t.Fatalf("Updates's hint = %q, want the tag", updates.Hint)
+	}
 	about, _ := hitByID(canvas, hitSettingsCategoryList.At(int(settingsAbout)))
-	if about.Hint != state.messages.About.NewVersion {
-		t.Fatalf("About's hint = %q, want the tag", about.Hint)
+	if about.Hint != "" {
+		t.Fatalf("About's hint = %q, want none; updates are on their own page", about.Hint)
 	}
 	icon := iconViolet.previewBitmap().ID
 	drawn := false
@@ -1258,7 +1347,11 @@ func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
 			if b.Y+b.Height > list.Y+list.Height+0.5 {
 				t.Fatalf("query %q: %v reaches under the list's end %v", query, b, list.Y+list.Height)
 			}
-			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < settingsNavEntryHeight-0.5 {
+			whole := settingsNavEntryHeight
+			if hit.ID.Scope() == hitSettingsResultList {
+				whole = settingsNavResultHeight()
+			}
+			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < whole-0.5 {
 				crossing = true // a row the list's end cut short
 			}
 		}
@@ -1271,9 +1364,9 @@ func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
 	}
 }
 
-func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
+func TestSettingsNavKeepsRoomForUpdatesNameBesideTheTag(t *testing.T) {
 	// In a real window wide enough for the column's full width, at either
-	// scale, the tag's words show beside About's name in every language.
+	// scale, the tag's words show beside Updates's name in every language.
 	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
 		for _, scale := range []float64{1, 2} {
 			for _, width := range []int{1100, 1280, 1600, 2400} {
@@ -1290,25 +1383,28 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+					t.Fatal(err)
+				}
 				// What is drawn, after clipping: a tag pushed out of the entry
 				// would still be among the painted texts.
 				labels := view.Snapshot().Labels
 				view.Close()
 				name, tag := false, false
 				for _, label := range labels {
-					name = name || label.Value == state.messages.About.Title
+					name = name || label.Value == state.messages.Tools.CatUpdates
 					tag = tag || label.Value == state.messages.About.NewVersion
 				}
 				if !name || !tag {
-					t.Errorf("%v, %dpx at %vx: About's name shown %v, the tag's words shown %v", language, width, scale, name, tag)
+					t.Errorf("%v, %dpx at %vx: Updates's name shown %v, the tag's words shown %v", language, width, scale, name, tag)
 				}
 			}
 		}
 	}
 
 	// A column too narrow for the words shows a dot instead. Under the pointer
-	// it is About, whose hint names the tag in the window's tooltip, and a
-	// press on it opens About; About's name stays whole.
+	// it is Updates, whose hint names the tag in the window's tooltip, and a
+	// press on it opens Updates; Updates's name stays whole.
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.update.release.Version, state.update.available = "9.9.9", true
@@ -1323,6 +1419,9 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.Close()
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
 	labels := func() []string {
 		var values []string
 		for _, label := range view.Snapshot().Labels {
@@ -1330,12 +1429,12 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 		}
 		return values
 	}
-	if words := labels(); contains(words, state.messages.About.NewVersion) || !contains(words, state.messages.About.Title) {
+	if words := labels(); contains(words, state.messages.About.NewVersion) || !contains(words, state.messages.Tools.CatUpdates) {
 		t.Fatalf("the narrow column draws %q", words)
 	}
-	about, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsCategoryList.At(int(settingsAbout)))
-	if !ok || about.Hint != state.messages.About.NewVersion {
-		t.Fatalf("About (found %v) has the hint %q", ok, about.Hint)
+	updates, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsCategoryList.At(int(settingsUpdates)))
+	if !ok || updates.Hint != state.messages.About.NewVersion {
+		t.Fatalf("Updates (found %v) has the hint %q", ok, updates.Hint)
 	}
 	var dot app.Primitive
 	for _, fill := range view.Snapshot().Primitives {
@@ -1359,7 +1458,7 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 	if err := view.Driver().Click(x, y); err != nil {
 		t.Fatal(err)
 	}
-	if state.settingsCategory != settingsAbout {
+	if state.settingsCategory != settingsUpdates {
 		t.Fatalf("a press on the dot opened category %d", state.settingsCategory)
 	}
 }
@@ -1540,10 +1639,9 @@ func TestSettingsLongDescriptionGrowsWithInterfaceText(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	defer state.setInterfaceTextSize(state.interfaceTextSize)
 	state.Click(hitSettings)
-	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalDisplay)
+	state.selectSettingsCategory(settingsConnection)
 	const words = "Multiline setting description"
-	state.messages.SettingsTerminalCommandBlocksDescription = words + "\n" + words + "\n" + words
+	state.messages.SettingsConnectionTimeoutDescription = words + "\n" + words + "\n" + words
 	var previous float32
 	for _, size := range []interfaceTextSize{interfaceTextSizeDefault, interfaceTextSizeMax} {
 		state.setInterfaceTextSize(size)
@@ -1555,7 +1653,7 @@ func TestSettingsLongDescriptionGrowsWithInterfaceText(t *testing.T) {
 			if text.Value == words {
 				lines = append(lines, text.Bounds)
 			}
-			if text.Value == state.messages.Tools.IntenseRow {
+			if text.Value == state.messages.SettingsConnectionKeepAlive {
 				next = text.Bounds
 			}
 		}

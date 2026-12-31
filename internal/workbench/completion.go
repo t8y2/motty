@@ -332,6 +332,9 @@ func (state *State) adoptCompletion() {
 	// is used.
 	if state.history.suggestOff && !state.completion.manual {
 		state.adoptCompletionHistory()
+		if state.commands.composer.open {
+			state.composerHistory(state.composerSession())
+		}
 		return
 	}
 	state.loadCompletionCatalog()
@@ -460,6 +463,11 @@ func (state *State) requestCompletionHistory(session *Session) {
 func (state *State) forgetCompletionHistory() {
 	state.completion.generation++
 	state.history.ghost = nil
+	for i := range state.sessions {
+		if t := state.sessions[i].term; t != nil {
+			t.restoreDraft()
+		}
+	}
 }
 
 // catalogProvenance is the command catalog as the diagnostics report names it:
@@ -1052,7 +1060,7 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 		return
 	}
 	for _, entry := range state.snippets.list {
-		if snippetHintCandidate(line, entry.Command) {
+		if entry.BoundHost == "" && snippetHintCandidate(line, entry.Command) {
 			add(completion.Candidate{
 				Text:         entry.Command,
 				Insert:       entry.Command[len(line):],
@@ -1070,7 +1078,7 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 	for tier := 0; tier < 3; tier++ {
 		for index := range state.snippets.list {
 			entry := &state.snippets.list[index]
-			if snippetHintCandidate(line, entry.Command) {
+			if entry.BoundHost != "" || snippetHintCandidate(line, entry.Command) {
 				continue
 			}
 			var matched bool
@@ -1631,7 +1639,7 @@ func (state *State) completionFlushCycle(session *Session) bool {
 	if owner == nil {
 		return false
 	}
-	if edit := completionLineEdit(list.cycle.line, target, owner.term.backspace.byte()); edit != nil {
+	if edit := completionLineEdit(list.cycle.line, target, owner.term.deleteKeys.EraseByte()); edit != nil {
 		state.completion.typingCycle = true
 		accepted := owner.term.sendInput(edit, false, true)
 		state.completion.typingCycle = false
@@ -1674,7 +1682,7 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 	if owner == nil || !state.completionEligible(owner) {
 		return false
 	}
-	if edit := completionLineEdit(current, target, owner.term.backspace.byte()); edit != nil {
+	if edit := completionLineEdit(current, target, owner.term.deleteKeys.EraseByte()); edit != nil {
 		state.completion.typingCycle = true
 		accepted := owner.term.sendInput(edit, false, true)
 		state.completion.typingCycle = false
@@ -1841,8 +1849,8 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 		list.open = false
 		return
 	}
-	cursor := session.term.presentedCursor()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	cursor, geometry := session.term.caretLayout(geometry, cellWidth, cellHeight)
 	// The rows answer the whole command line, not the word at the cursor, so
 	// the list hangs from the input's first cell — just past the prompt — and
 	// its left edge stays put while typing or stepping through candidates moves

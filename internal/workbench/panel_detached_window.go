@@ -32,6 +32,13 @@ var detachedPanelDockIDs = [sidePanelCount]gfx.ID{
 	sidePanelAssistant: tree.ID(detachedPanelHits, "dock-assistant"),
 }
 
+var detachedPanelPinIDs = [sidePanelCount]gfx.ID{
+	sidePanelFiles:     tree.ID(detachedPanelHits, "pin-files"),
+	sidePanelMonitor:   tree.ID(detachedPanelHits, "pin-monitor"),
+	sidePanelNotes:     tree.ID(detachedPanelHits, "pin-notes"),
+	sidePanelAssistant: tree.ID(detachedPanelHits, "pin-assistant"),
+}
+
 var detachedPanelPageSeq atomic.Uint64
 
 // detachedPanelWindow hosts one of the detachable side panels in an independent
@@ -52,7 +59,6 @@ type detachedPanelWindow struct {
 	bodyScope      gfx.Scope
 	contextMode    contextPanelMode
 	sftpPanel      sftpPanelScratch
-	sftpEditor     sftpEditorScratch
 	sftpEmpty      sftpEmptyScratch
 	sftpColumnDrag sftpColumnHeaderDrag
 	closed         bool
@@ -62,6 +68,9 @@ type detachedPanelWindow struct {
 	// popups is the popup menus of this window's own page, such as the
 	// assistant's target selector list, kept apart from the main window's.
 	popups popupMenus
+	// tooltip shows the hover hints of this window's own hits, such as the
+	// assistant target list's elided rows.
+	tooltip components.HoverTooltip
 }
 
 func panelIsPerSession(panel sidePanel) bool {
@@ -189,6 +198,9 @@ func (state *State) detachSidePanelForSessionAt(panel sidePanel, sessionID uint3
 	if state == nil || state.closed || state.terminalOnly || state.options.OpenContentWindow == nil {
 		return false
 	}
+	if panel == sidePanelProcesses || panel == sidePanelContainers {
+		return state.popOutDockedRemoteToolPanel(panel, drop)
+	}
 	mod, ok := sidePanelDetachable(panel)
 	if !ok {
 		return false
@@ -240,6 +252,42 @@ func (state *State) detachSidePanelForSessionAt(panel sidePanel, sessionID uint3
 	win.Invalidate()
 	state.invalidateWindow()
 	return true
+}
+
+// pinnedContentWindow reports the window's granted level, and
+// toggleContentWindowPinned asks for the opposite one. Every standalone window
+// host — detached panels, the SFTP workspace, document and note windows —
+// routes its titlebar pin through these two, so all the pins behave alike: a
+// host that cannot keep the level leaves the button unpinned, and a closed
+// window neither panics nor resurrects a request.
+func pinnedContentWindow(window *app.ContentWindow) bool {
+	return window != nil && !window.Closed() && window.AlwaysOnTop()
+}
+
+func toggleContentWindowPinned(window *app.ContentWindow) {
+	if window == nil || window.Closed() {
+		return
+	}
+	_ = window.SetAlwaysOnTop(!pinnedContentWindow(window))
+	window.Invalidate()
+}
+
+// pinned reports whether this panel window's level request is currently
+// accepted. The state lives in the window (which only records successful
+// requests), so a host that cannot keep the level — a best-effort window
+// manager, a closed window — reads as unpinned without extra bookkeeping here.
+func (w *detachedPanelWindow) pinned() bool {
+	return w != nil && !w.closed && pinnedContentWindow(w.window)
+}
+
+// togglePinned asks the window for the opposite level. The titlebar re-reads
+// pinned() on the next frame, so a rejected request leaves the button alone
+// instead of showing a level the window manager denied.
+func (w *detachedPanelWindow) togglePinned() {
+	if w == nil || w.closed {
+		return
+	}
+	toggleContentWindowPinned(w.window)
 }
 
 func (state *State) removeDetachedPanelRecord(w *detachedPanelWindow) {
@@ -298,6 +346,10 @@ func (state *State) dockDetachedPanelWindow(w *detachedPanelWindow, edge *compon
 // session if per-session) and restores it into the main window.
 func (state *State) dockSidePanelToMain(panel sidePanel, edge *components.DockEdge) {
 	if state == nil || state.closed || panel >= sidePanelCount {
+		return
+	}
+	if panel == sidePanelProcesses || panel == sidePanelContainers {
+		state.dockRemoteToolPanelToMain(panel, edge)
 		return
 	}
 	if w := state.detachedPanelFor(panel, state.activeSessionID); w != nil {
@@ -439,7 +491,7 @@ func (state *State) syncDetachedPanels() {
 			case sidePanelMonitor:
 				state.ensureMonitor(session)
 			case sidePanelFiles:
-				if session.files == nil || (!session.files.local && session.files.worker == nil) {
+				if session.needsFilePanelWorker() {
 					state.openSFTP(session)
 				}
 			}
@@ -577,7 +629,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	prevContextDrawer := state.contextDrawerOpen
 	prevContextMode := state.contextPanelMode
 	var prevSFTPPanel sftpPanelScratch
-	var prevSFTPEditor sftpEditorScratch
 	var prevSFTPEmpty sftpEmptyScratch
 	var prevColumnDrag sftpColumnHeaderDrag
 	if w.sessionID != 0 {
@@ -586,7 +637,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 			state.monitorRect = w.bodyRect
 		} else if w.panel == sidePanelFiles {
 			prevSFTPPanel = state.chrome.sftpPanel
-			prevSFTPEditor = state.chrome.sftpEditor
 			prevSFTPEmpty = state.chrome.sftpEmpty
 			prevColumnDrag = state.sftpColumnDrag
 			state.contextRect = w.bodyRect
@@ -595,7 +645,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 			state.contextDrawerOpen = false
 			state.contextPanelMode = w.contextMode
 			state.chrome.sftpPanel = w.sftpPanel
-			state.chrome.sftpEditor = w.sftpEditor
 			state.chrome.sftpEmpty = w.sftpEmpty
 			state.sftpColumnDrag = w.sftpColumnDrag
 		}
@@ -609,11 +658,9 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 				w.bodyScope = state.contextPanelScope
 				w.contextMode = state.contextPanelMode
 				w.sftpPanel = state.chrome.sftpPanel
-				w.sftpEditor = state.chrome.sftpEditor
 				w.sftpEmpty = state.chrome.sftpEmpty
 				w.sftpColumnDrag = state.sftpColumnDrag
 				state.chrome.sftpPanel = prevSFTPPanel
-				state.chrome.sftpEditor = prevSFTPEditor
 				state.chrome.sftpEmpty = prevSFTPEmpty
 				state.sftpColumnDrag = prevColumnDrag
 				state.contextPanelDocked = prevContextDocked
@@ -665,6 +712,11 @@ func (w *detachedPanelWindow) declareViewBody() {
 			chipID:       detachedPanelChipIDs[w.panel],
 			chipHint:     state.messages.ModuleWindows.DragChipHint,
 			extraActions: w.actionsFn,
+			pinID:        detachedPanelPinIDs[w.panel],
+			pinHint:      state.messages.ModuleWindows.Pin,
+			unpinHint:    state.messages.ModuleWindows.Unpin,
+			pinned:       w.pinned(),
+			onPin:        w.togglePinned,
 			dockID:       detachedPanelDockIDs[w.panel],
 			dockHint:     state.messages.ModuleWindows.DockBack,
 			onDock:       onDock,
@@ -734,32 +786,30 @@ func (w *detachedPanelWindow) config(width, height int, origin *gfx.Point) app.C
 	minW, minH := w.module.minSize()
 	title := state.moduleLabel(w.module)
 	if sub := w.subtitle(); sub != "" && panelIsPerSession(w.panel) {
-		title += " · " + sub
+		title = sub + " — " + title
 	}
 	base := app.Config{
-		Title:          title,
-		Icon:           state.WindowIcon(),
-		Width:          width,
-		Height:         height,
-		MinWidth:       minW,
-		MinHeight:      minH,
-		Origin:         origin,
-		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: standaloneTitlebarHeight,
-		WindowControls: state.WindowControlsStyle,
-		ClearColor:     windowClearColor(state.pal.workspace),
-		WindowBorderColor: func() app.Color {
-			return windowClearColor(state.pal.windowStroke)
-		},
-		Tree:       &tree,
-		Paint:      w.paint,
-		OnPointer:  w.bodyPointer,
-		OnKey:      w.bodyKey,
-		OnShortcut: w.shortcut,
-		OnScroll:   w.bodyScroll,
-		OnFileDrop: w.fileDrop,
-		TextInput:  w.bodyTextInput,
-		OnClosed:   w.onClosed,
+		Title:             title,
+		Icon:              state.WindowIcon(),
+		Width:             width,
+		Height:            height,
+		MinWidth:          minW,
+		MinHeight:         minH,
+		Origin:            origin,
+		WindowMode:        app.WindowCustomTitlebar,
+		TitlebarHeight:    standaloneTitlebarHeight,
+		WindowControls:    state.WindowControlsStyle,
+		ClearColor:        windowClearColor(state.pal.workspace),
+		WindowBorderColor: state.WindowBorderColor,
+		Tree:              &tree,
+		Paint:             w.paint,
+		OnPointer:         w.bodyPointer,
+		OnKey:             w.bodyKey,
+		OnShortcut:        w.shortcut,
+		OnScroll:          w.bodyScroll,
+		OnFileDrop:        w.fileDrop,
+		TextInput:         w.bodyTextInput,
+		OnClosed:          w.onClosed,
 		OnFrameChange: func(frame gfx.Rect) {
 			state.rememberModuleWindowFrame(w.module, frame)
 		},
@@ -826,6 +876,8 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 			}
 			w.popups.end()
 		}
+		// Last, so a tooltip is never covered by what it describes.
+		w.tooltip.Paint(canvas, state.Theme(), full, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	})
 }
 
@@ -885,6 +937,7 @@ func (w *detachedPanelWindow) declareAssistantTitlebarActions() {
 	state := w.owner
 	m := state.messages.AIPanel
 	panel := &state.ai.panel
+	state.declareAIFindButton(24)
 	panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(24, 24)
 	panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(24, 24)
 }
@@ -946,8 +999,9 @@ func (w *detachedPanelWindow) click(id gfx.ID) {
 		return
 	}
 	state := w.owner
-	// Dock-back is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == detachedPanelDockIDs[w.panel] {
+	// Dock-back and pin are handled once by declareDetachedTitlebar's
+	// btn.Clicked(); the panels must not see their hit IDs.
+	if id == detachedPanelDockIDs[w.panel] || id == detachedPanelPinIDs[w.panel] {
 		return
 	}
 	switch w.panel {
@@ -996,11 +1050,10 @@ func (w *detachedPanelWindow) bodyPointer(event gfx.PointerEvent) gfx.EventResul
 			if res, handled = w.popups.pointer(event); handled {
 				return
 			}
-			if state.aiTrackPointer(event) {
-				res, handled = gfx.EventResult{Repaint: true}, true
-				return
-			}
+			repaint := state.aiTrackPointer(event)
 			res, handled = state.aiPointer(event)
+			res.Repaint = res.Repaint || repaint
+			handled = handled || repaint
 		})
 		if handled {
 			return res
@@ -1077,11 +1130,11 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		var handled bool
 		w.withDetachedContext(true, func() {
 			if chord, ok := keymap.FromEvent(event); ok {
-				action := state.workspaceShortcut(chord)
+				action := state.workspaceShortcut(chord, event.Target)
 				if res, handled = state.sftpClipboardShortcut(event, action); handled {
 					return
 				}
-				if res, handled = state.sftpEditorClipboardShortcut(event, action); handled {
+				if res, handled = state.sftpDialogClipboardShortcut(event, action); handled {
 					return
 				}
 				if action == shortcutFind {
@@ -1119,7 +1172,11 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	case sidePanelAssistant:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(false, func() { res, handled = state.aiPanelKey(event) })
+		w.withDetachedContext(false, func() {
+			if res, handled = state.aiPanelShortcut(event); !handled {
+				res, handled = state.aiPanelKey(event)
+			}
+		})
 		if handled {
 			return res
 		}

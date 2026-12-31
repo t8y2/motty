@@ -536,7 +536,7 @@ func (state *State) paintAppLockSettings(page *settingsPage) {
 	m := state.messages.AppLock
 	enabled, busy := state.appLockEnabled(), state.appLockBusy()
 	page.group(m.SettingsTitle, func() {
-		description := m.DisabledDescription
+		description := ""
 		if enabled {
 			description = m.SettingsDescription
 		}

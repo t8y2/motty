@@ -26,6 +26,11 @@ func (b *agentBackend) ShellSend(ctx context.Context, id string, input []byte) e
 	if err != nil {
 		return err
 	}
+	b.accessMu.Lock()
+	defer b.accessMu.Unlock()
+	if b.currentAccess().blocklist.Enabled() {
+		return gate.ErrRawTerminalInputBlocked
+	}
 	job.mu.Lock()
 	defer job.mu.Unlock()
 	select {
@@ -35,7 +40,7 @@ func (b *agentBackend) ShellSend(ctx context.Context, id string, input []byte) e
 		return ctx.Err()
 	default:
 	}
-	if job.shell == nil || job.state != gate.JobRunning || !b.currentAccess().writes() || !(*b.permitted.Load())[job.entry.host.CatalogID] {
+	if job.shell == nil || job.state != gate.JobRunning || !b.currentAccess().writes() || !b.view.Load().permitsProtocol(job.entry.host.CatalogID, protocolSSH) {
 		return gate.ErrNoJob
 	}
 	if !job.shell.Write(input) {
@@ -52,7 +57,7 @@ func (j *agentJob) openShell(request, lifetime context.Context) error {
 	defer stop()
 	wake := make(chan struct{}, 1)
 	shell, err := j.connect.OpenShellContext(open, sshconn.ShellConfig{
-		Cols: 120, Rows: 32, Erase: j.entry.host.Backspace.byte(),
+		Cols: 120, Rows: 32, Erase: j.entry.host.DeleteKeys.EraseByte(),
 		Notify: func() {
 			select {
 			case wake <- struct{}{}:

@@ -14,11 +14,13 @@ const (
 	firstReadingTimeout = 10 * time.Second
 	readingTimeout      = 5 * time.Second
 	// linuxProbeBudget is the longest one Linux sample can spend in GPU probes:
-	// the script runs the NVIDIA query, its compute-process query and the ROCm
-	// fallback one after another, and a host under load can make each wait out
-	// its timeout and kill grace. A sample that long is still a live command
-	// making progress, so the watchdog must allow for it on top of the interval.
-	linuxProbeBudget = time.Duration(2*(gpuQueryTimeoutSeconds+gpuKillGraceSeconds)+(gpuProcessTimeoutSeconds+gpuKillGraceSeconds)) * time.Second
+	// the script runs the NVIDIA query, its compute-process query, the ROCm
+	// fallback, and the Iluvatar query (retried once when the power field name
+	// differs) and process table one after another, and a host under load can
+	// make each wait out its timeout and kill grace. A sample that long is
+	// still a live command making progress, so the watchdog must allow for it
+	// on top of the interval.
+	linuxProbeBudget = time.Duration(4*(gpuQueryTimeoutSeconds+gpuKillGraceSeconds)+2*(gpuProcessTimeoutSeconds+gpuKillGraceSeconds)) * time.Second
 	// Windows can block the first WMI query of a fresh shell while WMI and its
 	// performance providers start; OperationTimeoutSec does not bound that
 	// setup. The first reading must wait it out as well as the script's own
@@ -94,8 +96,31 @@ func Start(runner Runner, notify func()) *Worker {
 	return start(runner, notify, first, next)
 }
 
+// posixInputCommand keeps scripts out of the SSH exec command and the login
+// shell's quoting. Dropbear drops the connection for exec commands over 9 KB.
+const posixInputCommand = "exec /bin/sh -s"
+
+type posixInputRunner struct {
+	input  inputRunner
+	script []byte
+}
+
+func (runner posixInputRunner) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
+	return runner.input.StreamCommandInput(ctx, command, runner.script, maxLineBytes, line)
+}
+
+func posixStreamCommand(runner Runner, script string) (Runner, string) {
+	if input, ok := runner.(inputRunner); ok {
+		if !strings.HasSuffix(script, "\n") {
+			script += "\n"
+		}
+		return posixInputRunner{input: input, script: []byte(script)}, posixInputCommand
+	}
+	return runner, linuxShellCommand(script)
+}
+
 func start(runner Runner, notify func(), first, next time.Duration) *Worker {
-	return startCommand(runner, notify, first, next, command, kindPOSIX)
+	return startPOSIX(runner, notify, first, next, command)
 }
 
 // StartWithInterval changes the remote sampling interval without adding a
@@ -110,13 +135,15 @@ func StartWithInterval(runner Runner, notify func(), seconds int, selected ...Me
 		script = selectedLinux(script, selection(selected))
 	}
 	first, next := linuxWatchdog(time.Duration(seconds) * time.Second)
+	return startPOSIX(runner, notify, first, next, script, selected...)
+}
+
+func startPOSIX(runner Runner, notify func(), first, next time.Duration, script string, selected ...Metrics) *Worker {
+	runner, script = posixStreamCommand(runner, script)
 	return startCommand(runner, notify, first, next, script, kindPOSIX, selected...)
 }
 
 func startCommand(runner Runner, notify func(), first, next time.Duration, script string, kind commandKind, selected ...Metrics) *Worker {
-	if kind == kindPOSIX {
-		script = linuxShellCommand(script)
-	}
 	worker := newWorker(runner, notify, script, kind)
 	worker.metrics = selection(selected)
 	go worker.run(first, next)
@@ -165,6 +192,7 @@ func (worker *Worker) run(first, next time.Duration) {
 		pending              []GPU // the GPU lines that came before the counters line they belong to
 		pendingGPUProcesses  []GPUProcess
 		processProbeOK       bool
+		iluvatarProcsOK      bool
 		primary              string
 		previousPrimary      string
 		cores, previousCores []coreCounters
@@ -241,11 +269,17 @@ func (worker *Worker) run(first, next time.Duration) {
 			text := strings.TrimSpace(string(line))
 			if text == gpuNvidiaProcessOK {
 				processProbeOK = true
+			} else if text == gpuIluvatarProcessOK {
+				iluvatarProcsOK = true
 			} else if strings.HasPrefix(text, gpuDarwinPrefix) {
 				darwinGPUs = parseGPULine(darwinGPUs, line)
 			} else if strings.HasPrefix(text, gpuNvidiaProcessPrefix) {
 				if process, ok := parseNvidiaProcess(text[len(gpuNvidiaProcessPrefix):]); ok && len(pendingGPUProcesses) < MaxGPUs*MaxGPUProcesses {
 					pendingGPUProcesses = append(pendingGPUProcesses, process)
+				}
+			} else if strings.HasPrefix(text, gpuIluvatarProcessPrefix) {
+				if process, ok := parseIluvatarProcess(text[len(gpuIluvatarProcessPrefix):]); ok {
+					addIluvatarProcess(pending, process)
 				}
 			} else {
 				pending = parseGPULine(pending, line)
@@ -261,6 +295,7 @@ func (worker *Worker) run(first, next time.Duration) {
 		if have {
 			if reading, ok := sample(previous, current); ok {
 				reading.GPUs = attachNvidiaProcesses(pending, pendingGPUProcesses, processProbeOK)
+				finishIluvatarProcesses(reading.GPUs, iluvatarProcsOK)
 				reading.Cores = coreUsage(previousCores, cores)
 				reading.NetworkInterface = primary
 				if primary != previousPrimary {
@@ -277,6 +312,7 @@ func (worker *Worker) run(first, next time.Duration) {
 		pending = nil
 		pendingGPUProcesses = nil
 		processProbeOK = false
+		iluvatarProcsOK = false
 		primary = ""
 		return true
 	})

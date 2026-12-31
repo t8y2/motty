@@ -416,6 +416,17 @@ func WithOutputFormat(f PixelFormat) DecoderOption {
 	return decoderOption(func(c *codec.DecoderConfig) { c.OutputFormat = f })
 }
 
+// WithCodedFrame requests decoded NV12 frames at the stream's coded size,
+// before cropping to the visible display area: a 1080p picture comes back
+// with all coded macroblock rows and the padded columns the codec coded,
+// with Frame.Width and Frame.Height giving that full size. MS-RDPEGFX
+// AVC444 places its auxiliary view across that padding, so it needs the full
+// picture. Backends with a native display crop keep the coded picture when
+// this option is set; backends whose output is already uncropped ignore it.
+func WithCodedFrame() DecoderOption {
+	return decoderOption(func(c *codec.DecoderConfig) { c.CodedFrame = true })
+}
+
 // WithDecodeOrder makes Receive return frames in decode order, as the
 // backend produces them, instead of display order. It avoids the latency of
 // the reorder buffer for streams without B-frames whose headers do not say

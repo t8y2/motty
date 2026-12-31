@@ -65,14 +65,18 @@ func (state *State) paneTitleMenuPointer(event gfx.PointerEvent) (gfx.EventResul
 // the strip: the tabs are the items of hitWorkspacePaneTabs when the workbench
 // names them, or of the scope the page's Tabs declared them in.
 func (state *State) workspacePaneTabUnder(event gfx.PointerEvent) (layoutcore.Pane, bool) {
+	return state.workspacePaneTabByHit(event.Target)
+}
+
+func (state *State) workspacePaneTabByHit(target gfx.ID) (layoutcore.Pane, bool) {
 	workspaceID := state.deck.ActiveWorkspace()
-	scope := event.Target.Scope()
-	if event.Target.IsZero() || scope != hitWorkspacePaneTabs && (scope == 0 || scope != state.workspacePaneTabsHits) ||
+	scope := target.Scope()
+	if target.IsZero() || scope != hitWorkspacePaneTabs && (scope == 0 || scope != state.workspacePaneTabsHits) ||
 		state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) {
 		return layoutcore.Pane{}, false
 	}
 	state.refreshWorkspaceViews()
-	position := item(event.Target)
+	position := item(target)
 	layout, ok := state.deck.Layout(workspaceID)
 	if !ok || position < 0 || position >= len(state.workspacePaneTabIndices) {
 		return layoutcore.Pane{}, false

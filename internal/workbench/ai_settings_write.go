@@ -37,10 +37,6 @@ func sameSettingValue(current, value any) bool {
 // preferenceUnavailable reports settings that cannot currently be changed in this window.
 func preferenceUnavailable(s *State, row aiPreference) string {
 	switch row.id {
-	case "d3d11_low_memory_uploads":
-		if !s.options.D3D11Renderer {
-			return "requires the Direct3D 11 renderer"
-		}
 	case "terminal_only":
 		if s.elevated {
 			return "unavailable in an elevated window"
@@ -61,7 +57,7 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 		if !s.canSetTerminalTransparency() || row.id == "terminal_blur" && !s.options.WindowBlur {
 			return "window transparency or blur is unavailable on this platform"
 		}
-	case "background_enabled", "background_hide_application", "background_visibility", "background_blur",
+	case "background_enabled", "background_global", "background_hide_application", "background_visibility", "background_blur",
 		"auto_output_log", "auto_log_retention_days":
 		if browserPlatform() {
 			return "unavailable in the browser"
@@ -109,6 +105,9 @@ func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
 func preferenceSummary(s *State, row aiPreference, target any) string {
 	label := func(v any) string {
 		if on, ok := v.(bool); ok {
+			if row.id == "animations_off" {
+				on = !on // The approval shows the visible animation toggle.
+			}
 			if on {
 				return s.messages.AIPanel.SettingsOn
 			}
@@ -175,7 +174,7 @@ func preferenceSummary(s *State, row aiPreference, target any) string {
 		}
 	}
 	if note != "" {
-		change += " · " + note
+		change += "\n" + note
 	}
 	return "[" + strings.Join(preferencePath(s, row), "] → [") + "]\n" + change
 }
@@ -228,6 +227,10 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 				row.setBool(before)
 				return false
 			}
+			if row.id == "update_auto_download" && on {
+				s.currentUpdateRun().autoTried = ""
+				s.maybeAutoDownloadUpdate()
+			}
 			return true
 		}, nil
 	}
@@ -261,7 +264,9 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.max_targets", strconv.Itoa(num))
 	case "mcp_enabled":
-		return put("ai.mcp.enabled", onOff(on))
+		return func() bool { return s.setMCPEnabled(on) }, nil
+	case "mcp_approval_notify":
+		return put(mcpQuietApprovalSetting, onOff(on))
 	case "mcp_port":
 		if num == 0 {
 			return put("ai.mcp.fixed_port", "")
@@ -271,7 +276,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.mcp.fixed_port", strconv.Itoa(num))
 	case "mcp_mode", "agent_mode":
-		key, modes := "ai.mcp.mode", aiMCPModeChoices[:]
+		key, modes := mcpModeKey(), aiMCPModeChoices[:]
 		if row.id == "agent_mode" {
 			key, modes = agentModeSetting, aiAgentModeChoices[:]
 		}
@@ -360,7 +365,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return func() bool { return chooseBackgroundContext(s, ctx) }, nil
 		}
 	case "default_editor":
-		if idx > len(editors) && s.customEditorPath == "" && s.options.OpenFiles != nil {
+		if str == string(editorCustom) && s.customEditorPath == "" && s.options.OpenFiles != nil {
 			return func() bool { return chooseCustomEditorContext(s, ctx) }, nil
 		}
 	case "terminal_scrollback":
@@ -435,19 +440,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return nil, fmt.Errorf("configure sync first")
 		}
 		return func() bool {
-			before := s.sync.manual
-			s.sync.manual = !on
-			if !s.saveResult() {
-				s.sync.manual = before
-				return false
-			}
-			s.sync.err, s.sync.retries, s.sync.runText = "", 0, ""
-			if on {
-				s.scheduleSync()
-			} else {
-				s.stopSyncTimer()
-			}
-			return true
+			return s.setSyncAuto(on)
 		}, nil
 	}
 	if strings.HasPrefix(row.id, "sync_scope_") {
@@ -513,6 +506,11 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 			return nil, invalid
 		}
 		change = func() { s.setWorkspaceMaxPanes(num) }
+	case "exact_search":
+		change = func() {
+			s.exactSearch = settingsSearchModeChoices[idx]
+			s.applySearchMode()
+		}
 	case "hide_app_navigation":
 		change = func() {
 			s.appNavigation = appNavigationState{hide: on}
@@ -648,6 +646,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.terminalPad = settingsPaddingChoices[idx]; s.applyTerminalPadding() }
 	case "terminal_gutter":
 		change = func() { s.setTerminalGutter(settingsGutterChoices[idx]) }
+	case "terminal_gutter_date":
+		change = func() { s.setTerminalGutterDate(on) }
 	case "terminal_gutter_millis":
 		change = func() { s.setTerminalGutterMillis(on) }
 	case "terminal_scrollbar_size":
@@ -656,6 +656,10 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.setTerminalWordWrap(!on) }
 	case "linux_ssh_bottom_rows":
 		change = func() { s.terminalBottomRows = num; s.applyTerminalPadding() }
+	case "terminal_alternate_scrollback":
+		change = func() { s.terminalAlternateScrollback = on; s.applyTerminalScrollback() }
+	case "terminal_keep_margins":
+		change = func() { s.terminalKeepMargins = on; s.applyTerminalPadding() }
 	case "background_enabled":
 		if !s.bg.set {
 			return nil, fmt.Errorf("choose a background image first")
@@ -676,6 +680,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 				s.reblurBackground(s.bg.serial)
 			}
 		}
+	case "terminal_ctrl_c_mode":
+		change = func() { s.terminalCtrlCMode = terminalCtrlCChoices[idx]; s.cancelCtrlCArm() }
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
 	case "terminal_link_detect":
@@ -771,7 +777,10 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "sftp_columns":
 		columns := restoreSFTPColumnPreferences(str)
-		if columns.String() != str {
+		// A customized layout is persisted with the "custom," marker; callers
+		// may pass the canonical layout with or without it.
+		if strings.TrimPrefix(columns.String(), sftpColumnCustomizedPrefix) !=
+			strings.TrimPrefix(str, sftpColumnCustomizedPrefix) {
 			return nil, invalid
 		}
 		change = func() { s.sftpColumns = columns; s.sftpColumnNameMinWidth = 0 }
@@ -781,22 +790,33 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.sftpDefaultSort = idx }
 	case "sftp_local_double_click":
 		change = func() { s.sftpLocalDoubleClick = settingsLocalDoubleClickChoices[idx] }
+	case "editor_tab_limit":
+		if num != normalizeEditorTabLimit(num) {
+			return nil, invalid
+		}
+		change = func() { s.editorTabLimit = num }
 	case "file_preview_mb":
 		if num < minFilePreviewMB {
 			return nil, invalid
 		}
 		change = func() { s.filePreviewMB = num }
 	case "default_editor":
-		editor := editorNone
-		if idx > len(editors) {
+		editor := editorMotty
+		switch str {
+		case string(editorMotty):
+		case "none":
+			editor = editorNone
+		case string(editorVSCode), string(editorZed):
+			editor = ExternalEditor(str)
+		case string(editorCustom):
 			if s.customEditorPath == "" {
 				return nil, fmt.Errorf("choose a custom editor first")
 			}
 			editor = editorCustom
-		} else if idx > 0 {
-			editor = editors[idx-1].id
+		default:
+			return nil, invalid
 		}
-		change = func() { s.defaultEditor = editor }
+		change = func() { s.chooseDefaultEditor(editor) }
 	case "sftp_parallel":
 		change = func() { s.sftpParallel = num; s.applySFTPSettings() }
 	case "sftp_keep_times":

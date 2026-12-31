@@ -229,9 +229,10 @@ type Handler struct {
 	// every CB_FORMAT_LIST are encoded and sent under it, so the server sees
 	// the capabilities first and the lists in the order the clipboard changed.
 	// It is taken before mu and is held while those PDUs are sent.
-	offerMu      sync.Mutex
-	shareEpoch   uint64
-	offerVersion uint64
+	offerMu       sync.Mutex
+	shareEpoch    uint64
+	offerVersion  uint64
+	remoteVersion uint64 // last server announcement, untouched by local offers
 	// Format announcements belonging to a single, still unresolved file
 	// selection. Every PDU still has its own offerVersion and read epoch.
 	fileOfferStart  uint64
@@ -305,6 +306,13 @@ type Handler struct {
 	lazyContext context.Context
 	lazySerial  uint64
 	onFileList  func(files []RemoteFile, version uint64, err error)
+
+	// promisedQueue holds contents requests for promised files waiting to be
+	// answered off the connection's goroutine, in the order they arrived; a
+	// response names only its stream, so the order is what pairs them.
+	// promisedBusy says one goroutine is working through the queue.
+	promisedQueue []promisedContentsTask
+	promisedBusy  bool
 }
 
 // formatDataRequest is one CB_FORMAT_DATA_REQUEST whose response has not
@@ -632,17 +640,17 @@ func (h *Handler) handleMonitorReady() {
 }
 
 // advertisedFormatsLocked returns what the format list announces: the file
-// formats while the clipboard holds copied files, otherwise the text and the
-// picture it holds. A format in that list is what the server may ask for when its
-// user pastes.
+// formats when the clipboard holds copied files, alongside any text or picture
+// it holds. A format in that list is what the server may ask for when its user
+// pastes.
 func (h *Handler) advertisedFormatsLocked() []FormatListEntry {
+	formats := make([]FormatListEntry, 0, 4)
 	if h.files != nil {
-		return []FormatListEntry{
-			{FormatID: formatIDFileGroupDescriptorW, FormatName: FormatFileGroupDescriptorW},
-			{FormatID: formatIDFileContents, FormatName: FormatFileContents},
-		}
+		formats = append(formats,
+			FormatListEntry{FormatID: formatIDFileGroupDescriptorW, FormatName: FormatFileGroupDescriptorW},
+			FormatListEntry{FormatID: formatIDFileContents, FormatName: FormatFileContents},
+		)
 	}
-	formats := make([]FormatListEntry, 0, 2)
 	if h.localText != "" {
 		formats = append(formats, FormatListEntry{FormatID: CFUnicodeText})
 	}
@@ -703,6 +711,7 @@ func (h *Handler) handleFormatList(payload []byte) {
 	h.mu.Lock()
 	h.shareEpoch++
 	h.offerVersion++
+	h.remoteVersion = h.offerVersion
 	h.offerPending, h.offerAccepted, h.offerRejected = false, false, false
 	formats := h.decodeFormatListLocked(payload)
 	hasText, hasImage, fileListID, contentsID := formatKinds(formats)
@@ -1027,8 +1036,14 @@ func (h *Handler) RequestRemoteImage() error {
 // OfferStatus identifies the latest announcement, including its server response.
 // Responses have no wire ID; they are matched in announcement order.
 type OfferStatus struct {
+	// RemoteVersion changes only when the server announces a new clipboard.
+	RemoteVersion uint64
 	// FileOfferStart is the first announcement of the current file selection.
-	FileOfferStart                     uint64
+	FileOfferStart uint64
+	// HasFiles identifies file formats even while the descriptors are being decoded.
+	HasFiles bool
+	// FileListPending means the current remote selection still awaits its descriptors.
+	FileListPending                    bool
 	Version                            uint64
 	Ready, Pending, Accepted, Rejected bool
 }
@@ -1042,8 +1057,14 @@ func (h *Handler) OfferStatus() OfferStatus {
 	if len(h.remoteFormats) == 0 {
 		first = 0
 	}
+	var fileListPending bool
+	if n := len(h.pendingData); n != 0 {
+		last := h.pendingData[n-1]
+		fileListPending = last.listOnly && last.epoch == h.shareEpoch && last.generation == h.downloadGeneration
+	}
 	return OfferStatus{
-		FileOfferStart: first, Version: h.offerVersion, Ready: h.enabled && h.ready,
+		FileOfferStart: first, HasFiles: first != 0 && h.remoteHasFiles, FileListPending: fileListPending,
+		Version: h.offerVersion, RemoteVersion: h.remoteVersion, Ready: h.enabled && h.ready,
 		Pending: h.offerPending, Accepted: h.enabled && h.ready && h.offerAccepted, Rejected: h.offerRejected,
 	}
 }

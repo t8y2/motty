@@ -8,7 +8,7 @@ import (
 )
 
 func TestWrapContentWindowIconAppliesClassAndIconResource(t *testing.T) {
-	if got := wrapContentWindowIcon(nil, nil, nil); got != nil {
+	if got := wrapContentWindowIcon(nil, nil, nil, ""); got != nil {
 		t.Fatal("wrapContentWindowIcon(nil) returned non-nil wrapper")
 	}
 
@@ -23,6 +23,7 @@ func TestWrapContentWindowIconAppliesClassAndIconResource(t *testing.T) {
 			icon.ResourcePath = `C:\tmp\blue.ico`
 			return icon
 		},
+		"Motty",
 	)
 
 	icon := app.WindowIcon{Size: 1, RGBA: []byte{1, 2, 3, 255}}
@@ -31,6 +32,9 @@ func TestWrapContentWindowIconAppliesClassAndIconResource(t *testing.T) {
 	}
 	if received.Class != "dev.motty.test" {
 		t.Fatalf("Class = %q, want %q", received.Class, "dev.motty.test")
+	}
+	if received.TaskbarRelaunchName != "Motty" {
+		t.Fatalf("grouped content window lost the application's relaunch name: %q", received.TaskbarRelaunchName)
 	}
 	if received.Icon.ResourcePath != `C:\tmp\blue.ico` {
 		t.Fatalf("Icon.ResourcePath = %q, want %q", received.Icon.ResourcePath, `C:\tmp\blue.ico`)
@@ -48,12 +52,16 @@ func TestWrapContentWindowIconAppliesClassAndIconResource(t *testing.T) {
 			resolved = true
 			return icon
 		},
+		"Motty",
 	)
 	if _, err := wrappedExplicit(app.Config{Class: "custom.class"}, nil); err != nil {
 		t.Fatalf("wrappedExplicit open failed: %v", err)
 	}
 	if received.Class != "custom.class" {
 		t.Fatalf("explicit Class = %q, want %q", received.Class, "custom.class")
+	}
+	if received.TaskbarRelaunchName != "" {
+		t.Fatalf("a different taskbar group inherited the application's relaunch name: %q", received.TaskbarRelaunchName)
 	}
 	if resolved {
 		t.Fatal("resolveIcon should not run for an empty WindowIcon")

@@ -271,8 +271,8 @@ func TestSystemConPTYUnavailableReturnsErrorWithoutPanic(t *testing.T) {
 		t.Fatalf("systemPseudoConsole() error = %v, want %v", err, missingErr)
 	}
 
-	if _, _, err := createPseudoConsole(windows.Coord{X: 80, Y: 24}, 0, 0); !errors.Is(err, missingErr) {
-		t.Fatalf("createPseudoConsole() error = %v, want %v", err, missingErr)
+	if _, _, err := createPseudoConsole(windows.Coord{X: 80, Y: 24}, 0, 0); !errors.Is(err, missingErr) || !errors.Is(err, ErrPseudoConsoleUnsupported) {
+		t.Fatalf("createPseudoConsole() error = %v, want %v and %v", err, missingErr, ErrPseudoConsoleUnsupported)
 	}
 
 	shell, err := Start(Config{Cols: 80, Rows: 24})
@@ -280,8 +280,8 @@ func TestSystemConPTYUnavailableReturnsErrorWithoutPanic(t *testing.T) {
 		shell.Close()
 		t.Fatal("Start() succeeded without system or bundled ConPTY")
 	}
-	if !errors.Is(err, missingErr) {
-		t.Fatalf("Start() error = %v, want wrapped %v", err, missingErr)
+	if !errors.Is(err, missingErr) || !errors.Is(err, ErrPseudoConsoleUnsupported) {
+		t.Fatalf("Start() error = %v, want wrapped %v and %v", err, missingErr, ErrPseudoConsoleUnsupported)
 	}
 	if !strings.Contains(err.Error(), "Windows 10 1809") {
 		t.Fatalf("Start() error = %q, want Windows 10 1809 requirement hint", err.Error())
@@ -310,7 +310,7 @@ func TestCreatePseudoConsoleJoinsBundledAndMissingSystemErrors(t *testing.T) {
 	})
 
 	_, _, err := createPseudoConsole(windows.Coord{X: 80, Y: 24}, 0, 0)
-	if !errors.Is(err, bundledErr) || !errors.Is(err, missingErr) {
-		t.Fatalf("createPseudoConsole() error = %v, want both %v and %v", err, bundledErr, missingErr)
+	if !errors.Is(err, bundledErr) || !errors.Is(err, missingErr) || !errors.Is(err, ErrPseudoConsoleUnsupported) {
+		t.Fatalf("createPseudoConsole() error = %v, want %v, %v and %v", err, bundledErr, missingErr, ErrPseudoConsoleUnsupported)
 	}
 }

@@ -238,6 +238,48 @@ func TestHandshakeAndEveryToolKind(t *testing.T) {
 	}
 }
 
+func TestOnToolsListRunsOnlyForAnsweredToolsList(t *testing.T) {
+	var calls atomic.Int32
+	_, ts := newServer(t, okGate(&fakeBackend{}), func(c *Config) {
+		c.OnToolsList = func() { calls.Add(1) }
+	})
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"nope"}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`,
+	} {
+		post(t, ts.URL, body, nil)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("reported a tool listing for %d non-list requests", got)
+	}
+	if resp, _ := post(t, ts.URL, `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`,
+		func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+strings.Repeat("x", 32)) }); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthorized tools/list returned %d", resp.StatusCode)
+	}
+	if resp, _ := post(t, ts.URL, `{"jsonrpc":"2.0","id":6,"method":"tools/list"}`,
+		func(r *http.Request) { r.Header.Set("Mcp-Session-Id", "not-a-session") }); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown-session tools/list returned %d", resp.StatusCode)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("reported a tool listing for %d refused requests", got)
+	}
+	for i := 0; i < 2; i++ {
+		rpc(t, ts.URL, `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("reported %d tool listings, want 2", got)
+	}
+	if resp, body := post(t, ts.URL, `[{"jsonrpc":"2.0","id":8,"method":"tools/list"},{"jsonrpc":"2.0","id":9,"method":"tools/list"}]`, nil); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"tools"`) {
+		t.Fatalf("batch tools/list = %d %q", resp.StatusCode, body)
+	}
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("reported %d tool listings, want 4", got)
+	}
+}
+
 func TestAuthFailures(t *testing.T) {
 	_, ts := newServer(t, okGate(&fakeBackend{}), nil)
 	body := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
@@ -1014,5 +1056,50 @@ func TestMasterLoopbackOnlyAllowsLocalMasterAndRemoteNamedClient(t *testing.T) {
 	// Non-loopback unknown token still gets 401.
 	if rec := send("remote."+strings.Repeat("x", 32), "192.168.1.50:51234"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("remote unknown token: got %d want 401", rec.Code)
+	}
+}
+
+func TestWriteRejectsInvalidUTF8BeforeOverwrite(t *testing.T) {
+	backend := &fakeBackend{}
+	_, server := newServer(t, gate.Gate{Backend: backend, Mode: gate.ModeAllowAll}, nil)
+	write := func(content string) callOut {
+		return call(t, server.URL, tools.NameSFTPWrite, `{"session":"1","path":"/image","overwrite":true,"content":"`+content+`"}`)
+	}
+	if got := write("\x89PNG"); !got.IsError || backend.writes.Load() != 0 {
+		t.Fatalf("invalid UTF-8 reached the writer: %+v, writes=%d", got, backend.writes.Load())
+	}
+	if got := write("文字�"); got.IsError || backend.writes.Load() != 1 {
+		t.Fatalf("valid UTF-8: %+v, writes=%d", got, backend.writes.Load())
+	}
+}
+
+func TestWriteGuidanceTracksAuthorizedUploads(t *testing.T) {
+	specs := tools.Headless(tools.HeadlessOptions{WriteFiles: true, LocalFiles: true})
+	write, _ := tools.Lookup(tools.NameSFTPWrite)
+	server, httpServer := newServer(t, okGate(&fakeBackend{}), nil)
+	for _, catalog := range [][]tools.Spec{{write}, specs, {write}} {
+		if _, err := server.SetTools(catalog); err != nil {
+			t.Fatal(err)
+		}
+		reply := rpc(t, httpServer.URL, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		var list struct {
+			Tools []struct{ Name, Description string }
+		}
+		if err := json.Unmarshal(reply.Result, &list); err != nil {
+			t.Fatal(err)
+		}
+		var description string
+		var canUpload bool
+		for _, tool := range list.Tools {
+			switch tool.Name {
+			case tools.NameSFTPWrite:
+				description = tool.Description
+			case tools.NameSFTPUpload:
+				canUpload = true
+			}
+		}
+		if !strings.Contains(description, "Base64") || strings.Contains(description, tools.NameSFTPUpload) != canUpload || (!canUpload && !strings.Contains(description, "transfer folder")) {
+			t.Fatalf("upload=%v: %q", canUpload, description)
+		}
 	}
 }

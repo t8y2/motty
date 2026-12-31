@@ -85,14 +85,21 @@ func (state *State) openEncodingMenu(session *Session) {
 		menu.open = false
 		return
 	}
-	anchor := state.toolbarDockBounds(hitTerminalEncoding)
+	menu.open, menu.session, menu.anchor = true, session.ID, state.toolbarMenuAnchor(hitTerminalEncoding)
+}
+
+// toolbarMenuAnchor is where a terminal tool's menu hangs: its button, the
+// pane-tools button when the tool is folded into that menu, or the window's
+// upper right corner.
+func (state *State) toolbarMenuAnchor(tool gfx.ID) gfx.Rect {
+	anchor := state.toolbarDockBounds(tool)
 	if anchor.Width <= 0 || anchor.Height <= 0 {
 		anchor = state.workspacePaneTools.anchor
 	}
 	if anchor.Width <= 0 || anchor.Height <= 0 {
 		anchor = gfx.Rect{X: max(state.viewport.Width-240, 16), Y: windowBarHeight + 8, Width: 1, Height: 1}
 	}
-	menu.open, menu.session, menu.anchor = true, session.ID, anchor
+	return anchor
 }
 
 func (state *State) declareEncodingMenu() {

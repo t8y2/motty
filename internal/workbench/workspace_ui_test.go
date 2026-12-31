@@ -539,7 +539,7 @@ func TestContextDividerPersistsWidthAndRestoresTerminalFocus(t *testing.T) {
 	restored := New(state.options)
 	t.Cleanup(restored.Close)
 	restoredContext, ok := restored.deck.Context(restored.deck.ActiveWorkspace())
-	if !ok || restoredContext.Open != state.sftpPanelAutoOpen || restoredContext.Kind != layoutcore.ContextSFTP || restoredContext.Width != context.Width {
+	if !ok || restoredContext.Open != context.Open || restoredContext.Kind != layoutcore.ContextSFTP || restoredContext.Width != context.Width {
 		t.Fatalf("restored context = %+v, %v; want %+v", restoredContext, ok, context)
 	}
 }
@@ -1274,10 +1274,10 @@ func TestSinglePaneConnectionPageDoesNotPaintSplitAccent(t *testing.T) {
 	size := gfx.Size{Width: 1200, Height: 800}
 	state.Resize(size)
 	frame := state.workspacePixelBounds(size)
-	accent := state.activePaneAccent()
+	accent := state.pal.accent
 	hasAccent := func(canvas *gfx.Canvas) bool {
 		for _, rect := range canvas.Rectangles() {
-			if rect.Color == accent && rect.Bounds.Height == 1 && rect.Bounds.Y == frame.Y && rect.Bounds.Width >= frame.Width/3 {
+			if rect.Color == accent && rect.Bounds.Height == activePaneRule && rect.Bounds.Y == frame.Y && rect.Bounds.Width >= frame.Width/3 {
 				return true
 			}
 		}

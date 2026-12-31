@@ -146,6 +146,9 @@ type Change struct {
 	Name   string
 	Value  string
 	Delete bool
+	// Restamp writes the value again even when it already matches, so a
+	// restored snapshot takes a newer version stamp.
+	Restamp bool
 }
 
 // SetStamper sets the source of version stamps. Stamps are opaque strings that
@@ -539,7 +542,7 @@ func (vault *Vault) apply(changes []Change) error {
 		if change.Name == "" {
 			return errors.New("vault: a secret needs a name")
 		}
-		create = create || !change.Delete
+		create = create || !change.Delete || change.Restamp
 	}
 	if err := vault.prepare(create); err != nil {
 		return err
@@ -560,10 +563,13 @@ func (vault *Vault) apply(changes []Change) error {
 	for _, change := range changes {
 		position, known := positions[change.Name]
 		if change.Delete {
-			if !known || plains[position].Deleted {
+			if !known && !change.Restamp || known && plains[position].Deleted && !change.Restamp {
 				continue
 			}
 			if vault.stamper == nil {
+				if !known {
+					continue
+				}
 				records = slices.Delete(records, position, position+1)
 				plains = slices.Delete(plains, position, position+1)
 				delete(positions, change.Name)
@@ -582,13 +588,18 @@ func (vault *Vault) apply(changes []Change) error {
 				if err != nil {
 					return err
 				}
-				records[position], plains[position] = sealed, plain
+				if known {
+					records[position], plains[position] = sealed, plain
+				} else {
+					positions[change.Name] = len(records)
+					records, plains = append(records, sealed), append(plains, plain)
+				}
 			}
 			changed = true
 			continue
 		}
 
-		if known && !plains[position].Deleted && plains[position].Value == change.Value {
+		if known && !plains[position].Deleted && plains[position].Value == change.Value && !change.Restamp {
 			continue
 		}
 		stamp, err := vault.stamp()

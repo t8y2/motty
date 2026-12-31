@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"motty/internal/termoutput"
 )
 
 // Config describes one Eternal Terminal session. The caller owns the network:
@@ -315,11 +317,12 @@ func (c *Client) Resize(size Size) {
 func (c *Client) Drain(dst []byte) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.output) == 0 {
+	empty := len(c.output) == 0
+	dst = append(dst, c.output...)
+	c.output = termoutput.AfterDrain(c.output)
+	if empty {
 		return dst
 	}
-	dst = append(dst, c.output...)
-	c.output = c.output[:0]
 	c.cond.Broadcast()
 	return dst
 }

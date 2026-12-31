@@ -87,6 +87,7 @@ type Config struct {
 	DialTimeout               time.Duration                 `json:"dial_timeout,omitempty"`
 	KeepAlive                 sshconn.KeepAliveConfig       `json:"keep_alive,omitempty"`
 	EndpointKeepAlive         []KeepAliveEntry              `json:"endpoint_keep_alive,omitempty"`
+	InteractiveSFTP           bool                          `json:"interactive_sftp,omitempty"`
 	InteractiveOnly           bool                          `json:"interactive_only,omitempty"`
 	DeviceConsole             bool                          `json:"device_console,omitempty"`
 	PrimaryShell              bool                          `json:"primary_shell,omitempty"`
@@ -147,6 +148,7 @@ func ConfigFromSSH(config sshconn.Config) Config {
 		DialTimeout:             config.DialTimeout,
 		KeepAlive:               config.KeepAlive,
 		InteractiveOnly:         config.InteractiveOnly,
+		InteractiveSFTP:         config.InteractiveSFTP,
 		DeviceConsole:           config.DeviceConsole,
 		PrimaryShell:            config.PrimaryShell,
 		ProbesRefused:           config.ProbesRefused,
@@ -195,6 +197,7 @@ func (wire Config) SSHConfig() sshconn.Config {
 		DialTimeout:             wire.DialTimeout,
 		KeepAlive:               wire.KeepAlive,
 		InteractiveOnly:         wire.InteractiveOnly,
+		InteractiveSFTP:         wire.InteractiveSFTP,
 		DeviceConsole:           wire.DeviceConsole,
 		PrimaryShell:            wire.PrimaryShell,
 		ProbesRefused:           wire.ProbesRefused,
@@ -574,8 +577,10 @@ type SftpListResult struct {
 
 type ExecArgs struct {
 	Command  string `json:"command"`
+	Input    []byte `json:"input,omitempty"`
 	Limit    int    `json:"limit"`
 	Password string `json:"password,omitempty"`
+	Sudo     bool   `json:"sudo,omitempty"`
 }
 
 type ExecResult struct {
@@ -589,6 +594,8 @@ type ExecResult struct {
 type StreamCommandArgs struct {
 	Command       string `json:"command"`
 	Input         []byte `json:"input,omitempty"`
+	Password      string `json:"password,omitempty"`
+	Sudo          bool   `json:"sudo,omitempty"`
 	Limit         int    `json:"limit"`
 	SkipLongLines bool   `json:"skip_long_lines,omitempty"`
 }
@@ -630,6 +637,7 @@ type UploadIntegrationArgs struct {
 	ShellPath string `json:"shell_path"`
 	Token     string `json:"token"`
 	Directory string `json:"directory,omitempty"`
+	Script    string `json:"script,omitempty"`
 }
 
 type IntegrationLineResult struct {

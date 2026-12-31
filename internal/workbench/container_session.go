@@ -69,7 +69,7 @@ func (state *State) openCommandTab(source *Session, label, command string) error
 	host, address := source.host, source.Address
 	pendingWorkspace, pendingPane := state.pendingWorkspace, state.pendingPane
 	state.pendingWorkspace, state.pendingPane = 0, 0
-	created := state.createHostSessionWithConnection(host, address, conn, command, relay)
+	created := state.createHostSessionWithConnection(host, address, conn, command, relay, nil)
 	if created == nil {
 		state.pendingWorkspace, state.pendingPane = pendingWorkspace, pendingPane
 		conn.Cancel()
@@ -77,7 +77,7 @@ func (state *State) openCommandTab(source *Session, label, command string) error
 	}
 	created.inheritDialedSSHPolicy(source)
 	if label != "" {
-		state.renameSession(created, title+" · "+label)
+		state.renameSession(created, label+" ("+title+")")
 		state.rebuildTabOptions()
 		state.save()
 	}
@@ -114,13 +114,13 @@ func (state *State) openLocalCommandTab(source *Session, label, command string) 
 	}
 	pendingWorkspace, pendingPane := state.pendingWorkspace, state.pendingPane
 	state.pendingWorkspace, state.pendingPane = 0, 0
-	created := state.createHostSessionWithConnection(host, address, nil, command, nil)
+	created := state.createHostSessionWithConnection(host, address, nil, command, nil, nil)
 	if created == nil {
 		state.pendingWorkspace, state.pendingPane = pendingWorkspace, pendingPane
 		return errors.New("unable to create a new terminal tab")
 	}
 	if label != "" {
-		state.renameSession(created, title+" · "+label)
+		state.renameSession(created, label+" ("+title+")")
 		state.rebuildTabOptions()
 		state.save()
 	}

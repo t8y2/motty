@@ -51,6 +51,31 @@ Host *
 	}
 }
 
+// OpenSSH reads true and false as yes and no, in any case, and the first value
+// still wins over a later default.
+func TestIdentitiesOnlyReadsTrueAndFalse(t *testing.T) {
+	for _, test := range []struct {
+		value, fallback string
+		want            bool
+	}{
+		{"true", "no", true},
+		{"TRUE", "no", true},
+		{"false", "yes", false},
+		{"False", "yes", false},
+	} {
+		path := filepath.Join(t.TempDir(), "config")
+		writeTestConfig(t, path, "Host h\n    IdentitiesOnly "+test.value+"\nHost *\n    IdentitiesOnly "+test.fallback+"\n")
+		result, err := ParseFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		options := result.Hosts[0].Options
+		if len(result.Warnings) != 0 || options == nil || options.IdentitiesOnly == nil || *options.IdentitiesOnly != test.want {
+			t.Errorf("IdentitiesOnly %s = %+v warnings = %+v, want %t", test.value, options, result.Warnings, test.want)
+		}
+	}
+}
+
 // ConnectTimeout follows OpenSSH: the first value wins, a time format is read
 // as seconds, and zero is kept so the application's own timeout applies.
 func TestConnectTimeoutIsReadPerHost(t *testing.T) {

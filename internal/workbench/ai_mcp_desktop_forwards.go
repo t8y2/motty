@@ -14,6 +14,7 @@ import (
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
 	"motty/internal/configstore"
+	"motty/internal/i18n"
 	"motty/internal/portforward"
 )
 
@@ -55,19 +56,21 @@ func decodeDesktopForwardID(raw []byte) (uint32, error) {
 	return *w.ForwardID, nil
 }
 
-// desktopMCPForwardHost finds the authorized plain SSH host that carries
-// forward. A forward belongs to a destination, not to one host profile, so any
-// matching host that is open to agents authorizes it.
+// desktopMCPForwardHost is the host that carries forward, the same one
+// forwardHost dials, if agents may use it. When several hosts could be meant,
+// all of them must be open to agents.
 func (state *State) desktopMCPForwardHost(forward forwardRecord) (Host, error) {
-	for _, host := range state.hosts {
-		if !forward.matchesHost(host) || !state.agentHosts[host.CatalogID] {
-			continue
-		}
-		if host.isSSH() && !host.mosh() && !host.et() {
-			return host, nil
+	refused := errors.New("the SSH host of this port forward is not open to agents")
+	hosts := state.forwardHostCandidates(forward)
+	if len(hosts) == 0 || !hosts[0].isSSH() || hosts[0].mosh() || hosts[0].et() {
+		return Host{}, refused
+	}
+	for _, host := range hosts {
+		if !state.agentHosts[host.CatalogID] {
+			return Host{}, refused
 		}
 	}
-	return Host{}, errors.New("the SSH host of this port forward is not open to agents")
+	return hosts[0], nil
 }
 
 // desktopMCPForward returns a saved forward and its carrying host, refusing
@@ -87,6 +90,7 @@ func (state *State) desktopMCPForward(id uint32) (forwardRecord, Host, error) {
 // desktopMCPForwardList lists the saved forwards whose SSH host is open to
 // agents, with their runtime status.
 func (state *State) desktopMCPForwardList() []forwardView {
+	state.syncSharedForwards()
 	views := make([]forwardView, 0, len(state.forwards))
 	for _, forward := range state.forwards {
 		if _, err := state.desktopMCPForwardHost(forward); err != nil {
@@ -124,12 +128,10 @@ func (state *State) desktopMCPUpdateForward(previous forwardRecord, a tools.Forw
 		return map[string]any{"status": "saved", "forward": forwardViewOf(*forward, true)}, nil
 	}
 	oldRecord := savedForwardOf(*forward)
-	tunnelID := forward.sessionID
-	forward.stop()
+	state.stopForwardRuntime(forward)
 	forward.DestinationHost, forward.DestinationPort = updated.DestinationHost, updated.DestinationPort
 	forward.lastError = ""
 	forward.refresh(state.messages, state.forwardHostAvailable(*forward))
-	state.releaseForwardTunnel(tunnelID)
 	state.syncLinkWatch()
 	state.status = state.messages.ForwardUpdated + forward.Label
 	oldKey := configstore.Key{Kind: "forward", ID: savedForwardRecordID(oldRecord)}
@@ -195,10 +197,8 @@ func (state *State) desktopMCPRemoveForward(previous forwardRecord) (map[string]
 	oldKey := configstore.Key{Kind: "forward", ID: savedForwardRecordID(oldRecord)}
 	id, label := forward.ID, forward.Label
 	view := forwardViewOf(*forward, false)
-	tunnelID := forward.sessionID
-	forward.stop()
+	state.stopForwardRuntime(forward)
 	state.forwards = slices.Delete(state.forwards, index, index+1)
-	state.releaseForwardTunnel(tunnelID)
 	state.syncLinkWatch()
 	if state.selectedForwardID == id {
 		state.selectedForwardID = 0
@@ -231,8 +231,8 @@ func (state *State) desktopMCPStartForward(previous forwardRecord) (map[string]a
 	if savedForwardOf(*forward) != savedForwardOf(previous) {
 		return nil, errors.New("forward changed during this request; list forwards and try again")
 	}
-	if !forwardRunnerActive(forward) {
-		state.beginForwardStart(forward)
+	if !state.forwardActive(forward) {
+		state.beginForwardStart(forward, nil)
 		if forward.status == forwardStoppedError || forward.status == forwardHostUnavailable {
 			if forward.lastError != "" {
 				return nil, errors.New("could not start forward: " + forward.lastError)
@@ -281,28 +281,41 @@ func desktopForwardReadOnly() gate.Result {
 }
 
 // desktopForwardSummary describes what an approval will do with a forward.
-func desktopForwardSummary(action string, forward forwardRecord, host Host) string {
+func desktopForwardSummary(lang i18n.Language, tool string, forward forwardRecord, host Host) string {
+	var action, actionRU string
+	switch tool {
+	case tools.NameForwardCreate:
+		action, actionRU = "Create port forward", "Создать проброс портов"
+	case tools.NameForwardRemove:
+		action, actionRU = "Remove port forward", "Удалить проброс портов"
+	case mcpForwardStart:
+		action, actionRU = "Start port forward", "Запустить проброс портов"
+	case mcpForwardStop:
+		action, actionRU = "Stop port forward", "Остановить проброс портов"
+	}
+	listenerLabel, serverListener := "Listener", "Server listener"
 	destination := "client-chosen destination"
-	if forward.Mode == portforward.ModeLocal || forward.Mode == portforward.ModeRemote {
+	format := "%s\nForward: %s\nSSH host: %s (%s:%d)\nMode: %s\n%s: %s\nDestination: %s"
+	if lang == i18n.Russian {
+		action = actionRU
+		listenerLabel, serverListener = "Адрес прослушивания", "Адрес прослушивания на сервере"
+		destination = "выбирает клиент"
+		format = "%s\nПроброс: %s\nХост SSH: %s (%s:%d)\nРежим: %s\n%s: %s\nНазначение: %s"
+	}
+	if !portforward.UsesClientDestination(forward.Mode) {
 		destination = net.JoinHostPort(forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
 	}
-	listenerLabel := "Listener"
-	if forward.Mode == portforward.ModeRemote {
-		listenerLabel = "Server listener"
+	if portforward.ListensRemotely(forward.Mode) {
+		listenerLabel = serverListener
 	}
-	return fmt.Sprintf("%s\nForward: %s\nSSH host: %s (%s:%d)\nMode: %s\n%s: %s\nDestination: %s",
+	return fmt.Sprintf(format,
 		action, forward.Label, host.Label, mcpDisplayAddress(host.Address), host.Port,
 		forwardViewMode(forward.Mode), listenerLabel,
 		net.JoinHostPort(forward.listenHost(), strconv.Itoa(int(forward.LocalPort))), destination)
 }
 
-func desktopSetApprover(access *gate.Gate, window *hubWindow, state *State) {
-	access.Approver = func(ctx context.Context, request gate.Request) (bool, string, error) {
-		if window.show != nil {
-			state.aiPost(func(*State) { window.show() })
-		}
-		return state.aiApprover(ctx, request)
-	}
+func desktopSetApprover(access *gate.Gate, window *hubWindow) {
+	access.Approver = window.approve
 }
 
 // runDesktopForwardTool runs only on the HTTP hub, where the forwards are
@@ -348,10 +361,11 @@ func (hub *AIHub) runDesktopForwardUpdate(ctx context.Context, state *State, win
 		return desktopForwardReadOnly()
 	}
 	type forwardPlan struct {
-		forward forwardRecord
-		next    forwardRecord
-		host    Host
-		changed bool
+		forward  forwardRecord
+		language i18n.Language
+		next     forwardRecord
+		host     Host
+		changed  bool
 	}
 	plan, err := aiCall(state, ctx, func() (forwardPlan, error) {
 		forward, host, err := state.desktopMCPForward(a.ForwardID)
@@ -363,7 +377,7 @@ func (hub *AIHub) runDesktopForwardUpdate(ctx context.Context, state *State, win
 		if err != nil {
 			return forwardPlan{}, err
 		}
-		return forwardPlan{forward: forward, next: next, host: host, changed: changed}, nil
+		return forwardPlan{language: state.language, forward: forward, next: next, host: host, changed: changed}, nil
 	})
 	if err != nil {
 		return desktopHostFailure(err)
@@ -374,10 +388,14 @@ func (hub *AIHub) runDesktopForwardUpdate(ctx context.Context, state *State, win
 	destination := func(forward forwardRecord) string {
 		return net.JoinHostPort(forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
 	}
-	summary := fmt.Sprintf("Change port forward destination\nForward: %s\nSSH host: %s (%s:%d)\n%s -> %s",
+	format := "Change port forward destination\nForward: %s\nSSH host: %s (%s:%d)\n%s -> %s"
+	if plan.language == i18n.Russian {
+		format = "Изменить назначение проброса портов\nПроброс: %s\nХост SSH: %s (%s:%d)\n%s -> %s"
+	}
+	summary := fmt.Sprintf(format,
 		plan.forward.Label, plan.host.Label, mcpDisplayAddress(plan.host.Address), plan.host.Port,
 		destination(plan.forward), destination(plan.next))
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: tools.NameForwardUpdate, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
 		Summary: summary, Assessment: risk.Assessment{Level: risk.Medium},
@@ -409,8 +427,9 @@ func (hub *AIHub) runDesktopForwardCreate(ctx context.Context, state *State, win
 		return desktopForwardReadOnly()
 	}
 	type createPlan struct {
-		forward forwardRecord
-		host    Host
+		forward  forwardRecord
+		language i18n.Language
+		host     Host
 	}
 	plan, err := aiCall(state, ctx, func() (createPlan, error) {
 		host, err := state.desktopMCPHost(a.HostID)
@@ -421,15 +440,15 @@ func (hub *AIHub) runDesktopForwardCreate(ctx context.Context, state *State, win
 		if err := validateNewForward(state.forwards, forward); err != nil {
 			return createPlan{}, err
 		}
-		return createPlan{forward: forward, host: host}, nil
+		return createPlan{language: state.language, forward: forward, host: host}, nil
 	})
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: tools.NameForwardCreate, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
-		Summary:    desktopForwardSummary("Create port forward", plan.forward, plan.host),
+		Summary:    desktopForwardSummary(plan.language, tools.NameForwardCreate, plan.forward, plan.host),
 		Assessment: risk.Assessment{Level: risk.Medium},
 	}); denied != nil {
 		return *denied
@@ -452,23 +471,24 @@ func (hub *AIHub) runDesktopForwardRemove(ctx context.Context, state *State, win
 		return desktopForwardReadOnly()
 	}
 	type forwardPlan struct {
-		forward forwardRecord
-		host    Host
+		forward  forwardRecord
+		language i18n.Language
+		host     Host
 	}
 	plan, err := aiCall(state, ctx, func() (forwardPlan, error) {
 		forward, host, err := state.desktopMCPForward(id)
 		if err != nil {
 			return forwardPlan{}, err
 		}
-		return forwardPlan{forward: forward, host: host}, nil
+		return forwardPlan{language: state.language, forward: forward, host: host}, nil
 	})
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	desktopSetApprover(&access, window, state)
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: tools.NameForwardRemove, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
-		Summary:    desktopForwardSummary("Remove port forward", plan.forward, plan.host),
+		Summary:    desktopForwardSummary(plan.language, tools.NameForwardRemove, plan.forward, plan.host),
 		Assessment: risk.Assessment{Level: risk.Medium},
 	}); denied != nil {
 		return *denied
@@ -498,37 +518,36 @@ func (hub *AIHub) runDesktopForwardRuntime(ctx context.Context, state *State, wi
 		return desktopForwardReadOnly()
 	}
 	type forwardPlan struct {
-		forward forwardRecord
-		host    Host
+		forward  forwardRecord
+		language i18n.Language
+		host     Host
 	}
 	plan, err := aiCall(state, ctx, func() (forwardPlan, error) {
 		forward, host, err := state.desktopMCPForward(id)
 		if err != nil {
 			return forwardPlan{}, err
 		}
-		return forwardPlan{forward: forward, host: host}, nil
+		return forwardPlan{language: state.language, forward: forward, host: host}, nil
 	})
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	action := "Start port forward"
-	if name == mcpForwardStop {
-		action = "Stop port forward"
-	}
-	desktopSetApprover(&access, window, state)
+
+	desktopSetApprover(&access, window)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.HostWrite, SessionLabel: plan.forward.Label,
-		Summary:    desktopForwardSummary(action, plan.forward, plan.host),
+		Summary:    desktopForwardSummary(plan.language, name, plan.forward, plan.host),
 		Assessment: risk.Assessment{Level: risk.Medium},
 	}); denied != nil {
 		return *denied
 	}
 	result, err := aiCall(state, ctx, func() (map[string]any, error) {
-		current, _, err := state.desktopMCPForward(id)
+		current, host, err := state.desktopMCPForward(id)
 		if err != nil {
 			return nil, err
 		}
-		if savedForwardOf(current) != savedForwardOf(plan.forward) {
+		// The approval named plan.host: do not dial through another one.
+		if savedForwardOf(current) != savedForwardOf(plan.forward) || host.CatalogID != plan.host.CatalogID {
 			return nil, errors.New("forward changed during this request; list forwards and try again")
 		}
 		if name == mcpForwardStart {

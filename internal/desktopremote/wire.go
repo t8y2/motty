@@ -25,6 +25,7 @@ type Request struct {
 	TunnelRelay           string           `json:"tunnel_relay,omitempty"`
 	Encrypted             bool             `json:"encrypted,omitempty"`
 	Clipboard             bool             `json:"clipboard,omitempty"`
+	ShowLocalPointer      bool             `json:"show_local_pointer,omitempty"`
 	ColorDepth            int              `json:"color_depth,omitempty"`
 	Encoding              desktop.Encoding `json:"encoding,omitempty"`
 	Width                 int              `json:"width,omitempty"`
@@ -104,6 +105,8 @@ type Message struct {
 	Encoding   desktop.Encoding  `json:"encoding,omitempty"`
 	LockKeys   desktop.LockKeys  `json:"lock_keys,omitempty"`
 	Bells      int               `json:"bells,omitempty"`
+
+	CanRefreshFrame bool `json:"can_refresh_frame,omitempty"`
 }
 
 // Control operations.
@@ -121,6 +124,7 @@ const (
 	OpSetClipboard = "set_clipboard"
 	OpActive       = "active"
 	OpQuality      = "quality"
+	OpRefreshFrame = "refresh_frame"
 	OpLockKeys     = "lock_keys"
 	OpShared       = "shared"
 	OpBell         = "bell"

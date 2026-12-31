@@ -36,10 +36,16 @@ type aiCLILogin struct {
 	finished bool
 	geometry terminalGeometry
 }
+
+// The check stays the same across retries of one executable. Each interested
+// conversation and the sign-in action can independently stop waiting for it.
 type aiCLIAuthCheck struct {
-	provider store.Provider
-	cancel   context.CancelFunc
+	kind, path string
+	cancel     context.CancelFunc
 }
+
+// aiCheckAuth is cli.CheckAuth; tests replace it, so a check runs no real CLI.
+var aiCheckAuth = cli.CheckAuth
 
 func (s *State) aiSetAuth(id string, status cli.AuthState) {
 	if s.ai.auth == nil {
@@ -59,47 +65,75 @@ func (s *State) aiResetCLIAuth(id string) {
 	s.aiSetAuth(id, cli.AuthUnknown)
 }
 
-func (s *State) aiCheckCLIAuth(p store.Provider) {
+func (s *State) aiCheckCLIAuth(p store.Provider) *aiCLIAuthCheck {
 	if !store.IsCLIKind(p.Kind) {
-		return
+		return nil
 	}
 	if s.ai.authChecks == nil {
 		s.ai.authChecks = make(map[string]*aiCLIAuthCheck)
 	}
-	if old := s.ai.authChecks[p.ID]; old != nil {
-		old.cancel()
+	check := s.ai.authChecks[p.ID]
+	if check != nil {
+		check.cancel()
+	}
+	if check == nil || check.kind != p.Kind || check.path != p.CLIPath {
+		check = &aiCLIAuthCheck{kind: p.Kind, path: p.CLIPath}
+		s.ai.authChecks[p.ID] = check
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	check := &aiCLIAuthCheck{provider: p, cancel: cancel}
-	s.ai.authChecks[p.ID] = check
+	check.cancel = cancel
 	s.aiSetAuth(p.ID, cli.AuthChecking)
+	checkAuth := aiCheckAuth
 	go func() {
-		status, err := cli.CheckAuth(ctx, p.Kind, p.CLIPath)
+		status, err := checkAuth(ctx, p.Kind, p.CLIPath)
 		s.aiPost(func(s *State) {
-			if s.ai.authChecks[p.ID] != check {
+			// A newer probe can own the same check, but never this context.
+			if ctx.Err() != nil || s.ai.authChecks[p.ID] != check {
 				return
 			}
 			delete(s.ai.authChecks, p.ID)
 			cancel()
 			current, ok := s.aiProviderByID(p.ID)
-			if !ok {
-				return
-			}
-			if current.Kind != p.Kind || current.CLIPath != p.CLIPath {
-				// The executable changed while this check ran. If another check
-				// has already started, leave its Checking state alone; otherwise
-				// clear the stale state so the action becomes reachable again.
-				if s.ai.authChecks[p.ID] == nil {
-					s.aiSetAuth(p.ID, cli.AuthUnknown)
-				}
+			if !ok || current.Kind != p.Kind || current.CLIPath != p.CLIPath {
+				s.aiSetAuth(p.ID, cli.AuthUnknown)
 				return
 			}
 			s.aiSetAuth(p.ID, status)
+			s.ai.eachConversation(func(c *aiConversation) {
+				if c.loginCheck == check {
+					c.loginCheck = nil
+					// CLIs without a status command need their only recovery path.
+					if status != cli.AuthConfigured {
+						c.needLogin = p.ID
+					}
+				}
+			})
+			cfg := &s.ai.cfg
+			signIn := cfg.loginCheck == check
+			if signIn {
+				cfg.loginCheck = nil
+			}
+			if !s.aiSettingsVisible() || s.settingsSubTab() != settingsTabAIProviders ||
+				cfg.dialog != aiDialogNone || s.aiInspectedProviderID() != p.ID {
+				return
+			}
 			if err != nil {
-				s.ai.cfg.notice = s.aiCLIError(err.Error())
+				cfg.notice = s.aiCLIError(err.Error())
+			}
+			if signIn && status != cli.AuthConfigured {
+				s.aiStartCLILogin(p.ID, cfg.loginDevice)
 			}
 		})
 	}()
+	return check
+}
+
+// A failed turn alone does not prove the CLI is signed out. Only the turn
+// that reported the error may offer sign-in when the status arrives.
+func (s *State) aiConfirmLoginRequired(c *aiConversation, providerID string) {
+	if p, ok := s.aiProviderByID(providerID); ok {
+		c.loginCheck = s.aiCheckCLIAuth(p)
+	}
 }
 
 // aiStartCLILogin starts the official CLI sign-in for a provider. A CLI whose
@@ -112,6 +146,14 @@ func (s *State) aiStartCLILogin(id string, device bool) {
 	}
 	p, ok := s.aiProviderByID(id)
 	if !ok || !store.IsCLIKind(p.Kind) {
+		return
+	}
+	s.ai.cfg.loginCheck = nil
+	if status := s.ai.auth[p.ID]; status == cli.AuthConfigured || status == cli.AuthChecking {
+		// Only the most recent button press may start a login. Kiro refuses
+		// to sign in again while signed in, but the cached state can be stale.
+		s.ai.cfg.loginDevice = device
+		s.ai.cfg.loginCheck = s.aiCheckCLIAuth(p)
 		return
 	}
 	if cli.LoginClearsCredentials(p.Kind) && (s.ai.auth[p.ID] != cli.AuthSignedOut || cli.HasStoredCredentials(p.Kind)) {
@@ -360,7 +402,7 @@ func (s *State) declareAICLILogin() {
 	height := min(float32(420), max(float32(180), viewport.Height-230))
 	description := m.CLIAuthSensitive
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.CLIAuthTitle + " · " + login.provider.Name, Description: description, Width: width,
+		Title: m.CLIAuthTitle + " (" + login.provider.Name + ")", Description: description, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitAISetFormDismiss, CloseID: hitAISetFormClose, InitialFocusID: hitAICLILoginTerminal,
 	})
@@ -417,6 +459,12 @@ const settingsModelsAnchor = "\x00models"
 // narrow page puts it on a row of its own, which has no name.
 const settingsModelFilterAnchor = "\x00model-filter"
 
+// cliHasDeviceLogin reports whether the CLI's sign-in offers a device-code
+// flow, as shown by the sign-in row and included in settings search.
+func cliHasDeviceLogin(kind string) bool {
+	return kind == store.KindCodexCLI || kind == store.KindKiroCLI
+}
+
 func (s *State) paintAICLIAuth(page *settingsPage) {
 	p, ok := s.aiSelectedProvider()
 	if !ok || !store.IsCLIKind(p.Kind) {
@@ -450,7 +498,7 @@ func (s *State) paintAICLIAuth(page *settingsPage) {
 			// status words wrap instead.
 			ui.Row().Gap(8).Shrink(0).Children(func() {
 				page.button(hitAICLIRecheck, m.CLIAuthRecheck, aiButtonOutline, s.ai.auth[p.ID] == cli.AuthChecking)
-				if p.Kind == store.KindCodexCLI {
+				if cliHasDeviceLogin(p.Kind) {
 					page.button(hitAICLIDevice, m.CLIAuthDevice, aiButtonOutline, s.ai.login != nil)
 				}
 				page.button(hitAICLILogin, m.CLIAuthLogin, aiButtonPrimary, s.ai.login != nil)
@@ -490,6 +538,10 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrVersion
 	case "login_required":
 		return m.CLIErrLogin
+	case "start_timeout":
+		return m.CLIErrStartTimeout
+	case "mcp_start_failed":
+		return m.CLIErrMCPStart
 	case "images_unsupported":
 		return m.CLIErrImagesUnsupported
 	case "model_discovery_failed":

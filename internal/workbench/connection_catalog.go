@@ -134,9 +134,15 @@ type connectionRoute struct {
 	jumpPolicies []jumpPolicy
 }
 
+func (route connectionRoute) equal(other connectionRoute) bool {
+	return route.proxyKey == other.proxyKey && route.jumpPath == other.jumpPath &&
+		slices.EqualFunc(route.jumpPolicies, other.jumpPolicies, jumpPolicy.equal)
+}
+
 type jumpPolicy struct {
 	id              uint32
 	auth            hostAuth
+	endpoint        sshconn.Endpoint
 	identity        string
 	credential      string
 	identitiesOnly  bool
@@ -147,7 +153,7 @@ type jumpPolicy struct {
 }
 
 func (policy jumpPolicy) equal(other jumpPolicy) bool {
-	return policy.id == other.id && policy.auth == other.auth && policy.identity == other.identity &&
+	return policy.id == other.id && policy.auth == other.auth && policy.endpoint == other.endpoint && policy.identity == other.identity &&
 		policy.credential == other.credential && policy.identitiesOnly == other.identitiesOnly &&
 		policy.interactiveOnly == other.interactiveOnly && policy.options.Equal(other.options) &&
 		policy.algoMode == other.algoMode && policy.algoList == other.algoList
@@ -155,18 +161,27 @@ func (policy jumpPolicy) equal(other jumpPolicy) bool {
 
 // login is the account a connection to host signs in as.
 func (catalog *hostCatalog) login(host Host) string {
-	if host.isWSL() {
+	if host.PromptUsername && !host.askedUser {
+		return ""
+	}
+	if host.isWSL() || host.isLocalShell() {
 		return host.User
 	}
 	if name := catalog.storedLogin(host); name != "" {
 		return name
 	}
+	if host.Protocol == protocolFTP {
+		return "anonymous"
+	}
 	return catalog.systemUser
 }
 
 // storedLogin is the login name the host itself names: its own, else the one of
-// the identity it uses. Empty when neither has one, and the system user applies.
+// the identity it uses. A per-connection prompt overrides both until answered.
 func (catalog *hostCatalog) storedLogin(host Host) string {
+	if host.PromptUsername && !host.askedUser {
+		return ""
+	}
 	if host.User != "" {
 		return host.User
 	}
@@ -327,7 +342,10 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 		return authentication
 	}
 	switch host.Auth {
-	case authPassword:
+	case authPassword, authBitwarden:
+		// Bitwarden authenticates with the same SSH methods as a password
+		// host; only where the password comes from differs, and that is
+		// resolved when the server asks for it (see autofill).
 		return sshconn.Authentication{
 			Methods:       sshconn.AuthKeyboardInteractive | sshconn.AuthPassword,
 			IdentityFiles: []string{},
@@ -376,7 +394,7 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 func (catalog *hostCatalog) algorithmsFor(target Host, jumps []Host) map[string]sshconn.Algorithms {
 	var result map[string]sshconn.Algorithms
 	for _, host := range append([]Host{target}, jumps...) {
-		if algorithms := host.algorithms(); !algorithms.IsZero() && host.isSSH() {
+		if algorithms := host.algorithms(); !algorithms.IsZero() && host.Protocol.usesSSH() {
 			if result == nil {
 				result = make(map[string]sshconn.Algorithms)
 			}
@@ -575,7 +593,7 @@ var errProxyCommandUnconfirmed = errors.New("the proxy command imported from an 
 // proxyForHost resolves a host's policy at connection time so inherited hosts
 // observe later changes to the global proxy.
 func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Proxy {
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb {
+	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || host.isLocalShell() {
 		return nil
 	}
 	if host.ProxyProfile != "" {
@@ -616,7 +634,9 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
+		InteractiveSFTP:         host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP,
 		ProbesRefused:           host.ProbesRefused,
+		NoProbes:                host.Protocol == protocolSFTP,
 		DeviceConsole:           host.DeviceConsole,
 		Notify:                  env.Notify,
 		DebugLog:                env.SSHDebugLog,
@@ -630,6 +650,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	targetEndpoint := sshconn.Endpoint{Host: host.Address, Port: host.Port, User: catalog.login(host)}
 	config.Authentication[targetEndpoint] = catalog.authenticationFor(host)
 	config.KeepAlive = catalog.keepAliveFor(host)
+	config.KeepAlive.SendIgnore = host.tcpKeepAlive && config.KeepAlive.Interval > 0
 	var synced syncedHostKeys
 	if catalog.syncedHostKeys != nil {
 		synced = catalog.syncedHostKeys()
@@ -637,6 +658,17 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	config.AcceptNewHostKeys = catalog.acceptNewHostKeysFor(host, synced)
 	config.OpenSSHKnownHosts = sshconn.OpenSSHKnownHostsFiles()
 	chain, valid := catalog.proxyChainFor(host)
+	// Non-interactive callers cannot answer a per-host login prompt. Never
+	// let the transport substitute the local account, including on a hop.
+	if host.PromptUsername && !host.askedUser {
+		valid = false
+	}
+	for _, hop := range chain {
+		if hop.PromptUsername && !hop.askedUser {
+			valid = false
+			break
+		}
+	}
 	config.Algorithms = catalog.algorithmsFor(host, chain)
 	disableKeepAliveForTunnel(host, &config)
 	config.TrustTunnelHostKey = loopbackTunnel(host)
@@ -652,12 +684,12 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		for source := len(chain) - 1; source >= 0; source-- {
 			jump := chain[source]
 			algoMode, algoList := jump.savedAlgo()
+			endpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: catalog.login(jump)}
 			route.jumpPolicies = append(route.jumpPolicies, jumpPolicy{
-				id: jump.ID, auth: jump.Auth, identity: jump.Identity, credential: jump.Credential,
+				id: jump.ID, auth: jump.Auth, endpoint: endpoint, identity: jump.Identity, credential: jump.Credential,
 				identitiesOnly: jump.IdentitiesOnly, interactiveOnly: jump.InteractiveOnly,
 				options: jump.SSHOptions.Clone(), algoMode: algoMode, algoList: algoList,
 			})
-			endpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: catalog.login(jump)}
 			config.ProxyJumps[len(chain)-1-source] = endpoint
 			config.Authentication[endpoint] = catalog.authenticationFor(jump)
 			config.EndpointKeepAlive[endpoint] = catalog.keepAliveFor(jump)
@@ -703,9 +735,10 @@ func (catalog *hostCatalog) connectionTimeoutFor(host Host) time.Duration {
 }
 
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
+	useTCP := host.probesDisabled() || host.tcpKeepAlive
 	options := host.SSHOptions
 	if options != nil && (options.ServerAliveInterval != nil || options.ServerAliveCountMax != nil) {
-		config := sshconn.KeepAliveConfig{UseTCP: host.probesDisabled()}
+		config := sshconn.KeepAliveConfig{UseTCP: useTCP}
 		if options.ServerAliveInterval != nil {
 			config.Interval = time.Duration(*options.ServerAliveInterval) * time.Second
 		} else {
@@ -726,7 +759,7 @@ func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 		// dead. An interactive-only host uses the same count for its TCP
 		// keepalive.
 		count := 3
-		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.probesDisabled()}
+		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: useTCP}
 	}
 	return sshconn.KeepAliveConfig{}
 }
@@ -778,7 +811,7 @@ func decodeHosts(saved []savedHost, known map[string]uint32, next uint32) (hosts
 	hosts = make([]Host, 0, len(saved))
 	usedIDs := make(map[string]struct{}, len(saved))
 	for _, entry := range saved {
-		if entry.Label == "" || entry.Address == "" && entry.Protocol != "wsl" {
+		if entry.Label == "" || entry.Address == "" && entry.Protocol != "wsl" && entry.Protocol != "local" {
 			continue
 		}
 		id, kept := known[entry.ID]
@@ -792,7 +825,7 @@ func decodeHosts(saved []savedHost, known map[string]uint32, next uint32) (hosts
 			ProbesAnswered: entry.ProbesAnswered,
 			ProbesRefused:  entry.ProbesRefused,
 		}
-		if !host.applyTransport(entry.savedTransport) || !validWSLEndpoint(host) {
+		if !host.applyTransport(entry.savedTransport) || !validLocalHostEndpoint(host) {
 			if !kept {
 				next--
 			}
@@ -914,12 +947,32 @@ func agentHostSet(ids []string) map[string]bool {
 	return set
 }
 
-// agentHostList is the hosts an agent may use, in catalog order: the SSH hosts
-// whose catalog id is in agentHosts.
+// Web MCP has a separate SSH-only grant store.
+func (host Host) supportsAgent() bool {
+	return host.isSSH() || host.Protocol == protocolFTP && !browserPlatform()
+}
+
+// Keep the two grants distinct on disk. A synced protocol change must never
+// turn file access into permission to run commands, or vice versa.
+func (saved *savedState) agentPermissions() map[string]bool {
+	ssh, ftp := agentHostSet(saved.AgentHosts), agentHostSet(saved.AgentFTPHosts)
+	if len(ssh)+len(ftp) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(ssh)+len(ftp))
+	for _, h := range saved.Hosts {
+		if hostIsSSH(h) && ssh[h.ID] || h.Protocol == "ftp" && ftp[h.ID] && !browserPlatform() {
+			allowed[h.ID] = true
+		}
+	}
+	return allowed
+}
+
+// agentHostList returns authorized hosts in catalog order.
 func (catalog *hostCatalog) agentHostList() []Host {
-	var allowed []Host
+	allowed := make([]Host, 0, len(catalog.agentHosts))
 	for _, host := range catalog.hosts {
-		if host.isSSH() && catalog.agentHosts[host.CatalogID] {
+		if host.supportsAgent() && catalog.agentHosts[host.CatalogID] {
 			allowed = append(allowed, host)
 		}
 	}
@@ -994,7 +1047,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		proxy:         decodeOutboundProxy(saved.OutboundProxy),
 		proxyProfiles: decodeProxyProfiles(saved.ProxyProfiles),
 		systemUser:    systemUser,
-		agentHosts:    agentHostSet(saved.AgentHosts),
+		agentHosts:    saved.agentPermissions(),
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
 	}
 	catalog.connectionTimeout, catalog.connectionKeepAlive = connectionTimes(saved)
@@ -1020,7 +1073,7 @@ func (catalog *hostCatalog) effectiveAgentHostMode() agentHostMode {
 		return agentHostModeAll
 	case agentHostModeNone:
 		for _, host := range catalog.hosts {
-			if host.isSSH() && catalog.agentHosts[host.CatalogID] {
+			if host.supportsAgent() && catalog.agentHosts[host.CatalogID] {
 				return agentHostModeFollow
 			}
 		}
@@ -1049,10 +1102,9 @@ func (catalog *hostCatalog) setAgentHostMode(mode agentHostMode) {
 	catalog.agentHostMode = mode
 }
 
-// setAgentAccess opens a host to agents or closes it. Only an SSH host can be
-// opened.
+// FTP always requires individual consent, even under the bulk SSH default.
 func (catalog *hostCatalog) setAgentAccess(host Host, open bool) {
-	if !host.isSSH() || !open {
+	if !host.supportsAgent() || !open {
 		delete(catalog.agentHosts, host.CatalogID)
 		return
 	}

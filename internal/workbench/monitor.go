@@ -26,6 +26,7 @@ var (
 	hitMonitorEvery2        = tree.ID(monitorHits, "every-2")
 	hitMonitorEvery5        = tree.ID(monitorHits, "every-5")
 	hitMonitorEvery10       = tree.ID(monitorHits, "every-10")
+	hitMonitorMounts        = tree.ID(monitorHits, "mounts")
 	hitMonitorDisks         = tree.ID(monitorHits, "more-disks")
 	hitMonitorHardware      = tree.ID(monitorHits, "hardware")
 	hitMonitorLogins        = tree.ID(monitorHits, "logins")
@@ -114,7 +115,7 @@ type monitorCoreText struct {
 	value          float64
 }
 type monitorGPUProcessText struct {
-	label, memory string
+	label, pid, memory string
 }
 type monitorGPUText struct {
 	name, memory, util, power, temperature               string
@@ -174,7 +175,7 @@ type monitorView struct {
 	uptimeText                                               string
 	networkText                                              string
 	intervalText                                             string
-	moreDisks                                                string
+	moreDisks, mountCount                                    string
 	disks                                                    []monitorDiskText
 	networks                                                 []monitorNetworkText
 	listens                                                  []monitorListenText
@@ -235,14 +236,11 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 	return plan.docked(sidePanelAssistant) && plan.docked(sidePanelMonitor)
 }
 
-// monitorDrawer reports whether the monitor is open but has no room beside the
-// panes, so it shows as a drawer over them.
+// monitorDrawer reports whether the monitor is currently the active workspace
+// modal drawer over the panes at narrow widths.
 func (state *State) monitorDrawer(size gfx.Size) bool {
-	workspace := state.deck.ActiveWorkspace()
-	if state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
-		return false
-	}
-	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
+	panel, ok := state.activeWorkspaceDrawerPanel(size)
+	return ok && panel == sidePanelMonitor
 }
 
 func (state *State) ensureMonitor(session *Session) {
@@ -252,10 +250,7 @@ func (state *State) ensureMonitor(session *Session) {
 	if session.stats == nil {
 		session.stats = &remoteStatsView{state: remoteStatsMeasuring}
 		session.stats.panel.interval = 2
-		// The memory breakdown and the process list are the page's inventory:
-		// they open with it rather than making the user find the chevrons first
-		// — the list's search box lives inside it and would be hidden too.
-		session.stats.panel.memoryOpen = true
+		// Keep the process search visible when its page first opens.
 		session.stats.panel.procsOpen = true
 		session.stats.panel.hardwareOpen = !session.isLocal()
 	}
@@ -329,6 +324,8 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		state.contextRect = gfx.Rect{}
 		if willDetach {
 			state.detachSidePanelForSessionAt(sidePanelMonitor, wsSessionID, nil)
+		} else if state.viewport.Width > 0 && state.viewport.Height > 0 {
+			state.reconcileWorkspacePanels(state.viewport, sidePanelMonitor)
 		}
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)
@@ -457,12 +454,15 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		v.panel.hardwareOpen = !v.panel.hardwareOpen
 	case hitMonitorLogins:
 		v.panel.loginsClosed = !v.panel.loginsClosed
-	case hitMonitorOverview, hitMonitorDiskPage, hitMonitorNetworkPage, hitMonitorProcessPage:
+	case hitMonitorOverview, hitMonitorDiskPage, hitMonitorNetworkPage, hitMonitorProcessPage, hitMonitorMounts:
+		if id == hitMonitorMounts {
+			v.panel.disksCollapsed = false
+		}
 		v.panel.page = 0
 		if id == hitMonitorProcessPage {
 			v.panel.page = 1
 		}
-		if id == hitMonitorDiskPage {
+		if id == hitMonitorDiskPage || id == hitMonitorMounts {
 			v.panel.page = 2
 		}
 		if id == hitMonitorNetworkPage {
@@ -601,9 +601,9 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	if p.sample.NetworkUnavailable {
 		p.downText, p.upText = "—", "—"
 	}
-	p.networkText = m.Network + " · " + m.AllNetworks
+	p.networkText = m.Network + " (" + m.AllNetworks + ")"
 	if p.sample.NetworkInterface != "" {
-		p.networkText = m.Network + " · " + p.sample.NetworkInterface
+		p.networkText = m.Network + " (" + p.sample.NetworkInterface + ")"
 	}
 	p.loadText = m.WaitingDetails
 	p.coresText = "—"
@@ -640,11 +640,11 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 		if n, err := strconv.Atoi(id); err == nil {
 			name = strconv.Itoa(n + 1)
 		}
-		p.cores = append(p.cores, monitorCoreText{label: "Core " + name, percent: fmt.Sprintf("%.1f%%", core.Percent), value: core.Percent})
+		p.cores = append(p.cores, monitorCoreText{label: state.noteText("Core ", "核心 ", "Ядро ") + name, percent: fmt.Sprintf("%.1f%%", core.Percent), value: core.Percent})
 	}
 	p.coresTitle = fmt.Sprintf(m.CoresTitleFmt, max(p.data.CPUCount, len(p.cores)))
 	if p.data.CPUCount == 0 && len(p.cores) == 0 {
-		p.coresTitle = m.CPU + " · " + m.Unavailable
+		p.coresTitle = m.CPU + " (" + m.Unavailable + ")"
 	}
 	p.coreMoreText = fmt.Sprintf(m.CoresMoreFmt, len(p.cores))
 	if p.data.CPUCount > len(p.cores) {
@@ -698,6 +698,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 			visible++
 		}
 	}
+	p.mountCount = fmt.Sprintf(state.messages.Dashboard.MountCount, len(p.disks))
 	p.moreDisks = fmt.Sprintf(m.MoreDisksFmt, max(0, len(p.disks)-visible))
 	p.networks = p.networks[:0]
 	for _, n := range p.data.Networks {
@@ -714,7 +715,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	p.procs = p.procs[:0]
 	for _, process := range p.data.Processes {
 		p.procs = append(p.procs, monitorProcessText{
-			name: monitorProcessName(process.Name), pid: process.PID,
+			name: process.Name, pid: process.PID,
 			cpu:      fmt.Sprintf("%.1f%%", process.CPUPercent),
 			memory:   fmt.Sprintf("%.1f%%", process.MemoryPercent),
 			rss:      monitorBytes(process.MemoryBytes),
@@ -749,7 +750,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 		gpu := &p.sample.GPUs[index]
 		name := gpu.Name
 		if len(p.sample.GPUs) > 1 {
-			name = fmt.Sprintf("GPU%d · %s", gpu.Index, gpu.Name)
+			name = fmt.Sprintf("GPU%d %s", gpu.Index, gpu.Name)
 		}
 		row := monitorGPUText{
 			name:             name,
@@ -761,7 +762,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 			powerValue:       -1,
 			temperature:      "—",
 			temperatureValue: -1,
-			processesKnown:   gpu.Vendor == "NVIDIA" && gpu.UUID != "",
+			processesKnown:   gpu.ProcessesKnown,
 		}
 		if gpu.UtilPercent >= 0 {
 			row.util = fmt.Sprintf("%.0f%%", gpu.UtilPercent)
@@ -783,7 +784,8 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 				memory = monitorBytes(process.MemoryUsedBytes)
 			}
 			row.processes = append(row.processes, monitorGPUProcessText{
-				label:  fmt.Sprintf("%s · PID %d", process.Name, process.PID),
+				label:  process.Name,
+				pid:    fmt.Sprintf("PID %d", process.PID),
 				memory: memory,
 			})
 		}
@@ -838,8 +840,6 @@ func monitorCapacity(used, total uint64) string {
 	return fmt.Sprintf("%.1f / %.1f %s", float64(used)/scale, float64(total)/scale, units[i])
 }
 
-// monitorProcessName is what a row calls the process: macOS reports the path of
-// the executable, whose last part is the name the other systems report.
 // refilterProcesses rebuilds the rows the list shows: everything the host
 // reported, narrowed by the search box. The snapshot itself is kept, so
 // clearing the query needs no new reading.
@@ -851,13 +851,6 @@ func (p *monitorView) refilterProcesses() {
 			p.procShown = append(p.procShown, process)
 		}
 	}
-}
-
-func monitorProcessName(name string) string {
-	if index := strings.LastIndexByte(name, '/'); index >= 0 && index < len(name)-1 {
-		return name[index+1:]
-	}
-	return name
 }
 
 // sortMonitorProcesses orders the rows the panel already has, never the host's

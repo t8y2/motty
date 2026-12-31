@@ -266,6 +266,9 @@ func (state *State) selectSessionLogRecord(id string) {
 	if id == "" {
 		return
 	}
+	if view.detailOpen && view.selected == id {
+		return
+	}
 	view.selected = id
 	view.detailOpen = true
 	view.resetEvents = true

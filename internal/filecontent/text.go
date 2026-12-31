@@ -1,6 +1,6 @@
 // Package filecontent decodes bounded file content without silently changing its
-// encoding. Legacy encodings require an explicit choice; byte round trips are
-// checked before text is admitted to an editor and before it is saved.
+// encoding. Byte round trips are checked before legacy text is admitted to an
+// editor and before it is saved.
 package filecontent
 
 import (
@@ -32,11 +32,22 @@ func textLimit(limit int) (int, error) {
 }
 
 var (
-	ErrChooseEncoding = errors.New("choose the file's text encoding")
-	ErrBinary         = errors.New("unsupported binary file")
-	ErrEncoding       = errors.New("text cannot round-trip in the selected encoding")
-	ErrTooLarge       = errors.New("text file exceeds maximum size")
+	ErrChooseEncoding   = errors.New("choose the file's text encoding")
+	ErrBinary           = errors.New("unsupported binary file")
+	ErrControlCharacter = errors.New("file contains control characters")
+	ErrEncoding         = errors.New("text cannot round-trip in the selected encoding")
+	ErrTooLarge         = errors.New("text file exceeds maximum size")
 )
+
+// textControlAllowed reports whether a control character belongs in an
+// editable text file. ESC is kept so logs with terminal color sequences
+// (Ansible, docker compose, kubectl, CI output) open, edit and save their bytes
+// unchanged, as other code editors do; the editor draws it as a visible label.
+// NUL is classified as binary before this check. Other controls still point at
+// binary data rather than text.
+func textControlAllowed(r rune) bool {
+	return r == '\x1b'
+}
 
 var Encodings = []string{"UTF-8", "UTF-16LE", "UTF-16BE", "UTF-32LE", "UTF-32BE", "GB18030", "GBK", "Big5", "Shift_JIS", "EUC-JP", "EUC-KR", "Windows-1252", "ISO-8859-1", "ISO-8859-15", "KOI8-R"}
 
@@ -103,6 +114,13 @@ func bom(name string) []byte {
 	return nil
 }
 
+// SupportsBOM reports whether Encode can write a byte order mark for name. A
+// document converted to an encoding without one must drop its BOM flag, or
+// Encode refuses to write it.
+func SupportsBOM(name string) bool {
+	return bom(name) != nil
+}
+
 // Decode reads data whose size the caller already bounded with limit, which is
 // also the bound the decoded text may occupy.
 func Decode(data []byte, name string, limit int) (Text, error) {
@@ -157,8 +175,8 @@ func Decode(data []byte, name string, limit int) (Text, error) {
 		return Text{}, ErrEncoding
 	}
 	for _, r := range string(decoded) {
-		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' && r != '\f' {
-			return Text{}, ErrBinary
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' && r != '\f' && !textControlAllowed(r) {
+			return Text{}, ErrControlCharacter
 		}
 	}
 	var text strings.Builder
@@ -188,6 +206,22 @@ func Decode(data []byte, name string, limit int) (Text, error) {
 	return Text{Value: text.String(), Format: format}, nil
 }
 
+// UsesOnlyCRLF reports whether value has at least one line break and every
+// break is CRLF. A file with mixed endings must keep its individual breaks.
+func UsesOnlyCRLF(value string) bool {
+	pairs := strings.Count(value, "\r\n")
+	return pairs > 0 && strings.Count(value, "\r") == pairs && strings.Count(value, "\n") == pairs
+}
+
+// NormalizeLineEndings replaces every CRLF, CR and LF with ending.
+func NormalizeLineEndings(value, ending string) string {
+	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	if ending != "\n" {
+		value = strings.ReplaceAll(value, "\n", ending)
+	}
+	return value
+}
+
 // Encode writes value back in format, refusing an encoded document larger than
 // limit.
 func Encode(value string, format Format, limit int) ([]byte, error) {
@@ -195,13 +229,13 @@ func Encode(value string, format Format, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	value = NormalizeLineEndings(value, "\n")
 	if !utf8.ValidString(value) {
 		return nil, ErrEncoding
 	}
 	for _, r := range value {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\f' {
-			return nil, ErrBinary
+		if unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\f' && !textControlAllowed(r) {
+			return nil, ErrControlCharacter
 		}
 	}
 	var text strings.Builder

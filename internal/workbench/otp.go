@@ -291,7 +291,7 @@ func (state *State) pickScannedSecret(secrets []otp.Secret) (otp.Secret, bool) {
 func scannedLabel(secret otp.Secret) string {
 	switch {
 	case secret.Issuer != "" && secret.Account != "":
-		return secret.Issuer + " · " + secret.Account
+		return secret.Issuer + " (" + secret.Account + ")"
 	case secret.Issuer != "":
 		return secret.Issuer
 	}

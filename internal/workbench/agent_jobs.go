@@ -111,7 +111,7 @@ func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArg
 		entry: entry, connect: connect, backend: b, cancel: cancel, done: jobCtx.Done(), interactive: interactive,
 		tap: tap, state: gate.JobRunning, exitCode: -1, lastActivity: time.Now(),
 	}
-	if err := b.addJob(ctx, job); err != nil {
+	if err := b.addJob(ctx, job, args.Command); err != nil {
 		cancel()
 		entry.release()
 		return gate.JobStatus{}, err
@@ -251,7 +251,7 @@ func (j *agentJob) endedAt() (time.Time, bool) {
 
 // addJob registers a job, first dropping expired ones and then the oldest
 // finished ones when the table is full. A running job is never dropped.
-func (b *agentBackend) addJob(ctx context.Context, job *agentJob) error {
+func (b *agentBackend) addJob(ctx context.Context, job *agentJob, command string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -259,11 +259,19 @@ func (b *agentBackend) addJob(ctx context.Context, job *agentJob) error {
 	}
 	// A level lowered since the gate let this call through already swept the
 	// running jobs; this one must not start after that sweep.
-	if !(*b.permitted.Load())[job.entry.host.CatalogID] {
+	if !b.view.Load().permitsProtocol(job.entry.host.CatalogID, protocolSSH) {
 		return errAgentNoHost
 	}
 	if b.loweredSince(ctx) {
 		return errAgentLowered
+	}
+	policy := b.currentAccess().blocklist
+	if job.interactive {
+		if policy.Enabled() {
+			return gate.ErrRawTerminalInputBlocked
+		}
+	} else if err := policy.Check(tools.NameTerminalStart, command); err != nil {
+		return err
 	}
 	now := time.Now()
 	running := 0
@@ -305,7 +313,7 @@ func (b *agentBackend) job(owner, id string) (*agentJob, error) {
 	b.mu.Lock()
 	job := b.jobs[id]
 	b.mu.Unlock()
-	if job == nil || owner == "" || job.owner != owner || !(*b.permitted.Load())[job.entry.host.CatalogID] {
+	if job == nil || owner == "" || job.owner != owner || !b.view.Load().permitsProtocol(job.entry.host.CatalogID, protocolSSH) {
 		return nil, gate.ErrNoJob
 	}
 	if job.interactive && !b.currentAccess().writes() {

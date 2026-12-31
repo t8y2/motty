@@ -11,7 +11,7 @@ import (
 
 // hasTerminalSource reports whether a session identifies a terminal, including default WSL.
 func hasTerminalSource(session *Session) bool {
-	return session != nil && session.term != nil && (session.host.Address != "" || session.host.isWSL())
+	return session != nil && session.term != nil && (session.host.Address != "" || session.host.isWSL() || session.host.isLocalShell())
 }
 
 // duplicateTerminal 在新标签页中复制聚焦的终端。
@@ -52,7 +52,7 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 		state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
 		return result
 	}
-	if copySessionToTab(state, workspace, session, true) {
+	if copySessionToTab(state, workspace, session, true, nil) != nil {
 		result.Focus = state.activeTerminalFocusHit()
 	}
 	return result
@@ -61,8 +61,18 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 // closeFailedDuplicate cleans up a failed copy and restores focus if it was still active.
 func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	id, previous, err := session.ID, session.duplicateReturnWorkspace, session.err
+	// Detach before endSession so it cannot replace a refusal with "no session".
+	request := session.mcpDuplicate
+	session.mcpDuplicate = nil
 	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
 	restore := ok && state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace && state.deck.ActivePane(workspace) == pane
+	// Close a failed in-workspace copy in the background. Otherwise the
+	// deck focuses its right neighbor, which can be an unrelated host.
+	if restore && session.duplicateReturnSession != 0 {
+		if owner, source, found := state.deck.PaneForSession(layoutcore.SessionID(session.duplicateReturnSession)); found && owner == previous {
+			state.activatePane(owner, source)
+		}
+	}
 	if ok && state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		// Respect a tab the user locked while the shell was opening.
 		state.disconnect(session)
@@ -70,6 +80,7 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 		session.duplicatePending = false
 		session.splitFrom = 0
 		session.duplicateReturnWorkspace = 0
+		session.duplicateReturnSession = 0
 	} else if ended {
 		state.closeEndedSession(id)
 	} else {
@@ -78,7 +89,20 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	if restore && previous != 0 {
 		state.activateWorkspace(previous)
 	}
-	reportDuplicateFailure(state, err)
+	if request == nil {
+		reportDuplicateFailure(state, err)
+		return
+	}
+	// Do not expose arbitrary server-supplied text to the MCP client.
+	var refused *ssh.OpenChannelError
+	switch {
+	case errors.As(err, &refused):
+		request.report(errors.New("the SSH server refused another terminal on this connection"))
+	case errors.Is(err, errSharedShellOpenTimeout):
+		request.report(errSharedShellOpenTimeout)
+	default:
+		request.report(errors.New("could not open another SSH terminal on the source connection"))
+	}
 }
 
 // reportDuplicateFailure distinguishes a refused SSH channel from other errors.

@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 var hostDetailHits = tree.Feature("host-detail")
 
+var hitHostDetailCopy = tree.Sub(hostDetailHits, tree.Name("copy"))
 var hitHostDetailCard = tree.ID(hostDetailHits, "card")
 
 // hostDetailDelay and hostDetailLinger match the transfer detail preview: a
@@ -23,12 +26,12 @@ const (
 	hostDetailLinger = 140 * time.Millisecond
 
 	maxHostDetailFields = 7
-	hostDetailMinWidth  = float32(220)
+	hostDetailMinWidth  = float32(268)
 	hostDetailMaxWidth  = float32(440)
 	// hostDetailPadding and hostDetailRowGap keep the card compact, matching
 	// the card interior of comparable desktop clients.
 	hostDetailPadding = float32(12)
-	hostDetailRowGap  = float32(4)
+	hostDetailRowGap  = float32(6)
 	// hostDetailSideGap is the space between the sidebar's edge and the card,
 	// bridged by the arrow. The row slot ends 8px short of the sidebar's edge,
 	// so the offset adds that inset back.
@@ -58,15 +61,15 @@ type hostDetailState struct {
 	intent         components.HoverIntent
 	open           bool
 
+	selection  ui.TextSelectionState
 	cardLabel  string
 	fields     [maxHostDetailFields]hostDetailField
 	fieldCount int
-	lines      [maxHostDetailFields][]string
 
-	fontSize, lineHeight   float32
-	labelWidth, valueWidth float32
-	columnGap, rowGap      float32
-	bodyHeight, width      float32
+	fontSize, lineHeight float32
+	labelWidth           float32
+	columnGap, rowGap    float32
+	width                float32
 
 	body func()
 	draw func(*ui.DrawContext)
@@ -81,6 +84,7 @@ func (details *hostDetailState) beginPaint() {
 
 func (details *hostDetailState) dismiss() {
 	details.showing, details.leftAt, details.open = 0, 0, false
+	details.selection = ui.TextSelectionState{}
 	details.intent.Reset()
 }
 
@@ -115,15 +119,18 @@ func (details *hostDetailState) suppressesTooltip() bool {
 // rows that recorded their boxes.
 func (state *State) declareHostDetailPreview() {
 	details := &state.hostDetail
-	if state.hostPrivacy.enabled || state.hostSort.enabled {
+	if !state.hostsPanelLive() || state.hostPrivacy.enabled || state.hostSort.enabled {
 		details.dismiss()
 		return
 	}
 	canvas := ui.Canvas()
 	ref, anchor := details.current, details.currentBox
 	hover, now := details.hover, canvas.Now()
+	copyID := hitHostDetailCopy.At(int(details.showing))
+	active := details.showing != 0 && (details.selection.Active(canvas.Hovered()) ||
+		canvas.Hovered() == hitHostDetailCard || canvas.Hovered() == copyID || canvas.Pressed() == copyID)
 	var candidate gfx.ID
-	if hover.id != 0 && canvas.Pressed().IsZero() && details.hoverBox.Valid() {
+	if !active && hover.id != 0 && canvas.Pressed().IsZero() && details.hoverBox.Valid() {
 		candidate = hover.target
 	}
 	ready, wait := details.intent.Rest(candidate, time.Time{}.Add(now), hostDetailDelay)
@@ -131,7 +138,7 @@ func (state *State) declareHostDetailPreview() {
 	case !ready.IsZero():
 		ref, anchor = hover, details.hoverBox
 		details.leftAt = 0
-	case canvas.Hovered() == hitHostDetailCard && details.showing != 0:
+	case active:
 		details.leftAt = 0
 	case details.showing != 0 && canvas.Pressed().IsZero():
 		if details.leftAt == 0 {
@@ -153,7 +160,11 @@ func (state *State) declareHostDetailPreview() {
 	if ref.id == 0 || ref.index < 0 || ref.index >= len(state.hosts) ||
 		state.hosts[ref.index].ID != ref.id || !anchor.Valid() {
 		details.showing, details.leftAt, details.open = 0, 0, false
+		details.selection = ui.TextSelectionState{}
 		return
+	}
+	if details.showing != ref.id {
+		details.selection = ui.TextSelectionState{NoContextMenu: true}
 	}
 	details.showing = ref.id
 	host := state.hosts[ref.index]
@@ -176,36 +187,85 @@ func (state *State) declareHostDetailPreview() {
 	}
 }
 
-// prepare fills the card's fields and wraps their values for the available
-// width. The card is content-sized within a minimum and maximum width.
-func (details *hostDetailState) prepare(canvas *gfx.Canvas, state *State, host Host, viewport gfx.Rect) {
-	m, theme := state.messages, state.Theme()
-	metrics := theme.Metrics
-	details.fontSize = metrics.FontSizeS
-	details.lineHeight = details.fontSize + 5
-	details.columnGap = metrics.GapItem
-	details.rowGap = hostDetailRowGap
-	pad := hostDetailPadding
+// A pasted URL may survive in the label or notes after a protocol change.
+var hostDetailPassword = regexp.MustCompile("(?i)([a-z][a-z0-9+.-]*://[^/\\s?#:]*:)[^/\\s?#]*@")
 
-	details.cardLabel = host.Label
+func hostDetailText(value string) string {
+	if !strings.Contains(value, "://") || !strings.Contains(value, "@") {
+		return value
+	}
+	return hostDetailPassword.ReplaceAllString(value, "${1}xxxxx@")
+}
+
+func (details *hostDetailState) fillFields(state *State, host Host) {
+	m := state.messages
 	details.fieldCount = 0
 	add := func(label, value string) {
 		if value == "" || details.fieldCount >= len(details.fields) {
 			return
 		}
-		details.fields[details.fieldCount] = hostDetailField{label: label, value: value}
+		details.fields[details.fieldCount] = hostDetailField{label: label, value: hostDetailText(value)}
 		details.fieldCount++
 	}
 	add(m.FieldLabel, host.Label)
 	add(m.CopyInfoFieldProtocol, state.hostProtocolTagLabel(host))
 	add(m.FieldAddress, host.Address)
-	if host.Port != 0 && host.Protocol != protocolSerial && !host.isWSL() {
+	if host.Port != 0 && host.Protocol != protocolSerial && !host.isLocal() {
 		add(m.FieldPort, strconv.Itoa(int(host.Port)))
 	}
-	add(m.FieldUser, state.connectionCopyUsername(host))
+	if host.isWSL() {
+		add(m.FieldUser, host.User)
+	} else {
+		add(m.FieldUser, state.connectionCopyUsername(host))
+	}
 	add(m.FieldTags, strings.TrimSpace(host.Tags))
-	add(m.FieldHostNotes, state.hostNotesTooltip(host))
+	add(m.FieldHostNotes, normalizeHostNotes(host.Notes))
+}
 
+func (state *State) copyHostDetails() {
+	d := &state.hostDetail
+	if !d.open || !state.hostsPanelLive() || state.hostPrivacy.enabled || state.hostSort.enabled {
+		return
+	}
+	host, ok := state.hostByID(d.showing)
+	if !ok {
+		return
+	}
+	var live hostDetailState
+	live.fillFields(state, host)
+	// Do not copy an edit the user has not yet seen.
+	if !slices.Equal(d.fields[:d.fieldCount], live.fields[:live.fieldCount]) {
+		return
+	}
+	var b strings.Builder
+	for _, f := range live.fields[:live.fieldCount] {
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(f.label)
+		b.WriteString(": ")
+		b.WriteString(f.value)
+	}
+	label := state.messages.HostsPanel.CopyAll
+	state.writeClipboardText(b.String(), func() {
+		state.stopSecretClipboardClear()
+		state.showActionInfo(label, state.messages.HostsPanel.Copied)
+	}, func(err error) { state.showActionFailure(label, err, state.messages.ActionFeedback.ClipboardFailed) })
+}
+
+// prepare sizes the two columns. Paragraph layout handles wrapping in the
+// actual viewport so selection and drawing use the same line boundaries.
+func (details *hostDetailState) prepare(canvas *gfx.Canvas, state *State, host Host, viewport gfx.Rect) {
+	theme := state.Theme()
+	metrics := theme.Metrics
+	details.fontSize = metrics.FontSizeS
+	details.lineHeight = details.fontSize + 5
+	details.columnGap = metrics.GapItem
+	details.rowGap = hostDetailRowGap
+	pad := hostDetailPadding + 1
+
+	details.fillFields(state, host)
+	details.cardLabel = hostDetailText(host.Label)
 	labelWidth, valueWidth := float32(0), float32(0)
 	for i := 0; i < details.fieldCount; i++ {
 		field := &details.fields[i]
@@ -224,50 +284,41 @@ func (details *hostDetailState) prepare(canvas *gfx.Canvas, state *State, host H
 		}
 	}
 	maxWidth := min(hostDetailMaxWidth, max(viewport.Width-24, hostDetailMinWidth))
-	width := min(max(pad*2+labelWidth+details.columnGap+valueWidth, hostDetailMinWidth), maxWidth)
+	labelWidth += 2
+	width := min(max(32+pad*2+labelWidth+details.columnGap+valueWidth, hostDetailMinWidth), maxWidth)
 	details.width = width
 	details.labelWidth = labelWidth
-	details.valueWidth = max(width-2*pad-labelWidth-details.columnGap, 1)
-
-	bodyHeight := float32(0)
-	for i := 0; i < details.fieldCount; i++ {
-		details.lines[i] = canvas.WrapLines(details.lines[i][:0], details.fields[i].value,
-			details.fontSize, gfx.WeightRegular, details.valueWidth, 1<<20)
-		bodyHeight += float32(max(len(details.lines[i]), 1)) * details.lineHeight
-		if i+1 < details.fieldCount {
-			bodyHeight += details.rowGap
-		}
-	}
-	details.bodyHeight = bodyHeight
 }
 
 func (state *State) declareHostDetailBody() {
 	details := &state.hostDetail
-	ui.Slot().FillWidth().Height(details.bodyHeight).Draw(details.draw)
+	theme := state.Theme()
+	ui.Column().FillWidth().HitWith(hitHostDetailCard, details.cardLabel, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).Draw(details.draw).Children(func() {
+		ui.Scroll().FillWidth().MaxHeight(max(100, state.windowRect().Height-64)).Scrollbars().Children(func() {
+			ui.TextSelectionArea(&details.selection).FillWidth().Gap(details.rowGap).Children(func() {
+				for i, field := range details.fields[:details.fieldCount] {
+					align := ui.Start
+					if i == 0 {
+						align = ui.Center
+					}
+					ui.Row().FillWidth().Gap(details.columnGap).Items(align).Children(func() {
+						ui.Text(field.label).Width(details.labelWidth).Shrink(0).FontSize(details.fontSize).Color(theme.MutedForeground).LineHeight(details.lineHeight)
+						value := ui.Paragraph(field.value, 0).Grow(1).Basis(0).FontSize(details.fontSize).Color(theme.PopoverForeground).LineHeight(details.lineHeight)
+						if i == 0 {
+							value.Bold()
+							label := state.messages.HostsPanel.CopyAll
+							ui.Button(label).Small().Ghost().Icon(lucideIcons[iconCopy]).IconOnly().Size(24, 24).Shrink(0).Hit(hitHostDetailCopy.At(int(details.showing)), label).Tooltip(label)
+						}
+					})
+				}
+			})
+		})
+	})
 }
 
 func (state *State) drawHostDetailBody(d *ui.DrawContext) {
 	details := &state.hostDetail
-	canvas, theme := d.Canvas, state.Theme()
-	body := d.Rect
-	canvas.HitWithOptions(hitHostDetailCard, body, details.cardLabel,
-		gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-	canvas.Clip(body)
-	valueX := body.X + details.labelWidth + details.columnGap
-	y := body.Y
-	for i := 0; i < details.fieldCount; i++ {
-		field := &details.fields[i]
-		canvas.Label(field.label, gfx.Rect{X: body.X, Y: y, Width: details.labelWidth + 1, Height: details.lineHeight},
-			gfx.TextStyle{Size: details.fontSize, Color: theme.MutedForeground})
-		for line, text := range details.lines[i] {
-			canvas.Label(text, gfx.Rect{X: valueX, Y: y + float32(line)*details.lineHeight, Width: details.valueWidth, Height: details.lineHeight},
-				gfx.TextStyle{Size: details.fontSize, Color: theme.PopoverForeground})
-		}
-		y += float32(max(len(details.lines[i]), 1))*details.lineHeight + details.rowGap
-	}
-	canvas.Unclip()
-	// The card points back at its row with an arrow: the gap and the arrow
-	// depth together make its tip meet the sidebar's edge, as in dbx.
+	canvas, body := d.Canvas, d.Rect
 	inset := max((details.width-body.Width)/2, 0)
 	panel := gfx.Rect{
 		X: body.X - inset, Y: body.Y - inset,

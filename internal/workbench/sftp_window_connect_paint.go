@@ -1,7 +1,10 @@
 package workbench
 
 import (
+	"crypto/tls"
+	"errors"
 	"fmt"
+	"motty/internal/ftpclient"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -53,14 +56,26 @@ func (w *sftpWindow) declarePaneConnecting(side int, tab *sftpPaneTab, bounds gf
 	}
 	if waiting {
 		detail = m.SFTPWindow.AuthenticationHint
+		if s.host.Protocol == protocolFTP {
+			detail = m.PasswordTitle
+		}
 	}
 	if failed {
 		title = m.HostStateFailed
 		if s.err != nil {
 			detail = s.err.Error()
+			if s.host.Protocol == protocolFTP {
+				var certificate *tls.CertificateVerificationError
+				switch {
+				case errors.As(s.err, &certificate):
+					detail = m.Tools.FTPCertificateError
+				case errors.Is(s.err, ftpclient.ErrNoTLS):
+					detail = m.Tools.FTPTLSUnavailable
+				}
+			}
 		}
 	}
-	ui.Column().Fill().Center().Pad(20).Background(state.sftpPaneListBg()).Children(func() {
+	ui.Column().Fill().Center().Pad(20).Children(func() {
 		ui.Column().Width(min(400, max(bounds.Width-40, 160))).Gap(12).Items(ui.Center).Children(func() {
 			w.ui.connect[side].badge = ui.Slot().Size(72, 72)
 			ui.Text(title).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).FillWidth().Ellipsis().TextCenter().LineHeight(24)

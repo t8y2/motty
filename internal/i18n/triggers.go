@@ -7,7 +7,7 @@ type TriggerMessages struct {
 	InjectHint, CommandHint, DirectoryHint, StopHint                                    string
 	Group, Description, Add, Edit, Action, Pattern, Text, TextHint, Escapes             string
 	Instant, Once, Delay, ErrorPatternFmt, ErrorText, ErrorDelay                        string
-	Import, Export, ImportInvalid, ImportResultFmt, ExportResultFmt                     string
+	Import, Export, ImportInvalid, ImportReview, ImportResultFmt, ExportResultFmt       string
 	SentFmt, FailedFmt                                                                  string
 }
 
@@ -29,6 +29,7 @@ var englishTriggers = TriggerMessages{
 	Import:        "Import .it2triggers", Export: "Export selected triggers",
 	ImportInvalid:   "Choose a JSON .it2triggers file. Event triggers, job filters, unsupported actions and invalid parameters or regular expressions are skipped.",
 	ImportResultFmt: "Imported %d triggers. Skipped %d unsupported, invalid or excess entries.",
+	ImportReview:    "Imported Run Command, Send Text and Inject Data rules are disabled. Review them before enabling.",
 	ExportResultFmt: "Exported %d triggers including their text parameters.",
 	Group:           "Output triggers",
 	Description:     "Perform an action when terminal output matches a regular expression. Enabled triggers run automatically.",
@@ -57,15 +58,16 @@ var chineseTriggers = TriggerMessages{
 	ColorHint:     "填写 #rrggbb 或 {前景色,背景色}，例如 {#ffffff,#cc0000}。单个颜色用于匹配文本的前景色，或整行的背景色。",
 	LinkHint:      "为匹配文本关联完整 URL，可在 URL 中使用捕获组。",
 	InjectHint:    "将文本或控制序列作为收到的输出注入终端显示，不会发送到远程 shell。注入的数据不会再次触发规则。",
-	CommandHint:   "在本机后台 shell 中运行命令，SSH 会话也在本机运行。忽略命令输出，窗口关闭时停止命令。",
+	CommandHint:   "在本机后台 shell 中运行命令（SSH 会话同样在本机运行），忽略输出，关闭窗口时停止。",
 	DirectoryHint: "向当前会话及文件面板报告绝对工作目录，不会执行 cd 命令。",
 	StopHint:      "当前行匹配后，不再处理列表中后面的规则。可在管理器中拖动规则排序。此动作立即生效，无需参数。",
 	Import:        "导入 .it2triggers", Export: "导出所选触发器",
 	ImportInvalid:   "请选择 JSON .it2triggers 文件。事件触发器、Job 筛选、不支持的动作及无效参数或正则会被跳过。",
 	ImportResultFmt: "已导入 %d 个触发器，跳过 %d 个不支持、无效或超出数量限制的条目。",
+	ImportReview:    "导入的运行本机命令、发送文本和注入终端数据规则已禁用。请先检查内容，再手动启用。",
 	ExportResultFmt: "已导出 %d 个触发器，文件包含发送文本参数。",
 	Group:           "输出触发器",
-	Description:     "终端输出匹配正则时执行所选动作。已开启的触发器会自动执行。",
+	Description:     "终端输出匹配正则时自动执行指定动作。",
 	Add:             "添加触发器", Edit: "编辑触发器", Action: "动作",
 	Pattern:  "输出正则表达式（Go / RE2）",
 	Text:     "发送文本（加密保存在保险库）",

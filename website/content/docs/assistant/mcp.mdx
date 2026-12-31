@@ -1,15 +1,26 @@
 ---
 title: MCP server
-description: Give external agents access to authorized SSH hosts over HTTP or stdio.
+description: Let external agents work with open Motty sessions over HTTP or connect to authorized SSH hosts over HTTP or stdio.
 ---
-Motty supports MCP over HTTP and stdio. Both use the same authorized SSH hosts,
+Motty for desktop supports MCP over HTTP and stdio. Both use the same authorized SSH hosts,
 with separate access levels. Full access enables sudo and persistent shells on either transport.
 
-HTTP also exposes open sessions in Motty. The HTTP server is **off by default**,
+Desktop HTTP also exposes open SSH, RDP, VNC, serial and Telnet sessions in
+Motty. The HTTP server is **off by default**,
 listens on loopback only, and requires a bearer token. With stdio, the client
 starts `motty mcp-serve` directly and can use it while the Motty window is closed.
 
-## Enable it
+## Docker / Web
+
+In **Settings > MCP** in the browser, choose the saved SSH hosts to share, enable the HTTP MCP server and copy the client configuration. The service is off by default and starts read-only. The relay serves Streamable HTTP at `/mcp` on the same origin as the page. For remote access, use HTTPS and preserve `Authorization`, `Mcp-Session-Id` and WebSocket upgrades for `/mcp/approvals` at the reverse proxy.
+
+Clients use a separate bearer token. The browser password, session cookie, `MOTTY_TOKEN` and desktop tokens grant no MCP access. Copy the configuration again after resetting the token or turning the service off and back on.
+
+- `list_hosts` and `list_sessions` list authorized saved hosts. The relay opens separate SSH connections on demand and leaves browser terminals alone. Verify the host key in the browser first and make sure the relay can sign in without an interactive prompt.
+- **Ask** runs low-risk commands automatically. The most recently connected signed-in page receives requests for approval with the target and command. Requests are denied if no page is available, the page disconnects or two minutes pass without approval. **Allow all** permits high-risk commands and remote file changes without approval.
+- The service keeps running with the browser closed. Grants and settings persist in `/data` independently of desktop grants. Desktop session controls, dedicated sudo and persistent shell tools and transfers to local container paths are unavailable.
+
+## Enable the desktop service
 
 In **Settings > MCP**, turn on **Enable HTTP MCP server**. The page
 then shows the endpoint and the access token, with a button to copy the client
@@ -99,6 +110,12 @@ can access. Switching back to **Observe** or **Ask** applies to new calls at onc
 and ends the calls and background commands the higher level let start. Connected
 clients keep their sessions; none needs to reconnect.
 
+### Command blocklist
+
+Under **Settings > MCP > Command blocklist**, enter one Go regular expression per line and save. Rules match the submitted command text for single, batch, background and sudo calls, including in **Allow all**. Desktop HTTP (including named tokens) and stdio share the rules. Motty Web uses its own settings. The list is empty by default.
+
+With rules configured, MCP disables `terminal_send`, `terminal_shell_open` and `terminal_shell_send`, and closes existing MCP persistent shells. Clear and save the list to restore the tools allowed by your access level. You can continue typing in your terminal. The remote account's permissions govern what scripts and programs can do on the host.
+
 ## Tools
 
 Full access keeps a red risk warning visible even while HTTP is disabled: the
@@ -111,8 +128,11 @@ authorized saved hosts.
 | --- | --- |
 | `list_sessions` | List open sessions. |
 | `list_hosts`, `terminal_open` | List authorized saved hosts (with `group` display and optional `group` filter, `""` for ungrouped) and open a new interactive SSH tab for a `host_id` (desktop HTTP MCP only). |
+| `terminal_duplicate` | Open an independent terminal tab on a specific existing SSH connection (desktop HTTP MCP only). |
 | `session_reconnect` | Reconnect an existing authorized SSH terminal in its original tab by `session_id` (desktop HTTP MCP only). |
-| `session_close` | Close an unlocked SSH terminal opened by `terminal_open` in the same initialized MCP client session (desktop HTTP MCP only). |
+| `session_close` | Close an unlocked SSH terminal opened by `terminal_open` or `terminal_duplicate` in the same initialized MCP client session (desktop HTTP MCP only). |
+| `desktop_screenshot`, `desktop_act` | Capture the screen and send mouse or keyboard input to an open RDP or VNC session (desktop HTTP MCP only). |
+| `serial_close`, `serial_reopen` | Release a serial port or reopen it in the original tab (desktop HTTP MCP only). |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
 | `terminal_send` | Send text or keys to an authorized SSH terminal, serial console or Telnet console and return immediately (desktop HTTP MCP only). |
@@ -128,13 +148,13 @@ authorized saved hosts.
 | `note_query` | Search and read the local note library, and list its tags, folders, hosts and host groups. |
 | `note_edit` | Create, update and replace notes and manage ordinary folders. Allow all only. |
 
-The session tools respect the HTTP access level and the saved host's agent
+The SSH session tools respect the HTTP access level and the saved host's agent
 authorization. `session_reconnect` preserves the tab, its `session_id` and
 scrollback without replaying previous tool calls. It reports `ready`,
 `connecting` or `needs_attention`; check `list_sessions` for readiness and handle
 SSH authentication or host-key prompts in Motty. It does not restart a live or
 already connecting terminal. To close a tab through MCP, keep the same
-`Mcp-Session-Id` used when calling `terminal_open`; manually opened tabs, restored
+`Mcp-Session-Id` used for `terminal_open` or `terminal_duplicate`. Manually opened tabs, restored
 tabs and tabs created through a different MCP session cannot be closed this way.
 
 In Observe mode only the read tools are available. The note tools act on this
@@ -242,10 +262,22 @@ command.
 
 ### Select a host in an SSH terminal
 
-Desktop HTTP MCP can send interactive input to a saved SSH host authorized for
-MCP. Find the bastion’s full session ID with `list_sessions` and read its menu
-with `terminal_read`. If session `w1:2` asks for a host name, call `terminal_send`
-with these arguments.
+After signing in to an authorized bastion in Motty, find its full session ID
+with `list_sessions`. To keep the original terminal open, call
+`terminal_duplicate` with the source ID.
+
+```json
+{"session":"w1:1"}
+```
+
+Each successful call returns a new `session_id`. The tab shares the SSH connection
+and has its own PTY. It skips saved login steps and commands on initial open.
+If sharing is disabled, the source disconnects or the server refuses another
+channel, the call fails without starting a separate connection.
+
+`opened` means the server accepted the new terminal. Use `terminal_read` on the
+new session to check for a menu. If the new session is `w1:2` and the menu asks
+for a host name, call `terminal_send` with these arguments.
 
 ```json
 {"session":"w1:2","data":"web-01","enter":true}
@@ -256,7 +288,32 @@ session to confirm you reached the target. Motty refuses input if someone is
 typing or the menu changes during approval. Enter passwords and verification
 codes manually in the desktop app.
 
+### Open RDP and VNC sessions
+
+Open the remote desktop in Motty and connect your MCP client using the main
+token from **Settings > MCP > Motty sessions (HTTP)**. Call `list_sessions`
+and pass the desktop's full session ID as `session` to `desktop_screenshot`.
+For example, if the ID is `w1:2`, pass `{"session":"w1:2"}`.
+
+Set HTTP access to **Ask** to let the client send input after approval. For
+example, pass the following arguments to `desktop_act` to move the remote
+pointer to the center of the screen.
+
+```json
+{"session":"w1:2","actions":[{"type":"move","x":500,"y":500}]}
+```
+
+Coordinates run from 0 to 1000 across the full remote screen. Use the latest
+screenshot to locate controls and check the screenshot returned after input.
+Keep the target desktop in the active workspace. Another app can cover Motty's
+window, but minimizing it or switching workspaces stops remote input. You can
+also take over by interacting with the remote desktop in Motty.
+
 ### Device consoles (Telnet and serial)
+
+Open the console in Motty and use the same desktop HTTP client configuration.
+Get its ID from `list_sessions` and pass it as `session` to `terminal_read`,
+`terminal_exec` or `terminal_send`.
 
 A serial or Telnet console has no shell marker to wait for: `terminal_exec`
 types the line exactly as given and ends when the device's prompt returns.
@@ -269,6 +326,11 @@ A bootloader, a login prompt or another interactive question has no prompt that
 Enter (`enter`), Ctrl-C (`data: "\u0003"`) or any other character the prompt
 expects. It writes the bytes exactly as given and returns at once, and its
 approval is the same as for a command.
+
+For a serial console, pass the same ID as `session_id` to `serial_close` to
+release the port while keeping the tab open. For example, pass
+`{"session_id":"w1:3"}`. Use the same arguments with `serial_reopen` to open
+the port again in that tab. Both operations require **Ask** or **Allow all**.
 
 ## Clients that only speak stdio
 
@@ -294,6 +356,22 @@ the entry for the client you chose.
 ```sh
 claude mcp add motty-hosts -- /path/to/motty mcp-serve
 ```
+
+**On macOS, an `mcp-serve` process started with v0.5.5 or earlier cannot switch
+versions automatically.** Restarting the Motty app leaves that process running.
+If a new process can sign in to the same host with the same settings but the
+old one reports missing credentials, it may have lost access to Keychain.
+
+Let jobs and file transfers finish, close persistent shells when safe, and
+collect the results. Then restart the affected stdio server once in your MCP
+client. If the client has no per-server restart, restart the client itself.
+
+On macOS, a standalone server with live update support (v0.5.6 or later)
+checks for a newer Motty app on the next request. It verifies the signature and tests
+startup before switching, keeping the client connected and refreshing the
+tool list. It waits for requests, background commands, persistent shells and
+file transfers to finish, then allows ten minutes to read background job and
+asynchronous transfer results. SSH connections reopen on demand.
 
 It works on the saved hosts you opened to agents, over connections of its own. A
 host is closed to agents until you turn on **Allow MCP agents to connect to this host**

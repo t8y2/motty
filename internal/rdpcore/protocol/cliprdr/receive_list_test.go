@@ -209,6 +209,42 @@ func TestAFileListRequestCarriesTheLock(t *testing.T) {
 	}
 }
 
+func TestLocalOfferDoesNotAdvanceRemoteClipboardVersion(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, testLog)
+	h.handleMonitorReady()
+	announceFileFormats(h)
+	remote := h.OfferStatus()
+	if !remote.HasFiles || remote.RemoteVersion != remote.Version {
+		t.Fatalf("missing remote file announcement: %+v", remote)
+	}
+	if err := h.SetLocalClipboard("local"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.OfferStatus(); got.HasFiles || got.Version == remote.Version || got.RemoteVersion != remote.RemoteVersion {
+		t.Fatalf("local offer changed the remote version: %+v", got)
+	}
+	announceTextFormat(h)
+	if got := h.OfferStatus(); got.RemoteVersion == remote.RemoteVersion || got.RemoteVersion != got.Version {
+		t.Fatalf("missed remote text copy: %+v", got)
+	}
+}
+
+func TestOnlyTheCurrentFileListRequestIsPending(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, testLog)
+	announceFileFormats(h)
+	if err := h.RequestRemoteFileList(); err != nil || !h.OfferStatus().FileListPending {
+		t.Fatalf("missing pending file list request: %v", err)
+	}
+	h.InvalidateReads()
+	if h.OfferStatus().FileListPending {
+		t.Fatal("an invalidated list still counted as pending")
+	}
+	announceTextFormat(h)
+	if err := h.RequestRemoteText(); err != nil || h.OfferStatus().FileListPending || h.OfferStatus().HasFiles {
+		t.Fatalf("text request reported as a pending file list: %v", err)
+	}
+}
+
 // Windows can first empty the clipboard, then announce the file formats
 // twice before answering a descriptor request. Only the authorization spans
 // those announcements. Stale data responses still have distinct epochs.
@@ -227,7 +263,7 @@ func TestFileAnnouncementsEndAtDeliveryOrDifferentContent(t *testing.T) {
 	h.ProcessPDU(files)
 	h.ProcessPDU(files)
 	_, version := requestFileList(t, server)
-	if got := h.OfferStatus(); got.FileOfferStart != first || got.Version != first+2 {
+	if got := h.OfferStatus(); !got.HasFiles || got.FileListPending || got.FileOfferStart != first || got.Version != first+2 {
 		t.Fatalf("before delivery: %+v, want announcement span %d..%d", got, first, first+2)
 	}
 	h.ReleaseRemoteFileList(version)

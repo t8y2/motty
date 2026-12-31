@@ -55,15 +55,14 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		// and takes clipboard content is decided by keyboard ownership.
 		AskPassword: request.Ask, AskAccountPassword: request.AskAccount, Notify: request.Notify, Clipboard: host.Clipboard && !host.desktopReadOnly(), Encrypted: request.Tunnel != nil,
 		ColorDepth: host.ColorDepth, Encoding: host.PreferredEncoding, LockKeys: request.LockKeys,
+		ShowLocalPointer: host.Protocol == protocolVNC && host.ShowLocalPointer,
 	}
 	if host.Protocol == protocolRDP {
 		options.DirectTCP = request.Tunnel == nil && request.Direct == nil && !request.Proxy.Uses(address)
 		options.Username, options.Domain = rdpAccount(host.User)
 		options.Audio = !host.NoAudio && desktopAudioOutputAvailable() // silent only when the host asked for it
 		options.Microphone = host.Microphone && desktopMicrophoneAvailable()
-		if folder, ok := sharedFolderOf(host); ok {
-			options.SharedFolders = append(options.SharedFolders, folder)
-		}
+		options.SharedFolders = sharedFoldersOf(host)
 		options.Console = host.Console
 		options.AlternateShell = host.AlternateShell
 		options.TimeZone = systemTimeZone

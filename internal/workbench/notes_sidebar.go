@@ -122,9 +122,9 @@ func (v *noteSidebar) stopCapture() {
 }
 func (s *State) noteBrowserNote(note savedNote) savedNote {
 	if buffer := s.notes.drafts[note.ID]; buffer != nil {
-		note.Title, note.Body, note.Tags = buffer.title.String(), buffer.body.String(), noteWords(buffer.tags.String())
+		note.Title, note.Body, note.Tags = buffer.title.String(), buffer.bodyForSave(), noteWords(buffer.tags.String())
 	} else if note.ID == s.notes.selected && s.notes.noteDraft != nil {
-		note.Title, note.Body, note.Tags = s.notes.title.String(), s.notes.body.String(), noteWords(s.notes.tags.String())
+		note.Title, note.Body, note.Tags = s.notes.title.String(), s.notes.bodyForSave(), noteWords(s.notes.tags.String())
 	}
 	return note
 }
@@ -141,7 +141,7 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		n.selected = ""
 		n.noteDraft = &noteDraft{}
 		n.view.clearPreviewSelection()
-		n.clearNoteImages()
+		n.clearNotePreview()
 		return
 	}
 	incoming := s.notes.list[i]
@@ -152,7 +152,7 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		// identity check puts it back on the note the library now has.
 		n.noteDraft = s.noteBuffer(n.selected)
 		n.view.clearPreviewSelection()
-		n.clearNoteImages()
+		n.clearNotePreview()
 		return
 	}
 	if !n.changed() && !n.composing() && string(mustNoteJSON(incoming)) != string(mustNoteJSON(n.draft)) {
@@ -179,7 +179,7 @@ func (s *State) storeNoteSidebarSelection(n *notesUI, id string) bool {
 	if n.selected == id {
 		return true
 	}
-	n.clearNoteImages()
+	n.clearNotePreview()
 	n.error = ""
 	n.view.codeActions.source = ""
 	n.view.codeActions.targets = nil
@@ -334,6 +334,10 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 	if s.clickNoteCodeCopy(id, n) {
 		return true
 	}
+	if id == hitNoteOutline {
+		n.openNoteOutline()
+		return true
+	}
 	if id == hitNoteSideOpen {
 		s.openNoteWindow(n.selected)
 		return true
@@ -379,7 +383,10 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 	n := &v.content
 	n.view.pointer = gfx.Point{X: e.X, Y: e.Y}
 	n.view.pointerValid = e.Kind != gfx.PointerExit
-	if n.confirm != "" || n.view.menu != "" || n.view.popup != "" {
+	if n.confirm != "" || n.view.menu != "" {
+		return gfx.EventResult{}
+	}
+	if n.view.popup != "" {
 		return gfx.EventResult{}
 	}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonSecondary {

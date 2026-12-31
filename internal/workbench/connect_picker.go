@@ -50,13 +50,14 @@ func (state *State) connectPickerAddHostVisible() bool {
 // a recognizable connection target, its endpoint fields are prefilled.
 func (state *State) openHostDialogFromConnectPicker() {
 	typed := strings.TrimSpace(state.commandPalette.search.String())
-	state.openHostDialog()
-	if typed == "" {
-		return
+	if typed != "" {
+		if parsed, err := parseConnection(typed); err == nil && looksLikeConnectionTarget(typed, parsed) {
+			state.openHostDialog()
+			state.prefillHostDialogFromConnection(parsed)
+			return
+		}
 	}
-	if parsed, err := parseConnection(typed); err == nil && looksLikeConnectionTarget(typed, parsed) {
-		state.prefillHostDialogFromConnection(parsed)
-	}
+	state.openNewHostDialog()
 }
 
 func (state *State) openConnectPicker() {
@@ -77,8 +78,65 @@ func (state *State) openConnectPickerFor(switchSession uint32) {
 	state.commandPalette.localShells = state.localShellsExpanded
 	state.modal = modalCommandPalette
 	state.commandPalette.search = text.Editor{}
+	if switchSession == 0 {
+		state.restoreConnectPickerQuery()
+	}
 	state.commandPalette.filtered = false
 	state.rebuildCommandPalette()
+	if switchSession == 0 {
+		state.restoreConnectPickerSelection()
+	}
+}
+
+func (state *State) rememberConnectPicker() {
+	palette := &state.commandPalette
+	if !palette.connect || palette.snippets || palette.workspaces || palette.switchSession != 0 {
+		return
+	}
+	palette.connectLastQuery = ""
+	palette.connectLastTarget = gfx.ID{}
+	query := strings.TrimSpace(palette.search.String())
+	// The search field also accepts launch links, including one-time credentials.
+	// Never restore such a link as an editable or actionable search.
+	parsed, _ := parseConnection(query)
+	normalized := strings.Join(strings.Fields(query), " ")
+	if parsed.password != "" || parsed.alternateShell != "" || parsed.interactiveOnly ||
+		redactLaunchText(normalized) != normalized {
+		return
+	}
+	palette.connectLastQuery = query
+	if palette.selected < 0 || palette.selected >= len(palette.visible) {
+		return
+	}
+	entry := &palette.entries[palette.visible[palette.selected]]
+	if (!entry.header || entry.folds()) && !entry.target.IsZero() {
+		palette.connectLastTarget = entry.target
+	}
+}
+
+func (state *State) restoreConnectPickerQuery() {
+	if query := state.commandPalette.connectLastQuery; query != "" {
+		state.commandPalette.search.Insert(query)
+		// Keep the remembered search, but leave it selected so typing replaces
+		// it and Backspace clears it without selecting by hand first (#4388).
+		state.commandPalette.search.SetSelection(text.Range{Start: 0, End: state.commandPalette.search.RuneCount()})
+	}
+}
+
+func (state *State) restoreConnectPickerSelection() {
+	target := state.commandPalette.connectLastTarget
+	if target.IsZero() {
+		return
+	}
+	state.refreshCommandPalette()
+	palette := &state.commandPalette
+	for row, index := range palette.visible {
+		if palette.entries[index].target == target {
+			palette.selected = row
+			palette.follow()
+			return
+		}
+	}
 }
 
 // setLocalShellsExpanded opens or folds the shells under the picker's Local
@@ -103,8 +161,7 @@ func connectPickerTreeGroupKey(name string) string {
 }
 
 // connectGroupExpanded says whether the new-tab picker shows what is inside a
-// host group. Groups begin closed; the picker keeps its own folds across
-// openings for the rest of the run so it leaves the hosts page the way it was.
+// host group. A group stays closed until the user opens it in the picker.
 func (palette *commandPalette) connectGroupExpanded(key string) bool {
 	return palette.connectExpanded[key]
 }
@@ -124,6 +181,7 @@ func (state *State) foldConnectGroup(key string, expand bool) {
 	} else {
 		delete(palette.connectExpanded, key)
 	}
+	state.save()
 	scroll := palette.scroll
 	state.rebuildCommandPalette()
 	for row, index := range palette.visible {
@@ -301,7 +359,7 @@ func (state *State) eachConnectPickerLocalCandidate(add func(connectPickerCandid
 			if state.shellHidden(choice) {
 				continue
 			}
-			add(connectPickerCandidate{label: state.messages.LocalTerminal + " · " + choice.Name, detail: local.Address, target: hitConnectPickShells.At(index), key: "local-terminal", searchOnly: true})
+			add(connectPickerCandidate{label: state.messages.LocalTerminal + " (" + choice.Name + ")", detail: local.Address, target: hitConnectPickShells.At(index), key: "local-terminal", searchOnly: true})
 		}
 	}
 }
@@ -353,8 +411,15 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 // in the row's text or spells its name in pinyin, so "bj" and "beijing" both
 // find 北京. Addresses and group names are searched as text only.
 func matchesConnectWords(search, label string, keywords []string) bool {
+	return matchesConnectWordsMode(search, label, keywords, false)
+}
+
+// matchesConnectWordsMode matches every keyword as a literal substring, and
+// when exact is false also allows pinyin matches against label (stripping IME
+// syllable separators such as ' in "t'y").
+func matchesConnectWordsMode(search, label string, keywords []string, exact bool) bool {
 	for _, keyword := range keywords {
-		if !strings.Contains(search, keyword) && !pinyin.Match(label, keyword) {
+		if !strings.Contains(search, keyword) && (exact || !pinyin.Match(label, normalizePinyinQuery(keyword))) {
 			return false
 		}
 	}
@@ -390,6 +455,11 @@ func (state *State) refreshOpenHostPalette() {
 	// Enter acts on this row. Reveal it even if it moved past the viewport
 	// or the previous target disappeared and the first choice took its place.
 	palette.follow()
+}
+
+func connectPickerRowControl(id gfx.ID) bool {
+	return id.Scope() == hitConnectPickEdit || id == hitConnectPickShellPicker ||
+		id == hitConnectPickLocalElevated || id.Scope() == hitConnectPickShellElevated
 }
 
 // connectPickEdit is the pencil of a host row, named by the host: zero for the
@@ -524,7 +594,7 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 		detail := state.connectPickerQuickProtocolLabel(conn)
 		return []commandPaletteEntry{{
 			label:          label,
-			accessibleName: label + " · " + detail,
+			accessibleName: label + " (" + detail + ")",
 			detail:         detail,
 			quickConnect:   &conn,
 		}}
@@ -542,7 +612,7 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 		detail := state.connectPickerQuickProtocolLabel(conn)
 		entries = append(entries, commandPaletteEntry{
 			label:          label,
-			accessibleName: label + " · " + detail,
+			accessibleName: label + " (" + detail + ")",
 			detail:         detail,
 			quickConnect:   &conn,
 		})

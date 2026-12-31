@@ -28,16 +28,16 @@ func TestOpeningAFileShowsItIsLoading(t *testing.T) {
 	for _, location := range []string{file, filepath.Join(t.TempDir(), "missing.log")} {
 		name := filepath.Base(location)
 		state.openFileWindow(view, location, true)
-		if !strings.Contains(view.status, name) {
-			t.Fatalf("panel status while %s loads = %q", name, view.status)
+		if !strings.Contains(view.status.text, name) {
+			t.Fatalf("panel status while %s loads = %q", name, view.status.text)
 		}
 		deadline := time.Now().Add(5 * time.Second)
-		for view.status != "" && time.Now().Before(deadline) {
+		for view.status.text != "" && time.Now().Before(deadline) {
 			state.pumpFileWindows()
 			time.Sleep(5 * time.Millisecond)
 		}
-		if view.status != "" {
-			t.Fatalf("panel still says %q after %s answered", view.status, name)
+		if view.status.text != "" {
+			t.Fatalf("panel still says %q after %s answered", view.status.text, name)
 		}
 	}
 	if doc := state.documentTabs; len(doc) != 1 || doc[0].name != "big.log" {
@@ -56,7 +56,7 @@ func TestOpeningAFileShowsItIsLoading(t *testing.T) {
 	state.cancelSFTPDocumentOpen(view)
 	time.Sleep(50 * time.Millisecond)
 	state.pumpFileWindows()
-	if state.sftpOpeningDocument(view) || view.status != "" || len(state.documentTabs) != 1 {
-		t.Fatalf("after cancel: loading=%v status=%q tabs=%d", state.sftpOpeningDocument(view), view.status, len(state.documentTabs))
+	if state.sftpOpeningDocument(view) || view.status.text != "" || len(state.documentTabs) != 1 {
+		t.Fatalf("after cancel: loading=%v status=%q tabs=%d", state.sftpOpeningDocument(view), view.status.text, len(state.documentTabs))
 	}
 }

@@ -21,6 +21,10 @@ const Command = "apply-update"
 // the helper tried; the next start tells the user and removes it.
 const failureFile = "failed.txt"
 
+// helperDirName is the directory under Updater.Dir that holds the staged helper
+// copy; staging and cleanup must agree on it.
+const helperDirName = "helper"
+
 // exitTimeout is how long the helper gives the program to quit.
 const exitTimeout = 60 * time.Second
 
@@ -51,7 +55,7 @@ func (job Job) Arguments() []string {
 		Command, "--kind=" + job.Kind.String(), "--pid=" + strconv.Itoa(job.PID), "--staged=" + job.Staged,
 		"--root=" + job.Root, "--exe=" + job.Exe, "--dir=" + job.Dir,
 	}
-	if job.Kind == KindLinuxDeb {
+	if job.Kind == KindLinuxDeb || job.Kind == KindLinuxRPM {
 		args = append(args, "--version="+job.Version, "--signature="+job.Signature)
 	}
 	return args
@@ -77,8 +81,8 @@ func ParseJob(args []string) (Job, error) {
 	if job.Kind == KindNone || job.PID <= 0 || job.Staged == "" || job.Root == "" || job.Exe == "" || job.Dir == "" {
 		return Job{}, errors.New("selfupdate: the update job is incomplete")
 	}
-	if job.Kind == KindLinuxDeb && (job.Version == "" || job.Signature == "") {
-		return Job{}, errors.New("selfupdate: the DEB update is unsigned")
+	if (job.Kind == KindLinuxDeb || job.Kind == KindLinuxRPM) && (job.Version == "" || job.Signature == "") {
+		return Job{}, errors.New("selfupdate: the package update is unsigned")
 	}
 	return job, nil
 }
@@ -107,6 +111,8 @@ func (job Job) Run() error {
 		err = job.applyLinux()
 	case KindLinuxDeb:
 		err = job.applyDeb()
+	case KindLinuxRPM:
+		err = job.applyRPM()
 	default:
 		err = errors.New("unknown installation kind")
 	}
@@ -116,20 +122,37 @@ func (job Job) Run() error {
 	if err := job.start(); err != nil {
 		return job.fail(fmt.Errorf("starting the new version: %w", err), false)
 	}
-	// What is left of the download is no use now. The helper's own copy stays
-	// when it cannot be removed while running (Windows); the next update clears it.
-	if job.Kind == KindLinuxDeb {
+	job.removeLeftovers()
+	return nil
+}
+
+// removeLeftovers deletes what the update no longer needs. The helper's own
+// copy stays when it cannot be removed while running (Windows); the next update
+// clears it.
+func (job Job) removeLeftovers() {
+	switch job.Kind {
+	case KindLinuxDeb, KindLinuxRPM:
 		os.Remove(job.Staged)
-	} else if job.Kind == KindWindowsPortable {
+	case KindWindowsPortable:
 		os.RemoveAll(filepath.Dir(job.Staged))
-	} else {
+	default:
 		os.RemoveAll(job.Staged)
 	}
-	return nil
+	job.removeMacHelper()
+}
+
+// removeMacHelper deletes the full app-bundle copy a macOS update helper runs
+// from. Leaving it behind makes LaunchServices list a second Motty.app under
+// Open With, whether the update succeeded or failed.
+func (job Job) removeMacHelper() {
+	if job.Kind == KindMacApp && job.Dir != "" {
+		os.RemoveAll(filepath.Join(job.Dir, helperDirName))
+	}
 }
 
 // fail records err and, when restart is set, starts the program that is there.
 func (job Job) fail(err error, restart bool) error {
+	job.removeMacHelper()
 	if writeErr := os.WriteFile(filepath.Join(job.Dir, failureFile), []byte(err.Error()), 0o600); writeErr != nil {
 		err = errors.Join(err, fmt.Errorf("recording update failure: %w", writeErr))
 	}
@@ -152,7 +175,7 @@ func (job Job) start() error {
 		cmd = exec.Command("/usr/bin/open", job.Root)
 	case KindWindowsSetup, KindWindowsPortable:
 		cmd = exec.Command(filepath.Join(job.Root, filepath.Base(job.Exe)))
-	case KindLinuxDeb:
+	case KindLinuxDeb, KindLinuxRPM:
 		cmd = exec.Command(job.Exe)
 	default:
 		cmd = exec.Command(filepath.Join(job.Root, "bin", filepath.Base(job.Exe)))

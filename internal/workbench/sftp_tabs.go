@@ -111,6 +111,8 @@ func (state *State) confirmCloseAllSFTPTabs() {
 		submit:      m.CloseAllConfirm,
 		danger:      true,
 		run: func(state *State, _ *formDialog) string {
+			// Returning to the terminal refreshes its files only after the modal is gone.
+			state.closeModal()
 			state.closeAllSFTPTabs()
 			return ""
 		},
@@ -334,10 +336,6 @@ func (state *State) closeSFTPTabForSource(sessionID uint32) {
 	}
 }
 
-func (state *State) syncSFTPTabs() {
-	state.rebuildFileTabOptions()
-}
-
 func (state *State) rebuildFileTabOptions() {
 	total := state.documentTabCount()
 	if cap(state.fileTabOptions) < total {
@@ -455,17 +453,22 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.ui.size = gfx.Size{Width: bounds.Width, Height: bounds.Height}
 	w.ui.bounds = bounds
 	w.ui.body = gfx.Rect{}
-	w.ui.panes = [2]sftpWindowScratch{}
+	w.ui.panes[0] = sftpWindowScratch{buttons: w.ui.panes[0].buttons[:0]}
+	w.ui.panes[1] = sftpWindowScratch{buttons: w.ui.panes[1].buttons[:0]}
 	ui.Part(fileTabPart)
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Clip().Background(state.sftpPaneListBg()).Children(func() {
+		Clip().Background(w.workspaceGround()).Children(func() {
 		state.declareSFTPTabContent(w, bounds)
 	})
+	dialogBounds := bounds
+	if w.detached {
+		dialogBounds = ui.PageBounds()
+	}
 	if btab := w.openBookmarkTab(); btab != nil {
 		w.placeBrowserForTab(btab).declareBookmarkDialog()
 	}
 	if dtab := w.openDialogTab(); dtab != nil {
-		state.declareSFTPDialog(bounds, dtab.view)
+		state.declareSFTPDialog(dialogBounds, dtab.view)
 	}
 	w.declareConfirmations()
 	w.declarePlacesMenu()
@@ -473,8 +476,9 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.declareSubtabContextMenu()
 	w.declareWindowMenu()
 	w.declareHeaderMenus(&w.ui.headerAnchor)
+	w.declareDisplaySettingsPopovers()
 	w.declareContainerMenu()
-	state.declareSFTPFileProperties(bounds, &w.fileProperties)
+	state.declareSFTPFileProperties(dialogBounds, &w.fileProperties)
 }
 
 func (state *State) declareSFTPTabContent(w *sftpWindow, bounds gfx.Rect) {
@@ -564,7 +568,7 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 		w.paintForeignDrag(canvas)
 	}
 	w.notices.paintAt(canvas, state.Theme(), bounds, state.toastPlacement.position())
-	if state.sftpTooltipHitInside(canvas, bounds) {
+	if !w.detached && state.sftpTooltipHitInside(canvas, bounds) {
 		w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 	if !w.pendingFocus.IsZero() {

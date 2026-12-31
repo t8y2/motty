@@ -1,10 +1,12 @@
 package sshconn
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -108,6 +110,105 @@ func TestServerAliveCountClosesUnresponsiveTransport(t *testing.T) {
 				t.Fatalf("count=%d requests=%d", count, requests.Load())
 			}
 		})
+	}
+}
+
+func TestUseTCPKeepAliveSendsNoGlobalRequestsAndKeepsConnection(t *testing.T) {
+	var requests atomic.Int32
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.request = func(_ *ssh.ServerConn, request *ssh.Request) {
+			if request.Type == keepAliveRequest {
+				requests.Add(1)
+			}
+		}
+	})
+	count := 3
+	harness := dial(t, server, func(config *Config) {
+		config.KeepAlive = KeepAliveConfig{Interval: 30 * time.Millisecond, CountMax: &count, UseTCP: true}
+	})
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	harness.phase(PhasePasswordPrompt)
+	harness.conn.SubmitPassword("secret")
+	harness.phase(PhaseConnected)
+	time.Sleep(200 * time.Millisecond)
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("TCP keepalive transport sent %d keepalive global requests, want none", got)
+	}
+	if status := harness.conn.Status(); status.Phase != PhaseConnected {
+		t.Fatalf("TCP keepalive transport ended while idle: %+v", status)
+	}
+	if _, err := harness.conn.Ping(context.Background()); !errors.Is(err, ErrKeepAliveUnsupported) {
+		t.Fatalf("Ping error = %v, want ErrKeepAliveUnsupported on a TCP-kept-alive transport", err)
+	}
+}
+
+// Observe payload reaching a TCP proxy. Kernel keepalives never reach Write.
+type observedFileTCP struct {
+	*net.TCPConn
+	wrote chan struct{}
+}
+
+func (c observedFileTCP) Write(p []byte) (int, error) {
+	n, err := c.TCPConn.Write(p)
+	if n > 0 {
+		select {
+		case c.wrote <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func TestFileKeepAliveCrossesTCPProxyWithoutGlobalRequests(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.request = func(conn *ssh.ServerConn, _ *ssh.Request) {
+			// A restricted gateway ends the session on any global request.
+			_ = conn.Close()
+		}
+	})
+	wrote := make(chan struct{}, 1)
+	h := dial(t, server, func(config *Config) {
+		count := 3
+		config.KeepAlive = KeepAliveConfig{Interval: 50 * time.Millisecond, CountMax: &count, UseTCP: true, SendIgnore: true}
+		config.TargetDialContext = func(ctx context.Context, target Endpoint) (net.Conn, error) {
+			var dialer net.Dialer
+			socket, err := dialer.DialContext(ctx, "tcp", target.address())
+			if err != nil {
+				return nil, err
+			}
+			return observedFileTCP{socket.(*net.TCPConn), wrote}, nil
+		}
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+	select {
+	case <-wrote: // discard the handshake
+	default:
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for range 2 {
+		select {
+		case <-wrote:
+		case <-ctx.Done():
+			t.Fatalf("idle file connection stopped sending payload: %+v", h.conn.Status())
+		}
+	}
+	if _, err := h.conn.Ping(context.Background()); !errors.Is(err, ErrKeepAliveUnsupported) {
+		t.Fatalf("TCP liveness check was replaced: %v", err)
+	}
+	// The peer must still be answering, even though it never replied to
+	// either idle packet. This server refuses all channels normally.
+	_, _, err := h.conn.Client().OpenChannelContext(ctx, "session", nil)
+	var refused *ssh.OpenChannelError
+	if !errors.As(err, &refused) || refused.Reason != ssh.Prohibited {
+		t.Fatalf("expected a live peer to refuse the session, got %v", err)
 	}
 }
 

@@ -330,7 +330,7 @@ func (state *State) sshSyncCheck() {
 
 // sshSyncStart is the sync a window makes when it has started.
 func (state *State) sshSyncStart() {
-	if !state.sshSyncOn() || !state.sshSyncLeads() || state.saveBlocked || state.config == nil {
+	if !state.sshSyncOn() || !state.sshSyncLeads() || state.saveBlocked || !state.hasStore() {
 		return
 	}
 	state.syncSSHConfig(false)

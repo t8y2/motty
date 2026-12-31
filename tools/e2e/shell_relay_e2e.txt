@@ -12,7 +12,7 @@
 #   E2E_ALLOW_EXEC=1 /tmp/e2esshd 2292 &
 #   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/shell_relay_e2e.txt
 #
-# What to look for: the route reads "gate · shell relay"; both hosts' keys are
+# What to look for: the route reads "gate (shell relay)"; both hosts' keys are
 # asked in turn; VIA_RELAY_3 is on screen in the inner host's shell.
 
 click "New Host"

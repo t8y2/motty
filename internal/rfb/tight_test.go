@@ -179,3 +179,25 @@ func TestTightLeavesEncryptedSecuritySelectionFirst(t *testing.T) {
 		}
 	})
 }
+
+func TestTightContinuousUpdatesNegotiatesThroughMessageCapabilities(t *testing.T) {
+	client, err := connect(t, Config{Encodings: []int32{EncodingRaw}}, func(s *server) {
+		startTight(s, 1)
+		s.write(u32(0, 0, 0))
+		s.finishTightInit(
+			[][]byte{append(u32(int(messageContinuousUpdates)), "TGHTCUS_EOCU"...)},
+			[][]byte{append(u32(int(messageContinuousUpdates)), "TGHTCUC_ENCU"...)},
+			nil,
+		)
+		if incremental, _, _ := s.readRequest(); incremental {
+			t.Fatal("the initial request must ask for the whole framebuffer")
+		}
+		s.write(update())
+		s.readContinuous(true, 0, 0, 8, 8)
+		s.finish()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, run(client, &canvas{}))
+}

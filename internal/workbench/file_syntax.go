@@ -3,9 +3,14 @@ package workbench
 import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/configformat"
+	"motty/internal/i18n"
 )
 
-const fileFooterSingleRowMinWidth = float32(800)
+// fileFooterSingleRowMinWidth is the least width of the footer's content for
+// one row to hold the encoding, line ending, indentation, language, wrap and
+// view controls beside the save actions, in the longer of the catalogs. A
+// narrower footer splits into two rows whatever state the document is in.
+const fileFooterSingleRowMinWidth = float32(1040)
 
 type documentSyntax struct {
 	language string
@@ -20,7 +25,7 @@ var documentSyntaxChoices = []documentSyntax{
 	{"go", "Go"}, {"xml", "HTML / XML"}, {"ini", "INI"},
 	{"java", "Java"}, {"js", "JavaScript"}, {"jsx", "JavaScript (JSX)"},
 	{"json", "JSON"}, {"kt", "Kotlin"}, {"markdown", "Markdown"},
-	{"py", "Python"}, {"rs", "Rust"}, {"sh", "Shell"}, {"sql", "SQL"},
+	{"php", "PHP"}, {"py", "Python"}, {"rs", "Rust"}, {"sh", "Shell"}, {"sql", "SQL"},
 	{"swift", "Swift"}, {"toml", "TOML"}, {"ts", "TypeScript"},
 	{"tsx", "TypeScript (TSX)"}, {"yaml", "YAML"},
 }
@@ -57,9 +62,13 @@ func (d *fileDocument) declareDocumentLanguage() {
 		}
 		return item.label
 	}
+	width := float32(132)
+	if d.owner.language == i18n.Russian {
+		width = 168
+	}
 	ui.Key("syntax")
 	if ui.Select(&d.edit.syntax, documentSyntaxChoices, label).
-		Small().Label(code.SyntaxLanguage).Width(132).Shrink(0).ListMaxHeight(300).
+		Small().Label(code.SyntaxLanguage).Width(width).Shrink(0).ListMaxHeight(300).
 		Disabled(d.busy || d.comparison.active).Changed() {
 		ui.After(func() {
 			d.applyDocumentLanguage(d.editor.String())

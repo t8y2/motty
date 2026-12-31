@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,23 @@ import (
 	"motty/internal/update"
 	"motty/internal/updatesign"
 )
+
+func TestDebRegistrationAcceptsMultiArchAndHeldPackages(t *testing.T) {
+	if !dpkgOwnsMotty("motty: /usr/bin/motty\n", "/usr/bin/motty") {
+		t.Error("plain dpkg-query -S output was rejected")
+	}
+	if !dpkgOwnsMotty("motty:"+runtime.GOARCH+": /usr/bin/motty\n", "/usr/bin/motty") {
+		t.Error("multi-arch dpkg-query -S output was rejected")
+	}
+	if dpkgOwnsMotty("other: /usr/bin/motty\n", "/usr/bin/motty") || dpkgOwnsMotty("motty: /usr/bin/other\n", "/usr/bin/motty") {
+		t.Error("a file owned by another package was accepted")
+	}
+	for status, want := range map[string]bool{"ii ": true, "hi ": true, "rc ": false, "un ": false} {
+		if got := dpkgInstalled(status); got != want {
+			t.Errorf("dpkgInstalled(%q) = %v, want %v", status, got, want)
+		}
+	}
+}
 
 func TestDebAuthorizationUsesTheRegisteredProgram(t *testing.T) {
 	job := Job{Kind: KindLinuxDeb, PID: 42, Exe: "/usr/bin/motty", Root: "/usr/bin", Dir: "/home/user/updates", Staged: "/home/user/package.deb", Version: "1.2.3", Signature: "signed"}

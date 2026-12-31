@@ -18,6 +18,11 @@ type SessionProvider interface {
 	RunSession(context.Context, llm.Request, func(context.Context, llm.ToolCall) gate.Result, func(llm.Event)) error
 }
 
+// stepLimitRefusals bounds refused tool calls after MaxSteps is reached in a
+// native CLI session. A CLI cannot hide tools mid-turn, so a model may emit a
+// parallel batch of calls before seeing the step-limit notice.
+const stepLimitRefusals = 12
+
 func runSession(parent context.Context, cfg Config, provider SessionProvider, msgs []llm.Message, base int, specs []llm.ToolSpec, emit func(Event)) ([]llm.Message, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -48,7 +53,7 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 	var usage llm.Usage
 	var done, escalated bool
 	var protocolErr error
-	steps, refused := 0, 0
+	steps, refused, limitRefused, blocked := 0, 0, 0, 0
 	inflight := false
 	callback := func(callCtx context.Context, call llm.ToolCall) gate.Result {
 		toolMu.Lock()
@@ -81,8 +86,15 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 			return gate.Result{Text: "mode switch requested"}
 		}
 		if steps >= cfg.MaxSteps {
-			return deny("step limit reached; no more tools are available. Summarize the completed work.")
+			limitRefused++
+			if limitRefused >= stepLimitRefusals {
+				protocolErr = fmt.Errorf("agent: step limit (%d) reached and the model kept calling tools", cfg.MaxSteps)
+				cancel()
+			}
+			mu.Unlock()
+			return gate.Result{Text: "step limit reached; no more tools are available. Summarize the completed work.", IsError: true}
 		}
+		refused = 0
 		steps++
 		call.ID = fmt.Sprintf("native_%d", steps)
 		if call.Arguments == "" {
@@ -139,6 +151,26 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 			if event.SessionID != "" {
 				emit(Event{Kind: EventSession, SessionID: event.SessionID, Step: steps + 1})
 			}
+		case llm.EventToolBlocked:
+			if event.ToolCall == nil || event.ToolCall.Name == "" {
+				break
+			}
+			blocked++
+			call := llm.ToolCall{
+				ID:        fmt.Sprintf("cli_blocked_%d", blocked),
+				Name:      event.ToolCall.Name,
+				Arguments: "{}",
+			}
+			reason := strings.TrimSpace(event.Text)
+			if reason == "" {
+				reason = "Blocked by CLI before reaching Motty"
+			}
+			if cfg.RedactToolResults {
+				reason = Redact(reason)
+			}
+			reason = truncate(reason, 512)
+			emit(Event{Kind: EventToolStart, Call: call, Step: steps + 1})
+			emit(Event{Kind: EventToolDone, Call: call, Result: gate.Result{Text: reason, IsError: true, Denied: true}, Step: steps + 1})
 		case llm.EventDone:
 			if inflight {
 				protocolErr = errors.New("agent: completion while tool is running")

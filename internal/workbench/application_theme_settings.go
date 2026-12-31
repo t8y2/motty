@@ -11,7 +11,6 @@ var applicationThemeHits = tree.Feature("application-theme")
 var hitApplicationOpacity = tree.ID(applicationThemeHits, "opacity")
 
 type applicationThemeControls struct {
-	mode     appearanceMode
 	pickers  [len(applicationColors)]ui.ColorPickerState
 	values   [len(applicationColors)]gfx.Color
 	opacity  ui.SliderState

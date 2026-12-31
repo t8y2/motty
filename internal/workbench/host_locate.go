@@ -29,12 +29,14 @@ func (state *State) hostsPanelRevealable() bool {
 }
 
 // revealHostInHostsPanel selects host in the session manager's tree: the
-// panel's search and connection-type filter are cleared, the groups above it
-// opened, and its row scrolled into view and focused at the next paint.
+// panel's search, connection-type and connected-only filters are cleared, the
+// groups above it opened, and its row scrolled into view and focused at the
+// next paint.
 func (state *State) revealHostInHostsPanel(host Host) {
 	panel := &state.hostsPanel
 	panel.search.SetText("")
 	panel.kind = connectionAll
+	panel.connectedOnly = false
 	state.openHostGroups(host)
 	panel.stale = true
 	state.rebuildHostsPanelRows()

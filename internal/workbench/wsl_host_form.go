@@ -8,12 +8,12 @@ import (
 )
 
 var (
-	hitDialogWSLDistro    = tree.ID(hostProtocolUiHits, "wsl-distribution")
-	hitDialogWSLUseUser   = tree.ID(hostProtocolUiHits, "wsl-use-user")
-	hitDialogWSLUser      = tree.ID(hostProtocolUiHits, "wsl-user")
-	hitDialogWSLDirectory = tree.ID(hostProtocolUiHits, "wsl-directory")
-	hitDialogWSLCommand   = tree.ID(hostProtocolUiHits, "wsl-command")
-	hitDialogWSLGraphics  = tree.ID(hostProtocolUiHits, "wsl-graphics")
+	hitDialogWSLDistro        = tree.ID(hostProtocolUiHits, "wsl-distribution")
+	hitDialogWSLUseUser       = tree.ID(hostProtocolUiHits, "wsl-use-user")
+	hitDialogWSLUser          = tree.ID(hostProtocolUiHits, "wsl-user")
+	hitDialogStartupDirectory = tree.ID(hostProtocolUiHits, "startup-directory")
+	hitDialogStartupCommand   = tree.ID(hostProtocolUiHits, "startup-command")
+	hitDialogWSLGraphics      = tree.ID(hostProtocolUiHits, "wsl-graphics")
 )
 
 func (state *State) declareWSLEndpoint(slots *hostEndpointSlots, height float32) {
@@ -60,11 +60,7 @@ func (state *State) declareWSLEndpoint(slots *hostEndpointSlots, height float32)
 
 func (state *State) declareWSLAdvanced(height float32) {
 	editor, m := &state.editor, state.messages.WSL
-	form := &editor.form
-	directory := ui.Slot().Height(height)
-	state.declareHostTextField(directory, &form.wslDirectoryField, hitDialogWSLDirectory, &editor.wslDirectory, m.Directory, m.DirectoryHint, false, height)
-	command := ui.Slot().Height(height)
-	state.declareHostTextField(command, &form.wslCommandField, hitDialogWSLCommand, &editor.wslCommand, m.StartupCommand, "", false, height)
+	state.declareLocalStartupFields(height, m.Directory, m.DirectoryHint, m.StartupCommand)
 	state.declareDialogCheck(hitDialogWSLGraphics, m.Graphics, !editor.wslNoGUI, 6, 6)
 	state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 6, 6)
 	state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 6, 6)

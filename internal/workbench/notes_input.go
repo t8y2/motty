@@ -46,7 +46,10 @@ func (s *State) notesPointer(e gfx.PointerEvent) (result gfx.EventResult) {
 		v.previewSelect.EndDrag()
 		return gfx.EventResult{}
 	}
-	if n.confirm != "" || v.menu != "" || v.popup != "" {
+	if n.confirm != "" || v.menu != "" {
+		return gfx.EventResult{}
+	}
+	if v.popup != "" {
 		return gfx.EventResult{}
 	}
 	// A secondary press on a tree row opens its actions, as the hand-painted
@@ -201,6 +204,7 @@ func (s *State) notesKey(e gfx.KeyEvent) gfx.EventResult {
 func (s *State) noteViewKey(n *notesUI, e gfx.KeyEvent) gfx.EventResult {
 	v := &n.view
 	if e.Key == gfx.KeyEscape {
+
 		if v.menu != "" || v.popup != "" {
 			v.menu = ""
 			v.popup = ""
@@ -209,7 +213,7 @@ func (s *State) noteViewKey(n *notesUI, e gfx.KeyEvent) gfx.EventResult {
 		if v.inlineID != "" || v.inlineNew {
 			v.inlineID = ""
 			v.inlineNew = false
-			if n.error == s.noteText("Name cannot be empty.", "名称不能为空。") {
+			if n.error == s.noteText("Name cannot be empty.", "名称不能为空。", "Введите название.") {
 				n.error = ""
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}

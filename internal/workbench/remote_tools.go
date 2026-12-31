@@ -79,9 +79,11 @@ var (
 	hitTerminalMenuProcesses = tree.ID(remoteToolsHits, "terminal-menu-processes")
 	// hitRemoteToolsOpen is the command palette's legacy entry; the dedicated
 	// container and process entries each open their own independent window.
-	hitRemoteToolsOpen    = tree.ID(remoteToolsHits, "remote-tools-open")
-	hitContainerToolsOpen = tree.ID(remoteToolsHits, "container-tools-open")
-	hitProcessToolsOpen   = tree.ID(remoteToolsHits, "process-tools-open")
+	hitRemoteToolsOpen        = tree.ID(remoteToolsHits, "remote-tools-open")
+	hitContainerToolsOpen     = tree.ID(remoteToolsHits, "container-tools-open")
+	hitProcessToolsOpen       = tree.ID(remoteToolsHits, "process-tools-open")
+	hitContainerToolsOpenOnly = tree.ID(remoteToolsHits, "container-tools-open-only")
+	hitProcessToolsOpenOnly   = tree.ID(remoteToolsHits, "process-tools-open-only")
 )
 
 const (
@@ -110,16 +112,22 @@ const (
 	remoteContainerImageStretch = float32(300)
 )
 
-// clickRemoteToolsOpen opens the dedicated tools window for the active session.
+// clickRemoteToolsOpen opens (or toggles closed when docked, for toolbar
+// buttons) the dedicated tools surface for the active session.
 func (state *State) clickRemoteToolsOpen(id gfx.ID) bool {
-	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen {
+	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen &&
+		id != hitContainerToolsOpenOnly && id != hitProcessToolsOpenOnly {
 		return false
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.modal == modalNone {
 		switch id {
 		case hitContainerToolsOpen:
-			state.openContainerToolsWindow(session)
+			state.toggleContainerToolsWindow(session)
 		case hitProcessToolsOpen:
+			state.toggleProcessToolsWindow(session)
+		case hitContainerToolsOpenOnly:
+			state.openContainerToolsWindow(session)
+		case hitProcessToolsOpenOnly:
 			state.openProcessToolsWindow(session)
 		default:
 			state.openRemoteTools(session)
@@ -412,6 +420,7 @@ type remoteRow struct {
 	usageUnknown  bool    // the volume usage lookup failed
 	containerName string  // owning container name for process scope badge
 	cpuPercent    float64 // numeric CPU% for warning highlight
+	usageText     string  // compose child metrics, displayed beside the state pill
 	memberCount   int     // compose group total member count
 	runningCount  int     // compose group running member count
 	isLastChild   bool    // last child in a compose group (for tree branch drawing)
@@ -679,7 +688,7 @@ func (state *State) clickRemoteRowAction(id gfx.ID) {
 func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 	view := &state.remote
 	m := state.messages.Tools
-	if id == hitRemoteSudo {
+	if id == hitRemoteSudo || id == hitRemoteContainersSudo {
 		if session, ok := state.remoteSession(); ok {
 			state.toggleSudoCommands(session, true)
 		}
@@ -689,7 +698,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.openRemotePeerWindow()
 		return
 	}
-	if id == hitRemoteSelectAll {
+	if id == hitRemoteSelectAll || id == hitRemoteContainersSelectAll {
 		state.toggleRemoteSelectAll()
 		return
 	}
@@ -713,7 +722,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.setAllResourceGroupsExpanded(false)
 		return
 	}
-	if id.Scope() == hitRemoteRowCheck {
+	if id.Scope() == hitRemoteRowCheck || id.Scope() == hitRemoteContainersRowCheck {
 		if idx := item(id); idx >= 0 && idx < len(view.rows) {
 			row := view.rows[idx]
 			state.toggleRemoteRowCheck(row.key, row.kind)
@@ -1080,7 +1089,7 @@ func (state *State) askExportImage() {
 			return ""
 		},
 		cancel: back,
-	}, formField{label: m.RemoteExportPathField})
+	}, formField{label: m.RemoteExportPathField, path: true})
 	form.set(0, remotetools.SaveFileName(image.Key))
 }
 
@@ -1594,7 +1603,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 				view.status = ""
 			}
 			if view.containerUsageError != "" && view.sourceTotal > 0 {
-				view.status += " · " + fmt.Sprintf(m.RemoteContainerUsageFailedFmt, view.containerUsageError)
+				view.status += " " + fmt.Sprintf(m.RemoteContainerUsageFailedFmt, view.containerUsageError)
 			}
 			for _, resource := range resources {
 				if resource.VolumeUsageError != nil {
@@ -1658,7 +1667,7 @@ func (state *State) remoteTabEntryStatus(tab remoteTab, entry *remoteTabCache) (
 		status = empty
 	}
 	if entry.containerUsageError != "" && total > 0 {
-		status += " · " + fmt.Sprintf(state.messages.Tools.RemoteContainerUsageFailedFmt, entry.containerUsageError)
+		status += " " + fmt.Sprintf(state.messages.Tools.RemoteContainerUsageFailedFmt, entry.containerUsageError)
 	}
 	failed := false
 	for _, resource := range entry.resources {
@@ -2371,10 +2380,12 @@ func (state *State) rebuildRemoteRows() {
 				for idx, member := range children {
 					label := member.Name
 					statusCell := member.Status
+					var usageText string
 					var cpuPct float64
 					if usage, ok := view.containerUsage[member.ID]; ok {
 						cpuPct = usage.CPUPercent
-						statusCell = fmt.Sprintf("%s · CPU %s%% · %s", member.State, formatContainerCPU(usage.CPUPercent), usage.MemoryUsed)
+						usageText = fmt.Sprintf("CPU %s%% · %s", formatContainerCPU(usage.CPUPercent), usage.MemoryUsed)
+						statusCell = member.State + " " + usageText
 					}
 					shortID := member.ID
 					if len(shortID) > 8 {
@@ -2391,6 +2402,7 @@ func (state *State) rebuildRemoteRows() {
 						shortID:     shortID,
 						ports:       member.Ports,
 						cpuPercent:  cpuPct,
+						usageText:   usageText,
 						isLastChild: idx == len(children)-1,
 						cells:       [remoteMaxColumns]string{label, statusCell, member.Image},
 					})
@@ -2673,7 +2685,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 	// When rows are checked via checkboxes, switch footer to the batch context bar.
 	if allowBatch {
 		if n := state.checkedCount(); n > 0 {
-			add(components.ButtonAction{ID: hitRemoteClearSelection, Label: fmt.Sprintf(m.RemoteSelectedCountFmt, n) + " · " + m.RemoteClearSelection, Variant: components.ButtonSecondary})
+			add(components.ButtonAction{ID: hitRemoteClearSelection, Label: fmt.Sprintf("%s (%d)", m.RemoteClearSelection, n), Variant: components.ButtonSecondary})
 			switch view.tab {
 			case remoteProcesses:
 				add(components.ButtonAction{ID: hitRemoteTerminate, Label: m.RemoteTerminate, Variant: components.ButtonDefault})

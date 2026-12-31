@@ -155,6 +155,120 @@ func TestNativeSessionRequiresTerminalEvent(t *testing.T) {
 	}
 }
 
+func TestNativeSessionStepLimitAllowsParallelBatchSummary(t *testing.T) {
+	b := &fakeBackend{}
+	cfg := newCfg(&fakeProvider{}, b, true)
+	cfg.MaxSteps = 1
+	cfg.Provider = &nativeTestProvider{run: func(ctx context.Context, r llm.Request, invoke func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+		if res := invoke(ctx, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: `{"command":"ls"}`}); res.IsError {
+			t.Fatalf("first call failed: %+v", res)
+		}
+		for range 4 {
+			res := invoke(ctx, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: `{"command":"pwd"}`})
+			if !res.IsError || !strings.Contains(res.Text, "step limit reached") {
+				t.Fatalf("expected step limit refusal, got %+v", res)
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("session canceled prematurely after parallel batch: %v", ctx.Err())
+			}
+		}
+		emit(text("summary after step limit"))
+		emit(done(1, 1))
+		return nil
+	}}
+	msgs, err := Run(t.Context(), cfg, nil, "inspect", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(b.execs) != 1 {
+		t.Fatalf("execs = %v, want 1", b.execs)
+	}
+	if got := msgs[len(msgs)-1].Text; got != "summary after step limit" {
+		t.Fatalf("final text = %q", got)
+	}
+}
+
+func TestNativeSessionStepLimitRepeatedRefusalsReportsStepLimit(t *testing.T) {
+	b := &fakeBackend{}
+	cfg := newCfg(&fakeProvider{}, b, true)
+	cfg.MaxSteps = 1
+	cfg.Provider = &nativeTestProvider{run: func(ctx context.Context, r llm.Request, invoke func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+		invoke(ctx, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: `{"command":"ls"}`})
+		for range stepLimitRefusals {
+			res := invoke(ctx, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: `{"command":"pwd"}`})
+			if !res.IsError {
+				t.Fatalf("expected step limit refusal, got %+v", res)
+			}
+		}
+		if ctx.Err() == nil {
+			t.Fatal("expected context cancellation after repeated step-limit calls")
+		}
+		return ctx.Err()
+	}}
+	_, err := Run(t.Context(), cfg, nil, "inspect", nil)
+	if err == nil || !strings.Contains(err.Error(), "step limit (1) reached") {
+		t.Fatalf("err = %v, want step limit (1) reached", err)
+	}
+	if len(b.execs) != 1 {
+		t.Fatalf("execs = %v, want 1", b.execs)
+	}
+}
+
+func TestNativeSessionRefusedCounterResetsAfterValidCall(t *testing.T) {
+	b := &fakeBackend{}
+	cfg := newCfg(&fakeProvider{}, b, true)
+	cfg.MaxSteps = 4
+	cfg.Provider = &nativeTestProvider{run: func(ctx context.Context, r llm.Request, invoke func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+		for range 2 {
+			if res := invoke(ctx, llm.ToolCall{Name: "missing_tool", Arguments: `{}`}); !res.IsError {
+				t.Fatalf("expected unknown tool refusal, got %+v", res)
+			}
+		}
+		if res := invoke(ctx, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: `{"command":"ls"}`}); res.IsError {
+			t.Fatalf("valid call failed: %+v", res)
+		}
+		for range 2 {
+			if res := invoke(ctx, llm.ToolCall{Name: "missing_tool", Arguments: `{}`}); !res.IsError {
+				t.Fatalf("expected unknown tool refusal, got %+v", res)
+			}
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("session canceled despite valid call resetting counter: %v", ctx.Err())
+		}
+		emit(text("ok"))
+		emit(done(1, 1))
+		return nil
+	}}
+	if _, err := Run(t.Context(), cfg, nil, "inspect", nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(b.execs) != 1 {
+		t.Fatalf("execs = %v, want 1", b.execs)
+	}
+}
+
+func TestNativeSessionConsecutiveUnavailableCallsStillStop(t *testing.T) {
+	b := &fakeBackend{}
+	cfg := newCfg(&fakeProvider{}, b, true)
+	cfg.MaxSteps = 4
+	cfg.Provider = &nativeTestProvider{run: func(ctx context.Context, r llm.Request, invoke func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+		for range stuckLimit {
+			invoke(ctx, llm.ToolCall{Name: "missing_tool", Arguments: `{}`})
+		}
+		if ctx.Err() == nil {
+			t.Fatal("expected context cancellation after consecutive unavailable tool calls")
+		}
+		return ctx.Err()
+	}}
+	_, err := Run(t.Context(), cfg, nil, "inspect", nil)
+	if err == nil || !strings.Contains(err.Error(), "repeated unavailable tool calls") {
+		t.Fatalf("err = %v, want repeated unavailable tool calls", err)
+	}
+	if len(b.execs) != 0 {
+		t.Fatalf("execs = %v, want 0", b.execs)
+	}
+}
+
 type nativeNoteBackend struct {
 	fakeBackend
 	edits int
@@ -244,5 +358,46 @@ func TestNativeAskCanQueryNotesButCannotEdit(t *testing.T) {
 				t.Fatal("native query did not reach backend")
 			}
 		})
+	}
+}
+
+func TestNativeSessionBlockedToolEmitsDeniedCardWithoutConsumingStepOrHistory(t *testing.T) {
+	b := &fakeBackend{}
+	cfg := newCfg(&fakeProvider{}, b, true)
+	cfg.MaxSteps = 1
+	cfg.RedactToolResults = true
+	cfg.Provider = &nativeTestProvider{run: func(ctx context.Context, r llm.Request, invoke func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+		emit(llm.Event{
+			Kind:     llm.EventToolBlocked,
+			ToolCall: &llm.ToolCall{Name: tools.NameListSessions, Arguments: `{"ignored":"secret"}`},
+			Text:     "Blocked by Cursor CLI before reaching Motty (rejected; server=matched, tool=list_sessions): password=secret",
+		})
+		if res := invoke(ctx, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: `{"command":"ls"}`}); res.IsError {
+			t.Fatalf("blocked CLI tool consumed step budget: %+v", res)
+		}
+		emit(text("done"))
+		emit(done(1, 2))
+		return nil
+	}}
+	var events []Event
+	msgs, err := Run(t.Context(), cfg, nil, "check", func(e Event) { events = append(events, e) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.execs) != 1 || len(msgs) != 4 {
+		t.Fatalf("blocked event polluted history or exec count: execs=%v msgs=%+v", b.execs, msgs)
+	}
+	var blockedStart, blockedDone bool
+	for _, e := range events {
+		if e.Kind == EventToolStart && e.Call.ID == "cli_blocked_1" && e.Call.Name == tools.NameListSessions && e.Call.Arguments == "{}" {
+			blockedStart = true
+		}
+		if e.Kind == EventToolDone && e.Call.ID == "cli_blocked_1" && e.Result.Denied && e.Result.IsError &&
+			strings.Contains(e.Result.Text, "Blocked by Cursor CLI") && !strings.Contains(e.Result.Text, "secret") {
+			blockedDone = true
+		}
+	}
+	if !blockedStart || !blockedDone {
+		t.Fatalf("missing denied card events: start=%v done=%v events=%+v", blockedStart, blockedDone, events)
 	}
 }

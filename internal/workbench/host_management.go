@@ -145,17 +145,34 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 	return true
 }
 
+// openSelectedHostsWorkspace connects the checked hosts in one temporary
+// workspace, using the layout for their count. Other layouts and saved
+// templates stay available from the workspaces page and the new-tab picker.
 func (state *State) openSelectedHostsWorkspace(ids []uint32) {
 	if !state.selectedHostsWorkspaceEligible(ids) {
 		return
 	}
-	state.openWorkspaceDraft(workspaceDraftTemporary)
+	selected := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if host, ok := state.hostByID(id); ok {
-			state.workspaceDraft.selected[host.CatalogID] = true
+			selected[host.CatalogID] = true
 		}
 	}
-	state.workspaceDraft.layout = DefaultWorkspaceLayout(state.workspaceDraftSelectionCount())
+	catalog := state.workspaceHosts()
+	hostIDs := make([]string, 0, len(selected))
+	for _, host := range catalog {
+		if selected[host.CatalogID] {
+			hostIDs = append(hostIDs, host.CatalogID)
+		}
+	}
+	plan, err := PlanWorkspaceLaunch(catalog, hostIDs, DefaultWorkspaceLayout(len(hostIDs)), state.workspacePanes())
+	if err != nil {
+		state.showActionWarning(state.messages.WorkspaceDraftTemporaryName, state.messages.WorkspaceDraftHostsRequired)
+		return
+	}
+	if err := state.launchTemporaryWorkspacePlan(plan, hostIDs); err != nil {
+		state.showActionWarning(state.messages.WorkspaceDraftTemporaryName, state.messages.WorkspaceTemplateApplyFailed)
+	}
 }
 
 func (state *State) selectedHostsWorkspaceEligible(ids []uint32) bool {
@@ -260,7 +277,7 @@ func (state *State) openEditHostID(id uint32) {
 	if host.isWSL() {
 		state.listWSLDistros()
 	}
-	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
+	state.editor.agentAccess = host.supportsAgent() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
 	state.loadExpect(host)
 	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
@@ -292,7 +309,7 @@ func (state *State) openCopyHostID(id uint32) {
 	if host.isWSL() {
 		state.listWSLDistros()
 	}
-	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
+	state.editor.agentAccess = host.isSSH() && state.effectiveAgentHostMode() == agentHostModeAll
 	// Duplicating a host does not copy its one-time-code secret.
 	state.editor.appendTOTP = false
 	state.editor.label = text.Editor{}
@@ -399,6 +416,9 @@ func (state *State) submitHostDialog() {
 	}
 	proxyNote, proxyChanges, failure := state.hostProxyChanges(candidate, previous, source)
 	if failure != "" {
+		if state.editor.protocol.usesSSH() {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
@@ -415,11 +435,17 @@ func (state *State) submitHostDialog() {
 	}
 	loginPasswordChanges, failure := state.hostLoginPasswordChanges(candidate, source)
 	if failure != "" {
+		if state.editor.protocol == protocolSSH {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
 	steps, failure := state.expectChanges(&candidate, previous)
 	if failure != "" {
+		if state.editor.protocol == protocolSSH {
+			state.editor.advancedOpen = true
+		}
 		state.dialogError = failure
 		return
 	}
@@ -431,7 +457,7 @@ func (state *State) submitHostDialog() {
 	// The vault transaction below saves the host while it holds the vault lock.
 	// Other windows must not reload their settings until that lock is gone, so
 	// the save is quiet and this save's snapshot is announced after it returns.
-	before := state.lastSaved
+	before := *state.lastSaved()
 	if state.hostDialogMode == hostDialogEdit {
 		previousAgentMode := state.agentHostMode
 		previousAgentAccess, hadAgentAccess := state.agentHosts[candidate.CatalogID]
@@ -481,7 +507,7 @@ func (state *State) submitHostDialog() {
 		if len(changes) > 0 {
 			// The transaction has released the vault lock: the other windows can
 			// now read the configuration and the identities the save wrote.
-			state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+			state.configurationSaved(changedSavedFields(before, *state.lastSaved()), false, false)
 		}
 		// The secret is already in the vault transaction. Say so only after
 		// that call has released the lock, and in the same order as a new host.
@@ -528,7 +554,7 @@ func (state *State) submitHostDialog() {
 	if len(changes) > 0 {
 		// The transaction has released the vault lock: the other windows can
 		// now read the configuration and the identities the save wrote.
-		state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+		state.configurationSaved(changedSavedFields(before, *state.lastSaved()), false, false)
 	}
 	state.editor.password, state.editor.passphrase, state.editor.loginPassword = text.Editor{}, text.Editor{}, text.Editor{}
 	state.editor.proxyPassword = ""
@@ -536,6 +562,7 @@ func (state *State) submitHostDialog() {
 	state.dialogError = ""
 	if state.hostDialogMode == hostDialogCopy {
 		state.status = state.messages.HostCopied + host.Label
+		state.refreshProxies()
 	} else {
 		state.status = state.messages.StatusHostAdded + host.Label
 	}
@@ -581,6 +608,7 @@ func (err *hostConfigCommitError) Unwrap() error { return err.err }
 // at restart.
 func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) error {
 	previousNextHostID, previousSelection := state.nextHostID, state.selectedHostID
+	previousNextProxyID := state.nextProxyID
 	previousAgentMode := state.agentHostMode
 	previousAgentAccess, hadAgentAccess := state.agentHosts[candidate.CatalogID]
 	agentAccess := state.editor.agentAccess
@@ -591,8 +619,27 @@ func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) 
 	state.nextHostID++
 	state.hosts = append(state.hosts, candidate)
 	state.selectedHostID = candidate.ID
+	var copiedRouteID uint32
+	if route, ok := state.hostCopyRoute(candidate); ok {
+		route.ID = max(state.nextProxyID, highestProxyNumber(state.proxies))
+		state.nextProxyID = route.ID + 1
+		state.proxies = append(state.proxies, route)
+		copiedRouteID = route.ID
+	}
 	rollback := func() {
 		state.agentHostMode = previousAgentMode
+		if copiedRouteID != 0 {
+			if state.nextProxyID == copiedRouteID+1 {
+				state.nextProxyID = previousNextProxyID
+			}
+			for index := range state.proxies {
+				if state.proxies[index].ID == copiedRouteID && state.proxies[index].TargetID == candidate.ID {
+					state.proxies = append(state.proxies[:index], state.proxies[index+1:]...)
+					break
+				}
+			}
+			state.refreshProxies()
+		}
 		index := state.hostDialogCandidateIndex(candidate)
 		if index >= 0 {
 			state.hosts = append(state.hosts[:index], state.hosts[index+1:]...)
@@ -692,7 +739,18 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 	forwardsFollow := !state.endpointShared(previous, previous.ID)
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forwardsFollow || !forward.matchesHost(previous) {
+		if !forward.matchesHost(previous) {
+			continue
+		}
+		if !forwardsFollow {
+			// A rename still reaches the forwards saved with this host, unless
+			// another host here has the old name and may be the one they meant.
+			labelShared := slices.ContainsFunc(state.hosts, func(host Host) bool {
+				return host.ID != previous.ID && host.Label == previous.Label && forward.matchesHost(host)
+			})
+			if !labelShared && forward.HostLabel == previous.Label && forward.matchesHost(updated) {
+				forward.HostLabel = updated.Label
+			}
 			continue
 		}
 		forward.HostLabel = updated.Label
@@ -724,11 +782,11 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 // and a copy of the host has a password of its own.
 func hostPasswordSecretName(host Host) (string, bool) {
 	switch host.Protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 	default:
 		return "", false
 	}
@@ -839,7 +897,7 @@ func (state *State) hostPassphraseChanges() (changes []vault.Change, failure str
 
 func (state *State) appendStatusNote(note string) {
 	if note != "" {
-		state.status += " · " + note
+		state.status += " " + note
 	}
 }
 
@@ -1325,6 +1383,7 @@ func (state *State) applyHostGroupFromMenu(group string) {
 }
 
 func (state *State) hostDataChanged() {
+	state.persist.catalog = savedCatalog{}
 	state.indexHosts()
 	state.reconcileDashboard()
 	state.sshSyncMark()

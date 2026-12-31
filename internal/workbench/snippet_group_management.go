@@ -295,6 +295,11 @@ func (state *State) renameSnippetGroup(from, to, color string) bool {
 			form.customGroups[index] = remapSnippetGroupPath(form.customGroups[index], from, to)
 		}
 	}
+	for index, group := range form.groups {
+		if snippetGroupWithin(group, from) {
+			form.groups[index] = remapSnippetGroupPath(group, from, to)
+		}
+	}
 	remapSnippetGroupColors(form.groupColors, from, to)
 	if normalizedColor, ok := normalizeHostColor(color); ok && normalizedColor != "" {
 		form.setGroupColor(to, normalizedColor)
@@ -303,6 +308,11 @@ func (state *State) renameSnippetGroup(from, to, color string) bool {
 		form.filter.group = remapSnippetGroupPath(form.filter.group, from, to)
 	}
 	remapCommandGroupMap(state.commands.hiddenGroups, from, to)
+	for id, group := range state.commands.hostGroups {
+		if snippetGroupWithin(group, from) {
+			state.commands.hostGroups[id] = remapSnippetGroupPath(group, from, to)
+		}
+	}
 	remapCommandGroupMap(state.commands.collapsedGroups, from, to)
 	remapCommandGroupMap(state.snippets.treeCollapsedGroups, from, to)
 	for index, key := range state.commandPalette.expandedGroups {

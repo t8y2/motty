@@ -74,6 +74,7 @@ func TestEncodeKeyEventFollowsKittyProtocol(t *testing.T) {
 		{"legacy escape", gfx.KeyEvent{Key: gfx.KeyEscape}, 0, "\x1b"},
 		{"legacy raw shifted text", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: "x", Typed: "X"}, 0, "X"},
 		{"legacy raw release", gfx.KeyEvent{Text: "x", Typed: "x", Release: true}, 0, ""},
+		{"event types ctrl shift shifted bracket stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "[", Typed: "{"}, 2, "\x1b"},
 		{"kitty escape", gfx.KeyEvent{Key: gfx.KeyEscape}, 1, "\x1b[27u"},
 		{"kitty escape release", gfx.KeyEvent{Key: gfx.KeyEscape, Release: true}, 1 | 2, "\x1b[27;1:3u"},
 		{"alt x", gfx.KeyEvent{Modifiers: gfx.ModifierAlt, Text: "x"}, 1, "\x1b[120;3u"},
@@ -133,7 +134,7 @@ func TestEncodeKeyEventFollowsKittyProtocol(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := string(EncodeKeyEvent(test.event, test.flags, false, DeleteByte)); got != test.want {
+			if got := string(EncodeKeyEvent(test.event, test.flags, false, DeleteKeys{})); got != test.want {
 				t.Fatalf("got %q, want %q", got, test.want)
 			}
 		})
@@ -149,7 +150,7 @@ func TestKittyQueryRoundTripsWithoutBreakingLegacyKeys(t *testing.T) {
 	if strings.Join(replies, "|") != "\x1b[?1u" {
 		t.Fatalf("replies = %q", replies)
 	}
-	if got := string(EncodeKeyEvent(gfx.KeyEvent{Key: gfx.KeyEscape}, term.KeyboardFlags(), false, DeleteByte)); got != "\x1b[27u" {
+	if got := string(EncodeKeyEvent(gfx.KeyEvent{Key: gfx.KeyEscape}, term.KeyboardFlags(), false, DeleteKeys{})); got != "\x1b[27u" {
 		t.Fatalf("escape with flags = %q", got)
 	}
 }
@@ -273,6 +274,12 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 		{"legacy alt enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierAlt}, 0, 0, "\x1b\r"},
 		{"legacy shift space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierShift}, 0, 0, " "},
 		{"legacy shift space text key", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: " ", Typed: " "}, 0, 0, " "},
+		{"legacy ctrl shift minus uses layout typed character", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-", Typed: "6"}, 0, 0, "\x1e"},
+		{"legacy ctrl shift minus maps US underscore when untyped", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-"}, 0, 0, "\x1f"},
+		{"legacy ctrl shift german 7 uses typed slash once", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "7", Typed: "/"}, 0, 0, "\x1f"},
+		{"legacy ctrl shift untabled typed falls back to base character", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "7", Typed: "`"}, 0, 0, "\x1f"},
+		{"legacy ctrl shift shifted bracket falls back to ctrl bracket", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "[", Typed: "{"}, 0, 0, "\x1b"},
+		{"legacy ctrl shift cyrillic typed falls back to base letter", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "c", Typed: "С"}, 0, 0, "\x03"},
 
 		// Level 1: chords without a distinct legacy encoding.
 		{"mok1 shift enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, 0, 1, "\x1b[27;2;13~"},
@@ -292,6 +299,13 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 		{"mok1 ctrl 1", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "1"}, 0, 1, "\x1b[27;5;49~"},
 		{"mok1 ctrl c stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "c"}, 0, 1, "\x03"},
 		{"mok1 ctrl underscore stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "_", Typed: "_"}, 0, 1, "\x1f"},
+		{"mok1 ctrl shift minus stays legacy ctrl underscore", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-"}, 0, 1, "\x1f"},
+		{"mok1 ctrl shift minus uses layout typed character", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-", Typed: "6"}, 0, 1, "\x1e"},
+		{"mok1 ctrl shift german 7 uses typed slash once", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "7", Typed: "/"}, 0, 1, "\x1f"},
+		{"mok1 ctrl shift shifted bracket stays legacy ctrl bracket", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "[", Typed: "{"}, 0, 1, "\x1b"},
+		{"mok1 ctrl shift cyrillic typed stays legacy ctrl letter", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "c", Typed: "С"}, 0, 1, "\x03"},
+		{"mok1 ctrl shift backtick stays legacy ctrl tilde", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "`"}, 0, 1, "\x1e"},
+		{"mok1 ctrl shift slash stays legacy ctrl question", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "/"}, 0, 1, "\x7f"},
 		{"mok1 shift a stays text", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: "a", Typed: "A"}, 0, 1, "A"},
 
 		// Level 2: all modified special and printable keys except bare Shift text and Shift+Tab.
@@ -321,7 +335,7 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := string(EncodeKeyEventWithModifyOtherKeys(test.event, test.kitty, test.mok, false, DeleteByte))
+			got := string(EncodeKeyEventWithModifyOtherKeys(test.event, test.kitty, test.mok, false, DeleteKeys{}))
 			if got != test.want {
 				t.Fatalf("got %q, want %q", got, test.want)
 			}
@@ -333,7 +347,7 @@ func BenchmarkEncodeKittyKey(b *testing.B) {
 	event := gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "c", Typed: "C"}
 	b.ReportAllocs()
 	for b.Loop() {
-		_ = EncodeKeyEvent(event, 1|2|8|16, false, DeleteByte)
+		_ = EncodeKeyEvent(event, 1|2|8|16, false, DeleteKeys{})
 	}
 }
 
@@ -349,8 +363,35 @@ func TestKittyModesKeepTheHostsBackspaceByte(t *testing.T) {
 		{1 | 2 | 4, "\b"},
 		{8, "\x1b[127u"},
 	} {
-		if got := string(EncodeKeyEvent(press, test.flags, false, CtrlHByte)); got != test.want {
+		if got := string(EncodeKeyEvent(press, test.flags, false, DeleteKeys{Backspace: DeleteSequenceCtrlH})); got != test.want {
 			t.Errorf("flags %d: got %q, want %q", test.flags, got, test.want)
 		}
+	}
+}
+
+func TestDeleteKeysPreserveNegotiatedKeyboardEncoding(t *testing.T) {
+	keys := DeleteKeys{Backspace: DeleteSequenceVT220, Delete: DeleteSequenceCtrlH}
+	for _, tt := range []struct {
+		name  string
+		event gfx.KeyEvent
+		kitty uint32
+		mok   uint8
+		want  string
+	}{
+		{"plain Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace}, 0, 0, "\x1b[3~"},
+		{"plain Delete", gfx.KeyEvent{Key: gfx.KeyDelete}, 0, 0, "\b"},
+		{"modified Delete", gfx.KeyEvent{Key: gfx.KeyDelete, Modifiers: gfx.ModifierControl}, 0, 0, "\x1b[3;5~"},
+		{"Ctrl+Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace, Modifiers: gfx.ModifierControl}, 0, 0, "\x17"},
+		{"modifyOtherKeys Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace, Modifiers: gfx.ModifierShift}, 0, 2, "\x1b[27;2;127~"},
+		{"kitty Delete", gfx.KeyEvent{Key: gfx.KeyDelete}, 1, 0, "\x1b[3~"},
+		{"kitty legacy Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace}, 1, 0, "\x7f"},
+		{"kitty all keys Backspace", gfx.KeyEvent{Key: gfx.KeyBackspace}, 8, 0, "\x1b[127u"},
+		{"kitty Delete release", gfx.KeyEvent{Key: gfx.KeyDelete, Release: true}, 2, 0, "\x1b[3;1:3~"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := string(EncodeKeyEventWithModifyOtherKeys(tt.event, tt.kitty, tt.mok, false, keys)); got != tt.want {
+				t.Fatalf("key encoded as %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

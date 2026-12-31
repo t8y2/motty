@@ -185,6 +185,17 @@ func (t *Transport) SentNum() uint64 { return t.sentNum }
 // AckedByRemote returns the newest state number the remote acknowledged.
 func (t *Transport) AckedByRemote() uint64 { return t.ackedByRemote }
 
+type visibleState interface {
+	hasVisibleContent() bool
+}
+
+// PresentedHasContent reports whether the newest presented state contains any
+// visible (non-whitespace) text on the remote screen.
+func (t *Transport) PresentedHasContent() bool {
+	state, ok := t.presented.(visibleState)
+	return ok && state.hasVisibleContent()
+}
+
 // LastRecvNewNum returns the state number of the newest state received.
 func (t *Transport) LastRecvNewNum() uint64 { return t.lastRecvNewNum }
 

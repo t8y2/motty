@@ -29,6 +29,7 @@ type DesktopMessages struct {
 	ViaSSHRouted              string
 	ShareClipboard            string
 	ReadOnly                  string
+	ShowLocalPointer          string
 	HideBars                  string
 	CaptureKeyboard           string
 	ReconnectOnResize         string
@@ -39,8 +40,16 @@ type DesktopMessages struct {
 	AllMonitorsNote           string
 	AllMonitorsUnavailable    string
 	FullscreenOnConnect       string
+
+	FullscreenDisplay             string
+	FullscreenCurrentDisplay      string
+	FullscreenAllDisplays         string
+	FullscreenDisconnectedDisplay string
+	FullscreenDisplayUnavailable  string
+
 	SharedFolder              string
 	SharedFolderPlaceholder   string
+	SharedDrives              string
 	AlternateShell            string
 	AlternateShellPlaceholder string
 	StandardSecurity          string
@@ -56,6 +65,7 @@ type DesktopMessages struct {
 	H264                      string
 	H264Note                  string
 	QualityHeading            string
+	RefreshFrame              string
 	Quality                   string
 	QualityReconnectNote      string
 	ColorDepthField           string
@@ -135,4 +145,9 @@ type DesktopMessages struct {
 	StatusReleased            string
 	StatusCaptured            string
 	ErrNoDesktop              string
+
+	// CaptureOwnerDesktop and CaptureOwnerMotty name who receives the keyboard
+	// on the desktop bar's keyboard switch, which shows its state in words.
+	CaptureOwnerDesktop string
+	CaptureOwnerMotty   string
 }

@@ -1,7 +1,6 @@
 // Package llm is a small streaming client for two LLM wire protocols:
 // OpenAI-compatible Chat Completions and Anthropic Messages. It uses only the
-// standard library, never logs, and never lets the API key or proxy password
-// reach an error message or an event.
+// standard library, never logs, and scrubs provider credentials from errors.
 package llm
 
 import (
@@ -100,6 +99,20 @@ type ThinkingBlock struct {
 	Data     string
 }
 
+// ReasoningOnlyTurn returns the assistant message that carries a reasoning-only
+// turn back on the next request. Thinking-mode Chat Completions providers read
+// their chain of thought back from earlier assistant turns; a reasoning model
+// can end a turn after its thinking with no prose and no tool call, and asking
+// again with that turn in place lets it continue instead of thinking the whole
+// request over. ok is false when the blocks hold no reasoning those providers
+// replay.
+func ReasoningOnlyTurn(blocks []ThinkingBlock) (Message, bool) {
+	if reasoningContent(blocks) == "" {
+		return Message{}, false
+	}
+	return Message{Role: RoleAssistant, Thinking: blocks}, true
+}
+
 // ToolSpec declares a tool the model may call.
 type ToolSpec struct {
 	Name        string
@@ -141,6 +154,10 @@ const (
 	// EventSession reports the provider-side session a CLI run created or
 	// resumed. SessionID carries it; it may arrive before the first output.
 	EventSession
+	// EventToolBlocked reports a tool call that an external CLI refused or
+	// could not resolve before it reached Motty's MCP server. ToolCall names
+	// the tool without raw arguments, and Text carries a sanitized diagnostic.
+	EventToolBlocked
 )
 
 // Usage is the token accounting reported by the provider, when it reports any.
@@ -187,6 +204,13 @@ const (
 	AuthStyleBearer = "bearer"
 )
 
+// ProviderHeader is one extra request header: a bare-token name and the value
+// it carries.
+type ProviderHeader struct {
+	Name  string
+	Value string
+}
+
 // Config selects the endpoint and credentials of a Provider.
 type Config struct {
 	BaseURL   string
@@ -201,6 +225,11 @@ type Config struct {
 	// Authorization: Bearer instead of x-api-key. OpenAI-compatible requests
 	// always use bearer authentication.
 	AuthStyle string
+	// Headers are the extra request headers the provider's configured endpoint
+	// asked for, such as a gateway's tenant header. A pair takes effect when
+	// its name is set; the user's headers are set after the built-in ones, so
+	// they win over defaults this client would otherwise send.
+	Headers []ProviderHeader
 	// Client is used for all requests. Nil selects a client with no overall
 	// timeout but with dial, TLS and response-header timeouts.
 	Client *http.Client
@@ -253,16 +282,16 @@ type base struct {
 	key       string
 	authStyle string
 	proxyPass string
-	client    *http.Client
-	max       int64
-	idle      time.Duration
+	// headers are the user's extra request headers, name-trimmed; empty when
+	// none is configured.
+	headers []ProviderHeader
+	client  *http.Client
+	max     int64
+	idle    time.Duration
 }
 
 func newBase(cfg Config, endpoint string) base {
-	c := cfg.Client
-	if c == nil {
-		c = defaultClient(cfg)
-	}
+	c := NewHTTPClient(cfg)
 	m := cfg.MaxResponseBytes
 	if m <= 0 {
 		m = defaultMaxResponse
@@ -275,7 +304,23 @@ func newBase(cfg Config, endpoint string) base {
 	if cfg.ProxyPassword != "" {
 		proxyPass = cfg.ProxyPassword
 	}
-	return base{endpoint: endpoint, key: cfg.APIKey, authStyle: cfg.AuthStyle, proxyPass: proxyPass, client: c, max: m, idle: idle}
+	headers := make([]ProviderHeader, 0, len(cfg.Headers))
+	for _, h := range cfg.Headers {
+		if name := strings.TrimSpace(h.Name); name != "" {
+			headers = append(headers, ProviderHeader{Name: name, Value: h.Value})
+		}
+	}
+	return base{endpoint: endpoint, key: cfg.APIKey, authStyle: cfg.AuthStyle, proxyPass: proxyPass,
+		headers: headers, client: c, max: m, idle: idle}
+}
+
+// extraHeader adds the provider's configured headers to a request. It runs
+// last among a request's header functions, so the user's values win over
+// anything the protocol's own headers set.
+func (b *base) extraHeader(r *http.Request) {
+	for _, h := range b.headers {
+		r.Header.Set(h.Name, h.Value)
+	}
 }
 
 func defaultClient(cfg Config) *http.Client {
@@ -293,18 +338,33 @@ func defaultClient(cfg Config) *http.Client {
 	}}
 }
 
-// scrub removes the API key and proxy password (raw and JSON-escaped) from s.
+// scrub removes API keys, proxy passwords and custom header values, including
+// their JSON-escaped forms. Prefer longer matches when credentials overlap.
 func (b *base) scrub(s string) string {
-	for _, secret := range []string{b.key, b.proxyPass} {
+	secrets := make([]string, 0, 2+len(b.headers))
+	secrets = append(secrets, b.key, b.proxyPass)
+	for _, header := range b.headers {
+		secrets = append(secrets, header.Value)
+	}
+	var variants []string
+	for _, secret := range secrets {
 		if secret == "" {
 			continue
 		}
-		s = strings.ReplaceAll(s, secret, "***")
+		variants = append(variants, secret)
 		if esc, err := json.Marshal(secret); err == nil && len(esc) > 2 {
-			s = strings.ReplaceAll(s, string(esc[1:len(esc)-1]), "***")
+			variants = append(variants, string(esc[1:len(esc)-1]))
 		}
 	}
-	return s
+	if len(variants) == 0 {
+		return s
+	}
+	sort.SliceStable(variants, func(i, j int) bool { return len(variants[i]) > len(variants[j]) })
+	replacements := make([]string, 0, 2*len(variants))
+	for _, variant := range variants {
+		replacements = append(replacements, variant, "***")
+	}
+	return strings.NewReplacer(replacements...).Replace(s)
 }
 
 type scrubbedError struct {
@@ -316,11 +376,12 @@ func (e *scrubbedError) Error() string { return e.msg }
 func (e *scrubbedError) Unwrap() error { return e.err }
 
 func (b *base) scrubErr(err error) error {
-	if err == nil || (b.key == "" && b.proxyPass == "") {
-		return err
+	if err == nil {
+		return nil
 	}
-	if m := err.Error(); strings.Contains(m, b.key) || (b.proxyPass != "" && strings.Contains(m, b.proxyPass)) || b.scrub(m) != m {
-		return &scrubbedError{msg: b.scrub(m), err: errors.Unwrap(err)}
+	message := err.Error()
+	if scrubbed := b.scrub(message); scrubbed != message {
+		return &scrubbedError{msg: scrubbed, err: errors.Unwrap(err)}
 	}
 	return err
 }
@@ -343,7 +404,7 @@ func (b *base) do(ctx context.Context, method, url string, body []byte, hdr func
 	if resp.StatusCode/100 != 2 {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: b.snippet(snippet)}
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Status: b.scrub(resp.Status), Body: b.snippet(snippet)}
 	}
 	return resp, nil
 }
@@ -386,16 +447,123 @@ func cutSuffixFold(s, suf string) (string, bool) {
 	return s, false
 }
 
+// ErrInvalidToolArgs is returned when a model emits tool call arguments that
+// cannot be parsed as a JSON object even after safe repairs.
+var ErrInvalidToolArgs = errors.New("llm: tool arguments are not a valid JSON object")
+
 // validateArgs returns arguments as a JSON object text, "{}" when empty.
+// It applies a small set of unambiguous repairs (single-layer double-encoded
+// JSON string, unescaped control whitespace inside strings, and trailing
+// commas) before rejecting malformed input.
 func validateArgs(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "{}", nil
 	}
-	if s[0] != '{' || !json.Valid([]byte(s)) {
-		return "", errors.New("llm: tool arguments are not a valid JSON object")
+	if s[0] == '{' && json.Valid([]byte(s)) {
+		return s, nil
 	}
-	return s, nil
+	if repaired, ok := repairArgsObject(s); ok {
+		return repaired, nil
+	}
+	return "", fmt.Errorf("%w (%d bytes, %s)", ErrInvalidToolArgs, len(s), describeInvalidArgs(s))
+}
+
+func repairArgsObject(s string) (string, bool) {
+	candidate := s
+	if candidate[0] == '"' {
+		var inner string
+		if err := json.Unmarshal([]byte(candidate), &inner); err != nil {
+			if err2 := json.Unmarshal([]byte(repairJSONControlsAndCommas(candidate)), &inner); err2 != nil {
+				return "", false
+			}
+		}
+		candidate = strings.TrimSpace(inner)
+		if candidate == "" {
+			return "{}", true
+		}
+		if candidate[0] == '{' && json.Valid([]byte(candidate)) {
+			return candidate, true
+		}
+	}
+	if candidate[0] != '{' {
+		return "", false
+	}
+	repaired := repairJSONControlsAndCommas(candidate)
+	if len(repaired) > 0 && repaired[0] == '{' && json.Valid([]byte(repaired)) {
+		return repaired, true
+	}
+	return "", false
+}
+
+func repairJSONControlsAndCommas(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			if escaped {
+				b.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			switch ch {
+			case '\\':
+				b.WriteByte(ch)
+				escaped = true
+			case '"':
+				b.WriteByte(ch)
+				inString = false
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			default:
+				b.WriteByte(ch)
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			b.WriteByte(ch)
+			inString = true
+		case ',':
+			j := i + 1
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n') {
+				j++
+			}
+			if j < len(s) && (s[j] == '}' || s[j] == ']') {
+				continue
+			}
+			b.WriteByte(ch)
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func describeInvalidArgs(s string) string {
+	if s[0] != '{' {
+		return "does not start with '{'"
+	}
+	var raw json.RawMessage
+	err := json.Unmarshal([]byte(s), &raw)
+	if err == nil {
+		return "not a JSON object"
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "unexpected end of JSON input") {
+		return "unexpected end of JSON input"
+	}
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return fmt.Sprintf("syntax error at byte %d", se.Offset)
+	}
+	return "invalid JSON syntax"
 }
 
 func validateSchema(raw json.RawMessage) (json.RawMessage, error) {

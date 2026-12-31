@@ -63,6 +63,13 @@ func (shell *moshShell) Drain(dst []byte) []byte {
 	return shell.client.Drain(dst)
 }
 
+// hasRemoteOutput reports whether the mosh client has delivered a remote
+// screen state with visible text (as opposed to locally queued notices such
+// as MoshWaiting, empty ACKs, or blank initial repaints).
+func (shell *moshShell) hasRemoteOutput() bool {
+	return shell.client != nil && shell.client.HasContent()
+}
+
 func (shell *moshShell) Write(p []byte) bool {
 	id := shell.client.SendInput(p)
 	if id == 0 {
@@ -104,4 +111,9 @@ func (shell *moshShell) LinkAlive() bool {
 	return !received.IsZero() && time.Since(received) < 10*time.Second
 }
 
-func (shell *moshShell) LastReceived() time.Time { return shell.client.LastRecv() }
+func (shell *moshShell) LastReceived() time.Time {
+	if shell.client == nil {
+		return time.Time{}
+	}
+	return shell.client.LastRecv()
+}

@@ -95,7 +95,7 @@ func StartDarwin(runner Runner, notify func(), seconds int, selected ...Metrics)
 }
 
 // StartDetailsDarwin is StartDetailsWithInterval for a macOS host.
-func StartDetailsDarwin(runner DetailRunner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
+func StartDetailsDarwin(runner Runner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
 	script := detailsCommandDarwin
 	if len(selected) > 0 {
 		if selection(selected)&(Disks|NetworkIO) == 0 {
@@ -339,6 +339,7 @@ ps -Ao pid,pcpu,pmem,rss,comm -r 2>/dev/null | awk '
 	NR > 1 {
 		name = $5
 		for (i = 6; i <= NF; i++) name = name " " $i
+		if (name ~ /^\//) sub(/^.*\//, "", name)
 		printf "proc\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, name
 	}'
 procmem=$(sysctl -n hw.memsize 2>/dev/null)

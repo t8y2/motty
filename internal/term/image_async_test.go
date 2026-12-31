@@ -472,3 +472,25 @@ func TestKittyQueryAnswersAcrossSplitWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscardReleasesQueuedImageBeforeADecodeSlotOpens(t *testing.T) {
+	// Hold all the decoder slots. A closed tab should leave the queue
+	// without decoding its payload or waiting for other tabs.
+	for range cap(imageDecodeSlots) {
+		imageDecodeSlots <- struct{}{}
+		defer func() { <-imageDecodeSlots }()
+	}
+	s := New(40, 10, 0)
+	var ran atomic.Bool
+	job := &imageJob{decode: func() imageResult { ran.Store(true); return imageResult{} }}
+	s.queueImageJob(job)
+	s.DiscardPendingImages()
+	select {
+	case <-job.done:
+		if ran.Load() || job.decode != nil {
+			t.Fatal("closed screen retained or decoded queued bytes")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation waited for an unrelated decoder")
+	}
+}

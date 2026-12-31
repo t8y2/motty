@@ -23,6 +23,29 @@ type desktopSendTarget struct {
 	input, screen uint64
 }
 
+// Check the authorized host against the live SSH transport, including the
+// user chosen at connection time. A saved host edit can change the next dial.
+func (state *State) desktopLiveSSH(s *Session, host Host) error {
+	if !s.hasServer() || s.dialedProtocol != protocolSSH || s.dialedTerminal != terminalSSH || s.containerCommand != "" {
+		return errors.New("this action requires a plain SSH terminal")
+	}
+	if s.disconnected || s.conn == nil || s.phase != sshconn.PhaseConnected || s.conn.Status().Phase != sshconn.PhaseConnected ||
+		s.term == nil || s.term.shell == nil || s.term.ended {
+		return errNoShell
+	}
+	host = state.withAskedUser(s.host, host)
+	dst := sshconn.Endpoint{Host: host.Address, Port: port22(host.Port), User: state.login(host)}
+	if !sameEndpoint(s.host, host) || s.role != sshconn.EndpointTarget || s.endpoint != s.dialedTarget || dst != s.dialedTarget {
+		return errors.New("the saved SSH destination changed")
+	}
+	select {
+	case <-s.term.shell.Done():
+		return errNoShell
+	default:
+		return nil
+	}
+}
+
 func (state *State) desktopSendTarget(local string) (desktopSendTarget, error) {
 	var target desktopSendTarget
 	s, err := state.aiSession(local)
@@ -49,33 +72,21 @@ func (state *State) desktopSendTarget(local string) (desktopSendTarget, error) {
 	if local == "" {
 		return target, errors.New("terminal_send on SSH requires a full session ID from list_sessions")
 	}
-	if !s.hasServer() || s.dialedProtocol != protocolSSH || s.dialedTerminal != terminalSSH || s.containerCommand != "" {
-		return target, errors.New("terminal_send requires a plain SSH, serial or Telnet terminal")
-	}
-	if s.disconnected || s.conn == nil || s.phase != sshconn.PhaseConnected || s.conn.Status().Phase != sshconn.PhaseConnected {
-		return target, errNoShell
-	}
 	host, err := state.desktopMCPHost(s.savedCatalogID())
 	if err != nil {
 		return target, err
 	}
-	// A host edit updates both the catalog and the tab's next dial. Neither
-	// tells us which server and account the live shell actually reached.
-	host = state.withAskedUser(s.host, host)
-	dst := sshconn.Endpoint{Host: host.Address, Port: port22(host.Port), User: state.login(host)}
-	if !sameEndpoint(s.host, host) || s.role != sshconn.EndpointTarget || s.endpoint != s.dialedTarget || dst != s.dialedTarget {
-		return target, errors.New("the saved SSH destination changed")
+	if err := state.desktopLiveSSH(s, host); err != nil {
+		return target, err
 	}
-	select {
-	case <-target.done:
-		return target, errNoShell
-	default:
-	}
-	// Autofill forgets the whole line on Ctrl-U. The line editor may still
-	// have text to the right of the cursor. Only raw input can be continued.
-	if t.autofill.HasInput() || (t.execPendingText && !t.lastInputRaw) ||
-		t.preedit.Composing || state.inputConfirmation.owner == t || t.pasteQueue.active {
+	if t.preedit.Composing || state.inputConfirmation.owner == t || t.pasteQueue.active {
 		return target, errors.New("the user is editing input in this terminal")
+	}
+	// An unmarked prompt can look empty while keys are still in flight.
+	// Even Ctrl-U can leave text to the right of the cursor. Only a
+	// terminal_send line can be continued without settling that input.
+	if t.autofill.HasInput() || (t.execPendingText && !t.lastInputRaw) {
+		return target, errors.New("the terminal input state is unknown. Ask the user to check the terminal and finish or cancel any pending input before retrying")
 	}
 	if t.screen == nil || t.sync != nil || len(t.rx) != 0 || t.scrolledBack() {
 		return target, errors.New("read the live terminal screen before sending input")
@@ -108,11 +119,14 @@ func (b hubBackend) PrepareSend(ctx context.Context, args tools.TerminalSendArgs
 		return state.desktopSendTarget(local)
 	})
 	if err != nil {
-		return "", nil, err
+		return "", nil, b.wrapEndedShellErr(ctx, args.Session, err)
 	}
 	id := sessionHandle(target.id)
 	write := func() (int, error) {
 		return aiCall(state, ctx, func() (int, error) {
+			if b.hub.commandBlocklist().Enabled() {
+				return 0, gate.ErrRawTerminalInputBlocked
+			}
 			// Include output queued during approval in the screen check.
 			if target.hostID != "" && target.term.takeOutput != nil {
 				target.term.takeOutput()

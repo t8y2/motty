@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// ErrNoCompose means Docker is there but has no compose plugin.
+// ErrNoCompose means the container engine is there but has no compose plugin or provider.
 var ErrNoCompose = fmt.Errorf("remotetools: docker compose is not installed")
 var ErrComposeListUnsupported = fmt.Errorf("remotetools: this docker compose cannot list projects as JSON")
 
@@ -28,7 +28,9 @@ func Compose(ctx context.Context, runner Runner) ([]ComposeProject, error) {
 	output, err := runner.RunCommand(ctx, composeListCommand, maxOutput)
 	if err != nil {
 		text := strings.TrimSpace(string(output))
-		if strings.Contains(text, "'compose' is not a docker command") || strings.Contains(text, "unknown command \"compose\"") {
+		if strings.Contains(text, "'compose' is not a docker command") ||
+			strings.Contains(text, "unknown command \"compose\"") ||
+			strings.Contains(text, "looking up compose provider failed") {
 			return nil, ErrNoCompose
 		}
 		if strings.Contains(text, "unknown shorthand flag") || strings.Contains(text, "unknown flag: --format") ||

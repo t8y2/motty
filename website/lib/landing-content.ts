@@ -1,3 +1,5 @@
+import { dockerRunCommand } from './docker';
+
 export type ShowcaseContent = {
   base: { image: string; alt: string };
   steps: { image: string; title: string; body: string }[];
@@ -12,6 +14,11 @@ export type LandingContent = {
   showcase: ShowcaseContent;
   featuresTitle: string;
   features: { icon: 'terminal' | 'key' | 'folder' | 'network' | 'monitor' | 'bot'; title: string; body: string }[];
+  dockerTitle: string;
+  dockerBody: string;
+  dockerNote: string;
+  dockerCommand: string;
+  dockerLink: string;
   screensTitle: string;
   screens: { title: string; body: string; image: string; alt: string }[];
   faqTitle: string;
@@ -231,6 +238,13 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
         body: 'Ask or Agent mode with a risk-classified approval gate. An optional, loopback-only MCP server for external agents.',
       },
     ],
+    dockerTitle: 'Desktop app, or in your browser',
+    dockerBody:
+      'The browser build runs the same workbench in a container and serves it on port 8090: open it from any machine, including a NAS or a headless server. Images cover linux/amd64 and linux/arm64, and everything it saves stays in the /data volume.',
+    dockerNote:
+      'Also at ghcr.io/t8y2/motty. Put TLS and MOTTY_SECURE_COOKIES=1 in front before exposing it.',
+    dockerCommand: dockerRunCommand,
+    dockerLink: 'Docker and browser build',
     screensTitle: 'What it looks like running',
     screens: [
       {
@@ -276,6 +290,10 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
       {
         q: 'Does Motty use Electron?',
         a: 'No. Motty is a native application written in Go on the Viva desktop framework, drawing through Metal, Direct3D and Vulkan. There is no embedded browser and no JavaScript layer, and the window schedules nothing while it sits idle. A release is an application bundle, not a browser engine.',
+      },
+      {
+        q: 'Can I run Motty in a browser with Docker?',
+        a: 'Yes. A browser build ships as a container image for linux/amd64 and linux/arm64: t8y2/motty-web on Docker Hub and ghcr.io/t8y2/motty on GitHub Container Registry. It serves the workbench on port 8090 and keeps data in the /data volume; desktop-only local file features are hidden.',
       },
       {
         q: 'What can Motty do beyond SSH?',
@@ -377,6 +395,13 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
         body: 'Ask 或 Agent 模式，命令按风险分级并需审批。可选的、仅回环的 MCP 服务器供外部代理使用。',
       },
     ],
+    dockerTitle: '桌面版之外，也能在浏览器里用',
+    dockerBody:
+      '浏览器版把同一个工作台跑在容器里，由容器在 8090 端口提供页面：任意一台机器的浏览器都能打开，也适合装在 NAS 或无头服务器上。镜像覆盖 linux/amd64 和 linux/arm64，保存的数据都在 /data 卷里。',
+    dockerNote:
+      '同时也发布在 ghcr.io/t8y2/motty。对外提供前请在前面加 TLS，并设置 MOTTY_SECURE_COOKIES=1。',
+    dockerCommand: dockerRunCommand,
+    dockerLink: 'Docker 与浏览器版说明',
     screensTitle: '实际跑起来是这样',
     screens: [
       {
@@ -419,6 +444,10 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
       {
         q: 'Motty 用 Electron 吗？',
         a: '不用。它是 Go 编写的原生应用，基于 Viva 桌面框架，直接调用 Metal、Direct3D 和 Vulkan；没有内嵌浏览器，也没有 JavaScript 层，窗口空闲时不调度任何工作。发布包是应用本体，不携带浏览器引擎。',
+      },
+      {
+        q: '能在浏览器或 Docker 里用 Motty 吗？',
+        a: '能。浏览器版以容器镜像发布，覆盖 linux/amd64 与 linux/arm64：Docker Hub 上是 t8y2/motty-web，GitHub Container Registry 上是 ghcr.io/t8y2/motty。它在 8090 端口提供工作台，数据保存在 /data 卷里；桌面版独有的本地文件功能不显示。',
       },
       {
         q: '除了 SSH，Motty 还能做什么？',

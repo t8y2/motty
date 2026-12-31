@@ -26,6 +26,7 @@ const (
 	settingsTabBackupSync
 	settingsTabBackupScope
 	settingsTabBackupFile
+	settingsTabAIRoutes
 )
 
 // hitSettingsTabSelect names the list of sub-pages a page too narrow for the
@@ -44,7 +45,7 @@ const settingsTabPad = float32(24)
 
 var (
 	settingsTerminalTabs = []settingsTab{settingsTabTerminalDisplay, settingsTabTerminalInput, settingsTabTerminalBehavior, settingsTabTerminalAssist}
-	settingsAITabs       = []settingsTab{settingsTabAIProviders, settingsTabAIBehavior, settingsTabAISafety}
+	settingsAITabs       = []settingsTab{settingsTabAIProviders, settingsTabAIBehavior, settingsTabAISafety, settingsTabAIRoutes}
 	settingsBackupTabs   = []settingsTab{settingsTabBackupSync, settingsTabBackupScope, settingsTabBackupFile}
 )
 
@@ -85,6 +86,8 @@ func settingsTabKey(tab settingsTab) string {
 		return "behavior"
 	case settingsTabTerminalAssist:
 		return "assist"
+	case settingsTabAIRoutes:
+		return "routing"
 	case settingsTabAIProviders:
 		return "providers"
 	case settingsTabAIBehavior:
@@ -126,6 +129,8 @@ func (state *State) settingsTabLabel(tab settingsTab) string {
 		return m.SettingsTabTerminalBehavior
 	case settingsTabTerminalAssist:
 		return m.SettingsTabTerminalAssist
+	case settingsTabAIRoutes:
+		return state.noteText("Routing", "AI 路由", "Маршрутизация")
 	case settingsTabAIProviders:
 		return m.SettingsTabAIProviders
 	case settingsTabAIBehavior:
@@ -193,6 +198,7 @@ func (state *State) previewSettingsTab(tab settingsTab) bool {
 	if state.settingsSubTabs == nil {
 		state.settingsSubTabs = map[settingsCategory]settingsTab{}
 	}
+	state.ai.cfg.loginCheck = nil
 	state.settingsSubTabs[category] = tab
 	state.settings.tabChoice = tab
 	state.settingsScroll = 0
@@ -219,7 +225,7 @@ func (state *State) selectSettingsTab(tab settingsTab) bool {
 			state.settingsSubTabsSaved = map[settingsCategory]settingsTab{}
 		}
 		state.settingsSubTabsSaved[category] = tab
-		state.save()
+		state.saveNavigation()
 	}
 	return changed
 }
@@ -317,7 +323,7 @@ func (page *settingsPage) settingsTabStrip() {
 
 // settingsTabStripFits reports whether the tabs fit side by side in the page:
 // each label keeps settingsTabPad beside it, as the fitted strip does.
-func settingsTabStripFits(page *settingsPage, tabs []settingsTab, label func(settingsTab) string) bool {
+func settingsTabStripFits[T comparable](page *settingsPage, tabs []T, label func(T) string) bool {
 	canvas := page.canvas()
 	if canvas == nil {
 		return true

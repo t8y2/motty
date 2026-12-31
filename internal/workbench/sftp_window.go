@@ -18,6 +18,7 @@ import (
 // independent list of local and remote tabs.
 type sftpWindow struct {
 	owner              *State
+	wakeMain           func() // captured before workers start
 	panes              [2]sftpWorkspacePane
 	retired            []*sftpPaneTab // closed tabs awaiting document or outgoing-copy settlement before releasing their SSH connection
 	activeSide         int
@@ -53,15 +54,18 @@ type sftpWindow struct {
 	sudoSFTPOpen      bool
 	// foreign is kept for cross-window drag highlight compatibility.
 	foreign sftpForeignDrag
-	// Detached system window host state (sftp_detached_window.go).
+	// Only the wake target crosses threads. The UI owns detached and the
+	// rest of the host state; workers must not query the native window.
 	detached         bool
-	detachedWindow   *app.ContentWindow
+	detachedInactive bool // UI thread only; set by the detached window's activation callbacks
+	detachedWindow   atomic.Pointer[app.ContentWindow]
 	detachedPage     *ui.Page
 	detachedRoot     string
 	detachedSubLeft  string
 	detachedSubRight string
 	detachedSubText  string
 	chipDrag         detachedChipDrag
+	transferDock     sftpTransferDock
 }
 
 // sftpForeignDrag is a file drag from another window that would land in this
@@ -167,10 +171,11 @@ func (w *sftpWindow) wakeEmbedded() {
 		w.externalConflict = 0
 	}
 	w.owner.pumpExternalEdits()
+	w.owner.pumpRevealResults()
 }
 
 func (view *sftpView) invalidateDetached() {
-	if view != nil && view.detached != nil {
+	if view != nil && view.detached != nil && (view.paneTab == nil || !view.paneTab.closedSignal.Load()) {
 		view.detached.invalidate()
 	}
 }
@@ -224,6 +229,8 @@ func (w *sftpWindow) onClosed() {
 		return
 	}
 	w.closed = true
+	w.detachTransferOrigin()
+	w.transferDock.clearTransient()
 	w.fileProperties.close()
 	w.clearPendingSudoSFTP()
 	w.clearTransientUI()
@@ -275,7 +282,7 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 				}
 			}
 			if state.sftpWorkspaceDetached() {
-				w.detachedWindow.Show()
+				w.detachedWindow.Load().Show()
 			} else {
 				state.revealPinnedSFTPTab()
 				state.setActiveSection(sectionSFTP)
@@ -300,11 +307,12 @@ func (w *sftpWindow) invalidate() {
 	if w == nil || w.closedSignal.Load() || w.owner == nil {
 		return
 	}
-	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
-		w.detachedWindow.Invalidate()
+	// Viva's invalidator is safe even if docking closes the window after Load.
+	if win := w.detachedWindow.Load(); win != nil {
+		win.Invalidate()
 	}
-	if w.owner.options.Invalidate != nil {
-		w.owner.options.Invalidate()
+	if w.wakeMain != nil {
+		w.wakeMain()
 	}
 }
 
@@ -312,9 +320,9 @@ func (w *sftpWindow) reveal() {
 	if w == nil || w.closed || w.owner == nil {
 		return
 	}
-	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
-		w.detachedWindow.Show()
-		w.detachedWindow.Invalidate()
+	if win := w.detachedWindow.Load(); w.detached && !win.Closed() {
+		win.Show()
+		win.Invalidate()
 		return
 	}
 	w.owner.openPinnedSFTPTab()
@@ -451,6 +459,8 @@ func (w *sftpWindow) activateEntry(side, index int, doubleClick bool) {
 	location := path.Join(folder.path, entry.Name)
 	if entry.IsDir() {
 		w.navigateTab(tab, location)
+	} else if doubleClick && w.owner.remoteDoubleClickOpensExternally() {
+		w.owner.startExternalEdit(&tab.session, tab.view)
 	} else {
 		w.owner.openFileWindow(tab.view, location, false)
 	}
