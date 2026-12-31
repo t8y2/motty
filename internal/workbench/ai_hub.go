@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -235,18 +237,106 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	if err != nil {
 		return false, mode, "", 0, 0, "", stdio, root, "", err
 	}
-	token, tokenErr := parseMCPToken(read("ai.mcp.token"))
-	if tokenErr != nil {
-		token = ""
+	token, err = storedMCPMasterToken(db)
+	if err != nil {
+		return false, mode, "", 0, 0, "", stdio, root, "", err
 	}
 	if enabled && token == "" {
 		token = mcp.GenerateToken()
-		if err := db.SetSetting("ai.mcp.token", token); err != nil {
+		if err := db.SetSetting(mcpTokenAutoSetting, token); err != nil {
+			return false, mode, "", 0, 0, "", stdio, root, "", err
+		}
+	}
+	if token != "" {
+		// Replacing the master token revokes every client grant issued under
+		// the previous one, and the epoch that says so outlives the process.
+		if _, err := ensureMCPTokenEpoch(db, token); err != nil {
 			return false, mode, "", 0, 0, "", stdio, root, "", err
 		}
 	}
 	blocklistSource, _, err = db.Setting(mcpCommandBlocklistSetting)
 	return enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, blocklistSource, err
+}
+
+// The master token's settings. The value the user typed and the token
+// generated while that value is empty are kept apart, so replacing one never
+// rewrites, clears or displays the other.
+const (
+	// mcpTokenSetting holds the custom master token; empty means automatic.
+	mcpTokenSetting = "ai.mcp.token"
+	// mcpTokenAutoSetting holds the generated master token in use while no
+	// custom one is set.
+	mcpTokenAutoSetting = "ai.mcp.token.auto"
+	// mcpTokenEpochSetting holds the revocation state of the master token.
+	mcpTokenEpochSetting = "ai.mcp.token.epoch"
+)
+
+// storedMCPMasterToken reads the master token in effect: the custom value when
+// the user set one, the generated one otherwise. A stored value the server
+// would refuse counts as absent instead of preventing startup.
+func storedMCPMasterToken(db *store.Store) (string, error) {
+	values, err := store.ReadSettingsFrom(db, mcpTokenSetting, mcpTokenAutoSetting)
+	if err != nil {
+		return "", err
+	}
+	if custom, _ := parseMCPToken(values[mcpTokenSetting]); custom != "" {
+		return custom, nil
+	}
+	token, _ := parseMCPToken(values[mcpTokenAutoSetting])
+	return token, nil
+}
+
+// mcpTokenEpoch is the revocation state of the master token, kept in the
+// database so a rotation outlives the process. ID names one master token and
+// is replaced whenever the effective token changes: every client grant issued
+// before the change carries the old ID and stays revoked for good, even when
+// the settings are later set back to a value that was valid once. Digest
+// identifies the token the ID was issued for, without copying the token into
+// a second record.
+type mcpTokenEpoch struct {
+	ID     string `json:"id"`
+	Digest string `json:"digest"`
+}
+
+// mcpTokenDigest identifies a token without repeating it.
+func mcpTokenDigest(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
+// readMCPTokenEpoch reads the stored epoch. A missing or unreadable record
+// reads as the zero epoch, whose empty ID no grant carries and no token
+// matches.
+func readMCPTokenEpoch(db *store.Store) mcpTokenEpoch {
+	value, _, err := db.Setting(mcpTokenEpochSetting)
+	if err != nil {
+		return mcpTokenEpoch{}
+	}
+	var epoch mcpTokenEpoch
+	if json.Unmarshal([]byte(value), &epoch) != nil {
+		return mcpTokenEpoch{}
+	}
+	return epoch
+}
+
+// ensureMCPTokenEpoch returns the epoch of the master token in effect,
+// replacing it when the token is no longer the one it was issued for. The
+// replacement revokes every grant that carries the ID it supersedes.
+func ensureMCPTokenEpoch(db *store.Store, token string) (mcpTokenEpoch, error) {
+	digest := mcpTokenDigest(token)
+	epoch := readMCPTokenEpoch(db)
+	if epoch.ID != "" && epoch.Digest == digest {
+		return epoch, nil
+	}
+	epoch = mcpTokenEpoch{ID: mcp.GenerateToken(), Digest: digest}
+	record, err := json.Marshal(epoch)
+	if err != nil {
+		return mcpTokenEpoch{}, err
+	}
+	if err := db.SetSetting(mcpTokenEpochSetting, string(record)); err != nil {
+		return mcpTokenEpoch{}, err
+	}
+	return epoch, nil
 }
 
 // mcpTokenRune limits custom tokens to the RFC 6750 b64token alphabet. Besides
@@ -380,6 +470,14 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 		_ = server.Shutdown(context.Background())
 		return err
 	}
+	epoch, err := ensureMCPTokenEpoch(clients.db, token)
+	if err != nil {
+		_ = clients.db.Close()
+		_ = listener.Close()
+		_ = server.Shutdown(context.Background())
+		return err
+	}
+	clients.epoch = epoch.ID
 	tcpAddr := listener.Addr().(*net.TCPAddr)
 	_ = clients.db.SetSetting("ai.mcp.port", strconv.Itoa(tcpAddr.Port))
 	bindIP := net.ParseIP(effectiveHost)

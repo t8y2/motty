@@ -36,9 +36,15 @@ type httpGrant struct {
 	AllowSudo      bool     `json:"sudo,omitempty"`
 	SudoNoPassword bool     `json:"nopasswd,omitempty"`
 	Verifier       []byte   `json:"verifier"`
+	// Epoch is the master token identity the grant was issued under. Some
+	// master tokens can be read twice; a value replaced and set back is still
+	// a different token, so the epoch and not the token decides whether a
+	// grant is still good.
+	Epoch string `json:"epoch,omitempty"`
 }
 
-// Binding each grant to the desktop token makes Reset revoke all derived tokens.
+// Binding each grant to the desktop token makes Reset revoke all derived
+// tokens; the epoch recorded beside the verifier keeps them revoked.
 func httpVerifier(master, token string) []byte {
 	mac := hmac.New(sha256.New, []byte(master))
 	mac.Write([]byte(token))
@@ -75,12 +81,18 @@ func ConfigureHTTPClient(options AgentOptions, name string, revoke bool) (string
 	if err := options.validateAccess(); err != nil {
 		return "", err
 	}
-	master, _, err := db.Setting("ai.mcp.token")
+	master, err := storedMCPMasterToken(db)
 	if err != nil {
 		return "", err
 	}
 	if len(master) < mcp.MinTokenLen {
 		return "", errors.New("enable desktop HTTP MCP in Motty first")
+	}
+	// The grant names the master token it was issued under, so the token
+	// staying the same is not enough to keep it: the epoch has to match too.
+	epoch, err := ensureMCPTokenEpoch(db, master)
+	if err != nil {
+		return "", err
 	}
 	options.httpClient = name
 	catalog, err := readAgentCatalog(options.StatePath)
@@ -107,6 +119,7 @@ func ConfigureHTTPClient(options AgentOptions, name string, revoke bool) (string
 		Access:   options.AccessLimit, Tools: options.AllowedTools,
 		AllowShell: options.AllowShell, AllowSudo: options.AllowSudo,
 		SudoNoPassword: options.SudoNoPassword, Verifier: httpVerifier(master, token),
+		Epoch: epoch.ID,
 	}
 	if !options.AllHosts {
 		for id := range b.hostScope {
@@ -127,8 +140,12 @@ func ConfigureHTTPClient(options AgentOptions, name string, revoke bool) (string
 // One desktop listener serves the window tools and an isolated server for each
 // named grant. A token cannot resume another client's MCP session or job.
 type httpAgentClients struct {
-	hub     *AIHub
+	hub *AIHub
+	// master is the running master token and epoch the revocation state it was
+	// started with; a grant from another epoch is refused however its token
+	// verifies.
 	master  string
+	epoch   string
 	db      *store.Store
 	mu      sync.Mutex
 	active  map[string]*httpAgent
@@ -183,10 +200,15 @@ func (c *httpAgentClients) resolve(token string) *mcp.Server {
 		c.closing.Add(1)
 		stale = existing
 	}
+	// A grant written before the epoch was recorded carries none, and one
+	// issued under another master token names an epoch that is gone: both stay
+	// revoked however the stored token verifies. The client is granted again
+	// the way it was the first time.
 	var grant httpGrant
 	if json.Unmarshal([]byte(record), &grant) != nil ||
 		(!grant.AllHosts && len(grant.Hosts) == 0) ||
 		(grant.AllHosts && len(grant.Hosts) > 0) ||
+		grant.Epoch == "" || grant.Epoch != c.epoch ||
 		!hmac.Equal(grant.Verifier, httpVerifier(c.master, token)) {
 		return nil
 	}

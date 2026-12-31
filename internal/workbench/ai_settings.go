@@ -662,13 +662,25 @@ func (state *State) aiCommitMCPListenHost() {
 }
 
 func (state *State) aiBeginMCPTokenEdit() {
+	if state.aiOpenMCPTokenEdit() {
+		// A new attempt withdraws what the last one was refused for.
+		state.ai.cfg.mcpTokenError = false
+	}
+}
+
+// aiOpenMCPTokenEdit opens the token field for typing, seeded with the stored
+// token and selected whole, so typing replaces it. It reports whether it
+// opened; the keyboard reaching the field opens it without withdrawing the
+// message the last attempt left.
+func (state *State) aiOpenMCPTokenEdit() bool {
 	cfg := &state.ai.cfg
 	if cfg.mcpTokenEditing {
-		return
+		return false
 	}
 	cfg.mcpTokenInput = newMCPTokenInput(state.ai.settings.mcpToken)
 	cfg.mcpTokenInput.SetSelection(text.Range{Start: 0, End: cfg.mcpTokenInput.RuneCount()})
-	cfg.mcpTokenEditing, cfg.mcpTokenError = true, false
+	cfg.mcpTokenEditing = true
+	return true
 }
 
 func (state *State) aiCommitMCPToken() {
@@ -689,13 +701,32 @@ func (state *State) aiCommitMCPToken() {
 		return
 	}
 	if token == "" {
-		if state.aiPut("ai.mcp.token", "") {
+		if state.aiSetMCPToken("") {
 			cfg.tokenReset = true
 			state.ai.mcpToken = ""
 		}
 		return
 	}
-	state.aiPut("ai.mcp.token", token)
+	state.aiSetMCPToken(token)
+}
+
+// aiSetMCPToken stores the custom master token and drops the generated one it
+// replaces, so the next configuration generates a fresh automatic token: a
+// token that was handed out once is never handed out again by clearing the
+// field. It reports whether the change was stored.
+func (state *State) aiSetMCPToken(custom string) bool {
+	db, err := state.aiStore()
+	if err == nil {
+		if err = db.SetSetting(mcpTokenAutoSetting, ""); err == nil {
+			err = db.SetSetting(mcpTokenSetting, custom)
+		}
+	}
+	if err != nil {
+		state.ai.cfg.notice = state.aiScrub(err.Error(), "")
+		return false
+	}
+	state.aiWrote()
+	return true
 }
 
 func (state *State) aiSettingsClick(id gfx.ID) bool {
@@ -863,8 +894,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 			return true
 		}
 		// An empty token makes the application create a fresh one when it next
-		// reconfigures the server.
-		if state.aiPut("ai.mcp.token", "") {
+		// reconfigures the server; any custom token is dropped with it.
+		if state.aiSetMCPToken("") {
 			cfg.tokenReset = true
 			state.ai.mcpToken = "" // Wait for the hub to publish the replacement.
 		}

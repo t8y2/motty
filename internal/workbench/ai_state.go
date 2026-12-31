@@ -458,7 +458,7 @@ func mcpSwitchKey() string {
 var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
-	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host", "ai.mcp.token",
+	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host", mcpTokenSetting,
 	mcpQuietApprovalSetting, mcpCommandBlocklistSetting,
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
@@ -537,7 +537,9 @@ func decodeAISettings(values map[string]string) aiSettings {
 			settings.mcpListenHost = host
 		}
 	})
-	read("ai.mcp.token", func(v string) {
+	// Only the custom token is a setting: the generated one is the server's,
+	// and showing it here would offer it as a value the user chose.
+	read(mcpTokenSetting, func(v string) {
 		if token, err := parseMCPToken(v); err == nil {
 			settings.mcpToken = token
 		}

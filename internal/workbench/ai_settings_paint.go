@@ -1058,10 +1058,20 @@ func (state *State) declareAIMCPListenHostField() ui.Box {
 		Size(160, 32)
 }
 
+// declareAIMCPTokenField declares the custom master token's field. Tab reaches
+// it as well as a press: while the field has the keyboard it opens an edit
+// seeded with the stored token and selected whole, so the token can be typed
+// over and applied with Enter, or left with Tab, without a pointer.
 func (state *State) declareAIMCPTokenField() ui.Box {
 	cfg := &state.ai.cfg
 	state.bindAIInputFields()
-	if !cfg.mcpTokenEditing {
+	focused := false
+	if canvas := ui.Canvas(); canvas != nil {
+		focused = canvas.Focused() == hitAISetMCPToken
+	}
+	if focused {
+		state.aiOpenMCPTokenEdit()
+	} else if !cfg.mcpTokenEditing {
 		stored := state.ai.settings.mcpToken
 		if cfg.mcpTokenInput.String() != stored {
 			cfg.mcpTokenInput.SetSelection(text.Range{Start: 0, End: cfg.mcpTokenInput.RuneCount()})
