@@ -379,7 +379,7 @@ type savedState struct {
 	HostOrder          string           `json:"host_order,omitempty"`
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
 	HostColumnWidths   hostColumnWidths `json:"host_column_widths,omitzero"`
-	HostColumnFits     hostColumnWidths `json:"host_column_fits,omitzero"`
+	HostColumnFits     hostColumnFits   `json:"host_column_fits,omitzero"`
 	HostSideWidth      float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen       bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen     bool             `json:"hosts_panel_open,omitempty"`
@@ -1287,7 +1287,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
 	saved.HostColumnWidths = state.hostList.columns.chosen
-	saved.HostColumnFits = state.hostList.columns.fitted
+	saved.HostColumnFits = hostColumnFits(state.hostList.columns.fitted)
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1847,7 +1847,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
 	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
 	state.hostList.columns.chosen = saved.HostColumnWidths
-	state.hostList.columns.fitted = saved.HostColumnFits
+	state.hostList.columns.fitted = hostColumnWidths(saved.HostColumnFits)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.reloadSettingsTabs(saved.SettingsTabs)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
