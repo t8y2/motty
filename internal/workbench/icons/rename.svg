@@ -1,0 +1,9 @@
+<!-- rename: monochrome text box with letter A and caret -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+  <path d="M6.2 15.5 8.95 8.5h.5l2.75 7" />
+  <path d="M7.25 13h3.9" />
+  <path d="M15.8 2.5v19" />
+  <path d="M13.8 2.5h4" />
+  <path d="M13.8 21.5h4" />
+</svg>
