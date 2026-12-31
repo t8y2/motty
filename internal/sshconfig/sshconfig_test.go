@@ -587,3 +587,18 @@ Host encoded-cmd
 		}
 	}
 }
+
+func TestParseContentReadsNoIncludedFile(t *testing.T) {
+	included := filepath.Join(t.TempDir(), "extra.conf")
+	writeTestConfig(t, included, "Host other\n    HostName other.example\n")
+	parsed, err := ParseContent("config", []byte("Host picked\n    HostName picked.example\nInclude "+included+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Hosts) != 1 || parsed.Hosts[0].Alias != "picked" {
+		t.Fatalf("hosts = %+v, want only the given file's", parsed.Hosts)
+	}
+	if !slices.Contains(warningCodes(parsed.Warnings), WarningIncludeRead) {
+		t.Fatalf("warnings = %+v, want the include reported", parsed.Warnings)
+	}
+}
