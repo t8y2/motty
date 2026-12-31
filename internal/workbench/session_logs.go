@@ -806,12 +806,13 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 func (state *State) reconcileSessionLogRows() {
 	view := &state.sessionLogs.view
 	store := state.sessionLogs.store
-	if store == nil || view.loading || view.loadingMore || view.favoriteOnly {
+	if store == nil || view.loading || view.favoriteOnly || len(view.rows) == 0 {
 		view.dirty = true
 		return
 	}
-	if len(view.rows) == 0 {
-		view.dirty = true
+	if view.loadingMore {
+		// Reconcile both existing and newly appended rows once the page settles.
+		view.reconcilePending = true
 		return
 	}
 	ids := make([]string, len(view.rows))
@@ -880,13 +881,11 @@ func (group *Group) reconcileSessionLogViews(exclude *State) {
 			continue
 		}
 		member.sessionLogs.settings.requested = false
-		view := &member.sessionLogs.view
-		if member.activeSection != sectionSessionLogs || view.loading || view.loadingMore || view.favoriteOnly {
-			view.dirty = true
-			member.invalidateWindow()
-			continue
+		if member.activeSection != sectionSessionLogs {
+			member.sessionLogs.view.dirty = true
+		} else {
+			member.reconcileSessionLogRows()
 		}
-		member.reconcileSessionLogRows()
 		member.invalidateWindow()
 	}
 }

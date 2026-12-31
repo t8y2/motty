@@ -752,23 +752,8 @@ func TestSessionLogsLoadMoreDuringReconcileReconcilesEarlierRows(t *testing.T) {
 	now := time.Duration(0)
 	_, options := sessionLogTestOptions(t, &now)
 	state := newTestState(t, options)
-	base := state.wallNow()
 	const total = 55
-	for i := 0; i < total; i++ {
-		record := sessionlog.Record{
-			ID: string(makeRecordID(i + 1)), RunID: state.sessionLogs.runID,
-			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
-			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
-			StartedAt: base.Add(-time.Duration(i+1) * time.Minute),
-			EndedAt:   base.Add(-time.Duration(i+1)*time.Minute + 30*time.Second),
-		}
-		if err := state.sessionLogs.store.Start(record); err != nil {
-			t.Fatalf("seed session log %d: %v", i, err)
-		}
-		if err := state.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
-			t.Fatalf("finish session log %d: %v", i, err)
-		}
-	}
+	seedSessionLogPages(t, state, total)
 	state.openSessionLogs()
 	deadline := time.Now().Add(5 * time.Second)
 	for (len(state.sessionLogs.view.rows) < sessionLogPageSize || state.sessionLogs.view.loading) && time.Now().Before(deadline) {
@@ -807,5 +792,77 @@ func TestSessionLogsLoadMoreDuringReconcileReconcilesEarlierRows(t *testing.T) {
 	if !view.rows[0].Favorite || !view.page[0].favorite {
 		t.Fatalf("earlier row favorite was not reconciled after Load More: row=%v page=%v",
 			view.rows[0].Favorite, view.page[0].favorite)
+	}
+}
+
+func TestSessionLogsFavoriteSettlesDuringLoadMore(t *testing.T) {
+	now := time.Duration(0)
+	_, options := sessionLogTestOptions(t, &now)
+	options.Group = NewGroup()
+	origin := newTestState(t, options)
+	peer := newTestState(t, options)
+	const total = 55
+	seedSessionLogPages(t, origin, total)
+	windows := []*State{origin, peer}
+	for _, window := range windows {
+		window.openSessionLogs()
+	}
+	for i, window := range windows {
+		view := &window.sessionLogs.view
+		deadline := time.Now().Add(5 * time.Second)
+		for (len(view.rows) < sessionLogPageSize || view.loading) && time.Now().Before(deadline) {
+			window.Wake()
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(view.rows) != sessionLogPageSize || !view.more {
+			t.Fatalf("window %d first page: rows=%d more=%v", i, len(view.rows), view.more)
+		}
+		window.loadMoreSessionLogs()
+	}
+
+	// Deliver the committed write while both append results are pending.
+	id := origin.sessionLogs.view.rows[0].ID
+	if err := origin.sessionLogs.store.SetFavorite(id, true); err != nil {
+		t.Fatalf("SetFavorite(true): %v", err)
+	}
+	origin.sessionLogWriteSettled(sessionlog.Operation{Kind: sessionlog.OpSetFavorite, ID: id, Favorite: true}, nil)
+
+	for i, window := range windows {
+		view := &window.sessionLogs.view
+		if view.dirty {
+			t.Errorf("window %d scheduled a first-page reload during pagination", i)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for (view.dirty || view.loading || view.loadingMore || view.reconciling || view.reconcilePending) && time.Now().Before(deadline) {
+			window.Wake()
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(view.rows) != total || len(view.page) != total || view.loading || view.loadingMore || view.reconciling || view.reconcilePending {
+			t.Errorf("window %d after favorite acknowledgement: rows=%d rendered=%d, want %d; loading=%v loadingMore=%v reconciling=%v pending=%v",
+				i, len(view.rows), len(view.page), total, view.loading, view.loadingMore, view.reconciling, view.reconcilePending)
+		}
+		if len(view.rows) == 0 || len(view.page) == 0 || !view.rows[0].Favorite || !view.page[0].favorite {
+			t.Errorf("window %d did not reconcile the earlier row's favorite", i)
+		}
+	}
+}
+
+func seedSessionLogPages(t *testing.T, state *State, total int) {
+	t.Helper()
+	base := state.wallNow()
+	for i := 0; i < total; i++ {
+		record := sessionlog.Record{
+			ID: string(makeRecordID(i + 1)), RunID: state.sessionLogs.runID,
+			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
+			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+			StartedAt: base.Add(-time.Duration(i+1) * time.Minute),
+			EndedAt:   base.Add(-time.Duration(i+1)*time.Minute + 30*time.Second),
+		}
+		if err := state.sessionLogs.store.Start(record); err != nil {
+			t.Fatalf("seed session log %d: %v", i, err)
+		}
+		if err := state.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
+			t.Fatalf("finish session log %d: %v", i, err)
+		}
 	}
 }
