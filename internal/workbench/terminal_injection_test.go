@@ -392,18 +392,21 @@ func (fixedShellProbe) PtyShellIntegration(string, string) (string, bool) {
 	return "pty-fallback\n", true
 }
 
-func TestStartInjectionFallsBackOnlyForEmptyPOSIXProbe(t *testing.T) {
+func TestStartInjectionDoesNotFallBackForEmptyUnconfirmedPOSIXProbe(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		path         string
 		kind         shellkind.Kind
+		probeErr     error
 		uploadErr    error
 		wantFallback bool
 	}{
-		{name: "empty POSIX path", path: "", kind: shellkind.POSIX, wantFallback: true},
+		{name: "empty POSIX path", path: "", kind: shellkind.POSIX, wantFallback: false},
 		{name: "empty fish path", path: "", kind: shellkind.Fish, wantFallback: false},
 		{name: "empty unknown path", path: "", kind: shellkind.Unknown, wantFallback: false},
 		{name: "unsupported POSIX shell", path: "/bin/tcsh", kind: shellkind.POSIX, uploadErr: sshconn.ErrIntegrationUnsupported, wantFallback: false},
+		{name: "probe error falls back", path: "", kind: shellkind.Unknown, probeErr: sshconn.ErrIntegrationUnavailable, wantFallback: true},
+		{name: "upload error falls back", path: "/bin/bash", kind: shellkind.POSIX, uploadErr: context.DeadlineExceeded, wantFallback: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state, _, conn, shell := liveSession(t)
@@ -415,6 +418,7 @@ func TestStartInjectionFallsBackOnlyForEmptyPOSIXProbe(t *testing.T) {
 					Connection: conn,
 					path:       tc.path,
 					kind:       tc.kind,
+					probeErr:   tc.probeErr,
 					uploadErr:  tc.uploadErr,
 				}
 				state.startInjection(s, s.term.shell)

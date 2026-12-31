@@ -743,7 +743,6 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		// not what the pty line installs.
 		if probe.line == "" {
 			fallback := probeErr != nil ||
-				(probe.kind == shellkind.POSIX && probe.path == "" && probe.err == nil) ||
 				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
 			if fallback {
 				if line, ok := prober.PtyShellIntegration(token, directory); ok {

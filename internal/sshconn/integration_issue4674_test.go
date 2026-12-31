@@ -122,11 +122,15 @@ func TestDirectoryHooksHandleUnsetReadonlyAndLockedPrompts(t *testing.T) {
 					t.Fatalf("missing separator in %q", text)
 				}
 				if tc.wantOSC7 {
-					if !strings.Contains(first, "\x1b]7;file://host/\a") || !strings.Contains(second, "\x1b]7;file://host/tmp\a") {
-						t.Fatalf("missing OSC 7 reports: first=%q second=%q", first, second)
+					wantPrefix := "\x1b]7;file://host/"
+					if mode == "pty" {
+						wantPrefix = "\x1b]777;motty-cwd;" + token + ";pty;file://host/"
 					}
-				} else if strings.Contains(text, "\x1b]7;") {
-					t.Fatalf("unexpected OSC 7 report when hooks cannot be installed: %q", text)
+					if !strings.Contains(first, wantPrefix+"\a") || !strings.Contains(second, wantPrefix+"tmp\a") {
+						t.Fatalf("missing directory reports (%q): first=%q second=%q", wantPrefix, first, second)
+					}
+				} else if strings.Contains(text, "\x1b]7;") || strings.Contains(text, "\x1b]777;motty-cwd;") {
+					t.Fatalf("unexpected directory report when hooks cannot be installed: %q", text)
 				}
 			})
 		}
@@ -135,8 +139,10 @@ func TestDirectoryHooksHandleUnsetReadonlyAndLockedPrompts(t *testing.T) {
 
 // TestBashDebugTrapFallbackWithoutRuntimeDir ensures an empty _motty_runtime
 // (for example when TMPDIR becomes invalid before sourcing the upload) never
-// redirects trap -p DEBUG to /debug-trap, still preserves a user DEBUG trap,
-// and does not eval unrelated output from functrace-enabled DEBUG traps.
+// redirects trap -p DEBUG to /debug-trap. Without functrace, it preserves the
+// user DEBUG trap and installs __motty_debug. With functrace, it leaves the
+// user DEBUG trap untouched, disables command-start reporting (no 133;C), and
+// keeps directory reporting (OSC 7) working.
 func TestBashDebugTrapFallbackWithoutRuntimeDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -162,9 +168,11 @@ func TestBashDebugTrapFallbackWithoutRuntimeDir(t *testing.T) {
 			}
 			script := setup + "_motty_runtime=\n" +
 				strings.ReplaceAll(strings.ReplaceAll(bashHooks(directoryReportFunction(false), true), "__MOTTY_INPUT_TOKEN__", "tok"), "__MOTTY_SUFFIX__", integrationSuffix+"tok") +
-				"\ntrap -p DEBUG\n"
+				"\ntrap -p DEBUG\n__motty_report\n"
 			var stderr strings.Builder
 			cmd := exec.Command(bash, "--noprofile", "--norc", "-c", script)
+			cmd.Dir = "/tmp"
+			cmd.Env = append(cmd.Environ(), "HOSTNAME=host")
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()
 			if err != nil {
@@ -176,20 +184,85 @@ func TestBashDebugTrapFallbackWithoutRuntimeDir(t *testing.T) {
 			if strings.Contains(stderr.String(), "/debug-trap") {
 				t.Fatalf("attempted to access /debug-trap: %q", stderr.String())
 			}
+			text := string(out)
 			if tc.functrace {
 				if _, statErr := os.Stat(marker); statErr == nil {
 					t.Fatal("evaluated DEBUG trap stdout via __motty_unquote")
 				}
+				if !strings.Contains(text, "touch "+marker) {
+					t.Fatalf("lost user DEBUG trap under functrace: %q", text)
+				}
+				if strings.Contains(text, "__motty_debug") {
+					t.Fatalf("replaced user DEBUG trap under functrace: %q", text)
+				}
+				if strings.Contains(text, string(IntegrationCommandStartMarker("tok"))) {
+					t.Fatalf("emitted OSC 133;C when DEBUG trap preservation was unverified: %q", text)
+				}
+				if !strings.Contains(text, "\x1b]7;file://host/tmp\a") {
+					t.Fatalf("directory reporting stopped working under functrace: %q", text)
+				}
 			} else {
-				if !strings.Contains(string(out), "USER_DEBUG_FIRED") {
-					t.Fatalf("lost user DEBUG trap when _motty_runtime was empty: %q", out)
+				if !strings.Contains(text, "USER_DEBUG_FIRED") {
+					t.Fatalf("lost user DEBUG trap when _motty_runtime was empty: %q", text)
+				}
+				if !strings.Contains(text, "__motty_debug") {
+					t.Fatalf("did not install __motty_debug trap: %q", text)
+				}
+				if !strings.Contains(text, string(IntegrationCommandStartMarker("tok"))) {
+					t.Fatalf("missing initial OSC 133;C marker: %q", text)
+				}
+				if !strings.Contains(text, "\x1b]7;file://host/tmp\a") {
+					t.Fatalf("missing directory report: %q", text)
 				}
 			}
-			if !strings.Contains(string(out), "__motty_debug") {
-				t.Fatalf("did not install __motty_debug trap: %q", out)
+		})
+	}
+}
+
+// TestShellIntegrationProbeConfirmsDialectForEmptyShell verifies that when
+// $SHELL is empty, shellIntegrationProbe identifies Bash and Zsh by their
+// version variables and leaves POSIX-only shells such as dash empty so the
+// workbench does not type Bash/Zsh hooks into them.
+func TestShellIntegrationProbeConfirmsDialectForEmptyShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "bash", want: "/bin/bash"},
+		{name: "zsh", want: "/bin/zsh"},
+		{name: "dash", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, err := exec.LookPath(tc.name)
+			if err != nil {
+				t.Skipf("%s unavailable: %v", tc.name, err)
 			}
-			if !strings.Contains(string(out), string(IntegrationCommandStartMarker("tok"))) {
-				t.Fatalf("missing initial OSC 133;C marker: %q", out)
+			cmd := exec.Command(bin, "-c", shellIntegrationProbe)
+			var env []string
+			for _, kv := range os.Environ() {
+				if strings.HasPrefix(kv, "SHELL=") {
+					continue
+				}
+				env = append(env, kv)
+			}
+			cmd.Env = append(env, "SHELL=")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s failed: %v\n%s", tc.name, err, out)
+			}
+			_, value, ok := strings.Cut(string(out), "\x1emotty-shell:")
+			if !ok {
+				t.Fatalf("missing probe prefix in %q", out)
+			}
+			got, _, ok := strings.Cut(value, "\x1f")
+			if !ok {
+				t.Fatalf("missing probe terminator in %q", out)
+			}
+			if got != tc.want {
+				t.Fatalf("%s returned %q, want %q", tc.name, got, tc.want)
 			}
 		})
 	}

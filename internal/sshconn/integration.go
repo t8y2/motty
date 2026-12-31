@@ -11,7 +11,7 @@ import (
 	"motty/internal/shellkind"
 )
 
-const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
+const shellIntegrationProbe = `_motty_sh=${SHELL-}; if [ -z "$_motty_sh" ]; then if [ -n "${BASH_VERSION-}" ]; then _motty_sh=/bin/bash; elif [ -n "${ZSH_VERSION-}" ]; then _motty_sh=/bin/zsh; fi; fi; printf '\036motty-shell:%s\037\n' "$_motty_sh"`
 
 // shellRZProbe asks whether rz is on the login account's path, for uploading
 // files dropped on a terminal as the shell's own user.
@@ -933,31 +933,44 @@ elif [[ $_motty_pc_ro != 1 ]]; then
                 _motty_armed=0
                 printf '\033]133;C__MOTTY_SUFFIX__\007'
             }
-            _motty_armed=0
-            case ${PROMPT_COMMAND-} in
-                *__motty_arm*) ;;
-                *) PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}' ;;
-            esac
             # Keep the user's own DEBUG trap and run it first, so that it sees
             # the same $?, $_ and BASH_COMMAND as without us. trap -p is read
-            # through a file when the runtime directory is available, and falls
-            # back to command substitution if mktemp failed (never redirecting
-            # to "/debug-trap").
+            # through a file when the runtime directory is available. When
+            # mktemp failed, fall back to command substitution only if functrace
+            # is off and the output is unambiguously a trap declaration;
+            # otherwise leave the user's trap untouched and disable command-start
+            # reporting (directory reporting still works).
+            _motty_trap=
+            _motty_trap_ok=1
             if [[ -n ${_motty_runtime-} ]] && trap -p DEBUG > "$_motty_runtime/debug-trap" 2>/dev/null; then
                 _motty_trap=$(<"$_motty_runtime/debug-trap")
+            elif [[ $- == *T* ]]; then
+                _motty_trap_ok=0
             else
                 _motty_trap=$(trap -p DEBUG)
+                if [[ -n $_motty_trap && $_motty_trap != "trap -- "* ]]; then
+                    _motty_trap_ok=0
+                fi
             fi
-            __motty_unquote() { eval "set -- ${1#trap -- }"; _motty_trap=$1; }
-            if [[ $_motty_trap == "trap -- "* ]]; then
-                __motty_unquote "$_motty_trap"
-                trap -- "$_motty_trap"$'\n''__motty_debug' DEBUG
+            if [[ $_motty_trap_ok == 1 ]]; then
+                case ${PROMPT_COMMAND-} in
+                    *__motty_arm*) ;;
+                    *) PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}' ;;
+                esac
+                __motty_unquote() { eval "set -- ${1#trap -- }"; _motty_trap=$1; }
+                if [[ $_motty_trap == "trap -- "* ]]; then
+                    __motty_unquote "$_motty_trap"
+                    trap -- "$_motty_trap"$'\n''__motty_debug' DEBUG
+                else
+                    trap -- '__motty_debug' DEBUG
+                fi
+                unset -f __motty_unquote
+                printf '\033]133;C__MOTTY_SUFFIX__\007'
             else
-                trap -- '__motty_debug' DEBUG
+                unset -f __motty_disarm __motty_arm __motty_debug
+                unset _motty_armed
             fi
-            unset -f __motty_unquote
-            unset _motty_trap
-            printf '\033]133;C__MOTTY_SUFFIX__\007'
+            unset _motty_trap _motty_trap_ok
             ;;
     esac
 fi
