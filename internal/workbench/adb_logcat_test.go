@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"motty/internal/adb"
@@ -1170,6 +1171,48 @@ func TestADBLogcatWatchZeroLinesExitKeepsRetrack(t *testing.T) {
 	session.stopRemoteLogs()
 }
 
+func TestADBLogcatPIDProbeWaitsForResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = time.Second
+		lc := newADBLogcatState()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		results := make(chan bool, 2)
+		wait := func() { results <- lc.waitForPIDProbe(ctx, interval) }
+
+		go wait()
+		synctest.Wait()
+		time.Sleep(interval / 2)
+		lc.setPaused(true)
+		go wait() // The active stream and a pending package lookup may both wait.
+		time.Sleep(10 * interval)
+		if len(results) != 0 {
+			t.Fatal("a PID query became due while capture was paused")
+		}
+
+		lc.setPaused(false)
+		synctest.Wait()
+		time.Sleep(interval - time.Nanosecond)
+		if len(results) != 0 {
+			t.Fatal("resuming used a timer scheduled before the pause")
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if len(results) != 2 || !<-results || !<-results {
+			t.Fatal("resume did not schedule both waiting queries")
+		}
+
+		lc.setPaused(true)
+		go wait()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if len(results) != 1 || <-results {
+			t.Fatal("cancellation did not release a paused query")
+		}
+	})
+}
+
 func TestADBLogcatWatchRespectsPause(t *testing.T) {
 	var pid atomic.Int32
 	pid.Store(101)
@@ -1197,7 +1240,7 @@ func TestADBLogcatWatchRespectsPause(t *testing.T) {
 		return v.buffer != nil && strings.Contains(refreshedLogcatExport(v), "line-101")
 	}, "initial stream")
 
-	v.logcat.paused.Store(true)
+	v.logcat.setPaused(true)
 	pid.Store(202)
 	time.Sleep(60 * time.Millisecond)
 	state.drainAI()
@@ -1205,7 +1248,7 @@ func TestADBLogcatWatchRespectsPause(t *testing.T) {
 		t.Fatalf("watcher replaced paused stream: paused=%v pids=%v", v.logcat.paused.Load(), v.logcat.resolvedPIDs)
 	}
 
-	v.logcat.paused.Store(false)
+	v.logcat.setPaused(false)
 	waitForCondition(t, time.Second, func() bool {
 		state.drainAI()
 		return slices.Equal(v.logcat.resolvedPIDs, []int{202}) && strings.Contains(refreshedLogcatExport(v), "line-202")

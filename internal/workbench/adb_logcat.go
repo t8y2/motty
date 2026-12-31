@@ -631,6 +631,11 @@ type adbLogcatState struct {
 	droppedWhilePaused atomic.Int64
 	generation         uint64
 
+	// PID queries wait on the pause transition so there are no timer wakeups
+	// while paused. The atomic flag also serves the log ingestion hot path.
+	pauseMu      sync.Mutex
+	pauseChanged chan struct{}
+
 	// streamPost delivers a stream-end callback to the window that currently
 	// owns the tab; moving the tab to another window replaces it.
 	streamPostMu sync.Mutex
@@ -646,6 +651,59 @@ type adbLogcatState struct {
 	// Cached parsed tag filter.
 	tagFilterRaw string
 	tagFilter    logcatTagFilter
+}
+
+func (lc *adbLogcatState) setPaused(paused bool) {
+	lc.pauseMu.Lock()
+	defer lc.pauseMu.Unlock()
+	if lc.paused.Swap(paused) != paused && lc.pauseChanged != nil {
+		close(lc.pauseChanged)
+		lc.pauseChanged = nil
+	}
+}
+
+func (lc *adbLogcatState) pauseState() (bool, <-chan struct{}) {
+	lc.pauseMu.Lock()
+	defer lc.pauseMu.Unlock()
+	if lc.pauseChanged == nil {
+		lc.pauseChanged = make(chan struct{})
+	}
+	return lc.paused.Load(), lc.pauseChanged
+}
+
+// waitForPIDProbe schedules one query after the previous work finishes. A
+// pause cancels the pending timer and a resume starts a fresh interval.
+func (lc *adbLogcatState) waitForPIDProbe(ctx context.Context, interval time.Duration) bool {
+	for ctx.Err() == nil {
+		paused, changed := lc.pauseState()
+		if paused {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-changed:
+				continue
+			}
+		}
+
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
+			if lc.paused.Load() {
+				continue
+			}
+			select {
+			case <-changed:
+			default:
+				return ctx.Err() == nil
+			}
+		}
+	}
+	return false
 }
 
 func (lc *adbLogcatState) setStreamPost(post func(func(*State))) {
@@ -1054,17 +1112,7 @@ func watchADBLogcatPackage(conn adbLogcatConnection, view *remoteLogView, lc *ad
 	if interval <= 0 {
 		interval = logcatRetrackInterval
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		if lc.paused.Load() {
-			continue
-		}
+	for lc.waitForPIDProbe(ctx, interval) {
 		pids, err := conn.ResolvePackagePIDs(ctx, source.appliedPackage)
 		if ctx.Err() != nil {
 			return
@@ -1300,7 +1348,7 @@ func (state *State) toggleADBLogcatPause(session *Session, view *remoteLogView) 
 	lc := view.logcat
 	wasPaused := lc.paused.Load()
 	if wasPaused {
-		lc.paused.Store(false)
+		lc.setPaused(false)
 		lc.droppedWhilePaused.Store(0)
 	}
 	if !session.canViewRemoteLogs() {
@@ -1313,7 +1361,7 @@ func (state *State) toggleADBLogcatPause(session *Session, view *remoteLogView) 
 		state.restartADBLogcat(session, view)
 	case !wasPaused:
 		lc.droppedWhilePaused.Store(0)
-		lc.paused.Store(true)
+		lc.setPaused(true)
 	}
 }
 
@@ -1542,18 +1590,8 @@ func (state *State) startADBLogcatRetrack(session *Session, view *remoteLogView,
 	lc.retrackCancel = cancel
 
 	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
 		defer cancel()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-			if lc.paused.Load() {
-				continue
-			}
+		for lc.waitForPIDProbe(ctx, interval) {
 			pids, err := conn.ResolvePackagePIDs(ctx, pkg)
 			if ctx.Err() != nil {
 				return
