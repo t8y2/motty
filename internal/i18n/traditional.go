@@ -3251,6 +3251,7 @@ var traditionalTools = ToolsMessages{
 	FieldBackspace:         "退格鍵",
 	FieldDeleteKey:         "Delete 鍵",
 	DeleteSequenceVT220:    "ESC [3~",
+	FieldReceiveNewline:    "接收換行",
 	FieldEnterKey:          "Enter鍵傳送",
 	DeleteSequenceDEL:      "DEL (127)",
 	DeleteSequenceCtrlH:    "Ctrl+H (8)",

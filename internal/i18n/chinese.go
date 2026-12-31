@@ -3252,6 +3252,7 @@ var chineseTools = ToolsMessages{
 	FieldBackspace:         "退格键",
 	FieldDeleteKey:         "Delete 键",
 	DeleteSequenceVT220:    "ESC [3~",
+	FieldReceiveNewline:    "接收换行",
 	FieldEnterKey:          "回车键发送",
 	DeleteSequenceDEL:      "DEL (127)",
 	DeleteSequenceCtrlH:    "Ctrl+H (8)",

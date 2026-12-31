@@ -4810,6 +4810,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if form.layoutAdvancedOpen && b.enterKey.Valid() {
 		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
 	}
+	if form.layoutAdvancedOpen && b.receiveNewline.Valid() {
+		state.rememberHostChoice(canvas, b.receiveNewline.Rect(), &editor.form.choiceIDs.receiveNewline, receiveNewlineLabel(editor.receiveCRLF))
+	}
 	if form.layoutAdvancedOpen && b.transfer.Valid() {
 		state.rememberHostChoice(canvas, b.transfer.Rect(), &editor.form.choiceIDs.transfer, state.hostTransferChoiceLabel(editor.transfer))
 	}
