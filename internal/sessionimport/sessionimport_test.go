@@ -69,6 +69,37 @@ func TestPuTTYRegistryExportReadsEverySSHSession(t *testing.T) {
 		if result.Skipped != 0 || result.Keys != 0 {
 			t.Errorf("%s: skipped %d keys %d", name, result.Skipped, result.Keys)
 		}
+		if len(result.Warnings) != 0 {
+			t.Errorf("%s: warnings = %q, want none", name, result.Warnings)
+		}
+	}
+}
+
+func TestPuTTYRegistryExportLeavesOutTheDefaultSettings(t *testing.T) {
+	const sessions = `[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\`
+	const web = sessions + "web]\r\n\"HostName\"=\"web.example.com\"\r\n\"Protocol\"=\"ssh\"\r\n"
+	dir := t.TempDir()
+	for name, values := range map[string]string{
+		"ssh":    "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n",
+		"proxy":  "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n\"ProxyMethod\"=dword:00000005\r\n",
+		"serial": "\"HostName\"=\"\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM1\"\r\n",
+		"raw":    "\"HostName\"=\"\"\r\n\"Protocol\"=\"raw\"\r\n",
+	} {
+		reg := "Windows Registry Editor Version 5.00\r\n\r\n" + sessions + "Default%20Settings]\r\n" + values + "\r\n" + web
+		result, err := ParsePuTTY(write(t, dir, name+".reg", []byte(reg)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Entries) != 1 || result.Entries[0].Name != "web" || result.Skipped != 0 || len(result.Warnings) != 0 {
+			t.Errorf("%s: entries %+v skipped %d warnings %q, want only web", name, result.Entries, result.Skipped, result.Warnings)
+		}
+	}
+
+	// An address saved in the default settings is still a host.
+	reg := "Windows Registry Editor Version 5.00\r\n\r\n" + sessions + "Default%20Settings]\r\n\"HostName\"=\"db.example.com\"\r\n\"Protocol\"=\"ssh\"\r\n"
+	result, err := ParsePuTTY(write(t, dir, "host.reg", []byte(reg)))
+	if err != nil || len(result.Entries) != 1 || result.Entries[0].Host != "db.example.com" {
+		t.Errorf("host: entries %+v, %v", result.Entries, err)
 	}
 }
 
