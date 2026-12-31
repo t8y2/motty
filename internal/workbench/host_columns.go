@@ -36,14 +36,17 @@ type hostColumnWidths [hostColCount]float32
 // those columns and crowding the user's later drags onto whatever column is
 // left, so the list looked like it never remembered anything. Dropping such a
 // list leaves the defaults, where a drag is again what the user sees.
+//
+// A longer list is dropped too, and on purpose: it was written by a build that
+// shows more columns, so its positions do not name the same fields either.
 func (w *hostColumnWidths) UnmarshalJSON(data []byte) error {
 	var values []float32
 	if err := json.Unmarshal(data, &values); err != nil {
 		return err
 	}
-	// A missing or empty list is the default layout, which decoding a fresh
-	// value already produces.
 	if len(values) != hostColCount {
+		// A dropped list leaves the default layout, whatever the receiver held.
+		*w = hostColumnWidths{}
 		return nil
 	}
 	copy(w[:], values)

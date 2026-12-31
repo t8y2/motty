@@ -265,6 +265,23 @@ func TestHostColumnWidthsFromFewerColumnsAreIgnored(t *testing.T) {
 	if err := json.Unmarshal([]byte(`[271,"wide"]`), &current); err == nil {
 		t.Fatal("a malformed width list was accepted")
 	}
+	// A list for a header with more columns names fields this build does not
+	// show, so it goes too, and a dropped list clears whatever the receiver
+	// already held instead of keeping it.
+	longer := hostColumnWidths{1, 2, 3, 4, 5, 6, 7}
+	if err := json.Unmarshal([]byte(`[1,2,3,4,5,6,7,8]`), &longer); err != nil {
+		t.Fatal(err)
+	}
+	if longer != (hostColumnWidths{}) {
+		t.Fatalf("widths saved for eight columns were kept: %v", longer)
+	}
+	held := hostColumnWidths{1, 2, 3, 4, 5, 6, 7}
+	if err := json.Unmarshal([]byte(`[1,2,3,4,5,6]`), &held); err != nil {
+		t.Fatal(err)
+	}
+	if held != (hostColumnWidths{}) {
+		t.Fatalf("a dropped list kept the receiver's widths: %v", held)
+	}
 }
 
 func TestHostListTruncatesTagWhenColumnIsNarrow(t *testing.T) {
