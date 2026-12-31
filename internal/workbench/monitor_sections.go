@@ -137,13 +137,18 @@ func monitorRowVisible(viewport gfx.Rect, y, height float32) bool {
 		y < viewport.Y+viewport.Height && y+height > viewport.Y
 }
 
+// Only the overview limits the list to three non-virtual mounts.
+func (p *monitorView) showDisk(d monitorDiskText, shown int) bool {
+	return p.page != 0 || p.disksOpen || !d.virtual && shown < 3
+}
+
 func monitorDiskCount(p *monitorView) int {
 	if p.disksCollapsed {
 		return 0
 	}
 	n := 0
 	for _, d := range p.disks {
-		if p.page == 1 || p.disksOpen || !d.virtual && n < 3 {
+		if p.showDisk(d, n) {
 			n++
 		}
 	}
@@ -210,8 +215,12 @@ func monitorDisksHeight(p *monitorView) float32 {
 	if p.disksCollapsed {
 		return 32
 	}
-	h := float32(32+8+4) + float32(max(1, monitorDiskCount(p)))*monitorDiskRowHeight
-	if p.page != 1 && (p.disksOpen || monitorDiskCount(p) < len(p.disks)) {
+	rows := monitorDiskCount(p)
+	if len(p.disks) == 0 {
+		return 32 + 8 + monitorDiskRowHeight + 4
+	}
+	h := float32(32+8+4) + float32(rows)*monitorDiskRowHeight
+	if p.page == 0 && (p.disksOpen || rows < len(p.disks)) {
 		h += 26
 	}
 	return h
@@ -366,7 +375,14 @@ func (s *State) monitorTile(c *gfx.Canvas, p *monitorView, b gfx.Rect, label, va
 	monitorLabel(c, label, gfx.Rect{X: b.X + 30, Y: b.Y + 9, Width: b.Width - 40, Height: 20}, 12, colors.muted, gfx.WeightMedium)
 	monitorLabel(c, value, gfx.Rect{X: b.X + 10, Y: b.Y + 32, Width: b.Width - 20, Height: 27}, 22, tint, gfx.WeightSemibold)
 	monitorLabel(c, note, gfx.Rect{X: b.X + 10, Y: b.Y + 60, Width: b.Width - 20, Height: 17}, 10, colors.muted, gfx.WeightRegular)
-	s.paintMonitorTrend(c, p, gfx.Rect{X: b.X + 2, Y: b.Y + 80, Width: b.Width - 4, Height: b.Height - 84}, metric, label, tint)
+	plot := gfx.Rect{X: b.X + 2, Y: b.Y + 80, Width: b.Width - 4, Height: b.Height - 84}
+	if metric == monitorDisk && p.page == 0 && len(p.disks) > 1 {
+		const row = 22
+		plot.Height -= row
+		s.monitorMore(c, hitMonitorMounts, p.mountCount, gfx.Rect{X: b.X + 6, Y: plot.Y, Width: b.Width - 12, Height: row})
+		plot.Y += row
+	}
+	s.paintMonitorTrend(c, p, plot, metric, label, tint)
 }
 
 func (s *State) paintMonitorSummary(c *gfx.Canvas, p *monitorView, b gfx.Rect, session *Session) {
@@ -521,13 +537,13 @@ func (s *State) paintMonitorDisks(c *gfx.Canvas, p *monitorView, b, viewport gfx
 	}
 	c.Fill(gfx.Rect{X: b.X, Y: b.Y + 32, Width: b.Width, Height: 1}, colors.border)
 	x, y, w := b.X+10, b.Y+40, b.Width-20
-	if monitorDiskCount(p) == 0 {
+	if len(p.disks) == 0 {
 		monitorLabel(c, m.NoDisks, gfx.Rect{X: x, Y: y, Width: w, Height: 35}, 11, colors.muted, gfx.WeightRegular)
 		return
 	}
 	shown := 0
 	for _, d := range p.disks {
-		if p.page != 1 && !p.disksOpen && (d.virtual || shown >= 3) {
+		if !p.showDisk(d, shown) {
 			continue
 		}
 		if monitorRowVisible(viewport, y, monitorDiskRowHeight-8) {
@@ -549,7 +565,7 @@ func (s *State) paintMonitorDisks(c *gfx.Canvas, p *monitorView, b, viewport gfx
 		y += monitorDiskRowHeight
 		shown++
 	}
-	if p.page != 1 && (p.disksOpen || shown < len(p.disks)) {
+	if p.page == 0 && (p.disksOpen || shown < len(p.disks)) {
 		text := p.moreDisks
 		if p.disksOpen {
 			text = m.Collapse
