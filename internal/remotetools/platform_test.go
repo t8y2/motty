@@ -357,7 +357,7 @@ func TestWindowsProbeAndCommandShareTheEngineSearch(t *testing.T) {
 		t.Fatalf("runtime=%v err=%v", got, err)
 	}
 	script := decodePowerShell(t, r.command)
-	if !strings.Contains(script, "podman") || !strings.Contains(script, "WriteLine($engine)") {
+	if !strings.Contains(script, "podman") || !strings.Contains(script, "WriteLine($docker)") {
 		t.Fatal("the probe does not search for Podman")
 	}
 }
@@ -368,7 +368,7 @@ func TestWindowsProbeFindsAndRunsNerdctl(t *testing.T) {
 		t.Fatalf("runtime=%v err=%v", got, err)
 	}
 	script := decodePowerShell(t, r.command)
-	if !strings.Contains(script, "'docker','podman','nerdctl'") || !strings.Contains(script, "WriteLine($engine)") {
+	if !strings.Contains(script, "'docker','podman','nerdctl'") || !strings.Contains(script, "WriteLine($docker)") {
 		t.Fatal("the probe does not search for nerdctl")
 	}
 	bound, runtime, err := ResolveEngine(context.Background(), ForSystem(r, "windows"))

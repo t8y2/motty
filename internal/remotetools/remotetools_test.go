@@ -529,6 +529,32 @@ func TestWindowsContainerShellArgv(t *testing.T) {
 	if !slices.Equal(customArgv, wantCustom) {
 		t.Fatalf("CustomShellCommandArgv(podman) = %#v, want %#v", customArgv, wantCustom)
 	}
+
+	// Verify production ResolveEngine on Windows preserves an absolute path
+	// returned by the probe and passes it through ShellCommandArgv.
+	probe := &scriptedRunner{
+		results: []scriptedResult{
+			{output: dockerPath + "\r\n"},
+			{output: ""},
+		},
+	}
+	resolved, runtime, err := ResolveEngine(context.Background(), ForSystem(probe, "windows"))
+	if err != nil || runtime != RuntimeDocker {
+		t.Fatalf("ResolveEngine(windows) = %v, %v", runtime, err)
+	}
+	_, resolvedArgv, err := ShellCommandArgv(context.Background(), resolved, runtime, full)
+	if err != nil {
+		t.Fatalf("ShellCommandArgv(resolved windows): %v", err)
+	}
+	if len(resolvedArgv) == 0 || resolvedArgv[0] != dockerPath {
+		t.Fatalf("resolved windows argv[0] = %#v, want %q", resolvedArgv, dockerPath)
+	}
+
+	for _, bad := range []string{`C:\Windows\System32\cmd.exe`, `..\docker.exe`, `docker.exe`} {
+		if program, _, ok := resolveEngineProgram("windows", bad); ok {
+			t.Fatalf("resolveEngineProgram(windows, %q) unexpectedly accepted %q", bad, program)
+		}
+	}
 }
 
 func TestContainerShellLocaleDetectionAndValidation(t *testing.T) {

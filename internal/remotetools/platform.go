@@ -110,7 +110,7 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 		if isEngine {
 			invoke := "& $docker " + args + " | ForEach-Object { [Console]::WriteLine([string]$_) }; exit $LASTEXITCODE"
 			if command == runtimeProbeCommand {
-				invoke = "[Console]::WriteLine($engine); exit 0"
+				invoke = "[Console]::WriteLine($docker); exit 0"
 			}
 			command = encodePowerShell(windowsToolPrelude(r.dockerContext, r.tool) + "\n" + invoke)
 		}
@@ -340,8 +340,8 @@ func criRuntimeKind(kind string) Runtime {
 
 // resolveEngineProgram reads the probe's answer: a Unix probe prints the
 // program it would run, or an engine marker when the runtime needs a special
-// driver or namespace. A Windows probe prints the engine name because its
-// prelude finds the executable itself. Anything else is not an answer.
+// driver or namespace. A Windows probe prints the resolved executable path
+// (or the bare engine name in older mocks). Anything else is not an answer.
 func resolveEngineProgram(system, answer string) (string, Runtime, bool) {
 	line, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
 	line = strings.TrimSpace(line)
@@ -349,6 +349,9 @@ func resolveEngineProgram(system, answer string) (string, Runtime, bool) {
 		switch line {
 		case "docker", "podman", "nerdctl":
 			return line, engineRuntime(line), true
+		}
+		if runtime, ok := windowsEnginePathRuntime(line); ok {
+			return line, runtime, true
 		}
 		return "", 0, false
 	}
@@ -370,6 +373,37 @@ func resolveEngineProgram(system, answer string) (string, Runtime, bool) {
 		}
 	}
 	return "", 0, false
+}
+
+func windowsEnginePathRuntime(program string) (Runtime, bool) {
+	if len(program) < 3 || len(program) > 1024 {
+		return 0, false
+	}
+	if strings.IndexFunc(program, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return 0, false
+	}
+	isDrive := ((program[0] >= 'A' && program[0] <= 'Z') || (program[0] >= 'a' && program[0] <= 'z')) &&
+		program[1] == ':' && (program[2] == '\\' || program[2] == '/')
+	isUNC := strings.HasPrefix(program, `\\`)
+	if !isDrive && !isUNC {
+		return 0, false
+	}
+	normalized := strings.ReplaceAll(program, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return 0, false
+		}
+	}
+	leaf := strings.ToLower(path.Base(normalized))
+	switch leaf {
+	case "docker.exe":
+		return RuntimeDocker, true
+	case "podman.exe":
+		return RuntimePodman, true
+	case "nerdctl.exe":
+		return RuntimeContainerd, true
+	}
+	return 0, false
 }
 
 // unixContainerCommand runs args with the engine the server can actually use.
