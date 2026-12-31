@@ -222,7 +222,10 @@ func (state *State) declareMonitorNavigation(p *monitorView, width float32) {
 		// are the second page and the only other one.
 		pages = []int{0, 3}
 	}
-	ui.Tabs(&p.page, pages, func(index int) string { return options[index].Label }).Size(max(width, 120), 32)
+	tabs := ui.Tabs(&p.page, pages, func(index int) string { return options[index].Label }).Size(max(width, 120), 32)
+	if tabs.Changed() {
+		p.scroll = 0
+	}
 }
 
 // declareMonitorInterval declares the refresh interval as a page button with
