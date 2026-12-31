@@ -13,6 +13,7 @@ type RemoteLogMessages struct {
 	LogcatProcessPick, LogcatProcessLoading, LogcatProcessEmpty                  string
 	LogcatProcessClear, LogcatProcessRefresh, LogcatWaitingProcessFmt            string
 	LogcatPause, LogcatResume, LogcatClear, LogcatRetryClear, LogcatCopySelected string
+	LogcatClearDescriptionFmt                                                    string
 	LogcatExport, LogcatExportedFmt, LogcatExportFailedFmt                       string
 	LogcatStarting, LogcatWaiting, LogcatStopped, LogcatDisconnected             string
 	LogcatPaused, LogcatPausedSkippedFmt, LogcatClearing                         string
@@ -38,8 +39,9 @@ var remoteLogsEnglish = RemoteLogMessages{
 	LogcatProcess: "PID or package", LogcatProcessPlaceholder: "PID / package name", LogcatProcessApply: "Apply PID or package filter",
 	LogcatProcessPick: "Choose running process", LogcatProcessLoading: "Loading processes…", LogcatProcessEmpty: "No running processes",
 	LogcatProcessClear: "Clear process filter", LogcatProcessRefresh: "Refresh process list", LogcatWaitingProcessFmt: "Waiting for %s to start or restart…",
-	LogcatPause: "Pause capture", LogcatResume: "Resume capture", LogcatRetryClear: "Retry clear", LogcatClear: "Clear logcat buffer (adb logcat -c)", LogcatCopySelected: "Copy selected lines",
-	LogcatExport: "Export logcat", LogcatExportedFmt: "Logcat exported to %s", LogcatExportFailedFmt: "Could not export logcat: %v",
+	LogcatPause: "Pause capture", LogcatResume: "Resume capture", LogcatRetryClear: "Retry clear", LogcatClear: "Clear device logs", LogcatCopySelected: "Copy selected lines",
+	LogcatClearDescriptionFmt: "This permanently clears the selected logcat buffers (%[2]s) on device %[1]s, including entries hidden by filters.",
+	LogcatExport:              "Export logcat", LogcatExportedFmt: "Logcat exported to %s", LogcatExportFailedFmt: "Could not export logcat: %v",
 	LogcatStarting: "Starting logcat", LogcatWaiting: "Waiting for logcat output…", LogcatStopped: "Logcat stream ended", LogcatDisconnected: "ADB disconnected",
 	LogcatPaused: "Capture paused", LogcatPausedSkippedFmt: "Capture paused · %d new lines skipped", LogcatClearing: "Clearing logcat buffer…",
 	LogcatClearFailedFmt: "Could not clear logcat buffer: %v", LogcatResolvingPIDFmt: "Resolving PID for %s…", LogcatProcessNotFoundFmt: "Process not running: %s",
@@ -64,8 +66,9 @@ var chineseRemoteLogs = RemoteLogMessages{
 	LogcatProcess: "PID 或包名", LogcatProcessPlaceholder: "PID / 包名", LogcatProcessApply: "应用 PID 或包名过滤",
 	LogcatProcessPick: "选择运行中的进程", LogcatProcessLoading: "正在加载进程列表…", LogcatProcessEmpty: "未找到运行中的进程",
 	LogcatProcessClear: "清除进程过滤", LogcatProcessRefresh: "刷新进程列表", LogcatWaitingProcessFmt: "正在等待 %s 启动或重启…",
-	LogcatPause: "暂停抓取", LogcatResume: "继续抓取", LogcatRetryClear: "重试清空", LogcatClear: "清空日志缓冲区（adb logcat -c）", LogcatCopySelected: "复制选中行",
-	LogcatExport: "导出日志", LogcatExportedFmt: "日志已导出到 %s", LogcatExportFailedFmt: "导出日志失败：%v",
+	LogcatPause: "暂停抓取", LogcatResume: "继续抓取", LogcatRetryClear: "重试清空", LogcatClear: "清空设备日志", LogcatCopySelected: "复制选中行",
+	LogcatClearDescriptionFmt: "将永久清空设备 %s 上所选的日志缓冲区（%s），包括被筛选隐藏的日志。",
+	LogcatExport:              "导出日志", LogcatExportedFmt: "日志已导出到 %s", LogcatExportFailedFmt: "导出日志失败：%v",
 	LogcatStarting: "正在启动 logcat", LogcatWaiting: "等待 logcat 日志输出…", LogcatStopped: "logcat 日志流已结束", LogcatDisconnected: "ADB 已断开",
 	LogcatPaused: "已暂停抓取", LogcatPausedSkippedFmt: "已暂停抓取，已跳过 %d 条新日志", LogcatClearing: "正在清空日志缓冲区…",
 	LogcatClearFailedFmt: "清空日志缓冲区失败：%v", LogcatResolvingPIDFmt: "正在解析 %s 的 PID…", LogcatProcessNotFoundFmt: "未找到运行中的进程：%s",

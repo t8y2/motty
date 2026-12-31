@@ -638,6 +638,10 @@ func TestADBLogcatFailedActionsPreserveFilteredOutput(t *testing.T) {
 		t.Error("failed clear should report the error and retain filtered logs")
 	}
 	state.retryADBLogcat(session, view)
+	if state.modal != modalForm || lc.clearing {
+		t.Fatal("retry should request confirmation before clearing")
+	}
+	state.submitForm()
 	waitForCondition(t, time.Second, func() bool { state.drainAI(); return !lc.clearing }, "retry clear")
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
@@ -1207,6 +1211,84 @@ func TestADBLogcatWatchRespectsPause(t *testing.T) {
 		return slices.Equal(v.logcat.resolvedPIDs, []int{202}) && strings.Contains(refreshedLogcatExport(v), "line-202")
 	}, "retracked after unpause")
 	session.stopRemoteLogs()
+}
+
+func TestADBLogcatNaturalStreamEndPreservesPauseAcrossWindows(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	session.host.Protocol = protocolADB
+
+	var pid atomic.Int32
+	pid.Store(101)
+	streamEnd := make(chan struct{})
+	session.conn = &fakeADBLogcatConn{
+		fakeConn: fake,
+		pidofFn: func(context.Context, string) ([]int, error) {
+			return []int{int(pid.Load())}, nil
+		},
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			start()
+			line([]byte(fmt.Sprintf("12-24 10:00:01.000 %d %d I App: line-%d", opts.PID, opts.PID, opts.PID)))
+			if opts.PID == 101 {
+				select {
+				case <-streamEnd:
+					return errors.New("stream ended")
+				case <-ctx.Done():
+				}
+			} else {
+				<-ctx.Done()
+			}
+			return ctx.Err()
+		},
+	}
+
+	view := &remoteLogView{logcat: newADBLogcatState()}
+	view.logcat.retrackInterval = 10 * time.Millisecond
+	session.remoteLogs = view
+	t.Cleanup(session.stopRemoteLogs)
+	state.requestADBLogcat(session, view, adb.LogcatBufferMain, "com.example.app")
+	waitForCondition(t, time.Second, func() bool {
+		state.drainAI()
+		return view.buffer != nil && strings.Contains(refreshedLogcatExport(view), "line-101")
+	}, "initial stream")
+	state.toggleADBLogcatPause(session, view)
+
+	posted := make(chan func(), 1)
+	state.SetPost(func(fn func()) { posted <- fn })
+	close(streamEnd)
+	select {
+	case complete := <-posted:
+		complete()
+	case <-time.After(time.Second):
+		t.Fatal("no stream-end callback")
+	}
+	view.snapshotADBLogcat()
+	if message, _, retry, _ := state.adbLogcatStatus(session, view); !view.logcat.paused.Load() || view.logcat.retracking ||
+		message != state.messages.RemoteLogs.LogcatPaused || retry {
+		t.Fatalf("stream end changed paused state: %q, retry=%v", message, retry)
+	}
+
+	dest := newTestState(t, Options{Invalidate: func() {}})
+	payload, ok := state.detachWorkspace(state.deck.ActiveWorkspace())
+	if !ok || !dest.attachPayload(payload, tabDrop{kind: dropReorder}) {
+		t.Fatal("transfer failed")
+	}
+	moved, ok := dest.sessionByIDPointer(dest.activeSessionID)
+	if !ok || moved.remoteLogs != view {
+		t.Fatal("missing transferred logcat view")
+	}
+	t.Cleanup(moved.stopRemoteLogs)
+	if !view.logcat.paused.Load() || view.logcat.retracking || !strings.Contains(refreshedLogcatExport(view), "line-101") {
+		t.Fatal("moving a paused capture restarted it or discarded its output")
+	}
+
+	pid.Store(202)
+	dest.toggleADBLogcatPause(moved, view)
+	waitForCondition(t, time.Second, func() bool {
+		dest.drainAI()
+		return !view.logcat.paused.Load() && slices.Equal(view.logcat.resolvedPIDs, []int{202}) &&
+			strings.Contains(refreshedLogcatExport(view), "line-202")
+	}, "explicit resume after transfer")
 }
 
 func TestADBLogcatBackgroundFailedReplacementDoesNotRetrack(t *testing.T) {

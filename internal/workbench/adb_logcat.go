@@ -965,7 +965,6 @@ func (state *State) startADBLogcat(session *Session, view *remoteLogView, source
 	lc.processMissing = ""
 	lc.lookupPackage = ""
 	lc.actionErr = ""
-	lc.paused.Store(false)
 	lc.droppedWhilePaused.Store(0)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1020,7 +1019,7 @@ func (state *State) startADBLogcat(session *Session, view *remoteLogView, source
 			lc.postStreamEnd(func(state *State) {
 				for index := range state.sessions {
 					session := &state.sessions[index]
-					if session.remoteLogs != view || view.logcat != lc || lc.generation != gen || !session.canViewRemoteLogs() {
+					if session.remoteLogs != view || view.logcat != lc || lc.generation != gen || lc.paused.Load() || !session.canViewRemoteLogs() {
 						continue
 					}
 					if lc.previous != nil {
@@ -1176,7 +1175,7 @@ func (state *State) restartADBLogcat(session *Session, view *remoteLogView) {
 func (state *State) retryADBLogcat(session *Session, view *remoteLogView) {
 	lc := view.logcat
 	if lc.clearFailed {
-		state.clearADBLogcat(session, view)
+		state.askClearADBLogcat(session, view)
 	} else if lc.retracking {
 		state.requestADBLogcat(session, view, lc.retrackBuffer, lc.retrackPackage)
 	} else if lc.lookupPackage != "" || lc.actionErr != "" {
@@ -1299,22 +1298,23 @@ func (state *State) toggleADBLogcatPause(session *Session, view *remoteLogView) 
 		return
 	}
 	lc := view.logcat
-	if lc.paused.Load() {
+	wasPaused := lc.paused.Load()
+	if wasPaused {
 		lc.paused.Store(false)
 		lc.droppedWhilePaused.Store(0)
-		if session.canViewRemoteLogs() && (view.cancel == nil || view.snapshot.done) {
-			state.restartADBLogcat(session, view)
-		}
+	}
+	if !session.canViewRemoteLogs() {
 		return
 	}
-	if view.cancel == nil || view.snapshot.done {
-		if session.canViewRemoteLogs() {
-			state.restartADBLogcat(session, view)
-		}
-		return
+	switch {
+	case lc.retracking:
+		state.requestADBLogcat(session, view, lc.retrackBuffer, lc.retrackPackage)
+	case view.cancel == nil || view.buffer != nil && view.buffer.isDone():
+		state.restartADBLogcat(session, view)
+	case !wasPaused:
+		lc.droppedWhilePaused.Store(0)
+		lc.paused.Store(true)
 	}
-	lc.droppedWhilePaused.Store(0)
-	lc.paused.Store(true)
 }
 
 // clearADBLogcat stops the active stream, runs `adb logcat [-b <buf>] -c` on
@@ -1341,7 +1341,6 @@ func (state *State) clearADBLogcat(session *Session, view *remoteLogView) {
 	lc.actionErr = ""
 	lc.processMissing = ""
 	lc.lookupPackage = ""
-	lc.paused.Store(false)
 	lc.droppedWhilePaused.Store(0)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1370,7 +1369,9 @@ func (state *State) clearADBLogcat(session *Session, view *remoteLogView) {
 				lc.previous = nil
 				view.buffer = nil
 				view.resetOutput()
-				state.restartADBLogcat(session, view)
+				if !lc.paused.Load() {
+					state.restartADBLogcat(session, view)
+				}
 				return
 			}
 		})
@@ -1498,7 +1499,7 @@ func (state *State) resumeADBLogcatAfterAttach(session *Session) {
 		return
 	}
 	lc := view.logcat
-	if !session.canViewRemoteLogs() || lc.clearing || lc.resolvingPID {
+	if !session.canViewRemoteLogs() || lc.paused.Load() || lc.clearing || lc.resolvingPID {
 		return
 	}
 	if lc.retracking {
@@ -1549,6 +1550,9 @@ func (state *State) startADBLogcatRetrack(session *Session, view *remoteLogView,
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			}
+			if lc.paused.Load() {
+				continue
 			}
 			pids, err := conn.ResolvePackagePIDs(ctx, pkg)
 			if ctx.Err() != nil {

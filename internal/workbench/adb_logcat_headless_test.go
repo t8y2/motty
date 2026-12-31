@@ -169,21 +169,45 @@ func TestADBLogcatPanelHeadlessLayoutAndControls(t *testing.T) {
 		t.Fatal("clicking pause button did not pause logcat capture")
 	}
 
-	// Clicking Clear runs adb logcat -c and restarts capture.
-	clearHit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitLogcatClear)
-	if !ok {
-		t.Fatal("clear button missing")
+	// Clearing device logs requires an explicit confirmation. Cancel never
+	// changes the active capture or invokes adb.
+	click := func(id gfx.ID) {
+		t.Helper()
+		hit, ok := hitByIDSnapshot(view.Snapshot().Hits, id)
+		if !ok {
+			t.Fatalf("missing hit %v", id)
+		}
+		if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := view.Click(clearHit.Bounds.X+clearHit.Bounds.Width/2, clearHit.Bounds.Y+clearHit.Bounds.Height/2); err != nil {
-		t.Fatal(err)
+	capture := logs.buffer
+	click(hitLogcatClear)
+	if state.modal != modalForm || logs.logcat.clearing || clearCount.Load() != 0 {
+		t.Fatal("clear ran before confirmation")
 	}
-	if err := view.Rest(); err != nil {
-		t.Fatal(err)
+	if view.Snapshot().Focused != hitFormCancel || !view.HasText(session.host.Address) ||
+		!view.HasText(state.logcatBufferLabel(adb.LogcatBufferDefault)) {
+		t.Fatalf("clear confirmation must identify the device and buffer and focus Cancel: %q", view.Texts())
 	}
+	click(hitFormCancel)
+	if state.modal != modalNone || logs.logcat.clearing || clearCount.Load() != 0 ||
+		!logs.logcat.paused.Load() || logs.buffer != capture {
+		t.Fatal("canceling the clear changed the paused capture")
+	}
+
+	click(hitLogcatClear)
+	click(hitFormSubmit)
 	waitForCondition(t, 2*time.Second, func() bool {
 		state.drainAI()
-		return clearCount.Load() == 1
-	}, "clear button invocation")
+		return clearCount.Load() == 1 && !logs.logcat.clearing
+	}, "confirmed clear")
+	if !logs.logcat.paused.Load() || logs.buffer != nil || state.logcatEmptyStateLabel(logs) != "" {
+		t.Fatal("clear should discard logs and leave paused capture stopped")
+	}
 
 	// Narrow window width (< 760px) wraps toolbar to 2 rows without dropping controls.
 	if err := view.Resize(640, 700); err != nil {

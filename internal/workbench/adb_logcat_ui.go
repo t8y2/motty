@@ -109,7 +109,7 @@ func (state *State) declareADBLogcatPanel(session *Session, view *remoteLogView,
 				ui.After(func() { state.toggleADBLogcatPause(session, view) })
 			}
 			if state.declareIconButton(hitLogcatClear, iconTrash, m.LogcatClear, !connected || lc.resolvingPID || lc.clearing, iconButtonQuiet).Size(28, 28).Clicked() {
-				ui.After(func() { state.clearADBLogcat(session, view) })
+				ui.After(func() { state.askClearADBLogcat(session, view) })
 			}
 			hasSelection := !view.selection.Empty()
 			if state.declareIconButton(hitLogcatCopy, iconCopy, m.LogcatCopySelected, !hasSelection, iconButtonQuiet).Size(28, 28).Clicked() {
@@ -241,6 +241,32 @@ func (state *State) declareADBLogcatToolbar(session *Session, view *remoteLogVie
 	})
 }
 
+func (state *State) askClearADBLogcat(session *Session, view *remoteLogView) {
+	if session.remoteLogs != view || view.logcat == nil || !session.canViewRemoteLogs() {
+		return
+	}
+	lc := view.logcat
+	if lc.clearing || lc.resolvingPID {
+		return
+	}
+	sessionID, device, buffer := session.ID, session.host.Address, lc.buffer
+	m := state.messages.RemoteLogs
+	state.openForm(formDialog{
+		title:       m.LogcatClear,
+		description: fmt.Sprintf(m.LogcatClearDescriptionFmt, device, state.logcatBufferLabel(buffer)),
+		submit:      m.LogcatClear,
+		danger:      true,
+		initial:     hitFormCancel,
+		run: func(state *State, _ *formDialog) string {
+			current, ok := state.sessionByIDPointer(sessionID)
+			if ok && current.host.Address == device && current.remoteLogs == view && view.logcat == lc && lc.buffer == buffer {
+				state.clearADBLogcat(current, view)
+			}
+			return ""
+		},
+	})
+}
+
 func (state *State) adbLogcatStatus(session *Session, view *remoteLogView) (status string, color gfx.Color, retry, shown bool) {
 	lc := view.logcat
 	m, p := state.messages.RemoteLogs, state.pal
@@ -251,11 +277,17 @@ func (state *State) adbLogcatStatus(session *Session, view *remoteLogView) (stat
 		return m.LogcatClearing, p.muted, false, true
 	case lc.resolvingPID:
 		return fmt.Sprintf(m.LogcatResolvingPIDFmt, lc.lookupPackage), p.muted, false, true
-	case lc.retracking:
-		return fmt.Sprintf(m.LogcatWaitingProcessFmt, lc.retrackPackage), p.warning, true, true
 	case lc.actionErr != "":
 		retryable := lc.actionErr != m.LogcatInvalidProcess && lc.actionErr != m.LogcatUnsupported
 		return lc.actionErr, p.warning, retryable && (lc.lookupPackage != "" || view.cancel == nil || view.snapshot.done), true
+	case lc.paused.Load():
+		dropped := lc.droppedWhilePaused.Load()
+		if dropped > 0 {
+			return fmt.Sprintf(m.LogcatPausedSkippedFmt, dropped), p.warning, false, true
+		}
+		return m.LogcatPaused, p.warning, false, true
+	case lc.retracking:
+		return fmt.Sprintf(m.LogcatWaitingProcessFmt, lc.retrackPackage), p.warning, true, true
 	case lc.processMissing != "":
 		return fmt.Sprintf(m.LogcatProcessNotFoundFmt, lc.processMissing), p.warning, true, true
 	case view.buffer == nil:
@@ -266,12 +298,6 @@ func (state *State) adbLogcatStatus(session *Session, view *remoteLogView) (stat
 			status += " · " + view.snapshot.err.Error()
 		}
 		return status, p.warning, true, true
-	case lc.paused.Load():
-		dropped := lc.droppedWhilePaused.Load()
-		if dropped > 0 {
-			return fmt.Sprintf(m.LogcatPausedSkippedFmt, dropped), p.warning, false, true
-		}
-		return m.LogcatPaused, p.warning, false, true
 	case !view.snapshot.ready:
 		return m.LogcatStarting, p.muted, false, true
 	default:
@@ -349,7 +375,7 @@ func (state *State) logcatEmptyStateLabel(view *remoteLogView) string {
 	if view.filterActive() && len(view.snapshot.lines) > 0 && view.outputRows() == 0 {
 		return m.NoMatches
 	}
-	if lc.clearing || lc.resolvingPID || lc.retracking || lc.processMissing != "" || lc.actionErr != "" {
+	if lc.paused.Load() || lc.clearing || lc.resolvingPID || lc.retracking || lc.processMissing != "" || lc.actionErr != "" {
 		return ""
 	}
 	if len(view.snapshot.lines) == 0 {
