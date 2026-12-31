@@ -446,7 +446,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 				s.sync.manual = before
 				return false
 			}
-			s.sync.err, s.sync.retries, s.sync.runText = "", 0, ""
+			s.sync.err, s.sync.retries, s.sync.runText = nil, 0, ""
 			if on {
 				s.scheduleSync()
 			} else {

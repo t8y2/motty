@@ -584,7 +584,7 @@ func TestAISettingsNativePaths(t *testing.T) {
 		if message := s.form.run(s, &s.form); message != "" {
 			t.Fatal(message)
 		}
-		pumpUntil(t, s, "local WebDAV check", func() bool { return s.status == s.messages.Tools.SyncTestOK || s.sync.err != "" })
+		pumpUntil(t, s, "local WebDAV check", func() bool { return s.status == s.messages.Tools.SyncTestOK || s.sync.err != nil })
 		if s.status != s.messages.Tools.SyncTestOK {
 			t.Fatalf("local WebDAV check failed: %s", s.sync.err)
 		}

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"motty/internal/backup"
 	"motty/internal/i18n"
+	"motty/internal/vault"
 )
 
 // The automatic sync switch is only actionable once a sync service is set up:
@@ -173,6 +175,78 @@ func TestSyncRestoreShowsProgressWhileCheckingVersions(t *testing.T) {
 	}
 }
 
+func TestSyncRestoreFailureFollowsLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.sync = syncState{url: "https://dav.example.invalid/backups", manual: true}
+	check := func(reason string) {
+		t.Helper()
+		want := fmt.Sprintf(state.messages.Tools.SyncRunFailedFmt, reason)
+		if _, run := state.syncTexts(); run != want {
+			t.Errorf("sync status = %q, want %q", run, want)
+		}
+	}
+	future := backup.Document{Format: configFormat + 1}
+	state.finishSyncRestore(state.syncEpoch, future, "", nil, false, backup.Document{})
+	check(state.messages.Tools.BackupErrTooNew)
+	state.setLanguage(i18n.Russian)
+	literal := state.messages.Tools.BackupErrTooNew
+	check(literal)
+
+	// A service diagnostic may happen to match a translation.
+	state.finishSyncRestore(state.syncEpoch, backup.Document{}, "", errors.New(literal), false, backup.Document{})
+	state.setLanguage(i18n.English)
+	check(literal)
+
+	state.syncFailed(backup.ErrWrongPassword)
+	check(state.messages.Tools.BackupErrWrong)
+	state.setLanguage(i18n.Russian)
+	check(state.messages.Tools.BackupErrWrong)
+	state.syncFailed(&partialRestoreError{cause: vault.ErrKeyLost, secrets: true})
+	check(fmt.Sprintf(state.messages.Tools.BackupSecretsFailedFmt, state.messages.VaultKeyLost))
+	state.setLanguage(i18n.English)
+	check(fmt.Sprintf(state.messages.Tools.BackupSecretsFailedFmt, state.messages.VaultKeyLost))
+
+	state.sync.manual = false
+	state.clickBackupSettings(hitSyncAuto)
+	if _, run := state.syncTexts(); run != state.messages.Tools.SyncRunNever {
+		t.Errorf("sync status after clearing failure = %q", run)
+	}
+}
+
+func TestSyncLoginAndVersionFailuresFollowLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.sync = syncState{url: "https://dav.example.invalid/backups"}
+	state.syncDelay = time.Hour
+	defer state.stopSyncTimer()
+	check := func(reason string) {
+		t.Helper()
+		want := fmt.Sprintf(state.messages.Tools.SyncRunFailedFmt, reason)
+		if _, run := state.syncTexts(); run != want {
+			t.Errorf("sync status = %q, want %q", run, want)
+		}
+	}
+
+	// A background login without saved credentials leaves the status line alone.
+	status := state.status
+	state.autoSync()
+	if state.status != status || state.sync.working {
+		t.Fatal("quiet login changed the status line or started a request")
+	}
+	check(state.messages.Tools.SyncErrFields)
+	state.setLanguage(i18n.Russian)
+	check(state.messages.Tools.SyncErrFields)
+
+	if message := state.runSyncRestore(&plainStore{}, "backup password", state.syncEpoch, "old"); message != "" {
+		t.Fatal(message)
+	}
+	waitUntil(t, state, "version lookup failure", func() bool { return !state.sync.working })
+	check(state.messages.Tools.SyncErrVersionsUnavailable)
+	state.setLanguage(i18n.English)
+	check(state.messages.Tools.SyncErrVersionsUnavailable)
+}
+
 func TestSyncRestoreShowsApplyFailureOnSettingsPage(t *testing.T) {
 	for _, name := range []string{"unsupported backup", "partial restore"} {
 		t.Run(name, func(t *testing.T) {
@@ -198,6 +272,15 @@ func TestSyncRestoreShowsApplyFailureOnSettingsPage(t *testing.T) {
 			_, run := state.syncTexts()
 			if run == state.messages.Tools.SyncWorking || !strings.Contains(run, want) || !state.sync.last.Equal(last) {
 				t.Fatalf("failed restore shows %q at %v, want error containing %q and the original sync time", run, state.sync.last, want)
+			}
+			if name == "partial restore" {
+				_, detail, _ := strings.Cut(run, "knownhosts:")
+				state.setLanguage(i18n.Russian)
+				m := state.messages.Tools
+				wantRun := fmt.Sprintf(m.SyncRunFailedFmt, fmt.Sprintf(m.BackupPartialRestoreFmt, "knownhosts:"+detail))
+				if _, run := state.syncTexts(); run != wantRun {
+					t.Errorf("partial restore after language change = %q, want %q", run, wantRun)
+				}
 			}
 		})
 	}

@@ -3688,6 +3688,7 @@ var chineseTools = ToolsMessages{
 	BackupSaveTitle:                      "保存备份",
 	BackupSavedFmt:                       "备份已保存到 %s。",
 	BackupFailedFmt:                      "备份失败：%s",
+	BackupPartialRestoreFmt:              "恢复未完成：%s",
 	BackupRestoreTitle:                   "恢复备份",
 	BackupRestoreDescription:             "这会用备份中的共享配置替换本机的内容；当前的内容保存在 config.db.before-restore。",
 	BackupRestoreConfirm:                 "恢复",

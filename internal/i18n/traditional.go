@@ -3687,6 +3687,7 @@ var traditionalTools = ToolsMessages{
 	BackupSaveTitle:                      "儲存備份",
 	BackupSavedFmt:                       "備份已儲存到 %s。",
 	BackupFailedFmt:                      "備份失敗：%s",
+	BackupPartialRestoreFmt:              "恢復未完成：%s",
 	BackupRestoreTitle:                   "恢復備份",
 	BackupRestoreDescription:             "這會用備份中的共享設定取代本機的內容；目前的內容儲存在 config.db.before-restore。",
 	BackupRestoreConfirm:                 "恢復",

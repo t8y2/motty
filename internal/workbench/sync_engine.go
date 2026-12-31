@@ -62,7 +62,7 @@ func (state *State) runSync(quiet bool) {
 	if !ok {
 		return
 	}
-	state.sync.working, state.sync.err, state.sync.runText = true, "", ""
+	state.sync.working, state.sync.err, state.sync.runText = true, nil, ""
 	state.sync.retryTag = ""
 	if !quiet {
 		state.status = state.messages.Tools.SyncWorking
@@ -190,7 +190,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 }
 
 func (state *State) syncDone(tag, created string) {
-	state.sync.working, state.sync.err, state.sync.retries = false, "", 0
+	state.sync.working, state.sync.err, state.sync.retries = false, nil, 0
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
 	state.sync.retryTag = ""
 	state.sync.runText = ""
@@ -212,7 +212,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 		return nil, errAppLocked
 	}
 	if !state.hasStore() {
-		return nil, errors.New(state.messages.Tools.SyncErrNoStore)
+		return nil, errSyncNoStore
 	}
 	if remote.Format > configFormat {
 		return nil, backup.ErrTooNew
