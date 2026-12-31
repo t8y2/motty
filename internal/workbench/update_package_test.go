@@ -234,6 +234,90 @@ func TestUpdateDownloadBelongsToTheChosenPackage(t *testing.T) {
 	}
 }
 
+// TestUpdateAutoDownloadDoesNotReplaceAnotherPackageDownload covers a window
+// with automatic download on: the package it wants is not fetched over a
+// download another window started for a different package of the same release.
+func TestUpdateAutoDownloadDoesNotReplaceAnotherPackageDownload(t *testing.T) {
+	if runtime.GOOS != "linux" || !updatePackageSelectable() {
+		t.Skip("the package format picker is offered on supported Linux builds")
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "downloaded.bin")
+	if err := os.WriteFile(source, []byte("the verified package"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(dir, "motty-9.9.9-linux-amd64.tar.gz")
+
+	group := NewGroup()
+	updater := &fakeUpdateUpdater{reason: selfupdate.ReasonNone, pkg: update.PackageDeb}
+	started := make(chan string, 1)
+	finish := make(chan struct{})
+	updater.download = func(ctx context.Context, _ *http.Client, release update.Release, _ func(selfupdate.Progress), _ func(selfupdate.Phase)) (string, error) {
+		started <- release.Asset.URL
+		select {
+		case <-finish:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		return source, nil
+	}
+	updater.prepare = func(context.Context, *http.Client, update.Release, func(selfupdate.Progress), func(selfupdate.Phase)) (selfupdate.Staged, error) {
+		return selfupdate.Staged{}, fmt.Errorf("an automatic download replaced another package's download")
+	}
+	archiveOptions := testOptions(t)
+	archiveOptions.Group = group
+	archiveOptions.Quit = func() {}
+	archiveOptions.Updater = updater
+	archiveOptions.SaveFile = func(app.SaveFileOptions) (string, error) { return destination, nil }
+	archiveOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: downloadableAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	debOptions := testOptions(t)
+	debOptions.Group = group
+	debOptions.Quit = func() {}
+	debOptions.Updater = updater
+	debOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: debAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	archive := updateOfferState(t, archiveOptions, downloadableAsset())
+	deb := updateOfferState(t, debOptions, debAsset())
+	archive.changeUpdatePackage(update.PackageArchive)
+	waitUntil(t, archive, "the tar.gz release", func() bool {
+		return !archive.update.checking && archive.update.available &&
+			archive.update.release.Asset.URL == downloadableAsset().URL
+	})
+
+	archive.clickUpdateDialog(hitUpdateDownload)
+	if url := receive(t, "tar.gz download", started); url != downloadableAsset().URL {
+		t.Fatalf("downloaded %q, want the tar.gz release package", url)
+	}
+	waitUntil(t, archive, "the tar.gz download", func() bool { return archive.update.run.phase == updateDownloading })
+
+	// The window running the deb installation has automatic download on; its
+	// check finds its own package and leaves the tar.gz download alone.
+	deb.updateAutoDownload = true
+	deb.checkForUpdates(true)
+	waitUntil(t, deb, "the deb check", func() bool { return !deb.update.checking && deb.update.available })
+	if updater.prepares.Load() != 0 || updater.downloads.Load() != 1 {
+		t.Fatalf("the automatic download started %d downloads and %d preparations", updater.downloads.Load(), updater.prepares.Load())
+	}
+	if phase := archive.update.run.phase; phase != updateDownloading {
+		t.Fatalf("the automatic download left the tar.gz download in phase %v", phase)
+	}
+	if got := archive.update.run.asset; got != downloadableAsset().URL {
+		t.Fatalf("the running download belongs to %q, want the tar.gz", got)
+	}
+
+	close(finish)
+	waitUntil(t, archive, "the saved tar.gz", func() bool { return archive.update.run.phase == updateSaved })
+}
+
 // TestUpdateSavedPackageBelongsToTheChosenPackage covers the same two windows
 // for a download that only saves the package: the saved file belongs to the
 // package that was fetched, and each window keeps its own file and offer.
