@@ -475,7 +475,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 	fallbackBorder := base.ClearColor
 	base.WindowBorderColor = func() app.Color {
 		if owner := m.pageOwner(); owner != nil {
-			return windowClearColor(owner.pal.windowStroke)
+			return owner.WindowBorderColor()
 		}
 		return fallbackBorder
 	}
@@ -789,7 +789,7 @@ func (m *fileWindowManager) declareDocumentTabRows(activeDocument *fileDocument,
 		fill = tabFill(pal, fill, color, active)
 		edge := tabBorderColor(pal, color, active)
 		label := m.tabLabel(d)
-		hint, icon := d.source+" · "+d.location, lucideIcons[iconFile]
+		hint, icon := d.owner.documentTabHint(d), lucideIcons[iconFile]
 		if d.note != nil {
 			hint, icon = d.name, icons.Notebook
 		}

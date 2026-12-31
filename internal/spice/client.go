@@ -108,6 +108,10 @@ type Client struct {
 	chans   []*channelConn
 
 	agentMu         sync.Mutex
+	nextTransfer    uint32
+	transfer        *fileTransfer
+	dav             *davChannel
+	files           *fileClipboard
 	agentConnected  bool
 	agentCapsReady  bool
 	agentCaps       []uint32
@@ -252,6 +256,18 @@ func (c *Client) open(ctx context.Context) error {
 		go cc.readLoop()
 	}
 
+	// WebDAV is optional. A guest without the port can still take drops.
+	if id, ok := findChannel(list, channelWebDAV); ok {
+		if cc, _, err := c.dialLink(ctx, init.sessionID, channelWebDAV, id, nil, password); err == nil {
+			c.addChannel(cc)
+			d := newDAVChannel(cc)
+			c.agentMu.Lock()
+			c.dav = d
+			c.agentMu.Unlock()
+			cc.handle = d.handle
+			go cc.readLoop()
+		}
+	}
 	return nil
 }
 
@@ -284,6 +300,13 @@ func findChannel(list []channelID, kind channelType) (uint8, bool) {
 
 // channelEnded is called by a channel's read loop when it stops.
 func (c *Client) channelEnded(cc *channelConn, err error) {
+	if cc.kind == channelWebDAV {
+		cc.close()
+		c.agentMu.Lock()
+		c.clearFilesLocked()
+		c.agentMu.Unlock()
+		return
+	}
 	c.mu.Lock()
 	closed := c.closed
 	c.mu.Unlock()
@@ -499,10 +522,12 @@ func (c *Client) SetClipboardSharing(shared bool) {
 	c.agentMu.Lock()
 	c.sharing = shared
 	if !shared {
+		c.clearFilesLocked()
+		c.cancelTransferLocked()
 		c.remoteClipboard, c.hasRemote = "", false
 		c.localClipboard, c.hasLocal = "", false
 	} else if c.agentConnected && c.hasAgentCap(vdAgentCapClipboardByDemand) {
-		c.queueClipboardRequestLocked()
+		c.queueClipboardLocked(vdAgentClipboardReq, vdAgentClipboardUTF8Text, "")
 	}
 	err := c.flushAgentLocked()
 	c.agentMu.Unlock()
@@ -518,6 +543,7 @@ func (c *Client) SetClipboardText(text string) error {
 		c.agentMu.Unlock()
 		return nil
 	}
+	c.clearFilesLocked()
 	if !c.agentConnected || !c.hasAgentCap(vdAgentCapClipboardByDemand) {
 		// No agent to hand it to; keep it so the next request is served once
 		// the agent appears.
@@ -526,7 +552,7 @@ func (c *Client) SetClipboardText(text string) error {
 		return nil
 	}
 	c.localClipboard, c.hasLocal = text, true
-	c.queueClipboardGrabLocked()
+	c.queueClipboardLocked(vdAgentClipboardGrab, vdAgentClipboardUTF8Text, "")
 	err := c.flushAgentLocked()
 	c.agentMu.Unlock()
 	if err != nil {
@@ -589,6 +615,8 @@ func (c *Client) hasAgentCap(bit int) bool {
 
 func (c *Client) agentStart(tokens uint32, replaceTokens bool) error {
 	c.agentMu.Lock()
+	c.clearFilesLocked()
+	c.failTransferLocked(ErrTransferUnavailable)
 	c.agentConnected = true
 	c.agentCapsReady = false
 	c.agentCaps = nil
@@ -613,6 +641,8 @@ func (c *Client) agentStart(tokens uint32, replaceTokens bool) error {
 
 func (c *Client) agentStop() {
 	c.agentMu.Lock()
+	c.clearFilesLocked()
+	c.failTransferLocked(ErrTransferUnavailable)
 	c.agentConnected = false
 	c.agentCapsReady = false
 	c.agentCaps = nil
@@ -636,6 +666,7 @@ func (c *Client) queueAnnounceCapsLocked() {
 		vdAgentCapClipboardByDemand,
 		vdAgentCapClipboardSelection,
 		vdAgentCapMonitorsPosition,
+		capFileDetails,
 	)
 	copy(payload[4:], wordsToBytes(words, agentCapsWords))
 	c.queueAgentMessageLocked(vdAgentAnnounceCaps, payload)
@@ -678,54 +709,41 @@ func (c *Client) queueAgentMessageLocked(typ uint32, payload []byte) {
 }
 
 func (c *Client) flushAgentLocked() error {
-	for c.agentTokens > 0 && len(c.agentQueue) > 0 {
+	for c.agentTokens > 0 {
+		var grab *fileClipboard
+		if len(c.agentQueue) == 0 {
+			// Don't press Ctrl+V until the grab reaches the wire. An unsent
+			// grab remains cancellable even while a drop is using the tokens.
+			grab = c.files
+			if grab == nil || grab.sent || grab.ctx.Err() != nil {
+				break
+			}
+			c.queueClipboardLocked(vdAgentClipboardGrab, clipboardFileList, "")
+		}
 		chunk := c.agentQueue[0]
 		c.agentQueue = c.agentQueue[1:]
 		c.agentTokens--
 		if err := c.main.cc.writeFrame(msgcMainAgentData, chunk); err != nil {
 			return err
 		}
+		if grab != nil {
+			grab.sent = true
+			close(grab.ready)
+		}
 	}
 	return nil
 }
 
-func (c *Client) queueClipboardGrabLocked() {
-	// With CLIPBOARD_SELECTION the payload starts with selection (4 bytes),
-	// then the list of offered types.
-	var payload [8]byte
+// The optional four-byte selection prefix is zero for the system clipboard.
+func (c *Client) queueClipboardLocked(typ, format uint32, content string) {
+	offset := 0
 	if c.hasAgentCap(vdAgentCapClipboardSelection) {
-		payload[0] = vdAgentSelectionClipboard
-		binary.LittleEndian.PutUint32(payload[4:8], vdAgentClipboardUTF8Text)
-		c.queueAgentMessageLocked(vdAgentClipboardGrab, payload[:8])
-		return
+		offset = 4
 	}
-	binary.LittleEndian.PutUint32(payload[0:4], vdAgentClipboardUTF8Text)
-	c.queueAgentMessageLocked(vdAgentClipboardGrab, payload[:4])
-}
-
-func (c *Client) queueClipboardRequestLocked() {
-	var payload [8]byte
-	if c.hasAgentCap(vdAgentCapClipboardSelection) {
-		payload[0] = vdAgentSelectionClipboard
-		binary.LittleEndian.PutUint32(payload[4:8], vdAgentClipboardUTF8Text)
-		c.queueAgentMessageLocked(vdAgentClipboardReq, payload[:8])
-		return
-	}
-	binary.LittleEndian.PutUint32(payload[0:4], vdAgentClipboardUTF8Text)
-	c.queueAgentMessageLocked(vdAgentClipboardReq, payload[:4])
-}
-
-func (c *Client) queueClipboardNotifyLocked(text string) {
-	payload := make([]byte, 8+len(text))
-	if c.hasAgentCap(vdAgentCapClipboardSelection) {
-		payload[0] = vdAgentSelectionClipboard
-		binary.LittleEndian.PutUint32(payload[4:8], vdAgentClipboardUTF8Text)
-		copy(payload[8:], text)
-	} else {
-		binary.LittleEndian.PutUint32(payload[0:4], vdAgentClipboardUTF8Text)
-		copy(payload[4:], text)
-	}
-	c.queueAgentMessageLocked(vdAgentClipboard, payload)
+	payload := make([]byte, offset+4+len(content))
+	binary.LittleEndian.PutUint32(payload[offset:], format)
+	copy(payload[offset+4:], content)
+	c.queueAgentMessageLocked(typ, payload)
 }
 
 // agentData handles SPICE_MSG_MAIN_AGENT_DATA: chunks of VDAgentMessage that
@@ -783,6 +801,8 @@ func (c *Client) agentData(data []byte) error {
 
 func (c *Client) handleAgentMessageLocked(typ uint32, payload []byte) error {
 	switch typ {
+	case agentFileStatus:
+		c.fileStatusLocked(payload)
 	case vdAgentAnnounceCaps:
 		if len(payload) < 4 {
 			return nil
@@ -798,6 +818,12 @@ func (c *Client) handleAgentMessageLocked(typ uint32, payload []byte) error {
 		}
 		c.agentCaps = caps
 		c.agentCapsReady = true
+		if c.hasAgentCap(capFileDisabled) {
+			c.cancelTransferLocked()
+		}
+		if !c.hasAgentCap(vdAgentCapClipboardByDemand) {
+			c.clearFilesLocked()
+		}
 		if request != 0 {
 			c.queueAnnounceCapsLocked()
 		}
@@ -813,6 +839,7 @@ func (c *Client) handleAgentMessageLocked(typ uint32, payload []byte) error {
 			}
 			body = body[4:]
 		}
+		c.clearFilesLocked()
 		hasUTF8 := false
 		for i := 0; i+4 <= len(body); i += 4 {
 			if binary.LittleEndian.Uint32(body[i:i+4]) == vdAgentClipboardUTF8Text {
@@ -823,7 +850,7 @@ func (c *Client) handleAgentMessageLocked(typ uint32, payload []byte) error {
 		if !hasUTF8 || !c.sharing || !c.hasAgentCap(vdAgentCapClipboardByDemand) {
 			return nil
 		}
-		c.queueClipboardRequestLocked()
+		c.queueClipboardLocked(vdAgentClipboardReq, vdAgentClipboardUTF8Text, "")
 		return nil
 	case vdAgentClipboardReq:
 		body := payload
@@ -836,13 +863,25 @@ func (c *Client) handleAgentMessageLocked(typ uint32, payload []byte) error {
 			}
 			body = body[4:]
 		}
-		if len(body) < 4 || binary.LittleEndian.Uint32(body[0:4]) != vdAgentClipboardUTF8Text {
+		if len(body) < 4 || !c.sharing {
 			return nil
 		}
-		if !c.sharing || !c.hasLocal {
-			return nil
+		switch binary.LittleEndian.Uint32(body) {
+		case clipboardFileList:
+			if f := c.files; f != nil && f.sent && f.ctx.Err() == nil {
+				if len(c.agentQueue) > 0 && f.requested {
+					return nil
+				}
+				f.requested = true
+				c.queueClipboardLocked(vdAgentClipboard, clipboardFileList, f.list)
+			} else {
+				c.queueClipboardLocked(vdAgentClipboard, vdAgentClipboardNone, "")
+			}
+		case vdAgentClipboardUTF8Text:
+			if c.hasLocal {
+				c.queueClipboardLocked(vdAgentClipboard, vdAgentClipboardUTF8Text, c.localClipboard)
+			}
 		}
-		c.queueClipboardNotifyLocked(c.localClipboard)
 		return nil
 	case vdAgentClipboard:
 		body := payload
@@ -867,6 +906,7 @@ func (c *Client) handleAgentMessageLocked(typ uint32, payload []byte) error {
 		}
 		// Drop NULs some agents leave at the end.
 		text = strings.TrimRight(text, "\x00")
+		c.clearFilesLocked()
 		c.remoteClipboard, c.hasRemote = text, true
 		return nil
 	case vdAgentClipboardRel:
@@ -978,6 +1018,9 @@ func (m *mainChannel) handle(typ uint16, data []byte) error {
 		c.agentMu.Lock()
 		c.agentTokens += tokens
 		err := c.flushAgentLocked()
+		if c.transfer != nil && c.agentTokens > 0 {
+			c.transfer.signal()
+		}
 		c.agentMu.Unlock()
 		return err
 	case msgMainAgentData:

@@ -19,6 +19,9 @@ type RemoteProvider struct {
 	ProxyPassword string `json:"proxyPassword,omitempty"`
 	AuthStyle     string `json:"authStyle,omitempty"`
 	APIFormat     string `json:"apiFormat,omitempty"`
+	// Headers are the provider's extra request headers. They are not secrets;
+	// they travel the same authenticated socket as the rest.
+	Headers []llm.ProviderHeader `json:"headers,omitempty"`
 }
 
 // RemoteMessage is llm.Message in wire form. llm.Message's Images and Thinking

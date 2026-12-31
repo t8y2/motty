@@ -37,13 +37,15 @@ var namedKeys = [...]uint32{
 	desktop.KeyRight:     extended | 0x4D,
 	desktop.KeyUp:        extended | 0x48,
 	desktop.KeyDown:      extended | 0x50,
-	desktop.KeyShift:     0x2A,
-	desktop.KeyControl:   0x1D,
-	desktop.KeyAlt:       0x38,
-	desktop.KeyAltRight:  extended | 0x38,
-	desktop.KeyMeta:      extended | 0x5B,
-	desktop.KeyCapsLock:  0x3A,
-	desktop.KeyMenu:      extended | 0x5D,
+
+	desktop.KeyShift:        0x2A,
+	desktop.KeyControl:      0x1D,
+	desktop.KeyControlRight: extended | 0x1D,
+	desktop.KeyAlt:          0x38,
+	desktop.KeyAltRight:     extended | 0x38,
+	desktop.KeyMeta:         extended | 0x5B,
+	desktop.KeyCapsLock:     0x3A,
+	desktop.KeyMenu:         extended | 0x5D,
 }
 
 func keyCode(key desktop.Key) uint32 {

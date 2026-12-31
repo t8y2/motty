@@ -514,3 +514,18 @@ func BenchmarkDecompress_3840x2160(b *testing.B) {
 		}
 	}
 }
+
+func TestRawPlanesNeedNoScratch(t *testing.T) {
+	src := buildBenchSrc(13, 9)
+	got, scratch, err := Decompress(nil, nil, 13, 9, src, nil)
+	if err != nil || len(scratch) != 0 {
+		t.Fatalf("scratch=%d err=%v", len(scratch), err)
+	}
+	for i := range 13 * 9 {
+		y, u, v := int16(byte(i)), int16(int8(i>>1)), int16(int8(i>>2))
+		want := [4]byte{clampByte(y + u - v), clampByte(y + v), clampByte(y - u - v), 255}
+		if [4]byte(got[i*4:i*4+4]) != want {
+			t.Fatalf("pixel %d", i)
+		}
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"motty/internal/shellkind"
@@ -182,6 +184,27 @@ func IntegrationCommandStartMarker(token string) []byte {
 	return []byte("\x1b]133;C" + integrationSuffix + token + "\x07")
 }
 
+// loginScript sources script from a file of its own, so a return or a syntax
+// error in it does not stop the integration that follows. The file is written
+// next to the integration, because reading a here-document through /dev/fd would
+// need a server that has it. The directory is removed before the script runs, by
+// a shell that has both files open: one that dies in a slow script, with its
+// connection, never gets to the activation line's own removal. The script's
+// own output is dropped here: the terminal hides only a bounded amount of it, for
+// a bounded time.
+func loginScript(name, script, token string) string {
+	if script == "" {
+		return ""
+	}
+	dir := `"${BASH_SOURCE[0]%/*}"`
+	if name == "zsh" {
+		dir = `"${${(%):-%x}%/*}"`
+	}
+	file := dir + "/login"
+	end := "MOTTY_LOGIN_" + token
+	return "{ command cat > " + file + " <<'" + end + "' && . " + file + "; } >/dev/null 2>&1\ncommand rm -rf -- " + dir + "\n" + script + "\n" + end + "\n"
+}
+
 // UploadIntegration writes the shell integration to a private temporary file
 // on the server and returns the short line that activates it in the running
 // shell. The file goes over a command session, not the pty: a terminal's
@@ -194,8 +217,10 @@ func IntegrationCommandStartMarker(token string) []byte {
 //   - Zsh pushes an anonymous history list and pops it after the file.
 //
 // The file starts the shell in directory when it names an existing absolute
-// path, and removes itself in the activation line.
-func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+// path, and removes itself in the activation line; a line that is never typed
+// leaves that to IntegrationCleanup. A script that is not empty runs in the shell
+// before the integration.
+func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory, script string) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
 		return "", ErrIntegrationUnsupported
@@ -212,10 +237,12 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
 	}
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
-	body = strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
+	body = loginScript(name, script, token) + strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
 	// One command: create a private directory, print its path, and write the
-	// script from stdin. The path is the only output.
-	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; cat > "$d/init"`
+	// script from stdin. The path is the only output. A script that arrived cut
+	// short, because the disk is full or the upload was canceled, is removed.
+	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; ` +
+		`cat > "$d/init" && [ $(wc -c < "$d/init") -eq ` + strconv.Itoa(len(body)) + ` ] || { rm -rf -- "$d"; exit 1; }`
 	probes := conn.probeState()
 	probes.begin()
 	output, err := conn.RunCommandInput(ctx, upload, []byte(body), 4096)
@@ -228,6 +255,18 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 		return "", errors.New("sshconn: integration upload returned no directory")
 	}
 	return integrationActivation(name, token, dir+"/init", dir), nil
+}
+
+var integrationRemoval = regexp.MustCompile(`; (command rm -rf -- '(?:[^']|'\\'')*/motty-shell\.[A-Za-z0-9]+');`)
+
+// IntegrationCleanup is the command that removes the upload an activation line
+// from UploadIntegration belongs to, for a line the shell will not run.
+func IntegrationCleanup(line string) string {
+	match := integrationRemoval.FindStringSubmatch(line)
+	if match == nil {
+		return ""
+	}
+	return match[1]
 }
 
 // integrationEchoTag starts the activation line, after its leading space. The
@@ -284,6 +323,11 @@ func integrationActivation(name, token, file, dir string) string {
 	return ""
 }
 
+// ptyThemeSeparatorZsh is the compact single-line form of promptThemeSeparator
+// for ptyDirectoryInstall, keeping the assembled PTY line well below Linux's
+// 4096-byte canonical input limit even with a long startup directory and token.
+const ptyThemeSeparatorZsh = `__motty_th(){ if ((${+_p9k_empty_line_idx}))&&[[ -z ${_p9k_t[3]-} ]];then _motty_ti=$_p9k_empty_line_idx;typeset -gi _p9k_empty_line_idx=3;_motty_tf=1;fi;};__motty_tr(){ if [[ -n ${_motty_tf-} ]];then unset _motty_tf;typeset -gi _p9k_empty_line_idx=$_motty_ti;unset _motty_ti;fi;};`
+
 // ptyDirectoryInstall is the reporting hook the pty-only integration installs.
 // It is written to be parsed by both Bash and Zsh without naming either in
 // advance: the shell test in its last line picks the hook that shell has, and
@@ -295,8 +339,8 @@ func integrationActivation(name, token, file, dir string) string {
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
-__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
-if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; _motty_pc=$(declare -p PROMPT_COMMAND 2>/dev/null); _motty_pc=${_motty_pc#declare -}; _motty_pc=${_motty_pc%% *}; if [[ $_motty_pc == *r* ]]; then _motty_ps=$(declare -p PS1 2>/dev/null); _motty_ps=${_motty_ps#declare -}; _motty_ps=${_motty_ps%% *}; case $_motty_ps in *r*) ;; *) shopt -s promptvars; case $PS1 in *__motty_oscdir*) ;; *) PS1='$(__motty_oscdir)'$PS1 ;; esac; _motty_ps1=1; _motty_first_prompt= ;; esac; else case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; fi; unset _motty_pc _motty_ps; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=${_motty_first_prompt-1}`
+__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_th; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_tr; [ "${_motty_sp-}" = 1 ] && setopt prompt_sp; unset _motty_sp; fi; return "$_motty_status"; }
+if [ -n "${BASH_VERSION-}" ]; then __motty_th(){ :;};__motty_tr(){ :;}; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; _motty_pc=$(declare -p PROMPT_COMMAND 2>/dev/null); _motty_pc=${_motty_pc#declare -}; _motty_pc=${_motty_pc%% *}; if [[ $_motty_pc == *r* ]]; then _motty_ps=$(declare -p PS1 2>/dev/null); _motty_ps=${_motty_ps#declare -}; _motty_ps=${_motty_ps%% *}; case $_motty_ps in *r*) ;; *) shopt -s promptvars; case $PS1 in *__motty_oscdir*) ;; *) PS1='$(__motty_oscdir)'$PS1 ;; esac; _motty_ps1=1; _motty_first_prompt= ;; esac; else case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; fi; unset _motty_pc _motty_ps; elif [ -n "${ZSH_VERSION-}" ]; then ` + ptyThemeSeparatorZsh + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; if [ -z "${_motty_sp+1}" ]; then _motty_sp=; [[ -o prompt_sp ]] && _motty_sp=1; unsetopt prompt_sp; fi; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=${_motty_first_prompt-1}`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command

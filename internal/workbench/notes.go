@@ -48,7 +48,7 @@ type savedNote struct {
 	// ordinary later edit from two edits made independently on different devices.
 	Revision  string   `json:"revision"`
 	Ancestors []string `json:"ancestors,omitempty"`
-	// Link names the Markdown file the note's text lives in. Such a note is kept
+	// Link names the local file the note's text lives in. Such a note is kept
 	// in this device's own state, not in the shared records, because the path
 	// means nothing elsewhere; Body is then the last text seen in the file.
 	Link *noteLink `json:"link,omitempty"`
@@ -162,8 +162,11 @@ var (
 	hitNoteHostRows     = tree.Sub(notesHits, tree.Name("host"))
 )
 
-func (s *State) noteText(en, zh string) string {
-	if s.language == i18n.Chinese {
+func (s *State) noteText(en, zh, ru string) string {
+	switch s.language {
+	case i18n.Russian:
+		return ru
+	case i18n.Chinese:
 		return zh
 	}
 	return en
@@ -171,7 +174,7 @@ func (s *State) noteText(en, zh string) string {
 
 // noteSaveFailure describes a storage refusal in the current interface language.
 func (s *State) noteSaveFailure() string {
-	return s.noteText("Unable to save notes; changes retained in this window.", "无法保存笔记，更改已保留在此窗口中。")
+	return s.noteText("Unable to save notes; changes retained in this window.", "无法保存笔记，更改已保留在此窗口中。", "Не удалось сохранить заметки. Изменения остались в этом окне.")
 }
 
 // noteNotice resolves a storage refusal at paint time. A draft's own
@@ -255,7 +258,7 @@ func (s *State) noteViewEditor(n *notesUI, id gfx.ID, activate bool) *text.Edito
 		}
 		return &n.title
 	case hitNoteBody:
-		if n.windowView && n.view.mode == notePreview {
+		if n.windowView && n.displayMode() == notePreview {
 			return nil
 		}
 		if activate && !s.activateNoteView(n) || !activate && n.owner != n && n.composing() {
@@ -324,15 +327,21 @@ func (s *State) flushNoteBuffer(id string, buffer *noteDraft) bool {
 		n.conflictSuffix = ""
 	}
 	next.Title = n.title.String()
-	next.Body = n.body.String()
+	next.Body = n.bodyForSave()
 	next.Tags = noteWords(n.tags.String())
+	rememberEditorBody := func() {
+		if n.crlf {
+			n.editorBodyBaseline = n.body.String()
+		}
+	}
 	if next.Title == n.draft.Title && next.Body == n.draft.Body && slices.Equal(next.Tags, n.draft.Tags) {
+		rememberEditorBody()
 		return true
 	}
 	var err error
 	next, err = prepareNoteUpdate(n.draft, next, s.options.WallNow())
 	if err != nil {
-		buffer.problem = s.noteText("Note exceeds the 1 MiB record limit; draft retained.", "笔记超过 1 MiB 记录上限，草稿已保留。")
+		buffer.problem = s.noteText("Note exceeds the 1 MiB record limit; draft retained.", "笔记超过 1 MiB 记录上限，草稿已保留。", "Заметка превышает лимит в 1 МиБ. Черновик сохранён.")
 		return false
 	}
 	if next.Link != nil && next.Body != n.draft.Body {
@@ -340,6 +349,7 @@ func (s *State) flushNoteBuffer(id string, buffer *noteDraft) bool {
 	}
 	s.notes.list[i] = next
 	n.draft = next
+	rememberEditorBody()
 	buffer.problem = ""
 	return true
 }
@@ -404,12 +414,12 @@ func (s *State) selectNote(id string) bool {
 func (s *State) restoreMainNotes(list []savedNote, folders []savedNoteFolder) {
 	n := &s.notes
 	n.hostRefreshNeeded = true
-	dirty := n.selected != "" && (n.title.String() != n.draft.Title || n.body.String() != n.draft.Body || !slices.Equal(noteWords(n.tags.String()), n.draft.Tags))
+	dirty := n.selected != "" && (n.title.String() != n.draft.Title || n.bodyChanged() || !slices.Equal(noteWords(n.tags.String()), n.draft.Tags))
 	var baseline *savedNote
-	if s.hasSaved {
-		for i := range s.lastSaved.Notes {
-			if s.lastSaved.Notes[i].ID == n.selected {
-				normalized := s.normalizeNoteHosts(s.lastSaved.Notes[i])
+	if s.hasSaved() {
+		for i := range s.lastSaved().Notes {
+			if s.lastSaved().Notes[i].ID == n.selected {
+				normalized := s.normalizeNoteHosts(s.lastSaved().Notes[i])
 				baseline = &normalized
 				break
 			}

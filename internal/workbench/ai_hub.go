@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -66,6 +68,7 @@ type AIHub struct {
 	listenHost string
 	startErr   string
 	mode       gate.Mode
+	blocklist  gate.CommandBlocklist
 	// calls ends when the access level drops below the one in force or the
 	// server stops. A call ends with it, and a background job keeps it: that is
 	// how the window tells this service's jobs from another door's.
@@ -158,7 +161,7 @@ func (hub *AIHub) RemoteAddress() string {
 // match, or changes the access level of the running one. Call it at startup and
 // whenever an assistant setting changed.
 func (hub *AIHub) Reconfigure() error {
-	enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, err := hub.readSettings()
+	enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, blocklistSource, err := hub.readSettings()
 	if err != nil {
 		return err
 	}
@@ -175,7 +178,9 @@ func (hub *AIHub) Reconfigure() error {
 	// port and bind address. A changed access level does not, and a restart
 	// cost every client the session it had initialized (#2583).
 	same := running && hub.token == token && hub.port == requestedPort && hub.listenHost == effectiveHost
-	changed := running && hub.mode != mode
+	blocklist := reloadMCPCommandBlocklist(hub.blocklist, blocklistSource)
+	changed := running && (hub.mode != mode || hub.blocklist.Source() != blocklistSource)
+	hub.blocklist = blocklist
 	rootChanged := hub.setDesktopSFTPRootLocked(root)
 	hub.mu.Unlock()
 	if !enabled {
@@ -200,13 +205,13 @@ func (hub *AIHub) Reconfigure() error {
 
 // readSettings opens the database only if it already exists, so a user who
 // never used the assistant pays nothing.
-func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, listenHost string, stdio gate.Mode, root agentTransferRoot, err error) {
+func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, listenHost string, stdio gate.Mode, root agentTransferRoot, blocklistSource string, err error) {
 	if _, statErr := os.Stat(hub.path); statErr != nil {
-		return false, gate.ModeObserve, "", 0, 0, "", gate.ModeObserve, agentTransferRoot{}, nil
+		return false, gate.ModeObserve, "", 0, 0, "", gate.ModeObserve, agentTransferRoot{}, "", nil
 	}
 	db, err := store.Open(hub.path)
 	if err != nil {
-		return false, gate.ModeObserve, "", 0, 0, "", gate.ModeObserve, agentTransferRoot{}, err
+		return false, gate.ModeObserve, "", 0, 0, "", gate.ModeObserve, agentTransferRoot{}, "", err
 	}
 	defer db.Close()
 	read := func(key string) string {
@@ -224,20 +229,21 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	rememberedPort, _ = strconv.Atoi(read("ai.mcp.port"))
 	fixedPort, err = parseMCPFixedPort(read("ai.mcp.fixed_port"))
 	if err != nil {
-		return false, mode, "", 0, 0, "", stdio, root, err
+		return false, mode, "", 0, 0, "", stdio, root, "", err
 	}
 	listenHost, err = parseMCPListenHost(read("ai.mcp.listen_host"))
 	if err != nil {
-		return false, mode, "", 0, 0, "", stdio, root, err
+		return false, mode, "", 0, 0, "", stdio, root, "", err
 	}
 	token = read("ai.mcp.token")
 	if enabled && len(token) < mcp.MinTokenLen {
 		token = mcp.GenerateToken()
 		if err := db.SetSetting("ai.mcp.token", token); err != nil {
-			return false, mode, "", 0, 0, "", stdio, root, err
+			return false, mode, "", 0, 0, "", stdio, root, "", err
 		}
 	}
-	return enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, nil
+	blocklistSource, _, err = db.Setting(mcpCommandBlocklistSetting)
+	return enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, blocklistSource, err
 }
 
 func parseMCPListenHost(value string) (string, error) {
@@ -293,6 +299,14 @@ func mcpModeFromSetting(value string) gate.Mode {
 // can be edited only with full access.
 func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+	for i := range catalog {
+		spec := &catalog[i]
+		switch spec.Name {
+		case tools.NameSFTPList, tools.NameSFTPRead, tools.NameSFTPWrite, tools.NameSFTPRemove:
+			spec.Description = strings.Replace(spec.Description, "over SFTP", "over SFTP or FTP/FTPS", 1)
+			spec.Schema = json.RawMessage(strings.Replace(string(spec.Schema), "Session id from list_sessions.", "Session id from list_sessions or an FTP/FTPS host id from list_hosts.", 1))
+		}
+	}
 	catalog = append(catalog, tools.SettingsSpecs(mode != gate.ModeObserve)...)
 	catalog = append(catalog, desktopHostTools()...)
 	catalog = append(catalog, tools.ForwardSpecs()...)
@@ -304,8 +318,11 @@ func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 		catalog = tools.AppendHostTerminals(catalog, true, true)
 	}
 	hub.mu.Lock()
-	enabled := hub.fileScope != nil
+	enabled, blocklist := hub.fileScope != nil, hub.blocklist.Enabled()
 	hub.mu.Unlock()
+	if blocklist {
+		catalog = slices.DeleteFunc(catalog, func(spec tools.Spec) bool { return tools.IsRawTerminalTool(spec.Name) })
+	}
 	if enabled && mode != gate.ModeObserve {
 		catalog = append(catalog, desktopSFTPTools()...)
 	}
@@ -643,10 +660,10 @@ func (hub *AIHub) externalChange() {
 		return
 	}
 	version, err := aiCall(state, hub.lifetime, func() (int64, error) {
-		if state.config == nil {
+		if !state.hasStore() {
 			return 0, errAIClosed
 		}
-		return state.config.DataVersion()
+		return state.store().DataVersion()
 	})
 	if err != nil {
 		return
@@ -671,7 +688,7 @@ func (hub *AIHub) reloadWindows() {
 	hub.mu.Unlock()
 	for _, window := range windows {
 		window.state.aiPost(func(s *State) {
-			if s.config == nil || s.callbacksClosed.Load() {
+			if !s.hasStore() || s.callbacksClosed.Load() {
 				return
 			}
 			if err := s.reloadSettings(); err != nil {
@@ -773,6 +790,9 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 		return gate.Result{Text: errAppLocked.Error(), IsError: true, Denied: true}
 	}
 	defer cancel()
+	if tools.IsRawTerminalTool(name) && hub.commandBlocklist().Enabled() {
+		return gate.Result{Text: gate.ErrRawTerminalInputBlocked.Error(), IsError: true, Denied: true}
+	}
 	if privateHostTool(name, raw) {
 		hub.mu.Lock()
 		clients, mode := hub.clients, hub.mode
@@ -801,6 +821,29 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 		return hub.runDesktopSFTPTool(ctx, name, raw)
 	}
 	access := hub.gate()
+	switch name {
+	case tools.NameSFTPList, tools.NameSFTPRead, tools.NameSFTPWrite, tools.NameSFTPRemove:
+		var args struct{ Session string }
+		if json.Unmarshal(raw, &args) == nil && savedFileHandle(args.Session) {
+			target, err := hub.desktopFTPTarget(ctx, args.Session)
+			if err != nil {
+				return desktopHostFailure(err)
+			}
+			access.Backend = target.ftp
+			access.Approver = func(ctx context.Context, req gate.Request) (bool, string, error) {
+				req.Session, req.SessionLabel = "", target.title
+				ok, typed, err := hub.approve(ctx, req)
+				if err == nil && ok {
+					current, checkErr := hub.desktopFTPTarget(ctx, args.Session)
+					if checkErr != nil || !target.same(current) {
+						return false, "", errAgentNoHost
+					}
+				}
+				return ok, typed, err
+			}
+			return target.ftp.backend.audited(access, target.ftp.backend.auditLog)(ctx, name, raw)
+		}
+	}
 	if name == tools.NameSettingsSearch || name == tools.NameSettingsSet {
 		window, _, err := hub.resolve(ctx, "")
 		if err != nil {
@@ -818,15 +861,23 @@ func (hub *AIHub) gate() gate.Gate {
 	mode := hub.mode
 	hub.mu.Unlock()
 	return gate.Gate{
-		Backend:              hubBackend{hub},
-		Outputs:              &hub.outputs,
-		Consent:              &hub.consent,
-		Policy:               risk.Policy{Enabled: true, AutoUpTo: risk.Low},
-		Mode:                 mode,
-		Approver:             hub.approve,
-		NotesEnabled:         true,
-		NotesWriteFullAccess: true,
+		Backend:                 hubBackend{hub},
+		CommandBlocklist:        hub.commandBlocklist,
+		Outputs:                 &hub.outputs,
+		Consent:                 &hub.consent,
+		Policy:                  risk.Policy{Enabled: true, AutoUpTo: risk.Low},
+		Mode:                    mode,
+		Approver:                hub.approve,
+		NotesEnabled:            true,
+		NotesWriteFullAccess:    true,
+		SessionReconnectEnabled: true,
 	}
+}
+
+func (hub *AIHub) commandBlocklist() gate.CommandBlocklist {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	return hub.blocklist
 }
 
 // approve shows a question in the window the call is about.
@@ -835,10 +886,7 @@ func (hub *AIHub) approve(ctx context.Context, request gate.Request) (bool, stri
 	if err != nil {
 		return false, "", err
 	}
-	if window.show != nil {
-		window.state.aiPost(func(*State) { window.show() })
-	}
-	return window.state.aiApprover(ctx, request)
+	return window.approve(ctx, request)
 }
 
 // handle names a session across windows: "w2:5" is session 5 of window 2.
@@ -946,7 +994,7 @@ func (b hubBackend) Hosts(ctx context.Context) ([]gate.HostInfo, error) {
 			var result []gate.HostInfo
 			for _, host := range window.state.agentHostList() {
 				result = append(result, gate.HostInfo{
-					ID: host.CatalogID, Title: host.Label,
+					ID: host.CatalogID, Title: host.agentTitle(),
 					Address: mcpDisplayAddress(window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port))),
 					Group:   normalizeHostGroupPath(host.Group),
 				})
@@ -984,7 +1032,7 @@ func (b hubBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (string,
 	}
 	var label string
 	value, callErr := aiCall(window.state, ctx, func() (string, error) {
-		label = window.state.noteText("Notes", "笔记")
+		label = window.state.noteText("Notes", "笔记", "Заметки")
 		return window.state.aiEditNote(a)
 	})
 	b.hub.auditNoteEdit(a, label, callErr)
@@ -1055,8 +1103,39 @@ func (b hubBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 	return backend.ReadTerminal(ctx, args)
 }
 
+func (b hubBackend) wrapEndedShellErr(ctx context.Context, handle string, err error) error {
+	if !errors.Is(err, errNoShell) {
+		return err
+	}
+	window, local, resolveErr := b.hub.resolve(ctx, handle)
+	if resolveErr != nil {
+		return err
+	}
+	state := window.state
+	advice, callErr := aiCall(state, ctx, func() (string, error) {
+		session, sessionErr := state.aiSession(local)
+		if sessionErr != nil || !state.canReconnect(session) ||
+			session.containerCommand != "" || !session.host.isSSH() || session.host.mosh() || session.host.et() {
+			return "", nil
+		}
+		id := session.savedCatalogID()
+		if _, authErr := state.desktopMCPHost(id); authErr == nil {
+			return "The session has ended; call session_reconnect with this session_id (or terminal_open with an authorized host_id from list_hosts) before running another command", nil
+		}
+		if state.savedPlainSSHHost(id) {
+			return "The session has ended; enable \"Allow MCP agents to connect to this host\" in the host's settings in Motty to allow session_reconnect, or ask the user to reconnect", nil
+		}
+		return "The session has ended; ask the user to reconnect in Motty", nil
+	})
+	if callErr != nil || advice == "" {
+		return err
+	}
+	return fmt.Errorf("%w. %s", err, advice)
+}
+
 func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate.ExecResult, error) {
-	backend, local, err := b.target(ctx, args.Session)
+	handle := args.Session
+	backend, local, err := b.target(ctx, handle)
 	if err != nil {
 		return gate.ExecResult{}, err
 	}
@@ -1064,6 +1143,8 @@ func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	result, err := backend.Exec(ctx, args)
 	if err == errPromptNotReady || err == errExecBusy {
 		err = fmt.Errorf("%w. Do not reconnect or retry while busy. Wait for a clean prompt and check terminal_ready in list_sessions. If the command is independent of this shell, choose an idle session on the same host or use terminal_open with an authorized host_id from list_hosts", err)
+	} else if errors.Is(err, errNoShell) {
+		err = b.wrapEndedShellErr(ctx, handle, err)
 	}
 	return result, err
 }
@@ -1077,14 +1158,15 @@ func (b hubBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int,
 }
 
 func (b hubBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
-	window, local, err := b.hub.resolve(ctx, args.Session)
+	handle := args.Session
+	window, local, err := b.hub.resolve(ctx, handle)
 	if err != nil {
 		return gate.JobStatus{}, err
 	}
 	args.Session = local
 	status, err := window.state.ai.backend.JobStart(ctx, args)
 	if err != nil {
-		return gate.JobStatus{}, err
+		return gate.JobStatus{}, b.wrapEndedShellErr(ctx, handle, err)
 	}
 	return hubJob(window.id, status), nil
 }

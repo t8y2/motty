@@ -271,7 +271,7 @@ func (state *State) openExportDiagnostics() {
 		Title:            m.DiagnosticsSaveTitle,
 		SuggestedName:    "motty-diagnostics-" + state.options.WallNow().Format("20060102-1504") + ".txt",
 		DefaultExtension: "txt",
-		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Text", "文本", "Текст"), Pattern: "*.txt"}},
 	}, data, func(name string, err error) {
 		if err != nil {
 			state.showFileSaveFailure(m.DiagnosticsSaveTitle, err)

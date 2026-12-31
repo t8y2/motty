@@ -70,6 +70,7 @@ type LoginStart struct {
 // itself. They are never saved with a host.
 type launchOptions struct {
 	interactiveOnly bool
+	interactiveSFTP bool
 	idleKeepAlive   time.Duration
 }
 
@@ -83,9 +84,11 @@ func takeLaunchOption(args []string, index int, options *launchOptions) (next in
 	next = index
 	arg := args[index]
 	switch {
-	case arg == "--interactive-only":
+	case arg == "--interactive-only", arg == "--interactive-only=sftp":
 		// A bastion's launcher asks for a session that stays on its
 		// interactive shell, with no background probes to close it.
+		// If two wrappers disagree, retain the stricter one-channel policy.
+		options.interactiveSFTP = arg == "--interactive-only=sftp" && (!options.interactiveOnly || options.interactiveSFTP)
 		options.interactiveOnly = true
 		return index, true, nil
 	case arg == "--idle-keepalive", strings.HasPrefix(arg, "--idle-keepalive="):
@@ -120,6 +123,7 @@ func takeLaunchOption(args []string, index int, options *launchOptions) (next in
 //	xshell -url ssh://user:password@host:22 -newtab name
 //	sftp://user@host:22
 //	--interactive-only ssh://user:password@host:22
+//	--interactive-only=sftp /SSH2 host /L user
 //	--idle-keepalive 1m ssh://user:password@host:22
 //
 // and SecureCRT's slash-switch command line (see secureCRTWords), whose /N or
@@ -444,8 +448,8 @@ func (state *State) openLaunch(args []string) {
 		return
 	}
 	if options.interactiveOnly {
-		// The launcher knows this endpoint allows one interactive channel, so
-		// the connection must not open a probe channel that would close it.
+		// A launch option must not relax a link protocol's own restriction.
+		parsed.interactiveSFTP = options.interactiveSFTP && !parsed.interactiveOnly
 		parsed.interactiveOnly = true
 	}
 	if options.idleKeepAlive > 0 {
@@ -722,7 +726,11 @@ func (state *State) paintLoginSetting(page *settingsPage) {
 // paintTrayIconSetting is the status-area icon row, under start at login.
 func (state *State) paintTrayIconSetting(page *settingsPage) {
 	m := state.messages.Tools
-	page.toggleRow(m.GeneralTrayIcon, m.GeneralTrayIconDescription, !state.trayIconOff, hitSettingsTrayIconToggle)
+	hint := ""
+	if state.trayIconOff {
+		hint = m.GeneralTrayIconDescription
+	}
+	page.toggleRow(m.GeneralTrayIcon, hint, !state.trayIconOff, hitSettingsTrayIconToggle)
 }
 
 // paintUpdatesSettings paints the Updates category: the rows that choose where
@@ -747,12 +755,12 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 		return
 	}
 	m := state.messages.Tools
-	settingsChoiceRow(page, m.GeneralUpdateSource, m.GeneralUpdateSourceDescription, &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel, state.changeUpdateSource, nil)
+	settingsChoiceRow(page, m.GeneralUpdateSource, "", &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel, state.changeUpdateSource, nil)
 	page.toggleRow(m.GeneralUpdateStartup, m.GeneralUpdateStartupDescription, state.updateAtStart, hitSettingsUpdateStartToggle)
 	if state.supportsInPlaceUpdate() {
 		page.toggleRow(m.GeneralUpdateAutoDownload, m.GeneralUpdateAutoDownloadDescription, state.updateAutoDownload, hitSettingsUpdateAutoDownloadToggle)
 	}
-	description := m.GeneralUpdateDescription
+	description := ""
 	if status := state.updateStatusDescription(); status != "" {
 		description = status
 	} else if state.update.text != "" {
@@ -777,7 +785,7 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 func (state *State) paintDiagnosticsSetting(page *settingsPage) {
 	m := state.messages.Tools
 	page.group("", func() {
-		page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonDefault})
+		page.actionRow(m.DiagnosticsRow, "", false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonDefault})
 	})
 }
 

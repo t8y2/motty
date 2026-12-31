@@ -19,7 +19,7 @@ func (state *State) openHostSFTPWindow(host Host) {
 	w := state.ensureSFTPWorkspaceOnEntry(false)
 	state.clearBroadcast()
 	if host.ID != 0 {
-		if existing, side := w.findOpenTabForHost(host.ID, host.linkOrigin); existing != nil {
+		if existing, side := w.findOpenTabForHost(host); existing != nil {
 			w.selectPaneTab(side, existing.id)
 			if existing.pendingConnect {
 				w.connectPendingTab(existing, false)
@@ -43,10 +43,35 @@ func (tab *sftpPaneTab) connect() {
 	tab.dialOwned(false)
 }
 
+func (state *State) ownedSFTPTab(id uint32) *sftpPaneTab {
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.ownsConnection && tab.session.ID == id {
+				return tab
+			}
+		}
+	}
+	return nil
+}
+
 func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	if tab == nil || tab.closed || tab.isLocal() || !tab.ownsConnection {
 		return
 	}
+	s := &tab.session
+	if !automatic && s.host.PromptUsername {
+		if s.conn != nil {
+			s.conn.Cancel()
+			s.conn = nil
+		}
+		if state := tab.owner.owner; state.waitForSSHUsername(s, s.host.forNewLogin()) {
+			return
+		}
+	}
+	tab.dialResolved(automatic)
+}
+
+func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	w := tab.owner
 	state, s := w.owner, &tab.session
 	if !automatic {
@@ -91,7 +116,7 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 		w.invalidate()
 		return
 	}
-	if state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
+	if s.host.isSSH() && state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
 		s.conn, _ = state.shareFrom(s, s.host, 0)
 		s.shared = s.conn != nil
 	}
@@ -246,9 +271,9 @@ func (state *State) connectionSessions() func(func(*Session) bool) {
 			}
 		}
 		if w := state.sftpWorkspace; w != nil && !w.closed {
-			for _, tab := range w.allTabs() {
-				if !tab.isLocal() && tab.ownsConnection && !tab.pendingConnect {
-					if !yield(&tab.session) {
+			for side := range w.panes {
+				for _, tab := range w.panes[side].tabs {
+					if tab != nil && !tab.closed && !tab.isLocal() && tab.ownsConnection && !tab.pendingConnect && !yield(&tab.session) {
 						return
 					}
 				}

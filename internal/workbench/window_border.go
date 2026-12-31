@@ -1,13 +1,18 @@
 package workbench
 
-import "github.com/vivaui/viva/app"
+import (
+	"runtime"
 
-// WindowBorderColor is the main window's edge color: the palette's window
-// stroke, shared with detached windows so the main window reads as an object on
-// the desktop too. Viva uses the system border on Windows 11 and draws an inner
-// content edge on Windows 10 and macOS. The opaque color keeps either outline
-// visible across themes, and Viva reads it at every paint so theme changes
-// reach it.
+	"github.com/vivaui/viva/app"
+)
+
+// WindowBorderColor is read on each paint, including after a theme switch.
+// In dark mode on macOS the native rim already highlights the content edge.
+// An extra stroke underneath it makes the outline too bright. Keep the opaque
+// border on Windows so the desktop cannot show through the frame.
 func (state *State) WindowBorderColor() app.Color {
+	if runtime.GOOS == "darwin" && state.pal.dark {
+		return app.Color{}
+	}
 	return windowClearColor(state.pal.windowStroke)
 }

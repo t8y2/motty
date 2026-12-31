@@ -138,15 +138,14 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("toast_position", m.SettingsToastPosition, s.settingsToastPlacementLabel(s.toastPlacement), s.settingsToastPlacementLabel(toastPlacementFromString(p.ToastPlacement)), aiChoiceLabels(settingsToastPlacementChoices[:], s.settingsToastPlacementLabel))
 	section = m.SettingsSecWorkspace
 	add("workspace_max_panes", m.SettingsWorkspaceMaxPanes, s.workspaceMaxPanes, normalizeWorkspacePanes(p.WorkspaceMaxPanes))
-	addBool("sftp_rename_on_click", m.SettingsFileRenameOnClick, &s.sftpRenameOnClick, p.SFTPRenameOnClick, false)
-	addBool("rdp_confirm_files", m.SettingsRDPConfirmFiles, &s.rdpConfirmFiles, p.RDPConfirmFiles, false)
-	addBool("d3d11_low_memory_uploads", m.SettingsD3D11Memory, &s.d3d11LowMemoryUploads, p.D3D11LowMemoryUploads, false)
+	add("exact_search", m.SettingsSearchMode, s.settingsSearchModeLabel(s.exactSearch), s.settingsSearchModeLabel(p.ExactSearch), aiChoiceLabels(settingsSearchModeChoices[:], s.settingsSearchModeLabel))
 	section = m.SettingsSecToolbars
 	var bars toolbarPreferences
 	bars.restore(p.Toolbars)
 	add("window_toolbar", m.Toolbars.Window, s.toolbars.entries(toolbarWindow), bars.entries(toolbarWindow))
 	add("terminal_toolbar", m.Toolbars.Terminal, s.toolbars.entries(toolbarTerminal), bars.entries(toolbarTerminal))
 	add("sftp_toolbar", m.Toolbars.SFTP, s.toolbars.entries(toolbarSFTP), bars.entries(toolbarSFTP))
+	add("terminal_toolbar_position", m.SettingsToolbarPosition, s.settingsToolbarPositionLabel(s.terminalToolbarPosition), s.settingsToolbarPositionLabel(terminalToolbarPositionFromString(p.TerminalToolbarPosition)), aiChoiceLabels(settingsToolbarPositionChoices[:], s.settingsToolbarPositionLabel))
 	add("sidebar_hidden", m.SettingsSidebar, append([]string{}, s.hiddenNav.savedKeys()...), append([]string{}, hiddenNavPages(p.HiddenNav).savedKeys()...))
 	add("hide_app_navigation", m.HideAppNavigation, s.appNavigation.hide, p.HideAppNavigation)
 	add("rdp_floating_hosts", m.HostsPanel.FloatRDP, s.rdpFloatingHosts, p.RDPFloatingHosts)
@@ -187,7 +186,6 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("horizontal_tab_width", m.SettingsHorizontalTabWidth, int(s.horizontalTabMaxWidth()), normalizeHorizontalTabWidth(p.HorizontalTabWidth))
 	add("vertical_tabs_auto_hide", m.SettingsTabsAutoHide, s.verticalTabs.autoHide, p.VerticalTabsAutoHide)
 	add("vertical_tabs_grouping", m.SettingsTabsGrouping, s.verticalTabs.grouping, p.VerticalTabsGrouping)
-	add("terminal_toolbar_position", m.SettingsToolbarPosition, s.settingsToolbarPositionLabel(s.terminalToolbarPosition), s.settingsToolbarPositionLabel(terminalToolbarPositionFromString(p.TerminalToolbarPosition)), aiChoiceLabels(settingsToolbarPositionChoices[:], s.settingsToolbarPositionLabel))
 
 	category = settingsShortcuts
 	if !headless && s.options.SetGlobalToggleShortcut != nil {
@@ -248,11 +246,14 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecLayout
 	add("terminal_padding", t.PaddingRow, s.settingsPaddingLabel(s.terminalPad), s.settingsPaddingLabel(terminalPadFromString(p.TerminalPadding)), aiChoiceLabels(settingsPaddingChoices[:], s.settingsPaddingLabel))
 	add("terminal_gutter", t.GutterRow, s.settingsGutterLabel(s.terminalGutter), s.settingsGutterLabel(terminalGutterFromString(p.TerminalGutter)), aiChoiceLabels(settingsGutterChoices[:], s.settingsGutterLabel))
+	add("terminal_gutter_date", t.GutterDate, s.terminalGutterDate, p.TerminalGutterDate)
 	add("terminal_gutter_millis", t.GutterMillis, s.terminalGutterMillis, p.TerminalGutterMillis)
 	add("terminal_scrollback", m.SettingsTerminalScrollback, s.terminalScrollback, normalizeTerminalScrollback(p.TerminalScrollback))
 	add("terminal_scrollbar_size", m.SettingsTerminalScrollbarSize, s.settingsScrollbarSizeLabel(s.terminalScrollbarSize), s.settingsScrollbarSizeLabel(scrollbarSizeFromString(p.TerminalScrollbarSize)), aiChoiceLabels(settingsScrollbarSizeChoices[:], s.settingsScrollbarSizeLabel))
 	add("terminal_word_wrap", t.MenuWordWrap, !s.terminalWordWrapOff, !p.TerminalWordWrapOff)
 	add("linux_ssh_bottom_rows", t.TerminalBottomRows, s.terminalBottomRows, p.TerminalBottomRows, settingsTerminalBottomRows[:])
+	add("terminal_alternate_scrollback", t.AltScrollback, s.terminalAlternateScrollback, p.TerminalAlternateScrollback)
+	add("terminal_keep_margins", t.TerminalKeepMargins, s.terminalKeepMargins, p.TerminalKeepMargins)
 	section = t.BgGroup
 	bg := p.Background
 	visibility, blur := 20, 0
@@ -273,6 +274,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	tab = settingsTabTerminalInput
 	section = m.SettingsSecKeyboard
 	add("terminal_option", m.SettingsTerminalOption, s.settingsOptionLabel(s.terminalOption), s.settingsOptionLabel(terminalOptionModeFromString(p.TerminalOption)), aiChoiceLabels(settingsOptionChoices[:], s.settingsOptionLabel))
+	add("terminal_ctrl_c_mode", m.SettingsTerminalCtrlCMode, s.terminalCtrlCLabel(s.terminalCtrlCMode), s.terminalCtrlCLabel(normalizeTerminalCtrlCMode(terminalCtrlCMode(p.TerminalCtrlCMode))), aiChoiceLabels(terminalCtrlCChoices[:], s.terminalCtrlCLabel))
 	addBool("terminal_ctrl_v_paste", t.CtrlVPasteRow, &s.terminalCtrlVPasteOff, !p.TerminalCtrlVPasteOff, true)
 	section = m.SettingsSecMouse
 	addBool("terminal_input_click", t.InputClickRow, &s.terminalInputClickOff, !p.TerminalInputClickOff, true)
@@ -312,7 +314,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	addBool("number_duplicate_tabs", m.SettingsNumberDuplicateTabs, &s.numberDuplicateTabs, p.NumberDuplicateTabs, false)
 	section = m.SettingsSecAlerts
 	addBool("terminal_bell", t.BellRow, &s.terminalBellOff, !p.TerminalBellOff, true)
-	add("terminal_notifications", t.NotifyRow, !s.notifyOff, p.TerminalNotifications != "off")
+	add("terminal_notifications", t.NotifyRow, s.notificationMode != terminalNotifyOff, p.TerminalNotifications != string(terminalNotifyOff))
 	add("terminal_show_latency", t.LatencyRow, s.terminalShowLatency, p.TerminalShowLatency)
 	section = m.SettingsSecConfirm
 	addBool("terminal_close_confirm", t.CloseConfirmRow, &s.closeConfirmOff, p.TerminalCloseConfirm != "off", true)
@@ -320,6 +322,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	addBool("copy_credential_confirm", t.CopyCredentialConfirmRow, &s.copyCredentialConfirmOff, p.CopyCredentialConfirm != "off", true)
 	section = m.SettingsSecLocal
 	add("local_start", m.SettingsLocalStart, s.settingsLocalStartLabel(s.localStart), s.settingsLocalStartLabel(localStartPolicyFromString(p.LocalStart)), aiChoiceLabels(settingsLocalStartChoices[:], s.settingsLocalStartLabel))
+	section = t.RemoteTabContainers
 	add("container_shell_mode", t.ContainerShellRow, s.settingsContainerShellLabel(s.containerShellMode), s.settingsContainerShellLabel(parseContainerShellMode(p.ContainerShellMode, p.ContainerPreferBash)), aiChoiceLabels(settingsContainerShellChoices[:], s.settingsContainerShellLabel))
 	section = m.SettingsSecOutputLog
 	add("auto_output_log", t.AutoLogRow, s.autoLog.Enabled, p.AutoLog.Enabled && p.AutoLog.Directory != "")
@@ -414,6 +417,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_directory_tree", t.FilesDirectoryTree, s.sftpDirectoryTree, p.SFTPDirectoryTree)
 	add("sftp_pinned_tab", t.FilesPinnedTab, s.sftpPinnedTab, p.SFTPPinnedTab)
 	section = m.SettingsSecFileList
+	addBool("sftp_rename_on_click", m.SettingsFileRenameOnClick, &s.sftpRenameOnClick, p.SFTPRenameOnClick, false)
 	add("sftp_columns", t.FilesColumns, s.sftpColumns.settingsValue(), restoreSFTPColumnPreferences(p.SFTPColumns).settingsValue())
 	add("sftp_path_input", t.FilesPathStyle, s.settingsPathLabel(s.sftpPathInput), s.settingsPathLabel(p.SFTPPathInput), aiChoiceLabels(settingsPathChoices[:], s.settingsPathLabel))
 	sorts := []aiPreferenceChoice{{"name", t.FilesSortName}, {"created_desc", t.FilesSortCreatedDesc}, {"created_asc", t.FilesSortCreatedAsc}, {"modified_desc", t.FilesSortModifiedDesc}, {"modified_asc", t.FilesSortModifiedAsc}, {"size_asc", t.FilesSortSizeAsc}, {"size_desc", t.FilesSortSizeDesc}}
@@ -425,14 +429,20 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_local_double_click", t.FilesLocalDoubleClick, s.localDoubleClickLabel(s.sftpLocalDoubleClick), s.localDoubleClickLabel(p.SFTPLocalDoubleClick), aiChoiceLabels(settingsLocalDoubleClickChoices[:], s.localDoubleClickLabel))
 	add("file_preview_mb", t.FilesPreviewLimit, s.filePreviewMB, normalizeFilePreviewMB(p.FilePreviewMB))
 	section = m.SettingsSecEditor
-	editorChoices := []aiPreferenceChoice{{"none", s.editorChoiceName(editorNone)}}
-	for _, editor := range editors {
-		editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})
+	add("editor_tab_limit", t.FilesEditorTabLimit, s.editorTabLimit, normalizeEditorTabLimit(p.EditorTabLimit))
+	if !browserPlatform() {
+		editorChoices := []aiPreferenceChoice{{string(editorMotty), s.editorChoiceName(editorMotty)}, {"none", s.editorChoiceName(editorNone)}}
+		for _, editor := range editors {
+			editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})
+		}
+		if customEditorChoice() || s.defaultEditor == editorCustom {
+			editorChoices = append(editorChoices, aiPreferenceChoice{string(editorCustom), s.editorChoiceName(editorCustom)})
+		}
+		storedEditor, _ := migrateDefaultEditor(*p)
+		add("default_editor", t.FilesEditor, s.editorChoiceName(s.defaultEditor), s.editorChoiceName(storedEditor), editorChoices)
 	}
-	if customEditorChoice() || s.defaultEditor == editorCustom {
-		editorChoices = append(editorChoices, aiPreferenceChoice{string(editorCustom), s.editorChoiceName(editorCustom)})
-	}
-	add("default_editor", t.FilesEditor, s.editorChoiceName(s.defaultEditor), s.editorChoiceName(ExternalEditor(p.DefaultEditor)), editorChoices)
+	section = m.SettingsSecRemoteDesktop
+	addBool("rdp_confirm_files", m.SettingsRDPConfirmFiles, &s.rdpConfirmFiles, p.RDPConfirmFiles, false)
 	section = m.SettingsSecTransfer
 	addBool("sftp_transfer_auto_open", t.FilesTransferAutoOpen, &s.sftpTransferAutoOpenOff, !p.SFTPTransferAutoOpenOff, true)
 	addBool("sftp_clear_uploads", t.FilesClearCompleted, &s.sftpClearCompleted, p.SFTPClearCompleted, false)
@@ -471,11 +481,16 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		add("mcp_enabled", a.MCPEnable, live.mcpEnabled, defaults.mcpEnabled)
 		section = a.MCPSecPermissions
 		add("mcp_mode", a.MCPMode, s.aiMCPModeLabel(live.mcpMode), s.aiMCPModeLabel(defaults.mcpMode), aiChoiceLabels(aiMCPModeChoices[:], s.aiMCPModeLabel))
-		add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
+		if !browserPlatform() {
+			add("mcp_approval_notify", a.MCPQuietApproval, live.mcpQuietApproval, defaults.mcpQuietApproval)
+			add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
+		}
 		section = a.MCPSecScope
 		add("agent_host_mode", a.AgentHosts, s.agentHostModeLabel(s.effectiveAgentHostMode()), s.agentHostModeLabel(agentHostModeFromSaved(p.AgentHostMode)), aiChoiceLabels(agentHostModeChoices[:], s.agentHostModeLabel))
 		section = a.MCPSecService
-		add("mcp_port", a.MCPPort, live.mcpPort, defaults.mcpPort)
+		if !browserPlatform() {
+			add("mcp_port", a.MCPPort, live.mcpPort, defaults.mcpPort)
+		}
 	}
 	category, tab = settingsSecurity, settingsTabNone
 	section = m.SessionLogs.SettingsGroup

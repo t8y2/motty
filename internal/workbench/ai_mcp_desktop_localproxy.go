@@ -13,6 +13,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
+	"motty/internal/i18n"
 )
 
 // Desktop-only tools for the local proxy feature ("Use local proxy"). The
@@ -118,6 +119,7 @@ func decodeLocalProxyToolArgs(name string, raw []byte) (localProxyToolArgs, erro
 
 type localProxyMCPPlan struct {
 	handle         string
+	language       i18n.Language
 	sessionTitle   string
 	sessionAddress string
 	host           Host
@@ -138,6 +140,7 @@ func (state *State) localProxyMCPPlan(local string, windowID int) (localProxyMCP
 	}
 	plan := localProxyMCPPlan{
 		handle:       hubHandle(windowID, sessionHandle(session.ID)),
+		language:     state.language,
 		sessionTitle: session.Title, sessionAddress: state.sessionAddress(session.host),
 		host: host, snapshot: localProxySnapshot{Phase: localProxyDisconnected},
 	}
@@ -305,8 +308,12 @@ func (hub *AIHub) runDesktopLocalProxyStart(ctx context.Context, state *State, w
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	desktopSetApprover(&access, window, state)
-	summary := fmt.Sprintf("Start the local proxy tunnel\nSession: %s (%s)\nServer: %s (%s:%d)\nLocal HTTP proxy: 127.0.0.1:%d exposed on the server's loopback",
+	desktopSetApprover(&access, window)
+	format := "Start the local proxy tunnel\nSession: %s (%s)\nServer: %s (%s:%d)\nLocal HTTP proxy: 127.0.0.1:%d exposed on the server's loopback"
+	if plan.language == i18n.Russian {
+		format = "Запустить туннель локального прокси\nСеанс: %s (%s)\nСервер: %s (%s:%d)\nЛокальный HTTP-прокси 127.0.0.1:%d станет доступен на петлевом интерфейсе сервера"
+	}
+	summary := fmt.Sprintf(format,
 		plan.sessionTitle, plan.sessionAddress, plan.host.Label, mcpDisplayAddress(plan.host.Address), plan.host.Port, plan.port)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: mcpLocalProxyStart, Kind: tools.HostWrite, SessionLabel: plan.sessionTitle,
@@ -379,8 +386,12 @@ func (hub *AIHub) runDesktopLocalProxyStop(ctx context.Context, state *State, wi
 	if !plan.connected || plan.snapshot.Phase == localProxyDisconnected {
 		return desktopForwardResult(localProxyMCPViewOf(plan.handle, plan.snapshot))
 	}
-	desktopSetApprover(&access, window, state)
-	summary := fmt.Sprintf("Stop the local proxy tunnel\nSession: %s (%s)\nServer: %s (%s:%d)",
+	desktopSetApprover(&access, window)
+	format := "Stop the local proxy tunnel\nSession: %s (%s)\nServer: %s (%s:%d)"
+	if plan.language == i18n.Russian {
+		format = "Остановить туннель локального прокси\nСеанс: %s (%s)\nСервер: %s (%s:%d)"
+	}
+	summary := fmt.Sprintf(format,
 		plan.sessionTitle, plan.sessionAddress, plan.host.Label, mcpDisplayAddress(plan.host.Address), plan.host.Port)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: mcpLocalProxyStop, Kind: tools.HostWrite, SessionLabel: plan.sessionTitle,

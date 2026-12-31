@@ -39,12 +39,15 @@ func (p *packedLine) bytes() int {
 	return packedHeader + cap(p.chars)*4 + cap(p.runs)*styleBytes
 }
 
+// Very short rows cost almost as much in headers as they save in
+// payload. Keep their cell buffer through ordinary length jitter.
+func worthPacking(n int) bool { return n*(historyCellBytes/2-4) >= packedHeader }
+
 // pack stores src independently or leaves the caller to store regular cells.
 // Do not spend more on a compact representation than the cells it replaces.
 func (l *line) pack(src []Cell) bool {
-	// Very short rows cost almost as much in headers as they save in
-	// payload. Keep their cell buffer through ordinary length jitter.
-	if len(src)*(historyCellBytes/2-4) < packedHeader {
+	l.packedPairs = false
+	if !worthPacking(len(src)) {
 		return false
 	}
 	// The common steady state is eviction of a plain row for another
@@ -77,21 +80,10 @@ func (l *line) pack(src []Cell) bool {
 	if n != 0 && src[0].FG == 0 && src[0].BG == 0 {
 		n++
 	}
-	if packedHeader+n*styleBytes >= len(src)*(historyCellBytes-4) {
+	p := l.packedStorage(len(src), n)
+	if p == nil {
 		return false
 	}
-	p := l.packed
-	if p == nil {
-		p = &packedLine{}
-	}
-	if cap(p.chars) < len(src) || historyCellCapExcess(cap(p.chars), len(src)) || packedHeader+4*cap(p.chars)+styleBytes*n >= historyCellBytes*len(src) {
-		p.chars = make([]historyGlyph, len(src))
-	}
-	p.chars = p.chars[:len(src)]
-	if cap(p.runs) < n || p.bytes() >= len(src)*historyCellBytes || cap(p.runs) > 2*n {
-		p.runs = make([]styleRun, 0, n)
-	}
-	p.runs = p.runs[:0]
 	if n == 0 {
 		for i := range src {
 			c := &src[i]
@@ -196,4 +188,25 @@ func (t *Terminal) packedCells(l *line) []Cell {
 		*slot = decodedRow{l.id, l.version, l.appendCells(nil, min(t.cols, l.cellCount()))}
 	}
 	return slot.cells
+}
+
+// packedStorage applies the same history byte budget to live cells and
+// to style spans split directly from compact history during a resize.
+func (l *line) packedStorage(width, n int) *packedLine {
+	if !worthPacking(width) || packedHeader+n*styleBytes >= width*(historyCellBytes-4) {
+		return nil
+	}
+	p := l.packed
+	if p == nil {
+		p = &packedLine{}
+	}
+	if cap(p.chars) < width || historyCellCapExcess(cap(p.chars), width) || packedHeader+4*cap(p.chars)+styleBytes*n >= historyCellBytes*width {
+		p.chars = make([]historyGlyph, width)
+	}
+	p.chars = p.chars[:width]
+	if cap(p.runs) < n || p.bytes() >= width*historyCellBytes || cap(p.runs) > 2*n {
+		p.runs = make([]styleRun, 0, n)
+	}
+	p.runs = p.runs[:0]
+	return p
 }

@@ -128,7 +128,7 @@ type pageFlags struct {
 	used   int
 	// stops are the checkboxes declared this paint, for the host form to keep in
 	// its tab ring while they lie outside its clipped viewport.
-	stops     [32]checkStop
+	stops     [32 + driveLetterCount]checkStop
 	stopCount int
 }
 

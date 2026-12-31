@@ -104,8 +104,8 @@ func hostSheetColumnsOf(cells []string) ([hostSheetColumns]int, bool) {
 
 // hostSheetAliases maps every language's header names to their column.
 func hostSheetAliases() map[string]int {
-	aliases := make(map[string]int, hostSheetColumns*3)
-	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+	aliases := make(map[string]int, hostSheetColumns*len(settingsLanguageChoices))
+	for _, language := range settingsLanguageChoices {
 		m := i18n.For(language).HostCatalogExcel
 		for column, name := range [...]string{
 			hostSheetGroup:      m.Group,
@@ -229,6 +229,8 @@ func hostSheetProtocolOf(host Host) string {
 		return "et"
 	}
 	switch host.Protocol {
+	case protocolSFTP:
+		return "sftp"
 	case protocolFTP:
 		switch host.FTPMode {
 		case ftpclient.TLSImplicit:
@@ -269,6 +271,8 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Terminal: "mosh"}, true
 	case "et":
 		return savedTransport{Terminal: "et"}, true
+	case "sftp":
+		return savedTransport{Protocol: "sftp"}, true
 	case "ftp":
 		return savedTransport{Protocol: "ftp", FTPMode: ftpclient.TLSOff}, true
 	case "ftps":
@@ -339,6 +343,10 @@ func (state *State) hostCatalogExcelPasswordError(err error) string {
 	return fmt.Sprintf(state.messages.HostCatalogExcelPasswordReadFailedFmt, state.vaultErrorText(err))
 }
 
+func (state *State) hostWorkbookFilterName() string {
+	return state.noteText("Excel workbook", "Excel 工作簿", "Книга Excel")
+}
+
 // hostWorkbookExportFile is how the sheet is saved: the picker's title, the
 // name it offers and the one filter it accepts.
 func (state *State) hostWorkbookExportFile() hostExportFile {
@@ -346,7 +354,7 @@ func (state *State) hostWorkbookExportFile() hostExportFile {
 		title:         state.messages.ExportHostsExcel,
 		suggestedName: hostCatalogExcelName,
 		extension:     "xlsx",
-		filterName:    "Excel workbook",
+		filterName:    state.hostWorkbookFilterName(),
 		filterPattern: "*.xlsx",
 	}
 }
@@ -360,7 +368,7 @@ func (state *State) importHostCatalogExcel() {
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:           title,
 		ShowHiddenFiles: true,
-		Filters:         []app.FileFilter{{Name: "Excel workbook", Pattern: "*.xlsx"}},
+		Filters:         []app.FileFilter{{Name: state.hostWorkbookFilterName(), Pattern: "*.xlsx"}},
 	}, backup.MaxSize+1<<16, func(_ string, data []byte, tooLarge bool, err error) {
 		switch {
 		case errors.Is(err, app.ErrCanceled):
@@ -576,9 +584,9 @@ func (state *State) notifyHostCatalogExcelProblems(problems []hostCatalogExcelPr
 	if more := len(problems) - len(parts); more > 0 {
 		parts = append(parts, fmt.Sprintf(m.HostCatalogExcelMoreProblemsFmt, more))
 	}
-	detail := strings.Join(parts, " · ")
+	detail := strings.Join(parts, "\n")
 	log.Printf("motty: %s: %d row(s) not imported", m.HostCatalogExcelPickerTitle, len(problems))
-	state.status = strings.TrimSpace(state.status + " · " + detail)
+	state.status = strings.TrimSpace(state.status + " " + strings.Join(parts, " "))
 	state.fileNotices.show(m.HostCatalogExcelPickerTitle, detail, components.ToastWarning)
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()

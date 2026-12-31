@@ -1,12 +1,15 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 )
 
 // The target selector in the detached assistant must be painted and hit-tested
@@ -342,6 +345,26 @@ func addReadyTargetSession(t *testing.T, state *State, id uint32, title, address
 	added.term.live = true
 }
 
+// addSessionWithoutTab adds a ready session the deck does not show, for tests
+// that bind it to a pane themselves.
+func addSessionWithoutTab(t *testing.T, state *State, id uint32, title, address string) {
+	t.Helper()
+	host := Host{ID: id, Label: title, Address: address, User: "root", Port: 22}
+	state.hosts = append(state.hosts, host)
+	session := Session{
+		ID:      id,
+		HostID:  id,
+		Title:   title,
+		Address: address,
+		host:    host,
+		phase:   sshconn.PhaseConnected,
+		term:    newTerminal(80, 24),
+	}
+	session.term.shell = &fakeShell{}
+	session.term.live = true
+	state.sessions = append(state.sessions, session)
+}
+
 func detachedHitByID(view *headless.Session, id gfx.ID) (gfx.Hit, bool) {
 	for _, hit := range view.Snapshot().Hits {
 		if hit.ID == id {
@@ -358,4 +381,64 @@ func containsSessionID(ids []uint32, id uint32) bool {
 		}
 	}
 	return false
+}
+
+// A split tab's row in the target list names the whole workspace, and a long
+// name is elided by the row. The row's hint carries the full text so hovering
+// it shows a tooltip instead of a truncated label (issue #4504).
+func TestAITargetWorkspaceRowHintKeepsFullLabel(t *testing.T) {
+	state := newTestState(t, Options{OpenContentWindow: func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }})
+	withModel(t, state)
+	ws, _ := addConnectedTestSession(t, state, 1, "alpha", "10.0.0.1")
+	if session, ok := state.sessionByIDPointer(1); !ok {
+		t.Fatal("the first session is missing")
+	} else {
+		session.term = newTerminal(80, 24)
+		session.term.shell = &fakeShell{}
+		session.term.live = true
+	}
+	pane, ok := state.deck.Pane(ws, state.deck.ActivePane(ws))
+	if !ok || pane.SessionID == 0 {
+		t.Fatal("the first session's pane is missing")
+	}
+	second, err := state.deck.Split(ws, pane.ID, layoutcore.Horizontal)
+	if err != nil {
+		t.Fatalf("deck.Split: %v", err)
+	}
+	addSessionWithoutTab(t, state, 2, "beta", "10.0.0.2")
+	if err := state.deck.Bind(ws, second, layoutcore.SessionID(2)); err != nil {
+		t.Fatalf("deck.Bind: %v", err)
+	}
+	if session, ok := state.sessionByIDPointer(2); !ok || session.term == nil {
+		t.Fatal("the second session is missing")
+	}
+	state.setAIPanelOpen(true)
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	options := state.aiTargetOptions()
+	label, number := "", ""
+	for _, tab := range state.workspaceTabs {
+		if tab.ID == ws {
+			label = state.tabLabel(tab)
+			number = state.workspaceTabNumber(tab.ID, state.visualWorkspaceTabs())
+		}
+	}
+	want := numberedAITarget(number, fmt.Sprintf(state.messages.AIPanel.TargetGroupFmt, label, 2))
+	found := false
+	for _, option := range options {
+		if _, ok := option.ID.In(hitAITargetTabs); ok {
+			found = true
+			if option.Label != want {
+				t.Fatalf("workspace row label = %q, want %q", option.Label, want)
+			}
+			if option.Hint == "" {
+				t.Fatal("the workspace row has no hint for the hover tooltip")
+			}
+			if option.Hint != want {
+				t.Fatalf("workspace row hint = %q, want %q", option.Hint, want)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the target list has no workspace row for the split tab")
+	}
 }

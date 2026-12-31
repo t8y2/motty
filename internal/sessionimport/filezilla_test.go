@@ -81,15 +81,15 @@ func TestParseFileZillaReadsItsSites(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Entry{
-		{Protocol: FTP, Name: "demo@files.example.com", Host: "files.example.com", Port: 2121,
+		{Protocol: FTP, needsFTPMode: true, Name: "demo@files.example.com", Host: "files.example.com", Port: 2121,
 			User: "demo", Password: "d3m0", Source: "sitemanager.xml"},
 		{Protocol: FTP, Name: "bob@secure.example.com", Host: "secure.example.com", Port: 21,
 			User: "bob", Password: "s3cret", Source: "sitemanager.xml"},
 		{Protocol: SSH, Name: "deploy@shell.example.com", Host: "shell.example.com", Port: 2222, User: "deploy",
 			SSHSettings: &SSHSettings{Auth: "agent"}, Source: "sitemanager.xml"},
-		{Protocol: FTP, Name: "anonymous@archive.example.org", Host: "archive.example.org",
+		{Protocol: FTP, needsFTPMode: true, Name: "anonymous@archive.example.org", Host: "archive.example.org",
 			User: "anonymous", Source: "sitemanager.xml"},
-		{Protocol: FTP, Name: "acme@acme.example.com", Group: "Clients", Host: "acme.example.com", Port: 21,
+		{Protocol: FTP, needsFTPMode: true, Name: "acme@acme.example.com", Group: "Clients", Host: "acme.example.com", Port: 21,
 			User: "acme", Password: "pw", Source: "sitemanager.xml"},
 		{Protocol: SSH, Name: "ci@staging.acme.example.com", Group: "Clients/Acme",
 			Host: "staging.acme.example.com", User: "ci", Source: "sitemanager.xml"},
@@ -375,4 +375,125 @@ func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
 		t.Fatal("plain FTP was imported as secure")
 	}
 
+}
+
+// SetDefaultFTPMode applies the chosen encryption to FTP sites whose export
+// leaves it unsaid, while keeping the mode of sites that name their own.
+func TestParseFileZillaWithMode(t *testing.T) {
+	const content = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.66.4"><Servers>
+	<Server><Host>plain.example.com</Host><Protocol>0</Protocol></Server>
+	<Server><Host>explicit.example.com</Host><Protocol>4</Protocol></Server>
+	<Server><Host>implicit.example.com</Host><Protocol>3</Protocol></Server>
+	<Server><Host>insecure.example.com</Host><Protocol>6</Protocol></Server>
+	<Server><Host>require.example.com</Host><Protocol>0</Protocol><Encryption>Require explicit FTP over TLS</Encryption></Server>
+</Servers></FileZilla3>`
+	path := writeFileZilla(t, "sitemanager.xml", content)
+	for _, mode := range []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSOff, ftpclient.TLSImplicit} {
+		result, err := ParseFileZilla(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.NeedsFTPMode() {
+			t.Fatal("missing batch choice")
+		}
+		if len(result.Entries) != 5 {
+			t.Fatalf("entries = %+v", result.Entries)
+		}
+		result.SetDefaultFTPMode(mode)
+		if result.NeedsFTPMode() {
+			t.Fatal("unresolved FTP mode")
+		}
+		got := map[string]ftpclient.TLSMode{}
+		for _, e := range result.Entries {
+			got[e.Host] = e.FTPMode
+		}
+		if got["plain.example.com"] != mode {
+			t.Errorf("default mode %q gave plain.example.com %q", mode, got["plain.example.com"])
+		}
+		if got["explicit.example.com"] != ftpclient.TLSRequired || got["implicit.example.com"] != ftpclient.TLSImplicit ||
+			got["insecure.example.com"] != ftpclient.TLSOff || got["require.example.com"] != ftpclient.TLSRequired {
+			t.Errorf("default mode %q overwrote explicit sites: %+v", mode, got)
+		}
+	}
+}
+
+// Fixed protocol numbers win over a conflicting <Encryption> marker: a
+// downgrade to plain FTP must never undo an explicitly configured FTPS site.
+func TestParseFileZillaProtocolNumbersWinOverEncryptionField(t *testing.T) {
+	const content = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.66.4"><Servers>
+	<Server><Host>explicit.example.com</Host><Protocol>4</Protocol><Encryption>Use plain FTP</Encryption></Server>
+	<Server><Host>implicit.example.com</Host><Protocol>3</Protocol><Encryption>Use plain FTP</Encryption></Server>
+	<Server><Host>insecure.example.com</Host><Protocol>6</Protocol><Encryption>Require explicit FTP over TLS</Encryption></Server>
+</Servers></FileZilla3>`
+	for _, mode := range []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSOff, ftpclient.TLSImplicit} {
+		result, err := ParseFileZilla(writeFileZilla(t, "sitemanager.xml", content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.NeedsFTPMode() {
+			t.Fatal("fixed protocols do not need a batch choice")
+		}
+		result.SetDefaultFTPMode(mode)
+		if result.NeedsFTPMode() {
+			t.Fatal("unresolved FTP mode")
+		}
+		got := map[string]ftpclient.TLSMode{}
+		for _, e := range result.Entries {
+			got[e.Host] = e.FTPMode
+		}
+		if got["explicit.example.com"] != ftpclient.TLSRequired ||
+			got["implicit.example.com"] != ftpclient.TLSImplicit ||
+			got["insecure.example.com"] != ftpclient.TLSOff {
+			t.Errorf("default mode %q let <Encryption> override fixed protocols: %+v", mode, got)
+		}
+	}
+}
+
+func TestParseFileZillaReadsTheKeyFileOfASite(t *testing.T) {
+	const sites = `<FileZilla3 version="3.69.1" platform="windows">
+	<Servers>
+		<Server>
+			<Host>shell.example.com</Host>
+			<Port>22</Port>
+			<Protocol>1</Protocol>
+			<User>deploy</User>
+			<Keyfile>C:\Users\me\My Keys\deploy.ppk</Keyfile>
+			<Logontype>5</Logontype>
+		</Server>
+		<Server>
+			<Host>agent.example.com</Host>
+			<Port>22</Port>
+			<Protocol>1</Protocol>
+			<User>deploy</User>
+			<Logontype>5</Logontype>
+		</Server>
+		<Server>
+			<Host>password.example.com</Host>
+			<Port>22</Port>
+			<Protocol>1</Protocol>
+			<User>deploy</User>
+			<Keyfile>C:\Users\me\old.ppk</Keyfile>
+			<Logontype>2</Logontype>
+		</Server>
+	</Servers>
+</FileZilla3>`
+	result, err := ParseFileZilla(writeFileZilla(t, "sitemanager.xml", sites))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []*SSHSettings{
+		{IdentityFiles: []string{`C:\Users\me\My Keys\deploy.ppk`}},
+		{Auth: "agent"},
+		nil, // the site asks for a password, so its old key is not used
+	}
+	if len(result.Entries) != len(want) {
+		t.Fatalf("entries = %+v", result.Entries)
+	}
+	for index, entry := range result.Entries {
+		if !reflect.DeepEqual(entry.SSHSettings, want[index]) {
+			t.Errorf("%s: settings = %+v, want %+v", entry.Host, entry.SSHSettings, want[index])
+		}
+	}
 }

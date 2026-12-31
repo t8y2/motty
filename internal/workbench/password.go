@@ -86,15 +86,13 @@ func (state *State) preparePassword(session *Session) {
 		session.seenExchange = session.exchange
 	}
 	if session.round > 1 {
-		// The server accepted the earlier round and moved on, so an autofilled
-		// password from round 1 was not refused and must not be forgotten if a
-		// later round in the exchange fails.
+		// A later round is no longer asking about the autofilled password.
 		session.filledSecret = ""
 	}
 	choice := session.passwordSaveChoice
 	sameExchange := session.round > 1 && session.attempt == choice.attempt && session.exchange == choice.exchange
 	accountPassword := isAccountPasswordInput(questions, passwordIndex, totpName)
-	sshPassword := session.host.isSSH() && session.round <= 1 && !session.factorAccepted && accountPassword
+	sshPassword := session.host.Protocol.usesSSH() && session.round <= 1 && !session.factorAccepted && accountPassword
 	sshRetry := sshPassword && choice.password && session.attempt > choice.attempt
 	if choice.set && choice.endpoint == session.endpoint && choice.role == session.role && (sameExchange || sshRetry) {
 		state.secrets.save = state.secrets.canSave && choice.save
@@ -104,11 +102,17 @@ func (state *State) preparePassword(session *Session) {
 	}
 	switch {
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "" && !session.factorAccepted:
-		// Only a round that asks for the password alone can blame it. A round
-		// that still carries a one-time code may have refused either factor.
+		// A later success with a different answer must not bind a refused identity.
+		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		state.passwordError = state.messages.PasswordRetry
-		if state.forgetRefusedSecret(session, state.passwordName(session)) {
-			state.passwordError = state.messages.PasswordSavedRefused
+		if session.takeFilledSecret(passwordName) {
+			// SSH can fall back to another method after a disconnect. A second
+			// prompt alone does not mean the saved password was wrong.
+			if state.passwordShared(session) {
+				state.status = state.messages.Credentials.StatusRefused
+			} else {
+				state.passwordError = state.messages.PasswordRetryAutofill
+			}
 		}
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0:
 		// A round that only asks for a later factor keeps the dialog quiet: the
@@ -123,14 +127,22 @@ func (state *State) preparePassword(session *Session) {
 			state.passwordError = state.messages.Tools.ErrPasswordTOTPRequired
 		}
 	}
-	state.passwordDescription = passwordDialogAddress(state, session)
+	state.updatePasswordDescription(session, totpName)
+	state.prefillPasswordAnswers(session, passwordName)
+}
+
+func (state *State) updatePasswordDescription(session *Session, totpName string) {
+	endpoint := session.endpoint
+	if entry, ok := state.credentialByID(state.passwordCredential); ok && state.shouldRedialSSHLogin(session, entry, totpName) {
+		endpoint.User = entry.User
+	}
+	state.passwordDescription = passwordDialogAddress(state, session, endpoint)
 	if session.host.Protocol == protocolFTP && session.host.FTPMode == ftpclient.TLSOff {
 		state.passwordDescription += "\n" + state.messages.Tools.FTPPlaintext
 	}
 	if totpName != "" {
 		state.passwordDescription += "\n" + state.messages.Tools.PasswordTOTPInputHint
 	}
-	state.prefillPasswordAnswers(session, passwordName)
 }
 
 // singleSavedVNCAccount recovers an account entered only at login. Multiple
@@ -158,22 +170,22 @@ func (state *State) singleSavedVNCAccount(owner string) (string, bool, error) {
 }
 
 // passwordDialogAddress names the account the dialog is asking about.
-func passwordDialogAddress(state *State, session *Session) string {
+func passwordDialogAddress(state *State, session *Session, endpoint sshconn.Endpoint) string {
 	address := session.Address
-	if session.endpoint.Host != "" {
-		address = fmt.Sprintf("%s@%s:%d", session.endpoint.User, session.endpoint.Host, session.endpoint.Port)
+	if endpoint.Host != "" {
+		address = formatEndpoint(endpoint)
 	}
-	if session.host.isDesktop() && session.endpoint.User == vncAccount {
-		address = fmt.Sprintf("VNC %s:%d", session.endpoint.Host, session.endpoint.Port)
+	if session.host.isDesktop() && endpoint.User == vncAccount {
+		address = fmt.Sprintf("VNC %s:%d", endpoint.Host, endpoint.Port)
 	}
-	if session.host.isDesktop() && session.endpoint.User == spiceAccount {
-		address = fmt.Sprintf("SPICE %s:%d", session.endpoint.Host, session.endpoint.Port)
+	if session.host.isDesktop() && endpoint.User == spiceAccount {
+		address = fmt.Sprintf("SPICE %s:%d", endpoint.Host, endpoint.Port)
 	}
-	if account, ok := strings.CutPrefix(session.endpoint.User, rdpAccountPrefix); ok && session.host.Protocol == protocolRDP {
-		address = fmt.Sprintf("RDP %s@%s:%d", account, session.endpoint.Host, session.endpoint.Port)
+	if account, ok := strings.CutPrefix(endpoint.User, rdpAccountPrefix); ok && session.host.Protocol == protocolRDP {
+		address = fmt.Sprintf("RDP %s@%s:%d", account, endpoint.Host, endpoint.Port)
 	}
-	if account, ok := strings.CutPrefix(session.endpoint.User, vncAccountPrefix); ok && session.host.Protocol == protocolVNC {
-		address = fmt.Sprintf("VNC %s@%s:%d", account, session.endpoint.Host, session.endpoint.Port)
+	if account, ok := strings.CutPrefix(endpoint.User, vncAccountPrefix); ok && session.host.Protocol == protocolVNC {
+		address = fmt.Sprintf("VNC %s@%s:%d", account, endpoint.Host, endpoint.Port)
 	}
 	return fmt.Sprintf(state.messages.PasswordDescription, address)
 }
@@ -251,6 +263,70 @@ func (state *State) prefillPasswordAnswers(session *Session, passwordName string
 	}
 }
 
+// An SSH password challenge belongs to the account already sent to the
+// server. Only a system fallback on a user-facing login may be replaced.
+// Auxiliary connections (including a file channel for an existing shell)
+// must keep the account of their owner.
+func (state *State) shouldRedialSSHLogin(session *Session, entry credential, totpName string) bool {
+	host := session.host
+	if entry.User == "" || entry.User == session.endpoint.User || entry.usesKey() {
+		return false
+	}
+	if !host.Protocol.usesSSH() || !host.Auth.usesPassword() || host.PromptUsername || host.askedUser ||
+		state.storedLogin(host) != "" || session.endpoint.User != state.systemUser {
+		return false
+	}
+	if session.role != sshconn.EndpointTarget || session.endpoint.Host != host.Address ||
+		port22(session.endpoint.Port) != port22(host.Port) || session.factorAccepted || session.round > 1 ||
+		!isAccountPasswordInput(state.passwordQuestions, state.passwordBaseIndex, totpName) {
+		return false
+	}
+	_, terminal := state.sessionByIDPointer(session.ID)
+	return terminal || state.ownedSFTPTab(session.ID) != nil || state.dashboardSourceBySessionID(session.ID) != nil
+}
+
+// Carry the choice, never the old challenge or its answers, to the new
+// account's first password question. Binding still requires a successful login.
+type sshRedialPassword struct {
+	id   string
+	save bool
+}
+
+func (state *State) redialSSHLogin(session *Session, entry credential) {
+	host := hostWithAskedUser(session.host, entry.User)
+	host.Credential, host.linkPassword = "", ""
+	session.redialPassword = sshRedialPassword{id: entry.ID, save: state.secrets.canSave && state.secrets.save}
+	state.closeModal()
+	session.filledSecret = ""
+	session.forgetTypedPassword()
+	session.pendingSecretName, session.pendingSecretValue = "", ""
+	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+	if source := state.dashboardSourceBySessionID(session.ID); source != nil {
+		session.host = host
+		state.connectDashboardSource(source)
+	} else {
+		state.startSSHLogin(session, host)
+	}
+	state.showNextPrompt()
+}
+
+// resumeSSHPassword restores the selection once, after the new connection
+// has passed its own host key check. A changed challenge still needs a user
+// response, and a changed identity cannot answer for the requested account.
+func (state *State) resumeSSHPassword(session *Session, totpName string) bool {
+	choice := session.redialPassword
+	session.redialPassword = sshRedialPassword{}
+	entry, ok := state.credentialByID(choice.id)
+	if !ok || entry.usesKey() || entry.User != session.endpoint.User || session.factorAccepted ||
+		session.attempt > 1 || session.round > 1 || !isAccountPasswordInput(state.passwordQuestions, state.passwordBaseIndex, totpName) {
+		return false
+	}
+	state.passwordCredential = entry.ID
+	state.updatePasswordCanSave(session)
+	state.secrets.save = choice.save && state.secrets.canSave
+	return true
+}
+
 // submitPassword sends every answer of the round and forgets them.
 func (state *State) submitPassword() {
 	session := state.promptSession()
@@ -286,6 +362,10 @@ func (state *State) submitPassword() {
 		}
 		if !found {
 			state.passwordError = state.messages.Credentials.SourceMissing
+			return
+		}
+		if state.shouldRedialSSHLogin(session, entry, totpName) {
+			state.redialSSHLogin(session, entry)
 			return
 		}
 		answers[passwordIndex] = value
@@ -341,7 +421,7 @@ func (state *State) submitPassword() {
 // passwordCredentialCandidates 返回排序后的共享凭证列表：匹配当前连接用户名或未指定
 // 用户名的凭证排在前面，其余凭证排在后面，全部展示供用户选择。
 func (state *State) passwordCredentialCandidates(session *Session) []credential {
-	if len(state.credentials) == 0 {
+	if len(state.credentials) == 0 || (session != nil && state.bitwardenAuth(session)) {
 		return nil
 	}
 	user := ""
@@ -397,6 +477,12 @@ func (state *State) passwordBindableHostID(session *Session) uint32 {
 
 // updatePasswordCanSave 根据当前是手动输入还是已选共享凭证，更新保存复选框的可用状态。
 func (state *State) updatePasswordCanSave(session *Session) {
+	if session != nil && state.bitwardenAuth(session) {
+		// A Bitwarden host's password comes from Bitwarden: the fallback
+		// password dialog must not offer to save it in Motty's vault.
+		state.secrets.canSave, state.secrets.save = false, false
+		return
+	}
 	vaultFile := state.secrets.vault
 	canUseVault := vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 	passwordIndex := basePasswordInputIndex(state.passwordQuestions, state.promptPasswordTOTP(session, state.passwordQuestions))
@@ -431,6 +517,9 @@ func (state *State) updatePasswordCanSave(session *Session) {
 // clickPasswordCredential 处理连接密码弹窗中共享凭证下拉选择器的点击事件。
 func (state *State) clickPasswordCredential(id gfx.ID) bool {
 	session := state.promptSession()
+	if session != nil && state.bitwardenAuth(session) {
+		return false
+	}
 	previous := state.passwordCredential
 	switch {
 	case id == hitPasswordCredential, id == hitPasswordCredentialValue:
@@ -462,6 +551,9 @@ func (state *State) clickPasswordCredential(id gfx.ID) bool {
 		return false
 	}
 	if state.passwordCredential != previous {
+		if session != nil {
+			state.updatePasswordDescription(session, state.promptPasswordTOTP(session, state.passwordQuestions))
+		}
 		// Saving a typed password and binding a shared credential each require
 		// a choice for the current source.
 		state.secrets.save = false

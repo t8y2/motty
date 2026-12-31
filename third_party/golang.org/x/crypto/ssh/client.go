@@ -177,6 +177,10 @@ type AbortableChannel interface {
 	Channel
 	Aborted() <-chan struct{}
 	Abort()
+	// Heard is when the peer last sent data, or made room for ours, on any
+	// channel of the same connection. Answers to requests do not count, or
+	// keepalives would pass for progress.
+	Heard() time.Time
 }
 
 // OpenChannelContext opens a channel on a native SSH transport. Canceling the
@@ -192,6 +196,28 @@ func (c *Client) OpenChannelContext(ctx context.Context, name string, data []byt
 		return nil, nil, err
 	}
 	return ch, ch.incomingRequests, nil
+}
+
+// SendIgnore sends an SSH_MSG_IGNORE with an empty data string (RFC 4253,
+// section 11.2). It uses the encrypted transport without opening a channel
+// or waiting for a global request reply.
+func (c *Client) SendIgnore() error {
+	conn, ok := c.Conn.(*connection)
+	if !ok {
+		return errors.New("ssh: sending ignore requires a native connection")
+	}
+	return conn.transport.writePacket([]byte{msgIgnore, 0, 0, 0, 0})
+}
+
+// ChannelsInUse counts the channels open on a native SSH transport. One the peer
+// has not confirmed, or that was aborted, is not in use. What it returns with the
+// count is closed when the next channel ends.
+func (c *Client) ChannelsInUse() (int, <-chan struct{}) {
+	conn, ok := c.Conn.(*connection)
+	if !ok {
+		return 0, nil
+	}
+	return conn.chanList.inUse()
 }
 
 // NewSession opens a new Session for this client. (A session is a remote

@@ -22,11 +22,18 @@ var (
 const bellInterval = 200 * time.Millisecond
 
 func (state *State) terminalBell(sessionID uint32) {
-	if state.terminalBellOff || state.appAccessBlocked() {
+	dock := state.usesTerminalDockBadge()
+	if state.terminalBellOff && !dock || state.appAccessBlocked() {
 		return
 	}
 	session, ok := state.sessionByIDPointer(sessionID)
 	if !ok {
+		return
+	}
+	if dock {
+		state.markTerminalNotificationUnread(session)
+	}
+	if state.terminalBellOff {
 		return
 	}
 	now := state.now()

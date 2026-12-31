@@ -20,6 +20,20 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
+func TestRetiredRendererPreferenceUsesFrameworkDefault(t *testing.T) {
+	for _, value := range []string{"false", "true"} {
+		t.Run(value, func(t *testing.T) {
+			options := freshOptions(t)
+			options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "config.db")
+			setLocalConfigValue(t, options.StatePath, localKey, []byte(`{"d3d11_low_memory_uploads":`+value+`}`))
+			state := newTestState(t, options)
+			if state.WindowConfig(app.Config{}).D3D11LegacyUploads {
+				t.Fatalf("saved renderer preference %s overrode Viva's default", value)
+			}
+		})
+	}
+}
+
 func TestLoadedHostReusesStoredPayloadUntilEdited(t *testing.T) {
 	// Patching a host can change JSON key order and retain fields from a
 	// newer version. Neither should turn navigation into a shared edit.
@@ -154,8 +168,8 @@ func TestFirstRunHasNoInventedHosts(t *testing.T) {
 		invite = invite || (hit.ID == hitAddHostEmpty && !hit.Disabled)
 		if hit.ID == hitConnect {
 			connect = true
-			if !hit.Disabled {
-				t.Fatal("Connect is enabled with no host to connect to")
+			if hit.Disabled {
+				t.Fatal("Connect should stay clickable to open quick-connect syntax hint")
 			}
 		}
 	}
@@ -166,6 +180,9 @@ func TestFirstRunHasNoInventedHosts(t *testing.T) {
 	state.Click(hitConnect)
 	if len(state.sessions) != 0 {
 		t.Fatal("Connect dialed with no host selected")
+	}
+	if !state.chrome.quickConnectHintOpen {
+		t.Fatal("clicking Connect with empty search did not open quick-connect syntax hint")
 	}
 	state.Click(hitAddHostEmpty)
 	if state.modal != modalNewHost {

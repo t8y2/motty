@@ -119,6 +119,35 @@ func TestAISettingsPickerCancellation(t *testing.T) {
 	}
 }
 
+// TestAISettingsDefaultEditorZedDoesNotChooseCustom checks that choosing Zed is
+// not treated as the custom executable, even when no custom path is saved.
+func TestAISettingsDefaultEditorZedDoesNotChooseCustom(t *testing.T) {
+	options := roundTripOptions(t)
+	pickers := 0
+	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) {
+		pickers++
+		return nil, app.ErrCanceled
+	}
+	s := newTestState(t, options)
+	row, found := roundTripRow(s, "default_editor")
+	if !found {
+		t.Fatal("missing default_editor")
+	}
+	commit, err := preparePreference(s, row, string(editorZed), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !commit() {
+		t.Fatal("setting default_editor to zed failed")
+	}
+	if pickers != 0 {
+		t.Fatalf("zed opened the custom editor picker %d times", pickers)
+	}
+	if s.defaultEditor != editorZed || !s.defaultEditorOpensFiles {
+		t.Fatalf("editor = %q opens=%v, want zed", s.defaultEditor, s.defaultEditorOpensFiles)
+	}
+}
+
 // TestAISettingsSaveFailure preserves paths and pending pastes on a refused save.
 func TestAISettingsSaveFailure(t *testing.T) {
 	s := newTestState(t, roundTripOptions(t))
@@ -174,7 +203,7 @@ func TestAISettingsRefusedLiveEffects(t *testing.T) {
 			if !s.saveResult() {
 				t.Fatal("save initial settings")
 			}
-			before := s.lastSaved
+			before := *s.lastSaved()
 			s.options.ListenLocal = func(string, string) (net.Listener, error) {
 				t.Error("attempted to start the X11 listener")
 				return nil, errors.New("unexpected listen")
@@ -216,7 +245,8 @@ func TestAISettingsSaveFailureKeepsWorkers(t *testing.T) {
 	term := &terminal{outputLog: terminalOutputLog{auto: writer, active: true}}
 	s.sessions = append(s.sessions, Session{term: term})
 	s.sync.url = "https://example.invalid/sync"
-	s.sync.err, s.sync.retries, s.sync.runText = "previous error", 2, "previous status"
+	previous := errors.New("previous error")
+	s.sync.err, s.sync.retries, s.sync.runText = previous, 2, "previous status"
 	s.sync.timer = time.NewTimer(time.Hour)
 	timer := s.sync.timer
 	defer s.stopSyncTimer()
@@ -247,7 +277,7 @@ func TestAISettingsSaveFailureKeepsWorkers(t *testing.T) {
 		t.Fatal("missing sync setting")
 	}
 	commit, err = preparePreference(s, row, false, t.Context())
-	if err != nil || commit() || s.sync.manual || s.sync.timer != timer || s.sync.err != "previous error" || s.sync.retries != 2 || s.sync.runText != "previous status" {
+	if err != nil || commit() || s.sync.manual || s.sync.timer != timer || s.sync.err != previous || s.sync.retries != 2 || s.sync.runText != "previous status" {
 		t.Fatalf("failed save changed sync state: %v", err)
 	}
 }
@@ -535,6 +565,7 @@ func TestAISettingsMCPProtectsOwnConnection(t *testing.T) {
 		{"mcp_enabled", false},
 		{"mcp_mode", aiChoiceKey(gate.ModeObserve)},
 		{"mcp_port", 19876},
+		{"mcp_approval_notify", true},
 	} {
 		row, found := roundTripRow(s, tc.id)
 		if !found {

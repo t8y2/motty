@@ -20,5 +20,6 @@ func (state *State) declareMenus() {
 	state.declareLocalShellPicker()
 	state.declareBroadcastMenu()
 	state.declareEncodingMenu()
+	state.declareForwardMenu()
 	state.declareWorkspaceTemplateMenu()
 }

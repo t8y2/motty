@@ -62,7 +62,7 @@ func waitLocalRows(t *testing.T, state *State, view *sftpView, count int) {
 		time.Sleep(time.Millisecond)
 	}
 	if len(view.lfolder.rows) != count {
-		t.Fatalf("local rows = %d, want %d (status %q)", len(view.lfolder.rows), count, view.status)
+		t.Fatalf("local rows = %d, want %d (status %q)", len(view.lfolder.rows), count, view.status.text)
 	}
 }
 

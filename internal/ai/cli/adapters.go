@@ -115,23 +115,13 @@ var adapters = map[string]adapter{
 			validate: validateQoderPlugins,
 		}},
 	},
-	// Cursor CLI exposes no per-run MCP flag and no flag that disables its own
-	// file, shell and web tools. Its isolation is instead the private runtime
-	// writeCursorRuntime prepares: a project .cursor/mcp.json points Cursor at
-	// Motty's MCP server, and a project .cursor/cli.json allows only Motty's MCP
-	// tools while denying the native categories. CURSOR_CONFIG_DIR/CURSOR_DATA_DIR
-	// keep the user's global MCP servers, plugins and rules out of the run; the
-	// login is reused from the user's own cursor-agent session.
+	// Both Cursor modes use writeCursorRuntime to restrict native tools
+	// and isolate the user's global settings, MCP servers and plugins.
 	store.KindCursorCLI: {
 		program: "cursor-agent",
 		required: []string{"--print", "--output-format", "--stream-partial-output", "--approve-mcps",
 			"--trust", "--workspace"},
 	},
-	// Antigravity reads its settings, MCP servers, plugins, hooks, skills and
-	// rules from one Gemini directory, which has no environment override. A
-	// private --gemini_dir keeps the user's other customizations out; only the
-	// login file and model selection are shared. The custom agent exposes no
-	// built-in tools, so the model can only call Motty's eager MCP tools.
 	// Kiro runs as an ACP agent in the run's private directory, with a private
 	// agent there that offers only Motty's MCP server; see runKiroACP.
 	store.KindKiroCLI: {
@@ -148,6 +138,11 @@ var adapters = map[string]adapter{
 			"--no-lsp", "--no-title", "--offline", "--only-mcp", "--session-dir", "--approval-mode", "--model"},
 		checks: []capabilityCheck{{label: "acp --help", args: []string{"acp", "--help"}, validate: validateOmpACP}},
 	},
+	// Antigravity reads its settings, MCP servers, plugins, hooks, skills and
+	// rules from one Gemini directory, which has no environment override. A
+	// private --gemini_dir keeps the user's other customizations out; only the
+	// login file and model selection are shared. The custom agent exposes no
+	// built-in tools, so the model can only call Motty's eager MCP tools.
 	store.KindAntigravityCLI: {
 		program: "agy",
 		required: []string{"--input-format", "--output-format", "--settings", "--agent",
@@ -599,7 +594,36 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 	for _, s := range req.Tools {
 		names = append(names, s.Name)
 	}
-	images, err := writeImages(dir, conversationImages(req.Messages))
+	pictures := conversationImages(req.Messages)
+	if kind == store.KindAntigravityCLI {
+		return buildAntigravityCommand(c, req.Model, len(pictures) > 0, server, url, token, names)
+	}
+	if kind == store.KindCursorCLI {
+		// ACP receives images inline, without granting file access. Only
+		// print mode needs the server on disk; ACP takes it in session/new.
+		configDir, dataDir, err := writeCursorRuntime(dir, server, names)
+		if err != nil {
+			return command{}, err
+		}
+		c.env = append(c.env, "CURSOR_CONFIG_DIR="+configDir, "CURSOR_DATA_DIR="+dataDir)
+		c.args = append(c.args, "--approve-mcps", "--trust", "--workspace", dir)
+		if req.Model != "" && req.Model != "default" {
+			c.args = append(c.args, "--model", req.Model)
+		}
+		if len(pictures) > 0 {
+			c.args = append(c.args, "acp")
+			return c, nil
+		}
+		mcp := map[string]any{"mcpServers": map[string]any{
+			server: map[string]any{"url": url, "headers": map[string]string{"Authorization": "Bearer " + token}},
+		}}
+		if _, err = writePrivate(filepath.Join(dir, ".cursor"), "mcp.json", mcp); err != nil {
+			return command{}, err
+		}
+		c.args = append(c.args, "-p", "--output-format", "stream-json", "--stream-partial-output")
+		return c, nil
+	}
+	images, err := writeImages(dir, pictures)
 	if err != nil {
 		return command{}, err
 	}
@@ -788,60 +812,15 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 		if req.Model != "" && req.Model != "default" {
 			c.args = append(c.args, "--model", req.Model)
 		}
-	case store.KindCursorCLI:
-		// Cursor has no per-run MCP flag and no flag that disables its built-in
-		// tools. Isolation comes from a private runtime: the workspace's
-		// .cursor/mcp.json points Cursor at Motty's MCP server and
-		// .cursor/cli.json allows only Motty's MCP tools; CURSOR_CONFIG_DIR and
-		// CURSOR_DATA_DIR point at empty private directories so the user's global
-		// MCP servers, plugins and rules never load. The login is reused as-is.
-		if len(images) > 0 {
-			return command{}, errors.New("cli: images_unsupported")
-		}
-		configDir, dataDir, err := writeCursorRuntime(dir, server, url, token, names)
-		if err != nil {
-			return command{}, err
-		}
-		c.env = append(c.env, "CURSOR_CONFIG_DIR="+configDir, "CURSOR_DATA_DIR="+dataDir)
-		c.args = append(c.args, "-p", "--output-format", "stream-json", "--stream-partial-output",
-			"--approve-mcps", "--trust", "--workspace", dir)
-		if req.Model != "" && req.Model != "default" {
-			c.args = append(c.args, "--model", req.Model)
-		}
-	case store.KindAntigravityCLI:
-		if len(images) > 0 {
-			return command{}, errors.New("cli: images_unsupported")
-		}
-		gemini, err := antigravityGeminiDir(dir)
-		if err != nil {
-			return command{}, err
-		}
-		if err = writeAntigravityAgent(gemini); err != nil {
-			return command{}, err
-		}
-		if err = writeAntigravityMCP(gemini, server, url, token, names); err != nil {
-			return command{}, err
-		}
-		c.env = append(c.env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
-		c.args = append(c.args, "--gemini_dir="+gemini, "--no-server", "--disable-slash-commands",
-			"--input-format", "stream-json", "--output-format", "stream-json",
-			"--agent", antigravityAgent, "--settings", antigravitySettings(server))
-		if req.Model != "" && req.Model != "default" {
-			c.args = append(c.args, "--model", req.Model)
-		}
 	default:
 		return command{}, errors.New("cli: unsupported_provider")
 	}
 	return c, nil
 }
 
-// writeCursorRuntime prepares the private runtime Cursor CLI needs to run as a
-// Motty-scoped assistant, returning the directories CURSOR_CONFIG_DIR and
-// CURSOR_DATA_DIR must point at. The workspace's .cursor/mcp.json and
-// .cursor/cli.json are project scope, so they apply even with an empty global
-// config home: the run reaches only Motty's MCP tools and none of the CLI's own
-// file, shell or web tools.
-func writeCursorRuntime(workspace, server, url, token string, names []string) (configDir, dataDir string, err error) {
+// writeCursorRuntime isolates both Cursor modes from global configuration
+// and permits only the named tools on this run's Motty server.
+func writeCursorRuntime(workspace, server string, names []string) (configDir, dataDir string, err error) {
 	cursorDir := filepath.Join(workspace, ".cursor")
 	configDir = filepath.Join(workspace, "config")
 	dataDir = filepath.Join(workspace, "data")
@@ -849,12 +828,6 @@ func writeCursorRuntime(workspace, server, url, token string, names []string) (c
 		if mkErr := os.MkdirAll(path, 0o700); mkErr != nil {
 			return "", "", errors.New("cli: runtime_config_failed")
 		}
-	}
-	mcp := map[string]any{"mcpServers": map[string]any{
-		server: map[string]any{"url": url, "headers": map[string]string{"Authorization": "Bearer " + token}},
-	}}
-	if _, err = writePrivate(cursorDir, "mcp.json", mcp); err != nil {
-		return "", "", err
 	}
 	allow := make([]string, 0, len(names))
 	for _, name := range names {

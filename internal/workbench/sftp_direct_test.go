@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
@@ -78,13 +79,14 @@ func TestSameServerDirectCopyUsesRemoteCpWithoutRelay(t *testing.T) {
 			}
 		}
 	}
-	if want := fmt.Sprintf(state.messages.SFTPCopiedUnknownSizeFmt, "/home/test/target"); session.files.status != want {
-		t.Fatalf("copy status = %q, want %q", session.files.status, want)
+	if want := fmt.Sprintf(state.messages.SFTPCopiedUnknownSizeFmt, "/home/test/target"); session.files.status.text != want {
+		t.Fatalf("copy status = %q, want %q", session.files.status.text, want)
 	}
 }
 
 func TestSameServerDirectCopyFallsBackWhenExecRefused(t *testing.T) {
 	state, session, fake, remote := openTestSFTP(t)
+	state.options.ClipboardFiles = func() ([]string, error) { return nil, app.ErrNoFiles }
 	remote.mu.Lock()
 	remote.entries["/home/test/target"] = nil
 	remote.mu.Unlock()
@@ -107,6 +109,9 @@ func TestSameServerDirectCopyFallsBackWhenExecRefused(t *testing.T) {
 	})
 	if !state.pasteSFTPClipboard(session.files) {
 		t.Fatal("pasteSFTPClipboard returned false")
+	}
+	if len(state.fileNotices.items) != 0 {
+		t.Fatalf("unexpected notices during remote paste: %+v", state.fileNotices.items)
 	}
 
 	waitSFTP(t, state, session, func(view *sftpView) bool {

@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -11,7 +12,7 @@ import (
 // A language that forgot a string would paint blank labels. Reflection is fine
 // here: it runs in tests, never on a paint path.
 func TestEveryLanguageFillsEveryMessage(t *testing.T) {
-	for _, language := range []Language{English, Chinese, TraditionalChinese} {
+	for _, language := range []Language{English, Chinese, TraditionalChinese, Russian} {
 		checkFilled(t, reflect.ValueOf(For(language)), language.String())
 	}
 }
@@ -71,6 +72,10 @@ func checkFilled(t *testing.T, value reflect.Value, path string) {
 	case reflect.String:
 		if strings.TrimSpace(value.String()) == "" {
 			t.Errorf("%s is empty", path)
+		}
+	case reflect.Array:
+		for i := range value.Len() {
+			checkFilled(t, value.Index(i), fmt.Sprintf("%s[%d]", path, i))
 		}
 	case reflect.Struct:
 		for index := 0; index < value.NumField(); index++ {
@@ -155,6 +160,24 @@ func checkNoMiddleDot(t *testing.T, value reflect.Value, path string) {
 			if field := value.Type().Field(index); field.PkgPath == "" {
 				checkNoMiddleDot(t, value.Field(index), path+"."+field.Name)
 			}
+		}
+	}
+}
+
+func TestMenuGutterDateIsTranslated(t *testing.T) {
+	want := map[Language]string{
+		English:            "Show date with timestamps",
+		Chinese:            "显示日期时间戳",
+		TraditionalChinese: "顯示日期時間戳",
+		Russian:            "Показывать дату в метках времени",
+	}
+	for language, text := range want {
+		got := For(language).Tools.MenuGutterDate
+		if got != text {
+			t.Errorf("%s MenuGutterDate = %q, want %q", language, got, text)
+		}
+		if got == For(language).Tools.MenuGutterMillis {
+			t.Errorf("%s date and millisecond menu labels are the same", language)
 		}
 	}
 }

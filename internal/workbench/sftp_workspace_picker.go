@@ -137,7 +137,7 @@ func (w *sftpWindow) declarePaneHostPicker(side int, bounds gfx.Rect) {
 								continue
 							}
 							host := picker.hosts[index]
-							live := state.connectedSessionForHostID(host.ID, host.linkOrigin) != nil
+							live := state.connectedFileSessionForHost(host) != nil
 							rowID := sftpPanePickerHostHits[side].At(index)
 							hovered := ui.Canvas().Hovered() == rowID
 							baseBg := controlBg
@@ -288,7 +288,7 @@ func (tab *sftpPaneTab) subtabHoverHint() string {
 	var lines []string
 	title := tab.title()
 	if !tab.isLocal() && tab.view != nil && tab.view.sudo {
-		title += " · " + m.SFTPModeToggle
+		title += " (" + m.SFTPModeToggle + ")"
 	}
 	if title != "" {
 		lines = append(lines, title)

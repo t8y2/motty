@@ -23,7 +23,7 @@ func decodeNoteRecord(r configstore.Record) (savedNote, bool) {
 // state, and an unsaved draft must not turn into a conflict copy on the way.
 func (s *State) flushNotesForSync() error {
 	if !s.flushNoteDraft() {
-		return fmt.Errorf("%s", s.noteText("Finish composing or resolve the note save error before syncing.", "请完成输入法输入或处理笔记保存错误后再同步。"))
+		return fmt.Errorf("%s", s.noteText("Finish composing or resolve the note save error before syncing.", "请完成输入法输入或处理笔记保存错误后再同步。", "Перед синхронизацией завершите ввод текста или устраните ошибку сохранения заметки."))
 	}
 	s.save()
 	if s.hasUnsavedNotes() {
@@ -35,7 +35,7 @@ func (s *State) flushNotesForSync() error {
 // Preserve the losing concurrent body before the ordinary stamped merge. The
 // deterministic identity makes repeated and reversed exchanges idempotent.
 func (s *State) preserveNoteConflicts(remote []configstore.Record) (bool, error) {
-	local, err := s.config.Records()
+	local, err := s.store().Records()
 	if err != nil {
 		return false, err
 	}
@@ -54,7 +54,7 @@ func (s *State) preserveNoteConflicts(remote []configstore.Record) (bool, error)
 	}
 	var put []configstore.Entry
 	for _, r := range remote {
-		if !s.config.Acceptable(r.Stamp) {
+		if !s.store().Acceptable(r.Stamp) {
 			continue
 		}
 		other, ok := decodeNoteRecord(r)
@@ -95,7 +95,7 @@ func (s *State) preserveNoteConflicts(remote []configstore.Record) (bool, error)
 	for _, entry := range put {
 		expected[configstore.Key{Kind: entry.Kind, ID: entry.ID}] = nil
 	}
-	_, err = s.config.Commit(configstore.Change{Writer: configWriter(), Put: put, Expected: expected})
+	_, err = s.store().Commit(configstore.Change{Writer: configWriter(), Put: put, Expected: expected})
 	return err == nil, err
 }
 func (s *State) hasUnsavedNotes() bool {
@@ -113,14 +113,14 @@ func (s *State) hasUnsavedNotes() bool {
 // Only these changes can reach the store. A composing or invalid draft can
 // still be pending after every record in the snapshot was saved.
 func (s *State) noteRecordsChanged() bool {
-	if len(s.notes.list) == 0 && len(s.notes.folders) == 0 && len(s.lastSaved.Notes) == 0 && len(s.lastSaved.NoteFolders) == 0 {
+	if len(s.notes.list) == 0 && len(s.notes.folders) == 0 && len(s.lastSaved().Notes) == 0 && len(s.lastSaved().NoteFolders) == 0 {
 		return false
 	}
-	if !s.hasSaved {
+	if !s.hasSaved() {
 		return len(s.notes.list) > 0
 	}
-	return !slices.EqualFunc(s.notes.list, s.lastSaved.Notes, savedNoteEqual) ||
-		!slices.EqualFunc(s.notes.folders, s.lastSaved.NoteFolders, savedNoteFolderEqual)
+	return !slices.EqualFunc(s.notes.list, s.lastSaved().Notes, savedNoteEqual) ||
+		!slices.EqualFunc(s.notes.folders, s.lastSaved().NoteFolders, savedNoteFolderEqual)
 }
 
 func savedNoteEqual(a, b savedNote) bool {
@@ -159,6 +159,6 @@ func (s *State) noteConflict(n savedNote) savedNote {
 	n.ID = noteHash(origin + "\x00" + noteRevision(n))[:32]
 	// A fork has its own lineage; old revisions belonged to the original note.
 	n.Ancestors = nil
-	n.Title += s.noteText(" (conflict ", "（冲突 ") + n.Updated + s.noteText(")", "）")
+	n.Title += s.noteText(" (conflict ", "（冲突 ", " (конфликт ") + n.Updated + s.noteText(")", "）", ")")
 	return n
 }

@@ -68,17 +68,17 @@ func (state *State) settingsSheetShown() bool {
 // header and its body, which fills what is left.
 func (state *State) declareSettingsSheet(margin float32) {
 	pal, m := state.pal, state.messages
-	var title, hint string
+	var title string
 	var actions []components.ButtonAction
 	var body func()
 	switch state.settings.sheet {
 	case settingsSheetToolbar:
 		editor := &state.toolbarEditor
-		title, hint = state.toolbarGroupName(editor.group), m.Toolbars.Hint
+		title = state.toolbarGroupName(editor.group)
 		actions = state.toolbarSheetActions()
 		body = editor.body
 	case settingsSheetSidebar:
-		title, hint = m.SettingsSidebar, m.SettingsSidebarHint
+		title = m.SettingsSidebar
 		actions = []components.ButtonAction{{ID: hitSidebarSettingsShowAll, Label: m.SettingsSidebarShowAll, Variant: components.ButtonDefault}}
 		body = state.sidebarEditor.body
 	default:
@@ -131,7 +131,6 @@ func (state *State) declareSettingsSheet(margin float32) {
 		})
 		ui.Row().FillWidth().Grow(1).Basis(0).Justify(ui.Center).Children(func() {
 			ui.Column().FillWidth().FillHeight().MaxWidth(settingsColumnMax).MarginSides(0, margin, settingsPageBottom, margin).Gap(12).Children(func() {
-				ui.Paragraph(hint, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16).Shrink(0)
 				ui.Column().FillWidth().Grow(1).Basis(0).Children(body)
 			})
 		})

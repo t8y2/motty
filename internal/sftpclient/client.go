@@ -151,19 +151,36 @@ type remoteLiveness struct {
 	endpoint atomic.Pointer[EndpointVerifier]
 }
 
+// WithNumericOwners keeps an SFTP listing from reading account databases
+// outside the requested folder. Shared leases inherit this policy.
+func WithNumericOwners(r Remote) Remote {
+	if client, ok := r.(remote); ok {
+		client.numericOwners = true
+		return client
+	}
+	return r
+}
+
+func (client remote) NumericOwnersOnly() bool { return client.numericOwners }
+
+func numericOwnersOnly(client Remote) bool {
+	policy, ok := client.(interface{ NumericOwnersOnly() bool })
+	return ok && policy.NumericOwnersOnly()
+}
+
 type remote struct {
 	*sftp.Client
+	numericOwners bool
 	// liveness tracks whether this SFTP subsystem and its underlying transport
 	// are still open. Kept as a pointer so remote remains comparable.
 	liveness *remoteLiveness
-	// sshSession is the session the subsystem was requested on, closed with the
-	// subsystem. It is nil for a remote handed over by a pool, whose session the
-	// pool closes.
-	sshSession *ssh.Session
+	// stream is the channel the subsystem runs on, given up when the subsystem is
+	// closed. It is nil for a subsystem that does not own such a channel.
+	stream *sftpChannelStream
 	// shared is the pool this value is a lease on, nil when the value owns the
 	// subsystem it opened. See Shared.
 	shared     *Shared
-	generation uint64
+	generation *leaseGeneration
 }
 
 // Alive reports whether this SFTP subsystem and its underlying transport are
@@ -218,9 +235,19 @@ func (client remote) EndpointIdentity() string {
 // Share returns a copy of this remote that releases pool instead of closing the
 // subsystem when it is closed.
 func (client remote) Share(pool *Shared) Remote {
+	return client.lease(pool)
+}
+
+func (client remote) lease(pool *Shared) remote {
 	client.shared = pool
 	client.generation = pool.generation
 	return client
+}
+
+func (client remote) interruptLease() {
+	if client.generation != nil {
+		client.generation.interrupted.Store(true)
+	}
 }
 
 // Close ends this value's lease on a shared subsystem, or closes the subsystem
@@ -229,6 +256,11 @@ func (client remote) Close() error {
 	if client.shared != nil {
 		return client.shared.releaseGeneration(client.generation)
 	}
+	if client.stream != nil {
+		// pkg/sftp's Close waits for the lock a blocked write holds, so on a
+		// stalled connection it would never get to end the reads.
+		client.stream.Abort()
+	}
 	err := client.Client.Close()
 	if errors.Is(err, io.EOF) {
 		// Closing the subsystem's input sends the channel's EOF; when the
@@ -236,15 +268,6 @@ func (client remote) Close() error {
 		// right after the last answer), that send reports io.EOF. The session
 		// is already closed cleanly, not failed.
 		err = nil
-	}
-	if client.sshSession != nil {
-		// Closing the subsystem's input ends it on the server, which then
-		// closes the channel; the SSH session answers that close on its own,
-		// and a later Close reports io.EOF for a session already closed. That
-		// is the session ending cleanly, not a failure of the caller's work.
-		if closeErr := client.sshSession.Close(); err == nil && !errors.Is(closeErr, io.EOF) {
-			err = closeErr
-		}
 	}
 	return err
 }
@@ -353,7 +376,7 @@ func openChannelStalled(ctx context.Context, client *ssh.Client, bindLifetime bo
 		stall = subsystemStallTimeout
 	}
 	openCtx, openCancel := context.WithTimeout(ctx, stall)
-	channel, requests, err := client.OpenChannelContext(openCtx, "session", nil)
+	channel, requests, err := openSessionChannel(openCtx, client)
 	openErr := openCtx.Err()
 	openCancel()
 	if err == nil && openErr != nil {
@@ -403,7 +426,13 @@ func openChannelStalled(ctx context.Context, client *ssh.Client, bindLifetime bo
 	}
 	reqCtx, reqCancel := context.WithTimeout(ctx, stall)
 	stopReq := context.AfterFunc(reqCtx, channel.Abort)
-	ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
+	accepted, err := stream.await(func() (int, error) {
+		ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
+		if ok {
+			return 1, err
+		}
+		return 0, err
+	})
 	reqStopped := stopReq()
 	reqErr := reqCtx.Err()
 	reqCancel()
@@ -412,7 +441,7 @@ func openChannelStalled(ctx context.Context, client *ssh.Client, bindLifetime bo
 	} else if !reqStopped && err == nil {
 		err = context.DeadlineExceeded
 	}
-	if err == nil && !ok {
+	if err == nil && accepted == 0 {
 		err = errors.New("SSH server refused SFTP")
 	}
 	var opened *sftp.Client
@@ -450,7 +479,36 @@ func openChannelStalled(ctx context.Context, client *ssh.Client, bindLifetime bo
 		}
 		return openedRemote(ctx, nil, nil, canceled)
 	}
-	return openedRemote(ctx, opened, nil, nil)
+	return openedRemote(ctx, opened, stream, nil)
+}
+
+// openSessionChannel opens a session channel and stops waiting for it when ctx
+// ends. That includes the write of the request itself, which waits behind
+// whatever a stalled transfer has already handed to the same connection. A
+// channel the server confirms later is closed.
+func openSessionChannel(ctx context.Context, client *ssh.Client) (ssh.AbortableChannel, <-chan *ssh.Request, error) {
+	type result struct {
+		channel  ssh.AbortableChannel
+		requests <-chan *ssh.Request
+		err      error
+	}
+	ready := make(chan result)
+	go func() {
+		channel, requests, err := client.OpenChannelContext(ctx, "session", nil)
+		select {
+		case ready <- result{channel, requests, err}:
+		case <-ctx.Done():
+			if err == nil {
+				channel.Abort()
+			}
+		}
+	}()
+	select {
+	case r := <-ready:
+		return r.channel, r.requests, r.err
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 }
 
 // phaseError reports why a wait ended, preferring the caller's context so a
@@ -462,7 +520,7 @@ func phaseError(parent context.Context, phaseErr error) error {
 	return phaseErr
 }
 
-func openedRemote(ctx context.Context, opened *sftp.Client, session *ssh.Session, err error) (Remote, error) {
+func openedRemote(ctx context.Context, opened *sftp.Client, stream *sftpChannelStream, err error) (Remote, error) {
 	if err != nil {
 		// Any text ahead of the version packet reads as a length far past the
 		// limit, and the library reports only that: it keeps no unexported type
@@ -480,7 +538,7 @@ func openedRemote(ctx context.Context, opened *sftp.Client, session *ssh.Session
 		_ = opened.Wait()
 		liveness.dead.Store(true)
 	}()
-	return remote{Client: opened, sshSession: session, liveness: liveness}, nil
+	return remote{Client: opened, stream: stream, liveness: liveness}, nil
 }
 
 func (client remote) Open(path string) (io.ReadCloser, error) {

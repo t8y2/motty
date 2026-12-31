@@ -38,7 +38,9 @@ func (state *State) refreshHostScopeSelection() {
 	for _, id := range state.hostSelections {
 		selected[id] = true
 	}
+	groups := make(map[string]int, len(state.hostGroups))
 	for index, group := range state.hostGroups {
+		groups[group.Name] = index
 		selection.groups[index].label = fmt.Sprintf(state.messages.HostCatalog.SelectGroupFmt, state.hostGroupLabel(group))
 	}
 	for _, index := range state.visible {
@@ -50,8 +52,8 @@ func (state *State) refreshHostScopeSelection() {
 		if selected[host.ID] {
 			selection.all.selected++
 		}
-		for groupIndex, group := range state.hostGroups {
-			if hostGroupWithin(strings.TrimSpace(host.Group), group.Name) {
+		for name := range hostGroupAncestors(strings.TrimSpace(host.Group)) {
+			if groupIndex, ok := groups[name]; ok {
 				selection.groups[groupIndex].total++
 				if selected[host.ID] {
 					selection.groups[groupIndex].selected++

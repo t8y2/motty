@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,28 @@ import (
 	"motty/internal/muxsession"
 	"motty/internal/sshconn"
 )
+
+// A background OpenShell can finish before the copy returns. Hold its
+// reply until the test has observed or changed the pending tab.
+func (world *sharingWorld) holdShell(t *testing.T) func() {
+	hold := make(chan struct{})
+	world.lentShellHold = hold
+	// A synchronous OpenShell would block the test before it can release
+	// the reply. Fail locally instead of waiting for the package timeout.
+	var once sync.Once
+	timer := time.AfterFunc(waitBudget(), func() {
+		once.Do(func() {
+			t.Error("timed out waiting for the test to release the borrowed shell")
+			close(hold)
+		})
+	})
+	release := func() {
+		timer.Stop()
+		once.Do(func() { close(hold) })
+	}
+	t.Cleanup(release)
+	return release
+}
 
 // TestCopyProgress checks explicit shared copies and ordinary tab copies.
 func TestCopyProgress(t *testing.T) {
@@ -22,7 +45,7 @@ func TestCopyProgress(t *testing.T) {
 	world.connectFirst(t, state)
 	source := state.deck.ActiveWorkspace()
 	session, _ := state.tabSessionForWorkspace(source)
-	world.slowShells = true
+	release := world.holdShell(t)
 	state.duplicateTerminalSession(session)
 	copied, _ := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
 	if copied == session || !copied.shared || copied.term.shell != nil {
@@ -32,10 +55,12 @@ func TestCopyProgress(t *testing.T) {
 		t.Error("shared terminal copy hid progress before the shell opened")
 	}
 	now += time.Second
+	release()
 	waitUntil(t, state, "borrowed shell", func() bool { return copied.term.shell != nil })
 	if state.showsProgress(copied) {
 		t.Error("silent shared terminal displayed the connection page")
 	}
+	release = world.holdShell(t)
 	if !state.duplicateTab(source) {
 		t.Fatal("could not duplicate the tab")
 	}
@@ -46,6 +71,7 @@ func TestCopyProgress(t *testing.T) {
 	if reused.term.shell != nil || !state.showsProgress(reused) {
 		t.Fatal("automatically shared tab should show progress while opening its shell")
 	}
+	release()
 	waitUntil(t, state, "shared tab shell", func() bool { return reused.term.shell != nil })
 	if state.showsProgress(reused) {
 		t.Error("silent automatically shared tab displayed the connection page")
@@ -312,18 +338,22 @@ func TestFailedDuplicateRestoresOnlyItsOwnFocus(t *testing.T) {
 		t.Fatalf("asynchronous failure lost focus or message: workspace=%v status=%q", state.deck.ActiveWorkspace(), state.status)
 	}
 	session, _ = state.tabSessionForWorkspace(source)
+	release := world.holdShell(t)
 	state.duplicateTerminalSession(session)
 	state.activateWorkspace(other)
+	release()
 	waitUntil(t, state, "failed background copy", func() bool { return len(state.workspaceTabs) == 2 })
 	if state.deck.ActiveWorkspace() != other {
 		t.Fatalf("background failure changed focus to %v", state.deck.ActiveWorkspace())
 	}
 	session, _ = state.tabSessionForWorkspace(source)
+	release = world.holdShell(t)
 	state.duplicateTerminalSession(session)
 	locked := state.deck.ActiveWorkspace()
 	if err := state.deck.SetLocked(locked, true); err != nil {
 		t.Fatal(err)
 	}
+	release()
 	waitUntil(t, state, "locked failed copy", func() bool {
 		copy, ok := state.tabSessionForWorkspace(locked)
 		return ok && !copy.duplicatePending

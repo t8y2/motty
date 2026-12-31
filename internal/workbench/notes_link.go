@@ -20,7 +20,7 @@ import (
 	"motty/internal/configstore"
 )
 
-// A linked note keeps its text in a Markdown file instead of the library. The
+// A linked note keeps its text in a text file instead of the library. The
 // file is the single source of truth: the note holds the last text seen in it so
 // the note stays readable when the file cannot be reached, and a save writes the
 // file. What the note and the file last agreed on is remembered as a hash, so
@@ -38,7 +38,7 @@ var (
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 var (
-	errLinkNotUTF8    = errors.New("Markdown must be UTF-8")
+	errLinkNotUTF8    = errors.New("linked file must be UTF-8")
 	errLinkTooLarge   = errors.New("the file exceeds 1 MiB")
 	errLinkNotRegular = errors.New("not a regular file")
 )
@@ -181,7 +181,7 @@ func (s *State) noteLinkPath(id string) string {
 // not yet moved from the editor into the note.
 func (s *State) noteMemoryBody(id string) string {
 	if d := s.noteDrafts()[id]; d != nil && s.noteIndex(id) >= 0 {
-		return d.body.String()
+		return d.bodyForSave()
 	}
 	if i := s.noteIndex(id); i >= 0 {
 		return s.notes.list[i].Body
@@ -193,14 +193,26 @@ func (s *State) noteLinkMessage(err error) string {
 	return noteLinkMessage(err, s.noteText)
 }
 
-// linkNotes links Markdown files chosen by the user as notes.
+func (s *State) linkNoteFileLabel() string {
+	return s.noteText("Link text file", "链接文本文件", "Связать с текстовым файлом")
+}
+
+// Only explicitly chosen files get the wider filter. Linking a folder still
+// picks up Markdown alone, leaving unrelated configuration files untouched.
+func (s *State) noteFileFilters() []app.FileFilter {
+	return []app.FileFilter{{
+		Name:    s.noteText("Text files", "文本文件", "Текстовые файлы"),
+		Pattern: "*.md;*.markdown;*.txt;*.json;*.xml;*.config",
+	}}
+}
+
 func (s *State) linkNotes() {
 	if !s.flushNoteDraft() {
 		return
 	}
 	paths, err := s.options.OpenFiles(app.OpenFileOptions{
-		Title: s.noteText("Link Markdown file", "链接 Markdown 文件"), AllowMultiple: true,
-		Filters: []app.FileFilter{{Name: s.noteText("Markdown", "Markdown"), Pattern: "*.md;*.markdown"}},
+		Title: s.linkNoteFileLabel(), AllowMultiple: true,
+		Filters: s.noteFileFilters(),
 	})
 	if errors.Is(err, app.ErrCanceled) {
 		return
@@ -212,7 +224,7 @@ func (s *State) linkNotes() {
 	s.linkNotePaths(paths)
 }
 
-// linkNotePaths links Markdown files, from either the picker or a path the
+// linkNotePaths links text files, from either the picker or a path the
 // operating system opened Motty with. The caller must already have flushed the
 // current note draft. The file remains the single source of truth.
 func (s *State) linkNotePaths(paths []string) bool {
@@ -246,7 +258,7 @@ func (s *State) linkNotePaths(paths []string) bool {
 		now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
 		note := savedNote{Revision: noteID(), ID: noteID(), Title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Body: file.body, Folder: s.notes.folder, Created: now, Updated: now, Order: len(s.notes.list) + len(added), Link: &noteLink{Path: path}}
 		if len(mustNoteJSON(recordPayload{Data: mustNoteJSON(note)})) > configstore.MaxPayload {
-			s.notes.error = s.noteText("Linked note exceeds 1 MiB; no files linked.", "链接的笔记超过 1 MiB，未链接任何文件。")
+			s.notes.error = s.noteText("Linked note exceeds 1 MiB; no files linked.", "链接的笔记超过 1 MiB，未链接任何文件。", "Размер заметки превышает 1 МиБ. Ни один файл не связан.")
 			return false
 		}
 		added = append(added, fresh{note, file})
@@ -392,7 +404,7 @@ func (s *State) noteLinkAdoptAt(id, path string, file linkedFile, idx int, save 
 		// change since undone is over.
 		st.conflict = false
 		if s.notes.list[idx].Link.WriteBase != "" && noteHash(s.notes.list[idx].Body) != disk {
-			st.problem = s.noteText("File save is pending; committed note text is retained.", "文件尚未保存，已提交的笔记正文已保留。")
+			st.problem = s.noteText("File save is pending; committed note text is retained.", "文件尚未保存，已提交的笔记正文已保留。", "Файл ещё не сохранён. Текст заметки остался в библиотеке.")
 		}
 		return false
 	}
@@ -429,7 +441,7 @@ func (s *State) noteLinkSetBodyAt(i int, id, body string, save bool) {
 	next.Updated = s.options.WallNow().UTC().Format(time.RFC3339Nano)
 	s.notes.list[i] = next
 	if d := s.noteDrafts()[id]; d != nil {
-		replaceNoteEditorValue(&d.body, body)
+		d.replaceBody(next)
 		d.draft.Body, d.draft.Revision, d.draft.Ancestors, d.draft.Updated = next.Body, next.Revision, next.Ancestors, next.Updated
 	}
 	if save {
@@ -469,27 +481,27 @@ func (s *State) noteLinkNotice(id string) (noteLinkNotice, bool) {
 	switch {
 	case st.conflict:
 		return noteLinkNotice{
-			text: s.noteText("The file changed on disk while this note has unsaved edits.", "文件在磁盘上已更改，而此笔记含有未保存的编辑。"),
+			text: s.noteText("The file changed on disk while this note has unsaved edits.", "文件在磁盘上已更改，而此笔记含有未保存的编辑。", "Файл на диске изменился, а в заметке есть несохранённые правки."),
 			actions: []noteLinkAction{
-				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本")},
-				{hitNoteLinkOverwrite, s.noteText("Keep mine and overwrite", "保留我的并覆盖")},
-				{hitNoteLinkFork, s.noteText("Save mine as a note", "另存我的为笔记")},
+				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本", "Загрузить с диска")},
+				{hitNoteLinkOverwrite, s.noteText("Keep mine and overwrite", "保留我的并覆盖", "Записать мои правки поверх файла")},
+				{hitNoteLinkFork, s.noteText("Save mine as a note", "另存我的为笔记", "Сохранить правки в новой заметке")},
 			},
 		}, true
 	case st.missing:
 		return noteLinkNotice{
-			text: s.noteText("Source file is missing: ", "源文件已丢失：") + path,
+			text: s.noteText("Source file is missing: ", "源文件已丢失：", "Исходный файл не найден: ") + path,
 			actions: []noteLinkAction{
-				{hitNoteLinkLocate, s.noteText("Locate", "重新定位")},
-				{hitNoteLinkUnlink, s.noteText("Convert to library note", "转为库内笔记")},
+				{hitNoteLinkLocate, s.noteText("Locate", "重新定位", "Найти файл")},
+				{hitNoteLinkUnlink, s.noteText("Convert to library note", "转为库内笔记", "Перенести в библиотеку")},
 			},
 		}, true
 	case st.problem != "":
 		return noteLinkNotice{
 			text: st.problem,
 			actions: []noteLinkAction{
-				{hitNoteLinkOverwrite, s.noteText("Write to file", "写入文件")},
-				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本")},
+				{hitNoteLinkOverwrite, s.noteText("Write to file", "写入文件", "Записать в файл")},
+				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本", "Загрузить с диска")},
 			},
 		}, true
 	}
@@ -567,7 +579,7 @@ func (s *State) noteLinkOverwrite(id string) {
 	}
 	note := s.notes.list[i]
 	if err := writeLinkedFile(note.Link.Path, note.Body, st.bom); err != nil {
-		st.problem = s.noteText("Could not write the file: ", "无法写入文件：") + err.Error()
+		st.problem = s.noteText("Could not write the file: ", "无法写入文件：", "Не удалось записать файл: ") + err.Error()
 		return
 	}
 	st.bodyHash = noteHash(note.Body)
@@ -584,7 +596,7 @@ func (s *State) noteLinkFork(id string) {
 	now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
 	copyNote := s.notes.list[i]
 	copyNote.ID, copyNote.Revision, copyNote.Ancestors, copyNote.Link = noteID(), noteID(), nil, nil
-	copyNote.Title += s.noteText(" (my edits)", "（我的编辑）")
+	copyNote.Title += s.noteText(" (my edits)", "（我的编辑）", " (мои правки)")
 	copyNote.Created, copyNote.Updated, copyNote.Order = now, now, len(s.notes.list)
 	s.notes.list = append(s.notes.list, copyNote)
 	s.noteLinkLoadDisk(id)
@@ -593,7 +605,7 @@ func (s *State) noteLinkFork(id string) {
 
 // noteLinkLocate points a note whose file is gone at another file.
 func (s *State) noteLinkLocate(id string) {
-	paths, err := s.options.OpenFiles(app.OpenFileOptions{Title: s.noteText("Locate Markdown file", "重新定位 Markdown 文件")})
+	paths, err := s.options.OpenFiles(app.OpenFileOptions{Title: s.noteText("Locate text file", "重新定位文本文件", "Найти текстовый файл")})
 	if errors.Is(err, app.ErrCanceled) {
 		return
 	}
@@ -620,6 +632,7 @@ func (s *State) noteLinkLocate(id string) {
 	}
 	s.notes.list[i].Link = &noteLink{Path: path}
 	if d := s.noteDrafts()[id]; d != nil {
+		d.replaceBody(s.notes.list[i])
 		d.draft.Link = s.notes.list[i].Link
 	}
 	st := s.noteLinkInfo(id)
@@ -637,6 +650,7 @@ func (s *State) noteLinkUnlink(id string) {
 	}
 	s.notes.list[i].Link = nil
 	if d := s.noteDrafts()[id]; d != nil {
+		d.replaceBody(s.notes.list[i])
 		d.draft.Link = nil
 	}
 	delete(s.noteLinks, id)
@@ -679,7 +693,7 @@ func (s *State) syncNoteWatches() {
 			// Not watchable (missing, too large, unsupported): it is read when the
 			// notes are opened, and the watch is tried again then.
 			if errors.Is(err, app.ErrWatchTooLarge) {
-				s.notes.error = s.noteText("The folder is too large to watch; it is read when you open Notes.", "文件夹过大无法实时监听；打开笔记时会重新读取。")
+				s.notes.error = s.noteText("The folder is too large to watch; it is read when you open Notes.", "文件夹过大无法实时监听；打开笔记时会重新读取。", "Папка слишком большая для отслеживания изменений. Motty перечитает её при открытии заметок.")
 			}
 			continue
 		}
@@ -806,11 +820,11 @@ func (s *State) noteLinkStatus(id string, width func(string) float32, room float
 	if path == "" {
 		return "", false
 	}
-	full := s.noteText("Linked to ", "链接到 ") + path
+	full := s.noteText("Linked to ", "链接到 ", "Связано с файлом ") + path
 	if width(full) <= room {
 		return full, true
 	}
-	short := s.noteText("Linked: ", "链接：") + filepath.Base(path)
+	short := s.noteText("Linked: ", "链接：", "Файл: ") + filepath.Base(path)
 	if width(short) <= room {
 		return short, true
 	}

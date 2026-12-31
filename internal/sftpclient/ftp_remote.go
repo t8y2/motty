@@ -83,20 +83,26 @@ func (remote *ftpRemote) doRetry(run func(FTPAccount) error, retry bool) error {
 	if remote.closed {
 		return net.ErrClosed
 	}
-	session, err := remote.sessionLocked()
-	if err != nil {
-		return err
-	}
-	err = run(session)
-	if retry && err != nil && brokenFTP(err) {
-		_ = remote.session.Close()
-		remote.session = nil
-		if session, err = remote.sessionLocked(); err != nil {
+	for {
+		session, err := remote.sessionLocked()
+		if err != nil {
 			return err
 		}
 		err = run(session)
+		if errors.Is(err, ftpclient.ErrDirectoryState) {
+			// The failure concerns the session's original directory, not
+			// the requested path. Do not replay the request or map its text.
+			_ = session.Close()
+			remote.session = nil
+			return err
+		}
+		if !retry || err == nil || !brokenFTP(err) {
+			return mapFTPError(err)
+		}
+		_ = session.Close()
+		remote.session = nil
+		retry = false
 	}
-	return mapFTPError(err)
 }
 
 func (remote *ftpRemote) sessionLocked() (FTPAccount, error) {
@@ -584,6 +590,9 @@ func mapFTPError(err error) error {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrExist) {
 		return err
 	}
+	if ftpclient.IsPermissionError(err) {
+		return fmt.Errorf("%w: %s", os.ErrPermission, err)
+	}
 	text := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(text, "no such file"), strings.Contains(text, "not found"),
@@ -591,10 +600,6 @@ func mapFTPError(err error) error {
 		strings.Contains(text, "can't check for file existence"),
 		strings.Contains(text, "cannot check for file existence"):
 		return fmt.Errorf("%w: %s", os.ErrNotExist, err)
-	case strings.Contains(text, "permission"), strings.Contains(text, "denied"),
-		strings.Contains(text, "not allowed"), strings.Contains(text, "read-only"),
-		strings.Contains(text, "read only"):
-		return fmt.Errorf("%w: %s", os.ErrPermission, err)
 	case strings.Contains(text, "exists"), strings.Contains(text, "already"):
 		return fmt.Errorf("%w: %s", os.ErrExist, err)
 	}

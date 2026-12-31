@@ -82,7 +82,7 @@ func (state *State) fullWorkspacePixelBounds(size gfx.Size) gfx.Rect {
 	// workspace root accounts for it; every derived panel then sits above it.
 	// The side form is subtracted from the terminals' own column in
 	// toolbarDockContentBounds, so the panels beside it keep their full height.
-	if reserve := state.commandsDrawerHeight(); reserve > 0 {
+	if reserve := state.commandsDrawerHeight() + state.composerHeight(size) + state.commands.pins.reserve; reserve > 0 {
 		bounds.Height = max(0, bounds.Height-reserve)
 	}
 	return bounds
@@ -940,10 +940,15 @@ func (state *State) canSplitActivePane(axis layoutcore.Axis) bool {
 }
 
 func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool) {
+	id := state.deck.ActiveWorkspace()
+	return state.paneSplitBounds(id, state.deck.ActivePane(id), axis)
+}
+
+// A maximized strip can name a different pane from the one in front.
+// Check the requested pane at its restored size before changing focus.
+func (state *State) paneSplitBounds(workspaceID layoutcore.WorkspaceID, activePane layoutcore.PaneID, axis layoutcore.Axis) (gfx.Rect, bool) {
 	state.refreshWorkspaceViews()
-	workspaceID := state.deck.ActiveWorkspace()
-	activePane := state.deck.ActivePane(workspaceID)
-	if workspaceID == 0 || activePane == 0 || len(state.panes) >= state.workspacePanes() {
+	if workspaceID == 0 || workspaceID != state.deck.ActiveWorkspace() || activePane == 0 || len(state.panes) >= state.workspacePanes() {
 		return gfx.Rect{}, false
 	}
 	var active Pane

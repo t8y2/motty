@@ -24,8 +24,7 @@ func demoTexts(canvas *gfx.Canvas) []string {
 }
 
 // TestRightPasteRowHintsShiftForTheMenu checks that the right-click paste row
-// always shows the Shift hint under its name — the demo row leaves out its own
-// description — and keeps showing it whichever way the switch is set.
+// explains the alternate menu gesture only when right-click pastes.
 func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
@@ -39,9 +38,47 @@ func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		state.terminalRightClickPaste = on
 		demoPaint(state, &canvas, size)
-		if texts := demoTexts(&canvas); !contains(texts, hint) {
-			t.Fatalf("right-click paste on=%v: hint %q is not shown", on, hint)
+		if texts := demoTexts(&canvas); contains(texts, hint) != on {
+			t.Fatalf("right-click paste on=%v: unexpected visibility of hint %q", on, hint)
 		}
+	}
+}
+
+func TestSettingsHintsFollowActiveOptions(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.Click(hitSettings)
+	m := state.messages
+	var canvas gfx.Canvas
+	check := func(label, hint string, visible bool) {
+		t.Helper()
+		demoPaint(state, &canvas, gfx.Size{Width: 1600, Height: 4500})
+		texts := demoTexts(&canvas)
+		if !contains(texts, label) || contains(texts, hint) != visible {
+			t.Errorf("%q: expected hint %q visible=%v", label, hint, visible)
+		}
+	}
+	for _, on := range []bool{false, true} {
+		state.selectSettingsCategory(settingsFiles)
+		state.sftpTerminalFollow = on
+		check(m.Tools.FilesTerminalFollow, m.Tools.FilesTerminalFollowHint, on)
+		state.selectSettingsCategory(settingsConnection)
+		state.acceptNewHostKeys = on
+		state.sshSyncLoad()
+		state.sshSync.file.Enabled = false
+		check(m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription, on)
+		check(m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHSyncedHostKeysHint, false)
+		state.sshSync.file.Enabled = true
+		hint := m.SettingsSSHSyncedHostKeysHint
+		if on {
+			hint = m.SettingsSSHAcceptNewHostKeysDescription + " " + hint
+		}
+		check(m.SettingsSSHAcceptNewHostKeys, hint, true)
+		state.sshSync.file.Enabled = false
+		state.selectSettingsCategory(settingsTerminal)
+		state.selectSettingsTab(settingsTabTerminalInput)
+		state.pasteImageOff = !on
+		check(m.Tools.PasteImageRow, m.Tools.PasteImageHint, on)
 	}
 }
 
@@ -439,8 +476,8 @@ func demoAdvance(t *testing.T, view *headless.Session, d time.Duration) {
 }
 
 // The mouse resting on a ▶ for half a second opens its demo; leaving sooner
-// opens nothing. The demo stays while the pointer is on its row, the switch
-// included, and closes a moment after the pointer leaves the row and panel.
+// opens nothing. The demo stays over the switch and the panel, and closes
+// a moment after the pointer leaves them.
 func TestSettingsDemoOpensWhenTheMouseRestsOnItsButton(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
@@ -499,6 +536,76 @@ func TestSettingsDemoOpensWhenTheMouseRestsOnItsButton(t *testing.T) {
 	demoAdvance(t, view, 200*time.Millisecond)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatal("the hover demo stayed after the pointer left its row and panel")
+	}
+}
+
+// The gap between the demo button and the switch belongs to the viewport.
+// It can be crossed to reach the switch, but resting or pressing there
+// dismisses a preview, and a press also dismisses a pinned demo.
+func TestSettingsDemoDismissesOnEmptySpaceInItsRow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	id := hitSettingsDemos.At(int(settingsDemoRightPaste))
+	button := demoHit(t, view, state, id)
+	toggle := demoHit(t, view, state, hitSettingsRightClickPaste)
+	x, y := (button.X+button.Width+toggle.X)/2, button.Y+button.Height/2
+	moveToGap := func() {
+		t.Helper()
+		if err := view.Move(x, y); err != nil {
+			t.Fatal(err)
+		}
+		if view.Snapshot().Hovered != hitSettingsViewport {
+			t.Fatal("expected empty space between the button and switch")
+		}
+	}
+	preview := func() {
+		t.Helper()
+		demoMove(t, view, state, id)
+		demoAdvance(t, view, settingsDemoHoverOpen+time.Second)
+		if !view.HasText(state.settingsDemoCaption(settingsDemoRightPaste)) {
+			t.Fatal("hover did not open the demo")
+		}
+	}
+	preview()
+	moveToGap()
+	demoAdvance(t, view, settingsDemoHoverClose/2)
+	demoMove(t, view, state, hitSettingsRightClickPaste)
+	demoAdvance(t, view, settingsDemoHoverClose*2)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("crossing the gap to the switch closed the preview")
+	}
+	moveToGap()
+	demoAdvance(t, view, settingsDemoHoverClose*2)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("resting on empty space kept the preview open")
+	}
+
+	for _, pin := range []bool{false, true} {
+		preview()
+		if pin {
+			demoPress(t, view, state, id)
+			moveToGap()
+			demoAdvance(t, view, settingsDemoHoverClose*2)
+			if state.settings.demo.open != settingsDemoRightPaste {
+				t.Fatal("moving to empty space closed a pinned demo")
+			}
+		}
+		if err := view.Click(x, y); err != nil {
+			t.Fatal(err)
+		}
+		if state.settings.demo.open != settingsDemoNone {
+			t.Fatalf("pressing empty space did not dismiss the demo (pinned=%v)", pin)
+		}
+		// The popover can still paint its caption during the closing animation.
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if view.HasText(state.settingsDemoCaption(settingsDemoRightPaste)) {
+			t.Fatalf("the dismissed demo stayed visible (pinned=%v)", pin)
+		}
 	}
 }
 
@@ -591,7 +698,7 @@ func TestSettingsDemoButtonHasNoTooltip(t *testing.T) {
 	if view.HasText(state.messages.SettingsDemos.Show) {
 		t.Fatal("the ▶ shows a tooltip")
 	}
-	if _, ok := view.AccessByName(state.messages.Tools.RightClickPasteRow + " · " + state.messages.SettingsDemos.Show); !ok {
+	if _, ok := view.AccessByName(state.messages.SettingsDemos.Show + " (" + state.messages.Tools.RightClickPasteRow + ")"); !ok {
 		t.Fatal("the ▶ lost its accessible name")
 	}
 }

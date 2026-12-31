@@ -35,6 +35,7 @@ type agentDescriptionCache struct {
 	choice      agentChoice
 	language    i18n.Language
 	description string
+	valid       bool
 }
 
 const (
@@ -132,9 +133,9 @@ func (state *State) paintSSHAgentRow(page *settingsPage) {
 
 func (state *State) sshAgentRowDescription() string {
 	cache, m := &state.agentSetting, state.messages
-	if cache.description == "" || cache.choice != state.sshAgent || cache.language != state.language {
+	if !cache.valid || cache.choice != state.sshAgent || cache.language != state.language {
 		cache.choice, cache.language = state.sshAgent, state.language
-		cache.description = m.SettingsSSHAgentDescription
+		cache.description, cache.valid = "", true
 		address := state.sshAgent.resolved()
 		switch {
 		case state.sshAgent.kind == agentKindSystem && sshconn.SystemAgentAddress() == "":

@@ -41,7 +41,7 @@ func TestWindowTitleFollowsActiveTab(t *testing.T) {
 	check("Server - Motty")
 	state.deck.ActivateWorkspace(first)
 	check("Ubuntu - Motty")
-	state.sessions[0].agent = agentCodex
+	state.sessions[0].foreground.agent = agentCodex
 	check("Codex - Motty")
 	state.tabTitleMode = tabTitleTerminal
 	state.sessions[0].term.screen.Write([]byte("\x1b]2;project-a\x07"))

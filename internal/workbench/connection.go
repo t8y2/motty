@@ -152,8 +152,18 @@ func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
 	return sshfiles.OpenSFTP(conn.Conn)
 }
 
+// OpenSFTPContext is OpenSFTP for a caller that may stop waiting, such as a file
+// panel whose user left the folder. The shell and other file sessions stay up.
+func (conn realConn) OpenSFTPContext(ctx context.Context) (sftpclient.Remote, error) {
+	return sshfiles.OpenSFTPContext(ctx, conn.Conn)
+}
+
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
 	return sshfiles.OpenSudoSFTP(conn.Conn, password)
+}
+
+func (conn realConn) OpenSudoSFTPContext(ctx context.Context, password string) (sftpclient.Remote, error) {
+	return sshfiles.OpenSudoSFTPContext(ctx, conn.Conn, password)
 }
 
 // OpenSCP is the file backend for a server that has no SFTP subsystem.
@@ -178,6 +188,25 @@ var errNoSCP = errors.New("scp: this connection cannot use SCP")
 // SFTP and falls back to SCP only when the server refuses the SFTP subsystem,
 // never for a connection that failed.
 func openRemoteFiles(conn Connection, mode transferMode) (sftpclient.Remote, error) {
+	return openRemoteFilesContext(context.Background(), conn, mode)
+}
+
+// openRemoteFilesContext is openRemoteFiles for a caller that may stop waiting.
+// The wait ends in the connection where that can be interrupted.
+func openRemoteFilesContext(ctx context.Context, conn Connection, mode transferMode) (sftpclient.Remote, error) {
+	openSFTP := func() (sftpclient.Remote, error) {
+		if opener, ok := conn.(interface {
+			OpenSFTPContext(context.Context) (sftpclient.Remote, error)
+		}); ok {
+			return opener.OpenSFTPContext(ctx)
+		}
+		return conn.OpenSFTP()
+	}
+	// The explicit subsystem exception overrides the host's normal transfer
+	// preference. Preserve the SFTP error even when the server refuses it.
+	if policy, ok := conn.(interface{ InteractiveSFTP() bool }); ok && policy.InteractiveSFTP() {
+		return openSFTP()
+	}
 	scp, canSCP := conn.(scpOpener)
 	switch mode {
 	case transferSCP:
@@ -186,13 +215,20 @@ func openRemoteFiles(conn Connection, mode transferMode) (sftpclient.Remote, err
 		}
 		return scp.OpenSCP()
 	case transferAuto:
-		remote, err := conn.OpenSFTP()
+		remote, err := openSFTP()
 		if err != nil && canSCP && sftpclient.IsSubsystemRefused(err) {
 			return scp.OpenSCP()
 		}
 		return remote, err
 	}
-	return conn.OpenSFTP()
+	return openSFTP()
+}
+
+// remoteFilesOpener opens connection's files the way mode asks for.
+func remoteFilesOpener(connection Connection, mode transferMode) func(context.Context) (sftpclient.Remote, error) {
+	return func(ctx context.Context) (sftpclient.Remote, error) {
+		return openRemoteFilesContext(ctx, connection, mode)
+	}
 }
 
 // Options configures the parts of the workbench that touch the outside world.
@@ -219,14 +255,15 @@ type Options struct {
 	// maximize and close buttons itself (Windows and Linux), so the user may
 	// choose their look. macOS draws its own traffic lights.
 	WindowControls bool
-	// D3D11Renderer reports whether the host uses Viva's Windows renderer.
-	D3D11Renderer bool
 	// DevelopmentSource offers a one-way import into an unused development
 	// profile. Nil disables discovery, including for explicit test profiles.
 	DevelopmentSource *DevelopmentSource
 	// KnownHostsPath is where trusted host keys are remembered. Empty means
 	// motty/known_hosts under the user's config directory.
 	KnownHostsPath string
+	// PortableRoot is the directory containing the portable executable.
+	// Installed copies and explicit profiles leave it empty.
+	PortableRoot string
 	// SSHConfigPath is the OpenSSH config the sync with it reads and writes. Empty
 	// means .ssh/config under the user's home directory.
 	SSHConfigPath string
@@ -482,6 +519,10 @@ type Options struct {
 	// SetClipboardText replaces the system clipboard after the configured OSC
 	// 52 policy permits it. Nil uses app.SetClipboardText.
 	SetClipboardText func(string) error
+	// Async text access is used for user gestures on platforms that cannot
+	// access the clipboard synchronously. A start error skips the callback.
+	SetClipboardTextAsync func(string, func(error)) error
+	ClipboardTextAsync    func(func(string, error)) error
 	// SetSensitiveClipboardText writes a secret to the system clipboard with
 	// platform privacy hints (excluding clipboard history and cloud sync where
 	// supported) and returns a callback that clears the clipboard only when its
@@ -518,6 +559,9 @@ type Options struct {
 	// ClipboardFilePromises reports whether the system clipboard can hold
 	// promised files. Nil asks Viva for the capability.
 	ClipboardFilePromises func() bool
+	// ClipboardFilesImage reports whether a file copy may also offer its image.
+	// Nil excludes macOS, where Finder advertises file icons as images.
+	ClipboardFilesImage func() bool
 	// ClipboardImagePNG reads an image from the system clipboard as PNG bytes.
 	// Nil uses app.ClipboardImagePNG.
 	ClipboardImagePNG func() ([]byte, error)
@@ -690,6 +734,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetClipboardText == nil {
 		options.SetClipboardText = app.SetClipboardText
+		if !app.Supports(app.CapabilityClipboardText) && options.SetClipboardTextAsync == nil {
+			options.SetClipboardTextAsync = app.SetClipboardTextAsync
+		}
 	}
 	if options.SetSensitiveClipboardText == nil {
 		options.SetSensitiveClipboardText = app.SetSensitiveClipboardText
@@ -708,6 +755,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+		if !app.Supports(app.CapabilityClipboardText) && options.ClipboardTextAsync == nil {
+			options.ClipboardTextAsync = app.ClipboardTextAsync
+		}
 		if options.ClipboardSequence == nil {
 			options.ClipboardSequence = app.ClipboardSequence
 		}
@@ -778,6 +828,7 @@ const (
 	modalHostImportResult
 	modalSessionImportPreview
 	modalMobaEncoding
+	modalFileZillaEncryption
 	modalNewForward
 	modalNewProxy
 	modalProxyBatchAssociate
@@ -799,6 +850,7 @@ const (
 	modalSnippetDelete
 	modalSnippetGroups
 	modalSnippetMoveGroup
+	modalQuickSave
 	modalSnippetGroupRename
 	modalSnippetGroupDelete
 	modalSnippetVariables
@@ -867,10 +919,14 @@ const maxBannerLines = 8
 // at once; everything after happens on the connection's goroutine. An SSH tab
 // whose host names no login may wait for one first (see waitForSSHUsername).
 func (state *State) startConnection(session *Session, host Host) {
-	host = state.withAskedUser(session.host, host)
+	host = state.withAskedUser(session.host, host).forNewLogin()
 	if state.waitForSSHUsername(session, host) {
 		return
 	}
+	state.startResolvedConnection(session, host)
+}
+
+func (state *State) startResolvedConnection(session *Session, host Host) {
 	session.usernameAsked, session.usernameQueued = false, false
 	session.recordRecent = !session.autoRestore
 	state.cancelReconnect(session)
@@ -886,6 +942,14 @@ func (state *State) startConnectionMode(session *Session, host Host, automatic b
 
 func (state *State) startConnectionWithSize(session *Session, host Host, automatic bool, resize *desktopTarget) {
 	if state.appAccessBlocked() {
+		return
+	}
+	// A terminal may outlive an edit that turned its host into a file account.
+	if host.Protocol == protocolSFTP {
+		state.cancelReconnect(session)
+		if !automatic {
+			state.openHostSFTPWindow(host)
+		}
 		return
 	}
 	if !host.isLocal() && state.connectionNeedsVaultIdentities(host) {
@@ -927,6 +991,9 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if session.term != nil && session.term.shell != nil {
 		releaseShell(session.term.shell)
 	}
+	if session.conn != nil || automatic {
+		session.pendingSnippet = nil
+	}
 	session.term.abandonShell()
 	if session.conn != nil {
 		session.conn.Cancel()
@@ -960,7 +1027,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.reusePolicy = reusePolicyFor(host)
 	session.reuseOptions = host.SSHOptions.Clone()
 	session.reuseRoute, session.reuseRouteValid = state.reuseRouteFor(host)
-	session.agent, session.agentWatch = agentNone, agentWatch{}
+	session.foreground = localForeground{}
 	session.Address = state.sessionAddress(host)
 	session.endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port, User: state.login(host)}
 	session.role = sshconn.EndpointTarget
@@ -1149,6 +1216,7 @@ func (session *Session) inheritDialedSSHPolicy(source *Session) {
 	session.authentication = source.authentication
 	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
 	session.proxyRoute = source.proxyRoute
+	session.interactiveSFTP = source.interactiveSFTP
 	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
 }
 
@@ -1172,6 +1240,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 	// transport will: a later host edit, or another host at the same address,
 	// must not describe this dial after the fact.
 	session.authentication = config.Authentication[sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}]
+	session.interactiveSFTP = config.InteractiveSFTP
 	session.interactiveOnly, session.deviceConsole = config.InteractiveOnly, config.DeviceConsole
 	return config, valid
 }
@@ -1243,7 +1312,7 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 		other.dialedAlgoMode == session.dialedAlgoMode && other.dialedAlgoList == session.dialedAlgoList &&
 		other.dialedHostAuth == session.dialedHostAuth && other.dialedHostIdentity == session.dialedHostIdentity &&
 		other.dialedHostCredential == session.dialedHostCredential && other.dialedHostIdentitiesOnly == session.dialedHostIdentitiesOnly &&
-		other.interactiveOnly == session.interactiveOnly && other.deviceConsole == session.deviceConsole &&
+		other.interactiveOnly == session.interactiveOnly && other.interactiveSFTP == session.interactiveSFTP && other.deviceConsole == session.deviceConsole &&
 		other.sshOptions.Equal(session.sshOptions) && other.authentication.Equal(session.authentication)
 }
 
@@ -1329,6 +1398,10 @@ func (state *State) shareBorrowedConnection(session *Session, sourceID uint32) (
 // finishStartingConnection resets what the connection page shows for a
 // connection that has just been created, and gives the session its screen.
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
+	state.stopBitwardenLookup(session.ID)
+	if state.bitwarden.unlockSession == session.ID {
+		state.stopBitwardenUnlock()
+	}
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
 	session.answered, session.prompt, session.otpSent, session.round = 0, 0, nil, 0
@@ -1409,6 +1482,7 @@ func (state *State) Wake() {
 		}
 		return
 	}
+	state.receiveProfileRetry()
 	defer state.syncDesktopFullscreen()
 	defer state.syncMenuBar()
 	defer state.syncDesktopSleep()
@@ -1601,6 +1675,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	state.recordConnectionStatus(session, previousPhase, status)
 	state.updateReconnect(session, status)
 	if status.Phase == sshconn.PhaseFailed || status.Phase == sshconn.PhaseClosed || session.reconnectPending {
+		session.pendingSnippet = nil
+		if session.term != nil {
+			session.term.login.bound = nil
+		}
 		if workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok {
 			state.clearWorkspaceBroadcast(workspaceID)
 		}
@@ -1670,6 +1748,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
+		state.stopBitwardenLookup(session.ID)
+		if state.bitwarden.unlockSession == session.ID {
+			state.stopBitwardenUnlock()
+		}
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1690,6 +1772,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
+		state.stopBitwardenLookup(session.ID)
+		if state.bitwarden.unlockSession == session.ID {
+			state.stopBitwardenUnlock()
+		}
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1724,7 +1810,9 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	state.describe(session)
 
 	// A prompt that can no longer be answered must not stay on screen.
-	if state.modalSession == session.ID && (state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword) &&
+	if state.modalSession == session.ID &&
+		(state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword ||
+			(state.modal == modalForm && state.bitwarden.unlockFormOpen)) &&
 		status.Phase != sshconn.PhaseHostKeyPrompt && status.Phase != sshconn.PhaseKeyPassphrasePrompt && status.Phase != sshconn.PhasePasswordPrompt {
 		state.closeModal()
 	}
@@ -1775,6 +1863,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	}
 	// The shell is gone: an injection can never finish, and a command the
 	// assistant started can never report.
+	terminal.injection.abandonUpload()
 	terminal.injection = terminalInjection{}
 	terminal.finishExec(endShell)
 	releaseShell(terminal.shell)
@@ -2057,6 +2146,10 @@ func bannerLines(banner string) []string {
 // as the target's. Prompt is the published question; exchange is the
 // authentication exchange that question belongs to.
 func (state *State) adoptAuthPrompt(session *Session, status sshconn.Status) {
+	switch status.Phase {
+	case sshconn.PhaseConnected, sshconn.PhaseClosed, sshconn.PhaseFailed:
+		session.redialPassword = sshRedialPassword{}
+	}
 	if status.Endpoint.Host != "" && (status.Endpoint != session.endpoint || status.EndpointRole != session.role) {
 		session.factorAccepted = false
 		session.seenExchange = 0
@@ -2092,7 +2185,16 @@ func (state *State) showNextPrompt() {
 		state.openVaultUnlock(nil, nil)
 		return
 	}
+	// Keep authentication prompts ahead of queued logins. Dashboard
+	// sources are unordered, so serve waiting logins in creation order.
+	var login *Session
 	for session := range state.connectionSessions() {
+		if session.usernameQueued {
+			if login == nil || session.ID < login.ID {
+				login = session
+			}
+			continue
+		}
 		key := promptKey(session.phase, session.prompt)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
@@ -2102,8 +2204,17 @@ func (state *State) showNextPrompt() {
 			// field per question before autofill can answer a single one.
 			state.preparePassword(session)
 		}
-		if state.autofill(session) == autofillSent {
+		switch state.autofill(session) {
+		case autofillSent:
 			continue
+		case autofillUnlockPrompt:
+			// The Bitwarden unlock form is open; the prompt waits for it.
+			state.modalSession = session.ID
+			return
+		case autofillPending:
+			// A background Bitwarden lookup is running; the prompt waits for it.
+			state.modalSession = session.ID
+			return
 		}
 		state.modalSession = session.ID
 		switch session.phase {
@@ -2128,7 +2239,9 @@ func (state *State) showNextPrompt() {
 			state.offerToSave()
 			if session.attempt > 1 {
 				state.keyPassphraseError = state.messages.KeyPassphraseRetry
-				if state.forgetRefusedSecret(session, passphraseSecretName(session.identity)) {
+				name := passphraseSecretName(session.identity)
+				if state.secrets.vault != nil && session.takeFilledSecret(name) {
+					_ = state.secrets.vault.Delete(name)
 					state.keyPassphraseError = state.messages.PasswordSavedRefused
 				}
 			}
@@ -2137,7 +2250,9 @@ func (state *State) showNextPrompt() {
 		state.raiseSFTPAuthentication(session)
 		return
 	}
-	if state.showSSHUsernamePrompt() {
+	if login != nil {
+		state.openSSHUsernamePrompt(login)
+		state.raiseSFTPAuthentication(login)
 		return
 	}
 	if state.clipboardRequest.pending {
@@ -2172,6 +2287,9 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	if state.modal == modalStateNotice {
+		state.abandonProfileRetry()
+	}
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}
 	}
@@ -2180,8 +2298,9 @@ func (state *State) closeModal() {
 		state.lockUI.formCount = 0
 		state.lockUI.error = ""
 	}
-	returnToPicker := state.commandPalette.returnToPicker &&
-		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
+	returnToPicker := state.modal == modalSnippetVariables && state.snippetPrompt.fillSend ||
+		state.commandPalette.returnToPicker &&
+			(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalTriggerRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	// A dialog the manage list opened (a profile's, a tag's form or delete)
@@ -2195,6 +2314,14 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSnippetGroups {
 		state.snippetGroups = snippetGroupsUI{}
+	}
+	if state.modal == modalQuickSave {
+		if state.snippets.quickSaveDialog.fromDraft && state.activeSessionID == state.modalSession && state.commands.composer.open {
+			state.pendingFocus = hitComposeInput.At(int(state.modalSession))
+		} else {
+			state.returnKeyboardToTerminal()
+		}
+		state.snippets.quickSaveDialog = quickSaveDialog{}
 	}
 	if state.modal == modalSnippetMoveGroup {
 		state.snippets.moveModal = snippetMoveGroupModal{}
@@ -2307,6 +2434,10 @@ func (state *State) closeModal() {
 	state.secrets.unlock = text.Editor{}
 	state.secrets.dialogError = ""
 	state.form = formDialog{}
+	if state.bitwarden.unlockFormOpen {
+		state.bitwarden.unlockFormOpen = false
+		state.bitwarden.unlockError = ""
+	}
 	state.closeAsked = false
 	state.showNextTriggerAlert()
 }
@@ -2329,12 +2460,8 @@ func (state *State) promptSession() *Session {
 	if web := state.webRouteBrowserBySession(state.modalSession); web != nil {
 		return &web.session
 	}
-	if w := state.sftpWorkspace; w != nil && !w.closed {
-		for _, tab := range w.allTabs() {
-			if !tab.isLocal() && tab.ownsConnection && tab.session.ID == state.modalSession {
-				return &tab.session
-			}
-		}
+	if tab := state.ownedSFTPTab(state.modalSession); tab != nil {
+		return &tab.session
 	}
 	if session := state.dedicatedFileSession(state.modalSession); session != nil {
 		return session

@@ -9,8 +9,8 @@ click id:shell/window-settings
 settle 800
 click "连接"
 settle 600
-expect text "新建主机默认值"
-expect text "连接可靠性"
+expect text "新建主机"
+expect text "连接管理"
 shot /tmp/settings-connection-top.png
 scroll 900 500 0 900
 settle 600

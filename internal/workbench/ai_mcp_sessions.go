@@ -9,6 +9,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
+	"motty/internal/i18n"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -46,6 +47,18 @@ type desktopSessionTarget struct {
 	name string
 }
 
+func (state *State) savedPlainSSHHost(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, host := range state.hosts {
+		if host.CatalogID == id && host.isSSH() && !host.mosh() && !host.et() {
+			return true
+		}
+	}
+	return false
+}
+
 func (state *State) desktopSessionTarget(local, owner string, closing bool) (*Session, Host, error) {
 	session, err := state.aiSession(local)
 	if err != nil {
@@ -54,8 +67,12 @@ func (state *State) desktopSessionTarget(local, owner string, closing bool) (*Se
 	if session.containerCommand != "" || !session.host.isSSH() || session.host.mosh() || session.host.et() {
 		return nil, Host{}, errors.New("this action requires an authorized desktop SSH terminal")
 	}
-	host, err := state.desktopMCPHost(session.savedCatalogID())
+	id := session.savedCatalogID()
+	host, err := state.desktopMCPHost(id)
 	if err != nil {
+		if state.savedPlainSSHHost(id) {
+			return nil, Host{}, errors.New("this saved SSH host is not authorized for MCP agents; enable \"Allow MCP agents to connect to this host\" in the host's settings in Motty")
+		}
 		return nil, Host{}, err
 	}
 	if closing {
@@ -146,8 +163,9 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		return session, host, err
 	}
 	type planned struct {
-		target desktopSessionTarget
-		reply  desktopSessionStatus
+		target   desktopSessionTarget
+		language i18n.Language
+		reply    desktopSessionStatus
 	}
 	plan, err := aiCall(state, ctx, func() (planned, error) {
 		session, host, err := resolve()
@@ -157,7 +175,7 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		if name == mcpSessionReconnect && !state.canReconnect(session) {
 			return planned{reply: desktopReconnectStatus(session)}, nil
 		}
-		return planned{target: desktopSessionTarget{session.ID, host, session.conn, session.Title}}, nil
+		return planned{language: state.language, target: desktopSessionTarget{session.ID, host, session.conn, session.Title}}, nil
 	})
 	if err != nil {
 		return desktopHostFailure(err)
@@ -171,6 +189,14 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		summary = "Open a new terminal on this authenticated SSH connection without running login steps"
 	} else if closing {
 		summary = "Close this MCP-opened SSH terminal and end its shell"
+	}
+	if plan.language == i18n.Russian {
+		summary = "Переподключить этот терминал SSH в прежней вкладке"
+		if duplicate {
+			summary = "Открыть новый терминал через действующее подключение SSH без выполнения шагов входа"
+		} else if closing {
+			summary = "Закрыть терминал SSH, открытый через MCP, и завершить его оболочку"
+		}
 	}
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.Exec, Session: handle, SessionLabel: plan.target.name,

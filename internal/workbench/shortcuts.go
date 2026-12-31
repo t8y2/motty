@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 type shortcutAction uint8
@@ -59,6 +60,8 @@ const (
 	shortcutPaneResizeRight
 	shortcutPaneResizeUp
 	shortcutPaneResizeDown
+	shortcutDisconnect
+	shortcutAddSelectionToAI
 	shortcutActionCount
 )
 
@@ -140,6 +143,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutFilesPath, keymap.Chord{Modifiers: primary, Char: 'l'})
 	shortcuts.chords.Set(shortcutSFTP, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 's'})
 	shortcuts.chords.Set(shortcutAssistant, assistantChord())
+	shortcuts.chords.Set(shortcutAddSelectionToAI, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'u'})
 	shortcuts.chords.Set(shortcutHostsPanel, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'b'})
 	shortcuts.chords.Set(shortcutZoomIn, keymap.Chord{Modifiers: primary, Char: '='})
 	shortcuts.chords.Set(shortcutZoomOut, keymap.Chord{Modifiers: primary, Char: '-'})
@@ -430,6 +434,8 @@ func (action shortcutAction) String() string {
 		return "local_terminal"
 	case shortcutCloseTab:
 		return "close_tab"
+	case shortcutDisconnect:
+		return "disconnect"
 	case shortcutNextTab:
 		return "next_tab"
 	case shortcutPreviousTab:
@@ -462,6 +468,8 @@ func (action shortcutAction) String() string {
 		return "sftp"
 	case shortcutAssistant:
 		return "assistant"
+	case shortcutAddSelectionToAI:
+		return "add_selection_to_ai"
 	case shortcutHostsPanel:
 		return "hosts_panel"
 	case shortcutZoomIn:
@@ -510,6 +518,7 @@ func shortcutActionFromString(value string) shortcutAction {
 // to app.Config.OnShortcut so ordinary pages can own shortcuts without moving
 // text insertion, dead keys, or IME composition out of the native text path.
 func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	state.observeCtrlCKey(event)
 	// Keyboard input cancels a pending hover switch before it can take the
 	// keyboard away from the tab the user just chose.
 	state.tabHover = windowTabHover{}
@@ -558,9 +567,23 @@ func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
 
 // Lock is offered before ordinary workspace routing. If it declined the
 // event (including on an unprotected profile), the focused control keeps it.
-func (state *State) workspaceShortcut(chord keymap.Chord) shortcutAction {
+func (state *State) workspaceShortcut(chord keymap.Chord, target gfx.ID) shortcutAction {
 	action := state.shortcuts.actionFor(chord)
 	if action == shortcutAppLock {
+		return shortcutNone
+	}
+	// Outside a live session the chord still belongs to its usual context,
+	// such as Save in a document tab. Keep routing it as an unbound key.
+	if action == shortcutHistory && state.modal == modalNone && !state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
+		return shortcutNone
+	}
+	if action == shortcutAddSelectionToAI && state.modal == modalNone {
+		session := state.focusedShortcutTerminal(target)
+		if state.elevated || session == nil || !session.term.selection.selected || state.popupMenuOpen() || state.shortcutTextInput(target) {
+			return shortcutNone
+		}
+	}
+	if action == shortcutDisconnect && state.modal == modalNone && state.disconnectShortcutSession(target) == nil {
 		return shortcutNone
 	}
 	return action
@@ -613,7 +636,7 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 		event.Modifiers&^(gfx.ModifierShift) != 0 {
 		return gfx.EventResult{}, false
 	}
-	if state.workspaceShortcut(chord) != shortcutNone || state.snippetFor(chord, -1) >= 0 {
+	if state.workspaceShortcut(chord, event.Target) != shortcutNone || state.snippetFor(chord, -1) >= 0 {
 		return gfx.EventResult{}, false
 	}
 	// A field that edits text owns its letters through the text system, and a
@@ -635,9 +658,96 @@ func (state *State) canToggleWordWrap(target gfx.ID) bool {
 	return session != nil && !session.term.programOwnsGrid()
 }
 
+// disconnectShortcutSession returns the live session in the active workspace
+// that the disconnect shortcut targets, yielding outside the session page,
+// while popup menus are open, in text inputs, on captured remote desktops, or
+// when the target is not a live session in the active workspace.
+func (state *State) disconnectShortcutSession(target gfx.ID) *Session {
+	if !state.terminalPage() || state.popupMenuOpen() {
+		return nil
+	}
+	rawTarget := target
+	if _, local, embedded := state.decodePaneHit(target); embedded {
+		target = local
+	}
+	if state.shortcutTextInput(rawTarget) || state.shortcutTextInput(target) {
+		return nil
+	}
+	workspaceID := state.deck.ActiveWorkspace()
+	session := state.terminalSession(target)
+	if session == nil {
+		session = state.terminalPageSession(target)
+	}
+	if session == nil {
+		switch {
+		case target.IsZero(), target == hitTabList.At(int(workspaceID)):
+			session, _ = state.sessionByIDPointer(state.activeSessionID)
+		case target.Scope() == hitWorkspaceFocusTab:
+			if pane, ok := state.deck.Pane(workspaceID, layoutcore.PaneID(item(target))); ok {
+				session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
+			}
+		default:
+			if pane, ok := state.workspacePaneTabByHit(target); ok {
+				session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
+			}
+		}
+	}
+	if !state.canDisconnect(session) {
+		return nil
+	}
+	if session.desk != nil && !session.desk.ended && !session.desk.readOnly && !session.desk.released {
+		return nil
+	}
+	ownerWorkspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok || ownerWorkspace != workspaceID {
+		return nil
+	}
+	return session
+}
+
+func (state *State) disconnectShortcut(target gfx.ID) gfx.EventResult {
+	session := state.disconnectShortcutSession(target)
+	if session == nil {
+		return gfx.EventResult{}
+	}
+	state.askSessionLink(session, true)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
-	action := state.workspaceShortcut(chord)
+	if held := &state.ai.panel.selectionShortcut; *held == chord {
+		if !event.Repeat {
+			*held = keymap.Chord{}
+		}
+		if event.Repeat || event.Release {
+			return gfx.EventResult{Handled: true}
+		}
+	}
+	action := state.workspaceShortcut(chord, event.Target)
+	if chord.Char != 'c' || chord.Modifiers != gfx.ModifierControl {
+		return state.routeShortcut(event, chord, action)
+	}
+	// Let a custom action or snippet take the chord first. A binding alone
+	// doesn't mean it handled the key: Cut and terminal priority can decline it.
+	if action != shortcutCopy {
+		result := state.routeShortcut(event, chord, action)
+		if result.Handled {
+			state.cancelCtrlCArm()
+			return result
+		}
+		if protected, handled := state.ctrlCShortcut(event, chord); handled {
+			return protected
+		}
+		return result
+	}
+	if result, handled := state.ctrlCShortcut(event, chord); handled {
+		return result
+	}
+	return state.routeShortcut(event, chord, action)
+}
+
+func (state *State) routeShortcut(event gfx.KeyEvent, chord keymap.Chord, action shortcutAction) gfx.EventResult {
 	if !state.shortcutStaysInTerminal(action) && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
 		// Decline both the press and the release. The focused terminal encodes
 		// them according to the shell's keyboard protocol.
@@ -771,6 +881,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result := state.notePreviewShortcut(event); result.Handled {
 		return result
 	}
+	if action.clipboard() && state.notesTextInput(event.Target) {
+		return gfx.EventResult{}
+	}
 	if state.noteSidebarVisible() && tree.Within(event.Target.Scope(), notesHits) && event.Target != hitNoteSearch && action.clipboard() {
 		return gfx.EventResult{Handled: true}
 	}
@@ -841,6 +954,14 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if action == shortcutDuplicateTerminal {
 		return state.duplicateTerminal(event.Target)
 	}
+	if action == shortcutDisconnect {
+		return state.disconnectShortcut(event.Target)
+	}
+	if action == shortcutAddSelectionToAI {
+		state.ai.panel.selectionShortcut = chord
+		state.addTerminalSelectionToAI(state.focusedShortcutTerminal(event.Target))
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	return state.executeShortcut(action)
 }
 
@@ -869,7 +990,7 @@ func (state *State) shortcutStaysInTerminal(action shortcutAction) bool {
 // stay with Motty while it forwards the application shortcuts. Copy and Paste
 // keep the bindings the settings page shows; Ctrl+Shift+C and Ctrl+Shift+V are
 // the terminal chords that still work where one of those bindings gives the
-// key to the program (Ctrl+C without a selection, Ctrl+V on Linux and macOS).
+// key to the program (Ctrl+C without a selection, Ctrl+V on macOS or with paste disabled).
 // What each chord does is decided by the normal clipboard checks below.
 func terminalClipboardChord(action shortcutAction, chord keymap.Chord) bool {
 	if action == shortcutCopy || action == shortcutPaste {
@@ -1159,6 +1280,8 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		result.Focus = state.activeTerminalFocusHit()
 	case shortcutCloseTab:
 		state.closeActivePaneOrTab()
+	case shortcutDisconnect:
+		return state.disconnectShortcut(gfx.ID{})
 	case shortcutNextTab:
 		if state.cycleWindowTabs(1) {
 			result.Focus = state.activeTopTabFocusHit()
@@ -1252,7 +1375,10 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 }
 
 func (state *State) notesOverlayOpen() bool {
-	return state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "")
+	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "") {
+		return true
+	}
+	return false
 }
 
 // shortcutTerminalSession returns the live terminal eligible for shortcuts at
@@ -1319,6 +1445,27 @@ func (state *State) pasteIntoTerminal(session *Session) {
 	if session.term == nil || session.term.shell == nil || state.modal != modalNone {
 		return
 	}
+	if read := state.options.ClipboardTextAsync; read != nil {
+		// Start the browser request while the key or menu gesture is active.
+		// A permission prompt can outlive the tab, its shell or its focus.
+		id, owner, token := session.ID, session.term, session.term.folderToken
+		finish := func(value string, err error) {
+			current := state.clipboardPasteSession(id, owner, token)
+			if current == nil {
+				return
+			}
+			if err != nil {
+				state.showActionFailure(state.messages.MenuPaste, err, state.messages.ActionFeedback.WebClipboardFailed)
+				return
+			}
+			state.pasteTerminalText(current, value)
+			state.invalidateWindow()
+		}
+		if err := read(finish); err != nil {
+			finish("", err)
+		}
+		return
+	}
 	value, err := state.options.ClipboardText()
 	if err == nil && value != "" {
 		state.pasteTerminalText(session, value)
@@ -1340,6 +1487,16 @@ func (state *State) pasteIntoTerminal(session *Session) {
 		return
 	}
 	state.status = fmt.Sprintf(state.messages.StatusClipboardReadFailedFmt, err)
+}
+
+// clipboardPasteSession resolves a delayed user gesture again instead of
+// retaining a pointer into the session slice across a browser permission prompt.
+func (state *State) clipboardPasteSession(id uint32, owner *terminal, token string) *Session {
+	if state.activeSection != sectionTerminal || state.activeSessionID != id ||
+		state.modal != modalNone || state.appAccessBlocked() || state.notesOverlayOpen() {
+		return nil
+	}
+	return state.livePasteSession(id, owner, token)
 }
 
 // pasteTerminalText sends text through the same review, multiline guard and

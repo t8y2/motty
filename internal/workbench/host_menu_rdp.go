@@ -17,10 +17,80 @@ type rdpMenuTarget struct {
 	name    string
 }
 
-// rdpHostMenuSessions returns established desktops and whether a connection to
-// this saved host is already open or being negotiated. Host and session numbers
-// are local to each window; the catalog ID follows a host across windows.
+// A second RDP login can evict the first. Double-click or Enter on a host row
+// visits its desktop even when general tab reuse is off. An explicitly
+// requested new pane still gets its own session.
+func (state *State) activateHostRow(host Host) {
+	if state.pendingPane == 0 && host.Protocol == protocolRDP && state.focusRDPHost(host) {
+		return
+	}
+	state.openHostSession(host)
+}
+
+func (state *State) focusRDPHost(host Host) bool {
+	route, valid := state.reuseRouteFor(host)
+	if !valid {
+		return false
+	}
+	var owner *State
+	var target *Session
+	state.eachRDPHostSession(host, func(window *State, session *Session) {
+		if session.host.linkOrigin != host.linkOrigin {
+			return
+		}
+		if session.reconnectPending {
+			if !window.matchesRDPHostRetry(session.host, host, route) {
+				return
+			}
+		} else if !session.matchesDialedPolicy(host, host, route) {
+			return
+		}
+		// Prefer this window and keep the active pane among duplicates.
+		if owner == nil || window == state && (owner != state || session.ID == state.activeSessionID) {
+			owner, target = window, session
+		}
+	})
+	if owner == nil || !owner.ActivatePane(target.ID) {
+		return false
+	}
+	owner.requestActiveWorkspaceFocus()
+	if owner != state && owner.options.Raise != nil {
+		owner.options.Raise()
+	}
+	owner.invalidateWindow()
+	return true
+}
+
+// A pending retry dials the session's current host through its owner's catalog.
+func (state *State) matchesRDPHostRetry(next, host Host, route connectionRoute) bool {
+	if reusePolicyFor(next) != reusePolicyFor(host) || !next.SSHOptions.Equal(host.SSHOptions) ||
+		next.Auth != host.Auth || next.Identity != host.Identity ||
+		next.Credential != host.Credential || next.IdentitiesOnly != host.IdentitiesOnly {
+		return false
+	}
+	nextAlgoMode, nextAlgoList := next.savedAlgo()
+	algoMode, algoList := host.savedAlgo()
+	if nextAlgoMode != algoMode || nextAlgoList != algoList {
+		return false
+	}
+	nextRoute, valid := state.reuseRouteFor(next)
+	return valid && nextRoute.equal(route)
+}
+
 func (state *State) rdpHostMenuSessions(host Host) (live []rdpMenuTarget, busy bool) {
+	state.eachRDPHostSession(host, func(owner *State, session *Session) {
+		busy = true
+		if !session.reconnectPending && owner.canDisconnect(session) {
+			live = append(live, rdpMenuTarget{owner: owner, session: session.ID, conn: session.conn, name: sessionMentionName(session)})
+		}
+	})
+	return
+}
+
+// Visit established, connecting and retrying desktops for this saved host.
+// Host and session numbers are local to each window. The catalog ID follows
+// a host across windows.
+func (state *State) eachRDPHostSession(host Host, visit func(*State, *Session)) {
 	if host.Protocol != protocolRDP {
 		return
 	}
@@ -47,7 +117,7 @@ func (state *State) rdpHostMenuSessions(host Host) (live []rdpMenuTarget, busy b
 			if session.reconnectPending {
 				next := session.host
 				if next.Protocol == protocolRDP && next.Address == host.Address && next.Port == host.Port && next.User == host.User {
-					busy = true
+					visit(owner, session)
 				}
 				continue
 			}
@@ -55,13 +125,9 @@ func (state *State) rdpHostMenuSessions(host Host) (live []rdpMenuTarget, busy b
 				session.conn == nil || session.disconnected || owner.canReconnect(session) {
 				continue
 			}
-			busy = true
-			if owner.canDisconnect(session) {
-				live = append(live, rdpMenuTarget{owner: owner, session: session.ID, conn: session.conn, name: sessionMentionName(session)})
-			}
+			visit(owner, session)
 		}
 	}
-	return
 }
 
 func (state *State) addRDPDisconnectRow(rows *menuRows, live []rdpMenuTarget, several bool) {

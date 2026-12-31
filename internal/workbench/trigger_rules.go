@@ -116,8 +116,8 @@ func (state *State) restoreTriggers(saved savedState) {
 
 func (state *State) paintTriggerSettings(page *settingsPage) {
 	m := state.messages.Triggers
-	page.group(m.Group, func() {
-		page.actionRow(m.Group, m.Description, false,
+	page.group("", func() {
+		page.actionRow(m.Group, "", false,
 			components.ButtonAction{ID: hitSettingsTriggerManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 	})
 }
@@ -244,7 +244,7 @@ func (state *State) submitTriggerRule() {
 // commitTriggerRules commits text and configuration together so a rejected
 // shared-store save cannot replace the payload of an existing enabled rule.
 func (state *State) commitTriggerRules(rules []*trigger.Rule, changes []vault.Change) error {
-	previous, previousSaved := state.triggers.rules, state.lastSaved
+	previous, previousSaved := state.triggers.rules, *state.lastSaved()
 	state.triggers.rules = rules
 	commit := func() error { return state.saveWithResultModeRecovery(false, false, false) }
 	var err error
@@ -265,7 +265,7 @@ func (state *State) commitTriggerRules(rules []*trigger.Rule, changes []vault.Ch
 		return err
 	}
 	state.refreshTriggersArmed()
-	state.configurationSaved(changedSavedFields(previousSaved, state.lastSaved), true, true)
+	state.configurationSaved(changedSavedFields(previousSaved, *state.lastSaved()), true, true)
 	state.sshSyncFlush()
 	return nil
 }

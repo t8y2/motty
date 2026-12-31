@@ -65,7 +65,7 @@ type barTool struct {
 // maxBarTools is how many tools the shared rail can hold: transfer, Files, save
 // output, export log, export recording, record, the resource monitor, remote
 // tools, close, the two splits and broadcast.
-const maxBarTools = 32 // includes relocated window actions
+const maxBarTools = 40 // includes relocated window actions
 
 const (
 	terminalToolRailExtent = float32(40)
@@ -120,7 +120,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if state.notesPanelOpen() {
 		notesStyle = iconButtonActive
 	}
-	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: notesStyle})
+	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记", "Заметки"), style: notesStyle})
 	tools = append(tools, barTool{id: hitSwitchConnection, icon: iconSwitchConnection, hint: state.messages.SwitchConnection, style: iconButtonQuiet})
 	if session.hasServer() {
 		tools = append(tools, barTool{id: hitSFTPDetach, icon: iconSFTPTransfer, hint: state.messages.SFTPWindow.Open, disabled: !session.hasServer() || session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), style: iconButtonQuiet})
@@ -149,6 +149,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 			}
 		}
 		tools = append(tools, tool)
+	}
+	if state.sessionForwardable(session) {
+		style := iconButtonQuiet
+		if state.sessionForwarding(session) {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitForwardMenu, icon: iconPortForwards, hint: state.messages.ForwardTitle, style: style})
 	}
 	tools = append(tools, barTool{id: hitConnExport, icon: iconFileDown, hint: state.messages.ConnExportLog, style: iconButtonQuiet})
 	tools = append(tools, barTool{id: hitTerminalRecordingExport, icon: iconFilm, hint: state.messages.RecordingExport, disabled: len(session.term.recording.events) == 0, style: iconButtonQuiet})
@@ -186,11 +193,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if tool, ok := state.muxRailTool(session); ok {
 		tools = append(tools, tool)
 	}
-	historyStyle := iconButtonQuiet
-	if state.historyPanelVisible() {
-		historyStyle = iconButtonActive
+	if state.terminalToolbarOffers(session, hitHistoryOpen) {
+		historyStyle := iconButtonQuiet
+		if state.historyPanelVisible() {
+			historyStyle = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitHistoryOpen, icon: iconHistory, hint: state.messages.History.Title, style: historyStyle})
 	}
-	tools = append(tools, barTool{id: hitHistoryOpen, icon: iconHistory, hint: state.messages.History.Title, style: historyStyle})
 	inSplit := state.paneInSplit(session.ID)
 	if inSplit {
 		tools = append(tools, barTool{id: hitPaneClose, icon: iconClose, hint: state.messages.PaneClose, style: iconButtonQuiet, groupEnd: true})
@@ -199,6 +208,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	verticalDisabled := managed && !state.canSplitActivePane(layoutcore.Vertical)
 	horizontalDisabled := managed && !state.canSplitActivePane(layoutcore.Horizontal)
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
+	if state.terminalToolbarOffers(session, hitComposeToggle) {
+		style := iconButtonQuiet
+		if state.commands.composer.open {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitComposeToggle, icon: iconFilePen, hint: state.messages.Tools.CommandInput, style: style})
+	}
 	tools = append(tools, barTool{id: hitPaneSplitVertical, icon: iconRows2, hint: state.messages.PaneSplitVertical, disabled: verticalDisabled, style: iconButtonQuiet, groupEnd: !inSplit})
 	tools = append(tools, barTool{id: hitPaneSplitHorizontal, icon: iconColumns2, hint: state.messages.PaneSplitHorizontal, disabled: horizontalDisabled, style: iconButtonQuiet})
 	// The broadcast entry follows the toolbar settings in every tab, as the
@@ -457,7 +473,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 	// terminal icon.
 	mark, tint := lucideIcons[iconTerminal], pal.faint
 	if session.isLocal() {
-		if icon, ok := agentIcon(session.agent); ok {
+		if icon, ok := agentIcon(session.foreground.agent); ok {
 			mark, tint = icon, pal.text
 		}
 	}
@@ -472,10 +488,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 				ui.Icon(mark).Size(14, 14).Color(tint)
 			})
 		}
-		titleColor := pal.muted
-		if active {
-			titleColor = pal.text
-		}
+		titleColor := paneTitleColor(session, pal, active)
 		ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
 		state.declareLatencyTag(session)
@@ -561,7 +574,16 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.expireSync()
 	cols, rows := t.presentedSize()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	pane := geometry
+	if t.presentedClip() > 0 {
+		geometry = t.viewGeometry(geometry, cellHeight)
+		rows++
+	}
 	cursor := t.presentedCursor()
+	sourceRows := rows
+	if t.commandBlocksActive() {
+		sourceRows = len(t.commandLayout(rows).lines)
+	}
 	composing := t.preedit.Composing
 	predCaretX, predicting := t.prediction.caretX(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
@@ -599,7 +621,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// own cursor (a prompt with placeholder text) hides the real one, so the
 	// cells are covered whether the cursor shows or not.
 	var covered cellSpan
-	if composing && cursor.Y < rows {
+	if composing && cursor.Y < sourceRows {
 		covered = cellSpan{from: cursor.X, to: cursor.X + displayCells(t.preedit.Value)}
 	}
 	style := gfx.TextStyle{Size: state.terminalFontSize, Color: pal.termFG, MonoFace: state.terminalFontFace}
@@ -646,7 +668,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 
 	// A find scan deferred by the refresh interval gets the frame that runs it.
-	if t.find.pending {
+	if t.find.scanning {
+		canvas.RequestFrameIn(0)
+	} else if t.find.pending {
 		delay := terminalFindRefreshInterval
 		if t.find.lastScan > 0 {
 			delay = max(terminalFindRefreshInterval-(state.now()-t.find.lastScan), 0)
@@ -676,7 +700,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		t.rowIDs = t.rowIDs[:rows]
 	}
 	firstMatch := 0
-	finding := t.sync == nil && t.find.open && len(t.find.matches) > 0
+	var matches []term.SearchMatch
+	if t.sync == nil && t.find.open {
+		matches = t.find.paintMatches(t)
+	}
+	finding := len(matches) > 0
 	var findInk, findBackground gfx.Color
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
@@ -686,14 +714,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	highlighting := t.historyHighlightLogical != 0 && t.historyHighlightGen == t.screen.BufferGeneration() && t.sync == nil
 	highlightColor := withAlpha(state.pal.accent, 0.16)
 	var predictedRow *rowEntry
-	if predicting && cursor.Y < rows {
+	if predicting && cursor.Y < sourceRows {
 		cursorCol := -1
 		if block {
 			cursorCol = caretX
 		}
 		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, &t.prediction)
 	}
-	lastGutterRow := min(cursor.Y, rows-1)
+	lastGutterRow := min(cursor.Y, sourceRows-1)
 	t.layoutUnwrapped(cols, rows, cursor)
 	count := rows
 	grid := geometry
@@ -744,12 +772,17 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			to := geometry.left + float32(span.to)*cellWidth
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
+		if t.sync == nil {
+			t.screen.KittySpans(line, func(span term.KittySpan) {
+				paintKittySpan(canvas, span, geometry.left, y, cellWidth, cellHeight)
+			})
+		}
 		if finding {
 			lineIndex := baseLine + row
 			if t.commandBlocksActive() {
 				lineIndex = commandRow.retained
 			}
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
+			firstMatch = state.paintTerminalMatches(canvas, matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
 		} else if len(selectionMatches) > 0 {
 			from, to, _ := t.selection.span(t.presentedLineNumber(row), line, cols)
 			lineIndex := baseLine + row
@@ -833,7 +866,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				if t.commandBlocksActive() {
 					lineIndex = t.presentedRetainedIndex(row)
 				}
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, lineIndex, cols, firstMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, matches, lineIndex, cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
@@ -865,7 +898,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.Clip(gfx.Rect{X: grid.left, Y: grid.area.Y, Width: float32(cols) * cellWidth, Height: grid.area.Height})
 	}
 
-	if cursor.Visible && cursor.Y < rows {
+	if cursor.Visible && cursor.Y < sourceRows {
 		cursorColor := pal.cursor
 		if inactive {
 			cursorColor.Alpha *= 0.45
@@ -917,9 +950,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Unclip()
 
 	if declareHit {
-		canvas.HitWithOptions(id, geometry.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
+		canvas.HitWithOptions(id, pane.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Cursor: t.pointerCursor(), Autofocus: session.ID == state.activeSessionID,
-			TextSelection: t.accessibleSelection(geometry, cellWidth, cellHeight, sensitive),
+			TextSelection: t.accessibleSelection(pane, cellWidth, cellHeight, sensitive),
 		})
 	}
 	if hintShown {
@@ -935,7 +968,7 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 		return
 	}
 	for _, placement := range placements {
-		if placement.Image == nil || behind != (placement.Z < 0) {
+		if placement.Virtual || placement.Image == nil || behind != (placement.Z < 0) {
 			continue
 		}
 		row, ok := visibleRow(visible, placement.LineID)
@@ -943,6 +976,10 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			// An image anchored off-screen may still reach into the viewport;
 			// resolving that rare case keeps its old cost.
 			row, ok = terminal.screen.ImageRow(placement.LineID)
+			if ok && terminal.commandBlocksActive() && terminal.unwrapActive() {
+				_, rows := terminal.presentedSize()
+				row, ok = terminal.commandLayout(rows).findRow(terminal.screen.ViewLine(0) + row)
+			}
 		}
 		if !ok {
 			continue
@@ -1012,4 +1049,19 @@ func coveredOn(covered cellSpan, onRow bool) cellSpan {
 		return covered
 	}
 	return cellSpan{}
+}
+
+// Fit the full source once in placement coordinates. Clipping each strip
+// against that same transform avoids seams and preserves holes in the grid.
+func paintKittySpan(canvas *gfx.Canvas, span term.KittySpan, left, y, cw, ch float32) {
+	p := span.Placement
+	width, height := float32(p.WidthCells)*cw, float32(p.HeightCells)*ch
+	scale := min(width/float32(p.SourceWidth), height/float32(p.SourceHeight))
+	w, h := float32(p.SourceWidth)*scale, float32(p.SourceHeight)*scale
+	x := left + float32(span.Column)*cw
+	bounds := gfx.Rect{X: x - float32(span.X)*cw + (width-w)/2, Y: y - float32(span.Y)*ch + (height-h)/2, Width: w, Height: h}
+	canvas.Clip(gfx.Rect{X: x, Y: y, Width: float32(span.Width) * cw, Height: ch})
+	canvas.DrawBitmapRegion(gfx.Bitmap{Pix: p.Image.Pix, Width: p.Image.Width, Height: p.Image.Height, Stride: p.Image.Stride, ID: p.Image.ID},
+		gfx.Rect{X: float32(p.SourceX), Y: float32(p.SourceY), Width: float32(p.SourceWidth), Height: float32(p.SourceHeight)}, bounds)
+	canvas.Unclip()
 }

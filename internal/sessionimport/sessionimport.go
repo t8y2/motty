@@ -1,5 +1,5 @@
 // Package sessionimport reads the saved sessions of other clients, PuTTY,
-// Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
+// Xshell, Xftp, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
 // Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm and mRemoteNG,
 // into the host fields Motty keeps. It reads files or folders the user chose and
 // never executes, resolves or contacts anything in them.
@@ -55,6 +55,9 @@ const (
 	// bookmark trees are a few levels deep, so only a damaged or hostile file
 	// reaches it.
 	maxGroupDepth = 32
+	// The workbench drops a host's proxy whose bypass list is over these limits.
+	maxBypassEntries     = 50
+	maxBypassEntryLength = 100
 )
 
 var ErrAmbiguousMobaEncoding = errors.New("MobaXterm text is valid as both UTF-8 and GB18030; choose an encoding")
@@ -74,10 +77,11 @@ const (
 // Entry is one session. A serial one keeps its device in Host and its line in
 // Line ("9600 8N1") with Flow "rtscts", "xonxoff" or empty.
 type Entry struct {
-	Protocol Protocol
-	FTPMode  ftpclient.TLSMode
-	Line     string
-	Flow     string
+	Protocol     Protocol
+	FTPMode      ftpclient.TLSMode
+	needsFTPMode bool // FileZilla omitted the mode; explicit FTPS has the same zero value.
+	Line         string
+	Flow         string
 
 	Name        string
 	Group       string // folders joined with "/", empty at the top
@@ -107,6 +111,9 @@ type SSHSettings struct {
 type OutboundProxy struct {
 	Kind          ProxyKind
 	Address, User string
+	// Bypass lists the destinations the source client reached directly, as
+	// sshconn.Proxy.Bypass takes them.
+	Bypass []string
 }
 
 type ProxyKind uint8
@@ -114,6 +121,9 @@ type ProxyKind uint8
 const (
 	ProxySOCKS5 ProxyKind = iota + 1
 	ProxyHTTPConnect
+	// ProxyDirect is a session the source client connected directly although it
+	// names a proxy. It must not fall back to Motty's global proxy.
+	ProxyDirect
 )
 
 type SSHJump struct {
@@ -134,12 +144,30 @@ type Result struct {
 	// protect the export even if password saving was declined.
 	PlainSecrets int
 	Warnings     []string
+	// Only Xftp's typed parser reasons have detail, indexed by the admitted
+	// warning so generic warnings, merging, and the 64-warning cap stay aligned.
+	xftpWarnings map[int]XftpWarning
 }
 
 func (result *Result) warn(format string, args ...any) {
+	result.warnWithXftp(XftpWarning{}, format, args...)
+}
+
+func (result *Result) warnWithXftp(detail XftpWarning, format string, args ...any) {
 	if len(result.Warnings) < 64 {
+		if detail.Reason != 0 {
+			if result.xftpWarnings == nil {
+				result.xftpWarnings = make(map[int]XftpWarning)
+			}
+			result.xftpWarnings[len(result.Warnings)] = detail
+		}
 		result.Warnings = append(result.Warnings, fmt.Sprintf(format, args...))
 	}
+}
+
+func (result *Result) warnError(source string, err error) {
+	reason, _ := err.(XftpWarningReason)
+	result.warnWithXftp(XftpWarning{Source: source, Reason: reason}, "%s: %v", source, err)
 }
 
 func (result *Result) add(entry Entry) {
@@ -181,8 +209,8 @@ func (result *Result) merge(other Result) {
 	result.Skipped += other.Skipped
 	result.Keys += other.Keys
 	result.PlainSecrets += other.PlainSecrets
-	for _, warning := range other.Warnings {
-		result.warn("%s", warning)
+	for index, warning := range other.Warnings {
+		result.warnWithXftp(other.xftpWarnings[index], "%s", warning)
 	}
 }
 
@@ -436,7 +464,11 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 	if len(paths) == 0 {
 		return result, errors.New("no file was chosen")
 	}
-	var failed []string
+	type fileFailure struct {
+		source string
+		err    error
+	}
+	var failed []fileFailure
 	for _, path := range paths {
 		var (
 			part Result
@@ -447,6 +479,8 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParsePuTTY(path)
 		case Xshell:
 			part, err = ParseXshell(path)
+		case Xftp:
+			part, err = ParseXftp(path)
 		case MobaXterm:
 			part, err = ParseMobaXtermWithEncoding(path, options.MobaEncoding)
 		case WindTerm:
@@ -482,16 +516,20 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			if errors.Is(err, ErrAmbiguousMobaEncoding) {
 				return Result{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
 			}
-			failed = append(failed, fmt.Sprintf("%s: %v", filepath.Base(path), err))
+			failed = append(failed, fileFailure{source: filepath.Base(path), err: err})
 			continue
 		}
 		result.merge(part)
 	}
 	if len(result.Entries) == 0 && len(failed) > 0 {
-		return result, errors.New(strings.Join(failed, "; "))
+		messages := make([]string, len(failed))
+		for index, failure := range failed {
+			messages[index] = fmt.Sprintf("%s: %v", failure.source, failure.err)
+		}
+		return result, errors.New(strings.Join(messages, "; "))
 	}
 	for _, failure := range failed {
-		result.warn("%s", failure)
+		result.warnError(failure.source, failure.err)
 	}
 	return result, nil
 }
@@ -516,6 +554,7 @@ const (
 	RDM
 	UniTerm
 	MRemoteNG
+	Xftp
 )
 
 // ---- PuTTY ----
@@ -580,10 +619,141 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		return
 	}
 	port, _ := strconv.Atoi(values["PortNumber"])
-	if values["PublicKeyFile"] != "" {
-		result.Keys++
+	entry := Entry{Name: name, Host: host, Port: port, User: user, Source: source}
+	proxy, ok := puttyProxy(values)
+	if puttyBypassesProxy(host, values) {
+		proxy, ok = &OutboundProxy{Kind: ProxyDirect}, true
 	}
-	result.add(Entry{Name: name, Host: host, Port: port, User: user, Source: source})
+	if !ok {
+		result.warn("%s: %s: its proxy was not imported", source, name)
+	}
+	if proxy != nil && proxy.Kind != ProxyDirect {
+		// A saved proxy with a longer username is discarded on restore, which
+		// would silently switch this host to the global route.
+		if len(proxy.User) > 255 {
+			result.warn("%s: %s: proxy username exceeds 255 bytes and was not imported", source, name)
+			proxy.User = ""
+		}
+		var lost []string
+		proxy.Bypass, lost = puttyBypass(host, values)
+		if len(lost) > 0 {
+			result.warn("%s: %s: proxy exclusions not imported: %s", source, name, strings.Join(lost, ", "))
+		}
+		// Local DNS can also bypass a proxy via a loopback address even
+		// when ProxyExcludeList is empty. Never resolve imported names here.
+		if values["ProxyDNS"] == "0" && net.ParseIP(strings.Trim(host, "[]")) == nil &&
+			(len(proxy.Bypass) > 0 || len(lost) > 0) {
+			result.warn("%s: %s: proxy bypass checked the host name only. A local or excluded address may still use the proxy", source, name)
+		}
+	}
+	key := strings.TrimSpace(values["PublicKeyFile"])
+	if key != "" && !validText(key) {
+		result.Keys++
+		key = ""
+	}
+	if key != "" || proxy != nil {
+		entry.SSHSettings = &SSHSettings{Proxy: proxy}
+		if key != "" {
+			entry.SSHSettings.IdentityFiles = []string{key}
+		}
+	}
+	result.add(entry)
+}
+
+// puttyProxy reads the proxy of an SSH session: ProxyMethod is 0 for none, 2 for
+// SOCKS 5 and 3 for HTTP CONNECT. It returns false for the other kinds, which
+// Motty does not have, and for an address that is not usable.
+func puttyProxy(values map[string]string) (*OutboundProxy, bool) {
+	var kind ProxyKind
+	switch values["ProxyMethod"] {
+	case "", "0":
+		return nil, true
+	case "2":
+		kind = ProxySOCKS5
+	case "3":
+		kind = ProxyHTTPConnect
+	default:
+		return nil, false
+	}
+	host, user := strings.TrimSpace(values["ProxyHost"]), values["ProxyUsername"]
+	port, ok := winSCPRoutePort(values, "ProxyPort", 80)
+	if !ok || !validWinSCPRouteHost(host) || !validText(user) {
+		return nil, false
+	}
+	return &OutboundProxy{Kind: kind, Address: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(port))), User: user}, true
+}
+
+// puttyExclusions splits ProxyExcludeList as PuTTY does: at commas and spaces,
+// each rule ending at the first character that a rule cannot hold.
+func puttyExclusions(values map[string]string) []string {
+	rules := strings.FieldsFunc(strings.ToLower(values["ProxyExcludeList"]), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	for index, rule := range rules {
+		if end := strings.IndexFunc(rule, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.' && r != '*'
+		}); end >= 0 {
+			rules[index] = rule[:end]
+		}
+	}
+	return rules
+}
+
+// puttyBypassesProxy reports whether PuTTY connects to host directly although
+// the session names a proxy (proxy_for_destination in proxy/proxy.c). A rule is
+// a suffix after '*' and otherwise a prefix, with or without a '*' at its end.
+func puttyBypassesProxy(host string, values map[string]string) bool {
+	if method := values["ProxyMethod"]; method == "" || method == "0" {
+		return false
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if local := values["ProxyLocalhost"]; (local == "" || local == "0") && (IsLoopbackHost(host) || strings.HasPrefix(host, "127.")) {
+		return true
+	}
+	return slices.ContainsFunc(puttyExclusions(values), func(rule string) bool {
+		if suffix, ok := strings.CutPrefix(rule, "*"); ok {
+			return strings.HasSuffix(host, suffix)
+		}
+		return strings.HasPrefix(host, strings.TrimSuffix(rule, "*"))
+	})
+}
+
+// puttyBypass is the bypass list of a session that uses its proxy, and the rules
+// Motty has no form for.
+func puttyBypass(host string, values map[string]string) (bypass, lost []string) {
+	if local := values["ProxyLocalhost"]; local == "" || local == "0" {
+		bypass = []string{"localhost", "127.0.0.0/8", "::1"}
+	}
+	for _, rule := range puttyExclusions(values) {
+		entry, ok := puttyBypassEntry(rule)
+		// Motty's *.example.com is also example.com itself, PuTTY's is not.
+		if !ok || strings.EqualFold(entry, "*."+host) || len(entry) > maxBypassEntryLength || len(bypass) >= maxBypassEntries {
+			lost = append(lost, rule)
+			continue
+		}
+		bypass = append(bypass, entry)
+	}
+	return bypass, lost
+}
+
+// puttyBypassEntry writes a rule as a bypass entry: a whole name or address and
+// *.example.com stay as they are, and 192.168.* is 192.168.0.0/16.
+func puttyBypassEntry(rule string) (string, bool) {
+	// A leading dot is a literal prefix here but a domain suffix in Motty.
+	if strings.HasPrefix(rule, ".") {
+		return "", false
+	}
+	if !strings.Contains(rule, "*") {
+		return rule, true
+	}
+	if suffix, ok := strings.CutPrefix(rule, "*."); ok {
+		return rule, suffix != "" && !strings.Contains(suffix, "*")
+	}
+	octets := strings.Split(rule, ".")
+	if len(octets) < 2 || len(octets) > 4 || octets[len(octets)-1] != "*" {
+		return "", false
+	}
+	bits := 8 * (len(octets) - 1)
+	network := strings.TrimSuffix(rule, "*") + strings.Repeat("0.", 4-len(octets)) + "0"
+	return fmt.Sprintf("%s/%d", network, bits), net.ParseIP(network) != nil
 }
 
 // addPuTTYSerial reads a serial session: SerialLine is the port, SerialSpeed the
@@ -709,26 +879,47 @@ func ParseXshellLaunch(path string) (Result, error) {
 	return parseXshell(path, true)
 }
 
+// Xshell and Xftp share the .xts container and Sessions tree layout. A mixed
+// export must only contribute sessions from the client the user selected.
+type netSarangProfile struct {
+	client, extension string
+	parse             func(result *Result, text, name, group, source string) error
+}
+
 func parseXshell(path string, readLoginPassword bool) (Result, error) {
+	profile := netSarangProfile{"Xshell", ".xsh", func(result *Result, text, name, group, source string) error {
+		return parseXshellSession(result, text, name, group, source, false)
+	}}
+	return profile.read(path, readLoginPassword)
+}
+
+func (profile netSarangProfile) read(path string, xshellLaunch bool) (Result, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return Result{}, err
 	}
 	if info.IsDir() {
-		return parseXshellFolder(path)
+		return profile.folder(path)
+	}
+	if !info.Mode().IsRegular() {
+		return Result{}, errors.New("not a regular session file")
 	}
 	if strings.EqualFold(filepath.Ext(path), ".xts") {
-		return parseXshellArchive(path)
+		return profile.archive(path)
 	}
 	text, err := readFile(path)
 	if err != nil {
 		return Result{}, err
 	}
 	var result Result
-	if err := parseXshellSession(&result, text, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), "", filepath.Base(path), readLoginPassword); err != nil {
-		return result, err
+	base := filepath.Base(path)
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+	if xshellLaunch {
+		err = parseXshellSession(&result, text, name, "", base, true)
+	} else {
+		err = profile.parse(&result, text, name, "", base)
 	}
-	return result, nil
+	return result, err
 }
 
 // xshellDefaultRDPPort is the port an RDP session uses when the .xsh names
@@ -937,17 +1128,21 @@ func IsPlaceholderKey(name string) bool {
 	return lower == "fake_rsa" || strings.HasPrefix(lower, "fake_")
 }
 
-func parseXshellArchive(path string) (Result, error) {
+func (profile netSarangProfile) archive(path string) (Result, error) {
 	var result Result
 	archive, err := zip.OpenReader(path)
 	if err != nil {
-		return result, fmt.Errorf("not an Xshell export: %v", err)
+		return result, fmt.Errorf("not an %s export: %v", profile.client, err)
 	}
 	defer archive.Close()
 	var total uint64
 	for _, member := range archive.File {
-		if member.FileInfo().IsDir() || !strings.EqualFold(filepath.Ext(member.Name), ".xsh") {
+		if !member.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(member.Name), profile.extension) {
 			continue
+		}
+		if len(result.Entries) >= MaxEntries {
+			result.warn("%s: more than %d sessions; the rest were not read", filepath.Base(path), MaxEntries)
+			break
 		}
 		name := member.Name
 		if !utf8.ValidString(name) {
@@ -979,19 +1174,16 @@ func parseXshellArchive(path string) (Result, error) {
 		if at := strings.LastIndexByte(slashed, '/'); at >= 0 {
 			group, base = strings.Trim(slashed[:at], "/"), slashed[at+1:]
 		}
-		if err := parseXshellSession(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name, false); err != nil {
-			result.warn("%s: %v", name, err)
+		if err := profile.parse(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name); err != nil {
+			result.warnError(name, err)
 		}
 	}
 	return result, nil
 }
 
-// parseXshellFolder reads the .xsh files under an Xshell Sessions folder,
-// descending into its subfolders. Each folder becomes a group, the same way the
-// folders inside an .xts export do, so the imported hosts keep the tree the user
-// saved them in. Only .xsh files are read; other files, such as the .xts archive
-// Xshell also exports, are chosen through the file picker instead.
-func parseXshellFolder(root string) (Result, error) {
+// A folder import reads individual profiles only, never a second copy in
+// an archive the user might have saved next to them.
+func (profile netSarangProfile) folder(root string) (Result, error) {
 	var (
 		result    Result
 		files     int
@@ -1006,10 +1198,10 @@ func parseXshellFolder(root string) (Result, error) {
 			result.warn("%s: %v", filepath.Base(path), err)
 			return nil
 		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+		if !entry.Type().IsRegular() {
 			return nil
 		}
-		if !strings.EqualFold(filepath.Ext(entry.Name()), ".xsh") {
+		if !strings.EqualFold(filepath.Ext(entry.Name()), profile.extension) {
 			return nil
 		}
 		if len(result.Entries) >= MaxEntries {
@@ -1028,7 +1220,7 @@ func parseXshellFolder(root string) (Result, error) {
 			relative = entry.Name()
 		}
 		relative = filepath.ToSlash(relative)
-		group, cut := xshellGroup(filepath.ToSlash(filepath.Dir(relative)))
+		group, cut := netSarangGroup(filepath.ToSlash(filepath.Dir(relative)))
 		shortened = shortened || cut
 		text, readErr := readFile(path)
 		if readErr != nil {
@@ -1037,8 +1229,8 @@ func parseXshellFolder(root string) (Result, error) {
 		}
 		files++
 		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		if err := parseXshellSession(&result, text, name, group, relative, false); err != nil {
-			result.warn("%s: %v", relative, err)
+		if err := profile.parse(&result, text, name, group, relative); err != nil {
+			result.warnError(relative, err)
 		}
 		return nil
 	})
@@ -1046,7 +1238,7 @@ func parseXshellFolder(root string) (Result, error) {
 		return result, walkErr
 	}
 	if files == 0 {
-		return result, errors.New("not an Xshell Sessions folder: it holds no .xsh session files")
+		return result, fmt.Errorf("not an %s Sessions folder: it holds no %s session files", profile.client, profile.extension)
 	}
 	if shortened {
 		result.warn("%s: folders nested more than %d levels deep were shortened", filepath.Base(root), maxGroupDepth)
@@ -1054,9 +1246,9 @@ func parseXshellFolder(root string) (Result, error) {
 	return result, nil
 }
 
-// xshellGroup turns the folders between the chosen root and a session file into
+// netSarangGroup turns the folders between the chosen root and a session file into
 // the "/" path the other imports use. The root itself is not a group.
-func xshellGroup(relativeDir string) (string, bool) {
+func netSarangGroup(relativeDir string) (string, bool) {
 	if relativeDir == "" || relativeDir == "." {
 		return "", false
 	}
@@ -1078,8 +1270,9 @@ func xshellGroup(relativeDir string) (string, bool) {
 
 // ParseMobaXterm reads an exported MobaXterm sessions file (.mxtsessions), or the
 // [Bookmarks] sections of MobaXterm.ini. A session is a line
-// Name=#icon#type%host%port%user%...; type 0 is SSH. Folders are the SubRep of
-// each [Bookmarks] section.
+// Name=#icon#type%host%port%user%...; type 0 is SSH, 1 Telnet, 4 RDP and 5 VNC,
+// and the other types are counted as skipped. Folders are the SubRep of each
+// [Bookmarks] section.
 func ParseMobaXterm(path string) (Result, error) {
 	return ParseMobaXtermWithEncoding(path, MobaAuto)
 }
@@ -1097,12 +1290,12 @@ func ParseMobaXtermWithEncoding(path string, encoding MobaEncoding) (Result, err
 			continue
 		}
 		found = true
-		group := strings.Trim(strings.ReplaceAll(section.values["subrep"], `\`, "/"), "/")
+		group := mobaEscapes.Replace(strings.Trim(strings.ReplaceAll(section.values["subrep"], `\`, "/"), "/"))
 		for _, key := range section.order {
 			if strings.EqualFold(key, "SubRep") || strings.EqualFold(key, "ImgNum") {
 				continue
 			}
-			parseMobaSession(&result, key, strings.TrimSpace(section.raw[key]), group, filepath.Base(path))
+			parseMobaSession(&result, mobaEscapes.Replace(key), strings.TrimSpace(section.raw[key]), group, filepath.Base(path))
 		}
 	}
 	if !found {
@@ -1110,6 +1303,13 @@ func ParseMobaXtermWithEncoding(path string, encoding MobaEncoding) (Result, err
 	}
 	return result, nil
 }
+
+// mobaEscapes undoes the words MobaXterm writes for the characters that would
+// break up a session line.
+var mobaEscapes = strings.NewReplacer(
+	"__PTVIRG__", ";", "__DBLQUO__", `"`, "__PIPE__", "|",
+	"__PERCENT__", "%", "__DIEZE__", "#", "__EQUAL__", "=",
+)
 
 func parseMobaSession(result *Result, name, value, group, source string) {
 	if !strings.HasPrefix(value, "#") {
@@ -1125,14 +1325,23 @@ func parseMobaSession(result *Result, name, value, group, source string) {
 		return
 	}
 	port, _ := strconv.Atoi(fields[2])
+	entry := Entry{Name: name, Group: group, Host: mobaEscapes.Replace(fields[1]), Port: port, Source: source}
+	user := mobaUsername(mobaEscapes.Replace(fields[3]))
 	switch fields[0] {
 	case "0":
-		result.add(Entry{Name: name, Group: group, Host: fields[1], Port: port, User: mobaUsername(fields[3]), Source: source})
+		entry.User = user
 	case "1":
-		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: fields[1], Port: port, Source: source})
+		entry.Protocol = Telnet
+	case "4":
+		entry.Protocol, entry.User = RDP, user
+	case "5":
+		// A VNC line has no login name: its fourth field is another setting.
+		entry.Protocol = VNC
 	default:
 		result.Skipped++
+		return
 	}
+	result.add(entry)
 }
 
 // mobaUsername returns the login of a MobaXterm session. MobaXterm shows a

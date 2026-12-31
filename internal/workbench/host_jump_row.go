@@ -11,11 +11,16 @@ var hostJumpHits = tree.Feature("host-jump")
 
 var hitHostJumpConfigure = tree.ID(hostJumpHits, "host-jump-configure")
 
-// hostJumpDescription is the row's summary: whether the saved host is reached
-// directly, through another host, or not yet at all because the form is for an
-// unsaved copy.
+// hostJumpDescription also previews a route inherited by an unsaved copy.
+// The configure button stays disabled until the copy has its own route.
 func (state *State) hostJumpDescription() string {
 	messages := state.messages.Tools
+	if state.hostDialogMode == hostDialogCopy {
+		if route, ok := state.hostCopyRoute(Host{Protocol: state.editor.protocol}); ok {
+			return fmt.Sprintf(messages.HostJumpDescriptionFmt, state.hostPickerName(route.JumpID))
+		}
+		return messages.HostJumpDescriptionUnsaved
+	}
 	host, ok := state.hostByID(state.hostDialogID)
 	if state.hostDialogMode != hostDialogEdit || !ok || !host.isRouteTarget() {
 		return messages.HostJumpDescriptionUnsaved
@@ -54,10 +59,13 @@ func (state *State) hostJumpConfigureEnabled() bool {
 	return state.sshHostCount() >= 1
 }
 
-// desktopRouteConfigured reports whether the desktop form's saved host has a
-// route: the route then owns its connection, and the same-machine ViaSSH switch
-// cannot also apply.
+// A saved or inherited route owns the desktop connection, so the
+// same-machine ViaSSH switch cannot also apply.
 func (state *State) desktopRouteConfigured() bool {
+	if state.hostDialogMode == hostDialogCopy {
+		_, ok := state.hostCopyRoute(Host{Protocol: state.editor.protocol})
+		return ok
+	}
 	if state.hostDialogMode != hostDialogEdit {
 		return false
 	}

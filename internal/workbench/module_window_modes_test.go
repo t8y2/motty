@@ -588,9 +588,9 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 
 		// Closing a detached panel via OS close button closes the panel rather than forcing dock-back.
 		var monitorNative *remoteNativeWindow
-		wantPrefix := state.moduleLabel(moduleMonitorPanel)
+		wantTitle := s1.Title + " — " + state.moduleLabel(moduleMonitorPanel)
 		for i := len(host.windows) - 1; i >= 0; i-- {
-			if !host.windows[i].done && strings.HasPrefix(host.windows[i].config.Title, wantPrefix) {
+			if !host.windows[i].done && host.windows[i].config.Title == wantTitle {
 				monitorNative = host.windows[i]
 				break
 			}
@@ -1646,9 +1646,9 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 				continue
 			}
 			switch nw.config.Title {
-			case state.moduleLabel(moduleMonitorPanel) + " · prod-db-02":
+			case "prod-db-02 — " + state.moduleLabel(moduleMonitorPanel):
 				mon2Native = nw
-			case state.moduleLabel(moduleFilesPanel) + " · prod-db-02":
+			case "prod-db-02 — " + state.moduleLabel(moduleFilesPanel):
 				files2Native = nw
 			}
 		}

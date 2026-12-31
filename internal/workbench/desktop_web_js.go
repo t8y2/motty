@@ -102,6 +102,12 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 			_ = session.Close()
 			return nil, err
 		}
+		session.mu.Lock()
+		canRefresh := session.canRefreshFrame
+		session.mu.Unlock()
+		if canRefresh {
+			return &refreshableWebDesktop{session}, nil
+		}
 		return session, nil
 	case <-ctx.Done():
 		_ = session.Close()
@@ -125,6 +131,8 @@ type webDesktopSession struct {
 	err          error
 	closed       bool
 
+	canRefreshFrame bool
+
 	done      chan struct{}
 	doneOnce  sync.Once
 	ready     chan error
@@ -136,6 +144,15 @@ type webDesktopSession struct {
 	onMessage js.Func
 	onClose   js.Func
 	onError   js.Func
+}
+
+// An older relay does not announce the refresh capability.
+type refreshableWebDesktop struct {
+	*webDesktopSession
+}
+
+func (session *refreshableWebDesktop) RefreshFrame() error {
+	return session.send(desktopremote.Message{Op: desktopremote.OpRefreshFrame})
 }
 
 func (session *webDesktopSession) wake() {
@@ -217,11 +234,12 @@ func (session *webDesktopSession) receive(data js.Value) {
 func (session *webDesktopSession) handle(message desktopremote.Message) {
 	switch message.Op {
 	case desktopremote.OpReady:
+		session.mu.Lock()
 		if message.Info != nil {
-			session.mu.Lock()
 			session.info = *message.Info
-			session.mu.Unlock()
 		}
+		session.canRefreshFrame = message.CanRefreshFrame
+		session.mu.Unlock()
 		session.signalReady(nil)
 	case desktopremote.OpFailed:
 		err := errors.New(message.Error)

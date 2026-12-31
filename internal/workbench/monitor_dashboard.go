@@ -54,6 +54,7 @@ var (
 )
 var hitDashboardViewList = tree.Sub(dashboardHits, tree.Name("host-view"))
 var hitDashboardSimpleViewList = tree.Sub(dashboardHits, tree.Name("simple-view"))
+var hitDashboardSimpleMounts = tree.Sub(dashboardHits, tree.Name("simple-mounts"))
 var hitDashboardSudoList = tree.Sub(dashboardHits, tree.Name("sudo"))
 var hitDashboardSimpleDivider = tree.ID(dashboardHits, "simple-divider")
 var hitDashboardHostLabel = tree.Sub(dashboardHits, tree.Name("host-label"))
@@ -115,10 +116,12 @@ type dashboardState struct {
 	addAnchor       gfx.Rect
 	visibleIDs      []string
 	panelOrder      []int
-	panelChoice     int
-	modeChoice      int
-	intervalChoice  int
-	retentionChoice int
+	// pendingDiskFocus keeps focus on the row whose mount summary opened Disks.
+	pendingDiskFocus *dashboardRow
+	panelChoice      int
+	modeChoice       int
+	intervalChoice   int
+	retentionChoice  int
 	// The simple view's host column: its width once the user drags the
 	// divider, the drag's pointer offset, the header's painted origin and a
 	// double click waiting for the next paint to measure the names.
@@ -183,7 +186,29 @@ func (s *State) reconcileDashboard() {
 			delete(d.sources, id)
 		}
 	}
-	for id, interval := range wanted {
+	ids := make([]string, 0, len(wanted))
+	for id := range wanted {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		ha, oka := s.dashboardHost(a)
+		hb, okb := s.dashboardHost(b)
+		if oka != okb {
+			if oka {
+				return -1
+			}
+			return 1
+		}
+		if oka && ha.ID != hb.ID {
+			if ha.ID < hb.ID {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	for _, id := range ids {
+		interval := wanted[id]
 		metrics := d.engine.Metrics(id)
 		host, ok := s.dashboardHost(id)
 		if !ok {
@@ -235,16 +260,17 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 		source.session.conn = nil
 	}
 	if host, ok := s.dashboardHost(source.session.host.CatalogID); ok {
-		source.session.host = host
+		source.session.host = s.withAskedUser(source.session.host, host).forNewLogin()
 		source.session.HostID = host.ID
 		source.session.Title = host.Label
-		source.session.Address = s.sessionAddress(host)
+		source.session.Address = s.sessionAddress(source.session.host)
 	}
 	if source.timer != nil {
 		source.timer.Stop()
 		source.timer = nil
 	}
 	v := &source.session
+	v.usernameAsked, v.usernameQueued = false, false
 	v.phase = sshconn.PhaseConnecting
 	v.version = 0
 	v.answered = 0
@@ -258,6 +284,23 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.err = nil
 	v.pendingSecretName = ""
 	v.pendingSecretValue = ""
+	if s.asksSSHUsername(v.host) {
+		if !v.host.PromptUsername && s.pendingUsername == "" {
+			v.usernameSuggested = s.askedUserSuggestion(v.host)
+		}
+		source.blocked = true
+		source.retryAt = 0
+		s.dashboard.engine.SetStatus(v.host.CatalogID, monitoring.Waiting)
+		s.waitForSSHUsername(v, v.host)
+		return
+	}
+	s.dialDashboardSource(source)
+}
+
+func (s *State) dialDashboardSource(source *dashboardSource) {
+	v := &source.session
+	v.phase = sshconn.PhaseConnecting
+	v.Address = s.sessionAddress(v.host)
 	v.endpoint = sshconn.Endpoint{Host: v.host.Address, Port: v.host.Port, User: s.login(v.host)}
 	v.role = sshconn.EndpointTarget
 	v.freezeDialedSSHPolicy(v.host)
@@ -294,6 +337,8 @@ func (s *State) closeDashboardSource(source *dashboardSource) {
 		source.timer.Stop()
 		source.timer = nil
 	}
+	source.session.usernameQueued, source.session.usernameAsked = false, false
+	source.session.usernameSuggested = ""
 	if s.modalSession == source.session.ID {
 		s.closeModal()
 	}
@@ -325,7 +370,7 @@ func (s *State) pumpDashboard() {
 			s.dashboard.engine.SetStatus(id, status)
 			continue
 		}
-		if s.sessionAddress(host) != source.session.Address {
+		if s.sessionAddress(s.withAskedUser(source.session.host, host)) != source.session.Address {
 			s.closeDashboardSource(source)
 			source.connected = false
 			source.retry = 0
@@ -365,7 +410,7 @@ func (s *State) pumpDashboard() {
 					source.collecting = 0
 				}
 				s.dashboard.engine.SetStatus(id, monitoring.Failed)
-				if source.connected && (errors.Is(status.Err, sshconn.ErrDisconnected) || source.retry > 0) && !reconnectTerminalError(status.Err) && s.connectionReconnect.permits(source.retry+1) {
+				if !v.host.PromptUsername && source.connected && (errors.Is(status.Err, sshconn.ErrDisconnected) || source.retry > 0) && !reconnectTerminalError(status.Err) && s.connectionReconnect.permits(source.retry+1) {
 					source.retry++
 					delay := reconnectDelay(source.retry)
 					source.retryAt = s.now() + delay
@@ -691,6 +736,14 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 		if h, ok := s.hostByID(uint32(n / 3)); ok {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			row.simplePage = n % 3
+		}
+	case id.Scope() == hitDashboardSimpleMounts && p != nil && p.Simple:
+		if h, ok := s.hostByID(uint32(item(id))); ok {
+			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
+			if row.visible[3] {
+				row.simplePage = 1
+				d.pendingDiskFocus = row
+			}
 		}
 
 	case id.Scope() == hitDashboardViewList && p != nil:

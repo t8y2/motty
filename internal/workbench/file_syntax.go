@@ -3,6 +3,7 @@ package workbench
 import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/configformat"
+	"motty/internal/i18n"
 )
 
 // fileFooterSingleRowMinWidth is the least width of the footer's content for
@@ -61,9 +62,13 @@ func (d *fileDocument) declareDocumentLanguage() {
 		}
 		return item.label
 	}
+	width := float32(132)
+	if d.owner.language == i18n.Russian {
+		width = 168
+	}
 	ui.Key("syntax")
 	if ui.Select(&d.edit.syntax, documentSyntaxChoices, label).
-		Small().Label(code.SyntaxLanguage).Width(132).Shrink(0).ListMaxHeight(300).
+		Small().Label(code.SyntaxLanguage).Width(width).Shrink(0).ListMaxHeight(300).
 		Disabled(d.busy || d.comparison.active).Changed() {
 		ui.After(func() {
 			d.applyDocumentLanguage(d.editor.String())

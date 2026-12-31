@@ -12,7 +12,8 @@ var hitHostFormViewport = tree.ID(hostFormHits, "viewport")
 var hitHostFormScrollbar = tree.ID(hostFormHits, "scrollbar")
 
 type hostFormScroll struct {
-	offset, grab float32
+	fullscreenDisplays []fullscreenDisplayChoice
+	offset, grab       float32
 	// pageScroll is the body's page scroll area as of this paint: the form reads
 	// and moves its offset instead of keeping a scroll of its own. viewport is
 	// where the body lies, for the pickers' clip and the tab ring's reveal.
@@ -39,7 +40,9 @@ type hostFormScroll struct {
 	chooserItemKinds [len(hostTypeCatalog)]hostConnectionType
 	chooserItemCount int
 	typeCache        hostTypeFilterCache
-	// layoutBody is the body rect the dialog's declaration computed last frame.
+	// layoutBody tracks the destination, not the intermediate animation frames.
+	dialogViewport    gfx.Rect
+	sections          hostSections
 	layoutBody        gfx.Rect
 	maxOffset         float32
 	dragging, clipped bool
@@ -89,6 +92,10 @@ type hostFormScroll struct {
 	encodingField  ui.FormFieldState
 	encodingBox    ui.Box
 	encodingChoice string
+	// snippetField is the login snippet combobox's form field and snippetBox the
+	// combobox itself.
+	snippetField ui.FormFieldState
+	snippetBox   ui.Box
 	// iconField, iconBox and iconChoice are the icon select, and
 	// iconChoices/iconIcons the options and their art, rebuilt each paint.
 	iconField   ui.FormFieldState
@@ -169,7 +176,7 @@ type hostFormScroll struct {
 
 // hostFormChoiceIDs is the chosen option hit of each Choice of the host form.
 type hostFormChoiceIDs struct {
-	flow, backspace, enterKey, algo, transfer, loginPolicy gfx.ID
+	flow, backspace, deleteKey, enterKey, algo, transfer, loginPolicy gfx.ID
 }
 
 // hostFormBody is where the host form's body put each control: the slots it
@@ -179,18 +186,19 @@ type hostFormBody struct {
 	iconField, colorField, transfer, proxy, jump, advanced  ui.Box
 	vncRows                                                 ui.Box
 	flow, algo                                              ui.Box
-	backspace, enterKey                                     ui.Box
+	backspace, deleteKey, enterKey                          ui.Box
 	// proxyRow and jumpRow are the controls the proxy and jump fields place,
 	// and proxyAction and jumpAction the slots their buttons are painted in.
 	proxyRow, jumpRow       ui.Box
 	proxyAction, jumpAction ui.Box
 	// endpointSlots are the rows the endpoint block declared for its fields.
-	endpointSlots hostEndpointSlots
-	otp           hostOTPRowsBody
+	endpointSlots              hostEndpointSlots
+	otp                        hostOTPRowsBody
+	detailsHeader, detailsIcon ui.Box
 	// advancedHeader and advancedHeaderIcon are the row that opens the Advanced
 	// section and the chevron it paints, both declared by the page.
-	advancedHeader, advancedHeaderIcon  ui.Box
-	startHeader, startIcon, startBrowse ui.Box
+	advancedHeader, advancedHeaderIcon, advancedRows ui.Box
+	startHeader, startIcon, startBrowse              ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
 	fields     [20 + 3*maxExpectSteps]hostFormFieldRef
@@ -408,8 +416,11 @@ func (state *State) hostFormPageListOpen() bool {
 			return true
 		}
 	}
-	if f.encodingBox.Valid() {
-		if combo := f.encodingBox.ComboState(); combo != nil && combo.GetList().Open {
+	for _, box := range [...]ui.Box{f.encodingBox, f.snippetBox} {
+		if !box.Valid() {
+			continue
+		}
+		if combo := box.ComboState(); combo != nil && combo.GetList().Open {
 			return true
 		}
 	}

@@ -227,7 +227,7 @@ func (state *State) exportTerminalRecording(session *Session) {
 		Title:            state.messages.RecordingExport,
 		SuggestedName:    recordingName(session.Title, time.Now()),
 		DefaultExtension: "cast",
-		Filters:          []app.FileFilter{{Name: "Terminal recording", Pattern: "*.cast"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Terminal recording", "终端录制", "Запись терминала"), Pattern: "*.cast"}},
 	}, data, func(name string, err error) {
 		if err != nil {
 			state.showFileSaveFailure(state.messages.RecordingExport, err)

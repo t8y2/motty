@@ -126,12 +126,12 @@ type Port struct {
 
 // Label names a port the way a picker shows it: the device and, when the
 // system knows the device's name, that name after it, as
-// "COM3 · USB Serial Port". Without a name it is just the device.
+// "COM3 (USB Serial Port)". Without a name it is just the device.
 func (port Port) Label() string {
 	if port.Description == "" {
 		return port.Device
 	}
-	return port.Device + " · " + port.Description
+	return port.Device + " (" + port.Description + ")"
 }
 
 // Config describes the session to start.

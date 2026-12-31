@@ -106,11 +106,9 @@ func (state *State) declareProxiesWorkspace() {
 		ui.Row().MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
 			ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
 				ui.Text(messages.ProxyTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-				desc := messages.ProxyDescription
 				if checkedCount > 0 {
-					desc = fmt.Sprintf(messages.ProxyBatchSelectedCountFmt, checkedCount)
+					ui.Text(fmt.Sprintf(messages.ProxyBatchSelectedCountFmt, checkedCount)).FontSize(metrics.FontSizeS).Color(pal.muted)
 				}
-				state.declareCatalogDescription(desc)
 			})
 
 			if checkedCount > 0 {
@@ -130,7 +128,8 @@ func (state *State) declareProxiesWorkspace() {
 		})
 
 		if len(state.proxies) == 0 {
-			view.empty = state.reserveEmptyPage(bounds, messages.ProxyEmpty, messages.ProxyEmptySub, messages.ProxyAdd, hitProxyAdd, iconGlobe, true)
+			view.empty = state.reserveEmptyPage(bounds, messages.ProxyEmpty, "", messages.ProxyAdd, hitProxyAdd, iconGlobe, true)
+			return
 		} else {
 			// 中枢切换：可换行的 chip/badge 行，视觉沿用主机分组筛选的 chip，
 			// 窗口不够宽时自动换行，避免把靠后的中枢挤出右缘。
@@ -148,13 +147,7 @@ func (state *State) declareProxiesWorkspace() {
 					}
 				})
 			}
-			maxHops := 2
 			count := state.visibleProxyCount()
-			for i := range count {
-				if r, ok := state.visibleProxyAt(i); ok && len(r.hops) > maxHops {
-					maxHops = len(r.hops)
-				}
-			}
 			// 基于当前表体可用宽度动态分配弹性列宽，确保在 960px 最小窗口下第 5 列操作按钮区始终至少保留 76px
 			const minActionsW float32 = 76
 			const col0W float32 = 42
@@ -163,9 +156,7 @@ func (state *State) declareProxiesWorkspace() {
 			flexW := max(availW-col0W-col3W-minActionsW, 260)
 			col1W := min(float32(180), max(float32(100), flexW*0.28))
 			col2W := min(float32(180), max(float32(100), flexW*0.28))
-			desiredRouteW := max(float32(260), float32(maxHops)*104+float32(maxHops-1)*24+16)
-			maxRouteW := max(float32(120), flexW-col1W-col2W)
-			routeColWidth := min(desiredRouteW, maxRouteW)
+			routeColWidth := max(float32(120), flexW-col1W-col2W)
 			state.proxyColumns = [...]components.TableColumn{
 				{Width: col0W, Alignment: components.TableAlignCenter},
 				{Width: col1W},
@@ -434,14 +425,16 @@ func (state *State) paintProxyHops(canvas *gfx.Canvas, c4 gfx.Rect, route *proxy
 	hops := route.hops
 	if len(hops) == 0 {
 		hops = []proxyHop{
-			{ID: route.JumpID, Label: route.cells[1], Address: "Jump"},
-			{ID: route.TargetID, Label: route.cells[0], Address: "Target"},
+			{ID: route.JumpID, Label: route.cells[1], Address: state.noteText("Jump", "跳板机", "Промежуточный")},
+			{ID: route.TargetID, Label: route.cells[0], Address: state.noteText("Target", "目标", "Целевой")},
 		}
 	}
-	cardW := float32(104)
 	cardH := float32(38)
 	cardY := c4.Y + (c4.Height-cardH)/2
-	flowW := float32(24)
+	const flowW = float32(24)
+	// Share the space between the side insets and arrows. Keep the existing
+	// minimum for long chains that need clipping in a narrow window.
+	cardW := max(float32(104), (c4.Width-12-float32(len(hops)-1)*flowW)/float32(len(hops)))
 	canvas.Clip(c4)
 	for i, hop := range hops {
 		nodeX := c4.X + 6 + float32(i)*(cardW+flowW)
@@ -465,7 +458,7 @@ func (state *State) paintProxyHops(canvas *gfx.Canvas, c4 gfx.Rect, route *proxy
 }
 
 // fitProxyHopText shortens a hop's text with an ellipsis until it fits width.
-// A web link's address is a full URL, longer than the fixed card's inner width.
+// A web link's address is a full URL, which can exceed the card's inner width.
 func fitProxyHopText(canvas *gfx.Canvas, value string, width float32, style gfx.TextStyle) string {
 	if canvas.TextWidthStyle(value, style) <= width {
 		return value
@@ -493,10 +486,10 @@ func (state *State) declareProxyDialog() {
 	}
 	bodyHeight := withError(state.proxyDialogBodyHeight(ui.PageTheme()), state.proxyDialogError)
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 500, "", bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 500, messages.ProxyDescription, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: dialogTitle, Width: 500, Height: height, Layer: dialogLayer,
+		Title: dialogTitle, Description: messages.ProxyDescription, Width: 500, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitProxyDialogClose,
 	})
 	dialog.Body(func() { state.declareProxyDialogBody() })

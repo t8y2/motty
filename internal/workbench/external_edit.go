@@ -146,6 +146,7 @@ type externalEdits struct {
 	// connection ended cannot keep every later edit of the run waiting for an
 	// answer.
 	opening struct {
+		editor    fileEditor
 		origin    *sftpWindow
 		originTab *sftpPaneTab
 		view      *sftpView
@@ -223,7 +224,7 @@ func (folder *sftpFolder) selectedFilesOnly() bool {
 	return found
 }
 
-// startExternalEdit snapshots the selected remote paths before the asynchronous reads.
+// startExternalEdit snapshots the editor and selected paths before the asynchronous reads.
 func (state *State) startExternalEdit(session *Session, view *sftpView) {
 	if view == nil || view.local || view.worker == nil || view.busy || !view.sftpFolder.selectedFilesOnly() || !state.externalEditReady() {
 		return
@@ -239,6 +240,7 @@ func (state *State) startExternalEditNow(session *Session, view *sftpView) {
 			paths = append(paths, path.Join(view.path, row.entry.Name))
 		}
 	}
+	state.edits.opening.editor = state.configuredFileEditor()
 	state.openNextExternalEdit(session, view, paths)
 }
 
@@ -299,7 +301,7 @@ func (state *State) openExternalEditFile(session *Session, view *sftpView, remot
 	opening.originTab = view.paneTab
 	opening.view = view
 	opening.worker = view.worker
-	view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, path.Base(remote))
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPEditOpeningFmt, path.Base(remote))}
 	view.errorText = ""
 	return true
 }
@@ -312,7 +314,7 @@ func (state *State) openExistingExternalEdit(edit *externalEdit, view *sftpView,
 		view.errorText = message
 		state.fileOpenNotice(view.detached, edit.name, message, components.ToastWarning)
 	}
-	if err := state.openWithConfiguredEditor(edit.local, view.detached); err != nil {
+	if err := state.openWithEditor(state.edits.opening.editor, edit.local, view.detached); err != nil {
 		state.externalOpenError(view, name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, name, err))
 	}
 }
@@ -373,9 +375,9 @@ func (state *State) refreshExternalEdit(view *sftpView, id uint32, content []byt
 	}
 	edit.revision, edit.binary = revision, binary
 	edit.bom = !binary && bytes.HasPrefix(content, externalEditBOM)
-	view.status = fmt.Sprintf(state.messages.Tools.ExtEditOpenedFmt, edit.name)
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.ExtEditOpenedFmt, edit.name)}
 	view.errorText = ""
-	if err := state.openWithConfiguredEditor(edit.local, view.detached); err != nil {
+	if err := state.openWithEditor(state.edits.opening.editor, edit.local, view.detached); err != nil {
 		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
 	}
 }
@@ -434,7 +436,7 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 			return false
 		}
 		// A file the text read refuses (not UTF-8, or past the text limit) is read
-		// again as bytes, so any file opens in the system's editor.
+		// again as bytes and handed to the same editor.
 		if !opening.binary && textReadRefused(result.Err) && opening.worker != nil && opening.worker.OpenBinary(result.Path) {
 			opening.binary = true
 			return true
@@ -488,7 +490,7 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 			state.reloadedExternalEdit(view, reload, content, revision, binary)
 			return true
 		}
-		state.openInSystemEditor(session, view, result.Path, content, revision, binary)
+		state.openDownloadedEdit(session, view, result.Path, content, revision, binary)
 		return true
 	case sftpclient.OperationSaveText, sftpclient.OperationSaveBinary:
 		edit := state.editForRemoteView(view, session.ID, result.Path)
@@ -511,9 +513,9 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 			if edit.origin != nil {
 				view.refreshAfterTransfers = true
 			}
-			view.status = fmt.Sprintf(m.ExtEditSentFmt, edit.name)
+			view.status = sftpStatus{text: fmt.Sprintf(m.ExtEditSentFmt, edit.name)}
 			view.errorText = ""
-			state.fileOpenNotice(view.detached, edit.name, view.status, components.ToastSuccess)
+			state.fileOpenNotice(view.detached, edit.name, view.status.text, components.ToastSuccess)
 			state.refreshSFTPAfterRemoteSave(view, result.Path)
 			if edit.dirty {
 				// The editor wrote again while this one was on its way.
@@ -537,9 +539,9 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 	return false
 }
 
-// openInSystemEditor writes content, the remote file's bytes, to a private
-// temporary file and opens it in the system's editor.
-func (state *State) openInSystemEditor(session *Session, view *sftpView, remote string, content []byte, revision sftpclient.Revision, binary bool) {
+// openDownloadedEdit writes content, the remote file's bytes, to a private
+// temporary file and opens it in the requested editor.
+func (state *State) openDownloadedEdit(session *Session, view *sftpView, remote string, content []byte, revision sftpclient.Revision, binary bool) {
 	m := state.messages.Tools
 	name := safeLocalName(remote)
 	dir, err := os.MkdirTemp("", "motty-edit-")
@@ -555,7 +557,7 @@ func (state *State) openInSystemEditor(session *Session, view *sftpView, remote 
 	}
 	info, err := os.Stat(local)
 	if err == nil {
-		err = state.openWithConfiguredEditor(local, view.detached)
+		err = state.openWithEditor(state.edits.opening.editor, local, view.detached)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -573,7 +575,7 @@ func (state *State) openInSystemEditor(session *Session, view *sftpView, remote 
 		revision: revision, bom: !binary && bytes.HasPrefix(content, externalEditBOM), binary: binary, synced: sha256.Sum256(content),
 		seenSize: info.Size(), seenTime: info.ModTime(), seenSum: sha256.Sum256(content),
 	})
-	view.status = fmt.Sprintf(m.ExtEditOpenedFmt, name)
+	view.status = sftpStatus{text: fmt.Sprintf(m.ExtEditOpenedFmt, name)}
 	view.errorText = ""
 	state.watchExternalEdit(&state.edits.list[len(state.edits.list)-1])
 }
@@ -1051,6 +1053,7 @@ func (state *State) reloadOverConflict(id uint32) string {
 		return state.messages.SFTPUnavailable
 	}
 	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, 0
+	state.edits.opening.editor = state.configuredFileEditor()
 	state.edits.opening.refresh, state.edits.opening.reload = 0, id
 	state.edits.opening.binary = edit.binary
 	state.edits.opening.origin = edit.origin
@@ -1146,12 +1149,12 @@ func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []by
 	// bump the generation so that answer is ignored.
 	edit.lookGeneration++
 	edit.looking, edit.lookAgain = false, false
-	view.status = fmt.Sprintf(state.messages.Tools.ExtEditReloadedFmt, edit.name)
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.ExtEditReloadedFmt, edit.name)}
 	view.errorText = ""
 	// Writing the copy wakes the directory watch; read the settled file on
 	// the next pass so it is not mistaken for a new edit.
 	state.lookAtExternalEdit(edit, 0)
-	if err := state.openWithConfiguredEditor(edit.local, view.detached); err != nil {
+	if err := state.openWithEditor(state.edits.opening.editor, edit.local, view.detached); err != nil {
 		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
 	}
 }

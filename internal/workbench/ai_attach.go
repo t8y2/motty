@@ -96,13 +96,14 @@ func (state *State) aiAttachPaths(paths []string) {
 	paths = append([]string(nil), paths...)
 	maxTextBytes := state.ai.settings.maxTextBytes
 	state.ai.attaching += len(paths)
+	owner := state.ai.aiConversation
 	go func() {
 		loaded := make([]aiLoaded, len(paths))
 		for index, path := range paths {
 			loaded[index].path = path
 			loaded[index].file, loaded[index].err = attach.LoadWithLimit(path, maxTextBytes)
 		}
-		state.aiPost(func(state *State) { state.aiAttached(loaded) })
+		state.aiPostAttachment(owner, func(state *State) { state.aiAttached(loaded) })
 	}()
 }
 
@@ -143,10 +144,11 @@ func (state *State) aiPasteImage() {
 	state.ai.pasted++
 	name := fmt.Sprintf("%s-%d.png", m.PastedImageName, state.ai.pasted)
 	state.ai.attaching++
+	owner := state.ai.aiConversation
 	go func() {
 		file, err := attach.Decode(name, data)
 		file.Name = name
-		state.aiPost(func(state *State) { state.aiAttached([]aiLoaded{{file: file, err: err}}) })
+		state.aiPostAttachment(owner, func(state *State) { state.aiAttached([]aiLoaded{{file: file, err: err}}) })
 	}()
 }
 
@@ -311,8 +313,9 @@ func (state *State) aiPickAttachments() {
 // reopen later, but an attachment never needed one.
 func (state *State) aiPickAttachmentFiles() {
 	m := state.messages.AIPanel
+	owner := state.ai.aiConversation
 	err := state.options.PickFiles(app.OpenFileOptions{Title: m.AttachPickerTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
-		state.aiPost(func(state *State) {
+		state.aiPostAttachment(owner, func(state *State) {
 			if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
 				return
 			}
@@ -331,7 +334,7 @@ func (state *State) aiPickAttachmentFiles() {
 			var read func(index int)
 			read = func(index int) {
 				if index >= len(files) {
-					state.aiAttached(loaded)
+					state.aiPostAttachment(owner, func(s *State) { s.aiAttached(loaded) })
 					return
 				}
 				file := files[index]
@@ -365,11 +368,17 @@ func (state *State) aiRemoveAttachment(index int) {
 	if index < 0 || index >= len(ai.attachments) {
 		return
 	}
+	if ai.run != nil && index < ai.run.queuedAttachments {
+		ai.run.queuedAttachments--
+	}
 	ai.attachments = append(ai.attachments[:index], ai.attachments[index+1:]...)
 }
 
 // aiClearAttachments empties the message box of attachments.
 func (state *State) aiClearAttachments() {
+	if state.ai.run != nil {
+		state.ai.run.queuedAttachments = 0
+	}
 	clear(state.ai.attachments)
 	state.ai.attachments = state.ai.attachments[:0]
 	state.ai.pasted = 0
@@ -564,5 +573,5 @@ func aiAttachmentNames(refs []aiAttachmentRef) string {
 	for index, ref := range refs {
 		names[index] = ref.Name
 	}
-	return strings.Join(names, " · ")
+	return strings.Join(names, ", ")
 }

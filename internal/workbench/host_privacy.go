@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"math"
+	"path/filepath"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -58,6 +59,30 @@ func (privacy hostPrivacyState) notesHidden() bool {
 	return privacy.enabled && privacy.maskNotes
 }
 
+// maskAutoHostPath replaces the auto-generated host directory segment (from
+// sftpDownloadByHostDate) when host privacy hides host names or addresses.
+func (state *State) maskAutoHostPath(location, autoHostDir string) string {
+	if state == nil || autoHostDir == "" || !state.hostPrivacy.enabled || (!state.hostPrivacy.maskName && !state.hostPrivacy.maskAddress) {
+		return location
+	}
+	hidden := state.messages.Tools.HostPrivacyHiddenHost
+	if hidden == "" {
+		hidden = "Hidden host"
+	}
+	sep := string(filepath.Separator)
+	masked := strings.ReplaceAll(location, sep+autoHostDir+sep, sep+hidden+sep)
+	if strings.HasSuffix(masked, sep+autoHostDir) {
+		masked = strings.TrimSuffix(masked, sep+autoHostDir) + sep + hidden
+	}
+	if sep != "/" {
+		masked = strings.ReplaceAll(masked, "/"+autoHostDir+"/", "/"+hidden+"/")
+		if strings.HasSuffix(masked, "/"+autoHostDir) {
+			masked = strings.TrimSuffix(masked, "/"+autoHostDir) + "/" + hidden
+		}
+	}
+	return masked
+}
+
 func (state *State) hostPrivacySemanticLabel(host Host) string {
 	if state.hostPrivacy.nameHidden() {
 		return state.messages.Tools.HostPrivacyHiddenHost
@@ -80,6 +105,8 @@ func (state *State) declareHostPrivacyMenu(anchor ui.Box) {
 			if item.Checked(*flag).Clicked() {
 				ui.After(func() {
 					*flag = !*flag
+					state.rebuildTransferCenter()
+					state.invalidateDetachedSFTPWorkspace()
 					state.save()
 				})
 			}
@@ -335,20 +362,23 @@ func (state *State) hostPrivacyConnectionWidth(canvas *gfx.Canvas, host Host, av
 	}
 
 	user := state.hostSubtitle(host)
+	if user == "" {
+		return state.hostPrivacyTargetWidth(canvas, host, style, available)
+	}
 	userHidden := state.hostPrivacy.userHidden()
 	addressHidden := state.hostPrivacy.addressHidden()
 	switch {
 	case userHidden && addressHidden:
-		return hostPrivacyMaskedWidth(canvas, user+" · "+host.target, style, available)
+		return hostPrivacyMaskedWidth(canvas, user+"@"+host.target, style, available)
 	case userHidden:
-		hiddenWidth, targetWidth := hostPrivacyMaskThenVisibleWidths(canvas, user+" · ", host.target, style, available)
+		hiddenWidth, targetWidth := hostPrivacyMaskThenVisibleWidths(canvas, user+"@", host.target, style, available)
 		return min(hiddenWidth+targetWidth, available)
 	case addressHidden:
 		userWidth := canvas.TextWidthStyle(user, style) + 1
-		hiddenWidth := hostPrivacyMaskedWidth(canvas, " · "+host.target, style, max(available-userWidth, 0))
+		hiddenWidth := hostPrivacyMaskedWidth(canvas, "@"+host.target, style, max(available-userWidth, 0))
 		return min(userWidth+hiddenWidth, available)
 	default:
-		return min(canvas.TextWidthStyle(user+" · "+host.target, style)+1, available)
+		return min(canvas.TextWidthStyle(user+"@"+host.target, style)+1, available)
 	}
 }
 
@@ -371,14 +401,18 @@ func (state *State) paintHostPrivacyConnection(canvas *gfx.Canvas, bounds gfx.Re
 	}
 
 	user := state.hostSubtitle(host)
+	if user == "" {
+		state.paintHostPrivacyTarget(canvas, bounds, host, 19, style)
+		return
+	}
 	userHidden := state.hostPrivacy.userHidden()
 	addressHidden := state.hostPrivacy.addressHidden()
 	switch {
 	case userHidden && addressHidden:
-		state.paintHostPrivacyMask(canvas, bounds, user+" · "+host.target, style)
+		state.paintHostPrivacyMask(canvas, bounds, user+"@"+host.target, style)
 		return
 	case userHidden:
-		hidden := user + " · "
+		hidden := user + "@"
 		hiddenWidth, _ := hostPrivacyMaskThenVisibleWidths(canvas, hidden, host.target, style, bounds.Width)
 		state.paintHostPrivacyMask(canvas, gfx.Rect{X: bounds.X, Y: bounds.Y, Width: hiddenWidth, Height: bounds.Height}, hidden, style)
 		x := bounds.X + hiddenWidth
@@ -391,10 +425,10 @@ func (state *State) paintHostPrivacyConnection(canvas *gfx.Canvas, bounds gfx.Re
 		paintHostGridLine(canvas, user, gfx.Rect{X: bounds.X, Y: bounds.Y, Width: userWidth, Height: bounds.Height}, 19, style)
 		x := bounds.X + userWidth
 		if x < bounds.X+bounds.Width {
-			state.paintHostPrivacyMask(canvas, gfx.Rect{X: x, Y: bounds.Y, Width: bounds.X + bounds.Width - x, Height: bounds.Height}, " · "+host.target, style)
+			state.paintHostPrivacyMask(canvas, gfx.Rect{X: x, Y: bounds.Y, Width: bounds.X + bounds.Width - x, Height: bounds.Height}, "@"+host.target, style)
 		}
 		return
 	default:
-		paintHostGridLine(canvas, user+" · "+host.target, bounds, 19, style)
+		paintHostGridLine(canvas, user+"@"+host.target, bounds, 19, style)
 	}
 }

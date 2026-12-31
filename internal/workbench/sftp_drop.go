@@ -13,6 +13,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/desktop"
 	"motty/internal/localshell"
 	"motty/internal/sftpclient"
 	"motty/internal/shellkind"
@@ -260,7 +261,7 @@ func (state *State) queueDroppedFiles(view *sftpView, paths []string, targetDir 
 	}
 	view.recordUploadBatch(batch)
 	if queued > 0 {
-		view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
+		view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)}
 	}
 	if firstError != "" {
 		view.errorText = firstError
@@ -345,10 +346,15 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 		label := fmt.Sprintf(state.messages.Tools.DropTerminalUploadFmt, state.dropDirectoryLabel(drop))
 		if drop.desktop {
 			label = state.messages.Tools.DropDesktopFiles
+			if session, ok := state.sessionByIDPointer(drop.session); ok && session.desk != nil {
+				if _, ok := session.desk.session.(desktop.GuestFiles); ok {
+					label = state.messages.Tools.DropGuestFiles
+				}
+			}
 		} else if !drop.rz && !drop.sftp {
 			label = state.dropFolderGuidance(drop)
 			if drop.directory != "" {
-				label = drop.directory + " · " + label
+				label = label + " (" + drop.directory + ")"
 			}
 		}
 		state.paintSFTPDropOverlay(canvas, drop.bounds, label)
@@ -476,7 +482,7 @@ func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 		// A manual child reports only folders, so a fresh parent prompt
 		// restores the login account. A configured login command can give a
 		// different user the same prompt markers as the SSH login.
-		sharedLogin := t.injection.sharedToken && hasLoginCommand(session.host.LoginCommand)
+		sharedLogin := t.injection.sharedToken && (hasLoginCommand(session.host.LoginCommand) || t.inheritedLogin)
 		drop.sftp = !t.injection.childDirectory && !sharedLogin && !t.commandActive
 	}
 	if !drop.rz && !rzUnknown && t.reportedDirectory.Path == "" && session.files == nil {
@@ -523,7 +529,7 @@ func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	if t == nil || t.shell == nil || t.ended || session.containerCommand != "" ||
 		t.exec != nil || session.transfer.phase != transferNone ||
 		(!armed && (t.transferHoldsInput || session.rzsz != nil)) ||
-		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.injection.holding() || t.login.running || t.login.hasNext() ||
 		t.pasteQueue.active || t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return false
 	}

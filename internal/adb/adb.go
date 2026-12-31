@@ -48,7 +48,7 @@ type Device struct {
 func (device Device) Label() string {
 	label := device.Serial
 	if device.Model != "" {
-		label += " · " + strings.ReplaceAll(device.Model, "_", " ")
+		label += " (" + strings.ReplaceAll(device.Model, "_", " ") + ")"
 	}
 	if device.State != "" && device.State != "device" {
 		label += " (" + device.State + ")"

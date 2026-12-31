@@ -136,10 +136,11 @@ type sessionLogsView struct {
 	rowDecl    func(ui.ListRow)
 	rowScope   gfx.Scope
 	tableWidth float32
-	// rowClicked records that the paint delivered a click on a record row, which
-	// opens it. The arrows and typing move the list's current row without
-	// opening the record.
-	rowClicked bool
+	// rowClicked and rowClickedIndex record that the paint delivered a click on
+	// a record row, which opens it even when that row is already selected. The
+	// arrows and typing move the list's current row without opening the record.
+	rowClicked      bool
+	rowClickedIndex int
 	// scrollRows mirrors the list's offset, recorded by the paint. It is not
 	// the authority: the List is, and a new query asks it to scroll to the top.
 	scrollRows float32
@@ -338,12 +339,16 @@ func (state *State) startSessionLog(session *Session, host Host) {
 		state.reportSessionLogProblem("id", err)
 		return
 	}
+	account := ""
+	if !host.PromptUsername {
+		account = sessionLogText(state.login(host))
+	}
 	record := sessionlog.Record{
 		ID:        id,
 		RunID:     state.sessionLogs.runID,
 		Host:      sessionLogHostName(host),
 		Address:   sessionLogText(host.Address),
-		Account:   sessionLogText(state.login(host)),
+		Account:   account,
 		Protocol:  sessionLogProtocol(host),
 		StartedAt: state.wallNow().UTC(),
 		Port:      sessionLogPort(host),

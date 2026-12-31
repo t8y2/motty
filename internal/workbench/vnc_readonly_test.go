@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"context"
 	"errors"
 	"net"
 	"strconv"
@@ -61,7 +60,10 @@ func TestVNCHostReadOnlyOptionRoundTrips(t *testing.T) {
 		t.Fatal("read-only switch did not turn on")
 	}
 
-	canvas, texts := paintAt(state, gfx.Size{Width: 900, Height: 900})
+	size := gfx.Size{Width: 900, Height: 900}
+	paintAt(state, size)
+	scrollHostFormToControl(t, state, hitDialogReadOnly)
+	canvas, texts := paintAt(state, size)
 	if !contains(texts, state.messages.Desktop.ReadOnly) {
 		t.Fatalf("read-only switch was not painted: %q", texts)
 	}
@@ -107,13 +109,15 @@ func TestVNCHostReadOnlyOptionRoundTrips(t *testing.T) {
 	if !state.editor.readOnly {
 		t.Fatal("editing the host did not restore read-only")
 	}
-	canvas, _ = paintAt(state, gfx.Size{Width: 900, Height: 900})
+	paintAt(state, size)
+	scrollHostFormToControl(t, state, hitDialogReadOnly)
+	canvas, _ = paintAt(state, size)
 	readOnly, ok = hitByID(canvas, hitDialogReadOnly)
 	if !ok || !readOnly.Checked {
 		t.Fatalf("reopened read-only checkbox = %+v, painted=%v", readOnly, ok)
 	}
 	state.Click(hitDialogReadOnly)
-	canvas, _ = paintAt(state, gfx.Size{Width: 900, Height: 900})
+	canvas, _ = paintAt(state, size)
 	clipboard, ok = hitByID(canvas, hitDialogClipboard)
 	if !ok || clipboard.Disabled || !clipboard.Checked {
 		t.Fatalf("clipboard checkbox after turning read-only off = %+v, painted=%v; want enabled and checked", clipboard, ok)
@@ -495,11 +499,28 @@ func TestVNCReadOnlyBlocksFileAndAIActions(t *testing.T) {
 	}
 	state.offerDesktopFiles(view, fileOfferRequest{paths: []string{"/tmp/two"}, explicit: true})
 
-	state.post = func(fn func()) { fn() }
+	// Drive the normal inbox so the session log writer still posts to the window.
+	call := func(run func() error) (err error) {
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		waitUntil(t, state, "the desktop call", func() bool {
+			select {
+			case err = <-done:
+				return true
+			default:
+				return false
+			}
+		})
+		return err
+	}
 	backend := &aiBackend{state: state}
-	_, err := backend.DesktopAct(context.Background(), tools.DesktopActArgs{
-		Session: sessionHandle(session.ID),
-		Actions: []tools.DesktopAction{{Kind: tools.DesktopType, Text: "hello"}},
+	handle := sessionHandle(session.ID)
+	err := call(func() error {
+		_, err := backend.DesktopAct(t.Context(), tools.DesktopActArgs{
+			Session: handle,
+			Actions: []tools.DesktopAction{{Kind: tools.DesktopType, Text: "hello"}},
+		})
+		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Fatalf("DesktopAct on read-only desktop = %v, want read-only error", err)
@@ -510,7 +531,10 @@ func TestVNCReadOnlyBlocksFileAndAIActions(t *testing.T) {
 	if keys != 0 || typed != 0 {
 		t.Fatalf("read-only desktop received AI input: keys=%d typed=%d", keys, typed)
 	}
-	if _, err := backend.DesktopScreenshot(context.Background(), tools.DesktopScreenshotArgs{Session: sessionHandle(session.ID)}); err != nil {
+	if err := call(func() error {
+		_, err := backend.DesktopScreenshot(t.Context(), tools.DesktopScreenshotArgs{Session: handle})
+		return err
+	}); err != nil {
 		t.Fatalf("DesktopScreenshot on read-only desktop: %v", err)
 	}
 }

@@ -25,7 +25,7 @@ func (s *Server) WindowInfo(id uint32) (WindowInfo, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, ok := s.windows[id]
-	if !ok || s.topLevelLocked(w) != w {
+	if !ok || s.topLevelLocked(w) != w || w.class != 1 {
 		return WindowInfo{}, false
 	}
 	return WindowInfo{
@@ -248,7 +248,7 @@ func (s *Server) markPendingDirtyLocked(top *window, r rect) {
 }
 
 func (s *Server) topPendingLocked(top *window) bool {
-	return top != nil && top.out != nil && top.mapped && s.windows[top.id] == top &&
+	return top != nil && top.class == 1 && top.out != nil && top.mapped && s.windows[top.id] == top &&
 		s.viewableLocked(top) && len(top.outDirty) > 0
 }
 
@@ -413,7 +413,7 @@ func (s *Server) hasOverlaysLocked(top *window) bool {
 	}
 	for _, child := range s.root.children {
 		p := s.rootTopForChildLocked(child)
-		if p != nil && p != top && p.host == top && s.isOverridePopupLocked(p) &&
+		if p != nil && p != top && p.host == top &&
 			p.mapped && s.viewableLocked(p) && p.class == 1 {
 			return true
 		}
@@ -456,7 +456,7 @@ func (s *Server) flattenRectLocked(top *window, dst *surface, r rect) {
 		oy := child.y + child.borderWidth
 		s.paintWindowSubtreeLocked(dst, child, ox, oy, r, rect{0, 0, top.width, top.height})
 	}
-	// Hosted override-redirect popups sit above the host's own windows in
+	// Hosted popups sit above the host's own windows in
 	// root stacking order, clamped to the host's content bounds.
 	for _, p := range s.hostedPopupsLocked(top) {
 		dx, dy := s.popupDisplayOffsetLocked(p, top)

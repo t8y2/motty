@@ -41,15 +41,11 @@ func connectionHostAddress(host Host) string {
 // A failure goes to the status line, where the terminal's own Copy reports it,
 // instead of being dropped along with the menu that asked for it.
 func (state *State) copyConnectionText(value string) {
-	if value == "" || state.options.SetClipboardText == nil {
+	if value == "" || state.options.SetClipboardText == nil && state.options.SetClipboardTextAsync == nil {
 		return
 	}
-	if err := state.options.SetClipboardText(value); err != nil {
-		state.status = err.Error()
-		return
-	}
-	// A non-sensitive copy replaces whatever secret was scheduled to expire.
-	state.stopSecretClipboardClear()
+	// A successful non-sensitive copy replaces the secret scheduled to expire.
+	state.writeClipboardText(value, state.stopSecretClipboardClear, nil)
 }
 
 // contextMenuTheme is the theme the right-click menus are measured and painted
@@ -233,7 +229,7 @@ func (rows *menuRows) declare(after func(func()), menu *ui.MenuItems, choose fun
 		row := entry.item
 		label := row.Label
 		if row.Shortcut != "" {
-			label += " · " + row.Shortcut
+			label += " (" + row.Shortcut + ")"
 		}
 		item := menu.Item(label).Mnemonic(row.Mnemonic).Icon(row.Icon).Disabled(row.Disabled)
 		if entry.trailing != nil {

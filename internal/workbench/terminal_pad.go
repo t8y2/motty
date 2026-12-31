@@ -62,15 +62,23 @@ func (state *State) applyTerminalPadding() {
 	state.fitTerminals()
 }
 
-// padding is the margin a default terminal is laid out with.
-func (state *State) padding() terminalPadding {
-	return state.paddingFor(nil)
+// Full-screen programs normally reclaim the gutter and bottom rows. Keeping
+// both spaces avoids a PTY resize on screen switches, which can cause a
+// program to redraw and erase its opening message.
+func (state *State) expandAlternateScreen(t *terminal) bool {
+	return !state.terminalKeepMargins && t != nil && t.screen != nil && t.screen.Modes().AltScreen
 }
 
-// paddingFor is the margin t is laid out with, including its own auto-sized gutter.
-func (state *State) paddingFor(t *terminal) terminalPadding {
+// padding is the margin a default terminal is laid out with.
+func (state *State) padding() terminalPadding {
+	return state.paddingFor(nil, 0)
+}
+
+// paddingFor is the margin t is laid out with, including its own auto-sized
+// gutter clamped to paneWidth. A paneWidth of 0 leaves the gutter at full size.
+func (state *State) paddingFor(t *terminal, paneWidth float32) terminalPadding {
 	pad := state.terminalPad.padding()
-	pad.gutter = state.gutterWidthFor(t)
+	pad.gutter = state.gutterWidthFor(t, paneWidth)
 	return pad
 }
 

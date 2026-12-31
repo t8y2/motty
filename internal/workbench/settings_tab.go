@@ -117,13 +117,14 @@ func (state *State) declareSettingsTab(probe bool, geometry barGeometry, index i
 	active := state.settingsTabActive()
 	hovered := ui.Canvas().Hovered() == hitSettingsTab || ui.Canvas().Hovered() == hitSettingsTabClose
 	foreground := pal.muted
-	fill, edge := pal.tab, pal.line
-	switch {
-	case active:
-		fill, edge, foreground = pal.tabActive, pal.windowStroke, pal.text
-	case hovered:
-		fill, foreground = pal.tabHover, pal.text
+	if active || hovered {
+		foreground = pal.text
 	}
+	edge := pal.line
+	if active {
+		edge = pal.windowStroke
+	}
+	fill := tabBase(pal, hitSettingsTab, active, hovered)
 	entry.base, entry.background, entry.foreground = fill, fill, foreground
 	label := m.NavSettings
 	entry.label = label
@@ -142,7 +143,7 @@ func (state *State) declareSettingsTab(probe bool, geometry barGeometry, index i
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
 		entry.title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-		ui.Spacer()
+		entry.spacer = ui.Spacer()
 		if !active && !hovered {
 			ui.Slot().Size(20, 20)
 			return

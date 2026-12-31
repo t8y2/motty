@@ -124,6 +124,55 @@ func TestAPromptThatAsksForASecretIsNeverRecordedEvenIfEchoed(t *testing.T) {
 	s.wantNothing()
 }
 
+func TestAWrappedSecretPromptIsJoinedInOrderWithoutExtraSpaces(t *testing.T) {
+	// At 31 columns, the space after "verification" falls at the end of row 0.
+	s := newShell(t, 31)
+	s.prompt("Please enter your verification code: ")
+	s.typeEchoed("123456")
+	if line, ok := s.line(); ok {
+		t.Fatalf("line = %q, want nothing", line)
+	}
+	s.wantNothing()
+
+	// Wrapping across three rows must keep rows in screen order with no extra spaces.
+	s = newShell(t, 12)
+	s.prompt("Please enter verification code: ")
+	s.typeEchoed("123456")
+	if line, ok := s.line(); ok {
+		t.Fatalf("line = %q, want nothing", line)
+	}
+	s.wantNothing()
+}
+
+// At 21 columns a wide character does not fit in the last cell of the first row
+// and leaves it unwritten: 验证 and 码 are still one word.
+func TestASecretPromptWrappedAtAWideCharacterIsRecognized(t *testing.T) {
+	for _, cols := range []int{20, 21, 22} {
+		s := newShell(t, cols)
+		s.prompt("请输入本次登录的验证码： ")
+		s.typeEchoed("123456")
+		if line, ok := s.line(); ok {
+			t.Errorf("%d columns: line = %q, want nothing", cols, line)
+		}
+		if command, ok := s.enter(); ok {
+			t.Errorf("%d columns: recorded %q, want nothing", cols, command)
+		}
+	}
+}
+
+// The same unwritten cell is no part of a command, while a space typed at the
+// edge is.
+func TestACommandWrappedAtAWideCharacterKeepsItsText(t *testing.T) {
+	for _, cols := range []int{20, 21, 22} {
+		for _, command := range []string{"echo 一二三四五六七八九十", "echo 一二三四五 六七八九十", "echo 一二三四五六 七八九十"} {
+			s := newShell(t, cols)
+			s.prompt("$ ")
+			s.typeEchoed(command)
+			s.wantRecorded(command)
+		}
+	}
+}
+
 // The first command after a password prompt is a command, not an answer: su,
 // sudo -i and ssh leave their question on the row above the child shell's own
 // prompt, and that prompt is no continuation of it (#799).
@@ -685,5 +734,58 @@ func TestSuggestAllReturnsUpToMaxMatchesNewestFirst(t *testing.T) {
 	}
 	if got := SuggestAll(entries, "git status", 5); got != nil {
 		t.Fatal("a command that is already complete has nothing to add")
+	}
+}
+
+func TestSubmittedEcho(t *testing.T) {
+	const command = "echo 你好 world"
+	s := newShell(t, 12)
+	s.prompt("host$ ")
+	at, _ := s.screen.CurrentLogical()
+	s.rec.Submitted([]byte("\x1b[200~"+command+"\x1b[201~\r"), s.screen)
+	for _, chunk := range []string{"echo ", "你好", " world", "\r"} {
+		s.out(chunk)
+		if got, _ := s.rec.SubmittedEcho(s.screen); got != "" {
+			t.Fatalf("premature record %q", got)
+		}
+	}
+	s.out("\n" + strings.Repeat("output\r\n", 20) + "host$ ")
+	if got, line := s.rec.SubmittedEcho(s.screen); got != command || line != at {
+		t.Fatalf("got %q at %d, want %q at %d", got, line, command, at)
+	}
+	if got, _ := s.rec.SubmittedEcho(s.screen); got != "" {
+		t.Fatalf("recorded twice: %q", got)
+	}
+}
+
+func TestSubmittedEchoRejectsUnverifiedInput(t *testing.T) {
+	for _, tc := range []struct{ name, prompt, input, echo string }{
+		{"silent", "host$ ", "hidden", "\r\nhidden"},
+		{"partial", "host$ ", "hidden", "hid"},
+		{"concealed", "host$ ", "hidden", "\x1b[8mhidden\x1b[0m"},
+		{"password", "Password: ", "hidden", "hidden"},
+		{"wrapped password", "Enter password now: ", "hidden", "hidden"},
+		{"token", "host$ ", "TOKEN=value", "TOKEN=value"},
+		{"space", "host$ ", " private", " private"},
+		{"multiple", "host$ ", "abc\rdef", "abc"},
+		{"changed prompt", "host$ ", "pwd", "\rother$ pwd"},
+		{"reset", "host$ ", "pwd", "pwd"},
+		{"interrupted", "host$ ", "pwd", "pwd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newShell(t, 14)
+			s.prompt(tc.prompt)
+			s.rec.Submitted([]byte(tc.input+"\r"), s.screen)
+			switch tc.name {
+			case "reset":
+				s.rec.Reset()
+			case "interrupted":
+				s.send("x")
+			}
+			s.out(tc.echo + "\r\nhost$ ")
+			if got, _ := s.rec.SubmittedEcho(s.screen); got != "" {
+				t.Fatalf("recorded %q", got)
+			}
+		})
 	}
 }

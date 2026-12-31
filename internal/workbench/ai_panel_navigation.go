@@ -533,6 +533,12 @@ func (state *State) jumpAIMessage(row int) gfx.EventResult {
 	if panel.listing || row < 0 || row >= len(state.ai.items) || state.ai.items[row].kind != aiUser {
 		return gfx.EventResult{Handled: true}
 	}
+	state.revealAIMessage(row)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+func (state *State) revealAIMessage(row int) {
+	panel := &state.ai.panel
 	panel.messageList.ScrollTo(row, ui.ListStart)
 	panel.followSuppressed = true
 	panel.scrollToEnd, panel.restoreMessage = false, false
@@ -540,7 +546,6 @@ func (state *State) jumpAIMessage(row int) gfx.EventResult {
 	if panel.messageScroll != nil {
 		panel.messageScroll.Follow(false)
 	}
-	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 func (state *State) aiMessageNavigationKey(event gfx.KeyEvent) (gfx.EventResult, bool) {

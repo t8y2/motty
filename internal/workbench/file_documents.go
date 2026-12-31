@@ -70,6 +70,7 @@ type fileComparison struct {
 	active, loading, pending  bool
 	conflict, saving, confirm bool
 	oversized                 bool
+	limitRejected             bool // Either copy prevented opening the comparison.
 	baseline                  string
 	// format is how the server's latest copy was encoded, which an upload keeps: the file may
 	// have changed its line endings or BOM since it was opened.
@@ -128,7 +129,9 @@ type fileDocument struct {
 	endpointID              string
 	clientEpoch             uint64
 	endpointStale           bool
-	status, problem         string
+	endpointWarning         bool    // A successful Save As dismisses the banner, not the stale state.
+	status                  *string // Points into the owner's live catalog, never into a copy of it.
+	problem                 string
 	confirm                 string
 	allowClose, afterClosed func()
 	closeCanceled           func()
@@ -180,6 +183,30 @@ func (state *State) fileDocumentContainer(view *sftpView, session *Session) (str
 	return view.transferServer, view.transferServer
 }
 
+// beginDocumentOpen reuses an existing tab even after the limit is lowered.
+// Files (including pending reads) and notes share the same budget in both windows.
+func (state *State) beginDocumentOpen(key string, origin *sftpWindow) bool {
+	m := &state.fileWindows
+	if existing := m.documents[key]; existing != nil {
+		if existing.inMainTab {
+			state.activateDocumentTab(existing.tabID)
+		} else {
+			m.activate(key)
+		}
+		return false
+	}
+	limit := normalizeEditorTabLimit(state.editorTabLimit)
+	if len(m.documents) >= limit {
+		msg := state.messages.FileWindow
+		state.fileOpenNotice(origin, msg.CannotOpen, fmt.Sprintf(msg.TooManyFmt, limit), components.ToastWarning)
+		return false
+	}
+	if m.documents == nil {
+		m.documents = make(map[string]*fileDocument)
+	}
+	return true
+}
+
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
 	if state.options.OpenContentWindow == nil && state.terminalOnly {
 		return
@@ -210,31 +237,22 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	if containerID != "" {
 		key = "container:" + containerID + ":" + key
 	}
-	if existing := state.fileWindows.documents[key]; existing != nil {
-		if existing.inMainTab {
-			state.activateDocumentTab(existing.tabID)
-			return
-		}
-		state.fileWindows.activate(existing.cacheKey)
+	if !state.beginDocumentOpen(key, view.detached) {
 		return
-	}
-	if len(state.fileWindows.documents) >= 8 {
-		state.fileOpenNotice(view.detached, state.messages.FileWindow.CannotOpen, state.messages.FileWindow.TooMany, components.ToastWarning)
-		return
-	}
-	if state.fileWindows.documents == nil {
-		state.fileWindows.documents = make(map[string]*fileDocument)
 	}
 	name := view.displayFilename(path.Base(location))
-	source := session.Title + " · " + session.Address
+	source := session.Title
+	if session.Address != "" && session.Address != session.Title {
+		source += " (" + session.Address + ")"
+	}
 	if containerName != "" {
-		source = session.Title + " · " + containerName + " · " + location
+		source += " / " + containerName
 	}
 	if local {
 		name = filepath.Base(location)
 		source = state.messages.FileWindow.Local
 	}
-	d := &fileDocument{owner: state, cacheKey: key, location: location, name: name, source: source, local: local, view: view, previewMB: state.filePreviewMB, status: state.messages.FileWindow.Loading}
+	d := &fileDocument{owner: state, cacheKey: key, location: location, name: name, source: source, local: local, view: view, previewMB: state.filePreviewMB, status: &state.messages.FileWindow.Loading}
 	if !local {
 		d.hostEncoding = fileEncodingForHost(session.host.Encoding)
 	}
@@ -270,15 +288,15 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 // external editor does.
 func (d *fileDocument) beginOpening() {
 	d.openingStatus = fmt.Sprintf(d.owner.messages.SFTPEditOpeningFmt, d.name)
-	d.view.status = d.openingStatus
+	d.view.status = sftpStatus{text: d.openingStatus}
 	d.view.errorText = ""
 }
 
 // endOpening takes that status away once the read has answered, unless the
 // panel has said something else since.
 func (d *fileDocument) endOpening() {
-	if d.openingStatus != "" && d.view != nil && d.view.status == d.openingStatus {
-		d.view.status = ""
+	if d.openingStatus != "" && d.view != nil && d.view.status.text == d.openingStatus {
+		d.view.status = sftpStatus{}
 	}
 	d.openingStatus = ""
 }
@@ -345,7 +363,7 @@ func (state *State) resetDocumentWorker(document *fileDocument, open func() (sft
 	if !document.ready {
 		document.reload()
 	} else if wasBusy {
-		document.status = ""
+		document.status = nil
 	}
 	if wasBusy {
 		document.resumePendingClose()
@@ -379,15 +397,7 @@ func decodeFileEvent(document *fileDocument, data []byte, err error) fileDocumen
 		event.err = filecontent.ErrBinary
 		return event
 	}
-	event.decoded, event.err = filecontent.Decode(data, "", document.previewLimitBytes())
-	if errors.Is(event.err, filecontent.ErrChooseEncoding) && document.hostEncoding != "" {
-		// The host's remote charset is a better guess than asking the user:
-		// a GBK host's files are in GBK. A decode that still fails keeps the
-		// original error, so the manual choice is offered as before.
-		if decoded, err := filecontent.Decode(data, document.hostEncoding, document.previewLimitBytes()); err == nil {
-			event.decoded, event.err = decoded, nil
-		}
-	}
+	event.decoded, event.err = filecontent.DecodeDocument(data, document.hostEncoding, document.previewLimitBytes())
 	return event
 }
 
@@ -434,7 +444,7 @@ func (state *State) pumpFileWindows() {
 			continue
 		}
 		d.endOpening()
-		// Reload keeps an explicitly selected BOM-less encoding: the encoding
+		// Reload keeps the last BOM-less source encoding: the encoding
 		// the file was last decoded with, not an unsaved save choice. A
 		// server-side BOM is authoritative; undecodable replacement bytes
 		// require a new choice.
@@ -455,8 +465,7 @@ func (state *State) pumpFileWindows() {
 				}
 				if errors.Is(event.err, sftpclient.ErrEndpointChanged) {
 					d.markEndpointStale()
-					d.problem = d.owner.messages.FileWindow.EndpointStale
-					d.notices.show(d.name, d.problem, components.ToastError)
+					d.notices.showLabel(d.name, &d.owner.messages.FileWindow.EndpointStale, components.ToastError)
 					return
 				}
 				d.problem = d.fileProblem(event.err)
@@ -525,6 +534,8 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.ImageTooLarge
 	case errors.Is(err, filecontent.ErrBinary), errors.Is(err, filecontent.ErrUnsupportedImage), errors.Is(err, sftpclient.ErrNotRegularFile):
 		return m.Unsupported
+	case errors.Is(err, filecontent.ErrControlCharacter):
+		return m.ControlCharacters
 	case errors.Is(err, sftpclient.ErrEndpointChanged):
 		return m.EndpointStale
 	case errors.Is(err, sftpclient.ErrRemoteChanged):
@@ -541,19 +552,25 @@ func (d *fileDocument) fileProblem(err error) string {
 	}
 }
 
+func (d *fileDocument) clearEditProblem() {
+	d.problem = ""
+	d.comparison.limitRejected = false
+}
+
 func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	d.resetMarkdown()
 	d.busy = false
-	d.problem = ""
+	d.clearEditProblem()
 	d.ready = err == nil
-	if errors.Is(err, filecontent.ErrChooseEncoding) {
+	d.ui.promptEncoding = errors.Is(err, filecontent.ErrChooseEncoding)
+	if d.ui.promptEncoding {
 		d.format = filecontent.Format{}
 		d.sourceFormat = filecontent.Format{}
 		d.formatDirty = false
 		d.original = ""
 		d.editor = text.Editor{}
 		d.ui.code = components.CodeEditor{}
-		d.status = d.owner.messages.FileWindow.ChooseEncoding
+		d.status = &d.owner.messages.FileWindow.ChooseEncoding
 		return
 	}
 	if err != nil {
@@ -563,9 +580,9 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	d.format, d.sourceFormat, d.original = cloneFileFormat(decoded.Format), cloneFileFormat(decoded.Format), decoded.Value
 	d.formatDirty = false
 	d.loadEditor(decoded.Value)
-	d.status = d.owner.messages.FileWindow.Ready
+	d.status = &d.owner.messages.FileWindow.Ready
 	if d.image != nil {
-		d.status = d.owner.messages.FileWindow.ReadOnly
+		d.status = &d.owner.messages.FileWindow.ReadOnly
 	}
 }
 
@@ -590,10 +607,10 @@ func (d *fileDocument) markEndpointStale() {
 	if d.comparison.active {
 		d.resetComparison()
 	}
-	msg := d.owner.messages.FileWindow.EndpointStale
-	d.status = msg
-	d.problem = msg
-	d.notices.show(d.name, msg, components.ToastWarning)
+	d.status = &d.owner.messages.FileWindow.EndpointStale
+	d.clearEditProblem()
+	d.endpointWarning = true
+	d.notices.showLabel(d.name, d.status, components.ToastWarning)
 	d.invalidateWindows()
 }
 
@@ -637,7 +654,8 @@ func (d *fileDocument) saveAs(closeAfter bool) {
 	}
 	d.confirm = ""
 	d.confirmCloseAfter = false
-	d.problem = ""
+	d.clearEditProblem()
+	d.endpointWarning = false
 	d.notices.show(d.name, fmt.Sprintf(m.SavedAsFmt, chosen), components.ToastSuccess)
 	if closeAfter {
 		d.closeAllowed()
@@ -651,7 +669,7 @@ func (d *fileDocument) requestSave(closeAfter bool) {
 		return
 	}
 	if d.endpointStale {
-		d.notices.show(d.name, d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
+		d.notices.showLabel(d.name, &d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
 		d.invalidateWindows()
 		return
 	}
@@ -690,7 +708,7 @@ func (d *fileDocument) saveDirect(closeAfter bool) {
 		return
 	}
 	if d.endpointStale {
-		d.notices.show(d.name, d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
+		d.notices.showLabel(d.name, &d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
 		d.invalidateWindows()
 		return
 	}
@@ -730,8 +748,8 @@ func (d *fileDocument) saveDirect(closeAfter bool) {
 	d.busy = true
 	d.saveInFlight = true
 	d.closeAfter = closeAfter
-	d.status = d.owner.messages.FileWindow.Saving
-	d.problem = ""
+	d.status = &d.owner.messages.FileWindow.Saving
+	d.clearEditProblem()
 	d.confirm = ""
 	d.confirmCloseAfter = false
 	if d.local {
@@ -776,9 +794,8 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 		}
 		if errors.Is(event.err, sftpclient.ErrEndpointChanged) {
 			d.markEndpointStale()
-			d.problem = d.owner.messages.FileWindow.EndpointStale
-			d.notices.show(d.name, d.problem, components.ToastError)
-			d.owner.notifyInactiveDocumentNotice(d, d.name, d.problem)
+			d.notices.showLabel(d.name, &d.owner.messages.FileWindow.EndpointStale, components.ToastError)
+			d.owner.notifyInactiveDocumentNotice(d, d.name, d.owner.messages.FileWindow.EndpointStale)
 			return
 		}
 		if errors.Is(event.err, sftpclient.ErrRemoteChanged) {
@@ -786,12 +803,12 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			if d.comparison.saving {
 				d.comparison.saving = false
 				d.comparison.conflict = true
-				d.status = d.owner.messages.FileWindow.CompareConflict
-				d.problem = d.status
+				d.status = &d.owner.messages.FileWindow.CompareConflict
+				d.problem = *d.status
 			} else {
 				// Keep the editor's text and let the conflict dialog be the only
 				// explanation; nothing was written to the server or local file.
-				d.problem = ""
+				d.clearEditProblem()
 				d.confirm = "conflict"
 				if d.window != nil {
 					d.window.Invalidate()
@@ -804,7 +821,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 		d.owner.notifyInactiveDocumentNotice(d, d.name, d.problem)
 		if d.comparison.saving {
 			d.comparison.saving = false
-			d.status = d.owner.messages.FileWindow.CompareReady
+			d.status = &d.owner.messages.FileWindow.CompareReady
 		}
 		return
 	}
@@ -837,10 +854,10 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 	d.pendingFormat = filecontent.Format{}
 	d.format, d.sourceFormat, d.original = cloneFileFormat(decoded.Format), cloneFileFormat(decoded.Format), d.pending
 	d.formatDirty = false
-	d.status = d.owner.messages.FileWindow.Saved
+	d.status = &d.owner.messages.FileWindow.Saved
 	d.problem = ""
-	d.notices.show(d.name, d.status, components.ToastSuccess)
-	d.owner.notifyInactiveDocumentNotice(d, d.name, d.status)
+	d.notices.showLabel(d.name, d.status, components.ToastSuccess)
+	d.owner.notifyInactiveDocumentNotice(d, d.name, *d.status)
 	d.stopComparison()
 	if !d.local {
 		d.owner.refreshSFTPAfterRemoteSave(d.view, d.location)
@@ -860,8 +877,8 @@ func (d *fileDocument) reload() bool {
 		return false
 	}
 	d.busy = true
-	d.status = d.owner.messages.FileWindow.Loading
-	d.problem = ""
+	d.status = &d.owner.messages.FileWindow.Loading
+	d.clearEditProblem()
 	if d.local {
 		d.confirm = ""
 		go func() {
@@ -900,17 +917,27 @@ func (d *fileDocument) chooseEncoding(name string) {
 	if !d.ready {
 		// The bytes never decoded, so the pick is the encoding they are read
 		// with; there is no text to keep yet.
-		d.busy = true
-		raw := d.raw
-		go func() {
-			decoded, err := filecontent.Decode(raw, name, d.previewLimitBytes())
-			d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
-		}()
+		d.reinterpretEncoding(name)
 		return
 	}
 	// A decoded document keeps its text: the pick is the encoding the next
 	// save writes, never a reinterpretation that would garble the text.
 	d.convertEncoding(name)
+}
+
+// A known BOM is authoritative. Reopening from the original bytes must
+// never discard edits or a pending format change.
+func (d *fileDocument) canReopenEncoding() bool {
+	return d.ready && d.image == nil && !d.sourceFormat.BOM && !d.busy && !d.comparison.active && !d.dirty()
+}
+
+func (d *fileDocument) reinterpretEncoding(name string) {
+	d.busy = true
+	raw, limit := d.raw, d.previewLimitBytes()
+	go func() {
+		decoded, err := filecontent.Decode(raw, name, limit)
+		d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
+	}()
 }
 
 // convertEncoding changes the encoding the document saves in without touching
@@ -1112,12 +1139,12 @@ func (d *fileDocument) beginComparison() bool {
 	d.comparison.generation++
 	d.busy = true
 	d.problem = ""
-	d.status = d.owner.messages.FileWindow.Comparing
+	d.status = &d.owner.messages.FileWindow.Comparing
 	if !d.worker.ReadDocument(d.location) {
 		d.busy = false
 		d.comparison.loading = false
-		d.status = d.owner.messages.SFTPUnavailable
-		d.problem = d.status
+		d.status = &d.owner.messages.SFTPUnavailable
+		d.problem = *d.status
 		d.notices.show(d.name, d.problem, components.ToastError)
 		d.invalidateWindows()
 		d.resumePendingClose()
@@ -1136,17 +1163,16 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 	if event.err != nil {
 		if errors.Is(event.err, sftpclient.ErrEndpointChanged) {
 			d.markEndpointStale()
-			d.problem = d.owner.messages.FileWindow.EndpointStale
-			d.notices.show(d.name, d.problem, components.ToastError)
+			d.notices.showLabel(d.name, &d.owner.messages.FileWindow.EndpointStale, components.ToastError)
 			return
 		}
 		d.problem = d.fileProblem(event.err)
 		d.notices.show(d.name, d.problem, components.ToastError)
 		if c.active {
 			c.conflict = true
-			d.status = d.owner.messages.FileWindow.CompareConflict
+			d.status = &d.owner.messages.FileWindow.CompareConflict
 		} else {
-			d.status = d.owner.messages.FileWindow.Ready
+			d.status = &d.owner.messages.FileWindow.Ready
 		}
 		d.invalidateWindows()
 		d.resumePendingClose()
@@ -1166,9 +1192,9 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 		d.notices.show(d.name, d.problem, components.ToastError)
 		if c.active {
 			c.conflict = true
-			d.status = d.owner.messages.FileWindow.CompareConflict
+			d.status = &d.owner.messages.FileWindow.CompareConflict
 		} else {
-			d.status = d.owner.messages.FileWindow.Ready
+			d.status = &d.owner.messages.FileWindow.Ready
 		}
 		d.invalidateWindows()
 		d.resumePendingClose()
@@ -1191,10 +1217,10 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 	c.computedValue = ""
 	c.computedSet = false
 	d.problem = ""
-	d.status = d.owner.messages.FileWindow.Comparing
+	d.status = &d.owner.messages.FileWindow.Comparing
 	if err := d.openComparisonWindow(); err != nil {
 		d.resetComparison()
-		d.status = d.owner.messages.FileWindow.Ready
+		d.status = &d.owner.messages.FileWindow.Ready
 		d.problem = err.Error()
 		d.notices.show(d.name, d.problem, components.ToastError)
 		d.invalidateWindows()
@@ -1215,9 +1241,14 @@ func fileDiffWithinLimit(value string) bool {
 }
 
 func (d *fileDocument) rejectComparisonLimit() {
-	d.status = d.owner.messages.FileWindow.Ready
-	d.problem = d.owner.messages.FileWindow.CompareLimit
-	d.notices.show(d.name, d.problem, components.ToastWarning)
+	d.status = &d.owner.messages.FileWindow.Ready
+	if d.comparison.active {
+		d.problem = d.owner.messages.FileWindow.CompareLimit
+		d.notices.show(d.name, d.problem, components.ToastWarning)
+	} else {
+		d.comparison.limitRejected = true
+		d.notices.showLabel(d.name, &d.owner.messages.FileWindow.CompareLimit, components.ToastWarning)
+	}
 	d.invalidateWindows()
 }
 
@@ -1237,7 +1268,7 @@ func (d *fileDocument) openComparisonWindow() error {
 func (d *fileDocument) comparisonConfig() app.Config {
 	base := app.Config{
 		Title: fmt.Sprintf(d.owner.messages.FileWindow.CompareWindowTitle, d.name),
-		Icon:  d.owner.WindowIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(),
+		Icon:  d.owner.WindowIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: d.owner.WindowBorderColor, Tree: Tree(),
 		Paint: d.paintComparison, TextInput: d.comparisonTextInput, OnPointer: d.comparisonPointer,
 		OnKey: d.comparisonKey, OnShortcut: d.comparisonShortcut, OnScroll: d.comparisonScroll,
 		OnCloseRequest: d.requestComparisonClose, OnClosed: d.onComparisonClosed,
@@ -1258,7 +1289,7 @@ func (d *fileDocument) requestComparisonClose(allow func()) {
 		return
 	}
 	d.resetComparison()
-	d.status = d.owner.messages.FileWindow.Ready
+	d.status = &d.owner.messages.FileWindow.Ready
 	d.problem = ""
 	d.closeAfter = false
 	d.allowClose = nil
@@ -1312,19 +1343,13 @@ func (d *fileDocument) scheduleDiff() {
 		c.generation++
 		c.pending = false
 		if !c.oversized {
-			d.problem = d.owner.messages.FileWindow.CompareLimit
-			d.notices.show(d.name, d.problem, components.ToastWarning)
+			d.notices.show(d.name, d.owner.messages.FileWindow.CompareLimit, components.ToastWarning)
 		}
 		c.oversized = true
 		d.invalidateWindows()
 		return
 	}
-	if c.oversized {
-		c.oversized = false
-		if d.problem == d.owner.messages.FileWindow.CompareLimit {
-			d.problem = ""
-		}
-	}
+	c.oversized = false
 	if c.computedSet && value == c.computedValue {
 		if c.timer != nil {
 			c.timer.Stop()
@@ -1378,7 +1403,7 @@ func (d *fileDocument) finishDiff(event fileDocumentEvent) {
 	c.computedSet = true
 	c.pending = false
 	c.timer = nil
-	d.status = d.owner.messages.FileWindow.CompareReady
+	d.status = &d.owner.messages.FileWindow.CompareReady
 	d.invalidateWindows()
 }
 
@@ -1404,6 +1429,7 @@ func (d *fileDocument) resetComparison() {
 	c.saving = false
 	c.confirm = false
 	c.oversized = false
+	c.limitRejected = false
 	c.baseline, c.format = "", filecontent.Format{}
 	c.revision = sftpclient.Revision{}
 	c.result = components.CodeDiffResult{}
@@ -1433,7 +1459,7 @@ func (d *fileDocument) cancelComparison() {
 	}
 	d.stopComparison()
 	d.problem = ""
-	d.status = d.owner.messages.FileWindow.Ready
+	d.status = &d.owner.messages.FileWindow.Ready
 	d.closeAfter = false
 	d.allowClose = nil
 }
@@ -1486,7 +1512,7 @@ func (d *fileDocument) uploadComparison() {
 	d.pendingFormat = format
 	d.busy = true
 	d.comparison.saving = true
-	d.status = d.owner.messages.FileWindow.Uploading
+	d.status = &d.owner.messages.FileWindow.Uploading
 	d.problem = ""
 	if !d.worker.SaveDocument(d.location, data, d.comparison.revision, d.previewLimitBytes()) {
 		d.busy = false
@@ -1600,7 +1626,7 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 // window that owns the notice is hidden behind another application, such as a
 // full-screen external editor that saved the file back to the server.
 func (state *State) notifyInactiveFileNotice(inactive bool, title, detail string) {
-	if !inactive || state.notifyOff || state.appAccessBlocked() || detail == "" {
+	if !inactive || !state.usesSystemNotifications() || state.appAccessBlocked() || detail == "" {
 		return
 	}
 	_ = state.options.Notify(app.Notification{Title: title, Body: detail})
@@ -1719,7 +1745,7 @@ func saveLocalDocument(location string, data []byte, revision sftpclient.Revisio
 // Paint stays the document's, which paints the editor and its overlays after
 // the page lays them out.
 func (d *fileDocument) config() app.Config {
-	base := app.Config{Title: d.name + " — " + d.source, Icon: d.owner.WindowIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
+	base := app.Config{Title: d.name + " — " + d.source, Icon: d.owner.WindowIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: d.owner.WindowBorderColor, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
 	config := desktop.Configure(d.windowPage(), base)
 	config.Paint = base.Paint
 	return config

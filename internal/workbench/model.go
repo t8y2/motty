@@ -45,11 +45,8 @@ type Host struct {
 	// the SSH port, which the bootstrap uses.
 	ETPort uint16
 	Line   serial.Settings
-	// Backspace is the byte the Backspace key sends: DEL, or Ctrl+H for a
-	// console whose line editor erases on BS alone, or an SSH server that
-	// expects BS. It is also the pty's erase character for an SSH host.
-	// Meaningful only where hostAsksBackspace says the host has the choice.
-	Backspace backspaceKey
+	// DeleteKeys specifies the legacy Backspace and Delete sequences for the host.
+	DeleteKeys term.DeleteKeys
 	// EnterCRLF sends CR LF for a plain Enter. The default sends CR.
 	EnterCRLF bool
 	// A WSL host uses Address for its distribution and User for the Linux
@@ -89,11 +86,13 @@ type Host struct {
 	// ShareTabs lets other opted-in SSH terminals use this transport.
 	ShareTabs bool
 	// InteractiveOnly keeps this host to its interactive session: no command
-	// probes, shell integration, locale requests or file transports are sent
+	// probes, shell integration, locale requests or implicit file transports are sent
 	// beside the shell. It is how a gateway that permits only an interactive
 	// login is reached, and is also learned when a server ends the connection
 	// around the client's probes.
 	InteractiveOnly bool
+	// InteractiveSFTP allows manual SFTP on an interactive-only connection.
+	InteractiveSFTP bool
 	// ProbesRefused records that this host's server refused the client's
 	// command probes on a live connection, so no command session is sent to it.
 	// File transports remain available: a bastion may refuse exec while still
@@ -130,7 +129,12 @@ type Host struct {
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
+	PromptUsername     bool // Ask before each new SSH login, independent of the global default.
+	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
+	// LoginSnippet is the record ID of the snippet loaded into each new Bash or
+	// Zsh of an SSH host, unseen and before LoginCommand. Empty for none.
+	LoginSnippet string
 	// LoginPrompt is the pattern of the shell prompt the login command waits
 	// for before typing each line, where the shell does not report its prompt
 	// itself. Empty keeps the quiet-output rule.
@@ -210,9 +214,8 @@ type Host struct {
 	// too: the connection does not offer H.264, and the server paints with
 	// RemoteFX or ClearCodec. AutoFullscreen is an RDP host's too: a desktop
 	// opened by the user starts in fullscreen.
-	// SharedFolder is an RDP host's too: a directory on this computer the
-	// remote system sees as a drive while the session lasts; empty shares
-	// nothing.
+	// An RDP host can share one directory and selected Windows drive
+	// letters for the duration of the session. Both default to no access.
 	// AlternateShell is an RDP host's too: the program the server starts
 	// instead of its default desktop shell. Bastion hosts that hand out
 	// one-time single sign-on credentials in that field need it; empty asks
@@ -231,6 +234,7 @@ type Host struct {
 	NoAudio           bool
 	Microphone        bool
 	AllMonitors       bool
+	FullscreenMonitor string // Local monitor ID used in single-monitor fullscreen.
 	StandardSecurity  bool
 	StandardFallback  bool
 	TLSOnly           bool // use TLS without CredSSP
@@ -240,6 +244,7 @@ type Host struct {
 	NoH264            bool
 	AutoFullscreen    bool
 	SharedFolder      string
+	SharedDrives      driveLetters
 	AlternateShell    string
 	ReconnectOnResize bool
 	Chromeless        bool
@@ -282,7 +287,7 @@ type Host struct {
 
 type reuseHostPolicy struct {
 	line              serial.Settings
-	backspace         backspaceKey
+	deleteKeys        term.DeleteKeys
 	enterCRLF         bool
 	setEnv            string
 	encoding          string
@@ -301,6 +306,7 @@ type reuseHostPolicy struct {
 	noAudio           bool
 	microphone        bool
 	allMonitors       bool
+	fullscreenMonitor string
 	standardSecurity  bool
 	standardFallback  bool
 	tlsOnly           bool
@@ -309,8 +315,10 @@ type reuseHostPolicy struct {
 	rawNTLM           bool
 	noH264            bool
 	sharedFolder      string
+	sharedDrives      driveLetters
 	alternateShell    string
 	interactiveOnly   bool
+	interactiveSFTP   bool
 	deviceConsole     bool
 	colorDepth        int
 	desktopEncoding   desktop.Encoding
@@ -321,10 +329,10 @@ type reuseHostPolicy struct {
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
-	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
+	policy := reuseHostPolicy{line: host.Line, deleteKeys: host.DeleteKeys, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
-		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, fullscreenMonitor: host.FullscreenMonitor, standardSecurity: host.StandardSecurity,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -337,33 +345,13 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	return policy
 }
 
-// hostAsksBackspace reports whether the form lets a host of the protocol and
-// terminal choose its Backspace key. A serial line and Telnet have no handshake
-// for the erase character, so a console whose line editor erases on BS alone
-// needs the choice made per host. An SSH host has the choice too, for a server
-// whose terminals erase with Ctrl+H; a mosh terminal runs on mosh-server, not on
-// the SSH pty, so it has none; the same holds for Eternal Terminal.
-func hostAsksBackspace(protocol hostProtocol, terminal hostTerminal) bool {
+// hostHasDeleteKeys reports which hosts expose the legacy Backspace and
+// Delete mappings. Mosh and Eternal Terminal retain their standard mappings.
+func hostHasDeleteKeys(protocol hostProtocol, terminal hostTerminal) bool {
 	if protocol == protocolSSH {
 		return terminal == terminalSSH
 	}
 	return protocol == protocolSerial || protocol == protocolTelnet
-}
-
-// backspaceKey is the byte such a host's Backspace key sends: DEL, the
-// terminal's own, or Ctrl+H.
-type backspaceKey uint8
-
-const (
-	backspaceDEL backspaceKey = iota
-	backspaceCtrlH
-)
-
-func (key backspaceKey) byte() byte {
-	if key == backspaceCtrlH {
-		return term.CtrlHByte
-	}
-	return term.DeleteByte
 }
 
 // desktopEffects is the effects an RDP host asks for: its own, or the defaults.
@@ -379,6 +367,10 @@ const defaultPort = 22
 
 // finish fills the derived fields.
 func (host *Host) finish() {
+	if host.Protocol == protocolSFTP {
+		// File-only accounts cannot fall back to running the scp command.
+		host.Transfer = transferSFTP
+	}
 	host.Group = normalizeHostGroupPath(host.Group)
 	if host.CatalogID == "" {
 		host.CatalogID = catalogIDFor(*host)
@@ -399,6 +391,8 @@ type Session struct {
 	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
 	mcpOwner         string
 	remoteLogs       *remoteLogView
+	forwards         *sessionForwards
+	pendingSnippet   *boundSnippet
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
 	loginAborted     string               // reason remaining post-login commands were aborted
@@ -504,6 +498,7 @@ type Session struct {
 	// interactive session sent no command probes and carries TCP keepalive, so
 	// another tab may not borrow it after the host is edited (see shareFrom).
 	interactiveOnly bool
+	interactiveSFTP bool
 	// deviceConsole is the device CLI setting it was dialed with: the transport
 	// reports each shell it opens as a device console or not.
 	deviceConsole bool
@@ -598,6 +593,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	duplicateReturnSession   uint32
 	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
@@ -612,19 +608,18 @@ type Session struct {
 	// of asking it again. A new terminal connection forgets it.
 	fileConnectionSeparate bool
 	// notified is when this terminal last had a notification shown.
-	notified  time.Duration
-	didNotify bool
+	notified     time.Duration
+	didNotify    bool
+	notifyUnread bool
 	// belled is when this terminal last rang the bell.
 	belled  time.Duration
 	didBell bool
-	// filledSecret is the saved secret the last question was answered with, to be
-	// forgotten if the server refuses it. pendingSecret* is what the user asked
-	// to save, kept until the server accepts it.
+	// filledSecret names the autofilled secret for the next retry. pendingSecret*
+	// is what the user asked to save, kept until the server accepts it.
 	filledSecret string
 	// exchange is the authentication exchange of the open prompt. seenExchange
 	// is the last one the password dialog considered. factorAccepted means an
-	// earlier factor of this endpoint was accepted, so a later factor's refusal
-	// must not delete that password.
+	// earlier factor of this endpoint was accepted.
 	exchange                int
 	seenExchange            int
 	factorAccepted          bool
@@ -633,6 +628,7 @@ type Session struct {
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
 	passwordSaveChoice      passwordSaveChoice
+	redialPassword          sshRedialPassword
 	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
@@ -676,10 +672,7 @@ type Session struct {
 	fileHistory [2]sftpSavedHistory
 	// pastingImage is set while a pasted image is on its way to the server.
 	pastingImage bool
-	// agent is the coding agent in this local terminal's foreground, and
-	// agentWatch is when that was last read; both are cleared when the shell ends.
-	agent      codingAgent
-	agentWatch agentWatch
+	foreground   localForeground
 	// relay is where this session's background goroutines report progress. It
 	// points at the window the session is in, and moves with the session.
 	relay *notifyRelay

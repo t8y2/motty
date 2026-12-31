@@ -918,6 +918,7 @@ func TestLoginExpectLegacyPlan(t *testing.T) {
 func TestLoginExpectPromptEditor(t *testing.T) {
 	state, _ := otpState(t)
 	editProduction(t, state)
+	state.Click(hitDialogAdvanced)
 	state.Click(hitExpectEnable)
 	typeInto(state, hitExpectField.At(0), "1")
 	driver := modalEventDriverSize(t, state, 1400, 1050)
@@ -926,6 +927,10 @@ func TestLoginExpectPromptEditor(t *testing.T) {
 	}
 	if state.EditorFor(hitExpectPrompt.At(0)) != nil {
 		t.Fatal("prompt visible by default")
+	}
+	scrollHostFormToControl(t, state, hitExpectField.At(0))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
 	}
 	clickPaintedHit(t, driver, hitExpectField.At(0))
 	if err := driver.Key(gfx.KeyTab, gfx.ModifierShift); err != nil || driver.Snapshot().Focused != hitExpectPrompts {

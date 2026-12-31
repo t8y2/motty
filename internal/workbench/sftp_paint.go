@@ -132,6 +132,57 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	state.paintSFTPPanelDrag(canvas, s, view)
 }
 
+// Keep the formatted count out of the status: a pending re-read compares its
+// saved status with the current one, even across a language change.
+type sftpCountCache struct {
+	format string
+	count  int
+	text   string
+}
+
+func (state *State) sftpPanelStatus(view *sftpView, deleting bool) string {
+	if view.errorText != "" {
+		return view.errorText
+	}
+	if deleting {
+		return state.sftpDeleteStatus(view)
+	}
+	status := view.status
+	switch status.kind {
+	case sftpItems, sftpSCPItems, sftpContainerItems:
+		format := state.sftpItemsFormat(status.kind)
+		cache := &view.countCache
+		if cache.format != format || cache.count != status.count {
+			cache.format, cache.count = format, status.count
+			cache.text = fmt.Sprintf(format, status.count)
+		}
+		return cache.text
+	case sftpFilterCount:
+		return fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, status.count, status.total)
+	case sftpSearchMatches, sftpSearchScanning:
+		m := state.messages.Tools
+		count := m.FilesSearchDoneFmt
+		if status.kind == sftpSearchScanning {
+			count = m.FilesSearchScanningFmt
+		}
+		parts := []string{fmt.Sprintf(count, status.count, status.total)}
+		if status.count > status.shown {
+			parts = append(parts, fmt.Sprintf(m.FilesSearchShownFmt, status.shown))
+		}
+		if status.truncated {
+			parts = append(parts, m.FilesSearchTruncated)
+		}
+		if status.failed > 0 {
+			parts = append(parts, fmt.Sprintf(m.FilesSearchFailedFmt, status.failed))
+		}
+		return strings.Join(parts, " · ")
+	case sftpSearchUnavailable:
+		return fmt.Sprintf(state.messages.Tools.FilesSearchUnavailableFmt, status.detail)
+	default:
+		return status.text
+	}
+}
+
 // declareSFTPPanel declares the files panel into its page: a title line with
 // icon buttons, the path, the filter, the list and the status line. What is
 // painted rather than laid out (the icon buttons, the path, the list) keeps its
@@ -144,8 +195,8 @@ func (state *State) declareSFTPPanel(session *Session) {
 	}
 	pal, messages := state.pal, state.messages
 	folder, local := view.active(), view.local
+	restoreSizeOffset := view.flushDirectorySizes(folder)
 	view.reconcileSFTPRename(ui.Canvas(), state.modalBlocksPanel())
-	state.measureSFTPColumnText(ui.Canvas())
 
 	// What the page shows decides its parts. The selection bar and the file
 	// actions are as tall as what they hold; the list takes what they leave.
@@ -167,16 +218,12 @@ func (state *State) declareSFTPPanel(session *Session) {
 	} else if view.container && session.filesContainer != nil {
 		title = fmt.Sprintf(messages.SFTPWindow.ContainerTitleFmt, session.filesContainer.name)
 	}
-	status := view.status
-	statusColor := pal.muted
 	// A remote deletion runs beside the panel's other work. While nothing
 	// else holds the panel, the status line is the deletion's.
 	deleting := view.deletingRemote() && !view.busy && !(local && view.localBusy)
-	if deleting {
-		status = state.sftpDeleteStatus(view)
-	}
+	status := state.sftpPanelStatus(view, deleting)
+	statusColor := pal.muted
 	if view.errorText != "" {
-		status = view.errorText
 		statusColor = pal.danger
 	}
 
@@ -213,8 +260,6 @@ func (state *State) declareSFTPPanel(session *Session) {
 	addHeader(hitSFTPFollowToggle, iconFollowFolder, messages.Tools.FilesFollow, false, followStyle)
 	if !local || view.localOnly {
 		addHeader(hitSFTPLocateFromTerminal, iconLocateFromTerminal, messages.Tools.FilesLocateFromTerminal, !state.canLocateSFTPFromTerminal(view))
-	}
-	if !local && !view.localOnly {
 		addHeader(hitSFTPLocateTerminal, iconTerminal, messages.Tools.FilesLocateTerminal, !state.canLocateSFTPTerminal(view))
 	}
 	headerTools = state.orderToolbarTools(toolbarSFTP, headerTools, false)
@@ -487,14 +532,15 @@ func (state *State) declareSFTPPanel(session *Session) {
 		// The List fills the panel edge to edge: the panel's padding beside the
 		// rows is the list's background too, so a drag can start anywhere beside
 		// them. The rows keep the same width and origin they had inside it.
+		dateLayout := folder.columnFit.displayDateLayout(s.columnWidths[sftpColumnModified])
 		s.listSlot = ui.List(&folder.list, len(rows), func(row ui.ListRow) {
-			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
-		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).
+			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths, dateLayout)
+		}).Grow(1).SmoothWheel().Sideways().MinContentWidth(contentRowWidth).
 			MarginSides(0, -sftpPad, 0, -sftpPad).
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
-		if returning {
+		if returning || restoreSizeOffset {
 			scroll := s.listSlot.ScrollState()
 			// The first layout estimates the viewport from the whole window.
 			// Apply the exact offset, including any partially visible row.
@@ -782,7 +828,7 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, view 
 // afterSFTPListChoice reports a choice the List delivered: the count, and the
 // folder the first click of a double click would open.
 func (state *State) afterSFTPListChoice(view *sftpView, folder *sftpFolder) {
-	view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
+	view.setItemCountStatus(sftpItems, selectedSFTPCount(view))
 	if folder.searching() || view.local || view.busy || selectedSFTPCount(view) != 1 {
 		return
 	}
@@ -796,26 +842,12 @@ func (state *State) afterSFTPListChoice(view *sftpView, folder *sftpFolder) {
 	}
 }
 
-// sftpColumnWidths is the default size and modification-time widths for a
-// list whose columns have width. They keep the room-based defaults as a floor
-// and grow to the measured date when the interface font or text size needs
-// more, so the modification time is never cut off by default.
-func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
-	modified, size = 82, 54
-	content := state.sftpColumnShortText
-	if width >= 360 {
-		modified, size = 108, 64
-		content = state.sftpColumnModifiedText
-	}
-	if content > 0 {
-		modified = max(modified, content+sftpColumnNameGap)
-	}
-	return
-}
-
 // sftpHeaderText keeps a column's label with its sort arrow appended, so a
 // header painted every frame does not build the string again.
-type sftpHeaderText struct{ label, ascending, descending string }
+type sftpHeaderText struct {
+	label, ascending, descending string
+	width                        float32
+}
 
 func (text *sftpHeaderText) sorted(label string, descending bool) string {
 	if text.label != label {
@@ -852,7 +884,7 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 			color = state.pal.accent
 		}
 		textBox := ui.Text(text).FontSize(metrics.FontSizeS).Color(color).LineHeight(sftpListHeaderHeight).Ellipsis()
-		textBox = textBox.Width(max(0, width-4))
+		textBox = textBox.Width(max(0, width-sftpColumnHeaderInset))
 		if column > 0 {
 			textBox.TextEnd()
 		}
@@ -897,7 +929,7 @@ func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bo
 // which takes the room and ends with an ellipsis, and, when there is room, its
 // modification time. A selected row is tinted; the pointer lightens one. A
 // search result has its folder after the name, where the columns would be.
-func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view *sftpView, result bool, rowWidth float32, columns sftpColumnMetrics) {
+func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view *sftpView, result bool, rowWidth float32, columns sftpColumnMetrics, dateLayout string) {
 	rows := folder.shownRows()
 	if row.Index < 0 || row.Index >= len(rows) {
 		return
@@ -973,13 +1005,7 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 			}
 			text := entry.columnText(column.Key)
 			if column.Key == sftpColumnModified {
-				full := state.sftpColumnModifiedText
-				if full == 0 {
-					full = 100
-				}
-				if columns[column.Key] < full && len(text) > 5 {
-					text = text[5:]
-				}
+				text = sftpDateText(text, dateLayout)
 			}
 			ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().TextEnd().Shrink(0)
 		}
@@ -1213,6 +1239,10 @@ func (state *State) copySFTPError(view *sftpView, message string) {
 // body and footer are page elements; the fields are painted into the slots it
 // leaves.
 func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
+	if view.acl != nil {
+		state.declareACL(view)
+		return
+	}
 	messages := state.messages
 	title := ""
 	description := ""
@@ -1375,6 +1405,10 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 // the application's identities, and the view keeps the draw so the footer is
 // the same when an application modal stands beside the dialog.
 func (state *State) declareSFTPDialogFooter(view *sftpView) {
+	if state.canOpenACL(view) {
+		ui.Button("NFSv4 ACL…").Outline().Hit(hitSFTPACL, "NFSv4 ACL")
+		ui.Spacer().Grow(1)
+	}
 	if view.dialog == sftpDialogDownloadConflict {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPDialogCancel, Label: view.dialogCancelLabel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSFTPDialogReplace, Label: state.messages.SFTPDownloadReplace, Variant: components.ButtonDanger},
@@ -1421,15 +1455,19 @@ func (state *State) declareSFTPChmodBit(id gfx.ID, label string, checked, enable
 	return cell
 }
 
-// declareSFTPDialogField declares field i (0 the first, 1 a link's target) of a dialog as a
-// page field: a labelled row around a text bound to the dialog's editor. The error of the
-// dialog is the first field's.
-func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) {
+func (view *sftpView) bindDialogFields() {
 	if !view.dialogBound {
 		view.dialogTexts[0].Bind(&view.dialogEditor)
 		view.dialogTexts[1].Bind(&view.dialogEditor2)
 		view.dialogBound = true
 	}
+}
+
+// declareSFTPDialogField declares field i (0 the first, 1 a link's target) of a dialog as a
+// page field: a labelled row around a text bound to the dialog's editor. The error of the
+// dialog is the first field's.
+func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) {
+	view.bindDialogFields()
 	id := hitSFTPDialogField
 	if i == 1 {
 		id = hitSFTPDialogField2

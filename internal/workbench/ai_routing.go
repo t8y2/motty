@@ -51,17 +51,21 @@ type routePrompt struct {
 	reply                 chan routeReply
 	run                   *aiRun
 }
+type aiConversationRoutes struct {
+	session    routeSession
+	retry      *aiPendingRun
+	retryAfter time.Time
+	pending    *routePrompt
+	unbound    map[int64]bool
+}
+
 type aiRouting struct {
 	routeData
-	session         routeSession
-	retry           *aiPendingRun
-	retryAfter      time.Time
-	pending         *routePrompt
+	*aiConversationRoutes
 	loaded          bool
 	raw             string
 	revision        uint64
 	nextRefresh     time.Time
-	unbound         map[int64]bool
 	probing         map[routeModel]bool
 	unavailable     map[routeModel]bool
 	probeGeneration int
@@ -135,7 +139,7 @@ func (s *State) routeLabel(m routeModel) string {
 	}
 	p, ok := s.aiProviderByID(m.ID)
 	if !ok {
-		return m.Name + " (" + s.noteText("unavailable", "不可用") + ")"
+		return m.Name + " (" + s.noteText("unavailable", "不可用", "недоступна") + ")"
 	}
 	if m.Name == "" {
 		return p.Name + " / *"
@@ -163,7 +167,7 @@ func (s *State) routeCancel() {
 func (s *State) routePause() {
 	if q := s.ai.routes.pending; q != nil {
 		if q.remaining > 0 {
-			q.manualReason = s.noteText("Countdown cancelled", "已取消倒计时，请手动确认")
+			q.manualReason = s.noteText("Countdown cancelled", "已取消倒计时，请手动确认", "Отсчёт отменён")
 		}
 		q.remaining = 0
 	}
@@ -178,12 +182,12 @@ func (r *aiRouting) cooling(m routeModel) time.Time {
 func (s *State) routeAutoBlock() string {
 	r := &s.ai.routes
 	if r.session.Locked {
-		return s.noteText("Model locked", "当前模型已锁定")
+		return s.noteText("Model locked", "当前模型已锁定", "Модель закреплена")
 	}
 	now := time.Now()
 	r.session.Switches = slices.DeleteFunc(r.session.Switches, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
 	if len(r.session.Switches) >= r.Policy.Hourly {
-		return s.noteText("Hourly limit reached", "本会话已达每小时自动切换上限")
+		return s.noteText("Hourly limit reached", "本会话已达每小时自动切换上限", "Достигнут часовой лимит")
 	}
 	return ""
 }
@@ -196,13 +200,13 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 	p, valid := s.routeTarget(q.target)
 	if !valid {
 		s.routeCancel()
-		a.notice = s.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置")
+		a.notice = s.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置", "Целевая модель недоступна. Проверьте настройки модели и провайдера.")
 		return
 	}
 	if auto {
 		q.manualReason = s.routeAutoBlock()
 		if q.manualReason == "" && r.cooling(q.target).After(time.Now()) {
-			q.manualReason = s.noteText("Target model cooling down", "目标模型冷却中")
+			q.manualReason = s.noteText("Target model cooling down", "目标模型冷却中", "Для целевой модели действует пауза")
 		}
 		if q.manualReason != "" {
 			q.remaining = 0
@@ -216,7 +220,7 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 		keyed, ok = s.aiKeyedProvider(p, nil)
 		if !ok {
 			q.remaining = 0
-			a.notice = s.noteText("Unlock credentials first", "请先解锁凭据")
+			a.notice = s.noteText("Unlock credentials first", "请先解锁凭据", "Сначала разблокируйте учётные данные")
 			return
 		}
 		client = s.aiProvider(keyed)
@@ -299,7 +303,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 		src := current
 
 		result := make(chan routeReply, 1)
-		if !s.aiPost(func(st *State) {
+		if !s.aiPostRun(run, func(st *State) {
 			st.loadRoutes()
 			a := &st.ai
 			r := &a.routes
@@ -326,7 +330,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 				reason = fmt.Sprintf("HTTP %d", f.HTTP)
 			}
 			if rule != "" {
-				reason += " · " + rule
+				reason += " (" + rule + ")"
 			}
 			var cooldown time.Duration
 			if p.Cool && minutes > 0 {
@@ -356,9 +360,9 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 			if p.Fail == routing.Auto && !partial {
 				switch {
 				case run.routeCount >= max(1, p.Max):
-					q.manualReason = st.noteText("Task limit reached", "本次任务已达自动转移上限")
+					q.manualReason = st.noteText("Task limit reached", "本次任务已达自动转移上限", "Достигнут лимит переключений для задачи")
 				case rule == "" && (f.HTTP == 400 || f.HTTP == 403 || f.HTTP == 422):
-					q.manualReason = st.noteText("Confirm this request error", "此请求错误需手动确认或配置高级规则")
+					q.manualReason = st.noteText("Confirm this request error", "此请求错误需手动确认或配置高级规则", "При этой ошибке запроса подтвердите переключение вручную или настройте правило")
 				default:
 					st.routeStartCountdown(q)
 				}
@@ -386,8 +390,8 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 }
 func (s *State) routeStartCountdown(q *routePrompt) {
 	a := &s.ai
-	if !s.aiPanelVisible() || a.panel.history {
-		q.manualReason = s.noteText("Panel not active", "对话面板未显示，请手动确认")
+	if a.aiConversation != a.selected || !s.aiPanelVisible() || a.panel.history {
+		q.manualReason = s.noteText("Panel not active", "对话面板未显示，请手动确认", "Панель чата неактивна")
 	} else if q.manualReason = s.routeAutoBlock(); q.manualReason == "" {
 		q.remaining = max(1, a.routes.Policy.Delay)
 		s.routeCountdown(q)
@@ -443,7 +447,7 @@ func (s *State) routeProbe(m routeModel) {
 			if r.probeGeneration != generation {
 				return
 			}
-			if current, ok := st.routeTarget(m); !ok || current != p {
+			if current, ok := st.routeTarget(m); !ok || !sameProvider(current, p) {
 				return
 			}
 			success := res.Status == probe.StatusSuccess
@@ -515,7 +519,7 @@ func (s *State) routeIdle() {
 	slot, period := s.activeRouteSlot(src, now)
 	if x.Kind == "fail" && !x.Dismissed && p.Fail != routing.Off && s.routeAvailable(x.Original) {
 		if x.Recovered && !r.cooling(x.Original).After(now) && s.idleRouteTarget(x.Original) {
-			q := &routePrompt{kind: "return", source: src, target: x.Original, reason: s.noteText("Original model check passed", "原模型可用性检测已通过")}
+			q := &routePrompt{kind: "return", source: src, target: x.Original, reason: s.noteText("Original model check passed", "原模型可用性检测已通过", "Original model check passed")}
 			r.pending = q
 			x.Dismissed = true
 			// One prompt covers both decisions. Declining recovery must not
@@ -567,4 +571,14 @@ func (s *State) routeIdle() {
 		s.routeAccept(q, true)
 	}
 	return
+}
+
+// sameProvider reports whether two provider records describe the same
+// connection. The Headers slice cannot compare with ==.
+func sameProvider(a, b store.Provider) bool {
+	return a.ID == b.ID && a.Name == b.Name && a.Kind == b.Kind && a.BaseURL == b.BaseURL &&
+		a.ModelsURL == b.ModelsURL && a.ProxyURL == b.ProxyURL && a.CLIPath == b.CLIPath &&
+		a.AuthStyle == b.AuthStyle && a.APIFormat == b.APIFormat &&
+		a.HasKey == b.HasKey && a.HasProxyPassword == b.HasProxyPassword && a.HasHeaderValues == b.HasHeaderValues && a.Enabled == b.Enabled &&
+		slices.Equal(a.Headers, b.Headers)
 }

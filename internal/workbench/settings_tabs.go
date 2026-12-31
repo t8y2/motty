@@ -130,7 +130,7 @@ func (state *State) settingsTabLabel(tab settingsTab) string {
 	case settingsTabTerminalAssist:
 		return m.SettingsTabTerminalAssist
 	case settingsTabAIRoutes:
-		return state.noteText("Routing", "AI 路由")
+		return state.noteText("Routing", "AI 路由", "Маршрутизация")
 	case settingsTabAIProviders:
 		return m.SettingsTabAIProviders
 	case settingsTabAIBehavior:
@@ -198,6 +198,7 @@ func (state *State) previewSettingsTab(tab settingsTab) bool {
 	if state.settingsSubTabs == nil {
 		state.settingsSubTabs = map[settingsCategory]settingsTab{}
 	}
+	state.ai.cfg.loginCheck = nil
 	state.settingsSubTabs[category] = tab
 	state.settings.tabChoice = tab
 	state.settingsScroll = 0
@@ -224,7 +225,7 @@ func (state *State) selectSettingsTab(tab settingsTab) bool {
 			state.settingsSubTabsSaved = map[settingsCategory]settingsTab{}
 		}
 		state.settingsSubTabsSaved[category] = tab
-		state.save()
+		state.saveNavigation()
 	}
 	return changed
 }

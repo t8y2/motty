@@ -68,6 +68,9 @@ type detachedPanelWindow struct {
 	// popups is the popup menus of this window's own page, such as the
 	// assistant's target selector list, kept apart from the main window's.
 	popups popupMenus
+	// tooltip shows the hover hints of this window's own hits, such as the
+	// assistant target list's elided rows.
+	tooltip components.HoverTooltip
 }
 
 func panelIsPerSession(panel sidePanel) bool {
@@ -488,7 +491,7 @@ func (state *State) syncDetachedPanels() {
 			case sidePanelMonitor:
 				state.ensureMonitor(session)
 			case sidePanelFiles:
-				if session.files == nil || (!session.files.local && session.files.worker == nil) {
+				if session.needsFilePanelWorker() {
 					state.openSFTP(session)
 				}
 			}
@@ -783,32 +786,30 @@ func (w *detachedPanelWindow) config(width, height int, origin *gfx.Point) app.C
 	minW, minH := w.module.minSize()
 	title := state.moduleLabel(w.module)
 	if sub := w.subtitle(); sub != "" && panelIsPerSession(w.panel) {
-		title += " · " + sub
+		title = sub + " — " + title
 	}
 	base := app.Config{
-		Title:          title,
-		Icon:           state.WindowIcon(),
-		Width:          width,
-		Height:         height,
-		MinWidth:       minW,
-		MinHeight:      minH,
-		Origin:         origin,
-		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: standaloneTitlebarHeight,
-		WindowControls: state.WindowControlsStyle,
-		ClearColor:     windowClearColor(state.pal.workspace),
-		WindowBorderColor: func() app.Color {
-			return windowClearColor(state.pal.windowStroke)
-		},
-		Tree:       &tree,
-		Paint:      w.paint,
-		OnPointer:  w.bodyPointer,
-		OnKey:      w.bodyKey,
-		OnShortcut: w.shortcut,
-		OnScroll:   w.bodyScroll,
-		OnFileDrop: w.fileDrop,
-		TextInput:  w.bodyTextInput,
-		OnClosed:   w.onClosed,
+		Title:             title,
+		Icon:              state.WindowIcon(),
+		Width:             width,
+		Height:            height,
+		MinWidth:          minW,
+		MinHeight:         minH,
+		Origin:            origin,
+		WindowMode:        app.WindowCustomTitlebar,
+		TitlebarHeight:    standaloneTitlebarHeight,
+		WindowControls:    state.WindowControlsStyle,
+		ClearColor:        windowClearColor(state.pal.workspace),
+		WindowBorderColor: state.WindowBorderColor,
+		Tree:              &tree,
+		Paint:             w.paint,
+		OnPointer:         w.bodyPointer,
+		OnKey:             w.bodyKey,
+		OnShortcut:        w.shortcut,
+		OnScroll:          w.bodyScroll,
+		OnFileDrop:        w.fileDrop,
+		TextInput:         w.bodyTextInput,
+		OnClosed:          w.onClosed,
 		OnFrameChange: func(frame gfx.Rect) {
 			state.rememberModuleWindowFrame(w.module, frame)
 		},
@@ -875,6 +876,8 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 			}
 			w.popups.end()
 		}
+		// Last, so a tooltip is never covered by what it describes.
+		w.tooltip.Paint(canvas, state.Theme(), full, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	})
 }
 
@@ -934,6 +937,7 @@ func (w *detachedPanelWindow) declareAssistantTitlebarActions() {
 	state := w.owner
 	m := state.messages.AIPanel
 	panel := &state.ai.panel
+	state.declareAIFindButton(24)
 	panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(24, 24)
 	panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(24, 24)
 }
@@ -1046,11 +1050,10 @@ func (w *detachedPanelWindow) bodyPointer(event gfx.PointerEvent) gfx.EventResul
 			if res, handled = w.popups.pointer(event); handled {
 				return
 			}
-			if state.aiTrackPointer(event) {
-				res, handled = gfx.EventResult{Repaint: true}, true
-				return
-			}
+			repaint := state.aiTrackPointer(event)
 			res, handled = state.aiPointer(event)
+			res.Repaint = res.Repaint || repaint
+			handled = handled || repaint
 		})
 		if handled {
 			return res
@@ -1127,7 +1130,7 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		var handled bool
 		w.withDetachedContext(true, func() {
 			if chord, ok := keymap.FromEvent(event); ok {
-				action := state.workspaceShortcut(chord)
+				action := state.workspaceShortcut(chord, event.Target)
 				if res, handled = state.sftpClipboardShortcut(event, action); handled {
 					return
 				}
@@ -1169,7 +1172,11 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	case sidePanelAssistant:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(false, func() { res, handled = state.aiPanelKey(event) })
+		w.withDetachedContext(false, func() {
+			if res, handled = state.aiPanelShortcut(event); !handled {
+				res, handled = state.aiPanelKey(event)
+			}
+		})
 		if handled {
 			return res
 		}

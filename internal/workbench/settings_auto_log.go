@@ -23,6 +23,25 @@ type autoLogSettings struct {
 	KeepFiles  int    `json:"keep_files,omitempty"`
 }
 
+// Keep the live path absolute for the writer, picker and Reveal action.
+// Only folders inside a portable copy should move with its executable.
+func (cfg autoLogSettings) forStorage(portableRoot string) autoLogSettings {
+	if portableRoot != "" && cfg.Directory != "" {
+		if rel, err := filepath.Rel(portableRoot, cfg.Directory); err == nil && filepath.IsLocal(rel) {
+			cfg.Directory = filepath.ToSlash(rel)
+		}
+	}
+	return cfg
+}
+
+func (cfg autoLogSettings) resolved(portableRoot string) autoLogSettings {
+	dir := filepath.FromSlash(cfg.Directory)
+	if portableRoot != "" && filepath.IsLocal(dir) {
+		cfg.Directory = filepath.Join(portableRoot, dir)
+	}
+	return cfg
+}
+
 func (cfg autoLogSettings) retention() int {
 	switch cfg.Days {
 	case 7, 30, 90, -1:
@@ -209,7 +228,7 @@ func (state *State) paintAutoLog(page *settingsPage) {
 	}
 	page.actionRow(m.AutoLogFolder, elideMiddleRunes(cfg.Directory, 64), false, actions...)
 	days := cfg.retention()
-	settingsSelectRow(page, m.AutoLogRetention, m.AutoLogLimit, &days, []int{7, 30, 90, -1}, func(n int) string {
+	settingsSelectRow(page, m.AutoLogRetention, "", &days, []int{7, 30, 90, -1}, func(n int) string {
 		if n < 0 {
 			return m.AutoLogForever
 		}
@@ -220,7 +239,7 @@ func (state *State) paintAutoLog(page *settingsPage) {
 		state.applyAutoLog(next)
 		state.save()
 	})
-	state.paintAutoLogStepper(page, m.AutoLogSegment, m.AutoLogSegmentDescription, hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
+	state.paintAutoLogStepper(page, m.AutoLogSegment, "", hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
 		&state.autoLogFileSizeEdit, cfg.fileSizeMB(), outputlog.MinSegmentMiB, outputlog.MaxSegmentMiB)
 	state.paintAutoLogStepper(page, m.AutoLogKeep, m.AutoLogKeepDescription, hitAutoLogKeepMinus, hitAutoLogKeepValue, hitAutoLogKeepPlus,
 		&state.autoLogKeepEdit, cfg.keepFiles(), outputlog.MinMaxFiles, outputlog.MaxMaxFiles)
