@@ -282,7 +282,7 @@ func (state *State) declareSFTPPanel(session *Session) {
 	if showSudo {
 		width -= sudoWidth + gap
 	}
-	showDocker := !local && session.hasServer() && commandSystem(session) != sshconn.SystemWindows
+	showDocker := (session.hasServer() || (session.isLocal() && session.wslDistro() == "")) && commandSystem(session) != sshconn.SystemWindows && (!local || session.isLocal())
 	reserve := 2
 	if showDocker {
 		reserve++

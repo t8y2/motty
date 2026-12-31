@@ -614,14 +614,13 @@ type remoteToolsView struct {
 }
 
 // remoteToolsOffered reports whether a session can list processes and
-// containers: a live shell on a connected server, or on a WSL distribution,
-// which runs the same Linux commands inside it. A plain local terminal is not
-// offered them, since its own processes are already in the resource monitor.
+// containers: a live shell on a connected server, a WSL distribution, or a
+// local terminal on this computer, where the same commands run locally.
 func (state *State) remoteToolsOffered(session *Session) bool {
 	if session == nil || session.conn == nil || session.phase != sshconn.PhaseConnected || session.term == nil || !session.term.live {
 		return false
 	}
-	return session.hasServer() || session.wslDistro() != ""
+	return session.hasServer() || session.isLocal()
 }
 
 func (state *State) openRemoteTools(session *Session) {
@@ -962,7 +961,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.followContainerLog(container)
 	case id == hitRemoteShell && (view.tab == remoteContainers || view.tab == remoteCompose || view.tab.hasContainerGroups()):
 		source, ok := state.remoteSession()
-		if !ok || commandSystem(source) == sshconn.SystemWindows {
+		if !ok || !containerShellSupported(source) {
 			view.status, view.failed = m.RemoteShellUnsupportedHost, true
 			return
 		}
@@ -2138,7 +2137,7 @@ var containerShellPresets = [...]string{"bash", "sh", "ash", "zsh"}
 
 func (state *State) remoteShellSupported() bool {
 	source, ok := state.remoteSession()
-	return ok && commandSystem(source) != sshconn.SystemWindows
+	return ok && containerShellSupported(source)
 }
 
 func (state *State) effectiveContainerShellConfig() (containerShellMode, string) {
@@ -2224,39 +2223,42 @@ func (state *State) openContainerShell(container remotetools.Container) {
 		return
 	}
 	preferred := mode.String()
-	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, []string, error) {
 		if preferred == "" {
-			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			return remotetools.ShellCommandArgv(ctx, runner, runtime, container.ID)
 		}
-		return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
+		return remotetools.ShellCommandPreferArgv(ctx, runner, runtime, container.ID, preferred)
 	})
 }
 
 func (state *State) openContainerShellWith(container remotetools.Container, shell string) {
-	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-		return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, []string, error) {
+		return remotetools.ShellCommandWithArgv(ctx, runner, runtime, container.ID, shell)
 	})
 }
 
 func (state *State) openContainerShellCustom(container remotetools.Container, command string) {
-	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-		return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, []string, error) {
+		return remotetools.CustomShellCommandArgv(ctx, runner, runtime, container.ID, command)
 	})
 }
 
 // Keep the engine resolved for this shell. The tools window can change
 // Docker contexts or close before the user opens the file panel.
-func (state *State) runContainerShell(container remotetools.Container, build func(context.Context, remotetools.Runner, remotetools.Runtime) (string, error)) {
+func (state *State) runContainerShell(container remotetools.Container, build func(context.Context, remotetools.Runner, remotetools.Runtime) (string, []string, error)) {
 	target := sftpContainerTarget{id: container.ID, name: container.Name}
+	var argv []string
 	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			if program, _, dockerContext, ok := remotetools.ResolvedEngine(runner); ok {
 				target.engine = sftpContainerEngine{program: program, dockerContext: dockerContext, runtime: runtime}
 			}
-			return build(ctx, runner, runtime)
+			cmd, args, err := build(ctx, runner, runtime)
+			argv = args
+			return cmd, err
 		},
 		func(state *State, session *Session, command string) error {
-			return state.openRemoteContainerTab(session.ID, target, command)
+			return state.openRemoteContainerTab(session.ID, target, command, argv)
 		})
 }
 
@@ -2823,7 +2825,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
-			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || commandSystem(source) == sshconn.SystemWindows})
+			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || !containerShellSupported(source)})
 			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 		} else {
 			project, selected := state.selectedCompose()
@@ -2842,7 +2844,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
-			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || commandSystem(source) == sshconn.SystemWindows})
+			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || !containerShellSupported(source)})
 			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 		} else if view.tab == remoteImages {
 			// An image row keeps the image's actions; its members have their own.
@@ -2887,7 +2889,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteRename, Label: m.RemoteRename, Variant: components.ButtonDefault, Disabled: !selected})
 		}
 		add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
-		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !selected || !container.Running() || selectedPending || !connected || commandSystem(source) == sshconn.SystemWindows})
+		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !selected || !container.Running() || selectedPending || !connected || !containerShellSupported(source)})
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 	}
 	for i := 1; i < count; i++ {

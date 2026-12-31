@@ -1654,6 +1654,7 @@ type State struct {
 	// the tools window the next command tab is a shell for.
 	pendingContainer      *sftpContainerTarget
 	pendingContainerTools *remoteToolsWindow
+	pendingContainerArgv  []string
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
 	// pendingMux is the multiplexer session the next command tab attaches to,
@@ -5131,7 +5132,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	container, containerTools := state.pendingContainer, state.pendingContainerTools
-	state.pendingContainer, state.pendingContainerTools = nil, nil
+	containerArgv := state.pendingContainerArgv
+	state.pendingContainer, state.pendingContainerTools, state.pendingContainerArgv = nil, nil, nil
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
 	mux := state.pendingMux
@@ -5168,9 +5170,10 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	if command != "" {
 		session.containerTools = containerTools
+		session.containerArgv = containerArgv
 		if container != nil {
 			session.containerName = container.name
-			if !sudo && !session.isLocal() {
+			if !sudo {
 				session.initialContainer = container
 			}
 		}
