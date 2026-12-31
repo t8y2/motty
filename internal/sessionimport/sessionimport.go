@@ -802,7 +802,8 @@ func parsePuTTYRegistry(text, source string) Result {
 		values map[string]string
 		inKey  bool
 		flush  = func() {
-			if inKey && values != nil {
+			// PuTTY treats this reserved profile as defaults for new sessions.
+			if inKey && values != nil && !strings.EqualFold(name, defaultName) {
 				addPuTTYSession(&result, name, values, source)
 			}
 			inKey, values = false, nil
