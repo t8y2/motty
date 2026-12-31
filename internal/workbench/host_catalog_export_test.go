@@ -412,14 +412,17 @@ func TestHostCatalogExcelPreservesEncodingSharedCredentialPasswordAndDistinctDup
 	src.messages = i18n.For(i18n.Chinese)
 	src.secrets.vault = openExportTestVault(t)
 
-	cred := credential{ID: "cred_excel", Name: "Shared", User: "ops"}
+	cred := credential{ID: "cred_excel", Name: "Shared", User: "cred-user"}
 	src.credentials = []credential{cred}
 
-	sharedHost := testCatalogHost(1, "host_shared", "Shared Cred", "Prod", "10.1.0.1", "ops", 22, "GBK")
+	sharedHost := testCatalogHost(1, "host_shared", "Shared Cred", "Prod", "10.1.0.1", "", 22, "GBK")
 	sharedHost.Credential = cred.ID
+	promptHost := testCatalogHost(4, "host_prompt", "Prompt User", "Prod", "10.1.0.3", "", 22, "")
+	promptHost.Credential = cred.ID
+	promptHost.PromptUsername = true
 	sameA := testCatalogHost(2, "host_same_a", "Target A", "Prod", "10.1.0.2", "root", 2222, "Shift_JIS")
 	sameB := testCatalogHost(3, "host_same_b", "Target B", "Prod", "10.1.0.2", "root", 2222, "")
-	src.hosts = []Host{sharedHost, sameA, sameB}
+	src.hosts = []Host{sharedHost, promptHost, sameA, sameB}
 
 	secretA, _ := hostPasswordSecretName(sameA)
 	secretB, _ := hostPasswordSecretName(sameB)
@@ -432,8 +435,8 @@ func TestHostCatalogExcelPreservesEncodingSharedCredentialPasswordAndDistinctDup
 	}
 
 	data, count, err := src.buildHostCatalogWorkbook(src.hosts, true)
-	if err != nil || count != 3 {
-		t.Fatalf("buildHostCatalogWorkbook = (%d, %v), want (3, nil)", count, err)
+	if err != nil || count != 4 {
+		t.Fatalf("buildHostCatalogWorkbook = (%d, %v), want (4, nil)", count, err)
 	}
 
 	// Import into a state using a different interface language.
@@ -452,28 +455,36 @@ func TestHostCatalogExcelPreservesEncodingSharedCredentialPasswordAndDistinctDup
 		t.Fatalf("commitHostCatalogExcel: %s", failure)
 	}
 
-	if len(dst.hosts) != 3 {
-		t.Fatalf("dst.hosts = %d, want 3", len(dst.hosts))
+	if len(dst.hosts) != 4 {
+		t.Fatalf("dst.hosts = %d, want 4", len(dst.hosts))
 	}
 	wantByLabel := map[string]struct {
 		group    string
+		user     string
 		encoding string
 		password string
 	}{
-		"Shared Cred": {group: "Prod", encoding: "GBK", password: "cred-pass"},
-		"Target A":    {group: "Prod", encoding: "Shift_JIS", password: "pass-a"},
-		"Target B":    {group: "Prod", encoding: "", password: "pass-b"},
+		"Shared Cred": {group: "Prod", user: "cred-user", encoding: "GBK", password: "cred-pass"},
+		"Prompt User": {group: "Prod", user: "", encoding: "", password: ""},
+		"Target A":    {group: "Prod", user: "root", encoding: "Shift_JIS", password: "pass-a"},
+		"Target B":    {group: "Prod", user: "root", encoding: "", password: "pass-b"},
 	}
 	for _, host := range dst.hosts {
 		want := wantByLabel[host.Label]
-		if host.Group != want.group || host.Encoding != want.encoding {
-			t.Fatalf("host %q = (group=%q, encoding=%q), want (%q, %q)", host.Label, host.Group, host.Encoding, want.group, want.encoding)
+		if host.Group != want.group || host.User != want.user || host.Encoding != want.encoding {
+			t.Fatalf("host %q = (group=%q, user=%q, encoding=%q), want (%q, %q, %q)", host.Label, host.Group, host.User, host.Encoding, want.group, want.user, want.encoding)
 		}
 		name, ok := hostPasswordSecretName(host)
 		if !ok {
 			t.Fatalf("host %q has no password secret name", host.Label)
 		}
 		got, found, err := dst.secrets.vault.Get(name)
+		if want.password == "" {
+			if err != nil || found {
+				t.Fatalf("host %q unexpectedly exported password: found=%v err=%v", host.Label, found, err)
+			}
+			continue
+		}
 		if err != nil || !found || got != want.password {
 			t.Fatalf("host %q password = (%q, %v, %v), want %q", host.Label, got, found, err, want.password)
 		}

@@ -175,14 +175,18 @@ func (state *State) buildHostCatalogWorkbook(hosts []Host, includePasswords bool
 			if state.secrets.vault == nil {
 				return nil, 0, vault.ErrUnavailable
 			}
-			name, ok := state.hostPasswordSecretNameForCopy(host)
-			if ok {
-				value, found, err := state.secrets.vault.Get(name)
-				if err != nil {
-					return nil, 0, err
-				}
-				if found {
-					password = value
+			// Excel drops both Credential and PromptUsername, so never attach a
+			// shared credential's password to a row whose login is blank.
+			if !(host.PromptUsername && !host.askedUser && state.usesPasswordCredential(host)) {
+				name, ok := state.hostPasswordSecretNameForCopy(host)
+				if ok {
+					value, found, err := state.secrets.vault.Get(name)
+					if err != nil {
+						return nil, 0, err
+					}
+					if found {
+						password = value
+					}
 				}
 			}
 		}
@@ -194,12 +198,18 @@ func (state *State) buildHostCatalogWorkbook(hosts []Host, includePasswords bool
 		if host.Port > 0 {
 			port = xlsx.NumberCell(int(host.Port))
 		}
+		user := host.User
+		if user == "" {
+			// Excel drops the shared credential link, so carry its login name
+			// alongside its password (storedLogin respects PromptUsername).
+			user = state.storedLogin(host)
+		}
 		row := make([]xlsx.Cell, hostSheetColumns)
 		row[hostSheetGroup] = xlsx.TextCell(host.Group)
 		row[hostSheetName] = xlsx.TextCell(host.Label)
 		row[hostSheetAddress] = xlsx.TextCell(host.Address)
 		row[hostSheetPort] = port
-		row[hostSheetUser] = xlsx.TextCell(host.User)
+		row[hostSheetUser] = xlsx.TextCell(user)
 		row[hostSheetPassword] = xlsx.TextCell(password)
 		row[hostSheetProtocol] = xlsx.TextCell(hostSheetProtocolOf(host))
 		row[hostSheetViaSSH] = xlsx.TextCell(hostSheetViaSSHOf(host))
