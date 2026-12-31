@@ -2978,6 +2978,8 @@ var chineseTools = ToolsMessages{
 	CursorShapeUnderline:            "下划线",
 	CursorProgramRow:                "锁定光标形状",
 	ScrollbarLabel:                  "终端回滚",
+	BackspaceSelectionRow:           "选中后可退格全部删除",
+	BackspaceSelectionDescription:   "按退格键删除当前未提交命令中选中的全部文字。需要 Shell 集成，仅作用于当前窗格。",
 	CopyOnSelectRow:                 "选中即复制",
 	WordSeparatorsRow:               "单词分隔符",
 	WordSeparatorsPlaceholder:       "默认",

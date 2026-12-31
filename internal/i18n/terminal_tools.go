@@ -370,6 +370,8 @@ type ToolsMessages struct {
 	CursorShapeUnderline            string
 	CursorProgramRow                string
 	ScrollbarLabel                  string
+	BackspaceSelectionRow           string
+	BackspaceSelectionDescription   string
 	CopyOnSelectRow                 string
 	WordSeparatorsRow               string
 	WordSeparatorsPlaceholder       string

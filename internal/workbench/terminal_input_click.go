@@ -49,3 +49,52 @@ func (state *State) moveInputCursor(session *Session, position term.Position) bo
 	terminal.send(bytes.Repeat(press, moves))
 	return true
 }
+
+// deleteInputSelection edits only a selection owned by the current shell prompt.
+// Like click-to-move, the edit belongs to this pane's selected buffer.
+func (state *State) deleteInputSelection(session *Session) bool {
+	t := session.term
+	if !state.terminalBackspaceSelection || state.broadcasting(session.ID) || t.preedit.Composing || t.shell == nil || t.ended || t.transferHoldsInput || !t.commandReporting ||
+		!t.inputGuard.active || !t.selection.selected || t.selection.block ||
+		t.screen.Modes().AltScreen || t.screen.Modes().Win32Input || t.screen.KeyboardFlags() != 0 {
+		return false
+	}
+	if t.takeOutput != nil {
+		t.takeOutput()
+	}
+	if t.shell == nil || !t.inputGuard.active || !t.selection.selected ||
+		t.screen.Modes().AltScreen || t.screen.Modes().Win32Input || t.screen.KeyboardFlags() != 0 {
+		return false
+	}
+	move, count, ok := t.screen.InputSelectionDelete(t.selection.anchor, t.selection.focus)
+	if !ok {
+		return false
+	}
+	key := gfx.KeyRight
+	if move < 0 {
+		key, move = gfx.KeyLeft, -move
+	}
+	motion, _ := t.encodeTerminalKey(gfx.KeyEvent{Key: key})
+	erase, _ := t.encodeTerminalKey(gfx.KeyEvent{Key: gfx.KeyBackspace})
+	if len(erase) == 0 || move > 0 && len(motion) == 0 {
+		return false
+	}
+	state.completionFlushPendingCycle(session)
+	t.prediction.reset()
+	// Output was drained before measuring. Do not move the cursor again
+	// between validating the range and delivering the edit.
+	if move > 0 {
+		wire := bytes.Repeat(motion, move)
+		if !t.sendLogicalInput(wire, wire, false, true, false, true) {
+			return true
+		}
+	}
+	// Preserve per-key completion and empty-input bookkeeping. In particular,
+	// the final Backspace must release the hold set by cursor movement.
+	for range count {
+		if !t.sendLogicalInput(erase, erase, false, true, false, true) {
+			break
+		}
+	}
+	return true
+}

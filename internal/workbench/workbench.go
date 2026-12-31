@@ -284,6 +284,7 @@ var (
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
+	hitSettingsBackspaceSelection       = tree.ID(settingsHits, "settings-backspace-selection")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
@@ -1282,6 +1283,7 @@ type State struct {
 	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
 	// Control+V to the foreground program instead of pasting there, for
 	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
+	terminalBackspaceSelection                    bool
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool

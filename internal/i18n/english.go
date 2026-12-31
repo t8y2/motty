@@ -2978,6 +2978,8 @@ var englishTools = ToolsMessages{
 	CursorShapeUnderline:            "Underline",
 	CursorProgramRow:                "Always use my style",
 	ScrollbarLabel:                  "Terminal scrollback",
+	BackspaceSelectionRow:           "Delete selected input with Backspace",
+	BackspaceSelectionDescription:   "Press Backspace to delete all selected text in the current unsubmitted command. Requires shell integration and applies only to the current pane.",
 	CopyOnSelectRow:                 "Copy on select",
 	WordSeparatorsRow:               "Word separators",
 	WordSeparatorsPlaceholder:       "Default",
