@@ -586,3 +586,21 @@ func TestInputSelectionDeleteWithCursorBeforeSelection(t *testing.T) {
 		t.Fatal("submitted input remained editable")
 	}
 }
+
+func TestInputSelectionDeleteCountsLiteralTabOnce(t *testing.T) {
+	screen := promptTerminal(40, "a\tbc")
+	start, end := Point{1, 3}, Point{1, 9}
+	move, count, ok := screen.InputSelectionDelete(start, end)
+	if !ok || move != 0 || count != 3 {
+		t.Fatalf("selected %q: got (%d, %d, %v), want (0, 3, true)", screen.SelectedRange(start, end), move, count, ok)
+	}
+	if moves, ok := screen.InputMove(Position{Row: 0, Column: 3}); !ok || moves != -3 {
+		t.Fatalf("cursor movement across tab = %d, %v", moves, ok)
+	}
+	if _, _, ok := screen.InputSelectionDelete(Point{1, 4}, end); ok {
+		t.Fatal("partial tab selection was editable")
+	}
+	if _, _, ok := screen.InputSelectionDelete(start, Point{1, 5}); ok {
+		t.Fatal("selection ending inside tab was editable")
+	}
+}

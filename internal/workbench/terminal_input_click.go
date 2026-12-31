@@ -54,7 +54,7 @@ func (state *State) moveInputCursor(session *Session, position term.Position) bo
 // Like click-to-move, the edit belongs to this pane's selected buffer.
 func (state *State) deleteInputSelection(session *Session) bool {
 	t := session.term
-	if !state.terminalBackspaceSelection || t.shell == nil || t.ended || t.transferHoldsInput || !t.commandReporting ||
+	if !state.terminalBackspaceSelection || state.broadcasting(session.ID) || t.preedit.Composing || t.shell == nil || t.ended || t.transferHoldsInput || !t.commandReporting ||
 		!t.inputGuard.active || !t.selection.selected || t.selection.block ||
 		t.screen.Modes().AltScreen || t.screen.Modes().Win32Input || t.screen.KeyboardFlags() != 0 {
 		return false
@@ -79,11 +79,22 @@ func (state *State) deleteInputSelection(session *Session) bool {
 	if len(erase) == 0 || move > 0 && len(motion) == 0 {
 		return false
 	}
-	wire := append(bytes.Repeat(motion, move), bytes.Repeat(erase, count)...)
 	state.completionFlushPendingCycle(session)
 	t.prediction.reset()
 	// Output was drained before measuring. Do not move the cursor again
 	// between validating the range and delivering the edit.
-	t.sendLogicalInput(wire, wire, false, true, false, true)
+	if move > 0 {
+		wire := bytes.Repeat(motion, move)
+		if !t.sendLogicalInput(wire, wire, false, true, false, true) {
+			return true
+		}
+	}
+	// Preserve per-key completion and empty-input bookkeeping. In particular,
+	// the final Backspace must release the hold set by cursor movement.
+	for range count {
+		if !t.sendLogicalInput(erase, erase, false, true, false, true) {
+			break
+		}
+	}
 	return true
 }

@@ -375,6 +375,10 @@ func (t *Terminal) inputMovePoint(target Point, strict bool) (moves int, ok bool
 	if target.Column < row.cellCount() && row.cellAt(target.Column).Attr&WideTail != 0 && target.Column > 0 {
 		target.Column--
 	}
+	// A partial tab is a screen-cell position the shell cannot address.
+	if strict && target.Column < row.cellCount() && row.cellAt(target.Column).tab < 0 {
+		return 0, false
+	}
 	if pointLess(target, start) || (strict && target != original) {
 		return 0, false
 	}
@@ -459,7 +463,7 @@ func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point) 
 			}
 		}
 		for column := first; column < stop; column++ {
-			if column >= row.cellCount() || row.cellAt(column).Attr&WideTail == 0 {
+			if column >= row.cellCount() || (row.cellAt(column).Attr&WideTail == 0 && row.cellAt(column).tab >= 0) {
 				total++
 			}
 		}

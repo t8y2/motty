@@ -1054,7 +1054,7 @@ func watchADBLogcatPackage(conn adbLogcatConnection, view *remoteLogView, lc *ad
 	if interval <= 0 {
 		interval = logcatRetrackInterval
 	}
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTicker(interval) //appaudit:allow active package-filtered adb logcat has no PID-change event, so poll until its stream ends
 	defer ticker.Stop()
 	for {
 		select {
@@ -1542,7 +1542,7 @@ func (state *State) startADBLogcatRetrack(session *Session, view *remoteLogView,
 	lc.retrackCancel = cancel
 
 	go func() {
-		ticker := time.NewTicker(interval)
+		ticker := time.NewTicker(interval) //appaudit:allow wait for a selected Android package to restart because adb has no PID-change event and cancellation stops polling
 		defer ticker.Stop()
 		defer cancel()
 		for {

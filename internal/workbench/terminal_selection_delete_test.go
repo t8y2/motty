@@ -2,10 +2,13 @@ package workbench
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 func TestBackspaceDeletesCurrentInputSelection(t *testing.T) {
@@ -33,6 +36,8 @@ func TestBackspaceDeletesCurrentInputSelection(t *testing.T) {
 			terminal.screen.Write([]byte("\x1b]133;A;motty=test\a$ \x1b]133;B;motty=test\aabcdef"))
 			terminal.commandReporting = true
 			terminal.inputGuard.active = tc.active
+			terminal.inputGuard.known = true
+			terminal.inputGuard.prefix = "abcdef"
 			terminal.selection.selectRange(term.Point{Line: 1, Column: tc.start}, term.Point{Line: 1, Column: tc.end})
 			terminal.selection.block = tc.block
 			shell.mu.Lock()
@@ -42,6 +47,12 @@ func TestBackspaceDeletesCurrentInputSelection(t *testing.T) {
 			shell.mu.Lock()
 			got := string(shell.input)
 			shell.mu.Unlock()
+			if tc.name == "middle" && state.completion.autoHold.holds(session.ID) {
+				t.Fatal("selection deletion kept automatic completion suppressed")
+			}
+			if tc.name == "whole input" && !terminal.inputGuard.eraseRequested {
+				t.Fatal("whole-input deletion lost the erased-prompt signal")
+			}
 			if got != tc.want {
 				t.Fatalf("wire = %q, want %q", got, tc.want)
 			}
@@ -97,5 +108,52 @@ func TestBackspaceSelectionDisabledKeepsNormalBackspace(t *testing.T) {
 	state.terminalKey(session, gfx.KeyEvent{Key: gfx.KeyBackspace})
 	if got := shell.typed(); got != "\x7f" {
 		t.Fatalf("disabled setting sent %q, want one ordinary Backspace", got)
+	}
+}
+
+func TestBackspaceSelectionSkipsIMEComposition(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session := &state.sessions[0]
+	state.terminalBackspaceSelection = true
+	session.term.screen = term.New(40, 6, 100)
+	session.term.screen.SetPromptToken("test")
+	session.term.screen.Write([]byte("\x1b]133;A;motty=test\a$ \x1b]133;B;motty=test\aabcdef"))
+	session.term.commandReporting = true
+	session.term.inputGuard.active = true
+	session.term.selection.selectRange(term.Point{Line: 1, Column: 3}, term.Point{Line: 1, Column: 6})
+	session.term.preedit.Composing = true
+	if state.deleteInputSelection(session) {
+		t.Fatal("selection deletion consumed an IME editing key")
+	}
+}
+
+func TestBackspaceSelectionBroadcastUsesOrdinaryKey(t *testing.T) {
+	state, world, _, shell1 := liveSession(t)
+	if !state.splitActivePane(layoutcore.Horizontal) {
+		t.Fatal("split right")
+	}
+	state.chooseHostSection()
+	state.Click(hitHostList.At(2))
+	second := connect(t, state, world)
+	second.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	shell2 := second.shell(t)
+	shell2.say("\x1b[0m")
+	state.Wake()
+	state.terminalBackspaceSelection = true
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	session := &state.sessions[0]
+	session.term.screen = term.New(40, 6, 100)
+	session.term.screen.SetPromptToken("test")
+	session.term.screen.Write([]byte("\x1b]133;A;motty=test\a$ \x1b]133;B;motty=test\aabcdef"))
+	session.term.commandReporting = true
+	session.term.inputGuard.active = true
+	session.term.selection.selectRange(term.Point{Line: 1, Column: 3}, term.Point{Line: 1, Column: 6})
+	before1, before2 := shell1.typed(), shell2.typed()
+	state.terminalKey(session, gfx.KeyEvent{Key: gfx.KeyBackspace})
+	for index, got := range []string{strings.TrimPrefix(shell1.typed(), before1), strings.TrimPrefix(shell2.typed(), before2)} {
+		if got != "\x7f" {
+			t.Fatalf("pane %d received %q, want ordinary Backspace", index, got)
+		}
 	}
 }
