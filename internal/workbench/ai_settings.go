@@ -299,11 +299,14 @@ type aiSettingsUI struct {
 	mcpPortEditing       bool
 	mcpListenHostEditing bool
 	mcpTokenEditing      bool
-	agentCmdEditing      bool
-	defaultModelChoice   string
-	defaultModelKeys     []string
-	defaultModelOptions  []aiDefaultModelChoice
-	targetLimitEdit      numberStepperEdit
+	// mcpTokenFocusOpened says the focused token field already opened its
+	// edit: committing or cancelling keeps it closed until focus comes back.
+	mcpTokenFocusOpened bool
+	agentCmdEditing     bool
+	defaultModelChoice  string
+	defaultModelKeys    []string
+	defaultModelOptions []aiDefaultModelChoice
+	targetLimitEdit     numberStepperEdit
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc

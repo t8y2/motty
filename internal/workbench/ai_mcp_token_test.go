@@ -398,3 +398,71 @@ func TestParseMCPToken(t *testing.T) {
 		}
 	}
 }
+
+// Tab leaves the token field with the typed value committed, and Escape drops
+// it: the rest of the keyboard path through the field.
+func TestMCPTokenFieldTabCommitsAndEscapeCancels(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
+	driver := modalEventDriverSize(t, state, 1200, 900)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	state.settingsScroll = state.settingsContent
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	focusToken := func() {
+		t.Helper()
+		for range 200 {
+			if err := driver.Key(gfx.KeyTab, 0); err != nil {
+				t.Fatal(err)
+			}
+			if driver.Snapshot().Focused == hitAISetMCPToken {
+				if err := driver.Pump(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("Tab never reached the token field (last focus %v)", driver.Snapshot().Focused)
+	}
+	focusToken()
+	custom := "tab-committed-mcp-token-0123456789"
+	if err := driver.Type(custom); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.cfg.mcpTokenEditing {
+		t.Fatal("Tab left the token field still editing")
+	}
+	if got := state.ai.settings.mcpToken; got != custom {
+		t.Fatalf("committed token %q, want %q", got, custom)
+	}
+	if stored, ok, err := state.ai.store.Setting(mcpTokenSetting); err != nil || !ok || stored != custom {
+		t.Fatalf("stored token %q, %v, %v", stored, ok, err)
+	}
+
+	focusToken()
+	if err := driver.Type("escaped-custom-mcp-token-0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.cfg.mcpTokenEditing {
+		t.Fatal("Escape left the token field editing")
+	}
+	if got := state.ai.settings.mcpToken; got != custom {
+		t.Fatalf("Escape changed the token to %q, want %q", got, custom)
+	}
+}
