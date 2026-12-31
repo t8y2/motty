@@ -161,18 +161,18 @@ func commandOffset(catalog *Catalog, tokens []string) (start int, root, pending 
 // wrapper's own options or operands; an option this catalog cannot parse also
 // stops the scan so the plain walk reports the suppression.
 func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string) (next int, state wrapperState, atCommand bool) {
-	var expectValue, flagsStopped bool
+	var expectValue bool
 	operands := 0
 	for i, token := range args {
 		if expectValue {
 			expectValue = false
 			continue
 		}
-		if !flagsStopped && token == "--" {
-			flagsStopped = true
+		if !state.flagsStopped && token == "--" {
+			state.flagsStopped = true
 			continue
 		}
-		if !flagsStopped && strings.HasPrefix(token, "-") && len(token) > 1 {
+		if !state.flagsStopped && strings.HasPrefix(token, "-") && len(token) > 1 {
 			flag, attached, ok := wrapperFlag(catalog, node, token)
 			if !ok || wrapper.fileFlag(token) {
 				return 0, wrapperState{}, false
@@ -191,6 +191,7 @@ func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string
 		}
 		if operands < wrapper.operands {
 			operands++
+			state.flagsStopped = true
 			continue
 		}
 		return i, wrapperState{}, true
@@ -198,7 +199,6 @@ func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string
 	if expectValue || operands < wrapper.operands {
 		return 0, wrapperState{}, false
 	}
-	state.flagsStopped = flagsStopped || operands > 0
 	return -1, state, true
 }
 

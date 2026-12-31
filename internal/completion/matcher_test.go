@@ -269,6 +269,7 @@ func TestCompleteWrappedCommand(t *testing.T) {
 		"nice -n 5 chown ",
 		"nohup chown ",
 		"timeout 5 chown ",
+		"timeout -- 5 chown ",
 		"watch -n 1 chown ",
 		"xargs chown ",
 	}
@@ -319,12 +320,15 @@ func TestCompleteWrappedCommand(t *testing.T) {
 		"timeout 5 --s",
 		"timeout 5 -",
 		"timeout -- 5 --s",
+		"timeout 5 --signal KILL chown ",
+		"timeout 5 -s KILL chown ",
+		"timeout 5 -- chown ",
 		"sudo --user=root --u",
 		"sudo -u root --u",
 		"sudo env -- --u",
 	} {
 		if result := Complete(catalog, line); len(result.Candidates) != 0 {
-			t.Errorf("%q offered wrapper options: %v", line, candidateTexts(result))
+			t.Errorf("%q offered unexpected options: %v", line, candidateTexts(result))
 		}
 	}
 	result = Complete(catalog, "sudo -u root -")
