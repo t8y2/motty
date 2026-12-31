@@ -37,9 +37,9 @@ func TestGhostReadsThePresentedRowBeyondTheScreen(t *testing.T) {
 }
 
 // Scrolled back through command blocks, the prompt is off the projection: its
-// cursor is the row just past the last one and not visible. The suggestion is
-// drawn at the prompt, and not at that row (#4650).
-func TestGhostIsNotDrawnWhileThePromptIsScrolledAway(t *testing.T) {
+// cursor is the row just past the last one and not visible. The suggestion
+// disappears and the accept keys resume their ordinary terminal behavior.
+func TestGhostFollowsThePresentedPrompt(t *testing.T) {
 	state, shell, advance := shellSuggestionSession(t)
 	session := &state.sessions[0]
 	terminal := session.term
@@ -51,6 +51,9 @@ func TestGhostIsNotDrawnWhileThePromptIsScrolledAway(t *testing.T) {
 	state.Wake()
 	var line string
 	shell.onWrite = func(input []byte) {
+		if strings.HasPrefix(string(input), "\x1b") {
+			return
+		}
 		line += string(input)
 		shell.say("\r$ " + line)
 	}
@@ -68,14 +71,37 @@ func TestGhostIsNotDrawnWhileThePromptIsScrolledAway(t *testing.T) {
 	if !terminal.commandBlocksActive() || !painted() {
 		t.Fatal("the suggestion is not drawn at the prompt with command blocks on")
 	}
-	if !terminal.scrollLines(screenRows) {
-		t.Fatal("the projection did not scroll back")
+	for _, tc := range []struct {
+		key   gfx.Key
+		bytes string
+	}{
+		{gfx.KeyRight, "\x1b[C"},
+		{gfx.KeyEnd, "\x1b[F"},
+	} {
+		terminal.scrollToBottom()
+		if !terminal.scrollLines(screenRows) {
+			t.Fatal("the projection did not scroll back")
+		}
+		if cursor := terminal.presentedCursor(); cursor.Visible {
+			t.Fatalf("presented cursor %+v, want the prompt off the scrolled projection", cursor)
+		}
+		if painted() {
+			t.Fatal("suggestion drawn with the prompt scrolled away")
+		}
+		before := len(shell.typed())
+		key(state, 0, gfx.KeyEvent{Key: tc.key})
+		if got := shell.typed()[before:]; got != tc.bytes {
+			t.Fatalf("while scrolled back, %v sent %q, want %q", tc.key, got, tc.bytes)
+		}
 	}
-	if cursor := terminal.presentedCursor(); cursor.Visible {
-		t.Fatalf("presented cursor %+v, want the prompt off the scrolled projection", cursor)
+	terminal.scrollToBottom()
+	if !painted() {
+		t.Fatal("suggestion did not return with the prompt")
 	}
-	if painted() {
-		t.Fatal("suggestion drawn with the prompt scrolled away")
+	before := len(shell.typed())
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyRight})
+	if got := shell.typed()[before:]; got != "ghost-tail" {
+		t.Fatalf("at the visible prompt, Right sent %q, want the suggestion's suffix", got)
 	}
 }
 

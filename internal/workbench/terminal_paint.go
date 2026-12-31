@@ -653,7 +653,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		!cursorTrailEnabled
 	if throttleEligible && !sensitive && suggesting {
 		ghostChecked = true
-		ghostRest, hasGhost = state.commandGhost(session)
+		ghostRest, hasGhost = state.commandGhost(session, cursor.Visible)
 		throttleEligible = !hasGhost
 	}
 	if remaining, hold := t.renderThrottle.shouldHold(state.now(), throttleKey, throttleEligible); hold {
@@ -933,11 +933,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// The suggestion and its badge stay while their own menu has the keyboard,
 	// as the reference keeps them behind the menu; the other overlays still
 	// need the terminal itself focused.
-	// The presented cursor is not visible while the projection is scrolled
-	// away from the prompt; its row is then past the last one (#4650).
-	if !sensitive && suggesting && !composing && !predicting && t.sync == nil && cursor.Visible {
+	if !sensitive && suggesting && !composing && !predicting && t.sync == nil {
 		if !ghostChecked {
-			ghostRest, hasGhost = state.commandGhost(session)
+			ghostRest, hasGhost = state.commandGhost(session, cursor.Visible)
 		}
 		if hasGhost {
 			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, ghostRest, block); painted {
