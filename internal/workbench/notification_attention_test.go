@@ -45,7 +45,7 @@ func TestNotificationOccasionFollowsWhatTheUserSees(t *testing.T) {
 	var shown []string
 	session := &state.sessions[0]
 	state.options.Notify = func(n app.Notification) error {
-		shown = append(shown, strings.TrimPrefix(n.Title, session.Title+" · "))
+		shown = append(shown, n.Title)
 		return nil
 	}
 	send := func(occasion, text string) {
@@ -57,7 +57,7 @@ func TestNotificationOccasionFollowsWhatTheUserSees(t *testing.T) {
 	send("unfocused", "u1")
 	send("invisible", "i1")
 	send("always", "a1")
-	if strings.Join(shown, ",") != "a1" {
+	if strings.Join(shown, ",") != "Production (a1)" {
 		t.Fatalf("terminal in view showed %q, want only a1", shown)
 	}
 	if got := state.workspaceProgramAlert(state.deck.ActiveWorkspace()); got != programAlertNone {
@@ -69,7 +69,7 @@ func TestNotificationOccasionFollowsWhatTheUserSees(t *testing.T) {
 	shown = nil
 	send("unfocused", "u2")
 	send("invisible", "i2")
-	if strings.Join(shown, ",") != "u2,i2" {
+	if strings.Join(shown, ",") != "Production (u2),Production (i2)" {
 		t.Fatalf("background window showed %q", shown)
 	}
 
@@ -79,7 +79,7 @@ func TestNotificationOccasionFollowsWhatTheUserSees(t *testing.T) {
 	shown = nil
 	send("unfocused", "u3")
 	send("invisible", "i3")
-	if strings.Join(shown, ",") != "u3,i3" {
+	if strings.Join(shown, ",") != "Production (u3),Production (i3)" {
 		t.Fatalf("hidden terminal showed %q", shown)
 	}
 }
@@ -242,13 +242,13 @@ func TestUnfocusedReachesTheOtherPaneOnScreen(t *testing.T) {
 	}
 	var shown []string
 	state.options.Notify = func(n app.Notification) error {
-		shown = append(shown, strings.TrimPrefix(n.Title, other.Title+" · "))
+		shown = append(shown, n.Title)
 		return nil
 	}
 	state.applyOutput(other, []byte("\x1b]99;o=invisible;i\x1b\\"))
 	other.didNotify = false
 	state.applyOutput(other, []byte("\x1b]99;o=unfocused;u\x1b\\"))
-	if strings.Join(shown, ",") != "u" {
+	if strings.Join(shown, ",") != "Production (u)" {
 		t.Fatalf("pane beside the active one showed %q, want only u", shown)
 	}
 }
