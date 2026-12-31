@@ -308,18 +308,15 @@ func (state *State) maybeAutoDownloadUpdate() bool {
 	if version == state.update.skipped || run.autoTried == version {
 		return false
 	}
-	// Work already under way keeps the run whichever package it belongs to: an
-	// automatic download never replaces a download or an installation that a
-	// window, or the user, asked for.
+	// Work already under way or a finished result keeps the run whichever
+	// package it belongs to: an automatic download never replaces a download,
+	// a ready update or an installation that a window, or the user, asked for.
 	switch run.phase {
-	case updateDownloading, updateVerifying, updateInstalling, updateRestarting:
+	case updateDownloading, updateVerifying, updateInstalling, updateRestarting, updateReady, updateSaved:
 		return false
 	}
-	if run.matches(release) {
-		switch run.phase {
-		case updateReady, updateSaved, updateFailed:
-			return false
-		}
+	if run.matches(release) && run.phase == updateFailed {
+		return false
 	}
 	run.autoTried = version
 	state.startUpdateDownload(false, "", true)

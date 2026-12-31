@@ -397,3 +397,130 @@ func TestUpdateSavedPackageBelongsToTheChosenPackage(t *testing.T) {
 		}
 	}
 }
+
+// TestUpdateAutoDownloadKeepsAnotherPackagesReadyUpdate covers a window with
+// automatic download on checking while another window already staged a
+// different package of the same release: the staged update stays in place.
+func TestUpdateAutoDownloadKeepsAnotherPackagesReadyUpdate(t *testing.T) {
+	if runtime.GOOS != "linux" || !updatePackageSelectable() {
+		t.Skip("the package format picker is offered on supported Linux builds")
+	}
+	group := NewGroup()
+	updater := &fakeUpdateUpdater{reason: selfupdate.ReasonNone, pkg: update.PackageDeb}
+	started := make(chan string, 1)
+	updater.prepare = func(_ context.Context, _ *http.Client, release update.Release, _ func(selfupdate.Progress), _ func(selfupdate.Phase)) (selfupdate.Staged, error) {
+		started <- release.Asset.URL
+		return readyStaged(), nil
+	}
+	debOptions := testOptions(t)
+	debOptions.Group = group
+	debOptions.Quit = func() {}
+	debOptions.Updater = updater
+	debOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: debAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	archiveOptions := testOptions(t)
+	archiveOptions.Group = group
+	archiveOptions.Quit = func() {}
+	archiveOptions.Updater = updater
+	archiveOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: downloadableAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	deb := updateOfferState(t, debOptions, debAsset())
+	archive := updateOfferState(t, archiveOptions, downloadableAsset())
+
+	deb.clickUpdateDialog(hitUpdateDownload)
+	if url := receive(t, "the deb preparation", started); url != debAsset().URL {
+		t.Fatalf("prepared %q, want the deb release package", url)
+	}
+	waitUntil(t, deb, "the ready deb", func() bool { return deb.update.run.phase == updateReady })
+
+	archive.updateAutoDownload = true
+	archive.checkForUpdates(true)
+	waitUntil(t, archive, "the tar.gz check", func() bool {
+		return !archive.update.checking && archive.update.available &&
+			archive.update.release.Asset.URL == downloadableAsset().URL
+	})
+	if phase := archive.update.run.phase; phase != updateReady {
+		t.Fatalf("the automatic download left the ready update in phase %v", phase)
+	}
+	if got := archive.update.run.asset; got != debAsset().URL {
+		t.Fatalf("the ready update belongs to %q, want the deb", got)
+	}
+	if got := updater.prepares.Load(); got != 1 {
+		t.Fatalf("the automatic download prepared %d packages, want 1", got)
+	}
+}
+
+// TestUpdateFormatChangeKeepsTriedVersion covers a window switching format
+// after another window's automatic download already staged the release: the
+// staged run and the version automatic download tried both stay, so the
+// recheck does not replace the staged package.
+func TestUpdateFormatChangeKeepsTriedVersion(t *testing.T) {
+	if runtime.GOOS != "linux" || !updatePackageSelectable() {
+		t.Skip("the package format picker is offered on supported Linux builds")
+	}
+	group := NewGroup()
+	updater := &fakeUpdateUpdater{reason: selfupdate.ReasonNone, pkg: update.PackageDeb}
+	started := make(chan string, 1)
+	updater.prepare = func(_ context.Context, _ *http.Client, release update.Release, _ func(selfupdate.Progress), _ func(selfupdate.Phase)) (selfupdate.Staged, error) {
+		started <- release.Asset.URL
+		return readyStaged(), nil
+	}
+	debOptions := testOptions(t)
+	debOptions.Group = group
+	debOptions.Quit = func() {}
+	debOptions.Updater = updater
+	debOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: debAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	archiveOptions := testOptions(t)
+	archiveOptions.Group = group
+	archiveOptions.Quit = func() {}
+	archiveOptions.Updater = updater
+	archiveOptions.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{
+			Version: "9.9.9", URL: "https://github.com/t8y2/motty/releases/tag/v9.9.9",
+			Asset: downloadableAsset(), PlatformPackageChecked: true,
+		}, nil
+	}
+	deb := updateOfferState(t, debOptions, debAsset())
+	archive := updateOfferState(t, archiveOptions, downloadableAsset())
+
+	deb.updateAutoDownload = true
+	deb.checkForUpdates(true)
+	waitUntil(t, deb, "the automatic deb download", func() bool {
+		return deb.update.run.phase == updateDownloading && deb.update.run.asset == debAsset().URL
+	})
+	if url := receive(t, "the automatic deb preparation", started); url != debAsset().URL {
+		t.Fatalf("prepared %q, want the deb release package", url)
+	}
+	waitUntil(t, deb, "the ready deb", func() bool { return deb.update.run.phase == updateReady })
+	if got := deb.update.run.autoTried; got != "9.9.9" {
+		t.Fatalf("automatic download remembered %q as tried, want 9.9.9", got)
+	}
+
+	archive.changeUpdatePackage(update.PackageArchive)
+	waitUntil(t, archive, "the recheck after switching format", func() bool {
+		return !archive.update.checking && archive.update.available &&
+			archive.update.release.Asset.URL == downloadableAsset().URL
+	})
+	if phase := archive.update.run.phase; phase != updateReady {
+		t.Fatalf("the format change left the ready update in phase %v", phase)
+	}
+	if got := archive.update.run.autoTried; got != "9.9.9" {
+		t.Fatalf("the format change forgot the tried version: %q", got)
+	}
+	if got := updater.prepares.Load(); got != 1 {
+		t.Fatalf("the format change prepared %d packages, want 1", got)
+	}
+}
