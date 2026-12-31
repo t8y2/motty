@@ -73,23 +73,48 @@ func (state *State) importSSHConfig() {
 	options := app.OpenFileOptions{
 		Title: state.messages.SSHConfigPickerTitle, ShowHiddenFiles: true,
 	}
-	state.pickFileContent(options, func(name string, data []byte, err error) {
-		switch {
-		case errors.Is(err, app.ErrCanceled):
-			state.status = state.messages.SSHConfigImportCanceled
-		case isPickedFileReadError(err):
-			state.showFileReadFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.ImportSSHConfigFailed)
-		case err != nil:
-			state.showActionFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		default:
-			parsed, parseErr := sshconfig.ParseContent(name, data)
-			if parseErr != nil {
-				state.showFileReadFailure(state.messages.SSHConfigPickerTitle, parseErr, state.messages.ActionFeedback.ImportSSHConfigFailed)
-				return
+	if state.options.PickFiles != nil {
+		state.pickFileContent(options, func(name string, data []byte, err error) {
+			var parsed sshconfig.Result
+			if err == nil {
+				parsed, err = sshconfig.ParseContent(name, data)
+				if err != nil {
+					err = &pickedFileReadError{err: err}
+				}
 			}
-			state.applyHostImport(newHostImportBuilder(state, parsed).build(parsed.Hosts))
-		}
-	})
+			state.finishSSHConfigImport(parsed, err)
+		})
+		return
+	}
+
+	// Native picks grant a path, which is needed to resolve relative Includes.
+	paths, err := state.options.OpenFiles(options)
+	if err != nil {
+		state.finishSSHConfigImport(sshconfig.Result{}, err)
+		return
+	}
+	if len(paths) == 0 {
+		state.finishSSHConfigImport(sshconfig.Result{}, app.ErrCanceled)
+		return
+	}
+	parsed, err := sshconfig.ParseFile(paths[0])
+	if err != nil {
+		err = &pickedFileReadError{err: err}
+	}
+	state.finishSSHConfigImport(parsed, err)
+}
+
+func (state *State) finishSSHConfigImport(parsed sshconfig.Result, err error) {
+	switch {
+	case errors.Is(err, app.ErrCanceled):
+		state.status = state.messages.SSHConfigImportCanceled
+	case isPickedFileReadError(err):
+		state.showFileReadFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.ImportSSHConfigFailed)
+	case err != nil:
+		state.showActionFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
+	default:
+		state.applyHostImport(newHostImportBuilder(state, parsed).build(parsed.Hosts))
+	}
 }
 
 func newHostImportBuilder(state *State, parsed sshconfig.Result) *hostImportBuilder {

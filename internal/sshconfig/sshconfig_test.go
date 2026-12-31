@@ -591,7 +591,7 @@ Host encoded-cmd
 func TestParseContentReadsNoIncludedFile(t *testing.T) {
 	included := filepath.Join(t.TempDir(), "extra.conf")
 	writeTestConfig(t, included, "Host other\n    HostName other.example\n")
-	parsed, err := ParseContent("config", []byte("Host picked\n    HostName picked.example\nInclude "+included+"\n"))
+	parsed, err := ParseContent("config", []byte("Host picked\n    HostName picked.example\nInclude "+quoteArg(included)+"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -150,8 +150,7 @@ func ParseFile(path string) (Result, error) {
 // reported as a warning; everything written in the contents is imported as
 // usual.
 func ParseContent(name string, data []byte) (Result, error) {
-	// A path none of the caller's files occupy: relative includes resolve
-	// beside it and find nothing, which is the warning they deserve.
+	// Use a synthetic path to identify the picked file in diagnostics.
 	canonical := canonicalPath(filepath.Join("@picked", filepath.Base(name)))
 	p := newParser(make(map[string]*doc), new([]string))
 	p.noFiles = true
