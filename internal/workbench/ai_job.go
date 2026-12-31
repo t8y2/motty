@@ -78,6 +78,8 @@ func (j *aiJob) terminalState() string {
 			return gate.TerminalReady
 		}
 		return gate.TerminalUnconfirmed
+	case t.execUnsettled && !t.execPromptReady():
+		return gate.TerminalBusy
 	case t.commandReporting:
 		if t.promptReady {
 			return gate.TerminalReady

@@ -299,6 +299,8 @@ func TestTerminalSendRefusesShellAndKeepsDeviceConsole(t *testing.T) {
 	term.shell = kindShell{shell, shellkind.POSIX}
 	if sent, err := send(tools.TerminalSendArgs{Data: "\x03", Enter: true}); !errors.Is(err, errTerminalSendShell) || sent != 0 {
 		t.Fatalf("Send in a shell = %d, %v; want errTerminalSendShell", sent, err)
+	} else if !strings.Contains(err.Error(), "Network device CLI") {
+		t.Fatalf("errTerminalSendShell = %q; want mention of Network device CLI for SSH devices", err.Error())
 	}
 	if typed := shell.typed(); typed != "" {
 		t.Fatalf("refused raw input reached the shell: %q", typed)
@@ -310,6 +312,70 @@ func TestTerminalSendRefusesShellAndKeepsDeviceConsole(t *testing.T) {
 	}
 	if typed := shell.typed(); typed != "\x03\r" {
 		t.Fatalf("console typed %q; want the raw Ctrl-C and Enter", typed)
+	}
+}
+
+func TestSSHDeviceConsoleHandlesProprietaryPromptWithoutWrapping(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	session := &state.sessions[0]
+	session.host.DeviceConsole = true
+	session.deviceConsole = true
+	term := session.term
+	term.shell = kindShell{shell, shellkind.Console}
+	term.integrated = false
+	shell.say("Logged in as administrator - admin\r\nVSG-XXXX:/> ")
+	state.Wake()
+
+	shell.onWrite = func(p []byte) {
+		if strings.Contains(string(p), "GOPAI_") || strings.Contains(string(p), "{ ") {
+			t.Errorf("device console received POSIX wrapper: %q", string(p))
+		}
+		if string(p) == "show version\r" {
+			shell.say("show version\r\nVSG OS 1.0\r\nVSG-XXXX:/> ")
+		}
+	}
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "show version"})
+	if err != nil || exec == nil || !exec.sent {
+		t.Fatalf("beginExec = %v, %v; want sent", exec, err)
+	}
+	res, err := awaitAIExec(t, state, exec, time.Second, nil)
+	if err != nil || res.TimedOut || !strings.Contains(res.Output, "VSG OS 1.0") {
+		t.Fatalf("result = %+v, %v; want clean device output", res, err)
+	}
+
+	// Timeout on a device console must not send Ctrl-C or lock execUnsettled.
+	shell.onWrite = nil
+	typedBefore := shell.typed()
+	hung, err := state.beginExec(tools.TerminalExecArgs{Command: "hang"})
+	if err != nil || hung == nil || !hung.sent {
+		t.Fatalf("hung beginExec = %v, %v; want sent", hung, err)
+	}
+	if res, err := awaitAIExec(t, state, hung, time.Millisecond, nil); err != nil || !res.TimedOut {
+		t.Fatalf("hung wait = %+v, %v; want timeout", res, err)
+	}
+	if term.execUnsettled {
+		t.Fatal("device console timeout marked execUnsettled")
+	}
+	if got := shell.typed()[len(typedBefore):]; strings.Contains(got, "\x03") || strings.Contains(got, "GOPAI_") {
+		t.Fatalf("device console received %q; want raw command without Ctrl-C or wrapper", got)
+	}
+
+	// In-app terminal_send accepts raw input on an SSH device console.
+	done := make(chan error, 1)
+	go func() {
+		_, err := state.ai.backend.Send(context.Background(), tools.TerminalSendArgs{Data: "?"})
+		done <- err
+	}()
+	pumpUntil(t, state, "in-app terminal_send", func() bool {
+		select {
+		case err = <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if err != nil || !strings.HasSuffix(shell.typed(), "?") {
+		t.Fatalf("in-app Send err=%v typed=%q; want raw '?'", err, shell.typed())
 	}
 }
 
