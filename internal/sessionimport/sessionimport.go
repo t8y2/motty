@@ -402,11 +402,9 @@ func parseINI(text string) ini {
 		if line == "" || line[0] == ';' || line[0] == '#' {
 			continue
 		}
-		if line[0] == '[' {
+		// A header ends the line: a session may be named "[prod] web".
+		if line[0] == '[' && line[len(line)-1] == ']' {
 			end := strings.IndexByte(line, ']')
-			if end < 0 {
-				continue
-			}
 			file.sections = append(file.sections, iniSection{
 				name: line[1:end], values: map[string]string{}, raw: map[string]string{},
 			})

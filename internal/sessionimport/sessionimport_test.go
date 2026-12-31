@@ -1508,3 +1508,18 @@ func TestXPipeVaultNeedsItsStoresAndConnections(t *testing.T) {
 		t.Fatal("a vault without SSH, RDP or VNC connections was accepted")
 	}
 }
+
+func TestParseMobaXtermSessionNamedWithBracket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.mxtsessions")
+	const text = "[Bookmarks]\nSubRep=Servers\nImgNum=42\n[prod] web=#109#0%10.0.0.1%22%root%%-1%-1%%\nafter=#109#0%10.0.0.2%22%deploy%%-1%-1%%\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ParseMobaXterm(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 2 {
+		t.Fatalf("entries = %+v, want both sessions", result.Entries)
+	}
+}
