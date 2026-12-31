@@ -84,7 +84,7 @@ func (state *State) chooseTerminalOnly(on bool) {
 func (state *State) closeTerminalOnlyPanels() {
 	if state.hostsPanel.open {
 		state.hostsPanel.open, state.hostsPanel.resizing = false, false
-		state.refitForHostsPanel()
+		state.refitForPanelEdge()
 	}
 	state.closeMuxPanel()
 	if state.history.panel.open {

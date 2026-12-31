@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/i18n"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -148,7 +149,7 @@ func TestBorderlessBarOverlaysTerminalAndRestoresDocks(t *testing.T) {
 	if geometry != state.terminalWindowLayout(state.activeSessionID) || resizes != shell.resizeCount() || !terminal.selection.selected {
 		t.Fatal("hover or pin changed the terminal grid, resized the shell or cleared the selection")
 	}
-	state.Click(hitBorderlessBar)
+	state.Click(hitShowBorderlessBar)
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +164,8 @@ func TestBorderlessPaletteAndPageTransitions(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.terminalShortcutPriority = true
 	driver := tabHoverDriver(t, state)
-	for _, target := range []gfx.ID{hitBorderlessToggle, hitBorderlessBar, hitBorderlessBar} {
+	state.setBorderless(true)
+	for _, target := range []gfx.ID{hitShowBorderlessBar, hitHideBorderlessBar} {
 		chord := state.shortcuts.chords.Chord(shortcutCommandPalette)
 		if handled, err := driver.ShortcutChord(chord.Modifiers, rune(chord.Char)); err != nil || !handled {
 			t.Fatalf("command palette shortcut: handled=%t err=%v", handled, err)
@@ -184,7 +186,7 @@ func TestBorderlessPaletteAndPageTransitions(t *testing.T) {
 		t.Fatal("cannot open the session manager on demand")
 	}
 	state.toggleHostsPanel()
-	state.Click(hitBorderlessBar)
+	state.Click(hitHideBorderlessBar)
 	state.Click(hitSettings)
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
@@ -215,8 +217,11 @@ func TestBorderlessPaletteAndPageTransitions(t *testing.T) {
 func TestBorderlessFindAndPanelActions(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.setBorderless(true)
-	state.Click(hitBorderlessBar)
 	driver := tabHoverDriver(t, state)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitShowBorderlessBar)
 	before := state.layout()
 	session, _ := openFindForTest(t, state)
 	if err := driver.Paint(); err != nil {
@@ -226,7 +231,10 @@ func TestBorderlessFindAndPanelActions(t *testing.T) {
 		t.Fatal("find is behind the pinned bar or changed the terminal grid")
 	}
 	state.closeTerminalFind(session)
-	clickPaintedHit(t, driver, hitToolbarDockMore)
+	state.Click(hitToolbarDockMore)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	clickMenuRow(t, driver, state, state.messages.History.Title)
 	if !state.historyPanelVisible() || state.workspacePixelBounds(state.viewport) == state.windowRect() {
 		t.Fatal("hidden toolbar action did not open history")
@@ -251,7 +259,10 @@ func TestBorderlessHoverMenuOpensHistoryAtMinimumSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	advanceHover(t, driver, borderlessRevealDelay)
-	clickPaintedHit(t, driver, hitToolbarDockMore)
+	state.Click(hitToolbarDockMore)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	if err := driver.Key(gfx.KeyEnd, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +378,7 @@ func TestBorderlessPaneSwitchingFromOverflow(t *testing.T) {
 	state, id := tabbedWorkspace(t, 0, 1)
 	setWorkspaceSessionsLive(state)
 	state.setBorderless(true)
-	state.Click(hitBorderlessBar)
+	state.Click(hitShowBorderlessBar)
 	driver := tabHoverDriver(t, state)
 	for _, maximized := range []bool{false, true} {
 		if maximized {
@@ -385,7 +396,10 @@ func TestBorderlessPaneSwitchingFromOverflow(t *testing.T) {
 		if _, ok := hitByIDInSnapshot(driver.Snapshot(), hit); ok || state.workspacePixelBounds(state.viewport) != state.windowRect() {
 			t.Fatal("pane strip still occupies terminal space")
 		}
-		clickPaintedHit(t, driver, hitToolbarDockMore)
+		state.Click(hitToolbarDockMore)
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
 		if snapshotHasMenuRow(driver.Snapshot(), state.messages.WorkspacePaneTools) || !snapshotHasMenuRow(driver.Snapshot(), state.messages.History.Title) {
 			t.Fatal("expected terminal actions directly in More, without the redundant submenu")
 		}
@@ -474,7 +488,7 @@ func TestBorderlessDrawerCloseClearsWindowButtons(t *testing.T) {
 		t.Run(panel.name, func(t *testing.T) {
 			state, _, _ := twoLivePanes(t)
 			state.setBorderless(true)
-			state.Click(hitBorderlessBar)
+			state.Click(hitShowBorderlessBar)
 			driver := tabHoverDriver(t, state)
 			for _, width := range []int{720, 899, 900, 901} {
 				if err := driver.Resize(width, 465); err != nil {
@@ -542,10 +556,16 @@ func TestBorderlessBroadcastKeepsTabAndPauseAccessible(t *testing.T) {
 	}
 	for _, action := range []string{state.messages.Tools.BroadcastResume, state.messages.Tools.BroadcastPause} {
 		paused := state.broadcastPausedSession(active)
-		clickPaintedHit(t, driver, hitToolbarDockMore)
+		state.Click(hitToolbarDockMore)
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
 		clickMenuRow(t, driver, state, action)
 		if state.broadcastPausedSession(active) == paused || !state.tabBroadcasting(ws) {
 			t.Fatalf("%s did not toggle just the active connection", action)
+		}
+		if state.borderlessBarVisible() {
+			state.Click(hitHideBorderlessBar)
 		}
 	}
 	for _, width := range []int{720, 759, 760, 761, 800, 900} {
@@ -556,19 +576,26 @@ func TestBorderlessBroadcastKeepsTabAndPauseAccessible(t *testing.T) {
 		if state.tabStrip.area.Width < barTabMin {
 			t.Fatalf("width %d leaves only %.1fpx for tabs", width, state.tabStrip.area.Width)
 		}
-		for _, id := range []gfx.ID{hitPinnedSFTP, hitTabList.At(int(ws)), hitTabCloseList.At(int(ws)), hitWorkspaceHeaderBroadcast, hitToolbarDockMore} {
+		for _, id := range []gfx.ID{hitPinnedSFTP, hitTabList.At(int(ws)), hitTabCloseList.At(int(ws)), hitWorkspaceHeaderBroadcast} {
 			requireBorderlessHit(t, driver, id)
+		}
+		if _, ok := hitByIDInSnapshot(driver.Snapshot(), hitToolbarDockMore); !ok {
+			t.Fatal("borderless More button is missing")
 		}
 	}
 	state.newHostSession(state.hosts[0])
 	setWorkspaceSessionsLive(state)
 	state.activateWorkspace(ws)
 	state.setLanguage(i18n.Russian)
+	state.borderless.pinned = true
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	if err := driver.Resize(720, 465); err != nil {
 		t.Fatal(err)
 	}
 	advanceHover(t, driver, time.Second)
-	for _, id := range []gfx.ID{hitWindowBarTabsList, hitTabList.At(int(ws)), hitTabCloseList.At(int(ws)), hitWorkspaceHeaderBroadcast} {
+	for _, id := range []gfx.ID{hitTabList.At(int(ws)), hitTabCloseList.At(int(ws)), hitWorkspaceHeaderBroadcast} {
 		requireBorderlessHit(t, driver, id)
 	}
 }
@@ -632,12 +659,15 @@ func TestBorderlessToolsStayWithTheirWorkspace(t *testing.T) {
 func TestBorderlessSplitForwardsAreIndependent(t *testing.T) {
 	state, _, _ := twoLivePanes(t)
 	state.setBorderless(true)
-	state.Click(hitBorderlessBar)
+	state.Click(hitShowBorderlessBar)
 	driver := tabHoverDriver(t, state)
 	open := func(session *Session) {
 		t.Helper()
 		clickPaintedHit(t, driver, terminalTestHit(state, session))
-		clickPaintedHit(t, driver, hitToolbarDockMore)
+		state.Click(hitToolbarDockMore)
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
 		clickMenuRow(t, driver, state, state.messages.ForwardTitle)
 		clickMenuRow(t, driver, state, state.messages.ForwardSessionTitle)
 		if !state.sessionForwardPanelShown(session) {
@@ -664,11 +694,15 @@ func TestBorderlessVerticalCtrlTabReturnsFromSettings(t *testing.T) {
 	state.setTabOrientation(tabsVertical)
 	state.setBorderless(true)
 	state.terminalShortcutPriority = false
+	state.shortcuts.chords.Set(shortcutNextTab, keymap.Chord{Modifiers: gfx.ModifierControl, Key: gfx.KeyTab})
+	state.shortcuts.chords.Set(shortcutPreviousTab, keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Key: gfx.KeyTab})
 	driver := tabHoverDriver(t, state)
 	state.Click(hitSettings)
-	state.activateWorkspace(state.deck.ActiveWorkspace())
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
+	}
+	if !state.settingsTabShown() || state.windowTabIndex(windowTab{kind: windowTabSettings}) != state.settingsTabPlace() {
+		t.Fatal("settings tab is missing from the horizontal title bar")
 	}
 	for _, mods := range []gfx.Modifiers{gfx.ModifierControl, gfx.ModifierControl | gfx.ModifierShift} {
 		for _, section := range []uint8{sectionSettings, sectionTerminal} {

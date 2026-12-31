@@ -70,6 +70,9 @@ func (state *State) toolbarDockFrame(size gfx.Size, includeTerminal bool) gfx.Re
 }
 
 func (layout toolbarLayout) frame(size gfx.Size, includeTerminal bool) gfx.Rect {
+	if state := layout.State; state.terminalPage() && state.borderless.enabled && state.canSetBorderless() {
+		includeTerminal = true
+	}
 	return layout.withoutRails(layout.fullWorkspacePixelBounds(size), includeTerminal)
 }
 

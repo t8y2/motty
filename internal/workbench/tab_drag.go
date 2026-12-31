@@ -754,6 +754,7 @@ func (state *State) dockWorkspace(src layoutcore.WorkspaceID, target layoutcore.
 		state.status = err.Error()
 		return false
 	}
+	delete(state.borderless.workspacePanels, src)
 	state.restoreWorkspaceIdentity(src, workspaceIdentity{})
 	state.restoreWorkspaceIdentity(dst, mergeWorkspaceIdentities(state.workspaceIdentity(dst), sourceIdentity))
 	if wasSingle && !state.workspacePreservesTitle(dst) {

@@ -91,6 +91,14 @@ func (state *State) settingsTabPlace() int {
 	if !state.settingsTabShown() {
 		return -1
 	}
+	return state.settingsTabGap()
+}
+
+func (state *State) settingsTabBarShown() bool {
+	return state.settingsTabShown()
+}
+
+func (state *State) settingsTabGap() int {
 	switch state.settingsTabAnchor.kind {
 	case windowTabStart:
 		return 0
@@ -106,7 +114,7 @@ func (state *State) settingsTabPlace() int {
 // windowTabCount is how many tabs the bar shows in the current orientation.
 func (state *State) windowTabCount() int {
 	count := state.baseTabCount()
-	if state.settingsTabShown() {
+	if state.settingsTabBarShown() {
 		count++
 	}
 	return count
@@ -114,7 +122,10 @@ func (state *State) windowTabCount() int {
 
 // windowTabAt names the tab at index in the order the bar shows them.
 func (state *State) windowTabAt(index int) (windowTab, bool) {
-	place := state.settingsTabPlace()
+	place := -1
+	if state.settingsTabBarShown() {
+		place = state.settingsTabGap()
+	}
 	if index < 0 || index >= state.windowTabCount() {
 		return windowTab{}, false
 	}
@@ -132,13 +143,20 @@ func (state *State) windowTabAt(index int) (windowTab, bool) {
 // windowTabIndex is where tab stands in the bar, or -1 when it is not shown.
 func (state *State) windowTabIndex(tab windowTab) int {
 	if tab.kind == windowTabSettings {
-		return state.settingsTabPlace()
+		if state.settingsTabBarShown() {
+			return state.settingsTabGap()
+		}
+		return -1
 	}
 	index := state.baseTabIndex(tab)
 	if index < 0 {
 		return -1
 	}
-	if place := state.settingsTabPlace(); place >= 0 && index >= place {
+	place := -1
+	if state.settingsTabBarShown() {
+		place = state.settingsTabGap()
+	}
+	if place >= 0 && index >= place {
 		index++
 	}
 	return index
@@ -156,7 +174,7 @@ func (state *State) activeWindowTab() (windowTab, bool) {
 			return windowTab{kind: windowTabDocument, id: state.activeDocumentTab}, true
 		}
 	case sectionSettings:
-		if state.settingsTabShown() {
+		if state.settingsTabBarShown() {
 			return windowTab{kind: windowTabSettings}, true
 		}
 	}

@@ -513,6 +513,9 @@ func (state *State) toolbarTopReserve(canvas *gfx.Canvas) float32 {
 	reserve := float32(240)
 	if state.borderlessActive() {
 		reserve += 2 * barButtonSize
+		if state.terminalOnly {
+			reserve += barButtonSize
+		}
 	}
 	if !state.terminalOnly && state.pinnedSFTPTabVisible() && canvas != nil {
 		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount(), false) + pinnedSFTPTabMarginLeft + pinnedSFTPTabMarginRight

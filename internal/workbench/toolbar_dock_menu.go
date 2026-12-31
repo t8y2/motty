@@ -53,7 +53,7 @@ func (state *State) declareToolbarDockMenu() {
 				rows.add(components.ContextMenuItem{ID: tool.id, Label: label, Icon: lucideIcons[tool.icon], Disabled: disabled})
 			}
 		}
-		if state.borderlessActive() {
+		if state.borderless.enabled && state.terminalPage() {
 			// The workspace's own tab strips are hidden with the rails.
 			if state.deck.PaneMaximized(state.deck.ActiveWorkspace()) {
 				for i, pane := range state.panes {
@@ -110,9 +110,11 @@ func (state *State) declareToolbarDockMenu() {
 		rows.separate()
 		rows.add(components.ContextMenuItem{ID: hitToolbarDockHide, Label: m.Hide, Icon: lucideIcons[iconEyeOff]})
 	}
-	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitToolbarDockCustomize, Label: m.Customize, Icon: lucideIcons[iconSliders]})
-	rows.add(components.ContextMenuItem{ID: hitToolbarDockReset, Label: m.ResetLayout, Icon: lucideIcons[iconRefresh]})
+	if !state.terminalOnly && !(dock.overflow && state.borderlessActive()) {
+		rows.separate()
+		rows.add(components.ContextMenuItem{ID: hitToolbarDockCustomize, Label: m.Customize, Icon: lucideIcons[iconSliders]})
+		rows.add(components.ContextMenuItem{ID: hitToolbarDockReset, Label: m.ResetLayout, Icon: lucideIcons[iconRefresh]})
+	}
 	state.declareRowsMenu(&dock.menu, dock.menuAt, hitToolbarDockDismiss, &rows, state.chooseToolbarDockMenu)
 	state.followSchemePreview()
 }
@@ -170,6 +172,9 @@ func (state *State) chooseToolbarDockMenu(id gfx.ID) {
 			state.toolbarDockChanged()
 		}
 	case hitToolbarDockCustomize:
+		if state.terminalOnly {
+			break
+		}
 		group := toolbarWindow
 		if sftp {
 			group = toolbarSFTP
@@ -178,6 +183,9 @@ func (state *State) chooseToolbarDockMenu(id gfx.ID) {
 		}
 		state.openToolbarSettings(group)
 	case hitToolbarDockReset:
+		if state.terminalOnly {
+			break
+		}
 		if sftp {
 			state.toolbars.layouts[toolbarSFTP] = nil
 			state.toolbarDockChanged()

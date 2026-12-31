@@ -319,6 +319,9 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas, group *toolbarDockTo
 	dock.zones[toolbarDockZoneIndex(zone)] = bounds
 	for _, slot := range group.slots {
 		if slot.tool.id == hitToolbarDockMore {
+			if canvas.Clicked(hitToolbarDockMore) {
+				state.clickToolbarDockMenu(hitToolbarDockMore)
+			}
 			if event, ok := canvas.PointerOn(hitToolbarDockMore); ok && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
 				dock.menu, dock.overflow, dock.menuAt = true, true, gfx.Point{X: event.X, Y: windowBarHeight}
 				canvas.Consume()
@@ -503,7 +506,7 @@ func (layout toolbarLayout) firstLiveWorkspaceSession() *Session {
 // vanishing from the rail (see terminalToolbarOffers).
 func (layout toolbarLayout) terminalToolbarShowsOnSide(session *Session, left bool) bool {
 	state := layout.State
-	if session == nil || state.terminalOnly {
+	if session == nil || state.terminalOnly || state.borderlessActive() {
 		return false
 	}
 	managed := state.workspaceManaged(layout.workspace())

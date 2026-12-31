@@ -14,6 +14,8 @@ var (
 	hitBorderlessToggle   = tree.ID(shellHits, "borderless-toggle")
 	hitBorderlessPin      = tree.ID(shellHits, "borderless-pin")
 	hitBorderlessBar      = tree.ID(shellHits, "borderless-bar")
+	hitShowBorderlessBar  = tree.ID(shellHits, "show-borderless-bar")
+	hitHideBorderlessBar  = tree.ID(shellHits, "hide-borderless-bar")
 )
 
 const borderlessRevealDelay = 200 * time.Millisecond
@@ -62,6 +64,11 @@ func (state *State) borderlessActive() bool {
 	return state.borderless.enabled && state.terminalPage() && !state.appLocked() && state.borderlessWorkspace(state.deck.ActiveWorkspace())
 }
 
+func (state *State) borderlessTabPage() bool {
+	return state.borderless.enabled && state.canSetBorderless() &&
+		(state.borderlessWorkspace(state.deck.ActiveWorkspace()) || state.activeSection == sectionSettings && state.settingsTab && state.borderlessWorkspace(state.deck.ActiveWorkspace()))
+}
+
 func (state *State) windowBarReserve() float32 {
 	if state.borderlessActive() {
 		return 0
@@ -70,7 +77,7 @@ func (state *State) windowBarReserve() float32 {
 }
 
 func (state *State) windowTabOrientation() tabOrientation {
-	if state.tabOrientation == tabsVertical && state.borderlessActive() {
+	if state.tabOrientation == tabsVertical && state.borderlessTabPage() {
 		return tabsHorizontal
 	}
 	return state.tabOrientation
@@ -101,7 +108,7 @@ func (state *State) borderlessBarVisible() bool {
 	b := &state.borderless
 	// Never hide the warning that input is going to multiple sessions.
 	return b.pinned || b.over || b.keyboard || state.tabInlineActive() || state.broadcastOn() ||
-		b.menu || state.toolbarDock.menu && state.toolbarDock.overflow
+		b.menu || state.popupMenuOpen() || state.toolbarDock.menu && state.toolbarDock.overflow
 }
 
 // Only floating controls and dock headers move below the bar, never the PTY.
@@ -124,7 +131,6 @@ func (state *State) syncBorderless(canvas *gfx.Canvas) {
 	if !b.enabled {
 		return
 	}
-	b.menu = (b.over || b.menu) && (state.popupMenuOpen() || state.toolbarDock.menu)
 	var id layoutcore.WorkspaceID
 	if state.borderlessActive() {
 		id = state.deck.ActiveWorkspace()
@@ -135,6 +141,8 @@ func (state *State) syncBorderless(canvas *gfx.Canvas) {
 	if b.workspace != id {
 		if id == 0 {
 			b.over, b.pinned, b.keyboard, b.menu, b.due = false, false, false, false, 0
+		} else {
+			b.over, b.keyboard, b.menu, b.due = false, false, false, 0
 		}
 		if id == 0 || b.workspace == 0 {
 			state.tabHover = windowTabHover{}
@@ -148,6 +156,7 @@ func (state *State) syncBorderless(canvas *gfx.Canvas) {
 			state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
 		}
 	}
+	b.menu = b.menu && state.popupMenuOpen() || b.menu && state.toolbarDock.menu && state.toolbarDock.overflow
 	if b.due != 0 {
 		if !canvas.Pressed().IsZero() || !canvas.WindowActive() || state.dialogOrMenuOpen() {
 			b.due = 0
@@ -169,10 +178,12 @@ func (state *State) trackBorderlessBar(event gfx.PointerEvent) bool {
 	case state.dialogOrMenuOpen() || state.toolbarDock.menu || state.tabInlineActive():
 		// A menu keeps its anchor, but dismissal uses the current pointer position.
 		b.over = state.borderlessBarVisible() && over
-	case state.tabDrag.pressed || state.toolbarDock.drag.pressed || state.windowBarScroll.dragging || event.Captured:
+	case event.Kind != gfx.PointerUp && (state.tabDrag.pressed || state.toolbarDock.drag.pressed || state.windowBarScroll.dragging || event.Captured):
 		// A gesture owns the pointer until it releases.
 	case state.borderlessBarVisible():
-		b.over = over
+		if event.Kind != gfx.PointerUp || !event.Captured {
+			b.over = over
+		}
 	case event.Kind == gfx.PointerMove && event.Device == gfx.PointerMouse && !state.pointerHeld:
 		// Leave the native resize grip and the corners to the window manager.
 		if event.Y >= 6 && event.Y < 16 && event.X >= state.viewport.Width/3 && event.X < state.viewport.Width*2/3 {

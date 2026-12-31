@@ -40,10 +40,9 @@ func (state *State) declareHistoryPanel() {
 		ui.Row().Height(historyPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
 			if ui.Button(m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.Close).Hit(hitHistoryPanelClose, m.Close).Clicked() {
-				canvas := ui.Canvas()
 				ui.After(func() {
 					state.toggleHistoryPanel()
-					canvas.RequestFocus(state.activeTerminalFocusHit())
+					state.returnKeyboardToTerminal()
 				})
 			}
 		})

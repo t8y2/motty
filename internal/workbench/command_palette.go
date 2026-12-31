@@ -246,11 +246,11 @@ func (state *State) rebuildCommandPalette() {
 			}
 			palette.add(label, hitBorderlessToggle)
 			if state.borderlessActive() && !state.broadcastOn() {
-				label = messages.ShowBorderlessBar
 				if state.borderlessBarVisible() {
-					label = messages.HideBorderlessBar
+					palette.add(messages.HideBorderlessBar, hitHideBorderlessBar)
+				} else {
+					palette.add(messages.ShowBorderlessBar, hitShowBorderlessBar)
 				}
-				palette.add(label, hitBorderlessBar)
 			}
 		}
 		if full {

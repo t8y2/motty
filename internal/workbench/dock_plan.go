@@ -431,7 +431,8 @@ func (state *State) windowDockPlanFor(workspace layoutcore.WorkspaceID, frame gf
 	if hostsDocked && !stackedHostsMux {
 		muxFrame -= state.hostsPanelWidth(frame.Width) + dockGap
 	}
-	if state.mux.open && !state.panelHiddenFor(sidePanelMux, workspace) && !state.terminalOnly && (stackedHostsMux || muxFrame >= muxPanelMinFrame) {
+	if state.mux.open && !state.panelHiddenFor(sidePanelMux, workspace) && !state.terminalOnly &&
+		(stackedHostsMux || muxFrame >= muxPanelMinFrame || state.borderlessWorkspace(workspace) && muxFrame >= minPaneWidth+min(muxPanelMinWidth, muxPanelDefaultWidth/2)) {
 		level.add(sidePanelMux, state.dockSpec(sidePanelMux, state.muxPanelWidth(muxFrame), frame))
 	}
 	plan := level.solve(state, frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
@@ -1248,6 +1249,9 @@ func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx
 		// Size the covered terminal for its own chrome, not the covering page.
 		borderless := state.borderlessWorkspace(workspace)
 		frame := gfx.Rect{Width: size.Width, Height: size.Height}
+		if state.terminalOnly {
+			frame = (toolbarLayout{State: state}).fullWorkspacePixelBounds(size)
+		}
 		if !borderless {
 			frame = frame.Inset(gfx.Insets{Left: state.verticalTabsColumn(size), Top: windowBarHeight})
 		}

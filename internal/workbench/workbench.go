@@ -3013,8 +3013,17 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitBorderlessToggle && state.canSetBorderless():
 		state.setBorderless(!state.borderless.enabled)
 		state.save()
+	case id == hitToolbarDockMore:
+		state.borderless.menu = state.borderlessTabPage()
+		state.clickToolbarDockMenu(id)
 	case id == hitBorderlessPin && state.borderlessActive():
 		state.borderless.pinned = !state.borderless.pinned
+	case id == hitShowBorderlessBar && state.borderlessActive():
+		state.borderless.pinned = true
+		state.borderless.over, state.borderless.due = false, 0
+	case id == hitHideBorderlessBar && state.borderlessActive():
+		state.borderless.pinned = false
+		state.borderless.over, state.borderless.due = false, 0
 	case id == hitBorderlessBar && state.borderlessActive():
 		state.borderless.pinned = !state.borderlessBarVisible()
 		state.borderless.over, state.borderless.keyboard, state.borderless.due = false, false, 0
@@ -4085,6 +4094,10 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		if result := state.notesPointer(event); result.Handled {
 			return result
 		}
+	}
+	if event.Kind == gfx.PointerUp && event.Target == hitToolbarDockMore && event.Button == gfx.PointerButtonPrimary {
+		state.clickToolbarDockMenu(hitToolbarDockMore)
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if result := state.toolbarDockPointer(event); result.Handled {
 		return result

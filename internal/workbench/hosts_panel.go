@@ -160,15 +160,8 @@ func (state *State) toggleHostsPanel() {
 	state.borderless.panels[sidePanelHosts] = panel.open
 	panel.resizing = false
 	panel.stale = true
-	state.refitForHostsPanel()
+	state.refitForPanelEdge()
 	state.save()
-}
-
-// refitForHostsPanel gives the terminals the room the panel left them: every
-// workspace shares the window's content area, so all of them change.
-func (state *State) refitForHostsPanel() {
-	state.fitTerminals()
-	state.fitSFTP(state.viewport)
 }
 
 func (state *State) clickHostsPanel(id gfx.ID) bool {
@@ -656,10 +649,9 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				ui.After(state.manageHostsFromPanel)
 			}
 			if ui.Button(m.HostsPanel.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Close).Clicked() {
-				canvas := ui.Canvas()
 				ui.After(func() {
 					state.toggleHostsPanel()
-					canvas.RequestFocus(state.activeTerminalFocusHit())
+					state.returnKeyboardToTerminal()
 				})
 			}
 		})

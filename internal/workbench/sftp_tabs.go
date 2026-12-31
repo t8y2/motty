@@ -217,7 +217,7 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		state.openPinnedSFTPTab()
 		return state.activeSection == sectionSFTP
 	}
-	if state.tabOrientation == tabsHorizontal {
+	if state.windowTabOrientation() == tabsHorizontal {
 		regular := state.windowTabCount()
 		count := regular + offset
 		if count < 2 {
@@ -247,12 +247,8 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		return state.activateWindowTab(tab)
 	}
 	tabs := state.visualWorkspaceTabs()
-	// The floating bar can offer Settings even though its own page restores
-	// the vertical rail. Keep that stop in the cycle on both sides of the switch.
 	regular := len(tabs) + state.documentTabCount()
-	settings := state.settingsTab && state.borderless.enabled && slices.ContainsFunc(tabs, func(tab layoutcore.WorkspaceInfo) bool {
-		return state.borderlessWorkspace(tab.ID)
-	})
+	settings := state.settingsTabBarShown()
 	count := regular + offset
 	if settings {
 		count++
@@ -272,9 +268,7 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		current = regular + offset
 	case state.activeSection == sectionTerminal:
 		active := state.deck.ActiveWorkspace()
-		if idx := slices.IndexFunc(tabs, func(tab layoutcore.WorkspaceInfo) bool {
-			return tab.ID == active
-		}); idx >= 0 {
+		if idx := slices.IndexFunc(tabs, func(tab layoutcore.WorkspaceInfo) bool { return tab.ID == active }); idx >= 0 {
 			current = idx + offset
 		}
 	}
@@ -290,8 +284,7 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		return activatePinned()
 	}
 	if settings && next-offset == regular {
-		state.openSettings()
-		return true
+		return state.activateSettingsTab()
 	}
 	return state.activateVerticalTabAt(tabs, next-offset)
 }

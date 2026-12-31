@@ -356,7 +356,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	borderless := state.borderlessActive()
 	var geometry barGeometry
 	var scroll float32
-	if !borderless || state.borderlessBarVisible() {
+	if !borderless || state.borderlessBarVisible() || state.settingsTabBarShown() {
 		geometry = state.windowBarGeometry(canvas, size.Width)
 		scroll = state.layoutWindowBarTabs(geometry, terminal)
 	} else {
@@ -971,9 +971,8 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 			}
 			return gfx.EventResult{Handled: !pointInRect(event.X, event.Y, buttons)}
 		}
-		changed := state.trackBorderlessBar(event)
 		result := pointer(event)
-		result.Repaint = result.Repaint || changed
+		result.Repaint = state.trackBorderlessBar(event) || result.Repaint
 		return result
 	}
 	config.TextInput = func(context app.TextInputContext) *app.TextInput {
@@ -1101,6 +1100,9 @@ func (state *State) windowFrameColor() gfx.Color {
 // buttons at the start of the strip (macOS's traffic lights) their inset owns
 // the space and the bar keeps its own margin.
 func (state *State) windowBarLeftPad() float32 {
+	if state.borderlessActive() {
+		return barMargin
+	}
 	leading, _ := state.windowTitlebarInsets()
 	centred := state.terminalToolbarMetrics().railExtent/2 - barButtonSize/2
 	if centred <= leading {
@@ -1116,6 +1118,9 @@ func (state *State) windowBarLeftPad() float32 {
 // draws the window controls in the corner, their inset owns the space and the
 // bar keeps its own margin; the rail is left where it is.
 func (state *State) windowBarRightPad() float32 {
+	if state.borderlessActive() {
+		return barMargin
+	}
 	_, trailing := state.windowTitlebarInsets()
 	centred := state.terminalToolbarMetrics().railExtent/2 - barButtonSize/2
 	if centred <= trailing {
@@ -1295,16 +1300,25 @@ func (state *State) declareShell() {
 // strip runs short.
 func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeometry {
 	chrome := &state.chrome
+	if state.borderlessActive() {
+		chrome.geometry.valid = false
+	}
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
 	var broadcastLabel string
+	if state.borderlessActive() || state.settingsTabBarShown() {
+		padLeft, padRight = barMargin, barMargin
+	}
 	if state.broadcastOn() && state.terminalPage() && (state.borderlessActive() || !state.workspaceManaged(state.deck.ActiveWorkspace())) {
 		broadcastLabel = state.activeBroadcastLabel()
 	}
 	state.prepareToolbarDockTop(canvas, broadcastLabel)
 	buttons := state.windowBarButtons()
 	leftButtons := state.toolbarDock.topLeft.visible
-	tabCount := len(state.workspaceTabs) + state.fileTabCount()
+	tabCount := len(state.workspaceTabs) + state.documentTabCount()
+	if state.settingsTabBarShown() {
+		tabCount++
+	}
 	pinnedSFTPVisible := state.pinnedSFTPTabVisible()
 	pinnedSFTPCount := state.pinnedSFTPCount()
 	locked := false
@@ -1409,7 +1423,8 @@ func (state *State) declareProbeBar() {
 func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geometry barGeometry, scroll float32) {
 	m, chrome := state.messages, &state.chrome
 	visibleFileTabs := state.documentTabCount() + state.settingsTabCount()
-	settingsPlace := state.settingsTabPlace()
+	settingsGap := state.settingsTabGap()
+	settingsShown := state.settingsTabShown()
 	settingsDeclared := false
 	bar.tabs = bar.tabs[:0]
 	bar.pinnedSFTP = ui.Box{}
@@ -1479,7 +1494,7 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 				}
 				tabs.Children(func() {
 					firstPending := !probe
-					if settingsPlace == 0 {
+					if settingsShown && settingsGap == 0 {
 						first := float32(0)
 						if firstPending {
 							first, firstPending = -scroll, false
@@ -1503,7 +1518,7 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 							entry := state.declareWorkspaceTab(workspace, geometry.widthAt(len(bar.tabs)), barTabHeight, first, gfx.Point{X: scroll}, false, false, number)
 							bar.tabs = append(bar.tabs, entry)
 						}
-						if settingsPlace == index+1 {
+						if settingsShown && settingsGap == index+1 {
 							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
 						}
@@ -1520,12 +1535,12 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 							first, firstPending = -scroll, false
 						}
 						bar.tabs = append(bar.tabs, state.declareDocumentBarTab(doc, probe, geometry, len(bar.tabs), first, scroll))
-						if settingsPlace == baseIndex+1 {
+						if settingsShown && settingsGap == baseIndex+1 {
 							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
 						}
 					}
-					if settingsPlace >= 0 && !settingsDeclared {
+					if settingsShown && !settingsDeclared {
 						bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
 					}
 				})
@@ -1552,6 +1567,9 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 			bar.broadcast = ui.Slot().Size(broadcastControlWidth(ui.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
 		}
 		if state.borderlessActive() {
+			if state.terminalOnly {
+				state.barButton(probe, hitTerminalOnlyToggle, iconSquareTerminal, m.SettingsInterfaceTerminalOnlyOff)
+			}
 			icon, hint := iconPin, m.Desktop.FullscreenBarPin
 			if state.borderless.pinned {
 				icon, hint = iconPinOff, m.Desktop.FullscreenBarAutoHide
