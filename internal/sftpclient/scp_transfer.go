@@ -323,7 +323,8 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 	if !sourceModes {
 		upload = remote.client.UploadWithoutAttributes
 	}
-	err = upload(parent, info.IsDir(), func(sender *scpclient.Sender) error {
+	var deferredIndexes []os.DirEntry
+	sendTree := func(sender *scpclient.Sender, indexesOnly bool) error {
 		var sendFile func(local, name string, info os.FileInfo) error
 		sendFile = func(local, name string, info os.FileInfo) error {
 			if !worker.proceed(generation, next.id) {
@@ -415,12 +416,8 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 			if err := sender.EnterDir(name, info.Mode(), modTime); err != nil {
 				return err
 			}
-			entries, err := os.ReadDir(local)
-			if err != nil {
-				return err
-			}
-			slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-			for _, entry := range entries {
+			root := local == next.local
+			sendEntry := func(entry os.DirEntry) error {
 				childInfo, err := entry.Info()
 				if err != nil {
 					return err
@@ -429,15 +426,39 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				if err != nil {
 					return err
 				}
-				if err := sendFile(filepath.Join(local, entry.Name()), name, childInfo); err != nil {
+				return sendFile(filepath.Join(local, entry.Name()), name, childInfo)
+			}
+			if !indexesOnly {
+				entries, err := os.ReadDir(local)
+				if err != nil {
 					return err
 				}
+				slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+				for _, entry := range entries {
+					if root && isIndexHTML(entry.Name()) && entry.Type().IsRegular() {
+						deferredIndexes = append(deferredIndexes, entry)
+						continue
+					}
+					if err := sendEntry(entry); err != nil {
+						return err
+					}
+				}
+			}
+			if root && (indexesOnly || len(links) == 0) {
+				for _, entry := range deferredIndexes {
+					if err := sendEntry(entry); err != nil {
+						return err
+					}
+				}
+				deferredIndexes = nil
 			}
 			return sender.LeaveDir()
 		}
 		return sendFile(next.local, name, info)
-	})
-	if err != nil {
+	}
+	if err := upload(parent, info.IsDir(), func(sender *scpclient.Sender) error {
+		return sendTree(sender, false)
+	}); err != nil {
 		return files, bytes, 0, err
 	}
 	for _, link := range links {
@@ -448,5 +469,12 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 			return files, bytes, 0, err
 		}
 	}
-	return files, bytes, 0, nil
+	// SCP creates links outside the file stream. Re-enter the root only after
+	// those linked assets are present, preserving the old index if a link fails.
+	if len(deferredIndexes) > 0 {
+		err = upload(parent, true, func(sender *scpclient.Sender) error {
+			return sendTree(sender, true)
+		})
+	}
+	return files, bytes, 0, err
 }

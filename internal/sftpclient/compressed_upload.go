@@ -398,6 +398,7 @@ func (worker *Worker) planBundleItems(roots []archiveBundleRoot, active func() b
 			return nil, err
 		}
 		root.end = len(plan)
+		indexLast(plan[root.start:root.end], root.name+"/index.html")
 	}
 	return plan, nil
 }
