@@ -974,6 +974,18 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 	if !surfaceSizeOK(width, height) {
 		return
 	}
+	var missingDst []rect
+	if g.graphicsExposures {
+		srcBounds := rect{0, 0, srcT.surf.w, srcT.surf.h}
+		srcReq := rect{srcX, srcY, width, height}
+		dstBounds := rect{0, 0, dstT.surf.w, dstT.surf.h}
+		for _, m := range subtractRect([]rect{srcReq}, srcBounds) {
+			dr := rect{dstX + (m.X - srcX), dstY + (m.Y - srcY), m.W, m.H}.intersect(dstBounds)
+			if !dr.empty() {
+				missingDst = append(missingDst, dr)
+			}
+		}
+	}
 	// Take a copy of the source rectangle so overlapping copies are correct.
 	tmp := newSurface(width, height, 0)
 	for y := 0; y < height; y++ {
@@ -1011,9 +1023,31 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 	}
 	dstT.markRect(rect{dstX, dstY, width, height})
 	if g.graphicsExposures {
-		s.sendNoExposeLocked(c, seq, dstID, majorOpcode)
+		if len(missingDst) > 0 {
+			s.sendGraphicsExposeLocked(c, seq, dstID, majorOpcode, missingDst)
+		} else {
+			s.sendNoExposeLocked(c, seq, dstID, majorOpcode)
+		}
 	}
 	s.endDrawLocked(dstT)
+}
+
+func (s *Server) sendGraphicsExposeLocked(c *client, seq uint16, drawable uint32, majorOpcode byte, rects []rect) {
+	if c == nil {
+		return
+	}
+	for i, r := range rects {
+		ev := eventPacket(c.order, evGraphicsExpose, seq)
+		c.order.PutUint32(ev[4:], drawable)
+		c.order.PutUint16(ev[8:], uint16(r.X))
+		c.order.PutUint16(ev[10:], uint16(r.Y))
+		c.order.PutUint16(ev[12:], uint16(r.W))
+		c.order.PutUint16(ev[14:], uint16(r.H))
+		c.order.PutUint16(ev[16:], 0)
+		c.order.PutUint16(ev[18:], uint16(len(rects)-1-i))
+		ev[20] = majorOpcode
+		c.send(ev)
+	}
 }
 
 func (s *Server) sendNoExposeLocked(c *client, seq uint16, drawable uint32, majorOpcode byte) {

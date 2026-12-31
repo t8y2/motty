@@ -1905,7 +1905,8 @@ func TestRenderPictureClipMaskUsesPixmapAndPreservesDepth1Semantics(t *testing.T
 	)
 	c.send(opPutImage, 0, p)
 
-	// Set CPClipXOrigin=1, CPClipYOrigin=0, CPClipMask=maskPix.
+	// Set CPClipXOrigin=1, CPClipYOrigin=0, CPClipMask=maskPix, then free
+	// the temporary pixmap immediately (as Cairo/XRender clients do).
 	p = nil
 	put32(&p, dstPic)
 	put32(&p, (1<<4)|(1<<5)|(1<<6))
@@ -1913,6 +1914,9 @@ func TestRenderPictureClipMaskUsesPixmapAndPreservesDepth1Semantics(t *testing.T
 	put32(&p, 0)
 	put32(&p, maskPix)
 	c.send(renderMajor, 5, p) // ChangePicture
+	p = nil
+	put32(&p, maskPix)
+	c.send(opFreePixmap, 0, p)
 	fillPic(0, 0, 0xffff)
 	c.sync()
 
@@ -1925,6 +1929,70 @@ func TestRenderPictureClipMaskUsesPixmapAndPreservesDepth1Semantics(t *testing.T
 		if b, _, r := testSnapshotPixel(t, server, win, x, 1); r != 0xff || b != 0 {
 			t.Fatalf("pixel (%d,1) outside depth-1 CPClipMask = b%d r%d, want red", x, b, r)
 		}
+	}
+
+	// Moving CPClipXOrigin after FreePixmap translates the retained clip.
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<4)
+	put32(&p, 4)
+	c.send(renderMajor, 5, p)
+	fillPic(0, 0xffff, 0)
+	c.sync()
+	for _, x := range []int{4, 5} {
+		if _, g, r := testSnapshotPixel(t, server, win, x, 1); g != 0xff || r != 0 {
+			t.Fatalf("pixel (%d,1) inside shifted retained clip = g%d r%d, want green", x, g, r)
+		}
+	}
+	if _, g, r := testSnapshotPixel(t, server, win, 3, 1); r != 0xff || g != 0 {
+		t.Fatalf("pixel (3,1) outside shifted retained clip = g%d r%d, want red", g, r)
+	}
+
+	// An all-zero depth-1 pixmap clips everything out even after FreePixmap.
+	emptyMask := c.base | 5
+	p = nil
+	put32(&p, emptyMask)
+	put32(&p, win)
+	put16(&p, 4)
+	put16(&p, 4)
+	c.send(opCreatePixmap, 1, p)
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, emptyMask)
+	c.send(renderMajor, 5, p)
+	p = nil
+	put32(&p, emptyMask)
+	c.send(opFreePixmap, 0, p)
+	fillPic(0xffff, 0xffff, 0)
+	c.sync()
+	if _, g, r := testSnapshotPixel(t, server, win, 4, 1); g != 0xff || r != 0 {
+		t.Fatalf("empty retained clip overwrote pixel (4,1): g%d r%d, want green", g, r)
+	}
+
+	// Invalid CPClipMask IDs are rejected with BadPixmap / BadMatch.
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, c.base|99)
+	c.send(renderMajor, 5, p)
+	if head := c.read(32); head[0] != 0 || head[1] != errBadPixmap {
+		t.Fatalf("missing CPClipMask = type %d code %d, want BadPixmap", head[0], head[1])
+	}
+	colorPix := c.base | 6
+	p = nil
+	put32(&p, colorPix)
+	put32(&p, win)
+	put16(&p, 4)
+	put16(&p, 4)
+	c.send(opCreatePixmap, 24, p)
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, colorPix)
+	c.send(renderMajor, 5, p)
+	if head := c.read(32); head[0] != 0 || head[1] != errBadMatch {
+		t.Fatalf("depth-24 CPClipMask = type %d code %d, want BadMatch", head[0], head[1])
 	}
 
 	// Clearing CPClipMask=None restores unclipped drawing.
@@ -2051,5 +2119,70 @@ func TestCopyAreaAndCopyPlaneSendNoExposeWhenEnabled(t *testing.T) {
 	checkNoExpose("cross-client CopyArea", filterEvents(c2.syncSkippingEvents(), evNoExpose), win2, opCopyArea)
 	if evs := filterEvents(c.syncSkippingEvents(), evNoExpose); len(evs) != 0 {
 		t.Fatalf("source owner received %d NoExpose events for another client's CopyArea, want 0", len(evs))
+	}
+
+	// Source extending past the 8x8 pixmap emits GraphicsExposure for the
+	// missing destination regions and no NoExpose.
+	copyAreaRect := func(src, dst uint32, sx, sy, dx, dy int16, w, h uint16) [][]byte {
+		var payload []byte
+		put32(&payload, src)
+		put32(&payload, dst)
+		put32(&payload, gc)
+		put16(&payload, uint16(sx))
+		put16(&payload, uint16(sy))
+		put16(&payload, uint16(dx))
+		put16(&payload, uint16(dy))
+		put16(&payload, w)
+		put16(&payload, h)
+		c.send(opCopyArea, 0, payload)
+		return c.syncSkippingEvents()
+	}
+	evs := copyAreaRect(srcPix, win, 0, 0, 2, 3, 10, 10)
+	if noExp := filterEvents(evs, evNoExpose); len(noExp) != 0 {
+		t.Fatalf("out-of-bounds CopyArea emitted %d NoExpose events, want 0", len(noExp))
+	}
+	gExp := filterEvents(evs, evGraphicsExpose)
+	if len(gExp) != 2 {
+		t.Fatalf("out-of-bounds CopyArea emitted %d GraphicsExposure events, want 2", len(gExp))
+	}
+	wantRects := [][4]int{{2, 11, 10, 2}, {10, 3, 2, 8}}
+	for i, ev := range gExp {
+		if gotDst := binary.LittleEndian.Uint32(ev[4:]); gotDst != win {
+			t.Fatalf("GraphicsExposure[%d] drawable = %#x, want %#x", i, gotDst, win)
+		}
+		got := [4]int{
+			int(binary.LittleEndian.Uint16(ev[8:])),
+			int(binary.LittleEndian.Uint16(ev[10:])),
+			int(binary.LittleEndian.Uint16(ev[12:])),
+			int(binary.LittleEndian.Uint16(ev[14:])),
+		}
+		if got != wantRects[i] {
+			t.Fatalf("GraphicsExposure[%d] rect = %v, want %v", i, got, wantRects[i])
+		}
+		if minor := binary.LittleEndian.Uint16(ev[16:]); minor != 0 {
+			t.Fatalf("GraphicsExposure[%d] minor = %d, want 0", i, minor)
+		}
+		if count := int(binary.LittleEndian.Uint16(ev[18:])); count != len(gExp)-1-i {
+			t.Fatalf("GraphicsExposure[%d] count = %d, want %d", i, count, len(gExp)-1-i)
+		}
+		if ev[20] != opCopyArea {
+			t.Fatalf("GraphicsExposure[%d] major = %d, want %d", i, ev[20], opCopyArea)
+		}
+	}
+
+	// Negative source origin also emits GraphicsExposure for the missing top/left strips.
+	evs = copyAreaRect(srcPix, win, -2, -1, 0, 0, 4, 4)
+	if noExp := filterEvents(evs, evNoExpose); len(noExp) != 0 {
+		t.Fatalf("negative-origin CopyArea emitted %d NoExpose events, want 0", len(noExp))
+	}
+	if gExp = filterEvents(evs, evGraphicsExpose); len(gExp) == 0 {
+		t.Fatal("negative-origin CopyArea emitted 0 GraphicsExposure events, want >0")
+	}
+
+	// With graphicsExposures=false, out-of-bounds CopyArea emits neither event.
+	c.changeGC(gc, gcGraphicsExposures, 0)
+	evs = copyAreaRect(srcPix, win, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose, evNoExpose)) != 0 {
+		t.Fatalf("out-of-bounds CopyArea with graphicsExposures=false emitted events: %v", evs)
 	}
 }

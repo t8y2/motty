@@ -510,3 +510,51 @@ func TestX11PresenterClosedByWindowNotifiesServer(t *testing.T) {
 		}
 	})
 }
+
+func TestX11PresenterForceClosesUnresponsiveDeleteWindow(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		display := state.x11Builtin().(*x11Windows)
+		c := startX11PresenterClient(t, display)
+		win := c.alloc()
+		c.createWindow(win, 0x100, 0, 0, 120, 80, 0)
+		protocols, deleteAtom := c.advertiseDeleteProtocol(win)
+		c.mapWindow(win)
+		host.until(t, func() bool {
+			info, ok := display.server.WindowInfo(win)
+			return ok && info.CanDelete && len(host.windows) == 1
+		})
+		w := host.windows[0]
+		view := display.open[win]
+
+		// First close sends WM_DELETE_WINDOW and keeps the window open.
+		allowed := false
+		w.config.OnCloseRequest(func() { allowed = true })
+		if allowed || w.done {
+			t.Fatal("first close request did not wait for WM_DELETE_WINDOW")
+		}
+		ev := c.readEvent(t, 33)
+		if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
+			t.Fatalf("unexpected ClientMessage atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
+		}
+
+		// After the force-close window expires (e.g. user cancelled a save
+		// dialog and closed again later), close sends WM_DELETE_WINDOW again.
+		view.deleteSentAt = time.Now().Add(-x11ForceCloseWindow - time.Second)
+		w.config.OnCloseRequest(func() { allowed = true })
+		if allowed || w.done {
+			t.Fatal("close after grace window expired force-closed instead of sending WM_DELETE_WINDOW")
+		}
+		c.readEvent(t, 33)
+
+		// A second close within the grace window force-destroys the stuck window.
+		w.config.OnCloseRequest(func() { allowed = true })
+		if !allowed {
+			t.Fatal("second close within grace window did not allow closing unresponsive window")
+		}
+		host.until(t, func() bool {
+			_, ok := display.server.WindowInfo(win)
+			return !ok && display.open[win] == nil
+		})
+	})
+}

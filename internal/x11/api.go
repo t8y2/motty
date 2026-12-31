@@ -583,6 +583,18 @@ func (s *Server) CloseWindow(id uint32) bool {
 	return false
 }
 
+// DestroyWindow forcefully destroys a top-level window without waiting for
+// WM_DELETE_WINDOW.
+func (s *Server) DestroyWindow(id uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.windows[id]
+	if !ok || s.topLevelLocked(w) != w {
+		return
+	}
+	s.destroyWindowLocked(w.client, w, true)
+}
+
 // SetWindowTitleFallback sets a title for a top-level window that has not
 // named itself, for example the remote client's address.
 func (s *Server) titleForWindowLocked(w *window) string {

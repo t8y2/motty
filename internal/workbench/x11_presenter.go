@@ -3,6 +3,7 @@ package workbench
 import (
 	"io"
 	"strconv"
+	"time"
 	"unicode"
 
 	"github.com/vivaui/viva/app"
@@ -42,10 +43,15 @@ type x11WindowView struct {
 	// undecorated is true when the X client draws its own title bar and asked
 	// for no window frame (_MOTIF_WM_HINTS); the content window then opens
 	// frameless so only the client's own chrome shows.
-	undecorated bool
-	sentClip    string
-	closed      bool
+	undecorated  bool
+	sentClip     string
+	deleteSentAt time.Time
+	closed       bool
 }
+
+// x11ForceCloseWindow is how long a second close request on the same window
+// treats an unanswered WM_DELETE_WINDOW as unresponsive and force-destroys it.
+const x11ForceCloseWindow = 5 * time.Second
 
 var x11WindowHits = tree.Feature("x11-window")
 
@@ -518,7 +524,15 @@ func (view *x11WindowView) closeRequested() bool {
 	if view.closed {
 		return true
 	}
+	now := time.Now()
+	if !view.deleteSentAt.IsZero() && now.Sub(view.deleteSentAt) <= x11ForceCloseWindow {
+		view.server.DestroyWindow(view.id)
+		view.closed = true
+		delete(view.display.open, view.id)
+		return true
+	}
 	if view.server.CloseWindow(view.id) {
+		view.deleteSentAt = now
 		return false
 	}
 	view.closed = true
