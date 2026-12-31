@@ -338,8 +338,15 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 		position.Row < 0 || position.Row >= t.rows || position.Column < 0 || position.Column >= t.cols {
 		return 0, false
 	}
+	return t.inputMovePoint(t.PointAt(position), false)
+}
+
+func (t *Terminal) inputMovePoint(target Point, strict bool) (moves int, ok bool) {
+	if !t.inputStartSet || t.onAlt || t.pend || target.Column < 0 || target.Column > t.cols {
+		return 0, false
+	}
+	original := target
 	base, count := t.lineBase(), uint64(t.bufferLineCount())
-	target := t.PointAt(position)
 	cursor := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
 	start := t.inputStart
 	last := max(target.Line, cursor.Line)
@@ -368,7 +375,7 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 	if target.Column < row.cellCount() && row.cellAt(target.Column).Attr&WideTail != 0 && target.Column > 0 {
 		target.Column--
 	}
-	if pointLess(target, start) {
+	if pointLess(target, start) || (strict && target != original) {
 		return 0, false
 	}
 	sign, from, to := 1, cursor, target
@@ -458,4 +465,32 @@ func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point) 
 		}
 	}
 	return total
+}
+
+// InputSelectionDelete measures a linear selection inside the shell's current
+// editable input, including both endpoint cells, like SelectedRange. Move to
+// its end, then erase count characters with Backspace.
+// Strict endpoints prevent a selection extending into padding or a right prompt
+// from silently becoming a different edit. Buffer points also work in scrollback.
+func (t *Terminal) InputSelectionDelete(start, end Point) (move, count int, ok bool) {
+	if pointLess(end, start) {
+		start, end = end, start
+	}
+	// Selection endpoints name included cells. Cursor positions name the gap
+	// before a cell, so advance past the final selected character first.
+	base, retained := t.lineBase(), uint64(t.bufferLineCount())
+	if end.Line < base || end.Line-base >= retained || end.Column < 0 || end.Column >= t.cols {
+		return 0, 0, false
+	}
+	row := t.bufferLine(int(end.Line - base))
+	if end.Column < row.cellCount() && row.cellAt(end.Column).Attr&WideHead != 0 {
+		end.Column++
+	}
+	end.Column++
+	from, fromOK := t.inputMovePoint(start, true)
+	to, toOK := t.inputMovePoint(end, true)
+	if !fromOK || !toOK || to <= from {
+		return 0, 0, false
+	}
+	return to, to - from, true
 }

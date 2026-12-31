@@ -329,6 +329,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_trail_threshold": true,
 	"terminal_cursor_trail_fast_ms":   true,
 	"terminal_cursor_trail_slow_ms":   true,
+	"terminal_backspace_selection":    true,
 	"terminal_copy_on_select":         true,
 	"terminal_shortcut_priority":      true,
 	"terminal_ctrl_c_mode":            true,

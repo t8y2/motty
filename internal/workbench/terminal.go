@@ -3736,6 +3736,9 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 			return state.terminalKeyPerPane(session, event)
 		}
 	case gfx.KeyBackspace, gfx.KeyDelete:
+		if event.Key == gfx.KeyBackspace && event.Modifiers == 0 && !event.Release && state.deleteInputSelection(session) {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		return state.terminalKeyPerPane(session, event)
 	}
 	var bytes []byte

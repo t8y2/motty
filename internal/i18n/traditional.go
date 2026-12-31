@@ -2974,6 +2974,8 @@ var traditionalTools = ToolsMessages{
 	CursorShapeUnderline:            "下劃線",
 	CursorProgramRow:                "鎖定游標形狀",
 	ScrollbarLabel:                  "終端機回捲",
+	BackspaceSelectionRow:           "選取後可退格全部刪除",
+	BackspaceSelectionDescription:   "按退格鍵刪除目前尚未送出命令中選取的全部文字。需要 Shell 整合，僅作用於目前窗格。",
 	CopyOnSelectRow:                 "選取即複製",
 	WordSeparatorsRow:               "單詞分隔符",
 	WordSeparatorsPlaceholder:       "預設",

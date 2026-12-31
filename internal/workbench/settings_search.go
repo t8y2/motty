@@ -612,6 +612,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	row(settingsTerminal, tools.LinkDetectRow, "")
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
+	row(settingsTerminal, tools.BackspaceSelectionRow, tools.BackspaceSelectionDescription)
 	row(settingsTerminal, tools.WordSeparatorsRow, "")
 	group(settingsTerminal, m.SettingsSecClipboard, m.SettingsSecClipboard, "")
 	rowSearch(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription, "远端剪贴板 遠端剪貼簿 OSC 52 OSC52 удалённый буфер обмена (OSC 52)")

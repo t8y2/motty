@@ -1886,6 +1886,8 @@ var russianMessages = Messages{
 		CursorShapeUnderline:                      "Подчёркивание",
 		CursorProgramRow:                          "Всегда использовать выбранную форму",
 		ScrollbarLabel:                            "Буфер прокрутки терминала",
+		BackspaceSelectionRow:                     "Удалять выделенный ввод клавишей Backspace",
+		BackspaceSelectionDescription:             "Клавиша Backspace удаляет выделенный текст текущей неотправленной команды. Требуется интеграция с оболочкой. Действует только в текущей панели.",
 		CopyOnSelectRow:                           "Копировать при выделении",
 		WordSeparatorsRow:                         "Разделители слов",
 		WordSeparatorsPlaceholder:                 "По умолчанию",

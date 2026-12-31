@@ -178,6 +178,7 @@ type savedState struct {
 	TerminalCursorTrailThreshold int          `json:"terminal_cursor_trail_threshold,omitempty"`
 	TerminalCursorTrailFastMS    int          `json:"terminal_cursor_trail_fast_ms,omitempty"`
 	TerminalCursorTrailSlowMS    int          `json:"terminal_cursor_trail_slow_ms,omitempty"`
+	TerminalBackspaceSelection   bool         `json:"terminal_backspace_selection,omitempty"`
 	TerminalCopyOnSelect         bool         `json:"terminal_copy_on_select,omitempty"`
 	TerminalShortcutPriority     bool         `json:"terminal_shortcut_priority,omitempty"`
 	TerminalCtrlWCloseTab        bool         `json:"terminal_ctrl_w_close_tab,omitempty"`
@@ -964,6 +965,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalCursorTrailThreshold: normalizeCursorTrailThreshold(int(state.terminalCursorTrailThreshold.Value)),
 		TerminalCursorTrailFastMS:    normalizeCursorTrailFastMS(int(state.terminalCursorTrailFast.Value)),
 		TerminalCursorTrailSlowMS:    normalizeCursorTrailSlowMS(int(state.terminalCursorTrailSlow.Value), normalizeCursorTrailFastMS(int(state.terminalCursorTrailFast.Value))),
+		TerminalBackspaceSelection:   state.terminalBackspaceSelection,
 		TerminalCopyOnSelect:         state.terminalCopyOnSelect,
 		TerminalShortcutPriority:     state.terminalShortcutPriority,
 		TerminalCtrlWCloseTab:        state.terminalCtrlWCloseTab,
@@ -1907,6 +1909,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalCursorTrailThreshold.Value = float32(normalizeCursorTrailThreshold(saved.TerminalCursorTrailThreshold))
 	state.terminalCursorTrailFast.Value = float32(trailFast)
 	state.terminalCursorTrailSlow.Value = float32(trailSlow)
+	state.terminalBackspaceSelection = saved.TerminalBackspaceSelection
 	state.terminalCopyOnSelect = saved.TerminalCopyOnSelect
 	state.terminalShortcutPriority = saved.TerminalShortcutPriority
 	state.terminalCtrlWCloseTab = saved.TerminalCtrlWCloseTab
