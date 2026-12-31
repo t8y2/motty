@@ -26,6 +26,7 @@ var (
 	hitMonitorEvery2        = tree.ID(monitorHits, "every-2")
 	hitMonitorEvery5        = tree.ID(monitorHits, "every-5")
 	hitMonitorEvery10       = tree.ID(monitorHits, "every-10")
+	hitMonitorMounts        = tree.ID(monitorHits, "mounts")
 	hitMonitorDisks         = tree.ID(monitorHits, "more-disks")
 	hitMonitorHardware      = tree.ID(monitorHits, "hardware")
 	hitMonitorLogins        = tree.ID(monitorHits, "logins")
@@ -174,7 +175,7 @@ type monitorView struct {
 	uptimeText                                               string
 	networkText                                              string
 	intervalText                                             string
-	moreDisks                                                string
+	moreDisks, mountCount                                    string
 	disks                                                    []monitorDiskText
 	networks                                                 []monitorNetworkText
 	listens                                                  []monitorListenText
@@ -456,12 +457,15 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		v.panel.hardwareOpen = !v.panel.hardwareOpen
 	case hitMonitorLogins:
 		v.panel.loginsClosed = !v.panel.loginsClosed
-	case hitMonitorOverview, hitMonitorDiskPage, hitMonitorNetworkPage, hitMonitorProcessPage:
+	case hitMonitorOverview, hitMonitorDiskPage, hitMonitorNetworkPage, hitMonitorProcessPage, hitMonitorMounts:
+		if id == hitMonitorMounts {
+			v.panel.disksCollapsed = false
+		}
 		v.panel.page = 0
 		if id == hitMonitorProcessPage {
 			v.panel.page = 1
 		}
-		if id == hitMonitorDiskPage {
+		if id == hitMonitorDiskPage || id == hitMonitorMounts {
 			v.panel.page = 2
 		}
 		if id == hitMonitorNetworkPage {
@@ -697,6 +701,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 			visible++
 		}
 	}
+	p.mountCount = fmt.Sprintf(state.messages.Dashboard.MountCount, len(p.disks))
 	p.moreDisks = fmt.Sprintf(m.MoreDisksFmt, max(0, len(p.disks)-visible))
 	p.networks = p.networks[:0]
 	for _, n := range p.data.Networks {
