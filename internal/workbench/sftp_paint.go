@@ -148,16 +148,39 @@ func (state *State) sftpPanelStatus(view *sftpView, deleting bool) string {
 		return state.sftpDeleteStatus(view)
 	}
 	status := view.status
-	if status.kind == 0 {
+	switch status.kind {
+	case sftpItems, sftpSCPItems, sftpContainerItems:
+		format := state.sftpItemsFormat(status.kind)
+		cache := &view.countCache
+		if cache.format != format || cache.count != status.count {
+			cache.format, cache.count = format, status.count
+			cache.text = fmt.Sprintf(format, status.count)
+		}
+		return cache.text
+	case sftpFilterCount:
+		return fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, status.count, status.total)
+	case sftpSearchMatches, sftpSearchScanning:
+		m := state.messages.Tools
+		count := m.FilesSearchDoneFmt
+		if status.kind == sftpSearchScanning {
+			count = m.FilesSearchScanningFmt
+		}
+		parts := []string{fmt.Sprintf(count, status.count, status.total)}
+		if status.count > status.shown {
+			parts = append(parts, fmt.Sprintf(m.FilesSearchShownFmt, status.shown))
+		}
+		if status.truncated {
+			parts = append(parts, m.FilesSearchTruncated)
+		}
+		if status.failed > 0 {
+			parts = append(parts, fmt.Sprintf(m.FilesSearchFailedFmt, status.failed))
+		}
+		return strings.Join(parts, " · ")
+	case sftpSearchUnavailable:
+		return fmt.Sprintf(state.messages.Tools.FilesSearchUnavailableFmt, status.detail)
+	default:
 		return status.text
 	}
-	format := state.sftpItemsFormat(status.kind)
-	cache := &view.countCache
-	if cache.format != format || cache.count != status.count {
-		cache.format, cache.count = format, status.count
-		cache.text = fmt.Sprintf(format, status.count)
-	}
-	return cache.text
 }
 
 // declareSFTPPanel declares the files panel into its page: a title line with
