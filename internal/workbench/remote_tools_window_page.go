@@ -140,7 +140,7 @@ func (w *remoteToolsWindow) declareToolbar() remoteTab {
 		ui.Row().Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			ui.Spacer()
 			if w.mode == remoteModeContainers {
-				w.ui.declareRemoteContainerToolSelect(w.ui.Theme())
+				w.ui.declareRemoteContainerToolSelect()
 			}
 			if w.mode == remoteModeContainers && !w.ui.remoteCRI() {
 				if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).

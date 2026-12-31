@@ -1131,7 +1131,7 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 		}
 		ui.Flow().Grow(1).Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
 			if w.mode == remoteModeContainers {
-				w.ui.declareRemoteContainerToolSelect(w.ui.Theme())
+				w.ui.declareRemoteContainerToolSelect()
 			}
 			if w.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
 				activeCtx := w.ui.activeDockerContext()
@@ -1399,6 +1399,9 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 				}
 			})
 			ui.Spacer()
+			if w.ui.remoteCRI() {
+				return
+			}
 			groupLabel := m.RemoteGroupByCompose
 			if view.containerGroupMode {
 				groupLabel = m.RemoteFlatList

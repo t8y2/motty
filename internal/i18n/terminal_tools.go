@@ -1240,9 +1240,6 @@ type ToolsMessages struct {
 	RemoteDockerContext                  string
 	RemoteDockerContextFmt               string
 	RemoteContainerRuntime               string
-	RemoteContainerRuntimeAuto           string
-	RemoteContainerRuntimeDocker         string
-	RemoteContainerRuntimeCRI            string
 	RemoteColConfig                      string
 	RemoteEmptyCompose                   string
 	RemoteConfirmDownTitle               string

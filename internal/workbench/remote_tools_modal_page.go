@@ -168,7 +168,7 @@ func (state *State) declareRemoteToolsBody() {
 			})
 			ui.Flow().Grow(1).Justify(ui.End).Items(ui.Center).Gap(6).Children(func() {
 				if view.mode == remoteModeContainers {
-					state.declareRemoteContainerToolSelect(theme)
+					state.declareRemoteContainerToolSelect()
 				}
 				if view.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
 					activeCtx := state.activeDockerContext()
@@ -197,11 +197,15 @@ func (state *State) declareRemoteToolsBody() {
 }
 
 // declareRemoteContainerToolSelect draws the toolbar's session runtime picker.
-func (state *State) declareRemoteContainerToolSelect(theme gfx.Theme) {
-	m := state.messages.Tools
-	tool := state.remoteContainerTool()
-	selector := ui.Select(&tool, remoteContainerToolChoices[:], state.remoteContainerToolLabel).
-		Label(m.RemoteContainerRuntime).Width(128).Height(remoteToolbarHeight).Shrink(0)
+func (state *State) declareRemoteContainerToolSelect() {
+	session, ok := state.remoteSession()
+	if !ok {
+		return
+	}
+	tool := containerToolForSession(session)
+	label := func(tool string) string { return containerToolLabel(tool, state.messages.IconAuto) }
+	selector := ui.Select(&tool, hostContainerTools(commandSystem(session)), label).
+		Label(state.messages.Tools.RemoteContainerRuntime).Width(128).Height(remoteToolbarHeight).Shrink(0)
 	if selector.Changed() {
 		next := tool
 		ui.After(func() { state.selectRemoteContainerTool(next) })
@@ -255,6 +259,9 @@ func (state *State) declareRemoteFilterBar(tab remoteTab, act func(gfx.ID)) {
 				state.rebuildRemoteRows()
 			}
 			ui.Spacer()
+			if state.remoteCRI() {
+				return
+			}
 			groupLabel := m.RemoteGroupByCompose
 			if view.containerGroupMode {
 				groupLabel = m.RemoteFlatList
