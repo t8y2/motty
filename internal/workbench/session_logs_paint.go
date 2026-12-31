@@ -916,7 +916,7 @@ func (state *State) declareSessionLogsWorkspace() {
 			layout.empty = state.reserveEmptyPageWithColor(bounds, view.emptyTitle, view.emptyText, view.emptyAction, descriptionColor, hitSessionLogsClearFilters, view.emptyIcon, true)
 			layout.emptyShown = true
 		} else {
-			view.tableWidth = inner
+			view.tableWidth = max(inner-catalogBarGutter, 0)
 			ui.Column().Grow(1).Basis(0).MarginTop(sessionLogToolbarGap).Children(func() {
 				state.declareSessionLogTable()
 			})
@@ -1191,7 +1191,7 @@ func (state *State) declareSessionLogTable() {
 	headerHeight := theme.Metrics.ControlHeight + 8
 	view.rowClicked = false
 	view.rowClickedIndex = -1
-	ui.Row().Height(headerHeight).Shrink(0).FillWidth().Children(func() {
+	ui.Row().Height(headerHeight).Shrink(0).FillWidth().PadSides(0, catalogBarGutter, 0, 0).Children(func() {
 		widths, headings, count := state.sessionLogColumns(view.tableWidth)
 		for column := 0; column < count; column++ {
 			ui.Row().Width(widths[column]).Height(headerHeight).Shrink(0).Items(ui.Center).Children(func() {
@@ -1204,7 +1204,7 @@ func (state *State) declareSessionLogTable() {
 		return
 	}
 	list := ui.List(&view.rowsList, len(view.items), view.rowDecl).
-		Grow(1).Basis(0).FillWidth().AlwaysScrollbars().ScrollbarSize(catalogBarGutter).Label(m.Title)
+		Grow(1).Basis(0).FillWidth().PadSides(0, catalogBarGutter, 0, 0).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).Label(m.Title)
 	if scroll := list.ScrollState(); scroll != nil {
 		view.scrollRows = scroll.Offset
 	}

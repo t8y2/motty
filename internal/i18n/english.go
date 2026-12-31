@@ -3252,6 +3252,7 @@ var englishTools = ToolsMessages{
 	FieldBackspace:         "Backspace key",
 	FieldDeleteKey:         "Delete key",
 	DeleteSequenceVT220:    "ESC [3~",
+	FieldReceiveNewline:    "Received line endings",
 	FieldEnterKey:          "Enter key sends",
 	DeleteSequenceDEL:      "DEL (127)",
 	DeleteSequenceCtrlH:    "Ctrl+H (8)",

@@ -1349,3 +1349,27 @@ func TestSynchronousWindowProbeRequiresItsOwnPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestLargeWindowBoundsDataHeadersPerWindow(t *testing.T) {
+	for _, tc := range []struct {
+		block  int
+		window int
+	}{
+		{1024, 32 << 10},
+		{1024, 512 << 10},
+		{1024, 1 << 20},
+		{8192, 512 << 10},
+	} {
+		files := testFiles(rand.New(rand.NewSource(4649)), tc.window+tc.block)
+		s := NewSender(files, SendOptions{BlockSize: tc.block, Window: tc.window})
+		s.Feed(start())
+		s.TakeOutput(nil)
+		s.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+		out := s.TakeOutput(nil)
+		// Count binary CRC-32 ZDATA headers (* ZDLE 'C' ZDATA).
+		got := bytes.Count(out, []byte{zpad, zdle, zbin32, zDATA})
+		if got == 0 || got > 4 {
+			t.Fatalf("block=%d window=%d emitted %d ZDATA headers in one window, want 1..4", tc.block, tc.window, got)
+		}
+	}
+}

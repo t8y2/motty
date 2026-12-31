@@ -49,6 +49,8 @@ type Host struct {
 	DeleteKeys term.DeleteKeys
 	// EnterCRLF sends CR LF for a plain Enter. The default sends CR.
 	EnterCRLF bool
+	// ReceiveCRLF converts bare LF to CR LF in serial output.
+	ReceiveCRLF bool
 	// A WSL host uses Address for its distribution and User for the Linux
 	// account. Both may be empty to use WSL's defaults.
 	WSLDirectory string
@@ -289,6 +291,7 @@ type reuseHostPolicy struct {
 	line              serial.Settings
 	deleteKeys        term.DeleteKeys
 	enterCRLF         bool
+	receiveCRLF       bool
 	setEnv            string
 	encoding          string
 	user              string
@@ -329,7 +332,7 @@ type reuseHostPolicy struct {
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
-	policy := reuseHostPolicy{line: host.Line, deleteKeys: host.DeleteKeys, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
+	policy := reuseHostPolicy{line: host.Line, deleteKeys: host.DeleteKeys, enterCRLF: host.EnterCRLF, receiveCRLF: host.ReceiveCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, fullscreenMonitor: host.FullscreenMonitor, standardSecurity: host.StandardSecurity,
 		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, deviceConsole: host.DeviceConsole,
@@ -399,6 +402,13 @@ type Session struct {
 	outputAlert      terminalOutputAlert  // runtime only; connection status stays independent
 	programStatus    term.ProgramStatus   // most urgent OSC 7501 record, runtime only
 	programStatusOK  bool
+	// notifyUnseen says this terminal showed a notification the user has not
+	// come back to see. The system's toast goes away; the tab keeps it, and
+	// its hover keeps the text in notifyUnseenHint. It is the tab mark of
+	// system notifications; notifyUnread is the Dock count, which replaces
+	// them in Dock mode, so the two are never set for one notification.
+	notifyUnseen     bool
+	notifyUnseenHint string
 
 	ID          uint32
 	HostID      uint32
@@ -429,6 +439,7 @@ type Session struct {
 	tabDetailNotes    string
 	tabDetailLabel    string
 	tabDetailProgram  string
+	tabDetailMissed   string
 	tabDetailValid    bool
 	// tabProgram caches the OSC 7501 status line in the same detail block.
 	tabProgram      term.ProgramStatus

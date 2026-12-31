@@ -236,6 +236,15 @@ type Page struct {
 	More    bool
 }
 
+// ReconcileResult holds the committed favorite flags and query counts for a
+// caller-supplied set of loaded record IDs. Any ID absent from States was
+// deleted or pruned from the store.
+type ReconcileResult struct {
+	Total   int64
+	Matched int64
+	States  map[string]bool
+}
+
 // OperationKind is the write a Queue should perform.
 type OperationKind uint8
 
@@ -306,7 +315,8 @@ const (
 	defaultQueryLimit = 50
 	maxQueryLimit     = 50
 	// unfavoritedRetention is how old an un-favorited row may get. Retention is
-	// applied on every Start, relative to the new record's StartedAt.
+	// applied on Start, List, and un-favoriting, relative to the store clock
+	// (or the new record's StartedAt on Start).
 	unfavoritedRetention = 90 * 24 * time.Hour
 )
 

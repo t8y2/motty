@@ -139,7 +139,9 @@ type terminal struct {
 	// enterCRLF says the host's Enter sends CR LF instead of CR. Every line
 	// break in input the terminal sends for the user, pasted ones included,
 	// uses it.
-	enterCRLF bool
+	enterCRLF     bool
+	receiveCRLF   bool
+	lastReceiveCR bool // the previous slice of decoded output ended in CR
 	// pumpBudget is the window-thread time a Wake may spend parsing this
 	// terminal's output; see pumpBudget.
 	pumpBudget time.Duration
@@ -1241,12 +1243,30 @@ func (t *terminal) setEncoding(encoding string) {
 
 // decodeRemote converts one slice of the shell's output to UTF-8. A partial
 // multibyte character at the end is held by the decoder for the next slice.
-// The returned buffer is independent of the caller's Drain buffer.
+// Serial newline conversion runs here, after binary transfers are separated
+// and before the screen and log consume the text.
 func (t *terminal) decodeRemote(p []byte) []byte {
-	if t.decoder == nil || len(p) == 0 {
+	if t.decoder != nil && len(p) != 0 {
+		p = t.decoder.Append(nil, p)
+	}
+	if !t.receiveCRLF || len(p) == 0 {
 		return p
 	}
-	return t.decoder.Append(nil, p)
+	// A CR and its LF may arrive in different reads. Copy only when inserting a CR.
+	var out []byte
+	start := 0
+	for i, b := range p {
+		if b == '\n' && !t.lastReceiveCR {
+			out = append(out, p[start:i]...)
+			out = append(out, '\r')
+			start = i
+		}
+		t.lastReceiveCR = b == '\r'
+	}
+	if out == nil {
+		return p
+	}
+	return append(out, p[start:]...)
 }
 
 // flushRemoteDecoder emits the last, incomplete character of a stream that has
@@ -2278,6 +2298,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.setEncoding(session.host.Encoding)
 	t.deleteKeys = session.host.DeleteKeys
 	t.enterCRLF = session.host.EnterCRLF
+	t.receiveCRLF = session.host.Protocol == protocolSerial && session.host.ReceiveCRLF
+	t.lastReceiveCR = false
 	if t.decoder != nil {
 		t.decoder.Reset()
 	}
@@ -3053,6 +3075,7 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 func (state *State) syncTerminalFocus() {
 	var focusedID uint32
 	if !state.windowInactive && !state.appAccessBlocked() {
+		state.markVisibleNotificationsSeen()
 		if session, ok := state.terminalSideRailSession(); ok {
 			focusedID = session.ID
 			if session.notifyUnread && state.terminalVisibleForNotification() {
@@ -3637,6 +3660,7 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 	t := session.term
 	if !event.Release && !event.Repeat {
 		t.screen.MarkProgramStatusSeen()
+		state.markNotificationSeen(session)
 	}
 	// The find bar closes from the terminal grid too, not only from its own
 	// field: Escape there dismissed the search instead of being typed into the

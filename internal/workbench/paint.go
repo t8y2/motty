@@ -226,10 +226,11 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
 	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
+	state.keyboardFocus = canvas.Focused()
 	if state.setMenuBar != nil && canvas.WindowActive() {
-		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
+		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(state.keyboardFocus))
 	}
-	state.discardBlurredStartupText(canvas.Focused())
+	state.discardBlurredStartupText(state.keyboardFocus)
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
 	if state.appLocked() {
@@ -1625,7 +1626,8 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 		hint = directory
 	}
 	if session != nil {
-		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt, state.desktopMCPSessionID(session)), state.tabHoverDetail(session))
+		detail := state.tabHoverDetail(session, state.workspaceMissedNotification(workspace.ID))
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt, state.desktopMCPSessionID(session)), detail)
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1664,8 +1666,9 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 // no room for. Privacy Mode hides the whole block rather than one field at a
 // time: a tooltip cannot blur a value, and a screen the switch protects must not
 // spell out what the host list deliberately masks. A local shell has no remote
-// connection to name, so it contributes nothing here.
-func (state *State) tabHoverDetail(session *Session) string {
+// connection to name, so it contributes nothing here. missed is the
+// notification that marks the tab, from whichever of its panes raised it.
+func (state *State) tabHoverDetail(session *Session, missed string) string {
 	address, protocol, tags, notes := "", "", "", ""
 	if !state.hostPrivacy.enabled && session.HostID != localHostID {
 		// The protocol leads the connection the way the hosts panel's detail
@@ -1677,18 +1680,27 @@ func (state *State) tabHoverDetail(session *Session) string {
 	}
 	label := state.messages.FieldTags
 	program := state.programStatusHint(session)
+	// A status line such as "Done · omp" does not say what finished; the
+	// missed notification does, so the hover shows both.
 	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
 		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label &&
-		session.tabDetailProgram == program {
+		session.tabDetailProgram == program && session.tabDetailMissed == missed {
 		return session.tabDetail
 	}
 	session.tabDetailAddress, session.tabDetailProtocol = address, protocol
 	session.tabDetailTags, session.tabDetailNotes = tags, notes
 	session.tabDetailLabel, session.tabDetailProgram = label, program
+	session.tabDetailMissed = missed
 	session.tabDetailValid = true
 	var builder strings.Builder
 	if program != "" {
 		builder.WriteString(program)
+	}
+	if missed != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(missed)
 	}
 	if protocol != "" || address != "" {
 		if builder.Len() > 0 {
@@ -4809,6 +4821,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	if form.layoutAdvancedOpen && b.enterKey.Valid() {
 		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
+	}
+	if form.layoutAdvancedOpen && b.receiveNewline.Valid() {
+		state.rememberHostChoice(canvas, b.receiveNewline.Rect(), &editor.form.choiceIDs.receiveNewline, receiveNewlineLabel(editor.receiveCRLF))
 	}
 	if form.layoutAdvancedOpen && b.transfer.Valid() {
 		state.rememberHostChoice(canvas, b.transfer.Rect(), &editor.form.choiceIDs.transfer, state.hostTransferChoiceLabel(editor.transfer))

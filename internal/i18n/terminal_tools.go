@@ -668,6 +668,7 @@ type ToolsMessages struct {
 	FieldBackspace         string
 	FieldDeleteKey         string
 	DeleteSequenceVT220    string
+	FieldReceiveNewline    string
 	FieldEnterKey          string
 	DeleteSequenceDEL      string
 	DeleteSequenceCtrlH    string

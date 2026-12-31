@@ -231,3 +231,132 @@ func TestLrzszKeepsSendingWithoutTheFirstBoundaryAck(t *testing.T) {
 		t.Fatalf("dropped %d replies, sender: %v at %d, file: %v (%d bytes)", s.dropped, s.Err(), s.Progress().Done, err, len(got))
 	}
 }
+
+// TestLrzszRecoversInterruptedLargeWindow drops the first ZDATA frame of a
+// 512 KiB window and delivers every remaining out-of-sync ZDATA header in
+// that window to real rz before the sender retransmits. With the old 2 KiB
+// span, the window carried 256 ZDATA headers and exhausted lrzsz's 20-entry
+// error budget before recovery could arrive.
+func TestLrzszRecoversInterruptedLargeWindow(t *testing.T) {
+	dir := t.TempDir()
+	files := testFiles(rand.New(rand.NewSource(4649)), 700<<10)
+	peer := startProc(t, dir, "rz", "--binary", "--zmodem", "--quiet", "--overwrite")
+	s := NewSender(files, SendOptions{BlockSize: 1024, Window: 512 << 10})
+	marker := []byte{zpad, zdle, zbin32, zDATA}
+	interrupted := false
+	zdataInWindow := 0
+	staleExpected := 0
+	var staleReplies []byte
+	var replyParser parser
+	deadline := time.After(60 * time.Second)
+	idle := time.NewTimer(3 * time.Second)
+	defer idle.Stop()
+	// extractZDATAHeaders copies each binary CRC-32 ZDATA header so the test
+	// isolates lrz's 20-header error budget from payload garbage.
+	extractZDATAHeaders := func(chunk []byte) []byte {
+		var out []byte
+		for i := 0; ; {
+			idx := bytes.Index(chunk[i:], marker)
+			if idx < 0 {
+				break
+			}
+			start := i + idx
+			end := start
+			var hdr parser
+			for _, b := range chunk[start:min(start+24, len(chunk))] {
+				end++
+				if hdr.step(b) == evHeader {
+					break
+				}
+			}
+			end = min(end, len(chunk))
+			out = append(out, chunk[start:end]...)
+			i = start + 4
+		}
+		return out
+	}
+	toPeer := make(chan []byte, 64)
+	go func() {
+		for b := range toPeer {
+			if _, err := peer.in.Write(b); err != nil {
+				return
+			}
+		}
+	}()
+	defer close(toPeer)
+	stalePending := false
+	flush := func() {
+		out := s.TakeOutput(nil)
+		if len(out) == 0 {
+			return
+		}
+		if !interrupted && len(out) > 1024 {
+			if cut := bytes.Index(out[1024:], marker); cut >= 0 {
+				interrupted = true
+				zdataInWindow = bytes.Count(out, marker)
+				stalePending = true
+				staleExpected = bytes.Count(out[1024+cut:], marker)
+				toPeer <- extractZDATAHeaders(out[1024+cut:])
+				idle.Reset(150 * time.Millisecond)
+				return
+			}
+		}
+		toPeer <- out
+	}
+	for !s.Finished() || !s.Settled() {
+		select {
+		case chunk, ok := <-peer.chunks:
+			if !ok {
+				if !s.Finished() {
+					t.Fatalf("rz ended early (zdataInWindow=%d, err=%v)", zdataInWindow, s.Err())
+				}
+				goto done
+			}
+			if stalePending {
+				staleReplies = append(staleReplies, chunk...)
+				for _, b := range chunk {
+					if replyParser.step(b) == evHeader && replyParser.hdr.kind == zRPOS {
+						staleExpected--
+					}
+				}
+				if staleExpected <= 0 {
+					stalePending = false
+					s.Feed(staleReplies)
+					staleReplies = nil
+					flush()
+					idle.Reset(3 * time.Second)
+				} else {
+					idle.Reset(150 * time.Millisecond)
+				}
+				continue
+			}
+			s.Feed(chunk)
+			flush()
+			idle.Reset(3 * time.Second)
+		case <-idle.C:
+			if s.Finished() {
+				goto done
+			}
+			if stalePending {
+				stalePending = false
+				if len(staleReplies) > 0 {
+					s.Feed(staleReplies)
+					staleReplies = nil
+					flush()
+					idle.Reset(3 * time.Second)
+					continue
+				}
+			}
+			s.Timeout()
+			flush()
+			idle.Reset(3 * time.Second)
+		case <-deadline:
+			t.Fatalf("timed out; zdataInWindow=%d finished=%v err=%v", zdataInWindow, s.Finished(), s.Err())
+		}
+	}
+done:
+	got, err := os.ReadFile(filepath.Join(dir, files[0].Name))
+	if !interrupted || zdataInWindow > 4 || s.Err() != nil || err != nil || !bytes.Equal(got, contentOf(files[0])) {
+		t.Fatalf("interrupted=%v zdataInWindow=%d sender=%v file=%v (%d bytes)", interrupted, zdataInWindow, s.Err(), err, len(got))
+	}
+}

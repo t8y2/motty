@@ -980,6 +980,7 @@ type State struct {
 	menuBarTerminalInput bool
 	menuBarInactive      bool
 	windowInactive       bool
+	keyboardFocus        gfx.ID // the focused control reported by Viva during paint
 	appearance           appearance
 	appearanceMode       appearanceMode
 	applicationTheme     applicationTheme
