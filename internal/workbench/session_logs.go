@@ -315,6 +315,18 @@ func (state *State) sessionLogWriteSettled(operation sessionlog.Operation, err e
 		}
 	}
 	state.sessionLogs.settings.requested = false
+	if err == nil && operation.Kind == sessionlog.OpSetFavorite {
+		if state.activeSection == sectionSessionLogs {
+			if !state.applySessionLogFavoriteInPlace(operation.ID, operation.Favorite) {
+				state.sessionLogs.view.dirty = true
+			}
+			state.invalidateWindow()
+		}
+		if state.options.Group != nil {
+			state.options.Group.syncSessionLogFavorite(state, operation.ID, operation.Favorite)
+		}
+		return
+	}
 	if err == nil && state.options.Group != nil {
 		state.options.Group.invalidateSessionLogViews()
 	}
@@ -750,6 +762,47 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 	if view.detailOpen && view.selected != "" {
 		state.loadSessionLogEvents(view.selected)
 		state.prepareSessionLogDetail()
+	}
+}
+
+func (state *State) applySessionLogFavoriteInPlace(id string, on bool) bool {
+	view := &state.sessionLogs.view
+	if view.loading || view.loadingMore || view.favoriteOnly {
+		return false
+	}
+	found := false
+	for i := range view.rows {
+		if view.rows[i].ID == id {
+			view.rows[i].Favorite = on
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	state.prepareSessionLogsView()
+	return true
+}
+
+func (group *Group) syncSessionLogFavorite(exclude *State, id string, on bool) {
+	group.mu.Lock()
+	members := append([]*State(nil), group.members...)
+	group.mu.Unlock()
+	for _, member := range members {
+		if member == exclude {
+			continue
+		}
+		member.sessionLogs.settings.requested = false
+		view := &member.sessionLogs.view
+		if member.activeSection != sectionSessionLogs || view.loading || view.loadingMore || view.favoriteOnly {
+			view.dirty = true
+			member.invalidateWindow()
+			continue
+		}
+		if member.applySessionLogFavoriteInPlace(id, on) {
+			member.invalidateWindow()
+		}
 	}
 }
 

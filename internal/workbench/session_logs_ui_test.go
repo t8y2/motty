@@ -4,6 +4,7 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -381,4 +382,174 @@ func makeRecordID(i int) []byte {
 	buf[30] = hexDigits[(i>>4)&0xf]
 	buf[31] = hexDigits[i&0xf]
 	return buf
+}
+
+func TestSessionLogsFavoriteButtonClearsScrollbarGutter(t *testing.T) {
+	now := time.Duration(0)
+	_, options := sessionLogTestOptions(t, &now)
+	state := newTestState(t, options)
+	if state.sessionLogs.store == nil {
+		t.Fatal("the session log store is not open")
+	}
+	base := state.wallNow().Add(-72 * time.Hour)
+	const total = 30
+	for i := 0; i < total; i++ {
+		record := sessionlog.Record{
+			ID: string(makeRecordID(i)), RunID: state.sessionLogs.runID,
+			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
+			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+			StartedAt: base.Add(-time.Duration(i) * time.Minute),
+			EndedAt:   base.Add(-time.Duration(i)*time.Minute + 30*time.Second),
+		}
+		if err := state.sessionLogs.store.Start(record); err != nil {
+			t.Fatalf("seed session log %d: %v", i, err)
+		}
+		if err := state.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
+			t.Fatalf("finish session log %d: %v", i, err)
+		}
+	}
+	state.openSessionLogs()
+	deadline := time.Now().Add(5 * time.Second)
+	for (len(state.sessionLogs.view.page) < total || state.sessionLogs.view.loading) && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(state.sessionLogs.view.page) < total {
+		t.Fatalf("expected %d loaded session log records, got %d", total, len(state.sessionLogs.view.page))
+	}
+
+	view := gridPageWindow(t, state, gfx.Size{Width: 1253, Height: 727})
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
+	rowIndex := -1
+	for i, item := range state.sessionLogs.view.items {
+		if item.row == 0 {
+			rowIndex = i
+			break
+		}
+	}
+	if rowIndex < 0 {
+		t.Fatal("missing first record row item")
+	}
+	rowHit, ok := hitByIDSnapshot(view.Snapshot().Hits, state.sessionLogs.view.rowsList.RowID(rowIndex))
+	if !ok {
+		t.Fatal("missing first row hit")
+	}
+	fav, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSessionLogsRowFavorite.At(0))
+	if !ok {
+		t.Fatal("missing first row favorite button")
+	}
+	const rightInset = float32(18)
+	listRight := float32(1253) - rightInset
+	if got := listRight - fav.Bounds.Right(); got < catalogBarGutter-0.5 {
+		t.Fatalf("favorite button overlaps scrollbar gutter: favRight=%g rowRight=%g listRight=%g clearance=%g want>=%g",
+			fav.Bounds.Right(), rowHit.Bounds.Right(), listRight, got, catalogBarGutter)
+	}
+	if fav.Bounds.Right() > rowHit.Bounds.Right()+0.5 {
+		t.Fatalf("favorite button overflows row bounds: favRight=%g rowRight=%g", fav.Bounds.Right(), rowHit.Bounds.Right())
+	}
+}
+
+func TestSessionLogsFavoriteToggleUpdatesInPlaceWithoutReload(t *testing.T) {
+	now := time.Duration(0)
+	_, options := sessionLogTestOptions(t, &now)
+	state := newTestState(t, options)
+	if state.sessionLogs.store == nil {
+		t.Fatal("the session log store is not open")
+	}
+	base := state.wallNow().Add(-time.Hour)
+	const total = 55
+	for i := 0; i < total; i++ {
+		record := sessionlog.Record{
+			ID: string(makeRecordID(i)), RunID: state.sessionLogs.runID,
+			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
+			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+			StartedAt: base.Add(-time.Duration(i) * time.Minute),
+			EndedAt:   base.Add(-time.Duration(i)*time.Minute + 30*time.Second),
+		}
+		if err := state.sessionLogs.store.Start(record); err != nil {
+			t.Fatalf("seed session log %d: %v", i, err)
+		}
+		if err := state.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
+			t.Fatalf("finish session log %d: %v", i, err)
+		}
+	}
+	state.openSessionLogs()
+	deadline := time.Now().Add(5 * time.Second)
+	for (len(state.sessionLogs.view.page) < sessionLogPageSize || state.sessionLogs.view.loading) && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(10 * time.Millisecond)
+	}
+	view := &state.sessionLogs.view
+	if len(view.page) != sessionLogPageSize || !view.more || view.total != total || view.matched != total {
+		t.Fatalf("unexpected initial page: len=%d more=%v total=%d matched=%d", len(view.page), view.more, view.total, view.matched)
+	}
+	wantCountText := fmt.Sprintf(state.messages.SessionLogs.CountSummaryFmt, sessionLogPageSize, total, total)
+	if view.countText != wantCountText {
+		t.Fatalf("initial countText=%q, want %q", view.countText, wantCountText)
+	}
+
+	targetID := view.rows[0].ID
+	view.selected = targetID
+	view.detailOpen = true
+	state.prepareSessionLogDetail()
+
+	// Normal view: toggling favorite updates the row and detail panel in place
+	// without marking the page dirty, clearing view.more, or flashing countText.
+	state.toggleSessionLogFavoriteID(targetID)
+	settleSessionLogs(t, state)
+	deadline = time.Now().Add(5 * time.Second)
+	for view.favoritePending != "" && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if view.favoritePending != "" {
+		t.Fatal("favorite write did not settle")
+	}
+	state.Wake()
+	if view.dirty {
+		t.Fatal("favorite toggle marked view dirty and would reload the whole page")
+	}
+	if view.loading {
+		t.Fatal("favorite toggle started a page reload")
+	}
+	if !view.more {
+		t.Fatal("favorite toggle hid the Load More button")
+	}
+	if view.countText != wantCountText {
+		t.Fatalf("countText flashed/changed to %q, want %q", view.countText, wantCountText)
+	}
+	if !view.rows[0].Favorite || !view.page[0].favorite {
+		t.Fatal("favorite toggle did not update the row state in place")
+	}
+	favField := ""
+	for i := 0; i < view.detail.count; i++ {
+		if view.detail.fields[i].label == state.messages.SessionLogs.FieldFavorite {
+			favField = view.detail.fields[i].value
+			break
+		}
+	}
+	if favField != state.messages.SessionLogs.Yes {
+		t.Fatalf("detail Favorite field = %q, want %q", favField, state.messages.SessionLogs.Yes)
+	}
+
+	// Favorites-only view: unfavoriting removes a matching row, so dirty must
+	// be set to reconcile with the store.
+	view.favoriteOnly = true
+	state.sessionLogWriteSettled(sessionlog.Operation{Kind: sessionlog.OpSetFavorite, ID: targetID, Favorite: false}, nil)
+	if !view.dirty {
+		t.Fatal("unfavoriting under favoriteOnly filter must mark view dirty")
+	}
+	view.favoriteOnly = false
+	view.dirty = false
+
+	// In-flight query: settling a favorite write must mark view dirty so the
+	// older query snapshot cannot overwrite the updated favorite state.
+	view.loading = true
+	state.sessionLogWriteSettled(sessionlog.Operation{Kind: sessionlog.OpSetFavorite, ID: targetID, Favorite: false}, nil)
+	if !view.dirty {
+		t.Fatal("favorite write settling during an in-flight query must mark view dirty")
+	}
 }
