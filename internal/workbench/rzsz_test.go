@@ -119,10 +119,10 @@ func TestRZSZShellCommandUsesLargeDownloadFrameAndQuiet(t *testing.T) {
 	}
 }
 
-func TestTerminalUploadCallersUseLargeBlockAndWindow(t *testing.T) {
+func TestTerminalUploadCallersUseLargeWindowWithCompatibleBlocks(t *testing.T) {
 	const fileSize = 600 << 10
 	const wantWindow = 512 << 10
-	const wantBlock = 8192
+	const wantBlock = 1024
 	local := filepath.Join(t.TempDir(), "payload.bin")
 	if err := os.WriteFile(local, bytes.Repeat([]byte("a"), fileSize), 0o600); err != nil {
 		t.Fatal(err)
@@ -177,6 +177,26 @@ func TestTerminalUploadCallersUseLargeBlockAndWindow(t *testing.T) {
 			t.Fatalf("small receiver buffer allowed %d bytes in flight, want 1500", got)
 		}
 	}
+	// checkZeroBufferOneKiBReceiver models older Omen rz: ZRINIT advertises
+	// buffer=0, yet file data subpackets larger than 1024 bytes are rejected.
+	checkZeroBufferOneKiBReceiver := func(t *testing.T, engine zmodem.Engine) {
+		t.Helper()
+		target := &maxChunkTarget{}
+		receiver := zmodem.NewReceiver(target)
+		engine.Feed([]byte(zrinit))
+		receiver.Feed(engine.TakeOutput(nil))
+		receiver.TakeOutput(nil)
+		engine.Feed(zrpos0)
+		window := engine.TakeOutput(nil)
+		receiver.Feed(window)
+		receiver.Close()
+		if target.maxChunk > wantBlock {
+			t.Fatalf("zero-buffer receiver saw %d-byte subpacket, exceeds 1 KiB limit", target.maxChunk)
+		}
+		if got := engine.Progress().Done; got != wantWindow {
+			t.Fatalf("zero-buffer receiver sent %d bytes, want %d", got, wantWindow)
+		}
+	}
 
 	t.Run("prepareRZSZ", func(t *testing.T) {
 		state, session, _ := transferState(t)
@@ -195,6 +215,13 @@ func TestTerminalUploadCallersUseLargeBlockAndWindow(t *testing.T) {
 		}
 		defer state.releaseRZSZ(nil, limitedJob)
 		checkReceiverLimit(t, limitedJob.engine)
+
+		_, legacyJob, err := state.prepareRZSZ(session, tools.RZSZRequest{Upload: true, LocalPath: local})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.releaseRZSZ(nil, legacyJob)
+		checkZeroBufferOneKiBReceiver(t, legacyJob.engine)
 	})
 
 	t.Run("uploadToTerminalWithRZ", func(t *testing.T) {

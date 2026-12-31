@@ -291,12 +291,14 @@ func (state *State) armRZSZ(session *Session, job *rzszJob, command string) bool
 	return true
 }
 
-// terminalUploadOptions raises interactive PTY uploads above zmodem.NewSender's
-// conservative package defaults so high-latency jump-host links are not capped
-// to 32 KiB per round trip. Receivers that advertise a smaller buffer still
-// clamp both the window and each subpacket.
+// terminalUploadOptions raises the interactive PTY upload window above
+// zmodem.NewSender's conservative 32 KiB default so high-latency jump-host
+// links are not capped to 32 KiB per round trip. Keep the subpacket size at
+// 1 KiB because older Omen rz receivers advertise a zero buffer in ZRINIT
+// while reading file data in 1024-byte chunks. Receivers that advertise a
+// nonzero buffer still clamp the window and each subpacket.
 var terminalUploadOptions = zmodem.SendOptions{
-	BlockSize: 8192,
+	BlockSize: 1024,
 	Window:    512 << 10,
 }
 
