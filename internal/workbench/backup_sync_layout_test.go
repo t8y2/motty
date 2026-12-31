@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -159,8 +160,8 @@ func TestSyncActionsWrapAndKeepStatusDescriptionWithWideMetrics(t *testing.T) {
 	state.sync = syncState{
 		url:    "https://example.invalid/data",
 		manual: true,
-		err:    strings.Repeat("ошибка-синхронизации/", 6),
 	}
+	state.syncFailed(errors.New(strings.Repeat("ошибка-синхронизации/", 6)))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsBackup)
 	state.selectSettingsTab(settingsTabBackupSync)
