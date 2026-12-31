@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -486,6 +487,47 @@ func TestContainerShellUsesResolvedEnginePath(t *testing.T) {
 				t.Fatalf("CustomShellCommand = %q, want prefix %q", custom, tc.wantPrefix+full+" bash -l")
 			}
 		})
+	}
+}
+
+func TestWindowsContainerShellArgv(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	base := &shellProbeRunner{}
+
+	dockerPath := `C:\Program Files\Docker\Docker\resources\bin\docker.exe`
+	dockerRunner := ForContext(&engineRunner{
+		Runner:  base,
+		system:  "windows",
+		runtime: RuntimeDocker,
+		program: dockerPath,
+	}, "desktop-linux")
+	_, argv, err := ShellCommandArgv(context.Background(), dockerRunner, RuntimeDocker, full)
+	if err != nil {
+		t.Fatalf("ShellCommandArgv(docker): %v", err)
+	}
+	wantDocker := []string{
+		dockerPath, "--context", "desktop-linux",
+		"exec", "-it",
+		full, "bash", "-c", "stty iutf8 2>/dev/null; exec bash",
+	}
+	if !slices.Equal(argv, wantDocker) {
+		t.Fatalf("ShellCommandArgv(docker) = %#v, want %#v", argv, wantDocker)
+	}
+
+	podmanPath := `C:\Program Files\RedHat\Podman\podman.exe`
+	podmanRunner := &engineRunner{
+		Runner:  base,
+		system:  "windows",
+		runtime: RuntimePodman,
+		program: podmanPath,
+	}
+	_, customArgv, err := CustomShellCommandArgv(context.Background(), podmanRunner, RuntimePodman, full, `sh -c "echo it's ok"`)
+	if err != nil {
+		t.Fatalf("CustomShellCommandArgv(podman): %v", err)
+	}
+	wantCustom := []string{podmanPath, "exec", "-it", full, "sh", "-c", "echo it's ok"}
+	if !slices.Equal(customArgv, wantCustom) {
+		t.Fatalf("CustomShellCommandArgv(podman) = %#v, want %#v", customArgv, wantCustom)
 	}
 }
 

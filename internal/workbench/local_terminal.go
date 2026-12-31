@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -130,7 +131,7 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 			shell.Env = append(shell.Env, "SSH_AUTH_SOCK="+conn.sshAgentAddress)
 		}
 	}
-	if config.Command != "" {
+	if config.Command != "" || len(config.CommandArgv) > 0 {
 		shell.FallbackShells = nil
 		shell.UserArgs = nil
 		// A container shell runs the command instead of a login shell. wsl.exe
@@ -139,10 +140,17 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		shell.Args = []string{"/bin/sh", "-c", "exec " + config.Command}
 		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
 			// A program on this computer is started by the shell itself, not
-			// handed to the user's shell as a script to read. Windows has no
-			// /bin/sh, so a local container shell runs through PowerShell.
+			// handed to the user's shell as a script to read. On native
+			// Windows, launch the resolved executable and argument vector
+			// directly so absolute paths outside PATH and arguments with
+			// quotes do not pass through PowerShell quoting.
 			if goos == "windows" {
-				shell.Shell, shell.Args = "powershell.exe", []string{"-NoProfile", "-Command", config.Command}
+				if len(config.CommandArgv) > 0 {
+					shell.Shell = config.CommandArgv[0]
+					shell.Args = slices.Clone(config.CommandArgv[1:])
+				} else {
+					shell.Shell, shell.Args = "powershell.exe", []string{"-NoProfile", "-Command", config.Command}
+				}
 			} else {
 				shell.Shell, shell.Args = "/bin/sh", []string{"-c", "exec " + config.Command}
 			}

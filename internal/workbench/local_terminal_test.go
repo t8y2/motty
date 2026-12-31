@@ -14,6 +14,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/localshell"
 	"motty/internal/remotestats"
+	"motty/internal/remotetools"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
 
@@ -228,6 +229,74 @@ func TestLocalContainerShellConfig(t *testing.T) {
 	config = win.shellConfig(sshconn.ShellConfig{Command: "docker exec -it web sh"}, "windows")
 	if config.Shell != "powershell.exe" || !slices.Equal(config.Args, []string{"-NoProfile", "-Command", "docker exec -it web sh"}) || len(config.UserArgs) != 0 {
 		t.Fatalf("windows container shell config = %q %q userArgs=%q", config.Shell, config.Args, config.UserArgs)
+	}
+
+	dockerExe := `C:\Program Files\Docker\Docker\resources\bin\docker.exe`
+	argv := []string{dockerExe, "exec", "-it", "0123456789ab", "sh", "-c", "echo it's ok"}
+	config = win.shellConfig(sshconn.ShellConfig{Command: `docker exec -it 0123456789ab sh -c 'echo it'\''s ok'`, CommandArgv: argv}, "windows")
+	if config.Shell != dockerExe || !slices.Equal(config.Args, argv[1:]) || len(config.UserArgs) != 0 {
+		t.Fatalf("windows direct container shell config = %q %q userArgs=%q", config.Shell, config.Args, config.UserArgs)
+	}
+}
+
+func TestLocalContainerShellOpensContainerFilesystemFirst(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local container files require a POSIX host")
+	}
+	hostHome := localFixture(t)
+	t.Setenv("HOME", hostHome)
+	state, source := openLocal(t)
+	state.Wake()
+	source.term.live = true
+
+	// A fake container engine that fails with a distinct error so we verify
+	// that opening Files targets the container (never the host home directory)
+	// and surfaces container connection errors in the panel.
+	fakeEngine := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(fakeEngine, []byte("#!/bin/sh\necho 'container local-demo is not running' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatalf("write fake engine: %v", err)
+	}
+	target := sftpContainerTarget{
+		id:   "0123456789abcdef",
+		name: "local-demo",
+		engine: sftpContainerEngine{
+			program: fakeEngine,
+			runtime: remotetools.RuntimeDocker,
+		},
+	}
+	if err := state.openContainerTab(source.ID, target, fakeEngine+" exec -it "+target.id+" sh"); err != nil {
+		t.Fatalf("openContainerTab: %v", err)
+	}
+	containerSession, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || containerSession.ID == source.ID {
+		t.Fatalf("expected new local container shell tab")
+	}
+	if containerSession.initialContainer == nil || containerSession.initialContainer.id != target.id {
+		t.Fatalf("initialContainer = %+v, want %q", containerSession.initialContainer, target.id)
+	}
+
+	state.openSFTP(containerSession)
+	view := containerSession.files
+	if view == nil || !view.container || view.local {
+		t.Fatalf("Files opened host filesystem instead of container: %+v", view)
+	}
+	if containerSession.filesContainer == nil || containerSession.filesContainer.id != target.id {
+		t.Fatalf("filesContainer = %+v, want %q", containerSession.filesContainer, target.id)
+	}
+	if containerSession.initialContainer != nil {
+		t.Fatal("initialContainer should be consumed on first open")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state.Wake()
+		if view.errorText != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(view.errorText, "container local-demo is not running") {
+		t.Fatalf("container connection error not surfaced in Files panel: errorText=%q", view.errorText)
 	}
 }
 

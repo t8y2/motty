@@ -2223,39 +2223,42 @@ func (state *State) openContainerShell(container remotetools.Container) {
 		return
 	}
 	preferred := mode.String()
-	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, []string, error) {
 		if preferred == "" {
-			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			return remotetools.ShellCommandArgv(ctx, runner, runtime, container.ID)
 		}
-		return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
+		return remotetools.ShellCommandPreferArgv(ctx, runner, runtime, container.ID, preferred)
 	})
 }
 
 func (state *State) openContainerShellWith(container remotetools.Container, shell string) {
-	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-		return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, []string, error) {
+		return remotetools.ShellCommandWithArgv(ctx, runner, runtime, container.ID, shell)
 	})
 }
 
 func (state *State) openContainerShellCustom(container remotetools.Container, command string) {
-	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-		return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, []string, error) {
+		return remotetools.CustomShellCommandArgv(ctx, runner, runtime, container.ID, command)
 	})
 }
 
 // Keep the engine resolved for this shell. The tools window can change
 // Docker contexts or close before the user opens the file panel.
-func (state *State) runContainerShell(container remotetools.Container, build func(context.Context, remotetools.Runner, remotetools.Runtime) (string, error)) {
+func (state *State) runContainerShell(container remotetools.Container, build func(context.Context, remotetools.Runner, remotetools.Runtime) (string, []string, error)) {
 	target := sftpContainerTarget{id: container.ID, name: container.Name}
+	var argv []string
 	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			if program, _, dockerContext, ok := remotetools.ResolvedEngine(runner); ok {
 				target.engine = sftpContainerEngine{program: program, dockerContext: dockerContext, runtime: runtime}
 			}
-			return build(ctx, runner, runtime)
+			cmd, args, err := build(ctx, runner, runtime)
+			argv = args
+			return cmd, err
 		},
 		func(state *State, session *Session, command string) error {
-			return state.openRemoteContainerTab(session.ID, target, command)
+			return state.openRemoteContainerTab(session.ID, target, command, argv)
 		})
 }
 

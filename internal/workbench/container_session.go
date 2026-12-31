@@ -28,7 +28,9 @@ func containerShellSupported(session *Session) bool {
 func (state *State) openContainerTab(sourceID uint32, target sftpContainerTarget, command string) error {
 	name := target.name
 	// What the tab is a shell for goes to this tab only, opened or not.
-	defer func() { state.pendingContainer, state.pendingContainerTools = nil, nil }()
+	defer func() {
+		state.pendingContainer, state.pendingContainerTools, state.pendingContainerArgv = nil, nil, nil
+	}()
 	source, ok := state.sessionByIDPointer(sourceID)
 	if !ok || !state.remoteToolsOffered(source) {
 		return errors.New("the host is no longer connected")
