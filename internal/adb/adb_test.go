@@ -464,6 +464,9 @@ func TestMain(m *testing.M) {
 		case "-s":
 			switch os.Args[3] {
 			case "shell":
+				if handleLogcatHelperShell(os.Args[2], os.Args[4:]) {
+					return
+				}
 				os.Stdout.WriteString("-rw------- 1 shell shell 7 2026-12-06 11:00 /file\n")
 			case "exec-out":
 				if os.Getenv("MOTTY_ADB_READ_EXIT") == "1" {
@@ -471,6 +474,9 @@ func TestMain(m *testing.M) {
 					os.Exit(1)
 				}
 				os.Stdout.WriteString("payload")
+			case "logcat":
+				handleLogcatHelperCommand(os.Args[2], os.Args[4:])
+				return
 			}
 		case "devices":
 			if output, ok := os.LookupEnv("MOTTY_ADB_HELPER_DEVICES"); ok {

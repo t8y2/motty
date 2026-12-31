@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -230,6 +231,113 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	paint()
 	if c.widths != fitted {
 		t.Fatalf("restored %v, want %v", c.widths, fitted)
+	}
+}
+
+func TestHostColumnLayoutKeepsLegacyManualWidthsAndDropsFits(t *testing.T) {
+	var saved savedState
+	const legacy = `{"host_column_widths":[0,360,0,170,0,0],"host_column_fits":[271,110.21484,68,68,285.6504,0]}`
+	if err := json.Unmarshal([]byte(legacy), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if want := (hostColumnWidths{hostColAddress: 360, hostColTags: 170}); saved.HostColumnWidths != want {
+		t.Fatalf("legacy manual widths = %v, want %v", saved.HostColumnWidths, want)
+	}
+	if saved.HostColumnFits != (hostColumnFits{}) {
+		t.Fatalf("legacy fit was replayed: %v", saved.HostColumnFits)
+	}
+
+	const current = `{"host_column_fits":[271,110.21484,68,68,285.6504,0,140]}`
+	if err := json.Unmarshal([]byte(current), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if want := (hostColumnFits{271, 110.21484, 68, 68, 285.6504, 0, 140}); saved.HostColumnFits != want {
+		t.Fatalf("current fits = %v, want %v", saved.HostColumnFits, want)
+	}
+	if err := json.Unmarshal([]byte(legacy), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.HostColumnFits != (hostColumnFits{}) {
+		t.Fatalf("legacy fit retained the previous value: %v", saved.HostColumnFits)
+	}
+	if err := json.Unmarshal([]byte(`{"host_column_fits":[271,"wide"]}`), &saved); err == nil {
+		t.Fatal("a malformed fit was accepted")
+	}
+}
+
+func TestHostColumnDragPersistsAfterLegacyLayoutLoad(t *testing.T) {
+	options := testOptions(t)
+	store, err := configstore.Open(options.StatePath, configFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	legacy := []configstore.Entry{
+		{Kind: kindSetting, ID: "host_column_widths", Payload: []byte(`{"d":[0,360,0,170,0,0]}`)},
+		{Kind: kindSetting, ID: "host_column_fits", Payload: []byte(`{"d":[271,110,68,68,285,0]}`)},
+	}
+	if _, err := store.Commit(configstore.Change{Put: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	columns := &state.hostList.columns
+	columns.layout(1750, hostRowLeadWidth(state.Theme()), state.hostFields, false)
+	divider := slices.Index(columns.visible[:columns.count], hostColAddress)
+	if divider < 0 || divider+1 >= columns.count || columns.widths[hostColAddress] != 360 {
+		t.Fatalf("unexpected restored address column: divider %d, widths %v", divider, columns.widths)
+	}
+	columns.resize(divider, 48, false)
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newTestState(t, options)
+	widths := restarted.hostList.columns.chosen
+	if widths[hostColAddress] != 408 || widths[hostColTags] != 170 {
+		t.Fatalf("manual widths after restarting = %v, want address 408 and tags 170", widths)
+	}
+}
+
+func TestHostColumnSettingsFromNewerLayoutSurviveSave(t *testing.T) {
+	options := testOptions(t)
+	store, err := configstore.Open(options.StatePath, configFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	future := []configstore.Entry{
+		{Kind: kindSetting, ID: "host_column_widths", Payload: []byte(`{"d":[0,360,0,170,0,0,140,120]}`)},
+		{Kind: kindSetting, ID: "host_column_fits", Payload: []byte(`{"d":[271,110,68,68,285,0,140,120]}`)},
+	}
+	if _, err := store.Commit(configstore.Change{Put: future}); err != nil {
+		t.Fatal(err)
+	}
+	columnRecords := func() []configstore.Record {
+		t.Helper()
+		records, err := store.Records()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(records, func(record configstore.Record) bool {
+			return record.Kind != kindSetting || (record.ID != "host_column_widths" && record.ID != "host_column_fits")
+		})
+	}
+	before := columnRecords()
+	if kept, refused := holdableRecords(before); len(kept) != len(future) || refused != 0 {
+		t.Fatalf("newer layouts in sync: kept %d, refused %d", len(kept), refused)
+	}
+	state := newTestState(t, options)
+	if columns := state.hostList.columns; columns.chosen != (hostColumnWidths{}) || columns.fitted != (hostColumnWidths{}) {
+		t.Fatalf("applied an unsupported layout: manual %v, fitted %v", columns.chosen, columns.fitted)
+	}
+	state.hostView = hostViewGrid
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	if after := columnRecords(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("saving an unrelated preference changed newer layouts: before %+v, after %+v", before, after)
 	}
 }
 

@@ -329,6 +329,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_trail_threshold": true,
 	"terminal_cursor_trail_fast_ms":   true,
 	"terminal_cursor_trail_slow_ms":   true,
+	"terminal_backspace_selection":    true,
 	"terminal_copy_on_select":         true,
 	"terminal_shortcut_priority":      true,
 	"terminal_ctrl_c_mode":            true,
@@ -503,6 +504,15 @@ func boundKey(key string) string {
 // known setting or list item of the right shape. A record of a kind or setting
 // this build does not know is left alone, neither read nor deleted.
 func recordParses(kind, id string, data json.RawMessage) (known, ok bool) {
+	if kind == kindSetting && (id == "host_column_widths" || id == "host_column_fits") {
+		var widths []float32
+		if err := json.Unmarshal(data, &widths); err != nil {
+			return true, false
+		}
+		// Leave a newer layout in storage and sync until a build that can
+		// use every column reads it. An unrelated save must not replace it.
+		return len(widths) <= hostColCount, true
+	}
 	if kind == kindAIProvider || kind == kindAICLIProvider {
 		var provider savedAIProvider
 		if json.Unmarshal(data, &provider) != nil {
@@ -1652,6 +1662,18 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		after, err := projectRecord(key, entry.Payload)
 		if err != nil {
 			return false, err
+		}
+		if key.Kind == kindSetting && key.ID == "host_column_widths" && !bytes.Equal(before, after) {
+			// Projection pads a legacy width array with zeros. For an
+			// actual edit, compare the atomic list against its stored shape.
+			var stored recordPayload
+			if err := json.Unmarshal(previous, &stored); err != nil {
+				return false, err
+			}
+			before, err = json.Marshal(stored)
+			if err != nil {
+				return false, err
+			}
 		}
 		patch := configstore.JSONChange{Before: before, After: after}
 		kept, err := patch.Apply(previous)

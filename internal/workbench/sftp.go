@@ -418,7 +418,29 @@ func (state *State) openSFTP(session *Session) {
 		return // no distribution to browse until it resolves on launch
 	}
 	saved := savedHistoryFor(session)
-	if session != nil && session.isLocal() && session.files == nil {
+	if session != nil && session.isLocal() {
+		if session.files != nil {
+			if session.files.container && session.files.worker == nil && session.filesContainer != nil && session.filesContainer.view == session.files {
+				state.startSessionContainerWorker(session, session.filesContainer)
+				if session.files.worker != nil {
+					if session.files.path != "" {
+						state.refreshSFTPDirectory(session.files, session.files.path)
+					} else {
+						state.listSFTP(session.files, "/")
+					}
+				}
+			}
+			return
+		}
+		// Start directly in the shell's container without listing the host.
+		// Consume the target once so an explicit return to host files sticks.
+		if target := session.initialContainer; target != nil {
+			session.initialContainer = nil
+			if target.engine.program != "" && remotetools.ValidContainerFileID(target.id) && !session.sudoCommands && state.sessionContainerSupported(session) {
+				state.openSessionContainer(session, target)
+				return
+			}
+		}
 		view := &sftpView{local: true, localOnly: true}
 		view.lfolder.showHidden = state.sftpLocalShowHidden
 		view.adoptHistory(saved)
@@ -562,7 +584,7 @@ func (state *State) openSFTP(session *Session) {
 	state.configureSFTPWorker(view)
 	session.files = view
 	if session.term != nil {
-		if cwd, ok := session.term.screen.WorkingDirectory(); ok {
+		if cwd, ok := session.terminalFileDirectory(); ok {
 			state.terminalDirectory(session.ID, cwd)
 		}
 	}

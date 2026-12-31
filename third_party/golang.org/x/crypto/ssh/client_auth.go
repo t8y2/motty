@@ -343,6 +343,7 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 	}
 	var methods []string
 	var errSigAlgo error
+	var errSign error
 
 	origSignersLen := len(signers)
 	for idx := 0; idx < len(signers); idx++ {
@@ -406,6 +407,16 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 			}, algo, pubKey)
 			sign, err = as.SignWithAlgorithm(rand, data, underlyingAlgo(algo))
 			if err != nil {
+				if isRecoverableSignError(err) {
+					// A single key refusal (such as SSH_AGENT_FAILURE when
+					// a hardware key touch is declined) skips only that key;
+					// OpenSSH continues offering the remaining keys in order.
+					if errSign == nil {
+						errSign = err
+					}
+					sign = nil
+					break
+				}
 				return authFailure, nil, err
 			}
 			if sign.Format == underlyingAlgo(algo) {
@@ -454,7 +465,18 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 		}
 	}
 
+	if errSign != nil {
+		return authFailure, methods, errSign
+	}
 	return authFailure, methods, errSigAlgo
+}
+
+// isRecoverableSignError reports whether err signals a single key's refusal to
+// sign (such as SSH_AGENT_FAILURE from an ssh-agent) rather than a transport,
+// protocol, or cancellation error.
+func isRecoverableSignError(err error) bool {
+	var failure interface{ SignFailure() bool }
+	return errors.As(err, &failure) && failure.SignFailure()
 }
 
 // declaredAlgorithmForSignature names the public key algorithm to declare in

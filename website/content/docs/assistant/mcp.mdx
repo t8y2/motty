@@ -309,13 +309,15 @@ Keep the target desktop in the active workspace. Another app can cover Motty's
 window, but minimizing it or switching workspaces stops remote input. You can
 also take over by interacting with the remote desktop in Motty.
 
-### Device consoles (Telnet and serial)
+### Device consoles (Telnet, serial, and SSH network device CLI)
 
 Open the console in Motty and use the same desktop HTTP client configuration.
-Get its ID from `list_sessions` and pass it as `session` to `terminal_read`,
-`terminal_exec` or `terminal_send`.
+For an SSH network device whose banner is not automatically recognized, enable
+**Network device CLI (switch, router; no shell)** in the host's settings and
+reconnect. Get its ID from `list_sessions` and pass it as `session` to
+`terminal_read`, `terminal_exec` or `terminal_send`.
 
-A serial or Telnet console has no shell marker to wait for: `terminal_exec`
+A device console has no shell marker to wait for: `terminal_exec`
 types the line exactly as given and ends when the device's prompt returns.
 Asynchronous kernel records printed after that prompt do not hide it, and a
 prompt that changed completely — a reboot into an initramfs, a new host name —

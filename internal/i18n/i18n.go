@@ -695,6 +695,7 @@ type Messages struct {
 	CopyAddressAndPort                      string
 	CopyWebAddress                          string
 	CopyConnectionName                      string
+	CopyInfo                                string
 	CopyCommandBlock                        string
 	CopySessionID                           string
 	CopySSHConnectionInfo                   string
@@ -1592,6 +1593,9 @@ type Messages struct {
 	ProxyRelayPreludeFmt             string
 	ProxyRelayNoPrelude              string
 	ProxyViaShellTag                 string
+	ProxyRelayPendingApproval        string
+	ProxyRelayUnconfirmedNote        string
+	ProxyRelayUnconfirmedStatusFmt   string
 	ErrProxyRelay                    string
 	ProxyBatchAssociate              string
 	ProxyBatchAssociateTitle         string

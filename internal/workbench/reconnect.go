@@ -56,7 +56,8 @@ func reconnectDelay(attempt int) time.Duration {
 }
 
 func reconnectTerminalError(err error) bool {
-	return errors.Is(err, sshconn.ErrCanceled) ||
+	_, needsRelayApproval := errors.AsType[relayApprovalError](err)
+	return needsRelayApproval || errors.Is(err, sshconn.ErrCanceled) ||
 		errors.Is(err, sshconn.ErrAuthFailed) ||
 		errors.Is(err, sshconn.ErrHostKeyChanged) ||
 		errors.Is(err, sshconn.ErrHostKeyRejected) ||

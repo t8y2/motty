@@ -163,7 +163,7 @@ func TestTabGapStillShowsTooltipHint(t *testing.T) {
 	}
 	spacerX := (spacer.X + quietStart) / 2
 	want := sessionHandle(session.ID) + ":" + long
-	if detail := state.tabHoverDetail(session); detail != "" {
+	if detail := state.tabHoverDetail(session, ""); detail != "" {
 		want += "\n" + detail
 	}
 	hint := func(x float32) string {

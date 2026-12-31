@@ -12,12 +12,16 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
-// programAlertKind is an OSC 7501 state as the tab strip shows it. The order is
-// the protocol's urgency, so the most urgent pane wins a combined tab.
+// programAlertKind is what a tab strip shows for a pane out of view: an OSC
+// 7501 state, or a notification the user missed. The order is urgency, so the
+// most urgent pane wins a combined tab.
 type programAlertKind uint8
 
 const (
 	programAlertNone programAlertKind = iota
+	// programAlertUnread is a notification the user has not seen. It ranks
+	// below every reported status: a program's own state says more.
+	programAlertUnread
 	programAlertWorking
 	programAlertDone
 	programAlertError
@@ -48,9 +52,14 @@ func (state *State) updateProgramStatus(session *Session, status term.ProgramSta
 	if session.programStatusOK == present && (!present || session.programStatus == status) {
 		return
 	}
+	blocked := present && status.State == term.ProgramBlocked
+	newlyBlocked := blocked && !(session.programStatusOK && session.programStatus.State == term.ProgramBlocked)
 	session.programStatus, session.programStatusOK = status, present
 	if !present {
 		session.programStatus = term.ProgramStatus{}
+	}
+	if newlyBlocked {
+		state.requestAttention()
 	}
 	session.tabProgramValid = false
 	session.tabDetailValid = false
@@ -59,30 +68,64 @@ func (state *State) updateProgramStatus(session *Session, status term.ProgramSta
 	}
 }
 
-// workspaceProgramAlert is the most urgent program status among a workspace's
-// panes that are not on screen. The pane itself already shows what it is
-// doing; the tab strip shows it once the user looks elsewhere.
+// workspaceProgramAlert is the most urgent mark among a workspace's panes the
+// user cannot see: a program status of a pane off screen, or a missed
+// notification of a pane off screen or hidden behind another in its workspace.
+// The pane itself already shows what it is doing; the tab strip shows it once
+// the user looks elsewhere.
 func (state *State) workspaceProgramAlert(id layoutcore.WorkspaceID) programAlertKind {
 	kind := programAlertNone
 	for i := range state.sessions {
 		session := &state.sessions[i]
 		owner, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-		if ok && owner == id && !state.outputTerminalVisible(session) {
-			kind = max(kind, programAlertFor(session.programStatus, session.programStatusOK))
+		if !ok || owner != id {
+			continue
+		}
+		// A pane hidden in its own workspace keeps its missed notification; a
+		// reported status is shown in the pane only once it is on screen.
+		if session.notifyUnseen && !state.notificationTerminalVisible(session) {
+			kind = max(kind, programAlertUnread)
+		}
+		if session.programStatusOK && !state.outputTerminalVisible(session) {
+			kind = max(kind, programAlertFor(session.programStatus, true))
 		}
 	}
 	return kind
 }
 
+// workspaceMissedNotification is the text of the missed notification that
+// marks a workspace's tab, from whichever of its panes raised it.
+func (state *State) workspaceMissedNotification(id layoutcore.WorkspaceID) string {
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		if !session.notifyUnseen {
+			continue
+		}
+		owner, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+		if ok && owner == id && !state.notificationTerminalVisible(session) {
+			return session.notifyUnseenHint
+		}
+	}
+	return ""
+}
+
 // markWorkspaceProgramStatusSeen clears done and error records for a
-// workspace's terminals as the user brings the workspace back on screen.
+// workspace's terminals as the user brings the workspace back on screen. A
+// missed notification clears only for a pane the user can see: one hidden
+// behind a maximized pane or another pane tab keeps it.
 func (state *State) markWorkspaceProgramStatusSeen(id layoutcore.WorkspaceID) {
 	if id == 0 {
 		return
 	}
 	for _, pane := range state.deck.Panes(id, nil) {
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
-		if !ok || session.term == nil || session.term.screen == nil {
+		if !ok {
+			continue
+		}
+		if state.paneVisible(id, pane.ID) {
+			state.markNotificationSeen(session)
+		}
+		if session.term == nil || session.term.screen == nil {
 			continue
 		}
 		session.term.screen.MarkProgramStatusSeen()
@@ -96,14 +139,40 @@ func (state *State) markActiveProgramStatusSeen() {
 // programStatusHint is the hover hint of a session's most urgent record. It is
 // cached on the session because a warm tab strip must not allocate.
 func (state *State) programStatusHint(session *Session) string {
-	if session.tabProgramValid && session.tabProgramOK == session.programStatusOK &&
-		(!session.programStatusOK || session.tabProgram == session.programStatus) {
+	if !session.programStatusOK {
+		return ""
+	}
+	if session.tabProgramValid && session.tabProgramOK && session.tabProgram == session.programStatus {
 		return session.tabProgramLine
 	}
 	line := state.buildProgramStatusHint(session.programStatus, session.programStatusOK)
 	session.tabProgram, session.tabProgramOK = session.programStatus, session.programStatusOK
 	session.tabProgramLine, session.tabProgramValid = line, true
 	return line
+}
+
+// markVisibleNotificationsSeen drops the missed notifications of the terminals
+// the user sees again as the window comes back: a terminal that stayed on
+// screen behind another application has been looked at.
+func (state *State) markVisibleNotificationsSeen() {
+	if state.inBackground() {
+		return
+	}
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		if session.notifyUnseen && state.notificationTerminalVisible(session) {
+			state.markNotificationSeen(session)
+		}
+	}
+}
+
+// markNotificationSeen drops a terminal's missed notification once the user is
+// back with it.
+func (state *State) markNotificationSeen(session *Session) {
+	if !session.notifyUnseen {
+		return
+	}
+	session.notifyUnseen, session.notifyUnseenHint = false, ""
 }
 
 func (state *State) buildProgramStatusHint(status term.ProgramStatus, present bool) string {
@@ -207,7 +276,7 @@ func (state *State) programAlertColor(kind programAlertKind) gfx.Color {
 		return gfx.RGB24(0x2465a8)
 	case programAlertDone:
 		return state.pal.success
-	case programAlertBlocked:
+	case programAlertBlocked, programAlertUnread:
 		return state.pal.warning
 	case programAlertError:
 		return state.pal.danger
@@ -221,7 +290,7 @@ func (state *State) paintCompactProgramAlert(canvas *gfx.Canvas, badge gfx.Rect,
 	color := state.programAlertColor(kind)
 	const size = float32(6)
 	rect := gfx.Rect{X: badge.X + badge.Width - size, Y: badge.Y, Width: size, Height: size}
-	if kind != programAlertDone && !canvas.ReduceMotion() {
+	if kind != programAlertDone && kind != programAlertUnread && !canvas.ReduceMotion() {
 		phase := float64(canvas.Now()%(2400*time.Millisecond)) / float64(2400*time.Millisecond)
 		color.Alpha = .55 + .45*float32(.5-.5*math.Cos(2*math.Pi*phase))
 		canvas.RequestFrameIn(pulseStep)
