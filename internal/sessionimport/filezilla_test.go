@@ -497,3 +497,30 @@ func TestParseFileZillaReadsTheKeyFileOfASite(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFileZillaReadsRecentServersFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recentservers.xml")
+	const text = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3>
+	<RecentServers>
+		<Server>
+			<Host>ftp.example.com</Host>
+			<Port>21</Port>
+			<Protocol>0</Protocol>
+			<User>demo</User>
+			<Logontype>1</Logontype>
+		</Server>
+	</RecentServers>
+</FileZilla3>
+`
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ParseFileZilla(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 1 {
+		t.Fatalf("entries = %+v, want the one recent server", result.Entries)
+	}
+}
