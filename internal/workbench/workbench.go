@@ -1668,6 +1668,7 @@ type State struct {
 	passwordVerificationOnly    bool
 	passwordContextScratch      []string
 	passwordError               string
+	credentialErrorLabel        *string // Points into the live catalog for a one-off login's retry or validation message.
 	passwordDescription         string
 	passwordCredential          string
 	passwordCredentialOpen      bool

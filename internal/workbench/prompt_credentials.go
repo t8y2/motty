@@ -57,12 +57,27 @@ func (state *State) resumeRDPLogin(s *Session) autofillResult {
 // These prompts start empty even when the host has a saved identity. The
 // protocol chooses the fields: password-only VNC never needs a user.
 func (state *State) prepareConnectionCredentials(s *Session) {
-	m := state.messages
 	state.secrets.canSave, state.secrets.save = false, false
 	state.passwordVerificationOnly = false
 	state.passwordBaseIndex = passwordQuestionIndex(state.passwordQuestions)
 	if len(state.passwordQuestions) == 2 {
 		state.passwordQuestions = loginQuestions()
+	}
+	state.credentialErrorLabel = nil
+	if s.attempt > 1 {
+		if s.ownRDPLogin() {
+			s.rdpLogin.password, s.rdpLogin.answered = "", false
+		}
+		state.credentialErrorLabel = &state.messages.PasswordRetryFactor
+	}
+	state.refreshConnectionCredentialText(s)
+}
+
+// A language change in another window must leave the editors and the
+// authentication attempt intact. Only the app's own questions are relabelled.
+func (state *State) refreshConnectionCredentialText(s *Session) {
+	m := &state.messages
+	if len(state.passwordQuestions) == 2 {
 		state.passwordQuestions[0].Text = m.FieldUser
 		if s.dialedProtocol == protocolVNC {
 			state.passwordQuestions[0].Text = m.Desktop.FieldVNCUser
@@ -83,41 +98,43 @@ func (state *State) prepareConnectionCredentials(s *Session) {
 			state.passwordDescription += "\n" + m.Tools.FTPPlaintext
 		}
 	}
-	if s.attempt > 1 {
-		if s.ownRDPLogin() {
-			s.rdpLogin.password, s.rdpLogin.answered = "", false
-		}
-		state.passwordError = m.PasswordRetryFactor
-	}
 	if state.promptPasswordTOTP(s, s.questions) != "" {
 		state.passwordDescription += "\n" + m.Tools.PasswordTOTPInputHint
 	}
+	if state.credentialErrorLabel != nil {
+		state.passwordError = *state.credentialErrorLabel
+	}
+}
+
+func (state *State) setCredentialError(label *string) {
+	state.credentialErrorLabel = label
+	state.passwordError = *label
 }
 
 func (state *State) submitConnectionCredentials(s *Session, answers []string) {
-	m := state.messages
+	m := &state.messages
 	for _, answer := range answers {
 		if strings.ContainsAny(answer, "\x00\r\n") {
-			state.passwordError = m.ErrCredentialsSingleLine
+			state.setCredentialError(&m.ErrCredentialsSingleLine)
 			return
 		}
 	}
 	if len(answers) == 2 {
 		answers[0] = strings.TrimSpace(answers[0])
 		if s.dialedProtocol == protocolFTP && answers[0] == "" {
-			state.passwordError = m.ErrFTPUsernameRequired
+			state.setCredentialError(&m.ErrFTPUsernameRequired)
 			return
 		}
 	}
 	if s.dialedProtocol == protocolVNC && answers[len(answers)-1] == "" {
-		state.passwordError = m.Desktop.ErrVNCPassword
+		state.setCredentialError(&m.Desktop.ErrVNCPassword)
 		return
 	}
 	if s.ownRDPLogin() {
 		base := answers[0]
 		password, ok := state.passwordWithTOTP(base, state.promptPasswordTOTP(s, s.questions))
 		if !ok {
-			state.passwordError = m.Tools.ErrPasswordTOTPRequired
+			state.setCredentialError(&m.Tools.ErrPasswordTOTPRequired)
 			return
 		}
 		s.rdpLogin.password, s.rdpLogin.answered = base, true

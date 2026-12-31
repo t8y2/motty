@@ -15,6 +15,7 @@ import (
 	"motty/internal/desktop"
 	"motty/internal/desktop/rdp"
 	"motty/internal/ftpclient"
+	"motty/internal/i18n"
 	"motty/internal/rfb"
 	"motty/internal/sshconn"
 
@@ -297,6 +298,86 @@ func checkCredentialsPrivate(t *testing.T, state *State, host Host, s *Session, 
 	}
 }
 
+func TestPromptCredentialsFollowLanguageChange(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol hostProtocol
+		mode     ftpclient.TLSMode
+	}{
+		{"Telnet", protocolTelnet, ""},
+		{"FTP", protocolFTP, ftpclient.TLSOff},
+		{"FTPS", protocolFTP, ftpclient.TLSRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := withSystemLanguages(freshOptions(t), "en")
+			options.Group = NewGroup()
+			settings := newTestState(t, options)
+			settings.Click(hitSettings)
+			options.WindowID = 2
+			state := newTestState(t, options)
+			host := addStreamHost(state, Host{Protocol: tc.protocol, Address: "login.example", FTPMode: tc.mode, PromptCredentials: true})
+			streams := &streamWorld{}
+			streams.install(state)
+			ftpDials := make(chan struct{}, 1)
+			state.openFTP = func(context.Context, Host, string) (*ftpclient.Client, error) {
+				ftpDials <- struct{}{}
+				return nil, ftpclient.ErrLogin
+			}
+			var session *Session
+			if tc.protocol == protocolFTP {
+				tab := state.ensureSFTPWorkspace().openRemoteTabFromHost(1, host, "", false)
+				session = &tab.session
+			} else {
+				session = state.openHostSession(host)
+			}
+			waitCredentials(t, state, session, 2)
+			if tc.protocol == protocolFTP {
+				state.Click(hitPasswordSubmit) // Keep the missing username error open too.
+			}
+			driver := modalEventDriverSize(t, state, 820, 580)
+			user, password := &state.passwordFields[0], &state.passwordFields[1]
+			user.Insert("example")
+			password.Insert("draft")
+			clickPaintedHit(t, driver, hitPasswordField)
+			selection := text.Range{Start: 1, End: 4}
+			user.SetSelection(selection)
+			for _, label := range []string{settings.messages.SettingsLanguageRussian, settings.messages.SettingsLanguageEnglish} {
+				previous := state.language
+				clickSettingsChoice(t, settings, label)
+				if err := driver.Paint(); err != nil {
+					t.Fatal(err)
+				}
+				if state.language == previous || state.language != settings.language || state.modal != modalPassword || state.promptSession() != session {
+					t.Fatal("language change did not reach the open prompt")
+				}
+				m := &state.messages
+				want := fmt.Sprintf(m.CredentialsOnceFmt, tc.name+" "+session.Address)
+				if tc.protocol == protocolTelnet {
+					want += "\n" + m.Tools.TelnetPlaintext
+				} else if tc.mode == ftpclient.TLSOff {
+					want += "\n" + m.Tools.FTPPlaintext
+				}
+				if state.passwordDescription != want || paintedHit(t, driver, hitPasswordField).Label != m.FieldUser {
+					t.Error("stale sign-in description, warning or username label")
+				}
+				if tc.protocol == protocolFTP && state.passwordError != m.ErrFTPUsernameRequired {
+					t.Error("stale FTP validation error")
+				}
+				secret := paintedHit(t, driver, hitPasswordFields.At(2))
+				if !secret.Secure || secret.Label != m.PasswordLabel || driver.Snapshot().Focused != hitPasswordField ||
+					&state.passwordFields[0] != user || user.String() != "example" || user.Selection() != selection || password.String() != "draft" {
+					t.Fatal("language change reset the editors, focus or masking")
+				}
+			}
+			state.Click(hitPasswordCancel)
+			state.Wake()
+			if state.modal == modalPassword || len(streams.requests()) != 0 || len(ftpDials) != 0 {
+				t.Fatal("cancelling after a language change must not start a connection")
+			}
+		})
+	}
+}
+
 func TestTelnetPromptCredentials(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	streams := &streamWorld{}
@@ -393,7 +474,8 @@ func TestRDPPromptCredentials(t *testing.T) {
 	}
 	answerCredentials(t, state, "wrong-hop")
 	waitCredentials(t, state, s, 1)
-	if !strings.Contains(state.passwordDescription, "broker") || state.passwordError == "" {
+	state.setLanguage(i18n.Russian)
+	if !strings.Contains(state.passwordDescription, "broker") || state.passwordError != state.messages.PasswordRetryFactor {
 		t.Fatal("retried the wrong account")
 	}
 	answerCredentials(t, state, "hop-pass")
@@ -475,6 +557,10 @@ func TestVNCPromptCredentialsSystemAccountRetry(t *testing.T) {
 	waitCredentials(t, state, s, 2)
 	answerCredentials(t, state, "first-vnc", "bad-vnc")
 	waitCredentials(t, state, s, 2)
+	state.setLanguage(i18n.Chinese)
+	if state.passwordQuestions[0].Text != state.messages.Desktop.FieldVNCUser || state.passwordError != state.messages.PasswordRetryFactor {
+		t.Fatal("VNC retry kept its old username label or error")
+	}
 	answerCredentials(t, state, "second-vnc", "fresh-vnc")
 	waitUntil(t, state, "VNC system account", func() bool { return s.desk != nil })
 	if len(attempts) != 2 || <-attempts != [2]string{"first-vnc", "bad-vnc"} || <-attempts != [2]string{"second-vnc", "fresh-vnc"} {
