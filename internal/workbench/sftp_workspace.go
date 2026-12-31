@@ -1452,6 +1452,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	endpointChanged := source.Address != "" && prevAddress != "" && source.Address != prevAddress
 
 	state.abandonSFTPDelete(tab.view, true)
+	state.discardSFTPEditCopyTemp(tab.view)
 	if tab.view.worker != nil {
 		tab.view.worker.Interrupt()
 		tab.view.worker.Close()
@@ -1558,6 +1559,7 @@ func (tab *sftpPaneTab) pump() {
 			if tab.view.sudo {
 				state.forgetSFTPDocumentAccess(tab.view)
 				state.abandonSFTPDelete(tab.view, true)
+				state.discardSFTPEditCopyTemp(tab.view)
 				tab.view.worker.Interrupt()
 				tab.view.worker.Close()
 				state.refreshSFTPTransfers(tab.view)
@@ -1676,6 +1678,7 @@ func (tab *sftpPaneTab) onClosed() {
 		if view == nil {
 			continue
 		}
+		state.discardSFTPEditCopyTemp(view)
 		view.sftpFolder.stopSizeCalculation()
 		view.lfolder.stopSizeCalculation()
 		view.localSeq++

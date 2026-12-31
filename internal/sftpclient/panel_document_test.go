@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -164,10 +166,10 @@ func TestOpenDocumentThatGrewSinceStat(t *testing.T) {
 	}
 }
 
-// Opening a copy reads far more than the 32 MiB an external edit allows: the
-// copy is never sent back, so the bound only guards memory. A file the old
+// Opening a copy streams far more than the 32 MiB an external edit allows:
+// the copy is never sent back, so the bound only guards disk. A file the old
 // limit refused opens at MaxOpenDocumentBytes, and one over that bound is
-// refused with the copy's own error.
+// refused with the copy's own error and leaves no temporary file behind.
 func TestOpenDocumentLimitAllowsLargeFiles(t *testing.T) {
 	largeRemote := &largeStatRemote{fakeRemote: fakeRemote{closed: make(chan struct{}), files: map[string][]byte{}}, infos: map[string]os.FileInfo{}}
 	worker := NewWorker(func() (Remote, error) { return largeRemote, nil }, nil)
@@ -176,18 +178,143 @@ func TestOpenDocumentLimitAllowsLargeFiles(t *testing.T) {
 	content := bytes.Repeat([]byte("x"), 40<<20)
 	largeRemote.files["big.csv"] = content
 	largeRemote.infos["big.csv"] = fakeInfo{name: "big.csv", size: int64(len(content))}
-	result := requireQueuedResult(t, worker.OpenCopy("big.csv"), worker, OperationOpenCopy)
+	copyPath := filepath.Join(t.TempDir(), "big.csv")
+	result := requireQueuedResult(t, worker.OpenCopy("big.csv", copyPath), worker, OperationOpenCopy)
 	if result.Err != nil {
 		t.Fatalf("40 MiB copy = %v, want a read past the 32 MiB external edit limit", result.Err)
 	}
-	if len(result.Data) != 40<<20 {
-		t.Fatalf("copy = %d bytes, want %d", len(result.Data), 40<<20)
+	if len(result.Data) != 0 {
+		t.Fatalf("copy kept %d bytes in memory, want a streamed file", len(result.Data))
+	}
+	if result.LocalPath != copyPath || result.Bytes != int64(len(content)) {
+		t.Fatalf("copy result = path %q, %d bytes; want %q, %d", result.LocalPath, result.Bytes, copyPath, len(content))
+	}
+	if copied, err := os.ReadFile(copyPath); err != nil || !bytes.Equal(copied, content) {
+		t.Fatalf("streamed copy = %d bytes, %v; want %d equal bytes", len(copied), err, len(content))
 	}
 
 	largeRemote.infos["huge.csv"] = fakeInfo{name: "huge.csv", size: MaxOpenDocumentBytes + 1}
-	result = requireQueuedResult(t, worker.OpenCopy("huge.csv"), worker, OperationOpenCopy)
+	overPath := filepath.Join(t.TempDir(), "huge.csv")
+	result = requireQueuedResult(t, worker.OpenCopy("huge.csv", overPath), worker, OperationOpenCopy)
 	if !errors.Is(result.Err, ErrOpenDocumentTooLarge) {
 		t.Fatalf("over-limit copy = %v, want ErrOpenDocumentTooLarge", result.Err)
+	}
+	if _, err := os.Stat(overPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("over-limit copy left %s behind: %v", overPath, err)
+	}
+}
+
+type writerToCopySource struct {
+	content []byte
+	wrote   bool
+}
+
+func (source *writerToCopySource) Read([]byte) (int, error) { return 0, io.EOF }
+func (*writerToCopySource) Close() error                    { return nil }
+func (source *writerToCopySource) WriteTo(destination io.Writer) (int64, error) {
+	source.wrote = true
+	var total int64
+	for len(source.content) > 0 {
+		chunk := source.content[:min(len(source.content), 64<<10)]
+		n, err := destination.Write(chunk)
+		total += int64(n)
+		if err != nil {
+			return total, err
+		}
+		if n != len(chunk) {
+			return total, io.ErrShortWrite
+		}
+		source.content = source.content[n:]
+	}
+	return total, nil
+}
+
+type writerToCopyRemote struct {
+	largeStatRemote
+	source io.ReadCloser
+}
+
+func (remote *writerToCopyRemote) Open(string) (io.ReadCloser, error) { return remote.source, nil }
+
+// A pipelined transfer source writes through WriterTo; the copy still lands
+// on disk without filling Result.Data and reports the streamed byte count.
+func TestOpenCopyStreamsWriterToToDisk(t *testing.T) {
+	content := bytes.Repeat([]byte("streamed copy\n"), 40<<10)
+	source := &writerToCopySource{content: content}
+	remote := &writerToCopyRemote{
+		largeStatRemote: largeStatRemote{
+			fakeRemote: fakeRemote{closed: make(chan struct{})},
+			infos:      map[string]os.FileInfo{"big.bin": fakeInfo{name: "big.bin", size: int64(len(content))}},
+		},
+		source: source,
+	}
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+	copyPath := filepath.Join(t.TempDir(), "big.bin")
+	result := requireQueuedResult(t, worker.OpenCopy("big.bin", copyPath), worker, OperationOpenCopy)
+	if result.Err != nil || result.Bytes != int64(len(content)) || len(result.Data) != 0 {
+		t.Fatalf("copy result = %d bytes, data %d, %v", result.Bytes, len(result.Data), result.Err)
+	}
+	if !source.wrote {
+		t.Fatal("copy did not stream through WriterTo")
+	}
+	if copied, err := os.ReadFile(copyPath); err != nil || !bytes.Equal(copied, content) {
+		t.Fatalf("streamed copy = %d bytes, %v; want %d equal bytes", len(copied), err, len(content))
+	}
+}
+
+func TestBoundedFileRefusesPastLimit(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "bounded-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	sink := &boundedFile{worker: &Worker{}, limit: 5, tooLarge: ErrOpenDocumentTooLarge, file: file}
+	if n, err := sink.Write([]byte("abc")); n != 3 || err != nil {
+		t.Fatalf("first write = %d, %v", n, err)
+	}
+	if n, err := sink.Write([]byte("def")); n != 0 || !errors.Is(err, ErrOpenDocumentTooLarge) {
+		t.Fatalf("over-limit write = %d, %v", n, err)
+	}
+	if sink.written != 3 {
+		t.Fatalf("written = %d, want 3", sink.written)
+	}
+}
+
+// Canceling a copy closes its temporary file and removes it.
+func TestCancelOpenCopyRemovesTemporaryFile(t *testing.T) {
+	remote := &fakeRemote{
+		closed: make(chan struct{}), opened: make(chan struct{}), block: true,
+		files: map[string][]byte{"blocked.bin": []byte("unused")},
+	}
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+	copyPath := filepath.Join(t.TempDir(), "blocked.bin")
+	if !worker.OpenCopy("blocked.bin", copyPath) {
+		t.Fatal("copy was not queued")
+	}
+	select {
+	case <-remote.opened:
+	case <-time.After(time.Second):
+		t.Fatal("copy did not open the remote file")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, err := os.Stat(copyPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("copy did not create its temporary file")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	worker.Cancel()
+	result := waitResult(t, worker)
+	if !errors.Is(result.Err, ErrCanceled) {
+		t.Fatalf("canceled copy = %v, want ErrCanceled", result.Err)
+	}
+	if _, err := os.Stat(copyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled copy left %s behind: %v", copyPath, err)
 	}
 }
 

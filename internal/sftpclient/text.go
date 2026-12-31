@@ -22,10 +22,9 @@ const MaxEditFileBytes = 1 << 20
 const MaxExternalEditBytes = 32 << 20
 
 // MaxOpenDocumentBytes bounds the read behind "open a local copy", which never
-// sends anything back: the limit only keeps one copy from consuming all of the
-// memory, so it can sit far above the external edit's 32 MiB. A copy this large
-// is still read whole into memory; streaming it would reshape the worker's
-// result protocol for little gain.
+// sends anything back: the copy streams to a temporary file, so the limit only
+// keeps one copy from consuming all of the disk and can sit far above the
+// external edit's 32 MiB.
 const MaxOpenDocumentBytes = 1 << 30
 
 var ErrPreviewFileTooLarge = errors.New("file exceeds the preview size limit")
@@ -389,26 +388,25 @@ func (worker *Worker) readEditBytes(client Remote, remotePath string, generation
 	})
 }
 
-func (worker *Worker) readFileBytes(client Remote, remotePath string, generation uint64, read documentRead) ([]byte, error) {
+func openDocumentRead(client Remote, remotePath string, read documentRead) (io.ReadCloser, int, bool, error) {
 	if remotePath == "" {
-		return nil, fmt.Errorf("sftp: remote text path is empty")
+		return nil, 0, false, fmt.Errorf("sftp: remote text path is empty")
 	}
 	const packetSize = 32 << 10
-	limit := read.limit
-	capacity := min(limit, packetSize)
+	capacity := min(read.limit, packetSize)
 	var singlePacket bool
 	if advanced, ok := client.(transferRemote); ok {
 		// Stat follows a symbolic link to the regular file it names: opening a
 		// selected link reads its target, as the system's editor does.
 		info, err := statRemote(advanced, remotePath)
 		if err != nil {
-			return nil, err
+			return nil, 0, false, err
 		}
 		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("%w: %s", read.notRegular, remotePath)
+			return nil, 0, false, fmt.Errorf("%w: %s", read.notRegular, remotePath)
 		}
-		if info.Size() > int64(limit) {
-			return nil, read.tooLarge
+		if info.Size() > int64(read.limit) {
+			return nil, 0, false, read.tooLarge
 		}
 		// WriteTo stats the path again just to choose sequential reads for
 		// files that fit in one packet. We already have that hint. Still
@@ -419,6 +417,14 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 	}
 	source, err := client.Open(remotePath)
 	if err != nil {
+		return nil, 0, false, err
+	}
+	return source, capacity, singlePacket, nil
+}
+
+func (worker *Worker) readFileBytes(client Remote, remotePath string, generation uint64, read documentRead) ([]byte, error) {
+	source, capacity, singlePacket, err := openDocumentRead(client, remotePath, read)
+	if err != nil {
 		return nil, err
 	}
 	defer source.Close()
@@ -426,7 +432,7 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		// One request at a time costs a round trip per 32 KiB, which a distant
 		// server turns into seconds for a few megabytes. WriteTo keeps a window
 		// of reads in flight and delivers them in order, as downloads do.
-		sink := &boundedBytes{worker: worker, generation: generation, limit: limit, tooLarge: read.tooLarge}
+		sink := &boundedBytes{worker: worker, generation: generation, limit: read.limit, tooLarge: read.tooLarge}
 		_, err := writerTo.WriteTo(sink)
 		switch {
 		case sink.err != nil:
@@ -449,7 +455,7 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		}
 		count, readErr := source.Read(buffer)
 		if count > 0 {
-			if len(content)+count > limit {
+			if len(content)+count > read.limit {
 				return nil, read.tooLarge
 			}
 			content = append(content, buffer[:count]...)
@@ -464,6 +470,131 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 			return nil, io.ErrNoProgress
 		}
 	}
+}
+
+// writeCopyFile streams a remote file into localPath for "open a local copy".
+// The caller owns the temporary file once it succeeds; on any error it is
+// removed, including one that happens after writing started. No remote bytes
+// are kept in memory between the worker and the save dialog.
+func (worker *Worker) writeCopyFile(client Remote, remotePath, localPath string, generation uint64) (written int64, err error) {
+	if localPath == "" {
+		return 0, fmt.Errorf("sftp: local copy path is empty")
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(localPath)
+		}
+	}()
+	read := documentRead{
+		limit: MaxOpenDocumentBytes, tooLarge: ErrOpenDocumentTooLarge, notRegular: ErrNotRegularFile,
+	}
+	source, _, singlePacket, err := openDocumentRead(client, remotePath, read)
+	if err != nil {
+		return 0, err
+	}
+	defer source.Close()
+	if worker.canceled(generation) {
+		return 0, ErrCanceled
+	}
+	file, err := os.OpenFile(localPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		closeErr := file.Close()
+		if err == nil && closeErr != nil {
+			err = closeErr
+		} else if err != nil && closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+		if err != nil {
+			_ = os.Remove(localPath)
+		}
+	}()
+	if writerTo, ok := source.(io.WriterTo); ok && !singlePacket {
+		sink := &boundedFile{
+			worker: worker, generation: generation, limit: read.limit, tooLarge: read.tooLarge, file: file,
+		}
+		_, writeErr := writerTo.WriteTo(sink)
+		switch {
+		case sink.err != nil:
+			return sink.written, sink.err
+		case writeErr == nil:
+			return sink.written, nil
+		case sink.started:
+			return sink.written, writeErr
+		}
+		// The server refused a stat on the open file and delivered nothing, so
+		// the source is untouched and can be read one request at a time.
+	}
+	pair := bufferPool.Get().(*[2][32 * 1024]byte)
+	defer bufferPool.Put(pair)
+	buffer := pair[0][:]
+	for {
+		if worker.canceled(generation) {
+			return written, ErrCanceled
+		}
+		count, readErr := source.Read(buffer)
+		if count > 0 {
+			if written+int64(count) > int64(read.limit) {
+				return written, read.tooLarge
+			}
+			n, writeErr := file.Write(buffer[:count])
+			written += int64(n)
+			if writeErr != nil {
+				return written, writeErr
+			}
+			if n != count {
+				return written, io.ErrShortWrite
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) && !isSubsystemLost(readErr) {
+				return written, nil
+			}
+			return written, readErr
+		}
+		if count == 0 {
+			return written, io.ErrNoProgress
+		}
+	}
+}
+
+// boundedFile streams what a pipelined read delivers straight to a local file,
+// refusing the byte that would pass the limit and noticing a cancellation
+// between chunks.
+type boundedFile struct {
+	worker     *Worker
+	generation uint64
+	limit      int
+	tooLarge   error
+	file       *os.File
+	written    int64
+	started    bool
+	err        error
+}
+
+func (sink *boundedFile) Write(chunk []byte) (int, error) {
+	if sink.worker.canceled(sink.generation) {
+		sink.err = ErrCanceled
+		return 0, sink.err
+	}
+	if sink.written+int64(len(chunk)) > int64(sink.limit) {
+		sink.err = sink.tooLarge
+		return 0, sink.err
+	}
+	sink.started = true
+	n, err := sink.file.Write(chunk)
+	sink.written += int64(n)
+	if err != nil {
+		sink.err = err
+		return n, err
+	}
+	if n != len(chunk) {
+		sink.err = io.ErrShortWrite
+		return n, sink.err
+	}
+	return n, nil
 }
 
 // boundedBytes collects what a pipelined read delivers, refusing the byte that

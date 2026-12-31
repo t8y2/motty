@@ -256,6 +256,7 @@ type sftpView struct {
 	approximate         bool // the listing came from `ls` over SCP
 	operation           sftpclient.Operation
 	editCopyEditor      fileEditor
+	editCopyTemp        string // local temp file streamed for "Edit a local copy"
 	status              sftpStatus
 	countCache          sftpCountCache
 	// listingStatus is the listing message status still holds, so a completed
@@ -685,6 +686,7 @@ func (state *State) closeSFTP(session *Session) {
 	for _, view := range views {
 		view.localSeq++
 		view.remoteSeq++
+		state.discardSFTPEditCopyTemp(view)
 		view.navigation, view.lfolder.navigation = sftpNavigation{}, sftpNavigation{}
 		stopSFTPSearch(&view.sftpFolder)
 		stopSFTPSearch(&view.lfolder)
@@ -4082,6 +4084,9 @@ func (state *State) pumpSFTP(session *Session) {
 			if state.externalEditResult(session, view, result) {
 				continue
 			}
+			if result.Operation == sftpclient.OperationOpenCopy && result.Err != nil {
+				state.discardSFTPEditCopyTemp(view)
+			}
 			if result.TransferID != 0 {
 				if result.Err != nil {
 					if errors.Is(result.Err, sftpclient.ErrCanceled) {
@@ -4360,7 +4365,7 @@ func (state *State) pumpSFTP(session *Session) {
 				view.refreshStatus = sftpStatus{text: fmt.Sprintf(state.messages.SFTPOwnershipChangedFmt, result.Owner, result.Group, result.Path)}
 				state.listSFTP(view, view.path)
 			case sftpclient.OperationOpenCopy:
-				state.saveSFTPEditCopy(view, result.Path, result.Data)
+				state.saveSFTPEditCopy(view, result.Path, result.LocalPath)
 			}
 		default:
 			for _, dir := range batchTargetDirs {
