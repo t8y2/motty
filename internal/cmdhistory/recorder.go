@@ -221,11 +221,11 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 		if row == promptRow {
 			from = r.promptX
 		}
-		segment := screen.Span(row, from, -1, row == y)
-		if row == y && r.right != "" && strings.HasSuffix(segment, r.right) {
-			segment = strings.TrimRight(strings.TrimSuffix(segment, r.right), " ")
+		to := -1
+		if row == y && row == promptRow && r.rightPromptAt(screen, y) {
+			to = r.rightX
 		}
-		shown.WriteString(segment)
+		shown.WriteString(screen.Span(row, from, to, row == y))
 	}
 	text := shown.String()
 
@@ -343,6 +343,13 @@ func (r *Recorder) LinePromptAllowingSuggestion(screen Screen) (string, string, 
 	return line, prompt, ok
 }
 
+// rightPromptAt reports whether the right-hand prompt seen at begin is still
+// intact at rightX on row y.
+func (r *Recorder) rightPromptAt(screen Screen, y int) bool {
+	return r.rightShown != "" && !screen.Wrapped(y) &&
+		strings.TrimRight(screen.Span(y, r.rightX, -1, false), " ") == r.rightShown
+}
+
 // lineAt reads the current line and its prompt in one pass; see Line. It also
 // reports whether the shell itself paints an inline suggestion after the
 // cursor.
@@ -367,8 +374,7 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 	if checkEcho {
 		// Span only trims grey at the end. An unchanged right prompt can
 		// follow a default grey suggestion even without shell integration.
-		greyBeforeRight := !wrapped && r.rightShown != "" && x < r.rightX &&
-			strings.TrimRight(screen.Span(y, r.rightX, -1, false), " ") == r.rightShown &&
+		greyBeforeRight := r.rightPromptAt(screen, y) && x < r.rightX &&
 			screen.Span(y, x, r.rightX, true) == ""
 		if r.tainted || (!greyBeforeRight && (!r.promptOwned || !screen.ShellSuggestion(y, x, r.right))) {
 			return "", "", false, false
