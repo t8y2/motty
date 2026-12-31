@@ -199,9 +199,9 @@ one at a time so each can be decoded correctly.
 
 A MobaXterm SSH session keeps its private key path and its SOCKS5 or HTTP
 proxy, and its SSH gateway becomes an extra jump host named
-`<session> → <gateway>`. A chain of several gateways and other kinds of proxy
-are not imported; Motty names those sessions in a warning. Passwords stay in
-MobaXterm.
+`<session> → <gateway>`. A session that uses several gateways or another kind of
+proxy is skipped, so that it is never saved as a host that connects another way.
+Motty names each skipped session in a warning. Passwords stay in MobaXterm.
 
 WindTerm import reads each session's `session.autoLogin` in `user.sessions` and
 the one-key accounts in `onekeys.config` in the same `terminal` folder, bringing

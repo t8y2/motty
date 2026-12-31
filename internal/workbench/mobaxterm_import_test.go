@@ -35,3 +35,24 @@ func TestSessionImportKeepsMobaXtermGateway(t *testing.T) {
 		t.Fatalf("route = %+v, target %d, jump %d", route, target.ID, jump.ID)
 	}
 }
+
+// A session behind a chain of gateways is not saved at all, because its host
+// would then be reached directly.
+func TestSessionImportLeavesOutMobaXtermGatewayChain(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	result, err := sessionimport.ParseMobaXterm(filepath.Join("..", "sessionimport", "testdata", "mobaxterm_routes.mxtsessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := state.sessionImportPlan(result)
+	if len(plan.hosts) != 3 || len(plan.proxies) != 1 {
+		t.Fatalf("hosts = %+v, routes = %+v", plan.hosts, plan.proxies)
+	}
+	for _, host := range plan.hosts {
+		if host.Address == "10.0.0.6" || host.Label == "gateway chain" {
+			t.Errorf("saved %+v without its route", host)
+		}
+	}
+}

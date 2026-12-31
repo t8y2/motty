@@ -147,7 +147,7 @@ MobaXterm 的 UTF-8、带 BOM 的 UTF-16 和 GB18030 文本可读取；
 GB18030，Motty 会先展示两种名称供选择，在确认前不会保存主机。
 多文件中出现编码歧义时，请逐个导入，以便分别选择正确的编码。
 
-MobaXterm 的 SSH 会话会保留私钥路径以及 SOCKS5 或 HTTP 代理，SSH 网关会变成一台名为“会话 → 网关”的额外跳板主机。多级网关和其他类型的代理不会导入，Motty 会在警告中列出这些会话。密码仍留在 MobaXterm 中。
+MobaXterm 的 SSH 会话会保留私钥路径以及 SOCKS5 或 HTTP 代理，SSH 网关会变成一台名为“会话 → 网关”的额外跳板主机。使用多级网关或其他类型代理的会话会被跳过，以免保存成走其他线路的主机，Motty 会在警告中列出这些会话。密码仍留在 MobaXterm 中。
 
 WindTerm 导入会读取 `user.sessions` 里每个会话的 `session.autoLogin`，以及同一 `terminal` 文件夹中 `onekeys.config` 里的一键登录账号，带入保存的登录账号和密码。未设置主密码时可以直接读取；设置了主密码时，请选择 `terminal` 文件夹里的 `user.sessions`，Motty 会从上一级的 `user.config` 读取解密参数并提示输入主密码，也可以跳过解锁只导入连接。私钥文件不会被导入。
 
