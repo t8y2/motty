@@ -654,6 +654,8 @@ func TestListKeepsWhatLsCouldRead(t *testing.T) {
 		{"an entry vanished during the first ls", epoch + plain, "", nil, "a b", nil},
 		{"folder denied", "total 0\n", "ls: cannot open directory '/root/': Permission denied", exitStatus(2), "", os.ErrPermission},
 		{"folder missing", "", "ls: cannot access '/x/': No such file or directory", exitStatus(2), "", os.ErrNotExist},
+		{"reading the folder failed", epoch + plain, "ls: reading directory '/x/': Input/output error", exitStatus(2), "", errAny},
+		{"ls killed", epoch + plain, "Killed", exitStatus(137), "", errAny},
 		{"connection dropped", epoch, "", io.ErrUnexpectedEOF, "", errAny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

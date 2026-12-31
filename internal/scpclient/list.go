@@ -44,9 +44,10 @@ func listCommand(flags, quoted string) string {
 // folder a symbolic link points at rather than the link itself, whose name is
 // the path it was given and would be dropped from the listing.
 //
-// `ls` fails when it could not read a single entry, although it printed all the
-// others. Those are the listing then, like in the one of an OpenSSH SFTP server.
-// A folder `ls` could read nothing of is still an error.
+// `ls` exits with 1 when it could not read a single entry, although it printed
+// all the others. Those are the listing then, like in the one of an OpenSSH SFTP
+// server. Any other status, such as 2 for the folder itself or 137 for an `ls`
+// that was killed, can mean that rows are missing and is an error.
 func (c *Client) List(directory string) ([]Item, error) {
 	if directory != "" && !strings.HasSuffix(directory, "/") {
 		directory += "/"
@@ -57,7 +58,7 @@ func (c *Client) List(directory string) ([]Item, error) {
 	}
 	out, err := c.Run(command, maxListingBytes)
 	var remote *RemoteError
-	if err != nil && !(errors.As(err, &remote) && remote.exited) {
+	if err != nil && !(errors.As(err, &remote) && remote.status == 1) {
 		return nil, mapMissing(err)
 	}
 	items, parseErr := ParseListing(out, time.Now())
