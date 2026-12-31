@@ -937,9 +937,10 @@ elif [[ $_motty_pc_ro != 1 ]]; then
             # the same $?, $_ and BASH_COMMAND as without us. trap -p is read
             # through a file when the runtime directory is available. When
             # mktemp failed, fall back to command substitution only if functrace
-            # is off and the output is unambiguously a trap declaration;
-            # otherwise leave the user's trap untouched and disable command-start
-            # reporting (directory reporting still works).
+            # is off. On either path, require an empty or "trap -- " declaration
+            # before replacing the trap; otherwise leave the user's trap
+            # untouched and disable command-start reporting (directory reporting
+            # still works).
             _motty_trap=
             _motty_trap_ok=1
             if [[ -n ${_motty_runtime-} ]] && trap -p DEBUG > "$_motty_runtime/debug-trap" 2>/dev/null; then
@@ -948,9 +949,9 @@ elif [[ $_motty_pc_ro != 1 ]]; then
                 _motty_trap_ok=0
             else
                 _motty_trap=$(trap -p DEBUG)
-                if [[ -n $_motty_trap && $_motty_trap != "trap -- "* ]]; then
-                    _motty_trap_ok=0
-                fi
+            fi
+            if [[ -n $_motty_trap && $_motty_trap != "trap -- "* ]]; then
+                _motty_trap_ok=0
             fi
             if [[ $_motty_trap_ok == 1 ]]; then
                 case ${PROMPT_COMMAND-} in
