@@ -1619,7 +1619,8 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 		hint = directory
 	}
 	if session != nil {
-		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt, state.desktopMCPSessionID(session)), state.tabHoverDetail(session))
+		detail := state.tabHoverDetail(session, state.workspaceMissedNotification(workspace.ID))
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt, state.desktopMCPSessionID(session)), detail)
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1658,8 +1659,9 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 // no room for. Privacy Mode hides the whole block rather than one field at a
 // time: a tooltip cannot blur a value, and a screen the switch protects must not
 // spell out what the host list deliberately masks. A local shell has no remote
-// connection to name, so it contributes nothing here.
-func (state *State) tabHoverDetail(session *Session) string {
+// connection to name, so it contributes nothing here. missed is the
+// notification that marks the tab, from whichever of its panes raised it.
+func (state *State) tabHoverDetail(session *Session, missed string) string {
 	address, protocol, tags, notes := "", "", "", ""
 	if !state.hostPrivacy.enabled && session.HostID != localHostID {
 		// The protocol leads the connection the way the hosts panel's detail
@@ -1673,10 +1675,6 @@ func (state *State) tabHoverDetail(session *Session) string {
 	program := state.programStatusHint(session)
 	// A status line such as "Done · omp" does not say what finished; the
 	// missed notification does, so the hover shows both.
-	missed := ""
-	if session.notifyUnseen {
-		missed = session.notifyUnseenHint
-	}
 	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
 		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label &&
 		session.tabDetailProgram == program && session.tabDetailMissed == missed {

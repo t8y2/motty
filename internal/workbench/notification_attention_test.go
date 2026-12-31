@@ -27,8 +27,8 @@ func TestBackgroundNotificationMarksTheTabUntilTheUserReturns(t *testing.T) {
 	state.setActiveSection(sectionSettings)
 	session.didNotify = false // the next notification is not held back by the rate limit
 	state.applyOutput(session, []byte("\x1b]9;omp: Complete\x07"))
-	if got := state.workspaceProgramAlert(workspace); got != programAlertBlocked {
-		t.Fatalf("background notification alert = %v, want blocked", got)
+	if got := state.workspaceProgramAlert(workspace); got != programAlertUnread {
+		t.Fatalf("background notification alert = %v, want unread", got)
 	}
 
 	// Coming back to the terminal is seeing it.
@@ -91,14 +91,26 @@ func TestNotificationMarkShowsItsTextOnHover(t *testing.T) {
 	session := &state.sessions[0]
 	state.setActiveSection(sectionSettings)
 	state.applyOutput(session, []byte("\x1b]99;i=1:d=0;omp\x1b\\\x1b]99;i=1:p=body;Waiting \u202efor input\x1b\\"))
-	detail := state.tabHoverDetail(session)
+	detail := tabHover(state)
 	if !strings.Contains(detail, "omp") || !strings.Contains(detail, "Waiting for input") {
-		t.Fatalf("hover detail = %q, want the notification", detail)
+		t.Fatalf("hover = %q, want the notification", detail)
 	}
 	state.setActiveSection(sectionTerminal)
-	if detail := state.tabHoverDetail(session); strings.Contains(detail, "Waiting") {
+	if detail := tabHover(state); strings.Contains(detail, "Waiting") {
 		t.Fatalf("seen notification still on hover: %q", detail)
 	}
+}
+
+// tabHover is the hover of the active workspace's tab, as the tab strip
+// builds it.
+func tabHover(state *State) string {
+	workspace := state.deck.ActiveWorkspace()
+	for _, info := range state.deck.Workspaces(nil) {
+		if info.ID == workspace {
+			return state.workspaceTabHint(info, state.tabLabel(info), "")
+		}
+	}
+	return ""
 }
 
 // omp also reports OSC 7501, whose "done" line says nothing about what
@@ -110,12 +122,12 @@ func TestNotificationTextShowsBesideProgramStatusOnHover(t *testing.T) {
 	state.setActiveSection(sectionSettings)
 	state.applyOutput(session, []byte(workbenchProgramStatusOSC("state=done:app=omp")))
 	state.applyOutput(session, []byte("\x1b]99;i=1:d=0;Fix the parser\x1b\\\x1b]99;i=1:p=body;Complete\x1b\\"))
-	detail := state.tabHoverDetail(session)
+	detail := tabHover(state)
 	if !strings.Contains(detail, state.messages.ProgramStatus.Done+" · omp") || !strings.Contains(detail, "Fix the parser") || !strings.Contains(detail, "Complete") {
-		t.Fatalf("hover detail = %q, want the status and the notification", detail)
+		t.Fatalf("hover = %q, want the status and the notification", detail)
 	}
 	state.setActiveSection(sectionTerminal)
-	if detail := state.tabHoverDetail(session); strings.Contains(detail, "Fix the parser") {
+	if detail := tabHover(state); strings.Contains(detail, "Fix the parser") {
 		t.Fatalf("seen notification still on hover: %q", detail)
 	}
 }
@@ -127,8 +139,8 @@ func TestNotificationMarkClearsOnAKeyInThatTerminal(t *testing.T) {
 	workspace := state.deck.ActiveWorkspace()
 	state.setActiveSection(sectionSettings)
 	state.applyOutput(session, []byte("\x1b]777;notify;omp;Waiting for input\x07"))
-	if got := state.workspaceProgramAlert(workspace); got != programAlertBlocked {
-		t.Fatalf("notification from a hidden terminal = %v, want blocked", got)
+	if got := state.workspaceProgramAlert(workspace); got != programAlertUnread {
+		t.Fatalf("notification from a hidden terminal = %v, want unread", got)
 	}
 	// Set the section directly, without the switch that marks it seen: only
 	// the key clears the mark here.
@@ -156,7 +168,7 @@ func TestNotificationMarkClearsWhenTheWindowComesBack(t *testing.T) {
 	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
 		t.Fatalf("a notification seen on return marked the tab %v", got)
 	}
-	if detail := state.tabHoverDetail(session); strings.Contains(detail, "Complete") {
+	if detail := tabHover(state); strings.Contains(detail, "Complete") {
 		t.Fatalf("a notification seen on return stayed on hover: %q", detail)
 	}
 }
@@ -223,20 +235,7 @@ func TestAttentionFollowsTheNotificationSetting(t *testing.T) {
 // Of two panes on screen, only the one with the keyboard is focused: o=unfocused
 // reaches the other, o=invisible does not.
 func TestUnfocusedReachesTheOtherPaneOnScreen(t *testing.T) {
-	state, world, _, _ := liveSession(t)
-	if !state.splitActivePane(layoutcore.Horizontal) {
-		t.Fatal("split right")
-	}
-	state.chooseHostSection()
-	state.Click(hitHostList.At(2))
-	second := connect(t, state, world)
-	second.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
-	state.Wake()
-	second.shell(t).say("\x1b[0m")
-	state.Wake()
-	if len(state.sessions) != 2 {
-		t.Fatalf("sessions = %d, want 2", len(state.sessions))
-	}
+	state := splitSessions(t)
 	other := &state.sessions[0]
 	if !state.ActivatePane(state.sessions[1].ID) || !state.outputTerminalVisible(other) {
 		t.Fatal("the first pane is not on screen beside the active one")
@@ -251,6 +250,126 @@ func TestUnfocusedReachesTheOtherPaneOnScreen(t *testing.T) {
 	state.applyOutput(other, []byte("\x1b]99;o=unfocused;u\x1b\\"))
 	if strings.Join(shown, ",") != "u" {
 		t.Fatalf("pane beside the active one showed %q, want only u", shown)
+	}
+}
+
+// splitSessions is one workspace with two live terminals side by side; the
+// second has the keyboard.
+func splitSessions(t *testing.T) *State {
+	t.Helper()
+	state, world, _, _ := liveSession(t)
+	if !state.splitActivePane(layoutcore.Horizontal) {
+		t.Fatal("split right")
+	}
+	state.chooseHostSection()
+	state.Click(hitHostList.At(2))
+	second := connect(t, state, world)
+	second.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	second.shell(t).say("\x1b[0m")
+	state.Wake()
+	if len(state.sessions) != 2 {
+		t.Fatalf("sessions = %d, want 2", len(state.sessions))
+	}
+	state.options.Notify = func(app.Notification) error { return nil }
+	return state
+}
+
+// A pane hidden behind a maximized one is not visible to the user (OSC 99:
+// "unfocused and not visible"): it shows o=invisible, keeps its mark while it
+// stays hidden, and is seen only once it is on screen again.
+func TestPaneHiddenBehindAMaximizedOneIsNotSeen(t *testing.T) {
+	state := splitSessions(t)
+	workspace := state.deck.ActiveWorkspace()
+	hidden, front := &state.sessions[0], &state.sessions[1]
+	_, frontPane, _ := state.deck.PaneForSession(layoutcore.SessionID(front.ID))
+	state.setPaneMaximized(workspace, frontPane, true)
+	shown := 0
+	state.options.Notify = func(app.Notification) error { shown++; return nil }
+
+	state.applyOutput(hidden, []byte("\x1b]99;o=invisible;omp: Complete\x1b\\"))
+	if shown != 1 {
+		t.Fatalf("hidden pane showed %d o=invisible notifications, want 1", shown)
+	}
+	if got := state.workspaceProgramAlert(workspace); got == programAlertNone {
+		t.Fatal("hidden pane left its tab unmarked")
+	}
+	// The window coming back does not show the user a pane still hidden.
+	state.windowInactive = true
+	state.windowInactive = false
+	state.syncTerminalFocus()
+	// Nor does leaving the workspace and coming back to it.
+	state.setActiveSection(sectionSettings)
+	state.setActiveSection(sectionTerminal)
+	state.markWorkspaceProgramStatusSeen(workspace)
+	if got := state.workspaceProgramAlert(workspace); got == programAlertNone {
+		t.Fatal("a pane still hidden was marked seen")
+	}
+	// Restoring the layout puts it back on screen.
+	state.setPaneMaximized(workspace, frontPane, false)
+	state.syncTerminalFocus()
+	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
+		t.Fatalf("pane back on screen kept the mark %v", got)
+	}
+}
+
+// The tab's hover names what raised its mark, though the pane that raised it
+// is not the one the tab reads its identity from.
+func TestTabHoverShowsTheNotificationOfThePaneThatMarkedIt(t *testing.T) {
+	state := splitSessions(t)
+	marker := &state.sessions[0]
+	state.ActivatePane(state.sessions[1].ID)
+	state.setActiveSection(sectionSettings)
+	state.applyOutput(marker, []byte("\x1b]99;i=1:d=0;omp\x1b\\\x1b]99;i=1:p=body;Waiting for input\x1b\\"))
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	workspace := state.deck.ActiveWorkspace()
+	hit, ok := hitByID(&canvas, hitTabList.At(int(workspace)))
+	if !ok {
+		t.Fatal("workspace tab not painted")
+	}
+	if !strings.Contains(hit.Hint, "Waiting for input") {
+		t.Fatalf("tab hover = %q, want the marking pane's notification", hit.Hint)
+	}
+}
+
+// An unread notification is a mark that waits; it does not animate. Only a
+// program that reports OSC 7501 blocked pulses the tab.
+func TestUnreadMarkIsStaticButBlockedPulses(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Notify = func(app.Notification) error { return nil }
+	session := &state.sessions[0]
+	workspace := state.deck.ActiveWorkspace()
+	state.setActiveSection(sectionSettings)
+	state.applyOutput(session, []byte("\x1b]9;omp: Complete\x07"))
+	if got := state.workspaceProgramAlert(workspace); got != programAlertUnread {
+		t.Fatalf("unread alert = %v, want unread", got)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if delay, ok := canvas.NextFrame(); ok && delay <= pulseStep {
+		t.Fatalf("an unread mark repaints every %v", delay)
+	}
+	state.applyOutput(session, []byte(workbenchProgramStatusOSC("state=blocked:kind=question")))
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if delay, ok := canvas.NextFrame(); !ok || delay > pulseStep {
+		t.Fatalf("blocked asks its next frame after %v, %v; it pulses", delay, ok)
+	}
+}
+
+// A program that reports it is idle says nothing about a notification it sent:
+// the mark stays.
+func TestIdleProgramStatusKeepsTheUnreadMark(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Notify = func(app.Notification) error { return nil }
+	session := &state.sessions[0]
+	workspace := state.deck.ActiveWorkspace()
+	state.setActiveSection(sectionSettings)
+	state.applyOutput(session, []byte(workbenchProgramStatusOSC("state=idle")))
+	state.applyOutput(session, []byte("\x1b]9;omp: Complete\x07"))
+	if got := state.workspaceProgramAlert(workspace); got != programAlertUnread {
+		t.Fatalf("idle status hid the mark: alert = %v", got)
 	}
 }
 

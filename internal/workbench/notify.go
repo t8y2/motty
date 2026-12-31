@@ -109,7 +109,7 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 		return nil // a program that notifies in a loop is shown the first time only
 	}
 	session.notified, session.didNotify = now, true
-	if state.inBackground() || !state.outputTerminalVisible(session) {
+	if state.inBackground() || !state.notificationTerminalVisible(session) {
 		session.notifyUnseen = true
 		session.notifyUnseenHint = notificationHint(note)
 	}
@@ -186,7 +186,7 @@ func (state *State) notificationOccasionMet(session *Session, when term.NotifyOc
 	if when == term.NotifyAlways || state.inBackground() {
 		return true
 	}
-	if !state.outputTerminalVisible(session) {
+	if !state.notificationTerminalVisible(session) {
 		return true
 	}
 	if when == term.NotifyInvisible {
