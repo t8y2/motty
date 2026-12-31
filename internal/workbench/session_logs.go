@@ -316,7 +316,9 @@ func (state *State) sessionLogWriteSettled(operation sessionlog.Operation, err e
 	}
 	state.sessionLogs.settings.requested = false
 	if err == nil && operation.Kind == sessionlog.OpSetFavorite {
-		if state.activeSection == sectionSessionLogs {
+		if state.activeSection != sectionSessionLogs {
+			state.sessionLogs.view.dirty = true
+		} else {
 			if !state.applySessionLogFavoriteInPlace(operation.ID, operation.Favorite) {
 				state.sessionLogs.view.dirty = true
 			}

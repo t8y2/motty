@@ -552,4 +552,14 @@ func TestSessionLogsFavoriteToggleUpdatesInPlaceWithoutReload(t *testing.T) {
 	if !view.dirty {
 		t.Fatal("favorite write settling during an in-flight query must mark view dirty")
 	}
+	view.loading = false
+	view.dirty = false
+
+	// Off-page settlement: navigating away before the async write ack arrives
+	// must still mark the originating window dirty so returning refreshes it.
+	state.setActiveSection(sectionHosts)
+	state.sessionLogWriteSettled(sessionlog.Operation{Kind: sessionlog.OpSetFavorite, ID: targetID, Favorite: false}, nil)
+	if !view.dirty {
+		t.Fatal("favorite write settling off-page must mark originating view dirty")
+	}
 }
