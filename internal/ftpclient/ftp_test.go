@@ -3006,6 +3006,34 @@ func TestFTPErrorPrefixDoesNotSpoofClassification(t *testing.T) {
 	}
 }
 
+func TestFTPErrorQuotedFilenameDoesNotSpoofClassification(t *testing.T) {
+	for _, tc := range []struct {
+		code         int
+		text         string
+		wantPerm     bool
+		wantNotFound bool
+	}{
+		{550, `550 找不到文件 "只读说明.txt"`, false, true},
+		{550, `550 找不到文件 "permission-denied.txt".`, false, true},
+		{550, `550 找不到文件 "a""只读说明.txt".`, false, true},
+		{550, `550 无法打开 "不存在说明.txt"`, false, false},
+		{550, `550 无法打开 "no such file.txt".`, false, false},
+		{550, `550 拒绝访问 "不存在说明.txt"`, true, false},
+		{550, `550 拒"x"绝访问 "file.txt"`, false, false},
+	} {
+		err := &ftpError{code: tc.code, text: tc.text}
+		if got := IsPermissionError(err); got != tc.wantPerm {
+			t.Errorf("IsPermissionError(%d %q) = %v, want %v", tc.code, tc.text, got, tc.wantPerm)
+		}
+		if got := IsNotFoundError(err); got != tc.wantNotFound {
+			t.Errorf("IsNotFoundError(%d %q) = %v, want %v", tc.code, tc.text, got, tc.wantNotFound)
+		}
+		if got := isNotFoundFTP(err); got != tc.wantNotFound {
+			t.Errorf("isNotFoundFTP(%d %q) = %v, want %v", tc.code, tc.text, got, tc.wantNotFound)
+		}
+	}
+}
+
 func TestIsNotFoundError_LocalizedAndCounterexamples(t *testing.T) {
 	for _, tc := range []struct {
 		code int

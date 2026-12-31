@@ -586,6 +586,16 @@ func TestFTPBackendGBKChineseNotFoundAllowsUpload(t *testing.T) {
 	if got := string(fake.files["/IMG_20251031_115331.jpg"]); got != "jpeg-data" {
 		t.Fatalf("uploaded content = %q, want %q", got, "jpeg-data")
 	}
+
+	// Echoed words inside a quoted filename must not trigger permission refusal
+	// on a missing-file reply.
+	fake.statErrs["/只读说明.txt"] = errors.New(`ftp: 550 找不到文件 "只读说明.txt"`)
+	if _, err := remote.Lstat("/只读说明.txt"); !errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		t.Fatalf("Lstat(/只读说明.txt) = %v, want os.ErrNotExist", err)
+	}
+	if err := remote.CreateFile("/只读说明.txt"); err != nil {
+		t.Fatalf("CreateFile(/只读说明.txt) failed: %v", err)
+	}
 }
 
 func TestFTPBackendGBKChinesePermissionRefusalBlocksUpload(t *testing.T) {
@@ -600,5 +610,15 @@ func TestFTPBackendGBKChinesePermissionRefusalBlocksUpload(t *testing.T) {
 		if _, ok := fake.files["/secret.jpg"]; ok {
 			t.Fatalf("CreateFile wrote after %q", msg)
 		}
+	}
+
+	// A missing-file word inside a quoted filename must not turn an unknown
+	// error into os.ErrNotExist.
+	fake.statErrs = map[string]error{"/不存在说明.txt": errors.New(`ftp: 550 无法打开 "不存在说明.txt"`)}
+	if err := remote.CreateFile("/不存在说明.txt"); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CreateFile after quoted filename = %v, want non-NotExist error", err)
+	}
+	if _, ok := fake.files["/不存在说明.txt"]; ok {
+		t.Fatal("CreateFile wrote after quoted filename error")
 	}
 }

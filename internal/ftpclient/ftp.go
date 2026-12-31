@@ -1460,13 +1460,53 @@ func ftpErrorText(err error) string {
 	return err.Error()
 }
 
+// stripQuotedReplyText removes double-quoted segments (such as echoed
+// filenames) before classifying a server reply so words inside a filename
+// cannot trigger permission or missing-file matches. Doubled quotes ("") are
+// treated as escaped quotes inside a quoted span, matching getwdLocked.
+func stripQuotedReplyText(text string) string {
+	if !strings.ContainsRune(text, '"') {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if text[i] != '"' {
+			b.WriteByte(text[i])
+			i++
+			continue
+		}
+		end := -1
+		for j := i + 1; j < len(text); j++ {
+			if text[j] != '"' {
+				continue
+			}
+			if j+1 < len(text) && text[j+1] == '"' {
+				j++
+				continue
+			}
+			end = j
+			break
+		}
+		if end < 0 {
+			// Unclosed quote: leave the rest intact so malformed replies fail
+			// conservatively instead of dropping the trailing message.
+			b.WriteString(text[i:])
+			break
+		}
+		b.WriteByte(' ')
+		i = end + 1
+	}
+	return b.String()
+}
+
 // IsPermissionError recognizes access refusals before either the protocol
 // or file backend interprets other words in the reply as a missing path.
 func IsPermissionError(err error) bool {
 	if err == nil {
 		return false
 	}
-	text := strings.ToLower(ftpErrorText(err))
+	text := strings.ToLower(stripQuotedReplyText(ftpErrorText(err)))
 	for _, p := range []string{
 		"permission", "denied", "not allowed", "read-only", "read only", "forbidden",
 		"拒绝访问", "访问被拒绝", "没有权限", "无权限", "无权访问", "权限不足", "不允许", "禁止访问", "只读",
@@ -1479,7 +1519,7 @@ func IsPermissionError(err error) bool {
 }
 
 func isNotFoundText(text string) bool {
-	t := strings.ToLower(text)
+	t := strings.ToLower(stripQuotedReplyText(text))
 	for _, p := range []string{
 		"no such", "not found", "doesn't exist", "does not exist",
 		"cannot find", "can't find",

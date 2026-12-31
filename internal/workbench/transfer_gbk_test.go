@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,7 +20,9 @@ func TestTransferCenterDecodesGBKRemoteNamesAndPaths(t *testing.T) {
 		t.Fatalf("encode file: %v", err)
 	}
 	rawSource := path.Join(rawDir, rawFile)
-	localDest := `C:\Downloads\测试Oracle报告.docx`
+	localDir := t.TempDir()
+	localDest := filepath.Join(localDir, "测试Oracle报告.docx")
+	localUpload := filepath.Join(localDir, "照片.jpg")
 
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
@@ -79,7 +82,7 @@ func TestTransferCenterDecodesGBKRemoteNamesAndPaths(t *testing.T) {
 		filenameEncoding: "GBK",
 		snapshot: sftpclient.TransferSnapshot{
 			Operation:   sftpclient.OperationUpload,
-			Source:      `C:\本地\照片.jpg`,
+			Source:      localUpload,
 			Destination: rawSource,
 		},
 	}
@@ -90,7 +93,7 @@ func TestTransferCenterDecodesGBKRemoteNamesAndPaths(t *testing.T) {
 	if got := dockWin.dockEntryShortRoute(&upload); !strings.Contains(got, "/中文目录") {
 		t.Fatalf("upload dockEntryShortRoute = %q, want decoded remote dir", got)
 	}
-	if got := dockWin.dockEntryDetailRoute(&upload); !strings.Contains(got, `C:\本地\照片.jpg`) || !strings.Contains(got, "/中文目录/测试Oracle报告.docx") {
+	if got := dockWin.dockEntryDetailRoute(&upload); !strings.Contains(got, localUpload) || !strings.Contains(got, "/中文目录/测试Oracle报告.docx") {
 		t.Fatalf("upload dockEntryDetailRoute = %q", got)
 	}
 
