@@ -778,11 +778,25 @@ func (state *State) hostGroupHostGap(groupIndex int) int {
 // Each search field keeps its own folded paths. A new query reveals all of
 // its matches, including those inside groups normally folded in the catalog.
 type hostSearchGroups struct {
-	query  string
-	words  []string
-	kind   hostConnectionType
-	tag    string
-	folded map[string]bool
+	query         string
+	words         []string
+	kind          hostConnectionType
+	tag           string
+	connectedOnly bool
+	exact         bool
+	folded        map[string]bool
+}
+
+func (search *hostSearchGroups) setExact(exact bool) {
+	search.exact = exact
+}
+
+func (search *hostSearchGroups) setConnectedOnly(connectedOnly bool) {
+	if search.connectedOnly == connectedOnly {
+		return
+	}
+	search.connectedOnly = connectedOnly
+	search.folded = nil
 }
 
 func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType, tag string) {
@@ -795,7 +809,7 @@ func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType, 
 
 func (search *hostSearchGroups) matches(host Host) bool {
 	return search.kind.matches(host) && matchesHostTag(host.Tags, search.tag) &&
-		(len(search.words) == 0 || matchesHost(host, search.words))
+		(len(search.words) == 0 || matchesHostWithMode(host, search.words, search.exact))
 }
 
 func (search *hostSearchGroups) expanded(group hostGroup) bool {
@@ -810,7 +824,7 @@ func (search *hostSearchGroups) active() bool {
 }
 
 func (search *hostSearchGroups) filtered() bool {
-	return search.kind != connectionAll || search.tag != ""
+	return search.kind != connectionAll || search.tag != "" || search.connectedOnly
 }
 
 // A text search keeps its matches visible. Other filters keep their own folds.

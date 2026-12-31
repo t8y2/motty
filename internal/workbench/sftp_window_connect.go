@@ -113,6 +113,9 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {
 		s.phase, s.err = sshconn.PhaseFailed, errors.New(state.status)
+		if _, _, target := state.hostCatalog.resolveProxyChain(s.host, true, nil); target != "" {
+			s.err = state.relayApprovalError(target)
+		}
 		w.invalidate()
 		return
 	}
@@ -271,9 +274,9 @@ func (state *State) connectionSessions() func(func(*Session) bool) {
 			}
 		}
 		if w := state.sftpWorkspace; w != nil && !w.closed {
-			for _, tab := range w.allTabs() {
-				if !tab.isLocal() && tab.ownsConnection && !tab.pendingConnect {
-					if !yield(&tab.session) {
+			for side := range w.panes {
+				for _, tab := range w.panes[side].tabs {
+					if tab != nil && !tab.closed && !tab.isLocal() && tab.ownsConnection && !tab.pendingConnect && !yield(&tab.session) {
 						return
 					}
 				}

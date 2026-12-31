@@ -40,7 +40,7 @@ func noteScrollEdge(y, maximum float32) int {
 
 func (s *State) syncNoteScroll(c *gfx.Canvas, n *notesUI) {
 	v := &n.view.splitScroll
-	if n.view.mode != noteSplit || n.view.documentBounds.Width < 640 {
+	if n.displayMode() != noteSplit || n.view.documentBounds.Width < 640 {
 		v.active = false
 		return
 	}

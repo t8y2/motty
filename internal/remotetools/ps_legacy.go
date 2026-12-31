@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const legacyProcessCommand = "LC_ALL=C ps aux 2>&1"
+const legacyProcessCommand = psTextLocale + "ps aux 2>&1"
 
 func unsupportedPSOptions(output []byte) bool {
 	text := strings.ToLower(string(output))

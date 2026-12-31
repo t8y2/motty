@@ -149,7 +149,27 @@ func TestWebMCPAccessAndApprovals(t *testing.T) {
 	if !slices.Contains(world.server.ran(), "touch /tmp/test-motty") {
 		t.Fatal("approved command was not sent")
 	}
+	const blocked = `{"name":"terminal_exec","arguments":{"command":"touch blocked-by-web-rule"}}`
+	go func() { done <- call("tools/call", blocked, 200) }()
+	select {
+	case <-prompts:
+	case result := <-done:
+		t.Fatal(result)
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing approval")
+	}
+	set(mcpCommandBlocklistSetting, "blocked-by-web-rule")
+	decisions <- true
+	if got := <-done; !strings.Contains(got, gate.ErrCommandBlocked.Error()) {
+		t.Fatal(got)
+	}
 	set(webModeSetting, "allow-all")
+	if got := call("tools/call", blocked, 200); !strings.Contains(got, gate.ErrCommandBlocked.Error()) {
+		t.Fatal(got)
+	}
+	if slices.Contains(world.server.ran(), "touch blocked-by-web-rule") {
+		t.Fatal("a blocked command reached SSH")
+	}
 	got := call("tools/list", "{}", 200)
 	for _, name := range []string{"note_query", "host_edit", "settings_set", "sftp_upload", "terminal_shell_open", "terminal_sudo_exec"} {
 		if strings.Contains(got, name) {

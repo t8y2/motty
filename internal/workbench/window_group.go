@@ -41,6 +41,9 @@ type Group struct {
 	reportProgress   func(active int, fraction float32)
 	progressStep     int
 	progressReported bool
+	// The native Dock icon is shared by all workbench windows.
+	setDockBadge func(int)
+	dockUnread   int
 	// x11Remote is the built-in X11 server's TCP listener, which belongs to the
 	// process rather than to one window: every window of the group shares it.
 	x11Remote *x11RemoteManager
@@ -54,6 +57,14 @@ type Group struct {
 	// updateRun is the process's background update download and install. Its
 	// directory and installation are shared, so every window works with one run.
 	updateRun *updateRun
+	// transferEntryIDs allocates unique transfer entry IDs across all windows
+	// in this group so cross-window entries never collide in detached docks or
+	// when a tab's transfers are adopted by another window.
+	transferEntryIDs atomic.Int64
+}
+
+func (g *Group) nextTransferEntryID() int {
+	return int(g.transferEntryIDs.Add(1))
 }
 
 // NewGroup returns an empty group.
@@ -294,13 +305,13 @@ func (group *Group) leave(state *State) {
 			removedShare = true
 		}
 	}
-	var members []*State
-	if removedShare {
-		members = append(members, group.members...)
+	var remaining []*State
+	if removedShare || left {
+		remaining = append(remaining, group.members...)
 	}
 	group.mu.Unlock()
 	if removedShare {
-		for _, member := range members {
+		for _, member := range remaining {
 			if member == nil || member == state || member.closed || member.callbacksClosed.Load() {
 				continue
 			}
@@ -311,9 +322,19 @@ func (group *Group) leave(state *State) {
 		}
 	}
 	if left {
+		for _, member := range remaining {
+			if member == nil || member == state || member.closed || member.callbacksClosed.Load() {
+				continue
+			}
+			if member.sftpWorkspace != nil {
+				member.sftpWorkspace.transferDock.dropState(state)
+			}
+			member.invalidateDetachedSFTPWorkspace()
+		}
 		// The work the window was doing left with it: the icon stands for the
 		// windows that remain.
 		group.reportTransferProgress()
+		group.refreshTerminalDockBadge()
 	}
 }
 
@@ -492,6 +513,30 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 	}
 	for index := range payload.sessions {
 		session := &payload.sessions[index]
+		// Pending ADB control callbacks belong to the old window and session ID.
+		if view := session.remoteLogs; view != nil && view.logcat != nil {
+			lc := view.logcat
+			lc.processMenu = false
+			lc.stopProcessList()
+			retrackPkg, retrackBuf := lc.retrackPackage, lc.retrackBuffer
+			wasRetracking := lc.retracking
+			lc.stopRetrack()
+			if wasRetracking {
+				// The new window resumes the wait after the tab arrives.
+				lc.retracking, lc.retrackPackage, lc.retrackBuffer = true, retrackPkg, retrackBuf
+			}
+			if lc.clearing {
+				session.stopRemoteLogs()
+			} else if lc.resolvingPID {
+				if lc.lookupCancel != nil {
+					lc.lookupCancel()
+					lc.lookupCancel = nil
+				}
+				lc.resolvingPID = false
+				lc.lookupPackage = ""
+				lc.lookupGen++
+			}
+		}
 		payload.transfers = state.detachTransfers(session.files, payload.transfers)
 		// What belongs to this window rather than to the session ends here: the
 		// reconnect timer, the port forwards that were opened through it, the
@@ -613,6 +658,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 			moved.term.find.input.OnEvent = nil
 			state.configureTerminal(moved)
 		}
+		if view := moved.remoteLogs; view != nil && view.logcat != nil {
+			view.logcat.setStreamPost(func(fn func(*State)) { state.aiPost(fn) })
+		}
 		added = append(added, session.ID)
 	}
 	// A multiplexer tab names the tab it was opened from by that window's
@@ -698,6 +746,7 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 				moved.term.outputLog.auto.owner.Store(state)
 			}
 			state.renameSession(moved, moved.Title)
+			state.resumeADBLogcatAfterAttach(moved)
 		}
 	}
 	state.adoptTransfers(payload.transfers)

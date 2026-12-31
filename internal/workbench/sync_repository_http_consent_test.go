@@ -120,7 +120,7 @@ func TestGitLabHTTPConsentIsSavedEnforcedAndRevocable(t *testing.T) {
 	if restored.sync.kind != syncRepofile || !restored.sync.allowInsecureHTTP {
 		t.Fatalf("restart lost the saved consent: %+v", restored.sync)
 	}
-	restored.Click(hitSyncConfigureGitLab)
+	restored.Click(hitSyncEditActive)
 	if !restored.form.checked {
 		t.Fatal("edit form lost the saved consent")
 	}

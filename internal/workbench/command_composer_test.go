@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -105,6 +107,67 @@ func TestCommandComposerIsolatedReview(t *testing.T) {
 	state.submitComposer(s)
 	if s.term.draftField().Text() != "new draft" {
 		t.Fatal("refused send cleared draft")
+	}
+}
+
+func TestCommandComposerTimedSend(t *testing.T) {
+	state, peer, shell := twoLivePanes(t)
+	state.toggleBroadcast()
+	s := state.composerSession()
+	before, peerBefore := shell.typed(), peer.typed()
+	draft := "echo one\necho two\necho three"
+	state.loadCommandDraft(s, draft)
+
+	view := openWorkbenchHeadless(t, state)
+	click := func(id gfx.ID) {
+		t.Helper()
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == id {
+				clickRectCenter(t, view, hit.Bounds)
+				return
+			}
+		}
+		t.Fatalf("missing hit %v", id)
+	}
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == hitComposeGap.At(int(s.ID)) {
+			t.Fatal("interval visible before opening send options")
+		}
+	}
+	click(hitComposeOptions)
+	if err := view.Keys("escape"); err != nil {
+		t.Fatal(err)
+	}
+	click(hitComposeOptions)
+	click(hitComposeGap.At(int(s.ID)))
+	if err := view.Type("1200"); err != nil {
+		t.Fatal(err)
+	}
+	click(hitComposeLines)
+	q := &s.term.pasteQueue
+	if state.modal != modalNone || !q.active || q.gap != 1200*time.Millisecond || shell.typed() != before+"echo one\r" {
+		t.Fatalf("first send: modal %v, queue %+v, terminal %q", state.modal, *q, shell.typed())
+	}
+	state.advancePasteQueue(s, q.due-time.Nanosecond)
+	if q.next != 1 {
+		t.Fatalf("sent %d lines before the interval elapsed", q.next)
+	}
+	state.advancePasteQueue(s, q.due)
+	if shell.typed() != before+"echo one\recho two\r" || peer.typed() != peerBefore {
+		t.Fatalf("timed send: terminal %q, peer %q", shell.typed(), peer.typed())
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	label := fmt.Sprintf(state.messages.PasteReview.StopCommandFmt, 2, 3)
+	if node, ok := view.AccessByRole(gfx.RoleButton, label); !ok || node.ID != hitPasteStop.At(int(s.ID)) {
+		t.Fatalf("missing stop button named %q in the accessibility tree", label)
+	}
+	findPaintedText(t, view, "2/3")
+	click(hitPasteStop.At(int(s.ID)))
+	state.advancePasteQueue(s, state.now()+10*time.Second)
+	if q.active || shell.typed() != before+"echo one\recho two\r" || s.term.draftField().Text() != draft {
+		t.Fatalf("stop: queue %+v, terminal %q, draft %q", *q, shell.typed(), s.term.draftField().Text())
 	}
 }
 

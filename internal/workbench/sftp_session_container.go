@@ -58,16 +58,19 @@ func sessionContainerLocation(session *Session, view *sftpView) *sftpContainerLo
 }
 
 func (state *State) sessionContainerSupported(session *Session) bool {
-	if session == nil || !session.hasServer() || session.phase != sshconn.PhaseConnected {
+	if session == nil || commandSystem(session) == sshconn.SystemWindows {
+		return false
+	}
+	if session.isLocal() {
+		return session.wslDistro() == "" && session.conn != nil && session.conn.Status().Phase == sshconn.PhaseConnected
+	}
+	if !session.hasServer() || session.phase != sshconn.PhaseConnected {
 		return false
 	}
 	// A container is browsed through the connection the host's own files are read
 	// through, so it is offered wherever those files are reachable.
 	connection := containerConnection(session)
-	if connection == nil || connection.Status().Phase != sshconn.PhaseConnected {
-		return false
-	}
-	return commandSystem(session) != sshconn.SystemWindows
+	return connection != nil && connection.Status().Phase == sshconn.PhaseConnected
 }
 
 // containerConnection is the connection container files travel on: the panel's own
@@ -122,23 +125,32 @@ func (state *State) startSessionContainerWorker(session *Session, location *sftp
 		return
 	}
 	view := location.view
-	adoptSessionDedicated(session, view)
-	if !state.prepareContainerFileConnection(session, view) {
-		return
-	}
-	connection := containerConnection(session)
-	if connection == nil {
-		view.worker = nil
-		view.openFiles = nil
-		view.resetSharedFiles()
-		view.busy = false
-		view.errorText = state.messages.SFTPWindow.ContainerUnavailable
-		return
-	}
-	if view.transport == nil {
-		view.transport = &filesTransport{conn: connection}
+	var runner *sftpContainerRunner
+	if session.isLocal() {
+		runner = newLocalSFTPContainerRunner(location.engine, location.id, nil)
 	} else {
-		view.transport.use(connection)
+		adoptSessionDedicated(session, view)
+		if !state.prepareContainerFileConnection(session, view) {
+			return
+		}
+		connection := containerConnection(session)
+		if connection == nil {
+			view.worker = nil
+			view.openFiles = nil
+			view.resetSharedFiles()
+			view.busy = false
+			view.errorText = state.messages.SFTPWindow.ContainerUnavailable
+			return
+		}
+		if view.transport == nil {
+			view.transport = &filesTransport{conn: connection}
+		} else {
+			view.transport.use(connection)
+		}
+		// One runner carries every channel this view opens, taken from the budget
+		// the host connection shares, so the session limit is respected by the
+		// transfer that uses it.
+		runner = newSFTPContainerRunner(connection, location.engine, location.id, state.containerBudget(connection))
 	}
 	if view.worker != nil {
 		// The previous worker still holds the transport that refused a
@@ -147,10 +159,6 @@ func (state *State) startSessionContainerWorker(session *Session, location *sftp
 		view.worker.Close()
 		view.worker = nil
 	}
-	// One runner carries every channel this view opens, taken from the budget
-	// the host connection shares, so the session limit is respected by the
-	// transfer that uses it.
-	runner := newSFTPContainerRunner(connection, location.engine, location.id, state.containerBudget(connection))
 	openFiles := func() (sftpclient.Remote, error) {
 		return sftpclient.OpenContainer(runner), nil
 	}
@@ -348,9 +356,19 @@ func (state *State) switchSessionContainer(session *Session, target *sftpContain
 			return true
 		}
 		session.files = host
-		host.local = false
-		adoptSessionDedicated(session, host)
-		state.openSFTP(session)
+		if session.isLocal() {
+			host.local = true
+			host.container = false
+			path := host.lfolder.path
+			if path == "" {
+				path = state.localPanelStart(session)
+			}
+			_ = state.listLocal(host, path)
+		} else {
+			host.local = false
+			adoptSessionDedicated(session, host)
+			state.openSFTP(session)
+		}
 	} else {
 		state.openSessionContainer(session, target)
 	}

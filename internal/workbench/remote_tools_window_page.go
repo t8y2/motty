@@ -110,7 +110,7 @@ func (w *remoteToolsWindow) declareBodyOverlays() {
 }
 
 func (w *remoteToolsWindow) declareTitlebar() {
-	declareWindowTitlebar(w.ui.pal, w.windowTitle(), w.session.Title+" · "+w.session.Address)
+	declareWindowTitlebar(w.ui.pal, w.windowTitle(), w.subtitle())
 }
 
 // declareToolbar declares the mode's primary navigation (pure container tabs in
@@ -139,6 +139,9 @@ func (w *remoteToolsWindow) declareToolbar() remoteTab {
 		})
 		ui.Row().Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			ui.Spacer()
+			if w.mode == remoteModeContainers {
+				w.ui.declareRemoteContainerToolSelect()
+			}
 			if w.mode == remoteModeContainers && !w.ui.remoteCRI() {
 				if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
 					Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {

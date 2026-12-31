@@ -56,7 +56,6 @@ type savedState struct {
 	LogoSize                   string                  `json:"logo_size,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
-	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	WindowButtons              string                  `json:"window_buttons,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
@@ -75,6 +74,7 @@ type savedState struct {
 	HideAppNavigation          bool                    `json:"hide_app_navigation,omitempty"`
 	RDPFloatingHosts           bool                    `json:"rdp_floating_hosts,omitempty"`
 	RDPConfirmFiles            bool                    `json:"rdp_confirm_files,omitempty"`
+	ExactSearch                bool                    `json:"exact_search,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -178,6 +178,7 @@ type savedState struct {
 	TerminalCursorTrailThreshold int          `json:"terminal_cursor_trail_threshold,omitempty"`
 	TerminalCursorTrailFastMS    int          `json:"terminal_cursor_trail_fast_ms,omitempty"`
 	TerminalCursorTrailSlowMS    int          `json:"terminal_cursor_trail_slow_ms,omitempty"`
+	TerminalBackspaceSelection   bool         `json:"terminal_backspace_selection,omitempty"`
 	TerminalCopyOnSelect         bool         `json:"terminal_copy_on_select,omitempty"`
 	TerminalShortcutPriority     bool         `json:"terminal_shortcut_priority,omitempty"`
 	TerminalCtrlWCloseTab        bool         `json:"terminal_ctrl_w_close_tab,omitempty"`
@@ -186,6 +187,7 @@ type savedState struct {
 	TerminalRightClickPaste      bool         `json:"terminal_right_click_paste,omitempty"`
 	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"`
 	TerminalCtrlVPasteOff        bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
+	TerminalCtrlCMode            string       `json:"terminal_ctrl_c_mode,omitempty"`
 	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle             bool         `json:"terminal_tab_title,omitempty"`
 	TerminalShowLatency          bool         `json:"terminal_show_latency,omitempty"`
@@ -378,7 +380,7 @@ type savedState struct {
 	HostOrder          string           `json:"host_order,omitempty"`
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
 	HostColumnWidths   hostColumnWidths `json:"host_column_widths,omitzero"`
-	HostColumnFits     hostColumnWidths `json:"host_column_fits,omitzero"`
+	HostColumnFits     hostColumnFits   `json:"host_column_fits,omitzero"`
 	HostSideWidth      float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen       bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen     bool             `json:"hosts_panel_open,omitempty"`
@@ -565,17 +567,18 @@ type savedProxy struct {
 	// TargetID and JumpID are the catalog IDs of the two hosts. The addresses
 	// are written too, for a build that predates them and for a route saved
 	// without them; they cannot tell apart hosts that share a destination.
-	TargetID      string `json:"target_id,omitempty"`
-	JumpID        string `json:"jump_id,omitempty"`
-	TargetAddress string `json:"target_address"`
-	TargetUser    string `json:"target_user,omitempty"`
-	TargetPort    uint16 `json:"target_port"`
-	JumpAddress   string `json:"jump_address"`
-	JumpUser      string `json:"jump_user,omitempty"`
-	JumpPort      uint16 `json:"jump_port"`
-	Stopped       bool   `json:"stopped,omitempty"`
-	ViaShell      bool   `json:"via_shell,omitempty"`
-	RelayCommand  string `json:"relay_command,omitempty"`
+	TargetID         string `json:"target_id,omitempty"`
+	JumpID           string `json:"jump_id,omitempty"`
+	TargetAddress    string `json:"target_address"`
+	TargetUser       string `json:"target_user,omitempty"`
+	TargetPort       uint16 `json:"target_port"`
+	JumpAddress      string `json:"jump_address"`
+	JumpUser         string `json:"jump_user,omitempty"`
+	JumpPort         uint16 `json:"jump_port"`
+	Stopped          bool   `json:"stopped,omitempty"`
+	ViaShell         bool   `json:"via_shell,omitempty"`
+	RelayCommand     string `json:"relay_command,omitempty"`
+	RelayUnconfirmed bool   `json:"relay_unconfirmed,omitempty"`
 }
 
 type savedSession struct {
@@ -871,7 +874,6 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		WindowButtons:                state.windowButtons.saved(),
 		TerminalTransparency:         int(state.terminalTransparency.Value),
 		TerminalBlur:                 int(state.terminalBlur.Value),
-		D3D11LowMemoryUploads:        state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:       state.backgroundOutputAlerts,
 		TabOrientation:               state.tabOrientation.String(),
 		HorizontalTabWidth:           state.horizontalTabWidth,
@@ -888,6 +890,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		HideAppNavigation:            state.appNavigation.hide,
 		RDPFloatingHosts:             state.rdpFloatingHosts,
 		RDPConfirmFiles:              state.rdpConfirmFiles,
+		ExactSearch:                  state.exactSearch,
 		VerticalTabsAutoHide:         state.verticalTabs.autoHide,
 		VerticalTabsGrouping:         state.verticalTabs.grouping,
 		VerticalTabsWidth:            state.verticalTabs.width,
@@ -968,6 +971,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalCursorTrailThreshold: normalizeCursorTrailThreshold(int(state.terminalCursorTrailThreshold.Value)),
 		TerminalCursorTrailFastMS:    normalizeCursorTrailFastMS(int(state.terminalCursorTrailFast.Value)),
 		TerminalCursorTrailSlowMS:    normalizeCursorTrailSlowMS(int(state.terminalCursorTrailSlow.Value), normalizeCursorTrailFastMS(int(state.terminalCursorTrailFast.Value))),
+		TerminalBackspaceSelection:   state.terminalBackspaceSelection,
 		TerminalCopyOnSelect:         state.terminalCopyOnSelect,
 		TerminalShortcutPriority:     state.terminalShortcutPriority,
 		TerminalCtrlWCloseTab:        state.terminalCtrlWCloseTab,
@@ -976,6 +980,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalRightClickPaste:      state.terminalRightClickPaste,
 		TerminalMiddleClickPasteOff:  state.terminalMiddleClickPasteOff,
 		TerminalCtrlVPasteOff:        state.terminalCtrlVPasteOff,
+		TerminalCtrlCMode:            string(state.terminalCtrlCMode),
 		TabTitleMode:                 state.tabTitleMode,
 		TerminalShowLatency:          state.terminalShowLatency,
 		TerminalToolbarPosition:      state.terminalToolbarPosition.String(),
@@ -1008,12 +1013,12 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
 		OutputSaveTime:               state.outputSaveTime,
-		AutoLog:                      state.autoLog,
+		AutoLog:                      state.autoLog.forStorage(state.options.PortableRoot),
 		OutputLogTimestamp:           string(state.outputLogTimestamp),
 		TerminalIntense:              state.terminalIntense.String(),
 		TerminalLineHeightPercent:    int(state.terminalLineHeight.Value),
 		TerminalScrollbarSize:        state.terminalScrollbarSize.String(),
-		TerminalNotifications:        notifyString(state.notifyOff),
+		TerminalNotifications:        string(state.notificationMode),
 		TerminalPasteImage:           notifyString(state.pasteImageOff),
 		ContainerShellMode:           state.containerShellMode.String(),
 		ContainerShellCommand:        state.containerShellCommand,
@@ -1238,6 +1243,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 			ID: route.ID, TargetID: target.CatalogID, JumpID: jump.CatalogID, TargetAddress: target.Address, TargetUser: target.User, TargetPort: target.Port,
 			JumpAddress: jump.Address, JumpUser: jump.User, JumpPort: jump.Port, Stopped: route.Stopped,
 			ViaShell: route.ViaShell, RelayCommand: route.Relay,
+			RelayUnconfirmed: route.ViaShell && route.RelayUnconfirmed,
 		})
 	}
 	// The position each saved tab gets, so a multiplexer tab can name the tab
@@ -1259,7 +1265,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		} else {
 			entry = savedSession{
 				CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
+				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect,
 				CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
 				WorkspaceCommand: session.workspaceCommand,
 				savedTransport:   session.host.transport(),
@@ -1290,7 +1296,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
 	saved.HostColumnWidths = state.hostList.columns.chosen
-	saved.HostColumnFits = state.hostList.columns.fitted
+	saved.HostColumnFits = hostColumnFits(state.hostList.columns.fitted)
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1672,6 +1678,14 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.rdpFloatingHosts = saved.RDPFloatingHosts
 	state.rdpConfirmFiles = saved.RDPConfirmFiles
+	if state.exactSearch != saved.ExactSearch {
+		state.exactSearch = saved.ExactSearch
+		state.applySearchMode()
+	} else {
+		state.hostSearchGroups.setExact(state.exactSearch)
+		state.hostsPanel.groups.setExact(state.exactSearch)
+		state.commandPalette.filtered = false
+	}
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
@@ -1695,7 +1709,7 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
-	state.applyAutoLog(saved.AutoLog)
+	state.applyAutoLog(saved.AutoLog.resolved(state.options.PortableRoot))
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort
@@ -1842,7 +1856,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
 	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
 	state.hostList.columns.chosen = saved.HostColumnWidths
-	state.hostList.columns.fitted = saved.HostColumnFits
+	state.hostList.columns.fitted = hostColumnWidths(saved.HostColumnFits)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.reloadSettingsTabs(saved.SettingsTabs)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
@@ -1902,6 +1916,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalCursorTrailThreshold.Value = float32(normalizeCursorTrailThreshold(saved.TerminalCursorTrailThreshold))
 	state.terminalCursorTrailFast.Value = float32(trailFast)
 	state.terminalCursorTrailSlow.Value = float32(trailSlow)
+	state.terminalBackspaceSelection = saved.TerminalBackspaceSelection
 	state.terminalCopyOnSelect = saved.TerminalCopyOnSelect
 	state.terminalShortcutPriority = saved.TerminalShortcutPriority
 	state.terminalCtrlWCloseTab = saved.TerminalCtrlWCloseTab
@@ -1911,6 +1926,8 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
 	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
+	state.terminalCtrlCMode = normalizeTerminalCtrlCMode(terminalCtrlCMode(saved.TerminalCtrlCMode))
+	state.cancelCtrlCArm()
 	state.tabIPSuffix = saved.TabIPSuffix
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
@@ -1997,7 +2014,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.setAppearance(look)
 	}
 	state.rebuildTerminalLook()
-	state.notifyOff = saved.TerminalNotifications == "off"
+	state.setNotificationMode(terminalNotificationModeFromString(saved.TerminalNotifications))
 	state.pasteImageOff = saved.TerminalPasteImage == "off"
 	state.containerShellMode = parseContainerShellMode(saved.ContainerShellMode, saved.ContainerPreferBash)
 	state.containerShellCommand = strings.TrimSpace(saved.ContainerShellCommand)
@@ -2398,8 +2415,9 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return Host{}, false
 	}
-	// A typed target that was still waiting for its login asks again; only
-	// such a tab is saved as one (see QuickConnect in save).
+	// A typed target stays a quick connection after restart, so its tab can
+	// still be saved as a host. A tab that already has a login keeps it:
+	// asksSSHUsername only prompts when storedLogin is empty.
 	host.quickConnect = entry.QuickConnect
 	host.finish()
 	return host, true
@@ -2443,7 +2461,6 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		}
 	}
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
-	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
 	state.logoSize = logoSizeFromString(saved.LogoSize)
 	state.syncNativeAppearance()

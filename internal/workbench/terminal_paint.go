@@ -65,7 +65,7 @@ type barTool struct {
 // maxBarTools is how many tools the shared rail can hold: transfer, Files, save
 // output, export log, export recording, record, the resource monitor, remote
 // tools, close, the two splits and broadcast.
-const maxBarTools = 32 // includes relocated window actions
+const maxBarTools = 40 // includes relocated window actions
 
 const (
 	terminalToolRailExtent = float32(40)
@@ -150,7 +150,16 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		}
 		tools = append(tools, tool)
 	}
-	tools = append(tools, barTool{id: hitConnExport, icon: iconFileDown, hint: state.messages.ConnExportLog, style: iconButtonQuiet})
+	if state.sessionForwardable(session) {
+		style := iconButtonQuiet
+		if state.sessionForwarding(session) {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitForwardMenu, icon: iconPortForwards, hint: state.messages.ForwardTitle, style: style})
+	}
+	if !session.isADBLogcatHost() {
+		tools = append(tools, barTool{id: hitConnExport, icon: iconFileDown, hint: state.messages.ConnExportLog, style: iconButtonQuiet})
+	}
 	tools = append(tools, barTool{id: hitTerminalRecordingExport, icon: iconFilm, hint: state.messages.RecordingExport, disabled: len(session.term.recording.events) == 0, style: iconButtonQuiet})
 	recordIcon, recordHint, recordStyle := uint8(iconRecord), state.messages.TipRecordStart, iconButtonQuiet
 	if session.term.recording.active {
@@ -646,7 +655,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		!cursorTrailEnabled
 	if throttleEligible && !sensitive && suggesting {
 		ghostChecked = true
-		ghostRest, hasGhost = state.commandGhost(session)
+		ghostRest, hasGhost = state.commandGhost(session, cursor.Visible)
 		throttleEligible = !hasGhost
 	}
 	if remaining, hold := t.renderThrottle.shouldHold(state.now(), throttleKey, throttleEligible); hold {
@@ -928,7 +937,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// need the terminal itself focused.
 	if !sensitive && suggesting && !composing && !predicting && t.sync == nil {
 		if !ghostChecked {
-			ghostRest, hasGhost = state.commandGhost(session)
+			ghostRest, hasGhost = state.commandGhost(session, cursor.Visible)
 		}
 		if hasGhost {
 			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, ghostRest, block); painted {

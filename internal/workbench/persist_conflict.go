@@ -53,6 +53,12 @@ func rebaseEntries(entries []configstore.Entry, previousBase *configBase, desire
 			merged[key] = put
 			continue
 		}
+		if key == syncConfigKey {
+			if !bytes.Equal(current.Payload, put.Payload) {
+				return nil, fmt.Errorf("%s %s: %w", key.Kind, key.ID, configstore.ErrConflict)
+			}
+			continue
+		}
 		payload, err := mergeRecordPayload(key, current.Payload, stale, put.Payload)
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", key.Kind, key.ID, err)

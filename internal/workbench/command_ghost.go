@@ -85,7 +85,7 @@ func (state *State) noteGhostEntry(key, command string, used time.Time) {
 // (#219), and a configured quick command is offered last (#320). The public
 // catalog is left to the completion list: a hint taken with one key must not
 // guess, and everything here is the user's own text.
-func (state *State) commandGhost(session *Session) (rest string, ok bool) {
+func (state *State) commandGhost(session *Session, cursorVisible bool) (rest string, ok bool) {
 	h := &state.history
 	if h.suggestOff || h.inlineOff || session == nil || session.term == nil || session.term.shell == nil {
 		return "", false
@@ -96,7 +96,9 @@ func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 		return "", false
 	}
 	t := session.term
-	if t.suggestionPending != nil || t.preedit.Composing || !t.screen.Cursor().Visible {
+	// Painting and accepting agree on the live prompt's presented position.
+	// A scrolled command projection can hide it while the screen cursor is visible.
+	if t.suggestionPending != nil || t.preedit.Composing || t.sync != nil || !cursorVisible {
 		return "", false
 	}
 	// The completion list already names the candidates; a ghost beside it would
@@ -317,7 +319,7 @@ func snippetTypable(command string) bool {
 // acceptGhost types the offered text, or its first word, into the shell. It
 // reports false when there is nothing on offer, leaving the key to the shell.
 func (state *State) acceptGhost(session *Session, word bool) bool {
-	rest, ok := state.commandGhost(session)
+	rest, ok := state.commandGhost(session, session.term.presentedCursor().Visible)
 	if !ok {
 		return false
 	}
@@ -332,7 +334,7 @@ func (state *State) acceptGhost(session *Session, word bool) bool {
 	}
 	// Unlike the initial paint, this lookup sees all output already queued.
 	// A rejected acceptance is consumed; it must not become a program key.
-	now, ok := state.commandGhost(current)
+	now, ok := state.commandGhost(current, current.term.presentedCursor().Visible)
 	if !ok || now != rest {
 		return true
 	}
@@ -368,7 +370,7 @@ func firstWord(text string) string {
 // shipped default, and Alt or Control with Right takes one word whatever the
 // binding is.
 func (state *State) ghostKey(session *Session, event gfx.KeyEvent) bool {
-	if event.Release || event.Repeat {
+	if event.Release || event.Repeat || session.term.screen.KeyboardFlags() != 0 {
 		return false
 	}
 	chord, ok := keymap.FromEvent(event)
@@ -376,17 +378,22 @@ func (state *State) ghostKey(session *Session, event gfx.KeyEvent) bool {
 		return false
 	}
 	accept := state.shortcuts.chords.Chord(shortcutAcceptSuggestion)
-	if accept.Valid() && chord == accept {
-		return state.acceptGhost(session, false)
+	var word bool
+	switch {
+	case accept.Valid() && chord == accept,
+		accept == (keymap.Chord{Key: gfx.KeyRight}) && chord == (keymap.Chord{Key: gfx.KeyEnd}):
+		// Accept the whole suggestion.
+	case event.Key == gfx.KeyRight && event.Modifiers != 0 &&
+		event.Modifiers&^(gfx.ModifierAlt|gfx.ModifierControl) == 0:
+		word = true
+	default:
+		return false
 	}
-	if accept == (keymap.Chord{Key: gfx.KeyRight}) && chord == (keymap.Chord{Key: gfx.KeyEnd}) {
-		return state.acceptGhost(session, false)
+	if !state.acceptGhost(session, word) {
+		return false
 	}
-	if event.Key == gfx.KeyRight && event.Modifiers != 0 &&
-		event.Modifiers&^(gfx.ModifierAlt|gfx.ModifierControl) == 0 {
-		return state.acceptGhost(session, true)
-	}
-	return false
+	session.term.noteAcceptedKey(event)
+	return true
 }
 
 // paintGhost draws the suggestion after the cursor, clipped before whatever
@@ -394,9 +401,11 @@ func (state *State) ghostKey(session *Session, event gfx.KeyEvent) bool {
 // It returns the cells it painted and the first column the badge beside it must
 // not cross, or painted false when nothing was drawn.
 func (state *State) paintGhost(canvas *gfx.Canvas, t *terminal, geometry terminalGeometry, cursor term.Cursor, rest string, cursorShown bool) (used, limit int, painted bool) {
-	cols, _ := t.screen.Size()
+	cols, _ := t.presentedSize()
 	limit = cols
-	cells := t.screen.Row(cursor.Y).Cells
+	// cursor is in presented coordinates: with command blocks it indexes the
+	// projection, which can run past the screen's last row (#4650).
+	cells := t.presentedRow(cursor.Y).Cells
 	for column := cursor.X; column < len(cells) && column < cols; column++ {
 		if r := cells[column].R; r != 0 && r != ' ' {
 			limit = column - 1

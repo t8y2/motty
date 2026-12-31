@@ -69,8 +69,12 @@ func (state *State) requestSync() {
 // armSyncTimer starts the one pending sync.
 func (state *State) armSyncTimer(delay time.Duration) {
 	state.stopSyncTimer()
+	epoch := state.syncEpoch
 	state.sync.timer = time.AfterFunc(delay, func() {
 		state.aiPost(func(state *State) {
+			if state.syncEpoch != epoch {
+				return
+			}
 			state.sync.timer = nil
 			state.autoSync()
 		})
@@ -87,6 +91,12 @@ func (state *State) stopSyncTimer() {
 // autoSync is a sync nobody asked for.
 func (state *State) autoSync() {
 	if state.closed || !state.sync.configured() || state.sync.manual {
+		return
+	}
+	if state.sync.working {
+		// A request can start after the timer was armed. Keep the scheduled
+		// work for when the current request releases the sync slot.
+		state.sync.again = true
 		return
 	}
 	state.runSync(true)

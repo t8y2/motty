@@ -107,7 +107,7 @@ type remoteLogBuffer struct {
 }
 
 func (b *remoteLogBuffer) append(raw []byte) bool {
-	line := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+	line := trimLogLineEnding(raw)
 	line = strings.Map(func(r rune) rune {
 		if r == '\t' {
 			return ' '
@@ -153,6 +153,19 @@ func (b *remoteLogBuffer) clear() {
 	clear(b.lines[:])
 }
 
+func (b *remoteLogBuffer) markReady() {
+	b.mu.Lock()
+	b.ready = true
+	b.revision++
+	b.mu.Unlock()
+}
+
+func (b *remoteLogBuffer) isDone() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.done
+}
+
 func (b *remoteLogBuffer) snapshot(s *remoteLogSnapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -171,6 +184,7 @@ type remoteLogView struct {
 	cancel             context.CancelFunc
 	buffer             *remoteLogBuffer
 	snapshot           remoteLogSnapshot
+	logcat             *adbLogcatState
 	selected           remoteLogPath
 	paths              ui.ListState
 	pathSplit          ui.SplitterState
@@ -189,6 +203,7 @@ type remoteLogView struct {
 	pointerOffset      float32
 	matches            []int
 	matchQuery         string
+	matchFilterKey     string
 	matchRevision      uint64
 	// scroll is the page's area for the output, and lastOffset/lastFollow keep
 	// the auto-scroll switch in step with a wheel or a drag. resetScroll asks
@@ -206,19 +221,19 @@ type remoteLogView struct {
 	// rows indexes snapshot.lines; lineStarts is where each retained line
 	// begins in the same byte space, view.selection addresses it, and the wrap
 	// ring remembers where each absolute line broke at the current width.
-	rows         []remoteLogRow
-	rowsRevision uint64
-	rowsCols     int
-	rowsQuery    string
-	rowsReady    bool
-	lineStarts   []int64
-	plainStart   int64
-	plainEnd     int64
-	wrapCols     int
-	wrap         []remoteLogLineWrap
-	selection    ui.TextSelection
-	keywordRules *highlight.Set
-	keywordLines []remoteLogKeywords
+	rows          []remoteLogRow
+	rowsRevision  uint64
+	rowsCols      int
+	rowsFilterKey string
+	rowsReady     bool
+	lineStarts    []int64
+	plainStart    int64
+	plainEnd      int64
+	wrapCols      int
+	wrap          []remoteLogLineWrap
+	selection     ui.TextSelection
+	keywordRules  *highlight.Set
+	keywordLines  []remoteLogKeywords
 	// textOrigin and cellWidth are the text's last painted origin and cell
 	// width; a pointer press is mapped to a byte offset through them.
 	textOrigin gfx.Point
@@ -261,9 +276,25 @@ func (session *Session) canViewRemoteLogs() bool {
 }
 
 func (session *Session) stopRemoteLogs() {
-	if view := session.remoteLogs; view != nil && view.cancel != nil {
+	view := session.remoteLogs
+	if view == nil {
+		return
+	}
+	if view.cancel != nil {
 		view.cancel()
 		view.cancel = nil
+	}
+	if view.logcat != nil {
+		if view.logcat.lookupCancel != nil {
+			view.logcat.lookupCancel()
+			view.logcat.lookupCancel = nil
+		}
+		view.logcat.stopProcessList()
+		view.logcat.stopRetrack()
+		view.logcat.lookupGen++
+		view.logcat.generation++
+		view.logcat.resolvingPID = false
+		view.logcat.clearing = false
 	}
 }
 
@@ -276,7 +307,7 @@ func (session *Session) clearRemoteLog() {
 }
 
 func (state *State) followRemoteLog(session *Session, view *remoteLogView, path remoteLogPath) {
-	if session.remoteLogs != view || !session.canViewRemoteLogs() || !path.valid() {
+	if session.remoteLogs != view || session.isADBLogcatHost() || view.logcat != nil || !session.canViewRemoteLogs() || !path.valid() {
 		return
 	}
 	session.stopRemoteLogs()
@@ -284,7 +315,7 @@ func (state *State) followRemoteLog(session *Session, view *remoteLogView, path 
 	buffer := new(remoteLogBuffer)
 	view.cancel, view.buffer, view.selected = cancel, buffer, path
 	view.resetOutput()
-	view.matchQuery, view.matchRevision, view.matches = "", 0, view.matches[:0]
+	view.matchQuery, view.matchFilterKey, view.matchRevision, view.matches = "", "", 0, view.matches[:0]
 	view.follow, view.lastFollow, view.lastOffset, view.resetScroll = true, true, 0, true
 	// The stream runs where the session runs its other remote commands, so the
 	// sudo privilege the tools and the monitor use also reaches a log the
@@ -348,6 +379,9 @@ func (state *State) followRemoteLog(session *Session, view *remoteLogView, path 
 }
 
 func (state *State) saveRemoteLogPath(session *Session, original, replacement remoteLogPath, deleting bool) error {
+	if session.isADBLogcatHost() {
+		return errors.New(state.messages.RemoteLogs.Unavailable)
+	}
 	index := state.hostIndex(session.HostID)
 	if index < 0 {
 		return errors.New(state.messages.HostSaveMissing)

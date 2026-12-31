@@ -357,7 +357,7 @@ func TestWindowsProbeAndCommandShareTheEngineSearch(t *testing.T) {
 		t.Fatalf("runtime=%v err=%v", got, err)
 	}
 	script := decodePowerShell(t, r.command)
-	if !strings.Contains(script, "podman") || !strings.Contains(script, "WriteLine($engine)") {
+	if !strings.Contains(script, "podman") || !strings.Contains(script, "WriteLine($docker)") {
 		t.Fatal("the probe does not search for Podman")
 	}
 }
@@ -368,7 +368,7 @@ func TestWindowsProbeFindsAndRunsNerdctl(t *testing.T) {
 		t.Fatalf("runtime=%v err=%v", got, err)
 	}
 	script := decodePowerShell(t, r.command)
-	if !strings.Contains(script, "'docker','podman','nerdctl'") || !strings.Contains(script, "WriteLine($engine)") {
+	if !strings.Contains(script, "'docker','podman','nerdctl'") || !strings.Contains(script, "WriteLine($docker)") {
 		t.Fatal("the probe does not search for nerdctl")
 	}
 	bound, runtime, err := ResolveEngine(context.Background(), ForSystem(r, "windows"))
@@ -382,6 +382,30 @@ func TestWindowsProbeFindsAndRunsNerdctl(t *testing.T) {
 	script = decodePowerShell(t, r.command)
 	if !strings.Contains(script, "$mottyEngine='nerdctl'") || !strings.Contains(script, "& $docker ps -a") {
 		t.Fatalf("the bound engine does not run nerdctl directly:\n%s", script)
+	}
+}
+
+func TestWindowsResolvedEngineKeepsSelectedPath(t *testing.T) {
+	// Simulate version rejecting the first Docker on PATH and selecting the
+	// working copy in another location. Later commands must not search PATH.
+	const working = `C:\Program Files\Owner's Docker\docker.exe`
+	raw := &captureRunner{output: []byte(working + "\r\n")}
+	runner, runtime, err := ResolveEngine(context.Background(), ForSystem(raw, "windows"))
+	if err != nil || runtime != RuntimeDocker {
+		t.Fatalf("ResolveEngine = %v, %v", runtime, err)
+	}
+	raw.output = nil
+	if _, err := runner.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatal(err)
+	}
+	script := decodePowerShell(t, raw.command)
+	pathData := base64.StdEncoding.EncodeToString([]byte(working))
+	if strings.Contains(script, "Get-Command") ||
+		!strings.Contains(script, "FromBase64String('"+pathData+"')") ||
+		!strings.Contains(script, "Test-Path -LiteralPath $docker -PathType Leaf") ||
+		!strings.Contains(script, "[Console]::WriteLine('motty-docker-missing'); exit 127") ||
+		!strings.Contains(script, "& $docker ps -a") {
+		t.Fatalf("resolved Windows command did not use only the selected executable:\n%s", script)
 	}
 }
 
@@ -655,9 +679,9 @@ func TestUnixCommandsAreWrappedForNonPOSIXLoginShells(t *testing.T) {
 			want   string
 			run    func(Runner)
 		}{
-			{"processes", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = Processes(ctx, r, SortCPU) }},
-			{"snapshot-linux", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
-			{"snapshot-darwin", "darwin", "LC_ALL=C /bin/ps -A ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"processes", "linux", psTextLocale + "ps -e ", func(r Runner) { _, _ = Processes(ctx, r, SortCPU) }},
+			{"snapshot-linux", "linux", psTextLocale + "ps -e ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"snapshot-darwin", "darwin", psTextLocale + "/bin/ps -A ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
 			{"signal", "linux", "kill -TERM 42 2>&1", func(r Runner) { _ = SendSignal(ctx, r, 42, Terminate) }},
 			{"renice", "linux", "renice 5 -p 42 2>&1", func(r Runner) { _ = Renice(ctx, r, 42, 5) }},
 			{"process-guard", "linux", "# motty-process-guard\n", func(r Runner) { _ = SendSignalToProcess(ctx, r, proc, Terminate) }},

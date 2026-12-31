@@ -158,11 +158,19 @@ func (s *Sender) Timeout() {
 // askPosition probes without sending more file data. A receiver missing
 // bytes replies with ZRPOS. A lost acknowledgement is repeated as ZACK.
 func (s *Sender) askPosition() {
-	s.syncAck = true
 	s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
-	s.out = appendSubpacket(s.out, nil, zcrcw, s.wide, s.control)
 	s.trace.tx(zDATA, s.position)
-	s.trace.txData(zcrcw, s.position)
+	if s.syncAck {
+		s.out = appendSubpacket(s.out, nil, zcrcw, s.wide, s.control)
+		s.trace.txData(zcrcw, s.position)
+		return
+	}
+	// On a sliding window, a delayed cumulative ACK can still give us
+	// credit. Query with ZCRCQ and close the frame without requiring an
+	// exact acknowledgement for this probe.
+	s.out = appendSubpacket(s.out, nil, zcrcq, s.wide, s.control)
+	s.out = appendSubpacket(s.out, nil, zcrce, s.wide, s.control)
+	s.trace.txData(zcrcq, s.position)
 }
 
 // Cancel leaves the transfer unsettled: the receiver answers the data that is

@@ -32,4 +32,5 @@ type HostCatalogExcelMessages struct {
 	SerialLine string
 	SerialFlow string
 	TLS        string
+	Encoding   string
 }

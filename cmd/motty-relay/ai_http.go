@@ -21,6 +21,7 @@ import (
 type aiHTTPRequest struct {
 	ProxyURL      string              `json:"proxyUrl,omitempty"`
 	ProxyPassword string              `json:"proxyPassword,omitempty"`
+	CustomHeaders bool                `json:"customHeaders,omitempty"`
 	Method        string              `json:"method"`
 	URL           string              `json:"url"`
 	Headers       map[string][]string `json:"headers"`
@@ -109,15 +110,18 @@ func (proxy *aiHTTPProxy) serveOne(w http.ResponseWriter, r *http.Request, token
 		client = llm.NewHTTPClient(llm.Config{ProxyURL: request.ProxyURL, ProxyPassword: request.ProxyPassword})
 		defer client.CloseIdleConnections()
 	}
+	if request.CustomHeaders {
+		client = llm.SameOriginHTTPClient(client)
+	}
 	response, err := client.Do(upstream)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the page went away; nothing to report
 		}
-		if request.ProxyURL == "" {
+		if request.ProxyURL == "" && !request.CustomHeaders {
 			log.Printf("ai http: %s %s: %v", method, target.Redacted(), err)
 		} else {
-			log.Printf("ai http: %s %s: provider proxy request failed", method, target.Redacted())
+			log.Printf("ai http: %s %s: provider request failed", method, target.Redacted())
 		}
 		http.Error(w, "the provider could not be reached", http.StatusBadGateway)
 		return

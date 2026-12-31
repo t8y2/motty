@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"motty/internal/backup"
+	"motty/internal/charset"
 	"motty/internal/i18n"
 	"motty/internal/serial"
 	"motty/internal/vault"
@@ -40,6 +41,7 @@ const (
 	hostSheetSerialLine
 	hostSheetSerialFlow
 	hostSheetTLS
+	hostSheetEncoding
 	hostSheetWakeMAC
 	hostSheetWakeTarget
 	hostSheetColumns
@@ -83,6 +85,7 @@ func (state *State) hostSheetHeader() [hostSheetColumns]string {
 		hostSheetSerialLine: m.SerialLine,
 		hostSheetSerialFlow: m.SerialFlow,
 		hostSheetTLS:        m.TLS,
+		hostSheetEncoding:   m.Encoding,
 		hostSheetWakeMAC:    all.FieldWakeMAC,
 		hostSheetWakeTarget: all.FieldWakeTarget,
 	}
@@ -127,6 +130,7 @@ func hostSheetAliases() map[string]int {
 			hostSheetSerialLine: m.SerialLine,
 			hostSheetSerialFlow: m.SerialFlow,
 			hostSheetTLS:        m.TLS,
+			hostSheetEncoding:   m.Encoding,
 			hostSheetWakeMAC:    all.FieldWakeMAC,
 			hostSheetWakeTarget: all.FieldWakeTarget,
 		} {
@@ -179,14 +183,18 @@ func (state *State) buildHostCatalogWorkbook(hosts []Host, includePasswords bool
 			if state.secrets.vault == nil {
 				return nil, 0, vault.ErrUnavailable
 			}
-			name, ok := hostPasswordSecretName(host)
-			if ok {
-				value, found, err := state.secrets.vault.Get(name)
-				if err != nil {
-					return nil, 0, err
-				}
-				if found {
-					password = value
+			// Excel drops both Credential and PromptUsername, so never attach a
+			// shared credential's password to a row whose login is blank.
+			if !(host.PromptUsername && !host.askedUser && state.usesPasswordCredential(host)) {
+				name, ok := state.hostPasswordSecretNameForCopy(host)
+				if ok {
+					value, found, err := state.secrets.vault.Get(name)
+					if err != nil {
+						return nil, 0, err
+					}
+					if found {
+						password = value
+					}
 				}
 			}
 		}
@@ -198,12 +206,18 @@ func (state *State) buildHostCatalogWorkbook(hosts []Host, includePasswords bool
 		if host.Port > 0 {
 			port = xlsx.NumberCell(int(host.Port))
 		}
+		user := host.User
+		if user == "" {
+			// Excel drops the shared credential link, so carry its login name
+			// alongside its password (storedLogin respects PromptUsername).
+			user = state.storedLogin(host)
+		}
 		row := make([]xlsx.Cell, hostSheetColumns)
 		row[hostSheetGroup] = xlsx.TextCell(host.Group)
 		row[hostSheetName] = xlsx.TextCell(host.Label)
 		row[hostSheetAddress] = xlsx.TextCell(host.Address)
 		row[hostSheetPort] = port
-		row[hostSheetUser] = xlsx.TextCell(host.User)
+		row[hostSheetUser] = xlsx.TextCell(user)
 		row[hostSheetPassword] = xlsx.TextCell(password)
 		row[hostSheetProtocol] = xlsx.TextCell(hostSheetProtocolOf(host))
 		row[hostSheetViaSSH] = xlsx.TextCell(hostSheetViaSSHOf(host))
@@ -211,7 +225,12 @@ func (state *State) buildHostCatalogWorkbook(hosts []Host, includePasswords bool
 		row[hostSheetNotes] = xlsx.TextCell(host.Notes)
 		row[hostSheetSerialLine] = xlsx.TextCell(serialLine)
 		row[hostSheetSerialFlow] = xlsx.TextCell(serialFlow)
+		encoding := ""
+		if host.Encoding != "" && host.Encoding != charset.UTF8 {
+			encoding = host.Encoding
+		}
 		row[hostSheetTLS] = xlsx.TextCell(hostSheetYesNoOf(host.Protocol == protocolSPICE && host.SpiceTLS))
+		row[hostSheetEncoding] = xlsx.TextCell(encoding)
 		row[hostSheetWakeMAC] = xlsx.TextCell(host.WakeMAC)
 		row[hostSheetWakeTarget] = xlsx.TextCell(host.WakeTarget)
 		rows = append(rows, row)
@@ -461,6 +480,7 @@ func (state *State) readHostCatalogWorkbook(data []byte) (hostCatalogExcelImport
 	skip := func(row int, reason string) {
 		imported.problems = append(imported.problems, hostCatalogExcelProblem{row: row, reason: reason})
 	}
+	usedIDs := make(map[string]struct{}, len(sheet.Rows))
 	for _, row := range sheet.Rows[1:] {
 		cell := func(column int) string {
 			if column < 0 || column >= len(row.Cells) {
@@ -485,6 +505,7 @@ func (state *State) readHostCatalogWorkbook(data []byte) (hostCatalogExcelImport
 		if transport.Protocol == "spice" {
 			transport.TLS = hostSheetViaSSHValue(value(columns[hostSheetTLS]))
 		}
+		transport.Encoding = value(columns[hostSheetEncoding])
 		address := value(columns[hostSheetAddress])
 		if name == "" {
 			// The host form names a host after its address when none is given.
@@ -524,7 +545,10 @@ func (state *State) readHostCatalogWorkbook(data []byte) (hostCatalogExcelImport
 			skip(row.Number, m.HostCatalogExcelBadRow)
 			continue
 		}
-		entry.ID = host.CatalogID
+		// Two rows sharing an address, user and port with different names must
+		// receive distinct catalog IDs so their passwords do not collide.
+		entry.ID = uniqueCatalogID("", host, usedIDs)
+		host.CatalogID = entry.ID
 		if password != "" {
 			if secretName, keeps := hostPasswordSecretName(host); keeps {
 				imported.secrets = append(imported.secrets, hostCatalogSecret{Name: secretName, Value: password})
@@ -595,9 +619,9 @@ func (state *State) notifyHostCatalogExcelProblems(problems []hostCatalogExcelPr
 	if more := len(problems) - len(parts); more > 0 {
 		parts = append(parts, fmt.Sprintf(m.HostCatalogExcelMoreProblemsFmt, more))
 	}
-	detail := strings.Join(parts, " · ")
+	detail := strings.Join(parts, "\n")
 	log.Printf("motty: %s: %d row(s) not imported", m.HostCatalogExcelPickerTitle, len(problems))
-	state.status = strings.TrimSpace(state.status + " · " + detail)
+	state.status = strings.TrimSpace(state.status + " " + strings.Join(parts, " "))
 	state.fileNotices.show(m.HostCatalogExcelPickerTitle, detail, components.ToastWarning)
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()

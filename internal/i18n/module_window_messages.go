@@ -4,7 +4,6 @@ package i18n
 // and detachable module window controls.
 type ModuleWindowsMessages struct {
 	Group              string
-	GroupDescription   string
 	SummaryAllMain     string
 	SummaryDetachedFmt string
 	ResetAllMain       string
@@ -12,21 +11,13 @@ type ModuleWindowsMessages struct {
 	ModeMain           string
 	ModeWindow         string
 	SFTPWorkspace      string
-	SFTPWorkspaceDesc  string
 	FilesPanel         string
-	FilesPanelDesc     string
 	MonitorPanel       string
-	MonitorPanelDesc   string
 	NotesPanel         string
-	NotesPanelDesc     string
 	AssistantPanel     string
-	AssistantPanelDesc string
 	Documents          string
-	DocumentsDesc      string
 	Processes          string
-	ProcessesDesc      string
 	Containers         string
-	ContainersDesc     string
 	PopOut             string
 	DockBack           string
 	Pin                string

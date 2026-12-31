@@ -54,6 +54,7 @@ var (
 )
 var hitDashboardViewList = tree.Sub(dashboardHits, tree.Name("host-view"))
 var hitDashboardSimpleViewList = tree.Sub(dashboardHits, tree.Name("simple-view"))
+var hitDashboardSimpleMounts = tree.Sub(dashboardHits, tree.Name("simple-mounts"))
 var hitDashboardSudoList = tree.Sub(dashboardHits, tree.Name("sudo"))
 var hitDashboardSimpleDivider = tree.ID(dashboardHits, "simple-divider")
 var hitDashboardHostLabel = tree.Sub(dashboardHits, tree.Name("host-label"))
@@ -115,10 +116,12 @@ type dashboardState struct {
 	addAnchor       gfx.Rect
 	visibleIDs      []string
 	panelOrder      []int
-	panelChoice     int
-	modeChoice      int
-	intervalChoice  int
-	retentionChoice int
+	// pendingDiskFocus keeps focus on the row whose mount summary opened Disks.
+	pendingDiskFocus *dashboardRow
+	panelChoice      int
+	modeChoice       int
+	intervalChoice   int
+	retentionChoice  int
 	// The simple view's host column: its width once the user drags the
 	// divider, the drag's pointer offset, the header's painted origin and a
 	// double click waiting for the next paint to measure the names.
@@ -733,6 +736,14 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 		if h, ok := s.hostByID(uint32(n / 3)); ok {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			row.simplePage = n % 3
+		}
+	case id.Scope() == hitDashboardSimpleMounts && p != nil && p.Simple:
+		if h, ok := s.hostByID(uint32(item(id))); ok {
+			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
+			if row.visible[3] {
+				row.simplePage = 1
+				d.pendingDiskFocus = row
+			}
 		}
 
 	case id.Scope() == hitDashboardViewList && p != nil:

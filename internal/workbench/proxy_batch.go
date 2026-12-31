@@ -458,7 +458,7 @@ func (state *State) declareProxyBatchCandidateRow(row ui.ListRow) {
 		ui.Text(cand.Host.Label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 4, 0, 4)
 		detail := cand.Host.Address
 		if group := strings.TrimSpace(cand.Host.Group); group != "" {
-			detail = group + " · " + detail
+			detail = group + " / " + detail
 		}
 		ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).Grow(1).Ellipsis()
 

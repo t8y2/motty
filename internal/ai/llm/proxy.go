@@ -81,8 +81,43 @@ func proxyFor(raw, password string) func(*http.Request) (*url.URL, error) {
 // NewHTTPClient returns the client requests to a provider use. cfg.Client wins;
 // otherwise the client follows cfg.ProxyURL.
 func NewHTTPClient(cfg Config) *http.Client {
-	if cfg.Client != nil {
-		return cfg.Client
+	client := cfg.Client
+	if client == nil {
+		client = defaultClient(cfg)
 	}
-	return defaultClient(cfg)
+	if len(cfg.Headers) != 0 {
+		client = SameOriginHTTPClient(client)
+	}
+	return client
+}
+
+// SameOriginHTTPClient copies the client and guards credential-bearing requests
+// against redirects to a different origin. It shares the original transport.
+func SameOriginHTTPClient(client *http.Client) *http.Client {
+	guarded := *client
+	guarded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		first := via[0].URL
+		if first.Scheme != req.URL.Scheme || !strings.EqualFold(first.Hostname(), req.URL.Hostname()) ||
+			httpOriginPort(first) != httpOriginPort(req.URL) {
+			return errors.New("provider redirect crossed an origin")
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &guarded
+}
+
+func httpOriginPort(address *url.URL) string {
+	if port := address.Port(); port != "" {
+		return port
+	}
+	if address.Scheme == "https" {
+		return "443"
+	}
+	return "80"
 }

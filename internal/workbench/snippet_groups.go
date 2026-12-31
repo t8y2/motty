@@ -178,7 +178,7 @@ func restoreSnippetGroup(value string) string {
 func snippetDetail(entry *snippet) string {
 	switch {
 	case entry.Group != "" && entry.Shortcut.Valid():
-		return entry.Group + " · " + chordLabel(entry.Shortcut)
+		return entry.Group + " (" + chordLabel(entry.Shortcut) + ")"
 	case entry.Group != "":
 		return entry.Group
 	case entry.Shortcut.Valid():

@@ -135,7 +135,7 @@ func (w *WebMCP) server() (*mcp.Server, error) {
 // Recheck on every call and database notification, including while idle.
 // No desktop or stdio setting can enable Web, grant files or raise its level.
 func (b *agentBackend) refreshWebAccessLocked() error {
-	values, err := store.ReadSettingsFrom(b.auditLog, webTokenSetting, webModeSetting)
+	values, err := store.ReadSettingsFrom(b.auditLog, webTokenSetting, webModeSetting, mcpCommandBlocklistSetting)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,10 @@ func (b *agentBackend) refreshWebAccessLocked() error {
 		b.applyAccessLocked(&agentAccess{mode: gate.ModeObserve})
 		return errors.New("Web MCP access revoked")
 	}
-	b.applyAccessLocked(&agentAccess{mode: mcpModeFromSetting(values[webModeSetting])})
+	b.applyAccessLocked(&agentAccess{
+		mode:      mcpModeFromSetting(values[webModeSetting]),
+		blocklist: reloadMCPCommandBlocklist(b.currentAccess().blocklist, values[mcpCommandBlocklistSetting]),
+	})
 	return nil
 }
 

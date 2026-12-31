@@ -90,9 +90,9 @@ func (state *State) interfaceFontInEffect() string {
 	case main == "" || bold == "":
 		return fonts.applied
 	case main == bold:
-		return fmt.Sprintf("%s · %s", fonts.applied, main)
+		return fmt.Sprintf("%s %s", fonts.applied, main)
 	}
-	return fmt.Sprintf("%s · %s/%s", fonts.applied, main, bold)
+	return fmt.Sprintf("%s (%s / %s)", fonts.applied, main, bold)
 }
 
 // interfaceFontDescription is the row's explanation when the choice is not in

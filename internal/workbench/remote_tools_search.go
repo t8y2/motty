@@ -111,7 +111,7 @@ func (state *State) finalizeRemoteSearchSummary() {
 		view.searchSummary = fmt.Sprintf(state.messages.Tools.RemoteSearchCountFmt, len(view.rows), view.sourceTotal)
 	}
 	if view.tab == remoteProcesses && (view.processesTruncated || view.commandsTruncated) {
-		view.searchSummary += " · " + state.messages.Tools.RemoteSearchLimited
+		view.searchSummary += " " + state.messages.Tools.RemoteSearchLimited
 	}
 }
 

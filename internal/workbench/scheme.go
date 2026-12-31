@@ -257,6 +257,7 @@ func (state *State) rebuildTerminalLook() {
 		look.epoch = state.termEpoch
 		state.termPal = look
 	}
+	state.rebuildSyntaxColors()
 	for index := range state.sessions {
 		state.reportTerminalColors(state.sessions[index].term)
 	}
@@ -458,7 +459,6 @@ func (state *State) paintSchemePicks(page *settingsPage) {
 	page.group(m.SchemeGroup, func() {
 		page.separator()
 		ui.Column().PadSides(14, settingsRowPadX, 22, settingsRowPadX).EllipsisTooltip(true).Children(func() {
-			ui.Paragraph(m.SchemeDescription, 0).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
 			look := m.SchemeLookDark
 			if state.terminalSchemeAppearance() == appearanceLight {
 				look = m.SchemeLookLight
@@ -577,8 +577,8 @@ func (state *State) declareToolbarSchemeMenu(menu *ui.MenuItems) {
 		state.schemeMenuItem(menu, index, active)
 	}
 	dark, light := state.communitySchemeIndices()
-	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeDark), dark, active)
-	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeLight), light, active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s (%s)", m.SchemeCommunity, m.SchemeDark), dark, active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s (%s)", m.SchemeCommunity, m.SchemeLight), light, active)
 	state.schemeMenuGroup(menu, m.SchemeMine, state.userSchemeIndices(), active)
 }
 

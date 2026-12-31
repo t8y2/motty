@@ -4,7 +4,7 @@ type FileWindowMessages struct {
 	Title, Save, Reload, Encoding, Auto, Fit, Actual, ZoomIn, ZoomOut                  string
 	LineEnding, Indentation, MixedLineEnding                                           string
 	Ready, Saved, Dirty, Saving, Loading, ChooseEncoding, EncodingLoss                 string
-	EncodingDecode                                                                     string
+	EncodingDecode, ReloadOptions, ReopenEncoding, Reopen                              string
 	CannotOpen, Unsupported, ControlCharacters, TooLargeFmt, TooManyFmt, ImageTooLarge string
 	ConfirmTitle, ConfirmClose, ConfirmReload, SaveClose, Discard, Cancel              string
 	Local, Remote, ReadOnly                                                            string

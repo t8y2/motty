@@ -46,6 +46,12 @@ func (state *State) appNavigationPagesHidden() bool {
 	return state.appNavigation.hide
 }
 
+// sessionNavigationFolded keeps the toolbar menu available when the vertical
+// sidebar has folded away its page links.
+func (state *State) sessionNavigationFolded() bool {
+	return state.verticalTabsInRail() && (state.terminalPage() || state.hasHostedTab())
+}
+
 func (state *State) appNavigationUsesMenu() bool {
 	return state.terminalPage() || state.hasHostedTab() || state.verticalTabsInRail()
 }

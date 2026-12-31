@@ -64,7 +64,7 @@ func (state *State) openHostOn(canvas *gfx.Canvas, id gfx.ID, host Host) {
 		return
 	}
 	state.selectedHostID = host.ID
-	state.openHostSession(host)
+	state.activateHostRow(host)
 	canvas.Consume()
 }
 

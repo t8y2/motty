@@ -398,6 +398,7 @@ func (worker *Worker) planBundleItems(roots []archiveBundleRoot, active func() b
 			return nil, err
 		}
 		root.end = len(plan)
+		indexLast(plan[root.start:root.end], root.name+"/index.html")
 	}
 	return plan, nil
 }
@@ -514,7 +515,9 @@ func (worker *Worker) transferArchive(client transferRemote, next request, gener
 	if !worker.preserveTimes() {
 		flags += "m"
 	}
-	if err := command(ctx, "cd "+quoted+" && tar "+flags+"f upload.tar.gz"); err != nil {
+	// A verbose tar can list enough names to exceed the SSH output limit.
+	// Only its exit status matters for extraction.
+	if err := command(ctx, "cd "+quoted+" && tar "+flags+"f upload.tar.gz >/dev/null"); err != nil {
 		if errors.Is(err, ErrCanceled) {
 			return uploaded, false, err
 		}

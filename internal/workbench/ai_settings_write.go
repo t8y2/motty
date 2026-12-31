@@ -37,10 +37,6 @@ func sameSettingValue(current, value any) bool {
 // preferenceUnavailable reports settings that cannot currently be changed in this window.
 func preferenceUnavailable(s *State, row aiPreference) string {
 	switch row.id {
-	case "d3d11_low_memory_uploads":
-		if !s.options.D3D11Renderer {
-			return "requires the Direct3D 11 renderer"
-		}
 	case "terminal_only":
 		if s.elevated {
 			return "unavailable in an elevated window"
@@ -109,6 +105,9 @@ func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
 func preferenceSummary(s *State, row aiPreference, target any) string {
 	label := func(v any) string {
 		if on, ok := v.(bool); ok {
+			if row.id == "animations_off" {
+				on = !on // The approval shows the visible animation toggle.
+			}
 			if on {
 				return s.messages.AIPanel.SettingsOn
 			}
@@ -175,7 +174,7 @@ func preferenceSummary(s *State, row aiPreference, target any) string {
 		}
 	}
 	if note != "" {
-		change += " · " + note
+		change += "\n" + note
 	}
 	return "[" + strings.Join(preferencePath(s, row), "] → [") + "]\n" + change
 }
@@ -266,6 +265,8 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		return put("ai.max_targets", strconv.Itoa(num))
 	case "mcp_enabled":
 		return func() bool { return s.setMCPEnabled(on) }, nil
+	case "mcp_approval_notify":
+		return put(mcpQuietApprovalSetting, onOff(on))
 	case "mcp_port":
 		if num == 0 {
 			return put("ai.mcp.fixed_port", "")
@@ -439,19 +440,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return nil, fmt.Errorf("configure sync first")
 		}
 		return func() bool {
-			before := s.sync.manual
-			s.sync.manual = !on
-			if !s.saveResult() {
-				s.sync.manual = before
-				return false
-			}
-			s.sync.err, s.sync.retries, s.sync.runText = "", 0, ""
-			if on {
-				s.scheduleSync()
-			} else {
-				s.stopSyncTimer()
-			}
-			return true
+			return s.setSyncAuto(on)
 		}, nil
 	}
 	if strings.HasPrefix(row.id, "sync_scope_") {
@@ -517,6 +506,11 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 			return nil, invalid
 		}
 		change = func() { s.setWorkspaceMaxPanes(num) }
+	case "exact_search":
+		change = func() {
+			s.exactSearch = settingsSearchModeChoices[idx]
+			s.applySearchMode()
+		}
 	case "hide_app_navigation":
 		change = func() {
 			s.appNavigation = appNavigationState{hide: on}
@@ -686,6 +680,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 				s.reblurBackground(s.bg.serial)
 			}
 		}
+	case "terminal_ctrl_c_mode":
+		change = func() { s.terminalCtrlCMode = terminalCtrlCChoices[idx]; s.cancelCtrlCArm() }
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
 	case "terminal_link_detect":

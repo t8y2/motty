@@ -199,6 +199,12 @@ func (state *State) otpSecretName(session *Session) string {
 // ID is random, so the name is the same on every computer the vault syncs to.
 func aiKeySecretName(providerID string) string { return "aikey:" + providerID }
 
+// aiHeaderValuesSecretName is where a provider's custom header values are kept:
+// a JSON list of {name, value} matching the record's header names. The names
+// are config; the values authenticate the request, so they are vault material
+// like the key and the proxy password.
+func aiHeaderValuesSecretName(providerID string) string { return "aikey:" + providerID + ":headers" }
+
 // aiProxyPasswordSecretName is where a provider's proxy password is kept. It
 // shares the aikey: prefix so the sync engine treats it as AI configuration and
 // reloads the providers when it changes.

@@ -17,9 +17,9 @@ import (
 // Mac then announces changes in MiscStatus, the viewer asks for the current
 // pasteboard with ClipboardFetch, and both directions carry the pasteboard as
 // ClipboardSend: a zlib stream (sync flush, no final block, like the extended
-// clipboard's Provide) of an archive of flavors, each a counted UTI, flags,
-// tags and its counted bytes. Text travels as the public.utf8-plain-text
-// flavor.
+// clipboard's Provide) of consecutive items. Each item starts with its
+// flavor count. A flavor has a counted UTI, flags, tags and counted data.
+// Text travels as the public.utf8-plain-text flavor.
 const (
 	messageAppleViewerInfo      byte   = 0x21
 	messageAppleSetMode         byte   = 0x0a
@@ -180,7 +180,7 @@ func (client *Client) clearAppleClipboard() {
 		message = append(message, appleAutoPasteboard[1][:]...)
 		client.appleMonitoring = false
 	}
-	client.appleLocal = ""
+	client.appleLocal, client.appleLocalKnown = "", false
 	client.appleFetch = nil
 	client.appleBaseline, client.appleBaselineReady, client.appleChangeWaiting = "", false, false
 	if len(message) > 0 {
@@ -207,7 +207,7 @@ func appleClipboardWireText(text string) (string, []byte) {
 		return "", make([]byte, 4) // no items clears the pasteboard
 	}
 	archive := make([]byte, 0, len(text)+32)
-	archive = binary.BigEndian.AppendUint32(archive, 1)
+	archive = binary.BigEndian.AppendUint32(archive, 1) // one flavor
 	archive = binary.BigEndian.AppendUint32(archive, uint32(len(appleTextUTI)))
 	archive = append(archive, appleTextUTI...)
 	archive = binary.BigEndian.AppendUint32(archive, 0) // flags
@@ -252,7 +252,7 @@ func (client *Client) sendAppleClipboard(text string) error {
 	}
 	out := client.appleMonitorMessageLocked()
 	out = append(out, message...)
-	client.appleLocal = sent
+	client.appleLocal, client.appleLocalKnown = sent, true
 	// A local copy replaces the Mac's pasteboard; any answer still in flight
 	// is older and must not overwrite it here.
 	client.appleFetch = nil
@@ -356,10 +356,15 @@ func (client *Client) appleClipboardResult(sink Sink, id uint32, notAnAnswer boo
 	case appleFetchDeliver:
 		deliver, deliverOK = text, present
 	}
-	if deliverOK && deliver == client.appleLocal {
-		// Our own copy comes back as a change announcement and a fetch; it
-		// is not a copy made on the Mac.
-		deliverOK = false
+	if deliverOK {
+		if client.appleLocalKnown && deliver == client.appleLocal {
+			// A fetch may return our own write after a change announcement.
+			deliverOK = false
+		} else {
+			// The Mac has since copied different text. A later copy of the
+			// original text on the Mac is no longer an echo.
+			client.appleLocal, client.appleLocalKnown = "", false
+		}
 	}
 	client.mu.Unlock()
 	if deliverOK {
@@ -412,42 +417,41 @@ func appleArchiveText(archive []byte) (string, bool) {
 		position += int(n)
 		return value, true
 	}
-	count, ok := u32()
-	if !ok || uint64(count) > uint64(len(archive)/16) {
-		return "", false
-	}
 	var text string
 	found := false
-	for range count {
-		uti, ok := counted()
-		if !ok {
+	for position < len(archive) {
+		flavors, ok := u32()
+		if !ok || uint64(flavors) > uint64((len(archive)-position)/16) {
 			return "", false
 		}
-		if _, ok := u32(); !ok { // flags
-			return "", false
-		}
-		tags, ok := u32()
-		if !ok || uint64(tags) > uint64(len(archive)/8) {
-			return "", false
-		}
-		for range tags {
-			if _, ok := counted(); !ok {
+		for range flavors {
+			uti, ok := counted()
+			if !ok {
 				return "", false
 			}
-			if _, ok := counted(); !ok {
+			if _, ok := u32(); !ok { // flags
 				return "", false
 			}
+			tags, ok := u32()
+			if !ok || uint64(tags) > uint64(len(archive)/8) {
+				return "", false
+			}
+			for range tags {
+				if _, ok := counted(); !ok {
+					return "", false
+				}
+				if _, ok := counted(); !ok {
+					return "", false
+				}
+			}
+			data, ok := counted()
+			if !ok {
+				return "", false
+			}
+			if !found && bytes.Equal(uti, appleTextUTI) && len(data) <= MaxClipboard && utf8.Valid(data) {
+				text, found = string(data), true
+			}
 		}
-		data, ok := counted()
-		if !ok {
-			return "", false
-		}
-		if !found && bytes.Equal(uti, appleTextUTI) && len(data) <= MaxClipboard && utf8.Valid(data) {
-			text, found = string(data), true
-		}
-	}
-	if position != len(archive) {
-		return "", false
 	}
 	return text, found
 }

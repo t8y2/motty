@@ -357,26 +357,18 @@ func (state *State) refreshSFTPSearchStatus(view *sftpView, folder *sftpFolder) 
 	if search == nil || !folder.searching() || view.active() != folder {
 		return
 	}
-	m := state.messages.Tools
 	if search.failure != "" {
-		view.status = sftpStatus{text: fmt.Sprintf(m.FilesSearchUnavailableFmt, search.failure)}
+		view.status = sftpStatus{kind: sftpSearchUnavailable, detail: search.failure}
 		return
 	}
-	count := fmt.Sprintf(m.FilesSearchDoneFmt, search.matched, len(search.items))
+	kind := sftpSearchMatches
 	if search.running {
-		count = fmt.Sprintf(m.FilesSearchScanningFmt, search.matched, len(search.items))
+		kind = sftpSearchScanning
 	}
-	parts := []string{count}
-	if search.matched > len(search.rows) {
-		parts = append(parts, fmt.Sprintf(m.FilesSearchShownFmt, len(search.rows)))
+	view.status = sftpStatus{
+		kind: kind, count: search.matched, total: len(search.items), shown: len(search.rows),
+		failed: search.summary.Failed, truncated: search.summary.Truncated,
 	}
-	if search.summary.Truncated {
-		parts = append(parts, m.FilesSearchTruncated)
-	}
-	if search.summary.Failed > 0 {
-		parts = append(parts, fmt.Sprintf(m.FilesSearchFailedFmt, search.summary.Failed))
-	}
-	view.status = sftpStatus{text: strings.Join(parts, " · ")}
 }
 
 // toggleSFTPSearch turns "Include subfolders" on or off for the folder on show.

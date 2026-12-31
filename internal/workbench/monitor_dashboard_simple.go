@@ -42,13 +42,13 @@ func (s *State) paintDashboardSimpleRow(c *gfx.Canvas, p *monitoring.Panel, h Ho
 	s.paintDashboardProblem(c, p, h, r, gfx.Rect{X: b.X + 54, Y: b.Y + 75, Width: tabs - b.X - 64, Height: 18})
 	metrics := gfx.Rect{X: data, Y: b.Y, Width: b.X + b.Width - data - 48, Height: b.Height}
 	if r.simplePage == 0 {
-		s.paintDashboardSimpleMetrics(c, r, metrics)
+		s.paintDashboardSimpleMetrics(c, h, r, metrics)
 	} else {
 		s.paintDashboardSimpleDeviceMetrics(c, r, metrics)
 	}
 	c.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 1, Width: b.Width, Height: 1}, s.pal.line)
 }
-func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gfx.Rect) {
+func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, h Host, r *dashboardRow, b gfx.Rect) {
 	m, pal := s.messages.Dashboard, s.pal
 	green, blue, amber := s.dashboardColors()
 	texts := [5]string{r.cpu, r.memory, "", "—", "—"}
@@ -96,23 +96,17 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 		monitorLabel(c, m.NoDisplay, b, 12, pal.muted, gfx.WeightRegular)
 		return
 	}
-	width := b.Width / float32(count)
-	n := 0
 	for _, metric := range [5]int{0, 1, 3, 2, 4} {
-		if !r.visible[metric] {
+		cell, shown := dashboardSimpleMetricCell(b, count, r, metric)
+		if !shown {
 			continue
 		}
-		x := b.X + float32(n)*width
-		n++
+		x, width := cell.X, cell.Width
 		monitorLabel(c, labels[metric], gfx.Rect{X: x, Y: b.Y + 8, Width: width - 12, Height: 18}, 12, pal.muted, gfx.WeightMedium)
 		if metric == 2 {
 			monitorLabel(c, "↓ "+r.down, gfx.Rect{X: x, Y: b.Y + 31, Width: width - 8, Height: 24}, 12, green, gfx.WeightMedium)
 			monitorLabel(c, "↑ "+r.up, gfx.Rect{X: x, Y: b.Y + 60, Width: width - 8, Height: 24}, 12, blue, gfx.WeightMedium)
 		} else {
-			mountLabel := ""
-			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
-				mountLabel = r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
-			}
 			monitorLabel(c, texts[metric], gfx.Rect{X: x, Y: b.Y + 29, Width: width - 14, Height: 27}, 18, pal.text, gfx.WeightSemibold)
 			dashboardBar(c, gfx.Rect{X: x, Y: b.Y + 61, Width: width - 20, Height: 5}, values[metric], colors[metric], pal.line)
 			monitorLabel(c, notes[metric], gfx.Rect{X: x, Y: b.Y + 72, Width: width - 14, Height: 20}, 11, pal.muted, gfx.WeightRegular)
@@ -129,8 +123,11 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 					monitorLabel(c, coreText, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
 				}
 			}
-			if mountLabel != "" {
-				monitorLabel(c, mountLabel, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
+			// The summary is a Viva button declared by the page controls when the
+			// host exists; a removed host still gets the plain label.
+			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed && h.ID == 0 {
+				mountLabel := r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
+				monitorLabel(c, mountLabel, gfx.Rect{X: x, Y: b.Y + dashboardSimpleMountTop, Width: width - 14, Height: dashboardSimpleMountLine}, 10, pal.muted, gfx.WeightRegular)
 			}
 		}
 	}

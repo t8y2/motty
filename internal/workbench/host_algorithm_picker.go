@@ -67,7 +67,7 @@ func (state *State) declareHostAlgorithmPicker() {
 		label := labels[i]
 		usingDefaults := group.usesDefaults(p.selected)
 		if usingDefaults {
-			label += " · " + m.AlgoUsingDefaults
+			label += " (" + m.AlgoUsingDefaults + ")"
 		}
 		header := ui.Row().FillWidth().Height(algorithmRowHeight).Items(ui.Center).Gap(8).
 			Radius(radius.control).Hover(ui.Look{}.Background(state.pal.surfaceSoft)).Focus(ui.Look{}.Ring(1.5, state.pal.focus)).

@@ -43,7 +43,7 @@ func (s *State) declareNoteMenu(n *notesUI) {
 		add(hitNoteImport, s.noteText("Import Markdown", "导入 Markdown", "Импорт Markdown"))
 		if !browserPlatform() {
 			// A page has no local file to keep a note linked to.
-			add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件", "Связать с файлом Markdown"))
+			add(hitNoteLinkFile, s.linkNoteFileLabel())
 			add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹", "Связать с папкой Markdown"))
 		}
 		add(hitNoteExportAll, s.noteText("Export ZIP", "导出 ZIP", "Экспорт в ZIP"))
@@ -58,7 +58,7 @@ func (s *State) declareNoteMenu(n *notesUI) {
 			add(hitNoteImport, s.noteText("Import Markdown", "导入 Markdown", "Импорт Markdown"))
 			if !browserPlatform() {
 				// A page has no local file to keep a note linked to.
-				add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件", "Связать с файлом Markdown"))
+				add(hitNoteLinkFile, s.linkNoteFileLabel())
 				add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹", "Связать с папкой Markdown"))
 			}
 		}

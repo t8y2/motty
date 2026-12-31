@@ -241,9 +241,12 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		return
 	}
 	name := view.displayFilename(path.Base(location))
-	source := session.Title + " · " + session.Address
+	source := session.Title
+	if session.Address != "" && session.Address != session.Title {
+		source += " (" + session.Address + ")"
+	}
 	if containerName != "" {
-		source = session.Title + " · " + containerName + " · " + location
+		source += " / " + containerName
 	}
 	if local {
 		name = filepath.Base(location)
@@ -394,15 +397,7 @@ func decodeFileEvent(document *fileDocument, data []byte, err error) fileDocumen
 		event.err = filecontent.ErrBinary
 		return event
 	}
-	event.decoded, event.err = filecontent.Decode(data, "", document.previewLimitBytes())
-	if errors.Is(event.err, filecontent.ErrChooseEncoding) && document.hostEncoding != "" {
-		// The host's remote charset is a better guess than asking the user:
-		// a GBK host's files are in GBK. A decode that still fails keeps the
-		// original error, so the manual choice is offered as before.
-		if decoded, err := filecontent.Decode(data, document.hostEncoding, document.previewLimitBytes()); err == nil {
-			event.decoded, event.err = decoded, nil
-		}
-	}
+	event.decoded, event.err = filecontent.DecodeDocument(data, document.hostEncoding, document.previewLimitBytes())
 	return event
 }
 
@@ -449,7 +444,7 @@ func (state *State) pumpFileWindows() {
 			continue
 		}
 		d.endOpening()
-		// Reload keeps an explicitly selected BOM-less encoding: the encoding
+		// Reload keeps the last BOM-less source encoding: the encoding
 		// the file was last decoded with, not an unsaved save choice. A
 		// server-side BOM is authoritative; undecodable replacement bytes
 		// require a new choice.
@@ -922,17 +917,27 @@ func (d *fileDocument) chooseEncoding(name string) {
 	if !d.ready {
 		// The bytes never decoded, so the pick is the encoding they are read
 		// with; there is no text to keep yet.
-		d.busy = true
-		raw := d.raw
-		go func() {
-			decoded, err := filecontent.Decode(raw, name, d.previewLimitBytes())
-			d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
-		}()
+		d.reinterpretEncoding(name)
 		return
 	}
 	// A decoded document keeps its text: the pick is the encoding the next
 	// save writes, never a reinterpretation that would garble the text.
 	d.convertEncoding(name)
+}
+
+// A known BOM is authoritative. Reopening from the original bytes must
+// never discard edits or a pending format change.
+func (d *fileDocument) canReopenEncoding() bool {
+	return d.ready && d.image == nil && !d.sourceFormat.BOM && !d.busy && !d.comparison.active && !d.dirty()
+}
+
+func (d *fileDocument) reinterpretEncoding(name string) {
+	d.busy = true
+	raw, limit := d.raw, d.previewLimitBytes()
+	go func() {
+		decoded, err := filecontent.Decode(raw, name, limit)
+		d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
+	}()
 }
 
 // convertEncoding changes the encoding the document saves in without touching
@@ -1621,7 +1626,7 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 // window that owns the notice is hidden behind another application, such as a
 // full-screen external editor that saved the file back to the server.
 func (state *State) notifyInactiveFileNotice(inactive bool, title, detail string) {
-	if !inactive || state.notifyOff || state.appAccessBlocked() || detail == "" {
+	if !inactive || !state.usesSystemNotifications() || state.appAccessBlocked() || detail == "" {
 		return
 	}
 	_ = state.options.Notify(app.Notification{Title: title, Body: detail})

@@ -344,6 +344,7 @@ func (p *anthropic) Stream(ctx context.Context, req Request) (<-chan Event, erro
 		r.Header.Set("Accept", "text/event-stream")
 		p.headers(r)
 		sessionHeader(r, req.SessionID)
+		p.extraHeader(r)
 	})
 	if err != nil {
 		return nil, err
@@ -375,6 +376,7 @@ func (p *anthropic) Models(ctx context.Context) ([]ModelInfo, error) {
 		resp, err := p.do(ctx, http.MethodGet, endpoint+"/v1/models?"+q.Encode(), nil, func(r *http.Request) {
 			r.Header.Set("Accept", "application/json")
 			p.headers(r)
+			p.extraHeader(r)
 		})
 		if err != nil {
 			return nil, err

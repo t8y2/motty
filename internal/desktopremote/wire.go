@@ -105,6 +105,8 @@ type Message struct {
 	Encoding   desktop.Encoding  `json:"encoding,omitempty"`
 	LockKeys   desktop.LockKeys  `json:"lock_keys,omitempty"`
 	Bells      int               `json:"bells,omitempty"`
+
+	CanRefreshFrame bool `json:"can_refresh_frame,omitempty"`
 }
 
 // Control operations.
@@ -122,6 +124,7 @@ const (
 	OpSetClipboard = "set_clipboard"
 	OpActive       = "active"
 	OpQuality      = "quality"
+	OpRefreshFrame = "refresh_frame"
 	OpLockKeys     = "lock_keys"
 	OpShared       = "shared"
 	OpBell         = "bell"

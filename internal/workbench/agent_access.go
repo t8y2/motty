@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/ai/gate"
+	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 )
 
@@ -23,12 +24,25 @@ import (
 // may call changed (MCP notifications/tools/list_changed): a tool that is not
 // listed is never called, so waiting for the next call would never offer it.
 
+const mcpCommandBlocklistSetting = "ai.mcp.command_blocklist"
+
+func reloadMCPCommandBlocklist(previous gate.CommandBlocklist, source string) gate.CommandBlocklist {
+	if previous.Source() == source {
+		return previous
+	}
+	// The parser returns a policy that refuses execution if the saved value
+	// is invalid. The settings editor still lets the user repair the value.
+	blocklist, _ := gate.ParseCommandBlocklist(source)
+	return blocklist
+}
+
 // agentAccess is what the user allows agents to do, as last read: the level and
 // the local directories file transfers may use. A value is never changed once
 // published.
 type agentAccess struct {
-	mode    gate.Mode
-	catalog []tools.Spec
+	mode      gate.Mode
+	blocklist gate.CommandBlocklist
+	catalog   []tools.Spec
 	// roots are the --transfer-root directories, then those allowed on the
 	// settings page that the command line does not already name.
 	roots []agentTransferRoot
@@ -45,7 +59,7 @@ func (access *agentAccess) offers(options AgentOptions) tools.HeadlessOptions {
 		WriteFiles: access.writes(),
 		LocalFiles: len(access.roots) > 0,
 		Sudo:       access.writes() && (options.AllowSudo || options.SudoNoPassword),
-		Shell:      access.writes() && options.AllowShell,
+		Shell:      access.writes() && options.AllowShell && !access.blocklist.Enabled(),
 		Notes:      !scoped,
 		NoteWrites: access.writes(),
 		Hosts:      access.writes() && !scoped,
@@ -149,14 +163,11 @@ func (b *agentBackend) refreshAccess() error {
 			}
 		}
 	}
-	mode, _, err := b.auditLog.Setting(modeKey)
+	settings, err := store.ReadSettingsFrom(b.auditLog, modeKey, rootsKey, mcpCommandBlocklistSetting)
 	if err != nil {
 		return err
 	}
-	saved, _, err := b.auditLog.Setting(rootsKey)
-	if err != nil {
-		return err
-	}
+	saved := settings[rootsKey]
 	// A saved list is checked when it changes, not on every call: a folder
 	// that is gone is reported once, and a path is checked again when used.
 	if b.savedRoots == nil || saved != *b.savedRoots {
@@ -167,13 +178,14 @@ func (b *agentBackend) refreshAccess() error {
 			b.savedRootsUsable, _ = validateTransferRoots([]string{saved})
 		}
 	}
-	level := mcpModeFromSetting(mode)
+	level := mcpModeFromSetting(settings[modeKey])
 	if limit := b.options.AccessLimit; limit != "" && agentModeRank(mcpModeFromSetting(limit)) < agentModeRank(level) {
 		level = mcpModeFromSetting(limit)
 	}
 	b.applyAccessLocked(&agentAccess{
-		mode:  level,
-		roots: mergeTransferRoots(b.commandRoots, b.savedRootsUsable),
+		mode:      level,
+		blocklist: reloadMCPCommandBlocklist(b.currentAccess().blocklist, settings[mcpCommandBlocklistSetting]),
+		roots:     mergeTransferRoots(b.commandRoots, b.savedRootsUsable),
 	})
 	return nil
 }
@@ -187,15 +199,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	changed := previous.catalog == nil || previous.offers(b.options) != next.offers(b.options)
 	next.catalog = previous.catalog
 	if changed {
-		next.catalog = tools.Headless(next.offers(b.options))
-		if len(b.options.HostSelectors) == 0 && b.options.webToken == "" {
-			next.catalog = append(next.catalog, tools.SettingsSpecs(false)...)
-		}
-		if allowed := b.options.AllowedTools; len(allowed) > 0 {
-			next.catalog = slices.DeleteFunc(next.catalog, func(spec tools.Spec) bool {
-				return !slices.Contains(allowed, spec.Name)
-			})
-		}
+		next.catalog = b.toolCatalog(next.offers(b.options))
 	}
 	b.access.Store(next)
 	lowered := agentModeRank(next.mode) < agentModeRank(previous.mode)
@@ -204,8 +208,13 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 		for account := range b.ftpAccounts {
 			account.cancel()
 		}
+	}
+	rawDisabled := next.blocklist.Enabled() && !previous.blocklist.Enabled()
+	if lowered || rawDisabled {
 		for _, job := range b.jobs {
-			job.cancel()
+			if lowered || job.interactive {
+				job.cancel()
+			}
 		}
 	}
 	for _, task := range b.transfers {
@@ -220,6 +229,19 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	if b.accessChanged != nil && changed {
 		b.accessChanged(next)
 	}
+}
+
+func (b *agentBackend) toolCatalog(options tools.HeadlessOptions) []tools.Spec {
+	catalog := tools.Headless(options)
+	if len(b.options.HostSelectors) == 0 && b.options.webToken == "" {
+		catalog = append(catalog, tools.SettingsSpecs(false)...)
+	}
+	if allowed := b.options.AllowedTools; len(allowed) > 0 {
+		catalog = slices.DeleteFunc(catalog, func(spec tools.Spec) bool {
+			return !slices.Contains(allowed, spec.Name)
+		})
+	}
+	return catalog
 }
 
 // withinTransferRoots reports whether a transfer's local path, which

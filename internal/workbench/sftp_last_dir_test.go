@@ -122,13 +122,16 @@ func TestSFTPWorkspaceRestoresLastRemoteAndLocalDirectories(t *testing.T) {
 	})
 }
 
-func TestMergeSFTPLastDirectoriesKeepsConcurrentRemoteAndLocalUpdates(t *testing.T) {
+func TestMergeSFTPLastDirectoriesKeepsConcurrentDirectoryUpdates(t *testing.T) {
 	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	localOld, localNew := t.TempDir(), t.TempDir()
+	uploadNew := t.TempDir()
 	previous := map[string]savedSFTPLastDir{
 		"host_alpha": {
 			Remote:        "/srv/remote-new",
 			Local:         localOld,
+			Upload:        uploadNew,
+			UploadUpdated: base.Add(3 * time.Minute),
 			Endpoint:      "root@10.0.0.1:22",
 			Updated:       base.Add(time.Minute),
 			RemoteUpdated: base.Add(time.Minute),
@@ -170,8 +173,11 @@ func TestMergeSFTPLastDirectoriesKeepsConcurrentRemoteAndLocalUpdates(t *testing
 	if !sameLocalFolder(got.Local, localNew) || !got.LocalUpdated.Equal(base.Add(2*time.Minute)) {
 		t.Fatalf("merged local = %q at %v, want %q at %v", got.Local, got.LocalUpdated, localNew, base.Add(2*time.Minute))
 	}
-	if !got.Updated.Equal(base.Add(2 * time.Minute)) {
-		t.Fatalf("merged recency = %v, want %v", got.Updated, base.Add(2*time.Minute))
+	if !sameLocalFolder(got.Upload, uploadNew) {
+		t.Fatalf("merged upload = %q, want %q", got.Upload, uploadNew)
+	}
+	if !got.Updated.Equal(base.Add(3 * time.Minute)) {
+		t.Fatalf("merged recency = %v, want %v", got.Updated, base.Add(3*time.Minute))
 	}
 }
 
