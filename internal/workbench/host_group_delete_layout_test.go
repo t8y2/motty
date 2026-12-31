@@ -108,15 +108,28 @@ func TestHostGroupDeleteDialogCentersLeftAlignedRadios(t *testing.T) {
 				t.Fatalf("ungroup radio hit not found")
 			}
 
-			probe := dialogContentRect(canvas, state.Theme(), viewport, 480, "", groupDeleteChoiceRows)
-			bodyHeight := groupDeleteChoiceRows
+			theme := state.Theme()
+			rowHeight := theme.Metrics.ControlHeight
+			for _, hit := range []gfx.Hit{parentHit, ungroupHit} {
+				if math.Abs(float64(hit.Bounds.Height-rowHeight)) > 0.5 {
+					t.Errorf("radio %q height = %v, want the standard control height %v", hit.Label, hit.Bounds.Height, rowHeight)
+				}
+			}
+
+			const radioGap = 12 // Viva's default RadioGroup gap.
+			gap := ungroupHit.Bounds.Y - parentHit.Bounds.Bottom()
+			if math.Abs(float64(gap-radioGap)) > 0.5 {
+				t.Errorf("radio gap = %v, want %v", gap, radioGap)
+			}
+			probe := dialogContentRect(canvas, theme, viewport, 480, "", 0)
+			bodyHeight := 2*rowHeight + radioGap
 			if tc.notice != "" {
 				var scratch [8]string
 				lines := canvas.WrapLines(scratch[:0], tc.notice, metrics.FontSizeS, gfx.WeightMedium, max(probe.Body.Width, 1), math.MaxInt32)
 				bodyHeight += float32(len(lines))*groupDeleteNoticeLine + groupDeleteNoticeGap
 			}
-			description := elide(canvas, tc.groupPath, state.Theme().Metrics.FontSizeM, gfx.WeightRegular, probe.Header.Width)
-			layout := dialogContentRect(canvas, state.Theme(), viewport, 480, description, bodyHeight)
+			description := elide(canvas, tc.groupPath, theme.Metrics.FontSizeM, gfx.WeightRegular, probe.Header.Width)
+			layout := dialogContentRect(canvas, theme, viewport, 480, description, bodyHeight)
 			body := layout.Body
 
 			if !rectContains(body, parentHit.Bounds) {
@@ -126,7 +139,7 @@ func TestHostGroupDeleteDialogCentersLeftAlignedRadios(t *testing.T) {
 				t.Errorf("ungroup radio hit %v overflows dialog body %v", ungroupHit.Bounds, body)
 			}
 
-			diameter := style.RadioDiameter * metrics.ControlHeight / 32
+			diameter := style.RadioDiameter * rowHeight / 32
 			parentCircle := hostGroupDeleteRadioCircle(t, canvas, parentHit, diameter)
 			ungroupCircle := hostGroupDeleteRadioCircle(t, canvas, ungroupHit, diameter)
 			if math.Abs(float64(parentCircle.X-ungroupCircle.X)) > 0.5 {
