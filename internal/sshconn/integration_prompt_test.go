@@ -137,7 +137,7 @@ func TestDirectoryHooksReportWhenPromptCommandIsReadonly(t *testing.T) {
 		line string
 		want string
 	}{
-		{"pty", PtyDirectoryIntegration("issue3636", ""), "\x1b]7;file://host/\a"},
+		{"pty", PtyDirectoryIntegration("issue3636", ""), "\x1b]777;motty-cwd;issue3636;pty;file://host/\a"},
 		{"subshell", SubshellDirectoryIntegration("issue3636"), "\x1b]777;motty-cwd;issue3636;su;file://host/\a"},
 	}
 	for _, tc := range cases {

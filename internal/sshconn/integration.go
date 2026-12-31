@@ -347,13 +347,15 @@ if [ -n "${BASH_VERSION-}" ]; then __motty_th(){ :;};__motty_tr(){ :;}; _motty_f
 // session the uploaded integration needs (a bastion that permits only the
 // interactive shell). It is the same history-guarded, output-hidden form the
 // upload uses: the line drops the entry the shell recorded, installs the hook
-// and ends with the private ready marker.
+// and ends with the private ready marker. Reports are bound to token via
+// OSC 777;motty-cwd;<token>;pty; so reconnect directory restoration accepts
+// them without claiming OSC 133 prompt ownership.
 // The shell family is not probed first, so the hook itself branches on
 // BASH_VERSION/ZSH_VERSION. A directory that names an existing absolute path is
 // entered first, as the uploaded file does. It returns "" for a token that is
 // not accepted.
 func PtyDirectoryIntegration(token, directory string) string {
-	return ptyDirectoryIntegration(token, directory, "7;")
+	return ptyDirectoryIntegration(token, directory, "777;motty-cwd;"+token+";pty;")
 }
 
 // SubshellDirectoryIntegration reports only this child shell's directory.

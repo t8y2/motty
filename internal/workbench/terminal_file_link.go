@@ -76,6 +76,9 @@ func underlinedFileTarget(session *Session, position term.Position) (string, boo
 		return "", false
 	}
 	cwd, ok := session.term.screen.WorkingDirectory()
+	if !ok && session.term.reportedDirectory.Path != "" {
+		cwd, ok = session.term.reportedDirectory, true
+	}
 	if !ok {
 		return "", false
 	}
