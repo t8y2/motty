@@ -12,6 +12,45 @@ import (
 	"github.com/vivaui/viva/headless"
 )
 
+func TestRemoteLogOpenCloseStopsSSHStream(t *testing.T) {
+	stopped := make(chan struct{})
+	state, _, fake, _ := liveSession(t)
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("missing active session")
+	}
+	if session.isADBLogcatHost() || !session.host.isSSH() {
+		t.Fatal("fixture is not an ordinary SSH host")
+	}
+	path := remoteLogPath{Name: "App log", Path: "/var/log/app.log"}
+	state.hosts[state.hostIndex(session.HostID)].RemoteLogPaths = []remoteLogPath{path}
+	fake.streamCommand = func(ctx context.Context, _ string, _ int, _ func([]byte) bool) error {
+		<-ctx.Done()
+		close(stopped)
+		return ctx.Err()
+	}
+	if !state.clickRemoteLogs(hitServerLogs) || session.remoteLogs == nil {
+		t.Fatal("opening remote logs did not create a view")
+	}
+	view := session.remoteLogs
+	if view.logcat != nil {
+		t.Fatal("ordinary SSH logs initialized the ADB logcat view")
+	}
+	state.followRemoteLog(session, view, path)
+	if view.selected != path || view.cancel == nil {
+		t.Fatal("opening an SSH log path did not start its stream")
+	}
+	state.closeRemoteLogs(session)
+	if session.remoteLogs != nil {
+		t.Fatal("closing remote logs retained its view")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closing remote logs did not stop the SSH stream")
+	}
+}
+
 // TestRemoteLogAutoScrollPauseStaysOffAfterScrollingToEnd guards the explicit
 // pause: the switch stays off when the user scrolls back to the newest line or
 // when more lines arrive, until the switch (or End) asks for the tail again.

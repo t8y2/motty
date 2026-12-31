@@ -14,6 +14,59 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
+func TestBorderlessADBLogcatOpenCloseAndReopen(t *testing.T) {
+	started := make(chan struct{}, 2)
+	stopped := make(chan struct{}, 2)
+	state, _, fake, _ := liveSession(t)
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("missing active session")
+	}
+	session.host.Protocol = protocolADB
+	session.host.Address = "192.168.1.8:5555"
+	session.conn = &fakeADBLogcatConn{
+		fakeConn: fake,
+		streamFn: func(ctx context.Context, _ adb.LogcatOptions, _ int, onStart func(), _ func([]byte) bool) error {
+			if onStart != nil {
+				onStart()
+			}
+			started <- struct{}{}
+			<-ctx.Done()
+			stopped <- struct{}{}
+			return ctx.Err()
+		},
+	}
+	state.setBorderless(true)
+	if !state.borderlessActive() {
+		t.Fatal("borderless mode did not activate for the terminal workspace")
+	}
+	t.Cleanup(func() { state.closeRemoteLogs(session) })
+
+	for cycle := range 2 {
+		if !state.clickRemoteLogs(hitServerLogs) {
+			t.Fatal("Logcat toolbar action was not handled")
+		}
+		view := session.remoteLogs
+		if view == nil || view.logcat == nil || !view.borderless {
+			t.Fatal("opening Logcat did not create a borderless log view")
+		}
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("Logcat stream %d did not start", cycle+1)
+		}
+		state.closeRemoteLogs(session)
+		if session.remoteLogs != nil {
+			t.Fatal("closing Logcat retained its view")
+		}
+		select {
+		case <-stopped:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("closing Logcat did not stop stream %d", cycle+1)
+		}
+	}
+}
+
 func TestADBLogcatPanelHeadlessLayoutAndControls(t *testing.T) {
 	var clearCount atomic.Int32
 	state, _, fake, _ := liveSession(t)

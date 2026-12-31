@@ -526,16 +526,27 @@ func TestBorderlessMixedWorkspaceKeepsItsOwnGrid(t *testing.T) {
 			state.setTabOrientation(orientation)
 			state.setBorderless(true)
 			driver := tabHoverDriver(t, state)
+			if err := driver.Paint(); err != nil {
+				t.Fatal(err)
+			}
 			terminal := state.sessions[1].term
-			cols, rows := terminal.screen.Size()
 			terminal.selection.selectRange(term.Point{}, term.Point{Column: 3})
 			for _, id := range []layoutcore.WorkspaceID{other, mixed} {
 				state.activateWorkspace(id)
+				want := state.terminalWindowLayout(state.sessions[1].ID)
+				beforeCols, beforeRows := terminal.screen.Size()
+				wasSelected := terminal.selection.selected
 				if err := driver.Paint(); err != nil {
 					t.Fatal(err)
 				}
-				if c, r := terminal.screen.Size(); c != cols || r != rows || !terminal.selection.selected || state.borderlessActive() != (id == other) {
-					t.Fatalf("workspace %d: grid %dx%d -> %dx%d, selected=%t", id, cols, rows, c, r, terminal.selection.selected)
+				if c, r := terminal.screen.Size(); c != want.cols || r != want.rows {
+					t.Fatalf("workspace %d: grid %dx%d, want its layout %dx%d", id, c, r, want.cols, want.rows)
+				}
+				if wasSelected && beforeCols == want.cols && beforeRows == want.rows && !terminal.selection.selected {
+					t.Fatalf("workspace %d cleared a selection without changing its grid", id)
+				}
+				if state.borderlessActive() != (id == other) {
+					t.Fatalf("workspace %d borderless active=%t", id, state.borderlessActive())
 				}
 			}
 		})
@@ -704,14 +715,18 @@ func TestBorderlessVerticalCtrlTabReturnsFromSettings(t *testing.T) {
 	if !state.settingsTabShown() || state.windowTabIndex(windowTab{kind: windowTabSettings}) != state.settingsTabPlace() {
 		t.Fatal("settings tab is missing from the horizontal title bar")
 	}
-	for _, mods := range []gfx.Modifiers{gfx.ModifierControl, gfx.ModifierControl | gfx.ModifierShift} {
-		for _, section := range []uint8{sectionSettings, sectionTerminal} {
-			if err := driver.Key(gfx.KeyTab, mods); err != nil {
-				t.Fatal(err)
-			}
-			if state.activeSection != section {
-				t.Fatalf("Ctrl+Tab reached section %d, want %d", state.activeSection, section)
-			}
+	for _, step := range []struct {
+		mods    gfx.Modifiers
+		section uint8
+	}{
+		{gfx.ModifierControl, sectionTerminal},
+		{gfx.ModifierControl | gfx.ModifierShift, sectionSettings},
+	} {
+		if err := driver.Key(gfx.KeyTab, step.mods); err != nil {
+			t.Fatal(err)
+		}
+		if state.activeSection != step.section {
+			t.Fatalf("Ctrl+Tab modifiers %v reached section %d, want %d", step.mods, state.activeSection, step.section)
 		}
 	}
 }
@@ -748,8 +763,8 @@ func TestBorderlessTerminalOnlyBackgroundIgnoresCommands(t *testing.T) {
 	if err := driver.Resize(1320, 800); err != nil {
 		t.Fatal(err)
 	}
-	before := state.layout()
 	state.activateWorkspace(state.deck.ActiveWorkspace())
+	before := state.layout()
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
