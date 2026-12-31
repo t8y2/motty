@@ -87,6 +87,9 @@ func (state *State) paintEditorSetting(page *settingsPage) {
 	if state.editorSelected() >= 0 && !state.editorInstalled(state.defaultEditor) {
 		hint = m.FilesEditorNotFound
 	}
+	// Confirming a choice here also records that the editor opens files, so the
+	// row names both fields.
+	page.editing("default_editor", "default_editor_opens_files")
 	controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), 0)
 	controlWidth = min(controlWidth, max(page.width-60, 0))
 	page.lineWith(m.FilesEditor, state.settingsEditorDescription(), controlWidth, func() {

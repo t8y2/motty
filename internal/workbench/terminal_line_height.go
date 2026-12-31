@@ -48,6 +48,7 @@ func (state *State) paintTerminalLineHeightSetting(page *settingsPage) {
 	slider := &state.terminalLineHeight
 	label := state.messages.Tools.LineHeightRow
 	// No label association: a slider is dragged, so the row's blank space must not press it.
+	page.editing("terminal_line_height", "terminal_line_height_percent")
 	page.lineFor(gfx.ID{}, label, "", 182, func() {
 		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			wasDragging := slider.Dragging()

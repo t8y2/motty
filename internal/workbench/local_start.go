@@ -44,6 +44,7 @@ func (state *State) settingsLocalStartLabel(policy localStartPolicy) string {
 // settings.
 func (state *State) paintLocalStartSetting(page *settingsPage) {
 	policy := state.localStart
+	page.editing("local_start")
 	settingsChoiceRow(page, state.messages.SettingsLocalStart, "", &policy, settingsLocalStartChoices[:], state.settingsLocalStartLabel,
 		func() { state.setLocalStartPolicy(policy); state.save() }, nil)
 }

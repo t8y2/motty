@@ -49,6 +49,7 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: scope, count: len(choices)})
 	page.separator()
 	row := ui.Column().MinHeight(page.rowHeight).PadSides(12, settingsRowPadX, 12, settingsRowPadX).Gap(8)
+	page.markRow(row, label)
 	page.matchAnchor(label, row, 0)
 	row.Children(func() {
 		ui.Column().FillWidth().Children(func() {
@@ -225,6 +226,9 @@ func (page *settingsPage) pictureOption(box ui.Box, id gfx.ID, label string, cho
 // Appearance previews share the line equally. At narrow widths use two
 // complete pairs, keeping the original radio order across lines.
 func (state *State) paintAppearanceMode(page *settingsPage) {
+	// The custom colors a custom appearance edits are the same option, so a color
+	// changed further down the page marks the row that chose the appearance.
+	page.editing("theme", "application_theme")
 	pal := state.pal
 	const gap = float32(16)
 	cols := len(settingsAppearanceChoices)
@@ -240,6 +244,9 @@ func (state *State) paintAppearanceMode(page *settingsPage) {
 	view := &state.settings
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: hitSettingsPictureAppearance, count: len(settingsAppearanceChoices)})
 	flow := ui.Flow().FillWidth().Gap(gap).LineGap(12).MarginSides(3, 0, 13, 0)
+	// The row the cards fill is the row the option marks: nothing here goes
+	// through settingsPictureRow, so the mark is taken by hand.
+	page.markRow(flow, state.messages.SettingsAppearance)
 	page.matchAnchor(state.messages.SettingsAppearance, flow, 0)
 	flow.Children(func() {
 		for i, mode := range settingsAppearanceChoices {

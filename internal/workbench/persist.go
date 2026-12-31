@@ -1480,6 +1480,9 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 		state.configurationSaved(changedSavedFields(*state.lastSaved(), snapshot), shared, flushSync)
 	}
 	state.recordSaved(snapshot)
+	// The marks were refreshed before this recovery ran, from the state it has
+	// now replaced: read them again from what the recovered write put in store.
+	state.refreshChangedSettings(*state.lastSaved())
 	state.status = previous
 	return nil
 }
@@ -1506,6 +1509,10 @@ func (p *persisted) commit(snapshot savedState, expected ...configstore.Key) sav
 }
 
 func (state *State) finishCommit(result saveOutcome, flushSync, notify bool) error {
+	// The marks say what the store now holds, whichever path wrote it: the
+	// synchronous save and the writer's queued one both finish here, so a window
+	// the application drives marks a change as soon as its save lands.
+	state.refreshChangedSettings(*state.lastSaved())
 	if result.err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, result.err)
 		return result.err
@@ -1627,6 +1634,10 @@ func (state *State) reloadSettings() error {
 	language := state.language
 	state.restoreSettings(saved)
 	state.setBase(base)
+	// The marks are the store's, which this window has just read back: the state
+	// the file holds, not the saved record, which leaves the fields at their
+	// defaults out of what it carries.
+	state.refreshChangedSettings(state.snapshot())
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.forgetSaved()
