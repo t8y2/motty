@@ -101,7 +101,7 @@ func (remote *deviceRemote) ReadDir(directory string) ([]os.FileInfo, error) {
 	if target != "" && !strings.HasSuffix(target, "/") {
 		target += "/"
 	}
-	command, err := scpclient.Command(listFolder, target)
+	command, err := scpclient.Command(scpclient.PlainListEnv+" "+listFolder, target)
 	if err != nil {
 		return nil, err
 	}
@@ -127,12 +127,12 @@ func (remote *deviceRemote) Close() error { return nil }
 
 // Lstat describes a path without following a symbolic link.
 func (remote *deviceRemote) Lstat(name string) (os.FileInfo, error) {
-	return remote.stat("ls -ld -- {}", name)
+	return remote.stat(scpclient.PlainListEnv+" ls -ld -- {}", name)
 }
 
 // Stat follows symbolic links to their final target.
 func (remote *deviceRemote) Stat(name string) (os.FileInfo, error) {
-	info, err := remote.stat("ls -ldL -- {}", name)
+	info, err := remote.stat(scpclient.PlainListEnv+" ls -ldL -- {}", name)
 	if err != nil {
 		return nil, err
 	}
