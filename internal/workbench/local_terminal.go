@@ -68,18 +68,9 @@ func (conn *localConn) SubmitKeyPassphrase(string) {}
 func (conn *localConn) SkipIdentity()              {}
 func (conn *localConn) Cancel()                    {}
 
-// errNoLocalContainerShell is what a local terminal answers when asked to run a
-// container shell: only a distribution has an environment to enter.
-var errNoLocalContainerShell = errors.New("workbench: container shells need a WSL distribution")
-
 func (conn *localConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if conn.startErr != nil {
 		return nil, conn.startErr
-	}
-	if config.Command != "" && runtime.GOOS == "windows" {
-		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
-			return nil, errNoLocalContainerShell
-		}
 	}
 	shell, err := localshell.Start(conn.shellConfig(config, runtime.GOOS))
 	if err != nil {
@@ -141,14 +132,20 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 	}
 	if config.Command != "" {
 		shell.FallbackShells = nil
+		shell.UserArgs = nil
 		// A container shell runs the command instead of a login shell. wsl.exe
 		// starts the distribution's /bin/sh with it, and exec leaves the
 		// terminal and its signals to the container's shell.
 		shell.Args = []string{"/bin/sh", "-c", "exec " + config.Command}
 		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
 			// A program on this computer is started by the shell itself, not
-			// handed to the user's shell as a script to read.
-			shell.Shell, shell.Args = "/bin/sh", []string{"-c", "exec " + config.Command}
+			// handed to the user's shell as a script to read. Windows has no
+			// /bin/sh, so a local container shell runs through PowerShell.
+			if goos == "windows" {
+				shell.Shell, shell.Args = "powershell.exe", []string{"-NoProfile", "-Command", config.Command}
+			} else {
+				shell.Shell, shell.Args = "/bin/sh", []string{"-c", "exec " + config.Command}
+			}
 		}
 		return shell
 	}

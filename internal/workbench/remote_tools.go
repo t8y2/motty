@@ -614,14 +614,13 @@ type remoteToolsView struct {
 }
 
 // remoteToolsOffered reports whether a session can list processes and
-// containers: a live shell on a connected server, or on a WSL distribution,
-// which runs the same Linux commands inside it. A plain local terminal is not
-// offered them, since its own processes are already in the resource monitor.
+// containers: a live shell on a connected server, a WSL distribution, or a
+// local terminal on this computer, where the same commands run locally.
 func (state *State) remoteToolsOffered(session *Session) bool {
 	if session == nil || session.conn == nil || session.phase != sshconn.PhaseConnected || session.term == nil || !session.term.live {
 		return false
 	}
-	return session.hasServer() || session.wslDistro() != ""
+	return session.hasServer() || session.isLocal()
 }
 
 func (state *State) openRemoteTools(session *Session) {
@@ -962,7 +961,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.followContainerLog(container)
 	case id == hitRemoteShell && (view.tab == remoteContainers || view.tab == remoteCompose || view.tab.hasContainerGroups()):
 		source, ok := state.remoteSession()
-		if !ok || commandSystem(source) == sshconn.SystemWindows {
+		if !ok || !containerShellSupported(source) {
 			view.status, view.failed = m.RemoteShellUnsupportedHost, true
 			return
 		}
@@ -2138,7 +2137,7 @@ var containerShellPresets = [...]string{"bash", "sh", "ash", "zsh"}
 
 func (state *State) remoteShellSupported() bool {
 	source, ok := state.remoteSession()
-	return ok && commandSystem(source) != sshconn.SystemWindows
+	return ok && containerShellSupported(source)
 }
 
 func (state *State) effectiveContainerShellConfig() (containerShellMode, string) {
@@ -2823,7 +2822,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
-			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || commandSystem(source) == sshconn.SystemWindows})
+			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || !containerShellSupported(source)})
 			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 		} else {
 			project, selected := state.selectedCompose()
@@ -2842,7 +2841,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
 			add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
-			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || commandSystem(source) == sshconn.SystemWindows})
+			add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !child.Running() || selectedPending || !connected || !containerShellSupported(source)})
 			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 		} else if view.tab == remoteImages {
 			// An image row keeps the image's actions; its members have their own.
@@ -2887,7 +2886,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 			add(components.ButtonAction{ID: hitRemoteRename, Label: m.RemoteRename, Variant: components.ButtonDefault, Disabled: !selected})
 		}
 		add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
-		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !selected || !container.Running() || selectedPending || !connected || commandSystem(source) == sshconn.SystemWindows})
+		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !selected || !container.Running() || selectedPending || !connected || !containerShellSupported(source)})
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})
 	}
 	for i := 1; i < count; i++ {

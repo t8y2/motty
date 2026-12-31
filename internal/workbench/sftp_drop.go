@@ -734,7 +734,7 @@ func (state *State) terminalTakesPaths(x, y float32) bool {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	return ok && session.isLocal() && session.term != nil && session.term.shell != nil
+	return ok && session.isLocal() && (session.containerCommand == "" || session.commandSeesHostFiles) && session.term != nil && session.term.shell != nil
 }
 
 // clearDrop ends a hover over the panel or a terminal and reports whether

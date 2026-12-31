@@ -216,15 +216,84 @@ func TestLocalTerminalNetworkProxyEnvironment(t *testing.T) {
 	}
 }
 
-func TestLocalTerminalOffersTheMonitorButNoRemoteOnlyTools(t *testing.T) {
+func TestLocalContainerShellConfig(t *testing.T) {
+	unix := newLocalConn("/bin/zsh", networkProxyDirect)
+	config := unix.shellConfig(sshconn.ShellConfig{Command: "docker exec -it web sh"}, "darwin")
+	if config.Shell != "/bin/sh" || !slices.Equal(config.Args, []string{"-c", "exec docker exec -it web sh"}) {
+		t.Fatalf("unix container shell config = %q %q", config.Shell, config.Args)
+	}
+
+	win := newLocalConn("powershell.exe", networkProxyDirect)
+	win.args = []string{"-NoLogo"}
+	config = win.shellConfig(sshconn.ShellConfig{Command: "docker exec -it web sh"}, "windows")
+	if config.Shell != "powershell.exe" || !slices.Equal(config.Args, []string{"-NoProfile", "-Command", "docker exec -it web sh"}) || len(config.UserArgs) != 0 {
+		t.Fatalf("windows container shell config = %q %q userArgs=%q", config.Shell, config.Args, config.UserArgs)
+	}
+}
+
+func TestContainerSupportForLocalSessions(t *testing.T) {
+	state := &State{}
+	local := &Session{
+		host: Host{Protocol: protocolLocal, System: sshconn.SystemDarwin},
+		conn: newLocalConn("/bin/zsh", networkProxyDirect),
+	}
+	if !containerShellSupported(local) || !state.sessionContainerSupported(local) {
+		t.Fatal("local POSIX terminal should support container shells and files")
+	}
+	remoteWindows := &Session{
+		host: Host{Protocol: protocolSSH, System: sshconn.SystemWindows},
+		conn: &fakeConn{},
+	}
+	if containerShellSupported(remoteWindows) || state.sessionContainerSupported(remoteWindows) {
+		t.Fatal("remote Windows host should not offer POSIX container shells or files")
+	}
+	localWindows := &Session{
+		host: Host{Protocol: protocolLocal, System: sshconn.SystemWindows},
+		conn: newLocalConn("powershell.exe", networkProxyDirect),
+	}
+	if !containerShellSupported(localWindows) {
+		t.Fatal("local Windows terminal should support container shells through PowerShell")
+	}
+	if state.sessionContainerSupported(localWindows) {
+		t.Fatal("local Windows terminal should not offer POSIX container files")
+	}
+	localWSL := &Session{
+		host: Host{Protocol: protocolWSL, Address: "Ubuntu", System: sshconn.SystemWindows},
+		conn: newLocalConn(localshell.WSLShell("Ubuntu"), networkProxyDirect),
+	}
+	if !containerShellSupported(localWSL) {
+		t.Fatal("WSL terminal should support container shells")
+	}
+	if state.sessionContainerSupported(localWSL) {
+		t.Fatal("WSL terminal should not use host /bin/sh local container files executor")
+	}
+
+	localContainer := &Session{
+		host:             Host{Protocol: protocolLocal, System: sshconn.SystemDarwin},
+		conn:             newLocalConn("/bin/zsh", networkProxyDirect),
+		containerCommand: "docker exec -it web sh",
+		term:             &terminal{shell: &fakeShell{}},
+	}
+	if sftpPathDropAllowed(true, localContainer) {
+		t.Fatal("local container shell must not accept host file paths")
+	}
+	if !sftpPathDropAllowed(false, localContainer) {
+		t.Fatal("local container shell should accept container file paths")
+	}
+	if state.canPasteImage(localContainer) {
+		t.Fatal("local container shell must not paste host-cached image paths")
+	}
+}
+
+func TestLocalTerminalOffersTheMonitorAndContainerTools(t *testing.T) {
 	state, session := openLocal(t)
 	state.Wake()
 	session.term.live = true
 	if _, _, offered := state.remoteStatsToggle(session); !offered {
 		t.Fatal("the resource monitor is not offered for this computer")
 	}
-	if state.remoteToolsOffered(session) {
-		t.Fatal("the remote tools are offered for this computer")
+	if !state.remoteToolsOffered(session) || !containerShellSupported(session) {
+		t.Fatal("the container tools are not offered for this computer")
 	}
 	// The local connection refuses every command, so a local monitor must run
 	// its own and never ask the connection to.
