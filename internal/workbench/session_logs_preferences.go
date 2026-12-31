@@ -20,7 +20,7 @@ type savedSessionLogsView struct {
 
 var sessionLogTimeKeys = [...]string{"all", "today", "week", "month", "custom"}
 var sessionLogStatusKeys = [...]string{"all", "connecting", "active", "reconnecting", "ended", "failed", "interrupted", "tracking_stopped"}
-var sessionLogProtocolKeys = [...]string{"all", "ssh", "local", "telnet", "serial", "vnc", "rdp"}
+var sessionLogProtocolKeys = [...]string{"all", "ssh", "local", "telnet", "serial", "vnc", "rdp", "spice"}
 var sessionLogOutcomeKeys = [...]string{"all", "normal", "abnormal", "tracking_stopped"}
 var sessionLogSortKeys = [...]string{"started_desc", "started_asc", "duration_desc", "duration_asc"}
 

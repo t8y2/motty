@@ -382,3 +382,12 @@ func makeRecordID(i int) []byte {
 	buf[31] = hexDigits[i&0xf]
 	return buf
 }
+
+func TestSessionLogsRestoreSPICEFilter(t *testing.T) {
+	var state, restored State
+	state.sessionLogs.view.protocolFilter = sessionlog.ProtocolSPICE
+	restored.restoreSessionLogsView(state.currentSessionLogsView())
+	if got := restored.sessionLogs.view.protocolFilter; got != sessionlog.ProtocolSPICE {
+		t.Fatalf("restored protocol = %v, want SPICE", got)
+	}
+}
