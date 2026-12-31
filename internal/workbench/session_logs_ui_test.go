@@ -747,3 +747,65 @@ func TestSessionLogsFavoriteOutOfOrderAckAcrossTwoWindows(t *testing.T) {
 			stateA.sessionLogs.view.rows[0].Favorite, stateB.sessionLogs.view.rows[0].Favorite)
 	}
 }
+
+func TestSessionLogsLoadMoreDuringReconcileReconcilesEarlierRows(t *testing.T) {
+	now := time.Duration(0)
+	_, options := sessionLogTestOptions(t, &now)
+	state := newTestState(t, options)
+	base := state.wallNow()
+	const total = 55
+	for i := 0; i < total; i++ {
+		record := sessionlog.Record{
+			ID: string(makeRecordID(i + 1)), RunID: state.sessionLogs.runID,
+			Host: "app.example.com", Address: "10.0.0.1", Account: "root", Port: 22,
+			Protocol: sessionlog.ProtocolSSH, Status: sessionlog.StatusEnded, Reason: sessionlog.ReasonUserClosed,
+			StartedAt: base.Add(-time.Duration(i+1) * time.Minute),
+			EndedAt:   base.Add(-time.Duration(i+1)*time.Minute + 30*time.Second),
+		}
+		if err := state.sessionLogs.store.Start(record); err != nil {
+			t.Fatalf("seed session log %d: %v", i, err)
+		}
+		if err := state.sessionLogs.store.Finish(record.ID, record.Status, record.EndedAt, record.Reason); err != nil {
+			t.Fatalf("finish session log %d: %v", i, err)
+		}
+	}
+	state.openSessionLogs()
+	deadline := time.Now().Add(5 * time.Second)
+	for (len(state.sessionLogs.view.rows) < sessionLogPageSize || state.sessionLogs.view.loading) && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	view := &state.sessionLogs.view
+	if len(view.rows) != sessionLogPageSize || !view.more {
+		t.Fatalf("unexpected initial page: len=%d more=%v", len(view.rows), view.more)
+	}
+	targetID := view.rows[0].ID
+	if err := state.sessionLogs.store.SetFavorite(targetID, true); err != nil {
+		t.Fatalf("SetFavorite(true): %v", err)
+	}
+	// Start a reconcile, then immediately click Load More before it lands.
+	state.reconcileSessionLogRows()
+	if !view.reconciling {
+		t.Fatal("expected reconcile to be in flight")
+	}
+	state.loadMoreSessionLogs()
+	if !view.reconcilePending {
+		t.Fatal("expected reconcilePending to be preserved across Load More")
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for (view.loadingMore || view.reconciling || view.reconcilePending) && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if view.loadingMore || view.reconciling || view.reconcilePending {
+		t.Fatalf("load more/reconcile did not finish: loadingMore=%v reconciling=%v pending=%v",
+			view.loadingMore, view.reconciling, view.reconcilePending)
+	}
+	if len(view.rows) != total {
+		t.Fatalf("loaded rows = %d, want %d", len(view.rows), total)
+	}
+	if !view.rows[0].Favorite || !view.page[0].favorite {
+		t.Fatalf("earlier row favorite was not reconciled after Load More: row=%v page=%v",
+			view.rows[0].Favorite, view.page[0].favorite)
+	}
+}

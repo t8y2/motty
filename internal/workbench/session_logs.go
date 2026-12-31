@@ -76,18 +76,19 @@ type sessionLogsView struct {
 
 	unavailable bool
 
-	selected        string
-	favoritePending string
-	reconcileGen    uint64
-	reconciling     bool
-	events          []sessionlog.Event
-	eventsFor       string
-	eventsMore      bool
-	eventsErr       string
-	eventsLoad      bool
-	eventGen        uint64
-	selectedGen     uint64
-	selectedLive    bool
+	selected         string
+	favoritePending  string
+	reconcileGen     uint64
+	reconciling      bool
+	reconcilePending bool
+	events           []sessionlog.Event
+	eventsFor        string
+	eventsMore       bool
+	eventsErr        string
+	eventsLoad       bool
+	eventGen         uint64
+	selectedGen      uint64
+	selectedLive     bool
 
 	// The page.
 	search text.Editor
@@ -616,6 +617,7 @@ func (state *State) refreshSessionLogsAt(resetScroll bool) {
 	view.loading = true
 	view.loadingMore = false
 	view.reconciling = false
+	view.reconcilePending = false
 	view.err = ""
 	// A new query starts at the newest record again; a page cursor belongs to
 	// the query that produced it.
@@ -653,6 +655,9 @@ func (state *State) loadMoreSessionLogs() {
 	state.sessionLogs.requestGeneration++
 	generation := state.sessionLogs.requestGeneration
 	view.loadingMore = true
+	if view.reconciling {
+		view.reconcilePending = true
+	}
 	view.reconciling = false
 	view.err = ""
 	query := view.query
@@ -762,15 +767,21 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 		if !result.appendPage {
 			view.rows = nil
 			view.more = false
+			view.reconcilePending = false
 		}
 		state.reportSessionLogProblem("list", result.err)
 		state.prepareSessionLogsView()
+		if result.appendPage && view.reconcilePending {
+			view.reconcilePending = false
+			state.reconcileSessionLogRows()
+		}
 		return
 	}
 	if result.appendPage {
 		view.rows = append(view.rows, result.page.Records...)
 	} else {
 		view.rows = result.page.Records
+		view.reconcilePending = false
 	}
 	view.next = result.page.Next
 	view.more = result.page.More
@@ -781,6 +792,10 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 	if view.detailOpen && view.selected != "" {
 		state.loadSessionLogEvents(view.selected)
 		state.prepareSessionLogDetail()
+	}
+	if result.appendPage && view.reconcilePending {
+		view.reconcilePending = false
+		state.reconcileSessionLogRows()
 	}
 }
 
