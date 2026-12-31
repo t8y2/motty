@@ -738,7 +738,9 @@ func TestCancellingAnUploadDoesNotPrintTheReceiversLastAnswer(t *testing.T) {
 		t.Run(stop, func(t *testing.T) {
 			state, session, shell := transferState(t)
 			path := filepath.Join(t.TempDir(), "up.bin")
-			if err := os.WriteFile(path, make([]byte, 400000), 0o600); err != nil {
+			// Exceed the 512 KiB PTY upload window so the sender still awaits
+			// the first window's acknowledgement when the upload is cancelled.
+			if err := os.WriteFile(path, make([]byte, 600000), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
