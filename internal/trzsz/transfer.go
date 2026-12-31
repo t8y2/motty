@@ -79,6 +79,14 @@ type Transfer struct {
 	leftover []byte
 
 	dirMode bool
+	// protocol is the version the remote chose from the offer, and bufSize
+	// the longest data line it wants under protocol 2.
+	protocol int
+	bufSize  int64
+	// stream and receive carry the current file under protocol 2.
+	stream  *streamSend
+	receive *streamReceive
+	stats   transferStats
 
 	expect string
 	stage  stage
@@ -109,6 +117,11 @@ type Transfer struct {
 // NewSend starts an upload for an offer from trz. The caller has already asked
 // the user which files to send.
 func NewSend(files []SendFile, trigger Trigger) (*Transfer, error) {
+	return newSend(files, trigger, streamProtocol)
+}
+
+// newSend offers protocol to the remote; the tests use it to compare versions.
+func newSend(files []SendFile, trigger Trigger, protocol int) (*Transfer, error) {
 	if !trigger.Sending() {
 		return nil, errors.New("trzsz: the remote is not receiving files")
 	}
@@ -136,12 +149,18 @@ func NewSend(files []SendFile, trigger Trigger) (*Transfer, error) {
 		digest:    md5.New(),
 		chunkSize: sendChunk,
 	}
-	transfer.declare(true)
+	transfer.declare(true, protocol)
 	return transfer, nil
 }
 
 // NewReceive starts a download for an offer from tsz into dir.
 func NewReceive(dir string, trigger Trigger) (*Transfer, error) {
+	return newReceive(dir, trigger, streamProtocol)
+}
+
+// newReceive offers protocol to the remote; the tests use it to compare
+// versions.
+func newReceive(dir string, trigger Trigger, protocol int) (*Transfer, error) {
 	if trigger.Sending() {
 		return nil, errors.New("trzsz: the remote is not sending files")
 	}
@@ -161,14 +180,14 @@ func NewReceive(dir string, trigger Trigger) (*Transfer, error) {
 		stage:    stageConfig,
 		topNames: make(map[int]string),
 	}
-	transfer.declare(true)
+	transfer.declare(true, protocol)
 	return transfer, nil
 }
 
 // Decline answers an offer the user turned down. The remote program then exits
 // on its own instead of waiting out its timeout.
 func Decline(trigger Trigger) ([]byte, error) {
-	payload, err := json.Marshal(declarationFor(false))
+	payload, err := json.Marshal(declarationFor(false, streamProtocol))
 	if err != nil {
 		return nil, err
 	}
@@ -281,8 +300,8 @@ func (t *Transfer) handle(kind, payload string) {
 	}
 }
 
-func (t *Transfer) declare(confirm bool) {
-	payload, err := json.Marshal(declarationFor(confirm))
+func (t *Transfer) declare(confirm bool, protocol int) {
+	payload, err := json.Marshal(declarationFor(confirm, protocol))
 	if err != nil {
 		t.fail(err)
 		return
@@ -309,6 +328,8 @@ func (t *Transfer) onConfig(payload string) {
 		return
 	}
 	t.dirMode = cfg.Dir
+	t.protocol = cfg.Protocol
+	t.bufSize = cfg.BufSize
 	if t.sending {
 		if !cfg.Dir && t.tree() {
 			t.fail(errors.New("trzsz: the remote does not accept a directory"))
@@ -431,6 +452,17 @@ func (t *Transfer) onSendSize(payload string) {
 		return
 	}
 	t.digest.Reset()
+	if t.protocol >= streamProtocol {
+		stream, err := newStreamSend(t.bufSize)
+		if err != nil {
+			t.fail(err)
+			return
+		}
+		t.stream = stream
+		t.expect, t.stage = "SUCC", stageSendData
+		t.streamFill()
+		return
+	}
 	t.sendChunk()
 }
 
@@ -459,6 +491,10 @@ func (t *Transfer) sendChunk() {
 }
 
 func (t *Transfer) onSendData(payload string) {
+	if t.stream != nil {
+		t.onStreamAck(payload)
+		return
+	}
 	length, err := parseCount(payload)
 	if err != nil {
 		t.fail(err)
@@ -550,6 +586,11 @@ func (t *Transfer) onReceiveSize(payload string) {
 	t.size = size
 	t.sendInteger("SUCC", size)
 	t.digest = md5.New()
+	if t.protocol >= streamProtocol {
+		t.receive = startStreamReceive(t.current, t.digest, size)
+		t.expect, t.stage = "DATA", stageReceiveData
+		return
+	}
 	if size == 0 {
 		t.expect, t.stage = "MD5", stageReceiveDigest
 		return
@@ -558,6 +599,10 @@ func (t *Transfer) onReceiveSize(payload string) {
 }
 
 func (t *Transfer) onReceiveData(payload string) {
+	if t.receive != nil {
+		t.onStreamData(payload)
+		return
+	}
 	data, err := DecodeText(payload, maxChunk)
 	if err != nil {
 		t.fail(err)
@@ -717,6 +762,14 @@ func (t *Transfer) Close() {
 }
 
 func (t *Transfer) closeFiles() {
+	if t.stream != nil {
+		t.stream.close()
+		t.stream = nil
+	}
+	if t.receive != nil {
+		t.receive.stop()
+		t.receive = nil
+	}
 	if t.source != nil {
 		t.source.Close()
 		t.source = nil
