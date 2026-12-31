@@ -116,13 +116,13 @@ func (state *State) declareTransferDetailBody(entry *transferEntry, card gfx.ID,
 			localPath = strings.Join(snapshot.Archive.Sources, ", ")
 		}
 		add(m.LocalPath, localPath, folder)
-		add(m.RemotePath, snapshot.Destination, folder)
+		add(m.RemotePath, entry.displayDestinationPath(snapshot.Destination), folder)
 	case transferDownload:
 		add(m.LocalPath, snapshot.Destination, folder)
-		add(m.RemotePath, snapshot.Source, folder)
+		add(m.RemotePath, entry.displaySourcePath(snapshot.Source), folder)
 	case transferRemoteCopy:
-		add(m.SourcePath, snapshot.Source, folder)
-		add(m.TargetPath, snapshot.Destination, folder)
+		add(m.SourcePath, entry.displaySourcePath(snapshot.Source), folder)
+		add(m.TargetPath, entry.displayDestinationPath(snapshot.Destination), folder)
 	}
 	add(m.Size, entry.amount, fileIcon)
 	if snapshot.StartedAt.IsZero() {

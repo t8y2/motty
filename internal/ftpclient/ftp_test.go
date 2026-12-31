@@ -23,6 +23,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"motty/internal/charset"
 )
 
 // The session runs over in-memory pipes here, so the test needs no socket: the
@@ -2774,5 +2777,264 @@ func TestStatAmbiguousSameNamedChildSkipsCalibration(t *testing.T) {
 				t.Fatalf("ReadDir(/files) = %+v, %v, want ModTime=%v", entries, err, wantUTC)
 			}
 		})
+	}
+}
+
+func TestStatGBKChineseNotFoundMapsToNotExist(t *testing.T) {
+	rawNotFound, err := charset.EncodeFilename(`550 找不到文件 "IMG_20251031_115331.jpg".`, "GBK")
+	if err != nil {
+		t.Fatalf("encode GBK reply: %v", err)
+	}
+	rawMLSTNotFound, err := charset.EncodeFilename("550 文件不存在", "GBK")
+	if err != nil {
+		t.Fatalf("encode GBK MLST reply: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		mlst  bool
+		reply string
+	}{
+		{name: "size_and_list", mlst: false, reply: rawNotFound},
+		{name: "mlst", mlst: true, reply: rawMLSTNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "FEAT":
+					if tc.mlst {
+						say("211-Features:\n MLST\n UTF8\n EPSV\n211 End")
+					} else {
+						say("211-Features:\n UTF8\n EPSV\n211 End")
+					}
+				case "EPSV":
+					say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+				case "MLST", "SIZE", "LIST":
+					say(tc.reply)
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff, Encoding: "GBK"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			if _, err := client.Stat("/IMG_20251031_115331.jpg"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("Stat = %v, want os.ErrNotExist", err)
+			}
+		})
+	}
+}
+
+func TestStatGBKChinesePermissionRefusalIsNotNotExist(t *testing.T) {
+	for _, tc := range []struct {
+		msg      string
+		wantPerm bool
+	}{
+		{msg: `550 拒绝访问 "secret.jpg".`, wantPerm: true},
+		{msg: `550 拒绝访问，找不到文件`, wantPerm: true},
+		{msg: `550 没有权限 "secret.jpg".`, wantPerm: true},
+		{msg: `550 无法打开文件 "secret.jpg".`, wantPerm: false},
+	} {
+		t.Run(tc.msg, func(t *testing.T) {
+			raw, err := charset.EncodeFilename(tc.msg, "GBK")
+			if err != nil {
+				t.Fatalf("encode GBK reply: %v", err)
+			}
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "FEAT":
+					say("211-Features:\n UTF8\n EPSV\n211 End")
+				case "EPSV":
+					say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+				case "SIZE", "LIST":
+					say(raw)
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff, Encoding: "GBK"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			_, err = client.Stat("/secret.jpg")
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("reply %q collapsed to os.ErrNotExist: %v", tc.msg, err)
+			}
+			if got := IsPermissionError(err); got != tc.wantPerm {
+				t.Fatalf("IsPermissionError(%q) = %v, want %v", err, got, tc.wantPerm)
+			}
+			if !utf8.ValidString(err.Error()) || strings.ContainsRune(err.Error(), utf8.RuneError) {
+				t.Fatalf("error text was not cleanly decoded from GBK: %q", err.Error())
+			}
+			if !strings.Contains(err.Error(), tc.msg) {
+				t.Fatalf("error %q does not contain decoded message %q", err.Error(), tc.msg)
+			}
+		})
+	}
+}
+
+func TestFTPErrorDecodesGBKRepliesAndPreservesRawPWD(t *testing.T) {
+	rawDir, err := charset.EncodeFilename("/中文目录", "GBK")
+	if err != nil {
+		t.Fatalf("encode dir: %v", err)
+	}
+	rawRefused, err := charset.EncodeFilename(`550 拒绝访问 "/中文目录/test.jpg".`, "GBK")
+	if err != nil {
+		t.Fatalf("encode reply: %v", err)
+	}
+	rawMultiline, err := charset.EncodeFilename("550-第一行错误\r\n550-第二行错误\r\n550 结束", "GBK")
+	if err != nil {
+		t.Fatalf("encode multiline reply: %v", err)
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		br := bufio.NewReader(conn)
+		var dataLn net.Listener
+		defer func() {
+			if dataLn != nil {
+				_ = dataLn.Close()
+			}
+		}()
+		say := func(s string) { _, _ = conn.Write([]byte(s + "\r\n")) }
+		say("220 test")
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				return
+			}
+			cmd, _, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+			switch strings.ToUpper(cmd) {
+			case "USER":
+				say("331 password")
+			case "PASS":
+				say("230 ok")
+			case "FEAT":
+				say("211-Features:\r\n UTF8\r\n EPSV\r\n211 End")
+			case "TYPE":
+				say("200 ok")
+			case "OPTS":
+				say("200 ok")
+			case "PWD":
+				say(`257 "` + rawDir + `" is current directory.`)
+			case "EPSV":
+				if dataLn != nil {
+					_ = dataLn.Close()
+				}
+				dataLn, err = net.Listen("tcp4", "127.0.0.1:0")
+				if err != nil {
+					say("425 fail")
+					continue
+				}
+				port := dataLn.Addr().(*net.TCPAddr).Port
+				say(fmt.Sprintf("229 Entering Extended Passive Mode (|||%d|)", port))
+			case "STOR":
+				say(rawRefused)
+			case "DELE":
+				say(rawMultiline)
+			case "QUIT":
+				say("221 bye")
+				return
+			default:
+				say("502 unsupported")
+			}
+		}
+	}()
+	client, err := Dial(context.Background(), Config{Address: ln.Addr().String(), User: "u", Password: "p", TLS: TLSOff, Encoding: "GBK"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	// Protocol paths returned by PWD must stay in the server's raw bytes.
+	cwd, err := client.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cwd != rawDir {
+		t.Fatalf("Getwd = %x, want raw server bytes %x", cwd, rawDir)
+	}
+
+	_, err = client.OpenWrite(rawDir+"/test.jpg", false)
+	if err == nil {
+		t.Fatal("expected STOR error")
+	}
+	want := `550 拒绝访问 "/中文目录/test.jpg".`
+	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "/中文目录/test.jpg") {
+		t.Fatalf("STOR error = %q, want decoded command and reply containing %q", err.Error(), want)
+	}
+
+	err = client.Remove(rawDir + "/multi.txt")
+	if err == nil || !strings.Contains(err.Error(), "第一行错误\n第二行错误") {
+		t.Fatalf("multiline DELE error = %v, want decoded lines", err)
+	}
+
+	// Verify UTF-8 passthrough when a GBK host sends valid UTF-8.
+	utf8Msg := "550 拒绝访问 UTF-8"
+	if got := client.decodeText(utf8Msg); got != utf8Msg {
+		t.Fatalf("decodeText(valid UTF-8) = %q, want %q", got, utf8Msg)
+	}
+}
+
+func TestFTPErrorPrefixDoesNotSpoofClassification(t *testing.T) {
+	permWithNotFoundPath := &ftpError{code: 550, prefix: "STOR /不存在.txt: ", text: "550 拒绝访问"}
+	if !IsPermissionError(permWithNotFoundPath) {
+		t.Fatalf("expected permission refusal for %q", permWithNotFoundPath)
+	}
+	if isNotFoundFTP(permWithNotFoundPath) || IsNotFoundError(permWithNotFoundPath) {
+		t.Fatalf("path text spoofed not-found for %q", permWithNotFoundPath)
+	}
+
+	diskFullWithPermPath := &ftpError{code: 550, prefix: "STOR /permission.txt: ", text: "550 磁盘已满"}
+	if IsPermissionError(diskFullWithPermPath) || isNotFoundFTP(diskFullWithPermPath) || IsNotFoundError(diskFullWithPermPath) {
+		t.Fatalf("path text spoofed classification for %q", diskFullWithPermPath)
+	}
+}
+
+func TestIsNotFoundError_LocalizedAndCounterexamples(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		text string
+		want bool
+	}{
+		{550, `550 找不到文件 "IMG_20251031_115331.jpg".`, true},
+		{550, "550 文件不存在", true},
+		{550, "550 未找到文件", true},
+		{550, "550 没有找到文件", true},
+		{550, "550 无法找到文件", true},
+		{550, "550 系统找不到指定的文件。", true},
+		{550, "550 没有那个文件或目录", true},
+		{550, "550 无此文件", true},
+		{450, "450 无此目录", true},
+		{550, "550 文件已存在", false},
+		{550, "550 拒绝访问", false},
+		{550, "550 拒绝访问 - 找不到文件", false},
+		{500, "500 找不到文件", false},
+		{550, "550 磁盘已满", false},
+		{550, "550 不支持", false},
+		{550, "550 无法访问", false},
+	} {
+		err := &ftpError{code: tc.code, text: tc.text}
+		if got := IsNotFoundError(err); got != tc.want {
+			t.Errorf("IsNotFoundError(%d %q) = %v, want %v", tc.code, tc.text, got, tc.want)
+		}
+		if got := isNotFoundFTP(err); got != tc.want {
+			t.Errorf("isNotFoundFTP(%d %q) = %v, want %v", tc.code, tc.text, got, tc.want)
+		}
 	}
 }

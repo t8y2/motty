@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/charset"
 )
 
 var (
@@ -99,11 +100,12 @@ func (state *State) declareDownloadFailure(row ui.ListRow) {
 	h := &center.downloads
 	index := h.rows[row.Index]
 	f := h.selected.failures[index]
+	source := charset.DecodeFilename(f.source, h.selected.filenameEncoding)
 	target := state.maskAutoHostPath(f.destination, f.autoHostDir)
 	reason := state.maskAutoHostPath(f.reason, f.autoHostDir)
-	detail := f.source + " → " + target + "\n" + reason
+	detail := source + " → " + target + "\n" + reason
 	m := state.messages.Transfers
-	name := path.Base(f.source)
+	name := path.Base(source)
 	// The filename above the paths applies to both directories unless the
 	// local copy was renamed (for example, by Keep Both).
 	if filepath.Base(target) == name {
@@ -114,7 +116,7 @@ func (state *State) declareDownloadFailure(row ui.ListRow) {
 			HitWith(hitDownloadFailure.At(index), detail, gfx.HitOptions{Role: gfx.RoleGroup, Hint: detail, SkipFocus: true}).
 			Children(func() {
 				ui.Text(name).FontSize(metrics.FontSizeM).Weight(gfx.WeightBold).Color(pal.text).Ellipsis().FillWidth()
-				ui.Text(m.RemotePath + "  " + path.Dir(f.source)).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().FillWidth()
+				ui.Text(m.RemotePath + "  " + path.Dir(source)).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().FillWidth()
 				ui.Text(m.LocalPath + "  " + target).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().FillWidth()
 				ui.Text(state.sftpErrorText(reason)).FontSize(metrics.FontSizeS).Color(pal.danger).Ellipsis().FillWidth()
 			})

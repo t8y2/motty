@@ -595,10 +595,7 @@ func mapFTPError(err error) error {
 	}
 	text := strings.ToLower(err.Error())
 	switch {
-	case strings.Contains(text, "no such file"), strings.Contains(text, "not found"),
-		strings.Contains(text, "cannot find"), strings.Contains(text, "nothing to"),
-		strings.Contains(text, "can't check for file existence"),
-		strings.Contains(text, "cannot check for file existence"):
+	case ftpclient.IsNotFoundError(err), strings.Contains(text, "nothing to"):
 		return fmt.Errorf("%w: %s", os.ErrNotExist, err)
 	case strings.Contains(text, "exists"), strings.Contains(text, "already"):
 		return fmt.Errorf("%w: %s", os.ErrExist, err)

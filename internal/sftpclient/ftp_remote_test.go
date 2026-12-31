@@ -562,3 +562,43 @@ func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestFTPBackendGBKChineseNotFoundAllowsUpload(t *testing.T) {
+	fake := newFakeFTP()
+	fake.statErrs = map[string]error{"/IMG_20251031_115331.jpg": errors.New(`ftp: 550 找不到文件 "IMG_20251031_115331.jpg".`)}
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "GBK").(*ftpRemote)
+	defer remote.Close()
+
+	if _, err := remote.Lstat("/IMG_20251031_115331.jpg"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Lstat = %v, want os.ErrNotExist", err)
+	}
+	tf, err := remote.OpenTransferFile("/IMG_20251031_115331.jpg", os.O_WRONLY|os.O_CREATE)
+	if err != nil {
+		t.Fatalf("OpenTransferFile failed: %v", err)
+	}
+	if _, err := tf.Write([]byte("jpeg-data")); err != nil {
+		_ = tf.Close()
+		t.Fatalf("Write failed: %v", err)
+	}
+	if err := tf.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if got := string(fake.files["/IMG_20251031_115331.jpg"]); got != "jpeg-data" {
+		t.Fatalf("uploaded content = %q, want %q", got, "jpeg-data")
+	}
+}
+
+func TestFTPBackendGBKChinesePermissionRefusalBlocksUpload(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "GBK").(*ftpRemote)
+	defer remote.Close()
+	for _, msg := range []string{"拒绝访问", "没有权限", "只读", "拒绝访问，文件不存在"} {
+		fake.statErrs = map[string]error{"/secret.jpg": errors.New("ftp: 550 " + msg)}
+		if err := remote.CreateFile("/secret.jpg"); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("CreateFile after %q = %v, want os.ErrPermission", msg, err)
+		}
+		if _, ok := fake.files["/secret.jpg"]; ok {
+			t.Fatalf("CreateFile wrote after %q", msg)
+		}
+	}
+}
