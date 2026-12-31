@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,22 +211,12 @@ func TestSCPFolderUploadSendsRootIndexLast(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var sent []string
-			worker := NewWorker(func() (Remote, error) {
-				return NewSCP(func(command string) (scpclient.Channel, error) {
-					return startSCPOrderChannel(command, func(name string) {
-						mu.Lock()
-						sent = append(sent, name)
-						mu.Unlock()
-					})
-				}), nil
-			}, nil)
-			t.Cleanup(func() {
-				worker.Close()
-				select {
-				case <-worker.Done():
-				case <-time.After(5 * time.Second):
-					t.Error("SCP worker did not close")
-				}
+			worker := newSCPOrderWorker(t, func(command string) (scpclient.Channel, error) {
+				return startSCPOrderChannel(command, func(name string) {
+					mu.Lock()
+					sent = append(sent, name)
+					mu.Unlock()
+				})
 			})
 			id, queued := worker.QueueUpload(src, "site", true, ExistingFail)
 			if result := queueResult(t, id, queued, worker); result.Err != nil {
@@ -259,6 +250,70 @@ func TestSCPFolderUploadSendsRootIndexLast(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSCPFolderUploadWaitsForLinkedAssets(t *testing.T) {
+	requireSymlinkSupport(t)
+	refused := errors.New("server refused symbolic link")
+	for _, test := range []struct {
+		name    string
+		linkErr error
+		want    []string
+	}{
+		{"linked asset", nil, []string{"main.js", "app.js", "index.html"}},
+		{"refused link", refused, []string{"main.js", "app.js"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			src := t.TempDir()
+			for _, name := range []string{"main.js", "index.html"} {
+				if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink("main.js", filepath.Join(src, "app.js")); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var sent []string
+			record := func(name string) {
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, name)
+			}
+			worker := newSCPOrderWorker(t, func(command string) (scpclient.Channel, error) {
+				if strings.HasPrefix(command, "ln -s -- ") {
+					record("app.js")
+					if test.linkErr != nil {
+						return nil, test.linkErr
+					}
+				}
+				return startSCPOrderChannel(command, record)
+			})
+			id, queued := worker.QueueUpload(src, "site", true, ExistingReplace)
+			if got := queueResult(t, id, queued, worker).Err; !errors.Is(got, test.linkErr) {
+				t.Fatalf("upload error = %v, want %v", got, test.linkErr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(sent, test.want) {
+				t.Fatalf("SCP send order = %v, want %v", sent, test.want)
+			}
+		})
+	}
+}
+
+func newSCPOrderWorker(t *testing.T, start func(command string) (scpclient.Channel, error)) *Worker {
+	t.Helper()
+	worker := NewWorker(func() (Remote, error) { return NewSCP(start), nil }, nil)
+	t.Cleanup(func() {
+		worker.Close()
+		select {
+		case <-worker.Done():
+		case <-time.After(5 * time.Second):
+			t.Error("SCP worker did not close")
+		}
+	})
+	return worker
 }
 
 type scpPipeChannel struct {
