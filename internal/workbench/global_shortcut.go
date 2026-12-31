@@ -26,7 +26,7 @@ type GlobalShortcutPortal struct {
 
 func (portal *GlobalShortcutPortal) hasBinding(chord keymap.Chord, fallback bool) bool {
 	if actual, known := portal.Binding(); known {
-		return actual == chord
+		return sameGlobalShortcut(actual, chord)
 	}
 	return fallback
 }
@@ -123,6 +123,14 @@ func chordToGlobalShortcut(chord keymap.Chord) (app.GlobalShortcut, bool) {
 		return app.GlobalShortcut{}, false
 	}
 	return app.GlobalShortcut{Modifiers: chord.Modifiers, Key: name}, true
+}
+
+// sameGlobalShortcut reports whether two chords register the same key. With
+// Shift, an event may carry ~ where the desktop names the key `.
+func sameGlobalShortcut(a, b keymap.Chord) bool {
+	first, ok := chordToGlobalShortcut(a)
+	second, valid := chordToGlobalShortcut(b)
+	return ok && valid && first == second
 }
 
 func (state *State) restoreGlobalToggleShortcut(saved *savedGlobalShortcut) {
@@ -402,6 +410,10 @@ func bindGlobalToggleShortcutChecked(state *State, chord keymap.Chord, global ap
 						actual = chord
 					}
 				}
+			}
+			if sameGlobalShortcut(actual, chord) {
+				// Keep the recorded form, which in-app conflict checks compare.
+				actual = chord
 			}
 		}
 		if accept != nil && (result.Status != app.GlobalShortcutBound || actual != chord || !accept()) {

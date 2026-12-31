@@ -172,6 +172,40 @@ func TestGlobalToggleAcceptsPunctuation(t *testing.T) {
 	}
 }
 
+// Shift with Alt alone types ~ on Linux, while the desktop names the key `.
+func TestGlobalTogglePortalMatchesShiftedKey(t *testing.T) {
+	const modifiers = gfx.ModifierAlt | gfx.ModifierShift
+	recorded := keymap.Chord{Modifiers: modifiers, Char: '~'}
+	desktop := keymap.Chord{Modifiers: modifiers, Char: '`'}
+	for _, known := range []bool{true, false} {
+		var reply func(app.GlobalShortcutResult)
+		state := newTestState(t, roundTripOptions(t))
+		state.options.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return nil }
+		portal := &GlobalShortcutPortal{
+			Request: func(_ app.GlobalShortcut, done func(app.GlobalShortcutResult)) error { reply = done; return nil },
+			Binding: func() (keymap.Chord, bool) { return desktop, known },
+		}
+		state.options.GlobalShortcutPortal = portal
+		global, _ := chordToGlobalShortcut(recorded)
+		accepted := false
+		// An AI edit is refused unless the desktop bound the requested key.
+		if err := bindGlobalToggleShortcutChecked(state, recorded, global, toggleEdit, func() bool { return true }, func(ok bool) { accepted = ok }); err != nil {
+			t.Fatal(err)
+		}
+		reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "Alt+Shift+`"})
+		if !accepted || state.globalToggleShortcut != recorded {
+			t.Errorf("known %v: accepted %v, bound %+v, want %+v", known, accepted, state.globalToggleShortcut, recorded)
+		}
+		if !portal.hasBinding(recorded, true) {
+			t.Errorf("known %v: the desktop's binding was not recognized", known)
+		}
+	}
+	other := &GlobalShortcutPortal{Binding: func() (keymap.Chord, bool) { return keymap.Chord{Modifiers: modifiers, Char: '1'}, true }}
+	if other.hasBinding(recorded, true) {
+		t.Error("a different key matched")
+	}
+}
+
 func TestGlobalToggleReservesDormantKey(t *testing.T) {
 	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
 	state.options.GlobalShortcutPortal = &GlobalShortcutPortal{}
