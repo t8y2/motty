@@ -397,7 +397,7 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 	state.monitorUI.scroll = scroll
 	scroll.Children(func() {
 		if p.page == 1 {
-			state.declareMonitorProcessPage(session, p)
+			state.declareMonitorProcessPage(p)
 			return
 		}
 		ui.Slot().FillWidth().Height(p.contentHeight).Draw(func(d *ui.DrawContext) {
@@ -427,14 +427,10 @@ func (state *State) monitorDrawViewport(d *ui.DrawContext) gfx.Rect {
 	return d.Rect
 }
 
-// declareMonitorProcessPage declares the process tab in the pieces it scrolls
-// as: the meters, the process card, and the line that points at the tools
-// window. The card is a page control — its header, its search box and its rows
-// are declared together — because a text field cannot live in a painted slot.
-func (state *State) declareMonitorProcessPage(session *Session, p *monitorView) {
-	ui.Slot().FillWidth().Height(monitorProcessTopHeight(p)).Draw(func(d *ui.DrawContext) {
-		state.paintMonitorProcessTop(d.Canvas, p, d.Rect, state.monitorDrawViewport(d))
-	})
+// The search field lives in the process card, so the card and the hint
+// below it are separate controls in the scroll area.
+func (state *State) declareMonitorProcessPage(p *monitorView) {
+	ui.Slot().Height(8)
 	state.declareMonitorProcessCard(p)
 	ui.Slot().FillWidth().Height(monitorProcessHintHeight()).Draw(func(d *ui.DrawContext) {
 		state.paintMonitorProcessHint(d.Canvas, d.Rect, state.monitorDrawViewport(d))

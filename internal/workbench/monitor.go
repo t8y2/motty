@@ -249,10 +249,7 @@ func (state *State) ensureMonitor(session *Session) {
 	if session.stats == nil {
 		session.stats = &remoteStatsView{state: remoteStatsMeasuring}
 		session.stats.panel.interval = 2
-		// The memory breakdown and the process list are the page's inventory:
-		// they open with it rather than making the user find the chevrons first
-		// — the list's search box lives inside it and would be hidden too.
-		session.stats.panel.memoryOpen = true
+		// Keep the process search visible when its page first opens.
 		session.stats.panel.procsOpen = true
 		session.stats.panel.hardwareOpen = !session.isLocal()
 	}

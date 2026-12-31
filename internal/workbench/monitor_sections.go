@@ -250,8 +250,7 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 		}
 		h += monitorTileHeight + monitorLowerTileHeight + monitorGap*3 + monitorHostSummaryHeight + monitorCoresBlock(p) + monitorDisksHeight(p)
 	case 1:
-		h += monitorTileHeight + monitorGap + monitorCoresBlock(p) + monitorMemoryHeight(p) + monitorGap
-		h += monitorProcessHeight(p) + monitorGap + monitorHintHeight
+		return h + monitorProcessHeight(p) + monitorProcessHintHeight()
 	case 2:
 		h += monitorTileHeight + monitorGap + monitorDisksHeight(p)
 	case 3:
@@ -259,6 +258,7 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 		h += monitorGap + monitorListensHeight(p)
 	}
 	if p.page == 0 && !p.device {
+		h += monitorGap + monitorMemoryHeight(p)
 		h += monitorGap + monitorHardwareHeight(p)
 		if !p.loginsUnsupported {
 			h += monitorGap + monitorLoginsHeight(p, currentSSHUser)
@@ -811,7 +811,10 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 			s.paintMonitorCores(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
 			y += h + monitorGap
 		}
-		h := monitorDisksHeight(p)
+		h := monitorMemoryHeight(p)
+		s.paintMonitorMemory(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
+		y += h + monitorGap
+		h = monitorDisksHeight(p)
 		s.paintMonitorDisks(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
 		y += h + monitorGap
 		h = monitorHardwareHeight(p)
@@ -889,34 +892,10 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 	}
 }
 
-// monitorProcessTopHeight is the part of the process tab above its card: the
-// two meters, the cores and the memory breakdown, and the gap under the last
-// card for the one that follows it.
-func monitorProcessTopHeight(p *monitorView) float32 {
-	return 8 + monitorTileHeight + monitorGap + monitorCoresBlock(p) + monitorMemoryHeight(p) + monitorGap
-}
-
 // monitorProcessHintHeight is the line under the card and the page's bottom
 // padding after it.
 func monitorProcessHintHeight() float32 {
 	return monitorGap + monitorHintHeight + monitorBottomPadding
-}
-
-// paintMonitorProcessTop draws the process tab down to the memory card; the
-// search box and the list follow it as declarations of the page.
-func (s *State) paintMonitorProcessTop(c *gfx.Canvas, p *monitorView, b, viewport gfx.Rect) {
-	colors, m := s.monitorColors(), s.messages.Monitor
-	x, y, w := b.X+monitorInset, b.Y+8, max(0, b.Width-monitorInset*2)
-	half := (w - monitorGap) / 2
-	s.monitorTile(c, p, gfx.Rect{X: x, Y: y, Width: half, Height: monitorTileHeight}, m.CPU, p.cpuText, p.cpuNote, icons.Cpu, colors.cpu, monitorCPU)
-	s.monitorTile(c, p, gfx.Rect{X: x + half + monitorGap, Y: y, Width: half, Height: monitorTileHeight}, m.Memory, p.memoryText, p.memoryCapacity, icons.MemoryStick, colors.memory, monitorMemory)
-	y += monitorTileHeight + monitorGap
-	if !p.noPerCore {
-		h := monitorCoresHeight(p)
-		s.paintMonitorCores(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
-		y += h + monitorGap
-	}
-	s.paintMonitorMemory(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: monitorMemoryHeight(p)}, viewport)
 }
 
 // paintMonitorProcessHint paints, under the card, where the whole host's list
