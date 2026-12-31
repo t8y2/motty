@@ -879,6 +879,7 @@ var TraditionalMessages = Messages{
 	CopyAddressAndPort:                      "複製 IP:PORT",
 	CopyWebAddress:                          "複製網址",
 	CopyConnectionName:                      "複製連線名稱",
+	CopyInfo:                                "複製資訊",
 	CopyCommandBlock:                        "複製命令及其輸出",
 	CopySessionID:                           "複製工作階段 ID",
 	CopySSHConnectionInfo:                   "複製 SSH 連線資訊",
