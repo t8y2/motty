@@ -762,16 +762,25 @@ func fitHostCardConnection(canvas *gfx.Canvas, host Host, text string, width flo
 
 // fitHostCardTags picks the host tags whose card pills fit whole in width, in
 // order, returning both the count and the exact horizontal span they occupy.
+// When the first tag pill alone exceeds width, it is shortened with an ellipsis
+// so the card still shows that the host is tagged.
 func fitHostCardTags(canvas *gfx.Canvas, tags string, width float32, shown *[maxHostTags]string) (int, float32) {
+	pad := 2*hostCardTagPad + 1
 	count, used := 0, float32(0)
 	for remaining := tags; remaining != "" && count < len(shown); {
 		tag, tail, found := strings.Cut(remaining, ", ")
-		pill := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + 2*hostCardTagPad + 1
+		pill := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + pad
 		gap := float32(0)
 		if count > 0 {
 			gap = 5
 		}
 		if used+gap+pill > width {
+			if count == 0 {
+				if label := fitTagLabel(canvas, tag, width-pad); label != "" {
+					shown[0] = label
+					return 1, canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + pad
+				}
+			}
 			break
 		}
 		shown[count] = tag
