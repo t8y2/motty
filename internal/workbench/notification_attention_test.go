@@ -291,8 +291,8 @@ func TestPaneHiddenBehindAMaximizedOneIsNotSeen(t *testing.T) {
 	if shown != 1 {
 		t.Fatalf("hidden pane showed %d o=invisible notifications, want 1", shown)
 	}
-	if got := state.workspaceProgramAlert(workspace); got == programAlertNone {
-		t.Fatal("hidden pane left its tab unmarked")
+	if got := state.workspaceProgramAlert(workspace); got != programAlertUnread {
+		t.Fatalf("hidden pane marked its tab %v, want unread", got)
 	}
 	// The window coming back does not show the user a pane still hidden.
 	state.windowInactive = true
@@ -302,14 +302,49 @@ func TestPaneHiddenBehindAMaximizedOneIsNotSeen(t *testing.T) {
 	state.setActiveSection(sectionSettings)
 	state.setActiveSection(sectionTerminal)
 	state.markWorkspaceProgramStatusSeen(workspace)
-	if got := state.workspaceProgramAlert(workspace); got == programAlertNone {
-		t.Fatal("a pane still hidden was marked seen")
+	if got := state.workspaceProgramAlert(workspace); got != programAlertUnread {
+		t.Fatalf("a pane still hidden was marked seen: alert %v", got)
 	}
-	// Restoring the layout puts it back on screen.
+	// Restoring the layout puts it back on screen: the user sees it then, so
+	// leaving the workspace afterwards must not bring the mark back.
 	state.setPaneMaximized(workspace, frontPane, false)
-	state.syncTerminalFocus()
+	if hidden.notifyUnseen {
+		t.Fatal("the restored pane's notification is still unseen")
+	}
+	state.setActiveSection(sectionSettings)
 	if got := state.workspaceProgramAlert(workspace); got != programAlertNone {
-		t.Fatalf("pane back on screen kept the mark %v", got)
+		t.Fatalf("a notification seen on restore marked the tab %v", got)
+	}
+}
+
+// A pane in another pane tab of a tabbed workspace is hidden the same way:
+// coming back to the workspace does not mark it seen; opening its tab does.
+func TestPaneInAnotherPaneTabIsNotSeen(t *testing.T) {
+	state := splitSessions(t)
+	workspace := state.deck.ActiveWorkspace()
+	hidden, front := &state.sessions[0], &state.sessions[1]
+	_, hiddenPane, _ := state.deck.PaneForSession(layoutcore.SessionID(hidden.ID))
+	_, frontPane, _ := state.deck.PaneForSession(layoutcore.SessionID(front.ID))
+	state.managedWorkspaceLayouts[workspace] = layoutcore.LayoutSpec{Kind: layoutcore.LayoutTabs}
+	if err := state.deck.SetLayout(workspace, []layoutcore.PaneID{hiddenPane, frontPane}, state.managedWorkspaceLayouts[workspace]); err != nil {
+		t.Fatalf("SetLayout(tabs): %v", err)
+	}
+	state.refreshWorkspaceViews()
+	if !state.activatePane(workspace, frontPane) || state.paneVisible(workspace, hiddenPane) {
+		t.Fatal("the first pane tab is not hidden behind the second")
+	}
+
+	state.applyOutput(hidden, []byte("\x1b]99;o=invisible;omp: Complete\x1b\\"))
+	if got := state.workspaceProgramAlert(workspace); got != programAlertUnread {
+		t.Fatalf("hidden pane tab marked its tab %v, want unread", got)
+	}
+	state.markWorkspaceProgramStatusSeen(workspace)
+	if !hidden.notifyUnseen {
+		t.Fatal("returning to the workspace marked a hidden pane tab seen")
+	}
+	state.activatePane(workspace, hiddenPane)
+	if hidden.notifyUnseen {
+		t.Fatal("opening the pane tab left its notification unseen")
 	}
 }
 

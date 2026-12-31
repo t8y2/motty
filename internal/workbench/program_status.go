@@ -12,8 +12,9 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
-// programAlertKind is an OSC 7501 state as the tab strip shows it. The order is
-// the protocol's urgency, so the most urgent pane wins a combined tab.
+// programAlertKind is what a tab strip shows for a pane out of view: an OSC
+// 7501 state, or a notification the user missed. The order is urgency, so the
+// most urgent pane wins a combined tab.
 type programAlertKind uint8
 
 const (
@@ -67,9 +68,11 @@ func (state *State) updateProgramStatus(session *Session, status term.ProgramSta
 	}
 }
 
-// workspaceProgramAlert is the most urgent program status among a workspace's
-// panes that are not on screen. The pane itself already shows what it is
-// doing; the tab strip shows it once the user looks elsewhere.
+// workspaceProgramAlert is the most urgent mark among a workspace's panes the
+// user cannot see: a program status of a pane off screen, or a missed
+// notification of a pane off screen or hidden behind another in its workspace.
+// The pane itself already shows what it is doing; the tab strip shows it once
+// the user looks elsewhere.
 func (state *State) workspaceProgramAlert(id layoutcore.WorkspaceID) programAlertKind {
 	kind := programAlertNone
 	for i := range state.sessions {
