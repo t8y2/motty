@@ -15,6 +15,21 @@ import (
 	"motty/internal/term"
 )
 
+// terminalFileDirectory prefers the most recent accepted report for a remote
+// session. A token-bound report updates reportedDirectory without updating the
+// screen's OSC 7 cache. Local sessions keep the raw report so a nested SSH
+// login can still prevent relative links from opening files on this computer.
+func (session *Session) terminalFileDirectory() (term.Cwd, bool) {
+	t := session.term
+	if !session.isLocal() && t.reportedDirectory.Path != "" {
+		return t.reportedDirectory, true
+	}
+	if cwd, ok := t.screen.WorkingDirectory(); ok {
+		return cwd, true
+	}
+	return t.reportedDirectory, t.reportedDirectory.Path != ""
+}
+
 // Reports may arrive before the panel opens or while a listing/editor owns it.
 // Consume only the latest one, once, rather than losing it or snapping back on
 // every frame after the user has deliberately browsed somewhere else.
@@ -54,7 +69,8 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 		if !localDirectoryHost(cwd.Host) || !validLocalDirectory(cwd.Path) {
 			return
 		}
-		if directory := filepath.Clean(cwd.Path); session.term.folderIntegrationSeen && session.term.promptStarted {
+		if !replay && session.term.folderIntegrationSeen && session.term.promptStarted {
+			directory := filepath.Clean(cwd.Path)
 			if directory != session.localDirectory {
 				session.localDirectory = directory
 				state.terminalDirectoryDirty = true
@@ -71,7 +87,7 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 		}
 		// Only the shell integration's prompt proves this is the shell's own
 		// directory, rather than a program or nested login reporting one.
-		if session.hasServer() && session.term.folderIntegrationSeen && session.term.promptStarted {
+		if !replay && session.hasServer() && session.term.folderIntegrationSeen && session.term.promptStarted {
 			if directory := path.Clean(cwd.Path); directory != session.startDirectory {
 				session.startDirectory = directory
 				state.terminalDirectoryDirty = true

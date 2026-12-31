@@ -684,6 +684,44 @@ func TestParseListingTakesTheYearInUTC(t *testing.T) {
 	}
 }
 
+func TestStatRootAndTrailingSlash(t *testing.T) {
+	cases := []struct {
+		path string
+		line string
+		want string
+	}{
+		{"/", "drwxr-xr-x 20 0 0 4096 1700000000 /\n", "/"},
+		{"///", "drwxr-xr-x 20 0 0 4096 1700000000 ///\n", "/"},
+		{"/srv/", "drwxr-xr-x 2 0 0 4096 1700000000 /srv/\n", "srv"},
+		{"/srv///", "drwxr-xr-x 2 0 0 4096 1700000000 /srv///\n", "srv"},
+		{"srv/", "drwxr-xr-x 2 0 0 4096 1700000000 srv/\n", "srv"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			client, _ := newClient(func(_ string, p *scriptPeer) {
+				defer p.end()
+				p.send(tc.line)
+			})
+			item, err := client.Stat(tc.path, false)
+			if err != nil {
+				t.Fatalf("Stat(%q) failed: %v", tc.path, err)
+			}
+			if item.Name != tc.want || !item.Mode.IsDir() || item.Size != 4096 {
+				t.Fatalf("Stat(%q) = %+v, want dir named %q size 4096", tc.path, item, tc.want)
+			}
+		})
+	}
+	t.Run("empty name rejected", func(t *testing.T) {
+		client, _ := newClient(func(_ string, p *scriptPeer) {
+			defer p.end()
+			p.send("drwxr-xr-x 2 0 0 4096 1700000000 \n")
+		})
+		if _, err := client.Stat("/srv", false); err == nil {
+			t.Fatal("Stat accepted a listing line with an empty name")
+		}
+	})
+}
+
 func TestRunBoundsOutput(t *testing.T) {
 	client, _ := newClient(func(_ string, p *scriptPeer) {
 		defer p.end()

@@ -894,12 +894,6 @@ func (state *State) clickSettings(id gfx.ID) bool {
 			state.terminalBlur.Value = defaultTerminalBlur
 		}
 		changed = true
-	case hitD3D11LowMemoryUploads:
-		if !state.options.D3D11Renderer {
-			return false
-		}
-		state.d3d11LowMemoryUploads = !state.d3d11LowMemoryUploads
-		changed = true
 	case hitSettingsTextSizeDown:
 		changed = state.setInterfaceTextSize(state.interfaceTextSize - interfaceTextSizeStep)
 	case hitSettingsTextSizeUp:

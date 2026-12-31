@@ -518,7 +518,7 @@ func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) 
 		return
 	}
 	if folder.filterInputEditor().String() != "" {
-		view.status = sftpStatus{text: fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))}
+		view.status = sftpStatus{kind: sftpFilterCount, count: len(folder.rows), total: sftpVisibleRowCount(folder)}
 		return
 	}
 	view.setItemCountStatus(view.listingCountKind(), len(folder.rows))

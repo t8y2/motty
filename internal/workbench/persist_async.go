@@ -50,6 +50,7 @@ type saveOutcome struct {
 	// took anything at all, which is what the other windows read back for.
 	shared, stored bool
 	err            error
+	after          []func(error)
 }
 
 type savedCatalog struct {
@@ -58,9 +59,12 @@ type savedCatalog struct {
 }
 
 type queuedSave struct {
-	snapshot     savedState
-	seq, snippet uint64
-	finish       bool
+	snapshot       savedState
+	seq, snippet   uint64
+	finish         bool
+	syncAuto       bool
+	keepSyncManual bool
+	after          []func(error)
 }
 
 // persistQueue is the writer goroutine's inbox. The zero value is ready.
@@ -138,11 +142,44 @@ func (state *State) asyncSaves() bool {
 
 // queueSave hands snapshot to the writer, starting it if it is idle.
 func (state *State) queueSave(snapshot savedState) {
+	state.queueSaveWith(snapshot, false, state.sync.pendingAutoSeq != 0, nil)
+}
+
+// queueSaveSyncAuto hands a snapshot containing an explicit automatic-sync
+// toggle to the writer and runs done on the window thread once the commit settles.
+func (state *State) queueSaveSyncAuto(snapshot savedState, done func(error)) uint64 {
+	return state.queueSaveWith(snapshot, true, false, done)
+}
+
+func (state *State) queueSaveWith(snapshot savedState, syncAuto, keepSyncManual bool, done func(error)) uint64 {
 	queue := &state.persist
 	queue.mu.Lock()
 	queue.seq++
+	seq := queue.seq
+	var after []func(error)
+	if queue.pending != nil {
+		after = queue.pending.after
+		if queue.pending.syncAuto && !syncAuto {
+			if queue.pending.snapshot.Sync != nil && snapshot.Sync != nil {
+				snapshot.Sync.Manual = queue.pending.snapshot.Sync.Manual
+			}
+			syncAuto = true
+			keepSyncManual = false
+		}
+	}
+	if done != nil {
+		after = append(after, done)
+	}
 	queue.catalog = savedCatalog{snapshot.Hosts, snapshot.LoginSteps}
-	queue.pending = &queuedSave{snapshot, queue.seq, state.snippets.inline.saveSeq, state.snippets.inline.dirty || state.sshSync.pending}
+	queue.pending = &queuedSave{
+		snapshot:       snapshot,
+		seq:            seq,
+		snippet:        state.snippets.inline.saveSeq,
+		finish:         state.snippets.inline.dirty || state.sshSync.pending,
+		syncAuto:       syncAuto,
+		keepSyncManual: keepSyncManual,
+		after:          after,
+	}
 	start := !queue.running
 	queue.running = true
 	queue.mu.Unlock()
@@ -160,6 +197,7 @@ func (state *State) queueSave(snapshot savedState) {
 			})
 		})
 	}
+	return seq
 }
 
 // writeSaves commits what is queued until nothing is, then returns. It is the
@@ -179,13 +217,16 @@ func (queue *persistQueue) writeSaves(p *persisted, reportDone func()) {
 		}
 		queue.mu.Unlock()
 
+		if snapshot.keepSyncManual && p.has && p.last.Sync != nil && snapshot.snapshot.Sync != nil {
+			snapshot.snapshot.Sync.Manual = p.last.Sync.Manual
+		}
 		outcome := p.commit(snapshot.snapshot)
-		outcome.seq, outcome.snippet = snapshot.seq, snapshot.snippet
+		outcome.seq, outcome.snippet, outcome.after = snapshot.seq, snapshot.snippet, snapshot.after
 
 		queue.mu.Lock()
 		report := outcome.err != nil || outcome.wrote || queue.failing
 		queue.failing = outcome.err != nil
-		report = report || snapshot.finish
+		report = report || snapshot.finish || len(outcome.after) > 0
 		wake := report && len(queue.done) == 0
 		if report {
 			queue.done = append(queue.done, outcome)
@@ -251,6 +292,11 @@ func (state *State) applySaved(outcome saveOutcome) {
 	if outcome.seq == state.persist.seq {
 		// An older successful commit cannot cancel a later inline edit.
 		state.afterSave(err, true, outcome.snippet)
+	}
+	// Conflict recovery saves changes from the live window. It may succeed
+	// without replaying the explicit preference held in the queued snapshot.
+	for _, done := range outcome.after {
+		done(outcome.err)
 	}
 }
 

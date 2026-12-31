@@ -517,6 +517,13 @@ type Session struct {
 	dialedStepApproval string
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// containerArgv is the direct executable and argument vector for
+	// containerCommand when launching on native Windows without a host shell.
+	containerArgv []string
+	// containerToolOverride is the container CLI chosen in the container manager
+	// for this session only. Nil inherits from the host and a pointer to an
+	// empty string forces automatic discovery. The selected value is immutable.
+	containerToolOverride *string
 	// localLaunchCommand is the one-shot command a launch request runs in this
 	// local shell when it is ready; it is cleared when armed, so a reconnect
 	// never replays it.

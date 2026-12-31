@@ -36,6 +36,7 @@ type hostCatalogDocument struct {
 	Version       int                 `json:"version"`
 	Hosts         []savedHost         `json:"hosts"`
 	Groups        []savedHostGroup    `json:"groups,omitempty"`
+	Proxies       []savedProxy        `json:"proxies,omitempty"`
 	Credentials   []savedCredential   `json:"credentials,omitempty"`
 	ProxyProfiles []savedProxyProfile `json:"proxy_profiles,omitempty"`
 	Secrets       []hostCatalogSecret `json:"secrets,omitempty"`
@@ -172,9 +173,10 @@ func (state *State) buildHostCatalogDocument(hosts []Host, includeSecrets bool) 
 	}
 	for _, group := range state.hostGroups {
 		if len(state.hostSelections) == 0 || catalogContainsGroup(hosts, group.Name) {
-			document.Groups = append(document.Groups, savedHostGroup{Name: group.Name, Collapsed: !group.Expanded, Explicit: group.Explicit, Pinned: group.Pinned, Order: group.Order})
+			document.Groups = append(document.Groups, savedHostGroup{Name: group.Name, Collapsed: !group.Expanded, Explicit: group.Explicit, Pinned: group.Pinned, Order: group.Order, HostGap: group.HostGap})
 		}
 	}
+	document.Proxies = state.exportedCatalogProxies(hosts)
 	if !includeSecrets {
 		return document, nil
 	}
@@ -258,6 +260,33 @@ func (state *State) collectExportedHostSecrets(hosts []Host) ([]savedCredential,
 		sort.Slice(secretList, func(i, j int) bool { return secretList[i].Name < secretList[j].Name })
 	}
 	return credentials, proxyProfiles, secretList, nil
+}
+
+func (state *State) exportedCatalogProxies(hosts []Host) []savedProxy {
+	if len(state.proxies) == 0 || len(hosts) == 0 {
+		return nil
+	}
+	exported := make(map[uint32]Host, len(hosts))
+	for _, host := range hosts {
+		exported[host.ID] = host
+	}
+	var proxies []savedProxy
+	for _, route := range state.proxies {
+		target, targetOK := exported[route.TargetID]
+		jump, jumpOK := exported[route.JumpID]
+		if !targetOK || !jumpOK {
+			continue
+		}
+		// Route IDs are window-local numbers, so exports omit ID and imports
+		// assign fresh numbers that cannot collide with existing routes.
+		proxies = append(proxies, savedProxy{
+			TargetID: target.CatalogID, JumpID: jump.CatalogID,
+			TargetAddress: target.Address, TargetUser: target.User, TargetPort: target.Port,
+			JumpAddress: jump.Address, JumpUser: jump.User, JumpPort: jump.Port,
+			Stopped: route.Stopped, ViaShell: route.ViaShell, RelayCommand: route.Relay,
+		})
+	}
+	return proxies
 }
 
 func (state *State) exportedHosts() []Host {
@@ -470,18 +499,25 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 
 	prevHosts := append([]Host(nil), state.hosts...)
 	prevGroups := append([]hostGroup(nil), state.hostGroups...)
+	prevProxies := append([]proxyRecord(nil), state.proxies...)
 	prevCredentials := append([]credential(nil), state.credentials...)
 	prevProxyProfiles := append([]proxyProfile(nil), state.proxyProfiles...)
 	prevNextHostID := state.nextHostID
 	prevSelectedHostID := state.selectedHostID
+	prevNextProxyID := state.nextProxyID
+	prevSelectedProxyID := state.selectedProxyID
 	restoreSnapshot := func() {
 		state.hosts = prevHosts
 		state.hostGroups = prevGroups
+		state.proxies = prevProxies
 		state.credentials = prevCredentials
 		state.proxyProfiles = prevProxyProfiles
 		state.nextHostID = prevNextHostID
 		state.selectedHostID = prevSelectedHostID
+		state.nextProxyID = prevNextProxyID
+		state.selectedProxyID = prevSelectedProxyID
 		state.hostDataChanged()
+		state.refreshProxies()
 	}
 
 	usedIDs := make(map[string]struct{}, len(state.hosts)+len(document.Hosts))
@@ -495,7 +531,7 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 		if index := state.hostGroupIndex(name); index >= 0 {
 			state.hostGroups[index].Explicit = state.hostGroups[index].Explicit || group.Explicit
 		} else {
-			state.hostGroups = append(state.hostGroups, hostGroup{Name: name, Expanded: !group.Collapsed, Explicit: group.Explicit, Pinned: group.Pinned, Order: max(0, group.Order)})
+			state.hostGroups = append(state.hostGroups, hostGroup{Name: name, Expanded: !group.Collapsed, Explicit: group.Explicit, Pinned: group.Pinned, Order: max(0, group.Order), HostGap: max(0, group.HostGap)})
 		}
 	}
 
@@ -507,12 +543,22 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 
 	var vaultChanges []vault.Change
 	var addedCredentials, addedProfiles []string
+	var addedHosts []Host
+	seenEntryIDs := make(map[string]int, len(document.Hosts))
+	addedByEntryID := make(map[string]uint32, len(document.Hosts))
+	dupJumpByEntryID := make(map[string]uint32)
 	for _, entry := range document.Hosts {
 		host, ok := state.hostFromCatalogEntry(entry)
 		if !ok {
 			continue
 		}
-		if state.hostIndexSame(host) >= 0 {
+		if entry.ID != "" {
+			seenEntryIDs[entry.ID]++
+		}
+		if dupIdx := state.hostIndexSame(host); dupIdx >= 0 {
+			if entry.ID != "" {
+				dupJumpByEntryID[entry.ID] = state.hosts[dupIdx].ID
+			}
 			duplicates++
 			continue
 		}
@@ -520,6 +566,10 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 		state.nextHostID++
 		host.CatalogID = uniqueCatalogID(host.CatalogID, host, usedIDs)
 		state.hosts = append(state.hosts, host)
+		addedHosts = append(addedHosts, host)
+		if entry.ID != "" {
+			addedByEntryID[entry.ID] = host.ID
+		}
 		state.selectedHostID = host.ID
 		added++
 
@@ -538,6 +588,12 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 			if host.ProxyProfile != "" {
 				addedProfiles = append(addedProfiles, host.ProxyProfile)
 			}
+		}
+	}
+	for id, count := range seenEntryIDs {
+		if count > 1 {
+			delete(addedByEntryID, id)
+			delete(dupJumpByEntryID, id)
 		}
 	}
 
@@ -590,16 +646,23 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 		}
 	}
 
+	addedProxies := state.appendCatalogProxies(document.Proxies, addedHosts, addedByEntryID, dupJumpByEntryID)
 	if !withSecrets {
 		if added > 0 || len(document.Groups) > 0 {
 			state.hostDataChanged()
+		}
+		if addedProxies > 0 {
+			state.refreshProxies()
 		}
 		return added, duplicates, nil
 	}
 
 	commit := func(_ int) error {
-		if added > 0 || len(document.Groups) > 0 || extraMetadata {
+		if added > 0 || len(document.Groups) > 0 || extraMetadata || addedProxies > 0 {
 			state.hostDataChanged()
+			if addedProxies > 0 {
+				state.refreshProxies()
+			}
 			return state.saveWithResult()
 		}
 		return nil
@@ -616,6 +679,71 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 		return 0, 0, err
 	}
 	return added, duplicates, nil
+}
+
+func (state *State) appendCatalogProxies(saved []savedProxy, addedHosts []Host, addedByEntryID, dupJumpByEntryID map[string]uint32) int {
+	if len(saved) == 0 || len(addedHosts) == 0 {
+		return 0
+	}
+	addedCatalog := hostCatalog{hosts: addedHosts, credentials: state.credentials}
+	state.nextProxyID = max(state.nextProxyID, highestProxyNumber(state.proxies))
+	added := 0
+	for _, entry := range saved {
+		var (
+			target   Host
+			targetOK bool
+		)
+		// Only attach routes to hosts added by this import so importing a
+		// catalog never silently reroutes an existing host.
+		if entry.TargetID != "" {
+			if id, ok := addedByEntryID[entry.TargetID]; ok {
+				target, targetOK = addedCatalog.hostByID(id)
+				targetOK = targetOK && target.isRouteTarget()
+			}
+		} else {
+			target, targetOK = addedCatalog.hostByDestination(entry.TargetAddress, entry.TargetUser, entry.TargetPort, Host.isRouteTarget)
+		}
+		if !targetOK {
+			continue
+		}
+		var (
+			jump   Host
+			jumpOK bool
+		)
+		if entry.JumpID != "" {
+			if id, ok := addedByEntryID[entry.JumpID]; ok {
+				jump, jumpOK = addedCatalog.hostByID(id)
+			} else if id, ok := dupJumpByEntryID[entry.JumpID]; ok {
+				jump, jumpOK = state.hostByID(id)
+			}
+			jumpOK = jumpOK && jump.isSSH()
+		} else if candidate, ok := addedCatalog.hostByDestination(entry.JumpAddress, entry.JumpUser, entry.JumpPort, Host.isSSH); ok {
+			jump, jumpOK = candidate, true
+		} else {
+			jump, jumpOK = state.hostByDestination(entry.JumpAddress, entry.JumpUser, entry.JumpPort, Host.isSSH)
+		}
+		if !jumpOK || target.ID == jump.ID || state.proxyTargetConfigured(target.ID) || state.proxyWouldCycle(target.ID, jump.ID) {
+			continue
+		}
+		route := proxyRecord{ID: state.nextProxyID, TargetID: target.ID, JumpID: jump.ID, Stopped: entry.Stopped}
+		state.nextProxyID++
+		if entry.ViaShell {
+			route.ViaShell = true
+			if command := strings.TrimSpace(entry.RelayCommand); sshconn.CheckRelay(sshconn.Relay{Command: command}) == nil {
+				route.Relay = command
+			}
+			// A shell relay command from an imported catalog runs on the jump
+			// host (which may already be configured locally); keep it pending
+			// local review and approval, matching imported ProxyCommand entries.
+			route.RelayUnconfirmed = true
+		}
+		state.proxies = append(state.proxies, route)
+		if state.selectedProxyID == 0 {
+			state.selectedProxyID = route.ID
+		}
+		added++
+	}
+	return added
 }
 
 func indexCatalogSecrets(secrets []hostCatalogSecret) (byHost map[string][]hostCatalogSecret, shared map[string]string) {

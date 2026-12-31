@@ -34,7 +34,7 @@ animations_off appearance_follow_terminal auto_log_retention_days auto_output_lo
 background_enabled background_global background_hide_application background_output_alerts background_visibility close_action
 close_on_end close_window_confirm command_accept_hint command_completion_mode command_history
 command_tab_cycle connection_debug_log connection_keepalive_seconds connection_reconnect connection_timeout_seconds
-container_shell_mode copy_credential_confirm corners d3d11_low_memory_uploads default_editor
+container_shell_mode copy_credential_confirm corners default_editor
 default_ssh_agent_forward default_ssh_auto_record default_ssh_forward_x11 default_ssh_idle_seconds default_ssh_no_history
 default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl editor_tab_limit exact_search file_preview_mb
 hide_app_navigation highlight_enabled horizontal_tab_width horizontal_tab_width_mode icon_color
@@ -49,7 +49,7 @@ sftp_transfer_auto_open share_connections shell_integration sidebar_hidden ssh_a
 startup_enabled startup_reuse sync_auto sz_overwrite tab_double_click
 tab_hover_delay_ms tab_icons tab_ip_suffix tab_number_keys tab_numbers tab_orientation
 tab_title_mode terminal_alternate_scrollback terminal_bell terminal_blur terminal_clipboard terminal_close_confirm
-terminal_command_blocks terminal_copy_on_select terminal_ctrl_c_mode terminal_ctrl_v_paste terminal_ctrl_w_close_tab terminal_cursor
+terminal_backspace_selection terminal_command_blocks terminal_copy_on_select terminal_ctrl_c_mode terminal_ctrl_v_paste terminal_ctrl_w_close_tab terminal_cursor
 terminal_cursor_blink terminal_cursor_override terminal_cursor_thickness terminal_cursor_trail
 terminal_cursor_trail_dwell_ms terminal_cursor_trail_fast_ms terminal_cursor_trail_slow_ms terminal_cursor_trail_threshold terminal_find_background terminal_find_foreground
 terminal_find_opacity terminal_find_origin terminal_font_fallbacks terminal_font_family terminal_font_size
@@ -294,8 +294,6 @@ func TestAISettingsCatalogCoverage(t *testing.T) {
 // roundTripPlatformBlocked lists settings that cannot be exercised on this platform.
 func roundTripPlatformBlocked(s *State, id string) bool {
 	switch id {
-	case "d3d11_low_memory_uploads":
-		return !s.options.D3D11Renderer
 	case "window_buttons":
 		return !s.options.WindowControls
 	case "terminal_transparency":
@@ -586,7 +584,7 @@ func TestAISettingsNativePaths(t *testing.T) {
 		if message := s.form.run(s, &s.form); message != "" {
 			t.Fatal(message)
 		}
-		pumpUntil(t, s, "local WebDAV check", func() bool { return s.status == s.messages.Tools.SyncTestOK || s.sync.err != "" })
+		pumpUntil(t, s, "local WebDAV check", func() bool { return s.status == s.messages.Tools.SyncTestOK || s.sync.err != nil })
 		if s.status != s.messages.Tools.SyncTestOK {
 			t.Fatalf("local WebDAV check failed: %s", s.sync.err)
 		}

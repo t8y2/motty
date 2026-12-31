@@ -181,8 +181,8 @@ func TestSFTPDirectSyncRealtimeBidirectionalAndMCPAuthorization(t *testing.T) {
 	pumpSyncUntil(t, 5*time.Second, []*State{hostA, hostB}, func() bool {
 		return !hostB.sync.working && hasHostID(hostB, existingA.CatalogID) && hasNoteTitle(hostB, "Server Initial Note")
 	})
-	if hostB.sync.err != "" {
-		t.Fatalf("Host B initial sync error: %s", hostB.sync.err)
+	if hostB.sync.err != nil {
+		t.Fatalf("Host B initial sync error: %v", hostB.sync.err)
 	}
 
 	// 1. Host B manually creates a new SSH host and a new note -> pushes to Host A
@@ -326,8 +326,8 @@ func TestSFTPServerQueuesWritesDuringAppLockAndMergesOnUnlock(t *testing.T) {
 	pumpSyncUntil(t, 5*time.Second, []*State{hostB}, func() bool {
 		return !hostB.sync.working && !hostB.sync.last.IsZero()
 	})
-	if hostB.sync.err != "" {
-		t.Fatalf("Host B upload while Host A locked failed: %s", hostB.sync.err)
+	if hostB.sync.err != nil {
+		t.Fatalf("Host B upload while Host A locked failed: %v", hostB.sync.err)
 	}
 
 	// Host A must NOT merge while locked, and must have marked pendingMerge.

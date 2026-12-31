@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -486,6 +487,73 @@ func TestContainerShellUsesResolvedEnginePath(t *testing.T) {
 				t.Fatalf("CustomShellCommand = %q, want prefix %q", custom, tc.wantPrefix+full+" bash -l")
 			}
 		})
+	}
+}
+
+func TestWindowsContainerShellArgv(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	base := &shellProbeRunner{}
+
+	dockerPath := `C:\Program Files\Docker\Docker\resources\bin\docker.exe`
+	dockerRunner := ForContext(&engineRunner{
+		Runner:  base,
+		system:  "windows",
+		runtime: RuntimeDocker,
+		program: dockerPath,
+	}, "desktop-linux")
+	_, argv, err := ShellCommandArgv(context.Background(), dockerRunner, RuntimeDocker, full)
+	if err != nil {
+		t.Fatalf("ShellCommandArgv(docker): %v", err)
+	}
+	wantDocker := []string{
+		dockerPath, "--context", "desktop-linux",
+		"exec", "-it",
+		full, "bash", "-c", "stty iutf8 2>/dev/null; exec bash",
+	}
+	if !slices.Equal(argv, wantDocker) {
+		t.Fatalf("ShellCommandArgv(docker) = %#v, want %#v", argv, wantDocker)
+	}
+
+	podmanPath := `C:\Program Files\RedHat\Podman\podman.exe`
+	podmanRunner := &engineRunner{
+		Runner:  base,
+		system:  "windows",
+		runtime: RuntimePodman,
+		program: podmanPath,
+	}
+	_, customArgv, err := CustomShellCommandArgv(context.Background(), podmanRunner, RuntimePodman, full, `sh -c "echo it's ok"`)
+	if err != nil {
+		t.Fatalf("CustomShellCommandArgv(podman): %v", err)
+	}
+	wantCustom := []string{podmanPath, "exec", "-it", full, "sh", "-c", "echo it's ok"}
+	if !slices.Equal(customArgv, wantCustom) {
+		t.Fatalf("CustomShellCommandArgv(podman) = %#v, want %#v", customArgv, wantCustom)
+	}
+
+	// Verify production ResolveEngine on Windows preserves an absolute path
+	// returned by the probe and passes it through ShellCommandArgv.
+	probe := &scriptedRunner{
+		results: []scriptedResult{
+			{output: dockerPath + "\r\n"},
+			{output: ""},
+		},
+	}
+	resolved, runtime, err := ResolveEngine(context.Background(), ForSystem(probe, "windows"))
+	if err != nil || runtime != RuntimeDocker {
+		t.Fatalf("ResolveEngine(windows) = %v, %v", runtime, err)
+	}
+	_, resolvedArgv, err := ShellCommandArgv(context.Background(), resolved, runtime, full)
+	if err != nil {
+		t.Fatalf("ShellCommandArgv(resolved windows): %v", err)
+	}
+	if len(resolvedArgv) == 0 || resolvedArgv[0] != dockerPath {
+		t.Fatalf("resolved windows argv[0] = %#v, want %q", resolvedArgv, dockerPath)
+	}
+
+	for _, bad := range []string{`C:\Windows\System32\cmd.exe`, `..\docker.exe`, `docker.exe`} {
+		if program, _, ok := resolveEngineProgram("windows", bad); ok {
+			t.Fatalf("resolveEngineProgram(windows, %q) unexpectedly accepted %q", bad, program)
+		}
 	}
 }
 

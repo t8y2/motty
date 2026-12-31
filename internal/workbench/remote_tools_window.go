@@ -331,6 +331,7 @@ func (w *remoteToolsWindow) bind(owner *State, source *Session) {
 	w.session.dialedProtocol = source.dialedProtocol
 	w.session.serverVersion = source.serverVersion
 	w.session.sudoCommands, w.session.sudoPassword = source.sudoCommands, source.sudoPassword
+	w.session.containerToolOverride = source.containerToolOverride
 	// The widths belong to the workbench presenting the session, so a window
 	// that moves to another workbench follows that workbench's sizes.
 	w.ui.remote.columnWidths = &owner.remoteColumnWidths
@@ -517,19 +518,21 @@ func (state *State) typeRemoteCommand(session *Session, command string, logStrea
 	return true
 }
 
-func (state *State) openRemoteContainerTab(sourceID uint32, target sftpContainerTarget, command string) error {
+func (state *State) openRemoteContainerTab(sourceID uint32, target sftpContainerTarget, command string, argv []string) error {
 	if w := state.remoteWindow; w != nil {
 		owner, source, ok := w.source()
 		if !ok || !owner.remoteToolsOffered(source) {
 			return errors.New(state.messages.History.StatusNotConnected)
 		}
 		owner.pendingContainerTools = w
+		owner.pendingContainerArgv = argv
 		err := owner.openContainerTab(source.ID, target, command)
 		if err == nil && owner.options.Raise != nil {
 			owner.options.Raise()
 		}
 		return err
 	}
+	state.pendingContainerArgv = argv
 	return state.openContainerTab(sourceID, target, command)
 }
 

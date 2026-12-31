@@ -1,10 +1,109 @@
 package workbench
 
 import (
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/cmdhistory"
 	"motty/internal/completion"
 )
+
+// With command blocks on and word wrap off, a long line keeps every fragment
+// in the projection, so the prompt's displayed row can lie past the screen's
+// last row. The suggestion reads the row it is drawn on, not the screen row of
+// the same number (#4650).
+func TestGhostReadsThePresentedRowBeyondTheScreen(t *testing.T) {
+	state, session, geometry := selectionState()
+	const cols, rows = 20, 5
+	terminal := commandTestTerminal(t, cols, rows)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	terminal.setUnwrapped(true)
+	feedCommandBlock(t, terminal, "query", strings.Repeat("x", 3*cols)+"\r\n"+strings.Repeat("y", 3*cols)+"\r\n")
+	cursor := terminal.presentedCursor()
+	if !cursor.Visible || cursor.Y < rows {
+		t.Fatalf("cursor row %d is on the screen, want the projection to put it past row %d", cursor.Y, rows-1)
+	}
+	canvas := &gfx.Canvas{}
+	canvas.BeginFrame()
+	used, _, painted := state.paintGhost(canvas, terminal, geometry, cursor, "status", false)
+	canvas.EndFrame()
+	if !painted || used != len("status") {
+		t.Fatalf("suggestion painted=%t used=%d, want all of it after the empty prompt", painted, used)
+	}
+}
+
+// Scrolled back through command blocks, the prompt is off the projection: its
+// cursor is the row just past the last one and not visible. The suggestion
+// disappears and the accept keys resume their ordinary terminal behavior.
+func TestGhostFollowsThePresentedPrompt(t *testing.T) {
+	state, shell, advance := shellSuggestionSession(t)
+	session := &state.sessions[0]
+	terminal := session.term
+	state.applyTerminalCommandBlocks(true)
+	state.setCompletionMode(completionInline)
+	state.snippets.list = []snippet{{Name: "example", Command: "printf ghost-tail"}}
+	_, screenRows := terminal.screen.Size()
+	shell.say(strings.Repeat("line\r\n", 3*screenRows) + "$ ")
+	state.Wake()
+	var line string
+	shell.onWrite = func(input []byte) {
+		if strings.HasPrefix(string(input), "\x1b") {
+			return
+		}
+		line += string(input)
+		shell.say("\r$ " + line)
+	}
+	advance(cmdhistory.QuietBefore + 100*time.Millisecond)
+	typeTerminalText(state, "printf ")
+	state.Wake()
+	painted := func() bool {
+		geometry := state.terminalWindowLayout(session.ID)
+		canvas := &gfx.Canvas{}
+		canvas.BeginFrame()
+		state.paintGridControl(canvas, session, geometry, true)
+		canvas.EndFrame()
+		return slices.ContainsFunc(demoTexts(canvas), func(text string) bool { return strings.Contains(text, "ghost-tail") })
+	}
+	if !terminal.commandBlocksActive() || !painted() {
+		t.Fatal("the suggestion is not drawn at the prompt with command blocks on")
+	}
+	for _, tc := range []struct {
+		key   gfx.Key
+		bytes string
+	}{
+		{gfx.KeyRight, "\x1b[C"},
+		{gfx.KeyEnd, "\x1b[F"},
+	} {
+		terminal.scrollToBottom()
+		if !terminal.scrollLines(screenRows) {
+			t.Fatal("the projection did not scroll back")
+		}
+		if cursor := terminal.presentedCursor(); cursor.Visible {
+			t.Fatalf("presented cursor %+v, want the prompt off the scrolled projection", cursor)
+		}
+		if painted() {
+			t.Fatal("suggestion drawn with the prompt scrolled away")
+		}
+		before := len(shell.typed())
+		key(state, 0, gfx.KeyEvent{Key: tc.key})
+		if got := shell.typed()[before:]; got != tc.bytes {
+			t.Fatalf("while scrolled back, %v sent %q, want %q", tc.key, got, tc.bytes)
+		}
+	}
+	terminal.scrollToBottom()
+	if !painted() {
+		t.Fatal("suggestion did not return with the prompt")
+	}
+	before := len(shell.typed())
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyRight})
+	if got := shell.typed()[before:]; got != "ghost-tail" {
+		t.Fatalf("at the visible prompt, Right sent %q, want the suggestion's suffix", got)
+	}
+}
 
 func TestSnippetKeywordFindsMixedScriptNameInEitherScript(t *testing.T) {
 	const name = "检测bbr是否开启"

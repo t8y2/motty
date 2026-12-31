@@ -566,7 +566,7 @@ func (state *State) onSFTPSyncHostCatalogChanged() {
 		state.closeSFTPLiveStore()
 		state.stopSFTPPoll()
 		if state.sync.configured() {
-			state.sync.err = state.backupErrorText(sftpsync.ErrHostMissing)
+			state.sync.err = sftpsync.ErrHostMissing
 			state.sync.runText = ""
 		}
 		return
@@ -669,7 +669,7 @@ func (state *State) runSFTPPoll() {
 	}
 	store, err := state.sftpLiveStore()
 	if err != nil {
-		state.sync.err = state.backupErrorText(err)
+		state.sync.err = err
 		state.sync.runText = ""
 		if !syncRetryable(err) {
 			return
@@ -713,7 +713,7 @@ func (state *State) finishSFTPPoll(epoch uint32, seq uint64, st sftpsync.RemoteS
 	}
 	if err != nil {
 		if !syncRetryable(err) {
-			state.sync.err = state.backupErrorText(err)
+			state.sync.err = err
 			state.sync.runText = ""
 			return
 		}
