@@ -220,10 +220,11 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
 	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
+	state.keyboardFocus = canvas.Focused()
 	if state.setMenuBar != nil && canvas.WindowActive() {
-		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
+		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(state.keyboardFocus))
 	}
-	state.discardBlurredStartupText(canvas.Focused())
+	state.discardBlurredStartupText(state.keyboardFocus)
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
 	if state.appLocked() {

@@ -53,7 +53,16 @@ func TestNotificationOccasionFollowsWhatTheUserSees(t *testing.T) {
 		state.applyOutput(session, []byte("\x1b]99;o="+occasion+";"+text+"\x1b\\"))
 	}
 
-	// The terminal in front of the user.
+	driver := modalEventDriverSize(t, state, 1280, 760)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	clickPaintedHit(t, driver, state.activeTerminalFocusHit())
+	if got := state.runningTerminalSession(driver.Snapshot().Focused); got != session {
+		t.Fatal("the terminal did not take keyboard focus")
+	}
+
+	// The terminal in front of the user has the keyboard.
 	send("unfocused", "u1")
 	send("invisible", "i1")
 	send("always", "a1")
@@ -62,6 +71,37 @@ func TestNotificationOccasionFollowsWhatTheUserSees(t *testing.T) {
 	}
 	if got := state.workspaceProgramAlert(state.deck.ActiveWorkspace()); got != programAlertNone {
 		t.Fatalf("a suppressed notification marked the tab %v", got)
+	}
+
+	// Terminal search leaves the terminal visible and gives its editor the
+	// keyboard. Only the notification for an unfocused terminal should show.
+	openFindForTest(t, state)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickPaintedHit(t, driver, hitTerminalFindField)
+	if got := driver.Snapshot().Focused; got != hitTerminalFindField {
+		t.Fatalf("terminal search did not take keyboard focus: %v", got)
+	}
+	shown = nil
+	send("invisible", "search-hidden")
+	send("unfocused", "search-unfocused")
+	if strings.Join(shown, ",") != "Production (search-unfocused)" {
+		t.Fatalf("while searching the terminal showed %q", shown)
+	}
+	if got := state.workspaceProgramAlert(state.deck.ActiveWorkspace()); got != programAlertNone {
+		t.Fatalf("terminal visible behind search marked its tab %v", got)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.runningTerminalSession(driver.Snapshot().Focused); got != session {
+		t.Fatal("closing terminal search did not return keyboard focus")
+	}
+	shown = nil
+	send("unfocused", "after-search")
+	if len(shown) != 0 {
+		t.Fatalf("terminal with restored keyboard focus showed %q", shown)
 	}
 
 	// The window behind another application: neither focused nor seen.

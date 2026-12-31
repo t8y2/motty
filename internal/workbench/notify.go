@@ -6,7 +6,6 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/term"
-	layoutcore "motty/internal/workspace"
 )
 
 // Desktop notifications a program in a terminal asks for (OSC 9, 777 and 99).
@@ -192,8 +191,7 @@ func (state *State) notificationOccasionMet(session *Session, when term.NotifyOc
 	if when == term.NotifyInvisible {
 		return false
 	}
-	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-	return !ok || state.deck.ActivePane(workspace) != pane
+	return state.runningTerminalSession(state.keyboardFocus) != session
 }
 
 // requestAttention marks the window in the taskbar while the user works in
