@@ -60,6 +60,38 @@ func TestBackspaceDeletesCurrentInputSelection(t *testing.T) {
 	}
 }
 
+func TestBackspaceSelectionLeavesShellSuggestionAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, suggestion, cursor string
+		start, end               int
+		want                     string
+	}{
+		{"grey suggestion", "\x1b[90mcd", "\x1b[2D", 9, 9, "\x7f"},
+		{"suggestion after editable suffix", "\x1b[90mcd", "\x1b[3D", 8, 9, "\x7f"},
+		{"reported suggestion color", "\x1b]777;motty-suggestion;test;42\a\x1b[38;5;42mcd", "\x1b[2D", 9, 9, "\x7f"},
+		{"selection before suggestion", "\x1b[90mcd", "\x1b[2D", 7, 8, "\x7f\x7f"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session := &state.sessions[0]
+			state.terminalBackspaceSelection = true
+			terminal := session.term
+			terminal.screen = term.New(40, 6, 100)
+			terminal.screen.SetPromptToken("test")
+			terminal.screen.Write([]byte("\x1b]133;A;motty=test\a$ \x1b]133;B;motty=test\aecho ab" +
+				tc.suggestion + "\x1b[0m" + tc.cursor))
+			terminal.commandReporting = true
+			terminal.inputGuard.active = true
+			terminal.selection.selectRange(term.Point{Line: 1, Column: tc.start}, term.Point{Line: 1, Column: tc.end})
+			before := len(shell.typed())
+			state.terminalKey(session, gfx.KeyEvent{Key: gfx.KeyBackspace})
+			if got := shell.typed()[before:]; got != tc.want {
+				t.Fatalf("wire = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBackspaceSelectionSettingDefaultsAndPersistence(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	if state.terminalBackspaceSelection || state.snapshot().TerminalBackspaceSelection {

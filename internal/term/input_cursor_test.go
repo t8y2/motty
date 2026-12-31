@@ -587,6 +587,18 @@ func TestInputSelectionDeleteWithCursorBeforeSelection(t *testing.T) {
 	}
 }
 
+func TestInputSelectionDeleteRejectsWideWrapPadding(t *testing.T) {
+	screen := promptTerminal(7, "abcd你z")
+	screen.Write([]byte("\x1b[A\x1b[3G"))
+	start := Point{Line: 1, Column: 5}
+	if move, count, ok := screen.InputSelectionDelete(start, Point{Line: 1, Column: 6}); ok {
+		t.Fatalf("selection ending in the wrap's spare cell moved %d and erased %d", move, count)
+	}
+	if move, count, ok := screen.InputSelectionDelete(start, Point{Line: 2, Column: 0}); !ok || move != 5 || count != 2 {
+		t.Fatalf("selection from d through 你 = (%d, %d, %v), want (5, 2, true)", move, count, ok)
+	}
+}
+
 func TestInputSelectionDeleteCountsLiteralTabOnce(t *testing.T) {
 	screen := promptTerminal(40, "a\tbc")
 	start, end := Point{1, 3}, Point{1, 9}
