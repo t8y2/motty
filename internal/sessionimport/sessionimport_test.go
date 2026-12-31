@@ -78,28 +78,35 @@ func TestPuTTYRegistryExportReadsEverySSHSession(t *testing.T) {
 func TestPuTTYRegistryExportLeavesOutTheDefaultSettings(t *testing.T) {
 	const sessions = `[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\`
 	const web = sessions + "web]\r\n\"HostName\"=\"web.example.com\"\r\n\"Protocol\"=\"ssh\"\r\n"
-	dir := t.TempDir()
-	for name, values := range map[string]string{
-		"ssh":    "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n",
-		"proxy":  "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n\"ProxyMethod\"=dword:00000005\r\n",
-		"serial": "\"HostName\"=\"\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM1\"\r\n",
-		"raw":    "\"HostName\"=\"\"\r\n\"Protocol\"=\"raw\"\r\n",
+	const serial = sessions + "console]\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM3\"\r\n"
+	for _, test := range []struct {
+		name, values string
+	}{
+		{"empty host", "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n"},
+		{"network host", "\"HostName\"=\"db.example.com\"\r\n\"Protocol\"=\"ssh\"\r\n"},
+		{"proxy", "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n\"ProxyMethod\"=dword:00000005\r\n"},
+		{"default serial line", "\"HostName\"=\"\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM1\"\r\n"},
+		{"custom serial line", "\"HostName\"=\"\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM3\"\r\n"},
+		{"serial with stale host", "\"HostName\"=\"db.example.com\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM1\"\r\n"},
+		{"raw", "\"HostName\"=\"\"\r\n\"Protocol\"=\"raw\"\r\n"},
 	} {
-		reg := "Windows Registry Editor Version 5.00\r\n\r\n" + sessions + "Default%20Settings]\r\n" + values + "\r\n" + web
-		result, err := ParsePuTTY(write(t, dir, name+".reg", []byte(reg)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(result.Entries) != 1 || result.Entries[0].Name != "web" || result.Skipped != 0 || len(result.Warnings) != 0 {
-			t.Errorf("%s: entries %+v skipped %d warnings %q, want only web", name, result.Entries, result.Skipped, result.Warnings)
-		}
-	}
-
-	// An address saved in the default settings is still a host.
-	reg := "Windows Registry Editor Version 5.00\r\n\r\n" + sessions + "Default%20Settings]\r\n\"HostName\"=\"db.example.com\"\r\n\"Protocol\"=\"ssh\"\r\n"
-	result, err := ParsePuTTY(write(t, dir, "host.reg", []byte(reg)))
-	if err != nil || len(result.Entries) != 1 || result.Entries[0].Host != "db.example.com" {
-		t.Errorf("host: entries %+v, %v", result.Entries, err)
+		t.Run(test.name, func(t *testing.T) {
+			reg := "Windows Registry Editor Version 5.00\r\n\r\n" + sessions +
+				"Default%20Settings]\r\n" + test.values + "\r\n" + web + "\r\n" + serial
+			result, err := ParsePuTTY(write(t, t.TempDir(), "putty.reg", []byte(reg)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Entries) != 2 || result.Skipped != 0 || len(result.Warnings) != 0 {
+				t.Fatalf("entries %+v skipped %d warnings %q, want only web and console", result.Entries, result.Skipped, result.Warnings)
+			}
+			if host := result.Entries[0]; host.Name != "web" || host.Host != "web.example.com" || host.Protocol != SSH {
+				t.Errorf("web = %+v", host)
+			}
+			if host := result.Entries[1]; host.Name != "console" || host.Host != "COM3" || host.Protocol != Serial {
+				t.Errorf("console = %+v", host)
+			}
+		})
 	}
 }
 

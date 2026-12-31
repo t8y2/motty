@@ -802,10 +802,8 @@ func parsePuTTYRegistry(text, source string) Result {
 		values map[string]string
 		inKey  bool
 		flush  = func() {
-			// PuTTY keeps what a new session starts with beside the sessions. It is
-			// one itself only if an address was saved in it.
-			template := strings.EqualFold(name, defaultName) && values["HostName"] == ""
-			if inKey && values != nil && !template {
+			// PuTTY treats this reserved profile as defaults for new sessions.
+			if inKey && values != nil && !strings.EqualFold(name, defaultName) {
 				addPuTTYSession(&result, name, values, source)
 			}
 			inKey, values = false, nil
