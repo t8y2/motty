@@ -130,6 +130,12 @@ func TestMarkerOnRedrawnRow(t *testing.T) {
 		{"hello\x1b[7;1H\x1b[A", "\r\n"},
 		{"hello\x1b[1G\x1b[B", "\r\n"},
 		{"hello\x1b[7;9H\x1b[2K\x1b[8D\x1b[A", "\r\n"},
+		{"hello\x1b[7;9H\x1b[E\x1b[A", "\r\n"},
+		{"hello\x1b[7;9H\x1b[F\x1b[B", "\r\n"},
+		{"hello\x1b[7;9H\x1b[Z\x1b[A", "\r\n"},
+		{"hello\x1b[7;9H\x1bE\x1b[A", "\r\n"},
+		{"hello\x1b[7;1H\x1b7\x1b[8;9H\x1b8\x1b[A", "\r\n"},
+		{"hello\x1b[1;7r\x1b[8;1H\x1bM\x1b[B", "\r\n"},
 	} {
 		stream := []byte(tc.before + marker(42) + tc.after + "$ ")
 		want := tc.before + strings.TrimPrefix(tc.after, "\r\n") + "$ "
@@ -147,6 +153,11 @@ func TestRedrawReplacesOnlyTheCurrentRow(t *testing.T) {
 		{"loading 10%\x1b[1;1H\x1b[2Kloading 20%", "loading 20%"},
 		{"\x1b[6;1Hone   \x1b[7;1H\x1b[2Kold\x1b[7;1H\x1b[0m\x1b[2Knew", "one\nnew"},
 		{"\x1b[6;1Hone\x1b[7;1H\x1b[A\x1b[2Ktwo", "two"},
+		{"\x1b[3;1Hlower\x1b[2;1H\x1b[2Kupper", "lower\nupper"},
+		{"\x1b[2;1Hout1\x1b[3;1H\x1b[2Kout2\x1b[2;1H\x1b[2Kstatus", "out1\nout2\nstatus"},
+		// A relay can change just an earlier row in the next frame.
+		{"\x1b[2;1Hout1\x1b[3;1H\x1b[2Kout2\x1b[1;22r\x1b[24;1H\x1b[2Kfooter" +
+			"\x1b[r\x1b[2;1H\x1b[0m\x1b[2Kstatus", "out1\nout2\nstatus"},
 		{"\x1b[4;1Hone\x1b[24;1H\x1b[2Kfooter\x1b[5;1H\x1b[2Ktwo", "one\ntwo"},
 		{"\x1b[1;22r\x1b[22;1Hone\r\ntwo", "one\ntwo"},
 	} {
@@ -155,6 +166,61 @@ func TestRedrawReplacesOnlyTheCurrentRow(t *testing.T) {
 			got := feedChunks(stream, func(int) int { return size }, 100)
 			if !got.res.Done || got.res.Output != tc.want || got.display != tc.before {
 				t.Fatalf("before %q, chunk %d: display=%q result=%+v", tc.before, size, got.display, got.res)
+			}
+		}
+	}
+}
+
+func TestRedrawReturnsFromProgressRow(t *testing.T) {
+	// APT reserves the last row, updates it around a saved cursor and
+	// resumes normal output before it removes the scroll margin.
+	for _, move := range []string{
+		"\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m\x1b8",
+		"\x1b7\x1b[0;23r\x1b8\x1b[1A\x1b7\x1b[24;0fprogress\x1b8",
+		"\x1b[s\x1b[1;23r\x1b[24;1Hprogress\x1b[u",
+		"\x1b[?1048h\x1b[1;23r\x1b[24;1Hprogress\x1b[?1048l",
+		"\x1b[1;23r\x1b[24;1Hprogress\x1bc",
+		"\x1b[1;23r\x1b[24;1Hprogress\x1b[!p",
+		"\x1b[?1049h\x1b[1;23r\x1b[24;1Hprogress\x1b[?1049l",
+	} {
+		before := "begin\r\n" + move + "unpacking\r\nsetting up"
+		stream := []byte(before + "\r\n" + marker(0) + "\r\n")
+		for size := 1; size <= len(stream); size++ {
+			got := feedChunks(stream, func(int) int { return size }, 100)
+			if !got.res.Done || got.res.Output != "begin\nunpacking\nsetting up" || got.display != before {
+				t.Fatalf("move %q, chunk %d: display=%q result=%+v", move, size, got.display, got.res)
+			}
+		}
+	}
+}
+
+func TestRestoredOutputAndExplicitFooter(t *testing.T) {
+	// A transcript may have scrolled before the first margin was set.
+	// Saving an explicitly addressed footer row is different.
+	lines := strings.Repeat("out\r\n", 24)
+	plain := strings.Repeat("out\n", 24)
+	for _, cursor := range []struct{ save, restore string }{
+		{"\x1b7", "\x1b8"},
+		{"\x1b[s", "\x1b[u"},
+	} {
+		bar := cursor.save + "\x1b[1;7r\x1b[8;1fprogress" + cursor.restore
+		for _, tc := range []struct{ prefix, resumed, want string }{
+			{lines + "un", "packing\r\n" + bar + "setting up", plain + "unpacking\nsetting up"},
+			{lines + "old", "\r\x1b[2Knew", plain + "new"},
+			{"begin\r\n\x1b[8;1H", "hidden\x1b[7;1Hvisible", "begin\nvisible"},
+			{"begin\r\n\x1b[8;1f", "hidden\x1b[7;1Hvisible", "begin\nvisible"},
+			{"begin\r\n\x1b[8d", "hidden\x1b[7;1Hvisible", "begin\nvisible"},
+			{"begin\r\n\x1b[6B", "hidden\x1b[7;1Hvisible", "begin\nvisible"},
+			{"begin\r\n\x1b[1;7r\x1b[8;1H", "hidden\x1b[7;1Hvisible", "begin\nvisible"},
+			{"\x1b[1;8r" + lines, "hidden\x1b[7;1Hvisible", plain + "visible"},
+		} {
+			before := tc.prefix + bar + tc.resumed + "\x1b[8;1H" + marker(0) + "\x1b[7;1H"
+			stream := []byte(before + "\r\n" + marker(42) + "\r\n$ ")
+			for size := 1; size <= len(stream); size++ {
+				got := feedChunks(stream, func(int) int { return size }, 4096)
+				if !got.res.Done || got.res.ExitCode != 42 || got.res.Output != tc.want || got.display != before+"$ " {
+					t.Fatalf("before %q, chunk %d: display=%q result=%+v, want %q", before, size, got.display, got.res, tc.want)
+				}
 			}
 		}
 	}
@@ -192,6 +258,14 @@ func TestVerticalMoveKeepsNonFirstColumn(t *testing.T) {
 		"\x1b[8;9H\x1b[2K\x1b[22d",
 		"\x1b[9G\x1b[B",
 		"\x1b[5;1H\x1b[3C\x1b[A",
+		"out\x1b[7;1H\x1b[2a\x1b[A",
+		"out\x1b[7;1H\x1b[I\x1b[A",
+		"out\x1b[7;10H\x1b[Z\x1b[A",
+		"out\x1b[7;1H\x1b[3b\x1b[A",
+		"中\x1b[7;1H\x1b[b\x1b[D\x1b[A",
+		"\x1b[7;9H\x1b7\x1b[2;1H\x1b8\x1b[A",
+		"\x1b[7;9H\x1b[s\x1b[2;1H\x1b[u\x1b[A",
+		"\x1b[7;9H\x1b[?1049h\x1b[2;1H\x1b7\x1b[?1049l\x1b[A",
 	} {
 		before := move + marker(0) + "\r\n\x1b[9;1H"
 		stream := []byte(before + marker(42) + "\r\n")
@@ -206,6 +280,10 @@ func TestVerticalMoveKeepsNonFirstColumn(t *testing.T) {
 
 func TestRedrawIgnoresEchoStaleAndInlineMarkers(t *testing.T) {
 	stream := "\x1b[7;1H" + string(Wrap("echo hello", testNonce)) +
+		"\x1b[1;7r\x1b[8;1H\x1bD\x1b[A" + marker(0) + "\r\n" +
+		"\x1b[7;1H\x1b[e\x1b[B" + marker(0) + "\r\n\x1b[r" +
+		"out\r" + marker(0) + "\r\nx\b" + marker(0) + "\r\n" +
+		"out\x1b[1G" + marker(0) + "\r\nout\x1b[3D" + marker(0) + "\r\n" +
 		"\x1b[8;1HGOPAI_old0\r\n\x1b[31m" + marker(0) + "\r\n" +
 		"\x1b[8;9H" + marker(0) + "\r\n"
 	got := feedChunks([]byte(stream), func(int) int { return 1 }, 1000)
@@ -418,6 +496,30 @@ func TestDisplayReplacesAHorizontallyScrolledEcho(t *testing.T) {
 	display, done := tp.Feed([]byte(scrolled + "out\r\n\r\n" + marker(0) + "\r\nPROMPT% "))
 	if !done || string(display) != "df -h\r\nout\r\nPROMPT% " {
 		t.Fatalf("display = %q, done %v", display, done)
+	}
+}
+
+func TestScrolledEchoBeforeRedrawnOutput(t *testing.T) {
+	// The line editor skips an existing space, leaving "<abc123 $?" on
+	// screen. A relay then clears the *next* row to draw the output.
+	const tail = "<abc123 \r<abc123\x1b[C$?"
+	const move = "\x1b[4;1H"
+	const clear = "\x1b[2K"
+	for _, tc := range []struct{ before, want string }{
+		{tail + move + clear + "hello", "hello"},
+		{tail + move + "\x1b[0m" + clear + "old" + move + clear + "新", "新"},
+		{"first" + move + clear + "second", "first\nsecond"},
+	} {
+		stream := []byte("{ echo hello\r\n" + tc.before + "\r\n\r\n" + marker(42) + "\r\n")
+		for cut := 0; cut <= len(stream); cut++ {
+			tp := NewTap(testNonce, 1024)
+			tp.SetEcho(Wrap("echo hello", testNonce))
+			tp.Feed(stream[:cut])
+			tp.Feed(stream[cut:])
+			if r := tp.Result(); !r.Done || r.ExitCode != 42 || r.Output != tc.want {
+				t.Fatalf("before %q, split %d: %+v, want %q", tc.before, cut, r, tc.want)
+			}
+		}
 	}
 }
 
