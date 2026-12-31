@@ -1056,6 +1056,48 @@ func TestADBLogcatCrashBufferKeepsTargetTombstone(t *testing.T) {
 	}
 }
 
+func TestADBLogcatDefaultBufferIngestFilterPreventsRingEviction(t *testing.T) {
+	done := make(chan struct{})
+	conn := &fakeADBLogcatConn{
+		streamFn: func(ctx context.Context, opts adb.LogcatOptions, _ int, start func(), line func([]byte) bool) error {
+			if start != nil {
+				start()
+			}
+			line([]byte("12-24 20:45:01.000  5000  5000 I TargetApp: early-entry\n"))
+			line([]byte("    at com.example.Target.init(Target.java:10)\n"))
+			// Flood more than remoteLogBufferLines with unrelated processes.
+			for i := 0; i < remoteLogBufferLines+1000; i++ {
+				line([]byte("12-24 20:45:01.500  9999  9999 I SystemNoise: busy log line\n"))
+			}
+			line([]byte("12-24 20:45:02.000  4000  4000 F DEBUG   : pid: 5000, tid: 5000, name: target >>> com.example.target <<<\n"))
+			line([]byte("12-24 20:45:02.001  9999  9999 I SystemNoise: interleaved\n"))
+			line([]byte("12-24 20:45:02.002  4000  4000 F DEBUG   :       #00 pc 000000000001a2b4  /system/lib64/libc.so\n"))
+			close(done)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	state, session := newTestADBSession(t, "pixel", conn)
+	v := &remoteLogView{logcat: newADBLogcatState()}
+	session.remoteLogs = v
+
+	state.requestADBLogcat(session, v, adb.LogcatBufferDefault, "5000")
+	<-done
+	got := refreshedLogcatExport(v)
+	for _, want := range []string{"early-entry", "Target.java:10", "pid: 5000", "#00 pc 000000000001a2b4"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q after high-volume unrelated logs:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "SystemNoise") {
+		t.Fatalf("unrelated logs leaked into ring buffer:\n%s", got)
+	}
+	if len(v.snapshot.lines) != 4 {
+		t.Fatalf("retained lines = %d, want 4", len(v.snapshot.lines))
+	}
+	session.stopRemoteLogs()
+}
+
 func TestADBLogcatWatchZeroLinesExitKeepsRetrack(t *testing.T) {
 	var stage atomic.Int32
 	conn := &fakeADBLogcatConn{

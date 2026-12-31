@@ -892,6 +892,55 @@ func (view *remoteLogView) snapshotADBLogcat() {
 	}
 }
 
+// logcatIngestPIDFilter drops lines from unrelated PIDs before they enter the
+// bounded remoteLogBuffer when device-side --pid filtering is not active
+// (default/crash buffers, multi-PID packages, or legacy Android fallback), so
+// heavy background device log volume cannot evict the target app's history.
+type logcatIngestPIDFilter struct {
+	pids            []int
+	prevParsed      bool
+	prevMatched     bool
+	tombstoneTarget map[int]int
+}
+
+func (f *logcatIngestPIDFilter) accept(raw []byte) bool {
+	if len(f.pids) == 0 {
+		return true
+	}
+	line := trimLogLineEnding(raw)
+	meta, ok := parseLogcatThreadtime(line)
+	if !ok {
+		if meta.banner {
+			f.prevParsed = false
+			f.prevMatched = false
+			return len(f.pids) == 1
+		}
+		if f.prevParsed {
+			return f.prevMatched
+		}
+		return len(f.pids) == 1
+	}
+	if strings.EqualFold(meta.tag, "DEBUG") {
+		if strings.Contains(meta.message, "*** *** *** *** ***") {
+			delete(f.tombstoneTarget, meta.pid)
+		} else if meta.targetPID != 0 {
+			if f.tombstoneTarget == nil {
+				f.tombstoneTarget = make(map[int]int, 4)
+			} else if len(f.tombstoneTarget) >= 64 {
+				clear(f.tombstoneTarget)
+			}
+			f.tombstoneTarget[meta.pid] = meta.targetPID
+		} else if target := f.tombstoneTarget[meta.pid]; target != 0 {
+			meta.targetPID = target
+		}
+	}
+	matched := slices.Contains(f.pids, meta.pid) ||
+		(meta.targetPID != 0 && slices.Contains(f.pids, meta.targetPID))
+	f.prevParsed = true
+	f.prevMatched = matched
+	return matched
+}
+
 // startADBLogcat starts (or restarts) the adb logcat stream using the current
 // buffer and resolved PID filter.
 func (state *State) startADBLogcat(session *Session, view *remoteLogView, source logcatSource) {
@@ -935,6 +984,7 @@ func (state *State) startADBLogcat(session *Session, view *remoteLogView, source
 	gen := lc.generation
 	lc.setStreamPost(func(fn func(*State)) { state.aiPost(fn) })
 	trackedPkg, trackedBuf := source.appliedPackage, source.buffer
+	ingestFilter := logcatIngestPIDFilter{pids: slices.Clone(lc.resolvedPIDs)}
 	go func() {
 		err := conn.StreamLogcat(ctx, options, remoteLogLineLimit, func() {
 			buffer.markReady()
@@ -942,6 +992,9 @@ func (state *State) startADBLogcat(session *Session, view *remoteLogView, source
 		}, func(line []byte) bool {
 			if ctx.Err() != nil {
 				return false
+			}
+			if !ingestFilter.accept(line) {
+				return true
 			}
 			if lc.paused.Load() {
 				lc.droppedWhilePaused.Add(1)
