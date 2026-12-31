@@ -1211,7 +1211,7 @@ var EnglishMessages = Messages{
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "Hosts", Group: "Group", Name: "Name", Address: "Address", Port: "Port",
 		User: "User", Password: "Password", Protocol: "Protocol", ViaSSH: "Via SSH", Tags: "Tags", Notes: "Notes",
-		SerialLine: "Serial line", SerialFlow: "Serial flow", TLS: "TLS",
+		SerialLine: "Serial line", SerialFlow: "Serial flow", TLS: "TLS", Encoding: "Encoding",
 	},
 	HostCatalogExcelPickerTitle:           "Import Hosts from Excel",
 	HostCatalogExcelImportFailed:          "Could not import the Excel sheet",
@@ -1718,6 +1718,9 @@ var EnglishMessages = Messages{
 	ProxyRelayPreludeFmt:             "First typed in the jump host's shell: %s",
 	ProxyRelayNoPrelude:              "The jump host has no command after login, so the relay starts right away.",
 	ProxyViaShellTag:                 "shell relay",
+	ProxyRelayPendingApproval:        "Pending approval",
+	ProxyRelayUnconfirmedNote:        "This relay command came from an imported host catalog and will run on the jump host. Review and save to approve it.",
+	ProxyRelayUnconfirmedStatusFmt:   "Open %s and edit “%s” to review and approve the imported relay command.",
 	ErrProxyRelay:                    "Enter the relay command on one line. Only %h, %p and %r are filled in, and %% for a percent sign.",
 	ProxyBatchAssociate:              "Batch Associate",
 	ProxyBatchAssociateTitle:         "Batch Associate Devices",

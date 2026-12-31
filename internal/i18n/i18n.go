@@ -1592,6 +1592,9 @@ type Messages struct {
 	ProxyRelayPreludeFmt             string
 	ProxyRelayNoPrelude              string
 	ProxyViaShellTag                 string
+	ProxyRelayPendingApproval        string
+	ProxyRelayUnconfirmedNote        string
+	ProxyRelayUnconfirmedStatusFmt   string
 	ErrProxyRelay                    string
 	ProxyBatchAssociate              string
 	ProxyBatchAssociateTitle         string

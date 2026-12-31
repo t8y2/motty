@@ -113,6 +113,9 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {
 		s.phase, s.err = sshconn.PhaseFailed, errors.New(state.status)
+		if _, _, target := state.hostCatalog.resolveProxyChain(s.host, true, nil); target != "" {
+			s.err = state.relayApprovalError(target)
+		}
 		w.invalidate()
 		return
 	}
