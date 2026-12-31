@@ -328,6 +328,13 @@ func TestMCPTokenFieldFromTabToCommit(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
+	// The token field sits in the page's last group, below the view a 900 px
+	// window opens at; a scroll area culls what it holds out of view before it
+	// declares a hit, so Tab cannot reach the field until the page shows it.
+	state.settingsScroll = state.settingsContent
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
 	reached := false
 	for range 200 {
 		if err := driver.Key(gfx.KeyTab, 0); err != nil {
