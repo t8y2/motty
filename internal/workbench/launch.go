@@ -690,6 +690,10 @@ type updateState struct {
 	// source is where checks and downloads go: the official mirror or the CNB
 	// copy. It belongs to this computer, like the check itself.
 	source update.Source
+	// pkg is the package format chosen in the update dialog on Linux. When
+	// pkgSet is false the installation's own format is used.
+	pkg    update.Package
+	pkgSet bool
 	// checkSerial names the check whose answer is still wanted; a source change
 	// invalidates the one in flight.
 	checkSerial int
@@ -934,14 +938,10 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 	}
 	check := state.options.CheckUpdate
 	if check == nil {
-		pkg := update.PackageArchive
-		if state.options.Updater != nil {
-			pkg = state.options.Updater.Package()
-		}
 		check = func(client *http.Client) (update.Release, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), update.CheckBudget)
 			defer cancel()
-			return update.CheckPackageFrom(ctx, client, runtime.GOOS, updateArch(), pkg, state.update.source)
+			return update.CheckPackageFrom(ctx, client, runtime.GOOS, updateArch(), state.selectedUpdatePackage(), state.update.source)
 		}
 	}
 	go func() {
@@ -1056,6 +1056,50 @@ func (state *State) refreshUpdateSource() {
 	} else {
 		state.checkForUpdates(false)
 	}
+}
+
+// updatePackageChoices are the Linux package formats the update dialog offers.
+var updatePackageChoices = [...]update.Package{update.PackageArchive, update.PackageDeb, update.PackageRPM}
+
+// updatePackageSelectable reports whether choosing a Linux package format is
+// offered: the release publishes deb, rpm and tar.gz for this architecture.
+func updatePackageSelectable() bool {
+	return runtime.GOOS == "linux" && update.StableNamePackage("linux", updateArch(), update.PackageDeb) != "" &&
+		update.StableNamePackage("linux", updateArch(), update.PackageRPM) != ""
+}
+
+// selectedUpdatePackage is the package format chosen for the next check and
+// download, defaulting to the one matching this installation.
+func (state *State) selectedUpdatePackage() update.Package {
+	if state.update.pkgSet {
+		return state.update.pkg
+	}
+	if state.options.Updater != nil {
+		return state.options.Updater.Package()
+	}
+	return update.PackageArchive
+}
+
+// updatePackageLabel names a package format in the update dialog.
+func (state *State) updatePackageLabel(pkg update.Package) string {
+	m := state.messages.Tools
+	switch pkg {
+	case update.PackageDeb:
+		return m.GeneralUpdatePackageDeb
+	case update.PackageRPM:
+		return m.GeneralUpdatePackageRPM
+	}
+	return m.GeneralUpdatePackageTarGz
+}
+
+// changeUpdatePackage remembers the chosen format and checks the feed again so
+// the release carries the matching package and checksums.
+func (state *State) changeUpdatePackage(pkg update.Package) {
+	if pkg == state.selectedUpdatePackage() {
+		return
+	}
+	state.update.pkg, state.update.pkgSet = pkg, true
+	state.refreshUpdateSource()
 }
 
 // openExternal opens a web address in the browser.

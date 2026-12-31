@@ -969,6 +969,10 @@ type ToolsMessages struct {
 	GeneralUpdateSource                  string
 	GeneralUpdateSourceOfficial          string
 	GeneralUpdateSourceCNB               string
+	GeneralUpdatePackage                 string
+	GeneralUpdatePackageTarGz            string
+	GeneralUpdatePackageDeb              string
+	GeneralUpdatePackageRPM              string
 	GeneralUpdateStartup                 string
 	GeneralUpdateStartupDescription      string
 	GeneralUpdateAutoDownload            string
@@ -1003,6 +1007,7 @@ type ToolsMessages struct {
 	UpdateWhyNoPackage                   string
 	UpdateWhyPackageUnknown              string
 	UpdateWhyUnsigned                    string
+	UpdateWhySelectedPackage             string
 	GeneralUpdateInstall                 string
 	UpdateNoticeDetail                   string
 	UpdateNoticeAction                   string

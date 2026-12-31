@@ -207,9 +207,18 @@ func (state *State) supportsInPlaceUpdate() bool {
 		state.options.Updater.Support() == selfupdate.ReasonNone
 }
 
+// offerUpdatePackageChoice reports whether the dialog offers the Linux package
+// format picker. AppImage cannot download any of the offered packages, so a
+// picker there would only trigger meaningless rechecks.
+func (state *State) offerUpdatePackageChoice() bool {
+	return state.options.Updater != nil && updatePackageSelectable() &&
+		state.options.Updater.Support() != selfupdate.ReasonAppImage
+}
+
 // canInstallUpdate reports whether the offered release can replace this program.
 func (state *State) canInstallUpdate() bool {
 	return state.update.available && state.supportsInPlaceUpdate() &&
+		state.selectedUpdatePackage() == state.options.Updater.Package() &&
 		state.update.release.Asset.Has() && state.update.release.Asset.Signed()
 }
 
@@ -254,10 +263,16 @@ func (state *State) whyNoInstall() string {
 		if state.update.release.PlatformPackageChecked {
 			return m.UpdateWhyNoPackage
 		}
+		if state.selectedUpdatePackage() != state.options.Updater.Package() {
+			return m.UpdateWhySelectedPackage
+		}
 		return m.UpdateWhyPackageUnknown
 	}
 	if !state.update.release.Asset.Signed() {
 		return m.UpdateWhyUnsigned
+	}
+	if state.selectedUpdatePackage() != state.options.Updater.Package() {
+		return m.UpdateWhySelectedPackage
 	}
 	return ""
 }
