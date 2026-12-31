@@ -76,16 +76,19 @@ type sessionLogsView struct {
 
 	unavailable bool
 
-	selected        string
-	favoritePending string
-	events          []sessionlog.Event
-	eventsFor       string
-	eventsMore      bool
-	eventsErr       string
-	eventsLoad      bool
-	eventGen        uint64
-	selectedGen     uint64
-	selectedLive    bool
+	selected         string
+	favoritePending  string
+	reconcileGen     uint64
+	reconciling      bool
+	reconcilePending bool
+	events           []sessionlog.Event
+	eventsFor        string
+	eventsMore       bool
+	eventsErr        string
+	eventsLoad       bool
+	eventGen         uint64
+	selectedGen      uint64
+	selectedLive     bool
 
 	// The page.
 	search text.Editor
@@ -159,11 +162,13 @@ type sessionLogsResult struct {
 	page       sessionlog.Page
 	// appendPage makes the page continue with these records instead of
 	// replacing what the view holds.
-	appendPage bool
-	events     []sessionlog.Event
-	eventsFor  string
-	eventsGen  uint64
-	err        error
+	appendPage   bool
+	events       []sessionlog.Event
+	eventsFor    string
+	eventsGen    uint64
+	reconcile    *sessionlog.ReconcileResult
+	reconcileGen uint64
+	err          error
 }
 
 // sessionLogProcessRunID is the process-wide run identity used when Options does
@@ -315,6 +320,18 @@ func (state *State) sessionLogWriteSettled(operation sessionlog.Operation, err e
 		}
 	}
 	state.sessionLogs.settings.requested = false
+	if err == nil && operation.Kind == sessionlog.OpSetFavorite {
+		if state.activeSection != sectionSessionLogs {
+			state.sessionLogs.view.dirty = true
+		} else {
+			state.reconcileSessionLogRows()
+			state.invalidateWindow()
+		}
+		if state.options.Group != nil {
+			state.options.Group.reconcileSessionLogViews(state)
+		}
+		return
+	}
 	if err == nil && state.options.Group != nil {
 		state.options.Group.invalidateSessionLogViews()
 	}
@@ -599,6 +616,8 @@ func (state *State) refreshSessionLogsAt(resetScroll bool) {
 	state.sessionLogs.requestGeneration++
 	view.loading = true
 	view.loadingMore = false
+	view.reconciling = false
+	view.reconcilePending = false
 	view.err = ""
 	// A new query starts at the newest record again; a page cursor belongs to
 	// the query that produced it.
@@ -636,6 +655,10 @@ func (state *State) loadMoreSessionLogs() {
 	state.sessionLogs.requestGeneration++
 	generation := state.sessionLogs.requestGeneration
 	view.loadingMore = true
+	if view.reconciling {
+		view.reconcilePending = true
+	}
+	view.reconciling = false
 	view.err = ""
 	query := view.query
 	query.Cursor = view.next
@@ -720,26 +743,45 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 		state.prepareSessionLogDetail()
 		return
 	}
+	if result.reconcile != nil || result.reconcileGen != 0 {
+		if result.generation != state.sessionLogs.requestGeneration || result.reconcileGen != view.reconcileGen {
+			return
+		}
+		view.reconciling = false
+		if result.err != nil || view.loading || view.loadingMore || view.favoriteOnly {
+			view.dirty = true
+			return
+		}
+		state.applySessionLogReconcile(*result.reconcile)
+		return
+	}
 	if result.generation != state.sessionLogs.requestGeneration {
 		return
 	}
 	view.loading = false
 	view.loadingMore = false
+	view.reconciling = false
 	view.loaded = true
 	if result.err != nil {
 		view.err = "unavailable"
 		if !result.appendPage {
 			view.rows = nil
 			view.more = false
+			view.reconcilePending = false
 		}
 		state.reportSessionLogProblem("list", result.err)
 		state.prepareSessionLogsView()
+		if result.appendPage && view.reconcilePending {
+			view.reconcilePending = false
+			state.reconcileSessionLogRows()
+		}
 		return
 	}
 	if result.appendPage {
 		view.rows = append(view.rows, result.page.Records...)
 	} else {
 		view.rows = result.page.Records
+		view.reconcilePending = false
 	}
 	view.next = result.page.Next
 	view.more = result.page.More
@@ -750,6 +792,101 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 	if view.detailOpen && view.selected != "" {
 		state.loadSessionLogEvents(view.selected)
 		state.prepareSessionLogDetail()
+	}
+	if result.appendPage && view.reconcilePending {
+		view.reconcilePending = false
+		state.reconcileSessionLogRows()
+	}
+}
+
+// reconcileSessionLogRows reads the committed favorite flags and query counts
+// for the currently loaded rows without setting view.loading or clearing
+// view.more, so retention deletions and out-of-order multi-window acks stay
+// consistent with SQLite without flashing or dropping loaded pages.
+func (state *State) reconcileSessionLogRows() {
+	view := &state.sessionLogs.view
+	store := state.sessionLogs.store
+	if store == nil || view.loading || view.favoriteOnly || len(view.rows) == 0 {
+		view.dirty = true
+		return
+	}
+	if view.loadingMore {
+		// Reconcile both existing and newly appended rows once the page settles.
+		view.reconcilePending = true
+		return
+	}
+	ids := make([]string, len(view.rows))
+	for i := range view.rows {
+		ids[i] = view.rows[i].ID
+	}
+	view.reconcileGen++
+	view.reconciling = true
+	reconcileGen := view.reconcileGen
+	generation := state.sessionLogs.requestGeneration
+	query := view.query
+	invalidate := state.options.Invalidate
+	go func() {
+		reconcile, err := store.Reconcile(query, ids)
+		state.postSessionLogsResult(sessionLogsResult{
+			generation:   generation,
+			reconcile:    &reconcile,
+			reconcileGen: reconcileGen,
+			err:          err,
+		}, invalidate)
+	}()
+}
+
+func (state *State) applySessionLogReconcile(reconcile sessionlog.ReconcileResult) {
+	view := &state.sessionLogs.view
+	kept := view.rows[:0]
+	removedSelected := false
+	for i := range view.rows {
+		row := view.rows[i]
+		favorite, exists := reconcile.States[row.ID]
+		if !exists {
+			if row.ID == view.selected {
+				removedSelected = true
+			}
+			continue
+		}
+		row.Favorite = favorite
+		kept = append(kept, row)
+	}
+	view.rows = kept
+	view.total = reconcile.Total
+	view.matched = reconcile.Matched
+	if removedSelected {
+		view.selected = ""
+		view.detailOpen = false
+		view.events = nil
+		view.eventsFor = ""
+		view.eventsLoad = false
+	}
+	if len(view.rows) == 0 && view.matched > 0 {
+		view.dirty = true
+		return
+	}
+	if view.matched <= int64(len(view.rows)) {
+		view.more = false
+	}
+	state.prepareSessionLogsView()
+}
+
+func (group *Group) reconcileSessionLogViews(exclude *State) {
+	group.mu.Lock()
+	members := append([]*State(nil), group.members...)
+	group.mu.Unlock()
+	for _, member := range members {
+		if member == exclude {
+			continue
+		}
+		member.sessionLogs.settings.requested = false
+		if member.activeSection != sectionSessionLogs {
+			member.sessionLogs.view.dirty = true
+		} else {
+			member.reconcileSessionLogRows()
+		}
+		member.invalidateWindow()
 	}
 }
 
