@@ -729,6 +729,51 @@ func TestBorderlessVerticalCtrlTabReturnsFromSettings(t *testing.T) {
 			t.Fatalf("Ctrl+Tab modifiers %v reached section %d, want %d", step.mods, state.activeSection, step.section)
 		}
 	}
+	if err := driver.Key(gfx.KeyTab, gfx.ModifierControl); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap := driver.Snapshot()
+	if !state.settingsTabShown() || state.borderlessBarVisible() || !snap.WindowChrome.HideControls {
+		t.Fatalf("hidden borderless bar state: settings=%t visible=%t chrome=%+v", state.settingsTabShown(), state.borderlessBarVisible(), snap.WindowChrome)
+	}
+	if _, ok := hitByIDInSnapshot(snap, hitSettingsTab); ok {
+		t.Fatal("Settings tab painted while the borderless bar was hidden")
+	}
+	state.Click(hitShowBorderlessBar)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), hitSettingsTab); !ok {
+		t.Fatal("revealing the borderless bar did not restore the Settings tab")
+	}
+	if err := driver.Key(gfx.KeyTab, gfx.ModifierControl|gfx.ModifierShift); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if state.activeSection != sectionSettings || state.windowChrome() != (app.WindowChrome{}) {
+		t.Fatalf("Settings did not restore normal window controls: section=%d chrome=%+v", state.activeSection, state.windowChrome())
+	}
+}
+
+func TestWindowBarPadsRespectTitlebarInsets(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.titlebarLeading, state.titlebarTrailing = 64, 48
+	state.setBorderless(true)
+	if left, right := state.windowBarLeftPad(), state.windowBarRightPad(); left != 64+barMargin || right != 48+barMargin {
+		t.Fatalf("borderless bar pads = %.1f/%.1f, want %.1f/%.1f", left, right, 64+barMargin, 48+barMargin)
+	}
+	state.setBorderless(false)
+	state.activeSection = sectionSettings
+	state.settingsTab = true
+	state.tabOrientation = tabsHorizontal
+	if left, right := state.windowBarLeftPad(), state.windowBarRightPad(); left != 64+barMargin || right != 48+barMargin {
+		t.Fatalf("Settings tab bar pads = %.1f/%.1f, want %.1f/%.1f", left, right, 64+barMargin, 48+barMargin)
+	}
 }
 
 func TestBorderlessTabMenuDismissesHover(t *testing.T) {

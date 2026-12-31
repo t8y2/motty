@@ -363,7 +363,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	borderless := state.borderlessActive()
 	var geometry barGeometry
 	var scroll float32
-	if !borderless || state.borderlessBarVisible() || state.settingsTabBarShown() {
+	if !borderless || state.borderlessBarVisible() {
 		geometry = state.windowBarGeometry(canvas, size.Width)
 		scroll = state.layoutWindowBarTabs(geometry, terminal)
 	} else {
@@ -1107,10 +1107,10 @@ func (state *State) windowFrameColor() gfx.Color {
 // buttons at the start of the strip (macOS's traffic lights) their inset owns
 // the space and the bar keeps its own margin.
 func (state *State) windowBarLeftPad() float32 {
-	if state.borderlessActive() {
-		return barMargin
-	}
 	leading, _ := state.windowTitlebarInsets()
+	if state.borderlessActive() || state.settingsTabBarShown() {
+		return max(barMargin, leading+barMargin)
+	}
 	centred := state.terminalToolbarMetrics().railExtent/2 - barButtonSize/2
 	if centred <= leading {
 		return leading + barMargin
@@ -1125,10 +1125,10 @@ func (state *State) windowBarLeftPad() float32 {
 // draws the window controls in the corner, their inset owns the space and the
 // bar keeps its own margin; the rail is left where it is.
 func (state *State) windowBarRightPad() float32 {
-	if state.borderlessActive() {
-		return barMargin
-	}
 	_, trailing := state.windowTitlebarInsets()
+	if state.borderlessActive() || state.settingsTabBarShown() {
+		return max(barMargin, trailing+barMargin)
+	}
 	centred := state.terminalToolbarMetrics().railExtent/2 - barButtonSize/2
 	if centred <= trailing {
 		return trailing + barMargin
@@ -1313,9 +1313,6 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
 	var broadcastLabel string
-	if state.borderlessActive() || state.settingsTabBarShown() {
-		padLeft, padRight = barMargin, barMargin
-	}
 	if state.broadcastOn() && state.terminalPage() && (state.borderlessActive() || !state.workspaceManaged(state.deck.ActiveWorkspace())) {
 		broadcastLabel = state.activeBroadcastLabel()
 	}
