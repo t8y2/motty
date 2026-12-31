@@ -144,7 +144,7 @@ func ResolveEngine(ctx context.Context, runner Runner) (Runner, Runtime, error) 
 		return runner, RuntimeDocker, nil
 	}
 	limit := 256
-	if system.tool != "" {
+	if system.tool != "" || system.system == "windows" {
 		limit = 4096
 	}
 	output, err := runner.RunCommand(ctx, runtimeProbeCommand, limit)
@@ -201,7 +201,7 @@ func (r *engineRunner) RunCommand(ctx context.Context, command string, limit int
 	}
 	if r.system == "windows" {
 		if isEngine {
-			command = encodePowerShell(windowsEngineCommand(r.runtime, args))
+			command = encodePowerShell(windowsEngineCommand(r.program, r.runtime, args))
 		}
 		return r.Runner.RunCommand(ctx, command, limit)
 	}
@@ -539,6 +539,12 @@ func encodePowerShell(script string) string {
 	return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(data)
 }
 
+const windowsCommandPrelude = `$ErrorActionPreference='Continue'
+$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding=[Console]::OutputEncoding
+`
+
 // windowsCandidatePrelude finds every Docker, Podman and nerdctl CLI a Windows
 // server may have, in the order a command runs them.
 func windowsCandidatePrelude(dockerContext string) string {
@@ -550,11 +556,7 @@ func windowsCandidatePrelude(dockerContext string) string {
 		names = "@('docker')"
 		podmanCheck = ""
 	}
-	return `$ErrorActionPreference='Continue'
-$ProgressPreference='SilentlyContinue'
-[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$OutputEncoding=[Console]::OutputEncoding
-$mottyCandidates=@()
+	return windowsCommandPrelude + `$mottyCandidates=@()
 foreach ($name in ` + names + `) {
   $mottyFound=Get-Command ($name+'.exe') -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($mottyFound) { $mottyCandidates+=$mottyFound.Source }
@@ -605,12 +607,18 @@ if ($docker) {
 `
 }
 
-// windowsEngineCommand runs args with the engine ResolveEngine found. The CLI
-// is looked up the same way the probe found it, but it is not asked `version`
-// again.
-func windowsEngineCommand(runtime Runtime, args string) string {
-	return windowsCandidatePrelude("") + `$mottyEngine='` + runtime.CLI() + `'
+// windowsEngineCommand runs args with the exact executable selected by
+// ResolveEngine. The path is decoded as data so spaces and quotes are literal.
+func windowsEngineCommand(program string, runtime Runtime, args string) string {
+	pathData := base64.StdEncoding.EncodeToString([]byte(program))
+	selectEngine := windowsCommandPrelude + `$docker=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + pathData + `'))
+`
+	if program == runtime.CLI() {
+		// Preserve bare names accepted by resolveEngineProgram for older mocks.
+		selectEngine = windowsCandidatePrelude("") + `$mottyEngine='` + program + `'
 $docker=$mottyCandidates | Where-Object { ((Split-Path -Leaf $_) -replace '\.exe$','') -eq $mottyEngine } | Select-Object -First 1
-if (!$docker) { [Console]::WriteLine('motty-docker-missing'); exit 127 }
+`
+	}
+	return selectEngine + `if (!$docker -or !(Test-Path -LiteralPath $docker -PathType Leaf)) { [Console]::WriteLine('motty-docker-missing'); exit 127 }
 & $docker ` + args + ` | ForEach-Object { [Console]::WriteLine([string]$_) }; exit $LASTEXITCODE`
 }
