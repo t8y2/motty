@@ -293,8 +293,10 @@ func (state *State) applySaved(outcome saveOutcome) {
 		// An older successful commit cannot cancel a later inline edit.
 		state.afterSave(err, true, outcome.snippet)
 	}
+	// Conflict recovery saves changes from the live window. It may succeed
+	// without replaying the explicit preference held in the queued snapshot.
 	for _, done := range outcome.after {
-		done(err)
+		done(outcome.err)
 	}
 }
 

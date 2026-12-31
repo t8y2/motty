@@ -1262,12 +1262,13 @@ func (state *State) clickSyncAuto() {
 // setSyncAuto updates automatic syncing only after the preference reaches the
 // store, keeping the previous failure, retry count, and timer if saving fails.
 func (state *State) setSyncAuto(enabled bool) bool {
+	base := state.base() // Settle queued toggles before choosing the rollback state.
 	if !state.sync.configured() {
 		return false
 	}
 	before := state.sync.manual
 	var beforeSync []byte
-	if base := state.base(); base != nil {
+	if base != nil {
 		beforeSync = base.payloads[syncConfigKey]
 	}
 	state.sync.manual = !enabled

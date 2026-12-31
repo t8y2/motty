@@ -759,3 +759,74 @@ func TestCloudSyncAutoClickDoesNotBlockWindowWhileStoreLocked(t *testing.T) {
 		}
 	})
 }
+
+func TestCloudSyncAutoConflictKeepsLiveAndDiskInSync(t *testing.T) {
+	options := testOptions(t)
+	a := newTestState(t, options)
+	a.sync = syncState{id: "target", revision: 1, url: "https://demo.invalid/sync", manual: false}
+	a.syncDelay = time.Hour
+	t.Cleanup(a.stopSyncTimer)
+	if err := a.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	b := newTestState(t, options)
+	b.syncDelay = time.Hour
+	t.Cleanup(b.stopSyncTimer)
+	if b.sync.id != a.sync.id || b.sync.manual {
+		t.Fatalf("unexpected second-window baseline: id=%q manual=%t", b.sync.id, b.sync.manual)
+	}
+	// Same target/revision, but a newer progress record than B's write baseline.
+	a.sync.etag = "new-remote-version"
+	a.sync.last = time.Now().UTC()
+	if err := a.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+
+	posted := make(chan func(), 8)
+	b.post = func(fn func()) { posted <- fn }
+	t.Cleanup(func() {
+		b.settleSaves()
+		b.post = nil
+	})
+	b.Click(hitSyncAuto)
+	b.settleSaves()
+	saved, _, err := loadState(options.StatePath)
+	if err != nil || saved.Sync == nil {
+		t.Fatalf("load sync state: %+v %v", saved.Sync, err)
+	}
+	if b.sync.manual != saved.Sync.Manual {
+		t.Fatalf("after concurrent sync progress: live manual=%t, stored manual=%t", b.sync.manual, saved.Sync.Manual)
+	}
+}
+
+func TestCloudSyncAutoRollbackKeepsQueuedCommit(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.sync = syncState{id: "target", url: "https://demo.invalid/sync", manual: false}
+	state.syncDelay = time.Hour
+	t.Cleanup(state.stopSyncTimer)
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 8)
+	state.post = func(fn func()) { posted <- fn }
+	t.Cleanup(func() {
+		state.settleSaves()
+		state.post = nil
+	})
+	state.Click(hitSyncAuto)
+	// The in-flight toggle can commit, but the synchronous caller's save is refused.
+	state.pauseSave++
+	ok := state.setSyncAuto(true)
+	state.pauseSave--
+	if ok {
+		t.Fatal("second save unexpectedly succeeded")
+	}
+	saved, _, err := loadState(options.StatePath)
+	if err != nil || saved.Sync == nil || !saved.Sync.Manual {
+		t.Fatalf("queued disable did not commit: %+v %v", saved.Sync, err)
+	}
+	if state.sync.manual != saved.Sync.Manual {
+		t.Fatalf("after refused second save: live manual=%t, stored manual=%t", state.sync.manual, saved.Sync.Manual)
+	}
+}
