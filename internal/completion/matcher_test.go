@@ -311,6 +311,26 @@ func TestCompleteWrappedCommand(t *testing.T) {
 			t.Errorf("%q did not keep the wrapper's own options: %v", line, candidateTexts(result))
 		}
 	}
+	// After "--" or its own operands, a wrapper offers no options of its own,
+	// and a non-repeatable option already given is not offered again.
+	for _, line := range []string{
+		"sudo -- --u",
+		"sudo -- -",
+		"timeout 5 --s",
+		"timeout 5 -",
+		"timeout -- 5 --s",
+		"sudo --user=root --u",
+		"sudo -u root --u",
+		"sudo env -- --u",
+	} {
+		if result := Complete(catalog, line); len(result.Candidates) != 0 {
+			t.Errorf("%q offered wrapper options: %v", line, candidateTexts(result))
+		}
+	}
+	result = Complete(catalog, "sudo -u root -")
+	if hasCandidate(result, "-u") || !hasCandidate(result, "-i") {
+		t.Fatalf("sudo -u root - = %v", candidateTexts(result))
+	}
 	// sudo's edit mode takes files, and sudo's -u takes a user name.
 	for _, line := range []string{"sudo -e /etc/passwd ", "sudo --edit /etc/passwd ", "sudo -u "} {
 		if result := Complete(catalog, line); hasCandidate(result, "--recursive") || hasCandidate(result, "chown") {
