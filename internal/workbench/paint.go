@@ -4937,12 +4937,13 @@ func (state *State) declareHostGroupDeleteDialog() {
 					ui.Paragraph(state.dialogError, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(groupDeleteNoticeLine)
 				})
 			}
-			// The body's remaining 130 pixels are the two choices' rows, as the
-			// hand-painted group stretched them: a radio centres its circle and
-			// label in the row.
-			ui.RadioGroup().Fill().Children(func() {
-				ui.Radio(&state.groupActions.ungroup, false, choices[0], ui.WithID(hitGroupDeleteParent)).Grow(1)
-				ui.Radio(&state.groupActions.ungroup, true, choices[1], ui.WithID(hitGroupDeleteUngroup)).Grow(1)
+			// The body's remaining 130 pixels are the two choices' rows. Shrink
+			// the group to its widest option (capped at the body width so a
+			// long parent path still truncates), center the group block, and
+			// left-align each radio inside it so both circles line up.
+			ui.RadioGroup().FillHeight().MaxWidthPercent(100).Self(ui.Center).Children(func() {
+				ui.Radio(&state.groupActions.ungroup, false, choices[0], ui.WithID(hitGroupDeleteParent)).Justify(ui.Start).Grow(1)
+				ui.Radio(&state.groupActions.ungroup, true, choices[1], ui.WithID(hitGroupDeleteUngroup)).Justify(ui.Start).Grow(1)
 			})
 		})
 	})
