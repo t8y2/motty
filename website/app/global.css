@@ -243,6 +243,22 @@ html > body[data-scroll-locked] {
   opacity: 0.55;
 }
 
+.changelog-markdown a {
+  color: var(--color-fd-foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--color-fd-muted-foreground);
+  text-underline-offset: 3px;
+}
+
+.changelog-markdown a:hover {
+  text-decoration-color: currentColor;
+}
+
+.changelog-markdown a:focus-visible {
+  outline: 2px solid var(--color-fd-ring);
+  outline-offset: 2px;
+}
+
 .changelog-markdown code {
   padding: 2px 6px;
   border-radius: 5px;

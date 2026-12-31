@@ -437,18 +437,23 @@ func (p *parser) evaluate(alias string) Host {
 			}
 			host.Port = port
 		case "identityfile":
-			first := !identitySet
-			identitySet = true
 			value, ok := p.singleValue(d)
 			if !ok || p.rejectDynamic(d, value) {
+				identitySet = true
 				continue
 			}
 			expanded, ok := expandTilde(value, p.home)
 			if !ok {
+				identitySet = true
 				p.warn(WarningDynamicValue, d.path, d.line, d.name, "IdentityFile uses an unsupported home expansion")
 				continue
 			}
-			if first {
+			// "none" names no file. It stays among the options, where it
+			// keeps the connection from offering the default keys.
+			if strings.EqualFold(expanded, "none") {
+				expanded = "none"
+			} else if !identitySet {
+				identitySet = true
 				host.IdentityFile = expanded
 			}
 			if host.Options == nil {

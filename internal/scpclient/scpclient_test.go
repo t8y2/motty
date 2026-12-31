@@ -631,6 +631,62 @@ func TestListFollowsLinkedDirectory(t *testing.T) {
 	}
 }
 
+type exitStatus int
+
+func (status exitStatus) Error() string   { return fmt.Sprintf("exit status %d", int(status)) }
+func (status exitStatus) ExitStatus() int { return int(status) }
+
+// `ls` exits non-zero when one entry could not be read, and the fallback for an
+// `ls` without --time-style then lists the folder a second time.
+func TestListKeepsWhatLsCouldRead(t *testing.T) {
+	const (
+		epoch  = "total 8\nd????????? ? ? ? ? ? gvfs\n-rw-r--r-- 1 0 0 5 1700000042 a\ndrwxr-xr-x 2 0 0 4096 1700000000 b\n"
+		plain  = "total 8\nd????????? ? ? ? ? ? gvfs\n-rw-r--r-- 1 0 0 5 Nov 14 2023 a\ndrwxr-xr-x 2 0 0 4096 Nov 14 2023 b\n"
+		denied = "ls: cannot access '/run/user/1000/gvfs': Permission denied"
+	)
+	for _, tc := range []struct {
+		name, out, stderr string
+		wait              error
+		want              string
+		wantErr           error
+	}{
+		{"one entry denied", epoch + plain, denied, exitStatus(1), "a b", nil},
+		{"an entry vanished during the first ls", epoch + plain, "", nil, "a b", nil},
+		{"folder denied", "total 0\n", "ls: cannot open directory '/root/': Permission denied", exitStatus(2), "", os.ErrPermission},
+		{"folder missing", "", "ls: cannot access '/x/': No such file or directory", exitStatus(2), "", os.ErrNotExist},
+		{"reading the folder failed", epoch + plain, "ls: reading directory '/x/': Input/output error", exitStatus(2), "", errAny},
+		{"ls killed", epoch + plain, "Killed", exitStatus(137), "", errAny},
+		{"connection dropped", epoch, "", io.ErrUnexpectedEOF, "", errAny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := newClient(func(_ string, p *scriptPeer) {
+				p.ch.waitErr, p.ch.stderr = tc.wait, tc.stderr
+				p.send(tc.out)
+				p.end()
+			})
+			items, err := client.List("/x")
+			if tc.wantErr != nil {
+				if err == nil || tc.wantErr != errAny && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("List = %+v, %v, want error %v", items, err, tc.wantErr)
+				}
+				return
+			}
+			var names []string
+			for _, item := range items {
+				names = append(names, item.Name)
+			}
+			if got := strings.Join(names, " "); err != nil || got != tc.want {
+				t.Fatalf("List = %q, %v, want %q", got, err, tc.want)
+			}
+			if got := items[0].ModTime.Unix(); got != 1700000042 {
+				t.Errorf("time of a = %d, want the one with seconds", got)
+			}
+		})
+	}
+}
+
+var errAny = errors.New("any error")
+
 // The fake ls behaves like the BusyBox one: no --time-style, "?" for anything
 // outside ASCII unless the locale is UTF-8, and dates in the zone of TZ.
 func TestListWithoutTimeStyleKeepsNamesAndTimes(t *testing.T) {
