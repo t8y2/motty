@@ -153,7 +153,7 @@ func Open(directory, host string, at time.Time, cfg Config) (*Writer, error) {
 		segmentLimit: cfg.SegmentBytes, maxFiles: cfg.MaxFiles, sum: sha256.New(),
 	}
 	label := host[:strings.LastIndexByte(host, '~')]
-	w.prefix = filepath.Join(host, fmt.Sprintf("%s-%s-%x", label, at.Format("2006-01-02_15-04-05"), randomID()))
+	w.prefix = filepath.Join(host, fmt.Sprintf("motty-%s-%s-%x", label, at.Format("2006-01-02_15-04-05"), randomID()))
 	w.budget.Lock()
 	defer w.budget.Unlock()
 	for _, name := range []string{index, host} {

@@ -76,6 +76,10 @@ func TestSimultaneousSessionsRotateWithoutSplittingText(t *testing.T) {
 	var got []byte
 	var other []byte
 	for _, path := range parts {
+		legacy, ok := strings.CutPrefix(filepath.Base(path), "motty-")
+		if !ok || !partName.MatchString(legacy) {
+			t.Errorf("expected motty- followed by a recognized legacy part name, got %q", path)
+		}
 		data, err := os.ReadFile(path)
 		if err != nil || !utf8.Valid(data) || int64(len(data)) > a.segmentLimit {
 			t.Fatalf("%s: %q %v", path, data, err)
