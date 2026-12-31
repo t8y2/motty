@@ -3809,9 +3809,20 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		progress.fileFinished(opts.skipped)
 		return !worker.handles.isThrottled(), nil
 	}
-	failIndex, err := runConcurrentBounded(worker, generation, next.id, files, serial, gate, func(index int, task plannedUpload, stop <-chan struct{}) (bool, error) {
+	// An ordered plan alone does not order concurrent writes. Wait for every
+	// asset to finish before starting the root index. Serial recovery below
+	// already walks the plan in order and skips completed files.
+	batch := files
+	if last := len(files) - 1; last > 0 && files[last].remote == path.Join(next.remote, "index.html") {
+		batch = files[:last]
+	}
+	failIndex, err := runConcurrentBounded(worker, generation, next.id, batch, serial, gate, func(index int, task plannedUpload, stop <-chan struct{}) (bool, error) {
 		return uploadOne(index, task, stop, false)
 	})
+	if err == nil && len(batch) < len(files) {
+		failIndex = len(batch)
+		_, err = uploadOne(failIndex, files[failIndex], nil, false)
+	}
 	if err != nil && ((!serial && len(files) > 1) || worker.isOverlapped(next.id)) && !worker.stopped(generation, next.id) && isConcurrentSFTPFailure(err) {
 		if !worker.acquireSerialSlot(generation, next.id) {
 			return ErrCanceled
@@ -3932,7 +3943,7 @@ func (worker *Worker) legacyUpload(client Remote, localPath, remotePath string, 
 
 // localPlanItem is one entry a local directory upload will move, with the
 // local path and the slash-separated path it takes below the transfer root. A
-// directory's plan is in walk order, so a parent precedes its children. A
+// directory's plan puts parents before their children. A
 // symbolic link inside the directory carries its target text in link.
 type localPlanItem struct {
 	local     string
@@ -4030,7 +4041,20 @@ func planLocalChecked(localPath string, recursive bool, check func() bool) (os.F
 	if err != nil {
 		return nil, nil, err
 	}
+	indexLast(plan, "index.html")
 	return info, plan, nil
+}
+
+// Keep the root entry page behind its assets when merging a site. Move only
+// a regular file, leaving directory traversal and link handling intact.
+func indexLast(plan []localPlanItem, name string) {
+	for i, item := range plan {
+		if item.relative == name && !item.directory && item.link == "" {
+			copy(plan[i:], plan[i+1:])
+			plan[len(plan)-1] = item
+			return
+		}
+	}
 }
 
 // planTotals counts the files and bytes a plan moves. Directories and links
