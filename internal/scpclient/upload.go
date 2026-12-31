@@ -182,7 +182,8 @@ func (c *Client) Run(command string, limit int) ([]byte, error) {
 		if message == "" {
 			message = waitErr.Error()
 		}
-		return data, &RemoteError{Fatal: true, Message: message}
+		var exit interface{ ExitStatus() int }
+		return data, &RemoteError{Fatal: true, Message: message, exited: errors.As(waitErr, &exit)}
 	}
 	return data, ch.Close()
 }
