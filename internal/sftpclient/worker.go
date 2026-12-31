@@ -3813,7 +3813,7 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 	// asset to finish before starting the root index. Serial recovery below
 	// already walks the plan in order and skips completed files.
 	batch := files
-	if last := len(files) - 1; last > 0 && files[last].remote == path.Join(next.remote, "index.html") {
+	if last := len(files) - 1; last > 0 && isRootIndexRemote(next.remote, files[last].remote) {
 		batch = files[:last]
 	}
 	failIndex, err := runConcurrentBounded(worker, generation, next.id, batch, serial, gate, func(index int, task plannedUpload, stop <-chan struct{}) (bool, error) {
@@ -4045,11 +4045,21 @@ func planLocalChecked(localPath string, recursive bool, check func() bool) (os.F
 	return info, plan, nil
 }
 
+func isIndexHTML(name string) bool {
+	return strings.EqualFold(name, "index.html")
+}
+
+func isRootIndexRemote(root, remote string) bool {
+	return path.Dir(remote) == path.Clean(root) && isIndexHTML(path.Base(remote))
+}
+
 // Keep the root entry page behind its assets when merging a site. Move only
 // a regular file, leaving directory traversal and link handling intact.
 func indexLast(plan []localPlanItem, name string) {
+	wantDir, wantBase := path.Split(name)
 	for i, item := range plan {
-		if item.relative == name && !item.directory && item.link == "" {
+		dir, base := path.Split(item.relative)
+		if dir == wantDir && isIndexHTML(base) && isIndexHTML(wantBase) && !item.directory && item.link == "" {
 			copy(plan[i:], plan[i+1:])
 			plan[len(plan)-1] = item
 			return

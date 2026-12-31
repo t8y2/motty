@@ -420,7 +420,8 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				return err
 			}
 			slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-			for _, entry := range entries {
+			var deferred []os.DirEntry
+			sendEntry := func(entry os.DirEntry) error {
 				childInfo, err := entry.Info()
 				if err != nil {
 					return err
@@ -429,7 +430,19 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				if err != nil {
 					return err
 				}
-				if err := sendFile(filepath.Join(local, entry.Name()), name, childInfo); err != nil {
+				return sendFile(filepath.Join(local, entry.Name()), name, childInfo)
+			}
+			for _, entry := range entries {
+				if local == next.local && isIndexHTML(entry.Name()) && entry.Type().IsRegular() {
+					deferred = append(deferred, entry)
+					continue
+				}
+				if err := sendEntry(entry); err != nil {
+					return err
+				}
+			}
+			for _, entry := range deferred {
+				if err := sendEntry(entry); err != nil {
 					return err
 				}
 			}
