@@ -1397,8 +1397,11 @@ func (state *State) declareAIConfirm(title, body, action string) {
 		Layer: dialogLayer, Scope: dialogScope, NoClose: true,
 		CloseID: hitAISetConfirmCancel,
 	})
+	var bodyScroll *ui.ScrollState
 	dialog.Body(func() {
-		ui.Scroll().FillWidth().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars().Children(func() {
+		scroll := ui.Scroll().FillWidth().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars()
+		bodyScroll = scroll.ScrollState()
+		scroll.Children(func() {
 			ui.Wrap(body).
 				FontSize(theme.Metrics.FontSizeM).
 				Color(theme.MutedForeground).
@@ -1406,11 +1409,22 @@ func (state *State) declareAIConfirm(title, body, action string) {
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).AutoFocus().Clicked() {
+		cancel := ui.Button(state.messages.Cancel).Secondary().Shrink(0).AutoFocus()
+		confirm := ui.Button(action).Danger().Shrink(0)
+		if cancel.Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetConfirmCancel) })
 		}
-		if ui.Button(action).Danger().Shrink(0).Clicked() {
+		if confirm.Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetConfirmAction) })
+		}
+		// Page keys read the warning without moving focus off a footer button.
+		for _, button := range [2]ui.Box{cancel, confirm} {
+			if button.Shortcut(0, "page_up") {
+				bodyScroll.Key(gfx.KeyEvent{Key: gfx.KeyPageUp}, 0)
+			}
+			if button.Shortcut(0, "page_down") {
+				bodyScroll.Key(gfx.KeyEvent{Key: gfx.KeyPageDown}, 0)
+			}
 		}
 	})
 	if dialog.Dismissed() {

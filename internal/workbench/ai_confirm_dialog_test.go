@@ -158,6 +158,33 @@ func TestMCPAllowAllConfirmationScrollsAtMinimumHeight(t *testing.T) {
 	if topBottom > cancel.Bounds.Y+0.5 {
 		t.Fatalf("body overflows into footer before scroll: bodyBottom=%.1f footerTop=%.1f", topBottom, cancel.Bounds.Y)
 	}
+	if frame.Focused != cancel.ID {
+		t.Fatalf("initial focus = %v, want Cancel (%v)", frame.Focused, cancel.ID)
+	}
+	wantSuffix := stripSpaces(state.messages.ActionFeedback.SaveFailed)
+	if err := driver.Key(gfx.KeyPageDown, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	paged := driver.Snapshot()
+	pagedText, _ := collect(paged)
+	if pagedText == topText || !strings.HasSuffix(pagedText, wantSuffix) {
+		t.Fatalf("Page Down did not reveal the end of the warning: %q", pagedText)
+	}
+	if paged.Focused != cancel.ID {
+		t.Fatalf("Page Down moved focus to %v, want Cancel (%v)", paged.Focused, cancel.ID)
+	}
+	if err := driver.Key(gfx.KeyPageUp, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if reset, _ := collect(driver.Snapshot()); reset != topText {
+		t.Fatalf("Page Up did not return to the start of the warning: %q", reset)
+	}
 	if err := driver.Scroll(gfx.ScrollEvent{
 		X: titleBounds.X + 40, Y: titleBounds.Y + titleBounds.Height + 40,
 		DeltaY: 1200, Precise: true,
@@ -171,12 +198,20 @@ func TestMCPAllowAllConfirmationScrollsAtMinimumHeight(t *testing.T) {
 	if bottomMax > cancel.Bounds.Y+0.5 {
 		t.Fatalf("body overflows into footer after scroll: bodyBottom=%.1f footerTop=%.1f", bottomMax, cancel.Bounds.Y)
 	}
-	wantSuffix := stripSpaces(state.messages.ActionFeedback.SaveFailed)
 	if !strings.HasSuffix(bottomText, wantSuffix) {
 		t.Fatalf("scrolled body did not reach the end of notice:\n top=%q\n bottom=%q\n wantBody=%q", topText, bottomText, wantBody)
 	}
 	if strings.Contains(bottomText, "…") && !strings.Contains(wantBody, "…") {
 		t.Fatalf("scrolled body contains ellipsis: %q", bottomText)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.cfg.dialog != aiDialogNone {
+		t.Fatal("Escape did not dismiss the confirmation")
 	}
 }
 
