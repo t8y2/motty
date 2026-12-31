@@ -263,33 +263,33 @@ func (client *Client) clipboardPeeked() error {
 }
 
 // sendExtendedClipboard keeps text for the server's Request and hands it over.
-// A server that takes a Notify is told the text changed and sends the Request;
+// A server that takes a Notify is told the text changed and sent the Provide;
 // one that does not (libvncserver) gets the text as an unsolicited Provide right
-// away, which the spec allows up to its advertised size. The same Provide is
-// what a server takes when it announced a change but never answered with a
-// Request: the text reaches it whether or not the request round completes.
+// away, which the spec allows up to its advertised size. The Provide goes out
+// with every send: a server whose Request never comes (its X selection read can
+// fail silently, as x0vncserver's does) already has the copy, and one that
+// answers both ways takes the latest text twice. A limit the server advertised
+// as zero (TigerVNC's own) bounds nothing: its SConnection reads a Provide of
+// any size (see the FIXME there), so zero means no limit rather than none.
 func (client *Client) sendExtendedClipboard(text string) error {
 	wire := clipboardWire(text)
 	client.mu.Lock()
 	client.clip = wire
-	notify, maxUnsolicited := client.clipWantNotify, client.clipMax
 	client.mu.Unlock()
-	if !notify && (maxUnsolicited == 0 || len(wire) <= maxUnsolicited) {
-		message, err := provideMessage(wire)
-		if err != nil {
+	notify, maxUnsolicited := client.clipWantNotify, client.clipMax
+	if maxUnsolicited != 0 && len(wire) > maxUnsolicited {
+		// Beyond the size the server said it takes without asking: announce
+		// the change and let its Request pull the text.
+		return client.write(extendedMessage(clipNotify|clipUTF8, nil))
+	}
+	if notify {
+		if err := client.write(extendedMessage(clipNotify|clipUTF8, nil)); err != nil {
 			return err
 		}
-		return client.write(message)
 	}
-	if len(wire) <= maxUnsolicited {
-		// Send the text now as well as announcing it: a server whose Request
-		// never comes (its X selection read can fail silently) still gets the
-		// copy, and one that answers both ways takes the latest text twice.
-		message, err := provideMessage(wire)
-		if err != nil {
-			return err
-		}
-		return client.write(message)
+	message, err := provideMessage(wire)
+	if err != nil {
+		return err
 	}
-	return client.write(extendedMessage(clipNotify|clipUTF8, nil))
+	return client.write(message)
 }
