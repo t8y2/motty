@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -445,8 +446,8 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 
 		sessionB.sync.working = true
 		sessionB.finishSyncRestore(sessionB.syncEpoch, *cloud, `"v1"`, nil, false, backup.Document{})
-		if sessionB.sync.err != "" {
-			t.Fatalf("finishSyncRestore failed: %s", sessionB.sync.err)
+		if sessionB.sync.err != nil {
+			t.Fatalf("finishSyncRestore failed: %v", sessionB.sync.err)
 		}
 		requireProxyRoute(t, sessionB, "inherit", "", "")
 		if _, found, err := sessionB.secrets.vault.Get(proxyPasswordSecret); err != nil || found {
@@ -1654,8 +1655,8 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 			t.Fatalf("repeated manual sync should stay blocked: working=%v status=%q", tabB.sync.working, tabB.status)
 		}
 		tabB.runSync(true)
-		if tabB.sync.working || tabB.sync.err != tabB.messages.Tools.SyncErrAccountChanged {
-			t.Fatalf("auto sync should stay blocked: working=%v err=%q", tabB.sync.working, tabB.sync.err)
+		if tabB.sync.working || !errors.Is(tabB.sync.err, errSyncAccountChanged) {
+			t.Fatalf("auto sync should stay blocked: working=%v err=%v", tabB.sync.working, tabB.sync.err)
 		}
 		tabB.scheduleSync()
 		if tabB.sync.timer != nil {
@@ -1931,7 +1932,7 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 			t.Fatal("same-process win3 opened after win1 switch was falsely marked stale")
 		}
 		if _, _, ok := win3.syncLogin(nil, true); !ok {
-			t.Fatalf("same-process win3 login after win1 switch failed: err=%q", win3.sync.err)
+			t.Fatalf("same-process win3 login after win1 switch failed: err=%v", win3.sync.err)
 		}
 		// Gist first-upload ID backfill via syncDone in win1 must keep sibling win2 and new win4 non-stale.
 		win1.openSnippetConfigure(gist.GitHub, syncState{})
@@ -2746,7 +2747,7 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 			t.Fatal("failed confirmRemoveSyncTarget falsely marked original account stale")
 		}
 		if _, _, ok := busyRemove.syncLogin(nil, true); !ok {
-			t.Fatalf("failed confirmRemoveSyncTarget broke syncLogin: err=%q", busyRemove.sync.err)
+			t.Fatalf("failed confirmRemoveSyncTarget broke syncLogin: err=%v", busyRemove.sync.err)
 		}
 	})
 
@@ -2874,7 +2875,7 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 				t.Fatal("reloaded B sent Endpoint 1 password to Endpoint 2 after commitSyncTargets race")
 			}
 			if !ep2NewCred.Load() || ep2Reqs.Load() == 0 {
-				t.Fatalf("reloaded B did not authenticate to Endpoint 2 with pass-two: reqs=%d newCred=%v err=%q status=%q",
+				t.Fatalf("reloaded B did not authenticate to Endpoint 2 with pass-two: reqs=%d newCred=%v err=%v status=%q",
 					ep2Reqs.Load(), ep2NewCred.Load(), reloadedB.sync.err, reloadedB.status)
 			}
 		})
@@ -2966,7 +2967,7 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 				t.Fatal("reloaded B sent Endpoint 1 password to Endpoint 2 after blocked proxy save")
 			}
 			if !ep2NewCred.Load() || ep2Reqs.Load() == 0 {
-				t.Fatalf("reloaded B did not authenticate to Endpoint 2 with pass-two: reqs=%d newCred=%v err=%q status=%q",
+				t.Fatalf("reloaded B did not authenticate to Endpoint 2 with pass-two: reqs=%d newCred=%v err=%v status=%q",
 					ep2Reqs.Load(), ep2NewCred.Load(), reloadedB.sync.err, reloadedB.status)
 			}
 		})
@@ -3353,7 +3354,7 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 		multiReloaded.runSync(false)
 		waitFor(t, multiReloaded, func() bool { return !multiReloaded.sync.working })
 		if ep2SawOld.Load() || ep2Reqs.Load() == 0 {
-			t.Fatalf("reloaded multiB did not cleanly contact Server 2: reqs=%d sawOld=%v status=%q err=%q",
+			t.Fatalf("reloaded multiB did not cleanly contact Server 2: reqs=%d sawOld=%v status=%q err=%v",
 				ep2Reqs.Load(), ep2SawOld.Load(), multiReloaded.status, multiReloaded.sync.err)
 		}
 
@@ -3385,12 +3386,12 @@ func TestSyncOutboundProxySharedStoreConflictAndCrossSessionSync(t *testing.T) {
 			t.Fatalf("legacy Export restamp failed: %v", err)
 		}
 		if _, _, ok := legacyState.syncLogin(nil, true); !ok {
-			t.Fatalf("legacy syncLogin after Export restamp failed: err=%q", legacyState.sync.err)
+			t.Fatalf("legacy syncLogin after Export restamp failed: err=%v", legacyState.sync.err)
 		}
 		vault.Forget(legacyVaultPath)
 		legacyReloaded := newTestState(t, legacyOpts)
 		if _, _, ok := legacyReloaded.syncLogin(nil, true); !ok {
-			t.Fatalf("legacy syncLogin after reload failed: err=%q", legacyReloaded.sync.err)
+			t.Fatalf("legacy syncLogin after reload failed: err=%v", legacyReloaded.sync.err)
 		}
 
 		// Half-switch: legacy DB (CredentialID == "") paired with a bound vault (sync:credential-id != "").

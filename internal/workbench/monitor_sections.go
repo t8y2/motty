@@ -137,13 +137,18 @@ func monitorRowVisible(viewport gfx.Rect, y, height float32) bool {
 		y < viewport.Y+viewport.Height && y+height > viewport.Y
 }
 
+// Only the overview limits the list to three non-virtual mounts.
+func (p *monitorView) showDisk(d monitorDiskText, shown int) bool {
+	return p.page != 0 || p.disksOpen || !d.virtual && shown < 3
+}
+
 func monitorDiskCount(p *monitorView) int {
 	if p.disksCollapsed {
 		return 0
 	}
 	n := 0
 	for _, d := range p.disks {
-		if p.page == 1 || p.disksOpen || !d.virtual && n < 3 {
+		if p.showDisk(d, n) {
 			n++
 		}
 	}
@@ -210,8 +215,12 @@ func monitorDisksHeight(p *monitorView) float32 {
 	if p.disksCollapsed {
 		return 32
 	}
-	h := float32(32+8+4) + float32(max(1, monitorDiskCount(p)))*monitorDiskRowHeight
-	if p.page != 1 && (p.disksOpen || monitorDiskCount(p) < len(p.disks)) {
+	rows := monitorDiskCount(p)
+	if len(p.disks) == 0 {
+		return 32 + 8 + monitorDiskRowHeight + 4
+	}
+	h := float32(32+8+4) + float32(rows)*monitorDiskRowHeight
+	if p.page == 0 && (p.disksOpen || rows < len(p.disks)) {
 		h += 26
 	}
 	return h
@@ -250,8 +259,7 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 		}
 		h += monitorTileHeight + monitorLowerTileHeight + monitorGap*3 + monitorHostSummaryHeight + monitorCoresBlock(p) + monitorDisksHeight(p)
 	case 1:
-		h += monitorTileHeight + monitorGap + monitorCoresBlock(p) + monitorMemoryHeight(p) + monitorGap
-		h += monitorProcessHeight(p) + monitorGap + monitorHintHeight
+		return h + monitorProcessHeight(p) + monitorProcessHintHeight()
 	case 2:
 		h += monitorTileHeight + monitorGap + monitorDisksHeight(p)
 	case 3:
@@ -259,6 +267,7 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 		h += monitorGap + monitorListensHeight(p)
 	}
 	if p.page == 0 && !p.device {
+		h += monitorGap + monitorMemoryHeight(p)
 		h += monitorGap + monitorHardwareHeight(p)
 		if !p.loginsUnsupported {
 			h += monitorGap + monitorLoginsHeight(p, currentSSHUser)
@@ -366,7 +375,14 @@ func (s *State) monitorTile(c *gfx.Canvas, p *monitorView, b gfx.Rect, label, va
 	monitorLabel(c, label, gfx.Rect{X: b.X + 30, Y: b.Y + 9, Width: b.Width - 40, Height: 20}, 12, colors.muted, gfx.WeightMedium)
 	monitorLabel(c, value, gfx.Rect{X: b.X + 10, Y: b.Y + 32, Width: b.Width - 20, Height: 27}, 22, tint, gfx.WeightSemibold)
 	monitorLabel(c, note, gfx.Rect{X: b.X + 10, Y: b.Y + 60, Width: b.Width - 20, Height: 17}, 10, colors.muted, gfx.WeightRegular)
-	s.paintMonitorTrend(c, p, gfx.Rect{X: b.X + 2, Y: b.Y + 80, Width: b.Width - 4, Height: b.Height - 84}, metric, label, tint)
+	plot := gfx.Rect{X: b.X + 2, Y: b.Y + 80, Width: b.Width - 4, Height: b.Height - 84}
+	if metric == monitorDisk && p.page == 0 && len(p.disks) > 1 {
+		const row = 22
+		plot.Height -= row
+		s.monitorMore(c, hitMonitorMounts, p.mountCount, gfx.Rect{X: b.X + 6, Y: plot.Y, Width: b.Width - 12, Height: row})
+		plot.Y += row
+	}
+	s.paintMonitorTrend(c, p, plot, metric, label, tint)
 }
 
 func (s *State) paintMonitorSummary(c *gfx.Canvas, p *monitorView, b gfx.Rect, session *Session) {
@@ -521,13 +537,13 @@ func (s *State) paintMonitorDisks(c *gfx.Canvas, p *monitorView, b, viewport gfx
 	}
 	c.Fill(gfx.Rect{X: b.X, Y: b.Y + 32, Width: b.Width, Height: 1}, colors.border)
 	x, y, w := b.X+10, b.Y+40, b.Width-20
-	if monitorDiskCount(p) == 0 {
+	if len(p.disks) == 0 {
 		monitorLabel(c, m.NoDisks, gfx.Rect{X: x, Y: y, Width: w, Height: 35}, 11, colors.muted, gfx.WeightRegular)
 		return
 	}
 	shown := 0
 	for _, d := range p.disks {
-		if p.page != 1 && !p.disksOpen && (d.virtual || shown >= 3) {
+		if !p.showDisk(d, shown) {
 			continue
 		}
 		if monitorRowVisible(viewport, y, monitorDiskRowHeight-8) {
@@ -549,7 +565,7 @@ func (s *State) paintMonitorDisks(c *gfx.Canvas, p *monitorView, b, viewport gfx
 		y += monitorDiskRowHeight
 		shown++
 	}
-	if p.page != 1 && (p.disksOpen || shown < len(p.disks)) {
+	if p.page == 0 && (p.disksOpen || shown < len(p.disks)) {
 		text := p.moreDisks
 		if p.disksOpen {
 			text = m.Collapse
@@ -811,7 +827,10 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 			s.paintMonitorCores(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
 			y += h + monitorGap
 		}
-		h := monitorDisksHeight(p)
+		h := monitorMemoryHeight(p)
+		s.paintMonitorMemory(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
+		y += h + monitorGap
+		h = monitorDisksHeight(p)
 		s.paintMonitorDisks(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
 		y += h + monitorGap
 		h = monitorHardwareHeight(p)
@@ -889,34 +908,10 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 	}
 }
 
-// monitorProcessTopHeight is the part of the process tab above its card: the
-// two meters, the cores and the memory breakdown, and the gap under the last
-// card for the one that follows it.
-func monitorProcessTopHeight(p *monitorView) float32 {
-	return 8 + monitorTileHeight + monitorGap + monitorCoresBlock(p) + monitorMemoryHeight(p) + monitorGap
-}
-
 // monitorProcessHintHeight is the line under the card and the page's bottom
 // padding after it.
 func monitorProcessHintHeight() float32 {
 	return monitorGap + monitorHintHeight + monitorBottomPadding
-}
-
-// paintMonitorProcessTop draws the process tab down to the memory card; the
-// search box and the list follow it as declarations of the page.
-func (s *State) paintMonitorProcessTop(c *gfx.Canvas, p *monitorView, b, viewport gfx.Rect) {
-	colors, m := s.monitorColors(), s.messages.Monitor
-	x, y, w := b.X+monitorInset, b.Y+8, max(0, b.Width-monitorInset*2)
-	half := (w - monitorGap) / 2
-	s.monitorTile(c, p, gfx.Rect{X: x, Y: y, Width: half, Height: monitorTileHeight}, m.CPU, p.cpuText, p.cpuNote, icons.Cpu, colors.cpu, monitorCPU)
-	s.monitorTile(c, p, gfx.Rect{X: x + half + monitorGap, Y: y, Width: half, Height: monitorTileHeight}, m.Memory, p.memoryText, p.memoryCapacity, icons.MemoryStick, colors.memory, monitorMemory)
-	y += monitorTileHeight + monitorGap
-	if !p.noPerCore {
-		h := monitorCoresHeight(p)
-		s.paintMonitorCores(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: h}, viewport)
-		y += h + monitorGap
-	}
-	s.paintMonitorMemory(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: monitorMemoryHeight(p)}, viewport)
 }
 
 // paintMonitorProcessHint paints, under the card, where the whole host's list

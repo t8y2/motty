@@ -1387,20 +1387,44 @@ func (state *State) aiConfirmTexts() (title, body, action string) {
 // declareAIConfirm declares a destructive confirmation in the window page. The
 // alert recipe has no ui.Dialog counterpart, so the confirm keeps its wording,
 // its cancel emphasis and its destructive action on the dialog's footer. The
-// dialog is as tall as its description and footer need.
+// body sits in Dialog.Body instead of DialogSpec.Description because Viva caps
+// overlay descriptions at eight lines, which cuts off longer warnings.
 func (state *State) declareAIConfirm(title, body, action string) {
 	const width float32 = 480
+	theme := ui.PageTheme()
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Description: body, Width: width,
+		Title: title, Width: width,
 		Layer: dialogLayer, Scope: dialogScope, NoClose: true,
 		CloseID: hitAISetConfirmCancel,
 	})
+	var bodyScroll *ui.ScrollState
+	dialog.Body(func() {
+		scroll := ui.Scroll().FillWidth().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars()
+		bodyScroll = scroll.ScrollState()
+		scroll.Children(func() {
+			ui.Wrap(body).
+				FontSize(theme.Metrics.FontSizeM).
+				Color(theme.MutedForeground).
+				LineHeight(theme.Metrics.FontSizeM + 7)
+		})
+	})
 	dialog.Footer(func() {
-		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).AutoFocus().Clicked() {
+		cancel := ui.Button(state.messages.Cancel).Secondary().Shrink(0).AutoFocus()
+		confirm := ui.Button(action).Danger().Shrink(0)
+		if cancel.Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetConfirmCancel) })
 		}
-		if ui.Button(action).Danger().Shrink(0).Clicked() {
+		if confirm.Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetConfirmAction) })
+		}
+		// Page keys read the warning without moving focus off a footer button.
+		for _, button := range [2]ui.Box{cancel, confirm} {
+			if button.Shortcut(0, "page_up") {
+				bodyScroll.Key(gfx.KeyEvent{Key: gfx.KeyPageUp}, 0)
+			}
+			if button.Shortcut(0, "page_down") {
+				bodyScroll.Key(gfx.KeyEvent{Key: gfx.KeyPageDown}, 0)
+			}
 		}
 	})
 	if dialog.Dismissed() {
