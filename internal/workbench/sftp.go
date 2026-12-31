@@ -750,7 +750,16 @@ func (state *State) filesPanelShown() bool {
 		return true
 	}
 	context, _ := state.deck.Context(state.activePanelWorkspace())
-	return context.Open && context.Kind == layoutcore.ContextSFTP
+	return context.Open && context.Kind == layoutcore.ContextSFTP && !state.panelHidden(sidePanelFiles)
+}
+
+// A hidden panel retains its draft and dialog, but neither owns input.
+func (state *State) filesPanelAcceptsInput() bool {
+	if state.moduleWindows.detachedInput {
+		return state.moduleWindows.detachedOwner != nil && state.moduleWindows.detachedOwner.panel == sidePanelFiles
+	}
+	return state.terminalPage() && state.filesPanelShown() && !state.sidePanelDetached(sidePanelFiles) &&
+		!state.workspacePanelHiddenByDrawer(sidePanelFiles, state.viewport)
 }
 
 // showFilesPanel opens the file panel and its view. It does nothing when the
@@ -758,6 +767,7 @@ func (state *State) filesPanelShown() bool {
 // without toggling the panel shut.
 func (state *State) showFilesPanel(session *Session) {
 	workspace := state.deck.ActiveWorkspace()
+	state.revealBorderlessPanel(sidePanelFiles, workspace)
 	context, _ := state.deck.Context(workspace)
 	if !context.Open && session != nil && session.files != nil && session.files.localOnly &&
 		state.canRefreshShownLocalFiles(session, session.files) {
@@ -1118,7 +1128,7 @@ func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
 		return nil
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil {
+	if !ok || session.files == nil || !state.filesPanelAcceptsInput() {
 		return nil
 	}
 	view := session.files
@@ -4619,6 +4629,9 @@ func (state *State) sftpErrorText(reason string) string {
 }
 
 func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if !state.filesPanelAcceptsInput() {
+		return gfx.EventResult{}, false
+	}
 	if state.panelContainerMenu.open && !event.Release && !event.Repeat && event.Modifiers == 0 && event.Key == gfx.KeyEscape {
 		state.closePanelContainerMenu()
 		state.invalidateWindow()

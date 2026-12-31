@@ -653,7 +653,7 @@ func (state *State) aiPanelWorkspace() layoutcore.WorkspaceID {
 
 func (state *State) aiPanelVisible() bool {
 	if workspace := state.aiPanelWorkspace(); workspace != 0 {
-		return state.ai.openWorkspaces[workspace]
+		return state.ai.openWorkspaces[workspace] && !state.panelHidden(sidePanelAssistant)
 	}
 	return state.ai.open
 }
@@ -804,6 +804,9 @@ func (state *State) setAIPanelOpen(open bool) {
 		// than during a paint.
 		_, _ = state.aiStore()
 	}
+	if open {
+		state.revealBorderlessPanel(sidePanelAssistant, state.aiPanelWorkspace())
+	}
 	state.setAIPanelVisibility(open)
 	if willDetach {
 		state.detachSidePanelAt(sidePanelAssistant, nil)
@@ -851,7 +854,7 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 	if workspace == 0 {
 		return
 	}
-	if state.terminalPage() && state.ai.openWorkspaces[workspace] && !state.sidePanelDetached(sidePanelAssistant) &&
+	if state.terminalPage() && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) &&
 		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) &&
 		!state.monitorAndAICanCoexist(workspace, size) {
 		if keep == sidePanelAssistant {

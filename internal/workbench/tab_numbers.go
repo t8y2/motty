@@ -171,7 +171,7 @@ func tabNumber(number int) string {
 // workspaceTabNumber follows the horizontal bar's full order and the vertical
 // strip's workspace order, including tabs in collapsed groups.
 func (state *State) workspaceTabNumber(workspace layoutcore.WorkspaceID, visualTabs []layoutcore.WorkspaceInfo) string {
-	if state.tabOrientation != tabsVertical {
+	if state.windowTabOrientation() != tabsVertical {
 		return tabNumber(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspace)}) + 1)
 	}
 	for index, tab := range visualTabs {

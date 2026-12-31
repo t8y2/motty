@@ -987,6 +987,7 @@ type State struct {
 	applicationThemeUI   applicationThemeControls
 	cornerStyle          cornerStyle
 	windowButtons        windowButtonStyle
+	borderless           borderlessState
 	terminalTransparency ui.SliderState
 	// terminalBlur is the radius in points where the platform honors one, and
 	// an on/off value elsewhere: zero leaves the window unblurred.
@@ -2210,7 +2211,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	if state.noteExit != nil {
 		return nil
 	}
-	if hit.Scope() == hitComposeInput && state.commands.composer.open && state.modal == modalNone {
+	if hit.Scope() == hitComposeInput && state.composerShown() && state.modal == modalNone {
 		if s := state.composerSession(); s != nil && hit == hitComposeInput.At(int(s.ID)) && s.term.commandDraft != nil {
 			return s.term.commandDraft.GetEditor()
 		}
@@ -2242,10 +2243,8 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return editor
 		}
 		if hit == hitRemoteLogPath && state.terminalPage() {
-			if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-				if view := session.remoteLogs; view != nil && (view.formMode == remoteLogFormAdd || view.formMode == remoteLogFormEdit) {
-					return &view.path
-				}
+			if view := state.workspaceRemoteLogs(state.deck.ActiveWorkspace()); view != nil && (view.formMode == remoteLogFormAdd || view.formMode == remoteLogFormEdit) {
+				return &view.path
 			}
 		}
 		if hit == hitSearch && state.activeSection == sectionHosts && !state.hostSort.enabled {
@@ -3015,6 +3014,23 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 	case id == hitTerminalOnlyToggle:
 		state.chooseTerminalOnly(!state.terminalOnly)
+	case id == hitBorderlessToggle && state.canSetBorderless():
+		state.setBorderless(!state.borderless.enabled)
+		state.save()
+	case id == hitToolbarDockMore:
+		state.borderless.menu = state.borderlessTabPage()
+		state.clickToolbarDockMenu(id)
+	case id == hitBorderlessPin && state.borderlessActive():
+		state.borderless.pinned = !state.borderless.pinned
+	case id == hitShowBorderlessBar && state.borderlessActive():
+		state.borderless.pinned = true
+		state.borderless.over, state.borderless.due = false, 0
+	case id == hitHideBorderlessBar && state.borderlessActive():
+		state.borderless.pinned = false
+		state.borderless.over, state.borderless.due = false, 0
+	case id == hitBorderlessBar && state.borderlessActive():
+		state.borderless.pinned = !state.borderlessBarVisible()
+		state.borderless.over, state.borderless.keyboard, state.borderless.due = false, false, 0
 	case id == hitWindowBarTabsList:
 		state.toggleWindowTabPicker()
 	case id == hitWindowBarTabsPrevious:
@@ -3367,6 +3383,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
 			delete(state.ai.openWorkspaces, workspaceID)
+			delete(state.borderless.workspacePanels, workspaceID)
 			state.clearWorkspaceBroadcast(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
@@ -3535,6 +3552,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 	}
 	state.closeNoteSidebar(id)
 	delete(state.ai.openWorkspaces, id)
+	delete(state.borderless.workspacePanels, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	state.clearWorkspaceBroadcast(id)
@@ -4080,6 +4098,10 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		if result := state.notesPointer(event); result.Handled {
 			return result
 		}
+	}
+	if event.Kind == gfx.PointerUp && event.Target == hitToolbarDockMore && event.Button == gfx.PointerButtonPrimary {
+		state.clickToolbarDockMenu(hitToolbarDockMore)
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if result := state.toolbarDockPointer(event); result.Handled {
 		return result
@@ -4938,9 +4960,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	options, orientation := state.tabOptions, components.TabsHorizontal
 	switch {
-	case tabScope == hitTabList && state.tabOrientation == tabsVertical:
+	case tabScope == hitTabList && state.windowTabOrientation() == tabsVertical:
 		orientation = components.TabsVertical
-	case pageTab && state.tabOrientation == tabsVertical:
+	case pageTab && state.windowTabOrientation() == tabsVertical:
 		options = state.fileTabOptions
 	default:
 		options = state.windowTabOptionsOrdered()

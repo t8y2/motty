@@ -650,7 +650,7 @@ func (state *State) dropTab(drag tabDrag) {
 		}
 		newPlace, hasNewPlace := state.settingsPlaceAfterWorkspaceDrop(drag.drop, drag.workspace)
 		if state.deck.MoveWorkspace(drag.workspace, final) == nil {
-			if state.tabOrientation == tabsHorizontal && !drag.outside {
+			if state.windowTabOrientation() == tabsHorizontal && !drag.outside {
 				state.tabLanding = hitTabList.At(int(drag.workspace))
 			}
 			state.rebuildTabOptions()
@@ -754,6 +754,7 @@ func (state *State) dockWorkspace(src layoutcore.WorkspaceID, target layoutcore.
 		state.status = err.Error()
 		return false
 	}
+	delete(state.borderless.workspacePanels, src)
 	state.restoreWorkspaceIdentity(src, workspaceIdentity{})
 	state.restoreWorkspaceIdentity(dst, mergeWorkspaceIdentities(state.workspaceIdentity(dst), sourceIdentity))
 	if wasSingle && !state.workspacePreservesTitle(dst) {
@@ -1050,7 +1051,7 @@ func (state *State) paneBarAt(event gfx.PointerEvent) (layoutcore.PaneID, *Sessi
 
 // paneBarUnder finds the pane whose bar event is over, whatever the button.
 func (state *State) paneBarUnder(event gfx.PointerEvent) (layoutcore.PaneID, *Session, bool) {
-	if state.modal != modalNone || state.activeSection != sectionTerminal || event.Target.Scope() != hitPaneActivateList {
+	if state.modal != modalNone || state.activeSection != sectionTerminal || event.Target.Scope() != hitPaneActivateList || state.borderlessActive() {
 		return 0, nil, false
 	}
 	state.refreshWorkspaceViews()

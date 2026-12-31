@@ -1613,6 +1613,7 @@ func (state *State) Wake() {
 	state.showNextPrompt()
 	state.drainAI()
 	state.advanceTabHover()
+	state.advanceBorderlessBar()
 	state.syncNoteWindows()
 	state.aiPumpCLILogin()
 	state.syncRemoteToolsWindows()

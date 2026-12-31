@@ -304,10 +304,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t, bounds.Width))
 	forwardHeight := sessionForwardPanelHeight(bounds, chrome, state.cellHeight)
 	inactive := state.paneIsInactive(session.ID)
-	inSplit := state.paneInSplit(session.ID)
+	inSplit := state.paneInSplit(session.ID) && !state.borderlessActive()
 	barBackground, barBorder, rule := state.splitPaneHeader(!inactive)
 	finding := !inactive && session.term.find.open
-	showingInputNotice := !inactive && state.terminalInputNoticeVisible(session)
 	status, _ := state.sessionStatus(session)
 	if inactive {
 		state.clearTerminalRail(session)
@@ -318,14 +317,15 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	}
 
 	t.paintFinding, t.paintInSplit, t.paintInactive = finding, inSplit, inactive
-	t.paintCommandNoticeShown = state.workspaceCommandNoticeInWorkspace(session)
 	t.paintBarBackground = barBackground
 	t.paintGeometry = geometry
 	t.paintSpinner, t.paintLight = ui.Box{}, ui.Box{}
 
-	// Each notice reserves its own strip across a split, including panes that
-	// do not own the notice, so changing focus does not resize the terminal.
-	noticeReserved := state.terminalInputNoticeVisibleInWorkspace(session)
+	noticeHeight := chrome.top
+	if inSplit {
+		noticeHeight -= infoBarHeight
+	}
+	overlap := state.borderlessBarOverlap(bounds.Y)
 
 	ui.Part(terminalPanePart)
 	ui.Column().Fill().Children(func() {
@@ -337,14 +337,21 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		}
 		ui.Part(terminalBodyPart)
 		ui.Column().Grow(1).FillHeight().Children(func() {
-			if t.paintCommandNoticeShown {
-				state.declareWorkspaceCommandNotice(session)
-			}
-			switch {
-			case showingInputNotice:
-				state.declareTerminalInputNotice(session, bounds.Width)
-			case noticeReserved:
-				ui.Slot().Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.terminalGround())
+			if noticeHeight > 0 {
+				// All panes reserve the same strip. Only the notice moves under the bar.
+				notices := func() {
+					state.declareWorkspaceCommandNotice(session)
+					if !inactive && state.terminalInputNoticeVisible(session) {
+						state.declareTerminalInputNotice(session, bounds.Width)
+					}
+				}
+				if overlap > 0 {
+					ui.Slot().Height(noticeHeight).Shrink(0)
+					strip := gfx.Rect{X: bounds.X, Y: bounds.Y + overlap, Width: bounds.Width, Height: noticeHeight}
+					ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: strip}).Children(notices)
+				} else {
+					ui.Column().Height(noticeHeight).FillWidth().Shrink(0).Background(state.terminalGround()).Children(notices)
+				}
 			}
 			ui.Part(terminalControlPart)
 			label := t.accessibleName(state.messages.LabelTerminalFmt, session.Address)
@@ -371,9 +378,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		if forwardHeight > 0 {
 			state.declareSessionForwardPanel(session, forwardHeight)
 		}
-		state.declarePasteStop(session, bounds.Width, chrome.top)
-		state.declareTOTPWait(session, bounds.Width, chrome.top)
-		state.declareExpectProgress(session, bounds.Width, chrome.top)
+		state.declarePasteStop(session, bounds.Width, chrome.top+overlap)
+		state.declareTOTPWait(session, bounds.Width, chrome.top+overlap)
+		state.declareExpectProgress(session, bounds.Width, chrome.top+overlap)
 	})
 	state.declareCompletionList(session, bounds, geometry)
 	state.declareAutofillPick(session, bounds, geometry)

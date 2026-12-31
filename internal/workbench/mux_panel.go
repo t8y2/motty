@@ -175,7 +175,8 @@ func (state *State) muxPanelVisible() bool {
 
 func (state *State) toggleMuxPanel() {
 	panel := &state.mux
-	panel.open = !panel.open
+	panel.open = !panel.open || state.panelHidden(sidePanelMux)
+	state.borderless.panels[sidePanelMux] = panel.open
 	panel.resizing = false
 	state.refitForPanelEdge()
 	if panel.open {

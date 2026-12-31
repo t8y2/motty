@@ -174,27 +174,31 @@ type commandsUI struct {
 // commandsBarAvailable reports whether the active page can host the bar at all.
 // The picker only offers to show the bar where showing it would do something.
 func (state *State) commandsBarAvailable() bool {
-	// The local-terminal-only window leaves the snippets out; the bar's own
-	// shown state waits for the full window.
-	if state.terminalOnly || !state.terminalPage() {
+	return state.terminalPage() && state.commandsAvailableFor(state.activeSessionID)
+}
+
+func (state *State) commandsAvailableFor(sessionID uint32) bool {
+	if state.terminalOnly {
 		return false
 	}
 	// The bar types snippets into a terminal; a remote desktop (RDP/VNC)
 	// session has no shell to receive them, so the sidebar hides on those pages.
-	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.host.isDesktop() {
-		return false
-	}
-	return true
+	session, ok := state.sessionByIDPointer(sessionID)
+	return !ok || !session.host.isDesktop()
+}
+
+func (state *State) commandsShown() bool {
+	return state.commands.shown && (state.borderless.commands || !state.borderlessActive())
 }
 
 // commandsDrawerHeight is the bottom space the bar reserves, subtracted from
 // the terminal panes so they do not sit under it. Zero unless the bar is shown
 // and docked at the bottom.
 func (state *State) commandsDrawerHeight() float32 {
-	if !state.commandsBarAvailable() || !state.commands.shown || state.commands.placement != commandsPlacementBottom {
+	if !state.commandsBarAvailable() || !state.commandsShown() || state.commands.placement != commandsPlacementBottom {
 		return 0
 	}
-	return commandsBottomHeight(state.commandsBottomRows())
+	return commandsBottomHeight(state.commandsBottomRows(state.viewport.Height - state.windowBarReserve()))
 }
 
 // commandsBottomHeight is the bottom bar's height for a number of chip rows.
@@ -204,8 +208,7 @@ func commandsBottomHeight(rows int) float32 {
 
 // commandsBottomMaxRows is how many rows the bottom bar may take before it
 // crowds the terminals out.
-func (state *State) commandsBottomMaxRows() int {
-	available := max(state.viewport.Height-windowBarHeight, 0)
+func (state *State) commandsBottomMaxRows(available float32) int {
 	most := max(int((available*commandsMaxBarShare-commandsBarHeight)/commandsRowPitch)+1, 1)
 	if state.commands.needRows > 0 {
 		most = min(most, state.commands.needRows)
@@ -237,8 +240,11 @@ func (state *State) commandsStripContent(bar gfx.Rect) (x, width float32) {
 // the frame's layout, so a change in the chips, their groups or the window
 // refits the terminals in the same frame the bar is painted in.
 func (state *State) measureCommandRows(canvas *gfx.Canvas) {
+	if state.borderless.commands && !state.terminalPage() {
+		return // Keep the measured rows for the background PTY.
+	}
 	need := 0
-	if state.commandsBarAvailable() && state.commands.shown && state.commands.placement == commandsPlacementBottom && state.commands.rows > 1 {
+	if state.commandsBarAvailable() && state.commandsShown() && state.commands.placement == commandsPlacementBottom && state.commands.rows > 1 {
 		bar := state.commandsBarRect()
 		if _, width := state.commandsStripContent(bar); width > 0 {
 			sections := state.commandSections()
@@ -254,8 +260,8 @@ func (state *State) measureCommandRows(canvas *gfx.Canvas) {
 
 // commandsBottomRows is the rows the bottom bar shows: what the user dragged it
 // to, held inside the room the window has.
-func (state *State) commandsBottomRows() int {
-	return min(max(state.commands.rows, 1), state.commandsBottomMaxRows())
+func (state *State) commandsBottomRows(available float32) int {
+	return min(max(state.commands.rows, 1), state.commandsBottomMaxRows(available))
 }
 
 // commandsBarRect is where the bottom bar sits: the lowest strip of the active
@@ -289,9 +295,13 @@ func (state *State) commandsPlacementLabel(placement commandsPlacement) string {
 // The terminals keep their own minimum, so the bar cannot swallow the pane it
 // sits beside. Zero while the bar is docked at the bottom.
 func (state *State) commandsSidebarExtent(frameWidth, available float32) float32 {
-	if !state.commandsBarAvailable() || !state.commands.shown || state.commands.placement != commandsPlacementSide {
+	if !state.commandsBarAvailable() || !state.commandsShown() || state.commands.placement != commandsPlacementSide {
 		return 0
 	}
+	return state.commandsSidebarWidth(frameWidth, available)
+}
+
+func (state *State) commandsSidebarWidth(frameWidth, available float32) float32 {
 	least, most := state.commandsSidebarWidthLimits(available)
 	width := state.commands.width
 	if width <= 0 {
@@ -324,10 +334,8 @@ func (state *State) commandsSidebarBounds(size gfx.Size) gfx.Rect {
 	if state.commands.sidebarLeft {
 		x = content.X
 	}
-	return gfx.Rect{
-		X: x, Y: frame.Y,
-		Width: width, Height: frame.Height,
-	}
+	overlap := state.borderlessBarOverlap(frame.Y)
+	return gfx.Rect{X: x, Y: frame.Y + overlap, Width: width, Height: max(0, frame.Height-overlap)}
 }
 
 // commandGroupKey is how a snippet's group is told apart from another's: groups
@@ -965,7 +973,7 @@ func (state *State) paintCommandChipsBar(d *ui.DrawContext, bar gfx.Rect, x, wid
 	bounds := gfx.Rect{X: x, Y: bar.Y + 2, Width: width, Height: bar.Height - 2}
 	sections := state.commandSections()
 	state.beginCommandDrag(bounds, sections)
-	wrapped := state.commandsBottomRows() > 1
+	wrapped := bar.Height > commandsBarHeight
 	state.commands.wrapped = wrapped
 	wrapWidth := float32(0)
 	if wrapped {
@@ -1280,7 +1288,7 @@ func (state *State) scrollCommandsBar(event gfx.ScrollEvent) (gfx.EventResult, b
 			return result, true
 		}
 	}
-	if !state.commandsBarAvailable() || !state.commands.shown || state.commands.maxOffset <= 0 ||
+	if !state.commandsBarAvailable() || !state.commandsShown() || state.commands.maxOffset <= 0 ||
 		state.commands.filterOpen || state.commands.sortOpen ||
 		!pointInRect(event.X, event.Y, state.commands.bar) {
 		return gfx.EventResult{}, false
@@ -1424,11 +1432,13 @@ func (state *State) commandBarSwitchShown() bool {
 // not the query, scroll or selection — because the switch is not a list entry.
 // The choice is saved like the bar's other settings.
 func (state *State) toggleCommandBarFromPicker() {
-	state.commands.shown = !state.commands.shown
+	state.commands.shown = !state.commandsShown()
+	state.borderless.commands = state.commands.shown && state.borderlessActive()
 	if !state.commands.shown {
 		state.commands.filterOpen = false
 		state.commands.sortOpen = false
 	}
+	state.refitForPanelEdge()
 	state.save()
 }
 
@@ -1452,6 +1462,7 @@ func (state *State) commandsPlacementChanged(previous commandsPlacement) {
 	state.commands.filterOpen = false
 	state.commands.sortOpen = false
 	state.commands.resizing = false
+	state.refitForPanelEdge()
 	state.save()
 }
 
@@ -1459,7 +1470,7 @@ func (state *State) commandsPlacementChanged(previous commandsPlacement) {
 // when the id is not one of the bar's, so the central handler can try the next
 // candidate.
 func (state *State) clickCommandsDrawer(id gfx.ID) bool {
-	if !state.commandsBarAvailable() || !state.commands.shown || state.modal != modalNone {
+	if !state.commandsBarAvailable() || !state.commandsShown() || state.modal != modalNone {
 		return false
 	}
 	switch {
@@ -1542,10 +1553,7 @@ func (state *State) clickCommandsDrawer(id gfx.ID) bool {
 	case id == hitCommandsAdd:
 		state.startInlineSnippetDraft("")
 	case id == hitCommandsClose:
-		state.commands.shown = false
-		state.commands.filterOpen = false
-		state.commands.sortOpen = false
-		state.save()
+		state.toggleCommandBarFromPicker()
 	default:
 		return false
 	}
@@ -1564,7 +1572,7 @@ func (state *State) commandsDrawerResize(event gfx.PointerEvent) gfx.EventResult
 	if event.Kind == gfx.PointerDown && event.Target != hitCommandsResize {
 		commands.resizing = false
 	}
-	if !state.commandsBarAvailable() || !commands.shown || state.modal != modalNone {
+	if !state.commandsBarAvailable() || !state.commandsShown() || state.modal != modalNone {
 		return gfx.EventResult{}
 	}
 	bottom := commands.placement == commandsPlacementBottom
@@ -1602,8 +1610,9 @@ func (state *State) commandsDrawerResize(event gfx.PointerEvent) gfx.EventResult
 		if bottom {
 			height := commands.dragStart + commands.dragFrom - event.Y
 			rows := int((height-commandsBarHeight)/commandsRowPitch+0.5) + 1
-			rows = min(max(rows, 1), state.commandsBottomMaxRows())
-			if rows != state.commandsBottomRows() {
+			available := state.viewport.Height - state.windowBarReserve()
+			rows = min(max(rows, 1), state.commandsBottomMaxRows(available))
+			if rows != state.commandsBottomRows(available) {
 				commands.rows = rows
 				state.fitTerminals()
 			}

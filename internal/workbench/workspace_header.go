@@ -67,7 +67,7 @@ func (state *State) workspaceManaged(workspaceID layoutcore.WorkspaceID) bool {
 // false when the workspace shows no managed header.
 func (state *State) planWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (workspaceHeaderPlan, bool) {
 	workspaceID := state.deck.ActiveWorkspace()
-	if !state.workspaceManaged(workspaceID) || workspaceID == 0 || state.activeSection != sectionTerminal {
+	if !state.workspaceManaged(workspaceID) || workspaceID == 0 || state.activeSection != sectionTerminal || state.borderlessActive() {
 		return workspaceHeaderPlan{}, false
 	}
 	m := state.messages

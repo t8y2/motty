@@ -39,7 +39,7 @@ func (state *State) composerHistory(s *Session) []cmdhistory.Entry {
 
 func (state *State) composerHistoryKey(event gfx.KeyEvent) gfx.EventResult {
 	if event.Modifiers != 0 || event.Release || (event.Key != gfx.KeyUp && event.Key != gfx.KeyDown) ||
-		state.modal != modalNone || !state.commands.composer.open {
+		state.modal != modalNone || !state.composerShown() {
 		return gfx.EventResult{}
 	}
 	s := state.composerSession()

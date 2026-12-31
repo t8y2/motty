@@ -866,6 +866,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsJMSHandlerOpenSettings:
 		state.openJMSHandlerSystemSettings()
 		return true
+	case hitSettingsBorderless:
+		changed = state.canSetBorderless() && state.setBorderless(!state.borderless.enabled)
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:

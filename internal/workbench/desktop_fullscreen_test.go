@@ -12,12 +12,11 @@ import (
 
 func desktopDriver(t *testing.T, state *State) *app.Driver {
 	t.Helper()
-	var invalidator app.Invalidator
-	state.options.Invalidate = invalidator.Invalidate
+	// Workers may already be reading options.Invalidate when the driver attaches.
 	canvas := &gfx.Canvas{}
 	driver, err := app.NewDriver(state.WindowConfig(app.Config{
 		Title: "Remote desktop", Width: 1400, Height: 900,
-		Invalidator: &invalidator,
+		Invalidator: state.options.Invalidator,
 		WindowMode:  app.WindowCustomTitlebar, TitlebarHeight: TitlebarHeight,
 		Paint: state.Paint, OnWake: state.Wake, OnResize: state.Resize,
 		OnKey: state.Key, OnShortcut: state.Shortcut, OnPointer: state.Pointer, OnScroll: state.Scroll,
@@ -36,7 +35,7 @@ func desktopDriver(t *testing.T, state *State) *app.Driver {
 }
 
 func repaintDesktopDriver(driver *app.Driver, state *State) error {
-	state.options.Invalidate()
+	state.options.Invalidator.Invalidate()
 	return driver.Pump()
 }
 

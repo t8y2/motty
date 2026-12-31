@@ -949,7 +949,9 @@ func TestADisconnectedTransferDoesNotPaintItsBytes(t *testing.T) {
 	waitUntil(t, state, "the transfer to run", func() bool {
 		return session.transfer.phase == transferRunning && session.transfer.progress.Name == "big.bin"
 	})
+	shell.mu.Lock()
 	shell.onWrite = nil
+	shell.mu.Unlock()
 	shell.say("\a\aLEAKED-BYTES")
 	state.closeDisconnectedShell(session)
 	if strings.Contains(screenText(state, 0), "LEAKED-BYTES") {

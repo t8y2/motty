@@ -185,12 +185,16 @@ func (state *State) setTabOrientation(orientation tabOrientation) bool {
 // applyTabOrientation lays the tabs out for the orientation the page's choice
 // already wrote.
 func (state *State) applyTabOrientation() {
-	state.tabStrip = tabStrip{vertical: state.tabOrientation == tabsVertical}
+	state.resetTabStrip()
+	state.fitTerminals()
+	state.fitSFTP(state.viewport)
+}
+
+func (state *State) resetTabStrip() {
+	state.tabStrip = tabStrip{vertical: state.windowTabOrientation() == tabsVertical}
 	state.chrome.geometry.valid = false
 	state.verticalTabs.over, state.verticalTabs.barDrag, state.verticalTabs.resizing = false, false, false
 	state.windowBarScroll = windowBarScroll{}
-	state.fitTerminals()
-	state.fitSFTP(state.viewport)
 }
 
 func (state *State) setVerticalTabsAutoHide(autoHide bool) bool {
@@ -212,7 +216,7 @@ var verticalTabsSlideMotion = gfx.SpringMotion(200*time.Millisecond, 0)
 
 // Hover expansion overlays the workspace; it must never resize a running PTY.
 func (state *State) verticalTabsReserve(size gfx.Size) float32 {
-	if state.deck.ActiveWorkspace() == 0 {
+	if state.deck.ActiveWorkspace() == 0 || state.borderlessActive() {
 		return 0
 	}
 	return state.verticalTabsColumn(size)
@@ -326,7 +330,7 @@ func (state *State) verticalTabsResizeKey(event gfx.KeyEvent) gfx.EventResult {
 // hover scrollbar; both only need the pointer inside the bounds, not a hit.
 func (state *State) trackVerticalTabs(event gfx.PointerEvent) bool {
 	view := &state.verticalTabs
-	if state.tabOrientation != tabsVertical ||
+	if state.windowTabOrientation() != tabsVertical ||
 		state.modal != modalNone || state.tabMenu.open || state.tabDrag.pressed || event.Captured {
 		return false
 	}

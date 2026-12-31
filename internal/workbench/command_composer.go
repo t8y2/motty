@@ -62,7 +62,11 @@ func (state *State) composerSession() *Session {
 	if !state.commandsBarAvailable() {
 		return nil
 	}
-	s, ok := state.sessionByIDPointer(state.activeSessionID)
+	return state.composerSessionFor(state.activeSessionID)
+}
+
+func (state *State) composerSessionFor(id uint32) *Session {
+	s, ok := state.sessionByIDPointer(id)
 	if !ok || s.term == nil || s.desk != nil || s.dialedProtocol.isDesktop() {
 		return nil
 	}
@@ -76,10 +80,15 @@ func (t *terminal) draftField() *ui.Field {
 	return t.commandDraft
 }
 
+func (state *State) composerShown() bool {
+	return state.commands.composer.open && (state.borderless.composer || !state.borderlessActive())
+}
+
 func (state *State) toggleComposer() {
 	c := &state.commands.composer
-	c.open = !c.open
+	c.open = !state.composerShown()
 	c.lineOptions, c.optionsOwner = false, nil
+	state.borderless.composer = c.open && state.borderlessActive()
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 	state.save()
@@ -95,15 +104,17 @@ func (state *State) toggleComposer() {
 }
 
 func (state *State) composerSpan(size gfx.Size) float32 {
-	return max(0, (size.Height-windowBarHeight-state.commandsDrawerHeight()-state.commands.pins.reserve)*commandsMaxBarShare)
+	return max(0, (size.Height-state.windowBarReserve()-state.commandsDrawerHeight()-state.commands.pins.reserve)*commandsMaxBarShare)
 }
 
 func (state *State) composerHeight(size gfx.Size) float32 {
-	c := &state.commands.composer
-	if !c.open || state.composerSession() == nil {
+	if !state.composerShown() || state.composerSession() == nil {
 		return 0
 	}
-	span := state.composerSpan(size)
+	return state.commands.composer.heightForSpan(state.composerSpan(size))
+}
+
+func (c *commandComposer) heightForSpan(span float32) float32 {
 	if span < composerMinHeight {
 		return 0
 	}
@@ -119,7 +130,7 @@ func (state *State) composerHeight(size gfx.Size) float32 {
 // takes precedence until the splitter returns to the compact position.
 func (state *State) syncComposerHeight(canvas *gfx.Canvas, size gfx.Size) {
 	c := &state.commands.composer
-	if !c.open {
+	if !state.composerShown() {
 		return
 	}
 	s := state.composerSession()
@@ -305,7 +316,7 @@ func (state *State) composerLineGap(value string) (time.Duration, bool) {
 }
 
 func (state *State) submitComposerLines(s *Session, gap time.Duration) {
-	if state.modal != modalNone || !state.commands.composer.open || s != state.composerSession() || !s.canSendDraft() {
+	if state.modal != modalNone || !state.composerShown() || s != state.composerSession() || !s.canSendDraft() {
 		return
 	}
 	field := s.term.draftField()
@@ -323,7 +334,7 @@ func (state *State) composerKey(event gfx.KeyEvent) gfx.EventResult {
 	}
 	result := gfx.EventResult{Handled: true, Repaint: true}
 	s := state.composerSession()
-	if event.Release || event.Repeat || s == nil || !state.commands.composer.open || event.Target != hitComposeInput.At(int(s.ID)) {
+	if event.Release || event.Repeat || s == nil || !state.composerShown() || event.Target != hitComposeInput.At(int(s.ID)) {
 		return result
 	}
 	editor := s.term.draftField().GetEditor()
@@ -375,7 +386,7 @@ func (state *State) applyCommandDraft(s *Session, value string, insert bool) {
 		state.loadCommandDraft(s, value)
 		return
 	}
-	if !state.commands.composer.open || s != state.composerSession() {
+	if !state.composerShown() || s != state.composerSession() {
 		return
 	}
 	field := s.term.draftField()
@@ -389,7 +400,7 @@ func (state *State) applyCommandDraft(s *Session, value string, insert bool) {
 }
 
 func (state *State) loadCommandDraft(s *Session, value string) {
-	if !state.commands.composer.open {
+	if !state.composerShown() {
 		state.toggleComposer()
 	}
 	s.term.draftRecall = nil
@@ -398,7 +409,7 @@ func (state *State) loadCommandDraft(s *Session, value string) {
 }
 
 func (state *State) submitComposer(s *Session) {
-	if state.modal != modalNone || !state.commands.composer.open || s != state.composerSession() {
+	if state.modal != modalNone || !state.composerShown() || s != state.composerSession() {
 		return
 	}
 	field := s.term.draftField()

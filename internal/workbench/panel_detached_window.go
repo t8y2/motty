@@ -537,6 +537,7 @@ func (state *State) ensureSidePanelOpenStateForSession(panel sidePanel, sessionI
 		}
 		if ws != 0 {
 			ctx, _ := state.deck.Context(ws)
+			state.revealBorderlessPanel(panel, ws)
 			ctx.Kind = layoutcore.ContextSFTP
 			ctx.Open = true
 			if state.sftpPanelWidth > 0 && (ctx.Width <= 0 || ctx.Width == layoutcore.DefaultContextWidth) {
@@ -565,6 +566,7 @@ func (state *State) ensureSidePanelOpenStateForSession(panel sidePanel, sessionI
 		}
 		if ws != 0 {
 			ctx, _ := state.deck.Context(ws)
+			state.revealBorderlessPanel(panel, ws)
 			ctx.MonitorOpen = true
 			if state.monitorWidth > 0 && (ctx.MonitorWidth <= 0 || ctx.MonitorWidth == layoutcore.DefaultMonitorWidth) {
 				ctx.MonitorWidth = state.monitorWidth
@@ -575,12 +577,14 @@ func (state *State) ensureSidePanelOpenStateForSession(panel sidePanel, sessionI
 			state.ensureMonitor(session)
 		}
 	case sidePanelNotes:
+		state.revealBorderlessPanel(panel, state.deck.ActiveWorkspace())
 		v := state.noteSidebarState()
 		v.open = true
 		state.refreshNoteHosts()
 	case sidePanelAssistant:
 		if !state.elevated {
 			_, _ = state.aiStore()
+			state.revealBorderlessPanel(panel, state.aiPanelWorkspace())
 			state.setAIPanelVisibility(true)
 		}
 	}

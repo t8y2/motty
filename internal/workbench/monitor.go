@@ -216,7 +216,7 @@ func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
 		return true
 	}
 	c, ok := state.deck.Context(workspace)
-	return ok && c.MonitorOpen
+	return ok && c.MonitorOpen && !state.panelHiddenFor(sidePanelMonitor, workspace)
 }
 
 // aiPreferredWidth returns the configured or default width of the AI panel,
@@ -310,7 +310,7 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 	active := workspaceID == state.deck.ActiveWorkspace()
 	wsSessionID := state.workspaceActiveSessionID(workspaceID)
 	willDetach := active && (state.sidePanelDetachedForSession(sidePanelMonitor, wsSessionID) || state.moduleDefaultDetached(moduleMonitorPanel))
-	if active && state.terminalPage() && !willDetach && state.ai.openWorkspaces[workspaceID] && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
+	if active && state.terminalPage() && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
 		state.setAIPanelOpen(false)
 	}
 	c.MonitorOpen = true
@@ -337,6 +337,7 @@ func (state *State) showMonitor() {
 	if state.contextSession() == nil {
 		return
 	}
+	state.revealBorderlessPanel(sidePanelMonitor, state.deck.ActiveWorkspace())
 	state.openMonitor(state.deck.ActiveWorkspace())
 }
 

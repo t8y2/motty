@@ -1500,8 +1500,8 @@ func TestLoginTerminalAnswersColorQueries(t *testing.T) {
 func TestTerminalEscapeWithOpenSFTPDoesNotCloseSFTP(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	session := &state.sessions[0]
-	state.openSFTP(session)
-	if session.files == nil {
+	state.showFilesPanel(session)
+	if session.files == nil || !state.filesPanelShown() {
 		t.Fatal("SFTP panel failed to open")
 	}
 
@@ -1532,8 +1532,8 @@ func TestTerminalEscapeWithOpenSFTPDoesNotCloseSFTP(t *testing.T) {
 func TestEscapeOutsideThePanelStillClosesIt(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	session := &state.sessions[0]
-	state.openSFTP(session)
-	if session.files == nil {
+	state.showFilesPanel(session)
+	if session.files == nil || !state.filesPanelShown() {
 		t.Fatal("SFTP panel failed to open")
 	}
 	workspace := state.deck.ActiveWorkspace()

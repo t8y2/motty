@@ -599,8 +599,9 @@ func (s *State) clickNotes(id gfx.ID) bool {
 			s.save()
 			return true
 		}
-		v.open = !v.open
+		v.open = !s.notesPanelOpen()
 		if v.open {
+			s.revealBorderlessPanel(sidePanelNotes, s.deck.ActiveWorkspace())
 			s.refreshNoteHosts()
 			if s.moduleDefaultDetached(moduleNotesPanel) {
 				s.detachSidePanelAt(sidePanelNotes, nil)

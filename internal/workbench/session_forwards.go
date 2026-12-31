@@ -15,9 +15,9 @@ var sessionForwardPanelHits = tree.Feature("session-forward-panel")
 // Session owns these rules, so moving a live terminal to another window
 // carries its listeners and its pending remote starts along with the connection.
 type sessionForwards struct {
-	open   bool
-	nextID uint32
-	rules  []forwardRecord
+	open, borderless bool
+	nextID           uint32
+	rules            []forwardRecord
 }
 
 func (panel *sessionForwards) rule(id uint32) *forwardRecord {
@@ -29,6 +29,10 @@ func (panel *sessionForwards) rule(id uint32) *forwardRecord {
 	return nil
 }
 
+func (state *State) sessionForwardPanelShown(session *Session) bool {
+	return session.forwards != nil && session.forwards.open && (session.forwards.borderless || !state.borderlessSession(session.ID))
+}
+
 func (state *State) toggleSessionForwardPanel(session *Session) {
 	if session == nil || !state.sessionForwardable(session) {
 		return
@@ -36,8 +40,9 @@ func (state *State) toggleSessionForwardPanel(session *Session) {
 	if session.forwards == nil {
 		session.forwards = &sessionForwards{nextID: 1}
 	}
-	session.forwards.open = !session.forwards.open
+	session.forwards.open = !state.sessionForwardPanelShown(session)
 	if session.forwards.open {
+		session.forwards.borderless = state.borderlessSession(session.ID)
 		state.pendingFocus = tree.ID(sessionForwardPanelScope(session), "add")
 	} else {
 		state.returnKeyboardToTerminal()

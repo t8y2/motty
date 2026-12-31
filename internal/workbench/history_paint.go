@@ -39,11 +39,10 @@ func (state *State) declareHistoryPanel() {
 	ui.Column().Absolute().Left(x).Top(y).Size(width, height).Clip().Background(state.wallpaperSurface(pal.workspace)).Children(func() {
 		ui.Row().Height(historyPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
-			if ui.Button(m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.Close).Clicked() {
-				canvas := ui.Canvas()
+			if ui.Button(m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.Close).Hit(hitHistoryPanelClose, m.Close).Clicked() {
 				ui.After(func() {
 					state.toggleHistoryPanel()
-					canvas.RequestFocus(state.activeTerminalFocusHit())
+					state.returnKeyboardToTerminal()
 				})
 			}
 		})
@@ -96,7 +95,7 @@ func (state *State) declareHistoryPanelBody(panel *historyPanelState) {
 	panel.clickedRow = -1
 	if empty != "" {
 		ui.Column().Grow(1).FillWidth().Items(ui.Center).PadSides(16, 24, 16, 24).Children(func() {
-			ui.Text(empty).FontSize(metrics.FontSizeS).Color(pal.muted).TextCenter()
+			ui.Paragraph(empty, 4).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).TextCenter().FillWidth()
 		})
 	} else {
 		ui.List(&panel.list, len(panel.ranked), state.declareHistoryPanelRow).

@@ -72,10 +72,9 @@ func (state *State) declareMuxPanel() {
 			}
 			if ui.Button(m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Hit(hitMuxClose, m.Close).
 				Tooltip(m.Close).Clicked() {
-				canvas := ui.Canvas()
 				ui.After(func() {
 					state.toggleMuxPanel()
-					canvas.RequestFocus(state.activeTerminalFocusHit())
+					state.returnKeyboardToTerminal()
 				})
 			}
 		})

@@ -294,6 +294,9 @@ func (level *dockLevel) solve(state *State, bounds gfx.Rect, minContent gfx.Size
 	plan.content = components.DockScaled(bounds, minContent, dockGap, scale, specs[:groupCount], placements[:groupCount])
 	for i := 0; i < groupCount; i++ {
 		group, placement := groups[i], placements[i]
+		if placement.Docked {
+			placement.Panel = placement.Panel.Inset(gfx.Insets{Top: state.borderlessBarOverlap(placement.Panel.Y)})
+		}
 		if !group.stacked {
 			plan.at[group.top] = placement
 			continue
@@ -409,9 +412,13 @@ func (state *State) windowDockPlan(size gfx.Size) dockPlan {
 }
 
 func (state *State) windowDockPlanIn(frame gfx.Rect) dockPlan {
+	return state.windowDockPlanFor(state.deck.ActiveWorkspace(), frame)
+}
+
+func (state *State) windowDockPlanFor(workspace layoutcore.WorkspaceID, frame gfx.Rect) dockPlan {
 	var level dockLevel
-	hosts := state.hostsPanel.open && frame.Width >= hostsPanelMinFrame
-	floating := hosts && state.rdpWorkspaceHostsOverlay()
+	hosts := state.hostsPanel.open && !state.panelHiddenFor(sidePanelHosts, workspace) && frame.Width >= hostsPanelMinFrame
+	floating := hosts && state.rdpHostsOverlayFor(workspace)
 	hostsDocked := hosts && !floating
 	if hostsDocked {
 		level.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(frame.Width), frame))
@@ -424,7 +431,8 @@ func (state *State) windowDockPlanIn(frame gfx.Rect) dockPlan {
 	if hostsDocked && !stackedHostsMux {
 		muxFrame -= state.hostsPanelWidth(frame.Width) + dockGap
 	}
-	if state.mux.open && !state.terminalOnly && (stackedHostsMux || muxFrame >= muxPanelMinFrame) {
+	if state.mux.open && !state.panelHiddenFor(sidePanelMux, workspace) && !state.terminalOnly &&
+		(stackedHostsMux || muxFrame >= muxPanelMinFrame || state.borderlessWorkspace(workspace) && muxFrame >= minPaneWidth+min(muxPanelMinWidth, muxPanelDefaultWidth/2)) {
 		level.add(sidePanelMux, state.dockSpec(sidePanelMux, state.muxPanelWidth(muxFrame), frame))
 	}
 	plan := level.solve(state, frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
@@ -1127,6 +1135,25 @@ func (state *State) panelDrawerExtent(panel sidePanel, width float32, size gfx.S
 	return min(width, size.Width*0.82)
 }
 
+// The drawer's content and its dismiss layer must leave the same top strip free.
+func (state *State) panelDrawerInset() gfx.Insets {
+	return gfx.Insets{Top: state.borderlessBarOverlap(0)}
+}
+
+func (state *State) panelDrawerBounds(panel sidePanel, extent float32, size gfx.Size) gfx.Rect {
+	bounds := (gfx.Rect{Width: size.Width, Height: size.Height}).Inset(state.panelDrawerInset())
+	switch state.panelEdge(panel) {
+	case components.DockLeft:
+		bounds.Width = extent
+	case components.DockRight:
+		bounds.X, bounds.Width = bounds.Width-extent, extent
+	default:
+		bounds.Height = min(extent, bounds.Height)
+		bounds.Y = size.Height - bounds.Height
+	}
+	return bounds
+}
+
 // panelOutermost reports whether no other docked panel stands between the
 // panel and the window's edge it is docked to.
 func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
@@ -1218,6 +1245,36 @@ func (state *State) paintPanelOuterEdge(canvas *gfx.Canvas, panel sidePanel, rec
 // the notes and the history. What the plan leaves is the room of the
 // workspace's panes.
 func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx.Size) dockPlan {
+	if state.borderless.enabled && workspace != 0 && (!state.terminalPage() || workspace != state.deck.ActiveWorkspace() || state.appLocked()) {
+		// Size the covered terminal for its own chrome, not the covering page.
+		borderless := state.borderlessWorkspace(workspace)
+		frame := gfx.Rect{Width: size.Width, Height: size.Height}
+		if state.terminalOnly {
+			frame = (toolbarLayout{State: state}).fullWorkspacePixelBounds(size)
+		}
+		if !borderless {
+			frame = frame.Inset(gfx.Insets{Left: state.verticalTabsColumn(size), Top: windowBarHeight})
+		}
+		session := state.workspaceActiveSessionID(workspace)
+		available := state.commandsAvailableFor(session)
+		commands := available && state.commands.shown && (!borderless || state.borderless.commands)
+		if commands && state.commands.placement == commandsPlacementBottom {
+			frame.Height -= commandsBottomHeight(state.commandsBottomRows(frame.Height))
+		}
+		if available && state.commands.composer.open && (!borderless || state.borderless.composer) && state.composerSessionFor(session) != nil {
+			frame.Height -= state.commands.pins.reserve
+			frame.Height -= state.commands.composer.heightForSpan(frame.Height * commandsMaxBarShare)
+		}
+		frame.Height = max(0, frame.Height)
+		if !borderless {
+			frame = (toolbarLayout{State: state, background: workspace}).withoutRails(frame, true)
+		}
+		room := state.windowDockPlanFor(workspace, frame).content
+		if commands && state.commands.placement == commandsPlacementSide {
+			room = state.withoutCommandsSidebar(room, state.commandsSidebarWidth(frame.Width, room.Width))
+		}
+		return state.workspaceDockPlanIn(workspace, size, room)
+	}
 	return state.workspaceDockPlanIn(workspace, size, state.baseWorkspacePixelBounds(size))
 }
 
@@ -1225,7 +1282,7 @@ func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx
 // already hold the window's content area.
 func (state *State) workspaceDockPlanIn(workspace layoutcore.WorkspaceID, size gfx.Size, bounds gfx.Rect) dockPlan {
 	context, _ := state.deck.Context(workspace)
-	return state.workspaceDockPlanWith(workspace, size, bounds, state.ai.openWorkspaces[workspace], context.MonitorOpen)
+	return state.workspaceDockPlanWith(workspace, size, bounds, state.ai.openWorkspaces[workspace] && !state.panelHiddenFor(sidePanelAssistant, workspace), context.MonitorOpen && !state.panelHiddenFor(sidePanelMonitor, workspace))
 }
 
 // workspaceDockPlanWith is workspaceDockPlan as if the assistant and the monitor
@@ -1256,7 +1313,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 2
 		level.add(sidePanelMonitor, spec)
 	}
-	if hasContext && context.Open && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace) && fits(sidePanelFiles, size.Width >= contextDrawerAt) {
+	if hasContext && context.Open && !state.panelHiddenFor(sidePanelFiles, workspace) && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace) && fits(sidePanelFiles, size.Width >= contextDrawerAt) {
 		level.add(sidePanelFiles, state.dockSpec(sidePanelFiles, state.contextPanelExtent(bounds, context.Width), bounds))
 	}
 	if state.notesPanelOpenFor(workspace) && !state.sidePanelDetached(sidePanelNotes) {
@@ -1267,7 +1324,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 3
 		level.add(sidePanelNotes, spec)
 	}
-	if state.history.panel.open && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) && state.historyPanelAllowed(workspace) {
+	if state.history.panel.open && !state.panelHiddenFor(sidePanelHistory, workspace) && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame || state.borderlessWorkspace(workspace)) && state.historyPanelAllowed(workspace) {
 		spec := state.dockSpec(sidePanelHistory, state.historyPanelWidth(bounds.Width), bounds)
 		if spec.Edge != components.DockBottom {
 			spec.Min = min(historyPanelMinWidth, spec.Extent)
@@ -1275,7 +1332,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 4
 		level.add(sidePanelHistory, spec)
 	}
-	if state.dockedRemoteToolForWorkspace(workspace, remoteModeProcesses) != nil && fits(sidePanelProcesses, size.Width >= contextDrawerAt) {
+	if state.dockedRemoteToolForWorkspace(workspace, remoteModeProcesses) != nil && !state.panelHiddenFor(sidePanelProcesses, workspace) && fits(sidePanelProcesses, size.Width >= contextDrawerAt) {
 		spec := state.dockSpec(sidePanelProcesses, state.remotePanelPreferredWidth(sidePanelProcesses, bounds.Width), bounds)
 		if spec.Edge != components.DockBottom {
 			spec.Min = min(remotePanelMinWidth, spec.Extent)
@@ -1283,7 +1340,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 5
 		level.add(sidePanelProcesses, spec)
 	}
-	if state.dockedRemoteToolForWorkspace(workspace, remoteModeContainers) != nil && fits(sidePanelContainers, size.Width >= contextDrawerAt) {
+	if state.dockedRemoteToolForWorkspace(workspace, remoteModeContainers) != nil && !state.panelHiddenFor(sidePanelContainers, workspace) && fits(sidePanelContainers, size.Width >= contextDrawerAt) {
 		spec := state.dockSpec(sidePanelContainers, state.remotePanelPreferredWidth(sidePanelContainers, bounds.Width), bounds)
 		if spec.Edge != components.DockBottom {
 			spec.Min = min(remotePanelMinWidth, spec.Extent)

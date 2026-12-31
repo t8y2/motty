@@ -53,6 +53,32 @@ func (state *State) declareToolbarDockMenu() {
 				rows.add(components.ContextMenuItem{ID: tool.id, Label: label, Icon: lucideIcons[tool.icon], Disabled: disabled})
 			}
 		}
+		if state.borderless.enabled && state.terminalPage() {
+			// The workspace's own tab strips are hidden with the rails.
+			if state.deck.PaneMaximized(state.deck.ActiveWorkspace()) {
+				for i, pane := range state.panes {
+					rows.add(components.ContextMenuItem{ID: hitWorkspaceFocusTab.At(int(pane.ID)), Label: state.workspaceFocusTabLabel(i, pane).label, Kind: components.ContextMenuRadio, Selected: pane.Active})
+				}
+				rows.add(components.ContextMenuItem{ID: hitPaneMaximize, Label: state.messages.PaneRestore})
+				rows.separate()
+			} else if state.workspaceViewTabbed {
+				for i, index := range state.workspacePaneTabIndices {
+					rows.add(components.ContextMenuItem{ID: hitWorkspacePaneTabs.At(i), Label: state.workspacePaneTabLabel(index), Kind: components.ContextMenuRadio, Selected: index == state.workspacePaneTabActive})
+				}
+				rows.separate()
+			}
+			var buffer [maxBarTools]barTool
+			for _, zone := range toolbarDockZones {
+				if zone == toolbarDockTop || zone == toolbarDockTopLeft {
+					continue
+				}
+				for _, tool := range state.toolbarDockTools(zone, &buffer) {
+					if tool.id != hitToolbarLatency {
+						rows.add(components.ContextMenuItem{ID: tool.id, Label: tool.hint, Icon: lucideIcons[tool.icon], Disabled: tool.disabled})
+					}
+				}
+			}
+		}
 	} else if sftp {
 		if _, ok := sftpToolbarSpec(dock.menuTool); ok {
 			rows.add(components.ContextMenuItem{ID: hitToolbarDockHide, Label: m.Hide, Icon: lucideIcons[iconEyeOff]})
@@ -84,9 +110,11 @@ func (state *State) declareToolbarDockMenu() {
 		rows.separate()
 		rows.add(components.ContextMenuItem{ID: hitToolbarDockHide, Label: m.Hide, Icon: lucideIcons[iconEyeOff]})
 	}
-	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitToolbarDockCustomize, Label: m.Customize, Icon: lucideIcons[iconSliders]})
-	rows.add(components.ContextMenuItem{ID: hitToolbarDockReset, Label: m.ResetLayout, Icon: lucideIcons[iconRefresh]})
+	if !state.terminalOnly && !(dock.overflow && state.borderlessActive()) {
+		rows.separate()
+		rows.add(components.ContextMenuItem{ID: hitToolbarDockCustomize, Label: m.Customize, Icon: lucideIcons[iconSliders]})
+		rows.add(components.ContextMenuItem{ID: hitToolbarDockReset, Label: m.ResetLayout, Icon: lucideIcons[iconRefresh]})
+	}
 	state.declareRowsMenu(&dock.menu, dock.menuAt, hitToolbarDockDismiss, &rows, state.chooseToolbarDockMenu)
 	state.followSchemePreview()
 }
@@ -144,6 +172,9 @@ func (state *State) chooseToolbarDockMenu(id gfx.ID) {
 			state.toolbarDockChanged()
 		}
 	case hitToolbarDockCustomize:
+		if state.terminalOnly {
+			break
+		}
 		group := toolbarWindow
 		if sftp {
 			group = toolbarSFTP
@@ -152,6 +183,9 @@ func (state *State) chooseToolbarDockMenu(id gfx.ID) {
 		}
 		state.openToolbarSettings(group)
 	case hitToolbarDockReset:
+		if state.terminalOnly {
+			break
+		}
 		if sftp {
 			state.toolbars.layouts[toolbarSFTP] = nil
 			state.toolbarDockChanged()

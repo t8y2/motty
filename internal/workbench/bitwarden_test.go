@@ -598,6 +598,12 @@ func TestBitwardenLookupAfterRedialStartsANewLookup(t *testing.T) {
 	if lookup == nil || lookup == oldLookup || lookup.conn != newConn {
 		t.Fatalf("the redial did not start a new lookup: %+v", lookup)
 	}
+	// The second worker must have read the stub before cleanup restores it.
+	select {
+	case <-started:
+	case <-time.After(waitBudget()):
+		t.Fatal("the new lookup did not start")
+	}
 }
 
 func TestHostTestBitwardenAuthUsesDialedJumpPolicy(t *testing.T) {

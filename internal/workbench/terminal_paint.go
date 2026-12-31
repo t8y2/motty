@@ -96,7 +96,7 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
-		state.paintTerminalFindBar(canvas, session)
+		state.paintTerminalFindBar(canvas, session, bounds.Y)
 	case t.paintInSplit:
 		switch {
 		case session.busy:
@@ -212,7 +212,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
 	if state.terminalToolbarOffers(session, hitComposeToggle) {
 		style := iconButtonQuiet
-		if state.commands.composer.open {
+		if state.composerShown() {
 			style = iconButtonActive
 		}
 		tools = append(tools, barTool{id: hitComposeToggle, icon: iconFilePen, hint: state.messages.Tools.CommandInput, style: style})
@@ -239,13 +239,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 			style: iconButtonQuiet,
 		}
 	}
-	if managed {
+	if managed && !state.borderlessActive() {
 		// The rail keeps every enabled entry where the toolbar settings put it,
 		// as a standalone terminal's rail does; in a workspace the compaction
 		// only fills the pane-tools menu (#2921).
 		ordered = state.compactWorkspacePaneTools(ordered, session.ID, state.viewport.Width)
 	}
-	if !inSplit && state.broadcastParticipates(session.ID) {
+	if (!inSplit || state.borderlessActive()) && state.broadcastParticipates(session.ID) {
 		glyph, hint, style := uint8(iconRadio), state.messages.Tools.BroadcastPause, iconButtonActive
 		if state.broadcastPausedSession(session.ID) {
 			glyph, hint, style = iconRadioOff, state.messages.Tools.BroadcastResume, iconButtonQuiet

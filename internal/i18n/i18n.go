@@ -335,6 +335,12 @@ type Messages struct {
 	SettingsTerminalBlur                string
 	SettingsTerminalBlurDescription     string
 	SettingsCorners                     string
+	SettingsBorderlessMode              string
+	SettingsBorderlessDescription       string
+	EnterBorderlessMode                 string
+	ExitBorderlessMode                  string
+	ShowBorderlessBar                   string
+	HideBorderlessBar                   string
 	SettingsWindowButtons               string
 	SettingsWindowButtonsDesktop        string
 	SettingsWindowButtonsTrafficLights  string

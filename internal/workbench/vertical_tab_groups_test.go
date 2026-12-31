@@ -69,3 +69,26 @@ func TestVerticalTabGroupingGroupsTypedTargetsByServer(t *testing.T) {
 		t.Fatalf("two typed targets to one server did not group: %+v", groups)
 	}
 }
+
+func TestVerticalGroupedCtrlTabFollowsDisplayedOrder(t *testing.T) {
+	_, options := newWorld(t)
+	if err := saveState(options.StatePath, savedState{Hosts: []savedHost{
+		{ID: "host_one", Label: "One", Address: "one.example.com", User: "root", Port: 22},
+		{ID: "host_two", Label: "Two", Address: "two.example.com", User: "root", Port: 22},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	state.openHostSession(state.hosts[0])
+	state.openHostSession(state.hosts[1])
+	state.openHostSession(state.hosts[0])
+	verticalTabGroups(t, state)
+	tabs := state.visualWorkspaceTabs()
+	if len(tabs) != 3 || tabs[1].ID == state.workspaceTabs[1].ID {
+		t.Fatalf("grouped visual order did not differ from insertion order: %+v", tabs)
+	}
+	state.activateWorkspace(tabs[0].ID)
+	if !state.cycleWindowTabs(1) || state.deck.ActiveWorkspace() != tabs[1].ID {
+		t.Fatalf("Ctrl+Tab activated %d, want next displayed workspace %d", state.deck.ActiveWorkspace(), tabs[1].ID)
+	}
+}

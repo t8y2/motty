@@ -22,7 +22,7 @@ const (
 // paintTerminalFindBar paints the terminal's find bar as a floating surface in
 // the pane's upper-right corner, above the grid, so opening it leaves the
 // terminal's rows and columns untouched.
-func (state *State) paintTerminalFindBar(canvas *gfx.Canvas, session *Session) {
+func (state *State) paintTerminalFindBar(canvas *gfx.Canvas, session *Session, paneTop float32) {
 	t := session.term
 	if t == nil || !t.find.open {
 		return
@@ -38,7 +38,7 @@ func (state *State) paintTerminalFindBar(canvas *gfx.Canvas, session *Session) {
 		inset = 0
 	}
 	width := min(area.Width-2*inset, terminalFindBarWidth)
-	bounds := gfx.Rect{X: area.X + area.Width - inset - width, Y: area.Y + margin, Width: width}
+	bounds := gfx.Rect{X: area.X + area.Width - inset - width, Y: area.Y + state.borderlessBarOverlap(paneTop) + margin, Width: width}
 	m := state.messages
 	snapshot := components.FindBarSnapshot{
 		Find:        state.terminalFindFieldSnapshot(canvas, session),
