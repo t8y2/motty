@@ -90,6 +90,9 @@ type HostKeyInfo struct {
 	Known []string
 	// File is the known-hosts file that holds (or will hold) the entry.
 	File string
+	// AutoTrusted says accept-new saved this first connection's key without
+	// asking. The connection continues and the key is now in File.
+	AutoTrusted bool
 }
 
 // Endpoint identifies one SSH account.
@@ -288,9 +291,13 @@ type KeepAliveConfig struct {
 	// Timeout bounds each probe response. It must be positive when Interval is.
 	Timeout  time.Duration
 	CountMax *int
-	// UseTCP avoids SSH global requests on gateways that accept interactive
-	// traffic only. Non-TCP streams retain the request-based probe as a fallback.
+	// UseTCP avoids SSH global requests on gateways that do not answer them,
+	// such as bastions that accept only an interactive shell or file
+	// transfers. Non-TCP streams retain the request-based probe as a fallback.
 	UseTCP bool
+	// SendIgnore supplements TCP probes on file-only connections with idle
+	// SSH traffic for intermediaries that expire streams without payload.
+	SendIgnore bool
 }
 
 // Config describes one connection attempt.
@@ -374,12 +381,15 @@ type Config struct {
 	KeepAlive         KeepAliveConfig
 	EndpointKeepAlive map[Endpoint]KeepAliveConfig
 	// InteractiveOnly keeps the connection to the interactive session alone:
-	// the client asks for the pty and the shell, and for nothing else. A
+	// by default the client asks only for the pty and the shell. A
 	// gateway that permits only an interactive login ends the whole connection
 	// on a command session, a shell integration probe or a locale request, so
 	// none of those may be sent to one. The cost is that the host's system and
 	// default shell stay unknown, and that directories cannot be followed.
 	InteractiveOnly bool
+	// InteractiveSFTP opts an interactive-only host into the SFTP subsystem
+	// on this transport. It never permits command-backed file protocols.
+	InteractiveSFTP bool
 	// DeviceConsole says the interactive session is a network device's command
 	// line rather than a shell: one command line at a time, a prompt when it
 	// returns, no shell syntax and no exit status. The shell is reported as
@@ -1040,7 +1050,12 @@ func (conn *Conn) run() {
 	conn.mu.Unlock()
 	if client != nil {
 		// Connected: hold the connection until it ends or Close is called.
-		stop := context.AfterFunc(conn.ctx, func() { client.Close() })
+		stop := context.AfterFunc(conn.ctx, func() {
+			// As during the handshake, a channel's Close can itself wait
+			// on a stalled jump. Interrupt the outer socket first.
+			conn.closeRoute()
+			client.Close()
+		})
 		keepAlive := conn.startKeepAlive(client)
 		waitErr := client.Wait()
 		stop()
@@ -1301,7 +1316,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	// off: a link change still asks Verify, and a busy transfer is evidence the
 	// transport is up whether or not the user asked for probes.
 	var monitored *aliveSocket
-	if !tcpKeepAlive {
+	var idle *idleFileSocket
+	if tcpKeepAlive && keepAlive.SendIgnore {
+		idle = &idleFileSocket{Conn: socket, started: time.Now()}
+		socket = idle
+	} else if !tcpKeepAlive {
 		monitored = &aliveSocket{Conn: socket, received: make(chan struct{}, 1)}
 		socket = monitored
 		if endpoint.normalized() == target {
@@ -1428,7 +1447,9 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		conn.update(func(status *Status) { status.Negotiated = negotiated })
 	}
 	client := ssh.NewClient(sshConn, channels, requests)
-	if monitored != nil && keepAlive.Interval > 0 && keepAlive.CountMax != nil {
+	if idle != nil {
+		conn.startIdleIgnore(client, idle, keepAlive.Interval)
+	} else if monitored != nil && keepAlive.Interval > 0 && keepAlive.CountMax != nil {
 		conn.startCountKeepAlive(client, monitored, keepAlive)
 	}
 	return client, string(sshConn.ServerVersion()), nil

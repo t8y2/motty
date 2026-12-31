@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 
 	"motty/internal/telnet"
+	"motty/internal/term"
 )
 
 // telnetConsole opens a Telnet host with a real telnet.Session on one end of a
@@ -143,10 +144,9 @@ func TestTelnetReviewedPasteUsesTheHostsEnterLineEnding(t *testing.T) {
 	}
 }
 
-// Each pane of a broadcast keeps its own host's Enter line ending, for a plain
-// Enter and for pasted text, while a modified Enter chord keeps its bytes in
-// every pane.
-func TestBroadcastInputUsesEachHostsEnterLineEnding(t *testing.T) {
+// Each pane applies its host's Enter and deletion key settings when input is
+// broadcast. Ctrl+M keeps its own encoding on every host.
+func TestBroadcastInputUsesEachHostsKeySettings(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
 	state := newTestState(t, options)
@@ -157,6 +157,7 @@ func TestBroadcastInputUsesEachHostsEnterLineEnding(t *testing.T) {
 	})
 	hostCRLF := addStreamHost(state, Host{
 		Label: "CRLF", Address: "crlf.example.com", Port: defaultTelnetPort, Protocol: protocolTelnet, EnterCRLF: true,
+		DeleteKeys: term.DeleteKeys{Backspace: term.DeleteSequenceVT220, Delete: term.DeleteSequenceCtrlH},
 	})
 	state.openHostSession(hostCR)
 	state.openHostSession(hostCRLF)
@@ -220,4 +221,14 @@ func TestBroadcastInputUsesEachHostsEnterLineEnding(t *testing.T) {
 	if got, want := take(crlfShell), "\r"; got != want {
 		t.Errorf("CRLF host Ctrl+M = %q, want %q", got, want)
 	}
+	// Broadcast physical keys so each terminal applies its own host mappings.
+	state.terminalKey(source, gfx.KeyEvent{Key: gfx.KeyBackspace})
+	state.terminalKey(source, gfx.KeyEvent{Key: gfx.KeyDelete})
+	if got, want := take(crShell), "\x7f\x1b[3~"; got != want {
+		t.Errorf("default host Backspace/Delete = %q, want %q", got, want)
+	}
+	if got, want := take(crlfShell), "\x1b[3~\b"; got != want {
+		t.Errorf("custom host Backspace/Delete = %q, want %q", got, want)
+	}
+
 }

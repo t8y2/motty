@@ -15,16 +15,18 @@ import (
 
 type codeLanguage struct {
 	keywords  map[string]bool
-	comment   string // starts a comment that runs to the end of the line
-	block     bool   // /* ... */ within a line
-	quotes    string // characters that open and close a string
-	shell     bool   // $variables, -flags, and the command at the start of a command
-	keys      bool   // name: and "name": are keys
-	calls     bool   // name( is a call or a definition
-	foldCase  bool   // keywords in any case
-	diff      bool   // lines are added or removed by their first character
-	sections  bool   // [section] lines
-	wordExtra string // characters, besides letters, digits and _, in a word
+	comments  []string // start a comment that runs to the end of the line
+	block     bool     // /* ... */ within a line
+	quotes    string   // characters that open and close a string
+	shell     bool     // $variables, -flags, and the command at the start of a command
+	vars      bool     // $name variables
+	tags      bool     // <?php, <?= and ?> tags
+	keys      bool     // name: and "name": are keys
+	calls     bool     // name( is a call or a definition
+	foldCase  bool     // keywords in any case
+	diff      bool     // lines are added or removed by their first character
+	sections  bool     // [section] lines
+	wordExtra string   // characters, besides letters, digits and _, in a word
 }
 
 func words(list string) map[string]bool {
@@ -45,31 +47,35 @@ func init() {
 	}
 	register(&codeLanguage{
 		keywords: words("if then else elif fi for while until do done case esac in function select time"),
-		comment:  "#", quotes: "\"'`", shell: true, wordExtra: "-./~:@%+=,",
+		comments: []string{"#"}, quotes: "\"'`", shell: true, wordExtra: "-./~:@%+=,",
 	}, "sh", "bash", "zsh", "shell", "console", "terminal", "fish")
 	register(&codeLanguage{keywords: words("true false null"), quotes: "\"", keys: true}, "json", "jsonc", "json5")
 	register(&codeLanguage{
-		keywords: words("true false null yes no on off"), comment: "#", quotes: "\"'", keys: true, sections: true, wordExtra: "-./",
+		keywords: words("true false null yes no on off"), comments: []string{"#"}, quotes: "\"'", keys: true, sections: true, wordExtra: "-./",
 	}, "yaml", "yml", "toml", "ini", "properties", "conf", "env")
 	register(&codeLanguage{
 		keywords: words("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil"),
-		comment:  "//", block: true, quotes: "\"'`", calls: true,
+		comments: []string{"//"}, block: true, quotes: "\"'`", calls: true,
 	}, "go", "golang")
 	register(&codeLanguage{
 		keywords: words("and as assert async await break class continue def del elif else except finally for from global if import in is lambda None nonlocal not or pass raise return True False try while with yield"),
-		comment:  "#", quotes: "\"'", calls: true,
+		comments: []string{"#"}, quotes: "\"'", calls: true,
 	}, "py", "python")
 	register(&codeLanguage{
+		keywords: words("abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield true false null self parent"),
+		comments: []string{"//", "#"}, block: true, quotes: "\"'", calls: true, vars: true, tags: true, foldCase: true,
+	}, "php", "phtml")
+	register(&codeLanguage{
 		keywords: words("break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new null return super switch this throw try typeof undefined var void while with yield async await of true false interface type enum implements"),
-		comment:  "//", block: true, quotes: "\"'`", calls: true,
+		comments: []string{"//"}, block: true, quotes: "\"'`", calls: true,
 	}, "js", "javascript", "jsx", "ts", "typescript", "tsx", "node", "mjs")
 	register(&codeLanguage{
 		keywords: words("if else for while do switch case break continue return struct class enum static const void int char long short unsigned signed float double bool true false null nullptr new delete public private protected fn let mut pub impl use mod match loop trait self Self async await final abstract extends implements import package namespace using template typename include define"),
-		comment:  "//", block: true, quotes: "\"'", calls: true,
+		comments: []string{"//"}, block: true, quotes: "\"'", calls: true,
 	}, "c", "h", "cpp", "c++", "cc", "hpp", "java", "rust", "rs", "cs", "csharp", "kt", "kts", "kotlin", "swift")
 	register(&codeLanguage{
 		keywords: words("select from where insert into values update set delete create table drop alter join left right inner outer on group by order having limit as and or not null is in like distinct union all primary key foreign references index"),
-		comment:  "--", block: true, quotes: "'\"", calls: true, foldCase: true,
+		comments: []string{"--"}, block: true, quotes: "'\"", calls: true, foldCase: true,
 	}, "sql", "mysql", "postgres", "postgresql")
 	register(&codeLanguage{diff: true}, "diff", "patch")
 }
@@ -110,7 +116,7 @@ func highlightCode(language, line string, dst []components.MarkdownCodeRun) []co
 		switch {
 		case c == ' ' || c == '\t':
 			i++
-		case lang.comment != "" && strings.HasPrefix(line[i:], lang.comment) && (!lang.shell || i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
+		case lang.lineCommentAt(line, i):
 			mark(i, len(line), components.CodeComment)
 			return dst
 		case lang.block && strings.HasPrefix(line[i:], "/*"):
@@ -135,6 +141,17 @@ func highlightCode(language, line string, dst []components.MarkdownCodeRun) []co
 			} else {
 				mark(i, end, components.CodeVariable)
 			}
+			i = end
+		case lang.vars && c == '$' && i+1 < len(line) && (isCodeLetter(line[i+1]) || line[i+1] == '_'):
+			end := i + 1
+			for end < len(line) && isCodeWord(line[end], "") {
+				end++
+			}
+			mark(i, end, components.CodeVariable)
+			i = end
+		case lang.tags && phpTagLen(line, i) > 0:
+			end := i + phpTagLen(line, i)
+			mark(i, end, components.CodeKeyword)
 			i = end
 		case c >= '0' && c <= '9' && (i == 0 || !isCodeWord(line[i-1], lang.wordExtra)):
 			end := i
@@ -183,6 +200,39 @@ func highlightCode(language, line string, dst []components.MarkdownCodeRun) []co
 		}
 	}
 	return dst
+}
+
+// lineCommentAt reports whether line[i:] opens a line comment.
+func (lang *codeLanguage) lineCommentAt(line string, i int) bool {
+	for _, prefix := range lang.comments {
+		if !strings.HasPrefix(line[i:], prefix) {
+			continue
+		}
+		// A PHP 8 attribute, #[...], is code, not a # comment.
+		if prefix == "#" && i+1 < len(line) && line[i+1] == '[' {
+			continue
+		}
+		// In a shell a # inside a word (foo#bar) is part of the word.
+		if lang.shell && i > 0 && line[i-1] != ' ' && line[i-1] != '\t' {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// phpTagLen is the length of the PHP open or close tag at line[i:], or 0.
+func phpTagLen(line string, i int) int {
+	rest := line[i:]
+	switch {
+	case strings.HasPrefix(rest, "<?="), strings.HasPrefix(rest, "?>"):
+		return 2
+	case len(rest) >= 5 && strings.EqualFold(rest[:5], "<?php"):
+		if len(rest) == 5 || rest[5] == ' ' || rest[5] == '\t' || rest[5] == '\r' || rest[5] == '\n' {
+			return 5
+		}
+	}
+	return 0
 }
 
 // stringEnd is where the string that opens at line[start] ends: after its closing

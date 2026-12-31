@@ -19,16 +19,18 @@ var (
 )
 
 type snippetPromptState struct {
-	snippetIndex         int
-	targetSessionID      uint32
-	fromPage             bool
-	defs                 []snippetVariableDef
-	editors              []text.Editor
-	fields               []ui.Field
-	fieldBound           []bool
-	rows                 []ui.FormFieldState
-	dialogError          string
-	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
+	compose, insert, fillSend bool
+	snippetIndex              int
+	original                  snippet
+	targetSessionID           uint32
+	fromPage                  bool
+	defs                      []snippetVariableDef
+	editors                   []text.Editor
+	fields                    []ui.Field
+	fieldBound                []bool
+	rows                      []ui.FormFieldState
+	dialogError               string
+	dialogErrorSelection      ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// list is the fields' scroll area, and preview the box the resolved
 	// command is shown in; both are what the last paint laid out, so the
 	// wheel handler and the tests read them between paints.
@@ -78,6 +80,7 @@ func (state *State) openSnippetVariablesDialog(index int, targetSessionID uint32
 	}
 	state.snippetPrompt = snippetPromptState{
 		snippetIndex:    index,
+		original:        entry,
 		targetSessionID: targetSessionID,
 		fromPage:        fromPage,
 		defs:            defs,
@@ -87,6 +90,22 @@ func (state *State) openSnippetVariablesDialog(index int, targetSessionID uint32
 		rows:            make([]ui.FormFieldState, len(defs)),
 	}
 	state.modal = modalSnippetVariables
+}
+
+func (state *State) snippetReplacesDraft() bool {
+	prompt := &state.snippetPrompt
+	if prompt.fillSend {
+		return state.snippetSend.input.RuneCount() > 0
+	}
+	if !prompt.compose || prompt.insert {
+		return false
+	}
+	s := state.composerSession()
+	if s == nil || s.ID != prompt.targetSessionID || s.term.commandDraft == nil {
+		return false
+	}
+	editor := s.term.commandDraft.GetEditor()
+	return editor != nil && editor.RuneCount() > 0
 }
 
 func (state *State) declareSnippetVariablesDialog() {
@@ -99,6 +118,14 @@ func (state *State) declareSnippetVariablesDialog() {
 
 	title := m.SnippetVarTitle
 	description := fmt.Sprintf(m.SnippetVarDescFmt, entry.Name)
+	submit := m.SnippetVarRun
+	if prompt.compose || prompt.fillSend {
+		description = entry.Name
+		submit = m.LoadDraft
+		if state.snippetReplacesDraft() {
+			submit = m.ReplaceDraft
+		}
+	}
 
 	values := make(map[string]string, len(prompt.defs))
 	for i, def := range prompt.defs {
@@ -137,7 +164,7 @@ func (state *State) declareSnippetVariablesDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarCancel) })
 		}
-		if dialogButton(m.SnippetVarRun, components.ButtonPrimary, false).Clicked() {
+		if dialogButton(submit, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarSubmit) })
 		}
 	})
@@ -218,12 +245,10 @@ func (state *State) scrollSnippetVariables(event gfx.ScrollEvent) gfx.EventResul
 func (state *State) clickSnippetVariablesDialog(id gfx.ID) {
 	switch id {
 	case hitSnippetVarCancel, hitSnippetVarClose:
-		fromPage := state.snippetPrompt.fromPage
+		returnToTerminal := !state.snippetPrompt.fromPage && !state.snippetPrompt.fillSend
 		state.closeModal()
-		// Opened from the command bar, the dialog sat over the terminal; the
-		// keyboard belongs back there once it is gone. From the snippets page
-		// the user stays on that page.
-		if !fromPage {
+		// Only a prompt opened over the terminal restores terminal focus.
+		if returnToTerminal {
 			state.returnKeyboardToTerminal()
 		}
 	case hitSnippetVarSubmit:
@@ -268,6 +293,11 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	entry := state.snippets.list[prompt.snippetIndex]
+	if (prompt.compose || prompt.fillSend || entry.BoundHost != "" || prompt.original.BoundHost != "") &&
+		(entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original)) {
+		prompt.dialogError = m.SnippetCancelled
+		return
+	}
 	resolved, ok := applySnippetVariables(entry.Command, values)
 	if !ok {
 		prompt.dialogError = m.SnippetVarRequired
@@ -279,10 +309,28 @@ func (state *State) submitSnippetVariables() {
 	}
 	state.snippetVarValues[entry.Name] = values
 
+	if prompt.fillSend {
+		index := prompt.snippetIndex
+		state.closeModal()
+		state.applySendSnippet(index, resolved)
+		return
+	}
 	sessionID := prompt.targetSessionID
-	fromPage := prompt.fromPage
+	fromPage, compose, insert := prompt.fromPage, prompt.compose, prompt.insert
 	state.closeModal()
+	if compose {
+		if s := state.composerSession(); s != nil && s.ID == sessionID {
+			state.applyCommandDraft(s, resolved, insert)
+		} else {
+			state.showActionWarning(m.CommandInput, m.SnippetCancelled)
+		}
+		return
+	}
 
+	if entry.BoundHost != "" {
+		state.openBoundSnippet(entry, resolved)
+		return
+	}
 	session, ok := state.sessionByIDPointer(sessionID)
 	if !ok || entry.Background && session.conn == nil || !entry.Background && session.term == nil {
 		if !fromPage {

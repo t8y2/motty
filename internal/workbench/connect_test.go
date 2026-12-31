@@ -12,6 +12,35 @@ func typeSearch(state *State, value string) {
 	state.syncVisible()
 }
 
+// The host search field accepts the same Unicode text through the native
+// edit menu and the paste shortcut, without starting a connection.
+func TestHostSearchClipboardPaste(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	driver := modalEventDriver(t, state)
+	field := hitOf(t, driver, hitSearch).Bounds
+	const value = "永中测试123"
+	driver.SetClipboard(value)
+	if err := driver.ClickButton(field.X+field.Width/2, field.Y+field.Height/2, gfx.PointerButtonSecondary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.ChooseTextMenu(app.TextMenuPaste); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.search.String(); got != value || driver.Snapshot().Focused != hitSearch {
+		t.Fatalf("menu paste: search = %q, focus = %v", got, driver.Snapshot().Focused)
+	}
+	driver.SetClipboard("微软测试123")
+	for _, key := range "av" {
+		if handled, err := driver.Shortcut(key); err != nil || !handled {
+			t.Fatalf("shortcut %c: handled=%v, err=%v", key, handled, err)
+		}
+	}
+	if got := state.search.String(); got != "微软测试123" || len(state.sessions) != 0 {
+		t.Fatalf("keyboard paste: search = %q, sessions = %d", got, len(state.sessions))
+	}
+}
+
 func connectHit(t *testing.T, state *State) gfx.Hit {
 	t.Helper()
 	canvas, _ := paintedTexts(state)

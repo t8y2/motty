@@ -135,7 +135,7 @@ func (state *State) hostCatalogExportFile(name string) hostExportFile {
 		title:         state.messages.ExportHosts,
 		suggestedName: name,
 		extension:     "json",
-		filterName:    "Motty host catalog",
+		filterName:    state.noteText("Motty host catalog", "Motty 主机目录", "Каталог хостов Motty"),
 		filterPattern: "*.json",
 	}
 }
@@ -296,7 +296,7 @@ func (state *State) importHostCatalog() {
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:           title,
 		ShowHiddenFiles: true,
-		Filters:         []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
+		Filters:         []app.FileFilter{{Name: state.noteText("Motty host catalog", "Motty 主机目录", "Каталог хостов Motty"), Pattern: "*.json"}},
 	}, backup.MaxSize+1<<16, func(_ string, data []byte, tooLarge bool, err error) {
 		switch {
 		case errors.Is(err, app.ErrCanceled):
@@ -670,9 +670,12 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	if !host.applyTransport(entry.savedTransport) {
 		return Host{}, false
 	}
-	// An imported host shares no folder: a file from elsewhere must not hand
+	// An imported host shares no folder or drive: a file from elsewhere must not hand
 	// a directory of this computer to its server. The user sets it here.
 	host.SharedFolder = ""
+	host.SharedDrives = 0
+	// Nor may it name one of this computer's snippets to be sent to its server.
+	host.LoginSnippet = ""
 	// A proxy command from an imported catalog would run locally on this
 	// computer; keep it unconfirmed until the user reviews and saves it here.
 	if host.Proxy != nil && host.Proxy.kind == sshconn.ProxyCommand {
@@ -691,7 +694,7 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	host.Notes = normalizeHostNotes(entry.Notes)
 	host.Color = color
 	host.Address, host.User, host.Port, host.System = entry.Address, entry.User, entry.Port, sshconn.ParseRemoteSystem(entry.System)
-	if !validWSLEndpoint(host) {
+	if !validLocalHostEndpoint(host) {
 		return Host{}, false
 	}
 	host.normalizeEndpoint()

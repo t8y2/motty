@@ -92,6 +92,18 @@ func (state *State) stopTerminalZoomSave() {
 	}
 }
 
+const (
+	defaultEditorTabLimit = 8
+	maxEditorTabLimit     = 9_999_999 // Seven digits fit in the Files stepper.
+)
+
+func normalizeEditorTabLimit(value int) int {
+	if value < 1 || value > maxEditorTabLimit {
+		return defaultEditorTabLimit
+	}
+	return value
+}
+
 // The preview size is how many megabytes of a file a document window loads at
 // once. It is chosen with a stepper and has no upper bound; only a value too
 // small to open anything is replaced by the default.
@@ -691,16 +703,22 @@ func (state *State) chooseLanguage(language i18n.Language) bool {
 	return state.setLanguage(language) || !wasChosen
 }
 
-// systemLanguage is the catalog for the first of the system's preferred languages
-// that has one, and English when none does.
-func (state *State) systemLanguage() i18n.Language {
-	for _, tag := range state.options.PreferredLanguages() {
-		primary, _, _ := strings.Cut(strings.ToLower(tag), "-")
-		switch primary {
+// PreferredLanguage selects the first supported language for both the workbench
+// and early launch messages. MOTTY_LANG can supply a raw POSIX locale.
+func PreferredLanguage(tags []string) i18n.Language {
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		primary := tag
+		if i := strings.IndexAny(tag, "-_.@"); i >= 0 {
+			primary = tag[:i]
+		}
+		switch strings.ToLower(primary) {
 		case "zh":
 			return i18n.ChineseVariant(tag)
 		case "en":
 			return i18n.English
+		case "ru":
+			return i18n.Russian
 		}
 	}
 	return i18n.English
@@ -737,7 +755,20 @@ func (state *State) applyLanguage() {
 	state.messages = i18n.For(state.language)
 	state.applyTextLanguage()
 	state.refreshEditMenu()
+	state.refreshLanguageViews()
+}
+
+// A settings reload from another window already replaced the catalog. Refresh
+// the labels cached by open views just as a local language change would.
+func (state *State) refreshLanguageViews() {
 	state.invalidateRemoteToolsWindows()
+	for _, d := range state.fileWindows.documents {
+		if d.local && d.note == nil {
+			d.source = state.messages.FileWindow.Local
+		}
+	}
+	state.fileWindows.invalidate()
+	state.prepareSessionLogsSettings()
 	state.rebuildTransferCenter()
 	state.status = state.messages.StatusReadyIdle
 	state.refreshHostSelection()
@@ -772,6 +803,9 @@ func (state *State) applyLanguage() {
 	state.describeTerminalFinds()
 	state.syncAllWorkspaceAutoTitles()
 	state.rebuildTabOptions()
+	if state.modal == modalForm && state.form.refreshLabels != nil {
+		state.form.refreshLabels(&state.form)
+	}
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}
@@ -780,6 +814,13 @@ func (state *State) applyLanguage() {
 func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
+	}
+	if state.clickVaultSSHAgentShell(id) {
+		return true
+	}
+	if id == hitSettingsGlobalLogin {
+		state.openGlobalLoginForm()
+		return true
 	}
 	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
@@ -803,6 +844,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.tabIconsHidden = !state.tabIconsHidden
 		state.chrome.geometry.valid = false
 		state.fileWindows.invalidate()
+		changed = true
+	case hitSettingsTabIPSuffix:
+		state.tabIPSuffix = !state.tabIPSuffix
 		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
@@ -849,12 +893,6 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		} else {
 			state.terminalBlur.Value = defaultTerminalBlur
 		}
-		changed = true
-	case hitD3D11LowMemoryUploads:
-		if !state.options.D3D11Renderer {
-			return false
-		}
-		state.d3d11LowMemoryUploads = !state.d3d11LowMemoryUploads
 		changed = true
 	case hitSettingsTextSizeDown:
 		changed = state.setInterfaceTextSize(state.interfaceTextSize - interfaceTextSizeStep)
@@ -977,6 +1015,7 @@ func (state *State) applyTerminalScrollback() {
 	for index := range state.sessions {
 		if terminal := state.sessions[index].term; terminal != nil {
 			terminal.screen.SetScrollbackLimit(limit)
+			terminal.screen.SetAlternateScrollback(state.terminalAlternateScrollback)
 			terminal.selection.trim(terminal.screen)
 			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}
@@ -986,7 +1025,7 @@ func (state *State) applyTerminalScrollback() {
 // The choices behind the General page's choice rows: a page Choice binds the
 // value itself, so these are the values it offers.
 var (
-	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
+	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian}
 	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
 	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
 	settingsWindowButtonChoices           = [...]windowButtonStyle{windowButtonsDesktop, windowButtonsTrafficLights}
@@ -1015,6 +1054,8 @@ func (state *State) settingsLanguageLabel(language i18n.Language) string {
 		return state.messages.SettingsLanguageChinese
 	case i18n.TraditionalChinese:
 		return state.messages.SettingsLanguageTraditionalChinese
+	case i18n.Russian:
+		return state.messages.SettingsLanguageRussian
 	}
 	return state.messages.SettingsLanguageEnglish
 }
@@ -1270,6 +1311,9 @@ func (state *State) settingsTabTitleLabel(mode tabTitleMode) string {
 }
 
 func (state *State) settingsTimeoutLabel(value time.Duration) string {
+	if state.language != i18n.English {
+		return fmt.Sprintf(state.messages.Monitor.IntervalFmt, int(value/time.Second))
+	}
 	return fmt.Sprintf("%d s", int(value/time.Second))
 }
 
@@ -1318,6 +1362,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return result, true
 	}
 	if state.settingsCategory == settingsFiles {
+		if result, handled := state.stepperKey(event, &state.editorTabLimitEdit, hitSettingsEditorTabLimitValue, state.commitEditorTabLimitEdit); handled {
+			return result, true
+		}
 		if result, handled := state.stepperKey(event, &state.filePreviewEdit, hitSettingsPreviewValue, state.commitFilePreviewEdit); handled {
 			return result, true
 		}

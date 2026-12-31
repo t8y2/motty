@@ -16,6 +16,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -27,12 +28,14 @@ var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client se
 var _ gate.FileTransfers = (*agentBackend)(nil)
 
 type agentTransfer struct {
-	mu     sync.Mutex
-	owner  string
-	value  gate.Transfer
-	worker *sftpclient.Worker
-	cancel context.CancelFunc
-	done   bool
+	protocol hostProtocol
+	mu       sync.Mutex
+	owner    string
+	value    gate.Transfer
+	worker   *sftpclient.Worker
+	cancel   context.CancelFunc
+	done     bool
+	finished time.Time
 }
 
 // workingLocked reports whether the transfer can still touch its paths, which is
@@ -53,15 +56,53 @@ func (task *agentTransfer) workingLocked() bool {
 }
 
 type agentTransferRoot struct {
+	// configured is absolute on this computer. The setting keeps the user's
+	// original spelling separately; validation expands a leading ~ before this
+	// runtime value is published.
 	configured string
 	resolved   string
 }
 
+// Keep the backend and CLI error text stable. The settings form can render
+// these two application-defined validation reasons in its selected language.
+type transferRootProblem string
+
+const (
+	transferRootNotAbsolute  transferRootProblem = "transfer root must be absolute"
+	transferRootNotDirectory transferRootProblem = "transfer root is not a directory"
+)
+
+type transferRootValidationError struct {
+	reason transferRootProblem
+	path   string
+}
+
+func (err *transferRootValidationError) Error() string {
+	return fmt.Sprintf("%s: %s", err.reason, err.path)
+}
+
+// expandTransferRoot gives settings and the running services the same local
+// path, without changing the spelling stored in the settings database.
+func expandTransferRoot(root string) (string, error) {
+	if root == "~" || strings.HasPrefix(root, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(root, `~\`)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve transfer root %s: %w", root, err)
+		}
+		root = filepath.Join(home, root[1:])
+	}
+	if !filepath.IsAbs(root) {
+		return "", &transferRootValidationError{reason: transferRootNotAbsolute, path: root}
+	}
+	return root, nil
+}
+
 func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 	validated := make([]agentTransferRoot, 0, len(roots))
-	for _, root := range roots {
-		if !filepath.IsAbs(root) {
-			return nil, fmt.Errorf("transfer root must be absolute: %s", root)
+	for _, directory := range roots {
+		root, err := expandTransferRoot(directory)
+		if err != nil {
+			return nil, err
 		}
 		resolved, err := filepath.EvalSymlinks(root)
 		if err != nil {
@@ -72,7 +113,7 @@ func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 			return nil, err
 		}
 		if !info.IsDir() {
-			return nil, fmt.Errorf("transfer root is not a directory: %s", root)
+			return nil, &transferRootValidationError{reason: transferRootNotDirectory, path: root}
 		}
 		validated = append(validated, agentTransferRoot{configured: filepath.Clean(root), resolved: filepath.Clean(resolved)})
 	}
@@ -167,7 +208,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		return gate.Transfer{}, errAgentClosed
 	}
 	// resolve read a snapshot; a close since then must refuse the transfer.
-	if !(*b.permitted.Load())[host.CatalogID] {
+	if !b.view.Load().permitsProtocol(host.CatalogID, host.Protocol) {
 		return gate.Transfer{}, errAgentNoHost
 	}
 	// So must a level lowered or a folder removed since the check above: the
@@ -215,7 +256,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		}
 	}
 	taskCtx, cancel := context.WithCancel(b.transferCtx)
-	task := &agentTransfer{owner: owner, value: value, cancel: cancel}
+	task := &agentTransfer{protocol: host.Protocol, owner: owner, value: value, cancel: cancel}
 	b.transfers = append(b.transfers, task)
 	b.transferGroup.Add(1)
 	go func() {
@@ -256,6 +297,8 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		task.done = true
 		if settled != nil {
 			settled <- task.value
+		} else {
+			task.finished = time.Now()
 		}
 		task.mu.Unlock()
 	}()
@@ -281,18 +324,33 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	task.mu.Lock()
 	task.value.State = "connecting"
 	task.mu.Unlock()
-	conn, err := b.dial(ctx, host)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, conn.Close)
-	defer stop()
-	remote, err := openRemoteFiles(realConn{conn}, host.Transfer)
-	if err != nil {
-		return err
-	}
+	var remote sftpclient.Remote
+	var err error
 	protocol := "sftp"
+	if host.Protocol == protocolFTP {
+		args.RemotePath, err = charset.EncodeFilename(args.RemotePath, host.Encoding)
+		if err != nil {
+			return err
+		}
+		remote, err = b.openAgentFTP(ctx, host)
+		if err != nil {
+			return err
+		}
+		defer remote.Close()
+		protocol = host.ftpProtocol()
+	} else {
+		conn, err := b.dial(ctx, host)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		stop := context.AfterFunc(ctx, conn.Close)
+		defer stop()
+		remote, err = openRemoteFiles(realConn{conn}, host.Transfer)
+		if err != nil {
+			return err
+		}
+	}
 	if sftpclient.IsSCP(remote) {
 		protocol = "scp"
 	}
@@ -313,6 +371,9 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
+	if host.Protocol == protocolFTP {
+		worker.SetFilenameEncoding(host.Encoding)
+	}
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	switch args.Existing {

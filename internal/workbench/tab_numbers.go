@@ -11,6 +11,7 @@ import (
 
 var (
 	hitSettingsTabNumbers          = tree.ID(settingsHits, "tab-numbers")
+	hitSettingsTabIPSuffix         = tree.ID(settingsHits, "tab-ip-suffix")
 	hitSettingsNumberDuplicateTabs = tree.ID(settingsHits, "number-duplicate-tabs")
 	hitSettingsTabNumbersPrimary   = tree.ID(settingsHits, "tab-numbers-primary")
 	hitSettingsTabNumbersAlt       = tree.ID(settingsHits, "tab-numbers-alt")

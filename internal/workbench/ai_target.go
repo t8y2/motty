@@ -22,11 +22,9 @@ func (state *State) aiWatchTarget(ctx context.Context, run *aiRun, done <-chan s
 	case <-ctx.Done():
 		return
 	case <-done:
-		state.aiPost(func(s *State) {
-			if s.ai.run == run {
-				s.ai.notice = s.messages.AIPanel.TargetUnavailable
-				s.aiCancelRun(run)
-			}
+		state.aiPostRun(run, func(s *State) {
+			s.ai.notice = s.messages.AIPanel.TargetUnavailable
+			s.aiCancelRun(run)
 		})
 	}
 }
@@ -158,7 +156,7 @@ func (state *State) aiTargetLabel(target gate.SessionInfo) string {
 	if target.Address == "" {
 		return target.Title
 	}
-	return target.Title + " · " + target.Address
+	return target.Title + " (" + target.Address + ")"
 }
 
 // aiConnectionLabel uses the current tab position for display. The pane
@@ -257,6 +255,12 @@ func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
 // aiForgetClosedSession updates the picker only. An in-flight request keeps
 // its original bindings, and a reopened connection must be selected anew.
 func (state *State) aiForgetClosedSession(id uint32) {
+	state.ai.eachConversation(func(c *aiConversation) {
+		state.ai.withConversation(c, func() { state.aiForgetTarget(id) })
+	})
+}
+
+func (state *State) aiForgetTarget(id uint32) {
 	ai := &state.ai
 	handle := sessionHandle(id)
 	ai.extras = slices.DeleteFunc(ai.extras, func(info gate.SessionInfo) bool { return info.ID == handle })
@@ -539,7 +543,7 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 			status = m.TargetDisconnected
 		}
 		options = append(options, components.SelectItem{ID: hitAITargets.At(int(session.ID)),
-			Label: numberedAITarget(number, info.Title), Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
+			Label: numberedAITarget(number, info.Title), Hint: state.aiTargetLabel(info) + "\n" + status, Disabled: !info.Ready,
 			Selected: slices.Contains(selected, session.ID),
 			Icon:     state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)})
 	}
@@ -552,8 +556,11 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 				all = all && slices.Contains(selected, id)
 			}
 			label := fmt.Sprintf(m.TargetGroupFmt, state.tabLabel(tab), len(ids))
+			// The row elides a long workspace name; the hint keeps the whole
+			// text for the hover tooltip, as a connection row's hint does.
+			hint := numberedAITarget(number, label)
 			options = append(options, components.SelectItem{ID: hitAITargetTabs.At(int(tab.ID)),
-				Label: numberedAITarget(number, label), Selected: all, Icon: lucideIcons[iconTerminal]})
+				Label: hint, Hint: hint, Selected: all, Icon: lucideIcons[iconTerminal]})
 		}
 		panes := state.deck.Panes(tab.ID, scratch[:0])
 		for index, pane := range panes {
@@ -719,12 +726,12 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas, frame aiTargetSelect
 		} else if state.ai.run != nil {
 			status = m.TargetLocked
 		}
-		hint = state.aiTargetLabel(target) + " · " + status
+		hint = state.aiTargetLabel(target) + "\n" + status
 		if more := state.aiExtraCount(); more > 0 {
 			more := " +" + strconv.Itoa(more)
 			moreWidth = canvas.TextWidthWeight(more, metrics.FontSizeS, gfx.WeightRegular)
 			suffix = more
-			hint = state.aiConversationTargetLabel(target, state.aiExtraTargets()...) + " · " + status
+			hint = state.aiConversationTargetLabel(target, state.aiExtraTargets()...) + "\n" + status
 		}
 		hint += "\n" + m.TargetHint
 	}

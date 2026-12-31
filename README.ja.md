@@ -106,7 +106,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
       自分のループバックでしか待ち受けていない場合は SSH ホスト経由で届きます。</p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>トンネルが見える。</strong>ローカル、リモート、SOCKS5、HTTP CONNECT の
+      <p><strong>トンネルが見える。</strong>ローカル、リモート、SOCKS5、HTTP CONNECT、リモート SOCKS5 の
       ルールはループバックにだけバインドし、保存して明示的に開始します。トンネルは
       所有する SSH タブと一緒に止まります。</p>
     </td>
@@ -148,7 +148,7 @@ Windows のビルドは、証明書が設定されている場合に署名され
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
+  -e 'MOTTY_PASSWORD=change-me' \
   -v motty-data:/data \
   t8y2/motty-web:latest
 ```
@@ -156,8 +156,13 @@ docker run -d --name motty \
 `http://localhost:8090` を開いてログインすると、ブラウザーでワークベンチを
 使えます。コンテナーが保存するデータはすべて `/data` ボリュームにあります。
 外部に公開する前に TLS を前段に置き、`MOTTY_SECURE_COOKIES=1` を設定
-してください。オプションと制限は
+してください。Docker Compose の例、オプションと制限は
 [Docker](https://motty.page/en/docs/guides/docker) を参照してください。
+
+Docker Compose では passwordをマッピング形式で書いてください。リスト形式の
+`- MOTTY_PASSWORD='change-me'` ではクォートも値に含まれます。`/data` に
+ホストのディレクトリをマウントする場合は、イメージの実行ユーザーである uid 1000 が
+所有者になるようにしてください（`chown -R 1000:1000`）。
 
 ### パッケージマネージャー
 
@@ -212,6 +217,18 @@ Motty が起動していない場合は通常どおりウィンドウを開き�
 `--command "adb devices"` を付けると、シェルの準備ができたときにユーザーが入力した
 ようにその 1 行を実行します。実行後も対話シェルは開いたままで、そのコマンドは
 このターミナルだけでシェルに保存された起動コマンドを置き換えます。
+
+外部のランチャーは `--interactive-only` でセッションを対話シェルだけに保ち、バック
+グラウンド探索を送らず、`--idle-keepalive 1m` でシェルのプロンプトが落ち着いた後
+にプロトコルのアイドル探索（SSH では NUL）を送れます。間隔は 1 秒から 24 時間で、
+どちらのオプションもこの起動が開くセッションだけに作用し、SecureCRT の
+`/SSH2 ...` コマンドラインと併用できます。リンクや SecureCRT の `/PASSWORD` が運ぶ
+使い捨てパスワードは、鍵や agent を先に試さずに直接使用されます。
+
+踏み台が追加の SFTP チャネルを許可する場合は、対話セッションの設定で SFTP を許可するか、
+`--interactive-only=sftp` を指定して起動できます（SecureCRT 形式にも対応）。ファイルを開くと、
+現在の接続で SFTP のみを要求し、探索コマンドの送信や SCP への切り替えは行いません。
+単一チャネルの踏み台では切断を避けるため、この設定をオフにしてください。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -280,7 +297,7 @@ Kitty/iTerm2/SIXEL の画像の表示、スニペットの送信、分割タブ�
 デフォルトではオフです）。
 
 ホストは、グループ化、タグ付け、検索ができ、OpenSSH の設定、PuTTY、
-Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG からインポートできます。TOTP/HOTP のシードは
+Xshell、Xftp、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG からインポートできます。TOTP/HOTP のシードは
 保管庫に保存して、自動で入力できます。保存したパスワードと鍵のパスフレーズは、
 AES-256-GCM の保管庫に、対応するホストの下に保存されます。保管庫の鍵は
 システムのシークレットストアに保存され、それがない場合は保管庫の隣の鍵ファイルに保存されます
@@ -316,8 +333,9 @@ VS Code または Zed で開けます。エディターは **Settings > Files** 
 
 ### フォワーディングと踏み台のチェーン
 
-ローカル、リモート、SOCKS5、HTTP CONNECT のルールは、ループバックのみで、永続化され、
-明示的に開始します。トンネルは、それを所有する SSH のタブとともに停止します。踏み台のルートでは、
+ローカル、リモート、SOCKS5、HTTP CONNECT、リモート SOCKS5 のルールは、ループバックのみで、永続化され、
+明示的に開始します。リモート SOCKS5 はサーバー側で待ち受け、選んだ接続先にはこのコンピューターから到達します。
+トンネルは、それを所有する SSH のタブとともに停止します。踏み台のルートでは、
 すべてのホップを個別に検証して認証します。グローバルな送信用の SOCKS5/HTTP
 プロキシで最初の接続を行うこともできます。保存した各ネットワークホストは、それを継承するか、
 直接接続を強制するか、独自の SOCKS5/HTTP プロキシを使うか、`cloudflared access ssh` のような
@@ -457,7 +475,7 @@ Motty は、SSH、認証、SFTP、ターミナルのエミュレーション、�
 | `internal/rfb`, `internal/desktop/vnc` | VNC のプロトコルとデスクトップのバックエンド |
 | `internal/rdpcore`, `internal/desktop/rdp` | RDP のプロトコル（MIT ライセンスのフォーク）とバックエンド |
 | `internal/sftpclient`, `internal/scpclient` | SFTP と SCP のクライアント |
-| `internal/forward` | ローカル、リモート、SOCKS5、HTTP CONNECT のフォワーディング |
+| `internal/forward` | ローカル、リモート、SOCKS5、HTTP CONNECT、リモート SOCKS5 のフォワーディング |
 | `internal/workbench` | アプリケーションの状態、画面、描画、入力 |
 | `internal/ai` | アシスタント、ツール、リスクのゲート、MCP サーバー |
 | `assets`, `docs`, `tools` | ブランディング、技術的なメモ、開発用のツール |

@@ -88,7 +88,7 @@ func checkHistoryCompletionBeforeShellKey(t *testing.T, shellKey gfx.Key, encode
 	if got := shell.typed()[before:]; got != first {
 		t.Fatalf("second Down sent %q before echo, want %q", got, first)
 	}
-	backspace := session.term.backspace.byte()
+	backspace := session.term.deleteKeys.EraseByte()
 	key(state, 0, gfx.KeyEvent{Key: shellKey})
 	want := first + strings.Repeat(string(backspace), len(first)) + second + encoded
 	if got := shell.typed()[before:]; got != want {

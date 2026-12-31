@@ -125,6 +125,11 @@ func (state *State) closeTerminalOnlyPanels() {
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.closeMonitor()
 	}
+	for i := len(state.remoteWindows) - 1; i >= 0; i-- {
+		if w := state.remoteWindows[i]; w != nil && !w.closed && w.inMainPanel {
+			w.dispose()
+		}
+	}
 	for _, workspace := range state.deck.Workspaces(nil) {
 		if context, ok := state.deck.Context(workspace.ID); ok && (context.Open || context.MonitorOpen) {
 			if context.MonitorOpen {
@@ -250,12 +255,15 @@ func (state *State) navigationRailShown() bool {
 	return !state.terminalOnly && !state.appNavigationPagesHidden() || state.verticalTabsInRail()
 }
 
-// navigationRailWidth is the width the sidebar takes from such a page.
+// navigationRailWidth is the width of the sidebar laid out by the shell.
 func (state *State) navigationRailWidth() float32 {
-	if state.navigationRailShown() {
-		return navigationWidth
+	if !state.navigationRailShown() {
+		return 0
 	}
-	return 0
+	if state.tabOrientation == tabsVertical {
+		return state.expandedVerticalTabsWidth(state.viewport)
+	}
+	return navigationWidth
 }
 
 // navPageShown reports whether the sidebar has a row for the page.

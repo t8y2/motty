@@ -365,13 +365,18 @@ func TestWorkerForceRemovalKeepsGoingAfterAFailure(t *testing.T) {
 }
 
 func TestWorkerNormalRemovalStopsAtTheFirstFailure(t *testing.T) {
-	remote := newTreeRemote(map[string][]os.FileInfo{
-		"/data": {
-			fakeInfo{name: "blocked.txt", size: 1},
-			fakeInfo{name: "later.txt", size: 1},
-		},
-	}, nil)
-	remote.failRemove = map[string]error{"/data/blocked.txt": os.ErrPermission}
+	// A request already in flight can finish after a failure. Make every
+	// request in the first batch fail so later.txt cannot be in that batch.
+	entries := make([]os.FileInfo, 0, removeInFlight+1)
+	blocked := make(map[string]error, removeInFlight)
+	for i := range removeInFlight {
+		name := fmt.Sprintf("blocked-%d.txt", i)
+		entries = append(entries, fakeInfo{name: name, size: 1})
+		blocked["/data/"+name] = os.ErrPermission
+	}
+	entries = append(entries, fakeInfo{name: "later.txt", size: 1})
+	remote := newTreeRemote(map[string][]os.FileInfo{"/data": entries}, nil)
+	remote.failRemove = blocked
 	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
 	defer worker.Close()
 

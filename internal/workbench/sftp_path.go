@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -50,6 +53,9 @@ func (state *State) startSFTPPathEditing(view *sftpView) gfx.EventResult {
 		folder.resetPathInput()
 	}
 	folder.pathEditing = true
+	// Clicking the path asks for the whole path (#3549): the editor opens
+	// with everything selected so a copy or an overwrite is one step.
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(folder.pathInput())
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPPath, FocusVisible: true}
 }
 
@@ -75,7 +81,7 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	context, ok := state.deck.Context(state.activePanelWorkspace())
-	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
+	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}
 	result := state.startSFTPPathEditing(session.files)
@@ -90,7 +96,7 @@ func (state *State) sftpPathKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || session.files.dialogOpen() || session.files.editPath != "" {
+	if !ok || session.files == nil || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	view := session.files
@@ -135,6 +141,60 @@ func unquoteSFTPPath(input string) string {
 	return input
 }
 
+// isWindowsRemoteDrivePath reports whether p is a Windows SFTP server path
+// with a leading slash and drive prefix (for example "/C:" or "/C:/Users").
+func isWindowsRemoteDrivePath(p string) bool {
+	return len(p) >= 3 && p[0] == '/' && isASCIILetter(p[1]) && p[2] == ':' && (len(p) == 3 || p[3] == '/')
+}
+
+func (folder *sftpFolder) hasDrivePath() bool {
+	if isWindowsRemoteDrivePath(folder.path) {
+		return true
+	}
+	for _, visit := range folder.history.entries {
+		if isWindowsRemoteDrivePath(visit.path) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeWindowsSFTPPath adapts paths typed in the address bar of a Windows
+// SFTP server that exposes drives under a leading slash.
+func normalizeWindowsSFTPPath(input string) string {
+	if len(input) >= 2 && isASCIILetter(input[0]) && input[1] == ':' {
+		if len(input) == 2 || input[2] == '\\' || input[2] == '/' {
+			return "/" + strings.ReplaceAll(input, `\`, "/")
+		}
+		return input
+	}
+	if len(input) >= 3 && input[0] == '/' && isASCIILetter(input[1]) && input[2] == ':' && (len(input) == 3 || input[3] == '\\' || input[3] == '/') {
+		return strings.ReplaceAll(input, `\`, "/")
+	}
+	if input != "" && input[0] != '\\' && strings.ContainsRune(input, '\\') {
+		return strings.ReplaceAll(input, `\`, "/")
+	}
+	return input
+}
+
+func (state *State) usesWindowsSFTPDrivePaths(view *sftpView) bool {
+	if view.container || !view.sftpFolder.hasDrivePath() {
+		return false
+	}
+	session, ok := state.sftpSession(view)
+	if !ok || !session.host.Protocol.usesSSH() {
+		return false
+	}
+	conn := view.fileConnection(session)
+	if conn == nil {
+		return false
+	}
+	// POSIX directories can look like drive paths. The active file transport
+	// must identify Windows before that path shape is used.
+	status := conn.Status()
+	return status.Phase == sshconn.PhaseConnected && status.System == sshconn.SystemWindows
+}
+
 func (state *State) submitSFTPPath(view *sftpView) {
 	folder := view.active()
 	destination := unquoteSFTPPath(folder.pathInput().String())
@@ -144,6 +204,9 @@ func (state *State) submitSFTPPath(view *sftpView) {
 		return
 	}
 	if !view.local {
+		if state.usesWindowsSFTPDrivePaths(view) {
+			destination = normalizeWindowsSFTPPath(destination)
+		}
 		raw, err := folder.remotePathFromInput(destination)
 		if err != nil {
 			state.showSFTPPathErrorAt(view, destination, err)

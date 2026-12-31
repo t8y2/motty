@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -55,14 +57,112 @@ func TestPuTTYRegistryExportReadsEverySSHSession(t *testing.T) {
 		if prod.Name != "Prod Web" || prod.Host != "web.example.com" || prod.Port != 2222 || prod.User != "deploy" {
 			t.Errorf("%s: prod = %+v", name, prod)
 		}
+		if want := (&SSHSettings{IdentityFiles: []string{`C:\keys\prod.ppk`}}); !reflect.DeepEqual(prod.SSHSettings, want) {
+			t.Errorf("%s: prod settings = %+v, want %+v", name, prod.SSHSettings, want)
+		}
 		if console := result.Entries[1]; console.Protocol != Serial || console.Host != "COM7" || console.Line != "115200 7E2" || console.Flow != "rtscts" {
 			t.Errorf("%s: serial = %+v", name, console)
 		}
 		if db := result.Entries[2]; db.Host != "db.example.com" || db.User != "root" {
 			t.Errorf("%s: db = %+v: a user@host address is split", name, db)
 		}
-		if result.Skipped != 0 || result.Keys != 1 {
+		if result.Skipped != 0 || result.Keys != 0 {
 			t.Errorf("%s: skipped %d keys %d", name, result.Skipped, result.Keys)
+		}
+	}
+}
+
+func TestPuTTYKeyAndProxy(t *testing.T) {
+	dir := t.TempDir()
+	local := []string{"localhost", "127.0.0.0/8", "::1"}
+	const session = "HostName=db.example.com\nProtocol=ssh\nProxyHost=proxy.example.com\nProxyPort=1080\nProxyUsername=me\nProxyPassword=secret\n"
+	for _, test := range []struct {
+		name, session string
+		want          *SSHSettings
+		warnings      int
+	}{
+		{"none", session + "ProxyMethod=0\nPublicKeyFile=\n", nil, 0},
+		{"key", session + "ProxyMethod=0\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{IdentityFiles: []string{"/home/me/id.ppk"}}, 0},
+		{"socks5", session + "ProxyMethod=2\n", &SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080", User: "me", Bypass: local}}, 0},
+		{"long proxy username", session + "ProxyMethod=2\nProxyUsername=" + strings.Repeat("é", 128) + "\n",
+			&SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080", Bypass: local}}, 1},
+		{"max proxy username", session + "ProxyMethod=3\nProxyUsername=" + strings.Repeat("a", 255) + "\n",
+			&SSHSettings{Proxy: &OutboundProxy{Kind: ProxyHTTPConnect, Address: "proxy.example.com:1080", User: strings.Repeat("a", 255), Bypass: local}}, 0},
+		{"http and key", session + "ProxyMethod=3\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{
+			IdentityFiles: []string{"/home/me/id.ppk"},
+			Proxy:         &OutboundProxy{Kind: ProxyHTTPConnect, Address: "proxy.example.com:1080", User: "me", Bypass: local},
+		}, 0},
+		{"local command", session + "ProxyMethod=5\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{IdentityFiles: []string{"/home/me/id.ppk"}}, 1},
+		{"no proxy address", "HostName=db.example.com\nProtocol=ssh\nProxyMethod=2\nProxyHost=\n", nil, 1},
+	} {
+		result, err := ParsePuTTY(write(t, dir, test.name, []byte(test.session)))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s: %+v %v", test.name, result, err)
+		}
+		if got := result.Entries[0].SSHSettings; !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: settings = %+v, want %+v", test.name, got, test.want)
+		}
+		if len(result.Warnings) != test.warnings {
+			t.Errorf("%s: warnings = %q, want %d", test.name, result.Warnings, test.warnings)
+		}
+	}
+}
+
+func TestPuTTYProxyExclusions(t *testing.T) {
+	dir := t.TempDir()
+	local := []string{"localhost", "127.0.0.0/8", "::1"}
+	for index, test := range []struct {
+		host, settings string
+		direct         bool
+		bypass         []string
+		warnings       int
+	}{
+		// PuTTY never uses the proxy for this computer unless it is told to.
+		{"127.0.0.1", "", true, nil, 0},
+		{"127.0.0.1", "ProxyLocalhost=0", true, nil, 0},
+		{"localhost", "ProxyLocalhost=0", true, nil, 0},
+		{"::1", "", true, nil, 0},
+		{"127.0.0.1", "ProxyLocalhost=1", false, nil, 0},
+		{"db.example.com", "ProxyLocalhost=1", false, nil, 0},
+		{"127.0.0.1", "ProxyLocalhost=1\nProxyExcludeList=127.*", true, nil, 0},
+		// A session that never reaches its proxy loses nothing by its kind.
+		{"127.0.0.1", "ProxyMethod=5", true, nil, 0},
+		{"db.example.com", "ProxyExcludeList=DB.example.com", true, nil, 0},
+		{"db.example.com", "ProxyExcludeList=10.*, *.example.com", true, nil, 0},
+		{"192.168.88.7", "ProxyExcludeList=192.168.88.*,*.example.com", true, nil, 0},
+		{"db.example.com", "ProxyExcludeList=db*", true, nil, 0},
+		{"db.example.com", "ProxyExcludeList=*", true, nil, 0},
+		// PuTTY compares only as much of the host as the rule is long.
+		{"10.0.0.12", "ProxyExcludeList=10.0.0.1", true, nil, 0},
+		{"db.example.com", "ProxyExcludeList=192.168.88.*,10.*, *.example.org intranet", false,
+			append(slices.Clone(local), "192.168.88.0/24", "10.0.0.0/8", "*.example.org", "intranet"), 0},
+		{"db.example.com", "ProxyExcludeList=web*,*prod,192.168.1*,10.*", false, append(slices.Clone(local), "10.0.0.0/8"), 1},
+		{"db.example.com", "ProxyExcludeList=.example.com", false, local, 1},
+		// In Motty *.example.com would be example.com as well.
+		{"example.com", "ProxyExcludeList=*.example.com", false, local, 1},
+		{"db.example.com", "ProxyDNS=0", false, local, 1},
+		{"db.example.com", "ProxyDNS=0\nProxyLocalhost=1", false, nil, 0},
+		{"db.example.com", "ProxyDNS=0\nProxyLocalhost=1\nProxyExcludeList=10.*", false, []string{"10.0.0.0/8"}, 1},
+		{"192.0.2.1", "ProxyDNS=0", false, local, 0},
+		{"db.example.com", "ProxyExcludeList=10.*\nProxyDNS=1", false, append(slices.Clone(local), "10.0.0.0/8"), 0},
+		{"db.example.com", "ProxyExcludeList=10.*\nProxyDNS=0", false, append(slices.Clone(local), "10.0.0.0/8"), 1},
+		{"db.example.com", "ProxyExcludeList=" + strings.Repeat("10.0.0.1,", 60), false,
+			append(slices.Clone(local), slices.Repeat([]string{"10.0.0.1"}, 47)...), 1},
+	} {
+		session := "HostName=" + test.host + "\nProtocol=ssh\nProxyMethod=2\nProxyHost=proxy.example.com\nProxyPort=1080\n" + test.settings + "\n"
+		result, err := ParsePuTTY(write(t, dir, fmt.Sprint(index), []byte(session)))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s %s: %+v %v", test.host, test.settings, result, err)
+		}
+		want := &SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080", Bypass: test.bypass}}
+		if test.direct {
+			want.Proxy = &OutboundProxy{Kind: ProxyDirect}
+		}
+		if got := result.Entries[0].SSHSettings; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s %s: proxy = %+v, want %+v", test.host, test.settings, got.Proxy, want.Proxy)
+		}
+		if len(result.Warnings) != test.warnings {
+			t.Errorf("%s %s: warnings = %q, want %d", test.host, test.settings, result.Warnings, test.warnings)
 		}
 	}
 }
@@ -367,7 +467,7 @@ func TestMobaXtermSessionsKeepFoldersAndSkipOtherProtocols(t *testing.T) {
 		"[Bookmarks_1]\r\nSubRep=Clients\\Acme\r\nImgNum=41\r\nWeb=#109#0%web.acme.test%2222%root%%-1%-1%%\r\nWindows=#91#4%10.1.1.1%3389%Administrator%\r\nFiles=#98#7%ftp.acme.test%21%u%\r\n"
 	dir := t.TempDir()
 	result, err := ParseMobaXterm(write(t, dir, "s.mxtsessions", []byte(text)))
-	if err != nil || len(result.Entries) != 2 || result.Skipped != 2 {
+	if err != nil || len(result.Entries) != 3 || result.Skipped != 1 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	if got := result.Entries[0]; got.Name != "Local box" || got.Host != "127.0.0.1" || got.Port != 22 || got.User != "me" || got.Group != "" {
@@ -378,6 +478,36 @@ func TestMobaXtermSessionsKeepFoldersAndSkipOtherProtocols(t *testing.T) {
 	}
 	if _, err := ParseMobaXterm(write(t, dir, "x.txt", []byte("[Other]\na=b"))); err == nil {
 		t.Fatal("a file with no [Bookmarks] was accepted")
+	}
+}
+
+func TestMobaXtermReadsRemoteDesktopAndVNCSessions(t *testing.T) {
+	text := "[Bookmarks]\r\nSubRep=Office\r\nImgNum=41\r\n" +
+		"Windows= #91#4%10.1.1.1%3390%CORP\\alice%0%0%0%0%-1%0%0%-1%%%%%0%0%%-1%%-1%-1%0%-1%0%-1#MobaFont%10%0%0%-1%15#0# #-1\r\n" +
+		"Screen= #128#5%10.1.1.2%5901%-1%0%%%%%0%0%%0%-1%%0#MobaFont%10%0%0%-1%15#0# #-1\r\n" +
+		"Browser= #313#11%https://example.test%443%-1%0#MobaFont%10#0# #-1\r\n"
+	result, err := ParseMobaXterm(write(t, t.TempDir(), "s.mxtsessions", []byte(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Entry{
+		{Protocol: RDP, Name: "Windows", Group: "Office", Host: "10.1.1.1", Port: 3390, User: `CORP\alice`, Source: "s.mxtsessions"},
+		{Protocol: VNC, Name: "Screen", Group: "Office", Host: "10.1.1.2", Port: 5901, Source: "s.mxtsessions"},
+	}
+	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 1 {
+		t.Fatalf("entries = %+v, skipped %d; want %+v, skipped 1", result.Entries, result.Skipped, want)
+	}
+}
+
+func TestMobaXtermUndoesItsEscapes(t *testing.T) {
+	text := "[Bookmarks]\r\nSubRep=R__PIPE__D\\Lab\r\nImgNum=42\r\n" +
+		"web__DIEZE__1__PTVIRG__ __DBLQUO__new__DBLQUO__=#109#0%web.example.test%22%me__PERCENT__corp%%-1%-1%%\r\n"
+	result, err := ParseMobaXterm(write(t, t.TempDir(), "s.mxtsessions", []byte(text)))
+	if err != nil || len(result.Entries) != 1 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if got := result.Entries[0]; got.Name != `web#1; "new"` || got.Group != "R|D/Lab" || got.User != "me%corp" {
+		t.Fatalf("name = %q, group = %q, user = %q", got.Name, got.Group, got.User)
 	}
 }
 

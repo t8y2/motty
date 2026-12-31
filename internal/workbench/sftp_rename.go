@@ -49,7 +49,7 @@ func (state *State) beginSFTPRenameNow(view *sftpView) bool {
 		return false
 	}
 	if view.rename != nil || busy || view.compressionProtectsSelection(view.local) || folder.path == "" || folder.searching() ||
-		view.dialog != sftpDialogNone || view.editPath != "" {
+		view.dialog != sftpDialogNone {
 		return false
 	}
 	if w := view.detached; w != nil {
@@ -294,7 +294,7 @@ func (state *State) submitSFTPRenameNow(view *sftpView, edit *sftpInlineRename) 
 	view.busy, view.operation = true, sftpclient.OperationRename
 	view.keepRenameSelection = edit.keepSelection
 	view.moveAfterRename = false
-	view.status = fmt.Sprintf(state.messages.SFTPRenamingFmt, folder.displayFilename(edit.original))
+	view.status = sftpStatus{text: fmt.Sprintf(state.messages.SFTPRenamingFmt, folder.displayFilename(edit.original))}
 	view.errorText = ""
 	return true
 }

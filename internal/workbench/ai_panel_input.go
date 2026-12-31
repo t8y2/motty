@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,14 @@ const (
 	aiBottomTopPad         = float32(7)  // the bottom's padding above the approval card
 	aiBottomPadding        = float32(12)
 	aiMentionRow           = float32(28)
+	aiEditTopPad           = float32(10) // above the text of an edited question
+	aiEditPadX             = float32(10) // at the sides of the edit notice and actions
+	aiEditBottomPad        = float32(8)  // under the edit actions
+	aiEditNoticeGap        = float32(8)  // between the edit notice and its actions
+	aiEditIcon             = float32(14)
+	aiEditIconGap          = float32(6)
+	aiEditButtonHeight     = float32(28)
+	aiEditNoticeLines      = 6
 )
 
 // aiApprovalMinimum is the least height the approval card needs: its title row,
@@ -120,14 +129,25 @@ func (state *State) aiPrepareBottom(canvas *gfx.Canvas, width float32) (boxHeigh
 	lineHeight := theme.Metrics.FontSizeM + aiComposerLineGap
 	boxWidth := width + 2*aiPad - 2*aiComposerMargin
 	s := &panel.pageScratch
-	s.composerBarHeight = aiComposerBar
+	s.composerBarHeight, s.editFooterHeight = aiComposerBar, 0
+	topInset := aiComposerTarget
+	if panel.editRow > 0 {
+		state.aiSyncMentions()
+		noticeWidth := max(boxWidth-2*aiEditPadX-aiEditIcon-aiEditIconGap, 1)
+		lines := canvas.WrapLines(nil, state.messages.AIPanel.EditNotice, aiSizes.small, gfx.WeightRegular, noticeWidth, aiEditNoticeLines)
+		s.editFooterHeight = float32(max(len(lines), 1))*aiSizes.smallLine + aiEditNoticeGap + aiEditButtonHeight + aiEditBottomPad
+		s.composerBarHeight = s.editFooterHeight + aiComposerBar - (aiSendSize + 8)
+		topInset = aiEditTopPad
+	}
 	rows := max(panel.inputLayout.RowCount(canvas, theme, ai.input.String(), boxWidth, false), 2) // two rows to begin with
-	state.aiSyncMentions()
+	if panel.editRow == 0 {
+		state.aiSyncMentions()
+	}
 	state.aiLayoutChips(canvas, width)
 	if len(ai.approvals) > 0 {
 		state.aiLayoutApprovalSummary(canvas, ai.approvals[0], width)
 	}
-	height := float32(min(rows, aiAutoRows))*lineHeight + aiComposerPad + s.composerBarHeight + aiComposerTarget
+	height := float32(min(rows, aiAutoRows))*lineHeight + aiComposerPad + s.composerBarHeight + topInset
 	if limit := panel.rect.Height * 0.6; limit > height {
 		height = min(max(height, ai.composerHeight), limit)
 	}
@@ -249,8 +269,12 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 // unified model + reasoning pill and Send/Stop on the right.
 func (state *State) declareAIComposerRow(body *aiBody) {
 	ai := &state.ai
+	if ai.panel.editRow > 0 {
+		state.declareAIEditFooter()
+		return
+	}
 	running := ai.run != nil
-	_, hasModel := state.aiModelText()
+	hasModel := state.aiHasModel()
 	disabled := !running && (!state.aiCanSend() || !hasModel)
 
 	ui.Row().Height(aiSendSize+8).PadSides(0, 10, 6, 10).Gap(4).Items(ui.Center).Children(func() {
@@ -261,6 +285,28 @@ func (state *State) declareAIComposerRow(body *aiBody) {
 			body.modelChip = state.declareAIModelChip()
 		}
 		state.declareAISendButton(running, disabled)
+	})
+}
+
+// declareAIEditFooter declares what sits under the text while a sent question
+// is being edited: what sending will replace, and Cancel or Send.
+func (state *State) declareAIEditFooter() {
+	panel, pal := &state.ai.panel, state.pal
+	m := state.messages.AIPanel
+	height := panel.pageScratch.editFooterHeight
+	disabled := !state.aiCanSend()
+	ui.Column().FillWidth().Height(height).Shrink(0).PadSides(0, aiEditPadX, aiEditBottomPad, aiEditPadX).
+		Gap(aiEditNoticeGap).Justify(ui.End).Children(func() {
+		ui.Row().FillWidth().Items(ui.Start).Gap(aiEditIconGap).Children(func() {
+			ui.Icon(lucideIcons[iconInfo]).Size(aiEditIcon, aiEditIcon).Color(pal.muted).Shrink(0).MarginSides(2, 0, 0, 0)
+			ui.Wrap(m.EditNotice).FontSize(aiSizes.small).Weight(gfx.WeightRegular).Color(pal.muted).LineHeight(aiSizes.smallLine).Grow(1)
+		})
+		ui.Row().FillWidth().Justify(ui.End).Gap(8).Children(func() {
+			ui.Button(state.messages.Cancel).XSmall().Secondary().Shrink(0).Height(aiEditButtonHeight).
+				Hit(hitAIEditCancel, state.messages.Cancel)
+			ui.Button(m.Send).XSmall().Primary().Shrink(0).Height(aiEditButtonHeight).
+				Hit(hitAIEditSend, m.Send).Disabled(disabled)
+		})
 	})
 }
 
@@ -381,14 +427,18 @@ func (state *State) paintAIComposerTextarea(d *ui.DrawContext) {
 	value := ai.input.String()
 	focused := d.Canvas.Focused() == hitAIInput
 	selection, composition := ai.input.Selection(), ai.input.Composition
+	label, topInset := m.InputLabel, aiComposerTarget
+	if panel.editRow > 0 {
+		label, topInset = m.EditMessage, aiEditTopPad
+	}
 	placeholder := m.InputPlaceholder
 	if ai.mode == agent.ModeAsk {
 		placeholder = m.InputPlaceholderAsk
 	}
 	snapshot := components.TextareaSnapshot{
-		ID: hitAIInput, Label: m.InputLabel, Value: value, Placeholder: placeholder,
+		ID: hitAIInput, Label: label, Value: value, Placeholder: placeholder,
 		Focused: focused, HideEditorText: true, ShowCaret: selection.Start == selection.End,
-		Layout: &panel.inputLayout, InsetTop: aiComposerTarget, InsetBottom: panel.pageScratch.composerBarHeight - 8,
+		Layout: &panel.inputLayout, InsetTop: topInset, InsetBottom: panel.pageScratch.composerBarHeight - 8,
 		SelectionStart: aiByteOffset(value, selection.Start), SelectionEnd: aiByteOffset(value, selection.End),
 		Caret: aiByteOffset(value, ai.input.Caret()),
 	}
@@ -634,7 +684,11 @@ func (state *State) paintAIBottom(canvas *gfx.Canvas, body *aiBody) {
 
 	// The message box, with the model chip and Send inside it.
 	box := body.box.Rect()
-	panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: max(box.Width-16, 0), Height: 24}
+	if panel.editRow > 0 {
+		panel.targetBounds = gfx.Rect{}
+	} else {
+		panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: max(box.Width-16, 0), Height: 24}
+	}
 	panel.composer = box
 	panel.boxHeight = box.Height
 }
@@ -701,7 +755,7 @@ func (state *State) declareAIModelChip() ui.Box {
 	if panel.modelMenu {
 		state.declareAIModelPopover(box)
 	}
-	return box
+	return state.routeChip(box)
 }
 
 // declareAIAutoScopeChip declares the unified mode & execution autonomy button
@@ -735,8 +789,9 @@ func (state *State) declareAIAutoScopeChip() ui.Box {
 		icon = iconCircleCheck
 	}
 	display := label
-	if !isAsk && panel.rect.Width >= 430 {
-		display = m.ModeAgent + " · " + label
+	showMode := !isAsk && panel.rect.Width >= 430
+	if showMode {
+		display = m.ModeAgent + " (" + label + ")"
 	}
 
 	var fill gfx.Color
@@ -754,7 +809,10 @@ func (state *State) declareAIAutoScopeChip() ui.Box {
 	box := ui.Row().Height(aiSendSize-2).PadX(8).Gap(4).Shrink(0).Items(ui.Center).Background(fill).Radius((aiSendSize-2)/2).
 		HitWith(hitAIAutoScope, display, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.AutoScopeHint, Expanded: panel.autoMenu}).Children(func() {
 		ui.Icon(lucideIcons[icon]).Size(13, 13).Color(iconColor).Shrink(0)
-		ui.Text(display).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(textColor).Ellipsis()
+		if showMode {
+			ui.Text(m.ModeAgent).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+		}
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(textColor).Ellipsis()
 	})
 	if panel.autoMenu {
 		state.declareAIAutoScopeMenu(box)
@@ -827,11 +885,20 @@ type aiMenuModel struct {
 	hasReasoning bool
 }
 
+// aiModelPickerRowRef is a row of the model picker's list: a provider's
+// header, with modelIndex -1, or one of its models. matches is how many of the
+// provider's models a header stands for, and current marks a header whose
+// provider holds the conversation's model.
 type aiModelPickerRowRef struct {
 	providerIndex int
 	modelIndex    int
+	matches       int
+	current       bool
+	collapsed     bool
 	y, h          float32
 }
+
+func (ref aiModelPickerRowRef) header() bool { return ref.modelIndex < 0 }
 
 func aiModelPopoverHit(id gfx.ID) bool {
 	if id.IsZero() {
@@ -840,7 +907,8 @@ func aiModelPopoverHit(id gfx.ID) bool {
 	switch id {
 	case hitAIModelPopover, hitAIModelPopoverDismiss,
 		hitAIReasoningReset, hitAIModelPickerOpen, hitAIModelPickerBack,
-		hitAIModelPickerSearch, hitAIModelPickerSettings:
+		hitAIModelPickerSearch, hitAIModelPickerSettings,
+		hitRouteOriginal, hitRouteBack, hitRouteRestore, hitRouteHistory, hitRouteLock:
 		return true
 	}
 	return id.Scope() == hitAIModelPickerRow
@@ -924,7 +992,9 @@ func (state *State) declareAIModelPopover(anchor ui.Box) {
 		Padding:             10,
 	}
 	if ui.Popover(anchor, &panel.modelMenu, spec, func() {
-		if hasReasoning && !panel.modelPickerView {
+		if panel.routeOriginalView && state.ai.routes.session.Kind != "" {
+			state.declareRouteOriginalView()
+		} else if hasReasoning && !panel.modelPickerView {
 			state.declareAIReasoningPopoverView(levels)
 		} else {
 			state.declareAIModelPickerPopoverView(hasReasoning)
@@ -1053,7 +1123,13 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	}
 	providers := state.aiMenuProviders()
 	query := strings.ToLower(strings.TrimSpace(panel.modelSearch.String()))
-	if query != panel.modelPickerQuery {
+	newQuery := query != panel.modelPickerQuery
+	if newQuery {
+		if query == "" {
+			// The search is over: what it folded is the user's folding now,
+			// and a new search may open those providers again.
+			clear(panel.modelPickerSearchFolded)
+		}
 		panel.modelPickerQuery = query
 		panel.modelPickerIndex = 0
 		if panel.modelPickerScroll != nil {
@@ -1062,35 +1138,14 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	}
 
 	// Build filtered row list first so keyboard highlight index is exact before painting.
-	panel.modelPickerRows = panel.modelPickerRows[:0]
-	currentRowIdx := -1
-	yCursor := float32(0)
-	const headerH = float32(22)
-	const rowH = float32(26)
-	const rowGap = float32(1)
-	for pIdx := range providers {
-		provider := &providers[pIdx]
-		pMatch := query == "" || strings.Contains(strings.ToLower(provider.name), query)
-		headerCounted := false
-		for mIdx := range provider.models {
-			model := &provider.models[mIdx]
-			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
-				continue
+	currentRowIdx := state.aiBuildModelPickerRows(providers, query)
+	if newQuery && query != "" {
+		// Enter takes the first match, not the header above it.
+		for i, ref := range panel.modelPickerRows {
+			if !ref.header() {
+				panel.modelPickerIndex = i
+				break
 			}
-			if !headerCounted {
-				headerCounted = true
-				yCursor += headerH + rowGap
-			}
-			if model.current && currentRowIdx < 0 {
-				currentRowIdx = len(panel.modelPickerRows)
-			}
-			panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
-				providerIndex: pIdx,
-				modelIndex:    mIdx,
-				y:             yCursor,
-				h:             rowH,
-			})
-			yCursor += rowH + rowGap
 		}
 	}
 	if len(panel.modelPickerRows) == 0 {
@@ -1130,18 +1185,9 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 		scrollBox := ui.Scroll().FillWidth().MaxHeight(220).Scrollbars().Children(func() {
 			// Reserve 12px on the right so the overlay scrollbar never covers
 			// the trailing reasoning tag or checkmark.
-			ui.Column().FillWidth().PadSides(0, 12, 0, 0).Gap(rowGap).Children(func() {
-				lastProvider := -1
+			ui.Column().FillWidth().PadSides(0, 12, 0, 0).Gap(aiModelPickerRowGap).Children(func() {
 				for rowIndex, ref := range panel.modelPickerRows {
 					provider := &providers[ref.providerIndex]
-					model := &provider.models[ref.modelIndex]
-					if ref.providerIndex != lastProvider {
-						lastProvider = ref.providerIndex
-						ui.Row().FillWidth().Height(headerH).PadSides(5, 6, 2, 6).Gap(5).Items(ui.Center).Children(func() {
-							ui.Icon(provider.icon).Size(12, 12).Color(pal.faint).Shrink(0)
-							ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(pal.faint).Ellipsis()
-						})
-					}
 					rowID := hitAIModelPickerRow.At(rowIndex)
 					hovered := false
 					focused := false
@@ -1153,6 +1199,11 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 							focused = canvas.Focused() == rowID
 						}
 					}
+					if ref.header() {
+						state.declareAIModelPickerHeader(rowID, provider, ref, focused || hovered)
+						continue
+					}
+					model := &provider.models[ref.modelIndex]
 					var rowFill gfx.Color
 					labelColor := pal.text
 					metaColor := pal.faint
@@ -1172,9 +1223,9 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 					if model.hasReasoning {
 						badge = m.ModelReasoningTag
 					}
-					ui.Row().FillWidth().Height(rowH).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
+					ui.Row().FillWidth().Height(aiModelPickerModelH).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
 						HitWith(rowID, model.label, gfx.HitOptions{Role: gfx.RoleButton, Selected: model.current}).Children(func() {
-						ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().Grow(1)
+						ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().EllipsisTooltip(true).Grow(1)
 						ui.Text(badge).FontSize(metrics.FontSizeS - 1).Color(metaColor).Shrink(0)
 						if model.current {
 							ui.Icon(lucideIcons[iconCheck]).Size(12, 12).Color(labelColor).Shrink(0)
@@ -1187,17 +1238,178 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 
 		ui.Column().FillWidth().Height(1).Background(pal.line)
 
-		var settingsFill gfx.Color
-		settingsColor := pal.muted
-		if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerSettings || canvas.Pressed() == hitAIModelPickerSettings || canvas.Focused() == hitAIModelPickerSettings) {
-			settingsFill, settingsColor = pal.surfaceSoft, pal.text
-		}
-		ui.Row().FillWidth().Height(26).PadX(7).Gap(6).Items(ui.Center).Background(settingsFill).Radius(7).
-			HitWith(hitAIModelPickerSettings, m.ModelSettings, gfx.HitOptions{Role: gfx.RoleButton}).Children(func() {
-			ui.Icon(lucideIcons[iconSettings]).Size(13, 13).Color(settingsColor).Shrink(0)
-			ui.Text(m.ModelSettings).FontSize(metrics.FontSizeS).Color(settingsColor)
-		})
+		state.modelPickerAction(hitAIModelPickerSettings, m.ModelSettings, lucideIcons[iconSettings], false, false)
+		state.declareRoutePickerActions()
 	})
+}
+
+const (
+	aiModelPickerHeaderH = float32(24)
+	aiModelPickerModelH  = float32(26)
+	aiModelPickerRowGap  = float32(1)
+)
+
+// aiBuildModelPickerRows fills the picker's rows for providers and the search
+// query: each provider with a match gets its header, followed by its matching
+// models unless it is folded. A search shows the models of a folded provider
+// that has a match and opens it for good, unless the user folded it during
+// this search. It returns the row of the conversation's model, or -1.
+func (state *State) aiBuildModelPickerRows(providers []aiMenuProvider, query string) int {
+	panel := &state.ai.panel
+	panel.modelPickerRows = panel.modelPickerRows[:0]
+	current := -1
+	y := float32(0)
+	for pIdx := range providers {
+		provider := &providers[pIdx]
+		pMatch := query == "" || strings.Contains(strings.ToLower(provider.name), query)
+		header := len(panel.modelPickerRows)
+		matches, holdsCurrent := 0, false
+		for mIdx := range provider.models {
+			model := &provider.models[mIdx]
+			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
+				continue
+			}
+			matches++
+			holdsCurrent = holdsCurrent || model.current
+		}
+		if matches == 0 {
+			continue
+		}
+		collapsed := panel.modelPickerCollapsed[provider.id]
+		if collapsed && query != "" && !panel.modelPickerSearchFolded[provider.id] {
+			delete(panel.modelPickerCollapsed, provider.id)
+			collapsed = false
+		}
+		panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
+			providerIndex: pIdx, modelIndex: -1, matches: matches, current: holdsCurrent, collapsed: collapsed,
+			y: y, h: aiModelPickerHeaderH,
+		})
+		y += aiModelPickerHeaderH + aiModelPickerRowGap
+		if collapsed {
+			if holdsCurrent && current < 0 {
+				current = header
+			}
+			continue
+		}
+		for mIdx := range provider.models {
+			model := &provider.models[mIdx]
+			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
+				continue
+			}
+			if model.current && current < 0 {
+				current = len(panel.modelPickerRows)
+			}
+			panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
+				providerIndex: pIdx, modelIndex: mIdx, y: y, h: aiModelPickerModelH,
+			})
+			y += aiModelPickerModelH + aiModelPickerRowGap
+		}
+	}
+	return current
+}
+
+// declareAIModelPickerHeader declares a provider's header in the picker: a
+// button that folds and opens its models, with their count.
+func (state *State) declareAIModelPickerHeader(id gfx.ID, provider *aiMenuProvider, ref aiModelPickerRowRef, highlighted bool) {
+	pal, m := state.pal, state.messages.AIPanel
+	var fill gfx.Color
+	color := pal.faint
+	if highlighted {
+		fill, color = pal.surfaceSoft, pal.text
+	}
+	nameColor := color
+	if ref.collapsed && ref.current {
+		// The conversation's model is folded away: say where it is.
+		nameColor = aiEffortAccentColor(pal)
+	}
+	chevron := iconChevronDown
+	hint := fmt.Sprintf(m.ModelPickerCollapseFmt, provider.name)
+	if ref.collapsed {
+		chevron = iconChevronRight
+		hint = fmt.Sprintf(m.ModelPickerExpandFmt, provider.name)
+	}
+	ui.Row().FillWidth().Height(aiModelPickerHeaderH).PadSides(2, 7, 2, 3).Gap(4).Items(ui.Center).Background(fill).Radius(6).
+		HitWith(id, provider.name, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: !ref.collapsed, Hint: hint}).Children(func() {
+		ui.Icon(lucideIcons[chevron]).Size(12, 12).Color(color).Shrink(0)
+		ui.Icon(provider.icon).Size(12, 12).Color(color).Shrink(0)
+		ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(nameColor).Ellipsis().Grow(1)
+		ui.Text(strconv.Itoa(ref.matches)).FontSize(metrics.FontSizeS - 1).Color(color).Shrink(0)
+	})
+}
+
+// aiToggleModelPickerGroup folds or opens the models of the provider whose
+// header is row, keeping the header highlighted.
+func (state *State) aiToggleModelPickerGroup(row int) {
+	panel := &state.ai.panel
+	if row < 0 || row >= len(panel.modelPickerRows) || !panel.modelPickerRows[row].header() {
+		return
+	}
+	state.aiSetModelPickerGroup(row, !panel.modelPickerRows[row].collapsed)
+}
+
+// aiSetModelPickerGroup folds or opens the provider whose header is row, and
+// lays the rows out again at once, so the keys that follow move through what
+// the next paint shows.
+func (state *State) aiSetModelPickerGroup(row int, collapsed bool) {
+	panel := &state.ai.panel
+	ref := panel.modelPickerRows[row]
+	providers := state.aiMenuProviders()
+	if ref.providerIndex >= len(providers) {
+		return
+	}
+	id := providers[ref.providerIndex].id
+	if collapsed {
+		if panel.modelPickerCollapsed == nil {
+			panel.modelPickerCollapsed = map[string]bool{}
+		}
+		panel.modelPickerCollapsed[id] = true
+		if panel.modelPickerQuery != "" {
+			if panel.modelPickerSearchFolded == nil {
+				panel.modelPickerSearchFolded = map[string]bool{}
+			}
+			panel.modelPickerSearchFolded[id] = true
+		}
+	} else {
+		delete(panel.modelPickerCollapsed, id)
+		delete(panel.modelPickerSearchFolded, id)
+	}
+	state.aiBuildModelPickerRows(providers, panel.modelPickerQuery)
+	panel.modelPickerIndex = state.aiModelPickerHeaderRow(ref.providerIndex)
+	state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
+}
+
+// aiModelPickerHeaderRow is the row of the header of the provider at
+// providerIndex, or 0 when the list has none.
+func (state *State) aiModelPickerHeaderRow(providerIndex int) int {
+	for i, ref := range state.ai.panel.modelPickerRows {
+		if ref.header() && ref.providerIndex == providerIndex {
+			return i
+		}
+	}
+	return 0
+}
+
+// aiModelPickerFoldKey handles Left and Right on a row: Left folds a header's
+// provider, or moves from a model to its provider's header, and Right opens a
+// folded header. It reports whether the key did something.
+func (state *State) aiModelPickerFoldKey(row int, key gfx.Key) bool {
+	panel := &state.ai.panel
+	if row < 0 || row >= len(panel.modelPickerRows) {
+		return false
+	}
+	ref := panel.modelPickerRows[row]
+	switch {
+	case key == gfx.KeyLeft && ref.header() && !ref.collapsed:
+		state.aiSetModelPickerGroup(row, true)
+	case key == gfx.KeyRight && ref.header() && ref.collapsed:
+		state.aiSetModelPickerGroup(row, false)
+	case key == gfx.KeyLeft && !ref.header():
+		panel.modelPickerIndex = state.aiModelPickerHeaderRow(ref.providerIndex)
+		state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
+	default:
+		return false
+	}
+	return true
 }
 
 func (state *State) aiModelSearchFieldKey(event gfx.KeyEvent) gfx.EventResult {
@@ -1210,6 +1422,16 @@ func (state *State) aiModelSearchFieldKey(event gfx.KeyEvent) gfx.EventResult {
 func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	panel := &state.ai.panel
 	count := len(panel.modelPickerRows)
+	if event.Release {
+		// The window route also delivers the release of each key: acting on
+		// it would move the highlight twice, and fold and open a header in
+		// one press.
+		switch event.Key {
+		case gfx.KeyDown, gfx.KeyUp, gfx.KeyEnter:
+			return gfx.EventResult{Handled: true}, true
+		}
+		return gfx.EventResult{}, false
+	}
 	switch event.Key {
 	case gfx.KeyDown, gfx.KeyUp:
 		if count == 0 {
@@ -1225,6 +1447,11 @@ func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 		state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case gfx.KeyEnter:
+		if event.Repeat {
+			// Holding Enter on a header would fold and open it with each
+			// repeat; one press acts once.
+			return gfx.EventResult{Handled: true}, true
+		}
 		if count > 0 && panel.modelPickerIndex >= 0 && panel.modelPickerIndex < count {
 			state.aiChooseModelFromPicker(panel.modelPickerIndex)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -1238,6 +1465,13 @@ func (state *State) aiModelPickerRowArrowKey(rowIdx int, key gfx.Key) gfx.EventR
 	count := len(panel.modelPickerRows)
 	if count == 0 {
 		return gfx.EventResult{Handled: true}
+	}
+	if key == gfx.KeyLeft || key == gfx.KeyRight {
+		if !state.aiModelPickerFoldKey(rowIdx, key) {
+			return gfx.EventResult{Handled: true}
+		}
+		next := panel.modelPickerIndex
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIModelPickerRow.At(next), FocusVisible: true}
 	}
 	next := rowIdx
 	if key == gfx.KeyDown {
@@ -1345,6 +1579,10 @@ func (state *State) aiChooseModelFromPicker(rowIndex int) {
 		return
 	}
 	ref := panel.modelPickerRows[rowIndex]
+	if ref.header() {
+		state.aiToggleModelPickerGroup(rowIndex)
+		return
+	}
 	state.aiChooseModel(ref.providerIndex, ref.modelIndex)
 	_, levels, hasReasoning := state.aiCurrentModelReasoning()
 	if hasReasoning && len(levels) > 0 {
@@ -1508,4 +1746,7 @@ func (state *State) aiChooseModel(providerIndex, n int) {
 	}
 	state.ai.modelProvider, state.ai.modelName = provider.id, model
 	state.ai.modelPinned = true
+	if state.ai.routes.session.Kind != "" || state.ai.routes.pending != nil || state.ai.routes.Policy.Fail != 0 || state.ai.routes.Policy.Schedule != 0 {
+		state.routeManual()
+	}
 }

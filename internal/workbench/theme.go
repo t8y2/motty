@@ -3,6 +3,7 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/highlight"
 )
 
@@ -96,6 +97,7 @@ func (state *State) switchLook(theme gfx.Theme, switchState gfx.State, progress 
 type palette struct {
 	hideApplicationBackground bool
 	customApplicationColors   bool
+	fromTerminalScheme        bool
 	dark                      bool
 
 	shell        gfx.Color // window bar, sidebar and the frame around the workspace
@@ -362,6 +364,7 @@ func (pal *palette) theme() gfx.Theme {
 	theme.AccentForeground = pal.text
 	theme.Ring = pal.focus
 	theme.Success = pal.success
+	theme.Warning = pal.warning
 	theme.Danger = pal.danger
 	if pal.dark && !pal.customApplicationColors {
 		theme.Input = gfx.Color{Red: 1, Green: 1, Blue: 1, Alpha: 0.16}
@@ -369,4 +372,17 @@ func (pal *palette) theme() gfx.Theme {
 		theme.Input = pal.line
 	}
 	return theme
+}
+
+func (pal *palette) settingsSegments() ui.SegmentStyle {
+	if pal.customApplicationColors {
+		return ui.SegmentStyle{Track: pal.surfaceSoft, Selected: pal.surfaceHot, Borderless: true}
+	}
+	if pal.dark {
+		if pal.fromTerminalScheme {
+			return ui.SegmentStyle{Track: pal.surfaceSoft, Selected: pal.surfaceHot, Borderless: true}
+		}
+		return ui.SegmentStyle{Track: gfx.RGB(36, 39, 46), Selected: gfx.RGB(49, 54, 65), Borderless: true}
+	}
+	return ui.SegmentStyle{Track: pal.surfaceHot, Selected: pal.surface, Borderless: true}
 }

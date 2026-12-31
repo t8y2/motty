@@ -37,9 +37,10 @@ type decoder struct {
 	outputSize      uint32
 	outputAlign     uint32
 
-	// Geometry of the current output type: the coded frame size and the
-	// visible picture inside it.
+	// Geometry of the current output type: the coded frame size, default
+	// stride (when reported by the transform) and the visible picture inside it.
 	codedW, codedH int
+	outputStride   int
 	crop           rect
 
 	// CPU-readable copy target for decoder textures, recreated on size change.
@@ -201,6 +202,10 @@ func (d *decoder) negotiateOutputType() error {
 func (d *decoder) readGeometry(a *sys.IMFAttributes) {
 	if v, ok := a.UINT64(&sys.MF_MT_FRAME_SIZE); ok {
 		d.codedW, d.codedH = int(v>>32), int(uint32(v))
+	}
+	d.outputStride = 0
+	if v, ok := a.UINT32(&sys.MF_MT_DEFAULT_STRIDE); ok {
+		d.outputStride = int(int32(v))
 	}
 	d.crop = rect{0, 0, d.codedW, d.codedH}
 	for _, key := range []*sys.GUID{&sys.MF_MT_MINIMUM_DISPLAY_APERTURE, &sys.MF_MT_GEOMETRIC_APERTURE} {
@@ -542,7 +547,45 @@ func (d *decoder) readSample(sample *sys.IMFSample) (*codec.Frame, error) {
 		defer b2.Release()
 		return d.read2D(b2, pts)
 	}
-	return nil, &codec.BackendError{Backend: Name, Op: "read frame", Message: "output buffer is neither a DXGI surface nor a 2D buffer"}
+	return d.readLinear(buf, pts)
+}
+
+// readLinear copies a contiguous system-memory NV12 buffer (used by the
+// software H.264 MFT when it writes into caller-allocated output buffers).
+func (d *decoder) readLinear(buf *sys.IMFMediaBuffer, pts int64) (*codec.Frame, error) {
+	var p *byte
+	var maxLen, curLen uint32
+	if hr := buf.Lock(&p, &maxLen, &curLen); hr.Failed() || p == nil {
+		return nil, backendErr("IMFMediaBuffer::Lock", hr)
+	}
+	defer buf.Unlock()
+	avail := int(curLen)
+	if avail <= 0 {
+		return nil, &codec.BackendError{Backend: Name, Op: "read frame", Message: "empty output buffer"}
+	}
+	pitch := d.outputStride
+	if pitch < 0 {
+		return nil, &codec.BackendError{Backend: Name, Op: "read frame", Message: "bottom-up output stride is not supported"}
+	}
+	if pitch == 0 {
+		pitch = d.codedW
+	}
+	if pitch <= 0 {
+		return nil, &codec.BackendError{Backend: Name, Op: "read frame", Message: "output stride unknown"}
+	}
+	allocH := d.codedH
+	if allocH <= 0 || pitch*(allocH+(allocH+1)/2) > avail {
+		allocH = avail * 2 / (3 * pitch)
+	}
+	if allocH <= 0 {
+		return nil, &codec.BackendError{Backend: Name, Op: "read frame", Message: "output buffer too small for NV12 frame"}
+	}
+	width := d.codedW
+	if width <= 0 || width > pitch {
+		width = pitch
+	}
+	img := nv12Image{data: unsafe.Slice(p, avail), pitch: pitch, allocHeight: allocH}
+	return d.copyFrame(img, width, allocH, pts)
 }
 
 // timestampOf maps the sample time back to the caller's PTS. Exact matches

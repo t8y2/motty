@@ -198,6 +198,14 @@ func (conn *Conn) openRelayShell(client *ssh.Client, endpoint Endpoint, nonce st
 	if !conn.config.interactiveOnly() && StandardImplementation(string(client.ServerVersion())) {
 		if locale := utf8Locale(); locale != "" {
 			_ = session.Setenv("LANG", locale)
+		} else {
+			var probes *auxiliaryProbes
+			if client == conn.Client() {
+				probes = conn.probeState()
+			}
+			if allowsFallbackCUTF8(probes, string(client.ServerVersion())) {
+				_ = session.Setenv("LC_CTYPE", "C.UTF-8")
+			}
 		}
 	}
 	// The terminal is wide so that a long typed line is not wrapped by the

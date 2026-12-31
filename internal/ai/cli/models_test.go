@@ -60,6 +60,42 @@ func TestModelDiscoveryHelper(t *testing.T) {
 		fmt.Println("  --input-format <format>\n  --output-format <format>\n  --list-models\n  --mode <mode>\n  app-server  Run server\n  models  List models")
 		return
 	}
+	if kind == store.KindKiroCLI && slices.Contains(args, "whoami") {
+		if mode == "signed-out" {
+			fmt.Println(`{"account":null}`)
+			os.Exit(1)
+		}
+		if mode == "whoami-broken" {
+			os.Exit(2)
+		}
+		fmt.Println(`{"accountType":"BuilderId","region":"us-east-1"}`)
+		return
+	}
+	if kind == store.KindKiroCLI && slices.Contains(args, "--list-models") {
+		// Headless listing is the only one that must never start a device login.
+		if mode == "signed-out" || !slices.Contains(args, "chat") || !slices.Contains(args, "--no-interactive") || !slices.Contains(args, "json") {
+			os.Exit(8)
+		}
+		if mode == "expired" {
+			fmt.Fprintln(os.Stderr, "Not logged in. Set the KIRO_API_KEY environment variable or run `kiro-cli login` first.")
+			os.Exit(1)
+		}
+		if mode == "prompting" {
+			fmt.Println("Open this URL: https://example.com/start/#/device?user_code=AB-CD")
+		}
+		if mode == "prompting" || mode == "slow" {
+			time.Sleep(time.Minute)
+		}
+		fmt.Println(`{"models":[{"model_name":"Chat One","model_id":"chat-one"},{"model_name":"chat-two","model_id":"chat-two"},{"model_name":"Duplicate","model_id":"chat-one"}]}`)
+		return
+	}
+	if kind == store.KindOmpCLI && slices.Contains(args, "models") {
+		if !slices.Contains(args, "--json") || !slices.Contains(args, "--no-extensions") {
+			os.Exit(8)
+		}
+		fmt.Println(`{"models":[{"kind":"chat","selector":"chat-one","name":"Chat One"},{"kind":"chat","selector":"chat-two","name":"chat-two"},{"kind":"embedding","selector":"embed","name":"Embed"}]}`)
+		return
+	}
 	if kind == store.KindAntigravityCLI && slices.Contains(args, "models") {
 		foundGeminiDir := false
 		for _, arg := range args {
@@ -249,7 +285,7 @@ func TestDiscoverOpenCodeV2UsesStandaloneProfile(t *testing.T) {
 }
 
 func TestDiscoverModelsForEveryCLI(t *testing.T) {
-	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI, store.KindAntigravityCLI} {
+	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI, store.KindAntigravityCLI, store.KindKiroCLI, store.KindOmpCLI} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 			t.Setenv("HOME", t.TempDir())
@@ -270,6 +306,9 @@ func TestDiscoverModelsForEveryCLI(t *testing.T) {
 			}
 			if kind == store.KindAntigravityCLI && (got[1].DisplayName != "Chat One" || got[2].DisplayName != "Chat Two") {
 				t.Fatalf("Antigravity display labels = %+v", got)
+			}
+			if (kind == store.KindKiroCLI || kind == store.KindOmpCLI) && (got[1].DisplayName != "Chat One" || got[2].DisplayName != "") {
+				t.Fatalf("Kiro display labels = %+v", got)
 			}
 		})
 	}

@@ -24,6 +24,7 @@ const (
 	channelDisplay = 2
 	channelInputs  = 3
 	channelCursor  = 4
+	channelWebDAV  = 11
 
 	linkOK          = 0
 	linkNeedSecured = 5
@@ -89,6 +90,8 @@ type Config struct {
 	AgentTokens uint32
 	// Cursor advertises the cursor channel.
 	Cursor bool
+	// WebDAV advertises an open guest WebDAV port.
+	WebDAV bool
 	// MouseMode is the initial mouse mode: 1 server, 2 client. Zero is 1.
 	MouseMode uint32
 	// AcceptClientMode makes the server grant client mouse mode when the
@@ -416,7 +419,14 @@ func (s *Server) handleConn(raw net.Conn) {
 	case channelInputs:
 		s.serveInputs(ch)
 	case channelCursor:
-		s.serveCursor(ch)
+		s.recordMessages(ch)
+	case channelWebDAV:
+		name := "org.spice-space.webdav.0\x00"
+		init := binary.LittleEndian.AppendUint32(nil, uint32(len(name)))
+		init = binary.LittleEndian.AppendUint32(init, 9)
+		if ch.Send(201, append(append(init, 1), name...)) == nil {
+			s.recordMessages(ch)
+		}
 	}
 }
 
@@ -527,6 +537,9 @@ func (s *Server) serveMain(ch *Channel) {
 			if s.cfg.Cursor {
 				kinds = append(kinds, channelCursor)
 			}
+			if s.cfg.WebDAV {
+				kinds = append(kinds, channelWebDAV)
+			}
 			list := make([]byte, 4+2*len(kinds))
 			binary.LittleEndian.PutUint32(list[0:4], uint32(len(kinds)))
 			for i, kind := range kinds {
@@ -629,7 +642,7 @@ func (s *Server) serveInputs(ch *Channel) {
 	}
 }
 
-func (s *Server) serveCursor(ch *Channel) {
+func (s *Server) recordMessages(ch *Channel) {
 	for {
 		msg, err := readMessage(ch)
 		if err != nil {

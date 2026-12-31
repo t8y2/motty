@@ -16,6 +16,7 @@ var workspaceHits = tree.Feature("workspaces")
 
 var (
 	hitWorkspaceTemplateRowList       = tree.Sub(workspaceHits, tree.Name("template-row"))
+	hitWorkspaceTemplateGap           = tree.Sub(workspaceHits, tree.Name("template-gap"))
 	hitWorkspaceTemplateOpen          = tree.Sub(workspaceHits, tree.Name("template-open"))
 	hitWorkspaceTemplateMore          = tree.Sub(workspaceHits, tree.Name("template-more"))
 	hitWorkspaceLibraryScroll         = tree.ID(workspaceHits, "library-scroll")
@@ -130,6 +131,17 @@ func (state *State) workspaceLibraryKey(event gfx.KeyEvent) (gfx.EventResult, bo
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+func (state *State) workspaceTemplatePlan(template WorkspaceTemplate) (WorkspaceLaunchPlan, error) {
+	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog(template.HostIDs), template.HostIDs, template.Layout, state.workspacePanes())
+	if err != nil {
+		return plan, err
+	}
+	plan.Commands = template.Commands
+	plan.PaneCommands = template.PaneCommands
+	plan.localDirectories = template.localDirectories
+	return orderedWorkspaceLaunch(plan, template.HostIDs), nil
+}
+
 // applySelectedWorkspaceTemplate resolves the saved host references through the
 // same launch planner as every other workspace. A partial launch proceeds and
 // reports the references it skipped; an empty one changes no tab or session.
@@ -139,7 +151,7 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		return
 	}
 	template := state.templates[index]
-	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog(template.HostIDs), template.HostIDs, template.Layout, state.workspacePanes())
+	plan, err := state.workspaceTemplatePlan(template)
 	if err != nil {
 		detail := state.messages.WorkspaceTemplateApplyFailed
 		if err == ErrWorkspaceLaunchEmpty && len(plan.Missing) > 0 {
@@ -148,9 +160,6 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		state.showActionWarning(template.Name, detail)
 		return
 	}
-	plan.Commands = template.Commands
-	plan.PaneCommands = template.PaneCommands
-	plan = orderedWorkspaceLaunch(plan, template.HostIDs)
 	workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, template.Name, workspaceLaunchIdentity{
 		managedLayout: plan.Layout,
 	})
@@ -214,28 +223,18 @@ func (state *State) declareWorkspaceLibrary() {
 	newWidth, newIcon := toolbarButtonLayout(ui.Canvas(), m.WorkspaceNew, iconPlus, iconPlus, bounds.Width < 520)
 	view := &state.sectionBodies.workspaceLibrary
 	*view = workspaceLibrarySectionUI{newWidth: newWidth, newIcon: newIcon, condensed: bounds.Width < 520}
-	padding := float32(22)
+	padding := sectionHeaderInset
 	if bounds.Width < 340 {
 		padding = 12
 	}
 	body := ui.Column().Fill().PadSides(18, padding, 0, padding)
 	body.Children(func() {
-		if bounds.Width < 520 {
-			ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
-			ui.Row().Gap(8).MarginSides(12, 0, 20, 0).Children(func() {
-				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
-			})
-		} else {
-			ui.Row().MinHeight(74).Gap(10).MarginSides(0, 0, 14, 0).Items(ui.Start).Children(func() {
-				ui.Column().Grow(1).Gap(6).Children(func() {
-					ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
-					ui.Paragraph(m.WorkspaceLibraryDescription, 2).FontSize(12).LineHeight(19).Color(pal.muted)
-				})
-				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
-			})
-		}
+		ui.Row().Gap(10).MarginSides(0, 0, 14, 0).Items(ui.Center).Children(func() {
+			ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Grow(1).Ellipsis()
+			view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, view.condensed).Size(newWidth, toolbarHeight)
+		})
 		if len(state.templates) == 0 {
-			view.empty = state.reserveEmptyPage(bounds, m.WorkspaceLibraryEmpty, m.WorkspaceLibraryEmptySub, m.WorkspaceNew, hitWorkspaceNew, iconColumns2, true)
+			view.empty = state.reserveEmptyPage(bounds, m.WorkspaceLibraryEmpty, "", m.WorkspaceNew, hitWorkspaceNew, iconColumns2, true)
 			if view.emptyDraw == nil {
 				view.emptyDraw = func(d *ui.DrawContext) { state.drawReservedEmptyPage(d.Canvas, view.empty, iconColumns2) }
 			}
@@ -268,7 +267,7 @@ func (state *State) declareWorkspaceLibraryList(view *workspaceLibrarySectionUI,
 		content := ui.Stack().FillWidth().Height(contentHeight)
 		content.Children(func() {
 			ui.Slot().Absolute().Inset(0).Draw(func(d *ui.DrawContext) {
-				state.drawWorkspaceLibraryRows(d.Canvas, d.Rect, contentWidth, contentHeight)
+				state.drawWorkspaceLibraryRows(d, contentWidth, contentHeight)
 			})
 			state.declareWorkspaceLibraryRowActions(contentWidth, rows)
 			state.declareWorkspaceInlineEditor(contentWidth, rows)
@@ -279,6 +278,16 @@ func (state *State) declareWorkspaceLibraryList(view *workspaceLibrarySectionUI,
 		state.workspaceLibraryContent = contentHeight
 		state.workspaceLibraryScroll = area.Offset
 		state.workspaceLibraryScrollSynced = area.Offset
+		drag := &state.workspaceLibraryDrag
+		if at := drag.At(); drag.Dragging() && pointInRect(at.X, at.Y, d.Rect) {
+			const edge = float32(36)
+			delta := max(0, at.Y-(d.Rect.Y+d.Rect.Height-edge)) - max(0, d.Rect.Y+edge-at.Y)
+			next := min(max(0, area.Offset+delta/2), max(0, contentHeight-d.Rect.Height))
+			if next != area.Offset {
+				state.workspaceLibraryScroll = next
+				d.Canvas.RequestFrameIn(time.Second / 60)
+			}
+		}
 	})
 }
 
@@ -362,7 +371,8 @@ type workspaceLibraryRow struct {
 	bounds   gfx.Rect
 }
 
-func (state *State) drawWorkspaceLibraryRows(canvas *gfx.Canvas, content gfx.Rect, contentWidth, contentHeight float32) {
+func (state *State) drawWorkspaceLibraryRows(d *ui.DrawContext, contentWidth, contentHeight float32) {
+	canvas, content := d.Canvas, d.Rect
 	if contentWidth <= 0 || contentHeight <= 0 {
 		return
 	}
@@ -381,12 +391,82 @@ func (state *State) drawWorkspaceLibraryRows(canvas *gfx.Canvas, content gfx.Rec
 		rect := row.bounds
 		rect.X += content.X
 		rect.Y += content.Y
-		if rect.Y+rect.Height < viewport.Y || rect.Y >= viewport.Y+viewport.Height {
+		id := hitWorkspaceTemplateRowList.At(row.index)
+		visible := rect.Y+rect.Height >= viewport.Y && rect.Y < viewport.Y+viewport.Height
+		if visible {
+			state.paintWorkspaceLibraryRow(canvas, rect, row.index, state.templates[row.index], row.expanded)
+		}
+		// Keep the dragged header registered when edge scrolling takes it
+		// off screen. Cards inside an expanded row have their own gestures.
+		if visible || state.workspaceLibraryDrag.Source() == id {
+			header := rect
+			header.Height = workspaceLibraryHeaderHeight
+			d.DragSource(&state.workspaceLibraryDrag, id, header)
+		}
+	}
+	state.workspaceLibraryDropTargets(d, viewport, rows)
+}
+
+// A gap takes drops from the midpoint of one row to the midpoint of the
+// next. Use the actual heights, including the expanded template's panes.
+func (state *State) workspaceLibraryDropTargets(d *ui.DrawContext, viewport gfx.Rect, rows []workspaceLibraryRow) {
+	drag := &state.workspaceLibraryDrag
+	if len(rows) < 2 {
+		return
+	}
+	if state.workspaceLibraryDrop == nil {
+		state.workspaceLibraryDrop = state.moveWorkspaceTemplate
+	}
+	top, y := d.Rect.Y, d.Rect.Y
+	for slot := 0; slot <= len(rows); slot++ {
+		bottom := d.Rect.Y + d.Rect.Height
+		if slot < len(rows) {
+			row := rows[slot].bounds
+			bottom = d.Rect.Y + row.Y + row.Height/2
+			if slot > 0 {
+				y = d.Rect.Y + row.Y - workspaceLibraryRowGap/2 - 1
+			}
+		} else {
+			y = bottom - 2
+		}
+		area := intersectRect(gfx.Rect{X: d.Rect.X, Y: top, Width: rows[0].bounds.Width, Height: bottom - top}, viewport)
+		top = bottom
+		if area.Height <= 0 || area.Width <= 0 {
 			continue
 		}
-		template := state.templates[row.index]
-		state.paintWorkspaceLibraryRow(canvas, rect, row.index, template, row.expanded)
+		d.DropTarget(drag, hitWorkspaceTemplateGap.At(slot), area, nil, state.workspaceLibraryDrop)
+		// Scroll can move a new target under a stationary pointer.
+		if at := drag.At(); !drag.Dragging() || !pointInRect(at.X, at.Y, area) {
+			continue
+		}
+		if from := item(drag.Source()); slot != from && slot != from+1 {
+			d.Canvas.Fill(gfx.Rect{X: area.X + 4, Y: y, Width: area.Width - 8, Height: 2}, state.pal.accent)
+		}
 	}
+}
+
+func (state *State) moveWorkspaceTemplate(source, target gfx.ID) {
+	from, to := item(source), item(target)
+	// A sync or another window may have replaced the pressed row.
+	if state.activeSection != sectionWorkspaces || state.modal != modalNone ||
+		from < 0 || from >= len(state.templates) || state.templates[from].ID != state.workspaceLibraryPointerID {
+		return
+	}
+	state.workspaceLibraryPointerID = ""
+	if to > from {
+		to--
+	}
+	ordered := slices.Clone(state.templates)
+	if !moveWorkspaceItem(ordered, from, to) {
+		return
+	}
+	previous := state.templates
+	state.templates = ordered
+	if !state.saveResult() {
+		state.templates = previous
+		return
+	}
+	state.workspaceTemplateFocusPending = hitWorkspaceTemplateRowList.At(to)
 }
 
 func (state *State) workspaceLibraryRowLayout(width float32, expandedIndex int) ([]workspaceLibraryRow, float32) {
@@ -496,7 +576,7 @@ func (state *State) paintWorkspaceLibraryRow(canvas *gfx.Canvas, bounds gfx.Rect
 	canvas.Label(elide(canvas, template.Name, 16, gfx.WeightSemibold, titleWidth), gfx.Rect{X: titleX, Y: bounds.Y + 11, Width: titleWidth, Height: 24}, gfx.TextStyle{Size: 16, Weight: gfx.WeightSemibold, Color: pal.text})
 	meta, metaColor := hostCount, pal.muted
 	if missing > 0 {
-		meta += " · " + m.WorkspaceTemplateMissingFmt
+		meta += " (" + m.WorkspaceTemplateMissingFmt + ")"
 		metaColor = state.workspaceStatusInk(pal.warning)
 	}
 	canvas.Label(elide(canvas, meta, 12, gfx.WeightRegular, titleWidth), gfx.Rect{X: titleX, Y: bounds.Y + 39, Width: titleWidth, Height: 20}, gfx.TextStyle{Size: 12, Color: metaColor})

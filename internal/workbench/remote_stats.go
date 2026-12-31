@@ -82,6 +82,11 @@ func (state *State) clickRemoteStats(id gfx.ID) bool {
 		return true
 	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
+		if state.workspacePanelHiddenByDrawer(sidePanelMonitor, state.viewport) {
+			state.preferredDrawerPanel = sidePanelMonitor
+			state.invalidateWindow()
+			return true
+		}
 		state.closeMonitor()
 	} else {
 		state.showMonitor()
@@ -314,7 +319,7 @@ func (state *State) deviceDiagnosticsText(d remotestats.DeviceDiagnostics) strin
 		default:
 			return
 		}
-		lines = append(lines, stage+" · "+reason)
+		lines = append(lines, stage+" ("+reason+")")
 	}
 	add(m.DeviceConsole, d.Console)
 	add(m.DevicePrompt, d.Prompt)

@@ -66,7 +66,7 @@ func resolveNoteImage(dest string, link *noteLink) (noteImageRef, bool) {
 // images. A ninth distinct image is enough to show the loading limit.
 func (n *notesUI) noteImageRefs() []noteImageRef {
 	source := n.body.String()
-	if !strings.Contains(source, "![") {
+	if n.sourceLanguage() != "markdown" || !strings.Contains(source, "![") {
 		return nil
 	}
 	if n.doc.Source() != source {
@@ -145,7 +145,7 @@ func (s *State) loadNoteImagesTarget(n *notesUI, resolve func(*State) *notesUI, 
 	n.imageSource = source
 	n.imagePath = path
 	if len(refs) > 8 {
-		n.error = s.noteText("Loading the first eight images.", "加载前八张图片。")
+		n.error = s.noteText("Loading the first eight images.", "加载前八张图片。", "Загружаются первые восемь изображений.")
 		refs = refs[:8]
 	}
 	go func() {

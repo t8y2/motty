@@ -1,7 +1,8 @@
 // Package gist keeps the encrypted backup in one file of a secret GitHub Gist
 // or Gitee snippet, through their REST APIs: test the token, upload, and
 // download. A snippet is text, so the sealed bytes are stored base64-encoded.
-// It never lists, deletes or touches any other file of the snippet.
+// GitHub's own revision history supplies older versions; Gitee keeps only the
+// current backup. It does not delete files of the snippet.
 package gist
 
 import (
@@ -242,10 +243,14 @@ func (files *gistFiles) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// gistHistory accepts GitHub's array and Gitee's opaque string.
-type gistHistory []struct {
-	Version string `json:"version"`
+// gistHistoryEntry is one revision GitHub lists in a snippet's history.
+type gistHistoryEntry struct {
+	Version     string `json:"version"`
+	CommittedAt string `json:"committed_at"`
 }
+
+// gistHistory accepts GitHub's array and Gitee's opaque string.
+type gistHistory []gistHistoryEntry
 
 func (history *gistHistory) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
@@ -267,9 +272,7 @@ func (history *gistHistory) UnmarshalJSON(data []byte) error {
 	if data[0] != '[' {
 		return nil
 	}
-	var parsed []struct {
-		Version string `json:"version"`
-	}
+	var parsed []gistHistoryEntry
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return err
 	}
@@ -286,25 +289,22 @@ type apiGist struct {
 	Truncated bool        `json:"truncated"`
 }
 
-// tag identifies a revision. GitHub's newest commit changes on every edit
-// (updated_at has only second resolution). Gitee has no revision field, so the
-// content itself names the revision.
-func (client *Client) tag(g apiGist) string {
-	if client.config.Provider == Gitee {
-		if file, ok := g.Files[client.config.File]; ok && !file.Truncated {
-			return contentTag(file.Content)
-		}
-		return ""
-	}
-	if len(g.History) > 0 && g.History[0].Version != "" {
-		return g.History[0].Version
-	}
-	return g.UpdatedAt
-}
-
 func contentTag(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// tagFor names the revision an upload condition compares with. GitHub names
+// the snippet's newest commit, which changes only when a file changes. Gitee
+// has no revision field, so the content itself names it.
+func (client *Client) tagFor(g apiGist, content string) string {
+	if client.config.Provider == GitHub {
+		if len(g.History) > 0 && g.History[0].Version != "" {
+			return g.History[0].Version
+		}
+		return g.UpdatedAt
+	}
+	return contentTag(content)
 }
 
 // failure turns an error response into an error, with the service's own message.
@@ -330,9 +330,18 @@ func failure(provider Provider, response *http.Response) error {
 
 // decodeGist accepts both GitHub's object and Gitee's one-element array.
 func decodeGist(reader io.Reader) (apiGist, error) {
-	data, err := io.ReadAll(io.LimitReader(reader, maxRawBytes))
+	return decodeGistLimit(reader, maxRawBytes)
+}
+
+// decodeGistLimit reads one answer, refusing it rather than silently decoding
+// a truncated one when it is past limit.
+func decodeGistLimit(reader io.Reader, limit int64) (apiGist, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil {
 		return apiGist{}, err
+	}
+	if int64(len(data)) > limit {
+		return apiGist{}, cloudsync.ErrTooLarge
 	}
 	data = bytes.TrimSpace(data)
 	if len(data) > 0 && data[0] == '[' {
@@ -370,6 +379,34 @@ func (client *Client) fetch(ctx context.Context, token string) (g apiGist, found
 		return g, false, fmt.Errorf("gist: the answer could not be read: %w", err)
 	}
 	return g, true, nil
+}
+
+// commits lists the snippet's revisions without reading any file's content.
+func (client *Client) commits(ctx context.Context, token string) ([]gistHistoryEntry, error) {
+	response, err := client.do(ctx, token, http.MethodGet, "/gists/"+client.config.ID+"/commits?per_page=50", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, nil
+	default:
+		return nil, failure(client.config.Provider, response)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxRawBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxRawBytes {
+		return nil, cloudsync.ErrTooLarge
+	}
+	var commits []gistHistoryEntry
+	if err := json.Unmarshal(data, &commits); err != nil {
+		return nil, fmt.Errorf("gist: the history could not be read: %w", err)
+	}
+	return commits, nil
 }
 
 // Test checks the token. With a snippet id it also checks that the snippet is there.
@@ -413,7 +450,17 @@ func (client *Client) Get(ctx context.Context) (data []byte, tag string, err err
 	if !found || !has {
 		return nil, "", cloudsync.ErrNotFound
 	}
-	content := file.Content
+	var content string
+	if data, content, err = client.readFile(ctx, g, file); err != nil {
+		return nil, "", err
+	}
+	return data, client.tagFor(g, content), nil
+}
+
+// readFile decodes one file of the snippet, reading it back through its raw URL
+// when the API truncated it. content is the base64 text as stored.
+func (client *Client) readFile(ctx context.Context, g apiGist, file gistFile) (data []byte, content string, err error) {
+	content = file.Content
 	if file.Truncated || g.Truncated && content == "" {
 		if content, err = client.raw(ctx, file); err != nil {
 			return nil, "", err
@@ -421,13 +468,9 @@ func (client *Client) Get(ctx context.Context) (data []byte, tag string, err err
 	}
 	data, err = base64.StdEncoding.DecodeString(strings.TrimSpace(content))
 	if err != nil {
-		return nil, "", errors.New("gist: the file is not a Motty backup")
+		return nil, content, errors.New("gist: the file is not a Motty backup")
 	}
-	tag = client.tag(g)
-	if tag == "" && client.config.Provider == Gitee && content != "" {
-		tag = contentTag(content)
-	}
-	return data, tag, nil
+	return data, content, nil
 }
 
 // raw downloads a file the API truncated, from the raw URL it names, which holds
@@ -503,19 +546,45 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 		if client.config.Provider == Gitee {
 			body = map[string]any{"description": "Motty encrypted backup", "files": files}
 		}
-		g, found, err := client.fetch(ctx, token)
-		if err != nil {
-			return "", err
-		}
-		file, has := g.Files[client.config.File]
-		tag = client.tag(g)
-		if tag == "" && client.config.Provider == Gitee && has && (file.Truncated || g.Truncated) && file.RawURL != "" {
-			if rawContent, err := client.raw(ctx, file); err == nil {
-				tag = contentTag(rawContent)
+		switch {
+		case client.config.Provider == GitHub && previous != "":
+			// The newest snippet commit is the revision without reading the
+			// backup's inline content.
+			commits, err := client.commits(ctx, token)
+			if err != nil {
+				return "", err
 			}
-		}
-		if previous != "" && (!found || tag != previous) || previous == "" && found && has {
-			return "", cloudsync.ErrChanged
+			if len(commits) == 0 || commits[0].Version != previous {
+				return "", cloudsync.ErrChanged
+			}
+		case client.config.Provider == GitHub:
+			// Creating the backup still needs to know whether a file with that
+			// name is already there; other files in the snippet do not matter.
+			g, found, err := client.fetch(ctx, token)
+			if err != nil {
+				return "", err
+			}
+			if found {
+				if _, has := g.Files[client.config.File]; has {
+					return "", cloudsync.ErrChanged
+				}
+			}
+		default:
+			g, found, err := client.fetch(ctx, token)
+			if err != nil {
+				return "", err
+			}
+			file, has := g.Files[client.config.File]
+			if found && has {
+				var current string
+				if _, current, err = client.readFile(ctx, g, file); err != nil {
+					return "", err
+				}
+				tag = contentTag(current)
+			}
+			if previous != "" && (!found || tag != previous) || previous == "" && found && has {
+				return "", cloudsync.ErrChanged
+			}
 		}
 	}
 	response, err := client.do(ctx, token, method, route, body)
@@ -533,10 +602,5 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 	if client.config.ID == "" {
 		client.config.ID = g.ID
 	}
-	if tag = client.tag(g); tag != "" {
-		return tag, nil
-	}
-	// A service may answer an update without the file body. The content just
-	// sent is still the revision this client now knows.
-	return contentTag(content), nil
+	return client.tagFor(g, content), nil
 }

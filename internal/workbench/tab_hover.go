@@ -7,14 +7,20 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	layoutcore "motty/internal/workspace"
 )
 
 var settingsTabHoverDelayChoices = [...]int{0, 200, 400, 600, 800, 1000}
 
 type windowTabHover struct {
-	hit gfx.ID
-	tab windowTab
+	tabHoverTarget
 	due time.Duration
+}
+
+type tabHoverTarget struct {
+	hit       gfx.ID
+	workspace layoutcore.WorkspaceID
+	revision  uint64
 }
 
 func normalizeTabHoverDelay(ms int) int {
@@ -46,7 +52,7 @@ func windowTabFromHit(id gfx.ID) windowTab {
 
 func (state *State) tabHoverAllowed() bool {
 	if state.tabHoverDelayMS == 0 || state.windowInactive || state.WindowMinimized() || state.appAccessBlocked() || state.dialogOrMenuOpen() ||
-		state.noteExit != nil || state.tabInlineActive() || state.tabDrag.pressed || state.foreign.active {
+		state.noteExit != nil || state.tabInlineActive() || state.tabDrag.pressed || state.focusTabs.drag.pane != 0 || state.foreign.active {
 		return false
 	}
 	if w := state.activeSFTPWindow(); w != nil {
@@ -55,50 +61,86 @@ func (state *State) tabHoverAllowed() bool {
 	if doc := state.activeDocumentTabWindow(); doc != nil {
 		return doc.confirm == ""
 	}
+	if state.remoteToolPanelOverlayOpenActive() {
+		return false
+	}
 	return !state.terminalPage() || !state.sftpFileDialogOpen()
 }
 
-// The spacer after the tab's content still belongs to the tab for clicks and
-// drags. Crossing it changes the tooltip even though the hit ID stays the same.
+// trackTabHover follows the pointer across the tabs. The spacer after a tab's
+// content stays part of the tab for clicks, drags and the tooltip, so a long,
+// elided name stays readable there. A quiet strip immediately before the close
+// button still suppresses the tooltip, keeping the approach to Close calm. It
+// reports whether the hover state changed, so a caller repaints.
 func (state *State) trackTabHover(event gfx.PointerEvent) bool {
 	bar := &state.chrome.bar
-	previous := bar.tooltipGapTab
+	previous := bar.tooltipQuietTab
 	switch {
 	case event.Kind == gfx.PointerExit:
-		bar.tooltipGapTab = gfx.ID{}
+		bar.tooltipQuietTab = gfx.ID{}
 	case event.Kind == gfx.PointerMove && event.Device == gfx.PointerMouse && state.tabOrientation == tabsHorizontal:
-		bar.tooltipGapTab = gfx.ID{}
+		bar.tooltipQuietTab = gfx.ID{}
 		for i := range bar.tabs {
 			tab := &bar.tabs[i]
-			if tab.id == event.Target && tab.inTooltipGap(event.X) {
-				bar.tooltipGapTab = event.Target
+			if tab.id == event.Target && tab.inTooltipQuiet(event.X) {
+				bar.tooltipQuietTab = event.Target
 				break
 			}
 		}
 	}
-	return state.trackTabSwitch(event) || previous != bar.tooltipGapTab
+	return state.trackTabSwitch(event) || previous != bar.tooltipQuietTab
 }
 
-// inTooltipGap reports whether x is in the spacer after the tab's content and
-// before its close button, where the hover tooltip is hidden.
-func (tab *barTab) inTooltipGap(x float32) bool {
-	var content gfx.Rect
-	switch {
-	case tab.light.Valid():
-		content = tab.light.Rect()
-	case tab.title.Valid():
-		content = tab.title.Rect()
-	default:
+// inTooltipQuiet reports whether x is in the part of the laid-out spacer
+// reserved for approaching Close. A collapsed spacer leaves the tab's
+// content available for hover.
+func (tab *barTab) inTooltipQuiet(x float32) bool {
+	if !tab.spacer.Valid() {
 		return false
 	}
-	return x >= content.X+content.Width
+	spacer := tab.spacer.Rect()
+	right := spacer.X + spacer.Width
+	return x >= max(spacer.X, right-tabCloseQuiet) && x < right
 }
 
 // tabHintAllowed reports whether the tab's tooltip and accessibility hint are
-// declared. Keyboard focus keeps the hint even while the pointer is on the
-// spacer before close.
+// declared. Keyboard focus keeps the hint even while the pointer is in the
+// quiet strip before Close.
 func (state *State) tabHintAllowed(id gfx.ID) bool {
-	return state.chrome.bar.tooltipGapTab != id || ui.Canvas().FocusVisible() == id
+	return state.chrome.bar.tooltipQuietTab != id || ui.Canvas().FocusVisible() == id
+}
+
+// Resolve the target both on entry and at the deadline. Workspace tab hits
+// can outlive a layout change that puts a different pane under the pointer.
+func (state *State) tabSwitchTarget(hit gfx.ID) tabHoverTarget {
+	if hit.Scope() != hitWorkspacePaneTabs && hit.Scope() != hitWorkspaceFocusTab {
+		tab := windowTabFromHit(hit)
+		if active, _ := state.activeWindowTab(); tab.kind == windowTabNone || tab == active {
+			return tabHoverTarget{}
+		}
+		return tabHoverTarget{hit: hit}
+	}
+	if !state.terminalPage() || state.workspaceHeaderMenu != workspaceHeaderMenuNone {
+		return tabHoverTarget{}
+	}
+	id := state.deck.ActiveWorkspace()
+	state.refreshWorkspaceViews()
+	if state.deck.PaneMaximized(id) {
+		pane := layoutcore.PaneID(item(hit))
+		if hit.Scope() != hitWorkspaceFocusTab || pane == state.deck.ActivePane(id) {
+			return tabHoverTarget{}
+		}
+		if _, ok := state.deck.Pane(id, pane); !ok {
+			return tabHoverTarget{}
+		}
+	} else {
+		pos, ok := hit.In(hitWorkspacePaneTabs)
+		if !ok || !state.workspaceViewTabbed || pos >= len(state.workspacePaneTabIndices) ||
+			state.workspacePaneTabIndices[pos] == state.workspacePaneTabActive {
+			return tabHoverTarget{}
+		}
+	}
+	return tabHoverTarget{hit: hit, workspace: id, revision: state.workspaceViewRevision}
 }
 
 // trackTabSwitch starts the delay on entry, so movement within a label keeps
@@ -108,18 +150,17 @@ func (state *State) trackTabSwitch(event gfx.PointerEvent) bool {
 		state.tabHover = windowTabHover{}
 		return false
 	}
-	tab := windowTabFromHit(event.Target)
-	active, _ := state.activeWindowTab()
-	if tab.kind == windowTabNone || tab == active || !state.tabHoverAllowed() {
+	target := state.tabSwitchTarget(event.Target)
+	if target.hit.IsZero() || !state.tabHoverAllowed() {
 		state.tabHover = windowTabHover{}
 		return false
 	}
-	if event.Target == state.tabHover.hit {
+	if target == state.tabHover.tabHoverTarget {
 		return false
 	}
 	state.tabHover = windowTabHover{
-		hit: event.Target, tab: tab,
-		due: state.now() + time.Duration(state.tabHoverDelayMS)*time.Millisecond,
+		tabHoverTarget: target,
+		due:            state.now() + time.Duration(state.tabHoverDelayMS)*time.Millisecond,
 	}
 	return true
 }
@@ -147,10 +188,21 @@ func (state *State) advanceTabHover() {
 		return
 	}
 	state.tabHover = windowTabHover{}
-	if !state.tabHoverAllowed() || state.windowTabIndex(hover.tab) < 0 {
+	if !state.tabHoverAllowed() || state.tabSwitchTarget(hover.hit) != hover.tabHoverTarget {
 		return
 	}
-	if active, _ := state.activeWindowTab(); active != hover.tab && state.activateWindowTab(hover.tab) && state.options.Invalidate != nil {
+	switch hover.hit.Scope() {
+	case hitWorkspacePaneTabs:
+		state.selectWorkspacePaneTab(state.workspacePaneTabIndices[item(hover.hit)])
+	case hitWorkspaceFocusTab:
+		state.selectWorkspaceFocusTab(layoutcore.PaneID(item(hover.hit)), true)
+	default:
+		tab := windowTabFromHit(hover.hit)
+		if state.windowTabIndex(tab) < 0 || !state.activateWindowTab(tab) {
+			return
+		}
+	}
+	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}
 }

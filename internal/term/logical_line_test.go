@@ -102,3 +102,61 @@ func TestLogicalLineRowsReturnsWrappedRows(t *testing.T) {
 		t.Fatalf("got %d rows from scrollback logical line, want 2", len(scrollRows))
 	}
 }
+
+// The viewport may have numbered the rows below a prompt before the next
+// write wraps into them. Its inverse mapping must still reach every line.
+func TestRetainedLogicalRowsAcrossWritesAndEviction(t *testing.T) {
+	screen := New(5, 4, 3)
+	check := func() {
+		t.Helper()
+		rows := screen.RetainedLines()
+		count := screen.RetainedLogicalIndex(rows)
+		var starts []int
+		for i := 0; i < rows; i++ {
+			prev, ok := screen.RetainedRow(i - 1)
+			if !ok || !prev.Wrapped {
+				starts = append(starts, i)
+			}
+			if got := screen.RetainedLogicalIndex(i); got != len(starts)-1 {
+				t.Fatalf("row %d mapped to line %d, starts %v", i, got, starts)
+			}
+		}
+		if count != len(starts) {
+			t.Fatalf("got %d lines, starts %v", count, starts)
+		}
+		for i, start := range starts {
+			if got := screen.RetainedLogicalStart(i); got != start {
+				t.Fatalf("line %d starts at %d, want %d", i, got, start)
+			}
+		}
+	}
+	check()
+	for _, part := range []string{"abcde", "fghi", "jk\r\n", "end\r\n", "abcdefghijklmnop\r\n", "next\r\n"} {
+		screen.Write([]byte(part))
+		check()
+	}
+	screen.Resize(7, 4)
+	check()
+}
+
+func TestLiveLogicalLineAbove(t *testing.T) {
+	screen := newTerm(12, 4)
+	if got, ok := screen.LiveLogicalLineAbove(128); ok || got != "" {
+		t.Fatalf("top line: got %q, %v; want empty, false", got, ok)
+	}
+
+	// Hard newline after a wrapped header line, then scrolled back so ViewLine differs.
+	feed(screen, "old1\r\nold2\r\nold3\r\nroot@host:/opt/cursor\r\n> ")
+	screen.Scroll(3)
+	got, ok := screen.LiveLogicalLineAbove(128)
+	if !ok || got != "root@host:/opt/cursor" {
+		t.Fatalf("scrolled wrapped header: got %q, %v; want %q, true", got, ok, "root@host:/opt/cursor")
+	}
+
+	// A soft-wrapped live cursor row has no hard-break header line directly above it.
+	wrapped := newTerm(6, 4)
+	feed(wrapped, "header\r\nabcdefgh")
+	if got, ok := wrapped.LiveLogicalLineAbove(128); ok || got != "" {
+		t.Fatalf("soft-wrapped cursor row: got %q, %v; want empty, false", got, ok)
+	}
+}

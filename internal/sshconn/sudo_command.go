@@ -12,7 +12,19 @@ import (
 )
 
 func (conn *Conn) RunSudoCommand(ctx context.Context, command, password string, maxOutputBytes int) ([]byte, error) {
-	result, err := conn.runSudoCommand(ctx, command, password, maxOutputBytes, false)
+	result, err := conn.runSudoCommand(ctx, command, nil, password, maxOutputBytes, false)
+	if result.Truncated {
+		return result.Output, fmt.Errorf("%w: limit %d bytes", ErrCommandOutputTooLarge, maxOutputBytes)
+	}
+	return result.Output, err
+}
+
+// RunSudoCommandInput runs one privileged command like RunSudoCommand while
+// feeding input to its stdin after sudo finishes its startup handshake. The
+// payload stays off the SSH exec command line so long scripts work on servers
+// with strict command length limits such as Dropbear.
+func (conn *Conn) RunSudoCommandInput(ctx context.Context, command string, input []byte, password string, maxOutputBytes int) ([]byte, error) {
+	result, err := conn.runSudoCommand(ctx, command, input, password, maxOutputBytes, false)
 	if result.Truncated {
 		return result.Output, fmt.Errorf("%w: limit %d bytes", ErrCommandOutputTooLarge, maxOutputBytes)
 	}
@@ -20,7 +32,7 @@ func (conn *Conn) RunSudoCommand(ctx context.Context, command, password string, 
 }
 
 func (conn *Conn) ExecSudo(ctx context.Context, command, password string, maxOutputBytes int) (ExecResult, error) {
-	result, err := conn.runSudoCommand(ctx, command, password, maxOutputBytes, true)
+	result, err := conn.runSudoCommand(ctx, command, nil, password, maxOutputBytes, true)
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) && exit.Signal() == "" {
 		result.ExitCode = exit.ExitStatus()
@@ -84,7 +96,18 @@ func (conn *Conn) ExecStreamSudo(ctx context.Context, command, password string, 
 	return ExecResult{}, err
 }
 
-func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, limit int, withStderr bool) (ExecResult, error) {
+func writeSudoStdin(stdin io.WriteCloser, input []byte) {
+	if len(input) == 0 {
+		_ = stdin.Close()
+		return
+	}
+	go func() {
+		_, _ = io.Copy(stdin, bytes.NewReader(input))
+		_ = stdin.Close()
+	}()
+}
+
+func (conn *Conn) runSudoCommand(ctx context.Context, command string, input []byte, password string, limit int, withStderr bool) (ExecResult, error) {
 	if limit <= 0 {
 		return ExecResult{}, errors.New("sshconn: command output limit must be positive")
 	}
@@ -111,7 +134,7 @@ func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, 
 	defer channel.Close()
 	stop := context.AfterFunc(operationCtx, func() { _ = channel.Close() })
 	defer stop()
-	_ = channel.Stdin.Close()
+	writeSudoStdin(channel.Stdin, input)
 	output := commandOutput{limit: limit, separate: withStderr}
 	stdoutDone := make(chan struct{})
 	stderrDone := make(chan struct{})
@@ -154,16 +177,23 @@ func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, 
 // it with ErrCommandOutputTooLarge; StreamSudoCommandSkippingLongLines drains
 // such a line instead so a noisy log does not end the stream.
 func (conn *Conn) StreamSudoCommand(ctx context.Context, command, password string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamSudoCommand(ctx, command, password, maxLineBytes, false, line)
+	return conn.streamSudoCommand(ctx, command, nil, password, maxLineBytes, false, line)
+}
+
+// StreamSudoCommandInput runs one long-lived privileged command like
+// StreamSudoCommand while feeding input to its stdin after sudo finishes its
+// startup handshake and closing stdin after the last byte.
+func (conn *Conn) StreamSudoCommandInput(ctx context.Context, command string, input []byte, password string, maxLineBytes int, line func([]byte) bool) error {
+	return conn.streamSudoCommand(ctx, command, input, password, maxLineBytes, false, line)
 }
 
 // StreamSudoCommandSkippingLongLines is StreamSudoCommand for a stream that
 // must survive log lines longer than maxLineBytes.
 func (conn *Conn) StreamSudoCommandSkippingLongLines(ctx context.Context, command, password string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamSudoCommand(ctx, command, password, maxLineBytes, true, line)
+	return conn.streamSudoCommand(ctx, command, nil, password, maxLineBytes, true, line)
 }
 
-func (conn *Conn) streamSudoCommand(ctx context.Context, command, password string, maxLineBytes int, skipLongLines bool, line func([]byte) bool) error {
+func (conn *Conn) streamSudoCommand(ctx context.Context, command string, input []byte, password string, maxLineBytes int, skipLongLines bool, line func([]byte) bool) error {
 	if maxLineBytes <= 0 {
 		return errors.New("sshconn: command line limit must be positive")
 	}
@@ -190,7 +220,7 @@ func (conn *Conn) streamSudoCommand(ctx context.Context, command, password strin
 	defer channel.Close()
 	stop := context.AfterFunc(operationCtx, func() { _ = channel.Close() })
 	defer stop()
-	_ = channel.Stdin.Close()
+	writeSudoStdin(channel.Stdin, input)
 	go io.Copy(io.Discard, channel.Stderr)
 	reader := bufio.NewReaderSize(channel.Stdout, max(maxLineBytes, 16))
 	stopped, err := streamLines(reader, maxLineBytes, skipLongLines, line)

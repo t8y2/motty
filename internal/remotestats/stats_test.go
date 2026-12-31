@@ -288,10 +288,11 @@ func TestLinuxWatchdogOutlastsSlowGPUProbes(t *testing.T) {
 	if graceSeconds <= 0 {
 		t.Fatal("the GPU probe timeout has no kill grace")
 	}
-	// One sample runs the NVIDIA query and the ROCm fallback under gpu_timeout
-	// and the compute-process query under gpu_proc_timeout, in sequence, each
-	// waiting out its timeout and then its kill grace.
-	probes := time.Duration(2*(querySeconds+graceSeconds)+(processSeconds+graceSeconds)) * time.Second
+	// One sample runs the NVIDIA, ROCm and Iluvatar queries (the Iluvatar query
+	// is retried when its power field name does not match) under gpu_timeout
+	// and the NVIDIA and Iluvatar process queries under gpu_proc_timeout, in
+	// sequence, each waiting out its timeout and then its kill grace.
+	probes := time.Duration(4*(querySeconds+graceSeconds)+2*(processSeconds+graceSeconds)) * time.Second
 	for _, seconds := range []int{1, 2, 5, 10, 30, 60} {
 		interval := time.Duration(seconds) * time.Second
 		first, next := linuxWatchdog(interval)

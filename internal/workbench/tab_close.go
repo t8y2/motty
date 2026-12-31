@@ -95,12 +95,21 @@ func (state *State) requestCloseSession(id uint32) {
 	workspace, _, found := state.deck.PaneForSession(layoutcore.SessionID(id))
 	if state.closeConfirmOff || !found || !sessionRunning(session) ||
 		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
-		state.closeSession(id)
-		state.leaveClosedTerminalOnly()
+		state.closeRequestedSession(id)
 		return
 	}
 	state.tabsClose = tabsClose{session: id, count: 1, running: []string{state.runningLabel(session)}}
 	state.modal = modalCloseTabs
+}
+
+// Closing the last pane also closes its tab. A locked tab will be
+// remembered by closeWorkspaceNow only after the user confirms.
+func (state *State) closeRequestedSession(id uint32) {
+	if tab, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok && !state.deck.Locked(tab) && len(state.deck.Panes(tab, nil)) == 1 {
+		state.rememberClosedLocalTab(tab)
+	}
+	state.closeSession(id)
+	state.leaveClosedTerminalOnly()
 }
 
 // askCloseTabs confirms a batch or a protected tab; one unlocked tab closes
@@ -173,8 +182,7 @@ func (state *State) clickCloseTabsDialog(id gfx.ID) {
 			return
 		}
 		if pending.session != 0 {
-			state.closeSession(pending.session)
-			state.leaveClosedTerminalOnly()
+			state.closeRequestedSession(pending.session)
 			return
 		}
 		state.closeTabs(pending)

@@ -87,7 +87,9 @@ type Session interface {
 * Fit-to-window and 100% scaling; at 100% one picture pixel is shown on one
   device pixel, as the server's own screen shows it, and a picture larger than
   the pane pans with the pointer so that the remote pixel under the pointer stays
-  under it.
+  under it. The bar's eye button (and the tab menu's checkbox) hides the bar and
+  status line at once, as the host editor's "the picture alone" switch does, and
+  the tab menu's checkbox brings them back while they are hidden.
 * **Fullscreen** in the desktop toolbar or tab menu, or `Ctrl+Alt+Enter`, uses
   Viva's native fullscreen window and gives the whole monitor to the selected
   desktop, hiding other panes, tabs and side panels without changing their saved
@@ -211,12 +213,15 @@ and return it from `openDesktopSession`. The host editor's VNC rows
 
 ## VNC specifics
 
-* **Read-only mode**: the VNC host editor's **Read-only mode** switch opens the
-  session without sending keyboard, pointer, clipboard or dropped-file input.
-  The picture keeps updating and Motty's own shortcuts stay active, while the
-  status line shows "Read-only" and the input controls are hidden or disabled.
-  Clipboard sharing is forced off for the session without changing the host's
-  saved clipboard preference.
+* **Read-only mode**: the VNC host editor's **Read-only mode** switch, the bar's
+  **Read-only** button and the tab menu's checkbox turn the mode on or off in
+  the running session. It sends no keyboard, pointer, clipboard or dropped-file
+  input. Turning it on releases keys still held on the remote, stops the
+  assistant and forces clipboard sharing off without changing the host's saved
+  clipboard preference; turning it off restores that preference and gives the
+  keyboard back. The picture keeps updating and Motty's own shortcuts stay
+  active, while the status line shows "Read-only" and the input controls are
+  hidden or disabled. The choice is saved with the host.
 
 Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
@@ -278,6 +283,13 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   the rectangle, RRE sub-rectangles at most the pixels), every rectangle and copy
   must lie inside the desktop, and decoders read no further than the structure
   they decode. Fuzz tests cover the message loop, ZRLE tiles and the handshake.
+* **Scrolling**: macOS Screen Sharing scrolls one point per RFB wheel notch,
+  while other servers scroll lines. A session that recognizes it (Apple's RFB
+  003.889 banner, Apple Remote Desktop authentication, or its DisplayInfo2
+  displays) sends a scroll gesture as one notch per logical pixel, paced at
+  2000 notches a second, the rate the server keeps up with without scrolling
+  on after the fingers stop; a classic wheel notch still moves the 40 logical
+  pixels of a notch. Other servers keep one notch per 40 logical pixels.
 * The remote cursor is drawn by the server into the framebuffer (the cursor
   pseudo-encoding is not requested). The local pointer over the picture is a
   crosshair.
@@ -295,8 +307,13 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   clipboard clears it. On Windows a new clipboard sequence also identifies
   a new copy of the same text. When that signal is unavailable, use Paste.
   Servers that support Extended Clipboard (TigerVNC, libvncserver and
-  compatible servers) exchange UTF-8. Other servers use Latin-1 and receive
-  `?` for characters outside that range.
+  compatible servers) exchange UTF-8. macOS Screen Sharing uses its own
+  pasteboard messages (ViewerInfo, AutoPasteboard, MiscStatus, ClipboardFetch
+  and ClipboardSend) and exchanges UTF-8 in both directions; Motty starts
+  monitoring it when sharing is on, stops it when sharing is off, and keeps a
+  copy made while sharing was off from replacing the local clipboard when
+  sharing resumes. Other servers use Latin-1 and receive `?` for characters
+  outside that range.
 * Quality and bandwidth (host editor, **Quality and bandwidth**): the colour
   depth asked from the server (32 bits by default, or 16 as 5-6-5, or 8 as
   3-3-2; every decoder widens the pixels back to 32 bits, so a smaller format
@@ -494,13 +511,19 @@ in Fit mode, including fullscreen transitions; otherwise the picture is scaled.
 
 ### Multiple monitors
 
-The host's **Use all my monitors for the remote session** switch (RDP only, off
-by default) makes a fullscreen session cover every monitor of this computer,
-as the Windows client's switch of the same name does. The host's **Open in
-fullscreen** switch (RDP only, off by default) enters fullscreen as soon as a
-user-started connection's desktop opens, after any sign-in or certificate
-dialog closes; restored tabs and automatic retries do not. Entering fullscreen
-(`Ctrl+Alt+Enter` or the toolbar button) asks Viva for a window over the box
+On a Windows client with multiple displays, an RDP host's **Fullscreen display**
+setting chooses the current display, a specific display, or all displays. The
+selection applies to the toolbar button, `Ctrl+Alt+Enter`, and **Open in
+fullscreen**. If the saved display is unavailable, the session uses the
+current display and remembers the selection for the next time.
+
+The host's **Open in fullscreen** switch enters fullscreen when a user-started
+connection's desktop opens and sign-in or certificate dialogs have closed.
+Restored tabs and automatic retries open normally.
+
+**All displays** in the display picker and **Use all my monitors for the remote
+session** on other clients request the same layout. When this is selected,
+entering fullscreen asks Viva for a window over the box
 around all monitors (`Window.SetFullscreenAllMonitors`, `Window.Monitors`) and
 gives the server the monitors through the RDPEDISP monitor layout
 (`MS-RDPEDISP` `DISPLAYCONTROL_MONITOR_LAYOUT`, `Session.ResizeMonitors`): the
@@ -791,13 +814,15 @@ releases it.
 Files copied in one remote desktop host can also be pasted into another remote
 desktop host on this computer. Where the local clipboard holds the received
 paths (macOS and Linux), the other host is offered them like any local copy.
-On Windows the promise is saved into a private directory under the system
-temporary directory when the user pastes into another remote desktop — once for
-as long as the clipboard holds that promise — and the other host is offered the
-saved files. A promised file that cannot be read is counted and left out, as in
-a download. A copy the user started keeps going while they switch to another
-host's tab or window or to another application; copying anything else on this
-computer replaces the clipboard and revokes that copy.
+On Windows the promise is offered to another host as a file list whose contents
+are read from the source host when the target pastes them: the other host sees
+the files on its clipboard as soon as it comes to the front, so its own paste
+(Ctrl+V, or Explorer's right-click Paste) works at once, and nothing is saved or
+read here until a paste asks for the bytes. A promised file whose contents
+cannot be read fails that paste without affecting the other files. A copy the
+user started keeps going while they switch to another host's tab or window or
+to another application; copying anything else on this computer replaces the
+clipboard and revokes that copy.
 
 Where the files are downloaded, the clipboard holds paths, not copies: the
 staging directory has to stay while a paste may still read it, and the system's
@@ -842,15 +867,34 @@ chroma per pixel block. The GPU texture decoder only handles AVC420; a surface
 that receives AVC444 moves to the CPU surface path, tells the display to drop
 its texture layer, and repaints from the surface.
 
+AVC420 is requested only through the v10.x capability sets; the v8.1 set
+carries SMALL_CACHE alone. A server limited to RDPGFX 8.1 (Windows 8.1,
+Server 2012 R2) therefore paints with ClearCodec, RemoteFX or
+progressive RemoteFX instead, as with current mstsc, which also does not
+request AVC420 in v8.1. Telling such a server to use H.264 ends the session with
+0x112F when its server-side encoder fails: Server 2012 R2 limits H.264 to
+2048 pixels per side and some virtual machines have no usable encoder.
+Servers that support v10.x still negotiate H.264 and AVC444 there.
+
 ### Shared folder
 
-An RDP host's **Local folder shared as a drive** names a directory on this
-computer; the remote system sees it as a drive, named after the directory, for
-as long as the session lasts (MS-RDPEFS over the `rdpdr` channel,
-`internal/rdpcore/protocol/rdpdr`). The server reads and writes it with the
-local user's rights, confined to the directory by an `os.Root`: a path or a
-symbolic link leading out of it is refused, absolute links included. Empty
-shares nothing, and a host that shares nothing keeps the channel as before
+An RDP host's **Local folder shared as a drive** shares one directory under
+its own name. On Windows, **Share drives** also lets you select individual
+drive letters. Both are off by default. Select a drive only if you trust the
+server with read and write access to the entire drive under your local
+account. The selection follows the letter, including when another disk takes
+that letter. A drive unavailable at connection time is skipped.
+
+In a Windows session, open a redirected D drive at `\\tsclient\D`. The
+server controls which redirected resources are available. Applications
+requiring a local fixed disk may still reject the path. If you also share
+the same root as a folder, it appears once. A separate folder named `D`
+appears as `D-folder` when D is redirected.
+
+Each share lasts for the session (MS-RDPEFS over the `rdpdr` channel,
+`internal/rdpcore/protocol/rdpdr`). An `os.Root` confines access to each
+shared directory or drive, rejecting paths and symlinks leading outside it,
+including absolute links. A host that shares nothing keeps the channel as before
 (joined only for the audio endpoints, its PDUs ignored). The full drive name
 travels in the device announcement's `DeviceData` field as UTF-8, with the
 characters Windows refuses in a drive name replaced by `_`, so Windows shows a
@@ -990,7 +1034,25 @@ work. The backend supports:
   host's clipboard switch and implemented with `desktop.ClipboardSharer` and
   `desktop.Resizer`. Without the agent, resize and clipboard are unavailable.
 
-Not implemented in this version: audio, file transfer, multiple monitors, video
+With clipboard sharing on, dropping local files on the desktop sends them
+through the guest agent's file transfer protocol. The guest chooses its save
+directory. The progress card cancels the current upload. Completed files stay
+in place. Empty files work, but the drop protocol cannot create empty folders.
+
+To paste into a specific folder, copy local files or folders, focus the guest
+file manager and use the paste shortcut. This needs the SPICE WebDAV port
+(`org.spice-space.webdav.0`), spice-webdavd and a guest agent that accepts
+clipboard file lists. On Linux this includes the X11 clipboard backend with
+GVfs DAV support. Some GTK builds accept drops but ignore file lists. If
+paste does nothing, try dragging the files. A paste never silently uploads
+them to another directory.
+
+Only an explicit paste offers the selection. Motty serves that list read-only
+over the SPICE channel, without a listening socket. A new copy, leaving the
+desktop, disabling sharing or disconnecting revokes access. Links and special
+files are refused. File transfer from the guest to this computer is not supported.
+
+Not implemented in this version: audio, multiple monitors, video
 streams (MJPEG/VP8/H.264), SASL/GSSAPI, channel migration, and the interpolation
 filters of scaled/composite drawing. The host form therefore offers no quality
 menu or encoding choices for SPICE, and the desktop toolbar shows encryption
@@ -1001,9 +1063,8 @@ Tests: `internal/spice` has decoder, display drawing, protocol framing,
 acknowledgement, password/TLS/SASL and fuzz tests; `internal/desktop/spice` has
 an end-to-end fake SPICE server suite (link/auth, TLS certificate callback,
 NEED_SECURED, mini and full headers, display, input, clipboard, resize and
-cursor). A real QEMU/KVM SPICE server was not available in this environment;
-real-server rendering and platform keyboard behavior remain to be verified on a
-machine with QEMU or a SPICE display server.
+cursor). File drops and clipboard reads were exercised on QEMU with a Linux guest,
+spice-vdagent 0.22.1 (X11 clipboard backend) and spice-webdavd.
 
 ## Follow-ups
 

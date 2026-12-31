@@ -104,7 +104,6 @@ func (state *State) installTerminalHandlers(session *Session) {
 	// A session can move to another window: its handlers and identity must be
 	// the new window's, naming the session's new number.
 	t.controlDraw = func(d *ui.DrawContext) { state.drawTerminalControl(d, sessionID) }
-	t.findDraw = func(d *ui.DrawContext) { state.drawFindField(d, sessionID) }
 	t.controlID, t.parts = gfx.ID{}, 0
 	t.pageIdentity(sessionID)
 	h := &t.handlers
@@ -288,10 +287,11 @@ func (state *State) terminalPageText(session *Session, context app.TextInputCont
 	return state.terminalControlText(session, context)
 }
 
-// declareTerminalPane is the pane view: the bar, the find bar and the terminal
-// control, laid out in the pane's rectangle. bounds is the pane as the window
-// paints it; the page is one window-sized tree now, so the view keeps window
-// coordinates rather than a pane-local canvas.
+// declareTerminalPane is the pane view: the bar of a split, any notice and the
+// terminal control, laid out in the pane's rectangle. The find bar floats over
+// the terminal and is painted with the pane's details. bounds is the pane as
+// the window paints it; the page is one window-sized tree now, so the view
+// keeps window coordinates rather than a pane-local canvas.
 func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	t := session.term
 	if t == nil {
@@ -301,16 +301,13 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	if !ok {
 		chrome = terminalChrome{top: infoBarHeight}
 	}
-	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
+	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t, bounds.Width))
+	forwardHeight := sessionForwardPanelHeight(bounds, chrome, state.cellHeight)
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
-	barBackground, barBorder := state.pal.workspace, state.pal.line
-	if inSplit && !inactive {
-		barBackground = barBackground.Mix(state.pal.accent, .045)
-		barBorder = state.activePaneAccent()
-	}
+	barBackground, barBorder, rule := state.splitPaneHeader(!inactive)
 	finding := !inactive && session.term.find.open
-	showingInputNotice := !inactive && !finding && state.terminalInputNoticeVisible(session)
+	showingInputNotice := !inactive && state.terminalInputNoticeVisible(session)
 	status, _ := state.sessionStatus(session)
 	if inactive {
 		state.clearTerminalRail(session)
@@ -321,26 +318,21 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	}
 
 	t.paintFinding, t.paintInSplit, t.paintInactive = finding, inSplit, inactive
-	t.paintCommandNoticeShown = state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding)
+	t.paintCommandNoticeShown = state.workspaceCommandNoticeInWorkspace(session)
 	t.paintBarBackground = barBackground
 	t.paintGeometry = geometry
-	t.paintFind = findBarSlots{}
 	t.paintSpinner, t.paintLight = ui.Box{}, ui.Box{}
 
 	// Each notice reserves its own strip across a split, including panes that
 	// do not own the notice, so changing focus does not resize the terminal.
-	noticeReserved := state.terminalInputNoticeVisibleInWorkspace(session) && (inSplit || !finding)
+	noticeReserved := state.terminalInputNoticeVisibleInWorkspace(session)
 
 	ui.Part(terminalPanePart)
 	ui.Column().Fill().Children(func() {
-		if inSplit || finding {
+		if inSplit {
 			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
-				if finding {
-					t.paintFind = state.declareFindBar(session)
-				} else {
-					t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
-				}
-				ui.Row().FillWidth().Height(1).Self(ui.End).Background(barBorder)
+				t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
+				ui.Row().FillWidth().Height(rule).Self(ui.End).Background(barBorder)
 			})
 		}
 		ui.Part(terminalBodyPart)
@@ -361,17 +353,24 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			t.handlers.Cursor = t.pointerCursor()
 			t.handlers.TextSelection = t.accessibleSelection(geometry, state.cellWidth, state.cellHeight, false)
 			terminal := ui.Control(label, &t.handlers)
-			if session.ID == state.activeSessionID && !t.find.open {
+			// AutoFocus re-requests focus on every declaration; skip it while the
+			// non-modal transfer center popover is open so it does not pull focus
+			// back from the popover and let Escape leak into the shell.
+			forwardFocused := forwardHeight > 0 && tree.Within(ui.Canvas().Focused().Scope(), sessionForwardPanelScope(session))
+			if session.ID == state.activeSessionID && !t.find.open && !state.transferCenterTakesFocus() && !forwardFocused {
 				terminal.AutoFocus()
 			}
-			terminal.Grow(1).FillWidth().Background(state.terminalGround()).Draw(t.controlDraw)
-			if geometry.bottomGap > 0 {
-				ui.Slot().Height(geometry.bottomGap).FillWidth().Shrink(0).Background(state.terminalGround())
-			}
+			// The background and vertical scrollbar span the bottom margin,
+			// but only the grid takes terminal input.
+			terminal.Grow(1).FillWidth().Background(state.terminalGround()).
+				HitOutset(0, 0, -geometry.bottomGap, 0).Draw(t.controlDraw)
 			if chrome.bottom > 0 {
 				state.declareContainerBar(session, chrome.bottom)
 			}
 		})
+		if forwardHeight > 0 {
+			state.declareSessionForwardPanel(session, forwardHeight)
+		}
 		state.declarePasteStop(session, bounds.Width, chrome.top)
 		state.declareTOTPWait(session, bounds.Width, chrome.top)
 		state.declareExpectProgress(session, bounds.Width, chrome.top)
@@ -387,7 +386,10 @@ func (state *State) drawTerminalControl(d *ui.DrawContext, sessionID uint32) {
 		return
 	}
 	session.term.expireSync()
-	geometry := terminalGeometryForArea(d.Rect, state.cellWidth, state.cellHeight, state.paddingFor(session.term))
+	gap := session.term.paintGeometry.bottomGap
+	area := d.Rect.Inset(gfx.Insets{Bottom: gap})
+	geometry := terminalGeometryForArea(area, state.cellWidth, state.cellHeight, state.paddingFor(session.term, area.Width))
+	geometry.bottomGap = gap
 	state.paintGridControl(d.Canvas, session, geometry, terminalGridFocused(d.Canvas, session, d.State.Focused))
 	// A row dragged from the docked file panel types its path here instead of
 	// moving a file, so the terminal offers itself as a target and says so while
@@ -395,9 +397,9 @@ func (state *State) drawTerminalControl(d *ui.DrawContext, sessionID uint32) {
 	if drag := state.sftpPanelPathDrag(); drag != nil {
 		session.term.pageIdentity(session.ID)
 		target := session.term.controlID
-		d.DropTarget(&drag.state, target, d.Rect, drag.accept, drag.drop)
+		d.DropTarget(&drag.state, target, area, drag.accept, drag.drop)
 		if drag.state.Target() == target {
-			state.paintSFTPDropOverlayWithIcon(d.Canvas, d.Rect, state.messages.SFTPInsertPath, iconTerminal)
+			state.paintSFTPDropOverlayWithIcon(d.Canvas, area, state.messages.SFTPInsertPath, iconTerminal)
 		}
 	}
 }

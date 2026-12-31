@@ -7,7 +7,7 @@
 click "设置"
 click "终端"
 click "行为"
-click "switch:显示延迟"
+click "switch:显示 SSH / RDP 网络延迟"
 click "主机"
 click 462 68
 type tester@127.0.0.1:2298

@@ -115,7 +115,7 @@ func startMonitorWorker(runner remotestats.Runner, notify func(), system sshconn
 
 // startMonitorDetails starts the slow disk, interface and load readings, or
 // returns nil for a system whose stream already carries them.
-func startMonitorDetails(runner remotestats.DetailRunner, notify func(), system sshconn.RemoteSystem, seconds int, selected ...remotestats.Metrics) *remotestats.DetailsWorker {
+func startMonitorDetails(runner remotestats.Runner, notify func(), system sshconn.RemoteSystem, seconds int, selected ...remotestats.Metrics) *remotestats.DetailsWorker {
 	switch system {
 	case sshconn.SystemWindows:
 		return nil

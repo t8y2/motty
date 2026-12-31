@@ -29,12 +29,14 @@ var (
 	hitTerminalMenuSearch        = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory       = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename        = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	hitTerminalMenuQuickSave     = tree.ID(terminalMenuHits, "save-snippet")
 	hitTerminalMenuCopyBlock     = tree.ID(terminalMenuHits, "terminal-menu-copy-block")
 	hitTerminalMenuCopySessionID = tree.ID(terminalMenuHits, "terminal-menu-copy-session-id")
 	hitTerminalMenuSwitch        = tree.ID(terminalMenuHits, "terminal-menu-switch-connection")
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuGutterDate     = tree.ID(terminalMenuHits, "terminal-menu-gutter-date")
 	hitTerminalMenuGutterMillis   = tree.ID(terminalMenuHits, "terminal-menu-gutter-millis")
 	hitTerminalMenuWordWrap       = tree.ID(terminalMenuHits, "terminal-menu-word-wrap")
 	hitTerminalMenuCollapseBlocks = tree.ID(terminalMenuHits, "terminal-menu-collapse-commands")
@@ -215,9 +217,7 @@ func (state *State) runAction(session *Session, item detected) {
 	case actionBrowser:
 		state.openExternal(item.target)
 	case actionCopy:
-		if err := state.options.SetClipboardText(item.target); err != nil {
-			state.status = err.Error()
-		}
+		state.copyConnectionText(item.target)
 	case actionFiles:
 		state.showInFiles(session, item.target, sftpReveal{search: item.search, shellStays: item.link})
 	case actionReveal:
@@ -321,6 +321,9 @@ func (state *State) declareTerminalMenu() {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopy, Label: messages.MenuCopy, Mnemonic: "C", Icon: icon(iconCopy), Disabled: !hasSelection})
 	rows.chord(chord(shortcutCopy))
+	if hasSelection {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuQuickSave, Label: messages.Tools.SaveAsSnippet, Icon: icon(iconSnippets)})
+	}
 	if state.terminalMenu.block != 0 {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopyBlock, Label: messages.CopyCommandBlock, Icon: icon(iconCopy)})
 	}
@@ -349,11 +352,12 @@ func (state *State) declareTerminalMenu() {
 	})
 	rows.chord(chord(shortcutWordWrap))
 	// The gutter beside the columns is one window-wide choice, and its parts
-	// are checkboxes that keep whatever the others ask for. Milliseconds turns
-	// the timestamps on when they were hidden, so choosing it always shows a
-	// time.
+	// are checkboxes that keep whatever the others ask for. Date and
+	// milliseconds turn the timestamps on when they were hidden, so choosing
+	// either always shows a time.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterDate, Label: messages.Tools.MenuGutterDate, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutterDate})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterMillis, Label: messages.Tools.MenuGutterMillis, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutterMillis})
 	if state.terminalCommandBlocks && session.term.commandBlocksActive() {
 		blocks := session.term.screen.CommandBlocks()
@@ -414,7 +418,8 @@ func (state *State) declareTerminalMenu() {
 	}
 	rows.separate()
 	if hasSelection && !state.elevated {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAddToAI, Label: messages.AIPanel.MenuAddSelection, Icon: icon(iconBot)})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAddToAI, Label: messages.AIPanel.MenuAddSelection, Icon: icon(iconBot), Disabled: state.ai.panel.editRow != 0})
+		rows.chord(chord(shortcutAddSelectionToAI))
 	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
@@ -440,6 +445,7 @@ func (state *State) declareTerminalMenu() {
 	}
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
+		rows.chord(chord(shortcutDisconnect))
 	}
 	if state.appLockEnabled() {
 		rows.separate()
@@ -484,9 +490,11 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	switch id {
 	case hitTerminalMenuCopy:
 		if selection := session.term.selection; selection.selected {
-			if err := state.options.SetClipboardText(selection.visibleText(session.term)); err != nil {
-				state.status = err.Error()
-			}
+			state.copyConnectionText(selection.visibleText(session.term))
+		}
+	case hitTerminalMenuQuickSave:
+		if sel := session.term.selection; sel.selected {
+			state.openQuickSave(session, sel.visibleText(session.term), false)
 		}
 	case hitTerminalMenuCopyBlock:
 		state.copyConnectionText(session.term.commandBlockText(state.terminalMenu.block))
@@ -513,6 +521,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:
 		state.toggleTerminalGutterTime()
+	case hitTerminalMenuGutterDate:
+		state.toggleTerminalGutterDate()
 	case hitTerminalMenuGutterMillis:
 		state.toggleTerminalGutterMillis()
 	case hitTerminalMenuCollapseBlocks:
@@ -543,9 +553,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuFiles:
 		state.Click(hitSFTPOpen)
 	case hitTerminalMenuAddToAI:
-		if selection := session.term.selection; selection.selected {
-			state.addAISelection(selection.visibleText(session.term))
-		}
+		state.addTerminalSelectionToAI(session)
 	case hitTerminalMenuAsk:
 		state.aiAskAboutSelection(session)
 	case hitTerminalMenuExplain:

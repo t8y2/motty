@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -87,6 +88,45 @@ func reorderHandle(id gfx.ID, label string, disabled bool, height float32) ui.Bo
 	return handle
 }
 
+// toolbarSettingsHiddenRow finds the saved folder row that is temporarily
+// covered by the upload dropdown.
+func (state *State) toolbarSettingsHiddenRow(group toolbarGroup) int {
+	if state.toolbarEntryAvailable(group, hitSFTPUploadDirectory) {
+		return -1
+	}
+	return slices.IndexFunc(state.toolbars.entries(group), func(entry toolbarEntry) bool {
+		return entry.Key == "upload-folder"
+	})
+}
+
+func toolbarSettingsLayoutIndex(row, hiddenRow int) int {
+	if hiddenRow >= 0 && row >= hiddenRow {
+		return row + 1
+	}
+	return row
+}
+
+func (state *State) toolbarSettingsEntry(group toolbarGroup, row int) toolbarEntry {
+	index := toolbarSettingsLayoutIndex(row, state.toolbarSettingsHiddenRow(group))
+	return state.toolbars.entries(group)[index]
+}
+
+func (state *State) toolbarSettingsCounts(group toolbarGroup) (enabled, available int) {
+	entries := state.toolbars.entries(group)
+	available = len(entries)
+	hiddenRow := state.toolbarSettingsHiddenRow(group)
+	if hiddenRow >= 0 {
+		available--
+	}
+	for i, entry := range entries {
+		spec, ok := toolbarSpecFor(group, entry.Key)
+		if i != hiddenRow && ok && state.toolbarVisible(group, spec.id) {
+			enabled++
+		}
+	}
+	return enabled, available
+}
+
 func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 	m := state.messages.Toolbars
 	if state.toolbars.summaryFormat != m.EnabledFmt {
@@ -94,19 +134,12 @@ func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 		state.toolbars.summaryFormat = m.EnabledFmt
 	}
 	for group := toolbarWindow; group <= toolbarSFTP; group++ {
-		entries := state.toolbars.entries(group)
-		enabled := 0
-		for _, entry := range entries {
-			spec, ok := toolbarSpecFor(group, entry.Key)
-			if ok && state.toolbarVisible(group, spec.id) {
-				enabled++
-			}
+		enabled, available := state.toolbarSettingsCounts(group)
+		if state.toolbars.summary[group] == "" || state.toolbars.summaryCounts[group] != enabled || state.toolbars.summarySizes[group] != available {
+			state.toolbars.summary[group] = fmt.Sprintf(m.EnabledFmt, enabled, available)
+			state.toolbars.summaryCounts[group], state.toolbars.summarySizes[group] = enabled, available
 		}
-		if state.toolbars.summary[group] == "" || state.toolbars.summaryCounts[group] != enabled || state.toolbars.summarySizes[group] != len(entries) {
-			state.toolbars.summary[group] = fmt.Sprintf(m.EnabledFmt, enabled, len(entries))
-			state.toolbars.summaryCounts[group], state.toolbars.summarySizes[group] = enabled, len(entries)
-		}
-		page.actionRow(state.toolbarGroupName(group), state.toolbars.summary[group], false,
+		page.valueActionRow(state.toolbarGroupName(group), "", state.toolbars.summary[group], false,
 			components.ButtonAction{ID: hitToolbarSettingsOpen[group], Label: m.Customize, Variant: components.ButtonDefault})
 	}
 }
@@ -118,9 +151,9 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor.rowDecl = state.declareToolbarEntry
 	editor.zoneLabel = state.toolbarDockZoneLabel
 	editor.zones = make([]toolbarDockZone, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
-	editor.rows.Key = func(i int) int { return toolbarEntryIndex(group, state.toolbars.entries(group)[i].Key) }
+	editor.rows.Key = func(i int) int { return toolbarEntryIndex(group, state.toolbarSettingsEntry(group, i).Key) }
 	editor.rows.Label = func(i int) string {
-		spec, _ := toolbarSpecFor(group, state.toolbars.entries(group)[i].Key)
+		spec, _ := toolbarSpecFor(group, state.toolbarSettingsEntry(group, i).Key)
 		return state.toolbarLabel(spec.id)
 	}
 	editor.rows.NoTypeahead = true
@@ -128,10 +161,8 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor.rows.Handle = hitToolbarHandles
 	// The terminal's size switch and the window's floating hosts sit over the list.
 	switch group {
-	case toolbarTerminal:
+	case toolbarTerminal, toolbarWindow:
 		editor.controlsHeight = 48
-	case toolbarWindow:
-		editor.controlsHeight = 68
 	}
 	editor.bodyWidth = settingsColumnMax
 	if state.terminalOnly || state.elevated {
@@ -180,7 +211,11 @@ func (state *State) clickToolbarSettings(id gfx.ID) {
 		if index < first || index >= first+len(toolbarCatalog[editor.group]) {
 			return
 		}
-		key := toolbarCatalog[editor.group][index-first].key
+		spec := toolbarCatalog[editor.group][index-first]
+		if !state.toolbarEntryAvailable(editor.group, spec.id) {
+			return
+		}
+		key := spec.key
 		entries := state.toolbars.customize(editor.group)
 		if editor.group == toolbarTerminal && key == "latency" {
 			// The switch shows the Show latency preference, so it toggles that
@@ -211,17 +246,27 @@ func (state *State) clickToolbarSettings(id gfx.ID) {
 func (state *State) moveToolbarEntry(from, to int) {
 	editor := &state.toolbarEditor
 	entries := state.toolbars.customize(editor.group)
-	if from < 0 || from >= len(entries) || to < 0 || to > len(entries) {
+	hiddenRow := state.toolbarSettingsHiddenRow(editor.group)
+	count := len(entries)
+	if hiddenRow >= 0 {
+		count--
+	}
+	if from < 0 || from >= count || to < 0 || to > count {
 		return
 	}
-	entry := entries[from]
+	// Shift only editor rows, keeping the suppressed folder row at its saved slot.
+	entry := entries[toolbarSettingsLayoutIndex(from, hiddenRow)]
 	if from < to {
 		to--
-		copy(entries[from:to], entries[from+1:to+1])
+		for i := from; i < to; i++ {
+			entries[toolbarSettingsLayoutIndex(i, hiddenRow)] = entries[toolbarSettingsLayoutIndex(i+1, hiddenRow)]
+		}
 	} else {
-		copy(entries[to+1:from+1], entries[to:from])
+		for i := from; i > to; i-- {
+			entries[toolbarSettingsLayoutIndex(i, hiddenRow)] = entries[toolbarSettingsLayoutIndex(i-1, hiddenRow)]
+		}
 	}
-	entries[to] = entry
+	entries[toolbarSettingsLayoutIndex(to, hiddenRow)] = entry
 	state.reorderToolbarDockGroup(editor.group)
 	state.toolbarDockChanged()
 }
@@ -273,8 +318,11 @@ func (state *State) declareToolbarSettingsBody() {
 		} else if editor.group == toolbarWindow {
 			state.declareFloatingHostsSetting(editor.controlsHeight)
 		}
-		entries := state.toolbars.entries(editor.group)
-		editor.list = ui.List(&editor.rows, len(entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
+		count := len(state.toolbars.entries(editor.group))
+		if state.toolbarSettingsHiddenRow(editor.group) >= 0 {
+			count--
+		}
+		editor.list = ui.List(&editor.rows, count, editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
 			Label(state.toolbarGroupName(editor.group))
 	})
@@ -283,10 +331,7 @@ func (state *State) declareToolbarSettingsBody() {
 func (state *State) declareFloatingHostsSetting(height float32) {
 	m, theme := state.messages.HostsPanel, ui.PageTheme()
 	ui.Row().FillWidth().Height(height).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
-		ui.Column().Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
-			ui.Paragraph(m.FloatRDPDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
-		})
+		ui.Text(m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Grow(1).MinWidth(0).Ellipsis()
 		state.switchBox(hitSettingsRDPFloatingHosts, state.pageFlag(state.rdpFloatingHosts), m.FloatRDP)
 	})
 }
@@ -295,7 +340,7 @@ func (state *State) declareFloatingHostsSetting(height float32) {
 // position and switch, in a row that is dragged to move it.
 func (state *State) declareToolbarEntry(row ui.ListRow) {
 	editor, theme := &state.toolbarEditor, state.Theme()
-	entry := state.toolbars.entries(editor.group)[row.Index]
+	entry := state.toolbarSettingsEntry(editor.group, row.Index)
 	spec, _ := toolbarSpecFor(editor.group, entry.Key)
 	label := state.toolbarLabel(spec.id)
 	index := toolbarEntryIndex(editor.group, entry.Key)

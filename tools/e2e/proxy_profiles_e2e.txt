@@ -56,7 +56,7 @@ expect layout clean
 shot /tmp/proxy-profile-host-manual.png
 click "Proxy profile"
 settle 300
-click "Office SOCKS · SOCKS5 · 127.0.0.1:1080"
+click "Office SOCKS (SOCKS5 127.0.0.1:1080)"
 settle 400
 expect layout clean
 shot /tmp/proxy-profile-host-selected.png

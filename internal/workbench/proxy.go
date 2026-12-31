@@ -338,7 +338,7 @@ func (state *State) hostPickerOption(id uint32) ui.ComboboxOption {
 	}
 	detail := host.Address
 	if group := strings.TrimSpace(host.Group); group != "" {
-		detail = group + " · " + detail
+		detail = group + " / " + detail
 	}
 	return ui.ComboboxOption{Label: host.Label, Detail: detail}
 }
@@ -485,6 +485,31 @@ func (state *State) proxyRouteForTarget(targetID uint32) (proxyRecord, bool) {
 		}
 	}
 	return proxyRecord{}, false
+}
+
+// hostCopyRoute resolves the route a copy will inherit. It has no route ID
+// until saved and carries no reference to the original target or its UI state.
+func (state *State) hostCopyRoute(target Host) (proxyRecord, bool) {
+	if state.hostDialogMode != hostDialogCopy || !target.isRouteTarget() {
+		return proxyRecord{}, false
+	}
+	source, ok := state.hostByID(state.hostDialogID)
+	if !ok || !source.isRouteTarget() {
+		return proxyRecord{}, false
+	}
+	route, ok := state.proxyRouteForTarget(source.ID)
+	if !ok {
+		return proxyRecord{}, false
+	}
+	jump, ok := state.hostByID(route.JumpID)
+	if !ok || !jump.isSSH() {
+		return proxyRecord{}, false
+	}
+	copied := proxyRecord{TargetID: target.ID, JumpID: jump.ID, Stopped: route.Stopped, ViaShell: route.ViaShell}
+	if route.ViaShell {
+		copied.Relay = route.Relay
+	}
+	return copied, true
 }
 
 func (state *State) openEditProxy() {
@@ -998,7 +1023,7 @@ func (state *State) refreshProxy(route *proxyRecord, routeIndex map[uint32]int) 
 	route.label = labels.String()
 	jumpCell := jump.Label
 	if route.ViaShell {
-		jumpCell += " · " + state.messages.ProxyViaShellTag
+		jumpCell += " (" + state.messages.ProxyViaShellTag + ")"
 	}
 	route.cells = [4]string{target.Label, jumpCell, status, targets.String()}
 }

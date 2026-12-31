@@ -83,7 +83,7 @@ func (state *State) declareKeysWorkspace() {
 			state.openKeysRowMenuOn(ui.Canvas())
 		})
 		if len(state.identities) == 0 {
-			view.empty = state.reserveEmptyPage(bounds, messages.KeyEmpty, messages.KeyEmptySub, messages.KeyAdd, hitKeysAdd, iconKey, true)
+			view.empty = state.reserveEmptyPage(bounds, messages.KeyEmpty, "", messages.KeyAdd, hitKeysAdd, iconKey, true)
 		} else {
 			state.keysColumns = [...]components.TableColumn{
 				{Title: messages.KeyColumnName, Width: 190},

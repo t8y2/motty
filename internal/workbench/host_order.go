@@ -69,6 +69,8 @@ func (state *State) hostNameCollator() *collation.Collator {
 		return collation.New(textlanguage.SimplifiedChinese)
 	case i18n.TraditionalChinese:
 		return collation.New(textlanguage.TraditionalChinese)
+	case i18n.Russian:
+		return collation.New(textlanguage.Russian)
 	default:
 		return collation.New(textlanguage.English)
 	}

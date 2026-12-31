@@ -1,7 +1,9 @@
 package sshconn
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -235,6 +237,148 @@ print
 	}
 }
 
+// TestPtyDirectoryIntegrationHoldsZshPromptSPForTheFirstPrompt guards issue
+// #4555: nested subshells (such as `sudo -i` into root zsh with a multi-line
+// theme) use the pty directory hook. Without the one-prompt PROMPT_SP hold
+// from issue #960, zsh prints PROMPT_EOL_MARK and wraps a row of spaces before
+// redrawing the prompt, leaving the first prompt duplicated above it.
+func TestPtyDirectoryIntegrationHoldsZshPromptSPForTheFirstPrompt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		name               string
+		line               string
+		initialSP          string
+		wantAfter          string
+		reinject           bool
+		reinjectAfterFirst bool
+	}{
+		{name: "pty-on", line: PtyDirectoryIntegration("issue4555", ""), initialSP: "setopt prompt_sp", wantAfter: "on"},
+		{name: "subshell-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on"},
+		{name: "subshell-off", line: SubshellDirectoryIntegration("issue4555"), initialSP: "unsetopt prompt_sp", wantAfter: "off"},
+		{name: "subshell-reinject-preserves-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on", reinject: true},
+		{name: "subshell-reinject-after-first-preserves-on", line: SubshellDirectoryIntegration("issue4555"), initialSP: "setopt prompt_sp", wantAfter: "on", reinjectAfterFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.line == "" {
+				t.Fatal("integration returned an empty line")
+			}
+			secondInject := ""
+			if tc.reinject {
+				secondInject = tc.line
+			}
+			midInject := ""
+			if tc.reinjectAfterFirst {
+				midInject = tc.line + "__motty_oscdir\n"
+			}
+			script := tc.initialSP + "\n" + tc.line + secondInject + `
+[[ -o prompt_sp ]] && print 'AFTER_INJECT=on' || print 'AFTER_INJECT=off'
+__motty_oscdir
+[[ -o prompt_sp ]] && print 'DURING_FIRST=on' || print 'DURING_FIRST=off'
+` + midInject + `__motty_oscdir
+[[ -o prompt_sp ]] && print 'AFTER_SECOND=on' || print 'AFTER_SECOND=off'
+`
+			var stderr strings.Builder
+			cmd := exec.Command(zsh, "-f", "-c", script)
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("zsh failed: %v\nstdout: %s\nstderr: %s", err, out, stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("zsh wrote to stderr: %q", stderr.String())
+			}
+			text := string(out)
+			if !strings.Contains(text, "AFTER_INJECT=off") {
+				t.Errorf("PROMPT_SP was not turned off right after injection: %q", text)
+			}
+			if !strings.Contains(text, "DURING_FIRST=off") {
+				t.Errorf("PROMPT_SP turned back on too early (during replacement prompt): %q", text)
+			}
+			if want := "AFTER_SECOND=" + tc.wantAfter; !strings.Contains(text, want) {
+				t.Errorf("want %q after second prompt, got %q", want, text)
+			}
+		})
+	}
+}
+
+func TestPtyDirectoryIntegrationCanonicalLineBudget(t *testing.T) {
+	token := strings.Repeat("a", 26)
+	dir350 := "/" + strings.Repeat("d", 349)
+	line := PtyDirectoryIntegration(token, dir350)
+	if line == "" {
+		t.Fatal("PtyDirectoryIntegration dropped a 350-byte startup directory")
+	}
+	// Linux's canonical input buffer holds up to 4096 bytes including the
+	// trailing newline delimiter.
+	if len(line) > 4096 || strings.Count(line, "\n") != 1 {
+		t.Fatalf("assembled line = %d bytes (limit <= 4096), newlines = %d", len(line), strings.Count(line, "\n"))
+	}
+	if !strings.Contains(line, "cd -- "+shellQuote(dir350)) {
+		t.Fatalf("assembled line omitted startup directory cd command")
+	}
+	if !strings.Contains(line, "motty-ready;"+token) {
+		t.Fatalf("assembled line omitted ready marker")
+	}
+	// Non-canonical line editors (such as Zsh ZLE) accept lines longer than
+	// MAX_CANON; long startup directories must keep both the cd and hook rather
+	// than being discarded.
+	dir700 := "/" + strings.Repeat("d", 699)
+	longLine := PtyDirectoryIntegration(token, dir700)
+	if longLine == "" {
+		t.Fatal("PtyDirectoryIntegration discarded a 700-byte startup directory")
+	}
+	if !strings.Contains(longLine, "cd -- "+shellQuote(dir700)) {
+		t.Fatalf("long assembled line omitted startup directory cd command")
+	}
+	if !strings.Contains(longLine, "motty-ready;"+token) {
+		t.Fatalf("long assembled line omitted ready marker")
+	}
+}
+
+func TestPtyDirectoryIntegrationZshErrExitKeepsShellAlive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{name: "pty", line: PtyDirectoryIntegration("issue4555", "")},
+		{name: "subshell", line: SubshellDirectoryIntegration("issue4555")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Run with ERR_EXIT enabled and no Powerlevel10k state; both
+			// __motty_th (first prompt) and __motty_tr (second prompt) must
+			// return 0 so the shell stays alive.
+			script := "setopt ERR_EXIT\n" + tc.line + `
+__motty_oscdir
+__motty_oscdir
+print 'STILL_ALIVE=1'
+`
+			var stderr strings.Builder
+			cmd := exec.Command(zsh, "-f", "-c", script)
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("zsh with ERR_EXIT exited: %v\nstdout: %q\nstderr: %s", err, out, stderr.String())
+			}
+			if !strings.Contains(string(out), "STILL_ALIVE=1") {
+				t.Fatalf("shell did not reach end of script: %q", out)
+			}
+		})
+	}
+}
+
 // assertPromptRun runs script in bash and checks that two prompts are reported
 // without a shell error, that the first prompt carries the replacement erase,
 // and that the second one no longer does.
@@ -298,5 +442,53 @@ func TestSubshellDirectoryIntegration(t *testing.T) {
 				t.Fatalf("directory report: %v %q", err, out)
 			}
 		})
+	}
+}
+
+func TestWSLIntegrationChangesToTranslatedDriveDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	root := t.TempDir()
+	mount := filepath.Join(root, "custom mount", "project")
+	if err := os.MkdirAll(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for wslpath, which runs inside the same distribution as the shell.
+	stub := `#!/bin/sh
+[ "$1" = -u ] && [ "$2" = 'C:\some project' ] || exit 1
+printf '%s\n' ` + shellQuote(mount) + "\n"
+	if err := os.WriteFile(filepath.Join(root, "wslpath"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	script := wslReportFunction + `
+__motty_wsl_cd 'C:\some project' || exit 2
+printf '%s\n' "$PWD"
+if __motty_wsl_cd 'D:\unavailable'; then exit 3; fi
+printf '%s\n' "$PWD"
+`
+	command := exec.Command(bash, "-c", script)
+	command.Dir = root
+	command.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("change directory: %v\n%s", err, output)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) != 2 || lines[0] != lines[1] {
+		t.Fatalf("working directories changed after failed translation: %q", output)
+	}
+	got, err := os.Stat(lines[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(mount)
+	if err != nil || !os.SameFile(got, want) {
+		t.Fatalf("working directory = %q, want %q", lines[0], mount)
 	}
 }

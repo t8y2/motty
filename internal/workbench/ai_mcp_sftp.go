@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 	"time"
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
+	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
@@ -21,7 +23,9 @@ import (
 const desktopTransferRootSetting = "ai.mcp.transfer_root"
 
 type desktopSFTPTarget struct {
+	ftp           *agentFTPFiles
 	connection    Connection
+	language      i18n.Language
 	done          <-chan struct{}
 	hostID, title string
 	savedHostID   string // Empty for ad hoc hosts, which still reserve remote paths by hostID.
@@ -60,11 +64,11 @@ func (hub *AIHub) setDesktopSFTPRootLocked(root agentTransferRoot) bool {
 }
 
 func desktopSFTPTools() []tools.Spec {
-	const schema = `{"type":"object","properties":{"session":{"type":"string","description":"Desktop SSH session ID from list_sessions."},"local_path":{"type":"string","description":"Absolute path under the configured Motty transfer root."},"remote_path":{"type":"string","description":"Absolute path on the SSH server."},"existing":{"type":"string","enum":["fail","replace"],"default":"fail","description":"Use replace to explicitly replace an existing destination after a successful copy."}},"required":["session","local_path","remote_path"],"additionalProperties":false}`
+	const schema = `{"type":"object","properties":{"session":{"type":"string","description":"Desktop SSH session ID from list_sessions or FTP/FTPS host ID from list_hosts."},"local_path":{"type":"string","description":"Absolute path under the configured Motty transfer root."},"remote_path":{"type":"string","description":"Absolute remote file path."},"existing":{"type":"string","enum":["fail","replace"],"default":"fail","description":"Use replace to explicitly replace an existing destination after a successful copy."}},"required":["session","local_path","remote_path"],"additionalProperties":false}`
 	return []tools.Spec{
-		{Name: tools.NameSFTPUpload, Kind: tools.Write, Schema: json.RawMessage(schema), Description: "Queue a binary-safe SFTP upload over a connected desktop SSH session. Single files only. Set existing to replace to overwrite; defaults to fail. Returns a transfer_id; use transfer_status to check completion."},
-		{Name: tools.NameSFTPDownload, Kind: tools.Write, Schema: json.RawMessage(schema), Description: "Queue a binary-safe SFTP download over a connected desktop SSH session. Single files only. Set existing to replace to overwrite; defaults to fail. Returns a transfer_id; use transfer_status to check completion."},
-		{Name: tools.NameTransferStatus, Kind: tools.Read, Schema: json.RawMessage(`{"type":"object","properties":{"transfer_id":{"type":"string"}},"required":["transfer_id"],"additionalProperties":false}`), Description: "Check a desktop SFTP transfer from this MCP client session by its transfer_id."},
+		{Name: tools.NameSFTPUpload, Kind: tools.Write, Schema: json.RawMessage(schema), Description: "Queue a binary-safe upload over a connected desktop SSH session or use an authorized FTP/FTPS host. Single files only. Set existing to replace to overwrite; defaults to fail. Returns a transfer_id; use transfer_status to check completion."},
+		{Name: tools.NameSFTPDownload, Kind: tools.Write, Schema: json.RawMessage(schema), Description: "Queue a binary-safe download over a connected desktop SSH session or use an authorized FTP/FTPS host. Single files only. Set existing to replace to overwrite; defaults to fail. Returns a transfer_id; use transfer_status to check completion."},
+		{Name: tools.NameTransferStatus, Kind: tools.Read, Schema: json.RawMessage(`{"type":"object","properties":{"transfer_id":{"type":"string"}},"required":["transfer_id"],"additionalProperties":false}`), Description: "Check a desktop file transfer from this MCP client session by its transfer_id."},
 	}
 }
 
@@ -72,7 +76,61 @@ func isDesktopSFTPTool(name string) bool {
 	return name == tools.NameSFTPUpload || name == tools.NameSFTPDownload || name == tools.NameTransferStatus
 }
 
+// Empty handles still select the active window. Window-qualified session
+// handles must never be retried against the saved host catalog.
+func savedFileHandle(handle string) bool {
+	return handle != "" && !(strings.HasPrefix(handle, "w") && strings.Contains(handle, ":"))
+}
+
+func (hub *AIHub) desktopFTPTarget(ctx context.Context, id string) (desktopSFTPTarget, error) {
+	hub.mu.Lock()
+	clients := hub.clients
+	hub.mu.Unlock()
+	if clients == nil || callEnded(ctx) {
+		return desktopSFTPTarget{}, errAgentClosed
+	}
+	b, err := clients.desktopBackend()
+	if err != nil {
+		return desktopSFTPTarget{}, err
+	}
+	if err = b.RefreshPermissions(ctx); err != nil {
+		return desktopSFTPTarget{}, err
+	}
+	catalog := b.snapshot()
+	host, ok := catalog.hostByCatalogID(id)
+	if !ok || host.Protocol != protocolFTP || !catalog.agentHosts[id] {
+		return desktopSFTPTarget{}, errAgentNoHost
+	}
+	window, _, err := hub.resolve(ctx, "")
+	if err != nil {
+		return desktopSFTPTarget{}, err
+	}
+	lang, err := aiCall(window.state, ctx, func() (i18n.Language, error) { return window.state.language, nil })
+	if err != nil {
+		return desktopSFTPTarget{}, err
+	}
+	return desktopSFTPTarget{
+		ftp:    &agentFTPFiles{Backend: hubBackend{hub}, backend: b, host: host},
+		hostID: id, savedHostID: id, language: lang, done: b.transferCtx.Done(),
+		title: strings.ToUpper(host.ftpProtocol()) + " · " + host.Label + " " + mcpDisplayAddress(catalog.login(host)+"@"+connectionAddressAndPort(host)),
+	}, nil
+}
+
+func (t desktopSFTPTarget) same(other desktopSFTPTarget) bool {
+	if t.done != other.done {
+		return false
+	}
+	if t.ftp == nil || other.ftp == nil {
+		return t.ftp == other.ftp
+	}
+	a, b := t.ftp.host, other.ftp.host
+	return a.CatalogID == b.CatalogID && sameEndpoint(a, b) && a.Credential == b.Credential && a.Encoding == b.Encoding && t.title == other.title
+}
+
 func (hub *AIHub) desktopSFTPTarget(ctx context.Context, handle string) (desktopSFTPTarget, error) {
+	if savedFileHandle(handle) {
+		return hub.desktopFTPTarget(ctx, handle)
+	}
 	window, local, err := hub.resolve(ctx, handle)
 	if err != nil || local == "" {
 		return desktopSFTPTarget{}, errors.New("provide a session ID from list_sessions")
@@ -93,7 +151,8 @@ func (hub *AIHub) desktopSFTPTarget(ctx context.Context, handle string) (desktop
 		}
 		return desktopSFTPTarget{
 			connection: s.conn, done: s.term.shell.Done(), title: s.Title,
-			hostID: s.host.CatalogID, savedHostID: s.savedCatalogID(),
+			language: state.language,
+			hostID:   s.host.CatalogID, savedHostID: s.savedCatalogID(),
 		}, nil
 	})
 }
@@ -104,7 +163,7 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	scope := hub.fileScope
 	hub.mu.Unlock()
 	if access.Mode == gate.ModeObserve || scope == nil {
-		return gate.Result{Text: "desktop SFTP transfer requires Ask or Allow all and a configured local transfer directory", IsError: true, Denied: true}
+		return gate.Result{Text: "desktop file transfer requires Ask or Allow all and a configured local transfer directory", IsError: true, Denied: true}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -133,17 +192,19 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	direction := "Download"
-	if upload {
-		direction = "Upload"
-	}
-	policy, level := "Existing files will not be overwritten.", risk.Medium
+	level := risk.Medium
 	if args.Existing == "replace" {
-		policy, level = "Replace the existing destination after a successful copy.", risk.High
+		level = risk.High
+	}
+	summary := desktopSFTPApproval(target.language, args, upload)
+	approvalSession := args.Session
+	if target.ftp != nil {
+		approvalSession = ""
+		summary = strings.Replace(summary, "SFTP", strings.ToUpper(target.ftp.host.ftpProtocol()), 1)
 	}
 	if denied := access.AuthorizeAction(ctx, gate.Request{
-		Tool: name, Kind: tools.Write, Session: args.Session, SessionLabel: target.title,
-		Summary:    fmt.Sprintf("%s one file over SFTP\nLocal: %s\nRemote: %s\n%s", direction, args.LocalPath, args.RemotePath, policy),
+		Tool: name, Kind: tools.Write, Session: approvalSession, SessionLabel: target.title,
+		Summary:    summary,
 		Assessment: risk.Assessment{Level: level},
 	}); denied != nil {
 		return *denied
@@ -152,7 +213,7 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	if err != nil {
 		return desktopHostFailure(err)
 	}
-	if current.done != target.done {
+	if !current.same(target) {
 		return desktopHostFailure(errors.New("target connection changed during approval; start a new transfer"))
 	}
 	if callEnded(ctx) {
@@ -160,6 +221,29 @@ func (hub *AIHub) runDesktopSFTPTool(ctx context.Context, name string, raw []byt
 	}
 	value, err := hub.queueDesktopSFTP(ctx, scope, current, args, upload)
 	return desktopSFTPResult(value, err)
+}
+
+func desktopSFTPApproval(lang i18n.Language, args tools.TransferArgs, upload bool) string {
+	if lang == i18n.Russian {
+		direction := "Скачать файл по SFTP"
+		if upload {
+			direction = "Отправить файл по SFTP"
+		}
+		policy := "Существующие файлы не будут перезаписаны."
+		if args.Existing == "replace" {
+			policy = "После успешного копирования существующий файл назначения будет заменён."
+		}
+		return fmt.Sprintf("%s\nНа компьютере: %s\nНа сервере: %s\n%s", direction, args.LocalPath, args.RemotePath, policy)
+	}
+	direction := "Download"
+	if upload {
+		direction = "Upload"
+	}
+	policy := "Existing files will not be overwritten."
+	if args.Existing == "replace" {
+		policy = "Replace the existing destination after a successful copy."
+	}
+	return fmt.Sprintf("%s one file over SFTP\nLocal: %s\nRemote: %s\n%s", direction, args.LocalPath, args.RemotePath, policy)
 }
 
 func desktopSFTPResult(value gate.Transfer, err error) gate.Result {
@@ -204,6 +288,10 @@ func (hub *AIHub) desktopSFTPStatus(ctx context.Context, id string) gate.Result 
 
 // Status remains available after disconnection while the owning window is unlocked.
 func (hub *AIHub) desktopSFTPStatusAllowed(ctx context.Context, task *desktopSFTPTask) bool {
+	if savedFileHandle(task.value.Session) {
+		_, err := hub.desktopFTPTarget(ctx, task.value.Session)
+		return err == nil
+	}
 	window, _, err := hub.resolve(ctx, task.value.Session)
 	if err != nil {
 		return false
@@ -257,6 +345,9 @@ func (hub *AIHub) queueDesktopSFTP(ctx context.Context, scope *desktopSFTPScope,
 		direction = "upload"
 	}
 	value := gate.Transfer{ID: "http-" + hex.EncodeToString(nonce[:]), Session: args.Session, Direction: direction, LocalPath: args.LocalPath, RemotePath: args.RemotePath, State: "queued", Protocol: "sftp"}
+	if target.ftp != nil {
+		value.Protocol = target.ftp.host.ftpProtocol()
+	}
 	if err := hub.auditDesktopSFTP(target, value, "transfer_queued", store.AuditOK); err != nil {
 		return gate.Transfer{}, fmt.Errorf("cannot audit transfer; nothing was started: %w", err)
 	}
@@ -331,16 +422,23 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	// A fresh login could point at a different asset on an access gateway.
 	var remote sftpclient.Remote
 	var err error
-	switch conn := target.connection.(type) {
-	case interface {
-		openDesktopSFTP(context.Context) (sftpclient.Remote, error)
-	}:
-		remote, err = conn.openDesktopSFTP(ctx)
-	default:
-		remote, err = target.connection.OpenSFTP()
-	}
-	if err != nil {
-		return fmt.Errorf("could not open SFTP on the selected SSH connection: %w", err)
+	if target.ftp != nil {
+		remote, args.RemotePath, err = target.ftp.open(ctx, args.Session, args.RemotePath)
+		if err != nil {
+			return err
+		}
+	} else {
+		switch conn := target.connection.(type) {
+		case interface {
+			openDesktopSFTP(context.Context) (sftpclient.Remote, error)
+		}:
+			remote, err = conn.openDesktopSFTP(ctx)
+		default:
+			remote, err = target.connection.OpenSFTP()
+		}
+		if err != nil {
+			return fmt.Errorf("could not open SFTP on the selected SSH connection: %w", err)
+		}
 	}
 	defer remote.Close()
 	checked, err := resolveTransferPath([]agentTransferRoot{task.scope.root}, args.LocalPath, upload, false)
@@ -351,7 +449,7 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	if err != nil {
 		return err
 	}
-	if current.done != target.done {
+	if !current.same(target) {
 		return errors.New("target connection changed before the transfer started")
 	}
 	if err := errors.Join(ctx.Err(), task.scope.ctx.Err(), task.period.Err()); err != nil {
@@ -359,6 +457,9 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
+	if target.ftp != nil {
+		worker.SetFilenameEncoding(target.ftp.host.Encoding)
+	}
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	if args.Existing == "replace" {

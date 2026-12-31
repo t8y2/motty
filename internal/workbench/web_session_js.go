@@ -61,6 +61,7 @@ func (conn *webDirectConn) Close() error {
 func DialWeb(config sshconn.Config, url string) Connection {
 	conn := &webConn{
 		notify:           config.Notify,
+		interactiveSFTP:  config.InteractiveOnly && config.InteractiveSFTP && !config.DeviceConsole,
 		url:              url,
 		status:           sshconn.Status{Phase: sshconn.PhaseConnecting, Endpoint: sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}},
 		shells:           map[uint32]*webShell{},
@@ -73,8 +74,9 @@ func DialWeb(config sshconn.Config, url string) Connection {
 }
 
 type webConn struct {
-	notify func()
-	url    string
+	interactiveSFTP bool
+	notify          func()
+	url             string
 
 	mu               sync.Mutex
 	status           sshconn.Status
@@ -185,6 +187,7 @@ func (conn *webConn) Share(notify func()) (Connection, error) {
 	status := conn.Status()
 	child := &webConn{
 		notify:           notify,
+		interactiveSFTP:  conn.interactiveSFTP,
 		url:              conn.url,
 		status:           sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting, Endpoint: status.Endpoint},
 		shells:           map[uint32]*webShell{},
@@ -231,9 +234,9 @@ func (conn *webConn) ProbeUserShell(ctx context.Context, user string) string {
 	return result.Path
 }
 
-func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory, script string) (string, error) {
 	raw, err := conn.call(ctx, "upload_integration", websession.UploadIntegrationArgs{
-		ShellPath: shellPath, Token: token, Directory: directory,
+		ShellPath: shellPath, Token: token, Directory: directory, Script: script,
 	})
 	if err != nil {
 		return "", err
@@ -599,6 +602,10 @@ func (shell *webShell) finish(wire *websession.WireError) {
 	})
 }
 
+func (conn *webConn) InteractiveSFTP() bool { return conn.interactiveSFTP }
+
+func (remote *webRemote) NumericOwnersOnly() bool { return remote.conn.InteractiveSFTP() }
+
 func (conn *webConn) OpenSFTP() (sftpclient.Remote, error) {
 	return conn.openSFTP(websession.OpenSftpArgs{})
 }
@@ -683,15 +690,23 @@ func (conn *webConn) ListenContext(ctx context.Context, network, address string,
 }
 
 func (conn *webConn) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
-	return conn.runCommand(ctx, command, "", limit)
+	return conn.runCommand(ctx, command, nil, "", false, limit)
+}
+
+func (conn *webConn) RunCommandInput(ctx context.Context, command string, input []byte, limit int) ([]byte, error) {
+	return conn.runCommand(ctx, command, input, "", false, limit)
 }
 
 func (conn *webConn) RunSudoCommand(ctx context.Context, command, password string, limit int) ([]byte, error) {
-	return conn.runCommand(ctx, command, password, limit)
+	return conn.runCommand(ctx, command, nil, password, true, limit)
 }
 
-func (conn *webConn) runCommand(ctx context.Context, command, password string, limit int) ([]byte, error) {
-	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Limit: limit, Password: password})
+func (conn *webConn) RunSudoCommandInput(ctx context.Context, command string, input []byte, password string, limit int) ([]byte, error) {
+	return conn.runCommand(ctx, command, input, password, true, limit)
+}
+
+func (conn *webConn) runCommand(ctx context.Context, command string, input []byte, password string, sudo bool, limit int) ([]byte, error) {
+	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Input: input, Limit: limit, Password: password, Sudo: sudo})
 	var result websession.RunCommandResult
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &result)
@@ -725,6 +740,10 @@ func (conn *webConn) StreamCommand(ctx context.Context, command string, limit in
 
 func (conn *webConn) StreamCommandInput(ctx context.Context, command string, input []byte, limit int, line func([]byte) bool) error {
 	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Input: input, Limit: limit}, line)
+}
+
+func (conn *webConn) StreamSudoCommandInput(ctx context.Context, command string, input []byte, password string, limit int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Input: input, Password: password, Sudo: true, Limit: limit}, line)
 }
 
 func (conn *webConn) StreamCommandSkippingLongLines(ctx context.Context, command string, limit int, line func([]byte) bool) error {

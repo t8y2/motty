@@ -11,7 +11,7 @@ import (
 
 // hasTerminalSource reports whether a session identifies a terminal, including default WSL.
 func hasTerminalSource(session *Session) bool {
-	return session != nil && session.term != nil && (session.host.Address != "" || session.host.isWSL())
+	return session != nil && session.term != nil && (session.host.Address != "" || session.host.isWSL() || session.host.isLocalShell())
 }
 
 // duplicateTerminal 在新标签页中复制聚焦的终端。
@@ -66,6 +66,13 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	session.mcpDuplicate = nil
 	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
 	restore := ok && state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace && state.deck.ActivePane(workspace) == pane
+	// Close a failed in-workspace copy in the background. Otherwise the
+	// deck focuses its right neighbor, which can be an unrelated host.
+	if restore && session.duplicateReturnSession != 0 {
+		if owner, source, found := state.deck.PaneForSession(layoutcore.SessionID(session.duplicateReturnSession)); found && owner == previous {
+			state.activatePane(owner, source)
+		}
+	}
 	if ok && state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		// Respect a tab the user locked while the shell was opening.
 		state.disconnect(session)
@@ -73,6 +80,7 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 		session.duplicatePending = false
 		session.splitFrom = 0
 		session.duplicateReturnWorkspace = 0
+		session.duplicateReturnSession = 0
 	} else if ended {
 		state.closeEndedSession(id)
 	} else {

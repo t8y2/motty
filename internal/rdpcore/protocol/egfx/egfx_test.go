@@ -630,7 +630,7 @@ func TestSendCapsAdvertiseAVCEnabled(t *testing.T) {
 		t.Fatalf("sent %d bytes, want %d", len(sent), wantLen)
 	}
 
-	// v10.x caps should have flags=0 (AVC enabled), v8.1 should have AVC420_ENABLED
+	// v10.x caps should have flags=0 (AVC enabled).
 	off := 10
 	for i := 0; i < 7; i++ { // v10.7 through v10.0
 		flags := binary.LittleEndian.Uint32(sent[off+8:])
@@ -639,11 +639,13 @@ func TestSendCapsAdvertiseAVCEnabled(t *testing.T) {
 		}
 		off += 12
 	}
-	// v8.1: should have FlagAVC420Enabled with the SMALL_CACHE it must be
-	// combined with (MS-RDPEGFX 2.2.3.2)
+	// v8.1 must not ask a server limited to RDPGFX 8.1 (Windows Server 2012
+	// R2) for AVC420: such servers fail the graphics subsystem (0x112F) when
+	// their own H.264 encoder cannot continue, and mstsc does not request it
+	// in v8.1 either. SMALL_CACHE alone is a valid v8.1 combination.
 	flags81 := binary.LittleEndian.Uint32(sent[off+8:])
-	if flags81 != FlagAVC420Enabled|FlagSmallCache {
-		t.Fatalf("v8.1 flags = 0x%08X, want 0x%08X (AVC420_ENABLED|SMALL_CACHE)", flags81, FlagAVC420Enabled|FlagSmallCache)
+	if flags81 != FlagSmallCache {
+		t.Fatalf("v8.1 flags = 0x%08X, want 0x%08X (SMALL_CACHE only)", flags81, FlagSmallCache)
 	}
 	off += 12
 	// v8.0: flags=0
@@ -693,9 +695,11 @@ func TestCapsConfirmSetsTheCacheCeiling(t *testing.T) {
 // RGBA for AVC420, so SendCapsAdvertise offers v10.7 through v10.0 without
 // CapsFlagAVCDisabled (MS-RDPEGFX 2.2.3.3-2.2.3.10) next to v8.1 and v8.0.
 //
-// MS-RDPEGFX 2.2.3.2 asks for SMALL_CACHE or THINCLIENT next to
-// AVC420_ENABLED; a Windows server that sees AVC420_ENABLED alone confirms
-// v8.0 instead of v8.1.
+// The v8.1 set carries SMALL_CACHE alone: AVC420_ENABLED there would make a
+// server limited to RDPGFX 8.1 (Windows Server 2012 R2) encode in H.264 and
+// end the session with 0x112F when its server-side encoder fails; mstsc does
+// not request AVC420 in v8.1 either, and servers that can use H.264 with EGFX
+// negotiate v10.x.
 func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC444(t *testing.T) {
 	var sent []byte
 	h := NewHandler(func(data []byte) error {
@@ -716,14 +720,14 @@ func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC444(t *testing.T) {
 		ver   uint32
 		flags uint32
 	}{
-		{CapVersion107, 0},
-		{CapVersion106, 0},
-		{CapVersion105, 0},
-		{CapVersion104, 0},
-		{CapVersion103, 0},
+		{CapVersion107, FlagAVCThinclient},
+		{CapVersion106, FlagAVCThinclient},
+		{CapVersion105, FlagAVCThinclient},
+		{CapVersion104, FlagAVCThinclient},
+		{CapVersion103, FlagAVCThinclient},
 		{CapVersion102, 0},
 		{CapVersion10, 0},
-		{CapVersion81, FlagAVC420Enabled | FlagSmallCache},
+		{CapVersion81, FlagSmallCache},
 		{CapVersion8, 0},
 	}
 	wantLen := 8 + 2 + len(wantCaps)*12

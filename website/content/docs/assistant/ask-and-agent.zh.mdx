@@ -9,9 +9,9 @@ description: 助手的两种模式、审批门，以及如何防止机密泄露�
 
 ### 本机 CLI 服务商
 
-选择 **Claude Code CLI**、**Codex CLI**、**OpenCode CLI**、**Pi CLI**、**Qoder CLI**、**CodeBuddy CLI** 或 **Antigravity CLI**，即可接入
+选择 **Claude Code CLI**、**Codex CLI**、**OpenCode CLI**、**Pi CLI**、**Qoder CLI**、**CodeBuddy CLI**、**Antigravity CLI**、**Kiro CLI** 或 **OMP CLI**（oh-my-pi），即可接入
 本机已安装的命令行助手。可执行文件路径留空时自动查找命令，也可填写单个可执行文件路径（支持空格，
-不支持 shell 命令或额外参数）。路径只保存在本机，不随配置同步；服务商名称、类型和模型
+不支持 shell 命令或额外参数）。Windows 上 OMP 使用 `omp.exe`，不支持 npm 的 `omp.cmd` 启动器。路径只保存在本机，不随配置同步；服务商名称、类型和模型
 选择仍按现有机制同步。
 
 打开表单或切换 CLI 类型时，路径框会显示自动找到的实际路径；未找到时会明确提示。
@@ -23,9 +23,9 @@ Motty 中不需要填写 Endpoint 或 API Key，认证和服务商配置仍由 C
 设置中点击「刷新模型」。所有 CLI 供应商都可以选择「CLI 默认模型」沿用 CLI 的设置，
 也可以手动添加模型 ID。
 
-Claude Code、CodeBuddy、OpenCode、Pi、Qoder 和 Antigravity 也会从本机 CLI 动态读取模型列表。
+Claude Code、CodeBuddy、OpenCode、Pi、Qoder、Antigravity、Kiro 和 OMP 也会从本机 CLI 动态读取模型列表。
 打开设置、选择已启用的 CLI 服务商或保存配置时会后台刷新，也可以点击「刷新模型」。
-查询不发送对话、不触发推理或登录；没有模型接口的旧版 CLI 保留默认和手动添加入口。
+查询不发送对话、不触发推理或登录；Kiro 以非交互方式读取模型列表，登录过期时刷新会直接失败，不会发起设备码登录。没有模型接口的旧版 CLI 保留默认和手动添加入口。
 失败会保留已有列表。完整刷新也不会移除当前会话明确选中的模型，即使它不再出现在列表中。
 自定义模型 ID 按原样保存，不按 HTTP 模型名称猜测能力。
 Codex 保留模型探测功能；其他 CLI 的列表仅代表查询结果，不代表已验证调用权限。
@@ -49,9 +49,11 @@ Codex 保留模型探测功能；其他 CLI 的列表仅代表查询结果，不
 | Pi | `pi` | 打开 Pi 自己的界面，用 `/login` 选择服务商并完成其浏览器或密钥流程。 |
 | CodeBuddy | `codebuddy` | 打开 CodeBuddy 自己的界面，用 `/login` 登录。 |
 | Antigravity | `agy login` | 官方浏览器授权，必要时在 CLI 中输入授权代码。 |
+| Kiro | `kiro-cli login` | 官方浏览器授权，也可主动选择「设备码登录」。 |
+| OMP | `omp login` | 先选择服务商，再完成其浏览器或密钥流程。 |
 
 完成 CLI 提示并关闭登录终端后，手动重试问题。CLI 能可靠报告状态时会重新检查认证；
-OpenCode、Pi、CodeBuddy、自定义网关或环境变量密钥模式可能仍显示「未知」，这不会阻止正常发起请求。
+OpenCode、Pi、OMP、CodeBuddy、自定义网关或环境变量密钥模式可能仍显示「未知」，这不会阻止正常发起请求。
 网络故障、模型权限错误和任意 401/403，不会一概被判为必须登录官方账号。
 
 登录终端的输入输出不会进入 AI 上下文、会话历史、录制或同步。Motty 不会把 CLI 凭据导入
@@ -59,7 +61,7 @@ OpenCode、Pi、CodeBuddy、自定义网关或环境变量密钥模式可能仍�
 指定 MCP 配置文件的开关，因此每次请求使用一个私有的 agent 目录，仅在请求期间链接现有的
 登录信息和服务商定义，结束后随目录一起删除。Antigravity 的设置、MCP 服务、插件、钩子、
 技能和规则都位于同一个 Gemini 目录，因此每次请求使用一个私有的 Gemini 目录，仅在请求期间
-共享现有登录和模型选择，结束后随目录一起删除。取消、Escape、15 分钟超时、删除
+共享现有登录和模型选择，结束后随目录一起删除。Kiro 会把每次会话保存到自己的历史中，Motty 在每次请求结束后删除本次会话。OMP 的会话保存在私有工作目录中，结束后随目录一起删除。取消、Escape、15 分钟超时、删除
 服务商或关闭窗口会停止本次登录进程，不会执行退出登录，也不会关闭用户浏览器。登录后
 不会自动重发 AI 请求或恢复终端操作。
 
@@ -69,7 +71,11 @@ OpenCode、Pi、CodeBuddy、自定义网关或环境变量密钥模式可能仍�
 打开外部 MCP 开关。CLI 自带的 shell、文件、浏览器和子代理执行通道被禁用，终端和
 SFTP 操作仍经过 Motty 的风险审批门。Pi 运行时关闭内置工具、第三方扩展、技能、上下文文件
 和用户级 MCP 服务，私有 agent 目录里只列出 Motty 的入口这一个服务。Antigravity 运行在私有
-Gemini 目录中，唯一的 MCP 服务是 Motty 的入口，并通过自定义 agent 隐藏全部内置工具。
+Gemini 目录中，唯一的 MCP 服务是 Motty 的入口，并通过自定义 agent 隐藏全部内置工具。Kiro 以 ACP 方式运行在私有目录中，目录里的私有 agent
+只开放 Motty 的入口，不加载用户级和工作区的 MCP 服务、steering 和钩子；CLI 发来的其他工具授权请求一律拒绝，
+私有 agent 未生效时直接报错。OMP 以 ACP 方式运行，关闭内置工具、其他 MCP 服务、LSP、扩展、技能、规则和上下文文件，
+会话中唯一的 MCP 服务是 Motty 的入口；CLI 发来的授权请求一律拒绝。Kiro 和 OMP 如果始终没有列出 Motty 的工具，
+会在发送提示前直接报错。
 无法提供所需隔离时会明确报错，不会降级绕过审批。
 CLI 可执行文件本身属于受信任的软件，Motty 不承诺把任意恶意程序隔离成安全程序。
 

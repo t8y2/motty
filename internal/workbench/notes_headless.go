@@ -86,7 +86,7 @@ func (h *headlessNotes) library(db noteStoreSnapshot, writable bool) *noteLibrar
 		folders:   db.folders,
 		links:     map[string]*noteLinkState{},
 		now:       time.Now,
-		text:      func(en, zh string) string { return en },
+		text:      func(en, zh, ru string) string { return en },
 		syncLinks: true,
 		baseline: func(n savedNote) []byte {
 			return db.notePayload(n)

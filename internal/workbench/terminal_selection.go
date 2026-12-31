@@ -295,16 +295,35 @@ func (state *State) selectAllTerminal(session *Session) bool {
 		return false
 	}
 	if state.terminalCopyOnSelect {
-		selection := &session.term.selection
-		text := selection.visibleText(session.term)
-		if err := state.options.SetClipboardText(text); err != nil {
-			state.showActionFailure(state.messages.MenuCopy, err, state.messages.ActionFeedback.ClipboardFailed)
-		} else {
-			selection.copied = text
-		}
+		state.copyTerminalOnSelect(session.term)
 	}
 	state.publishTerminalPrimary(session.term)
 	return true
+}
+
+// copyTerminalOnSelect records only accepted writes. A delayed completion
+// must not mark a later selection as already copied.
+func (state *State) copyTerminalOnSelect(t *terminal) {
+	selected := t.selection
+	value := selected.visibleText(t)
+	state.writeClipboardText(value, func() {
+		if t.selection == selected {
+			t.selection.copied = value
+		}
+	}, func(err error) {
+		state.showActionFailure(state.messages.MenuCopy, err, state.messages.ActionFeedback.ClipboardFailed)
+	})
+}
+
+// Native event results write to the originating window's clipboard. In a
+// browser we need the Promise result before treating the copy as successful.
+func (state *State) copyTerminalSelectionEvent(t *terminal) string {
+	if state.options.SetClipboardTextAsync != nil {
+		state.copyTerminalOnSelect(t)
+		return ""
+	}
+	t.selection.copied = t.selection.visibleText(t)
+	return t.selection.copied
 }
 
 // publishTerminalPrimary mirrors the terminal's current selection into X11
@@ -474,7 +493,7 @@ func terminalSelectionMatches(t *terminal) []term.SearchMatch {
 		text: terminalSelectionTextKey{
 			anchor: selection.anchor, focus: selection.focus, block: selection.block, bufferVersion: t.screen.BufferVersion(),
 		},
-		viewOffset: t.screen.ViewOffset(), commandGeneration: t.commandView.generation,
+		viewOffset: t.screen.ViewOffset(), rows: t.screen.ViewRows(), commandGeneration: t.commandView.generation,
 	}
 	if key != t.selectionMatchKey {
 		var query string
@@ -508,6 +527,7 @@ type terminalSelectionTextKey struct {
 }
 
 type terminalSelectionMatchKey struct {
+	rows              int
 	text              terminalSelectionTextKey
 	viewOffset        int
 	commandGeneration uint64
@@ -532,6 +552,7 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		t.selectionSnapshot = nil
 		return nil
 	}
+	geometry = t.viewGeometry(geometry, cellHeight)
 	key := terminalSelectionKey{
 		unwrapped: t.unwrapActive(), offset: t.unwrapped.offset,
 		commandGeneration: t.commandView.generation,
@@ -550,8 +571,9 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		selection.Text = t.selection.visibleText(t)
 	}
 	cols, rows := t.screen.Size()
+	rows = t.screen.ViewRows()
 	if t.unwrapActive() {
-		t.layoutUnwrapped(cols, rows, t.screen.Cursor())
+		t.layoutUnwrapped(cols, rows, t.presentedCursor())
 		rows = len(t.unwrapped.fragments)
 		geometry.area.X, geometry.area.Width = geometry.left, float32(cols)*cellWidth
 	}
@@ -617,15 +639,24 @@ func (state *State) pasteFromRightClick(session *Session) gfx.EventResult {
 	if selection.selected {
 		text := selection.visibleText(terminal)
 		if !state.terminalCopyOnSelect || text != selection.copied {
-			if err := state.options.SetClipboardText(text); err != nil {
-				state.status = err.Error()
-				return gfx.EventResult{Handled: true, Repaint: true}
-			}
-		}
-		selection.clear()
-		if !state.terminalCopyOnSelect {
+			selected, paste := *selection, state.terminalCopyOnSelect
+			id, token := session.ID, terminal.folderToken
+			state.writeClipboardText(text, func() {
+				if *selection != selected {
+					return
+				}
+				selection.clear()
+				if paste {
+					// The just-written text is known. A second clipboard
+					// request would need a new browser user gesture.
+					if current := state.clipboardPasteSession(id, terminal, token); current != nil {
+						state.pasteTerminalText(current, text)
+					}
+				}
+			}, nil)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
+		selection.clear()
 	}
 	state.pasteIntoTerminal(session)
 	return gfx.EventResult{Handled: true, Repaint: true}
@@ -706,7 +737,11 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
+			wasOpen := state.terminalMenu.open
 			state.terminalMenu.open = false
+			if state.terminalMiddleClickPasteOff {
+				return gfx.EventResult{Handled: true, Repaint: wasOpen}
+			}
 			if runtime.GOOS == "linux" {
 				if state.options.PrimarySelection != nil {
 					if value, err := state.options.PrimarySelection(); err == nil {
@@ -745,8 +780,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			selection.beginUnit(terminal.screen, terminal.screen.PointAt(position), unit)
 			result := gfx.EventResult{Handled: true, Repaint: true}
 			if state.terminalCopyOnSelect {
-				result.ClipboardText = selection.visibleText(terminal)
-				selection.copied = result.ClipboardText
+				result.ClipboardText = state.copyTerminalSelectionEvent(terminal)
 			}
 			return result
 		}
@@ -839,8 +873,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		// Finishing a selection can show matches even when its bounds did not move.
 		result := gfx.EventResult{Handled: true, Repaint: changed || selection.selected}
 		if state.terminalCopyOnSelect && selection.selected {
-			result.ClipboardText = selection.visibleText(terminal)
-			selection.copied = result.ClipboardText
+			result.ClipboardText = state.copyTerminalSelectionEvent(terminal)
 		}
 		return result
 	}
@@ -920,13 +953,10 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 	position := term.Position{Row: row, Column: edge.column}
 	if terminal.unwrapActive() && terminal.sync == nil {
 		cols, rows := terminal.screen.Size()
-		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
+		terminal.layoutUnwrapped(cols, rows, terminal.presentedCursor())
 		position = terminal.unwrapped.position(edge.column, row)
 	}
 	point := terminal.pointAtPresented(position.Row, position.Column)
-	if terminal.unwrapActive() && terminal.sync == nil {
-		point = terminal.screen.PointAt(position)
-	}
 	if selection.extendUnit(terminal.screen, point) {
 		state.publishTerminalPrimary(terminal)
 	}
@@ -1079,6 +1109,8 @@ func (state *State) terminalPositionAt(session *Session, x, y float32) term.Posi
 	// The visible grid can lead the buffer's resize while a window changes.
 	// Clamp against both so a click in the painted pane stays in the screen.
 	cols, rows := terminal.screen.Size()
+	geometry = terminal.viewGeometry(geometry, state.cellHeight)
+	rows = terminal.screen.ViewRows()
 	if cols <= 0 || rows <= 0 || geometry.cols <= 0 || geometry.rows <= 0 {
 		return term.Position{}
 	}
@@ -1090,8 +1122,8 @@ func (state *State) terminalPositionAt(session *Session, x, y float32) term.Posi
 		row = int(math.Floor(float64((y - geometry.top) / state.cellHeight)))
 	}
 	if terminal.unwrapActive() && terminal.sync == nil {
-		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
-		return terminal.unwrapped.position(min(cols-1, max(0, column)), min(rows-1, max(0, row)))
+		terminal.layoutUnwrapped(cols, rows, terminal.presentedCursor())
+		return terminal.bufferPositionAt(terminal.unwrapped.position(min(cols-1, max(0, column)), min(rows-1, max(0, row))))
 	}
 	position := term.Position{
 		Row:    min(max(row, 0), min(geometry.rows, rows)-1),

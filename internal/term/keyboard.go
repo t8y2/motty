@@ -124,24 +124,24 @@ func (t *Terminal) kittyPop(count int) {
 
 // EncodeKeyEvent turns one key event into the bytes a program reading the
 // terminal expects. flags is the active screen's kitty keyboard enhancement
-// flags; with no flags it is exactly EncodeKey with backspace for its key.
+// flags and using deleteKeys when falling back to legacy encoding.
 // Application shortcut ownership is decided by the caller, not the encoder.
-func EncodeKeyEvent(event gfx.KeyEvent, flags uint32, appCursorKeys bool, backspace byte) []byte {
-	return EncodeKeyEventWithModifyOtherKeys(event, flags, 0, appCursorKeys, backspace)
+func EncodeKeyEvent(event gfx.KeyEvent, flags uint32, appCursorKeys bool, deleteKeys DeleteKeys) []byte {
+	return EncodeKeyEventWithModifyOtherKeys(event, flags, 0, appCursorKeys, deleteKeys)
 }
 
 // EncodeKeyEventWithModifyOtherKeys turns one key event into the bytes a
 // program reading the terminal expects, honoring kitty keyboard enhancement
 // flags first, then xterm modifyOtherKeys (levels 1 and 2), and finally legacy
 // xterm encoding.
-func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyOtherKeys uint8, appCursorKeys bool, backspace byte) []byte {
+func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyOtherKeys uint8, appCursorKeys bool, deleteKeys DeleteKeys) []byte {
 	flags &= kittySupportedFlags
 	if flags == 0 {
 		if event.Release {
 			return nil
 		}
 		if modifyOtherKeys > 0 {
-			if seq := encodeModifyOtherKey(event, modifyOtherKeys, backspace); seq != nil {
+			if seq := encodeModifyOtherKey(event, modifyOtherKeys, deleteKeys.EraseByte()); seq != nil {
 				return seq
 			}
 		}
@@ -150,7 +150,14 @@ func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyO
 		if event.Key == gfx.KeyUnknown && event.Typed != "" && event.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt|gfx.ModifierMeta) == 0 {
 			return []byte(event.Typed)
 		}
-		return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, backspace)
+		return EncodeKey(event.Key, event.Modifiers, keyTextForEncoding(event), appCursorKeys, deleteKeys)
+	}
+	// Keep the key identities negotiated with the remote program. In
+	// particular, the legacy Backspace exception must stay distinct from
+	// kitty's CSI 3 ~ for Delete.
+	deleteKeys.Delete = DeleteSequenceDefault
+	if deleteKeys.Backspace == DeleteSequenceVT220 {
+		deleteKeys.Backspace = DeleteSequenceDefault
 	}
 	if event.Key.IsModifier() && flags&8 == 0 {
 		return nil
@@ -179,7 +186,7 @@ func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyO
 		if event.Release {
 			return nil
 		}
-		return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, backspace)
+		return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, deleteKeys)
 	}
 	csiu := kittyUsesCSI(event, flags, namedOK, exception)
 	eventType, includeEvent := 1, flags&2 != 0
@@ -195,7 +202,7 @@ func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyO
 			return nil
 		}
 		if namedOK {
-			return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, backspace)
+			return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, deleteKeys)
 		}
 		text := event.Typed
 		if text == "" {
@@ -205,7 +212,7 @@ func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyO
 			return nil
 		}
 		if event.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt) != 0 {
-			return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, backspace)
+			return EncodeKey(event.Key, event.Modifiers, keyTextForEncoding(event), appCursorKeys, deleteKeys)
 		}
 		return []byte(text)
 	}
@@ -510,7 +517,7 @@ func encodeModifyOtherKey(event gfx.KeyEvent, level uint8, backspace byte) []byt
 			if shift && r >= 'A' && r <= 'Z' {
 				return encode(int(r))
 			}
-			if textRune, ok := singlePrintableRune(event.Text); ok {
+			if textRune, ok := singlePrintableRune(keyTextForEncoding(event)); ok {
 				if _, legacy := controlCode(textRune); legacy {
 					return nil
 				}
@@ -521,6 +528,28 @@ func encodeModifyOtherKey(event gfx.KeyEvent, level uint8, backspace byte) []byt
 	default:
 		return nil
 	}
+}
+
+// keyTextForEncoding is the character whose control code a Control+Shift chord
+// sends: the layout's typed character when the platform reports it, otherwise
+// the unshifted Text mapped through the US-layout fallback. The returned text
+// is never shifted a second time.
+func keyTextForEncoding(event gfx.KeyEvent) string {
+	if event.Key == gfx.KeyUnknown && event.Modifiers&(gfx.ModifierControl|gfx.ModifierShift) == gfx.ModifierControl|gfx.ModifierShift {
+		if typed, ok := singlePrintableRune(event.Typed); ok {
+			// Typed is only the layout's character when the control table knows
+			// it. Shifted punctuation such as "{" or a non-Latin letter has no
+			// control code: keep the base Text below, as before this fallback
+			// existed, instead of dropping the key.
+			if _, known := controlCode(typed); known {
+				return event.Typed
+			}
+		}
+		if character, ok := singlePrintableRune(event.Text); ok {
+			return string(controlCharacter(character, true))
+		}
+	}
+	return event.Text
 }
 
 func singlePrintableRune(s string) (rune, bool) {

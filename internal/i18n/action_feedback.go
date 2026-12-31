@@ -20,6 +20,7 @@ type ActionFeedbackMessages struct {
 	BackupTooLarge            string
 	NewWindowFailed           string
 	ClipboardFailed           string
+	WebClipboardFailed        string
 	InvalidConnection         string
 }
 
@@ -34,13 +35,14 @@ var chineseActionFeedback = ActionFeedbackMessages{
 	ChangeSaveFailed:          "修改未能写入设置，请检查磁盘空间或文件权限后重试。",
 	ImportSSHConfigFailed:     "无法导入此 SSH 配置，请检查文件内容是否完整。",
 	ImportHostCatalogFailed:   "无法导入此文件，请选择 Motty 导出的主机文件。",
-	ImportUpdateRequired:      "此文件由更新版本的 Motty 导出，请更新 Motty 后再试。",
+	ImportUpdateRequired:      "此文件来自更新版本的 Motty，请升级后再导入。",
 	ImportSessionsFailedFmt:   "无法导入这些连接，请选择 %s 导出的连接文件。",
 	ImportFolderFailedFmt:     "无法导入这些会话，请选择保存 %s 会话的文件夹。",
 	ImportPrivateKeyFailedFmt: "无法导入“%s”，请重新选择可读取的 SSH 私钥文件。",
 	BackupTooLarge:            "备份文件过大，请选择其他备份。",
 	NewWindowFailed:           "暂时无法打开新窗口，请稍后重试。",
 	ClipboardFailed:           "无法写入剪贴板，请稍后重试。",
+	WebClipboardFailed:        "无法访问剪贴板，请检查浏览器的网站权限。",
 	InvalidConnection:         "连接地址有误，请按 用户名@主机地址:端口 填写，例如 admin@192.168.1.10:22。",
 }
 
@@ -62,5 +64,6 @@ var englishActionFeedback = ActionFeedbackMessages{
 	BackupTooLarge:            "This backup file is too large. Choose another backup.",
 	NewWindowFailed:           "Could not open a new window. Please try again shortly.",
 	ClipboardFailed:           "Could not write to the clipboard. Please try again.",
+	WebClipboardFailed:        "Cannot access the clipboard. Check site permissions in your browser.",
 	InvalidConnection:         "Check the connection address. Use user@host:port, for example admin@192.168.1.10:22.",
 }

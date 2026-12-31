@@ -10,9 +10,14 @@
 # host directory) or the state is lost when the container is replaced.
 FROM debian:bookworm-slim
 
-# A numeric user keeps the image free of account databases; the data and home
-# directories are owned by it so the volume inherits the right ownership.
-RUN mkdir -p /app/web /data /home/motty \
+# Install CA certificates so outbound HTTPS requests from the relay (cloud sync,
+# AI providers, etc.) can verify TLS server certificates. A numeric user keeps
+# the image free of account databases; the data and home directories are owned
+# by it so the volume inherits the right ownership.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app/web /data /home/motty \
     && chown 1000:1000 /data /home/motty
 
 COPY docker/motty-relay /app/motty-relay

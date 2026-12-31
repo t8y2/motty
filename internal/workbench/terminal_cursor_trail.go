@@ -162,7 +162,11 @@ func (state *State) resetCursorTrails() {
 
 func (state *State) paintCursorTrailSettings(page *settingsPage) {
 	t := state.messages.Tools
-	settingsChoiceRow(page, t.CursorTrailRow, t.CursorTrailDescription, &state.terminalCursorTrail, settingsCursorTrailChoices[:], state.settingsCursorTrailLabel,
+	hint := ""
+	if state.terminalCursorTrail != cursorTrailOff && page.canvas().ReduceMotion() {
+		hint = t.CursorTrailDescription
+	}
+	settingsChoiceRow(page, t.CursorTrailRow, hint, &state.terminalCursorTrail, settingsCursorTrailChoices[:], state.settingsCursorTrailLabel,
 		func() {
 			if state.terminalCursorTrail == cursorTrailOff {
 				state.resetCursorTrails()

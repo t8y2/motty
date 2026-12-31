@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"maps"
 	"slices"
+	"strings"
 
 	"motty/internal/term"
 )
@@ -118,6 +119,20 @@ func (state *screenState) diffFrom(older hostState) []byte {
 		screen = previous.screen
 	}
 	return append(out, term.ScreenDiff(screen, state.screen)...)
+}
+
+// hasVisibleContent reports whether the screen contains any non-whitespace text.
+func (state *screenState) hasVisibleContent() bool {
+	if state == nil || state.screen == nil {
+		return false
+	}
+	_, rows := state.screen.Size()
+	for y := range rows {
+		if strings.TrimSpace(state.screen.RowText(y)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // appendClipboard writes one OSC 52 clipboard replacement. The text was

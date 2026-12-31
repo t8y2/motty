@@ -26,20 +26,8 @@ func (s *State) openNoteWindow(id string) {
 	}
 	m := &s.fileWindows
 	key := "note:" + id
-	if d := m.documents[key]; d != nil {
-		if d.inMainTab {
-			s.activateDocumentTab(d.tabID)
-			return
-		}
-		m.activate(key)
+	if !s.beginDocumentOpen(key, nil) {
 		return
-	}
-	if len(m.documents) >= 8 {
-		s.fileOpenNotice(nil, s.messages.FileWindow.CannotOpen, s.messages.FileWindow.TooMany, components.ToastWarning)
-		return
-	}
-	if m.documents == nil {
-		m.documents = make(map[string]*fileDocument)
 	}
 	d := &fileDocument{owner: s, cacheKey: key, ready: true, local: true, note: &noteWindow{id: id}}
 	d.syncNoteWindow()
@@ -78,7 +66,11 @@ func (d *fileDocument) syncNoteWindow() bool {
 	source, title := n.body.String(), n.title.String()
 	changed := v.missing != missing || v.source != source || v.title != title
 	if missing && !v.missing || v.source != source {
-		n.clearNoteImages()
+		if missing {
+			n.clearNotePreview()
+		} else {
+			n.clearNoteImages()
+		}
 		n.view.clearPreviewSelection()
 		n.error = ""
 	}
@@ -91,7 +83,7 @@ func (d *fileDocument) syncNoteWindow() bool {
 	} else {
 		d.name = title
 		if strings.TrimSpace(title) == "" {
-			d.name = s.noteText("Untitled", "无标题")
+			d.name = s.noteText("Untitled", "无标题", "Без названия")
 		}
 	}
 	v.missing, v.source, v.title = missing, source, title
@@ -146,6 +138,11 @@ func (d *fileDocument) declareNoteWindow() {
 			subtitle:     d.source,
 			chipID:       hitDocumentDetachedChip,
 			chipHint:     s.messages.ModuleWindows.DragChipHint,
+			pinID:        hitDocumentTitlebarPin,
+			pinHint:      s.messages.ModuleWindows.Pin,
+			unpinHint:    s.messages.ModuleWindows.Unpin,
+			pinned:       pinnedContentWindow(d.titlebarWindow()),
+			onPin:        func() { toggleContentWindowPinned(d.titlebarWindow()) },
 			dockID:       hitDocumentTitlebarDock,
 			dockHint:     s.messages.ModuleWindows.DockBack,
 			dockDisabled: d.closePending() || s.fileWindows.closingAll,
@@ -175,7 +172,7 @@ func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
 			ui.Row().FillWidth().Height(barTabHeight).Gap(8).Shrink(0).Items(ui.Center).Children(func() {
 				label := d.name
 				if d.source != "" {
-					label = d.source + " · " + d.name
+					label = d.name + " (" + d.source + ")"
 				}
 				ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
 					Ellipsis().LineHeight(20).Grow(1).Shrink(1).MinWidth(0)
@@ -193,7 +190,7 @@ func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
 func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI, width float32) {
 	s.withNoteView(n, func() {
 		if d.note.missing {
-			ui.Text(s.noteText("Note deleted", "笔记已删除")).FontSize(14).Color(s.pal.muted)
+			ui.Text(s.noteText("Note deleted", "笔记已删除", "Заметка удалена")).FontSize(14).Color(s.pal.muted)
 			return
 		}
 		s.ensureNotePage(n, noteSurfaceWindow)
@@ -217,7 +214,7 @@ func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI, width floa
 // the mode switch.
 func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	v := &n.view
-	mode := v.mode
+	mode := n.displayMode()
 	if mode == noteSplit && width < 640 {
 		mode = noteSource
 	}
@@ -230,10 +227,7 @@ func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	if mode != notePreview {
 		s.declareNoteFormatting(n, width, true)
 	}
-	if message := n.error; message != "" || n.problem != "" {
-		if n.problem != "" {
-			message = n.problem
-		}
+	if message, _ := s.noteNotice(n); message != "" {
 		ui.Text(message).FontSize(12).Color(s.pal.danger)
 	}
 	s.declareNoteLinkNotice(n, width, 0, 0)
@@ -241,13 +235,13 @@ func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	body.Children(func() {
 		switch mode {
 		case noteSource:
-			ui.Slot().Grow(1).FillHeight().Draw(n.page.drawSource)
+			s.declareNoteSource(n, ui.Slot().Grow(1).FillHeight())
 		case notePreview:
 			s.declareNotePreview(n, width, true)
 		default:
 			pane := (width - 16) / 2
 			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {
-				ui.Slot().Grow(1).FillWidth().Draw(n.page.drawSource)
+				s.declareNoteSource(n, ui.Slot().Grow(1).FillWidth())
 			})
 			ui.Slot().Width(16)
 			ui.Column().Grow(1).Basis(0).FillHeight().Children(func() {

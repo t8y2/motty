@@ -76,11 +76,13 @@ func (state *State) aiInterject() bool {
 	if state.aiCanSteer(run, question) {
 		kind = aiSteerPending
 	}
+	run.queuedAttachments = len(ai.attachments)
 	ai.input = text.Editor{}
 	ai.notice = ""
 	ai.appendItem(aiItem{
 		kind: aiUser, text: question, pending: kind, pendingRoute: state.aiPendingRoute(question),
 		targetKey: run.targetKey, targetLabel: state.aiConversationTargetLabel(run.target, run.extras...),
+		sentRun: run,
 	})
 	// The streamed answer continues in a new bubble below this message.
 	run.open = -1
@@ -139,11 +141,12 @@ func runHasSession(run *aiRun, id string) bool {
 
 // aiDeliverSteer marks the oldest steer the agent has just read as delivered:
 // it is now part of the conversation the model answers from.
-func (state *State) aiDeliverSteer(run *aiRun) {
+func (ai *aiConversation) aiDeliverSteer(run *aiRun) {
 	run.open = -1
-	for index := range state.ai.items {
-		if state.ai.items[index].pending == aiSteerPending {
-			state.ai.items[index].pending = aiSent
+	for index := range ai.items {
+		if ai.items[index].pending == aiSteerPending {
+			ai.items[index].pending = aiSent
+			ai.items[index].steerEnd = len(ai.items)
 			return
 		}
 	}
@@ -154,13 +157,27 @@ func (state *State) aiDeliverSteer(run *aiRun) {
 // they are sent again.
 func (state *State) aiTakePending() []aiPendingMessage {
 	var messages []aiPendingMessage
+	var removed []int
 	kept := state.ai.items[:0]
-	for _, item := range state.ai.items {
+	for index, item := range state.ai.items {
 		if item.pending == aiSent {
 			kept = append(kept, item)
 			continue
 		}
+		removed = append(removed, index)
 		messages = append(messages, aiPendingMessage{text: item.text, route: item.pendingRoute})
+	}
+	for index := range kept {
+		if end := kept[index].steerEnd; end > 0 {
+			shift := 0
+			for _, position := range removed {
+				if position >= end {
+					break
+				}
+				shift++
+			}
+			kept[index].steerEnd = end - shift
+		}
 	}
 	clear(state.ai.items[len(kept):])
 	if len(kept) != len(state.ai.items) {
@@ -192,14 +209,18 @@ func (state *State) aiPendingRoute(question string) string {
 // aiSendQueued sends text that waited for a run as the next question. The
 // message box may hold a draft typed since, so it is set aside for the send and
 // restored afterwards: a draft never goes out because a run ended.
-func (state *State) aiSendQueued(question string) {
+func (state *State) aiSendQueued(question string, queuedAttachments int) {
 	ai := &state.ai
-	draft := ai.input
+	draft, files := ai.input, ai.attachments
+	ai.attachments = files[:queuedAttachments:queuedAttachments]
 	ai.input = text.Editor{}
 	ai.input.Insert(question)
 	state.aiSend()
 	ai.input = draft
-	if ai.run == nil {
+	if ai.run != nil {
+		ai.attachments = slices.Clone(files[queuedAttachments:])
+	} else {
+		ai.attachments = files
 		// Not sent (the model is missing, or a file is still being read): the
 		// question goes back in front of the draft, not over it.
 		state.aiSetDraft(question)
@@ -222,7 +243,7 @@ func (state *State) aiSetDraft(question string) {
 // ended. A run that completed sends them as the next question; a stopped,
 // failed or escalated run gives them back to the message box so nothing is
 // lost.
-func (state *State) aiFinishPending(messages []aiPendingMessage, completed bool) {
+func (state *State) aiFinishPending(messages []aiPendingMessage, queuedAttachments int, completed bool) {
 	if len(messages) == 0 {
 		return
 	}
@@ -236,11 +257,11 @@ func (state *State) aiFinishPending(messages []aiPendingMessage, completed bool)
 	}
 	question := strings.Join(texts, "\n")
 	if completed && !changed {
-		state.aiSendQueued(question)
+		state.aiSendQueued(question, queuedAttachments)
 		return
 	}
 	state.aiSetDraft(question)
 	if changed {
-		state.ai.notice = state.noteText("The connection selection or tab numbers changed. Check the targets and resend the queued message.", "连接选择或标签编号已变更。请核对目标后重新发送排队消息。")
+		state.ai.notice = state.noteText("The connection selection or tab numbers changed. Check the targets and resend the queued message.", "连接选择或标签编号已变更。请核对目标后重新发送排队消息。", "Выбранные подключения или номера вкладок изменились. Проверьте получателей и повторно отправьте сообщение из очереди.")
 	}
 }

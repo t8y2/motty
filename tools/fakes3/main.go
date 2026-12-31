@@ -2,7 +2,8 @@
 // end-to-end script (tools/e2e/cloudsync_e2e.txt). It listens on loopback only,
 // serves one path-style bucket named "e2e", requires a SigV4 Authorization
 // header for the access key "AKIAE2E" (the signature itself is verified by the
-// tests of internal/s3, not here), honours If-Match, and logs every request.
+// tests of internal/s3, not here), honours If-Match, lists objects under a
+// prefix for backup versions, and logs every request.
 //
 //	go run ./tools/fakes3 19000
 package main
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -47,6 +49,22 @@ func main() {
 		key, ok := strings.CutPrefix(r.URL.Path, "/e2e/")
 		if !ok {
 			fail(http.StatusNotFound, "NoSuchBucket")
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			prefix := r.URL.Query().Get("prefix")
+			var keys []string
+			for name := range objects {
+				if strings.HasPrefix(name, prefix) {
+					keys = append(keys, name)
+				}
+			}
+			sort.Strings(keys)
+			fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>`)
+			for _, name := range keys {
+				fmt.Fprintf(w, `<Contents><Key>%s</Key><Size>%d</Size></Contents>`, name, len(objects[name]))
+			}
+			fmt.Fprint(w, `</ListBucketResult>`)
 			return
 		}
 		body, exists := objects[key]

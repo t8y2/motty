@@ -104,7 +104,9 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 	if dereference {
 		tarFlags = "-chzf "
 	}
-	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar " + tarFlags + archive + " " + base
+	// The archive goes to a file. Discard verbose listings on stdout so
+	// they cannot exceed the SSH command's output limit.
+	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar " + tarFlags + archive + " " + base + " >/dev/null"
 	_, err = next.archiveCommand(ctx, cmd, 4096)
 	worker.releaseSource(next.id)
 	cancel()
@@ -121,7 +123,7 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 	worker.setArchiveStage(next.id, ArchiveDownloading)
 	worker.setTotals(next.id, 1, info.Size())
 	item := remotePlanItem{remote: archive, mode: 0o600, size: info.Size()}
-	written, _, err := worker.downloadFile(client, item, local, "", ExistingFail, nil, generation, next.id, 0, 0)
+	written, _, err := worker.downloadFile(client, item, local, "", ExistingFail, nil, generation, next.id, 0, 0, nil)
 	if err == nil && written != info.Size() {
 		return io.ErrUnexpectedEOF
 	}

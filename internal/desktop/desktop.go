@@ -8,6 +8,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"time"
 )
@@ -100,8 +101,14 @@ const (
 	KeyF11
 	KeyF12
 	KeyShift
+	// KeyControl is the left Control key. Some applications, including
+	// VirtualBox, use the right one as a separate shortcut.
 	KeyControl
+	KeyControlRight
+	// KeyAlt is the left Alt key; KeyAltRight is the right one, which Windows
+	// reports as a key of its own (AltGr shares the physical key).
 	KeyAlt
+	KeyAltRight
 	KeyMeta
 	KeyCapsLock
 	KeyMenu
@@ -284,6 +291,15 @@ type AccountSource interface {
 	Account() (username, password string, ok bool)
 }
 
+// GuestFiles separates explicit drops (saved by the guest agent) from
+// clipboard pastes (read on demand until the caller revokes ctx). Unlike
+// FileClipboard, neither operation may run as background clipboard sync.
+type GuestFiles interface {
+	Session
+	SendDroppedFiles(ctx context.Context, paths []string, progress func(FileProgress)) (int, error)
+	OfferPasteFiles(ctx context.Context, paths []string) error
+}
+
 // FileClipboard is a Session that can give files from this computer to the
 // remote system's clipboard, so that the remote user pastes them: RDP does, as
 // a clipboard file transfer; VNC has no such transfer and does not implement it.
@@ -296,6 +312,36 @@ type FileClipboard interface {
 	// Err values below or a failure of the connection; the FileOffer comes back
 	// with it so the path that caused it can be named.
 	SetClipboardFiles(paths []string) (FileOffer, error)
+	// SetClipboardFileSources makes files whose bytes come from somewhere other
+	// than a path on this computer, such as the files another remote desktop
+	// copied, what the remote clipboard holds. The list is made before it
+	// returns; Open is called for a file's bytes only when the remote pastes it,
+	// so nothing is read from the source until then. The error is one of the Err
+	// values below or a failure of the connection.
+	SetClipboardFileSources(files []FileSource) (FileOffer, error)
+}
+
+// FileImageClipboard is a FileClipboard that can also announce a picture
+// alongside copied files (for screenshot tools that put both file paths and
+// image data on the local clipboard), so a remote file manager can paste the
+// file while a remote chat or image editor can paste the picture.
+type FileImageClipboard interface {
+	FileClipboard
+	SetClipboardFilesWithImage(paths []string, png []byte) (FileOffer, error)
+}
+
+// FileSource is one file or folder to offer to a remote clipboard whose bytes
+// are not at a path on this computer: Name is its path inside the selection,
+// `\` separated, and Open returns the file's contents when the remote pastes
+// it. It is how the files one remote desktop copied are offered to another.
+type FileSource struct {
+	Name string
+	// Size is the file's length; -1 when the remote did not name it, and
+	// ignored for a folder.
+	Size int64
+	Dir  bool
+	// Open returns the file's contents; nil for a folder.
+	Open func() (io.ReadCloser, error)
 }
 
 // ImageClipboard is a Session that can give the picture on this computer's
@@ -336,6 +382,16 @@ type ClipboardSharer interface {
 type CommandPaste interface {
 	Session
 	CommandPastes() bool
+}
+
+// WheelScaler is a Session whose server scrolls a different distance per wheel
+// notch than the workbench's default. VNC reports it for macOS Screen Sharing,
+// which scrolls one point per notch rather than whole lines.
+type WheelScaler interface {
+	Session
+	// WheelPixelsPerNotch reports how many logical pixels of a scroll gesture
+	// one wheel notch moves on this server. Zero keeps the workbench's default.
+	WheelPixelsPerNotch() float32
 }
 
 // SetClipboardSharing resumes VNC without asking for the server's previous
@@ -412,9 +468,9 @@ type FileLister interface {
 
 // FileProgress is how far files being received have come.
 type FileProgress struct {
-	// Name is the entry being saved, a `/` separated path inside the selection.
+	// Name is the entry being transferred, a `/` separated path inside the selection.
 	Name string
-	// Done is the bytes saved so far out of Size, which is -1 when the remote
+	// Done is the bytes transferred so far out of Size, which is -1 when the remote
 	// did not say how large its files are.
 	Done, Size int64
 }
@@ -482,6 +538,13 @@ type Resizer interface {
 type Refresher interface {
 	Session
 	Refresh(rect Rect) error
+}
+
+// FrameRefresher is a Session that can request all pixels of the current view
+// on demand while keeping the connection open.
+type FrameRefresher interface {
+	Session
+	RefreshFrame() error
 }
 
 // Screen is one display of a remote desktop as the server describes it: the
@@ -657,6 +720,14 @@ type Options struct {
 	// backend neither sends the local clipboard nor keeps the remote's; a
 	// backend that implements ClipboardSharer can turn it on while it runs.
 	Clipboard bool
+	// ShowLocalPointer keeps the local system pointer visible when a VNC
+	// server sends no visible pointer shape: an empty (0x0) shape or a mask
+	// with no opaque pixel. A server on a headless X display, such as
+	// x0vncserver without a physical mouse, may send such a shape and the
+	// remote desktop shows no pointer to aim with; this shows the local one.
+	// Off keeps the server's pointer hidden, so a pointer the server paints
+	// into the picture is not doubled. RDP and SPICE ignore it.
+	ShowLocalPointer bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
 	// the remote clipboard's file list without its content, so the caller reads
 	// the content later (see FileLister): when a local paste asks for it, or
@@ -839,7 +910,11 @@ type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 // ClipboardOfferStatus describes the current remote format announcement.
 type ClipboardOfferStatus struct {
 	Version                            uint64
+	RemoteVersion                      uint64 // last server announcement, unaffected by local offers
+	FileOfferStart                     uint64 // first announcement of the current file selection
 	Ready, Pending, Accepted, Rejected bool
+	HasFiles                           bool // current remote announcement contains file formats
+	FileListPending                    bool // waiting for the current remote file descriptors
 }
 type ClipboardConfirmer interface {
 	ClipboardOfferStatus() ClipboardOfferStatus

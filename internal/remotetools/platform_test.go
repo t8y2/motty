@@ -655,9 +655,9 @@ func TestUnixCommandsAreWrappedForNonPOSIXLoginShells(t *testing.T) {
 			want   string
 			run    func(Runner)
 		}{
-			{"processes", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = Processes(ctx, r, SortCPU) }},
-			{"snapshot-linux", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
-			{"snapshot-darwin", "darwin", "LC_ALL=C /bin/ps -A ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"processes", "linux", psTextLocale + "ps -e ", func(r Runner) { _, _ = Processes(ctx, r, SortCPU) }},
+			{"snapshot-linux", "linux", psTextLocale + "ps -e ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"snapshot-darwin", "darwin", psTextLocale + "/bin/ps -A ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
 			{"signal", "linux", "kill -TERM 42 2>&1", func(r Runner) { _ = SendSignal(ctx, r, 42, Terminate) }},
 			{"renice", "linux", "renice 5 -p 42 2>&1", func(r Runner) { _ = Renice(ctx, r, 42, 5) }},
 			{"process-guard", "linux", "# motty-process-guard\n", func(r Runner) { _ = SendSignalToProcess(ctx, r, proc, Terminate) }},
@@ -1046,5 +1046,70 @@ esac
 				}
 			}
 		})
+	}
+}
+
+type inputCaptureRunner struct {
+	commands []string
+	inputs   []string
+	output   []byte
+	err      error
+}
+
+func (r *inputCaptureRunner) RunCommand(_ context.Context, command string, _ int) ([]byte, error) {
+	r.commands = append(r.commands, command)
+	r.inputs = append(r.inputs, "")
+	return r.output, r.err
+}
+
+func (r *inputCaptureRunner) RunCommandInput(_ context.Context, command string, input []byte, _ int) ([]byte, error) {
+	r.commands = append(r.commands, command)
+	r.inputs = append(r.inputs, string(input))
+	return r.output, r.err
+}
+
+func TestSystemRunnerSendsUnixScriptsOverStdin(t *testing.T) {
+	raw := &inputCaptureRunner{output: []byte("docker\n")}
+	runner := ForContainerTool(raw, "linux", "")
+	resolved, rt, err := ResolveEngine(context.Background(), runner)
+	if err != nil || rt != RuntimeDocker {
+		t.Fatalf("ResolveEngine: rt=%v err=%v", rt, err)
+	}
+	if _, err := Contexts(context.Background(), runner); err != nil {
+		t.Fatalf("Contexts: %v", err)
+	}
+	if _, err := resolved.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatalf("resolved RunCommand: %v", err)
+	}
+	if len(raw.commands) != 3 {
+		t.Fatalf("got %d commands, want 3", len(raw.commands))
+	}
+	for i, cmd := range raw.commands {
+		if cmd != unixInputCommand {
+			t.Fatalf("command[%d] = %q, want %q", i, cmd, unixInputCommand)
+		}
+		if !strings.HasSuffix(raw.inputs[i], "\n") {
+			t.Fatalf("input[%d] missing trailing newline", i)
+		}
+	}
+	if !strings.HasPrefix(raw.inputs[0], probeMarker+"\n") || len(raw.inputs[0]) <= 9000 {
+		t.Fatalf("probe input unexpected: len=%d", len(raw.inputs[0]))
+	}
+	if !strings.Contains(raw.inputs[1], "context ls") {
+		t.Fatalf("context input missing context ls: %q", raw.inputs[1])
+	}
+	if !strings.Contains(raw.inputs[2], "docker ps -a") {
+		t.Fatalf("resolved input missing command: %q", raw.inputs[2])
+	}
+}
+
+func TestSystemRunnerFallsBackToPosixShellCommandWithoutInput(t *testing.T) {
+	raw := &captureRunner{output: []byte("docker\n")}
+	runner := ForContainerTool(raw, "linux", "")
+	if _, _, err := ResolveEngine(context.Background(), runner); err != nil {
+		t.Fatalf("ResolveEngine: %v", err)
+	}
+	if !strings.HasPrefix(raw.command, "exec /bin/sh -c '") {
+		t.Fatalf("expected posixShellCommand fallback, got %q", raw.command)
 	}
 }

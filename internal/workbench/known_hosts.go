@@ -55,7 +55,7 @@ func knownHostRowLabel(cells [7]string) string {
 			continue
 		}
 		if b.Len() > 0 {
-			b.WriteString(" · ")
+			b.WriteString(", ")
 		}
 		b.WriteString(cell)
 	}
@@ -151,7 +151,7 @@ func (state *State) refreshKnownHosts(report bool) {
 		flags := entry.Marker
 		if entry.Hashed {
 			if flags != "" {
-				flags += " · "
+				flags += ", "
 			}
 			flags += "|1|"
 		}
@@ -163,7 +163,7 @@ func (state *State) refreshKnownHosts(report bool) {
 			searchText: strings.ToLower(strings.Join([]string{
 				hosts, entry.KeyType, entry.Fingerprint, entry.Comment,
 			}, " ")),
-			selectLabel: hosts + " · " + entry.Fingerprint,
+			selectLabel: hosts + " " + entry.Fingerprint,
 			rowLabel:    knownHostRowLabel(cells),
 		}
 	}

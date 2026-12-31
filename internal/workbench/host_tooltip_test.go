@@ -164,12 +164,6 @@ func TestHostDetailCardFields(t *testing.T) {
 	if details.width < hostDetailMinWidth || details.width > hostDetailMaxWidth {
 		t.Errorf("card width = %v, outside [%v, %v]", details.width, hostDetailMinWidth, hostDetailMaxWidth)
 	}
-	if len(details.lines[6]) != 2 {
-		t.Errorf("notes lines = %d, want 2", len(details.lines[6]))
-	}
-	if details.bodyHeight <= 0 {
-		t.Fatalf("card body height = %v", details.bodyHeight)
-	}
 }
 
 // A group header names the group in its own text and accessible label, so

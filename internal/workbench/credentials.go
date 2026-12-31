@@ -115,7 +115,7 @@ func (catalog *hostCatalog) usesCredential(host Host) bool {
 // the password prompt keeps the host's own.
 func (catalog *hostCatalog) usesPasswordCredential(host Host) bool {
 	entry, ok := catalog.credentialByID(host.Credential)
-	return ok && !entry.usesKey()
+	return ok && !entry.usesKey() && (!host.PromptUsername || !host.askedUser || entry.User == "" || entry.User == host.User)
 }
 
 // passwordSecret is the vault name of the password that answers the password
@@ -598,7 +598,7 @@ var (
 func (state *State) hostOffersCredential() bool {
 	editor := &state.editor
 	switch editor.protocol {
-	case protocolSSH:
+	case protocolSSH, protocolSFTP:
 		return editor.auth.usesPassword()
 	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 		return true
@@ -770,7 +770,7 @@ const defaultSSHHostUser = "root"
 // asked to be prompted for a missing username: the host then names none and
 // its tab asks when it connects.
 func (state *State) newSSHHostDefaultUser() string {
-	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH {
+	if state.hostDialogMode != hostDialogAdd || !state.editor.protocol.usesSSH() {
 		return ""
 	}
 	if state.hostCredentialUsername() != "" {
@@ -786,6 +786,9 @@ func (state *State) newSSHHostDefaultUser() string {
 }
 
 func (state *State) hostSSHUserHint() string {
+	if state.editor.promptUsername {
+		return ""
+	}
 	if username := state.hostCredentialUsername(); username != "" {
 		return username
 	}
@@ -793,7 +796,7 @@ func (state *State) hostSSHUserHint() string {
 		return state.hostDefaultUserHint(username)
 	}
 	// A host left without a username is asked for one when it connects.
-	if state.sshPromptUsername && state.editor.protocol == protocolSSH {
+	if state.sshPromptUsername && state.editor.protocol.usesSSH() {
 		return state.messages.FieldUserAskedOnConnect
 	}
 	return state.hostSystemUserHint()

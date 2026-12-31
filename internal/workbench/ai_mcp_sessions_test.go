@@ -1,13 +1,16 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/sshconn"
 )
 
 func TestDesktopMCPNestedPromptReadiness(t *testing.T) {
@@ -102,5 +105,130 @@ func TestDesktopMCPBusySession(t *testing.T) {
 	check(gate.TerminalBusy)
 	if result := call(tools.NameTerminalExec, args); !result.IsError || !strings.Contains(result.Content[0].Text, "list_sessions") {
 		t.Errorf("overlapping exec: %s", result.Content[0].Text)
+	}
+}
+
+func TestDesktopMCPEndedSessionRecoveryHints(t *testing.T) {
+	w := newIntegratedExecWorld(t, "ops$ ")
+	state := w.state
+	session := &state.sessions[0]
+	hostID := session.savedCatalogID()
+	state.agentHosts = map[string]bool{hostID: true}
+	setDesktopMCPMode(t, state.options.AIStorePath, "allow-all")
+	hub := NewAIHub(state.options.AIStorePath)
+	t.Cleanup(hub.Close)
+	hub.Add(state, nil)
+	if err := hub.Reconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	state.Wake()
+	call := func(name, args string) mcpHTTPTestResult {
+		t.Helper()
+		return mcpHTTPToolCall(t, state, hub.Address(), state.ai.mcpToken, name, args)
+	}
+	handle := hubHandle(1, sessionHandle(session.ID))
+	execArgs := fmt.Sprintf(`{"session":%q,"command":"rm /ro","timeout_seconds":2}`, handle)
+	reconnectArgs := fmt.Sprintf(`{"session_id":%q}`, handle)
+
+	// Run a command whose shell exits with status 1 mid-command (as with set -e
+	// after a failing rm). Automatic reconnect stays off; desktop MCP tells the
+	// agent why the shell ended and points at session_reconnect.
+	midDone := make(chan gate.Result, 1)
+	go func() {
+		ctx := gate.WithOutputOwner(context.Background(), "client-1")
+		midDone <- hub.dispatch(ctx, tools.NameTerminalExec, []byte(execArgs))
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		state.Wake()
+		if session.term.exec != nil && session.term.exec.sent {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if session.term.exec == nil || !session.term.exec.sent {
+		t.Fatal("mid-command exec did not send")
+	}
+	w.shell.say("rm: cannot remove /var/www/app: Read-only file system\r\n")
+	w.shell.end(&exitStatus{code: 1})
+	var midRes gate.Result
+	for {
+		state.Wake()
+		select {
+		case midRes = <-midDone:
+			goto gotMid
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+gotMid:
+	if !midRes.IsError || !strings.Contains(midRes.Text, "status 1") ||
+		!strings.Contains(midRes.Text, "bash -c") ||
+		!strings.Contains(midRes.Text, "session_reconnect") ||
+		!strings.Contains(string(midRes.Structured), `"session_ended":true`) {
+		t.Fatalf("mid-command shell exit = %+v, want exit status 1 and session_reconnect guidance", midRes)
+	}
+	if !session.term.ended || !state.canReconnect(session) || session.reconnectPending {
+		t.Fatalf("expected ended reconnectable session without auto-reconnect: ended=%v canReconnect=%v pending=%v", session.term.ended, state.canReconnect(session), session.reconnectPending)
+	}
+
+	// Authorized host: subsequent exec, start and send guide the agent to session_reconnect.
+	dispatch := func(tool, raw string) gate.Result {
+		t.Helper()
+		done := make(chan gate.Result, 1)
+		go func() {
+			ctx := gate.WithOutputOwner(context.Background(), "client-1")
+			done <- hub.dispatch(ctx, tool, []byte(raw))
+		}()
+		for {
+			state.Wake()
+			select {
+			case res := <-done:
+				return res
+			default:
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		tool string
+		args string
+	}{
+		{tools.NameTerminalExec, execArgs},
+		{tools.NameTerminalStart, fmt.Sprintf(`{"session":%q,"command":"rm /ro"}`, handle)},
+		{tools.NameTerminalSend, fmt.Sprintf(`{"session":%q,"enter":true}`, handle)},
+	} {
+		res := dispatch(tc.tool, tc.args)
+		if !res.IsError || !strings.Contains(res.Text, "session_reconnect") || !strings.Contains(res.Text, "terminal_open") {
+			t.Errorf("%s on ended authorized session = %+v, want session_reconnect guidance", tc.tool, res)
+		}
+	}
+
+	// Unauthorized saved host: session_reconnect remains refused, and both tools
+	// point to the host authorization setting instead of a vague host-ID error.
+	delete(state.agentHosts, hostID)
+	refused := call(mcpSessionReconnect, reconnectArgs)
+	if !refused.IsError || !strings.Contains(refused.Content[0].Text, "Allow MCP agents to connect to this host") {
+		t.Errorf("unauthorized session_reconnect = %+v, want host authorization guidance", refused)
+	}
+	execUnauth := call(tools.NameTerminalExec, execArgs)
+	if !execUnauth.IsError || !strings.Contains(execUnauth.Content[0].Text, "Allow MCP agents to connect to this host") {
+		t.Errorf("exec on ended unauthorized session = %+v, want host authorization guidance", execUnauth)
+	}
+
+	// Re-authorizing lets session_reconnect dial again.
+	state.agentHosts[hostID] = true
+	reconn := call(mcpSessionReconnect, reconnectArgs)
+	if reconn.IsError {
+		t.Fatalf("authorized session_reconnect failed: %+v", reconn)
+	}
+	// While the session is connecting (not reconnectable), errNoShell must not
+	// tell the agent that the session has ended.
+	session.term.ended = false
+	session.term.shell = nil
+	session.phase = sshconn.PhaseConnecting
+	connecting := call(tools.NameTerminalExec, execArgs)
+	if !connecting.IsError || strings.Contains(connecting.Content[0].Text, "session_reconnect") {
+		t.Errorf("exec while connecting = %+v, must not claim session ended", connecting)
 	}
 }

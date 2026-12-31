@@ -11,7 +11,6 @@ type SessionLogsMessages struct {
 	FilterSort, SortNewest, SortOldest, SortLongest, SortShortest                            string
 	FieldStopped                                                                             string
 	Title                                                                                    string
-	Description                                                                              string
 
 	// The search box and the four filters. The labels are what assistive
 	// technology reads on a trigger whose visible text is the current choice.
@@ -55,7 +54,7 @@ type SessionLogsMessages struct {
 	CountFmt, CountFilteredFmt   string
 	LoadMore                     string
 	Loading, LoadingHint         string
-	Empty, EmptyHint             string
+	Empty                        string
 	NoMatches, NoMatchesHint     string
 	ClearFilters                 string
 	Unavailable, UnavailableHint string
@@ -120,11 +119,11 @@ type SessionLogsMessages struct {
 var chineseSessionLogs = SessionLogsMessages{
 	ApplyRange: "应用范围",
 	DateToday:  "今天", DateYesterday: "昨天", DateEarlier: "更早",
-	CountSummaryFmt: "已加载 %d / %d 条 · 全部 %d", TimeCustom: "自定义日期", DateFrom: "开始日期", DateThrough: "结束日期（含当天）", InvalidDateRange: "请输入有效的 YYYY-MM-DD 日期，开始日期不能晚于结束日期。", CustomRangeHintFmt: "日期范围：%s 至 %s",
+	CountSummaryFmt: "已加载 %d / %d 条，共 %d 条", TimeCustom: "自定义日期", DateFrom: "开始日期", DateThrough: "结束日期（含当天）", InvalidDateRange: "请输入有效的 YYYY-MM-DD 日期，开始日期不能晚于结束日期。", CustomRangeHintFmt: "日期范围：%s 至 %s",
 	FilterSort: "会话排序", SortNewest: "最新优先", SortOldest: "最早优先", SortLongest: "时长降序", SortShortest: "时长升序",
 	FieldStopped:      "记录停止",
 	More:              "更多会话日志操作",
-	ClearSelectionFmt: "%s：本机日志库中本次选定的 %d 条记录，含 %d 条收藏。范围不受当前筛选影响。\n确认后只删除本次快照；后来新增的记录保留。清除未收藏时，后来被收藏的记录也会保留。\n活动连接不会关闭；删除后该会话不自动补录。命令历史、录制和诊断日志不受影响。",
+	ClearSelectionFmt: "%s：将删除本机日志库中当前选定的 %d 条记录（含 %d 条收藏），不受筛选条件影响。\n仅删除本次范围内的记录，后续新增或新收藏的记录保留。\n活动连接不会关闭，命令历史、录制和诊断日志不受影响。",
 	NewLocal:          "新建本地终端",
 	Reopen:            "再次连接", ChooseHost: "选择主机", LocateHost: "定位主机", CopyMetadata: "复制元数据摘要",
 	TargetChangedFmt: "连接目标已改变。\n记录：%s\n当前：%s\n使用当前主机配置创建新会话？", TargetChangedAgain: "目标再次发生变化，请取消后重新确认。",
@@ -133,8 +132,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	EventStarted: "开始会话", EventHostKeyPrompt: "等待主机密钥确认", EventAuthenticating: "认证中",
 	EventFinished: "会话结束", EventRecovered: "恢复时发现会话中断", ResultSummaryFmt: "依据记录结果：%s",
 	FieldRecovered: "恢复发现", DurationRecoveredFmt: "%s（截至恢复）", FieldHostname: "主机名", FieldPort: "端口", FieldShell: "Shell",
-	Title:       "会话日志",
-	Description: "记录从工作台发起连接的主机、开始时间与结束方式。只保存在本机，不含终端内容。",
+	Title: "会话日志",
 
 	Search:            "搜索会话",
 	SearchPlaceholder: "搜索主机名、地址或账号",
@@ -166,7 +164,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	ProtocolRDP:           "RDP",
 	ProtocolSPICE:         "SPICE",
 	ReasonNone:            "没有记录原因",
-	ReasonUserClosed:      "由你关闭",
+	ReasonUserClosed:      "手动关闭",
 	ReasonConnectFailed:   "无法建立连接",
 	ReasonAuthFailed:      "认证失败",
 	ReasonHostKeyRefused:  "主机密钥被拒绝",
@@ -194,7 +192,6 @@ var chineseSessionLogs = SessionLogsMessages{
 	Loading:          "正在读取会话",
 	LoadingHint:      "正在读取本机会话日志。",
 	Empty:            "还没有会话记录",
-	EmptyHint:        "从工作台发起的连接会记录在这里，并标明开始与结束方式。只在本机保存元数据。",
 	NoMatches:        "没有符合筛选条件的会话",
 	NoMatchesHint:    "可以换个搜索词，或清除筛选条件。",
 	ClearFilters:     "清除筛选",
@@ -244,7 +241,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	Unfavorite:              "取消收藏",
 	Delete:                  "删除",
 	DeleteTitle:             "删除会话记录",
-	DeletePromptFmt:         "删除 %s 的会话记录？其生命周期事件也会一起删除。命令历史、手动录制和诊断日志不受影响。",
+	DeletePromptFmt:         "删除 %s 的会话记录及生命周期事件？命令历史、手动录制和诊断日志不受影响。",
 	DeleteConfirm:           "删除",
 	Deleted:                 "已删除会话记录",
 	ClearUnfavorited:        "清除未收藏",
@@ -263,17 +260,17 @@ var chineseSessionLogs = SessionLogsMessages{
 
 	SettingsGroup:              "会话日志",
 	SettingsCaptureRow:         "保留本机会话日志",
-	SettingsCaptureDescription: "记录在这台电脑上连接了哪台主机、何时开始、如何结束。不保存终端内容或密码。",
+	SettingsCaptureDescription: "仅在本机记录连接元数据，不保存终端内容和密码。",
 	SettingsStorageRow:         "本机记录",
-	SettingsStorageDescription: "查看本机保存的会话记录及占用空间。",
-	SettingsStorageFmt:         "%d 条记录 · 占用 %s",
+	SettingsStorageDescription: "查看本机会话记录及占用空间。",
+	SettingsStorageFmt:         "%d 条记录，占用 %s",
 	SettingsStorageUnavailable: "会话日志数据库无法打开，记录功能当前不可用。",
 }
 
 var englishSessionLogs = SessionLogsMessages{
 	ApplyRange: "Apply range",
 	DateToday:  "Today", DateYesterday: "Yesterday", DateEarlier: "Earlier",
-	CountSummaryFmt: "Loaded %d / %d · Total %d", TimeCustom: "Custom dates", DateFrom: "Start date", DateThrough: "End date (inclusive)", InvalidDateRange: "Enter valid YYYY-MM-DD dates with the start on or before the end.", CustomRangeHintFmt: "Date range: %s through %s",
+	CountSummaryFmt: "Loaded %d of %d (%d total)", TimeCustom: "Custom dates", DateFrom: "Start date", DateThrough: "End date (inclusive)", InvalidDateRange: "Enter valid YYYY-MM-DD dates with the start on or before the end.", CustomRangeHintFmt: "Date range: %s through %s",
 	FilterSort: "Sort sessions", SortNewest: "Newest first", SortOldest: "Oldest first", SortLongest: "Longest first", SortShortest: "Shortest first",
 	FieldStopped:      "Capture ended",
 	More:              "More session log actions",
@@ -286,8 +283,7 @@ var englishSessionLogs = SessionLogsMessages{
 	EventStarted: "Session started", EventHostKeyPrompt: "Waiting for host key verification", EventAuthenticating: "Authenticating",
 	EventFinished: "Session ended", EventRecovered: "Interrupted session detected on recovery", ResultSummaryFmt: "From recorded result: %s",
 	FieldRecovered: "Recovered", DurationRecoveredFmt: "%s (until recovery)", FieldHostname: "Hostname", FieldPort: "Port", FieldShell: "Shell",
-	Title:       "Session Logs",
-	Description: "Connections opened from the workbench, when they started and how they ended. Stored locally, without terminal contents.",
+	Title: "Session Logs",
 
 	Search:            "Search sessions",
 	SearchPlaceholder: "Search host name, address or account",
@@ -347,7 +343,6 @@ var englishSessionLogs = SessionLogsMessages{
 	Loading:          "Reading sessions",
 	LoadingHint:      "Reading the local session journal.",
 	Empty:            "No sessions recorded yet",
-	EmptyHint:        "Connections you open from the workbench appear here with how and when they ended. Only metadata is stored, on this computer.",
 	NoMatches:        "No sessions match these filters",
 	NoMatchesHint:    "Try another search, or clear the filters.",
 	ClearFilters:     "Clear filters",

@@ -13,7 +13,9 @@ type ExpectedRecord struct {
 // Device-local values (Local, LocalPatch, ExpectedLocal, MergeLocal) stay on
 // the page: they belong to the browser profile, not to the relay.
 type ChangeDocument struct {
+	Grants        *WebGrantsChange   `json:"grants,omitempty"`
 	Writer        string             `json:"writer,omitempty"`
+	Restamp       bool               `json:"restamp,omitempty"`
 	Put           []Entry            `json:"put,omitempty"`
 	Delete        []Key              `json:"delete,omitempty"`
 	Patch         []PatchEntry       `json:"patch,omitempty"`
@@ -27,6 +29,7 @@ type ChangeDocument struct {
 func RecordsOnly(change Change) (ChangeDocument, bool) {
 	document := ChangeDocument{
 		Writer:        change.Writer,
+		Restamp:       change.Restamp,
 		Put:           change.Put,
 		Delete:        change.Delete,
 		Patch:         change.Patch,
@@ -44,6 +47,7 @@ func RecordsOnly(change Change) (ChangeDocument, bool) {
 func (document ChangeDocument) Change() Change {
 	change := Change{
 		Writer:        document.Writer,
+		Restamp:       document.Restamp,
 		Put:           document.Put,
 		Delete:        document.Delete,
 		Patch:         document.Patch,
@@ -55,6 +59,10 @@ func (document ChangeDocument) Change() Change {
 		}
 		change.Expected[expected.Key] = expected.Payload
 	}
+	if g := document.Grants; g != nil {
+		change.Local = map[string][]byte{WebGrantsKey: g.After.encoded()}
+		change.ExpectedLocal = map[string][]byte{WebGrantsKey: g.Before.encoded()}
+	}
 	return change
 }
 
@@ -64,7 +72,7 @@ var ErrNoRecords = errors.New("config store: change carries no records")
 // ValidateBasic rejects a document with an empty required field before it is
 // sent to a store.
 func (document ChangeDocument) ValidateBasic() error {
-	if len(document.Put) == 0 && len(document.Delete) == 0 && len(document.Patch) == 0 &&
+	if document.Grants == nil && len(document.Put) == 0 && len(document.Delete) == 0 && len(document.Patch) == 0 &&
 		len(document.Expected) == 0 && len(document.ExpectedKinds) == 0 {
 		return ErrNoRecords
 	}

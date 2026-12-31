@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -85,6 +86,17 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 		}
 	}
 
+	// Resolve the snapshot independently so a synced pane edit still
+	// invalidates directories when the template is restored.
+	saved.WorkspaceDirectories = maps.Clone(saved.WorkspaceDirectories)
+	for id, dirs := range saved.WorkspaceDirectories {
+		dirs.HostIDs = slices.Clone(dirs.HostIDs)
+		for position, hostID := range dirs.HostIDs {
+			dirs.HostIDs[position] = state.resolveMerged(hostID)
+		}
+		saved.WorkspaceDirectories[id] = dirs
+	}
+
 	for dropped, kept := range state.merged {
 		if state.agentHosts[dropped] {
 			delete(state.agentHosts, dropped)
@@ -105,7 +117,7 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 				host := kept
 				// A login the tab was asked for stays with it, as its
 				// secrets do (moveMergedSecrets).
-				if session.host.askedUser && state.storedLogin(kept) == "" {
+				if session.host.askedUser && session.host.PromptUsername == kept.PromptUsername && state.storedLogin(kept) == "" {
 					host = hostWithAskedUser(kept, session.host.User)
 				}
 				session.HostID, session.host = kept.ID, host

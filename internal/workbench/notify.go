@@ -8,9 +8,8 @@ import (
 )
 
 // Desktop notifications a program in a terminal asks for (OSC 9, 777 and 99).
-// They are shown by the system, so a remote program can reach outside the window:
-// the user can turn them off, each terminal is held to a few a second at most,
-// and what is shown has been stripped of control characters by the emulator.
+// The system receives rate-limited, sanitized messages. The Dock shows the
+// number of background terminals that have asked for attention.
 
 // notifyHits is the place of the controls this file paints.
 var notifyHits = tree.Feature("notify")
@@ -22,11 +21,65 @@ var (
 // notifyInterval is the least time between two notifications of one terminal.
 const notifyInterval = time.Second
 
+type terminalNotificationMode string
+
+const (
+	terminalNotifySystem terminalNotificationMode = ""
+	terminalNotifyDock   terminalNotificationMode = "dock"
+	terminalNotifyOff    terminalNotificationMode = "off"
+)
+
+var terminalNotificationChoices = [...]terminalNotificationMode{terminalNotifySystem, terminalNotifyDock, terminalNotifyOff}
+
+func terminalNotificationModeFromString(value string) terminalNotificationMode {
+	switch mode := terminalNotificationMode(value); mode {
+	case terminalNotifyDock, terminalNotifyOff:
+		return mode
+	default:
+		return terminalNotifySystem
+	}
+}
+
+func (state *State) terminalNotificationLabel(mode terminalNotificationMode) string {
+	switch mode {
+	case terminalNotifyDock:
+		return state.messages.Tools.NotifyDock
+	case terminalNotifyOff:
+		return state.messages.AIPanel.SettingsOff
+	default:
+		return state.messages.Tools.NotifySystem
+	}
+}
+
+func (state *State) terminalNotificationDescription() string {
+	if state.terminalDockBadgeAvailable() {
+		return state.messages.Tools.NotifyDockDescription
+	}
+	return state.messages.Tools.NotifyDescription
+}
+
 func (state *State) setNotifications(on bool) bool {
-	if state.notifyOff == !on {
+	if on == (state.notificationMode != terminalNotifyOff) {
 		return false
 	}
-	state.notifyOff = !on
+	if on {
+		return state.setNotificationMode(terminalNotifySystem)
+	}
+	return state.setNotificationMode(terminalNotifyOff)
+}
+
+func (state *State) setNotificationMode(mode terminalNotificationMode) bool {
+	if state.notificationMode == mode {
+		return false
+	}
+	wasDock := state.usesTerminalDockBadge()
+	state.notificationMode = mode
+	if wasDock {
+		for i := range state.sessions {
+			state.sessions[i].notifyUnread = false
+		}
+		state.options.Group.refreshTerminalDockBadge()
+	}
 	return true
 }
 
@@ -38,11 +91,15 @@ func (state *State) terminalNotification(sessionID uint32, note term.Notificatio
 }
 
 func (state *State) deliverTerminalNotification(sessionID uint32, note term.Notification) error {
-	if state.notifyOff || state.appAccessBlocked() {
+	if state.notificationMode == terminalNotifyOff || state.appAccessBlocked() {
 		return nil
 	}
 	session, ok := state.sessionByIDPointer(sessionID)
 	if !ok {
+		return nil
+	}
+	if state.usesTerminalDockBadge() {
+		state.markTerminalNotificationUnread(session)
 		return nil
 	}
 	now := state.now()
@@ -52,9 +109,67 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 	session.notified, session.didNotify = now, true
 	title := session.Title
 	if note.Title != "" {
-		title += " · " + note.Title
+		title += " (" + note.Title + ")"
 	}
 	return state.options.Notify(app.Notification{Title: title, Body: note.Body})
+}
+
+// SetTerminalDockBadge connects the group's unread count to the application
+// icon. It is called once during startup on the shared window thread.
+func (group *Group) SetTerminalDockBadge(set func(unread int)) {
+	group.setDockBadge = set
+	set(group.dockUnread)
+}
+
+func (state *State) terminalDockBadgeAvailable() bool {
+	return state.options.Group != nil && state.options.Group.setDockBadge != nil
+}
+
+func (state *State) usesTerminalDockBadge() bool {
+	return state.notificationMode == terminalNotifyDock && state.terminalDockBadgeAvailable()
+}
+
+func (state *State) usesSystemNotifications() bool {
+	return state.notificationMode != terminalNotifyOff && !state.usesTerminalDockBadge()
+}
+
+func (state *State) terminalVisibleForNotification() bool {
+	return !state.windowInactive && !state.WindowMinimized() && state.WindowVisible()
+}
+
+func (state *State) markTerminalNotificationUnread(session *Session) {
+	if session.notifyUnread {
+		return
+	}
+	if state.activeSessionID == session.ID && state.terminalVisibleForNotification() {
+		if _, visible := state.terminalSideRailSession(); visible {
+			return
+		}
+	}
+	session.notifyUnread = true
+	state.options.Group.refreshTerminalDockBadge()
+}
+
+// Only transitions between read and unread reach the Dock. Repeated alerts in
+// one terminal keep the same badge, regardless of how far apart they arrive.
+func (group *Group) refreshTerminalDockBadge() {
+	if group.setDockBadge == nil {
+		return
+	}
+	unread := 0
+	group.mu.Lock()
+	for _, member := range group.members {
+		for i := range member.sessions {
+			if member.sessions[i].notifyUnread {
+				unread++
+			}
+		}
+	}
+	group.mu.Unlock()
+	if group.dockUnread != unread {
+		group.dockUnread = unread
+		group.setDockBadge(unread)
+	}
 }
 
 func notifyString(off bool) string {

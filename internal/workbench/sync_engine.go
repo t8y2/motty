@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -29,6 +30,13 @@ const (
 	// tombstoneKeep is how long a deletion is remembered, so that a computer
 	// that was away for less than this still hears of it.
 	tombstoneKeep = 90 * 24 * time.Hour
+	// syncVersionTimeout bounds keeping the copy an upload replaces. It is
+	// shorter than the sync timeout so a slow version write cannot consume the
+	// time the real upload needs.
+	syncVersionTimeout = 20 * time.Second
+	// versionKeep is how many replaced backups the file stores keep. Gist and
+	// repository history are not pruned by the app.
+	versionKeep = 10
 )
 
 // syncNow merges this computer's data with the server's. The network work is on
@@ -89,7 +97,7 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 		}
 		state.aiPost(func(state *State) {
 			if generation == state.syncGeneration {
-				state.syncMerge(store, password, attempt, remote, tag, missing, err)
+				state.syncMerge(store, password, attempt, remote, tag, missing, data, err)
 			}
 		})
 	}()
@@ -97,12 +105,16 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 
 // syncMerge takes the server's data in and, if the server lacks anything, sends
 // the union back.
-func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, err error) {
+func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
 	if err != nil {
 		state.syncFailed(err)
 		return
 	}
+	epoch := state.syncEpoch
 	upload, err := state.mergeRemote(remote, missing)
+	if state.syncEpoch != epoch {
+		return
+	}
 	if err != nil {
 		state.syncFailed(err)
 		return
@@ -120,12 +132,23 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 	if state.sync.retryTag != "" && state.sync.retryTag == tag && tag != cloudsync.NoVersion {
 		previous = cloudsync.NoVersion
 	}
+	// A version copy is named after when the backup it holds was made, so two
+	// computers that keep the same copy name it the same.
+	versionWhen := remote.Created
+	if versionWhen.IsZero() {
+		versionWhen = state.options.WallNow().UTC()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
 	generation := state.syncGeneration
 	go func() {
 		defer cancel()
 		sealed, err := backup.Seal(*upload, password)
+		if err == nil {
+			archiveCtx, archiveCancel := context.WithTimeout(ctx, syncVersionTimeout)
+			archivePrevious(archiveCtx, store, versionWhen, previousData)
+			archiveCancel()
+		}
 		newTag := ""
 		if err == nil {
 			newTag, err = store.Put(ctx, sealed, previous)
@@ -134,6 +157,13 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			// The server did not say which version it stored; reading it back does.
 			if _, read, readErr := store.Get(ctx); readErr == nil {
 				newTag = read
+			}
+		}
+		if err == nil {
+			if pruner, ok := store.(cloudsync.VersionPruner); ok {
+				pruneCtx, pruneCancel := context.WithTimeout(ctx, syncVersionTimeout)
+				_ = pruner.PruneVersions(pruneCtx, versionKeep)
+				pruneCancel()
 			}
 		}
 		created := ""
@@ -181,7 +211,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	if state.appAccessBlocked() {
 		return nil, errAppLocked
 	}
-	if state.config == nil {
+	if !state.hasStore() {
 		return nil, errors.New(state.messages.Tools.SyncErrNoStore)
 	}
 	if remote.Format > configFormat {
@@ -210,7 +240,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 		// The clock must outrank every version seen, including one this computer
 		// chooses not to take: an edit made here later must still be the later one.
 		stamps = append(stamps, configstore.Stamp(secret.Stamp))
-		if !scope.allowsSecret(secret.Name) || !state.config.Acceptable(configstore.Stamp(secret.Stamp)) {
+		if !scope.allowsSecret(secret.Name) || !state.store().Acceptable(configstore.Stamp(secret.Stamp)) {
 			continue
 		}
 		received = append(received, secret)
@@ -236,7 +266,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 			storedKeysChanged = storedKeysChanged || sshconn.IsStoredKey(secret.Name)
 		}
 	}
-	if err := state.config.Observe(stamps...); err != nil {
+	if err := state.store().Observe(stamps...); err != nil {
 		return nil, err
 	}
 
@@ -255,7 +285,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 			return nil, err
 		}
 	}
-	result, err := state.config.Merge(holdable)
+	result, err := state.store().Merge(holdable)
 	if err != nil {
 		return nil, err
 	}
@@ -287,13 +317,13 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	// to a computer that could not read it (a locked vault, a newer build). The
 	// server's records of a closed category are part of that: this computer does
 	// not send its own, but it must not delete the other computers' copies either.
-	records, err := state.config.Records()
+	records, err := state.store().Records()
 	if err != nil {
 		return nil, err
 	}
 	records = scope.filterRecords(records)
 	records = append(records, passedOn(records, remote.Records, holdable)...)
-	local := backup.Document{Created: state.options.WallNow().UTC(), Device: state.config.Device(), Format: configFormat, Writer: configWriter(), Records: records}
+	local := backup.Document{Created: state.options.WallNow().UTC(), Device: state.store().Device(), Format: configFormat, Writer: configWriter(), Records: records}
 	if scope.allowsKnownHosts() {
 		localHosts := ""
 		if data, err := os.ReadFile(state.options.KnownHostsPath); err == nil {
@@ -324,7 +354,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	}
 	sortSecrets(local.Secrets)
 
-	newer, err := state.config.Newer(remote.Records)
+	newer, err := state.store().Newer(remote.Records)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +373,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 // prunes on every merge, and starting prunes too, so a computer that never syncs
 // does not carry deletions forever: in the vault they would fill the file.
 func (state *State) pruneTombstones() error {
-	if _, err := state.config.Prune(tombstoneKeep); err != nil {
+	if _, err := state.store().Prune(tombstoneKeep); err != nil {
 		return err
 	}
 	if state.secrets.vault == nil || !state.secrets.vault.KeyLoaded() {
@@ -409,19 +439,19 @@ func (state *State) reloadShared() error {
 
 // refreshShared replaces the shared data with the store's without writing back.
 func (state *State) refreshShared() error {
-	entries, _, err := state.config.Load()
+	entries, _, err := state.store().Load()
 	if err != nil {
 		return err
 	}
-	development := append([]byte(nil), state.configBase.development...)
-	saved, base, err := joinState(entries, state.configBase.local)
+	development := append([]byte(nil), state.base().development...)
+	saved, base, err := joinState(entries, state.base().local)
 	if err != nil {
 		return err
 	}
 	base.development = development
 	// This window's own value is nobody else's to rewrite: it is carried over so
 	// the next save patches its own record rather than emptying it.
-	base.windowName, base.window = state.configBase.windowName, state.configBase.window
+	base.windowName, base.window = state.base().windowName, state.base().window
 	if saved.AIProviders == nil && state.recordedProviders(kindAIProvider) > 0 {
 		saved.AIProviders = &[]savedAIProvider{} // all it had recorded are gone
 	}
@@ -429,7 +459,12 @@ func (state *State) refreshShared() error {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
 	state.restoreShared(saved)
-	state.configBase = base
+	// The installation record may have changed since this window read it.
+	// Move the live target and the persistence baseline forward together.
+	if !bytes.Equal(state.base().payloads[syncConfigKey], base.payloads[syncConfigKey]) {
+		state.restoreSync(saved.Sync)
+	}
+	state.setBase(base)
 	state.hostDataChanged()
 	state.rebuildTabOptions()
 	return nil
@@ -486,4 +521,16 @@ func hasNewLines(local, remote string) bool {
 		}
 	}
 	return false
+}
+
+// archivePrevious keeps the copy a sync replaces before it is overwritten. A
+// service that refuses a second file still syncs as before: the history is a
+// convenience, not something to fail a sync over.
+func archivePrevious(ctx context.Context, store cloudsync.Store, when time.Time, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	if versioned, ok := store.(cloudsync.VersionedStore); ok {
+		_ = versioned.PutVersion(ctx, when, data)
+	}
 }

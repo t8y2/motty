@@ -294,7 +294,15 @@ func (server *fakeSSH) handleSession(channel ssh.Channel, requests <-chan *ssh.R
 			}
 			reply(true)
 			go func() {
-				if payload.Command == "echo-stdin" {
+				if strings.HasPrefix(payload.Command, "sudo -S -p ") {
+					_, _ = io.WriteString(channel.Stderr(), "motty-sudo-ready:")
+					input, _ := io.ReadAll(channel)
+					if len(input) > 0 {
+						_, _ = io.WriteString(channel, "sudo-stdin:"+string(input)+"\n")
+					} else {
+						_, _ = io.WriteString(channel, "sudo:"+payload.Command+"\n")
+					}
+				} else if payload.Command == "echo-stdin" {
 					input, _ := io.ReadAll(channel)
 					_, _ = io.WriteString(channel, "stdin:"+string(input)+"\n")
 				} else if payload.Command == "oversized-line" {
@@ -1045,5 +1053,80 @@ func TestDialDirectStreamsFromRelayWithoutSSHAndHonorsAllowDial(t *testing.T) {
 	service.AllowDial = func(_, address string) bool { return address == "allowed.example:80" }
 	if _, err := client.call("dial_direct", DialArgs{Network: "tcp", Address: echo.Addr().String()}); err == nil {
 		t.Fatal("dial_direct ignored AllowDial")
+	}
+}
+
+func TestSudoDispatchWithEmptyPassword(t *testing.T) {
+	sshServer := startFakeSSH(t)
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	client := newTestClient(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/session")
+	client.connect(t, sshServer.port)
+
+	// run_command with Sudo: true and empty password uses RunSudoCommandInput.
+	raw, err := client.call("run_command", ExecArgs{
+		Command: "exec /bin/sh -s", Input: []byte("details"), Sudo: true, Limit: 4096,
+	})
+	if err != nil {
+		t.Fatalf("run_command sudo stdin: %v", err)
+	}
+	var runResult RunCommandResult
+	if err := json.Unmarshal(raw, &runResult); err != nil {
+		t.Fatal(err)
+	}
+	if string(runResult.Output) != "sudo-stdin:details\n" {
+		t.Fatalf("run_command output = %q, want sudo-stdin:details\\n", runResult.Output)
+	}
+
+	// stream_command covers sudo+input, sudo+no-input, sudo+SkipLongLines, and fails closed on sudo+input+SkipLongLines.
+	streamCall := func(args StreamCommandArgs) (string, error) {
+		raw, err := client.call("stream_command", args)
+		if err != nil {
+			return "", err
+		}
+		var open StreamOpenResult
+		if err := json.Unmarshal(raw, &open); err != nil {
+			t.Fatal(err)
+		}
+		data, done := client.stream(open.Stream)
+		var out strings.Builder
+		for {
+			select {
+			case chunk := <-data:
+				out.Write(chunk)
+			case err := <-done:
+				for len(data) > 0 {
+					out.Write(<-data)
+				}
+				return out.String(), err
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for stream_command")
+			}
+		}
+	}
+
+	if got, err := streamCall(StreamCommandArgs{
+		Command: "exec /bin/sh -s", Input: []byte("sample"), Sudo: true, Limit: 4096,
+	}); err != nil || got != "sudo-stdin:sample\n" {
+		t.Fatalf("stream_command sudo+input = %q, %v", got, err)
+	}
+	if got, err := streamCall(StreamCommandArgs{
+		Command: "id", Sudo: true, Limit: 4096,
+	}); err != nil || !strings.HasPrefix(got, "sudo:sudo -S -p ") {
+		t.Fatalf("stream_command sudo no-input = %q, %v", got, err)
+	}
+	if got, err := streamCall(StreamCommandArgs{
+		Command: "tail -f log", Sudo: true, SkipLongLines: true, Limit: 4096,
+	}); err != nil || !strings.HasPrefix(got, "sudo:sudo -S -p ") {
+		t.Fatalf("stream_command sudo+SkipLongLines = %q, %v", got, err)
+	}
+	if _, err := streamCall(StreamCommandArgs{
+		Command: "exec /bin/sh -s", Input: []byte("sample"), Sudo: true, SkipLongLines: true, Limit: 4096,
+	}); err == nil || !strings.Contains(err.Error(), "cannot skip long lines") {
+		t.Fatalf("stream_command sudo+input+SkipLongLines err = %v, want fail-closed error", err)
 	}
 }

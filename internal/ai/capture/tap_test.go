@@ -348,6 +348,61 @@ func TestDisplayReplacesAZshRedrawnEcho(t *testing.T) {
 	}
 }
 
+// Zsh 5.9 advances past the right margin with a space, CR and EL. The
+// first character of the next row can then be overwritten by a redraw.
+// At 86 columns with a four-column prompt the last row in #4474 was
+// just three characters, too short to identify the command on its own.
+func TestZshSoftWrappedEcho(t *testing.T) {
+	const command = " unlink /tmp/motty-check.aBcDef0123/sample.txt && rmdir /tmp/motty-check.aBcDef0123"
+	const wrap = " \r\x1b[K"
+	sent := Wrap(command, testNonce)
+	echo := zshEcho(sent)
+	end := strings.Index(echo, "\x1b[?2004l")
+	for _, tc := range []struct{ name, raw string }{
+		{"short redraw", echo[:end-3] + wrap + "1\r" + echo[end-3:]},
+		{"one character", echo[:end-1] + wrap + echo[end-1:]},
+		{"right margin", echo[:end] + wrap + "\x1b[K" + echo[end:]},
+		{"multiple rows", strings.Replace(echo[:end-3], "/sample", "/s"+wrap+"a\rample", 1) + wrap + "1\r" + echo[end-3:]},
+		{"status line", strings.Replace(echo, " $?", " "+wrap+"$\r$?", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := []byte(tc.raw + "out\r\n\r\n" + marker(7) + "\r\nPROMPT% ")
+			for _, size := range []int{1, 13, len(stream)} {
+				tap := NewTap(testNonce, 1000)
+				tap.SetEcho(sent)
+				tap.SetDisplay(command)
+				tap.Retain(1024)
+				var shown []byte
+				for pending := stream; len(pending) > 0; {
+					n := min(size, len(pending))
+					d, _ := tap.Feed(pending[:n])
+					shown = append(shown, d...)
+					pending = pending[n:]
+				}
+				if string(shown) != command+"\r\nout\r\nPROMPT% " {
+					t.Fatalf("chunk %d: display %q", size, shown)
+				}
+				if r := tap.Result(); !r.Done || r.ExitCode != 7 || r.Output != "out" || r.Retained != "out" {
+					t.Fatalf("chunk %d: %+v", size, r)
+				}
+			}
+		})
+	}
+}
+
+func TestZshSoftWrapWithDifferentTextPassesThrough(t *testing.T) {
+	const command = "echo hello123"
+	sent := Wrap(command, testNonce)
+	raw := strings.Replace(zshEcho(sent), "hello123", "other \r\x1b[K1\r123", 1)
+	tap := NewTap(testNonce, 1000)
+	tap.SetEcho(sent)
+	tap.SetDisplay(command)
+	d, done := tap.Feed([]byte(raw + "other123\r\n\r\n" + marker(0) + "\r\n"))
+	if !done || string(d) != raw+"other123\r\n" {
+		t.Fatalf("display = %q, done %v", d, done)
+	}
+}
+
 // On a narrow terminal zsh scrolls a long echoed line horizontally and redraws
 // only its tail. The visible tail is still the end of the wrapper line, so the
 // display filter replaces it rather than falling back to the raw echo.
@@ -362,6 +417,54 @@ func TestDisplayReplacesAHorizontallyScrolledEcho(t *testing.T) {
 	tp.SetDisplay("df -h")
 	display, done := tp.Feed([]byte(scrolled + "out\r\n\r\n" + marker(0) + "\r\nPROMPT% "))
 	if !done || string(display) != "df -h\r\nout\r\nPROMPT% " {
+		t.Fatalf("display = %q, done %v", display, done)
+	}
+}
+
+// On a narrow terminal zsh's single-line editor keeps each wrapper line on one
+// row and scrolls it sideways, redrawing only the visible window behind a '<'
+// marker. Both wrapper lines can be wider than the terminal. The display filter
+// must still replace the whole echo with the logical command: what the user
+// sees must not be a scrolled tail.
+func TestDisplayReplacesANarrowTerminalsScrolledWrapper(t *testing.T) {
+	const command = "echo one two three four five six seven eight nine ten eleven twelve"
+	sent := Wrap(command, testNonce)
+	// Captured from a real zsh 5.9 pty at 40 columns with SINGLE_LINE_ZLE.
+	scrolled := "{ echo one two three four \r<e two three four f\x1b[Kive six seven eight" +
+		"\x1b[35Dsix\x1b[1Csev\x1b[1Cn\x1b[1Ceight \x1b[Knine ten eleven twe" +
+		"\x1b[37Dne ten \x1b[1Cl\x1b[1Cven twel\x1b[Kve\x1b[?2004l\r\r\n" +
+		"\r\x1b[Jcursh> \x1b[?2004h}; printf '\\n%s%s%d\\n' GOPAI_ a\r<s%s%d\\n'" +
+		"\x1b[1CGOPAI_\x1b[1Cab\x1b[Kc123 $?\x1b[?2004l\r\r\n"
+	output := "one two three four five six seven eight nine ten eleven twelve\r\n"
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay(command)
+	display, done := tp.Feed([]byte(scrolled + output + "\r\n" + marker(0) + "\r\nuser@nas:~$ "))
+	want := command + "\r\n" + output + "user@nas:~$ "
+	if !done || string(display) != want {
+		t.Fatalf("display = %q, done %v; want %q", display, done, want)
+	}
+	for _, leak := range []string{"GOPAI_", "printf", "cursh>", "};", "\x1b[", "<e two"} {
+		if strings.Contains(string(display), leak) {
+			t.Fatalf("wrapper leaked %q: %q", leak, display)
+		}
+	}
+	if r := tp.Result(); r.Output != strings.TrimSuffix(output, "\r\n") || r.ExitCode != 0 {
+		t.Fatalf("result = %+v", r)
+	}
+}
+
+// A shell that echoes nothing prints its first output line straight away. Even
+// when that line is the tail of the wrapper line, it must not be taken for a
+// scrolled echo and hidden behind the command.
+func TestDisplayKeepsTheFirstOutputLineOfAnEchoingNothingShell(t *testing.T) {
+	const command = "echo hello world"
+	sent := Wrap(command, testNonce)
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay(command)
+	display, done := tp.Feed([]byte("hello world\r\n\r\n" + marker(0) + "\r\nPROMPT$ "))
+	if !done || string(display) != "hello world\r\nPROMPT$ " {
 		t.Fatalf("display = %q, done %v", display, done)
 	}
 }

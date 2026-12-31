@@ -32,7 +32,18 @@ func TestDownloadBatchEarlyFailure(t *testing.T) {
 		t.Fatalf("queued %d of %d", n, len(requests))
 	}
 	c := &state.transfers
-	waitSFTP(t, state, session, func(*sftpView) bool { return c.active == 0 && c.ended > 0 })
+	report := c.downloads.selected
+	if report == nil {
+		t.Fatal("no download report for the queued batch")
+	}
+	// Bound the wait for progress, not the throughput of a history's worth
+	// of files. Only a settlement advances the batch, not another wake.
+	for remaining := len(requests); remaining > 0; remaining = report.unfinished() {
+		waitSFTP(t, state, session, func(*sftpView) bool { return report.unfinished() < remaining })
+	}
+	if c.active != 0 || c.ended == 0 {
+		t.Fatalf("after batch settlement: %d active, %d ended", c.active, c.ended)
+	}
 	list, err := os.ReadDir(dir)
 	if err != nil || len(list) != len(requests)-1 {
 		t.Fatalf("downloaded %d items: %v", len(list), err)
@@ -40,11 +51,10 @@ func TestDownloadBatchEarlyFailure(t *testing.T) {
 	if c.failed != 1 || c.retryCount != 1 || len(c.entries) != maxTransferHistory {
 		t.Fatalf("history: %d entries, %d failed, %d retryable", len(c.entries), c.failed, c.retryCount)
 	}
-	if !c.historyTrimmed || len(c.downloads.reports) != 1 {
-		t.Fatal("missing download report or history notice")
+	if !c.historyTrimmed || len(c.downloads.reports) != 1 || c.downloads.selected != report {
+		t.Fatal("missing original download report or history notice")
 	}
-	report := c.downloads.selected
-	if report.total != len(requests) || report.completed != len(list) || report.failed != 1 || report.failures[0].destination != requests[0].localPath || report.failures[0].reason == "" {
+	if report.total != len(requests) || report.completed != len(list) || report.failed != 1 || report.failures[0].destination != requests[0].localPath || report.failures[0].reason != os.ErrNotExist.Error() {
 		t.Fatalf("incorrect report: %+v", report)
 	}
 	c.filter = transferFilterEnded
@@ -82,8 +92,13 @@ func TestDownloadBatchEarlyFailure(t *testing.T) {
 	remote.mu.Unlock()
 	state.clickTransferCenter(retry)
 	waitSFTP(t, state, session, func(*sftpView) bool { return report.completed == len(requests) })
-	if report.total != len(requests) || report.failed != 0 || len(report.failures) != 0 {
-		t.Fatalf("retry counted twice: %+v", report)
+	if c.downloads.selected != report || len(c.downloads.reports) != 1 || report.total != len(requests) || report.failed != 0 || len(report.failures) != 0 {
+		t.Fatalf("retry changed the batch or counted twice: %+v", report)
+	}
+	for _, req := range requests {
+		if data, err := os.ReadFile(req.localPath); err != nil || string(data) != "x" {
+			t.Fatalf("download %s: data=%q error=%v", req.entry.Name, data, err)
+		}
 	}
 	state.clickTransferCenter(hitDownloadBack)
 	if c.filter != transferFilterEnded || c.query != "unrelated" {

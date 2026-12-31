@@ -182,16 +182,41 @@ func (state *State) declareUpdateDialog() {
 		return
 	}
 
+	version := state.update.release.Version
 	install := state.canInstallUpdate()
 	why := state.whyNoInstall()
+	run := state.currentUpdateRun()
+	active := run.version == version
+	phase := updateIdle
+	if active {
+		phase = run.phase
+	}
 	primary := components.ButtonAction{ID: hitUpdateDownload, Label: m.GeneralUpdateDownload}
 	description := fmt.Sprintf(m.UpdateDialogDescriptionFmt, update.Current)
-	if install {
+	title := fmt.Sprintf(m.UpdateDialogTitleFmt, version)
+	if state.canDownloadUpdate() {
+		description = fmt.Sprintf(m.UpdateDownloadDescriptionFmt, update.Current)
+	}
+	switch {
+	case active && (phase == updateDownloading || phase == updateVerifying):
+		description = fmt.Sprintf(m.UpdateBackgroundProgressFmt, update.Current, state.updateProgressStatus(run, phase))
+		primary = components.ButtonAction{ID: hitUpdateCancelDownload, Label: m.UpdateCancelDownload, Variant: components.ButtonSecondary}
+	case active && phase == updateReady && install:
+		title = fmt.Sprintf(m.UpdateDownloadedTitleFmt, version)
 		primary = components.ButtonAction{ID: hitUpdateInstall, Label: m.UpdateInstall}
 		description = fmt.Sprintf(m.UpdateInstallDescriptionFmt, update.Current)
-		if state.options.Updater.Package() == update.PackageDeb {
+		switch state.options.Updater.Package() {
+		case update.PackageDeb:
 			description = fmt.Sprintf(m.UpdateDebDescriptionFmt, update.Current)
+		case update.PackageRPM:
+			description = fmt.Sprintf(m.UpdateRPMDescriptionFmt, update.Current)
 		}
+	case active && phase == updateSaved:
+		title = fmt.Sprintf(m.UpdateDownloadedTitleFmt, version)
+		description = fmt.Sprintf(m.UpdateDownloadedBodyFmt, run.destination)
+		primary = components.ButtonAction{ID: hitUpdateReveal, Label: m.ActionReveal}
+	case install:
+		description = fmt.Sprintf(m.UpdateBackgroundDescriptionFmt, update.Current)
 	}
 
 	// The body is as tall as what it holds, up to the cap, so a short note does
@@ -207,10 +232,16 @@ func (state *State) declareUpdateDialog() {
 		whyHeight = 12 + float32(whyLines)*updateNotesLine
 	}
 	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, description, boxHeight+whyHeight)
+	focus := primary.ID
+	if phase == updateDownloading || phase == updateVerifying {
+		// Enter closes the dialog and lets the download continue; cancelling is
+		// one tab away and takes a deliberate press.
+		focus = hitUpdateLater
+	}
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: fmt.Sprintf(m.UpdateDialogTitleFmt, state.update.release.Version), Description: description,
+		Title: title, Description: description,
 		Width: contentWidth, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: primary.ID,
+		Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: focus,
 	})
 	notes.box = ui.Box{}
 	dialog.Body(func() {
@@ -229,6 +260,13 @@ func (state *State) declareUpdateDialog() {
 	})
 	dialog.Footer(func() {
 		state.declareUpdateSourceFooter()
+		if active && phase == updateSaved {
+			state.dialogActionFooter(
+				components.ButtonAction{ID: hitUpdateLater, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
+				primary,
+			)
+			return
+		}
 		state.dialogActionFooter(components.ButtonAction{ID: hitUpdateSkip, Label: m.UpdateSkip, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitUpdateLater, Label: m.UpdateLater, Variant: components.ButtonSecondary},
 			primary,
@@ -276,14 +314,7 @@ func (state *State) drawUpdateNotes(d *ui.DrawContext) {
 	blue := state.pal.ansi[4] // the accent is nearly white; a link has to stand out from the text
 	look.Link = gfx.RGB(blue[0], blue[1], blue[2])
 	look.Selection = withAlpha(state.pal.text, 0.25)
-	ansi := func(index int) gfx.Color {
-		return gfx.RGB(state.pal.ansi[index][0], state.pal.ansi[index][1], state.pal.ansi[index][2])
-	}
-	look.Code = [components.MarkdownCodeClasses]gfx.Color{
-		components.CodeComment: state.pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3),
-		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
-		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
-	}
+	look.Code = state.panelCodeColors
 	notes.view.Paint(canvas, components.MarkdownPaint{
 		Look: look, X: geometry.Content.X, Y: geometry.Content.Y, Clip: view, Links: hitUpdateNotesLinks,
 	})
@@ -367,7 +398,7 @@ func (state *State) updateKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	switch event.Target {
-	case hitUpdateInstall, hitUpdateDownload, hitUpdateSkip, hitUpdateLater, hitSettingsUpdateDirectRetry:
+	case hitUpdateInstall, hitUpdateDownload, hitUpdateCancelDownload, hitUpdateReveal, hitUpdateSkip, hitUpdateLater, hitSettingsUpdateDirectRetry:
 		state.clickUpdateDialog(event.Target)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

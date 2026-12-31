@@ -8,6 +8,7 @@ type TransferCenterMessages struct {
 	FolderFiles, NotTransferred                                                                                           string
 	Skipped, UploadMixedFmt                                                                                               string
 	Pending, ConflictTitle, ConflictPromptFmt, ConflictBatchPromptFmt                                                     string
+	FolderConflictTitle, FolderMergeFmt, BundleMergeFmt, MergeAndReplace                                                  string
 	DestinationChanged, DestinationRemoved, ReplaceChangedFmt, RecreateFmt, Recreate, ReplaceOrRecreate                   string
 	Close                                                                                                                 string
 	Title, Description, Empty, EmptyFiltered                                                                              string
@@ -28,4 +29,6 @@ type TransferCenterMessages struct {
 	PauseAll, ResumeAll, PauseVisible, ResumeVisible                                         string
 	Direction, AllDirections, Search, Details, FileName, Size, Speed, Elapsed, Remaining     string
 	LocalPath, RemotePath, SourcePath, TargetPath, QueuedAt, StartedAt, FinishedAt, Error    string
+	DockTitle, DockRoute, DockStatus, DockTime, DockActions, DockAttention                   string
+	DockToggle, DockResize, DockStatusFilter, DockLocal                                      string
 }

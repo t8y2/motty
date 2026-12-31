@@ -169,8 +169,9 @@ type Rule struct {
 // the hand-written scanners of shapes.go. Each reproduces its rule's expression
 // byte for byte, which the tests check against the expressions.
 type fastMatcher struct {
-	words []string
-	shape shape
+	words      []string
+	levelCount int // number of leading words that also match as bracketed tags
+	shape      shape
 }
 
 // ErrEmptyPattern and ErrNoColor say what is missing from a rule.
@@ -217,7 +218,7 @@ type compiled struct {
 	// expression is the fallback, and the only matcher of a user rule.
 	expression *regexp.Regexp
 	// words and shape are the fast matcher of a preset.
-	words [][]byte
+	words []wordMatch
 	shape shape
 	color Color
 }
@@ -242,11 +243,11 @@ func Compile(rules []Rule) *Set {
 			continue
 		}
 		if rule.fast != nil && (len(rule.fast.words) > 0 || rule.fast.shape != shapeNone) {
-			var words [][]byte
+			var words []wordMatch
 			if len(rule.fast.words) > 0 {
-				words = make([][]byte, len(rule.fast.words))
+				words = make([]wordMatch, len(rule.fast.words))
 				for index, word := range rule.fast.words {
-					words[index] = []byte(word)
+					words[index] = wordMatch{text: []byte(word), level: index < rule.fast.levelCount}
 				}
 			}
 			set.rules = append(set.rules, compiled{expression: expression, words: words, shape: rule.fast.shape, color: rule.Color})
@@ -334,12 +335,18 @@ func markExpression(expression *regexp.Regexp, line []byte, marks []Color, color
 	return any
 }
 
+type wordMatch struct {
+	text  []byte
+	level bool // also match the enclosing brackets of a log level
+}
+
 // markWords marks every whole-word occurrence of words in the already lower
 // cased line. It reproduces \b at both ends of each alternative, including the
 // non-word final character of "active (running)".
-func markWords(line []byte, marks []Color, words [][]byte, color Color) bool {
+func markWords(line []byte, marks []Color, words []wordMatch, color Color) bool {
 	any := false
-	for _, word := range words {
+	for _, match := range words {
+		word := match.text
 		if len(word) == 0 {
 			continue
 		}
@@ -355,6 +362,10 @@ func markWords(line []byte, marks []Color, words [][]byte, color Color) bool {
 			}
 			if isWord(line[end-1]) == (end < len(line) && isWord(line[end])) {
 				continue
+			}
+			if match.level && start > 0 && end < len(line) && line[start-1] == '[' && line[end] == ']' {
+				start--
+				end++
 			}
 			for index := start; index < end; index++ {
 				if marks[index] == None {
@@ -383,12 +394,12 @@ func Presets() []Preset {
 	return []Preset{
 		{"prompt", Rule{Color: Green, Regex: true, Pattern: promptPattern, fast: &fastMatcher{shape: shapePrompt}}},
 		{"url", Rule{Color: Cyan, Regex: true, Pattern: urlPattern, fast: &fastMatcher{shape: shapeURL}}},
-		{"error", wordRule(Red, "error", "errors", "err", "fail", "fails", "failed", "failure", "fatal", "panic", "denied", "refused", "critical", "exception", "traceback", "segfault", "segmentation fault")},
-		{"warning", wordRule(Yellow, "warn", "warning", "warnings", "deprecated", "timeout", "timed out", "retrying")},
-		{"success", wordRule(Green, "ok", "success", "successful", "successfully", "passed", "done", "connected", "active (running)")},
-		{"info", wordRule(Green, "info")},
-		{"debug", wordRule(Blue, "debug")},
-		{"trace", wordRule(Magenta, "trace")},
+		{"error", wordRule(Red, []string{"error", "err", "fatal", "panic", "critical"}, "errors", "fail", "fails", "failed", "failure", "denied", "refused", "exception", "traceback", "segfault", "segmentation fault")},
+		{"warning", wordRule(Yellow, []string{"warn", "warning"}, "warnings", "deprecated", "timeout", "timed out", "retrying")},
+		{"success", wordRule(Green, []string{"success"}, "ok", "successful", "successfully", "passed", "done", "connected", "active (running)")},
+		{"info", wordRule(Green, []string{"info"})},
+		{"debug", wordRule(Blue, []string{"debug"})},
+		{"trace", wordRule(Magenta, []string{"trace"})},
 		{"ipv4", Rule{Color: Cyan, Regex: true, Pattern: quadPattern, fast: &fastMatcher{shape: shapeQuad}}},
 		{"mac", Rule{Color: Cyan, Regex: true, Pattern: macPattern, fast: &fastMatcher{shape: shapeMAC}}},
 		{"uuid", Rule{Color: Magenta, Regex: true, Pattern: uuidPattern, fast: &fastMatcher{shape: shapeUUID}}},
@@ -416,17 +427,21 @@ func Builtin() []Rule {
 	return rules
 }
 
-// wordRule builds a whole-word literal rule. Pattern is the same expression it
-// always had, so Validate and the non-ASCII fallback keep their exact meaning;
-// fast is the matcher Mark uses on plain ASCII lines.
-func wordRule(color Color, words ...string) Rule {
+// wordRule matches bare words and complete [LEVEL] tags. Give both brackets
+// the level's color so a font can shape the tag in one run. Other status
+// words keep their word boundaries even when surrounded by punctuation.
+func wordRule(color Color, levels []string, others ...string) Rule {
+	words := append(levels, others...)
 	quoted := make([]string, len(words))
 	for index, word := range words {
 		quoted[index] = regexp.QuoteMeta(word)
 	}
+	pattern := `\b(` + strings.Join(quoted, "|") + `)\b`
+	if len(levels) != 0 {
+		pattern = `\[(` + strings.Join(quoted[:len(levels)], "|") + `)\]|` + pattern
+	}
 	return Rule{
-		Color: color, Regex: true,
-		Pattern: `\b(` + strings.Join(quoted, "|") + `)\b`,
-		fast:    &fastMatcher{words: words},
+		Color: color, Regex: true, Pattern: pattern,
+		fast: &fastMatcher{words: words, levelCount: len(levels)},
 	}
 }

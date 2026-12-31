@@ -61,6 +61,16 @@ func (state *State) linkWatchNeeded() bool {
 			return true
 		}
 	}
+	for _, web := range state.webBrowsers {
+		if web.closed {
+			continue
+		}
+		if web.session.conn != nil &&
+			web.session.phase != sshconn.PhaseFailed &&
+			web.session.phase != sshconn.PhaseClosed {
+			return true
+		}
+	}
 	return false
 }
 
@@ -121,6 +131,11 @@ func (state *State) applyLinkChange() {
 	for _, tunnel := range state.forwardTunnels {
 		if !tunnel.closed {
 			state.verifyLink(&tunnel.session)
+		}
+	}
+	for _, web := range state.webBrowsers {
+		if !web.closed {
+			state.verifyLink(&web.session)
 		}
 	}
 }

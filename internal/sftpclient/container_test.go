@@ -56,6 +56,11 @@ func (nopWriteCloser) Close() error { return nil }
 func TestContainerRemoteListsAndStats(t *testing.T) {
 	runner := &fakeContainerRunner{}
 	runner.run = func(script string) ([]byte, error) {
+		// BusyBox prints names outside ASCII as "?" in the C locale, and dates in
+		// the container's zone, which the listing does not name.
+		if strings.Contains(script, "ls -l") && !strings.HasPrefix(script, "LC_ALL=C.UTF-8 TZ=UTC0 ls ") {
+			t.Errorf("listing runs in the container's locale or zone: %q", script)
+		}
 		switch {
 		case strings.Contains(script, "ls -lA"):
 			if !strings.Contains(script, "'/data/'") {
@@ -450,7 +455,7 @@ func TestContainerRemoteExclusiveOpenUsesNoclobber(t *testing.T) {
 func TestDescribeOwnersSkipsAccountFilesWhenNamesArePresent(t *testing.T) {
 	worker := &Worker{}
 	entries := []Entry{{Name: "a", HasOwner: true, UID: 0, GID: 0, Owner: "root", Group: "root"}}
-	worker.describeOwners(nil, entries)
+	worker.describeOwners(t.Context(), nil, entries)
 	if entries[0].Owner != "root" || entries[0].Group != "root" {
 		t.Fatalf("entries = %+v", entries)
 	}

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -9,6 +10,16 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/update"
 )
+
+func TestRussianChangelogUsesInternationalSiteAndLocalDate(t *testing.T) {
+	state := newTestState(t, withSystemLanguages(freshOptions(t), "ru"))
+	if got := state.changelogWebsiteURL(); got != changelogWebsiteEN {
+		t.Errorf("Russian release notes link = %q", got)
+	}
+	if got := state.changelogDateLabel("2026-03-09"); !strings.HasSuffix(got, " 09.03.2026") {
+		t.Errorf("Russian release date = %q", got)
+	}
+}
 
 func TestUpdatesPageShowsTheChangelog(t *testing.T) {
 	state := newTestState(t, testOptions(t))
@@ -69,8 +80,8 @@ func TestUpdatesPageShowsTheChangelog(t *testing.T) {
 	if !ok || len(entry.Sections) == 0 || len(entry.Sections[0].Items) == 0 {
 		t.Fatalf("no bundled notes for the running version %q", update.Current)
 	}
-	if !contains(texts, entry.Sections[0].Items[0]) {
-		t.Fatalf("the running version's notes are not shown: %q", texts)
+	if item := entry.Sections[0].Items[0]; !containsChangelogItem(texts, item) {
+		t.Fatalf("the running version's note %q is not shown: %q", item, texts)
 	}
 	// Loading more shows the next batch of versions.
 	if _, ok := hitByID(canvas, hitSettingsChangelogMore); !ok {
@@ -87,6 +98,25 @@ func TestUpdatesPageShowsTheChangelog(t *testing.T) {
 	if _, ok := hitByID(canvas, hitSettingsUpdateCheck); ok {
 		t.Fatal("About still shows the update check")
 	}
+}
+
+// A paragraph paints one text per line, dropping spaces at line breaks.
+// Match the whole item across consecutive lines, including breaks within CJK text.
+func containsChangelogItem(texts []string, item string) bool {
+	for i := range texts {
+		rest := item
+		for _, line := range texts[i:] {
+			next, ok := strings.CutPrefix(rest, line)
+			if !ok {
+				break
+			}
+			rest = strings.TrimLeft(next, " ")
+			if rest == "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func BenchmarkPaintSettingsUpdates(b *testing.B) {

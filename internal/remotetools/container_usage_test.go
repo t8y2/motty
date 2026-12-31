@@ -29,6 +29,22 @@ func TestParseContainerUsagesReadsDockerStatsFigures(t *testing.T) {
 	}
 }
 
+// The first row is what Docker 29.1.3 printed for a container that
+// was removed while the sample was taken.
+func TestParseContainerUsagesSkipsContainersWithoutAReading(t *testing.T) {
+	output := "" +
+		"|--|-- / --|--|--|--|--\n" +
+		"0f1e2d3c4b5a|--|-- / --|--|--|--|--\n" +
+		"c3c3c3c3c3c3|1.25%|12.5MiB / 7.6GiB|0.16%|1.2kB / 648B|0B / 0B|5\n"
+	usages, err := ParseContainerUsages([]byte(output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usages) != 1 || usages[0].ID != "c3c3c3c3c3c3" || usages[0].CPUPercent != 1.25 {
+		t.Fatalf("usages = %+v, want only c3c3c3c3c3c3", usages)
+	}
+}
+
 func TestParseContainerUsagesRejectsMalformedLines(t *testing.T) {
 	for _, line := range []string{
 		"0f1e2d3c4b5a|1.25%|12.5MiB / 7.6GiB|0.16%|1.2kB / 648B|0B / 0B",      // no PIDs
@@ -50,9 +66,11 @@ func TestContainerNetIOBytesSumsBothDirections(t *testing.T) {
 		want uint64
 		ok   bool
 	}{
-		{"1kB / 648B", 1024 + 648, true},
+		{"1kB / 648B", 1000 + 648, true},
 		{"0B / 0B", 0, true},
-		{"2GB / 1GB", 3 << 30, true},
+		{"999kB / 0B", 999_000, true},
+		{"1MB / 0B", 1_000_000, true},
+		{"2GB / 1GB", 3_000_000_000, true},
 		{"512MiB / 256MiB", (512 + 256) << 20, true},
 		{"648B", 0, false},
 		{"1.2kB / nope", 0, false},

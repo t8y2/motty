@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"motty/internal/cloudsync"
 )
@@ -30,8 +31,9 @@ type fakeGitHub struct {
 }
 
 type fakeGist struct {
-	files   map[string]string
-	commits []string
+	files     map[string]string
+	snapshots map[string]map[string]string
+	commits   []string
 }
 
 func (g *fakeGist) json(id, base string) map[string]any {
@@ -46,14 +48,20 @@ func (g *fakeGist) json(id, base string) map[string]any {
 	}
 	history := []map[string]string{}
 	for i := len(g.commits) - 1; i >= 0; i-- {
-		history = append(history, map[string]string{"version": g.commits[i]})
+		history = append(history, map[string]string{"version": g.commits[i], "committed_at": "2026-01-01T00:00:00Z"})
 	}
 	return map[string]any{"id": id, "public": false, "updated_at": "2026-01-01T00:00:00Z", "history": history, "files": files}
 }
 
 func (g *fakeGist) commit() {
 	sum := sha1.Sum([]byte(fmt.Sprint(len(g.commits), g.files)))
-	g.commits = append(g.commits, hex.EncodeToString(sum[:]))
+	version := hex.EncodeToString(sum[:])
+	g.commits = append(g.commits, version)
+	files := map[string]string{}
+	for name, content := range g.files {
+		files[name] = content
+	}
+	g.snapshots[version] = files
 }
 
 func newFakeGitHub(t *testing.T) (*httptest.Server, *fakeGitHub) {
@@ -92,6 +100,20 @@ func newFakeGitHub(t *testing.T) (*httptest.Server, *fakeGitHub) {
 			reply(415, map[string]string{"message": "Unsupported"})
 			return
 		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/gists/") && strings.HasSuffix(r.URL.Path, "/commits") {
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/gists/"), "/commits")
+			g, ok := fake.gists[id]
+			if !ok {
+				reply(404, map[string]string{"message": "Not Found"})
+				return
+			}
+			entries := []map[string]any{}
+			for index := len(g.commits) - 1; index >= 0; index-- {
+				entries = append(entries, map[string]any{"version": g.commits[index], "committed_at": "2026-01-01T00:00:00Z"})
+			}
+			reply(200, entries)
+			return
+		}
 		var body struct {
 			Description string `json:"description"`
 			Public      *bool  `json:"public"`
@@ -106,6 +128,10 @@ func newFakeGitHub(t *testing.T) (*httptest.Server, *fakeGitHub) {
 			}
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/gists/")
+		revision := ""
+		if base, rest, hasRevision := strings.Cut(id, "/"); hasRevision {
+			id, revision = base, rest
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/gists":
 			reply(200, []any{})
@@ -114,7 +140,7 @@ func newFakeGitHub(t *testing.T) (*httptest.Server, *fakeGitHub) {
 				reply(422, map[string]string{"message": "Validation Failed"})
 				return
 			}
-			g := &fakeGist{files: map[string]string{}}
+			g := &fakeGist{files: map[string]string{}, snapshots: map[string]map[string]string{}}
 			for name, file := range body.Files {
 				g.files[name] = file.Content
 			}
@@ -125,6 +151,16 @@ func newFakeGitHub(t *testing.T) (*httptest.Server, *fakeGitHub) {
 			g, ok := fake.gists[id]
 			if !ok {
 				reply(404, map[string]string{"message": "Not Found"})
+				return
+			}
+			if revision != "" {
+				files, ok := g.snapshots[revision]
+				if !ok {
+					reply(404, map[string]string{"message": "Not Found"})
+					return
+				}
+				snapshot := &fakeGist{files: files, snapshots: g.snapshots, commits: g.commits}
+				reply(200, snapshot.json(id, "http://"+r.Host))
 				return
 			}
 			switch r.Method {
@@ -220,7 +256,7 @@ func TestAnUpdateNeverReplacesARevisionItHasNotSeen(t *testing.T) {
 
 func TestOtherFilesInTheGistAreLeftAlone(t *testing.T) {
 	server, fake := newFakeGitHub(t)
-	g := &fakeGist{files: map[string]string{"notes.txt": "keep me"}}
+	g := &fakeGist{files: map[string]string{"notes.txt": "keep me"}, snapshots: map[string]map[string]string{}}
 	g.commit()
 	fake.gists["abc123"] = g
 	client := newTestClient(t, server, "abc123")
@@ -460,6 +496,10 @@ func newFakeGitee(t *testing.T) (*httptest.Server, *fakeGitee) {
 			}
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/gists/")
+		revision := ""
+		if base, rest, hasRevision := strings.Cut(id, "/"); hasRevision {
+			id, revision = base, rest
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/gists":
 			reply(200, []any{})
@@ -468,7 +508,7 @@ func newFakeGitee(t *testing.T) (*httptest.Server, *fakeGitee) {
 				reply(422, map[string]string{"message": "Validation Failed"})
 				return
 			}
-			g := &fakeGist{files: map[string]string{}}
+			g := &fakeGist{files: map[string]string{}, snapshots: map[string]map[string]string{}}
 			for name, file := range body.Files {
 				g.files[name] = file.Content
 			}
@@ -478,6 +518,16 @@ func newFakeGitee(t *testing.T) (*httptest.Server, *fakeGitee) {
 			g, ok := fake.gists[id]
 			if !ok {
 				reply(404, map[string]string{"message": "Not Found"})
+				return
+			}
+			if revision != "" {
+				files, ok := g.snapshots[revision]
+				if !ok {
+					reply(404, map[string]string{"message": "Not Found"})
+					return
+				}
+				snapshot := &fakeGist{files: files, snapshots: g.snapshots, commits: g.commits}
+				reply(200, snapshot.json(id, "http://"+r.Host))
 				return
 			}
 			switch r.Method {
@@ -553,5 +603,57 @@ func TestGiteeUsesItsOwnDefaultAPIAndAcceptsItsSnippetIDs(t *testing.T) {
 	}
 	if _, err := New(Config{Provider: Gitee, Token: "t", ID: "../users"}, nil); err == nil {
 		t.Fatal("a path in the snippet id accepted")
+	}
+}
+
+// Gist keeps older revisions in its own history instead of extra files, and
+// the restore picker reads them without downloading every old file.
+func TestVersionCopiesUseTheSnippetHistory(t *testing.T) {
+	server, fake := newFakeGitHub(t)
+	client := newTestClient(t, server, "")
+	ctx := context.Background()
+	if versions, err := client.Versions(ctx); err != nil || len(versions) != 0 {
+		t.Fatalf("before the snippet exists: %v, %v", versions, err)
+	}
+	first, err := client.Put(ctx, []byte("one"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if versions, err := client.Versions(ctx); err != nil || len(versions) != 0 {
+		t.Fatalf("a single backup already has versions: %v, %v", versions, err)
+	}
+	if err := client.PutVersion(ctx, time.Now(), []byte("one")); err != nil {
+		t.Fatalf("PutVersion: %v", err)
+	}
+	if got := len(fake.gists["abc123"].files); got != 1 {
+		t.Fatalf("PutVersion added a file to the snippet: %d files", got)
+	}
+	second, err := client.Put(ctx, []byte("two"), first)
+	if err != nil || second == first {
+		t.Fatalf("the upload after a version: %q, %v", second, err)
+	}
+	versions, err := client.Versions(ctx)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	wantID := fake.gists["abc123"].commits[0]
+	if versions[0].ID != wantID || versions[0].When.IsZero() {
+		t.Fatalf("version = %+v, want id %q", versions[0], wantID)
+	}
+	data, err := client.GetVersion(ctx, wantID)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+	if _, err := client.GetVersion(ctx, DefaultFile); !errors.Is(err, cloudsync.ErrNotFound) {
+		t.Fatalf("the current backup read as a version: %v", err)
+	}
+	if got, _, err := client.Get(ctx); err != nil || string(got) != "two" {
+		t.Fatalf("the current backup: %q, %v", got, err)
+	}
+}
+
+func TestDecodeGistRefusesAnAnswerPastTheLimit(t *testing.T) {
+	if _, err := decodeGistLimit(strings.NewReader(strings.Repeat("x", 11)), 10); !errors.Is(err, cloudsync.ErrTooLarge) {
+		t.Fatalf("truncated answer error = %v", err)
 	}
 }

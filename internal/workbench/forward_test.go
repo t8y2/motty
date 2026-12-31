@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"motty/internal/portforward"
 	"motty/internal/sshconn"
 )
 
@@ -433,5 +435,213 @@ func TestAutoStartForwardsStartInOnlyOneWindowOfAProcess(t *testing.T) {
 	}
 	if second.forwards[0].pending || second.forwards[0].runner != nil {
 		t.Fatalf("second window started the forward: %+v", second.forwards[0])
+	}
+}
+
+// socks5ConnectThrough performs a SOCKS5 greeting and CONNECT for an IPv4
+// destination through proxyAddress.
+func socks5ConnectThrough(t testing.TB, proxyAddress, destination string) net.Conn {
+	t.Helper()
+	host, portText, err := net.SplitHostPort(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := net.ParseIP(host).To4()
+	if ip == nil {
+		t.Fatalf("destination %q is not IPv4", destination)
+	}
+	connection, err := net.Dial("tcp", proxyAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Write([]byte{5, 1, 0}); err != nil {
+		_ = connection.Close()
+		t.Fatal(err)
+	}
+	var method [2]byte
+	if _, err := io.ReadFull(connection, method[:]); err != nil {
+		_ = connection.Close()
+		t.Fatal(err)
+	}
+	if method != [2]byte{5, 0} {
+		_ = connection.Close()
+		t.Fatalf("SOCKS5 method reply = %v", method)
+	}
+	request := []byte{5, 1, 0, 1, ip[0], ip[1], ip[2], ip[3], byte(port >> 8), byte(port)}
+	if _, err := connection.Write(request); err != nil {
+		_ = connection.Close()
+		t.Fatal(err)
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(connection, reply[:]); err != nil {
+		_ = connection.Close()
+		t.Fatal(err)
+	}
+	if reply[0] != 5 || reply[1] != 0 {
+		_ = connection.Close()
+		t.Fatalf("SOCKS5 reply = %v", reply)
+	}
+	return connection
+}
+
+func TestRemoteSOCKS5ForwardSavesRestoresAndShowsRemotePort(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	port := freePort(t)
+
+	openForwardEditor(t, state)
+	clickSettingsChoice(t, state, state.messages.ForwardModeRemoteSOCKS5)
+	canvas, texts := paintedTexts(state)
+	if !contains(texts, state.messages.ForwardFieldRemotePort) || !contains(texts, state.messages.ForwardRemoteSOCKS5Hint) {
+		t.Fatalf("remote SOCKS5 editor texts = %q", texts)
+	}
+	if hasHit(canvas, hitForwardDialogDestination) || hasHit(canvas, hitForwardDialogDestinationPort) {
+		t.Fatal("remote SOCKS5 editor shows destination fields")
+	}
+	replaceForwardField(state, hitForwardDialogLabel, "Remote proxy")
+	replaceForwardField(state, hitForwardDialogLocalPort, fmt.Sprint(port))
+	if result := windowKeyRoutes(state, gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitForwardDialogLocalPort}); !result.Handled {
+		t.Fatal("Enter did not submit the remote SOCKS5 forward dialog")
+	}
+	if state.modal != modalNone || state.forwardDialogError != "" {
+		t.Fatalf("remote SOCKS5 submit modal=%d error=%q", state.modal, state.forwardDialogError)
+	}
+	forward := state.forwards[0]
+	if forward.Mode != portforward.ModeRemoteSOCKS5 || forward.LocalPort != port {
+		t.Fatalf("saved forward = %+v", forward)
+	}
+	if forward.DestinationHost != "" || forward.DestinationPort != 0 || forward.ViaShell || forward.Relay != "" {
+		t.Fatalf("remote SOCKS5 saved a destination or relay: %+v", forward)
+	}
+	if saved := savedForwardOf(forward); saved.Mode != "remote-socks5" || saved.DestinationHost != "" || saved.ViaShell {
+		t.Fatalf("saved remote SOCKS5 record = %+v", saved)
+	}
+	listener := fmt.Sprintf(state.messages.ForwardRemoteListenerFmt, forward.listenAddress())
+	if forward.cells[2] != listener || forward.cells[3] != state.messages.ForwardModeSOCKS5 {
+		t.Fatalf("remote SOCKS5 row = %q", forward.cells)
+	}
+
+	restarted := newTestState(t, options)
+	t.Cleanup(restarted.Close)
+	if len(restarted.forwards) != 1 {
+		t.Fatalf("restored forwards = %+v", restarted.forwards)
+	}
+	restored := restarted.forwards[0]
+	if restored.Mode != portforward.ModeRemoteSOCKS5 || restored.LocalPort != port || restored.DestinationHost != "" ||
+		restored.DestinationPort != 0 || restored.ViaShell || restored.Relay != "" || restored.cells != forward.cells {
+		t.Fatalf("restored remote SOCKS5 forward = %+v, cells %q want %q", restored, restored.cells, forward.cells)
+	}
+}
+
+func TestRemoteSOCKS5ForwardListensOnServerAndDialsLocally(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	target := forwardEchoServer(t)
+	fake := connect(t, state, world)
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+
+	remoteListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.listen = func(string, string) (net.Listener, error) { return remoteListener, nil }
+	port := freePort(t)
+	addRemoteSOCKS5ForwardRule(t, state, "Remote proxy", port)
+	forward := &state.forwards[0]
+	state.Click(hitForwardRowToggleList.At(int(forward.ID)))
+	waitForward(t, state, func() bool { return forward.runner != nil })
+	if forward.status != forwardRunning || forward.sessionID != state.sessions[0].ID {
+		t.Fatalf("started remote SOCKS5 forward = %+v", forward)
+	}
+	fake.mu.Lock()
+	listenCalls := append([]fakeListenCall(nil), fake.listenCalls...)
+	dialCalls := append([]fakeDialCall(nil), fake.dialCalls...)
+	fake.mu.Unlock()
+	if len(listenCalls) != 1 || listenCalls[0].network != "tcp" || listenCalls[0].address != fmt.Sprintf("127.0.0.1:%d", port) {
+		t.Fatalf("remote listener calls = %+v", listenCalls)
+	}
+	if len(dialCalls) != 0 {
+		t.Fatalf("remote SOCKS5 dialed through SSH instead of locally: %+v", dialCalls)
+	}
+
+	client := socks5ConnectThrough(t, remoteListener.Addr().String(), target.Addr().String())
+	if _, err := io.WriteString(client, "via-remote"); err != nil {
+		t.Fatal(err)
+	}
+	response := make([]byte, len("VIA-REMOTE"))
+	if _, err := io.ReadFull(client, response); err != nil {
+		t.Fatal(err)
+	}
+	if string(response) != "VIA-REMOTE" {
+		t.Fatalf("response = %q", response)
+	}
+	_ = client.Close()
+	waitForward(t, state, func() bool { return forward.runner.Status().Active == 0 && forward.runner.Status().Accepted == 1 })
+}
+
+func TestRemoteSOCKS5ForwardPortConflicts(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	runner, err := portforward.Start(portforward.Config{
+		ListenAddress: "127.0.0.1:0", Mode: portforward.ModeSOCKS5, Dial: (&net.Dialer{}).DialContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		state.forwards = nil
+		runner.Close()
+	})
+	state.forwards = append(state.forwards, forwardRecord{
+		ID: 1, Label: "Proxy", Mode: portforward.ModeRemoteSOCKS5,
+		HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22, BindAddress: "127.0.0.1",
+		LocalPort: 18080, runner: runner,
+	})
+	remote := forwardRecord{ID: 2, Mode: portforward.ModeRemote, HostAddress: "prod.example.com", HostUser: "deploy",
+		HostPort: 22, BindAddress: "127.0.0.1", LocalPort: 18080}
+	if got := state.forwardPortConflict(remote); got != state.messages.ErrForwardRemoteTaken {
+		t.Fatalf("remote forward on the remote SOCKS5 port = %q", got)
+	}
+	sameMode := remote
+	sameMode.Mode = portforward.ModeRemoteSOCKS5
+	if got := state.forwardPortConflict(sameMode); got != state.messages.ErrForwardRemoteTaken {
+		t.Fatalf("remote SOCKS5 forward on the remote SOCKS5 port = %q", got)
+	}
+	otherHost := remote
+	otherHost.HostAddress = "staging.example.com"
+	if got := state.forwardPortConflict(otherHost); got != "" {
+		t.Fatalf("remote forward on another server = %q", got)
+	}
+	local := forwardRecord{ID: 3, Mode: portforward.ModeLocal, HostAddress: "prod.example.com", HostUser: "deploy",
+		HostPort: 22, BindAddress: "127.0.0.1", LocalPort: 18080}
+	if got := state.forwardPortConflict(local); got != "" {
+		t.Fatalf("local forward on the same port = %q", got)
+	}
+	state.forwards = []forwardRecord{{ID: 4, Label: "Local", Mode: portforward.ModeLocal,
+		HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22, BindAddress: "127.0.0.1", LocalPort: 18080, runner: runner}}
+	if got := state.forwardPortConflict(remote); got != "" {
+		t.Fatalf("remote forward against a local listener on the same port = %q", got)
+	}
+}
+
+func addRemoteSOCKS5ForwardRule(t testing.TB, state *State, label string, remotePort uint16) {
+	t.Helper()
+	openForwardEditor(t, state)
+	clickSettingsChoice(t, state, state.messages.ForwardModeRemoteSOCKS5)
+	replaceForwardField(state, hitForwardDialogLabel, label)
+	replaceForwardField(state, hitForwardDialogLocalPort, fmt.Sprint(remotePort))
+	if result := windowKeyRoutes(state, gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitForwardDialogLocalPort}); !result.Handled {
+		t.Fatal("Enter did not submit the remote SOCKS5 forward dialog")
+	}
+	if state.modal != modalNone || state.forwardDialogError != "" {
+		t.Fatalf("remote SOCKS5 forward submit modal=%d error=%q", state.modal, state.forwardDialogError)
 	}
 }

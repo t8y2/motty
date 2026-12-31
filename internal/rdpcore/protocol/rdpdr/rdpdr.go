@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -611,16 +613,29 @@ func (h *Handler) sendDeviceList() {
 	type devEntry struct {
 		devType uint32
 		id      uint32
-		dosName [8]byte
+		dosName string
 		devData []byte
 	}
 
 	var entries []devEntry
-	// Motty: in order of device ID, not of map iteration.
+	// Motty: in device ID order. The first device keeps its short name.
+	// A folder such as D資料 can otherwise hide drive D on older servers.
+	used := make(map[string]bool, len(h.devices))
 	for _, id := range slices.Sorted(maps.Keys(h.devices)) {
 		dev := h.devices[id]
 		name := dev.Name()
-		entries = append(entries, devEntry{devType: dev.Type(), id: dev.ID(), dosName: preferredDosName(name), devData: driveDeviceData(name)})
+		base := preferredDosName(name)
+		short := base
+		for n := 1; used[strings.ToUpper(short)]; n++ {
+			// Even a 32-bit device number fits in seven base-36 digits.
+			suffix := strconv.FormatUint(uint64(n), 36)
+			if len(suffix) < 7 {
+				suffix = "-" + suffix
+			}
+			short = base[:min(len(base), 7-len(suffix))] + suffix
+		}
+		used[strings.ToUpper(short)] = true
+		entries = append(entries, devEntry{devType: dev.Type(), id: dev.ID(), dosName: short, devData: driveDeviceData(name)})
 	}
 	if len(entries) == 0 {
 		return
@@ -641,7 +656,7 @@ func (h *Handler) sendDeviceList() {
 	for _, e := range entries {
 		binary.LittleEndian.PutUint32(pdu[off:off+4], e.devType)
 		binary.LittleEndian.PutUint32(pdu[off+4:off+8], e.id)
-		copy(pdu[off+8:off+16], e.dosName[:])
+		copy(pdu[off+8:off+16], e.dosName)
 		binary.LittleEndian.PutUint32(pdu[off+16:off+20], uint32(len(e.devData)))
 		copy(pdu[off+20:], e.devData)
 		off += 20 + len(e.devData)
@@ -659,7 +674,7 @@ func (h *Handler) sendDeviceList() {
 		slog.Int("devices", int(numDevices)))
 }
 
-// preferredDosName is a drive's 8-byte PreferredDosName (MS-RDPEFS 2.2.1.3):
+// preferredDosName is the text of a drive's PreferredDosName (MS-RDPEFS 2.2.1.3):
 // up to 7 ASCII characters followed by a NUL. Windows takes the full drive
 // name from DeviceData instead; a server that names the drive from this field
 // alone (xrdp, or Windows without Drive capability version 2) shows it. The
@@ -667,8 +682,7 @@ func (h *Handler) sendDeviceList() {
 // avoiding the characters the field forbids, and "motty" when there are none.
 // Motty: upstream kept the first 7 bytes, which could be non-ASCII or a
 // character Windows refuses, making it refuse the drive.
-func preferredDosName(name string) [8]byte {
-	var dosName [8]byte
+func preferredDosName(name string) string {
 	n := 0
 	for _, r := range name {
 		allowed := r == ' ' || r == '_' || r == '-' || r == '.' ||
@@ -676,16 +690,15 @@ func preferredDosName(name string) [8]byte {
 		if !allowed {
 			break
 		}
-		dosName[n] = byte(r)
 		n++
 		if n == 7 {
 			break
 		}
 	}
 	if n == 0 {
-		copy(dosName[:], "motty")
+		return "motty"
 	}
-	return dosName
+	return name[:n]
 }
 
 // driveDeviceData is the DeviceData of a filesystem device (MS-RDPEFS

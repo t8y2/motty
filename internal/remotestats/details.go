@@ -1,6 +1,7 @@
 package remotestats
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -12,8 +13,7 @@ import (
 	"unicode"
 )
 
-// DetailRunner is deliberately separate from the fast streaming sampler. A
-// slow filesystem must never stop CPU/memory sampling or the terminal.
+// DetailRunner runs a bounded, one-shot command.
 type DetailRunner interface {
 	RunCommand(context.Context, string, int) ([]byte, error)
 }
@@ -108,8 +108,8 @@ type DetailResult struct {
 	Err     error
 }
 
-// DetailsWorker polls bounded summaries only while the monitor is enabled.
-// All commands are fixed strings; no host name, path or process name is executed.
+// DetailsWorker streams bounded summaries on its own command channel. A slow
+// filesystem query cannot hold up CPU and memory samples or the terminal.
 type DetailsWorker struct {
 	results chan DetailResult
 	cancel  context.CancelFunc
@@ -117,13 +117,13 @@ type DetailsWorker struct {
 	close   sync.Once
 }
 
-func StartDetails(runner DetailRunner, notify func()) *DetailsWorker {
+func StartDetails(runner Runner, notify func()) *DetailsWorker {
 	return StartDetailsWithInterval(runner, notify, 5)
 }
 
 // StartDetailsWithInterval keeps slow metadata independent of fast streaming.
 // An explicit selection without disks or network needs no details worker.
-func StartDetailsWithInterval(runner DetailRunner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
+func StartDetailsWithInterval(runner Runner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
 	script := detailsCommand
 	if len(selected) > 0 {
 		if selection(selected)&(Disks|NetworkIO) == 0 {
@@ -131,58 +131,123 @@ func StartDetailsWithInterval(runner DetailRunner, notify func(), seconds int, s
 		}
 		script = selectedDetails(script, false, selection(selected))
 	}
-	return startDetails(runner, notify, seconds, linuxShellCommand(script), selected...)
+	return startDetails(runner, notify, seconds, script, selected...)
 }
 
-func startDetails(runner DetailRunner, notify func(), seconds int, command string, selected ...Metrics) *DetailsWorker {
+const (
+	detailsBegin = "motty-details-begin"
+	detailsEnd   = "motty-details-end"
+	detailsError = "motty-details-error"
+
+	detailsReadingTimeout = 4 * time.Second
+)
+
+// Each sample runs in a subshell so a probe's exit only fails that sample.
+// Framing lets the receiver ignore login banners and reject partial readings.
+func detailsStreamScript(script string, seconds int) string {
+	return "sample_details() (\n" + script + "\n)\n" +
+		"while :; do\n" +
+		"    printf '" + detailsBegin + "\\n' || exit\n" +
+		"    if sample_details </dev/null; then\n" +
+		"        printf '" + detailsEnd + "\\n' || exit\n" +
+		"    else\n" +
+		"        printf '" + detailsError + "\\n' || exit\n" +
+		"    fi\n" +
+		"    sleep " + strconv.Itoa(seconds) + "\n" +
+		"done\n"
+}
+
+func startDetails(runner Runner, notify func(), seconds int, script string, selected ...Metrics) *DetailsWorker {
 	if !validInterval(seconds) {
 		seconds = 5
 	}
+	runner, command := posixStreamCommand(runner, detailsStreamScript(script, seconds))
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &DetailsWorker{results: make(chan DetailResult, 1), cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(w.done)
-		defer close(w.results)
-		var previous Details
-		var previousAt time.Time
-		for {
-			request, finish := context.WithTimeout(ctx, 4*time.Second)
-			data, err := runner.RunCommand(request, command, maxDetailsOutput)
-			finish()
-			if ctx.Err() != nil {
-				return
+	go w.run(ctx, runner, command, notify, time.Duration(seconds)*time.Second, selection(selected))
+	return w
+}
+
+func (w *DetailsWorker) run(parent context.Context, runner Runner, command string, notify func(), interval time.Duration, metrics Metrics) {
+	defer close(w.done)
+	defer close(w.results)
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	watchdog := time.AfterFunc(firstReadingTimeout+detailsReadingTimeout, cancel)
+
+	publish := func(result DetailResult) {
+		select {
+		case <-w.results:
+		default:
+		}
+		w.results <- result
+		if notify != nil {
+			notify()
+		}
+	}
+
+	var frame []byte
+	var inFrame, tooLarge bool
+	var previous Details
+	var previousAt time.Time
+	err := runner.StreamCommand(ctx, command, maxDetailsOutput, func(line []byte) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		row := bytes.TrimRight(line, "\r\n")
+		switch string(row) {
+		case detailsBegin:
+			frame, inFrame, tooLarge = frame[:0], true, false
+		case detailsEnd, detailsError:
+			if !inFrame {
+				break
 			}
-			var current Details
-			if err == nil {
-				current, err = parseDetails(data)
-				current = selection(selected).FilterDetails(current)
+			inFrame = false
+			watchdog.Reset(interval + detailsReadingTimeout)
+			if tooLarge || string(row) == detailsError {
+				publish(DetailResult{Err: ErrMalformed})
+				break
 			}
+			current, err := parseDetails(frame)
+			if err != nil {
+				publish(DetailResult{Err: err})
+				break
+			}
+			current = metrics.FilterDetails(current)
 			at := time.Now()
-			if err == nil {
-				if !previousAt.IsZero() {
-					networkRates(&current, previous, at.Sub(previousAt).Seconds())
-					diskRates(&current, previous, at.Sub(previousAt).Seconds())
+			if !previousAt.IsZero() {
+				elapsed := at.Sub(previousAt).Seconds()
+				networkRates(&current, previous, elapsed)
+				diskRates(&current, previous, elapsed)
+			}
+			previous, previousAt = current, at
+			publish(DetailResult{Details: current})
+		default:
+			if inFrame && !tooLarge {
+				// SSH readers may include or omit the newline. Keep exactly
+				// one line terminator per row in the frame.
+				if len(row) >= maxDetailsOutput-len(frame) {
+					tooLarge = true
+					break
 				}
-				previous, previousAt = current, at
-			}
-			select {
-			case <-w.results:
-			default:
-			}
-			w.results <- DetailResult{Details: current, Err: err}
-			if notify != nil {
-				notify()
-			}
-			timer := time.NewTimer(time.Duration(seconds) * time.Second)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+				frame = append(frame, row...)
+				frame = append(frame, '\n')
 			}
 		}
-	}()
-	return w
+		return true
+	})
+	watchdog.Stop()
+	if parent.Err() != nil {
+		return
+	}
+	switch {
+	case ctx.Err() != nil:
+		err = ErrStalled
+	case err == nil:
+		err = ErrEnded
+	}
+	publish(DetailResult{Err: err})
 }
 
 func (w *DetailsWorker) Results() <-chan DetailResult { return w.results }
@@ -206,16 +271,40 @@ printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15"
 # gives every mount point its device number, which matches the major:minor a
 # /proc/diskstats row carries. The match goes by the mount point, not by the df
 # source name, so partitions, device-mapper volumes and bind mounts resolve to
-# the right device; virtual filesystems (tmpfs, overlay) have no diskstats entry
-# and keep I/O unset rather than reporting zero.
+# the right device; virtual filesystems (tmpfs) have no diskstats entry and
+# overlay mounts get a virtual one, so both keep I/O unset rather than
+# reporting zero.
 # The listing is not restricted to local filesystems: df -l treats a network or
 # FUSE mount as remote (a source such as JuiceFS:vol contains a colon) and drops
 # it, which hid the NAS and object-store volumes most worth watching. timeout(1)
 # bounds the scan so one stale mount cannot stall the sample; rows df already
 # printed survive because awk reads them as they stream.
+# One backing filesystem is listed once: bind mounts and btrfs subvolumes share
+# a device number, and an overlay mount is counted under the device holding its
+# upperdir (or its first lowerdir when read-only), so container roots do not
+# repeat the disk they live on. An overlay whose backing path is outside this
+# mount namespace, as when a container guest sees its own root and container
+# bind mounts, has a virtual device and is matched to another such overlay by
+# its statfs capacity instead; distinct real devices are never merged by size.
 df_cmd="df -Pk"
 if command -v timeout >/dev/null 2>&1; then df_cmd="timeout 2 $df_cmd"; fi
 $df_cmd 2>/dev/null | awk '
+function unescape(s) {
+    gsub(/\\040/, " ", s); gsub(/\\011/, "\t", s); gsub(/\\012/, "\n", s); gsub(/\\134/, "\\", s)
+    return s
+}
+function backingdev(path,    j, mp, best) {
+    best = ""
+    for (j = 1; j <= nmount; j++) {
+        mp = mounts[j]
+        if (fstype[mp] == "overlay") continue
+        if (mp == "/" || path == mp || (length(path) > length(mp) && substr(path, 1, length(mp)) == mp && substr(path, length(mp) + 1, 1) == "/")) {
+            if (length(mp) > length(best)) best = mp
+        }
+    }
+    if (best != "") return devnum[best]
+    return ""
+}
 BEGIN {
     while ((getline line < "/proc/diskstats") > 0) {
         n = split(line, df, " ")
@@ -224,9 +313,27 @@ BEGIN {
     while ((getline line < "/proc/self/mountinfo") > 0) {
         n = split(line, mi, " ")
         if (n >= 5) {
-            mp = mi[5]
-            gsub(/\\040/, " ", mp); gsub(/\\011/, "\t", mp); gsub(/\\012/, "\n", mp); gsub(/\\134/, "\\", mp)
+            mp = unescape(mi[5])
             devnum[mp] = mi[3]
+            fstype[mp] = ""; backing[mp] = ""
+            sep = 0
+            for (i = 6; i <= n; i++) if (mi[i] == "-") { sep = i; break }
+            if (sep && sep + 3 <= n) {
+                fstype[mp] = mi[sep + 1]
+                opts = unescape(mi[sep + 3])
+                upper = ""; lower = ""
+                m = split(opts, opt, ",")
+                for (i = 1; i <= m; i++) {
+                    if (index(opt[i], "upperdir=") == 1) upper = substr(opt[i], 10)
+                    else if (index(opt[i], "lowerdir=") == 1 && lower == "") {
+                        lower = substr(opt[i], 10)
+                        colon = index(lower, ":")
+                        if (colon > 0) lower = substr(lower, 1, colon - 1)
+                    }
+                }
+                backing[mp] = upper != "" ? upper : lower
+            }
+            mounts[++nmount] = mp
         }
     }
 }
@@ -236,14 +343,40 @@ NR>1 && match($0, /[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+%[ \t]+\//) {
     source = substr($0, 1, RSTART - 1); split(substr($0, RSTART, RLENGTH), size, " ")
     mount = substr($0, RSTART + RLENGTH - 1)
     virtual=(source=="tmpfs" || source=="devtmpfs" || mount ~ /^\/(dev|sys|proc|run)(\/|$)/ || mount ~ /^\/snap\// || mount ~ /^\/etc\/(hosts|hostname|resolv.conf)$/)
-    key = devnum[mount]
-    if (key in diskio) {
-        split(diskio[key], io, "\t")
-        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t1\n", size[1],size[2],size[3],size[4],virtual,mount,io[1],io[2]
-    } else {
-        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t0\t0\t0\n", size[1],size[2],size[3],size[4],virtual,mount
+    overlay = (fstype[mount] == "overlay")
+    key = ""
+    if (overlay) {
+        backing_dev = backingdev(backing[mount])
+        if (backing_dev != "") key = "dev:" backing_dev
+        else key = "cap:" size[1] ":" size[3]
+    } else if (devnum[mount] != "") {
+        key = "dev:" devnum[mount]
     }
-    if (++count>=64) exit
+    if (!virtual && key != "" && (key in slot)) {
+        old = slot[key]
+        # Prefer / as the row that stands for the filesystem, then a real mount
+        # over an overlay counted under its backing device.
+        if (smount[old] != "/" && (mount == "/" || (soverlay[old] && !overlay))) {
+            smount[old] = mount; stotal[old] = size[1]; sused[old] = size[2]; savail[old] = size[3]; spercent[old] = size[4]; svirtual[old] = virtual; soverlay[old] = overlay
+        }
+        next
+    }
+    if (count >= 64) exit
+    count++
+    idx = ++rows
+    smount[idx] = mount; stotal[idx] = size[1]; sused[idx] = size[2]; savail[idx] = size[3]; spercent[idx] = size[4]; svirtual[idx] = virtual; soverlay[idx] = overlay
+    if (!virtual && key != "") slot[key] = idx
+}
+END {
+    for (i = 1; i <= rows; i++) {
+        key = devnum[smount[i]]
+        if (key in diskio) {
+            split(diskio[key], io, "\t")
+            printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t1\n", stotal[i],sused[i],savail[i],spercent[i],svirtual[i],smount[i],io[1],io[2]
+        } else {
+            printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t0\t0\t0\n", stotal[i],sused[i],savail[i],spercent[i],svirtual[i],smount[i]
+        }
+    }
 }'
 awk 'NR>2 {
     split($0,parts,":"); name=parts[1]; gsub(/^[ \t]+|[ \t]+$/, "", name)

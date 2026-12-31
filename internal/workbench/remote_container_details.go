@@ -908,7 +908,7 @@ func (state *State) containerOverviewItems(container remotetools.Container) []co
 				label: m.RemoteContainerMounts,
 				value: src + " → " + processText(mount.Destination),
 				kind:  "mount",
-				extra: mount.Type + " · " + mode,
+				extra: mount.Type + " (" + mode + ")",
 			})
 		}
 	}
@@ -931,7 +931,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 	if len(shortID) > 12 {
 		shortID = shortID[:12]
 	}
-	subtitle := ct.Name + " · " + ct.Image + " · " + shortID
+	subtitle := ct.Name + " (" + shortID + ")  " + ct.Image
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), contentWidth, subtitle, bodyHeight) - smallDialogFooterAdjust(*ui.PageTheme())
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteContainerDetailsTitle, Description: subtitle, Width: contentWidth,
@@ -1191,10 +1191,7 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 
 func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container, shortID string) {
 	m := state.messages.Tools
-	hintText := "Container-only processes (isolated from host)"
-	if state.isRemoteChinese() {
-		hintText = "仅显示当前容器内部进程，不混入宿主机系统进程"
-	}
+	hintText := state.remoteText("Container-only processes (isolated from host)", "仅显示当前容器内部进程，不混入宿主机系统进程", "Только процессы контейнера, без процессов хоста")
 	bannerText := fmt.Sprintf("%s top %s — %s", state.remote.runtime.Command(), shortID, hintText)
 	if state.remoteCRI() {
 		bannerText = fmt.Sprintf("%s %s — %s", state.remote.runtime.DisplayName(), shortID, hintText)
@@ -1297,10 +1294,7 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 			selIdx = 0
 		}
 		cmd := processText(details.processes[selIdx].Command)
-		copyLbl := "Copy Command"
-		if state.isRemoteChinese() {
-			copyLbl = "复制命令"
-		}
+		copyLbl := state.remoteText("Copy Command", "复制命令", "Копировать команду")
 		ui.Row().Height(42).FillWidth().Shrink(0).PadSides(0, 10, 0, 12).Radius(8).Items(ui.Center).Gap(10).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)

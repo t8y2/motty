@@ -32,15 +32,16 @@ type downloadReport struct {
 }
 
 type downloadFailure struct {
-	source, destination, reason string
+	source, destination, reason, autoHostDir string
 }
 
 // The original selection index survives a retry, a new worker on reconnect
 // and a new entry ID when a tab moves between windows.
 type downloadItem struct {
-	report *downloadReport
-	index  int
-	last   sftpclient.TransferState
+	report      *downloadReport
+	index       int
+	last        sftpclient.TransferState
+	autoHostDir string
 }
 
 func (item *downloadItem) update(s sftpclient.TransferSnapshot, conflict bool) {
@@ -58,22 +59,20 @@ func (item *downloadItem) update(s sftpclient.TransferSnapshot, conflict bool) {
 		// new attempt starts, instead of replacing it with "interrupted".
 		return
 	}
-	if next == item.last {
-		// A fast retry can fail again before a running snapshot is observed.
-		if next == sftpclient.TransferFailed {
-			r.recordFailure(item.index, downloadFailure{s.Source, s.Destination, s.Error})
+	if next != item.last {
+		r.count(item.last, -1)
+		r.count(next, 1)
+		if item.last == sftpclient.TransferFailed {
+			r.forget(item.index)
 		}
-		return
+		item.last = next
 	}
-	r.count(item.last, -1)
-	r.count(next, 1)
-	if item.last == sftpclient.TransferFailed {
-		r.forget(item.index)
-	}
+	// A fast retry can fail again before a running snapshot is observed.
 	if next == sftpclient.TransferFailed {
-		r.recordFailure(item.index, downloadFailure{s.Source, s.Destination, s.Error})
+		r.recordFailure(item.index, downloadFailure{
+			source: s.Source, destination: s.Destination, reason: s.Error, autoHostDir: item.autoHostDir,
+		})
 	}
-	item.last = next
 }
 
 func (r *downloadReport) count(status sftpclient.TransferState, delta int) {

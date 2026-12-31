@@ -102,13 +102,13 @@ func TestNotesLibraryMultiSelectDelete(t *testing.T) {
 	if err := driver.ClickButton(x, y, gfx.PointerButtonSecondary); err != nil {
 		t.Fatal(err)
 	}
-	label := state.noteText("Delete 3 notes", "删除 3 篇笔记")
+	label := state.noteText("Delete 3 notes", "删除 3 篇笔记", "Удалить заметки: 3")
 	deleteRow := sidebarMenuRow(t, driver, label)
 	clickSidebarHit(t, driver, deleteRow)
 	if n.confirm != "note" {
 		t.Fatalf("confirm = %q after choosing batch delete", n.confirm)
 	}
-	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认"))
+	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认", "Удалить"))
 	if len(state.notes.list) != 0 {
 		t.Fatalf("%d notes survived batch deletion", len(state.notes.list))
 	}
@@ -161,7 +161,7 @@ func TestNotesSidebarMultiSelectDelete(t *testing.T) {
 	if n.confirm != "note" {
 		t.Fatalf("Delete key confirm = %q", n.confirm)
 	}
-	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认"))
+	clickSidebarButton(t, driver, hitNoteConfirm, state.noteText("Confirm", "确认", "Удалить"))
 	seen := map[string]bool{}
 	for _, note := range state.notes.list {
 		seen[note.ID] = true
@@ -190,7 +190,7 @@ func TestNotesRowMenuOnUnselectedNoteCollapsesChoice(t *testing.T) {
 	if set := noteSelectedSet(state, n); len(set) != 1 || !set["note-b"] {
 		t.Fatalf("right-click on unselected note chose %v", set)
 	}
-	sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记"))
+	sidebarMenuRow(t, driver, state.noteText("Delete note", "删除笔记", "Удалить заметку"))
 }
 
 // The keyboard extends the tree's choice too, and moving the current row
