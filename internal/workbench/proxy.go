@@ -171,9 +171,12 @@ type proxyRecord struct {
 	// Relay is the relay program of a ViaShell route, with the tokens of a proxy
 	// command; empty means defaultRelayCommand.
 	Relay string
-	label string
-	cells [4]string
-	hops  []proxyHop
+	// RelayUnconfirmed marks a ViaShell relay command imported from a host
+	// catalog. The route stays unavailable until reviewed and saved locally.
+	RelayUnconfirmed bool
+	label            string
+	cells            [4]string
+	hops             []proxyHop
 }
 
 // defaultRelayCommand connects its standard input and output to the target.
@@ -215,11 +218,12 @@ type proxyEditor struct {
 	takenTargets map[uint32]bool
 	// focusTarget asks the next declaration to put the keyboard in the target
 	// combobox, as the hand-painted dialog did when it opened.
-	focusTarget bool
-	viaShell    bool
-	relay       text.Editor
-	editing     bool
-	routeID     uint32
+	focusTarget      bool
+	viaShell         bool
+	relayUnconfirmed bool
+	relay            text.Editor
+	editing          bool
+	routeID          uint32
 	// fromHostForm remembers that the host form opened this route dialog, so
 	// closing it returns to the form instead of to the page.
 	fromHostForm bool
@@ -253,12 +257,13 @@ func (editor *proxyEditor) reset(targetID, jumpID uint32) {
 
 func (editor *proxyEditor) load(route proxyRecord) {
 	*editor = proxyEditor{
-		targetID:    route.TargetID,
-		jumpID:      route.JumpID,
-		focusTarget: true,
-		viaShell:    route.ViaShell,
-		editing:     true,
-		routeID:     route.ID,
+		targetID:         route.TargetID,
+		jumpID:           route.JumpID,
+		focusTarget:      true,
+		viaShell:         route.ViaShell,
+		relayUnconfirmed: route.ViaShell && route.RelayUnconfirmed,
+		editing:          true,
+		routeID:          route.ID,
 	}
 	relay := route.Relay
 	if relay == "" {
@@ -508,6 +513,7 @@ func (state *State) hostCopyRoute(target Host) (proxyRecord, bool) {
 	copied := proxyRecord{TargetID: target.ID, JumpID: jump.ID, Stopped: route.Stopped, ViaShell: route.ViaShell}
 	if route.ViaShell {
 		copied.Relay = route.Relay
+		copied.RelayUnconfirmed = route.RelayUnconfirmed
 	}
 	return copied, true
 }
@@ -579,6 +585,7 @@ func (state *State) submitProxyDialog() {
 			} else {
 				route.ViaShell, route.Relay = false, ""
 			}
+			route.RelayUnconfirmed = false
 			state.sshSyncMark()
 			state.refreshProxies()
 			state.status = state.messages.ProxyUpdated + route.label
@@ -793,6 +800,10 @@ func (state *State) toggleProxyByID(routeID uint32) {
 		if route.ID != routeID {
 			continue
 		}
+		if route.RelayUnconfirmed {
+			state.status = state.messages.ProxyRelayUnconfirmedStatus + route.label
+			return
+		}
 		route.Stopped = !route.Stopped
 		state.refreshProxies()
 		state.status = state.messages.ProxyStartedStatus + route.label
@@ -893,7 +904,7 @@ func (state *State) batchToggleCheckedProxies(stopped bool) {
 	changed := 0
 	for index := range state.proxies {
 		route := &state.proxies[index]
-		if state.proxyChecked[route.ID] && route.Stopped != stopped {
+		if state.proxyChecked[route.ID] && !route.RelayUnconfirmed && route.Stopped != stopped {
 			route.Stopped = stopped
 			changed++
 		}
@@ -1016,9 +1027,12 @@ func (state *State) refreshProxy(route *proxyRecord, routeIndex map[uint32]int) 
 	}
 	hops = append(hops, proxyHop{ID: target.ID, Label: target.Label, Address: targetAddr})
 	route.hops = hops
-	status := state.messages.ProxyStopped
-	if !route.Stopped {
-		status = state.messages.ProxyRunning
+	status := state.messages.ProxyRunning
+	switch {
+	case route.RelayUnconfirmed:
+		status = state.messages.ProxyRelayPendingApproval
+	case route.Stopped:
+		status = state.messages.ProxyStopped
 	}
 	route.label = labels.String()
 	jumpCell := jump.Label
@@ -1111,7 +1125,7 @@ func (state *State) refreshBastionHubs() {
 		hub.Routes = append(hub.Routes, route)
 		hub.Targets = append(hub.Targets, targetHost)
 		hub.Total++
-		if !route.Stopped {
+		if !route.Stopped && !route.RelayUnconfirmed {
 			hub.Active++
 		}
 	}
@@ -1258,7 +1272,7 @@ func (state *State) toggleBastionHub(jumpID uint32) {
 	newStopped := hub.Active > 0
 
 	for i := range state.proxies {
-		if state.proxies[i].JumpID == jumpID {
+		if state.proxies[i].JumpID == jumpID && !state.proxies[i].RelayUnconfirmed {
 			state.proxies[i].Stopped = newStopped
 		}
 	}

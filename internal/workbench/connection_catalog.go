@@ -473,9 +473,14 @@ func (catalog *hostCatalog) proxyChainIndexed(target Host, runningOnly bool, rou
 		if routeIndex != nil {
 			if idx, ok := routeIndex[current.ID]; ok {
 				route := catalog.proxies[idx]
-				if runningOnly && route.Stopped {
+				switch {
+				case runningOnly && route.Stopped:
 					routed, valid = false, true
-				} else {
+				case runningOnly && route.RelayUnconfirmed:
+					// Keep the route unavailable until its imported shell relay
+					// is reviewed locally; never fall back to a direct dial.
+					return nil, false
+				default:
 					jump, valid = catalog.hostByID(route.JumpID)
 					routed = true
 				}
@@ -519,6 +524,9 @@ func (catalog *hostCatalog) proxyJumpExcluding(targetID uint32, runningOnly bool
 		}
 		if runningOnly && route.Stopped {
 			return Host{}, false, true
+		}
+		if runningOnly && route.RelayUnconfirmed {
+			return Host{}, true, false
 		}
 		jump, ok := catalog.hostByID(route.JumpID)
 		return jump, true, ok
@@ -795,7 +803,7 @@ func (catalog *hostCatalog) addRelays(config *sshconn.Config, route *connectionR
 // proxyRoute is the running route that reaches the host, if it has one.
 func (catalog *hostCatalog) proxyRoute(targetID uint32) (proxyRecord, bool) {
 	for _, route := range catalog.proxies {
-		if route.TargetID == targetID && !route.Stopped {
+		if route.TargetID == targetID && !route.Stopped && !route.RelayUnconfirmed {
 			return route, true
 		}
 	}
@@ -872,6 +880,7 @@ func decodeProxies(saved []savedProxy, hosts []Host) []proxyRecord {
 			if command := strings.TrimSpace(entry.RelayCommand); sshconn.CheckRelay(sshconn.Relay{Command: command}) == nil {
 				route.Relay = command
 			}
+			route.RelayUnconfirmed = entry.RelayUnconfirmed
 		}
 		catalog.proxies = append(catalog.proxies, route)
 	}

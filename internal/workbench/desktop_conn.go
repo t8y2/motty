@@ -779,15 +779,17 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 	// port is reached, and the ViaSSH switch is the same-machine tunnel only for
 	// a host without one. A stopped route keeps the host direct, as it does for
 	// an SSH host.
-	_, routed := state.proxyRouteForTarget(host.ID)
+	route, routed := state.proxyRouteForTarget(host.ID)
 	var runningRoute proxyRecord
 	routeRunning := false
+	routePendingApproval := false
 	if routed {
 		conn.request.ViaSSH = false
 		if host.Protocol == protocolVNC {
 			conn.credentialUser = host.User
 		}
 		runningRoute, routeRunning = state.hostCatalog.proxyRoute(host.ID)
+		routePendingApproval = !route.Stopped && route.RelayUnconfirmed
 	}
 	if host.Protocol == protocolVNC {
 		if conn.credentialUser == "" {
@@ -832,6 +834,12 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 			}
 			session.jumpPath = hop
 		}
+		tunneled = true
+	case routed && routePendingApproval:
+		// Keep an imported shell relay unavailable until reviewed locally; do
+		// not fall through to a direct connection.
+		conn.request.TunnelTarget = true
+		config = sshconn.Config{}
 		tunneled = true
 	case routed:
 		// Stopped: the host goes straight to its desktop, as an SSH host does.

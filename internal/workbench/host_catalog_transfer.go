@@ -732,6 +732,10 @@ func (state *State) appendCatalogProxies(saved []savedProxy, addedHosts []Host, 
 			if command := strings.TrimSpace(entry.RelayCommand); sshconn.CheckRelay(sshconn.Relay{Command: command}) == nil {
 				route.Relay = command
 			}
+			// A shell relay command from an imported catalog runs on the jump
+			// host (which may already be configured locally); keep it pending
+			// local review and approval, matching imported ProxyCommand entries.
+			route.RelayUnconfirmed = true
 		}
 		state.proxies = append(state.proxies, route)
 		if state.selectedProxyID == 0 {

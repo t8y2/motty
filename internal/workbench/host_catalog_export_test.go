@@ -141,8 +141,14 @@ func TestHostCatalogEncryptedRoundTripPreservesGroupJumpRoutesPasswordAndEncodin
 		t.Fatalf("routeMid = %+v (ok=%v)", routeMid, ok)
 	}
 	routeApp, ok := findRoute(gotApp.ID)
-	if !ok || routeApp.JumpID != gotMid.ID || routeApp.Stopped || !routeApp.ViaShell || routeApp.Relay != "ncat %h %p" {
-		t.Fatalf("routeApp = %+v (ok=%v)", routeApp, ok)
+	if !ok || routeApp.JumpID != gotMid.ID || routeApp.Stopped || !routeApp.ViaShell || routeApp.Relay != "ncat %h %p" || !routeApp.RelayUnconfirmed {
+		t.Fatalf("routeApp = %+v (ok=%v), want pending approval imported shell relay", routeApp, ok)
+	}
+	if _, active := dst.proxyRoute(gotApp.ID); active {
+		t.Fatal("unconfirmed imported shell relay was returned as active by proxyRoute")
+	}
+	if _, valid := dst.hostCatalog.proxyChainFor(gotApp); valid {
+		t.Fatal("unconfirmed imported shell relay was allowed by proxyChainFor")
 	}
 
 	for name, want := range map[string]string{
@@ -197,9 +203,62 @@ func TestHostCatalogPlainExportOmitsSecretsButPreservesGroupJumpRoutesAndEncodin
 	if gotTarget.Group != "Ops/Legacy" || gotTarget.Encoding != "Big5" {
 		t.Fatalf("gotTarget = %+v", gotTarget)
 	}
-	route, ok := dst.proxyRoute(gotTarget.ID)
-	if !ok || route.JumpID != gotJump.ID || !route.ViaShell || route.Relay != "nc %h %p" {
-		t.Fatalf("imported plain route = %+v (ok=%v)", route, ok)
+	if _, ok := dst.proxyRoute(gotTarget.ID); ok {
+		t.Fatal("unconfirmed imported shell relay must not be active before local approval")
+	}
+	if _, valid := dst.hostCatalog.proxyChainFor(gotTarget); valid {
+		t.Fatal("unconfirmed imported shell relay must fail closed in proxyChainFor")
+	}
+	var route proxyRecord
+	var found bool
+	for _, r := range dst.proxies {
+		if r.TargetID == gotTarget.ID {
+			route, found = r, true
+			break
+		}
+	}
+	if !found || route.JumpID != gotJump.ID || !route.ViaShell || route.Relay != "nc %h %p" || !route.RelayUnconfirmed {
+		t.Fatalf("imported plain route = %+v (ok=%v)", route, found)
+	}
+	if route.cells[2] != dst.messages.ProxyRelayPendingApproval {
+		t.Fatalf("imported route status = %q, want %q", route.cells[2], dst.messages.ProxyRelayPendingApproval)
+	}
+
+	// Toggling the switch or batch actions must not bypass local approval.
+	dst.toggleProxyByID(route.ID)
+	dst.proxyChecked = map[uint32]bool{route.ID: true}
+	dst.batchToggleCheckedProxies(false)
+	dst.toggleBastionHub(gotJump.ID)
+	if still, ok := dst.proxyByID(route.ID); !ok || !still.RelayUnconfirmed {
+		t.Fatalf("route approval bypassed via toggle/batch: %+v (ok=%v)", still, ok)
+	}
+
+	// Persistence round-trip keeps RelayUnconfirmed until explicitly reviewed.
+	restored := decodeProxies([]savedProxy{{
+		ID: route.ID, TargetID: gotTarget.CatalogID, JumpID: gotJump.CatalogID,
+		TargetAddress: gotTarget.Address, TargetUser: gotTarget.User, TargetPort: gotTarget.Port,
+		JumpAddress: gotJump.Address, JumpUser: gotJump.User, JumpPort: gotJump.Port,
+		ViaShell: true, RelayCommand: route.Relay, RelayUnconfirmed: route.RelayUnconfirmed,
+	}}, dst.hosts)
+	if len(restored) != 1 || !restored[0].RelayUnconfirmed {
+		t.Fatalf("decodeProxies dropped RelayUnconfirmed: %+v", restored)
+	}
+
+	// Reviewing and saving the route in the editor approves the relay command.
+	dst.openEditProxyID(route.ID)
+	if !dst.proxyEditor.relayUnconfirmed {
+		t.Fatal("proxy editor did not show imported relay as unconfirmed")
+	}
+	dst.submitProxyDialog()
+	approved, ok := dst.proxyRoute(gotTarget.ID)
+	if !ok || approved.RelayUnconfirmed || approved.Relay != "nc %h %p" {
+		t.Fatalf("approved route = %+v (ok=%v)", approved, ok)
+	}
+	if approved.cells[2] != dst.messages.ProxyRunning {
+		t.Fatalf("approved route status = %q, want %q", approved.cells[2], dst.messages.ProxyRunning)
+	}
+	if _, valid := dst.hostCatalog.proxyChainFor(gotTarget); !valid {
+		t.Fatal("approved route was still rejected by proxyChainFor")
 	}
 }
 
@@ -319,9 +378,17 @@ func TestHostCatalogProxyImportRemapsCollisionsProtectsExistingHostsAndRejectsIn
 	if routeC, ok := dst.proxyRoute(usesExistingJump.ID); !ok || routeC.JumpID != existingJump.ID {
 		t.Fatalf("routeC = %+v (ok=%v), want JumpID=%d", routeC, ok, existingJump.ID)
 	}
-	// Invalid relay command dropped to default ("").
-	if routeRelay, ok := dst.proxyRoute(badRelayTarget.ID); !ok || !routeRelay.ViaShell || routeRelay.Relay != "" {
-		t.Fatalf("routeRelay = %+v (ok=%v), want ViaShell=true Relay=''", routeRelay, ok)
+	// Invalid relay command falls back to default ("") and still stays pending approval.
+	var routeRelay proxyRecord
+	var foundRelay bool
+	for _, r := range dst.proxies {
+		if r.TargetID == badRelayTarget.ID {
+			routeRelay, foundRelay = r, true
+			break
+		}
+	}
+	if !foundRelay || !routeRelay.ViaShell || routeRelay.Relay != "" || !routeRelay.RelayUnconfirmed {
+		t.Fatalf("routeRelay = %+v (ok=%v), want ViaShell=true Relay='' RelayUnconfirmed=true", routeRelay, foundRelay)
 	}
 	// Ambiguous CatalogID was rejected.
 	if _, ok := dst.proxyRoute(ambigTarget.ID); ok {
@@ -404,6 +471,67 @@ func TestHostCatalogExcelRejectsInvalidEncoding(t *testing.T) {
 	}
 	if len(imported.document.Hosts) != 0 || len(imported.problems) != 1 {
 		t.Fatalf("got %d hosts and %d problems, want 0 hosts and 1 problem", len(imported.document.Hosts), len(imported.problems))
+	}
+}
+
+func TestHostCatalogImportedCustomRelayOnExistingJumpHostRequiresApproval(t *testing.T) {
+	dst := newTestState(t, Options{})
+	existingJump := testCatalogHost(1, "host_existing_bastion", "Corp Bastion", "Infra", "bastion.example", "ops", 22, "")
+	dst.hosts = []Host{existingJump}
+	dst.nextHostID = 2
+	dst.hostDataChanged()
+
+	doc := hostCatalogDocument{
+		Format:  hostCatalogFormat,
+		Version: hostCatalogSchemaVersion,
+		Hosts: []savedHost{
+			savedHostFromHost(testCatalogHost(0, "host_dup_bastion", "Corp Bastion", "Infra", "bastion.example", "ops", 22, "")),
+			savedHostFromHost(testCatalogHost(0, "host_inner", "Inner Box", "Infra", "10.0.5.9", "ops", 22, "")),
+		},
+		Proxies: []savedProxy{{
+			TargetID: "host_inner", JumpID: "host_dup_bastion",
+			ViaShell: true, RelayCommand: "sh -c 'custom-relay %h %p'",
+			// Claiming already-approved in the catalog must not bypass local review.
+			RelayUnconfirmed: false,
+		}},
+	}
+	added, duplicates := dst.applyHostCatalog(doc)
+	if added != 1 || duplicates != 1 || len(dst.proxies) != 1 {
+		t.Fatalf("applyHostCatalog = (%d, %d) proxies=%d, want (1, 1, 1)", added, duplicates, len(dst.proxies))
+	}
+	inner, ok := dst.hostByCatalogID("host_inner")
+	if !ok {
+		t.Fatal("missing host_inner")
+	}
+	route := dst.proxies[0]
+	if route.JumpID != existingJump.ID || !route.ViaShell || !route.RelayUnconfirmed {
+		t.Fatalf("imported route = %+v, want existing jump with RelayUnconfirmed=true", route)
+	}
+	if _, active := dst.proxyRoute(inner.ID); active {
+		t.Fatal("unconfirmed custom relay on existing jump host was active")
+	}
+	config, _, valid := dst.hostCatalog.sshConfigFor(inner, inner, dst.connectionEnv(nil))
+	if valid || config.Host != "" || len(config.Relays) != 0 {
+		t.Fatalf("sshConfigFor allowed unconfirmed relay: valid=%v host=%q relays=%+v", valid, config.Host, config.Relays)
+	}
+	if route.cells[2] != dst.messages.ProxyRelayPendingApproval {
+		t.Fatalf("route status = %q, want %q", route.cells[2], dst.messages.ProxyRelayPendingApproval)
+	}
+	// Copying the route must preserve RelayUnconfirmed rather than approving it implicitly.
+	targetCopy := testCatalogHost(99, "host_copy", "Inner Copy", "Infra", "10.0.5.10", "ops", 22, "")
+	dst.hostDialogMode = hostDialogCopy
+	dst.hostDialogID = inner.ID
+	if copied, ok := dst.hostCopyRoute(targetCopy); !ok || !copied.RelayUnconfirmed {
+		t.Fatalf("hostCopyRoute dropped RelayUnconfirmed: %+v (ok=%v)", copied, ok)
+	}
+	dst.hostDialogMode = 0
+	dst.hostDialogID = 0
+	// Approving in the editor activates the route and exposes its relay command.
+	dst.openEditProxyID(route.ID)
+	dst.submitProxyDialog()
+	approvedConfig, _, approvedValid := dst.hostCatalog.sshConfigFor(inner, inner, dst.connectionEnv(nil))
+	if !approvedValid || approvedConfig.Host == "" || len(approvedConfig.Relays) != 1 {
+		t.Fatalf("approved sshConfigFor = (valid=%v, host=%q, relays=%+v)", approvedValid, approvedConfig.Host, approvedConfig.Relays)
 	}
 }
 
