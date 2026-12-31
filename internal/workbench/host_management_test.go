@@ -234,53 +234,110 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	}
 }
 
-// A width list that names fewer columns than the header shows was written
-// before a column was appended. Its absolute widths describe fields that moved
-// and a header that is gone, yet the array still decodes and layout replays
-// those fits on every paint, pinning columns and pushing later drags onto
-// whoever is left. Such a list is read as absent, while a list for every
-// current column keeps working.
-func TestHostColumnWidthsFromFewerColumnsAreIgnored(t *testing.T) {
-	var legacy hostColumnWidths
-	if err := json.Unmarshal([]byte(`[271,110.21484,68,68,285.6504,0]`), &legacy); err != nil {
-		t.Fatal(err)
-	}
-	if legacy != (hostColumnWidths{}) {
-		t.Fatalf("widths saved for six columns were kept: %v", legacy)
-	}
+func TestHostColumnLayoutKeepsLegacyManualWidthsAndDropsFits(t *testing.T) {
 	var saved savedState
-	if err := json.Unmarshal([]byte(`{"host_column_fits":[271,110.21484,68,68,285.6504,0]}`), &saved); err != nil {
+	const legacy = `{"host_column_widths":[0,360,0,170,0,0],"host_column_fits":[271,110.21484,68,68,285.6504,0]}`
+	if err := json.Unmarshal([]byte(legacy), &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.HostColumnFits != (hostColumnWidths{}) {
-		t.Fatalf("saved fits for six columns were kept: %v", saved.HostColumnFits)
+	if want := (hostColumnWidths{hostColAddress: 360, hostColTags: 170}); saved.HostColumnWidths != want {
+		t.Fatalf("legacy manual widths = %v, want %v", saved.HostColumnWidths, want)
 	}
-	var current hostColumnWidths
-	if err := json.Unmarshal([]byte(`[271,110.21484,68,68,285.6504,0,140]`), &current); err != nil {
+	if saved.HostColumnFits != (hostColumnFits{}) {
+		t.Fatalf("legacy fit was replayed: %v", saved.HostColumnFits)
+	}
+
+	const current = `{"host_column_fits":[271,110.21484,68,68,285.6504,0,140]}`
+	if err := json.Unmarshal([]byte(current), &saved); err != nil {
 		t.Fatal(err)
 	}
-	if current[hostColAddress] != 110.21484 || current[hostColStatus] != 0 || current[hostColUser] != 140 {
-		t.Fatalf("widths for every column were not kept: %v", current)
+	if want := (hostColumnFits{271, 110.21484, 68, 68, 285.6504, 0, 140}); saved.HostColumnFits != want {
+		t.Fatalf("current fits = %v, want %v", saved.HostColumnFits, want)
 	}
-	if err := json.Unmarshal([]byte(`[271,"wide"]`), &current); err == nil {
-		t.Fatal("a malformed width list was accepted")
-	}
-	// A list for a header with more columns names fields this build does not
-	// show, so it goes too, and a dropped list clears whatever the receiver
-	// already held instead of keeping it.
-	longer := hostColumnWidths{1, 2, 3, 4, 5, 6, 7}
-	if err := json.Unmarshal([]byte(`[1,2,3,4,5,6,7,8]`), &longer); err != nil {
+	if err := json.Unmarshal([]byte(legacy), &saved); err != nil {
 		t.Fatal(err)
 	}
-	if longer != (hostColumnWidths{}) {
-		t.Fatalf("widths saved for eight columns were kept: %v", longer)
+	if saved.HostColumnFits != (hostColumnFits{}) {
+		t.Fatalf("legacy fit retained the previous value: %v", saved.HostColumnFits)
 	}
-	held := hostColumnWidths{1, 2, 3, 4, 5, 6, 7}
-	if err := json.Unmarshal([]byte(`[1,2,3,4,5,6]`), &held); err != nil {
+	if err := json.Unmarshal([]byte(`{"host_column_fits":[271,"wide"]}`), &saved); err == nil {
+		t.Fatal("a malformed fit was accepted")
+	}
+}
+
+func TestHostColumnDragPersistsAfterLegacyLayoutLoad(t *testing.T) {
+	options := testOptions(t)
+	store, err := configstore.Open(options.StatePath, configFormat)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if held != (hostColumnWidths{}) {
-		t.Fatalf("a dropped list kept the receiver's widths: %v", held)
+	defer store.Close()
+	legacy := []configstore.Entry{
+		{Kind: kindSetting, ID: "host_column_widths", Payload: []byte(`{"d":[0,360,0,170,0,0]}`)},
+		{Kind: kindSetting, ID: "host_column_fits", Payload: []byte(`{"d":[271,110,68,68,285,0]}`)},
+	}
+	if _, err := store.Commit(configstore.Change{Put: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	columns := &state.hostList.columns
+	columns.layout(1750, hostRowLeadWidth(state.Theme()), state.hostFields, false)
+	divider := slices.Index(columns.visible[:columns.count], hostColAddress)
+	if divider < 0 || divider+1 >= columns.count || columns.widths[hostColAddress] != 360 {
+		t.Fatalf("unexpected restored address column: divider %d, widths %v", divider, columns.widths)
+	}
+	columns.resize(divider, 48, false)
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newTestState(t, options)
+	widths := restarted.hostList.columns.chosen
+	if widths[hostColAddress] != 408 || widths[hostColTags] != 170 {
+		t.Fatalf("manual widths after restarting = %v, want address 408 and tags 170", widths)
+	}
+}
+
+func TestHostColumnSettingsFromNewerLayoutSurviveSave(t *testing.T) {
+	options := testOptions(t)
+	store, err := configstore.Open(options.StatePath, configFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	future := []configstore.Entry{
+		{Kind: kindSetting, ID: "host_column_widths", Payload: []byte(`{"d":[0,360,0,170,0,0,140,120]}`)},
+		{Kind: kindSetting, ID: "host_column_fits", Payload: []byte(`{"d":[271,110,68,68,285,0,140,120]}`)},
+	}
+	if _, err := store.Commit(configstore.Change{Put: future}); err != nil {
+		t.Fatal(err)
+	}
+	columnRecords := func() []configstore.Record {
+		t.Helper()
+		records, err := store.Records()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(records, func(record configstore.Record) bool {
+			return record.Kind != kindSetting || (record.ID != "host_column_widths" && record.ID != "host_column_fits")
+		})
+	}
+	before := columnRecords()
+	if kept, refused := holdableRecords(before); len(kept) != len(future) || refused != 0 {
+		t.Fatalf("newer layouts in sync: kept %d, refused %d", len(kept), refused)
+	}
+	state := newTestState(t, options)
+	if columns := state.hostList.columns; columns.chosen != (hostColumnWidths{}) || columns.fitted != (hostColumnWidths{}) {
+		t.Fatalf("applied an unsupported layout: manual %v, fitted %v", columns.chosen, columns.fitted)
+	}
+	state.hostView = hostViewGrid
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	if after := columnRecords(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("saving an unrelated preference changed newer layouts: before %+v, after %+v", before, after)
 	}
 }
 

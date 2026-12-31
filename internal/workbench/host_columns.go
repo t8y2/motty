@@ -29,27 +29,20 @@ const (
 
 type hostColumnWidths [hostColCount]float32
 
-// UnmarshalJSON reads a width list only when it names every column this build
-// shows. The columns are append-only, so a list written before a column existed
-// still lands in the array, but its absolute widths describe a header that is
-// gone: a fit saved back then is replayed by layout on every paint, pinning
-// those columns and crowding the user's later drags onto whatever column is
-// left, so the list looked like it never remembered anything. Dropping such a
-// list leaves the defaults, where a drag is again what the user sees.
-//
-// A longer list is dropped too, and on purpose: it was written by a build that
-// shows more columns, so its positions do not name the same fields either.
-func (w *hostColumnWidths) UnmarshalJSON(data []byte) error {
+// hostColumnFits stores absolute widths fitted to the full header.
+// Replaying these widths after the column set changes can prevent a divider
+// from moving. Manual widths remain valid for their individual fields.
+type hostColumnFits hostColumnWidths
+
+func (fits *hostColumnFits) UnmarshalJSON(data []byte) error {
 	var values []float32
 	if err := json.Unmarshal(data, &values); err != nil {
 		return err
 	}
-	if len(values) != hostColCount {
-		// A dropped list leaves the default layout, whatever the receiver held.
-		*w = hostColumnWidths{}
-		return nil
+	*fits = hostColumnFits{}
+	if len(values) == hostColCount {
+		copy(fits[:], values)
 	}
-	copy(w[:], values)
 	return nil
 }
 
