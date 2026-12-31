@@ -291,6 +291,15 @@ func (state *State) armRZSZ(session *Session, job *rzszJob, command string) bool
 	return true
 }
 
+// terminalUploadOptions raises interactive PTY uploads above zmodem.NewSender's
+// conservative package defaults so high-latency jump-host links are not capped
+// to 32 KiB per round trip. Receivers that advertise a smaller buffer still
+// clamp both the window and each subpacket.
+var terminalUploadOptions = zmodem.SendOptions{
+	BlockSize: 8192,
+	Window:    512 << 10,
+}
+
 func (state *State) prepareRZSZ(session *Session, req tools.RZSZRequest) (string, *rzszJob, error) {
 	job := &rzszJob{
 		sessionID: session.ID,
@@ -309,7 +318,7 @@ func (state *State) prepareRZSZ(session *Session, req tools.RZSZRequest) (string
 		job.bytes = info.Size()
 		job.engine = zmodem.NewSender([]zmodem.SendFile{{
 			Name: name, Size: info.Size(), ModTime: info.ModTime(), Mode: uint32(info.Mode().Perm()), Source: file,
-		}}, zmodem.SendOptions{})
+		}}, terminalUploadOptions)
 		job.store(rzszSnapshot(session, job))
 		command, err := rzszShellCommand(true, req.Remote, req.Overwrite)
 		if err != nil {
@@ -414,7 +423,7 @@ func rzszShellCommand(upload bool, remote string, overwrite bool) (string, error
 	if remote == "" {
 		return "", errors.New("remote_path is required")
 	}
-	return "sz -b -- " + shellQuote(remote), nil
+	return "sz -b -l 8192 -q -- " + shellQuote(remote), nil
 }
 
 func toolsPath(remote string) error {

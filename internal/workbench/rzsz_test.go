@@ -3,11 +3,15 @@ package workbench
 import (
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"motty/internal/ai/gate"
+	"motty/internal/ai/tools"
 	"motty/internal/zmodem"
 )
 
@@ -66,4 +70,161 @@ func waitRZSZ(t *testing.T, state *State, run func() error) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for rz/sz")
+}
+
+// maxChunkTarget records the largest single Write delivered by a Receiver so
+// tests can verify the sender's subpacket size through black-box behavior.
+type maxChunkTarget struct {
+	maxChunk int
+}
+
+func (c *maxChunkTarget) Open(info zmodem.FileInfo) (io.WriteCloser, error) {
+	return &maxChunkWriter{target: c}, nil
+}
+
+type maxChunkWriter struct {
+	target *maxChunkTarget
+}
+
+func (w *maxChunkWriter) Write(p []byte) (int, error) {
+	if len(p) > w.target.maxChunk {
+		w.target.maxChunk = len(p)
+	}
+	return len(p), nil
+}
+
+func (*maxChunkWriter) Close() error { return nil }
+
+func TestRZSZShellCommandUsesLargeDownloadFrameAndQuiet(t *testing.T) {
+	got, err := rzszShellCommand(false, "/tmp/my file.bin", false)
+	if err != nil {
+		t.Fatalf("download command error: %v", err)
+	}
+	if want := "sz -b -l 8192 -q -- '/tmp/my file.bin'"; got != want {
+		t.Fatalf("download command = %q, want %q", got, want)
+	}
+	got, err = rzszShellCommand(true, "/tmp/dest", false)
+	if err != nil || got != "cd -- '/tmp/dest' && rz -b -p" {
+		t.Fatalf("upload command = %q, err = %v", got, err)
+	}
+	got, err = rzszShellCommand(true, "", true)
+	if err != nil || got != "rz -b -y" {
+		t.Fatalf("overwrite upload command = %q, err = %v", got, err)
+	}
+	if _, err := rzszShellCommand(false, "", false); err == nil {
+		t.Fatal("expected error for empty download path")
+	}
+	if _, err := rzszShellCommand(false, "/tmp/bad\nname", false); err == nil {
+		t.Fatal("expected error for control character in download path")
+	}
+}
+
+func TestTerminalUploadCallersUseLargeBlockAndWindow(t *testing.T) {
+	const fileSize = 600 << 10
+	const wantWindow = 512 << 10
+	const wantBlock = 8192
+	local := filepath.Join(t.TempDir(), "payload.bin")
+	if err := os.WriteFile(local, bytes.Repeat([]byte("a"), fileSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// hexHeader builds a valid ZMODEM hex header for test fixtures.
+	hexHeader := func(kind byte, args [4]byte) []byte {
+		body := [5]byte{kind, args[0], args[1], args[2], args[3]}
+		var crc uint16
+		for _, b := range body {
+			crc ^= uint16(b) << 8
+			for range 8 {
+				if crc&0x8000 != 0 {
+					crc = crc<<1 ^ 0x1021
+				} else {
+					crc <<= 1
+				}
+			}
+		}
+		const hex = "0123456789abcdef"
+		out := []byte{'*', '*', 0x18, 'B'}
+		for _, b := range body {
+			out = append(out, hex[b>>4], hex[b&15])
+		}
+		out = append(out, hex[crc>>12&15], hex[crc>>8&15], hex[crc>>4&15], hex[crc&15], '\r', '\n'|0x80, 0x11)
+		return out
+	}
+	// ZRPOS(0).
+	zrpos0 := hexHeader(9, [4]byte{})
+	startStreaming := func(t *testing.T, engine zmodem.Engine) (int64, int) {
+		t.Helper()
+		engine.Feed([]byte(zrinit))
+		target := &maxChunkTarget{}
+		receiver := zmodem.NewReceiver(target)
+		receiver.Feed(engine.TakeOutput(nil))
+		receiver.TakeOutput(nil) // discard ZRPOS(0) header before feeding exact one
+		engine.Feed(zrpos0)
+		window := engine.TakeOutput(nil)
+		sent := engine.Progress().Done
+		receiver.Feed(window)
+		receiver.Close()
+		return sent, target.maxChunk
+	}
+	checkReceiverLimit := func(t *testing.T, engine zmodem.Engine) {
+		t.Helper()
+		// ZRINIT advertising a 1500-byte buffer limit (0x05dc little-endian) and CANFDX|CANOVIO|CANFC32.
+		smallReady := hexHeader(1, [4]byte{0xdc, 0x05, 0, 0x23})
+		engine.Feed(smallReady)
+		engine.TakeOutput(nil)
+		engine.Feed(zrpos0)
+		engine.TakeOutput(nil)
+		if got := engine.Progress().Done; got != 1500 {
+			t.Fatalf("small receiver buffer allowed %d bytes in flight, want 1500", got)
+		}
+	}
+
+	t.Run("prepareRZSZ", func(t *testing.T) {
+		state, session, _ := transferState(t)
+		_, job, err := state.prepareRZSZ(session, tools.RZSZRequest{Upload: true, LocalPath: local})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.releaseRZSZ(nil, job)
+		sent, maxChunk := startStreaming(t, job.engine)
+		if sent != wantWindow || maxChunk != wantBlock {
+			t.Fatalf("prepareRZSZ sent %d bytes with max chunk %d, want %d / %d", sent, maxChunk, wantWindow, wantBlock)
+		}
+		_, limitedJob, err := state.prepareRZSZ(session, tools.RZSZRequest{Upload: true, LocalPath: local})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.releaseRZSZ(nil, limitedJob)
+		checkReceiverLimit(t, limitedJob.engine)
+	})
+
+	t.Run("uploadToTerminalWithRZ", func(t *testing.T) {
+		state, session, _ := transferState(t)
+		if !state.uploadToTerminalWithRZ(terminalDrop{session: session.ID, rz: true}, []string{local}) {
+			t.Fatal("uploadToTerminalWithRZ returned false")
+		}
+		job := session.rzsz
+		if job == nil {
+			t.Fatal("expected armed rz job")
+		}
+		defer state.abortRZSZ(job, io.EOF)
+		sent, maxChunk := startStreaming(t, job.engine)
+		if sent != wantWindow || maxChunk != wantBlock {
+			t.Fatalf("uploadToTerminalWithRZ sent %d bytes with max chunk %d, want %d / %d", sent, maxChunk, wantWindow, wantBlock)
+		}
+	})
+
+	t.Run("chooseFilesToSend", func(t *testing.T) {
+		state, session, _ := transferState(t)
+		state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{local}, nil }
+		session.transfer = fileTransfer{phase: transferOffered, sessionID: session.ID, sending: true}
+		state.chooseFilesToSend(session)
+		if session.transfer.engine == nil {
+			t.Fatalf("chooseFilesToSend did not start transfer: %q", session.transfer.dialogError)
+		}
+		defer state.endTransfer(session)
+		sent, maxChunk := startStreaming(t, session.transfer.engine)
+		if sent != wantWindow || maxChunk != wantBlock {
+			t.Fatalf("chooseFilesToSend sent %d bytes with max chunk %d, want %d / %d", sent, maxChunk, wantWindow, wantBlock)
+		}
+	})
 }
