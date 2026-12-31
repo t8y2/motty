@@ -70,6 +70,10 @@ const (
 // finished one can be installed from whichever window is open.
 type updateRun struct {
 	version string
+	// asset names the package the run works on: windows of one process can
+	// choose different Linux packages of the same release, so a download
+	// belongs to the file it fetches, not to the version alone.
+	asset string
 	// download is true when the package is only saved; otherwise the attempt
 	// prepares an installation.
 	download    bool
@@ -170,10 +174,24 @@ func (run *updateRun) busy() bool {
 	return run.phase == updateDownloading || run.phase == updateVerifying
 }
 
-// covers reports whether the run holds this version's download or its result,
+// assetKey names the package a release offers. Windows of one process can pick
+// different Linux packages of the same release, so a download belongs to the
+// package it fetches rather than to the version alone.
+func assetKey(asset update.Asset) string {
+	return asset.URL
+}
+
+// matches reports whether the run works on the package the release offers. A
+// window whose own package differs neither shows this run's progress nor uses
+// its result: the two files are different packages of the same version.
+func (run *updateRun) matches(release update.Release) bool {
+	return run != nil && run.version == release.Version && run.asset == assetKey(release.Asset)
+}
+
+// covers reports whether the run holds this release's download or its result,
 // so a second window's check does not announce what is already being handled.
-func (run *updateRun) covers(version string) bool {
-	if run == nil || run.version != version {
+func (run *updateRun) covers(release update.Release) bool {
+	if !run.matches(release) {
 		return false
 	}
 	switch run.phase {
@@ -285,11 +303,12 @@ func (state *State) maybeAutoDownloadUpdate() bool {
 		return false
 	}
 	run := state.currentUpdateRun()
-	version := state.update.release.Version
+	release := state.update.release
+	version := release.Version
 	if version == state.update.skipped || run.autoTried == version {
 		return false
 	}
-	if run.version == version {
+	if run.matches(release) {
 		switch run.phase {
 		case updateDownloading, updateVerifying, updateReady, updateSaved, updateInstalling, updateRestarting, updateFailed:
 			return false
@@ -437,18 +456,19 @@ func (state *State) startUpdateDownload(download bool, destination string, auto 
 		return
 	}
 	run := state.currentUpdateRun()
-	version := state.update.release.Version
+	release := state.update.release
+	version := release.Version
 	switch run.phase {
 	case updateDownloading, updateVerifying:
-		if run.version == version && run.download == download && (!download || run.destination == destination) {
+		if run.matches(release) && run.download == download && (!download || run.destination == destination) {
 			return
 		}
 	case updateReady:
-		if run.version == version && !download {
+		if run.matches(release) && !download {
 			return
 		}
 	case updateSaved:
-		if run.version == version && download && run.destination == destination {
+		if run.matches(release) && download && run.destination == destination {
 			return
 		}
 	case updateInstalling, updateRestarting:
@@ -467,12 +487,13 @@ func (state *State) startUpdateDownload(download bool, destination string, auto 
 		autoTried = version
 	}
 	*run = updateRun{
-		version: version, download: download, destination: destination, auto: auto,
-		phase: updateDownloading, serial: serial, autoTried: autoTried,
+		version: version, asset: assetKey(release.Asset), download: download,
+		destination: destination, auto: auto, phase: updateDownloading,
+		serial: serial, autoTried: autoTried,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	run.cancel = cancel
-	release, updater := state.update.release, state.options.Updater
+	updater := state.options.Updater
 	var client *http.Client
 	if state.update.direct {
 		client = netclient.DirectClient(0)
@@ -664,7 +685,7 @@ func (state *State) updateStatusDescription() string {
 	}
 	run := state.currentUpdateRun()
 	version := state.update.release.Version
-	if run.version != version {
+	if !run.matches(state.update.release) {
 		return ""
 	}
 	m := state.messages.Tools
@@ -682,20 +703,20 @@ func (state *State) updateStatusDescription() string {
 }
 
 // updateToolbarHint describes the update button's action and state.
-func (state *State) updateToolbarHint(version string) string {
+func (state *State) updateToolbarHint(release update.Release) string {
 	m := state.messages.Tools
 	run := state.currentUpdateRun()
-	if state.update.available && run.version == version {
+	if state.update.available && run.matches(release) {
 		switch run.phase {
 		case updateDownloading, updateVerifying:
-			return fmt.Sprintf(m.UpdateDownloadingTitleFmt, version)
+			return fmt.Sprintf(m.UpdateDownloadingTitleFmt, release.Version)
 		case updateReady:
-			return fmt.Sprintf(m.UpdateReadyStatusFmt, version)
+			return fmt.Sprintf(m.UpdateReadyStatusFmt, release.Version)
 		case updateSaved:
 			return fmt.Sprintf(m.UpdateDownloadedBodyFmt, run.destination)
 		}
 	}
-	return fmt.Sprintf(m.UpdateAvailableFmt, version)
+	return fmt.Sprintf(m.UpdateAvailableFmt, release.Version)
 }
 
 func (state *State) clickUpdateProgress(id gfx.ID) {

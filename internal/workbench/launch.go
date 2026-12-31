@@ -938,10 +938,14 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 	}
 	check := state.options.CheckUpdate
 	if check == nil {
+		// The check reads the settings the user is looking at; snapshot them
+		// here, on the window's thread, so the query cannot read a package
+		// format or a source that changes while it runs.
+		pkg, source := state.selectedUpdatePackage(), state.update.source
 		check = func(client *http.Client) (update.Release, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), update.CheckBudget)
 			defer cancel()
-			return update.CheckPackageFrom(ctx, client, runtime.GOOS, updateArch(), state.selectedUpdatePackage(), state.update.source)
+			return update.CheckPackageFrom(ctx, client, runtime.GOOS, updateArch(), pkg, source)
 		}
 	}
 	go func() {
@@ -986,7 +990,7 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				state.update.text = fmt.Sprintf(m.UpdateAvailableFmt, release.Version)
 				state.status = state.update.text
 				handled := state.maybeAutoDownloadUpdate()
-				if state.currentUpdateRun().covers(release.Version) {
+				if state.currentUpdateRun().covers(release) {
 					handled = true
 				}
 				// A check the user asked for always answers; one made at startup
@@ -1009,7 +1013,10 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				state.update.proxyFailed = false
 				state.update.direct = false
 				state.update.available = false
-				if state.currentUpdateRun().version != "" {
+				// An answer about no newer release is about the package this
+				// window asked for, so a download another window started for a
+				// different package of that same release keeps running.
+				if run := state.currentUpdateRun(); run.version != "" && run.matches(state.update.release) {
 					state.clearUpdateRun()
 				}
 				if asked {
@@ -1037,8 +1044,18 @@ func (state *State) changeUpdateSource() {
 
 // refreshUpdateSource clears cached results and checks the selected feed.
 func (state *State) refreshUpdateSource() {
+	state.refreshUpdate(true)
+}
+
+// refreshUpdate clears the cached release and asks the feed again. A changed
+// source drops the download in flight, whose package names the host the user
+// just left; a changed package format keeps it, because the download belongs to
+// the package it fetches rather than to the window that asked for it.
+func (state *State) refreshUpdate(dropDownload bool) {
 	inDialog := state.modal == modalUpdate
-	state.clearUpdateRun()
+	if dropDownload {
+		state.clearUpdateRun()
+	}
 	state.currentUpdateRun().autoTried = ""
 	state.update.checkSerial++
 	state.update.checking = false
@@ -1093,13 +1110,15 @@ func (state *State) updatePackageLabel(pkg update.Package) string {
 }
 
 // changeUpdatePackage remembers the chosen format and checks the feed again so
-// the release carries the matching package and checksums.
+// the release carries the matching package and checksums. The format is this
+// window's choice of what to download next, so a download already running for
+// another package is left alone.
 func (state *State) changeUpdatePackage(pkg update.Package) {
 	if pkg == state.selectedUpdatePackage() {
 		return
 	}
 	state.update.pkg, state.update.pkgSet = pkg, true
-	state.refreshUpdateSource()
+	state.refreshUpdate(false)
 }
 
 // openExternal opens a web address in the browser.

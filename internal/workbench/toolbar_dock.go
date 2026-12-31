@@ -311,7 +311,7 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 	if zone == state.defaultToolbarDockZone(toolbarWindow) && state.updateIndicatorVisible() {
 		tools = append(tools, barTool{
 			id: hitUpdateToolbar, icon: iconDownload, style: iconButtonUpdate,
-			hint: state.updateToolbarHint(state.update.release.Version),
+			hint: state.updateToolbarHint(state.update.release),
 		})
 	}
 	appendEntry := func(group toolbarGroup, key string) {

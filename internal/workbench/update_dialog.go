@@ -186,7 +186,7 @@ func (state *State) declareUpdateDialog() {
 	install := state.canInstallUpdate()
 	why := state.whyNoInstall()
 	run := state.currentUpdateRun()
-	active := run.version == version
+	active := run.matches(state.update.release)
 	phase := updateIdle
 	if active {
 		phase = run.phase
