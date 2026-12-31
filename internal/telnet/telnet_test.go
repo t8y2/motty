@@ -179,7 +179,7 @@ func TestInputToAServerThatNeverReadsIsRefusedNotQueuedForever(t *testing.T) {
 	session, _ := pair(t, Config{})
 	chunk := bytes.Repeat([]byte{'a'}, 16<<10)
 	refused := false
-	for range 100 {
+	for range (maxPendingInput/len(chunk))*4 + 16 {
 		if !session.Write(chunk) {
 			refused = true
 			break
@@ -213,6 +213,18 @@ func TestSessionWakesWhenRejectedInputCanBeRetried(t *testing.T) {
 			t.Fatalf("retried report = %q, wakes = %d", got[maxPendingInput:], wakes)
 		}
 	})
+}
+
+func TestSessionAcceptsLargeWindowWrite(t *testing.T) {
+	session, server := pair(t, Config{})
+	payload := bytes.Repeat([]byte{'z'}, 1<<20)
+	if !session.Write(payload) {
+		t.Fatal("telnet rejected a 1 MiB write")
+	}
+	got := readN(t, server, len(payload))
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("received %d bytes that did not match payload", len(got))
+	}
 }
 
 func TestDialUsesTheDialerAndReportsItsFailure(t *testing.T) {

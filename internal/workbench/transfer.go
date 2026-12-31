@@ -883,7 +883,7 @@ func (state *State) chooseFilesToSend(session *Session) {
 	}
 	session.transfer.sources = opened
 	state.closeModal()
-	state.startTransfer(session, zmodem.NewSender(files, zmodem.SendOptions{}))
+	state.startTransfer(session, newTerminalUploadSender(session, files))
 	state.showNextPrompt()
 }
 
