@@ -24,6 +24,9 @@ type noteHeading struct {
 }
 
 func (s *State) declareNoteOutlineButton(n *notesUI) {
+	if n.sourceLanguage() != "markdown" {
+		return
+	}
 	button := s.declareNoteToolbarButton(hitNoteOutline, s.noteText("Outline", "章节大纲", "Оглавление"), icons.ListTree, false)
 	n.page.captureAnchor(n, hitNoteOutline, button)
 }
@@ -95,7 +98,7 @@ func (s *State) declareNoteOutline(n *notesUI) {
 }
 
 func (s *State) jumpToNoteHeading(n *notesUI, offset int) {
-	if n.view.mode == notePreview {
+	if n.displayMode() == notePreview {
 		if y, ok := n.rendered.YAtSource(n.body.String(), offset); ok {
 			n.setPreviewScroll(y + 6)
 		}

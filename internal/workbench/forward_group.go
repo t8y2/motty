@@ -137,6 +137,9 @@ func (state *State) forwardShareFor(id uint32) (forwardShare, bool) {
 // forwardOwnedElsewhere reports whether another window of this process owns
 // the rule's live listener or bind.
 func (state *State) forwardOwnedElsewhere(forward *forwardRecord) bool {
+	if forward.sessionOnly {
+		return false
+	}
 	share, ok := state.forwardShareFor(forward.ID)
 	return ok && share.owner != nil && share.owner != state
 }
@@ -165,7 +168,7 @@ func (state *State) forwardListenerURL(forward *forwardRecord) string {
 }
 
 func (state *State) publishForward(forward *forwardRecord) {
-	if state == nil || state.options.Group == nil || forward == nil {
+	if state == nil || state.options.Group == nil || forward == nil || forward.sessionOnly {
 		return
 	}
 	state.options.Group.publishForward(*forward, state)

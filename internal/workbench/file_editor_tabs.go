@@ -88,12 +88,12 @@ func (state *State) documentTabHint(d *fileDocument) string {
 	}
 	if d.note != nil {
 		if d.source != "" {
-			return d.source + " · " + d.name
+			return d.name + "\n" + d.source
 		}
 		return d.name
 	}
 	if d.source != "" && d.location != "" {
-		return d.source + " · " + d.location
+		return d.location + "\n" + d.source
 	}
 	if d.location != "" {
 		return d.location
@@ -369,7 +369,7 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
 		entry.title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-		ui.Spacer()
+		entry.spacer = ui.Spacer()
 		if !active && !hovered {
 			ui.Slot().Size(20, 20)
 			return
@@ -414,10 +414,7 @@ func (state *State) declareDocumentTab() {
 		d.declareEditBody(bounds, false)
 	})
 	if d.note == nil {
-		d.declareSaveMenu()
-		if d.confirm != "" {
-			d.declareConfirmation()
-		}
+		d.declareEditOverlays()
 	}
 }
 

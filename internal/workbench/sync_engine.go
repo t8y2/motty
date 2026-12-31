@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -151,8 +152,9 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		state.syncFailed(refreshErr)
 		return
 	}
+	epoch := state.syncEpoch
 	upload, err := state.mergeRemote(remote, missing)
-	if generation != state.syncGeneration || state.sync.staleCredentials {
+	if generation != state.syncGeneration || state.syncEpoch != epoch || state.sync.staleCredentials {
 		return
 	}
 	if err != nil {
@@ -218,11 +220,18 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			created = holder.ID() // a first upload makes the gist; remember where
 		}
 		state.aiPost(func(state *State) {
-			refreshErr := state.refreshSyncScopeFromStore()
+			refreshErr := state.refreshSyncAccountFromStore()
 			if generation != state.syncGeneration || state.sync.staleCredentials {
 				return
 			}
 			if refreshErr != nil {
+				// Keep a newly created Gist ID out-of-band (without mutating
+				// gist.id or writing to a failing store) so reloads of the same
+				// target keep it and retries update that gist instead of creating
+				// a duplicate, while a real target switch discards it.
+				if err == nil && state.sync.kind == syncGist && created != "" && state.sync.gist.id == "" {
+					state.sync.pendingGistID = created
+				}
 				state.syncFailed(refreshErr)
 				return
 			}
@@ -246,12 +255,35 @@ func (state *State) syncDone(tag, created string) {
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
 	state.sync.retryTag = ""
 	state.sync.runText = ""
+	if created == "" && state.sync.kind == syncGist && state.sync.gist.id == "" && state.sync.pendingGistID != "" {
+		created = state.sync.pendingGistID
+	}
 	if state.sync.kind == syncGist && created != "" && created != state.sync.gist.id {
-		state.sync.gist.id, state.sync.rowText = created, ""
-		if err := state.saveWithResult(); err == nil && state.options.Group != nil {
+		previous := state.sync
+		state.sync.gist.id, state.sync.pendingGistID, state.sync.rowText = created, "", ""
+		if err := state.saveWithResult(); err != nil {
+			if state.sync.gist.id == created || state.sync.gist.id == previous.gist.id {
+				sameWithoutGistID := state.sync
+				sameWithoutGistID.gist.id = previous.gist.id
+				if sameWithoutGistID.sameRevision(previous) {
+					state.sync.gist.id = previous.gist.id
+					if previous.gist.id == "" {
+						state.sync.pendingGistID = created
+					}
+					state.sync.rowText = ""
+					if !state.sync.staleCredentials && !state.sync.manual && syncRetryable(err) {
+						state.sync.retries++
+						state.armSyncTimer(min(state.syncRetryBase<<(state.sync.retries-1), syncRetryMax))
+					}
+				}
+			}
+			return
+		}
+		if state.options.Group != nil {
 			state.options.Group.syncAccountSaved(state)
 		}
 	} else {
+		state.sync.pendingGistID = ""
 		state.save()
 	}
 	state.status = state.messages.Tools.SyncDone
@@ -539,10 +571,19 @@ func (state *State) applySharedEntries(entries []configstore.Entry, replaceBase 
 	if saved.AICLIProviders == nil && state.recordedProviders(kindAICLIProvider) > 0 {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
+	prevBase := state.base()
+	prevSync, hadPrevSync := prevBase.payloads[syncConfigKey]
+	_, hadPrevOpaqueSync := prevBase.opaque[syncConfigKey]
+	nextSync, hasNextSync := base.payloads[syncConfigKey]
+	_, hasNextOpaqueSync := base.opaque[syncConfigKey]
+	syncChanged := hadPrevOpaqueSync != hasNextOpaqueSync || hadPrevSync != hasNextSync || !bytes.Equal(prevSync, nextSync)
 	if replaceBase {
 		state.setBase(base)
 	}
-	state.restoreDeviceSettings(saved)
+	state.restoreSyncScope(saved)
+	if syncChanged || !replaceBase {
+		state.restoreSync(saved.Sync)
+	}
 	state.restoreShared(saved)
 	state.forgetSaved()
 	state.hostDataChanged()

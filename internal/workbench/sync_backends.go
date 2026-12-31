@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strings"
 
-	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/i18n"
@@ -204,7 +203,11 @@ func (view *syncState) configured() bool {
 
 // secretName is the vault entry that holds the service's password, key or
 // token; empty when the service needs none (the GitHub CLI login).
-func (view *syncState) secretName() string {
+func (view syncState) secretName() string {
+	return view.targetSecretName(view.serviceSecretName())
+}
+
+func (view syncState) serviceSecretName() string {
 	switch view.kind {
 	case syncS3:
 		return s3SecretName
@@ -232,10 +235,13 @@ func (view *syncState) location() string {
 		} else if view.gist.cli {
 			name = "GitHub Gist (gh)"
 		}
-		if view.gist.id == "" {
-			return name + " (" + file + ")"
+		if view.gist.api != "" {
+			name += " " + view.gist.api
 		}
-		return name + " " + view.gist.id + " (" + file + ")"
+		if view.gist.id != "" {
+			name += " " + view.gist.id
+		}
+		return name + " (" + file + ")"
 	case syncRepofile:
 		path := view.repofile.path
 		if path == "" {
@@ -247,7 +253,11 @@ func (view *syncState) location() string {
 		}
 		return view.repofile.provider.String() + " " + strings.TrimSuffix(server, "/") + "/" + view.repofile.repository + "/" + path
 	}
-	return strings.TrimSuffix(view.url, "/") + "/" + strings.TrimPrefix(view.path, "/")
+	location := strings.TrimSuffix(view.url, "/") + "/" + strings.TrimPrefix(view.path, "/")
+	if view.user != "" {
+		location += " (" + view.user + ")"
+	}
+	return location
 }
 
 // fieldsError is what to say when the service's secret or the backup password
@@ -289,83 +299,40 @@ func (settings s3Settings) config(secret string) s3.Config {
 		AccessKey: settings.accessKey, Secret: secret, PathStyle: settings.pathStyle}
 }
 
-// switchSync makes next the service, forgetting what was known of the file on
-// the previous one, and drops the secrets of the services no longer used.
-func (state *State) switchSync(next syncState) {
-	if opened := state.secrets.vault; opened != nil && state.sync.secretName() != "" && (next.kind != state.sync.kind || next.secretName() != state.sync.secretName()) {
-		_ = opened.Delete(state.sync.secretName())
-	}
-	state.stopSyncTimer()
-	state.cancelProfileSync()
-	state.syncEpoch++
-	state.syncGeneration++
-	next.working = false
-	state.sync = next
-}
-
-// hasSyncSecret says whether the vault already holds a usable entry belonging
-// to the current sync account. When another session changed the service or the
-// vault binding does not match, the secret must not be reused.
+// hasSyncSecret says whether the vault already holds the entry.
 func (state *State) hasSyncSecret(name string) bool {
-	if state.sync.staleCredentials || state.secrets.vault == nil {
+	if state.secrets.vault == nil || name == "" {
 		return false
 	}
 	_, found, err := state.secrets.vault.Get(name)
-	if err != nil || !found {
-		return false
-	}
-	matched, err := state.syncCredentialsMatchVault(state.secrets.vault)
-	if err != nil {
-		return false
-	}
-	if !matched {
-		state.sync.staleCredentials = true
-		if state.options.Group != nil {
-			state.options.Group.markVaultSyncStale(state.secrets.vault)
-		}
-		return false
-	}
-	return true
+	return err == nil && found
 }
 
 // --- S3 ------------------------------------------------------------------
 
 type s3Setup struct {
+	current                           syncState
 	settings                          s3Settings
 	allowInsecureHTTP                 bool
 	accessKey, secret, backupPassword string
-	formTarget                        syncState
-	formTargetSet                     bool
 }
 
-func (state *State) openS3Configure() {
-	target := state.sync
-	state.syncFormTarget, state.syncFormOpen = target, true
-	current := state.sync.s3
-	if state.sync.kind != syncS3 {
+func (state *State) openS3Configure(target syncState) {
+	current := target.s3
+	if !target.configured() {
 		current = s3Settings{pathStyle: true}
 	}
 	state.openS3Bucket(&s3Setup{
-		settings: current, accessKey: current.accessKey,
-		allowInsecureHTTP: state.sync.kind == syncS3 && state.sync.allowInsecureHTTP,
-		formTarget:        target, formTargetSet: true,
+		current: target, settings: current, accessKey: current.accessKey,
+		allowInsecureHTTP: target.allowInsecureHTTP,
 	})
 }
 
 func (state *State) openS3Bucket(draft *s3Setup) {
 	m := state.messages.Tools
-	if draft.formTargetSet {
-		state.syncFormTarget, state.syncFormOpen = draft.formTarget, true
-	}
 	current := draft.settings
 	form := state.openForm(formDialog{
 		title: m.S3DialogTitle, description: m.S3DialogDescription, submit: m.S3Next,
-		submitLabel: func(form *formDialog) string {
-			if strings.TrimSpace(form.value(0)) == "" {
-				return m.S3Stop
-			}
-			return m.S3Next
-		},
 		run:        func(state *State, form *formDialog) string { return state.runS3Bucket(form, draft) },
 		checkLabel: m.SyncAllowInsecureHTTP, checkDescription: m.SyncInsecureHTTPDescription,
 		checked: draft.allowInsecureHTTP,
@@ -389,7 +356,7 @@ func (state *State) runS3Bucket(form *formDialog, draft *s3Setup) string {
 	m := state.messages.Tools
 	endpoint := strings.TrimSpace(form.value(0))
 	if endpoint == "" {
-		return state.clearSync()
+		return m.S3ErrFields
 	}
 	settings := s3Settings{
 		endpoint: endpoint, region: strings.TrimSpace(form.value(1)), bucket: strings.TrimSpace(form.value(2)),
@@ -426,13 +393,10 @@ func (state *State) runS3Bucket(form *formDialog, draft *s3Setup) string {
 
 func (state *State) openS3Login(draft *s3Setup) {
 	m := state.messages.Tools
-	if draft.formTargetSet {
-		state.syncFormTarget, state.syncFormOpen = draft.formTarget, true
-	}
 	form := state.openForm(formDialog{
 		title: m.S3LoginTitle, description: m.S3LoginDescription, submit: m.SyncSave,
 		run: func(state *State, form *formDialog) string {
-			return state.runS3Login(form, draft.settings, draft.allowInsecureHTTP)
+			return state.runS3Login(draft.current, form, draft.settings, draft.allowInsecureHTTP)
 		},
 		backLabel: m.S3Back,
 		back: func(state *State, form *formDialog) {
@@ -447,58 +411,22 @@ func (state *State) openS3Login(draft *s3Setup) {
 	form.set(0, draft.accessKey)
 	form.set(1, draft.secret)
 	form.set(2, draft.backupPassword)
+	state.markSavedSyncSecrets(form, draft.current, 1, 2)
 }
 
-func (state *State) runS3Login(form *formDialog, settings s3Settings, allowInsecureHTTP bool) string {
-	m := state.messages.Tools
+func (state *State) runS3Login(current syncState, form *formDialog, settings s3Settings, allowInsecureHTTP bool) string {
 	settings.accessKey = strings.TrimSpace(form.value(0))
-	secret, backupPassword := form.value(1), form.value(2)
 	if settings.accessKey == "" {
-		return m.S3ErrFields
+		return state.messages.Tools.S3ErrFields
 	}
-	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
-		return m.BackupErrPasswordShort
-	}
-	if err := state.refreshSyncScopeFromStore(); err != nil {
-		return state.backupErrorText(err)
-	}
-	if state.syncFormTargetChanged() {
-		return m.SyncErrAccountChanged
-	}
-	// A secret or backup password left empty keeps the one in the vault only
-	// when the form targets the exact current service in this session.
-	sameTarget := !state.sync.staleCredentials && state.sync.kind == syncS3 && state.sync.s3 == settings
-	if secret == "" && !(sameTarget && state.hasSyncSecret(s3SecretName)) {
-		if state.sync.staleCredentials {
-			return m.SyncErrAccountChanged
-		}
-		return m.S3ErrFields
-	}
-	if backupPassword == "" && !(sameTarget && state.hasSyncSecret(backupPasswordSecret)) {
-		if state.sync.staleCredentials {
-			return m.SyncErrAccountChanged
-		}
-		return m.S3ErrFields
-	}
-	return state.commitSyncConfigure(
-		syncState{kind: syncS3, s3: settings, allowInsecureHTTP: allowInsecureHTTP},
-		s3SecretName, secret, backupPassword,
-	)
+	next := syncState{kind: syncS3, s3: settings, allowInsecureHTTP: allowInsecureHTTP}
+	return state.saveSyncTarget(current, next, form.value(1), form.value(2))
 }
 
 // --- Gist and Gitee ------------------------------------------------------
 
-func (state *State) openGistConfigure() {
-	state.openSnippetConfigure(gist.GitHub)
-}
-
-func (state *State) openGiteeConfigure() {
-	state.openSnippetConfigure(gist.Gitee)
-}
-
-func (state *State) openSnippetConfigure(provider gist.Provider) {
+func (state *State) openSnippetConfigure(provider gist.Provider, current syncState) {
 	m := state.messages.Tools
-	state.syncFormTarget, state.syncFormOpen = state.sync, true
 	title, description := m.GistDialogTitle, m.GistDialogDescription
 	idLabel := m.GistID
 	if provider == gist.Gitee {
@@ -520,16 +448,15 @@ func (state *State) openSnippetConfigure(provider gist.Provider) {
 	fields = append(fields, formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true})
 	form := state.openForm(formDialog{
 		title: title, description: description, submit: m.SyncSave,
-		run: func(state *State, form *formDialog) string { return state.runSnippetConfigure(provider, form) },
+		run: func(state *State, form *formDialog) string { return state.runSnippetConfigure(provider, current, form) },
 	}, fields...)
-	if state.sync.kind == syncGist && state.sync.gist.provider == provider {
-		form.set(1, state.sync.gist.id)
-		form.set(2, state.sync.gist.file)
-		form.set(3, state.sync.gist.api)
-	}
+	form.set(1, current.gist.id)
+	form.set(2, current.gist.file)
+	form.set(3, current.gist.api)
+	state.markSavedSyncSecrets(form, current, 0, 4)
 }
 
-func (state *State) runSnippetConfigure(provider gist.Provider, form *formDialog) string {
+func (state *State) runSnippetConfigure(provider gist.Provider, current syncState, form *formDialog) string {
 	m := state.messages.Tools
 	settings := gistSettings{provider: provider, id: strings.TrimSpace(form.value(1)), file: strings.TrimSpace(form.value(2)), api: strings.TrimSpace(form.value(3))}
 	token, backupPassword := strings.TrimSpace(form.value(0)), form.value(4)
@@ -539,56 +466,27 @@ func (state *State) runSnippetConfigure(provider gist.Provider, form *formDialog
 	if settings.api == gist.DefaultAPIBaseFor(provider) {
 		settings.api = ""
 	}
-	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
-		return m.BackupErrPasswordShort
+	// An existing token login keeps its authentication method when left blank.
+	// A new native GitHub target can instead use the local GitHub CLI.
+	settings.cli = !browserPlatform() && provider == gist.GitHub && token == "" &&
+		(!current.configured() || current.gist.cli)
+	check := gist.Config{Provider: provider, Token: "x", ID: settings.id, File: settings.file, APIBase: settings.api}
+	if settings.cli {
+		check.Token, check.GitHubCLI = "", true
 	}
-	if _, err := gist.New(gist.Config{Provider: provider, Token: "x", ID: settings.id, File: settings.file, APIBase: settings.api}, nil); err != nil {
+	if _, err := gist.New(check, nil); err != nil {
 		if errors.Is(err, cloudsync.ErrInsecure) {
 			return m.SyncErrInsecure
 		}
 		return m.SyncErrAddress
 	}
-	if err := state.refreshSyncScopeFromStore(); err != nil {
-		return state.backupErrorText(err)
-	}
-	if state.syncFormTargetChanged() {
-		return m.SyncErrAccountChanged
-	}
-	// A saved token is kept when the field is left empty only if the form
-	// targets the exact current service in this session. Only native GitHub
-	// clients can fall back to the local GitHub CLI.
-	sameTarget := !state.sync.staleCredentials && state.sync.kind == syncGist && state.sync.gist.provider == provider &&
-		state.sync.gist.id == settings.id && state.sync.gist.file == settings.file && state.sync.gist.api == settings.api
-	haveToken := token == "" && sameTarget && !state.sync.gist.cli && state.hasSyncSecret(settings.tokenSecretName())
-	settings.cli = !browserPlatform() && provider == gist.GitHub && token == "" && !haveToken
-	secretName := settings.tokenSecretName()
-	haveBackup := backupPassword == "" && sameTarget && state.hasSyncSecret(backupPasswordSecret)
-	if token == "" && !haveToken && !settings.cli || backupPassword == "" && !haveBackup {
-		if state.sync.staleCredentials {
-			return m.SyncErrAccountChanged
-		}
-		if settings.cli {
-			return m.GistErrBackupPassword
-		}
-		return m.GistErrFields
-	}
-	return state.commitSyncConfigure(
-		syncState{kind: syncGist, gist: settings},
-		secretName, token, backupPassword,
-	)
+	return state.saveSyncTarget(current, syncState{kind: syncGist, gist: settings}, token, backupPassword)
 }
 
 // --- Gitea, GitLab and CNB -----------------------------------------------------
 
-func (state *State) openGiteaConfigure() { state.openRepositoryConfigure(repofile.Gitea) }
-
-func (state *State) openGitLabConfigure() { state.openRepositoryConfigure(repofile.GitLab) }
-
-func (state *State) openCNBConfigure() { state.openRepositoryConfigure(repofile.CNB) }
-
-func (state *State) openRepositoryConfigure(provider repofile.Provider) {
+func (state *State) openRepositoryConfigure(provider repofile.Provider, current syncState) {
 	m := state.messages.Tools
-	state.syncFormTarget, state.syncFormOpen = state.sync, true
 	title, description := m.GiteaDialogTitle, m.GiteaDialogDescription
 	switch provider {
 	case repofile.GitLab:
@@ -598,9 +496,11 @@ func (state *State) openRepositoryConfigure(provider repofile.Provider) {
 	}
 	form := state.openForm(formDialog{
 		title: title, description: description, submit: m.SyncSave,
-		run:        func(state *State, form *formDialog) string { return state.runRepositoryConfigure(provider, form) },
+		run: func(state *State, form *formDialog) string {
+			return state.runRepositoryConfigure(provider, current, form)
+		},
 		checkLabel: m.SyncAllowInsecureHTTP, checkDescription: m.SyncInsecureHTTPDescription,
-		checked: state.sync.kind == syncRepofile && state.sync.repofile.provider == provider && state.sync.allowInsecureHTTP,
+		checked: current.allowInsecureHTTP,
 	},
 		formField{label: m.GistToken, secure: true},
 		formField{label: m.RepofileServer, placeholder: repofile.DefaultServerFor(provider)},
@@ -608,18 +508,17 @@ func (state *State) openRepositoryConfigure(provider repofile.Provider) {
 		formField{label: m.RepofileFile, placeholder: repofile.DefaultPath, path: true},
 		formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true},
 	)
-	if state.sync.kind == syncRepofile && state.sync.repofile.provider == provider {
-		form.set(1, state.sync.repofile.server)
-		form.set(2, state.sync.repofile.repository)
-		form.set(3, state.sync.repofile.path)
-	}
+	form.set(1, current.repofile.server)
+	form.set(2, current.repofile.repository)
+	form.set(3, current.repofile.path)
+	state.markSavedSyncSecrets(form, current, 0, 4)
 }
 
-func (state *State) runRepositoryConfigure(provider repofile.Provider, form *formDialog) string {
+func (state *State) runRepositoryConfigure(provider repofile.Provider, current syncState, form *formDialog) string {
 	m := state.messages.Tools
 	repository := strings.TrimSpace(form.value(2))
 	if repository == "" {
-		return state.clearSync()
+		return m.RepofileErrFields
 	}
 	settings := repofileSettings{provider: provider, server: strings.TrimSpace(form.value(1)), repository: repository,
 		path: strings.Trim(strings.TrimSpace(form.value(3)), "/")}
@@ -630,9 +529,6 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 		settings.path = ""
 	}
 	token, backupPassword := strings.TrimSpace(form.value(0)), form.value(4)
-	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
-		return m.BackupErrPasswordShort
-	}
 	_, err := repofile.New(repofile.Config{Provider: provider, Server: settings.server, Token: "x", Repository: settings.repository,
 		Path: settings.path, AllowInsecureHTTP: form.checked}, nil)
 	if err != nil {
@@ -646,30 +542,6 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 		}
 		return m.RepofileErrFields
 	}
-	if err := state.refreshSyncScopeFromStore(); err != nil {
-		return state.backupErrorText(err)
-	}
-	if state.syncFormTargetChanged() {
-		return m.SyncErrAccountChanged
-	}
-	// A saved token is kept when the field is left empty only if the form
-	// targets the exact current service in this session.
-	sameTarget := !state.sync.staleCredentials && state.sync.kind == syncRepofile && state.sync.repofile == settings
-	secretName := settings.tokenSecretName()
-	if token == "" && !(sameTarget && state.hasSyncSecret(secretName)) {
-		if state.sync.staleCredentials {
-			return m.SyncErrAccountChanged
-		}
-		return m.RepofileErrFields
-	}
-	if backupPassword == "" && !(sameTarget && state.hasSyncSecret(backupPasswordSecret)) {
-		if state.sync.staleCredentials {
-			return m.SyncErrAccountChanged
-		}
-		return m.RepofileErrFields
-	}
-	return state.commitSyncConfigure(
-		syncState{kind: syncRepofile, repofile: settings, allowInsecureHTTP: form.checked},
-		secretName, token, backupPassword,
-	)
+	next := syncState{kind: syncRepofile, repofile: settings, allowInsecureHTTP: form.checked}
+	return state.saveSyncTarget(current, next, token, backupPassword)
 }

@@ -10,33 +10,44 @@ import (
 var forwardMenuHits = tree.Feature("forward-menu")
 
 var (
-	hitForwardMenu     = tree.ID(forwardMenuHits, "forward-menu")
-	hitForwardMenuNew  = tree.ID(forwardMenuHits, "forward-menu-new")
-	hitForwardMenuPage = tree.ID(forwardMenuHits, "forward-menu-page")
-	hitForwardMenuRow  = tree.Sub(forwardMenuHits, tree.Name("forward-menu-row"))
+	hitForwardMenu        = tree.ID(forwardMenuHits, "forward-menu")
+	hitForwardMenuNew     = tree.ID(forwardMenuHits, "forward-menu-new")
+	hitForwardMenuSession = tree.ID(forwardMenuHits, "forward-menu-session")
+	hitForwardMenuPage    = tree.ID(forwardMenuHits, "forward-menu-page")
+	hitForwardMenuRow     = tree.Sub(forwardMenuHits, tree.Name("forward-menu-row"))
 )
 
 // forwardMenu is the popover under the terminal toolbar's port forwarding
-// button, where the user starts and stops the forwards of the session's host.
+// button, where saved host forwards can be toggled and the session panel opened.
 type forwardMenu struct {
 	open    bool
 	session uint32
 	anchor  gfx.Rect
 }
 
-// sessionForwardable reports whether port forwards can travel through the
-// session's host: a saved SSH host that starts its own connection. The forward
-// dialog offers the same hosts (forwardHostChoices).
+// sessionForwardable reports whether the terminal can carry SSH forwards.
 func (state *State) sessionForwardable(session *Session) bool {
-	if session == nil || session.term == nil || !session.host.isSSH() || session.host.bootTerminal() {
-		return false
-	}
+	return session != nil && session.term != nil && session.hasServer()
+}
+
+func (state *State) sessionHasSavedForwards(session *Session) bool {
 	_, saved := state.hostByID(session.host.ID)
 	return saved
 }
 
-// sessionForwarding reports whether a forward of the session's host is on.
+// sessionForwarding controls the toolbar highlight for an open session panel
+// or a live forward of the session or its saved host.
 func (state *State) sessionForwarding(session *Session) bool {
+	if panel := session.forwards; panel != nil {
+		if panel.open {
+			return true
+		}
+		for i := range panel.rules {
+			if forwardRunnerActive(&panel.rules[i]) {
+				return true
+			}
+		}
+	}
 	for index := range state.forwards {
 		if forward := &state.forwards[index]; state.forwardActive(forward) && state.forwardsThrough(forward, session) {
 			return true
@@ -55,6 +66,11 @@ func (state *State) openForwardMenu(session *Session) {
 		return
 	}
 	menu := &state.forwardMenu
+	if !state.sessionHasSavedForwards(session) {
+		menu.open = false
+		state.toggleSessionForwardPanel(session)
+		return
+	}
 	if menu.open && menu.session == session.ID {
 		menu.open = false
 		return
@@ -74,11 +90,18 @@ func (state *State) declareForwardMenu() {
 		return
 	}
 	var rows menuRows
+	rows.add(components.ContextMenuItem{
+		ID: hitForwardMenuSession, Label: state.messages.ForwardSessionTitle,
+		Kind: components.ContextMenuCheckbox, Checked: session.forwards != nil && session.forwards.open,
+	})
+	rows.separate()
+	savedRows := 0
 	for index := range state.forwards {
 		forward := &state.forwards[index]
 		if !state.forwardsThrough(forward, session) {
 			continue
 		}
+		savedRows++
 		// The menu stays open: a start can wait for the connection or fail, and
 		// the row says which.
 		rows.addStay(components.ContextMenuItem{
@@ -89,7 +112,7 @@ func (state *State) declareForwardMenu() {
 			Checked:     state.forwardActive(forward),
 		})
 	}
-	if rows.count == 0 {
+	if savedRows == 0 {
 		rows.add(components.ContextMenuItem{Label: state.messages.ForwardEmpty, Disabled: true})
 	}
 	rows.separate()
@@ -122,6 +145,12 @@ func (state *State) clickForwardMenu(id gfx.ID) bool {
 	case hitForwardMenu:
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.openForwardMenu(session)
+		}
+		return true
+	case hitForwardMenuSession:
+		state.forwardMenu.open = false
+		if session, ok := state.sessionByIDPointer(state.forwardMenu.session); ok && session.ID == state.activeSessionID {
+			state.toggleSessionForwardPanel(session)
 		}
 		return true
 	case hitForwardMenuNew:

@@ -121,7 +121,7 @@ func TestForwardMenuStartsOnTheInvokingSession(t *testing.T) {
 	}
 }
 
-func TestForwardMenuIsOfferedOnlyOnSavedSSHHosts(t *testing.T) {
+func TestForwardMenuIsOfferedForSSHOnly(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
 	connectToHost(t, state, world)
@@ -133,10 +133,11 @@ func TestForwardMenuIsOfferedOnlyOnSavedSSHHosts(t *testing.T) {
 	unsaved.host.ID = 0
 	local := *session
 	local.host.Protocol = protocolLocal
-	for name, other := range map[string]*Session{"unsaved": &unsaved, "local": &local} {
-		if state.sessionForwardable(other) || state.terminalToolbarOffers(other, hitForwardMenu) {
-			t.Fatalf("offered on the %s session", name)
-		}
+	if !state.sessionForwardable(&unsaved) || !state.terminalToolbarOffers(&unsaved, hitForwardMenu) {
+		t.Fatal("a temporary SSH session has no forwarding entry")
+	}
+	if state.sessionForwardable(&local) || state.terminalToolbarOffers(&local, hitForwardMenu) {
+		t.Fatal("port forwarding was offered on a local terminal")
 	}
 }
 

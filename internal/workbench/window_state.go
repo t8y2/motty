@@ -32,9 +32,10 @@ type windowChrome struct {
 	// window cover all of them, nil where the window cannot. spanMonitors are
 	// the displays the fullscreen window was asked to cover, empty when it
 	// covers one.
-	monitors         func() ([]app.Monitor, error)
-	setFullscreenAll func(bool) error
-	spanMonitors     []app.Monitor
+	monitors               func() ([]app.Monitor, error)
+	setFullscreenAll       func(bool) error
+	setFullscreenOnMonitor func(string) error
+	spanMonitors           []app.Monitor
 }
 
 // WindowVisible reports whether the desktop shows this window. A window that

@@ -255,7 +255,6 @@ var (
 var (
 	hitTerminalTransparency             = tree.ID(settingsHits, "terminal-transparency")
 	hitTerminalBlur                     = tree.ID(settingsHits, "terminal-blur")
-	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
 	hitCursorTrailDwell                 = tree.ID(settingsHits, "cursor-trail-dwell")
 	hitCursorTrailThreshold             = tree.ID(settingsHits, "cursor-trail-threshold")
@@ -990,8 +989,6 @@ type State struct {
 	// terminalBlur is the radius in points where the platform honors one, and
 	// an on/off value elsewhere: zero leaves the window unblurred.
 	terminalBlur ui.SliderState
-	// Viva reads the upload preference when it creates each window's renderer.
-	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.
 	playback *recordingPlayback
 	// windowComposited is whether the desktop really shows through the window,
@@ -1288,6 +1285,8 @@ type State struct {
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
+	terminalCtrlCMode                             terminalCtrlCMode
+	ctrlCGuard                                    ctrlCGuard
 	terminalShortcutPriority                      bool
 	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab
 	// while a terminal holds the keyboard, instead of Ctrl+W going to the shell
@@ -1402,6 +1401,11 @@ type State struct {
 	pal                      *palette
 	uiPal                    palette
 	theme                    gfx.Theme
+	comparisonColors         [components.MarkdownCodeClasses]gfx.Color
+	syntaxColors             [components.MarkdownCodeClasses]gfx.Color
+	previewColors            [components.MarkdownCodeClasses]gfx.Color
+	panelCodeColors          [components.MarkdownCodeClasses]gfx.Color
+	markdownDivider          gfx.Color
 	appearanceFollowTerminal bool
 	animationsOff            bool
 	terminalScrollbarSize    scrollbarSize
@@ -1447,7 +1451,7 @@ type State struct {
 	outputLogTimestamp   outputLogTimeFormat
 	autoLog              autoLogSettings
 	finishingLogs        []*autoOutputWriter
-	notifyOff            bool
+	notificationMode     terminalNotificationMode
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
@@ -1487,11 +1491,9 @@ type State struct {
 	formSerial   uint32
 	// syncEpoch changes whenever the cloud service is replaced or cleared, so work
 	// that started against the old one can tell its result no longer belongs here.
-	syncEpoch      uint32
-	syncFormTarget syncState
-	syncFormOpen   bool
-	closeAsked     bool
-	trayHintShown  bool
+	syncEpoch     uint32
+	closeAsked    bool
+	trayHintShown bool
 	// trayIconOff hides the application's status-area icon, a choice of this
 	// computer's General settings. Unset keeps the icon up.
 	trayIconOff bool
@@ -1516,6 +1518,7 @@ type State struct {
 	jmsHandlerPendingPrevious string
 	jmsHandlerPendingHandler  string
 	sync                      syncState
+	syncInactive              []syncState
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
@@ -1795,6 +1798,7 @@ func (state *State) Close() {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		session.mcpDuplicate.report(errAIClosed)
+		state.stopSessionOnlyForwards(session, false)
 		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
@@ -1984,8 +1988,6 @@ func (state *State) loadApplicationProfile() {
 	state.initProxyList()
 	state.initModuleWindows()
 	state.pristine = state.snapshot()
-	// A locked startup may already have loaded the saved D3D11 preference.
-	state.pristine.D3D11LowMemoryUploads = false
 	// The detailed SSH log is a process-wide runtime switch: a second window
 	// opened while it is on must still restore its own page to the default off
 	// state, not capture the shared value as that window's default.
@@ -2556,6 +2558,7 @@ func (state *State) WindowControlsStyle() app.WindowControlsStyle {
 
 // Click applies one stable hit action and plays the motion of the row's icon.
 func (state *State) Click(id gfx.ID) {
+	state.cancelCtrlCArm()
 	defer state.syncWindowTitle()
 	if state.appAccessBlocked() || state.modal == modalAppLock {
 		state.clickAppLock(id)
@@ -3320,6 +3323,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 		state.stopBitwardenUnlock()
 	}
 	state.stopSessionForwards(session.ID, false)
+	state.stopSessionOnlyForwards(session, false)
 	if session.term != nil {
 		// Closing removes the session before the next pump can report shell
 		// termination. Complete any waiter and start background result expiry.
@@ -3373,6 +3377,9 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
+	if session.notifyUnread {
+		defer state.options.Group.refreshTerminalDockBadge()
+	}
 	state.sessions = slices.Delete(state.sessions, index, index+1)
 	state.aiForgetClosedSession(id)
 	state.syncActiveSession()
@@ -3723,7 +3730,7 @@ func (state *State) connectTyped() {
 	if host, handled := state.filteredHostsPageTarget(query, scope); handled {
 		if host.ID != 0 {
 			state.selectedHostID = host.ID
-			state.openHostSession(host)
+			state.activateHostRow(host)
 		}
 		return
 	}
@@ -3758,7 +3765,7 @@ func (state *State) connectQuery(query string, scope quickConnectScope) {
 			}
 		}
 		state.selectedHostID = chosen.ID
-		state.openHostSession(chosen)
+		state.activateHostRow(chosen)
 		return
 	}
 	if hiddenMatch {
@@ -3964,6 +3971,9 @@ func (state *State) hostForRow(id gfx.ID) (Host, bool) {
 // Pointer handles the pointer events the runtime does not turn into clicks. A
 // double click on a host row connects to it.
 func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
+	if event.Kind == gfx.PointerDown {
+		state.cancelCtrlCArm()
+	}
 	if state.trackTabHover(event) {
 		defer func() { outcome.Repaint = true }()
 	}
@@ -4464,6 +4474,7 @@ func fieldForDialogHit(id gfx.ID) hostField {
 
 // Key provides roving keyboard focus for terminal tabs.
 func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	state.observeCtrlCKey(event)
 	// A key press belongs to the tab in front, not to a hover that has not
 	// fired yet; typing or switching tabs must not be undone by its timer.
 	state.tabHover = windowTabHover{}
@@ -5009,21 +5020,7 @@ func (state *State) openHostSession(host Host) *Session {
 		// Prefer an open connection (including one still dialing) over a retry,
 		// and keep the active matching session when several were opened explicitly.
 		if !state.canReconnect(session) {
-			if !routeValid || !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) ||
-				session.reuseRoute.proxyKey != route.proxyKey || session.reuseRoute.jumpPath != route.jumpPath ||
-				!slices.EqualFunc(session.reuseRoute.jumpPolicies, route.jumpPolicies, jumpPolicy.equal) {
-				continue
-			}
-			// An active SSH session still has the authentication and probe
-			// policy it dialed with, even after the saved host has been edited.
-			algoMode, algoList := host.savedAlgo()
-			if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
-				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
-				!session.reuseOptions.Equal(host.SSHOptions) ||
-				session.dialedHostAuth != host.Auth ||
-				session.dialedHostIdentity != host.Identity ||
-				session.dialedHostCredential != host.Credential ||
-				session.dialedHostIdentitiesOnly != host.IdentitiesOnly) {
+			if !routeValid || !session.matchesDialedPolicy(host, dialed, route) {
 				continue
 			}
 			if existing == nil || state.canReconnect(existing) || session.ID == state.activeSessionID {
@@ -5072,6 +5069,27 @@ func (state *State) sessionOnSerialDevice(device string) *Session {
 		return session
 	}
 	return nil
+}
+
+// matchesDialedPolicy compares the route and connection options in effect
+// when the session was opened with the ones a new connection would use.
+func (session *Session) matchesDialedPolicy(host, dialed Host, route connectionRoute) bool {
+	if !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) || !session.reuseRoute.equal(route) {
+		return false
+	}
+	// An active SSH session still has the authentication and probe
+	// policy it dialed with, even after the saved host has been edited.
+	algoMode, algoList := host.savedAlgo()
+	if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
+		(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
+		!session.reuseOptions.Equal(host.SSHOptions) ||
+		session.dialedHostAuth != host.Auth ||
+		session.dialedHostIdentity != host.Identity ||
+		session.dialedHostCredential != host.Credential ||
+		session.dialedHostIdentitiesOnly != host.IdentitiesOnly) {
+		return false
+	}
+	return true
 }
 
 // openWebHost opens a web-link host: through its jump route in the isolated
@@ -5300,7 +5318,7 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		case state.isHostRow(event.Target):
 			host, _ := state.hostForRow(event.Target)
 			state.selectedHostID = host.ID
-			state.openHostSession(host)
+			state.activateHostRow(host)
 			return handled, true
 		case event.Target.IsZero():
 			if state.connectSelectedHost() {
@@ -5318,7 +5336,7 @@ func (state *State) connectSelectedHost() bool {
 	if !ok || !state.hostIsVisible(host.ID) || !state.inHostFilter(host) {
 		return false
 	}
-	state.openHostSession(host)
+	state.activateHostRow(host)
 	return true
 }
 

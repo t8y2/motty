@@ -1,6 +1,6 @@
 // Package filecontent decodes bounded file content without silently changing its
-// encoding. Legacy encodings require an explicit choice; byte round trips are
-// checked before text is admitted to an editor and before it is saved.
+// encoding. Byte round trips are checked before legacy text is admitted to an
+// editor and before it is saved.
 package filecontent
 
 import (
@@ -206,6 +206,22 @@ func Decode(data []byte, name string, limit int) (Text, error) {
 	return Text{Value: text.String(), Format: format}, nil
 }
 
+// UsesOnlyCRLF reports whether value has at least one line break and every
+// break is CRLF. A file with mixed endings must keep its individual breaks.
+func UsesOnlyCRLF(value string) bool {
+	pairs := strings.Count(value, "\r\n")
+	return pairs > 0 && strings.Count(value, "\r") == pairs && strings.Count(value, "\n") == pairs
+}
+
+// NormalizeLineEndings replaces every CRLF, CR and LF with ending.
+func NormalizeLineEndings(value, ending string) string {
+	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	if ending != "\n" {
+		value = strings.ReplaceAll(value, "\n", ending)
+	}
+	return value
+}
+
 // Encode writes value back in format, refusing an encoded document larger than
 // limit.
 func Encode(value string, format Format, limit int) ([]byte, error) {
@@ -213,7 +229,7 @@ func Encode(value string, format Format, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	value = NormalizeLineEndings(value, "\n")
 	if !utf8.ValidString(value) {
 		return nil, ErrEncoding
 	}

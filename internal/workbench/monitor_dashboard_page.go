@@ -25,7 +25,9 @@ type dashboardSectionUI struct {
 type dashboardRowControls struct {
 	tabs, terminal, sudo, retry gfx.Rect
 	display, name, address      gfx.Rect
+	mounts                      gfx.Rect
 	retryShown                  bool
+	mountsShown                 bool
 }
 
 // declareDashboardWorkspace declares the dashboard in the workbench page: its
@@ -364,6 +366,8 @@ func (state *State) declareDashboardBody(p *monitoring.Panel, inner float32) {
 // viewport can show: its view tabs and its terminal, sudo and retry actions.
 func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []string, rowW float32) {
 	d := &state.dashboard
+	focusDisks := d.pendingDiskFocus
+	d.pendingDiskFocus = nil
 	height := d.body.Height
 	if height <= 0 {
 		height = max(state.catalogSectionBounds().Height-160, 200)
@@ -385,14 +389,14 @@ func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []strin
 		}
 		row := gfx.Rect{X: 0, Y: y, Width: rowW - 12, Height: rowHeight}
 		controls := state.dashboardRowControlRects(ui.Canvas(), p, h, r, row, exists, p.Simple)
-		state.declareDashboardRowControlBoxes(p, h, r, controls, p.Simple, y, row.Width)
+		state.declareDashboardRowControlBoxes(p, h, r, controls, p.Simple, r == focusDisks, y, row.Width)
 		y += rowHeight
 	}
 }
 
 // declareDashboardRowControlBoxes puts a row's controls at their content
 // offsets, over the painted card.
-func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host, r *dashboardRow, controls dashboardRowControls, simple bool, y, rowWidth float32) {
+func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host, r *dashboardRow, controls dashboardRowControls, simple, focusDisks bool, y, rowWidth float32) {
 	m := state.messages.Dashboard
 	labels := [4]string{state.messages.Monitor.Overview, state.messages.Monitor.Disks, state.messages.Monitor.Network, state.messages.Monitor.GPU}
 	view := func(index int) string { return labels[index] }
@@ -401,14 +405,26 @@ func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host,
 	if simple {
 		// The view column is 40 wide: the strip shows only its icons, and the
 		// labels stay its accessible names and hover hints.
-		ui.Tabs(&r.simplePage, values, view).TabIcons(icon).TabIconOnly().Vertical().
+		tabs := ui.Tabs(&r.simplePage, values, view).TabIcons(icon).TabIconOnly().Vertical().
 			Absolute().Left(controls.tabs.X).Top(y+controls.tabs.Y).Size(controls.tabs.Width, controls.tabs.Height)
+		if focusDisks && r.simplePage == 1 {
+			tabs.RequestSelectedTabFocus()
+		}
 	} else {
 		ui.Tabs(&r.page, values, view).TabIcons(icon).
 			Absolute().Left(controls.tabs.X).Top(y+controls.tabs.Y).Size(controls.tabs.Width, controls.tabs.Height)
 	}
 	state.declareDashboardDisplay(p, h, r, controls.display, y)
 	state.declareDashboardGPUControls(p, h, r, gfx.Rect{Width: rowWidth}, y)
+	if controls.mountsShown {
+		label := r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
+		ui.Button(label).HitWith(hitDashboardSimpleMounts.At(int(h.ID)), m.ShowAllMounts, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.ShowAllMounts}).
+			Ghost().Small().FontSize(10).PadX(4).Gap(4).Absolute().Left(controls.mounts.X).Top(y+controls.mounts.Y).
+			Size(controls.mounts.Width, controls.mounts.Height).Tooltip(m.ShowAllMounts).Children(func() {
+			ui.Text(label).FontSize(10).Color(state.pal.muted).Ellipsis().Grow(1)
+			ui.Icon(lucideIcons[iconChevronRight]).Size(10, 10).Color(state.pal.muted).Shrink(0)
+		})
+	}
 	if h.ID != 0 {
 		state.declareIconButton(hitDashboardTerminalList.At(int(h.ID)), iconTerminal, m.Terminal, false, iconButtonQuiet).
 			Absolute().Left(controls.terminal.X).Top(y+controls.terminal.Y).Size(controls.terminal.Width, controls.terminal.Height)
@@ -443,6 +459,13 @@ func (state *State) dashboardRowControlRects(canvas *gfx.Canvas, p *monitoring.P
 		}
 		if r.visible[4] {
 			controls.tabs.Height = 146 - 2*dashboardSimpleTabInset
+		}
+		if r.simplePage == 0 && r.visible[3] && !r.snapshot.DetailsFailed && len(r.disks) > 0 && h.ID != 0 {
+			metrics, count := state.dashboardSimpleMetricsRect(r, row)
+			if cell, ok := dashboardSimpleMetricCell(metrics, count, r, 3); ok {
+				controls.mounts = gfx.Rect{X: cell.X, Y: dashboardSimpleMountTop, Width: max(cell.Width-14, 0), Height: dashboardSimpleMountLine}
+				controls.mountsShown = controls.mounts.Width > 0
+			}
 		}
 		controls.retryShown = dashboardRetryShown(state, p, h, r)
 		controls.retry = gfx.Rect{X: 54, Y: 75, Width: max(tabs-64, 40), Height: 24}

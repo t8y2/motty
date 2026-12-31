@@ -26,19 +26,18 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "hidden_nav", "nav_order", "sftp_rename_on_click",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
-			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "rdp_confirm_files", "exact_search", "module_windows", "toast_position",
+			"language", "terminal_only", "hidden_nav", "nav_order",
+			"background_output_alerts", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"terminal_toolbar_position", "workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "exact_search", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
-			// The tools' layout and docking go back; where the terminal's tools sit
-			// is Appearance's choice and stays in the same record.
+			// Preserve the user's toolbar size when resetting the layout.
 			layout := savedToolbars{PanelSides: true}
 			if pristine.Toolbars != nil {
 				layout = *pristine.Toolbars
 			}
 			if saved.Toolbars != nil {
-				layout.Position, layout.Size = saved.Toolbars.Position, saved.Toolbars.Size
+				layout.Size = saved.Toolbars.Size
 			}
 			saved.Toolbars = &layout
 		},
@@ -47,13 +46,8 @@ var (
 		fields: []string{
 			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color", "logo_size",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"terminal_toolbar_position", "tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
+			"tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
-		},
-		extra: func(saved, pristine *savedState) {
-			if saved.Toolbars != nil && pristine.Toolbars != nil {
-				saved.Toolbars.Position = pristine.Toolbars.Position
-			}
 		},
 	}
 	// Terminal resets the sub-page shown; together the four are what the page
@@ -69,7 +63,7 @@ var (
 		"terminal_keep_margins", "terminal_sixel_compat_mode",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
-		"terminalOption", "terminal_ctrl_v_paste_off",
+		"terminalOption", "terminal_ctrl_v_paste_off", "terminal_ctrl_c_mode",
 		"terminal_input_click_off", "terminal_right_click_paste", "terminal_middle_click_paste_off", "terminal_link_detection_off", "terminal_link_plain_click", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image",
 	}}
@@ -97,7 +91,7 @@ var (
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_parallel", "sftp_keep_times", "sftp_compress_folders", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
-		"sftp_default_sort", "sftp_local_double_click",
+		"sftp_default_sort", "sftp_local_double_click", "sftp_rename_on_click", "rdp_confirm_files",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "editor_tab_limit", "sftp_columns", "sftp_download_directory",
 		"terminal_receive_quiet", "sz_overwrite", "sftp_drop_rz_off", "sftp_download_by_host_date",
 		"default_editor", "default_editor_opens_files", "custom_editor_path",

@@ -10,6 +10,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/serial"
 	"motty/internal/sshconn"
+	"motty/internal/term"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -32,6 +33,7 @@ var (
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
+	hitDialogFullscreenDisplay    = tree.ID(hostProtocolUiHits, "dialog-fullscreen-display")
 	hitDialogAllMonitorsHelp      = tree.ID(hostProtocolUiHits, "dialog-all-monitors-help")
 	hitDialogAutoFullscreen       = tree.ID(hostProtocolUiHits, "dialog-auto-fullscreen")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
@@ -231,7 +233,8 @@ var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTel
 // page, declared at the row its layout reserved.
 var (
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
-	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
+	hostBackspaceChoices   = [...]term.DeleteSequence{term.DeleteSequenceDefault, term.DeleteSequenceCtrlH, term.DeleteSequenceVT220}
+	hostDeleteKeyChoices   = [...]term.DeleteSequence{term.DeleteSequenceDefault, term.DeleteSequenceDEL, term.DeleteSequenceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
 	hostSixelChoices       = [...]hostSixelMode{hostSixelDefault, hostSixelOn, hostSixelOff}
@@ -296,13 +299,24 @@ func (state *State) hostFlowChoiceLabel(flow serial.Flow) string {
 	}
 }
 
-// hostBackspaceChoiceLabel names one byte the Backspace key sends as the form's
+// hostBackspaceChoiceLabel names the sequence the Backspace key sends as the form's
 // choice shows it.
-func (state *State) hostBackspaceChoiceLabel(key backspaceKey) string {
-	if key == backspaceCtrlH {
-		return state.messages.Tools.BackspaceCtrlH
+func (state *State) hostBackspaceChoiceLabel(key term.DeleteSequence) string {
+	if key == term.DeleteSequenceDefault {
+		key = term.DeleteSequenceDEL
 	}
-	return state.messages.Tools.BackspaceDEL
+	return state.hostDeleteKeyChoiceLabel(key)
+}
+
+func (state *State) hostDeleteKeyChoiceLabel(key term.DeleteSequence) string {
+	switch key {
+	case term.DeleteSequenceDEL:
+		return state.messages.Tools.DeleteSequenceDEL
+	case term.DeleteSequenceCtrlH:
+		return state.messages.Tools.DeleteSequenceCtrlH
+	default:
+		return state.messages.Tools.DeleteSequenceVT220
+	}
 }
 
 // hostAlgoChoiceLabel names one algorithm mode as the form's choice shows it.
@@ -349,14 +363,20 @@ func (state *State) declareHostFlowChoice() ui.Box {
 	return choice
 }
 
-// declareHostBackspaceChoice declares the Backspace key choice of a serial or
-// Telnet host in the form's page, like the flow control.
-func (state *State) declareHostBackspaceChoice() ui.Box {
-	choice := hostFormChoice(state.messages.Tools.FieldBackspace, hostFormRowHeight, &state.editor.backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
-	if choice.Changed() {
+// declareHostDeleteKeys declares the legacy key choices side by side.
+func (state *State) declareHostDeleteKeys(backspace, deleteKey *ui.Box) {
+	m, keys := state.messages.Tools, &state.editor.deleteKeys
+	ui.Row().FillWidth().Height(hostFormRowHeight).Gap(metrics.GapItem).Children(func() {
+		ui.Column().Basis(0).Grow(1).Children(func() {
+			*backspace = hostFormChoice(m.FieldBackspace, hostFormRowHeight, &keys.Backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
+		})
+		ui.Column().Basis(0).Grow(1).Children(func() {
+			*deleteKey = hostFormChoice(m.FieldDeleteKey, hostFormRowHeight, &keys.Delete, hostDeleteKeyChoices[:], state.hostDeleteKeyChoiceLabel)
+		})
+	})
+	if backspace.Changed() || deleteKey.Changed() {
 		state.dialogError = ""
 	}
-	return choice
 }
 
 // declareHostAlgoChoice declares the SSH algorithm choice in the form's page.
@@ -899,6 +919,7 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.microphone = !editor.microphone
 	case id == hitDialogAllMonitors:
 		editor.allMonitors = !editor.allMonitors
+		editor.fullscreenMonitor = ""
 	case id == hitDialogAutoFullscreen:
 		editor.autoFullscreen = !editor.autoFullscreen
 	case editor.protocol == protocolRDP && editor.toggleSharedDrive(id):
@@ -1011,13 +1032,12 @@ const hostPortWidth = 84
 
 // hostEndpointRows is how many labelled rows the endpoint block of the form
 // takes: the address with the port and, under it, the credentials. A serial
-// port takes three (its device, its line, and the flow control beside the
-// Backspace key) and Telnet three: its address, its login, and the Backspace
-// key under them.
+// port adds line, flow control and key choices. Telnet adds the key choices
+// below its address and login.
 func (state *State) hostEndpointRows() int {
 	switch state.editor.protocol {
 	case protocolSerial:
-		return 3
+		return 4
 	case protocolTelnet, protocolFTP:
 		return 3
 	case protocolADB:
@@ -1172,7 +1192,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	}
 	height += 3*hostFormRowHeight + loginCommandAreaHeight + state.sshSwitchRowsHeight()
 	if !state.editor.bootTerminal() {
-		height += loginCommandAreaHeight + hostFormRowHeight // SetEnv above the keyboard choices, and the login snippet
+		height += loginCommandAreaHeight + 2*hostFormRowHeight // SetEnv, login snippet and deletion keys
 		if state.showGlobalLoginChoice() {
 			height += dialogCheckHeight + 12
 		}
@@ -1377,14 +1397,17 @@ const (
 
 // hostVNCRowsBody is where the desktop switches' body put each checkbox row.
 type hostVNCRowsBody struct {
+	fullscreenDisplayChoice                                                                  fullscreenDisplayChoice
+	fullscreenDisplayField                                                                   ui.FormFieldState
+	fullscreenDisplay                                                                        ui.Box
 	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help, allMonitorsHelp ui.Box
 	sharedBrowse                                                                             ui.Box
 }
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
-	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
-	identitiesOnlyHelp, agentHelp, shareTabsHelp, interactiveSFTPHelp       ui.Box
+	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace, deleteKey ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp, interactiveSFTPHelp                  ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1472,17 +1495,9 @@ func (state *State) declareHostAlgoRows() {
 		if !editor.bootTerminal() {
 			slot := ui.Slot().Height(loginCommandAreaHeight)
 			state.declareHostTextAreaField(slot, &form.fieldSetEnv, hitDialogSetEnv, &editor.setEnv, m.SetEnvField, m.SetEnvPlaceholder, loginCommandAreaHeight)
-			ui.Row().FillWidth().Height(rowHeight).Gap(metrics.GapItem).Children(func() {
-				ui.Column().Basis(0).Grow(1).Children(func() {
-					b.backspace = state.declareHostBackspaceChoice()
-				})
-				ui.Column().Basis(0).Grow(1).Children(func() {
-					state.declareHostEnterKey()
-				})
-			})
-		} else {
-			state.declareHostEnterKey()
+			state.declareHostDeleteKeys(&b.backspace, &b.deleteKey)
 		}
+		state.declareHostEnterKey()
 		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
 			switch tool {
 			case "":
@@ -1633,7 +1648,11 @@ func rdpRowsHeight() float32 {
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolRDP {
-		return rdpRowsHeight() + state.editor.driveRowsHeight() + desktopQualityRowsHeight(protocolRDP)
+		height := rdpRowsHeight() + state.editor.driveRowsHeight() + desktopQualityRowsHeight(protocolRDP)
+		if state.showFullscreenDisplayChoice() {
+			height += hostFormRowHeight - (12 + dialogCheckHeight)
+		}
+		return height
 	}
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
@@ -1661,7 +1680,12 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 		if b.h264Help.Valid() {
 			state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
 		}
-		state.paintHelpIcon(canvas, hitDialogAllMonitorsHelp, m.AllMonitorsNote, b.allMonitorsHelp.Rect())
+		if b.fullscreenDisplay.Valid() {
+			state.rememberHostControl(hitDialogFullscreenDisplay, b.fullscreenDisplay.Rect())
+		}
+		if b.allMonitorsHelp.Valid() {
+			state.paintHelpIcon(canvas, hitDialogAllMonitorsHelp, m.AllMonitorsNote, b.allMonitorsHelp.Rect())
+		}
 		state.paintHelpIcon(canvas, hitDialogRawNTLMHelp, m.RawNTLMNote, b.rawNTLMHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
@@ -1712,6 +1736,10 @@ func (state *State) declareHostVNCRows() {
 					state.declareAlternateShellRow()
 					state.declareSharedFolderRow()
 					state.declareSharedDrives()
+					continue
+				}
+				if row.id == hitDialogAllMonitors && state.showFullscreenDisplayChoice() {
+					state.declareFullscreenDisplayChoice(b)
 					continue
 				}
 				label := row.label(m)

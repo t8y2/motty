@@ -99,6 +99,12 @@ func (state *State) runAutoSync(epoch uint32) {
 	if state.closed || !state.sync.configured() || state.sync.manual || state.sync.staleCredentials || state.syncEpoch != epoch {
 		return
 	}
+	if state.sync.working {
+		// A request can start after the timer was armed. Keep the scheduled
+		// work for when the current request releases the sync slot.
+		state.sync.again = true
+		return
+	}
 	state.runSyncForEpoch(true, true, epoch)
 }
 

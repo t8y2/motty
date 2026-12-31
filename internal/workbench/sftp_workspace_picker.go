@@ -288,7 +288,7 @@ func (tab *sftpPaneTab) subtabHoverHint() string {
 	var lines []string
 	title := tab.title()
 	if !tab.isLocal() && tab.view != nil && tab.view.sudo {
-		title += " · " + m.SFTPModeToggle
+		title += " (" + m.SFTPModeToggle + ")"
 	}
 	if title != "" {
 		lines = append(lines, title)

@@ -243,10 +243,9 @@ func (scope syncScope) filterSecrets(secrets []vault.Secret) []vault.Secret {
 	return kept
 }
 
-// restoreDeviceSettings applies installation records kept alongside shared
-// records in the configuration store (sync account and category selection).
-func (state *State) restoreDeviceSettings(saved savedState) {
-	state.restoreSync(saved.Sync)
+// restoreSyncScope applies the device-local sync category selection and its
+// migration generation without disturbing the active cloud sync target.
+func (state *State) restoreSyncScope(saved savedState) {
 	state.syncScopeGen = saved.SyncScopeGeneration
 	scope := newSyncScope(saved.SyncExcluded)
 	opaqueGen := false
@@ -259,8 +258,14 @@ func (state *State) restoreDeviceSettings(saved savedState) {
 	state.syncScope = scope
 }
 
+// restoreDeviceSettings applies installation records kept alongside shared
+// records in the configuration store (sync account and category selection).
+func (state *State) restoreDeviceSettings(saved savedState) {
+	state.restoreSync(saved.Sync)
+	state.restoreSyncScope(saved)
+}
+
 var (
-	syncAccountKey         = configstore.Key{Kind: kindDeviceSetting, ID: "sync"}
 	syncExcludedKey        = configstore.Key{Kind: kindDeviceSetting, ID: "sync_excluded"}
 	syncScopeGenerationKey = configstore.Key{Kind: kindDeviceSetting, ID: "sync_scope_generation"}
 )
@@ -375,6 +380,53 @@ func (state *State) syncScopeOpaque() bool {
 	return opaqueExcluded || opaqueGen
 }
 
+func (state *State) applyRefreshedSyncAccount(base *configBase, entries []configstore.Entry) error {
+	var syncPayload []byte
+	var hasSync bool
+	for _, entry := range entries {
+		if entry.Kind == syncConfigKey.Kind && entry.ID == syncConfigKey.ID {
+			syncPayload, hasSync = entry.Payload, true
+			break
+		}
+	}
+	baseSync, hadSync := base.payloads[syncConfigKey]
+	_, hadOpaqueSync := base.opaque[syncConfigKey]
+	if !hadOpaqueSync && hasSync == hadSync && bytes.Equal(syncPayload, baseSync) {
+		return nil
+	}
+	savedSyncVal, err := decodeSyncAccountPayload(syncPayload, hasSync)
+	if err != nil {
+		return err
+	}
+	state.restoreSync(savedSyncVal)
+	if hasSync {
+		base.payloads[syncConfigKey] = append([]byte(nil), syncPayload...)
+	} else {
+		delete(base.payloads, syncConfigKey)
+	}
+	delete(base.opaque, syncConfigKey)
+	if state.hasSaved() {
+		state.lastSaved().Sync = savedSyncVal
+	}
+	return nil
+}
+
+// refreshSyncAccountFromStore picks up sync account changes written to the
+// shared store by another session without failing on an unrelated unreadable
+// sync_excluded record. Used after a completed upload so persisting the new
+// progress or created Gist ID is never blocked by scope-record errors.
+func (state *State) refreshSyncAccountFromStore() error {
+	if !state.hasStore() {
+		return nil
+	}
+	base := state.base()
+	entries, _, err := state.store().Load()
+	if err != nil {
+		return err
+	}
+	return state.applyRefreshedSyncAccount(base, entries)
+}
+
 // refreshSyncScopeFromStore picks up sync account, sync_excluded, or
 // sync_scope_generation changes written to the shared store by another session
 // (such as another browser tab connected to the same relay) since this window
@@ -389,34 +441,17 @@ func (state *State) refreshSyncScopeFromStore() error {
 	if err != nil {
 		return err
 	}
-	var syncPayload, excludedPayload, genPayload []byte
-	var hasSync, hasExcluded, hasGen bool
+	if err := state.applyRefreshedSyncAccount(base, entries); err != nil {
+		return err
+	}
+	var excludedPayload, genPayload []byte
+	var hasExcluded, hasGen bool
 	for _, entry := range entries {
 		switch (configstore.Key{Kind: entry.Kind, ID: entry.ID}) {
-		case syncAccountKey:
-			syncPayload, hasSync = entry.Payload, true
 		case syncExcludedKey:
 			excludedPayload, hasExcluded = entry.Payload, true
 		case syncScopeGenerationKey:
 			genPayload, hasGen = entry.Payload, true
-		}
-	}
-	baseSync, hadSync := base.payloads[syncAccountKey]
-	_, hadOpaqueSync := base.opaque[syncAccountKey]
-	if hadOpaqueSync || hasSync != hadSync || !bytes.Equal(syncPayload, baseSync) {
-		savedSyncVal, err := decodeSyncAccountPayload(syncPayload, hasSync)
-		if err != nil {
-			return err
-		}
-		state.restoreSync(savedSyncVal)
-		if hasSync {
-			base.payloads[syncAccountKey] = append([]byte(nil), syncPayload...)
-		} else {
-			delete(base.payloads, syncAccountKey)
-		}
-		delete(base.opaque, syncAccountKey)
-		if state.hasSaved() {
-			state.lastSaved().Sync = savedSyncVal
 		}
 	}
 	baseExcluded, hadExcluded := base.payloads[syncExcludedKey]

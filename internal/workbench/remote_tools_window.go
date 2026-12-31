@@ -74,7 +74,7 @@ func (w *remoteToolsWindow) subtitle() string {
 	sub := w.session.Title
 	if w.session.Address != "" && w.session.Address != w.session.Title {
 		if sub != "" {
-			sub += " · " + w.session.Address
+			sub += " (" + w.session.Address + ")"
 		} else {
 			sub = w.session.Address
 		}
@@ -222,7 +222,7 @@ func (w *remoteToolsWindow) configWithBounds(width, height int, origin *gfx.Poin
 	gen := w.windowGen
 	title := w.windowTitle()
 	if sub := w.subtitle(); sub != "" {
-		title += " · " + sub
+		title = sub + " — " + title
 	}
 	base := app.Config{
 		Title: title,

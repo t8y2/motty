@@ -331,6 +331,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_trail_slow_ms":   true,
 	"terminal_copy_on_select":         true,
 	"terminal_shortcut_priority":      true,
+	"terminal_ctrl_c_mode":            true,
 	"terminal_ctrl_w_close_tab":       true,
 	// How the editing chords reach a remote desktop is a preference about the
 	// keys, not about this computer: a second Mac wants the same choice. Where
@@ -1553,9 +1554,8 @@ func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
 }
 
 // mergeSFTPLastDir combines one host's remembered folders from two windows.
-// Remote and local writes are merged independently by their own timestamps, so
-// a window that navigated remote while another stayed local cannot overwrite a
-// newer folder on the other side.
+// Each folder is merged by its own timestamp. Browsing or uploading in one
+// window cannot overwrite a newer folder used for a different purpose.
 func mergeSFTPLastDir(prev, cur savedSFTPLastDir) savedSFTPLastDir {
 	prev = normalizeSFTPLastDir(prev)
 	cur = normalizeSFTPLastDir(cur)
@@ -1593,7 +1593,11 @@ func mergeSFTPLastDir(prev, cur savedSFTPLastDir) savedSFTPLastDir {
 	default:
 		merged.Local, merged.LocalUpdated = cur.Local, cur.LocalUpdated
 	}
-	merged.Updated = laterSFTPLastDirTime(merged.RemoteUpdated, merged.LocalUpdated)
+	merged.Upload, merged.UploadUpdated = cur.Upload, cur.UploadUpdated
+	if cur.Upload == "" || prev.UploadUpdated.After(cur.UploadUpdated) {
+		merged.Upload, merged.UploadUpdated = prev.Upload, prev.UploadUpdated
+	}
+	merged.Updated = merged.latestDirectoryUpdate()
 	return merged
 }
 
@@ -1673,6 +1677,11 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 			change.Expected[key] = nil
 			continue
 		}
+		if key == syncConfigKey {
+			// A target's credentials and progress belong to the same revision as
+			// its selected ID. They cannot be patched into a concurrent switch.
+			change.Expected[key] = previous
+		}
 		before, err := projectRecord(key, previous)
 		if err != nil {
 			return false, err
@@ -1688,12 +1697,6 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		}
 		patchedPayloads[key] = kept
 		change.Patch = append(change.Patch, configstore.PatchEntry{Key: key, JSONChange: patch})
-		if key == syncAccountKey {
-			// Require the sync account record to still match base before applying
-			// a field patch (such as ETag/LastSync) so a stale syncDone cannot
-			// stamp an old service's metadata onto a newly switched service.
-			change.Expected[key] = previous
-		}
 	}
 	for _, key := range deletes {
 		if key == syncExcludedKey {

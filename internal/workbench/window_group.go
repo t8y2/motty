@@ -42,6 +42,9 @@ type Group struct {
 	reportProgress   func(active int, fraction float32)
 	progressStep     int
 	progressReported bool
+	// The native Dock icon is shared by all workbench windows.
+	setDockBadge func(int)
+	dockUnread   int
 	// x11Remote is the built-in X11 server's TCP listener, which belongs to the
 	// process rather than to one window: every window of the group shares it.
 	x11Remote *x11RemoteManager
@@ -270,7 +273,7 @@ func (group *Group) observeVaultSyncOnRestore(opened *vault.Vault, target syncSt
 		group.vaultSync[opened] = groupVaultSync{target: target, stale: false}
 		return false
 	}
-	if entry.stale || !sameSyncService(entry.target, target) || entry.target.credentialID != target.credentialID {
+	if entry.stale || !entry.target.sameRevision(target) {
 		entry.stale = true
 		group.vaultSync[opened] = entry
 		return true
@@ -293,7 +296,7 @@ func (group *Group) syncAccountSaved(origin *State) {
 		if member == origin || member.closed || member.callbacksClosed.Load() {
 			continue
 		}
-		if member.secrets.vault == origin.secrets.vault && sameSyncAccountConfig(member.sync, origin.sync) {
+		if member.secrets.vault == origin.secrets.vault && member.sync.sameRevision(origin.sync) {
 			member.sync.staleCredentials = false
 		}
 	}
@@ -317,7 +320,7 @@ func (group *Group) syncVaultCleared(origin *State) {
 		if member.secrets.vault != origin.secrets.vault {
 			continue
 		}
-		if err := member.refreshSyncScopeFromStore(); err == nil && sameSyncAccountConfig(member.sync, origin.sync) {
+		if err := member.refreshSyncScopeFromStore(); err == nil && member.sync.sameRevision(origin.sync) {
 			member.sync.staleCredentials = false
 		}
 	}
@@ -442,6 +445,7 @@ func (group *Group) leave(state *State) {
 		// The work the window was doing left with it: the icon stands for the
 		// windows that remain.
 		group.reportTransferProgress()
+		group.refreshTerminalDockBadge()
 	}
 }
 

@@ -67,47 +67,47 @@ func (state *State) tabHoverAllowed() bool {
 	return !state.terminalPage() || !state.sftpFileDialogOpen()
 }
 
-// The spacer after the tab's content still belongs to the tab for clicks and
-// drags. Crossing it changes the tooltip even though the hit ID stays the same.
+// trackTabHover follows the pointer across the tabs. The spacer after a tab's
+// content stays part of the tab for clicks, drags and the tooltip, so a long,
+// elided name stays readable there. A quiet strip immediately before the close
+// button still suppresses the tooltip, keeping the approach to Close calm. It
+// reports whether the hover state changed, so a caller repaints.
 func (state *State) trackTabHover(event gfx.PointerEvent) bool {
 	bar := &state.chrome.bar
-	previous := bar.tooltipGapTab
+	previous := bar.tooltipQuietTab
 	switch {
 	case event.Kind == gfx.PointerExit:
-		bar.tooltipGapTab = gfx.ID{}
+		bar.tooltipQuietTab = gfx.ID{}
 	case event.Kind == gfx.PointerMove && event.Device == gfx.PointerMouse && state.tabOrientation == tabsHorizontal:
-		bar.tooltipGapTab = gfx.ID{}
+		bar.tooltipQuietTab = gfx.ID{}
 		for i := range bar.tabs {
 			tab := &bar.tabs[i]
-			if tab.id == event.Target && tab.inTooltipGap(event.X) {
-				bar.tooltipGapTab = event.Target
+			if tab.id == event.Target && tab.inTooltipQuiet(event.X) {
+				bar.tooltipQuietTab = event.Target
 				break
 			}
 		}
 	}
-	return state.trackTabSwitch(event) || previous != bar.tooltipGapTab
+	return state.trackTabSwitch(event) || previous != bar.tooltipQuietTab
 }
 
-// inTooltipGap reports whether x is in the spacer after the tab's content and
-// before its close button, where the hover tooltip is hidden.
-func (tab *barTab) inTooltipGap(x float32) bool {
-	var content gfx.Rect
-	switch {
-	case tab.light.Valid():
-		content = tab.light.Rect()
-	case tab.title.Valid():
-		content = tab.title.Rect()
-	default:
+// inTooltipQuiet reports whether x is in the part of the laid-out spacer
+// reserved for approaching Close. A collapsed spacer leaves the tab's
+// content available for hover.
+func (tab *barTab) inTooltipQuiet(x float32) bool {
+	if !tab.spacer.Valid() {
 		return false
 	}
-	return x >= content.X+content.Width
+	spacer := tab.spacer.Rect()
+	right := spacer.X + spacer.Width
+	return x >= max(spacer.X, right-tabCloseQuiet) && x < right
 }
 
 // tabHintAllowed reports whether the tab's tooltip and accessibility hint are
-// declared. Keyboard focus keeps the hint even while the pointer is on the
-// spacer before close.
+// declared. Keyboard focus keeps the hint even while the pointer is in the
+// quiet strip before Close.
 func (state *State) tabHintAllowed(id gfx.ID) bool {
-	return state.chrome.bar.tooltipGapTab != id || ui.Canvas().FocusVisible() == id
+	return state.chrome.bar.tooltipQuietTab != id || ui.Canvas().FocusVisible() == id
 }
 
 // Resolve the target both on entry and at the deadline. Workspace tab hits

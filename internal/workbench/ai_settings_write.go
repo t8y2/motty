@@ -37,10 +37,6 @@ func sameSettingValue(current, value any) bool {
 // preferenceUnavailable reports settings that cannot currently be changed in this window.
 func preferenceUnavailable(s *State, row aiPreference) string {
 	switch row.id {
-	case "d3d11_low_memory_uploads":
-		if !s.options.D3D11Renderer {
-			return "requires the Direct3D 11 renderer"
-		}
 	case "terminal_only":
 		if s.elevated {
 			return "unavailable in an elevated window"
@@ -114,6 +110,9 @@ func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
 func preferenceSummary(s *State, row aiPreference, target any) string {
 	label := func(v any) string {
 		if on, ok := v.(bool); ok {
+			if row.id == "animations_off" {
+				on = !on // The approval shows the visible animation toggle.
+			}
 			if on {
 				return s.messages.AIPanel.SettingsOn
 			}
@@ -180,7 +179,7 @@ func preferenceSummary(s *State, row aiPreference, target any) string {
 		}
 	}
 	if note != "" {
-		change += " · " + note
+		change += "\n" + note
 	}
 	return "[" + strings.Join(preferencePath(s, row), "] → [") + "]\n" + change
 }
@@ -698,6 +697,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 				s.reblurBackground(s.bg.serial)
 			}
 		}
+	case "terminal_ctrl_c_mode":
+		change = func() { s.terminalCtrlCMode = terminalCtrlCChoices[idx]; s.cancelCtrlCArm() }
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
 	case "terminal_link_detect":

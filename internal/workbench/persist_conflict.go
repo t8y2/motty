@@ -50,9 +50,42 @@ func rebaseEntriesWithOpaque(entries []configstore.Entry, previousBase *configBa
 			}
 			continue
 		}
-		if key == syncAccountKey {
-			if err := rebaseSyncAccount(merged, previousBase, currentOpaque, put); err != nil {
-				return nil, fmt.Errorf("%s %s: %w", key.Kind, key.ID, err)
+		if key == syncConfigKey {
+			stale, held := previousBase.payloads[syncConfigKey]
+			if held {
+				// JSONChange.Apply writes canonical (alphabetical) key order,
+				// while splitState marshals struct field order; skip a no-op
+				// re-encoding so an unrelated edit never conflicts with a
+				// peer's sync change.
+				if before, err := projectRecord(key, stale); err == nil {
+					if after, err := projectRecord(key, put.Payload); err == nil && bytes.Equal(before, after) {
+						continue
+					}
+				}
+			}
+			if _, opaque := currentOpaque[syncConfigKey]; opaque {
+				return nil, fmt.Errorf("%s %s: %w", key.Kind, key.ID, configstore.ErrConflict)
+			}
+			if !held {
+				if existing, exists := merged[syncConfigKey]; exists {
+					if !bytes.Equal(existing.Payload, put.Payload) {
+						return nil, fmt.Errorf("%s %s: %w", key.Kind, key.ID, configstore.ErrConflict)
+					}
+					continue
+				}
+				merged[syncConfigKey] = put
+				continue
+			}
+			current, exists := merged[syncConfigKey]
+			if !exists {
+				return nil, fmt.Errorf("%s %s: %w", key.Kind, key.ID, configstore.ErrConflict)
+			}
+			if bytes.Equal(current.Payload, stale) {
+				merged[syncConfigKey] = put
+				continue
+			}
+			if !bytes.Equal(current.Payload, put.Payload) {
+				return nil, fmt.Errorf("%s %s: %w", key.Kind, key.ID, configstore.ErrConflict)
 			}
 			continue
 		}
@@ -130,86 +163,6 @@ func mergeRecordPayload(key configstore.Key, current, stale, desired []byte) ([]
 		return nil, err
 	}
 	return configstore.JSONChange{Before: before, After: after}.Apply(current)
-}
-
-// rebaseSyncAccount prevents a stale sync progress update (such as an old
-// service's ETag or last-sync timestamp) from being merged onto a different
-// sync service that another session switched to concurrently.
-func rebaseSyncAccount(merged map[configstore.Key]configstore.Entry, previousBase *configBase, currentOpaque map[configstore.Key][]byte, put configstore.Entry) error {
-	if _, opaque := currentOpaque[syncAccountKey]; opaque {
-		return configstore.ErrConflict
-	}
-	stale, held := previousBase.payloads[syncAccountKey]
-	if !held {
-		if _, opaque := previousBase.opaque[syncAccountKey]; opaque {
-			if existing, exists := merged[syncAccountKey]; exists {
-				if !bytes.Equal(existing.Payload, put.Payload) {
-					return configstore.ErrConflict
-				}
-				return nil
-			}
-			merged[syncAccountKey] = put
-			return nil
-		}
-		if _, exists := merged[syncAccountKey]; exists {
-			return configstore.ErrConflict
-		}
-		merged[syncAccountKey] = put
-		return nil
-	}
-	staleSaved, staleErr := decodeSyncAccountPayload(stale, true)
-	desiredSaved, desiredErr := decodeSyncAccountPayload(put.Payload, true)
-	if staleErr != nil || desiredErr != nil {
-		return configstore.ErrConflict
-	}
-	staleSvc := syncStateFromSaved(staleSaved)
-	desiredSvc := syncStateFromSaved(desiredSaved)
-	current, exists := merged[syncAccountKey]
-	if !exists {
-		if sameSyncAccountConfig(staleSvc, desiredSvc) {
-			// Another session cleared the service while this window only saved
-			// metadata for the old one; keep it cleared instead of resurrecting it.
-			return nil
-		}
-		return configstore.ErrConflict
-	}
-	if bytes.Equal(current.Payload, stale) {
-		merged[syncAccountKey] = put
-		return nil
-	}
-	currentSaved, currentErr := decodeSyncAccountPayload(current.Payload, true)
-	if currentErr != nil {
-		return configstore.ErrConflict
-	}
-	currentSvc := syncStateFromSaved(currentSaved)
-	if !sameSyncService(staleSvc, currentSvc) || staleSvc.credentialID != currentSvc.credentialID {
-		if sameSyncAccountConfig(staleSvc, desiredSvc) {
-			// Another session switched services or rotated credentials while
-			// this window only updated runtime metadata (ETag/last sync) for
-			// the old one; keep the new account untouched.
-			return nil
-		}
-		return configstore.ErrConflict
-	}
-	if !sameSyncService(staleSvc, desiredSvc) || staleSvc.credentialID != desiredSvc.credentialID {
-		if !sameSyncAccountConfig(staleSvc, currentSvc) {
-			// Another session changed security settings on the old service
-			// while this window switched services or rotated credentials.
-			return configstore.ErrConflict
-		}
-		// This window switched services or rotated credentials while another
-		// session only updated runtime metadata on the old service; take the
-		// new record cleanly so old progress never leaks onto the new account.
-		merged[syncAccountKey] = put
-		return nil
-	}
-	payload, err := mergeRecordPayload(syncAccountKey, current.Payload, stale, put.Payload)
-	if err != nil {
-		return err
-	}
-	current.Payload = payload
-	merged[syncAccountKey] = current
-	return nil
 }
 
 // rebaseSyncScopeGeneration keeps the highest known sync-scope migration

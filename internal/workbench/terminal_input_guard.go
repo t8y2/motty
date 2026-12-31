@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
@@ -47,6 +48,7 @@ type terminalInputGuard struct {
 
 type terminalInputConfirmation struct {
 	compose    bool
+	draftGap   time.Duration
 	sessionID  uint32
 	owner      *terminal
 	token      string
@@ -347,7 +349,7 @@ func (state *State) clickTerminalInput(id gfx.ID) bool {
 		value = ask.fixed
 	}
 	if ask.compose {
-		if !state.writeDraft(session, value) {
+		if !state.writeDraft(session, value, ask.draftGap) {
 			state.retryInputChoice(ask)
 		} else if id == hitInputReplace {
 			t.inputGuard.smartQuote = ask.smartQuote

@@ -110,7 +110,7 @@ func (w *remoteToolsWindow) declareBodyOverlays() {
 }
 
 func (w *remoteToolsWindow) declareTitlebar() {
-	declareWindowTitlebar(w.ui.pal, w.windowTitle(), w.session.Title+" · "+w.session.Address)
+	declareWindowTitlebar(w.ui.pal, w.windowTitle(), w.subtitle())
 }
 
 // declareToolbar declares the mode's primary navigation (pure container tabs in

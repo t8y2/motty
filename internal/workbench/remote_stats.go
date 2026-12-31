@@ -319,7 +319,7 @@ func (state *State) deviceDiagnosticsText(d remotestats.DeviceDiagnostics) strin
 		default:
 			return
 		}
-		lines = append(lines, stage+" · "+reason)
+		lines = append(lines, stage+" ("+reason+")")
 	}
 	add(m.DeviceConsole, d.Console)
 	add(m.DevicePrompt, d.Prompt)

@@ -134,6 +134,11 @@ type connectionRoute struct {
 	jumpPolicies []jumpPolicy
 }
 
+func (route connectionRoute) equal(other connectionRoute) bool {
+	return route.proxyKey == other.proxyKey && route.jumpPath == other.jumpPath &&
+		slices.EqualFunc(route.jumpPolicies, other.jumpPolicies, jumpPolicy.equal)
+}
+
 type jumpPolicy struct {
 	id              uint32
 	auth            hostAuth

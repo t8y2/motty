@@ -114,7 +114,7 @@ type monitorCoreText struct {
 	value          float64
 }
 type monitorGPUProcessText struct {
-	label, memory string
+	label, pid, memory string
 }
 type monitorGPUText struct {
 	name, memory, util, power, temperature               string
@@ -600,9 +600,9 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	if p.sample.NetworkUnavailable {
 		p.downText, p.upText = "—", "—"
 	}
-	p.networkText = m.Network + " · " + m.AllNetworks
+	p.networkText = m.Network + " (" + m.AllNetworks + ")"
 	if p.sample.NetworkInterface != "" {
-		p.networkText = m.Network + " · " + p.sample.NetworkInterface
+		p.networkText = m.Network + " (" + p.sample.NetworkInterface + ")"
 	}
 	p.loadText = m.WaitingDetails
 	p.coresText = "—"
@@ -643,7 +643,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	}
 	p.coresTitle = fmt.Sprintf(m.CoresTitleFmt, max(p.data.CPUCount, len(p.cores)))
 	if p.data.CPUCount == 0 && len(p.cores) == 0 {
-		p.coresTitle = m.CPU + " · " + m.Unavailable
+		p.coresTitle = m.CPU + " (" + m.Unavailable + ")"
 	}
 	p.coreMoreText = fmt.Sprintf(m.CoresMoreFmt, len(p.cores))
 	if p.data.CPUCount > len(p.cores) {
@@ -748,7 +748,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 		gpu := &p.sample.GPUs[index]
 		name := gpu.Name
 		if len(p.sample.GPUs) > 1 {
-			name = fmt.Sprintf("GPU%d · %s", gpu.Index, gpu.Name)
+			name = fmt.Sprintf("GPU%d %s", gpu.Index, gpu.Name)
 		}
 		row := monitorGPUText{
 			name:             name,
@@ -782,7 +782,8 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 				memory = monitorBytes(process.MemoryUsedBytes)
 			}
 			row.processes = append(row.processes, monitorGPUProcessText{
-				label:  fmt.Sprintf("%s · PID %d", process.Name, process.PID),
+				label:  process.Name,
+				pid:    fmt.Sprintf("PID %d", process.PID),
 				memory: memory,
 			})
 		}
