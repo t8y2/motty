@@ -68,6 +68,8 @@ func (j *aiJob) terminalState() string {
 		return gate.TerminalClosed
 	case t.exec != nil:
 		return gate.TerminalBusy
+	case t.execUnsettled && t.shellKind() != shellkind.Console && !t.execPromptReady():
+		return gate.TerminalBusy
 	case j.state == gate.JobCompleted:
 		return gate.TerminalReady
 	case t.shellKind() == shellkind.Console:
@@ -78,8 +80,6 @@ func (j *aiJob) terminalState() string {
 			return gate.TerminalReady
 		}
 		return gate.TerminalUnconfirmed
-	case t.execUnsettled && !t.execPromptReady():
-		return gate.TerminalBusy
 	case t.commandReporting:
 		if t.promptReady {
 			return gate.TerminalReady

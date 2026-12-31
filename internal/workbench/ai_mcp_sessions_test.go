@@ -300,6 +300,22 @@ func TestJobTerminalStateUnintegratedUnsettledReportsBusy(t *testing.T) {
 	shell.say("VSG-XXXX:/> ")
 	state.Wake()
 
+	// Keep the result of a successful job while a later command uses the same terminal.
+	zshEchoShell(shell)
+	first, err := state.startJob("client-1", tools.TerminalExecArgs{Command: "echo ok"}, nil)
+	if err != nil {
+		t.Fatalf("start first job: %v", err)
+	}
+	completed, err := state.job("client-1", first.ID)
+	if err != nil {
+		t.Fatalf("first job lookup: %v", err)
+	}
+	state.Wake()
+	shell.onWrite = nil
+	if got := completed.status(0, 1024); got.State != gate.JobCompleted || got.Terminal != gate.TerminalReady {
+		t.Fatalf("first job status = %+v, want completed job and ready terminal", got)
+	}
+
 	started, err := state.startJob("client-1", tools.TerminalExecArgs{Command: "?"}, nil)
 	if err != nil {
 		t.Fatalf("startJob: %v", err)
@@ -318,10 +334,16 @@ func TestJobTerminalStateUnintegratedUnsettledReportsBusy(t *testing.T) {
 	if got := job.status(0, 1024).Terminal; got != gate.TerminalBusy {
 		t.Fatalf("stopped unintegrated job terminal_ready = %q, want %q", got, gate.TerminalBusy)
 	}
+	if got := completed.status(0, 1024); got.State != gate.JobCompleted || got.Terminal != gate.TerminalBusy {
+		t.Fatalf("first job status = %+v, want completed job and busy terminal", got)
+	}
 	shell.say("\r\nroot@host:~# ")
 	state.Wake()
 	now += aiPromptQuiet + 100*time.Millisecond
 	if got := job.status(0, 1024).Terminal; got != gate.TerminalUnconfirmed {
 		t.Fatalf("settled familiar prompt job terminal_ready = %q, want %q", got, gate.TerminalUnconfirmed)
+	}
+	if got := completed.status(0, 1024); got.State != gate.JobCompleted || got.Terminal != gate.TerminalReady {
+		t.Fatalf("first job status = %+v, want completed job and ready terminal after prompt recovery", got)
 	}
 }
