@@ -4911,6 +4911,18 @@ var traditionalRemoteLogs = RemoteLogMessages{
 	DuplicatePath: "此路徑已儲存。", PathLimit: "最多可儲存 64 個路徑。",
 	PathChanged: "已儲存的路徑發生了變化，請重新開啟後再試。",
 	Unavailable: "伺服器只接受互動式終端工作階段（如堡壘機），無法在此讀取它的記錄。請直連目標主機，或在主機設定中為該主機設定跳板機或 Shell 中繼。",
+
+	LogcatTitle: "Logcat 記錄", LogcatBuffer: "緩衝區", LogcatBufferDefault: "預設", LogcatLevel: "記錄層級",
+	LogcatTag: "Tag 篩選", LogcatTagPlaceholder: "Tag（如 ActivityManager:W）",
+	LogcatProcess: "PID 或套件名稱", LogcatProcessPlaceholder: "PID / 套件名稱", LogcatProcessApply: "套用 PID 或套件名稱篩選",
+	LogcatProcessPick: "選擇執行中的處理程序", LogcatProcessLoading: "正在載入處理程序清單…", LogcatProcessEmpty: "找不到執行中的處理程序",
+	LogcatProcessClear: "清除處理程序篩選", LogcatProcessRefresh: "重新整理處理程序清單", LogcatWaitingProcessFmt: "正在等待 %s 啟動或重新啟動…",
+	LogcatPause: "暫停擷取", LogcatResume: "繼續擷取", LogcatRetryClear: "重試清空", LogcatClear: "清空記錄緩衝區（adb logcat -c）", LogcatCopySelected: "複製選取行",
+	LogcatExport: "匯出記錄", LogcatExportedFmt: "記錄已匯出至 %s", LogcatExportFailedFmt: "匯出記錄失敗：%v",
+	LogcatStarting: "正在啟動 logcat", LogcatWaiting: "等待 logcat 記錄輸出…", LogcatStopped: "logcat 記錄流已結束", LogcatDisconnected: "ADB 已中斷",
+	LogcatPaused: "已暫停擷取", LogcatPausedSkippedFmt: "已暫停擷取，已略過 %d 條新記錄", LogcatClearing: "正在清空記錄緩衝區…",
+	LogcatClearFailedFmt: "清空記錄緩衝區失敗：%v", LogcatResolvingPIDFmt: "正在解析 %s 的 PID…", LogcatProcessNotFoundFmt: "找不到執行中的處理程序：%s",
+	LogcatInvalidProcess: "請輸入正整數 PID 或有效的 Android 套件名稱。", LogcatUnsupported: "目前連線不支援 ADB logcat。",
 }
 
 var traditionalSessionLogs = SessionLogsMessages{

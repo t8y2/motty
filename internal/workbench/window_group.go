@@ -513,6 +513,22 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 	}
 	for index := range payload.sessions {
 		session := &payload.sessions[index]
+		// Pending ADB control callbacks belong to the old window and session ID.
+		if view := session.remoteLogs; view != nil && view.logcat != nil {
+			lc := view.logcat
+			lc.processMenu = false
+			lc.stopProcessList()
+			lc.stopRetrack()
+			if lc.clearing {
+				session.stopRemoteLogs()
+			} else if lc.resolvingPID {
+				lc.lookupCancel()
+				lc.lookupCancel = nil
+				lc.resolvingPID = false
+				lc.lookupPackage = ""
+				lc.generation++
+			}
+		}
 		payload.transfers = state.detachTransfers(session.files, payload.transfers)
 		// What belongs to this window rather than to the session ends here: the
 		// reconnect timer, the port forwards that were opened through it, the
@@ -633,6 +649,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 			moved.term.input.OnEvent = nil
 			moved.term.find.input.OnEvent = nil
 			state.configureTerminal(moved)
+		}
+		if view := moved.remoteLogs; view != nil && view.logcat != nil {
+			view.logcat.setStreamPost(func(fn func(*State)) { state.aiPost(fn) })
 		}
 		added = append(added, session.ID)
 	}

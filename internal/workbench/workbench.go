@@ -4520,8 +4520,10 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 					return result
 				}
 			}
-			if result := view.pathSplit.Key(event); result.Handled {
-				return result
+			if view.logcat == nil {
+				if result := view.pathSplit.Key(event); result.Handled {
+					return result
+				}
 			}
 		}
 	}
