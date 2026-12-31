@@ -89,15 +89,16 @@ func (strip *outputLogStripper) writeRuneBytes(data []byte) {
 		strip.line = strip.line[:len(strip.line)-(oldSize-newSize)]
 	default:
 		grow := newSize - oldSize
-		if len(strip.line)+grow > outputLogMaxLine {
-			// Avoid growing an overwritten line past the cap; keep tail intact
-			// only within budget.
-			strip.line = strip.line[:strip.cursor]
-			strip.line = append(strip.line, data...)
-			strip.cursor = len(strip.line)
+		if len(strip.line)+grow > cap(strip.line) {
+			next := make([]byte, len(strip.line)+grow)
+			copy(next, strip.line[:strip.cursor])
+			copy(next[strip.cursor:], data)
+			copy(next[strip.cursor+newSize:], strip.line[strip.cursor+oldSize:])
+			strip.line = next
+			strip.cursor += newSize
 			return
 		}
-		strip.line = append(strip.line, make([]byte, grow)...)
+		strip.line = strip.line[:len(strip.line)+grow]
 		copy(strip.line[strip.cursor+newSize:], strip.line[strip.cursor+oldSize:])
 		copy(strip.line[strip.cursor:], data)
 	}

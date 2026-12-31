@@ -165,6 +165,13 @@ func TestOutputLogOversizedLineFlushesWithoutBareCR(t *testing.T) {
 	if got != want {
 		t.Fatalf("oversized CR redraw mismatch: len=%d want=%d bareCR=%v", len(got), len(want), hasBareCR(got))
 	}
+
+	atCap := strings.Repeat("a", outputLogMaxLine)
+	got = stripOutputLogChunks([]string{atCap + "\r中\r\n"})
+	want = "中" + atCap[1:] + "\r\n"
+	if got != want {
+		t.Fatalf("at-cap multibyte CR overwrite mismatch: len=%d want=%d bareCR=%v", len(got), len(want), hasBareCR(got))
+	}
 }
 
 func TestOutputLogTimestampsWithCarriageReturnNormalization(t *testing.T) {
