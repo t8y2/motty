@@ -695,6 +695,7 @@ type Messages struct {
 	CopyAddressAndPort                      string
 	CopyWebAddress                          string
 	CopyConnectionName                      string
+	CopyInfo                                string
 	CopyCommandBlock                        string
 	CopySessionID                           string
 	CopySSHConnectionInfo                   string

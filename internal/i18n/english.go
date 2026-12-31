@@ -879,6 +879,7 @@ var EnglishMessages = Messages{
 	CopyAddressAndPort:                      "Copy IP:PORT",
 	CopyWebAddress:                          "Copy URL",
 	CopyConnectionName:                      "Copy Connection Name",
+	CopyInfo:                                "Copy Info",
 	CopyCommandBlock:                        "Copy command and output",
 	CopySessionID:                           "Copy Session ID",
 	CopySSHConnectionInfo:                   "Copy SSH Connection Info",

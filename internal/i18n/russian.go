@@ -4722,6 +4722,7 @@ var russianMessages = Messages{
 	CopyAddressAndPort:                      "Копировать IP:PORT",
 	CopyWebAddress:                          "Копировать URL",
 	CopyConnectionName:                      "Копировать имя подключения",
+	CopyInfo:                                "Копировать информацию",
 	CopyCommandBlock:                        "Копировать команду и её вывод",
 	CopySessionID:                           "Копировать ID сеанса",
 	CopySSHConnectionInfo:                   "Копировать данные подключения SSH",
