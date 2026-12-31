@@ -3828,14 +3828,21 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 	}
 }
 
-// fitHostTags picks the tags of a host whose labels fit whole in width, in order,
-// and returns how many there are.
+// fitHostTags picks the tags of a host whose labels fit whole in width, in
+// order. When the first tag alone exceeds width, it is shortened with an
+// ellipsis so the cell does not appear empty.
 func (state *State) fitHostTags(canvas *gfx.Canvas, host Host, width float32, shown *[maxHostTags]string) int {
 	count, used := 0, float32(0)
 	for remaining := host.Tags; remaining != "" && count < len(shown); {
 		tag, tail, found := strings.Cut(remaining, ", ")
 		labelWidth := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium)
 		if used+labelWidth > width {
+			if count == 0 {
+				if label := fitTagLabel(canvas, tag, width); label != "" {
+					shown[0] = label
+					return 1
+				}
+			}
 			break
 		}
 		shown[count] = tag
@@ -3847,6 +3854,17 @@ func (state *State) fitHostTags(canvas *gfx.Canvas, host Host, width float32, sh
 		remaining = tail
 	}
 	return count
+}
+
+func fitTagLabel(canvas *gfx.Canvas, tag string, width float32) string {
+	if tag == "" || width <= 0 {
+		return ""
+	}
+	label := canvas.FitLine(tag, metrics.FontSizeS, gfx.WeightMedium, width)
+	if label == "" || canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) > width {
+		return ""
+	}
+	return label
 }
 
 func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds gfx.Rect, background gfx.Color) {

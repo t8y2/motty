@@ -203,6 +203,63 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	}
 }
 
+func TestHostListTruncatesTagWhenColumnIsNarrow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Tags = "SkyWalking-prod"
+	state.hosts[0].Notes = "trace-node"
+	state.hosts[1].Tags = "会员中心-prod, ops"
+	state.hosts[2].Tags = "ops"
+	state.hostList.columns.fitted[hostColTags] = 68
+	state.syncVisible()
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	canvas.RunAfterPaint()
+
+	if got := state.hostList.columns.widths[hostColTags]; got != 68 {
+		t.Fatalf("tags column width = %v, want 68", got)
+	}
+	var notesX float32
+	for _, item := range canvas.Texts() {
+		if item.Value == "trace-node" {
+			notesX = item.Bounds.X
+			break
+		}
+	}
+	if notesX == 0 {
+		t.Fatal("missing notes column text for boundary check")
+	}
+
+	var asciiTruncated, cjkTruncated, shortWhole bool
+	for _, item := range canvas.Texts() {
+		if item.Value == "SkyWalking-prod" || item.Value == "会员中心-prod" {
+			t.Fatalf("untruncated long tag %q unexpectedly fit in 68px column", item.Value)
+		}
+		switch {
+		case strings.HasPrefix(item.Value, "Sky") && strings.HasSuffix(item.Value, "…"):
+			if item.Bounds.Right() > notesX-hostColumnGap+0.5 {
+				t.Fatalf("truncated tag %q overflowed gutter: right=%v notesX=%v", item.Value, item.Bounds.Right(), notesX)
+			}
+			asciiTruncated = true
+		case strings.HasPrefix(item.Value, "会员") && strings.HasSuffix(item.Value, "…"):
+			cjkTruncated = true
+		case item.Value == "ops":
+			shortWhole = true
+		}
+	}
+	if !asciiTruncated || !cjkTruncated || !shortWhole {
+		t.Fatalf("tag visibility mismatch: asciiTruncated=%v cjkTruncated=%v shortWhole=%v", asciiTruncated, cjkTruncated, shortWhole)
+	}
+
+	var shown [maxHostTags]string
+	if count := state.fitHostTags(&canvas, Host{Tags: "SkyWalking-prod"}, 4, &shown); count != 0 {
+		t.Fatalf("tiny width fitted %d tag(s) %q, want 0", count, shown[:count])
+	}
+	if count := state.fitHostTags(&canvas, Host{Tags: ""}, 60, &shown); count != 0 {
+		t.Fatalf("empty tags fitted %d tag(s), want 0", count)
+	}
+}
+
 func TestSelectedHostsConnectInOneClickToTemporaryWorkspace(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
