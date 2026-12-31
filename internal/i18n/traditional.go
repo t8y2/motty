@@ -335,7 +335,7 @@ var TraditionalMessages = Messages{
 		RetryFailedFmt: "重試失敗項 (%d)", ConflictCountFmt: "衝突 (%d)", ConfirmBatchFmt: "%s %d 個衝突任務？",
 		ReplaceAll: "全部覆蓋", SkipAll: "全部跳過",
 		BatchScopeFmt:   "範圍：%s。僅處理本次選取的任務。",
-		RunningCountFmt: "正在傳輸 %d 項", WaitingCountFmt: "%d 項等待傳輸", RemainingFmt: "剩餘 %s", DurationFmt: "用時 %s",
+		RunningCountFmt: "正在傳輸 %d 項", WaitingCountFmt: "%d 項等待傳輸", PausedCountFmt: "已暫停 %d 項", PausedNow: "暫停中", RemainingFmt: "剩餘 %s", DurationFmt: "用時 %s",
 		PauseAll: "全部暫停", ResumeAll: "全部繼續", PauseVisible: "暫停篩選項", ResumeVisible: "繼續篩選項",
 		Direction: "方向", AllDirections: "全部方向", Search: "搜尋檔名", Details: "傳輸詳情", FileName: "檔名", Size: "傳輸量", Speed: "速度", Elapsed: "已用時間", Remaining: "剩餘時間",
 		LocalPath: "本機路徑", RemotePath: "遠端路徑", SourcePath: "來源路徑", TargetPath: "目標路徑", QueuedAt: "入隊時間", StartedAt: "開始時間", FinishedAt: "結束時間", Error: "失敗原因",
