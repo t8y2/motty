@@ -11,7 +11,7 @@ import (
 	"motty/internal/shellkind"
 )
 
-const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
+const shellIntegrationProbe = `_motty_sh=${SHELL-}; if [ -z "$_motty_sh" ]; then if [ -n "${BASH_VERSION-}" ]; then _motty_sh=/bin/bash; elif [ -n "${ZSH_VERSION-}" ]; then _motty_sh=/bin/zsh; fi; fi; printf '\036motty-shell:%s\037\n' "$_motty_sh"`
 
 // shellRZProbe asks whether rz is on the login account's path, for uploading
 // files dropped on a terminal as the shell's own user.
@@ -173,6 +173,13 @@ func IntegrationReadyMarker(token string) []byte {
 	return []byte("\x1b]7777;motty-ready;" + token + "\x07")
 }
 
+// IntegrationUnavailableMarker ends an injected integration script that ran
+// cleanly in the shell but could not install any directory or prompt hook (for
+// example, when both PROMPT_COMMAND and PS1 are readonly in Bash).
+func IntegrationUnavailableMarker(token string) []byte {
+	return []byte("\x1b]7777;motty-unavailable;" + token + "\x07")
+}
+
 // integrationSuffix binds an OSC 133 report to the shell this connection
 // started. The terminal parser accepts a report only with this suffix.
 const integrationSuffix = ";motty="
@@ -231,18 +238,19 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	}
 	var body string
 	if name == "bash" {
-		body = "_motty_runtime=$(mktemp -d \"${TMPDIR:-/tmp}/motty-inject.XXXXXXXX\") || _motty_runtime=\n" +
+		body = "_motty_runtime=$(mktemp -d \"${TMPDIR:-/tmp}/motty-inject.XXXXXXXX\" 2>/dev/null) || _motty_runtime=\n" +
 			start + bashWithoutAllexport(bashHooks(directoryReportFunction(false), false)+"\n"+firstPromptEraseBash) + "\n"
 	} else {
 		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
 	}
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
 	body = loginScript(name, script, token) + strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
-	// One command: create a private directory, print its path, and write the
-	// script from stdin. The path is the only output. A script that arrived cut
-	// short, because the disk is full or the upload was canceled, is removed.
-	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; ` +
-		`cat > "$d/init" && [ $(wc -c < "$d/init") -eq ` + strconv.Itoa(len(body)) + ` ] || { rm -rf -- "$d"; exit 1; }`
+	// One command: create a private directory, write the script from stdin, and
+	// print the framed path only after the full script is on disk. Framing lets
+	// the upload survive output printed by shell startup files on non-interactive
+	// exec channels; a script that arrived cut short is removed.
+	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; umask 077; ` +
+		`cat > "$d/init" && [ $(wc -c < "$d/init") -eq ` + strconv.Itoa(len(body)) + ` ] && printf '\036motty-dir:%s\037\n' "$d" || { rm -rf -- "$d"; exit 1; }`
 	probes := conn.probeState()
 	probes.begin()
 	output, err := conn.RunCommandInput(ctx, upload, []byte(body), 4096)
@@ -250,8 +258,12 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	if err != nil {
 		return "", err
 	}
-	dir := strings.TrimSpace(string(output))
-	if !validStartDirectory(dir) {
+	_, value, ok := strings.Cut(string(output), "\x1emotty-dir:")
+	if !ok {
+		return "", errors.New("sshconn: integration upload returned no directory")
+	}
+	dir, _, ok := strings.Cut(value, "\x1f")
+	if !ok || !validStartDirectory(dir) {
 		return "", errors.New("sshconn: integration upload returned no directory")
 	}
 	return integrationActivation(name, token, dir+"/init", dir), nil
@@ -311,10 +323,12 @@ func integrationActivation(name, token, file, dir string) string {
 	tag := integrationEchoTag + token + "; "
 	switch name {
 	case "bash":
+		unavailable := "printf '\\033]7777;motty-unavailable;" + token + "\\007\\r\\033[2K'"
+		status := `if [[ -n ${_motty_no_hooks-} ]]; then unset _motty_no_hooks; ` + unavailable + `; else ` + ready + `; [ -z "${_motty_ps1-}" ] || printf '\r\033[2K'; unset _motty_ps1; fi`
 		// One physical line: Bash runs PROMPT_COMMAND between physical lines,
 		// so a history hook such as history -a would append the guarded line
 		// before a second line could delete it.
-		return " " + tag + "_motty_hist_on=; " + install + "; if [[ -o history ]]; then " + bashHistoryPrune + "; fi; unset _motty_hist_on; " + ready + "\n"
+		return " " + tag + "_motty_hist_on=; " + install + "; if [[ -o history ]]; then " + bashHistoryPrune + "; fi; unset _motty_hist_on; " + status + "\n"
 	case "zsh":
 		// The leading space lets a shell with HIST_IGNORE_SPACE keep the one
 		// line it records out of its history; Zsh offers no entry deletion.
@@ -328,6 +342,11 @@ func integrationActivation(name, token, file, dir string) string {
 // 4096-byte canonical input limit even with a long startup directory and token.
 const ptyThemeSeparatorZsh = `__motty_th(){ if ((${+_p9k_empty_line_idx}))&&[[ -z ${_p9k_t[3]-} ]];then _motty_ti=$_p9k_empty_line_idx;typeset -gi _p9k_empty_line_idx=3;_motty_tf=1;fi;};__motty_tr(){ if [[ -n ${_motty_tf-} ]];then unset _motty_tf;typeset -gi _p9k_empty_line_idx=$_motty_ti;unset _motty_ti;fi;};`
 
+// bashClearSubshellDebugTrap runs inside declaration command substitutions.
+// With functrace, the inherited DEBUG trap runs before the clearing command,
+// so redirect the enclosing group. The caller's trap stays installed.
+const bashClearSubshellDebugTrap = `{ builtin trap - DEBUG; } >/dev/null; `
+
 // ptyDirectoryInstall is the reporting hook the pty-only integration installs.
 // It is written to be parsed by both Bash and Zsh without naming either in
 // advance: the shell test in its last line picks the hook that shell has, and
@@ -338,9 +357,9 @@ const ptyThemeSeparatorZsh = `__motty_th(){ if ((${+_p9k_empty_line_idx}))&&[[ -
 // PS1's command substitution instead, as the uploaded Bash integration does.
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
-const ptyDirectoryInstall = `__motty_encode_path(){ local LC_ALL=C _motty_char _motty_hex _motty_i;_motty_path=;for ((_motty_i=0;_motty_i<${#1};_motty_i++));do _motty_char=${1:_motty_i:1};case $_motty_char in [a-zA-Z0-9/._~-])_motty_path=$_motty_path$_motty_char;;*)printf -v _motty_hex '%%%02X' "'$_motty_char";_motty_path=$_motty_path%${_motty_hex: -2};;esac;done;}
-__motty_oscdir(){ local _motty_status=$? _motty_a= _motty_path=;[[ $- != *a* ]]||{ set +a;_motty_a=1;};__motty_encode_path "$PWD";printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path";if [ -n "${_motty_first_prompt-}" ];then PS1=$_motty_first_prompt_erase$PS1;unset _motty_first_prompt;__motty_th;elif [ -n "${_motty_first_prompt_erase-}" ];then PS1=${PS1/"$_motty_first_prompt_erase"/};__motty_tr;[ "${_motty_sp-}" = 1 ]&&setopt prompt_sp;unset _motty_sp;fi;[[ -z $_motty_a ]]||set -a;return "$_motty_status";}
-if [ -n "${BASH_VERSION-}" ];then __motty_th(){ :;};__motty_tr(){ :;};_motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]';_motty_pc=$(declare -p PROMPT_COMMAND 2>/dev/null);_motty_pc=${_motty_pc#declare -};_motty_pc=${_motty_pc%% *};if [[ $_motty_pc == *r* ]];then _motty_ps=$(declare -p PS1 2>/dev/null);_motty_ps=${_motty_ps#declare -};_motty_ps=${_motty_ps%% *};case $_motty_ps in *r*);;*)shopt -s promptvars;case $PS1 in *__motty_oscdir*);;*)PS1='$(__motty_oscdir)'$PS1;;esac;_motty_ps1=1;_motty_first_prompt=;;esac;else case ${PROMPT_COMMAND-} in *__motty_oscdir*);;*)PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}";;esac;fi;unset _motty_pc _motty_ps;elif [ -n "${ZSH_VERSION-}" ];then ` + ptyThemeSeparatorZsh + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}';if [ -z "${_motty_sp+1}" ];then _motty_sp=;[[ -o prompt_sp ]]&&_motty_sp=1;unsetopt prompt_sp;fi;typeset -ga precmd_functions;case " ${precmd_functions[*]} " in *"__motty_oscdir"*);;*)precmd_functions+=(__motty_oscdir);;esac;fi;_motty_first_prompt=${_motty_first_prompt-1}`
+const ptyDirectoryInstall = `__motty_encode_path(){ local LC_ALL=C _c _h _i;_mp=;for ((_i=0;_i<${#1};_i++));do _c=${1:_i:1};case $_c in [a-zA-Z0-9/._~-])_mp=$_mp$_c;;*)printf -v _h '%%%02X' "'$_c";_mp=$_mp%${_h: -2};;esac;done;}
+__motty_oscdir(){ local _s=$? _a= _mp=;[[ $- != *a* ]]||{ set +a;_a=1;};__motty_encode_path "$PWD";printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_mp";if [ -n "${_motty_fp-}" ];then PS1=$_motty_fpe$PS1;unset _motty_fp;__motty_th;elif [ -n "${_motty_fpe-}" ];then PS1=${PS1/"$_motty_fpe"/};__motty_tr;[ "${_motty_sp-}" = 1 ]&&setopt prompt_sp;unset _motty_sp;fi;[[ -z $_a ]]||set -a;return "$_s";}
+if [ -n "${BASH_VERSION-}" ];then __motty_th(){ :;};__motty_tr(){ :;};_motty_fpe='\[\e]7777;motty-first-prompt\a\r\e[2K\]';_motty_ps1=;_motty_ro(){ local _m _n=$'\n' _r;_r="(^|$_n)(declare -[a-zA-Z]*r[a-zA-Z]*|readonly( -[a-zA-Z]+)*) $1(=|$_n|$)";_m=$(` + bashClearSubshellDebugTrap + `builtin declare -p "$1" 2>/dev/null)||_m=;if [ -n "$_m" ];then _m=${_m#declare -};[[ ${_m%% *} == *r* ]];else [[ $(` + bashClearSubshellDebugTrap + `builtin readonly -p 2>/dev/null) =~ $_r ]];fi;};if _motty_ro PROMPT_COMMAND;then if _motty_ro PS1;then _motty_ps1=2;else shopt -s promptvars;case $PS1 in *__motty_oscdir*);;*)PS1='$(__motty_oscdir)'$PS1;;esac;_motty_ps1=1;_motty_fp=;fi;else case ${PROMPT_COMMAND-} in *__motty_oscdir*);;*)PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}";;esac;fi;unset -f _motty_ro;elif [ -n "${ZSH_VERSION-}" ];then ` + ptyThemeSeparatorZsh + `_motty_fpe=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}';if [ -z "${_motty_sp+1}" ];then _motty_sp=;[[ -o prompt_sp ]]&&_motty_sp=1;unsetopt prompt_sp;fi;typeset -ga precmd_functions;case " ${precmd_functions[*]} " in *"__motty_oscdir"*);;*)precmd_functions+=(__motty_oscdir);;esac;fi;_motty_fp=${_motty_fp-1}`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command
@@ -377,11 +396,12 @@ func ptyDirectoryIntegration(token, directory, report string) string {
 		start = "cd -- " + shellQuote(directory) + " 2>/dev/null; "
 	}
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
-	guard := " " + integrationEchoTag + token + "; case $- in *a*)set +a;_motty_a=1;;*)_motty_a=;;esac;_motty_hist_on=;" +
+	unavailable := "printf '\\033]7777;motty-unavailable;" + token + "\\007'"
+	guard := " " + integrationEchoTag + token + ";case $- in *a*)set +a;_motty_a=1;;*)_motty_a=;;esac;_motty_hist_on=;" +
 		`if [ -z "${BASH_VERSION-}" ] && [ -n "${ZSH_VERSION-}" ];then fc -p 2>/dev/null;_motty_hist_on=z;fi;`
 	restore := `;if [ -n "${BASH_VERSION-}" ];then if [[ -o history ]];then ` + bashHistoryPrune +
-		`;fi;elif [ "${_motty_hist_on-}" = z ];then fc -P 2>/dev/null;fi;unset _motty_hist_on;` + ready +
-		`;[ -z "${_motty_ps1-}" ]||printf '\r\033[2K';unset _motty_ps1;[[ -z $_motty_a ]]||set -a;unset _motty_a` + "\n"
+		`;fi;elif [ "${_motty_hist_on-}" = z ];then fc -P 2>/dev/null;fi;unset _motty_hist_on;if [ "${_motty_ps1-}" = 2 ];then ` + unavailable +
+		`;else ` + ready + `;fi;[ -z "${_motty_ps1-}" ]||printf '\r\033[2K';unset _motty_ps1;[[ -z $_motty_a ]]||set -a;unset _motty_a` + "\n"
 	// One physical line, terminated once at the end. An interactive line editor
 	// that changes history state cannot reorder the rest of a line it has already
 	// buffered as typeahead, as it could reorder later lines of a multi-line
@@ -690,7 +710,7 @@ __motty_home_report() {
 // spaces wrap and the redrawn prompt lands on the next row, leaving the old
 // one behind. The option is put back before the prompt after it.
 const (
-	firstPromptEraseBash = `_motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; _motty_first_prompt=1`
+	firstPromptEraseBash = `_motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; [[ -n ${_motty_ps1-} || -n ${_motty_no_hooks-} ]] || _motty_first_prompt=1`
 	firstPromptEraseZsh  = `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; _motty_first_prompt=1; ` + firstPromptSPOffZsh
 )
 
@@ -838,27 +858,49 @@ _motty_active=1
 # whatever the profile or the parent asked for.
 export -n _motty_active
 # A site audit hook can make PROMPT_COMMAND readonly, and assigning to it then
-# fails whatever the profile asked for. The reports move into PS1's own command
-# substitution, which Bash expands for every prompt: it runs in a subshell, so it
-# can print the reports but keep no state between prompts. Command-start reports
-# need that state on Bash before 4.4, so only the prompt and folder are reported
-# there; PS0 still reports command starts where it exists.
-_motty_pc_flags=$(declare -p PROMPT_COMMAND 2>/dev/null)
-_motty_pc_flags=${_motty_pc_flags#declare -}
-_motty_pc_flags=${_motty_pc_flags%% *}
-_motty_ps1_flags=$(declare -p PS1 2>/dev/null)
-_motty_ps1_flags=${_motty_ps1_flags#declare -}
-_motty_ps1_flags=${_motty_ps1_flags%% *}
-if [[ $_motty_pc_flags == *r* ]]; then
-    if [[ $_motty_ps1_flags != *r* ]]; then
+# fails whatever the profile asked for. On Bash 4.2, declare -p omits an unset
+# readonly variable, so fall back to readonly -p without touching TMPDIR or
+# /dev/fd. When PROMPT_COMMAND is readonly and PS1 is writable, reports move
+# into PS1's command substitution (a subshell with no cross-prompt state; PS0
+# still reports command starts where it exists). When both are readonly, signal
+# motty-unavailable so the caller fails open without stalling input.
+_motty_var_readonly() {
+    local _motty_f _motty_l _motty_re="^(declare -[a-zA-Z]*r[a-zA-Z]*|readonly( -[a-zA-Z]+)*) $1(=|$)"
+    _motty_f=$(` + bashClearSubshellDebugTrap + `builtin declare -p "$1" 2>/dev/null) || _motty_f=
+    if [[ -n $_motty_f ]]; then
+        _motty_f=${_motty_f#declare -}
+        [[ ${_motty_f%% *} == *r* ]]
+        return
+    fi
+    _motty_l=$(` + bashClearSubshellDebugTrap + `builtin readonly -p 2>/dev/null) || return 1
+    while [[ -n $_motty_l ]]; do
+        _motty_f=${_motty_l%%$'\n'*}
+        if [[ $_motty_f =~ $_motty_re ]]; then return 0; fi
+        [[ $_motty_l == *$'\n'* ]] || break
+        _motty_l=${_motty_l#*$'\n'}
+    done
+    return 1
+}
+_motty_pc_ro=0
+_motty_ps1_ro=0
+_motty_ps1=
+_motty_no_hooks=
+if _motty_var_readonly PROMPT_COMMAND; then _motty_pc_ro=1; fi
+if _motty_var_readonly PS1; then _motty_ps1_ro=1; fi
+if [[ $_motty_pc_ro == 1 ]]; then
+    if [[ $_motty_ps1_ro != 1 ]]; then
         shopt -s promptvars
         case $PS1 in
             *__motty_report*) ;;
             *) PS1='\[$(__motty_command_finished; __motty_report)\]'$PS1$_motty_prompt_marker ;;
         esac
+        _motty_ps1=1
+        _motty_first_prompt=
+    else
+        _motty_no_hooks=1
     fi
 else
-    case $(declare -p PROMPT_COMMAND 2>/dev/null) in
+    case $(` + bashClearSubshellDebugTrap + `builtin declare -p PROMPT_COMMAND 2>/dev/null) in
         'declare -a '*)
             case " ${PROMPT_COMMAND[*]} " in
                 *__motty_report*) ;;
@@ -873,20 +915,20 @@ else
             ;;
     esac
 fi
-if (( __MOTTY_FORCE__ == 0 && (BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)) )); then
+if [[ -z ${_motty_no_hooks-} ]] && (( __MOTTY_FORCE__ == 0 && (BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)) )); then
     case ${PS0-} in
         *$'\e]133;C__MOTTY_SUFFIX__\a'*) ;;
         *) PS0=$'\e]133;C__MOTTY_SUFFIX__\a'${PS0-} ;;
     esac
     printf '\033]133;C__MOTTY_SUFFIX__\007'
-elif [[ $_motty_pc_flags != *r* ]]; then
+elif [[ $_motty_pc_ro != 1 ]]; then
     # No PS0 before Bash 4.4: report the start of a command line from a DEBUG
     # trap, which runs before every simple command. PROMPT_COMMAND ends by
     # arming it, and the first command after that reports once and disarms.
     # An empty Enter reruns PROMPT_COMMAND, whose first entry disarms again so
     # that its own commands never count. An array PROMPT_COMMAND (Bash 5.1+) is
     # not taken here; those versions have PS0.
-    case $(declare -p PROMPT_COMMAND 2>/dev/null) in
+    case $(` + bashClearSubshellDebugTrap + `builtin declare -p PROMPT_COMMAND 2>/dev/null) in
         'declare -a '*) ;;
         *)
             __motty_disarm() { local _motty_status=$?; _motty_armed=0; return "$_motty_status"; }
@@ -896,32 +938,52 @@ elif [[ $_motty_pc_flags != *r* ]]; then
                 _motty_armed=0
                 printf '\033]133;C__MOTTY_SUFFIX__\007'
             }
-            _motty_armed=0
-            case ${PROMPT_COMMAND-} in
-                *__motty_arm*) ;;
-                *) PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}' ;;
-            esac
             # Keep the user's own DEBUG trap and run it first, so that it sees
             # the same $?, $_ and BASH_COMMAND as without us. trap -p is read
-            # through a file because a command substitution is a subshell.
-            trap -p DEBUG > "$_motty_runtime/debug-trap"
-            _motty_trap=$(<"$_motty_runtime/debug-trap")
-            __motty_unquote() { eval "set -- ${1#trap -- }"; _motty_trap=$1; }
-            if [[ -n $_motty_trap ]]; then
-                __motty_unquote "$_motty_trap"
-                trap -- "$_motty_trap"$'\n''__motty_debug' DEBUG
+            # through a file when the runtime directory is available. When
+            # mktemp failed, fall back to command substitution only if functrace
+            # is off. On either path, require an empty or "trap -- " declaration
+            # before replacing the trap; otherwise leave the user's trap
+            # untouched and disable command-start reporting (directory reporting
+            # still works).
+            _motty_trap=
+            _motty_trap_ok=1
+            if [[ -n ${_motty_runtime-} ]] && trap -p DEBUG > "$_motty_runtime/debug-trap" 2>/dev/null; then
+                _motty_trap=$(<"$_motty_runtime/debug-trap")
+            elif [[ $- == *T* ]]; then
+                _motty_trap_ok=0
             else
-                trap -- '__motty_debug' DEBUG
+                _motty_trap=$(trap -p DEBUG)
             fi
-            unset -f __motty_unquote
-            unset _motty_trap
-            printf '\033]133;C__MOTTY_SUFFIX__\007'
+            if [[ -n $_motty_trap && $_motty_trap != "trap -- "* ]]; then
+                _motty_trap_ok=0
+            fi
+            if [[ $_motty_trap_ok == 1 ]]; then
+                case ${PROMPT_COMMAND-} in
+                    *__motty_arm*) ;;
+                    *) PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}' ;;
+                esac
+                __motty_unquote() { eval "set -- ${1#trap -- }"; _motty_trap=$1; }
+                if [[ $_motty_trap == "trap -- "* ]]; then
+                    __motty_unquote "$_motty_trap"
+                    trap -- "$_motty_trap"$'\n''__motty_debug' DEBUG
+                else
+                    trap -- '__motty_debug' DEBUG
+                fi
+                unset -f __motty_unquote
+                printf '\033]133;C__MOTTY_SUFFIX__\007'
+            else
+                unset -f __motty_disarm __motty_arm __motty_debug
+                unset _motty_armed
+            fi
+            unset _motty_trap _motty_trap_ok
             ;;
     esac
 fi
 # command: the user's startup files may define an rm alias or function.
-command rm -rf -- "$_motty_runtime"
-unset _motty_runtime _motty_profile _motty_pc_flags _motty_ps1_flags`
+[[ -z ${_motty_runtime-} ]] || command rm -rf -- "$_motty_runtime"
+unset -f _motty_var_readonly
+unset _motty_runtime _motty_profile _motty_pc_ro _motty_ps1_ro`
 
 func zshIntegration(report string) string {
 	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + promptThemeSeparator + report + zshIntegrationTail
