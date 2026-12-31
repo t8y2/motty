@@ -215,6 +215,35 @@ func TestOSC8LinkOverridesPathText(t *testing.T) {
 	}
 }
 
+func TestOSC8LinkSurvivesSGRReset(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		reset string
+		want  Color
+	}{
+		{name: "explicit zero", reset: "\x1b[0m", want: 0},
+		{name: "omitted param", reset: "\x1b[m", want: 0},
+		{name: "zero then color", reset: "\x1b[0;32m", want: Indexed(2)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := New(40, 2, 4)
+			terminal.Write([]byte("\x1b]8;;https://example.test\x07\x1b[1;31;44mred" + test.reset + " link\x1b]8;;\x07 after"))
+			links, truncated := terminal.Links(nil, 4)
+			want := []Link{{
+				Start:  BufferPosition{Line: 0, Column: 0},
+				End:    BufferPosition{Line: 0, Column: 8},
+				Target: "https://example.test",
+			}}
+			if truncated || !reflect.DeepEqual(links, want) {
+				t.Fatalf("Links() = %+v truncated=%t, want %+v", links, truncated, want)
+			}
+			if cell := cellAt(terminal, 3, 0); cell.FG != test.want || cell.BG != 0 || cell.Attr != 0 {
+				t.Fatalf("cell after reset = %+v, want fg=%v bg=0 attr=0", cell, test.want)
+			}
+		})
+	}
+}
+
 func TestLinksRetainedTerminalText(t *testing.T) {
 	tests := []struct {
 		name       string

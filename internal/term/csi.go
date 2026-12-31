@@ -893,7 +893,8 @@ func (t *Terminal) deviceStatus(private bool) {
 // sgr applies Select Graphic Rendition.
 func (t *Terminal) sgr() {
 	if t.np == 0 {
-		t.pen = pen{}
+		// SGR reset clears graphic attributes without closing an active OSC 8 link.
+		t.pen = pen{hyperlink: t.pen.hyperlink}
 		return
 	}
 	p := &t.pen
@@ -901,7 +902,7 @@ func (t *Terminal) sgr() {
 		v := int(max(t.params[i], 0))
 		switch {
 		case v == 0:
-			*p = pen{}
+			*p = pen{hyperlink: p.hyperlink}
 		case v == 1:
 			p.attr |= Bold
 		case v == 2:
