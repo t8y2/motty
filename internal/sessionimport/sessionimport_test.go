@@ -1546,3 +1546,34 @@ func TestXPipeVaultNeedsItsStoresAndConnections(t *testing.T) {
 		t.Fatal("a vault without SSH, RDP or VNC connections was accepted")
 	}
 }
+
+func TestParseMobaXtermBracketedNamesAndSectionComments(t *testing.T) {
+	const text = `[Bookmarks] ; first group
+SubRep=Servers
+ImgNum=42
+[prod] web=#109#0%10.0.0.1%22%root%%-1%-1%%
+after=#109#0%10.0.0.2%22%deploy%%-1%-1%%
+[Bookmarks_1] # next group
+SubRep=Lab
+ImgNum=42
+[lab]=#109#0%10.0.0.3%22%[deploy]
+`
+	path := write(t, t.TempDir(), "sessions.mxtsessions", []byte(text))
+	result, err := ParseMobaXterm(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ name, group, user string }{
+		{"[prod] web", "Servers", "root"},
+		{"after", "Servers", "deploy"},
+		{"[lab]", "Lab", "deploy"},
+	}
+	if len(result.Entries) != len(want) {
+		t.Fatalf("entries = %+v, want %d sessions", result.Entries, len(want))
+	}
+	for i, entry := range result.Entries {
+		if entry.Name != want[i].name || entry.Group != want[i].group || entry.User != want[i].user {
+			t.Errorf("entry %d = %+v, want %+v", i, entry, want[i])
+		}
+	}
+}
