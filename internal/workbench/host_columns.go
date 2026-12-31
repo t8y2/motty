@@ -136,7 +136,7 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 			for _, k := range c.visible[:c.count] {
 				pad := float32(0)
 				if k == hostColName {
-					pad = min(lead+indent, max(c.widths[k]-60, 0))
+					pad = min(lead, max(c.widths[k]-60, 0))
 				}
 				if c.widths[k] <= hostConnectionLight {
 					continue

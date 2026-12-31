@@ -86,6 +86,36 @@ func TestHostListKeepsNotesInNarrowWindow(t *testing.T) {
 	}
 }
 
+func TestHostColumnNameHeaderStaysAlignedWithNestedGroups(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	headerX := func() float32 {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1200, Height: 900})
+		for _, item := range canvas.Texts() {
+			if item.Value == state.messages.Tools.HostFieldName {
+				return item.Bounds.X
+			}
+		}
+		t.Fatalf("missing %q column header", state.messages.Tools.HostFieldName)
+		return 0
+	}
+	baseX := headerX()
+	state.hosts[0].Group = "a/b/c"
+	state.hostDataChanged()
+	nestedX := headerX()
+	if nestedX != baseX {
+		t.Fatalf("name column header shifted from x=%v to x=%v after nesting host (delta=%v)", baseX, nestedX, nestedX-baseX)
+	}
+	if i := state.hostGroupIndex("a"); i >= 0 {
+		state.hostGroups[i].Expanded = false
+		state.syncVisible()
+		if collapsedX := headerX(); collapsedX != baseX {
+			t.Fatalf("name column header shifted from x=%v to x=%v after collapsing group", baseX, collapsedX)
+		}
+	}
+}
+
 func TestHostColumnDragWhileCompressed(t *testing.T) {
 	preferred := hostColumnWidths{0, 300, 68, 190, 198, 124, 110}
 	c := hostListColumns{chosen: preferred}
