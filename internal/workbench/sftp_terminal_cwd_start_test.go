@@ -287,3 +287,58 @@ func TestTopBarFileTransferKeepsManuallyBrowsedFolderForQuickConnect(t *testing.
 		t.Fatalf("top-bar switch moved quick-connect folder to %q, want /home/test", got)
 	}
 }
+
+// Focusing the top-bar File transfer tab must still release the active
+// session's idle sidebar SFTP panel when the workspace already holds a tab for
+// that session. The suspension sits on the entry action, not on the new-tab
+// path alone.
+func TestTopBarFileTransferSuspendsIdleSidebarPanel(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	state.openSFTPWindow(source)
+	w := state.sftpWorkspace
+	waitSFTPWorkspace(t, state, func() bool {
+		rt := w.testRemoteTab()
+		return rt != nil && rt.ready() && !rt.view.busy
+	})
+	if source.files == nil || source.files.worker == nil {
+		t.Fatal("sidebar SFTP panel had no worker to suspend")
+	}
+
+	// Returning to the terminal can schedule a sidebar prefetch, and a busy
+	// panel (including one still prefetching) keeps its worker by design: let
+	// it drain so the click exercises the idle suspension.
+	state.setActiveSection(sectionTerminal)
+	waitSFTP(t, state, source, func(view *sftpView) bool {
+		return !view.panelBusy() && view.worker != nil
+	})
+	state.Click(hitPinnedSFTP)
+	if state.activeSection != sectionSFTP {
+		t.Fatalf("top-bar File transfer tab = %v, want sectionSFTP", state.activeSection)
+	}
+	if source.files.worker != nil {
+		t.Fatal("top-bar File transfer focus kept the idle sidebar worker")
+	}
+}
+
+// The command palette entry suspends the active session's idle sidebar panel
+// even when the workspace tab already exists and the click only focuses it.
+func TestCommandPaletteFileTransferSuspendsIdleSidebarPanel(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	state.openSFTPWindow(source)
+	w := state.sftpWorkspace
+	waitSFTPWorkspace(t, state, func() bool {
+		rt := w.testRemoteTab()
+		return rt != nil && rt.ready() && !rt.view.busy
+	})
+	waitSFTP(t, state, source, func(view *sftpView) bool {
+		return !view.panelBusy() && view.worker != nil
+	})
+	if source.files == nil || source.files.worker == nil {
+		t.Fatal("sidebar SFTP panel had no worker to suspend")
+	}
+
+	state.openSFTPFromCommandPalette()
+	if source.files.worker != nil {
+		t.Fatal("command palette File transfer kept the idle sidebar worker")
+	}
+}

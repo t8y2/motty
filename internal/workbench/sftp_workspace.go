@@ -742,7 +742,8 @@ func (state *State) activeSessionHasSFTPTab() bool {
 
 // openFileTransferFromActiveSession routes an explicit "File transfer" action
 // to the active connected server, opening or focusing its tab and moving it to
-// the terminal's current directory.
+// the terminal's current directory. Callers suspend the active session's idle
+// sidebar panel first, as every File transfer entry does.
 func (state *State) openFileTransferFromActiveSession() bool {
 	if state.terminalOnly || !state.sftpManagersAvailable() {
 		return false
@@ -751,7 +752,6 @@ func (state *State) openFileTransferFromActiveSession() bool {
 	if !ok || session.conn == nil || !session.hasServer() || session.phase != sshconn.PhaseConnected {
 		return false
 	}
-	state.suspendIdleSFTP(session)
 	state.openSFTPWindow(session)
 	return true
 }
@@ -762,6 +762,9 @@ func (state *State) openFileTransferFromActiveSession() bool {
 func (state *State) openSFTPFromCommandPalette() {
 	if !state.sftpManagersAvailable() {
 		return
+	}
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+		state.suspendIdleSFTP(session)
 	}
 	if state.openFileTransferFromActiveSession() {
 		return
