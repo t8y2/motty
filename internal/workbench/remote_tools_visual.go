@@ -1130,6 +1130,9 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 			w.declareContainerTabStrip(rp, dangling)
 		}
 		ui.Flow().Grow(1).Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
+			if w.mode == remoteModeContainers {
+				w.ui.declareRemoteContainerToolSelect(w.ui.Theme())
+			}
 			if w.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
 				activeCtx := w.ui.activeDockerContext()
 				ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)

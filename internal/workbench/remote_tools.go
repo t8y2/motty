@@ -167,6 +167,47 @@ const (
 // ecosystem tabs, without mixing host OS processes into Docker management.
 var containerTabChoices = [...]remoteTab{remoteContainers, remoteCompose, remoteImages, remoteVolumes, remoteNetworks}
 
+// remoteContainerToolChoices are the session runtime choices in the container
+// manager toolbar. Empty keeps automatic discovery and the host setting.
+var remoteContainerToolChoices = [...]string{"", "docker", "crictl"}
+
+// containerToolForSession is the container CLI a session's tools should use:
+// the container manager's temporary choice when one was made, otherwise the
+// host setting.
+func containerToolForSession(session *Session) string {
+	if session == nil {
+		return ""
+	}
+	if session.containerToolOverride != "" {
+		return session.containerToolOverride
+	}
+	return session.host.ContainerTool
+}
+
+// remoteContainerTool is the session's runtime picker choice. It is the
+// session-level override alone, not the effective runtime: a host pinned to
+// Docker or crictl must still let the picker show and select automatic
+// discovery.
+func (state *State) remoteContainerTool() string {
+	session, ok := state.remoteSession()
+	if !ok {
+		return ""
+	}
+	return session.containerToolOverride
+}
+
+// remoteContainerToolLabel names a session runtime choice in the toolbar.
+func (state *State) remoteContainerToolLabel(tool string) string {
+	m := state.messages.Tools
+	switch tool {
+	case "docker":
+		return m.RemoteContainerRuntimeDocker
+	case "crictl":
+		return m.RemoteContainerRuntimeCRI
+	}
+	return m.RemoteContainerRuntimeAuto
+}
+
 // remoteCRI reports whether the current server uses a CRI runtime, whose API
 // has no Compose, volume or network views.
 func (state *State) remoteCRI() bool {
@@ -1213,7 +1254,7 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 }
 
 func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
-	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), session.host.ContainerTool)
+	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), containerToolForSession(session))
 	if state.remote.mode == remoteModeContainers {
 		runner = remotetools.ForContext(runner, state.remote.dockerContext)
 	}
@@ -1270,6 +1311,70 @@ func (state *State) selectDockerContext(name string) {
 	state.refreshRemoteTools()
 }
 
+// selectRemoteContainerTool switches this session's container manager between
+// automatic runtime discovery, Docker and crictl. The choice is not written to
+// the host: it lasts for the session, and the view is read again from scratch
+// because every cached listing belongs to the runtime that produced it.
+func (state *State) selectRemoteContainerTool(tool string) {
+	if tool != "" && tool != "docker" && tool != "crictl" {
+		return
+	}
+	session, ok := state.remoteSession()
+	if !ok || containerToolForSession(session) == tool {
+		return
+	}
+	if w := state.remoteWindow; w != nil {
+		if owner, source, found := w.source(); found && owner.remoteToolsOffered(source) {
+			source.containerToolOverride = tool
+			w.session.containerToolOverride = tool
+		}
+	} else {
+		session.containerToolOverride = tool
+	}
+	view := &state.remote
+	effective := containerToolForSession(session)
+	view.runtimeKnown, view.runtime = false, remotetools.RuntimeDocker
+	switch effective {
+	case "docker":
+		view.runtimeKnown, view.runtime = true, remotetools.RuntimeDocker
+	case "crictl":
+		view.runtimeKnown, view.runtime = true, remotetools.RuntimeContainerdCRI
+	}
+	switch view.tab {
+	case remoteContainers, remoteImages:
+	default:
+		if effective == "crictl" {
+			view.tab = remoteContainers
+		}
+	}
+	state.closeRemoteContainerDetails()
+	state.closeRemoteDiskUsage()
+	state.closeRemoteComposeConfig()
+	state.closeRemoteImageHistory()
+	view.dockerContext = ""
+	view.dockerContexts, view.dockerContextsLoaded = nil, false
+	view.dockerContextMenuOpen = false
+	view.selected = ""
+	clear(view.checkedKeys)
+	view.pendingActions = nil
+	view.refreshQueued, view.refreshQueuedExplicit = [6]bool{}, [6]bool{}
+	view.serial++
+	view.tabReads = [6]uint32{}
+	view.rows = nil
+	view.procs, view.containers, view.compose, view.composeGroups, view.resourceGroups, view.resources = nil, nil, nil, nil, nil, nil
+	view.containerUsage, view.containerUsageError = nil, ""
+	view.netRate = nil
+	view.processesTruncated, view.commandsTruncated = false, false
+	view.resetScroll = true
+	view.noDocker, view.needsPrivilege, view.commandRefused = false, false, false
+	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
+	view.prevUsage, view.prevUsageAt = nil, time.Time{}
+	for tab := range view.tabCache {
+		view.tabCache[tab] = remoteTabCache{}
+	}
+	state.refreshRemoteTools()
+}
+
 func (state *State) declareRemoteDockerContextMenu(menu *ui.MenuItems) {
 	active := state.activeDockerContext()
 	for _, ctx := range state.remote.dockerContexts {
@@ -1316,7 +1421,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 	unprobedGateway := session.unprobedGateway()
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
 	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded && visible
-	baseTool := session.host.ContainerTool
+	baseTool := containerToolForSession(session)
 	baseRunner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), baseTool)
 	runner := remotetools.ForContext(baseRunner, view.dockerContext)
 	if view.mode != remoteModeContainers {
@@ -1524,6 +1629,12 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 			}
 			if runtimeKnown {
 				view.runtime, view.runtimeKnown = runtime, true
+			}
+			if view.mode == remoteModeContainers && state.remoteCRI() &&
+				view.tab != remoteContainers && view.tab != remoteImages {
+				view.tab = remoteContainers
+				state.applyRemoteTab()
+				return
 			}
 			visible := view.tab == tab
 			if visible {

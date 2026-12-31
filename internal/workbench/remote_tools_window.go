@@ -331,6 +331,7 @@ func (w *remoteToolsWindow) bind(owner *State, source *Session) {
 	w.session.dialedProtocol = source.dialedProtocol
 	w.session.serverVersion = source.serverVersion
 	w.session.sudoCommands, w.session.sudoPassword = source.sudoCommands, source.sudoPassword
+	w.session.containerToolOverride = source.containerToolOverride
 	// The widths belong to the workbench presenting the session, so a window
 	// that moves to another workbench follows that workbench's sizes.
 	w.ui.remote.columnWidths = &owner.remoteColumnWidths

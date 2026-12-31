@@ -517,6 +517,10 @@ type Session struct {
 	dialedStepApproval string
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// containerToolOverride is the container CLI chosen in the container manager
+	// for this session only; empty keeps the host setting and automatic probing.
+	// It is never saved to the host.
+	containerToolOverride string
 	// localLaunchCommand is the one-shot command a launch request runs in this
 	// local shell when it is ready; it is cleared when armed, so a reconnect
 	// never replays it.

@@ -220,6 +220,8 @@ var ruLiteral = map[string]string{
 	"Tools.ProtocolTelnet":                         "Telnet",
 	"Tools.ProxyHTTP":                              "HTTP CONNECT",
 	"Tools.ProxySOCKS5":                            "SOCKS5",
+	"Tools.RemoteContainerRuntimeDocker":           "Docker",
+	"Tools.RemoteContainerRuntimeCRI":              "crictl",
 	"Tools.RemoteColCPU":                           "CPU %",
 	"Tools.RemoteColID":                            "ID",
 	"Tools.RemoteColPID":                           "PID",
