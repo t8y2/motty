@@ -112,6 +112,41 @@ func (state *State) ownsDesktopClipboard(view *desktopView) bool {
 	return !view.readOnly && view.clipboard && state.desktopHasInput(view)
 }
 
+// desktopClipboardWrite records a remote text or picture write that Motty
+// performed on the local clipboard for an RDP session. Platforms such as
+// Windows deliver WM_CLIPBOARDUPDATE asynchronously, so the notification for
+// our own write may arrive during the next remote copy.
+type desktopClipboardWrite struct {
+	generation uint64 // immediately before writing
+	sequence   uint32 // native sequence immediately after writing
+}
+
+func (state *State) recordDesktopClipboardWrite(view *desktopView, generation uint64) {
+	if !view.isRDP() || !state.ownsDesktopClipboard(view) || state.options.ClipboardSequence == nil {
+		view.writtenClip = desktopClipboardWrite{}
+		return
+	}
+	sequence := state.options.ClipboardSequence()
+	if sequence == 0 {
+		view.writtenClip = desktopClipboardWrite{}
+		return
+	}
+	view.writtenClip = desktopClipboardWrite{generation: generation, sequence: sequence}
+}
+
+// clipboardWriteCurrent reports whether generation is the single delayed
+// notification for the verified RDP write Motty just made to this computer's
+// clipboard. A missing, zero, or changed native sequence fails closed.
+func (state *State) clipboardWriteCurrent(view *desktopView, generation uint64) bool {
+	w := view.writtenClip
+	if w.sequence == 0 || !view.isRDP() || view.ended || !state.ownsDesktopClipboard(view) ||
+		generation != w.generation+1 || state.options.ClipboardSequence == nil {
+		return false
+	}
+	sequence := state.options.ClipboardSequence()
+	return sequence != 0 && sequence == w.sequence
+}
+
 // A notification may refer to the text we just put on the clipboard.
 // A matching protected copy can still accept the next VNC update. A real
 // local change, a busy clipboard or another notification takes priority.
@@ -129,6 +164,9 @@ func (state *State) canReceiveDesktopText(view *desktopView) bool {
 			return false
 		}
 		return true
+	}
+	if view.isRDP() {
+		return view.writtenClip.generation == view.sharedGeneration && state.clipboardWriteCurrent(view, generation)
 	}
 	if !view.isVNC() || hold.unread || *hold == (desktopClipboardHold{}) {
 		return false
@@ -202,6 +240,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 	}
 	state.syncFileReceiveFocus(view, active)
 	state.syncImageReceiveFocus(view, active)
+	view.writtenClip = desktopClipboardWrite{}
 	view.shareKnown = true
 	view.shareActive = active
 	if !active {
