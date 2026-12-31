@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -398,6 +399,7 @@ type terminal struct {
 	idlePayload  []byte
 	idleStop     func()
 	idleTimerAt  time.Duration
+	idleGen      uint64
 	// idleConsole says this shell's channel is a console whose command line waits
 	// for a line by construction, so the probe needs no prompt proof; see
 	// idleKeepAliveConsole.
@@ -882,6 +884,16 @@ func (state *State) configureTerminal(session *Session) {
 			} else if t.submittedLines > 0 {
 				t.submittedLines--
 			}
+			return
+		}
+		if current.hasServer() && promptID == "pty" &&
+			!t.injection.childDirectory && !t.folderIntegrationSeen &&
+			current.containerCommand == "" && validSyncDirectory(cwd.Path) {
+			if directory := path.Clean(cwd.Path); directory != current.startDirectory {
+				current.startDirectory = directory
+				state.terminalDirectoryDirty = true
+			}
+			state.acceptTerminalDirectory(current, cwd, false)
 			return
 		}
 		if current.host.Protocol == protocolADB {
