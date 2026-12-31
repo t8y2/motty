@@ -56,3 +56,43 @@ func TestSessionImportLeavesOutMobaXtermGatewayChain(t *testing.T) {
 		}
 	}
 }
+
+// The encoding question shows the first session that the two encodings read
+// differently, and is only asked when there is one. "\xc3\xa9" is an é in UTF-8
+// and another character in GB18030.
+func TestMobaXtermEncodingQuestionComparesValues(t *testing.T) {
+	const (
+		plain = "=#109#0%10.0.0.6%22%deploy%%-1%-1#MobaFont%10#0#\r\n"
+		// The gateway login and the key file are filled in below.
+		before, between, after = "=#109#0%10.0.0.5%22%deploy%%-1%-1%%bastion.example.com%2222%", "%0%0%0%", "%%-1%0%0%0%%1080%%0%0%1#MobaFont%10#0#\r\n"
+	)
+	routed := "routed" + before + "jump" + between + after
+	for _, test := range []struct {
+		name, lines, utf8, gb string
+	}{
+		{"routed session before the one that differs", routed + "Caf\xc3\xa9" + plain,
+			"Café (deploy@10.0.0.6)", "Caf\u8305 (deploy@10.0.0.6)"},
+		{"gateway login", "db" + before + "ren\xc3\xa9" + between + after,
+			"db (deploy@10.0.0.5): rené@bastion.example.com", "db (deploy@10.0.0.5): ren\u8305@bastion.example.com"},
+		{"key file", "db" + before + "jump" + between + `C:\ren` + "\xc3\xa9.ppk" + after,
+			`db (deploy@10.0.0.5): C:\rené.ppk`, "db (deploy@10.0.0.5): C:\\ren\u8305.ppk"},
+		{"no session differs", "; \xc3\xa9\r\n" + routed, "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, options := newWorld(t)
+			state := newTestState(t, options)
+			t.Cleanup(state.Close)
+			path := filepath.Join(t.TempDir(), "s.mxtsessions")
+			if err := os.WriteFile(path, []byte("[Bookmarks]\r\nSubRep=\r\nImgNum=42\r\n"+test.lines), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			state.readSessionImport(sessionimport.MobaXterm, []string{path}, sessionimport.ParseOptions{}, false)
+			if asked := state.modal == modalMobaEncoding; asked != (test.utf8 != "") {
+				t.Fatalf("asked for the encoding = %v", asked)
+			}
+			if got := state.mobaEncoding; got.utf8 != test.utf8 || got.gb != test.gb {
+				t.Fatalf("samples = %q and %q, want %q and %q", got.utf8, got.gb, test.utf8, test.gb)
+			}
+		})
+	}
+}
