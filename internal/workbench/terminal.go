@@ -3071,6 +3071,7 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 func (state *State) syncTerminalFocus() {
 	var focusedID uint32
 	if !state.windowInactive && !state.appAccessBlocked() {
+		state.markVisibleNotificationsSeen()
 		if session, ok := state.terminalSideRailSession(); ok {
 			focusedID = session.ID
 			if session.notifyUnread && state.terminalVisibleForNotification() {
@@ -3655,6 +3656,7 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 	t := session.term
 	if !event.Release && !event.Repeat {
 		t.screen.MarkProgramStatusSeen()
+		state.markNotificationSeen(session)
 	}
 	// The find bar closes from the terminal grid too, not only from its own
 	// field: Escape there dismissed the search instead of being typed into the

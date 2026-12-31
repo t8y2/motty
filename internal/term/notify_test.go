@@ -60,6 +60,62 @@ func TestOSC99ChunksComeTogetherAndASingleBodyIsTheMessage(t *testing.T) {
 	}
 }
 
+func TestOSC99SupportQueryIsAnsweredAndShowsNothing(t *testing.T) {
+	screen := New(40, 5, 10)
+	var replies []string
+	var shown []Notification
+	screen.SetReply(func(b []byte) { replies = append(replies, string(b)) })
+	screen.SetNotify(func(n Notification) { shown = append(shown, n) })
+	// omp asks before every structured notification; it sends title and body
+	// only once the reply lists them.
+	screen.Write([]byte("\x1b]99;i=omp-probe-1:p=?;\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b]99;i=omp-probe-1:p=?;p=title,body:o=always,unfocused,invisible\x1b\\" {
+		t.Fatalf("replies %q", replies)
+	}
+	if len(shown) != 0 || len(screen.kittyNotes) != 0 {
+		t.Fatalf("a query was shown %+v or held %d", shown, len(screen.kittyNotes))
+	}
+}
+
+func TestOSC99SupportQueryEchoesOnlyKittyIdentifiers(t *testing.T) {
+	screen := New(40, 5, 10)
+	var replies []string
+	screen.SetReply(func(b []byte) { replies = append(replies, string(b)) })
+	// The id is written back to the program, so it is held to kitty's
+	// identifier characters.
+	screen.Write([]byte("\x1b]99;i=a b/c:p=?;\x1b\\"))
+	screen.Write([]byte("\x1b]99;i=ok.1_-+x:p=?;\x1b\\"))
+	if len(replies) != 1 || replies[0] != "\x1b]99;i=ok.1_-+x:p=?;p=title,body:o=always,unfocused,invisible\x1b\\" {
+		t.Fatalf("replies %q", replies)
+	}
+}
+
+// o says when the program wants the notification shown; the owner, which knows
+// focus and visibility, decides. The first chunk carries it for all of them.
+func TestOSC99CarriesWhenToShow(t *testing.T) {
+	got := notifications(t,
+		"\x1b]99;i=1:d=0:o=unfocused;omp\x1b\\",
+		"\x1b]99;i=1:p=body;Complete\x1b\\",
+		"\x1b]99;o=invisible;hidden only\x1b\\",
+		"\x1b]99;;plain\x1b\\",
+		"\x1b]99;o=sometimes;unknown\x1b\\",
+	)
+	want := []Notification{
+		{Title: "omp", Body: "Complete", When: NotifyUnfocused},
+		{Title: "hidden only", When: NotifyInvisible},
+		{Title: "plain"},
+		{Title: "unknown"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Errorf("notification %d = %+v, want %+v", index, got[index], want[index])
+		}
+	}
+}
+
 func TestNotificationsSurviveBeingSplitAcrossWrites(t *testing.T) {
 	want := Notification{Title: "✳ АМНП 😀", Body: "中文 АМНП 😀"}
 	for _, end := range []string{"\x07", "\x1b\\"} {

@@ -310,7 +310,7 @@ func (tab *sftpPaneTab) subtabHoverHint() string {
 			probe.Address = state.sessionAddress(liveHost)
 		}
 		probe.tabDetailValid = false
-		if detail := state.tabHoverDetail(&probe); detail != "" {
+		if detail := state.tabHoverDetail(&probe, ""); detail != "" {
 			lines = append(lines, detail)
 		}
 		switch {

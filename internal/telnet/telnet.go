@@ -41,8 +41,9 @@ const (
 
 	// maxSubnegotiation bounds a subnegotiation a server sends.
 	maxSubnegotiation = 256
-	// maxPendingInput bounds the input queued for a server that does not read.
-	maxPendingInput = 64 << 10
+	// maxPendingInput bounds the input queued for a server that does not read,
+	// matching the other shell transports so a full ZMODEM upload window fits.
+	maxPendingInput = 4 << 20
 	// maxPendingOutput bounds output not yet drained by the owner.
 	maxPendingOutput = 8 << 20
 )
