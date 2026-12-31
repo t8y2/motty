@@ -2153,6 +2153,7 @@ var russianMessages = Messages{
 		FieldBackspace:                            "Клавиша Backspace",
 		FieldDeleteKey:                            "Клавиша Delete",
 		DeleteSequenceVT220:                       "ESC [3~",
+		FieldReceiveNewline:                       "Переводы строк при приёме",
 		FieldEnterKey:                             "Что отправлять при нажатии Enter",
 		DeleteSequenceDEL:                         "DEL (127)",
 		DeleteSequenceCtrlH:                       "Ctrl+H (8)",
