@@ -3,6 +3,7 @@ package adb
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -484,6 +485,36 @@ func TestMain(m *testing.M) {
 				return
 			}
 			os.Stdout.WriteString("List of devices attached\nR58M123 device model:Test_Phone transport_id:1\n")
+		case "mdns":
+			if status := os.Getenv("MOTTY_ADB_MDNS_EXIT"); status != "" {
+				os.Stderr.WriteString("unknown command mdns\n")
+				code, _ := strconv.Atoi(status)
+				os.Exit(code)
+			}
+			output := os.Getenv("MOTTY_ADB_HELPER_MDNS")
+			if output == "" {
+				output = "List of discovered mdns services\n"
+			}
+			os.Stdout.WriteString(output)
+		case "pair":
+			if marker := os.Getenv("MOTTY_ADB_PAIR_MARKER"); marker != "" {
+				input, err := io.ReadAll(os.Stdin)
+				if err != nil || len(os.Args) != 3 {
+					os.Exit(2)
+				}
+				_ = os.WriteFile(marker, []byte(os.Args[2]+"\n"+string(input)), 0o600)
+			}
+			if sleep := os.Getenv("MOTTY_ADB_PAIR_SLEEP_MS"); sleep != "" {
+				ms, _ := strconv.Atoi(sleep)
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
+			if output := os.Getenv("MOTTY_ADB_HELPER_PAIR_OUTPUT"); output != "" {
+				os.Stdout.WriteString(output)
+			}
+			if status := os.Getenv("MOTTY_ADB_HELPER_PAIR_EXIT"); status != "" {
+				code, _ := strconv.Atoi(status)
+				os.Exit(code)
+			}
 		case "connect":
 			if marker := os.Getenv("MOTTY_ADB_CONNECT_MARKER"); marker != "" {
 				if file, err := os.OpenFile(marker, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {

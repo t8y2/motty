@@ -4432,7 +4432,7 @@ func (state *State) declareHostDialogFooter(cancel, submit string) {
 			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
 		}
 		chrome.hostCancelButton = ui.Button(cancel).Secondary().Hit(hitDialogCancel, cancel)
-		chrome.hostSubmitButton = ui.Button(submit).Primary().Hit(hitDialogSubmit, submit)
+		chrome.hostSubmitButton = ui.Button(submit).Primary().Hit(hitDialogSubmit, submit).Disabled(state.editor.adbPairing)
 	})
 }
 

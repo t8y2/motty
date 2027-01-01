@@ -244,9 +244,20 @@ type hostEditor struct {
 	// adbDevices is the last explicit adb discovery result. Discovery is
 	// cancelled when this dialog is reset or loaded for another host.
 	adbDevices        []adb.Device
+	adbMDNSServices   []adb.MDNSService
 	adbScanning       bool
 	adbScanCancel     context.CancelFunc
 	adbScanGeneration uint64
+	// Wireless ADB pairing state in the host dialog.
+	adbPairOpen       bool
+	adbPairAddress    text.Editor
+	adbPairCode       text.Editor
+	adbPairing        bool
+	adbPairCancel     context.CancelFunc
+	adbPairGeneration uint64
+	adbPairStatus     string
+	adbPairError      string
+	adbPairedHost     string
 	// autoMirror opens scrcpy when this ADB host connects.
 	autoMirror bool
 	ftpMode    ftpclient.TLSMode
@@ -557,6 +568,23 @@ func (editor *hostEditor) cancelADBScan() {
 	editor.adbScanCancel = nil
 	editor.adbScanning = false
 	editor.adbDevices = nil
+	editor.adbMDNSServices = nil
+	editor.cancelADBPair()
+	editor.adbPairOpen = false
+	editor.adbPairAddress = text.Editor{}
+	editor.adbPairCode = text.Editor{}
+}
+
+func (editor *hostEditor) cancelADBPair() {
+	editor.adbPairGeneration++
+	if editor.adbPairCancel != nil {
+		editor.adbPairCancel()
+	}
+	editor.adbPairCancel = nil
+	editor.adbPairing = false
+	editor.adbPairStatus = ""
+	editor.adbPairError = ""
+	editor.adbPairedHost = ""
 }
 
 func (editor *hostEditor) supportsPasswordTOTP() bool {
@@ -1129,6 +1157,9 @@ func (editor *hostEditor) switchPort(previous hostProtocol) {
 // from before the choice replaced it.
 func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
+	if previous == protocolADB && protocol != protocolADB {
+		editor.cancelADBScan()
+	}
 	if protocol.filesOnly() || previous.filesOnly() {
 		editor.agentAccess, editor.agentAccessChanged = false, false
 	}

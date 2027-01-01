@@ -681,24 +681,40 @@ type ToolsMessages struct {
 
 	ADBPreparing string
 
-	ADBDevice            string
-	ADBDevicePlaceholder string
-	ADBDevices           string
-	ADBDetect            string
-	ADBDetecting         string
-	ADBNoDevices         string
-	ADBDiscoveryFailed   string
-	ADBConnectFailedFmt  string
-	ADBInvalid           string
-	ADBNotFound          string
-	ADBDeviceMissingFmt  string
-	ADBDeviceStateFmt    string
-	ADBMirror            string
-	ADBMirrorAuto        string
-	ADBScrcpyNotFound    string
-	ADBMirrorFailed      string
-	ADBMirrorLaunchedFmt string
-	CopyADBSerial        string
+	ADBDevice                 string
+	ADBDevicePlaceholder      string
+	ADBDevices                string
+	ADBDetect                 string
+	ADBDetecting              string
+	ADBNoDevices              string
+	ADBDiscoveryFailed        string
+	ADBConnectFailedFmt       string
+	ADBInvalid                string
+	ADBNotFound               string
+	ADBDeviceMissingFmt       string
+	ADBDeviceStateFmt         string
+	ADBMirror                 string
+	ADBMirrorAuto             string
+	ADBScrcpyNotFound         string
+	ADBMirrorFailed           string
+	ADBMirrorLaunchedFmt      string
+	CopyADBSerial             string
+	ADBPair                   string
+	ADBPairCancel             string
+	ADBPairing                string
+	ADBPairAddress            string
+	ADBPairAddressPlaceholder string
+	ADBPairCode               string
+	ADBPairCodePlaceholder    string
+	ADBPairInvalidAddress     string
+	ADBPairInvalidCode        string
+	ADBPairFailedFmt          string
+	ADBPairSuccessFmt         string
+	ADBPairHint               string
+	ADBPairConnectMissingFmt  string
+	ADBPairTimeoutFmt         string
+	ADBWirelessConnectTag     string
+	ADBWirelessPairingTag     string
 
 	// File transfer over the terminal (ZMODEM).
 	TransferSentFmt               string

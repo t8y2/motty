@@ -333,6 +333,9 @@ func (state *State) singleHostAction() (Host, bool) {
 }
 
 func (state *State) submitHostDialog() {
+	if state.editor.protocol == protocolADB && state.editor.adbPairing {
+		return
+	}
 	if original := state.hostDialogOriginal; state.hostDialogMode == hostDialogEdit && original != nil {
 		current, found := state.hostByID(state.hostDialogID)
 		if !found || !reflect.DeepEqual(*original, current) {

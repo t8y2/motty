@@ -204,6 +204,7 @@ func (state *State) restoreEmptyPaneActive() {
 // open underneath it: a prompt that waited for the dialog, then the connect
 // picker (command palette in connect mode), or nothing.
 func (state *State) restoreAfterHostDialog() {
+	state.editor.cancelADBScan()
 	if state.adoptNewProxyHost() {
 		return
 	}
