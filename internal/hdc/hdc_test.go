@@ -517,7 +517,7 @@ func TestOpenReadContextCancelsFileRecv(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("receive error = %v, want context.Canceled", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("cancelled receive took %v", elapsed)
 	}
 }

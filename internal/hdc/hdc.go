@@ -412,6 +412,7 @@ func (runner Runner) Run(command string) ([]byte, error) {
 func runShell(ctx context.Context, executable, serial, command string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, executable, "-t", serial, "shell", wrapShellCommand(command))
 	configureCommand(cmd)
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
@@ -452,6 +453,9 @@ func runShell(ctx context.Context, executable, serial, command string) ([]byte, 
 func (client Client) Output(ctx context.Context, executable, serial, command string, limit int) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, executable, "-t", serial, "shell", wrapShellCommand(command))
 	configureCommand(cmd)
+	// A killed hdc can leave a descendant holding the pipes; WaitDelay closes
+	// them instead of waiting for that process to finish on its own.
+	cmd.WaitDelay = time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -606,6 +610,9 @@ func (runner Runner) OpenReadContext(ctx context.Context, remotePath string) (io
 	local := filepath.Join(dir, base)
 	cmd := exec.CommandContext(ctx, executable, "-t", runner.Serial, "file", "recv", remotePath, local)
 	configureCommand(cmd)
+	// Cancelling the transfer kills hdc; a descendant that inherited the pipe
+	// must not keep the receive waiting after that.
+	cmd.WaitDelay = time.Second
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		cleanup()
@@ -818,6 +825,7 @@ func (stream *writeStream) Close() error {
 	}
 	cmd := exec.CommandContext(ctx, stream.executable, "-t", stream.runner.Serial, "file", "send", stream.file.Name(), stream.remote)
 	configureCommand(cmd)
+	cmd.WaitDelay = time.Second
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
