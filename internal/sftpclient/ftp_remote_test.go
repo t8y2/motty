@@ -305,13 +305,128 @@ type ftpDownloadReply struct {
 	*fakeFTP
 	body     string
 	closeErr error
+	onRead   func(string)
 }
 
-func (account *ftpDownloadReply) OpenRead(_ string, offset int64) (io.ReadCloser, error) {
+func (account *ftpDownloadReply) OpenRead(name string, offset int64) (io.ReadCloser, error) {
+	if account.onRead != nil {
+		account.onRead(name)
+	}
 	return closeErrReadCloser{
 		ReadCloser: io.NopCloser(strings.NewReader(account.body[offset:])),
 		closeErr:   account.closeErr,
 	}, nil
+}
+
+func TestFTPReadsCheckCompletion(t *testing.T) {
+	aborted := errors.New("ftp: 426 Transfer aborted")
+	statErr := errors.New("ftp: 550 Permission denied")
+	for _, tc := range []struct {
+		name     string
+		body     string
+		current  string
+		closeErr error
+		statErr  error
+		wantErr  error
+	}{
+		{name: "Complete", body: "0123456789", current: "0123456789"},
+		{name: "ShortBody", body: "abc", current: "0123456789", wantErr: io.ErrUnexpectedEOF},
+		{name: "Aborted", body: "abc", current: "abc", closeErr: aborted, wantErr: aborted},
+		{name: "AbortedAfterFullBody", body: "0123456789", current: "0123456789", closeErr: aborted, wantErr: aborted},
+		{name: "Shrunk", body: "abc", current: "abc"},
+		{name: "ShrunkToEmpty", current: ""},
+		{name: "DifferentSize", body: "abc", current: "abcd", wantErr: io.ErrUnexpectedEOF},
+		{name: "StatFailed", body: "abc", current: "abc", statErr: statErr, wantErr: io.ErrUnexpectedEOF},
+	} {
+		for _, mode := range []string{"Download", "Save", "Zip", "Editor", "Preview", "AI"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				account := &ftpDownloadReply{fakeFTP: newFakeFTP(), body: tc.body, closeErr: tc.closeErr}
+				account.dirs["/docs"] = true
+				account.files["/docs/notes.txt"] = "0123456789"
+				account.onRead = func(name string) {
+					account.files[name] = tc.current
+					if tc.statErr != nil {
+						account.statErrs = map[string]error{name: tc.statErr}
+					}
+				}
+				remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "")
+				worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+				defer worker.Close()
+				defer remote.Close()
+				var sink bytes.Buffer
+				localPath := filepath.Join(t.TempDir(), "notes.txt")
+				var result Result
+				var queued bool
+				switch mode {
+				case "Download":
+					_, queued = worker.QueueDownload("/docs/notes.txt", localPath, false, ExistingReplace)
+				case "Save":
+					_, queued = worker.QueueDownloadTo("/docs/notes.txt", &sink, func(error) {})
+				case "Zip":
+					_, queued = worker.QueueZipDownload("/docs", &sink, func(error) {})
+				case "Editor":
+					queued = worker.OpenText("/docs/notes.txt")
+				case "Preview":
+					queued = worker.OpenDocument("/docs/notes.txt", MaxEditFileBytes)
+				case "AI":
+					result.Data, _, result.Err = ReadAll(remote, "/docs/notes.txt", MaxEditFileBytes)
+				}
+				if mode != "AI" {
+					if !queued {
+						t.Fatal("read was not queued")
+					}
+					result = waitResult(t, worker)
+				}
+				if !errors.Is(result.Err, tc.wantErr) {
+					t.Fatalf("read error = %v, want %v", result.Err, tc.wantErr)
+				}
+				if result.Err != nil {
+					if len(result.Data) != 0 || result.Document.Text != "" {
+						t.Fatal("failed read returned editable content")
+					}
+					return
+				}
+				var data []byte
+				switch mode {
+				case "Download":
+					var err error
+					data, err = os.ReadFile(localPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "Save":
+					data = sink.Bytes()
+				case "Zip":
+					if result.Bytes != int64(len(tc.body)) || result.Files != 1 {
+						t.Fatalf("download = %+v", result)
+					}
+					return
+				case "Editor":
+					data = []byte(result.Document.Text)
+				default:
+					data = result.Data
+				}
+				if string(data) != tc.body {
+					t.Fatalf("read = %q, want %q", data, tc.body)
+				}
+			})
+		}
+	}
+}
+
+func TestFTPReadAllStoppingAtTheLimitSucceeds(t *testing.T) {
+	aborted := errors.New("ftp: 426 Transfer aborted")
+	for _, closeErr := range []error{nil, aborted} {
+		account := &ftpDownloadReply{fakeFTP: newFakeFTP(), body: "0123456789", closeErr: closeErr}
+		remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "")
+		data, truncated, err := ReadAll(remote, "/notes.txt", 3)
+		remote.Close()
+		// Stopping at the limit closes the stream early, which a server answers
+		// with 426: that is not a failed read.
+		if err != nil || string(data) != "012" || !truncated {
+			t.Fatalf("read = %q, truncated = %t, %v", data, truncated, err)
+		}
+	}
 }
 
 func TestFTPDownloadFailurePreservesDestination(t *testing.T) {

@@ -167,7 +167,7 @@ func remoteFilePromise(openFiles func() (sftpclient.Remote, error), name, remote
 			failed(err)
 			return nil, err
 		}
-		return &promiseReader{ReadCloser: reader, remote: remote}, nil
+		return &promiseReader{ReadCloser: reader, remote: remote, path: remotePath, size: size}, nil
 	}}
 }
 
@@ -300,10 +300,29 @@ func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, r
 type promiseReader struct {
 	io.ReadCloser
 	remote sftpclient.Remote
+	path   string
+	size   int64
+	read   int64
+}
+
+func (reader *promiseReader) Read(buffer []byte) (int, error) {
+	n, err := reader.ReadCloser.Read(buffer)
+	reader.read += int64(n)
+	if err == io.EOF && sftpclient.IsFTP(reader.remote) {
+		if closeErr := reader.Close(); closeErr != nil {
+			err = closeErr
+		}
+	}
+	return n, err
 }
 
 func (reader *promiseReader) Close() error {
-	err := reader.ReadCloser.Close()
+	var err error
+	if sftpclient.IsFTP(reader.remote) {
+		err = sftpclient.FinishFTPRead(reader.remote, reader.ReadCloser, reader.path, reader.read, reader.size)
+	} else {
+		err = reader.ReadCloser.Close()
+	}
 	if reader.remote != nil {
 		reader.remote.Close()
 		reader.remote = nil

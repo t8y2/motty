@@ -16,6 +16,14 @@ var ErrExists = errors.New("sftp: file already exists")
 // ReadAll reads at most limit bytes of a remote file and reports whether the
 // file was longer.
 func ReadAll(r Remote, path string, limit int) (data []byte, truncated bool, err error) {
+	var size int64
+	if IsFTP(r) {
+		info, err := statRemote(r, path)
+		if err != nil {
+			return nil, false, err
+		}
+		size = info.Size()
+	}
 	file, err := r.Open(path)
 	if err != nil {
 		return nil, false, err
@@ -24,6 +32,13 @@ func ReadAll(r Remote, path string, limit int) (data []byte, truncated bool, err
 	data, err = io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
 		return nil, false, err
+	}
+	// Reaching the caller's limit stops before EOF on purpose, and the server
+	// answers the early close with an error, so only a whole read is checked.
+	if len(data) <= limit {
+		if err := FinishFTPRead(r, file, path, int64(len(data)), size); err != nil {
+			return nil, false, err
+		}
 	}
 	if len(data) > limit {
 		return data[:limit], true, nil

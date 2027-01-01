@@ -381,6 +381,7 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 	const packetSize = 32 << 10
 	capacity := min(limit, packetSize)
 	var singlePacket bool
+	var size int64
 	if advanced, ok := client.(transferRemote); ok {
 		// Stat follows a symbolic link to the regular file it names: opening a
 		// selected link reads its target, as the system's editor does.
@@ -397,6 +398,7 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		if info.Size() > int64(limit) {
 			return nil, editSizeError(limit)
 		}
+		size = info.Size()
 		// WriteTo stats the path again just to choose sequential reads for
 		// files that fit in one packet. We already have that hint. Still
 		// read to EOF and enforce the limit in case the file has grown.
@@ -419,6 +421,9 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		case sink.err != nil:
 			return nil, sink.err
 		case err == nil:
+			if err := FinishFTPRead(client, source, remotePath, int64(len(sink.data)), size); err != nil {
+				return nil, err
+			}
 			return append([]byte{}, sink.data...), nil
 		case sink.started:
 			return nil, err
@@ -443,6 +448,9 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
+				if err := FinishFTPRead(client, source, remotePath, int64(len(content)), size); err != nil {
+					return nil, err
+				}
 				return content, nil
 			}
 			return nil, readErr
