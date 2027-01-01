@@ -206,10 +206,18 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 	}
 	var cases []scanCase
 	atCmd := true
+	inWord := false
 	inCasePat := func() bool {
 		return len(cases) > 0 && cases[len(cases)-1].phase == scWaitPat
 	}
-	noteAtom := func() {
+	isScanDelim := func(b byte) bool {
+		return strings.IndexByte(" \t\n\r;&|()<>", b) >= 0
+	}
+	finishWord := func() {
+		if !inWord {
+			return
+		}
+		inWord = false
 		if len(cases) > 0 && cases[len(cases)-1].phase == scWaitWord {
 			cases[len(cases)-1].phase = scWaitIn
 		} else if inCasePat() {
@@ -222,13 +230,16 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 		c := s[i]
 		switch c {
 		case ' ', '\t', '\r':
+			finishWord()
 			i++
 		case '\n':
+			finishWord()
 			i++
 			if !inCasePat() {
 				atCmd = true
 			}
 		case ';':
+			finishWord()
 			if closer == ')' && i+1 < n && (s[i+1] == ';' || s[i+1] == '&') {
 				if i+2 < n && s[i+1] == ';' && s[i+2] == '&' {
 					i += 3
@@ -248,6 +259,7 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 				atCmd = true
 			}
 		case '&', '|':
+			finishWord()
 			if i+1 < n && (s[i+1] == c || (c == '|' && s[i+1] == '&')) {
 				i += 2
 			} else {
@@ -258,28 +270,28 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 			}
 		case '\\':
 			i += 2
-			noteAtom()
+			inWord = true
 		case '\'':
 			j := strings.IndexByte(s[i+1:], '\'')
 			if j < 0 {
 				return 0, false
 			}
 			i += j + 2
-			noteAtom()
+			inWord = true
 		case '"':
 			j, ok := scanDQ(s, i+1, depth+1)
 			if !ok {
 				return 0, false
 			}
 			i = j + 1
-			noteAtom()
+			inWord = true
 		case '`':
 			j := backtickEnd(s, i+1)
 			if j < 0 {
 				return 0, false
 			}
 			i = j + 1
-			noteAtom()
+			inWord = true
 		case '$':
 			switch {
 			case i+1 < n && s[i+1] == '(':
@@ -306,8 +318,9 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 			default:
 				i++
 			}
-			noteAtom()
+			inWord = true
 		case '(':
+			finishWord()
 			if closer == ')' {
 				if inCasePat() && !cases[len(cases)-1].patStarted {
 					i++
@@ -323,15 +336,17 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 				i++
 			}
 		case '#':
-			if closer == ')' && (i == 0 || strings.IndexByte(" \t\n;(", s[i-1]) >= 0) {
+			if closer == ')' && !inWord {
 				for i < n && s[i] != '\n' {
 					i++
 				}
 			} else {
 				i++
+				inWord = true
 			}
 		default:
 			if c == closer {
+				finishWord()
 				if closer == ')' && inCasePat() {
 					cases[len(cases)-1] = scanCase{phase: scWaitBody}
 					atCmd = true
@@ -342,8 +357,12 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 			}
 			if closer == ')' && strings.IndexByte("<>{}", c) < 0 {
 				start := i
-				for i < n && strings.IndexByte(" \t\n\r;&|()<>'\"\\$`#", s[i]) < 0 {
+				for i < n && strings.IndexByte(" \t\n\r;&|()<>'\"\\$`", s[i]) < 0 {
 					i++
+				}
+				if inWord || (i < n && !isScanDelim(s[i])) {
+					inWord = true
+					continue
 				}
 				word := s[start:i]
 				if len(cases) > 0 {
