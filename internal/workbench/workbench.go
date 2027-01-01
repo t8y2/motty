@@ -1132,12 +1132,8 @@ type State struct {
 	startupLocalPrepared uint32
 	// startupReuse also applies to ordinary host opens. An explicit new tab,
 	// pane, or duplicate still starts a separate session.
-	startupReuse  bool
-	startupPicker struct {
-		open bool
-		// shown says the last paint declared the menu, so closing it saves once.
-		shown bool
-	}
+	startupReuse       bool
+	startupHostsDialog startupHostsDialogUI
 	// sizedForLink says this window was opened at the content size its launch
 	// argument's link asked for. That link consumes it once and opens here.
 	sizedForLink bool
@@ -2239,6 +2235,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	if editor := state.agentHostsEditor(hit); editor != nil {
 		return editor
 	}
+	if editor := state.startupHostsEditor(hit); editor != nil {
+		return editor
+	}
 	if _, local, ok := state.decodePaneHit(hit); ok {
 		hit = local
 	}
@@ -2640,6 +2639,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickAgentHosts(id) {
 		return
 	}
+	if state.clickStartupHostsDialog(id) {
+		// Done can release a waiting launch before the deferred check below.
+		state.runLaunches()
+		return
+	}
 	if state.clickRemoteLogs(id) {
 		return
 	}
@@ -2700,6 +2704,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		modal = modalNone
 	}
 	switch modal {
+	case modalStartupHosts:
+		return
 	case modalPasteReview:
 		state.clickPasteReview(id)
 		return
@@ -4672,6 +4678,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.agentHostsKey(event); result.Handled {
+		return result
+	}
+	if result := state.startupHostsKey(event); result.Handled {
 		return result
 	}
 	if result, handled := state.remoteProcessDetailsKey(event); handled {

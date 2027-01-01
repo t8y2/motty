@@ -14,7 +14,7 @@ import (
 )
 
 // The launch row of the connection settings: what opening the app connects,
-// chosen in one menu — a local terminal and the saved hosts.
+// chosen in one dialog — a local terminal and the saved hosts.
 var (
 	hitSettingsStartupEnable = tree.ID(settingsHits, "settings-startup-enable")
 	hitSettingsStartupHosts  = tree.ID(settingsHits, "settings-startup-hosts")
@@ -45,7 +45,7 @@ func (state *State) resolveStartupShell() localshell.Choice {
 		state.refreshLocalShells()
 	}
 	for _, choice := range state.localShellMenu.choices {
-		if strings.EqualFold(choice.Path, state.startupShell) {
+		if sameStartupShell(choice.Path, state.startupShell) {
 			return choice
 		}
 	}
@@ -70,16 +70,18 @@ func (state *State) startupSummary() string {
 		}
 	}
 	ids := cleanStartupHosts(state.startupHosts)
-	switch len(ids) {
+	var liveHosts []string
+	for _, id := range ids {
+		if host, ok := state.hostByCatalogID(id); ok {
+			liveHosts = append(liveHosts, host.Label)
+		}
+	}
+	switch len(liveHosts) {
 	case 0:
 	case 1:
-		if host, ok := state.hostByCatalogID(ids[0]); ok {
-			parts = append(parts, host.Label)
-		} else {
-			parts = append(parts, fmt.Sprintf(m.SettingsStartupHostsCount, 1))
-		}
+		parts = append(parts, liveHosts[0])
 	default:
-		parts = append(parts, fmt.Sprintf(m.SettingsStartupHostsCount, len(ids)))
+		parts = append(parts, fmt.Sprintf(m.SettingsStartupHostsCount, len(liveHosts)))
 	}
 	if len(parts) == 0 {
 		return m.SettingsStartupNone
@@ -94,7 +96,7 @@ func (state *State) startupHostsSettingVisible() bool {
 }
 
 // paintStartupSettings declares the launch rows: the feature switch, the select
-// that opens the menu of what a launch connects, and the reuse switch.
+// that opens the dialog of what a launch connects, and the reuse switch.
 func (state *State) paintStartupSettings(page *settingsPage) {
 	m := state.messages
 	page.toggleRow(m.SettingsStartupEnable, "", state.startupEnabled, hitSettingsStartupEnable)
@@ -102,96 +104,44 @@ func (state *State) paintStartupSettings(page *settingsPage) {
 	page.toggleRow(m.SettingsStartupReuse, "", state.startupReuse, hitSettingsStartupReuse)
 }
 
-// declareStartupPicker declares the launch select: its trigger in the row, and the menu of
-// what a launch connects. A choice toggles and keeps the menu open, a press anywhere else
-// closes it and saves.
 func (state *State) declareStartupPicker(page *settingsPage) {
-	picker, m := &state.startupPicker, state.messages
-	if picker.open && (!state.startupHostsSettingVisible() || state.modal != modalNone || !state.startupEnabled) {
-		picker.open = false
-	}
-	if !picker.open && picker.shown {
-		picker.shown = false
-		state.save()
-	}
+	m := state.messages
 	controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), 0)
 	controlWidth = min(controlWidth, max(page.width-60, 0))
 	page.lineWith(m.SettingsStartupRow, "", controlWidth, func() {
 		summary := state.startupSummary()
-		trigger := ui.Button(summary).Outline().Width(controlWidth).Height(metrics.ControlHeight).
-			HitWith(hitSettingsStartupHosts, m.SettingsStartupRow, gfx.HitOptions{Role: gfx.RoleCombobox, Value: summary, Expanded: picker.open}).
+		ui.Button(summary).Outline().Width(controlWidth).Height(metrics.ControlHeight).Disabled(!state.startupEnabled).
+			HitWith(hitSettingsStartupHosts, m.SettingsStartupRow, gfx.HitOptions{Role: gfx.RoleButton, Value: summary, Expanded: state.modal == modalStartupHosts}).
 			Children(func() {
 				ui.Text(summary).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
 				ui.Icon(lucideIcons[iconChevronDown]).Shrink(0)
 			})
-		if !picker.open {
-			return
-		}
-		picker.shown = true
-		ui.PopupLayer(popupLayer)
-		ui.Menu(trigger, &picker.open, func(items *ui.MenuItems) {
-			items.RowHeight(contextMenuRow)
-			choose := func(item ui.MenuItem, toggle func()) {
-				if item.Clicked() {
-					// A choice holds while the menu stays open.
-					ui.After(func() { toggle(); picker.open = true; state.save() })
-				}
-			}
-			choose(items.Item(m.LocalTerminal).Checked(state.startupLocal), func() {
-				state.startupLocal = !state.startupLocal
-				if state.startupLocal {
-					state.startupShell = "" // the default and a picked shell exclude each other
-				}
-			})
-			for _, shell := range state.localShellMenu.choices {
-				choose(items.Item(shell.Name).Checked(strings.EqualFold(shell.Path, state.startupShell)), func() {
-					if strings.EqualFold(shell.Path, state.startupShell) {
-						state.startupShell = ""
-					} else {
-						state.startupShell, state.startupLocal = shell.Path, false
-					}
-				})
-			}
-			for _, host := range state.hosts {
-				choose(items.Item(host.Label).Checked(state.startupHostSelected(host)), func() {
-					if state.startupHostSelected(host) {
-						state.startupHosts = slices.DeleteFunc(state.startupHosts, func(candidate string) bool { return candidate == host.CatalogID })
-					} else if host.CatalogID != "" {
-						state.startupHosts = cleanStartupHosts(append(state.startupHosts, host.CatalogID))
-					}
-				})
-			}
-		})
 	})
 }
 
-// clickStartupHosts works the chooser: the trigger opens it, an item toggles
-// its choice and keeps the menu open, a press anywhere else closes it.
 func (state *State) clickStartupHosts(id gfx.ID) bool {
 	if !state.startupHostsSettingVisible() {
 		return false
 	}
-	picker := &state.startupPicker
 	switch id {
 	case hitSettingsStartupEnable:
 		state.startupEnabled = !state.startupEnabled
+		if !state.startupEnabled && state.modal == modalStartupHosts {
+			state.closeModal()
+		}
 		state.save()
-		return true
 	case hitSettingsStartupHosts:
 		if !state.startupEnabled {
-			return true // the feature is off: the chooser stays closed
+			return true
 		}
-		if !picker.open {
-			state.refreshLocalShells() // the shells of this machine, found again like the picker does
-		}
-		picker.open = !picker.open
-		return true
+		state.openStartupHostsDialog()
 	case hitSettingsStartupReuse:
 		state.startupReuse = !state.startupReuse
 		state.save()
-		return true
+	default:
+		return false
 	}
-	return false
+	return true
 }
 
 // startupWanted reports whether the first Wake has anything to open: the
