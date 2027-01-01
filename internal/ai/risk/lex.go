@@ -326,6 +326,7 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 			finishWord()
 			if closer == ')' {
 				if inCasePat() && !cases[len(cases)-1].patStarted {
+					cases[len(cases)-1].patStarted = true
 					i++
 					continue
 				}
