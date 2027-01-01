@@ -269,8 +269,11 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 				atCmd = true
 			}
 		case '\\':
+			cont := i+1 < n && s[i+1] == '\n'
 			i += 2
-			inWord = true
+			if !cont {
+				inWord = true
+			}
 		case '\'':
 			j := strings.IndexByte(s[i+1:], '\'')
 			if j < 0 {

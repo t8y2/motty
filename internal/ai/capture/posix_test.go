@@ -95,6 +95,8 @@ func TestWrapIsolatesFatalPOSIXOptionsInSubshell(t *testing.T) {
 		"x=$(case a in (a) echo ok; $esac;; esac)\nset -e\nfalse",
 		"x=$(echo ok; $case)\nset -e\nfalse",
 		"x=$(case a#b in (a) echo ok;; esac)\nset -e\nfalse",
+		"x=$(case a \\\nin (a) echo ok;; esac)\nset -e\nfalse",
+		"x=$(case a\\\nb in (a) echo ok;; esac)\nset -e\nfalse",
 		"x=$(if true; then case \"$v\" in a) echo ok;; esac; fi)\nset -e\nfalse",
 		"x=$(case $v in a[) echo \"]\";; esac)\nset -e\nfalse",
 		"x=$(case $v in [\\)]) echo ok;; esac)\nset -e\nfalse",
