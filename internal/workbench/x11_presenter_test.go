@@ -410,3 +410,203 @@ func TestX11PresenterSendsPointerLeaveWhenCursorExits(t *testing.T) {
 		}
 	})
 }
+
+func (c *x11TestClient) advertiseDeleteProtocol(win uint32) (uint32, uint32) {
+	protocols := c.internAtom("WM_PROTOCOLS")
+	deleteAtom := c.internAtom("WM_DELETE_WINDOW")
+	var p []byte
+	x11u32(&p, win)
+	x11u32(&p, protocols)
+	x11u32(&p, 4) // XA_ATOM
+	p = append(p, 32, 0, 0, 0)
+	x11u32(&p, 1)
+	x11u32(&p, deleteAtom)
+	c.send(opChangePropTest, 0, p)
+	return protocols, deleteAtom
+}
+
+func TestX11PresenterWaitsForDeleteProtocolBeforeClosing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		opcode byte
+	}{
+		{name: "destroy", opcode: 4},
+		{name: "unmap", opcode: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+				state, _ := x11SetupTestState(t, application)
+				display := state.x11Builtin().(*x11Windows)
+				c := startX11PresenterClient(t, display)
+				win := c.alloc()
+				c.createWindow(win, 0x100, 0, 0, 120, 80, 0)
+				protocols, deleteAtom := c.advertiseDeleteProtocol(win)
+				c.mapWindow(win)
+				host.until(t, func() bool {
+					info, ok := display.server.WindowInfo(win)
+					return ok && info.CanDelete && len(host.windows) == 1
+				})
+				w := host.windows[0]
+
+				allowed := false
+				w.config.OnCloseRequest(func() { allowed = true })
+				if allowed {
+					t.Fatal("OnCloseRequest allowed closing immediately despite WM_DELETE_WINDOW")
+				}
+				if w.done {
+					t.Fatal("native window closed before the X client responded to WM_DELETE_WINDOW")
+				}
+				ev := c.readEvent(t, 33) // ClientMessage
+				if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
+					t.Fatalf("unexpected ClientMessage atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
+				}
+				if binary.LittleEndian.Uint32(ev[16:]) == 0 {
+					t.Fatal("WM_DELETE_WINDOW timestamp = 0, want non-zero server time")
+				}
+
+				// Once the client unmaps or destroys the window, the presenter closes.
+				var p []byte
+				x11u32(&p, win)
+				c.send(tc.opcode, 0, p)
+				host.until(t, func() bool { return w.done && display.open[win] == nil })
+			})
+		})
+	}
+}
+
+func TestX11PresenterClosedByWindowNotifiesServer(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		display := state.x11Builtin().(*x11Windows)
+		c := startX11PresenterClient(t, display)
+
+		// Window without WM_DELETE_WINDOW is destroyed when OnClosed fires directly.
+		win1 := c.alloc()
+		c.createWindow(win1, 0x100, 0, 0, 120, 80, 0)
+		c.mapWindow(win1)
+		host.until(t, func() bool { return len(host.windows) == 1 })
+		host.windows[0].config.OnClosed()
+		host.until(t, func() bool {
+			_, ok := display.server.WindowInfo(win1)
+			return !ok && display.open[win1] == nil
+		})
+
+		// Window with WM_DELETE_WINDOW receives WM_DELETE_WINDOW when OnClosed fires directly.
+		win2 := c.alloc()
+		c.createWindow(win2, 0x100, 0, 0, 120, 80, 0)
+		protocols, deleteAtom := c.advertiseDeleteProtocol(win2)
+		c.mapWindow(win2)
+		host.until(t, func() bool {
+			info, ok := display.server.WindowInfo(win2)
+			return ok && info.CanDelete && len(host.windows) == 2
+		})
+		host.windows[1].config.OnClosed()
+		ev := c.readEvent(t, 33)
+		if binary.LittleEndian.Uint32(ev[4:]) != win2 || binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
+			t.Fatalf("unexpected ClientMessage for win2: win=%#x atoms=%d/%d", binary.LittleEndian.Uint32(ev[4:]), binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
+		}
+		if display.open[win2] != nil {
+			t.Fatal("closed window remained in display.open")
+		}
+	})
+}
+
+func TestX11PresenterForceClosesUnresponsiveDeleteWindow(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		display := state.x11Builtin().(*x11Windows)
+		c := startX11PresenterClient(t, display)
+		win := c.alloc()
+		c.createWindow(win, 0x100, 0, 0, 120, 80, 0)
+		protocols, deleteAtom := c.advertiseDeleteProtocol(win)
+		c.mapWindow(win)
+		host.until(t, func() bool {
+			info, ok := display.server.WindowInfo(win)
+			return ok && info.CanDelete && len(host.windows) == 1
+		})
+		w := host.windows[0]
+		m := state.messages
+
+		// First close sends WM_DELETE_WINDOW and keeps the window open without a dialog.
+		allowed := false
+		w.config.OnCloseRequest(func() { allowed = true })
+		if allowed || w.done || len(host.windows) != 1 {
+			t.Fatalf("first close: allowed=%v done=%v windows=%d; want wait with no dialog", allowed, w.done, len(host.windows))
+		}
+		ev := c.readEvent(t, 33)
+		if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
+			t.Fatalf("unexpected ClientMessage atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
+		}
+
+		// Second close re-sends WM_DELETE_WINDOW (per ICCCM) and opens a Viva
+		// confirmation window with non-overlapping buttons even though the X
+		// window itself is only 120x80.
+		w.config.OnCloseRequest(func() { allowed = true })
+		ev = c.readEvent(t, 33)
+		if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
+			t.Fatalf("second close did not re-send WM_DELETE_WINDOW: atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
+		}
+		host.until(t, func() bool { return len(host.windows) == 2 })
+		confirm := host.windows[1]
+		if confirm.config.Width < 320 || confirm.config.Height < 128 {
+			t.Fatalf("confirmation window too small: %dx%d", confirm.config.Width, confirm.config.Height)
+		}
+
+		var canvas gfx.Canvas
+		size := gfx.Size{Width: float32(confirm.config.Width), Height: float32(confirm.config.Height)}
+		confirm.config.Paint(&canvas, size)
+		var waitHit, forceHit gfx.Hit
+		var sawWait, sawForce bool
+		for _, hit := range canvas.Hits() {
+			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseWait {
+				waitHit, sawWait = hit, true
+			}
+			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseAction {
+				forceHit, sawForce = hit, true
+			}
+		}
+		if !sawWait || !sawForce {
+			t.Fatalf("confirmation window missing buttons: wait=%v force=%v hits=%+v", sawWait, sawForce, canvas.Hits())
+		}
+		if waitHit.Bounds.X+waitHit.Bounds.Width > forceHit.Bounds.X {
+			t.Fatalf("confirmation buttons overlap: wait=%+v force=%+v", waitHit.Bounds, forceHit.Bounds)
+		}
+
+		// Clicking Keep waiting closes only the confirmation window.
+		clickButton := func(hit gfx.Hit) {
+			canvas.Reset()
+			canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
+			confirm.config.Paint(&canvas, size)
+			canvas.EndEventPass()
+			canvas.RunAfterPaint()
+		}
+		clickButton(waitHit)
+		host.until(t, func() bool { return confirm.done })
+		if allowed || w.done {
+			t.Fatalf("clicking Keep waiting closed X window: allowed=%v done=%v", allowed, w.done)
+		}
+
+		// Closing again re-sends WM_DELETE_WINDOW and re-opens the dialog;
+		// clicking Force close destroys the X window and allows closing.
+		w.config.OnCloseRequest(func() { allowed = true })
+		c.readEvent(t, 33)
+		host.until(t, func() bool { return len(host.windows) == 3 })
+		confirm = host.windows[2]
+		canvas = gfx.Canvas{}
+		confirm.config.Paint(&canvas, size)
+		sawForce = false
+		for _, hit := range canvas.Hits() {
+			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseAction {
+				forceHit, sawForce = hit, true
+			}
+		}
+		if !sawForce {
+			t.Fatal("re-opened confirmation window missing Force close button")
+		}
+		clickButton(forceHit)
+		host.until(t, func() bool {
+			_, ok := display.server.WindowInfo(win)
+			return allowed && confirm.done && !ok && display.open[win] == nil
+		})
+	})
+}

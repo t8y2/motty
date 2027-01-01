@@ -18,6 +18,12 @@ type testClient struct {
 func startTestServer(t *testing.T) (*Server, *testClient) {
 	t.Helper()
 	server := NewServer(Options{})
+	t.Cleanup(server.Close)
+	return server, connectTestClient(t, server)
+}
+
+func connectTestClient(t *testing.T, server *Server) *testClient {
+	t.Helper()
 	clientSide, serverSide := net.Pipe()
 	setup := []byte{'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 	done := make(chan struct{})
@@ -48,9 +54,8 @@ func startTestServer(t *testing.T) (*Server, *testClient) {
 		case <-done:
 		case <-time.After(time.Second):
 		}
-		server.Close()
 	})
-	return server, c
+	return c
 }
 
 func (c *testClient) send(opcode, data byte, payload []byte) {
@@ -273,6 +278,9 @@ func TestWindowCloseSendsClientMessage(t *testing.T) {
 	}
 	if binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
 		t.Fatalf("first data = %d", binary.LittleEndian.Uint32(ev[12:]))
+	}
+	if binary.LittleEndian.Uint32(ev[16:]) == 0 {
+		t.Fatalf("WM_DELETE_WINDOW timestamp = 0, want non-zero server time")
 	}
 }
 

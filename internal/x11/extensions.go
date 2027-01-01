@@ -446,7 +446,6 @@ type picture struct {
 	alphaMap       uint32
 	componentAlpha bool
 	clipX, clipY   int
-	clipMask       uint32
 	clipRects      []rect
 	useClipRects   bool
 	transform      [9]int32
@@ -500,7 +499,9 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 		}
 		pic := &picture{id: pid, client: c, drawable: drawable, format: format}
 		pic.transform = [9]int32{65536, 0, 0, 0, 65536, 0, 0, 0, 65536}
-		s.renderPictureValuesLocked(c, seq, pic, mask, r)
+		if !s.renderPictureValuesLocked(c, seq, pic, mask, r) {
+			return
+		}
 		s.pictures[pid] = pic
 	case 5: // ChangePicture
 		pid := r.u32()
@@ -510,7 +511,11 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 			s.sendErrorLocked(c, seq, errBadIDChoice, pid, 0, 0)
 			return
 		}
-		s.renderPictureValuesLocked(c, seq, pic, mask, r)
+		next := *pic
+		if !s.renderPictureValuesLocked(c, seq, &next, mask, r) {
+			return
+		}
+		*pic = next
 	case 6: // SetPictureClipRectangles
 		pid := r.u32()
 		xOrigin, yOrigin := int(r.i16()), int(r.i16())
@@ -528,7 +533,6 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 			pic.clipRects = append(pic.clipRects, rect{int(r.i16()), int(r.i16()), int(r.u16()), int(r.u16())})
 		}
 		pic.clipX, pic.clipY = xOrigin, yOrigin
-		pic.clipMask = 0
 		pic.useClipRects = true
 	case 7: // FreePicture
 		pid := r.u32()
@@ -705,7 +709,7 @@ func isIdentityTransform(m [9]int32) bool {
 	return m[0] == 65536 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 65536 && m[5] == 0 && m[6] == 0 && m[7] == 0 && m[8] == 65536
 }
 
-func (s *Server) renderPictureValuesLocked(c *client, seq uint16, pic *picture, mask uint32, r *requestReader) {
+func (s *Server) renderPictureValuesLocked(c *client, seq uint16, pic *picture, mask uint32, r *requestReader) bool {
 	for bit := uint32(1); bit <= 1<<12; bit <<= 1 {
 		if mask&bit == 0 {
 			continue
@@ -723,14 +727,71 @@ func (s *Server) renderPictureValuesLocked(c *client, seq uint16, pic *picture, 
 		case 1 << 5:
 			pic.clipY = int(int16(value))
 		case 1 << 6:
-			pic.clipMask = value
-			pic.useClipRects = false
-			pic.clipRects = pic.clipRects[:0]
+			if value == 0 {
+				pic.useClipRects = false
+				pic.clipRects = nil
+				continue
+			}
+			maskPix, ok := s.pixmaps[value]
+			if !ok {
+				s.sendErrorLocked(c, seq, errBadPixmap, value, 0, 0)
+				return false
+			}
+			if maskPix.depth != 1 {
+				s.sendErrorLocked(c, seq, errBadMatch, value, 0, 0)
+				return false
+			}
+			// Snapshot the depth-1 bitmap as clip rectangles so freeing or
+			// mutating the temporary pixmap does not alter the picture's clip.
+			pic.clipRects = bitmapToClipRects(maskPix)
+			pic.useClipRects = true
 		case 1 << 7, 1 << 8, 1 << 9, 1 << 10, 1 << 11:
 		case 1 << 12:
 			pic.componentAlpha = value != 0
 		}
 	}
+	return true
+}
+
+// bitmapToClipRects converts a depth-1 pixmap into clip rectangles relative to
+// the bitmap origin, merging vertically identical spans.
+func bitmapToClipRects(mask *pixmap) []rect {
+	if mask == nil || mask.surf == nil {
+		return nil
+	}
+	w, h := mask.surf.w, mask.surf.h
+	var out []rect
+	var prev, cur []int
+	for y := 0; y < h; y++ {
+		cur = cur[:0]
+		row := mask.surf.pix[y*w : (y+1)*w]
+		runStart := -1
+		for x := 0; x <= w; x++ {
+			set := x < w && row[x]&0xffffff != 0
+			if set && runStart < 0 {
+				runStart = x
+			} else if !set && runStart >= 0 {
+				runW := x - runStart
+				merged := false
+				for _, idx := range prev {
+					r := &out[idx]
+					if r.X == runStart && r.W == runW && r.Y+r.H == y {
+						r.H++
+						cur = append(cur, idx)
+						merged = true
+						break
+					}
+				}
+				if !merged {
+					out = append(out, rect{X: runStart, Y: y, W: runW, H: 1})
+					cur = append(cur, len(out)-1)
+				}
+				runStart = -1
+			}
+		}
+		prev, cur = cur, prev
+	}
+	return out
 }
 
 func (s *Server) renderQueryPictFormats(c *client, seq uint16) {
@@ -1008,13 +1069,6 @@ func (s *Server) pictureClipsLocked(pic *picture, surf *surface, win *window) []
 	}
 	if pic.useClipRects {
 		clips = intersectTranslatedRectLists(clips, pic.clipRects, pic.clipX, pic.clipY)
-	}
-	if pic.clipMask != 0 {
-		if mask, ok := s.pictures[pic.clipMask]; ok {
-			if ms, _, _, ok := s.pictureSurfaceLocked(mask); ok && ms != nil {
-				clips = s.intersectBitmapClip(clips, &pixmap{surf: ms}, pic.clipX, pic.clipY)
-			}
-		}
 	}
 	return clips
 }

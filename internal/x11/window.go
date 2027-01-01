@@ -102,6 +102,7 @@ type window struct {
 	visState byte
 	visSent  bool
 
+	hasBackground    bool
 	backgroundPixmap uint32
 	backgroundPixel  uint32
 	borderPixmap     uint32
@@ -256,7 +257,32 @@ func (s *Server) createWindow(c *client, seq uint16, r *requestReader) {
 	s.markWindowDirtyLocked(w, rect{0, 0, width, height})
 }
 
-// fillWindowBackground paints a rectangle of w with its background.
+// resolveWindowBackgroundLocked walks ParentRelative windows up the ancestor
+// chain and returns the effective background (pixmap surface aligned to w's
+// origin via ox/oy, or solid color). It returns ok=false when the effective
+// background resolves to None.
+func (s *Server) resolveWindowBackgroundLocked(w *window) (pix *surface, color uint32, ox, oy int, ok bool) {
+	for cur := w; cur != nil; cur = cur.parent {
+		if cur.backgroundPixmap == 1 { // ParentRelative
+			ox += cur.x + cur.borderWidth
+			oy += cur.y + cur.borderWidth
+			continue
+		}
+		if !cur.hasBackground {
+			return nil, 0, 0, 0, false
+		}
+		if cur.backgroundPixmap > 1 {
+			if p, found := s.pixmaps[cur.backgroundPixmap]; found && p.surf != nil && p.surf.w > 0 && p.surf.h > 0 {
+				return p.surf, 0, ox, oy, true
+			}
+			return nil, 0, 0, 0, false
+		}
+		return nil, gcColor(cur.backgroundPixel, cur.depth), 0, 0, true
+	}
+	return nil, 0, 0, 0, false
+}
+
+// fillWindowBackgroundLocked paints a rectangle of w with its effective background.
 func (s *Server) fillWindowBackgroundLocked(w *window, r rect) {
 	if w.surf == nil {
 		return
@@ -265,38 +291,27 @@ func (s *Server) fillWindowBackgroundLocked(w *window, r rect) {
 	if r.empty() {
 		return
 	}
-	var pix *surface
-	switch {
-	case w.backgroundPixmap == 1 && w.parent != nil:
-		pix = s.parentBackgroundLocked(w.parent)
-	case w.backgroundPixmap != 0 && w.backgroundPixmap != 1:
-		if p, ok := s.pixmaps[w.backgroundPixmap]; ok {
-			pix = p.surf
-		}
+	pix, color, ox, oy, ok := s.resolveWindowBackgroundLocked(w)
+	if !ok {
+		return
 	}
-	if pix != nil && pix.w > 0 && pix.h > 0 {
+	if pix != nil {
 		for y := r.Y; y < r.Y+r.H; y++ {
+			py := mod(y+oy, pix.h)
 			for x := r.X; x < r.X+r.W; x++ {
-				c := pix.pix[(y%pix.h)*pix.w+(x%pix.w)]
+				px := mod(x+ox, pix.w)
+				c := pix.pix[py*pix.w+px]
 				w.surf.pix[y*w.surf.w+x] = 0xff000000 | (c & 0xffffff)
 			}
 		}
 		return
 	}
-	color := gcColor(w.backgroundPixel, w.depth)
 	for y := r.Y; y < r.Y+r.H; y++ {
 		row := w.surf.pix[y*w.surf.w+r.X : y*w.surf.w+r.X+r.W]
 		for i := range row {
 			row[i] = color
 		}
 	}
-}
-
-func (s *Server) parentBackgroundLocked(parent *window) *surface {
-	if parent.surf == nil {
-		return nil
-	}
-	return parent.surf
 }
 
 // applyWindowAttributesLocked reads a value list and sets attributes on w.
@@ -310,8 +325,11 @@ func (s *Server) applyWindowAttributesLocked(c *client, seq uint16, w *window, m
 		switch bit {
 		case cwBackPixmap:
 			w.backgroundPixmap = value
+			w.hasBackground = value != 0
 		case cwBackPixel:
 			w.backgroundPixel = value
+			w.backgroundPixmap = 0
+			w.hasBackground = true
 		case cwBorderPixmap:
 			w.borderPixmap = value
 		case cwBorderPixel:
@@ -501,26 +519,23 @@ func (s *Server) resizeWindowSurfaceLocked(w *window, width, height int, fillAll
 	w.surf = next
 }
 
-// fillWindowBackgroundLockedRect fills dst with w's background rather than
-// w.surf, used while replacing w.surf during a resize.
+// fillWindowBackgroundLockedRect fills dst with w's effective background rather
+// than w.surf, used while replacing w.surf during a resize.
 func (s *Server) fillWindowBackgroundLockedRect(w *window, dst *surface, r rect) {
-	var pix *surface
-	if w.backgroundPixmap == 1 && w.parent != nil {
-		pix = w.parent.surf
-	} else if w.backgroundPixmap > 1 {
-		if p, ok := s.pixmaps[w.backgroundPixmap]; ok {
-			pix = p.surf
-		}
+	pix, color, ox, oy, ok := s.resolveWindowBackgroundLocked(w)
+	if !ok {
+		return
 	}
-	if pix != nil && pix.w > 0 && pix.h > 0 {
+	if pix != nil {
 		for y := r.Y; y < r.Y+r.H; y++ {
+			py := mod(y+oy, pix.h)
 			for x := r.X; x < r.X+r.W; x++ {
-				dst.set(x, y, 0xff000000|(pix.pix[(y%pix.h)*pix.w+(x%pix.w)]&0xffffff))
+				px := mod(x+ox, pix.w)
+				dst.set(x, y, 0xff000000|(pix.pix[py*pix.w+px]&0xffffff))
 			}
 		}
 		return
 	}
-	color := gcColor(w.backgroundPixel, w.depth)
 	for y := r.Y; y < r.Y+r.H; y++ {
 		for x := r.X; x < r.X+r.W; x++ {
 			dst.set(x, y, color)

@@ -523,6 +523,15 @@ func (c *client) disconnect() {
 	})
 }
 
+func (c *client) isClosed() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *client) send(packet []byte) {
 	if packet == nil {
 		return
