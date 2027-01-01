@@ -525,71 +525,88 @@ func TestX11PresenterForceClosesUnresponsiveDeleteWindow(t *testing.T) {
 			return ok && info.CanDelete && len(host.windows) == 1
 		})
 		w := host.windows[0]
-		view := display.open[win]
 		m := state.messages
 
-		// First close sends WM_DELETE_WINDOW and keeps the window unobstructed.
+		// First close sends WM_DELETE_WINDOW and keeps the window open without a dialog.
 		allowed := false
 		w.config.OnCloseRequest(func() { allowed = true })
-		if allowed || w.done || view.forceClosePrompt {
-			t.Fatalf("first close: allowed=%v done=%v prompt=%v; want all false", allowed, w.done, view.forceClosePrompt)
+		if allowed || w.done || len(host.windows) != 1 {
+			t.Fatalf("first close: allowed=%v done=%v windows=%d; want wait with no dialog", allowed, w.done, len(host.windows))
 		}
 		ev := c.readEvent(t, 33)
 		if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
 			t.Fatalf("unexpected ClientMessage atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
 		}
 
-		// Repeated close requests never auto-destroy; they show the explicit per-window bar.
+		// Second close re-sends WM_DELETE_WINDOW (per ICCCM) and opens a Viva
+		// confirmation window with non-overlapping buttons even though the X
+		// window itself is only 120x80.
 		w.config.OnCloseRequest(func() { allowed = true })
-		w.config.OnCloseRequest(func() { allowed = true })
-		if allowed || w.done || !view.forceClosePrompt {
-			t.Fatalf("repeated close: allowed=%v done=%v prompt=%v; want prompt only", allowed, w.done, view.forceClosePrompt)
+		ev = c.readEvent(t, 33)
+		if binary.LittleEndian.Uint32(ev[8:]) != protocols || binary.LittleEndian.Uint32(ev[12:]) != deleteAtom {
+			t.Fatalf("second close did not re-send WM_DELETE_WINDOW: atoms %d/%d", binary.LittleEndian.Uint32(ev[8:]), binary.LittleEndian.Uint32(ev[12:]))
+		}
+		host.until(t, func() bool { return len(host.windows) == 2 })
+		confirm := host.windows[1]
+		if confirm.config.Width < 320 || confirm.config.Height < 128 {
+			t.Fatalf("confirmation window too small: %dx%d", confirm.config.Width, confirm.config.Height)
 		}
 
 		var canvas gfx.Canvas
-		w.config.Paint(&canvas, gfx.Size{Width: 420, Height: 240})
-		var sawForce, sawWait bool
+		size := gfx.Size{Width: float32(confirm.config.Width), Height: float32(confirm.config.Height)}
+		confirm.config.Paint(&canvas, size)
+		var waitHit, forceHit gfx.Hit
+		var sawWait, sawForce bool
+		for _, hit := range canvas.Hits() {
+			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseWait {
+				waitHit, sawWait = hit, true
+			}
+			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseAction {
+				forceHit, sawForce = hit, true
+			}
+		}
+		if !sawWait || !sawForce {
+			t.Fatalf("confirmation window missing buttons: wait=%v force=%v hits=%+v", sawWait, sawForce, canvas.Hits())
+		}
+		if waitHit.Bounds.X+waitHit.Bounds.Width > forceHit.Bounds.X {
+			t.Fatalf("confirmation buttons overlap: wait=%+v force=%+v", waitHit.Bounds, forceHit.Bounds)
+		}
+
+		// Clicking Keep waiting closes only the confirmation window.
+		clickButton := func(hit gfx.Hit) {
+			canvas.Reset()
+			canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
+			confirm.config.Paint(&canvas, size)
+			canvas.EndEventPass()
+			canvas.RunAfterPaint()
+		}
+		clickButton(waitHit)
+		host.until(t, func() bool { return confirm.done })
+		if allowed || w.done {
+			t.Fatalf("clicking Keep waiting closed X window: allowed=%v done=%v", allowed, w.done)
+		}
+
+		// Closing again re-sends WM_DELETE_WINDOW and re-opens the dialog;
+		// clicking Force close destroys the X window and allows closing.
+		w.config.OnCloseRequest(func() { allowed = true })
+		c.readEvent(t, 33)
+		host.until(t, func() bool { return len(host.windows) == 3 })
+		confirm = host.windows[2]
+		canvas = gfx.Canvas{}
+		confirm.config.Paint(&canvas, size)
+		sawForce = false
 		for _, hit := range canvas.Hits() {
 			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseAction {
-				sawForce = true
-			}
-			if hit.Role == gfx.RoleButton && hit.Label == m.X11ForceCloseWait {
-				sawWait = true
+				forceHit, sawForce = hit, true
 			}
 		}
-		if !sawForce || !sawWait {
-			t.Fatalf("force-close bar missing buttons: force=%v wait=%v hits=%+v", sawForce, sawWait, canvas.Hits())
+		if !sawForce {
+			t.Fatal("re-opened confirmation window missing Force close button")
 		}
-
-		// Clicking "Keep waiting" dismisses the bar without closing.
-		w.config.OnPointer(gfx.PointerEvent{
-			Kind:   gfx.PointerDown,
-			Button: gfx.PointerButtonPrimary,
-			X:      view.keepWaitingRect.X + view.keepWaitingRect.Width/2,
-			Y:      view.keepWaitingRect.Y + view.keepWaitingRect.Height/2,
-		})
-		if allowed || w.done || view.forceClosePrompt {
-			t.Fatalf("keep waiting: allowed=%v done=%v prompt=%v; want all false", allowed, w.done, view.forceClosePrompt)
-		}
-
-		// Closing again re-shows the bar; clicking "Force close" destroys the window.
-		w.config.OnCloseRequest(func() { allowed = true })
-		if !view.forceClosePrompt {
-			t.Fatal("closing again did not re-show force-close bar")
-		}
-		w.config.Paint(&canvas, gfx.Size{Width: 420, Height: 240})
-		w.config.OnPointer(gfx.PointerEvent{
-			Kind:   gfx.PointerDown,
-			Button: gfx.PointerButtonPrimary,
-			X:      view.forceCloseRect.X + view.forceCloseRect.Width/2,
-			Y:      view.forceCloseRect.Y + view.forceCloseRect.Height/2,
-		})
-		if !allowed {
-			t.Fatal("clicking Force close did not allow closing the native window")
-		}
+		clickButton(forceHit)
 		host.until(t, func() bool {
 			_, ok := display.server.WindowInfo(win)
-			return !ok && display.open[win] == nil
+			return allowed && confirm.done && !ok && display.open[win] == nil
 		})
 	})
 }

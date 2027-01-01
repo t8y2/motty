@@ -974,9 +974,13 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 	if !surfaceSizeOK(width, height) {
 		return
 	}
+	hasDstBg := false
+	if dstT.window != nil {
+		_, _, _, _, hasDstBg = s.resolveWindowBackgroundLocked(dstT.window)
+	}
 	srcBounds := rect{0, 0, srcT.surf.w, srcT.surf.h}
 	var missingDst []rect
-	if g.graphicsExposures || (dstT.window != nil && dstT.window.hasBackground) {
+	if g.graphicsExposures || hasDstBg {
 		srcReq := rect{srcX, srcY, width, height}
 		for _, m := range subtractRect([]rect{srcReq}, srcBounds) {
 			dr := rect{dstX + (m.X - srcX), dstY + (m.Y - srcY), m.W, m.H}
@@ -1034,7 +1038,7 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 			dstT.surf.set(sx, sy, applyPixel(g, srcPixel, dstT.surf.at(sx, sy), opaque, g.planeMask))
 		}
 	}
-	if dstT.window != nil && dstT.window.hasBackground {
+	if hasDstBg {
 		for _, dr := range missingDst {
 			s.fillWindowBackgroundLocked(dstT.window, dr)
 		}

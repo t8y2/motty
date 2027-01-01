@@ -2307,4 +2307,65 @@ func TestCopyAreaAndCopyPlaneSendNoExposeWhenEnabled(t *testing.T) {
 	if copiedVal&0xffffff != 0x00ff00 {
 		t.Fatalf("copied pixel in dstPix = %#08x, want green", copiedVal)
 	}
+
+	// ParentRelative child whose parent has NO defined background (even with red
+	// drawn onto the parent's surface) resolves to None and preserves blue.
+	createChild := func(id, parent uint32, mask, value uint32) {
+		var p []byte
+		put32(&p, id)
+		put32(&p, parent)
+		put16(&p, 0)
+		put16(&p, 0)
+		put16(&p, 16)
+		put16(&p, 16)
+		put16(&p, 0)
+		put16(&p, 1)
+		put32(&p, 0)
+		put32(&p, mask)
+		if mask != 0 {
+			put32(&p, value)
+		}
+		c.send(opCreateWindow, 0, p)
+	}
+	noBgParent := c.base | 13
+	createChild(noBgParent, rootWindowID, 0, 0)
+	c.mapTestWindow(noBgParent)
+	fillRect(noBgParent, 0xff0000, 0, 0, 16, 16) // red drawn content, NOT background
+	prNoBgChild := c.base | 14
+	createChild(prNoBgChild, noBgParent, cwBackPixmap, 1) // ParentRelative
+	c.mapTestWindow(prNoBgChild)
+	fillRect(prNoBgChild, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, prNoBgChild, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to ParentRelative(None) child emitted no GraphicsExposure")
+	}
+	server.mu.Lock()
+	prNoBgPix := server.windows[prNoBgChild].surf.at(11, 5)
+	server.mu.Unlock()
+	if prNoBgPix&0xffffff != 0x0000ff {
+		t.Fatalf("missing strip pixel in ParentRelative(None) child = %#08x, want preserved blue", prNoBgPix)
+	}
+
+	// Multi-level ParentRelative resolves up the ancestor chain to the nearest
+	// defined background (yellow on grandparent).
+	gp := c.base | 15
+	createChild(gp, rootWindowID, cwBackPixel, 0xffff00)
+	c.mapTestWindow(gp)
+	prParent := c.base | 16
+	createChild(prParent, gp, cwBackPixmap, 1)
+	c.mapTestWindow(prParent)
+	prChild := c.base | 17
+	createChild(prChild, prParent, cwBackPixmap, 1)
+	c.mapTestWindow(prChild)
+	fillRect(prChild, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, prChild, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to multi-level ParentRelative child emitted no GraphicsExposure")
+	}
+	server.mu.Lock()
+	prChildPix := server.windows[prChild].surf.at(11, 5)
+	server.mu.Unlock()
+	if prChildPix&0xffffff != 0xffff00 {
+		t.Fatalf("missing strip pixel in multi-level ParentRelative child = %#08x, want yellow ancestor background", prChildPix)
+	}
 }
