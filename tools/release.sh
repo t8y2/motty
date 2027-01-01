@@ -5,6 +5,8 @@
 #   tools/release.sh [--ref REF] [--out DIR] [--platforms mac,linux,windows]
 #                    [--installer FILE] [--viva-ref REF]
 #                    [--upload TAG [--notes FILE]]
+#   tools/release.sh --linux-deb ARCH [--qt-webengine-adapter FILE]
+#                    [--ref REF] [--viva-ref REF] [--out DIR]
 #   tools/release.sh --sums TAG --expect-viva SHA
 #   tools/release.sh --verify TAG --expect-viva SHA
 #   tools/release.sh --check-dir DIR --version V [--pubkey KEY]
@@ -76,12 +78,15 @@ appimage_runtime_x86_64_sha256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f
 appimage_runtime_aarch64_sha256=9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900
 ref=HEAD viva_ref=main out="" installer="" tag="" notes="" sums_tag="" platforms=""
 verify_tag="" check_dir="" check_version="" pubkey="" expect_viva=""
+linux_deb="" qt_adapter=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--ref) ref=$2; shift 2 ;;
 	--viva-ref) viva_ref=$2; shift 2 ;;
 	--out) out=$2; shift 2 ;;
 	--platforms) platforms=$2; shift 2 ;;
+	--linux-deb) linux_deb=$2; shift 2 ;;
+	--qt-webengine-adapter) qt_adapter=$2; shift 2 ;;
 	--installer) installer=$2; shift 2 ;;
 	--upload) tag=$2; shift 2 ;;
 	--notes) notes=$2; shift 2 ;;
@@ -95,6 +100,23 @@ while [ $# -gt 0 ]; do
 	*) echo "unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
+
+if [ -n "$linux_deb" ]; then
+	case "$linux_deb" in
+		amd64|arm64) ;;
+		*) echo "--linux-deb expects amd64 or arm64" >&2; exit 2 ;;
+	esac
+	if [ -n "$tag$sums_tag$verify_tag$check_dir$installer" ] || { [ -n "$platforms" ] && [ "$platforms" != linux ]; }; then
+		echo "--linux-deb builds a single local package; use the release matrix for upload or verification" >&2
+		exit 2
+	fi
+	platforms=linux
+fi
+if [ -n "$qt_adapter" ]; then
+	[ -n "$linux_deb" ] || { echo "--qt-webengine-adapter requires --linux-deb ARCH" >&2; exit 2; }
+	[ -f "$qt_adapter" ] || { echo "no such Qt WebEngine adapter: $qt_adapter" >&2; exit 1; }
+	qt_adapter=$(cd "$(dirname "$qt_adapter")" && pwd)/$(basename "$qt_adapter")
+fi
 
 sums() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 sums_packages() { if [ -f SIGNATURES ]; then sums motty* SIGNATURES; else sums motty*; fi; }
@@ -287,7 +309,11 @@ if [ -n "$tag" ] && [ "$tag" != "v$version" ]; then
 	echo "the release tag is $tag but viva.toml says version $version: the tag must be v$version" >&2
 	exit 1
 fi
-out=${out:-$here/build/release-$version}
+if [ -n "$linux_deb" ]; then
+	out=${out:-$here/build/deb-$version-$linux_deb}
+else
+	out=${out:-$here/build/release-$version}
+fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 [ -z "$installer" ] || [ -f "$installer" ] || { echo "no such installer: $installer" >&2; exit 1; }
@@ -342,7 +368,9 @@ build_package() {
 	# Build once, check the executable itself (including foreign targets), then
 	# package those same bytes. Explicit returns also work inside the Windows
 	# conditional below, where bash suppresses errexit inside called functions.
-	"$work/viva-cli" build --target "$target" --arch "$arch" -o "$program" || return
+	local tags=""
+	[ -z "$qt_adapter" ] || tags=vivagtk
+	"$work/viva-cli" build --target "$target" --arch "$arch" --tags "$tags" -o "$program" || return
 	# Package uses a supplied program as it is, signature included, so the
 	# Windows executable is signed here, before the check reads its bytes.
 	[ "$target" != windows ] || "$work/viva-cli" sign --target windows --program "$program" || return
@@ -370,6 +398,16 @@ build_package() {
 	"$work/viva-cli" package --target "$target" --arch "$arch" --program "$program" "${conpty[@]+"${conpty[@]}"}" "$@"
 }
 package() { build_package "$@" 2>&1 | sed 's/^/   /'; }
+
+if [ -n "$linux_deb" ]; then
+	deb_flags=(--format deb -o "$out")
+	if [ -n "$qt_adapter" ]; then
+		deb_flags+=(--qt-webengine-adapter "$qt_adapter")
+	fi
+	package linux "$linux_deb" "${deb_flags[@]}"
+	echo "== Debian package in $out"
+	exit 0
+fi
 
 # appimage_runtime ARCH prints the path of the pinned AppImage type 2 runtime for
 # the architecture, downloading and checking it once per run.

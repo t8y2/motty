@@ -72,6 +72,22 @@ lavapipe works). The script checks both displays, CPU rendering and startup
 with a broken Wayland connection or missing libraries. Each launch uses a
 temporary home and closes after the first frame.
 
+## Build a Debian package for Kylin and UOS
+
+From the build workspace, use the same package for both desktops of the same
+architecture. Build a local amd64 package with:
+
+```sh
+tools/release.sh --linux-deb amd64 --viva-ref <viva-commit>
+```
+
+Applications that use Viva's embedded web view can opt the package into the
+Qt WebEngine fallback. Add `--qt-webengine-adapter /path/to/libviva-qtwebengine.so`
+using an adapter built for the same CPU architecture and the target system's Qt
+5 runtime. The script builds with `vivagtk` and the packager installs the adapter
+beside the actual Motty executable. These commands produce test packages
+without starting the tagged release workflow.
+
 ## What each job does
 
 | Job | Runs on | Does |
