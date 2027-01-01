@@ -32,16 +32,15 @@ const (
 	// doubles while acknowledgements come back quickly, up to the remote's
 	// limit, the way the reference programs grow theirs.
 	streamFirstLine = 10 << 10
-	// streamDefaultLimit is the largest line when the remote names none.
-	streamDefaultLimit = 10 << 20
-	// streamMaxLimit bounds what a remote may ask for, so its "bufsize" cannot
-	// make one line larger than the window.
-	streamMaxLimit = 1 << 20
-	// streamWindow is how many base64 bytes may be waiting for an
-	// acknowledgement. It is what fills a long round trip. It stays under what
-	// the terminal's shells queue for writing (4 MiB for SSH, a local shell or
-	// a serial port): the owner hands all of a Feed's output to one write, and
-	// a shell that refuses it ends the transfer.
+	// streamMinLine is the shortest line, whatever "bufsize" a remote names:
+	// a tiny one would make a window's worth of lines mostly headers.
+	streamMinLine = 1 << 10
+	// streamWindow is how many bytes of data lines may be waiting for an
+	// acknowledgement. It is what fills a long round trip. The owner hands all
+	// of a Feed's output to one write, at most the window and one line, so a
+	// shell that takes less than that (telnet takes 64 KiB) gets a smaller
+	// window through SetLargestWrite; SSH, a local shell and a serial port
+	// take 4 MiB.
 	streamWindow = 2 << 20
 	// streamFastAck and streamSlowAck are the acknowledgement times that grow
 	// and shrink the line length.
@@ -66,6 +65,7 @@ type streamSend struct {
 	// first.
 	inflight []streamLine
 	waiting  int
+	window   int
 	line     int
 	limit    int
 	// closed means the file was read to its end and the encoder flushed.
@@ -87,12 +87,17 @@ type streamOut struct{ buffer *bytes.Buffer }
 
 func (out streamOut) Write(p []byte) (int, error) { return out.buffer.Write(p) }
 
-func newStreamSend(limit int64) (*streamSend, error) {
-	s := &streamSend{line: streamFirstLine, limit: streamDefaultLimit, read: make([]byte, streamReadSize)}
+// newStreamSend starts a file whose lines the remote wants at most limit long
+// (0 when it names none), with window bytes of lines allowed in flight. A
+// line, framing included, is at most half the window, so a Feed never writes
+// more than one and a half windows.
+func newStreamSend(limit int64, window int) (*streamSend, error) {
+	s := &streamSend{window: window, limit: window/2 - streamFraming, read: make([]byte, streamReadSize)}
 	if limit > 0 {
-		s.limit = int(min(limit, streamMaxLimit))
+		s.limit = int(min(limit, int64(s.limit)))
 	}
-	s.line = min(s.line, s.limit)
+	s.limit = max(s.limit, streamMinLine)
+	s.line = min(streamFirstLine, s.limit)
 	s.b64 = base64.NewEncoder(base64.StdEncoding, streamOut{&s.encoded})
 	encoder, err := zstd.NewWriter(s.b64, zstd.WithEncoderConcurrency(1))
 	if err != nil {
@@ -113,7 +118,7 @@ func (s *streamSend) close() {
 // file and its end marker are out.
 func (t *Transfer) streamFill() {
 	s := t.stream
-	for !s.ended && s.waiting < streamWindow {
+	for !s.ended && s.waiting < s.window {
 		if s.encoded.Len() >= s.line || (s.closed && s.encoded.Len() > 0) {
 			n := min(s.line, s.encoded.Len())
 			t.sendData(s.encoded.Next(n))
@@ -152,13 +157,17 @@ func (t *Transfer) streamFill() {
 	}
 }
 
+// streamFraming is what a data line adds to its payload: "#DATA:" and the
+// newline. The window counts it, since a shell queues it all.
+const streamFraming = len("#DATA:\n")
+
 func (t *Transfer) sendData(payload []byte) {
 	s := t.stream
 	t.output = append(t.output, "#DATA:"...)
 	t.output = append(t.output, payload...)
 	t.output = append(t.output, '\n')
 	s.inflight = append(s.inflight, streamLine{length: len(payload), sent: time.Now()})
-	s.waiting += len(payload)
+	s.waiting += len(payload) + streamFraming
 	t.stats.mostInFlight = max(t.stats.mostInFlight, len(s.inflight))
 }
 
@@ -218,7 +227,7 @@ func (t *Transfer) onStreamAck(payload string) {
 	}
 	s.acked = saved
 	s.inflight = s.inflight[1:]
-	s.waiting -= oldest.length
+	s.waiting -= oldest.length + streamFraming
 	t.adjustLine(oldest)
 	t.expect = "SUCC"
 	t.streamFill()
@@ -327,14 +336,21 @@ func (in *streamInput) stop() {
 	in.room.Broadcast()
 }
 
-// startStreamReceive begins decoding into file, which the goroutine owns until
+// startReceiveStream begins decoding into file, which the goroutine owns until
 // the stream ends or is stopped.
-func startStreamReceive(file io.Writer, digest hash.Hash, size int64) *streamReceive {
+func (t *Transfer) startReceiveStream(file io.Writer, digest hash.Hash, size int64) {
 	r := &streamReceive{done: make(chan struct{})}
 	r.input.more = sync.NewCond(&r.input.mu)
 	r.input.room = sync.NewCond(&r.input.mu)
+	t.receive = r
+	t.receiving.Store(r)
 	go r.decode(file, digest, size)
-	return r
+}
+
+// endReceiveStream forgets the receive once its goroutine is done.
+func (t *Transfer) endReceiveStream() {
+	t.receive = nil
+	t.receiving.Store(nil)
 }
 
 func (r *streamReceive) decode(file io.Writer, digest hash.Hash, size int64) {
@@ -416,6 +432,10 @@ func (t *Transfer) onStreamData(payload string) {
 		}
 		r.encoded = append(r.encoded[:0], r.encoded[whole:]...)
 		r.input.put(decoded[:n])
+		if err := r.err(); err != nil { // the decoder failed, or Interrupt, while put waited
+			t.fail(err)
+			return
+		}
 	}
 	t.expect = "DATA"
 }
@@ -430,7 +450,7 @@ func (t *Transfer) endStream() {
 	}
 	r.input.close()
 	<-r.done
-	t.receive = nil
+	t.endReceiveStream()
 	if err := r.err(); err != nil {
 		t.fail(err)
 		return

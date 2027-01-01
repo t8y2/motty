@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -68,7 +69,8 @@ const (
 
 // Transfer is the terminal side of one trzsz transfer. It is driven by the
 // terminal's owner: Feed takes what arrived from the remote, TakeOutput gives
-// back what must be written to it. It is not safe for concurrent use.
+// back what must be written to it. It is not safe for concurrent use, except
+// Interrupt.
 type Transfer struct {
 	sending bool
 	dir     string
@@ -83,10 +85,14 @@ type Transfer struct {
 	// the longest data line it wants under protocol 2.
 	protocol int
 	bufSize  int64
-	// stream and receive carry the current file under protocol 2.
-	stream  *streamSend
-	receive *streamReceive
-	stats   transferStats
+	// stream and receive carry the current file under protocol 2. receiving
+	// is receive again, for Interrupt on another goroutine.
+	stream    *streamSend
+	receive   *streamReceive
+	receiving atomic.Pointer[streamReceive]
+	stats     transferStats
+	// window is how many base64 bytes a protocol 2 upload keeps in flight.
+	window int
 
 	expect string
 	stage  stage
@@ -148,6 +154,7 @@ func newSend(files []SendFile, trigger Trigger, protocol int) (*Transfer, error)
 		stage:     stageConfig,
 		digest:    md5.New(),
 		chunkSize: sendChunk,
+		window:    streamWindow,
 	}
 	transfer.declare(true, protocol)
 	return transfer, nil
@@ -453,7 +460,7 @@ func (t *Transfer) onSendSize(payload string) {
 	}
 	t.digest.Reset()
 	if t.protocol >= streamProtocol {
-		stream, err := newStreamSend(t.bufSize)
+		stream, err := newStreamSend(t.bufSize, t.window)
 		if err != nil {
 			t.fail(err)
 			return
@@ -587,7 +594,7 @@ func (t *Transfer) onReceiveSize(payload string) {
 	t.sendInteger("SUCC", size)
 	t.digest = md5.New()
 	if t.protocol >= streamProtocol {
-		t.receive = startStreamReceive(t.current, t.digest, size)
+		t.startReceiveStream(t.current, t.digest, size)
 		t.expect, t.stage = "DATA", stageReceiveData
 		return
 	}
@@ -703,6 +710,24 @@ func (t *Transfer) failRemote(err error) {
 	t.discardReceived()
 }
 
+// Interrupt frees the goroutine driving the transfer when it is waiting for a
+// slow disk to take a download, so the Cancel that follows is handled at once
+// instead of after the disk has caught up. It is the one method that may be
+// called from another goroutine; the transfer then fails when it next runs.
+func (t *Transfer) Interrupt() {
+	if r := t.receiving.Load(); r != nil {
+		err := ErrCancelled
+		r.failed.CompareAndSwap(nil, &err)
+		r.input.stop()
+	}
+}
+
+// SetLargestWrite says how many bytes the shell takes in one write. A protocol
+// 2 upload keeps its output per Feed (the window and one line) under it.
+func (t *Transfer) SetLargestWrite(n int) {
+	t.window = min(streamWindow, n*2/3)
+}
+
 // Cancel ends the transfer and tells the remote why.
 func (t *Transfer) Cancel() {
 	if t.finished {
@@ -768,7 +793,7 @@ func (t *Transfer) closeFiles() {
 	}
 	if t.receive != nil {
 		t.receive.stop()
-		t.receive = nil
+		t.endReceiveStream()
 	}
 	if t.source != nil {
 		t.source.Close()

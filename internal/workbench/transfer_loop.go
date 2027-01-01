@@ -78,6 +78,11 @@ func (loop *transferLoop) stop() {
 }
 
 func (loop *transferLoop) cancel() {
+	// The loop may be blocked inside the engine, waiting for a slow disk;
+	// free it so it reaches the cancel below.
+	if interrupter, ok := loop.engine.(interface{ Interrupt() }); ok {
+		interrupter.Interrupt()
+	}
 	select {
 	case loop.cancelCh <- struct{}{}:
 	default:

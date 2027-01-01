@@ -41,6 +41,9 @@ type peer struct {
 	// holds bytes up without limiting how many are on their way.
 	delay time.Duration
 	sent  chan timedChunk
+	// largestWrite, when set, is the most one write may carry, as a shell
+	// that refuses a larger one; the transfer fails the way it would there.
+	largestWrite int
 }
 
 type timedChunk struct {
@@ -141,6 +144,9 @@ func (p *peer) pump(t testing.TB, engine *Transfer, initial []byte) {
 	t.Helper()
 	flush := func() {
 		if out := engine.TakeOutput(nil); len(out) > 0 {
+			if p.largestWrite > 0 && len(out) > p.largestWrite {
+				t.Fatalf("one write of %d bytes, over the %d the shell takes", len(out), p.largestWrite)
+			}
 			p.sent <- timedChunk{time.Now(), out}
 		}
 	}

@@ -555,6 +555,11 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	transfer.engine, transfer.phase = engine, transferRunning
 	transfer.sessionID = session.ID
 	transfer.lastActive = state.now()
+	if trzszTransfer, ok := engine.(trzszEngine); ok && session.term != nil {
+		if limited, ok := session.term.shell.(interface{ LargestWrite() int }); ok {
+			trzszTransfer.SetLargestWrite(limited.LargestWrite())
+		}
+	}
 	log.Printf("motty: zmodem: session %d started, sending=%v", session.ID, transfer.sending)
 	state.attachZmodemDetail(session, engine)
 	if session.term != nil {
