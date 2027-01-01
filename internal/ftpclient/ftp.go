@@ -1572,10 +1572,20 @@ func stripQuotedReplyText(text string) string {
 	return b.String()
 }
 
+// isFTPReplyError reports whether err carries an FTP server reply rather than
+// a transport, DNS, TLS, or local error.
+func isFTPReplyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var fe *ftpError
+	return errors.As(err, &fe) || strings.HasPrefix(err.Error(), "ftp: ")
+}
+
 // IsPermissionError recognizes access refusals before either the protocol
 // or file backend interprets other words in the reply as a missing path.
 func IsPermissionError(err error) bool {
-	if err == nil {
+	if !isFTPReplyError(err) {
 		return false
 	}
 	text := ftpErrorReason(err)
@@ -1588,15 +1598,15 @@ func IsPermissionError(err error) bool {
 }
 
 // IsNotFoundError reports whether err is a server reply explicitly indicating
-// a missing file or directory (never a permission refusal).
+// a missing file or directory (never a permission refusal or transport error).
 func IsNotFoundError(err error) bool {
-	if err == nil || IsPermissionError(err) {
+	if !isFTPReplyError(err) || IsPermissionError(err) {
 		return false
 	}
 	var fe *ftpError
 	if errors.As(err, &fe) {
 		switch fe.code {
-		case 450, 550, 551:
+		case 450, 550, 551, 553:
 		default:
 			return false
 		}
@@ -1606,7 +1616,7 @@ func IsNotFoundError(err error) bool {
 
 func isNotFoundReason(reason string) bool {
 	for _, p := range []string{
-		"no such", "not found", "doesn't exist", "does not exist",
+		"no such file", "no such directory", "no such path", "not found", "doesn't exist", "does not exist",
 		"cannot find", "can't find", "nothing to",
 		"can't check for file existence", "cannot check for file existence",
 		"no file", "not exist",
@@ -1621,9 +1631,10 @@ func isNotFoundReason(reason string) bool {
 }
 
 // IsExistError reports whether err is a server reply explicitly indicating
-// that the target already exists (never a permission refusal or quota error).
+// that the target already exists (never a permission refusal, quota error, or
+// transport error).
 func IsExistError(err error) bool {
-	if err == nil || IsPermissionError(err) {
+	if !isFTPReplyError(err) || IsPermissionError(err) {
 		return false
 	}
 	var fe *ftpError

@@ -548,6 +548,15 @@ func TestFTPBackendDiscardsFailedDirectoryProbe(t *testing.T) {
 	}
 }
 
+func TestFTPBackendDoesNotMapDNSErrorToNotExist(t *testing.T) {
+	dnsErr := errors.New("dial tcp: lookup example.invalid: no such host")
+	remote := OpenFTP(func() (FTPAccount, error) { return nil, dnsErr }, "").(*ftpRemote)
+	defer remote.Close()
+	if err := remote.CreateFile("/new"); !errors.Is(err, dnsErr) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CreateFile DNS error = %v, want raw DNS error", err)
+	}
+}
+
 func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
 	fake := newFakeFTP()
 	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)

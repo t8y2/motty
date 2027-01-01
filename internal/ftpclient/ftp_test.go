@@ -2937,6 +2937,19 @@ func TestFTPErrorQuotedAndUnquotedFilenameDoesNotSpoofClassification(t *testing.
 			text:           `550 Permission denied: file already exists`,
 			wantPermission: true,
 		},
+		{
+			name:         "553 missing file reply classifies as not found",
+			code:         553,
+			target:       "/missing.txt",
+			text:         `553 Can't open that file: No such file or directory`,
+			wantNotFound: true,
+		},
+		{
+			name:   "550 no such host reply does not classify as not found",
+			code:   550,
+			target: "/file.txt",
+			text:   `550 lookup example.invalid: no such host`,
+		},
 	}
 
 	for _, tc := range cases {
@@ -2952,6 +2965,17 @@ func TestFTPErrorQuotedAndUnquotedFilenameDoesNotSpoofClassification(t *testing.
 				t.Errorf("IsExistError = %v, want %v (reason=%q)", got, tc.wantExist, ftpErrorReason(fe))
 			}
 		})
+	}
+
+	// Non-FTP transport/DNS errors must never be classified as FTP replies.
+	for _, err := range []error{
+		errors.New("dial tcp: lookup example.invalid: no such host"),
+		errors.New("connectex: permission denied"),
+		errors.New("file already exists"),
+	} {
+		if IsPermissionError(err) || IsNotFoundError(err) || IsExistError(err) {
+			t.Errorf("non-FTP error %q misclassified as FTP reply", err)
+		}
 	}
 }
 
