@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/text"
 
 	"motty/internal/adb"
+	"motty/internal/hdc"
 )
 
 // The device tab's screen-mirroring button, in the pane's tools.
@@ -26,13 +27,28 @@ func (state *State) clickADBMirror() {
 }
 
 // scanADBDevices refreshes the host form's device list off the window thread.
-// A wireless selector typed in the device field is connected first, since adb
-// lists a wireless device only once it is connected. A result for a dialog
-// that has since closed or loaded another host is ignored.
+// A wireless selector typed in the device field is connected first, since the
+// tool lists a wireless device only once it is connected. A result for a
+// dialog that has since closed or loaded another host is ignored. The name is
+// historical: the form uses it for both adb and hdc.
 func (state *State) scanADBDevices() {
 	editor := &state.editor
 	if editor.adbScanning {
 		return
+	}
+	protocol := editor.protocol
+	scan := state.options.ADBDevices
+	if protocol == protocolHDC {
+		scan = state.options.HDCDevices
+	}
+	if scan == nil {
+		client := adb.Client{}
+		if protocol == protocolHDC {
+			hdcClient := hdc.Client{}
+			scan = hdcClient.Discover
+		} else {
+			scan = client.Discover
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	editor.adbScanCancel = cancel
@@ -40,12 +56,12 @@ func (state *State) scanADBDevices() {
 	editor.adbScanGeneration++
 	generation := editor.adbScanGeneration
 	state.dialogError = ""
-	scan, selector := state.options.ADBDevices, editor.value(fieldAddress)
+	selector := editor.value(fieldAddress)
 	go func() {
 		devices, err := scan(ctx, selector)
 		state.aiPost(func(state *State) {
 			editor := &state.editor
-			if generation != editor.adbScanGeneration || state.modal != modalNewHost {
+			if generation != editor.adbScanGeneration || state.modal != modalNewHost || editor.protocol != protocol {
 				return
 			}
 			editor.adbScanning = false
@@ -53,10 +69,14 @@ func (state *State) scanADBDevices() {
 			switch {
 			case err != nil:
 				editor.adbDevices = devices
-				state.dialogError = state.adbError(err, selector)
+				state.dialogError = state.deviceError(err, selector, protocol)
 			case len(devices) == 0:
 				editor.adbDevices = devices
-				state.dialogError = state.messages.Tools.ADBNoDevices
+				if protocol == protocolHDC {
+					state.dialogError = state.messages.Tools.HDCNoDevices
+				} else {
+					state.dialogError = state.messages.Tools.ADBNoDevices
+				}
 			default:
 				editor.adbDevices = devices
 				// One connected device needs no choice: fill it in, unless the
@@ -71,7 +91,15 @@ func (state *State) scanADBDevices() {
 	}()
 }
 
-// adbError explains a failed detection in the dialog.
+// deviceError explains a failed detection in the dialog.
+func (state *State) deviceError(err error, selector string, protocol hostProtocol) string {
+	if protocol == protocolHDC {
+		return state.hdcError(err, selector)
+	}
+	return state.adbError(err, selector)
+}
+
+// adbError explains a failed ADB detection in the dialog.
 func (state *State) adbError(err error, selector string) string {
 	switch {
 	case errors.Is(err, adb.ErrADBNotFound):
@@ -80,6 +108,17 @@ func (state *State) adbError(err error, selector string) string {
 		return fmt.Sprintf(state.messages.Tools.ADBConnectFailedFmt, selector)
 	}
 	return state.messages.Tools.ADBDiscoveryFailed
+}
+
+// hdcError explains a failed HDC detection in the dialog.
+func (state *State) hdcError(err error, selector string) string {
+	switch {
+	case errors.Is(err, hdc.ErrHDCNotFound):
+		return state.messages.Tools.HDCNotFound
+	case errors.Is(err, hdc.ErrConnectFailed):
+		return fmt.Sprintf(state.messages.Tools.HDCConnectFailedFmt, selector)
+	}
+	return state.messages.Tools.HDCDiscoveryFailed
 }
 
 // launchADBMirror opens scrcpy for one host. The action is explicit, so the

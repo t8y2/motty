@@ -356,6 +356,9 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	}
 	if sftpclient.IsDevice(remote) {
 		protocol = "adb"
+		if host.Protocol == protocolHDC {
+			protocol = "hdc"
+		}
 	}
 	if sftpclient.IsSCP(remote) && args.Existing == "resume" {
 		return errors.New("SCP does not support resume; choose fail or replace explicitly")

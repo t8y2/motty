@@ -24,4 +24,5 @@ type HostTypeMessages struct {
 	DescLocal         string
 	DescWSL           string
 	DescADB           string
+	DescHDC           string
 }

@@ -213,6 +213,7 @@ var ruLiteral = map[string]string{
 	"Tools.ImportEncodingSampleUTF8Fmt":            "UTF-8: %s",
 	"Tools.ImportGuideURL":                         "https://motty.page/en/docs/connections/hosts-and-authentication#import",
 	"Tools.ProtocolADB":                            "ADB",
+	"Tools.ProtocolHDC":                            "HDC",
 	"Tools.ProtocolET":                             "ET",
 	"Tools.ProtocolFTP":                            "FTP",
 	"Tools.ProtocolMosh":                           "Mosh",

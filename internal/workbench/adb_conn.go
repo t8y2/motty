@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"motty/internal/adb"
-	"motty/internal/i18n"
+	"motty/internal/hdc"
 	"motty/internal/localshell"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
@@ -21,39 +21,195 @@ import (
 	"motty/internal/termsize"
 )
 
-// adbConn is the Connection of an Android device tab. There is no ssh server
-// and no handshake worth showing: the tab is connected once adb lists the
-// device in the "device" state, its terminal runs `adb shell`, and its file
-// panel runs commands and streams through the same adb executable.
-type adbConn struct {
-	mu       sync.Mutex
-	status   sshconn.Status
-	client   adb.Client
-	serial   string
-	messages i18n.ToolsMessages
-	notify   func()
-	cancel   context.CancelFunc
-	ctx      context.Context
+// deviceTool is the local device connector a device tab runs on: Android's adb
+// or OpenHarmony's hdc. The connection and the file backend speak to the
+// device only through it.
+type deviceTool interface {
+	Name() string
+	Executable() (string, error)
+	Discover(ctx context.Context, selector string) ([]adb.Device, error)
+	Devices(ctx context.Context) ([]adb.Device, error)
+	Connect(ctx context.Context, selector string) error
+	IsNetworkSelector(selector string) bool
+	ShellArgs(serial string) []string
+	Output(ctx context.Context, executable, serial, command string, limit int) ([]byte, error)
+	StreamShell(ctx context.Context, executable, serial, command string, maxLineBytes int, onLine func([]byte) bool) error
+	Runner(executable, serial string) sftpclient.DeviceRunner
+	// IntegrationSupported reports whether the device shell can load the
+	// directory reporter script. Android's mksh reads it; OpenHarmony's shell
+	// stays a plain one.
+	IntegrationSupported() bool
+	ReporterPrefix() string
+	InstallDirectoryReporter(ctx context.Context, executable, serial, reporterPath, token string) bool
+}
+
+// deviceLogcatTool is what an Android transport offers the logcat panel. HDC
+// has no logcat.
+type deviceLogcatTool interface {
+	StreamLogcat(ctx context.Context, executable, serial string, options adb.LogcatOptions, maxLineBytes int, onStart func(), onLine func([]byte) bool) error
+	ClearLogcat(ctx context.Context, executable, serial string, buffer adb.LogcatBuffer) error
+	ResolvePackagePIDs(ctx context.Context, executable, serial, pkg string) ([]int, error)
+	ListProcesses(ctx context.Context, executable, serial string) ([]adb.LogcatProcess, error)
+}
+
+type adbDeviceTool struct{ client adb.Client }
+
+func (adbDeviceTool) Name() string { return "adb" }
+
+func (tool adbDeviceTool) Executable() (string, error) {
+	return tool.client.Executable()
+}
+
+func (tool adbDeviceTool) Discover(ctx context.Context, selector string) ([]adb.Device, error) {
+	return tool.client.Discover(ctx, selector)
+}
+
+func (tool adbDeviceTool) Devices(ctx context.Context) ([]adb.Device, error) {
+	return tool.client.Devices(ctx)
+}
+
+func (tool adbDeviceTool) Connect(ctx context.Context, selector string) error {
+	return tool.client.Connect(ctx, selector)
+}
+
+func (adbDeviceTool) IsNetworkSelector(selector string) bool { return adb.IsNetworkSelector(selector) }
+
+func (adbDeviceTool) ShellArgs(serial string) []string {
+	return []string{"-s", serial, "shell", "-t"}
+}
+
+func (tool adbDeviceTool) Output(ctx context.Context, executable, serial, command string, limit int) ([]byte, error) {
+	return tool.client.Output(ctx, executable, serial, command, limit)
+}
+
+func (tool adbDeviceTool) StreamShell(ctx context.Context, executable, serial, command string, maxLineBytes int, onLine func([]byte) bool) error {
+	return tool.client.StreamShell(ctx, executable, serial, command, maxLineBytes, onLine)
+}
+
+func (adbDeviceTool) Runner(executable, serial string) sftpclient.DeviceRunner {
+	return adb.Runner{ADB: executable, Serial: serial}
+}
+
+func (adbDeviceTool) IntegrationSupported() bool { return true }
+
+func (adbDeviceTool) ReporterPrefix() string { return adbReporterPrefix }
+
+func (adbDeviceTool) InstallDirectoryReporter(ctx context.Context, executable, serial, reporterPath, token string) bool {
+	writer, err := (adb.Runner{ADB: executable, Serial: serial}).OpenWriteContext(ctx, reporterPath, false)
+	if err != nil {
+		return false
+	}
+	_, writeErr := io.WriteString(writer, strings.Replace(adbShellReporter, "$MOTTY_ADB_TOKEN", shellQuote(token), 1))
+	closeErr := writer.Close()
+	return writeErr == nil && closeErr == nil
+}
+
+func (tool adbDeviceTool) StreamLogcat(ctx context.Context, executable, serial string, options adb.LogcatOptions, maxLineBytes int, onStart func(), onLine func([]byte) bool) error {
+	return tool.client.StreamLogcat(ctx, executable, serial, options, maxLineBytes, onStart, onLine)
+}
+
+func (tool adbDeviceTool) ClearLogcat(ctx context.Context, executable, serial string, buffer adb.LogcatBuffer) error {
+	return tool.client.ClearLogcat(ctx, executable, serial, buffer)
+}
+
+func (tool adbDeviceTool) ResolvePackagePIDs(ctx context.Context, executable, serial, pkg string) ([]int, error) {
+	return tool.client.ResolvePackagePIDs(ctx, executable, serial, pkg)
+}
+
+func (tool adbDeviceTool) ListProcesses(ctx context.Context, executable, serial string) ([]adb.LogcatProcess, error) {
+	return tool.client.ListProcesses(ctx, executable, serial)
+}
+
+type hdcDeviceTool struct{}
+
+func (hdcDeviceTool) Name() string { return "hdc" }
+
+func (hdcDeviceTool) Executable() (string, error) {
+	return (hdc.Client{}).Executable()
+}
+
+func (hdcDeviceTool) Discover(ctx context.Context, selector string) ([]adb.Device, error) {
+	return (hdc.Client{}).Discover(ctx, selector)
+}
+
+func (hdcDeviceTool) Devices(ctx context.Context) ([]adb.Device, error) {
+	return (hdc.Client{}).Devices(ctx)
+}
+
+func (hdcDeviceTool) Connect(ctx context.Context, selector string) error {
+	return (hdc.Client{}).Connect(ctx, selector)
+}
+
+func (hdcDeviceTool) IsNetworkSelector(selector string) bool { return hdc.IsNetworkSelector(selector) }
+
+func (hdcDeviceTool) ShellArgs(serial string) []string {
+	return []string{"-t", serial, "shell"}
+}
+
+func (hdcDeviceTool) Output(ctx context.Context, executable, serial, command string, limit int) ([]byte, error) {
+	return (hdc.Client{}).Output(ctx, executable, serial, command, limit)
+}
+
+func (hdcDeviceTool) StreamShell(ctx context.Context, executable, serial, command string, maxLineBytes int, onLine func([]byte) bool) error {
+	return (hdc.Client{}).StreamShell(ctx, executable, serial, command, maxLineBytes, onLine)
+}
+
+func (hdcDeviceTool) Runner(executable, serial string) sftpclient.DeviceRunner {
+	return hdc.Runner{HDC: executable, Serial: serial}
+}
+
+func (hdcDeviceTool) IntegrationSupported() bool { return false }
+
+func (hdcDeviceTool) ReporterPrefix() string { return "" }
+
+func (hdcDeviceTool) InstallDirectoryReporter(context.Context, string, string, string, string) bool {
+	return false
+}
+
+// deviceConn is the Connection of a device tab. There is no ssh server and no
+// handshake worth showing: the tab is connected once the device tool lists the
+// device in the "device" state, its terminal runs the tool's shell, and its
+// file panel runs commands and streams through the same executable.
+type deviceConn struct {
+	mu         sync.Mutex
+	status     sshconn.Status
+	tool       deviceTool
+	serial     string
+	missingFmt string
+	stateFmt   string
+	notify     func()
+	cancel     context.CancelFunc
+	ctx        context.Context
 }
 
 // newADBConn starts checking that adb knows the device and returns at once, so
 // the tab shows the connection page while adb answers.
-func (state *State) newADBConn(host Host, notify func()) *adbConn {
+func (state *State) newADBConn(host Host, notify func()) *deviceConn {
+	return state.newDeviceConn(host, notify, adbDeviceTool{}, state.messages.Tools.ADBDeviceMissingFmt, state.messages.Tools.ADBDeviceStateFmt)
+}
+
+// newHDCConn starts checking that hdc knows the device and returns at once.
+func (state *State) newHDCConn(host Host, notify func()) *deviceConn {
+	return state.newDeviceConn(host, notify, hdcDeviceTool{}, state.messages.Tools.HDCDeviceMissingFmt, state.messages.Tools.HDCDeviceStateFmt)
+}
+
+func (state *State) newDeviceConn(host Host, notify func(), tool deviceTool, missingFmt, stateFmt string) *deviceConn {
 	ctx, cancel := context.WithCancel(context.Background())
-	conn := &adbConn{
-		client:   adb.Client{},
-		serial:   host.Address,
-		messages: state.messages.Tools,
-		notify:   notify,
-		cancel:   cancel,
-		ctx:      ctx,
-		status:   sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting},
+	conn := &deviceConn{
+		tool:       tool,
+		serial:     host.Address,
+		missingFmt: missingFmt,
+		stateFmt:   stateFmt,
+		notify:     notify,
+		cancel:     cancel,
+		ctx:        ctx,
+		status:     sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting},
 	}
 	go conn.run(ctx)
 	return conn
 }
 
-func (conn *adbConn) run(ctx context.Context) {
+func (conn *deviceConn) run(ctx context.Context) {
 	err := conn.check(ctx)
 	conn.mu.Lock()
 	conn.status.Version++
@@ -65,7 +221,7 @@ func (conn *adbConn) run(ctx context.Context) {
 		conn.status.Err = err
 	default:
 		conn.status.Phase = sshconn.PhaseConnected
-		conn.status.Method = "adb"
+		conn.status.Method = conn.tool.Name()
 	}
 	conn.mu.Unlock()
 	if conn.notify != nil {
@@ -73,14 +229,14 @@ func (conn *adbConn) run(ctx context.Context) {
 	}
 }
 
-// check finds the device adb was asked for. A wireless selector is connected
-// first; the device list is the answer either way, so a connect that fails to
-// add anything still reports the missing or unauthorized device.
-func (conn *adbConn) check(ctx context.Context) error {
-	if adb.IsNetworkSelector(conn.serial) {
-		_ = conn.client.Connect(ctx, conn.serial)
+// check finds the device the tool was asked for. A network selector is
+// connected first; the device list is the answer either way, so a connect that
+// fails to add anything still reports the missing or unauthorized device.
+func (conn *deviceConn) check(ctx context.Context) error {
+	if conn.tool.IsNetworkSelector(conn.serial) {
+		_ = conn.tool.Connect(ctx, conn.serial)
 	}
-	devices, err := conn.client.Devices(ctx)
+	devices, err := conn.tool.Devices(ctx)
 	if err != nil {
 		return err
 	}
@@ -91,32 +247,32 @@ func (conn *adbConn) check(ctx context.Context) error {
 		if device.State == "device" {
 			return nil
 		}
-		return errors.New(fmt.Sprintf(conn.messages.ADBDeviceStateFmt, device.Serial, device.State))
+		return errors.New(fmt.Sprintf(conn.stateFmt, device.Serial, device.State))
 	}
-	return errors.New(fmt.Sprintf(conn.messages.ADBDeviceMissingFmt, conn.serial))
+	return errors.New(fmt.Sprintf(conn.missingFmt, conn.serial))
 }
 
-func (conn *adbConn) Status() sshconn.Status {
+func (conn *deviceConn) Status() sshconn.Status {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 	return conn.status
 }
 
-func (conn *adbConn) TrustHostKey(bool)          {}
-func (conn *adbConn) RejectHostKey()             {}
-func (conn *adbConn) SubmitPassword(string)      {}
-func (conn *adbConn) SubmitAnswers([]string)     {}
-func (conn *adbConn) SubmitKeyPassphrase(string) {}
-func (conn *adbConn) SkipIdentity()              {}
+func (conn *deviceConn) TrustHostKey(bool)          {}
+func (conn *deviceConn) RejectHostKey()             {}
+func (conn *deviceConn) SubmitPassword(string)      {}
+func (conn *deviceConn) SubmitAnswers([]string)     {}
+func (conn *deviceConn) SubmitKeyPassphrase(string) {}
+func (conn *deviceConn) SkipIdentity()              {}
 
 // Cancel stops the device check. The shell is the terminal's to close.
-func (conn *adbConn) Cancel() { conn.cancel() }
+func (conn *deviceConn) Cancel() { conn.cancel() }
 
-func (*adbConn) opensShellSlowly() bool { return true }
+func (*deviceConn) opensShellSlowly() bool { return true }
 
 // OpenShell runs the device's interactive shell in a local pty.
-func (conn *adbConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
-	executable, err := conn.client.Executable()
+func (conn *deviceConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
+	executable, err := conn.tool.Executable()
 	if err != nil {
 		return nil, err
 	}
@@ -127,21 +283,21 @@ func (conn *adbConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	var reporterPath string
 	var cleanup func()
 	integrated := false
-	if config.IntegrationToken != "" {
-		reporterPath = adbReporterPrefix + rand.Text()
+	if conn.tool.IntegrationSupported() && config.IntegrationToken != "" {
+		reporterPath = conn.tool.ReporterPrefix() + rand.Text()
 		cleanup = sync.OnceFunc(func() {
 			go func() {
 				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				for range 2 {
-					if _, err := conn.client.Output(cleanupCtx, executable, conn.serial, "rm -f "+shellQuote(reporterPath), 1024); err == nil || cleanupCtx.Err() != nil {
+					if _, err := conn.tool.Output(cleanupCtx, executable, conn.serial, "rm -f "+shellQuote(reporterPath), 1024); err == nil || cleanupCtx.Err() != nil {
 						return
 					}
 				}
 			}()
 		})
 		installCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		integrated = conn.installDirectoryReporter(installCtx, executable, reporterPath, config.IntegrationToken)
+		integrated = conn.tool.InstallDirectoryReporter(installCtx, executable, conn.serial, reporterPath, config.IntegrationToken)
 		cancel()
 		if !integrated {
 			cleanup()
@@ -155,7 +311,7 @@ func (conn *adbConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	}
 	shell, err := localshell.Start(localshell.Config{
 		Shell:       executable,
-		Args:        []string{"-s", conn.serial, "shell", "-t"},
+		Args:        conn.tool.ShellArgs(conn.serial),
 		Cols:        config.Cols,
 		Rows:        config.Rows,
 		PixelWidth:  config.PixelWidth,
@@ -417,66 +573,57 @@ func adbStartup(reporterPath string) string {
 	return "ENV=" + shellQuote(reporterPath) + " exec sh\n"
 }
 
-func (conn *adbConn) installDirectoryReporter(ctx context.Context, executable, reporterPath, token string) bool {
-	writer, err := (adb.Runner{ADB: executable, Serial: conn.serial}).OpenWriteContext(ctx, reporterPath, false)
-	if err != nil {
-		return false
-	}
-	_, writeErr := io.WriteString(writer, strings.Replace(adbShellReporter, "$MOTTY_ADB_TOKEN", shellQuote(token), 1))
-	closeErr := writer.Close()
-	return writeErr == nil && closeErr == nil
-}
-
 // OpenSFTP opens the device's files. The panel uses the same lookup as the
-// terminal, so a host with adb on its PATH stays connected while the window is.
-func (conn *adbConn) OpenSFTP() (sftpclient.Remote, error) {
-	executable, err := conn.client.Executable()
+// terminal, so a host with the tool on its PATH stays connected while the
+// window is.
+func (conn *deviceConn) OpenSFTP() (sftpclient.Remote, error) {
+	executable, err := conn.tool.Executable()
 	if err != nil {
 		return nil, err
 	}
-	return sftpclient.OpenDevice(adb.Runner{ADB: executable, Serial: conn.serial}), nil
+	return sftpclient.OpenDevice(conn.tool.Runner(executable, conn.serial)), nil
 }
 
 // RunCommand runs one bounded command in the device shell.
-func (conn *adbConn) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
-	executable, err := conn.client.Executable()
+func (conn *deviceConn) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
+	executable, err := conn.tool.Executable()
 	if err != nil {
 		return nil, err
 	}
 	opCtx, cleanup := conn.bindContext(ctx)
 	defer cleanup()
-	return conn.client.Output(opCtx, executable, conn.serial, command, limit)
+	return conn.tool.Output(opCtx, executable, conn.serial, command, limit)
 }
 
-func (conn *adbConn) DialContext(context.Context, string, string) (net.Conn, error) {
+func (conn *deviceConn) DialContext(context.Context, string, string) (net.Conn, error) {
 	return nil, errNoServer
 }
 
-func (conn *adbConn) DialShellContext(context.Context, string, string) (net.Conn, error) {
+func (conn *deviceConn) DialShellContext(context.Context, string, string) (net.Conn, error) {
 	return nil, errNoServer
 }
 
-func (conn *adbConn) Listen(string, string) (net.Listener, error) { return nil, errNoServer }
+func (conn *deviceConn) Listen(string, string) (net.Listener, error) { return nil, errNoServer }
 
-func (conn *adbConn) ListenContext(context.Context, string, string, func(net.Listener) error) (net.Listener, error) {
+func (conn *deviceConn) ListenContext(context.Context, string, string, func(net.Listener) error) (net.Listener, error) {
 	return nil, errNoServer
 }
 
-func (conn *adbConn) Exec(context.Context, string, int) (sshconn.ExecResult, error) {
+func (conn *deviceConn) Exec(context.Context, string, int) (sshconn.ExecResult, error) {
 	return sshconn.ExecResult{}, errNoServer
 }
 
-func (conn *adbConn) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
-	executable, err := conn.client.Executable()
+func (conn *deviceConn) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	executable, err := conn.tool.Executable()
 	if err != nil {
 		return err
 	}
 	opCtx, cleanup := conn.bindContext(ctx)
 	defer cleanup()
-	return conn.client.StreamShell(opCtx, executable, conn.serial, command, limit, line)
+	return conn.tool.StreamShell(opCtx, executable, conn.serial, command, limit, line)
 }
 
-func (conn *adbConn) bindContext(ctx context.Context) (context.Context, func()) {
+func (conn *deviceConn) bindContext(ctx context.Context) (context.Context, func()) {
 	opCtx, cancel := context.WithCancel(ctx)
 	if conn.ctx == nil {
 		return opCtx, cancel
@@ -492,47 +639,59 @@ func (conn *adbConn) bindContext(ctx context.Context) (context.Context, func()) 
 	}
 }
 
+func (conn *deviceConn) logcatTool() (deviceLogcatTool, string, error) {
+	tool, ok := conn.tool.(deviceLogcatTool)
+	if !ok {
+		return nil, "", errors.New("workbench: logcat is not available for this device")
+	}
+	executable, err := conn.tool.Executable()
+	if err != nil {
+		return nil, "", err
+	}
+	return tool, executable, nil
+}
+
 // StreamLogcat follows `adb -s <serial> logcat -v threadtime` on the connected
 // device. Canceling either ctx or the connection terminates the adb subprocess.
-func (conn *adbConn) StreamLogcat(ctx context.Context, options adb.LogcatOptions, maxLineBytes int, onStart func(), onLine func([]byte) bool) error {
-	executable, err := conn.client.Executable()
+func (conn *deviceConn) StreamLogcat(ctx context.Context, options adb.LogcatOptions, maxLineBytes int, onStart func(), onLine func([]byte) bool) error {
+	tool, executable, err := conn.logcatTool()
 	if err != nil {
 		return err
 	}
 	opCtx, cleanup := conn.bindContext(ctx)
 	defer cleanup()
-	return conn.client.StreamLogcat(opCtx, executable, conn.serial, options, maxLineBytes, onStart, onLine)
+	return tool.StreamLogcat(opCtx, executable, conn.serial, options, maxLineBytes, onStart, onLine)
 }
 
 // ClearLogcat clears the device's logcat ring buffer via `adb logcat -c`.
-func (conn *adbConn) ClearLogcat(ctx context.Context, buffer adb.LogcatBuffer) error {
-	executable, err := conn.client.Executable()
+func (conn *deviceConn) ClearLogcat(ctx context.Context, buffer adb.LogcatBuffer) error {
+	tool, executable, err := conn.logcatTool()
 	if err != nil {
 		return err
 	}
 	opCtx, cleanup := conn.bindContext(ctx)
 	defer cleanup()
-	return conn.client.ClearLogcat(opCtx, executable, conn.serial, buffer)
+	return tool.ClearLogcat(opCtx, executable, conn.serial, buffer)
 }
 
 // ResolvePackagePIDs resolves an Android package or process name via `pidof`.
-func (conn *adbConn) ResolvePackagePIDs(ctx context.Context, pkg string) ([]int, error) {
-	executable, err := conn.client.Executable()
+func (conn *deviceConn) ResolvePackagePIDs(ctx context.Context, pkg string) ([]int, error) {
+	tool, executable, err := conn.logcatTool()
 	if err != nil {
 		return nil, err
 	}
 	opCtx, cleanup := conn.bindContext(ctx)
 	defer cleanup()
-	return conn.client.ResolvePackagePIDs(opCtx, executable, conn.serial, pkg)
+	return tool.ResolvePackagePIDs(opCtx, executable, conn.serial, pkg)
 }
 
 // ListProcesses lists running processes on the connected Android device.
-func (conn *adbConn) ListProcesses(ctx context.Context) ([]adb.LogcatProcess, error) {
-	executable, err := conn.client.Executable()
+func (conn *deviceConn) ListProcesses(ctx context.Context) ([]adb.LogcatProcess, error) {
+	tool, executable, err := conn.logcatTool()
 	if err != nil {
 		return nil, err
 	}
 	opCtx, cleanup := conn.bindContext(ctx)
 	defer cleanup()
-	return conn.client.ListProcesses(opCtx, executable, conn.serial)
+	return tool.ListProcesses(opCtx, executable, conn.serial)
 }

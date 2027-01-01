@@ -11,17 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
+
+	"motty/internal/device"
 )
 
 var (
@@ -39,23 +38,7 @@ const commandTimeout = 2 * time.Minute
 
 // Device is one row of adb devices -l. State is the state reported by adb,
 // such as "device", "offline" or "unauthorized".
-type Device struct {
-	Serial string
-	State  string
-	Model  string
-}
-
-// Label names a device without hiding the serial that a host stores.
-func (device Device) Label() string {
-	label := device.Serial
-	if device.Model != "" {
-		label += " (" + strings.ReplaceAll(device.Model, "_", " ") + ")"
-	}
-	if device.State != "" && device.State != "device" {
-		label += " (" + device.State + ")"
-	}
-	return label
-}
+type Device = device.Device
 
 // Client runs the user's adb and scrcpy executables. Empty paths are resolved
 // from PATH, the Android SDK environment, standard platform install locations,
@@ -68,16 +51,7 @@ type Client struct {
 // NormalizeSelector validates an ADB USB serial, mDNS name or host:port
 // selector. A selector is passed as one argument, never through a shell.
 func NormalizeSelector(value string) (string, bool) {
-	value = strings.TrimSpace(value)
-	if value == "" || len(value) > 256 || strings.HasPrefix(value, "-") {
-		return "", false
-	}
-	for _, char := range value {
-		if unicode.IsControl(char) || unicode.IsSpace(char) {
-			return "", false
-		}
-	}
-	return value, true
+	return device.NormalizeSelector(value)
 }
 
 // Launch opens scrcpy in its own window for selector. The child is reaped when
@@ -154,12 +128,7 @@ func envWithADB(executable string) []string {
 // IsNetworkSelector reports a host:port selector, which adb must connect to
 // before it appears in the device list.
 func IsNetworkSelector(selector string) bool {
-	host, port, err := net.SplitHostPort(selector)
-	if err != nil || host == "" {
-		return false
-	}
-	number, err := strconv.Atoi(port)
-	return err == nil && number > 0 && number <= 65535
+	return device.IsNetworkSelector(selector)
 }
 
 // Devices lists the devices known to the local adb server.

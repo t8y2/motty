@@ -453,7 +453,7 @@ func (state *State) openSFTP(session *Session) {
 		state.listLocal(view, start)
 		return
 	}
-	if session != nil && session.host.Protocol == protocolADB && session.conn != nil && session.phase == sshconn.PhaseConnected {
+	if session != nil && session.host.Protocol.isDevice() && session.conn != nil && session.phase == sshconn.PhaseConnected {
 		if session.files == nil {
 			view := &sftpView{busy: true, operation: sftpclient.OperationList, approximate: true}
 			view.adoptHistory(saved)

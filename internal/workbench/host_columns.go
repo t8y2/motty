@@ -347,7 +347,7 @@ func (state *State) hostListAccount(h Host) (value string, underName bool) {
 	}
 	w := state.hostList.columns.widths
 	switch {
-	case h.Protocol == protocolADB || h.Protocol == protocolWeb || h.Protocol == protocolLocal,
+	case h.Protocol.isDevice() || h.Protocol == protocolWeb || h.Protocol == protocolLocal,
 		h.Protocol == protocolRDP && h.User == "",
 		h.Protocol == protocolSPICE && !h.ViaSSH,
 		h.isDesktop() && !h.ViaSSH && h.User == "":

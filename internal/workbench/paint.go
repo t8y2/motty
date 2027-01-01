@@ -4479,7 +4479,7 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 	wsl := editor.protocol == protocolWSL
 	local := editor.protocol == protocolLocal
 	advancedHost := editor.protocol.hasAdvancedSection()
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl && !local
+	networkHost := editor.protocol != protocolSerial && !editor.protocol.isDevice() && editor.protocol != protocolWeb && !wsl && !local
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -5128,7 +5128,7 @@ func (state *State) hostIconArt(icon hostIcon, system sshconn.RemoteSystem, prot
 		if protocol.isDesktop() {
 			return icons.Monitor
 		}
-		if protocol == protocolADB {
+		if protocol.isDevice() {
 			return icons.Smartphone
 		}
 		if protocol == protocolWeb {

@@ -60,6 +60,7 @@ var EnglishMessages = Messages{
 		DescLocal:         "Saved local shell preset & startup folder",
 		DescWSL:           "Windows Subsystem for Linux distribution",
 		DescADB:           "Android debug shell & screen mirroring",
+		DescHDC:           "OpenHarmony debug shell & file transfer",
 	},
 	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "Includes time waiting for confirmation and input.", Title: "Connection timings", Preparation: "Preparation", Transport: "Proxy / jump transport", KeyExchange: "Key exchange", Authentication: "Authentication", Running: "In progress", Completed: "Completed", Failed: "Failed"},
 	Themes: ThemeMessages{
@@ -3217,6 +3218,7 @@ var englishTools = ToolsMessages{
 	FTPTLSUnavailable:      "Explicit FTPS refused. No login details were sent.",
 	FTPPlaintext:           "Usernames, passwords and files will be sent in cleartext.",
 	ProtocolADB:            "ADB",
+	ProtocolHDC:            "HDC",
 	ProtocolWeb:            "Web",
 	ProtocolLocal:          "Local shell",
 	ProtocolMosh:           "Mosh",
@@ -3283,6 +3285,16 @@ var englishTools = ToolsMessages{
 	ADBMirrorFailed:      "Could not open the screen. Check that the device is connected and authorized.",
 	ADBMirrorLaunchedFmt: "Opened %s in scrcpy.",
 	CopyADBSerial:        "Copy serial number",
+
+	HDCDevice:            "HDC device",
+	HDCDevicePlaceholder: "Serial number or IP:port",
+	HDCNoDevices:         "No HDC devices found. Unlock the device and authorize USB debugging.",
+	HDCDiscoveryFailed:   "Could not find HDC devices. Check that hdc works, then try again.",
+	HDCConnectFailedFmt:  "Could not connect to %s. Check that wireless debugging is on and the address and port are right.",
+	HDCInvalid:           "Enter an HDC serial number or IP:port without spaces.",
+	HDCNotFound:          "hdc was not found. Install OpenHarmony Command Line Tools and add hdc to PATH.",
+	HDCDeviceMissingFmt:  "HDC device %s is not connected. Reconnect it and try again.",
+	HDCDeviceStateFmt:    "HDC device %s is not ready (%s). Unlock it, authorize USB debugging, and try again.",
 
 	TransferSentFmt:               "Sent %d files.",
 	TransferReceivedFmt:           "Received %d files into %s.",

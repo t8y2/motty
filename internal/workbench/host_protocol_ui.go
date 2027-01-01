@@ -121,6 +121,7 @@ const (
 	connectionWSL
 	connectionLocal
 	connectionADB
+	connectionHDC
 	connectionWeb
 	connectionFTP
 	connectionSFTP
@@ -150,6 +151,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolLocal
 	case connectionADB:
 		return protocolADB
+	case connectionHDC:
+		return protocolHDC
 	case connectionWeb:
 		return protocolWeb
 	}
@@ -219,6 +222,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionLocal
 	case protocolADB:
 		return connectionADB
+	case protocolHDC:
+		return connectionHDC
 	case protocolWeb:
 		return connectionWeb
 	}
@@ -227,7 +232,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 
 // hostConnectionChoices are the connection types the host dialog offers, in
 // the order its chooser lists them.
-var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionSFTP, connectionLocal, connectionWSL}
+var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionHDC, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionSFTP, connectionLocal, connectionWSL}
 
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
@@ -276,6 +281,8 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Desktop.ProtocolSPICE
 	case protocolADB:
 		return state.messages.Tools.ProtocolADB
+	case protocolHDC:
+		return state.messages.Tools.ProtocolHDC
 	case protocolWSL:
 		return "WSL"
 	case protocolLocal:
@@ -463,20 +470,26 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.address = ui.Slot().Grow(1)
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldWebURL, m.FieldWebURLPlaceholder, false, rowHeight)
 			})
-		case protocolADB:
+		case protocolADB, protocolHDC:
+			deviceLabel, devicePlaceholder := tools.ADBDevice, tools.ADBDevicePlaceholder
+			if editor.protocol == protocolHDC {
+				deviceLabel, devicePlaceholder = tools.HDCDevice, tools.HDCDevicePlaceholder
+			}
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
-				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.ADBDevice, tools.ADBDevicePlaceholder, false, rowHeight)
+				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, deviceLabel, devicePlaceholder, false, rowHeight)
 				ui.Button(detectLabel).Small().Outline().Hit(hitDialogADBDetect, detectLabel).
 					MinWidth(92).Height(30).Shrink(0).Self(ui.Center).Disabled(editor.adbScanning)
 			})
 			slots.second = ui.Slot().Grow(1)
 			state.declareHostADBDevicesSelect(slots.second, rowHeight)
-			row := ui.Row().Height(rowHeight).Items(ui.Center).Children(func() {
-				ui.Checkbox(state.pageFlag(editor.autoMirror), tools.ADBMirrorAuto).
-					Hit(hitDialogADBAutoMirror, tools.ADBMirrorAuto).Grow(1)
-			})
-			state.noteCheck(hitDialogADBAutoMirror, row)
+			if editor.protocol == protocolADB {
+				row := ui.Row().Height(rowHeight).Items(ui.Center).Children(func() {
+					ui.Checkbox(state.pageFlag(editor.autoMirror), tools.ADBMirrorAuto).
+						Hit(hitDialogADBAutoMirror, tools.ADBMirrorAuto).Grow(1)
+				})
+				state.noteCheck(hitDialogADBAutoMirror, row)
+			}
 		case protocolVNC:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -1042,6 +1055,8 @@ func (state *State) hostEndpointRows() int {
 		return 3
 	case protocolADB:
 		return 3
+	case protocolHDC:
+		return 2
 	case protocolWeb:
 		return 1
 	case protocolLocal:
@@ -1113,7 +1128,7 @@ func (state *State) hostFormHeight(sections hostSections, split bool, availWidth
 		options *= sections.advanced
 	case protocolVNC, protocolRDP, protocolSPICE:
 		options += 2 * hostFormRowHeight
-	case protocolSerial, protocolWSL, protocolLocal, protocolADB:
+	case protocolSerial, protocolWSL, protocolLocal, protocolADB, protocolHDC:
 	default:
 		options += hostFormRowHeight // Web has a jump route instead of a proxy.
 	}

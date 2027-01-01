@@ -60,6 +60,7 @@ var TraditionalMessages = Messages{
 		DescLocal:         "本機 Shell 預設與啟動目錄",
 		DescWSL:           "Windows Linux 子系統發行版",
 		DescADB:           "Android 裝置除錯 Shell 與螢幕鏡像",
+		DescHDC:           "OpenHarmony 裝置除錯 Shell 與檔案傳輸",
 	},
 	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待確認和輸入的時間。", Title: "連線耗時", Preparation: "準備連線", Transport: "代理 / 跳板傳輸", KeyExchange: "金鑰交換", Authentication: "認證", Running: "進行中", Completed: "完成", Failed: "失敗"},
 	Themes: ThemeMessages{
@@ -3216,6 +3217,7 @@ var traditionalTools = ToolsMessages{
 	FTPTLSUnavailable:      "伺服器拒絕顯式 FTPS，未傳送登入資訊。",
 	FTPPlaintext:           "使用者名稱、密碼和檔案將以明文傳輸。",
 	ProtocolADB:            "ADB",
+	ProtocolHDC:            "HDC",
 	ProtocolWeb:            "網頁",
 	ProtocolLocal:          "本機 Shell",
 	ProtocolMosh:           "Mosh",
@@ -3282,6 +3284,16 @@ var traditionalTools = ToolsMessages{
 	ADBMirrorFailed:      "無法開啟螢幕鏡像。請確認裝置已連線並已授權除錯。",
 	ADBMirrorLaunchedFmt: "已用 scrcpy 開啟 %s。",
 	CopyADBSerial:        "複製序號",
+
+	HDCDevice:            "HDC 裝置",
+	HDCDevicePlaceholder: "序號或 IP:port",
+	HDCNoDevices:         "沒有發現 HDC 裝置。請解鎖裝置並授權 USB 除錯。",
+	HDCDiscoveryFailed:   "無法尋找 HDC 裝置，請檢查 hdc 是否可用後重試。",
+	HDCConnectFailedFmt:  "無法連線到 %s。請確認裝置已開啟無線除錯，且位址與連接埠正確。",
+	HDCInvalid:           "請輸入不含空格的 HDC 序號或 IP:port。",
+	HDCNotFound:          "找不到 hdc。請安裝 OpenHarmony 命令列工具，並將 hdc 加入 PATH。",
+	HDCDeviceMissingFmt:  "HDC 裝置 %s 未連線。請重新連線後重試。",
+	HDCDeviceStateFmt:    "HDC 裝置 %s 尚未就緒（%s）。請解鎖裝置並授權 USB 除錯後重試。",
 
 	TransferSentFmt:               "已傳送 %d 個檔案。",
 	TransferReceivedFmt:           "已接收 %d 個檔案，儲存在 %s。",

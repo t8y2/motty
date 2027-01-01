@@ -357,7 +357,7 @@ func (state *State) hostPrivacyConnectionWidth(canvas *gfx.Canvas, host Host, av
 	if host.Protocol == protocolVNC || host.Protocol == protocolSPICE {
 		return state.hostPrivacyTargetWidth(canvas, host, style, available)
 	}
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || (host.Protocol == protocolRDP || host.isWSL() || host.isLocalShell()) && host.User == "" {
+	if host.Protocol == protocolSerial || host.Protocol.isDevice() || host.Protocol == protocolWeb || (host.Protocol == protocolRDP || host.isWSL() || host.isLocalShell()) && host.User == "" {
 		return state.hostPrivacyTargetWidth(canvas, host, style, available)
 	}
 
@@ -395,7 +395,7 @@ func (state *State) paintHostPrivacyConnection(canvas *gfx.Canvas, bounds gfx.Re
 		state.paintHostPrivacyTarget(canvas, bounds, host, 19, style)
 		return
 	}
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || (host.Protocol == protocolRDP || host.isWSL() || host.isLocalShell()) && host.User == "" {
+	if host.Protocol == protocolSerial || host.Protocol.isDevice() || host.Protocol == protocolWeb || (host.Protocol == protocolRDP || host.isWSL() || host.isLocalShell()) && host.User == "" {
 		state.paintHostPrivacyTarget(canvas, bounds, host, 19, style)
 		return
 	}
