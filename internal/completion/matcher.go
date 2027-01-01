@@ -187,6 +187,7 @@ func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string
 			continue
 		}
 		if wrapper.assignments && isAssignment(token) {
+			state.flagsStopped = true
 			continue
 		}
 		if operands < wrapper.operands {

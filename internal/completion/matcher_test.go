@@ -326,6 +326,10 @@ func TestCompleteWrappedCommand(t *testing.T) {
 		"sudo --user=root --u",
 		"sudo -u root --u",
 		"sudo env -- --u",
+		"env A=B --u",
+		"env A=B -",
+		"env A=B --",
+		"env A=B -i chown ",
 	} {
 		if result := Complete(catalog, line); len(result.Candidates) != 0 {
 			t.Errorf("%q offered unexpected options: %v", line, candidateTexts(result))
