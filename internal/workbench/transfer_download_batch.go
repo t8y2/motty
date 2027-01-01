@@ -22,8 +22,9 @@ const (
 var downloadSequence atomic.Uint64
 
 type downloadReport struct {
-	server, address string
-	settledAt       time.Time
+	server, address  string
+	filenameEncoding string
+	settledAt        time.Time
 
 	label                                                     string
 	total, completed, failed, canceled, interrupted, rejected int
@@ -121,7 +122,7 @@ func (h *downloadHistory) start(requests []sftpDownloadRequest) *downloadReport 
 		total: len(requests),
 	}
 	if v := requests[0].view; v != nil {
-		r.server, r.address = v.transferServer, v.transferAddress
+		r.server, r.address, r.filenameEncoding = v.transferServer, v.transferAddress, v.filenameEncoding
 	}
 	h.add(r)
 	return r
