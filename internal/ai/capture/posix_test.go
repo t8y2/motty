@@ -78,6 +78,17 @@ func TestWrapIsolatesFatalPOSIXOptionsInSubshell(t *testing.T) {
 		"cat <<EOF; set -e\nhello\nEOF",
 		"if (( 1 << 2 )); then set -e; fi",
 		"set -e\nx=$(case a in a) echo ok;; esac)\nfalse",
+		"x=$(case a in a) echo ok;; esac)\nset -e\nfalse",
+		"x=\"$(case a in a) echo ok;; esac)\"\nset -e\nfalse",
+		"x=$(case a in (a|b) echo ok;; *) echo other;; esac)\nset -e\nfalse",
+		"x=$(case a in a) case b in b) echo ok;; esac;; esac)\nset -e\nfalse",
+		"x=$(case a in a) echo ok; esac)\nset -e\nfalse",
+		"x=$(echo ok; case a in a) (echo hi);; esac)\nset -e\nfalse",
+		"x=$(case a in \"a)\") echo ok;; esac)\nset -e\nfalse",
+		"x=$(case a in esac)\nset -e\nfalse",
+		"x=$(echo \"case a in a)\")\nset -e\nfalse",
+		"x=$(# case a in a)\necho ok)\nset -e\nfalse",
+		"x=$(echo case a in a)\nset -e\nfalse",
 		"set -e\necho \"unterminated",
 	}
 	for _, cmd := range cases {
