@@ -313,6 +313,7 @@ func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog = append(catalog, desktopForwardRuntimeTools()...)
 	catalog = append(catalog, desktopLocalProxyTools()...)
 	catalog = append(catalog, desktopSessionTools()...)
+	catalog = append(catalog, desktopSnippetTools()...)
 	catalog = append(catalog, desktopSerialTools()...)
 	if mode == gate.ModeAllowAll {
 		catalog = tools.AppendHostTerminals(catalog, true, true)
@@ -813,6 +814,9 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	}
 	if name == mcpSessionReconnect || name == mcpSessionClose || name == mcpTerminalDuplicate {
 		return hub.runDesktopSessionTool(ctx, name, raw)
+	}
+	if isDesktopSnippetTool(name) {
+		return hub.runDesktopSnippetTool(ctx, name, raw)
 	}
 	if name == mcpSerialClose || name == mcpSerialReopen {
 		return hub.runDesktopSerialTool(ctx, name, raw)

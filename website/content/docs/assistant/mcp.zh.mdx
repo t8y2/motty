@@ -121,6 +121,7 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 | `forward_list`、`forward_update`、`forward_create`、`forward_remove` | 列出、修改目标、新建或删除已保存的端口转发。桌面 HTTP MCP 按访问级别立即生效；独立服务仅在“全部允许”下提供，保存后由 Motty 重载应用。 |
 | `forward_start`、`forward_stop` | 启停已保存的端口转发并返回运行状态。仅桌面 HTTP MCP。 |
 | `local_proxy_status`、`local_proxy_start`、`local_proxy_stop`、`local_proxy_test` | 查看、启动、停止或测试已授权且已连接的桌面 SSH 会话的本地代理隧道；启动返回远端端口、配置命令和恢复命令。仅桌面 HTTP MCP。 |
+| `snippet_list`、`snippet_execute` | 列出已保存的片段（名称和标志，不含命令正文），并把选定片段发到指定的桌面会话。仅桌面 HTTP MCP。 |
 | `note_query` | 搜索、读取本机笔记库，列出标签、文件夹、主机和主机分组。 |
 | `note_edit` | 新建、更新、替换笔记，并管理普通文件夹。仅“全部允许”。 |
 
@@ -130,6 +131,14 @@ SSH 会话操作遵循 HTTP 访问级别和已保存主机的 Agent 授权。`se
 SSH 主机密钥及认证提示仍在 Motty 中处理。要通过 MCP 关闭标签页，需使用调用
 `terminal_open` 或 `terminal_duplicate` 时的同一个 `Mcp-Session-Id`。手动打开、应用恢复或其他 MCP 客户端会话
 打开的标签页不能通过此工具关闭。
+
+### 已保存的片段
+
+桌面 HTTP MCP（**设置 > MCP** 中的主令牌）可以列出并把 Motty 片段库中的条目发到指定会话。`mcp-serve` stdio 和具名 HTTP 客户端令牌不提供这些工具。
+
+`snippet_list` 返回 `id`、`name`、`group`、`bound_host`、`run`、`lines`、`background` 和 `variable_names`，不含命令正文、备注、变量默认值或快捷键。观察、询问和全部允许都可以调用。
+
+`snippet_execute` 把 1 到 8 个片段发到 `list_sessions` 中的 1 到 8 个会话。每个会话按顺序发送片段，多个会话并行。`interval_ms`（0–60000，默认 0）从该会话上一次成功发送起等待，不等待远端命令结束。绑定主机的片段只发到已保存主机匹配的会话，不会新开标签页。后台片段、Go 模板控制片段、缺少必填变量的片段，以及已断开、忙碌、正在编辑或处于密码提示的会话会被跳过。整批只需一次批准（片段名称、会话标签、脱敏后的命令、最高风险）。危急命令仍需输入 Confirm。全部允许会跳过询问，但仍对解析后的命令套用命令黑名单。
 
 观察模式下只有读取类工具可用。笔记工具操作的是这台电脑上的笔记库，不是远端文件：
 `note_query` 在观察、询问和全部允许下都可用；`note_edit` 只在“全部允许”下出现，

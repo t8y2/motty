@@ -145,6 +145,7 @@ authorized saved hosts.
 | `forward_list`, `forward_update`, `forward_create`, `forward_remove` | List, change the destination of, add or remove saved port forwards. Desktop HTTP MCP applies them immediately under the access level; the independent service offers them only with Allow all and saves for Motty to apply on reload. |
 | `forward_start`, `forward_stop` | Start or stop a saved port forward and return its runtime status. Desktop HTTP MCP only. |
 | `local_proxy_status`, `local_proxy_start`, `local_proxy_stop`, `local_proxy_test` | Inspect, start, stop or test the local proxy tunnel of an authorized connected desktop SSH session; start returns the remote port, setup command and restore command. Desktop HTTP MCP only. |
+| `snippet_list`, `snippet_execute` | List saved snippets (names and flags, not command bodies) and send selected snippets to specified desktop sessions. Desktop HTTP MCP only. |
 | `note_query` | Search and read the local note library, and list its tags, folders, hosts and host groups. |
 | `note_edit` | Create, update and replace notes and manage ordinary folders. Allow all only. |
 
@@ -156,6 +157,14 @@ SSH authentication or host-key prompts in Motty. It does not restart a live or
 already connecting terminal. To close a tab through MCP, keep the same
 `Mcp-Session-Id` used for `terminal_open` or `terminal_duplicate`. Manually opened tabs, restored
 tabs and tabs created through a different MCP session cannot be closed this way.
+
+### Saved snippets
+
+Desktop HTTP MCP (the main token from **Settings > MCP**) can list and send snippets from the Motty library. `mcp-serve` stdio and named HTTP client tokens do not offer these tools.
+
+`snippet_list` returns `id`, `name`, `group`, `bound_host`, `run`, `lines`, `background` and `variable_names`. It omits command bodies, notes, default variable values and shortcut chords. Observe, Ask and Allow all may call it.
+
+`snippet_execute` sends one to eight snippets to one to eight sessions from `list_sessions`. Each session runs the snippets in order; sessions run in parallel. `interval_ms` (0–60000, default 0) waits after that session's last successful send and does not wait for the remote command to finish. Host-bound snippets send only when the session's saved host matches; they never open a new tab. Background snippets, Go-template control snippets, missing required variables, and disconnected, busy, editing or password-prompt sessions are skipped. One approval covers the batch (snippet names, session labels, redacted commands, highest risk). Critical commands still require typing Confirm. Allow all skips the question but still applies the command blocklist to each resolved command.
 
 In Observe mode only the read tools are available. The note tools act on this
 computer's note library, not remote files: `note_query` is offered in Observe, Ask
