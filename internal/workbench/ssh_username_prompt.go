@@ -30,6 +30,7 @@ type sshUsernamePrompt struct {
 	editor   text.Editor
 	input    dialogField
 	err      string
+	rdp      bool
 	testHost string // non-empty when returning to the host form for Test Connection
 }
 
@@ -133,22 +134,30 @@ func (state *State) waitForSSHUsername(session *Session, host Host) bool {
 	if !state.asksSSHUsername(host) {
 		return false
 	}
+	state.queueUsername(session, host)
+	return true
+}
+
+func (state *State) queueUsername(session *Session, host Host) {
 	// A pending automatic retry would dial without the login.
 	state.cancelReconnect(session)
 	session.host = host
 	session.Address = state.sessionAddress(host)
 	session.usernameAsked = true
-	if !host.PromptUsername && state.pendingUsername != "" {
+	if !host.PromptUsername && !host.PromptCredentials && state.pendingUsername != "" {
 		session.usernameSuggested, state.pendingUsername = state.pendingUsername, ""
 	}
 	if session.term == nil {
 		session.restored = true
 		session.phase = sshconn.PhaseClosed
 		session.restoreNote = state.messages.SSHUsernameNeededBody
+		if host.Protocol == protocolRDP {
+			session.restoreNote = state.messages.SSHUsernameOnceDescription
+		}
 	}
 	if session.autoRestore {
 		session.autoRestore = false
-		return true
+		return
 	}
 	session.usernameQueued = true
 	state.showNextPrompt()
@@ -156,7 +165,6 @@ func (state *State) waitForSSHUsername(session *Session, host Host) bool {
 		// Another dialog is up; the next wake asks once it has closed.
 		state.postWake()
 	}
-	return true
 }
 
 // dashboardSourceBySessionID returns the dashboard source owning session id.
@@ -196,6 +204,7 @@ func (state *State) askedUserSuggestion(host Host) string {
 
 func (state *State) openSSHUsernamePrompt(session *Session) {
 	state.sshUsernamePrompt.testHost = ""
+	state.sshUsernamePrompt.rdp = session.host.Protocol == protocolRDP
 	state.sshUsernamePrompt.editor = text.Editor{}
 	state.sshUsernamePrompt.editor.Insert(session.usernameSuggested)
 	session.usernameSuggested = ""
@@ -239,6 +248,23 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 // submitSSHUsername resumes only the connection that requested this login.
 func (state *State) submitSSHUsername() {
 	user := strings.TrimSpace(state.sshUsernamePrompt.editor.String())
+	session := state.promptSession()
+	if state.sshUsernamePrompt.rdp {
+		if session == nil || !session.usernameQueued || session.host.Protocol != protocolRDP || !session.host.PromptCredentials {
+			state.clickSSHUsername(hitSSHUsernameCancel)
+			return
+		}
+		name, _ := rdpAccount(user)
+		if strings.TrimSpace(name) == "" || strings.Contains(name, "\\") || strings.ContainsAny(user, "\x00\r\n") {
+			state.sshUsernamePrompt.err = state.messages.Desktop.ErrRDPUser
+			return
+		}
+		state.closeModal()
+		session.rdpLogin = rdpLogin{user: user}
+		state.startResolvedConnection(session, session.host)
+		state.showNextPrompt()
+		return
+	}
 	if user == "" {
 		state.sshUsernamePrompt.err = state.messages.ErrSSHUsernameRequired
 		return
@@ -249,7 +275,6 @@ func (state *State) submitSSHUsername() {
 		state.startHostTestWithUsername(user)
 		return
 	}
-	session := state.promptSession()
 	state.closeModal()
 	if session == nil || !session.usernameQueued {
 		state.showNextPrompt()
@@ -293,10 +318,13 @@ func (state *State) declareSSHUsernameDialog() {
 	m := state.messages
 	prompt := &state.sshUsernamePrompt
 	target := prompt.testHost
+	label, placeholder := m.FieldUser, m.FieldUserPlaceholder
 	description, action := m.SSHUsernameOnceDescription, m.HostTest
 	if session := state.promptSession(); session != nil && target == "" {
 		action = m.Connect
-		if !session.host.PromptUsername {
+		if prompt.rdp {
+			label, placeholder = m.Desktop.FieldRDPUser, m.Desktop.RDPUserHint
+		} else if !session.host.PromptUsername {
 			description = m.SSHUsernamePromptDescription
 		}
 		target = session.host.Address
@@ -315,7 +343,7 @@ func (state *State) declareSSHUsernameDialog() {
 	dialog.Body(func() {
 		ui.Column().Fill().Children(func() {
 			prompt.input.declare(state, &prompt.editor, dialogFieldSpec{
-				ID: hitSSHUsernameField, Label: m.FieldUser, Placeholder: m.FieldUserPlaceholder,
+				ID: hitSSHUsernameField, Label: label, Placeholder: placeholder,
 				Error: prompt.err, Height: 90,
 			})
 		})

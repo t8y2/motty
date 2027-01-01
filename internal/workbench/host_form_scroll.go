@@ -124,9 +124,9 @@ type hostFormScroll struct {
 	// its swatches and picker are painted in.
 	colorField   ui.FormFieldState
 	colorControl ui.Box
-	// passwordField is the shared-password field's form row; passwordControl is
-	// where its hand-painted addons and text are painted.
-	passwordField   ui.FormFieldState
+	// passwordField owns the disabled placeholder. When enabled, the same
+	// row holds the shared-password control and its addons.
+	passwordField   dialogField
 	passwordControl ui.Box
 	// colorValue is the picker's staged colour, colorState its open panel, and
 	// colorSwatchBoxes/colorPickerBox/randomColorBox the page controls for the tab ring.
@@ -544,6 +544,9 @@ func (state *State) rememberHostPageSelect(canvas *gfx.Canvas, box ui.Box, id gf
 }
 
 func (state *State) revealHostField(canvas *gfx.Canvas, id gfx.ID, bounds gfx.Rect) {
+	if state.editor.promptedLoginField(id) {
+		return
+	}
 	f := &state.editor.form
 	state.rememberHostControl(id, bounds)
 	if !f.clipped || canvas.Focused() != id || f.lastFocus == id {

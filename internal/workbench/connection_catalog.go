@@ -163,7 +163,7 @@ func (policy jumpPolicy) equal(other jumpPolicy) bool {
 
 // login is the account a connection to host signs in as.
 func (catalog *hostCatalog) login(host Host) string {
-	if host.PromptUsername && !host.askedUser {
+	if host.PromptUsername && !host.askedUser || host.Protocol == protocolFTP && host.PromptCredentials {
 		return ""
 	}
 	if host.isWSL() || host.isLocalShell() {

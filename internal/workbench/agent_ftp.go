@@ -32,12 +32,22 @@ func (catalog *hostCatalog) permitsFTP(host Host) bool {
 	return ok && host.Protocol == protocolFTP && catalog.agentHosts[host.CatalogID] && sameEndpoint(current, host) && current.Credential == host.Credential && current.Encoding == host.Encoding
 }
 
+// MCP cannot answer an interactive login. Check both the approved target
+// and the current setting, including when a lazy backend opens a socket.
+func (catalog *hostCatalog) interactiveFTP(host Host) bool {
+	current, _ := catalog.hostByCatalogID(host.CatalogID)
+	return host.PromptCredentials || current.PromptCredentials
+}
+
 // A file request owns its FTP control and data sessions. Never put them
 // in the SSH connection pool or ask the desktop to unlock a password.
 func (b *agentBackend) openAgentFTP(ctx context.Context, host Host) (sftpclient.Remote, error) {
 	catalog := b.snapshot()
 	if b.options.webToken != "" || !catalog.permitsFTP(host) {
 		return nil, errAgentNoHost
+	}
+	if catalog.interactiveFTP(host) {
+		return nil, errors.New("this FTP host requires interactive credentials for each connection")
 	}
 	target := host
 	env, credentials, err := b.agentConnectEnv()
@@ -61,7 +71,8 @@ func (b *agentBackend) openAgentFTP(ctx context.Context, host Host) (sftpclient.
 		ctx, cancel := context.WithCancel(ctx)
 		account := &agentFTPAccount{backend: b, host: target, cancel: cancel}
 		b.mu.Lock()
-		if b.closed || b.transferCtx.Err() != nil || !b.view.Load().permitsFTP(target) {
+		current := b.view.Load()
+		if b.closed || b.transferCtx.Err() != nil || !current.permitsFTP(target) || current.interactiveFTP(target) {
 			b.mu.Unlock()
 			cancel()
 			return nil, errAgentNoHost

@@ -154,6 +154,9 @@ func isCombinedOTPQuestion(questions []sshconn.Question) bool {
 }
 
 func (state *State) promptPasswordTOTP(session *Session, questions []sshconn.Question) string {
+	if session.asksCredentials() && !session.ownRDPLogin() {
+		return "" // A redirected account must not receive the saved account's code.
+	}
 	if session.round > 1 || !isPasswordQuestion(questions, true) {
 		return ""
 	}

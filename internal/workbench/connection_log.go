@@ -64,7 +64,13 @@ func (state *State) recordConnectionStatus(session *Session, previous sshconn.Ph
 		if status.Phase == sshconn.PhaseAuthenticating && previous == sshconn.PhaseConnecting && status.HostKey.AutoTrusted {
 			detail := status.HostKey.Type + " " + status.HostKey.Fingerprint
 			if status.EndpointRole == sshconn.EndpointProxyJump && status.Endpoint.Host != "" {
-				detail += " · jump " + formatEndpoint(status.Endpoint)
+				hop := formatEndpoint(status.Endpoint)
+				// The saved SSH account can have the same name as the
+				// one-off Windows login. Keep that name out of the log.
+				if session.rdpLogin.user != "" && status.Endpoint.User == session.rdpLogin.user {
+					hop = fmt.Sprintf("%s:%d", status.Endpoint.Host, status.Endpoint.Port)
+				}
+				detail += " · jump " + hop
 			}
 			state.recordConnectionEvent(session, connectionEventHostKeyAutoTrusted, detail)
 		}

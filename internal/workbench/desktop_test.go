@@ -28,7 +28,8 @@ type vncFixture struct {
 	conns    []net.Conn
 	// ard makes the fixture authenticate the account instead of a VNC password,
 	// as macOS Screen Sharing does by default.
-	ard bool
+	ard    bool
+	noAuth bool // advertise only RFB security type None
 	// screens, when set, is the layout the server describes with an
 	// ExtendedDesktopSize rectangle before its picture: each screen as x, y,
 	// width and height in the 200x100 desktop.
@@ -114,8 +115,13 @@ func (fixture *vncFixture) serve(conn net.Conn, password string) {
 		if !fixture.authenticateARD(conn, read) {
 			return
 		}
-	}
-	if !fixture.ard {
+	} else if fixture.noAuth {
+		conn.Write([]byte{1, 1})
+		if choice := read(1); choice == nil || choice[0] != 1 {
+			return
+		}
+		conn.Write([]byte{0, 0, 0, 0})
+	} else {
 		conn.Write([]byte{1, 2})
 		read(1)
 		challenge := [16]byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6}

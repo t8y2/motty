@@ -323,6 +323,9 @@ func (session *Session) recordOTPSent() {
 // connection and is dropped at once, so it is neither saved nor tried again
 // after the server refuses it.
 func (state *State) autofill(session *Session) autofillResult {
+	if session.phase == sshconn.PhasePasswordPrompt && session.asksCredentials() {
+		return state.resumeRDPLogin(session)
+	}
 	if session.phase == sshconn.PhasePasswordPrompt && isOTPQuestion(session.questions) {
 		return state.autofillOTP(session)
 	}
@@ -433,6 +436,9 @@ func (state *State) autofill(session *Session) autofillResult {
 // decides to give up on the tab. It reads only a key that is already in memory:
 // a locked store must not show an unlock prompt for a restore.
 func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
+	if session.promptCredentials && status.EndpointRole == sshconn.EndpointTarget {
+		return false
+	}
 	owner := state.secretOwner(session.host, status.Endpoint, status.EndpointRole)
 	vaultFile := state.secrets.vault
 	if vaultFile != nil && vaultFile.Len() > 0 && status.Phase == sshconn.PhasePasswordPrompt &&
@@ -488,6 +494,7 @@ func (state *State) offerToSave() {
 // server has accepted it: a wrong password is not worth saving.
 // forgetTypedPassword drops the password kept for a tab to lend its siblings.
 func (session *Session) forgetTypedPassword() {
+	session.rdpLogin = rdpLogin{}
 	session.typedPasswordName, session.typedPassword = "", ""
 	session.typedPendingName, session.typedPendingValue = "", ""
 	session.inheritedPasswordName, session.inheritedPassword = "", ""

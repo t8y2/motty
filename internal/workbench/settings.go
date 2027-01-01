@@ -806,6 +806,11 @@ func (state *State) refreshLanguageViews() {
 	if state.modal == modalForm && state.form.refreshLabels != nil {
 		state.form.refreshLabels(&state.form)
 	}
+	if state.modal == modalPassword {
+		if session := state.promptSession(); session.asksCredentials() {
+			state.refreshConnectionCredentialText(session)
+		}
+	}
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}

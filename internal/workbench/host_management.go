@@ -817,6 +817,14 @@ func (state *State) hostDialogPasswordChanges(host Host, source *Host) (changes 
 	name, hasPassword := hostPasswordSecretName(host)
 	typed := state.editor.password.String()
 	editing := state.hostDialogMode == hostDialogEdit && source != nil
+	if host.PromptCredentials {
+		// The password field is disabled. Neither store a hidden draft nor
+		// overwrite the fixed account's password when toggling the option.
+		if !editing || source.Protocol == host.Protocol {
+			return nil, ""
+		}
+		typed = "" // still retire the old protocol's password below
+	}
 	if state.hostTakesCredential() {
 		// The password is the saved one's. What the host kept of its own is left
 		// as it is, for the day the host goes back to it.

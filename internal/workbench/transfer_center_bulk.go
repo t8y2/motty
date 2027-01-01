@@ -41,7 +41,7 @@ func transferHostFor(session *Session) *transferHost {
 	if server == "" {
 		server = session.Title
 	}
-	if session.Address == "" {
+	if session.Address == "" || session.promptCredentials {
 		return newTransferHost(server, session.Address)
 	}
 	label := server + " (" + session.Address + ")"

@@ -319,7 +319,9 @@ func (state *State) sendAutofill(session *Session, rule *autofill.Rule) {
 	var result vaultResult
 	switch rule.Send {
 	case autofill.SendPassword:
-		if session.endpoint.Host == "" {
+		// A prompted Telnet login must never fall back to the saved account
+		// after the one-shot login detector stops.
+		if session.endpoint.Host == "" || session.dialedProtocol == protocolTelnet && session.promptCredentials {
 			result = vaultMissing
 		} else {
 			value, result = state.vaultSecret(state.passwordName(session))

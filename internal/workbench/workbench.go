@@ -1681,6 +1681,7 @@ type State struct {
 	passwordVerificationOnly    bool
 	passwordContextScratch      []string
 	passwordError               string
+	credentialErrorLabel        *string // Points into the live catalog for a one-off login's retry or validation message.
 	passwordDescription         string
 	passwordCredential          string
 	passwordCredentialOpen      bool
@@ -2296,6 +2297,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 		if hit == hitDialogGroup {
 			return &state.hostGroupPicker().control.Query
+		}
+		if state.editor.promptedLoginField(hit) {
+			return nil
 		}
 		if isDialogField(hit) {
 			return state.editor.field(fieldForDialogHit(hit))

@@ -192,7 +192,7 @@ func newDesktopConn(host Host, notify func(), open func(context.Context, desktop
 		notify: notify, ctx: ctx, cancel: cancel, open: open, answers: make(chan []string, 1),
 		certs: certs, trusted: map[string]bool{}, certAnswers: make(chan certReply, 1),
 	}
-	if !host.tunneled() {
+	if !host.tunneled() && !host.PromptCredentials {
 		conn.credentialUser = host.User
 	}
 	conn.request = desktopRequest{
@@ -209,6 +209,9 @@ func (conn *desktopConn) endpoint() sshconn.Endpoint {
 	host := conn.request.Host
 	if host.Protocol == protocolRDP {
 		account := host.User
+		if host.PromptCredentials {
+			account = conn.credentialUser
+		}
 		if conn.redirectAsking {
 			account = conn.redirectAccount
 		}
@@ -405,6 +408,10 @@ func (conn *desktopConn) askPassword(attempt int, redirect bool) (string, error)
 	select {
 	case answers := <-conn.answers:
 		conn.mu.Lock()
+		if conn.closed || conn.ctx.Err() != nil {
+			conn.mu.Unlock()
+			return "", sshconn.ErrCanceled
+		}
 		conn.asking, conn.redirectAsking = false, false
 		conn.status = sshconn.Status{Version: conn.status.Version, Phase: sshconn.PhaseConnecting, Endpoint: conn.endpoint()}
 		conn.publish()
@@ -419,8 +426,8 @@ func (conn *desktopConn) askPassword(attempt int, redirect bool) (string, error)
 func (conn *desktopConn) askCredentials() (username, password string, err error) {
 	conn.mu.Lock()
 	questions := []sshconn.Question{{Secret: true}}
-	if conn.credentialUser == "" || conn.attempt > 0 {
-		questions = []sshconn.Question{{}, {Secret: true}}
+	if conn.request.Host.PromptCredentials || conn.credentialUser == "" || conn.attempt > 0 {
+		questions = loginQuestions()
 	}
 	conn.attempt++
 	conn.prompt++
@@ -434,6 +441,10 @@ func (conn *desktopConn) askCredentials() (username, password string, err error)
 	select {
 	case answers := <-conn.answers:
 		conn.mu.Lock()
+		if conn.closed || conn.ctx.Err() != nil {
+			conn.mu.Unlock()
+			return "", "", sshconn.ErrCanceled
+		}
 		if len(answers) == 2 {
 			conn.credentialUser, password = answers[0], answers[1]
 		} else {
@@ -454,8 +465,17 @@ func (conn *desktopConn) askCredentials() (username, password string, err error)
 func (conn *desktopConn) run() {
 	var session desktop.Session
 	var err error
+	request := conn.request
+	if request.Host.PromptCredentials {
+		// Keep the saved endpoint intact for routing and resize comparisons.
+		// VNC has no login name until the server requests a system account.
+		request.Host.User, request.Host.Credential, request.Host.linkPassword = "", "", ""
+		if request.Host.Protocol == protocolRDP {
+			request.Host.User = conn.credentialUser
+		}
+	}
 	for {
-		session, err = conn.open(conn.ctx, conn.request)
+		session, err = conn.open(conn.ctx, request)
 		// A password the server's redirection sent is not the user's: asking
 		// the user again would blame, and forget, the user's own.
 		if !isDesktopAuthFailure(err) || errors.Is(err, rdp.ErrRedirectPasswordRefused) || conn.ctx.Err() != nil {
@@ -628,6 +648,10 @@ func (conn *desktopConn) RejectHostKey() {
 
 func (conn *desktopConn) SubmitPassword(password string) {
 	conn.mu.Lock()
+	if conn.closed || conn.ctx.Err() != nil {
+		conn.mu.Unlock()
+		return
+	}
 	vncQuestion := conn.asking
 	fields := conn.credentialFields
 	conn.mu.Unlock()
@@ -649,7 +673,11 @@ func (conn *desktopConn) SubmitPassword(password string) {
 // the SSH connection the desktop may travel through.
 func (conn *desktopConn) SubmitAnswers(answers []string) {
 	conn.mu.Lock()
-	vncQuestion := conn.asking
+	if conn.closed || conn.ctx.Err() != nil {
+		conn.mu.Unlock()
+		return
+	}
+	vncQuestion, fields := conn.asking, conn.credentialFields
 	conn.mu.Unlock()
 	if !vncQuestion {
 		if conn.inner != nil {
@@ -657,9 +685,6 @@ func (conn *desktopConn) SubmitAnswers(answers []string) {
 		}
 		return
 	}
-	conn.mu.Lock()
-	fields := conn.credentialFields
-	conn.mu.Unlock()
 	if len(answers) != fields {
 		return
 	}
@@ -734,9 +759,8 @@ const rdpCertificatesFile = "rdp_certificates"
 
 // gatewayFor is the SSH host a tunneled desktop goes through: the saved SSH host
 // at its address, with the same account for VNC, so its port, algorithms and
-// jump route apply, or else plain SSH on the default port signing in as the
-// account the form names. An RDP record names the Windows account, which is the
-// SSH login of the same machine; this computer's account is never assumed.
+// jump route apply. Otherwise plain SSH uses the host's saved account or the
+// usual SSH default. A one-off Windows login belongs only to the RDP handshake.
 func (state *State) gatewayFor(host Host) Host {
 	if host.Protocol == protocolRDP {
 		for _, saved := range state.hosts {
@@ -769,6 +793,10 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 		certs = pins.New(filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile))
 	}
 	conn := newDesktopConn(host, notify, open, state.connectionTimeout, state.proxyForHost(host), certs)
+	if host.Protocol == protocolRDP && host.PromptCredentials {
+		conn.credentialUser = session.rdpLogin.user
+		conn.status.Endpoint = conn.endpoint()
+	}
 	if previous != nil {
 		conn.inherit(previous)
 	}
@@ -784,12 +812,12 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 	routeRunning := false
 	if routed {
 		conn.request.ViaSSH = false
-		if host.Protocol == protocolVNC {
+		if host.Protocol == protocolVNC && !host.PromptCredentials {
 			conn.credentialUser = host.User
 		}
 		runningRoute, routeRunning = state.hostCatalog.proxyRoute(host.ID)
 	}
-	if host.Protocol == protocolVNC {
+	if host.Protocol == protocolVNC && !host.PromptCredentials {
 		if conn.credentialUser == "" {
 			owner := state.secretOwner(host, sshconn.Endpoint{}, sshconn.EndpointTarget)
 			account, ok, err := state.singleSavedVNCAccount(owner)

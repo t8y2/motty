@@ -873,6 +873,10 @@ type Messages struct {
 	FieldUserDefaultFmt        string
 	FieldUserAskedOnConnect    string
 	HostPromptUsername         string
+	HostPromptCredentials      string
+	CredentialsOnceFmt         string
+	ErrFTPUsernameRequired     string
+	ErrCredentialsSingleLine   string
 	FieldPassword              string
 	FieldPasswordHint          string
 	FieldPasswordKeepHint      string

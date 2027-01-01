@@ -41,6 +41,7 @@ type hostEditor struct {
 	// The fallback for the current draft when saving or testing a new SSH host.
 	defaultSSHUsername string
 	promptUsername     bool
+	promptCredentials  bool
 
 	label   text.Editor
 	address text.Editor
@@ -443,7 +444,7 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	} else if _, ok := editor.portNumber(); !ok {
 		return messages.ErrPortInvalid
 	}
-	if editor.protocol == protocolRDP && editor.value(fieldUser) == "" {
+	if editor.protocol == protocolRDP && !editor.promptCredentials && editor.value(fieldUser) == "" {
 		return messages.Desktop.ErrRDPUser
 	}
 	if editor.protocol == protocolRDP {
@@ -604,6 +605,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.setEnv = text.Editor{}
 	editor.setEnv.Insert(host.SetEnv)
 	editor.promptUsername = host.PromptUsername
+	editor.promptCredentials = host.PromptCredentials
 	editor.skipGlobalLogin = host.SkipGlobalLogin
 	editor.loginFailurePolicy = host.LoginCommandPolicy
 	editor.loginSnippet = host.LoginSnippet
@@ -901,6 +903,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolFTP {
 		host.FTPMode = editor.ftpMode
 	}
+	host.PromptCredentials = editor.protocol.supportsPromptCredentials() && editor.promptCredentials
 	if host.isSSH() {
 		host.ContainerTool = editor.containerTool
 	}
@@ -964,6 +967,7 @@ func (editor *hostEditor) reset() {
 	editor.loginPrompt = text.Editor{}
 	editor.setEnv = text.Editor{}
 	editor.promptUsername = false
+	editor.promptCredentials = false
 	editor.skipGlobalLogin = false
 	editor.loginFailurePolicy = loginFailureStop
 	editor.loginSnippet = ""
@@ -1133,6 +1137,7 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 		editor.agentAccess, editor.agentAccessChanged = false, false
 	}
 	// A password typed for one protocol's account is not another's.
+	editor.promptCredentials = false
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
 	editor.passwordBlink.Rest()
 	editor.passwordScroll = base.InputScroll{}
