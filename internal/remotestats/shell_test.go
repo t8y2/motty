@@ -319,8 +319,8 @@ func TestLinuxMemoryBreakdownWithoutMemAvailable(t *testing.T) {
 }
 
 // The ps of BusyBox rejects the columns and --sort, and some builds ignore the
-// arguments and print their own table. Both hosts still list their processes.
-func TestLinuxProcessesWithBusyBoxPS(t *testing.T) {
+// arguments and print their own table. Only a procps header selects its table.
+func TestLinuxProcessTableFormats(t *testing.T) {
 	proc := t.TempDir()
 	stat := func(pid, name string, user, system, start, pages int) string {
 		return fmt.Sprintf("%s (%s) S 1 1 1 0 -1 4194560 9 0 0 0 %d %d 0 0 20 0 1 0 %d 2000000 %d 18446744073709551615 1 1\n", pid, name, user, system, start, pages)
@@ -341,19 +341,36 @@ func TestLinuxProcessesWithBusyBoxPS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := []Process{
+	fallback := []Process{
 		{PID: 20, Name: "a (b) c", CPUPercent: 50, MemoryPercent: 10, MemoryBytes: 100000 << 10},
 		{PID: 1, Name: "init", CPUPercent: 0.2, MemoryPercent: 0.2, MemoryBytes: 1600 << 10},
 		{PID: 30, Name: "started now", MemoryBytes: 160 << 10},
 	}
-	for name, ps := range map[string]string{
-		"rejected": "echo 'ps: unrecognized option: sort=-pcpu' >&2; exit 1",
-		"ignored":  "echo '  PID USER       VSZ STAT COMMAND'; echo '    1 root      1160 S    init'",
+	for _, test := range []struct {
+		name string
+		ps   string
+		want []Process
+	}{
+		{
+			name: "procps",
+			ps:   "echo '  PID %CPU %MEM   RSS COMMAND'; echo '   40 65.0  1.6 16000 worker pool'",
+			want: []Process{{PID: 40, Name: "worker pool", CPUPercent: 65, MemoryPercent: 1.6, MemoryBytes: 16000 << 10}},
+		},
+		{
+			name: "busybox-rejected",
+			ps:   "echo 'ps: unrecognized option: sort=-pcpu' >&2; exit 1",
+			want: fallback,
+		},
+		{
+			name: "busybox-ignored",
+			ps:   "echo '  PID USER       VSZ STAT COMMAND'; echo '    1 root      1160 S    init --format=%CPU'",
+			want: fallback,
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
 				bin := t.TempDir()
-				if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\n"+ps+"\n"), 0o700); err != nil {
+				if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\n"+test.ps+"\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), statsWait())
@@ -366,8 +383,8 @@ func TestLinuxProcessesWithBusyBoxPS(t *testing.T) {
 					t.Fatalf("command failed: %v: %s", err, output)
 				}
 				details, err := parseDetails(append([]byte("info\t1\t0\t0\t0\t1\ttest\n"), output...))
-				if err != nil || !slices.Equal(details.Processes, want) {
-					t.Fatalf("processes = %+v, %v, want %+v; output: %s", details.Processes, err, want, output)
+				if err != nil || !slices.Equal(details.Processes, test.want) {
+					t.Fatalf("processes = %+v, %v, want %+v; output: %s", details.Processes, err, test.want, output)
 				}
 			})
 		})
