@@ -207,6 +207,7 @@ type hostEditor struct {
 	flow         serial.Flow
 	deleteKeys   term.DeleteKeys
 	enterCRLF    bool
+	receiveCRLF  bool
 	// viaSSH, clipboard, readOnly, showLocalPointer and chromeless are the
 	// switches of a VNC or RDP host; readOnly and showLocalPointer are VNC's own;
 	// console, noAudio, microphone, allMonitors, autoFullscreen and the security
@@ -671,6 +672,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.deleteKeys = host.DeleteKeys
 	}
 	editor.enterCRLF = host.EnterCRLF
+	editor.receiveCRLF = host.ReceiveCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
 	editor.readOnly = host.Protocol == protocolVNC && host.ReadOnly
@@ -799,6 +801,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.DeleteKeys = editor.deleteKeys
 	}
 	host.EnterCRLF = editor.protocol.hasEnterKeyChoice() && editor.enterCRLF
+	host.ReceiveCRLF = editor.protocol == protocolSerial && editor.receiveCRLF
 	if editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
 	}
@@ -995,6 +998,7 @@ func (editor *hostEditor) reset() {
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.deleteKeys = term.DeleteKeys{}
 	editor.enterCRLF = false
+	editor.receiveCRLF = false
 	editor.viaSSH, editor.readOnly, editor.showLocalPointer, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false, false
 	// A remote desktop shares its clipboard until the user unchecks the box, as
 	// the Windows remote desktop client's local clipboard redirect does. The

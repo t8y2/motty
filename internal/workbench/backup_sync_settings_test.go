@@ -830,3 +830,44 @@ func TestCloudSyncAutoRollbackKeepsQueuedCommit(t *testing.T) {
 		t.Fatalf("after refused second save: live manual=%t, stored manual=%t", state.sync.manual, saved.Sync.Manual)
 	}
 }
+
+// The kept-backup count belongs to the services that keep version copies:
+// WebDAV and S3 show the row, and the stepper changes the stored count.
+func TestSyncKeepRowShowsOnlyForServicesThatKeepVersions(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsBackup)
+	state.selectSettingsTab(settingsTabBackupSync)
+
+	hasRow := func() bool {
+		t.Helper()
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3000})
+		_, ok := hitByID(&canvas, hitSyncKeepValue)
+		return ok
+	}
+	if hasRow() {
+		t.Fatal("the kept-backup row shows without a sync service")
+	}
+	state.sync = syncState{url: "https://dav.example.invalid/backups"}
+	if !hasRow() {
+		t.Fatal("the kept-backup row is missing for WebDAV")
+	}
+	state.Click(hitSyncKeepMinus)
+	if got := state.syncKeepCount(); got != versionKeep-1 {
+		t.Fatalf("after decrementing: keep = %d, want %d", got, versionKeep-1)
+	}
+	state.Click(hitSyncKeepPlus)
+	if got := state.syncKeepCount(); got != versionKeep {
+		t.Fatalf("after incrementing back: keep = %d, want %d", got, versionKeep)
+	}
+	state.sync = syncState{kind: syncS3, s3: s3Settings{endpoint: "https://s3.example.invalid", bucket: "backups"}}
+	if !hasRow() {
+		t.Fatal("the kept-backup row is missing for S3")
+	}
+	state.sync = syncState{kind: syncGist, gist: gistSettings{}}
+	if hasRow() {
+		t.Fatal("the kept-backup row shows for GitHub Gist, which keeps its own revisions")
+	}
+}

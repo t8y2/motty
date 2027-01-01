@@ -71,12 +71,19 @@ func (state *State) serverLogsRailTool(session *Session, active bool) (barTool, 
 	if active && session.remoteLogs != nil {
 		style = iconButtonActive
 	}
-	return barTool{id: hitServerLogs, icon: iconFileClock, hint: state.messages.RemoteLogs.Title,
+	hint := state.messages.RemoteLogs.Title
+	if session.isADBLogcatHost() {
+		hint = state.messages.RemoteLogs.LogcatTitle
+	}
+	return barTool{id: hitServerLogs, icon: iconFileClock, hint: hint,
 		style: style, disabled: !active || (session.remoteLogs == nil && !session.canViewRemoteLogs())}, true
 }
 
 func (session *Session) remoteLogHost() bool {
-	return session.HostID != 0 && session.host.isSSH() && !session.host.bootTerminal() && !session.host.probesDisabled() && session.host.System != sshconn.SystemWindows
+	if session.isADBLogcatHost() {
+		return true
+	}
+	return session.HostID != 0 && !session.isLocal() && session.host.isSSH() && !session.host.bootTerminal() && !session.host.probesDisabled() && session.host.System != sshconn.SystemWindows
 }
 
 func (state *State) clickRemoteLogs(id gfx.ID) bool {
@@ -87,7 +94,14 @@ func (state *State) clickRemoteLogs(id gfx.ID) bool {
 	if ok && session.remoteLogs != nil {
 		state.closeRemoteLogs(session)
 	} else if ok && session.canViewRemoteLogs() {
-		session.remoteLogs = &remoteLogView{follow: true, height: 360, pathSplit: ui.SplitterState{Pos: 280}}
+		view := &remoteLogView{follow: true, height: 360, pathSplit: ui.SplitterState{Pos: 280}}
+		if session.isADBLogcatHost() {
+			view.logcat = newADBLogcatState()
+		}
+		session.remoteLogs = view
+		if view.logcat != nil {
+			state.startADBLogcat(session, view, logcatSource{})
+		}
 		state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
 	}
 	return true
@@ -154,6 +168,10 @@ func (state *State) declareRemoteLogs() {
 	frame := state.workspaceBoundsAboveLogs(state.deck.ActiveWorkspace(), state.viewport)
 	height := view.extent(frame.Height)
 	if height <= 0 || frame.Width <= 0 {
+		return
+	}
+	if view.logcat != nil {
+		state.declareADBLogcatPanel(session, view, frame, height)
 		return
 	}
 	m, p := state.messages.RemoteLogs, state.pal
@@ -249,7 +267,7 @@ func (state *State) toggleRemoteLogSudo(session *Session) {
 // stream already running belongs to the previous privilege and would keep
 // failing, or keep reading as root after it was turned off.
 func (state *State) restartRemoteLog(session *Session, view *remoteLogView) {
-	if session.remoteLogs != view || view.selected.Path == "" {
+	if session.remoteLogs != view || view.logcat != nil || view.selected.Path == "" {
 		return
 	}
 	state.followRemoteLog(session, view, view.selected)
@@ -359,71 +377,72 @@ func (state *State) declareRemoteLogOutput(session *Session, view *remoteLogView
 			state.declareRemoteLogAutoScroll(view)
 		})
 		ui.Slot().Height(remoteLogRuleHeight).FillWidth().Background(p.line)
-		view.updateMatches()
-		// The declaration sizes the content from the output's own width, so the
-		// scroll range is right on the frame the first lines arrive. The paint
-		// repeats the call with the width it actually got.
-		cols, _ := remoteLogColumns(ui.Canvas(), width)
-		view.refreshRows(cols)
-		contentHeight := max(float32(view.outputRows())*remoteLogRowHeight, 1)
-		statusHeight := float32(0)
-		if _, _, _, shown := state.remoteLogStatus(session, view); shown {
-			statusHeight = remoteLogStatusHeight + remoteLogRuleHeight
-		}
-		viewportHeight := max(0, bodyHeight-remoteLogToolbarHeight-remoteLogRuleHeight-statusHeight)
-		scroll := ui.Scroll().Grow(1).MinHeight(0).FillWidth().Clip().Background(p.terminal).
-			AlwaysScrollbars().ScrollbarSize(7).ScrollbarIDs(hitRemoteLogBar, gfx.ID{}).
-			ScrollbarLabels(m.Title, "").
-			HitWith(hitRemoteLogOutput, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
-		if area := scroll.ScrollState(); area != nil {
-			if view.resetScroll {
-				view.resetScroll = false
-				if view.follow {
-					area.ScrollToEnd()
-				} else {
-					area.ScrollTo(0)
-				}
-				view.lastFollow = view.follow
-				view.lastOffset = area.Offset
-			} else if view.follow != view.lastFollow {
-				view.lastFollow = view.follow
-				if view.follow {
-					area.ScrollToEnd()
-				}
-				view.lastOffset = area.Offset
-			} else if area.Offset != view.lastOffset {
-				// The wheel or a drag moved the log: scrolling away from the
-				// end pauses following. Reaching the end again does not resume
-				// it: the auto-scroll switch stays off until the switch or End
-				// turns it back on, so an explicit pause is not undone by a
-				// scroll gesture or its momentum.
-				if view.follow {
-					view.follow = area.AtEnd()
-				}
-				view.lastFollow = view.follow
-				view.lastOffset = area.Offset
-			}
-			if !view.follow {
-				// Keep the layout offset inside the current content range so
-				// shrinking content (such as a search filter or widening the
-				// window) does not lay the slot out above the viewport before
-				// reportScrolls clamps area.Offset.
-				maxOffset := max(contentHeight-viewportHeight, 0)
-				if area.Offset > maxOffset {
-					area.ScrollTo(maxOffset)
-					view.lastOffset = area.Offset
-				}
-				scroll.N().Scroll = area.Offset
-			}
-			view.scroll = area
-		}
-		scroll = scroll.Follow(view.follow)
-		scroll.Children(func() {
-			ui.Slot().FillWidth().Height(contentHeight).
-				Draw(func(d *ui.DrawContext) { state.drawRemoteLogOutput(d, view) })
-		})
-		state.declareRemoteLogStatus(session, view)
+		innerHeight := max(0, bodyHeight-remoteLogToolbarHeight-remoteLogRuleHeight)
+		state.declareRemoteLogOutputBody(session, view, width, innerHeight)
 	})
+}
+
+func (state *State) declareRemoteLogOutputBody(session *Session, view *remoteLogView, width, bodyHeight float32) {
+	m, p := state.messages.RemoteLogs, state.pal
+	title := m.Title
+	if view.logcat != nil {
+		title = m.LogcatTitle
+	}
+	view.updateMatches()
+	// The declaration sizes the content from the output's own width, so the
+	// scroll range is right on the frame the first lines arrive. The paint
+	// repeats the call with the width it actually got.
+	cols, _ := remoteLogColumns(ui.Canvas(), width)
+	view.refreshRows(cols)
+	contentHeight := max(float32(view.outputRows())*remoteLogRowHeight, 1)
+	statusHeight := float32(0)
+	if _, _, _, shown := state.remoteLogStatus(session, view); shown {
+		statusHeight = remoteLogStatusHeight + remoteLogRuleHeight
+	}
+	viewportHeight := max(0, bodyHeight-statusHeight)
+	scroll := ui.Scroll().Grow(1).MinHeight(0).FillWidth().Clip().Background(p.terminal).
+		AlwaysScrollbars().ScrollbarSize(7).ScrollbarIDs(hitRemoteLogBar, gfx.ID{}).
+		ScrollbarLabels(title, "").
+		HitWith(hitRemoteLogOutput, title, gfx.HitOptions{Role: gfx.RoleGroup})
+	if area := scroll.ScrollState(); area != nil {
+		if view.resetScroll {
+			view.resetScroll = false
+			if view.follow {
+				area.ScrollToEnd()
+			} else {
+				area.ScrollTo(0)
+			}
+			view.lastFollow = view.follow
+			view.lastOffset = area.Offset
+		} else if view.follow != view.lastFollow {
+			view.lastFollow = view.follow
+			if view.follow {
+				area.ScrollToEnd()
+			}
+			view.lastOffset = area.Offset
+		} else if area.Offset != view.lastOffset {
+			view.recordLogScroll(area)
+		}
+		if !view.follow {
+			// Keep the layout offset inside the current content range so
+			// shrinking content (such as a search filter or widening the
+			// window) does not lay the slot out above the viewport before
+			// reportScrolls clamps area.Offset.
+			maxOffset := max(contentHeight-viewportHeight, 0)
+			if area.Offset > maxOffset {
+				area.ScrollTo(maxOffset)
+				view.lastOffset = area.Offset
+			}
+			scroll.N().Scroll = area.Offset
+		}
+		view.scroll = area
+	}
+	scroll = scroll.Follow(view.follow)
+	scroll.Children(func() {
+		ui.Slot().FillWidth().Height(contentHeight).
+			Draw(func(d *ui.DrawContext) { state.drawRemoteLogOutput(d, view) })
+	})
+	state.declareRemoteLogStatus(session, view)
 }
 
 func (state *State) declareRemoteLogAutoScroll(view *remoteLogView) {
@@ -439,6 +458,9 @@ func (state *State) declareRemoteLogAutoScroll(view *remoteLogView) {
 	})
 }
 func (state *State) remoteLogStatus(session *Session, view *remoteLogView) (status string, color gfx.Color, retry, shown bool) {
+	if view.logcat != nil {
+		return state.adbLogcatStatus(session, view)
+	}
 	m, p := state.messages.RemoteLogs, state.pal
 	switch {
 	case !session.canViewRemoteLogs():
@@ -485,8 +507,23 @@ func (state *State) declareRemoteLogStatus(session *Session, view *remoteLogView
 	ui.Slot().Height(remoteLogRuleHeight).FillWidth().Background(p.line)
 	ui.Row().Height(remoteLogStatusHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Text(status).Color(color).Grow(1).Ellipsis()
-		if retry && ui.Button(m.Retry).Ghost().Shrink(0).Clicked() {
-			ui.After(func() { state.followRemoteLog(session, view, view.selected) })
+		if view.logcat != nil && view.logcat.paused.Load() && !retry && session.canViewRemoteLogs() {
+			if ui.Button(m.LogcatResume).Ghost().Shrink(0).Clicked() {
+				ui.After(func() { state.toggleADBLogcatPause(session, view) })
+			}
+		}
+		retryLabel := m.Retry
+		if view.logcat != nil && view.logcat.clearFailed {
+			retryLabel = m.LogcatRetryClear + " · " + state.logcatBufferLabel(view.logcat.buffer)
+		}
+		if retry && ui.Button(retryLabel).Ghost().Shrink(0).Clicked() {
+			ui.After(func() {
+				if view.logcat != nil {
+					state.retryADBLogcat(session, view)
+					return
+				}
+				state.followRemoteLog(session, view, view.selected)
+			})
 		}
 	})
 }
@@ -576,6 +613,9 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) {
 	p, m := state.pal, state.messages.RemoteLogs
 	area := view.scroll
+	if area == nil {
+		return
+	}
 	declaredRows := view.outputRows()
 	style := gfx.TextStyle{Size: metrics.FontSizeM, Color: p.termFG, Mono: true}
 	cols, cellWidth := remoteLogColumns(d.Canvas, d.Rect.Width)
@@ -603,29 +643,48 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 	drawn := 0
 	var lastLine int32 = -1
 	var marks []highlight.Color
+	var searchRanges [][2]int
+	critical := false
+	criticalBG := withAlpha(p.danger, 0.16)
 	// One row past the viewport paints a partially scrolled row; the clip trims it.
 	for row := start; row < view.outputRows() && drawn <= visibleRows; row++ {
 		item := view.rows[row]
 		line := view.snapshot.lines[item.line]
 		y := d.Rect.Y + float32(row)*remoteLogRowHeight
-		if item.start == 0 {
-			number := gfx.Rect{X: box.X + 6, Y: y, Width: 55, Height: remoteLogRowHeight}
-			numberStyle := style
-			numberStyle.Color = p.muted
-			d.Canvas.LabelAligned(strconv.FormatInt(view.snapshot.first+int64(item.line)+1, 10), number, numberStyle, gfx.AlignRight)
-		}
 		if item.line != lastLine {
 			lastLine = item.line
 			// The terminal's rules color the words they match; the rest of the
 			// line keeps its severity color.
 			marks = view.lineKeywords(state.highlights, line, row, visibleRows+1)
-			style.Color = p.termFG
-			switch {
-			case strings.Contains(line, "ERROR") || strings.Contains(line, "FATAL"):
-				style.Color = p.danger
-			case strings.Contains(line, "WARN"):
-				style.Color = p.warning
+			searchRanges = findCaseInsensitiveRanges(line, view.matchQuery)
+			critical = false
+			if view.logcat != nil {
+				abs := view.snapshot.first + int64(item.line)
+				style.Color, style.Weight, critical = state.logcatLineAppearance(view.logcat.parsedMeta[abs%remoteLogBufferLines])
+			} else {
+				style.Weight = gfx.WeightRegular
+				style.Color = p.termFG
+				switch {
+				case strings.Contains(line, "ERROR") || strings.Contains(line, "FATAL"):
+					style.Color = p.danger
+				case strings.Contains(line, "WARN"):
+					style.Color = p.warning
+				}
 			}
+		}
+		if critical {
+			d.Canvas.Fill(gfx.Rect{X: box.X, Y: y, Width: box.Width, Height: remoteLogRowHeight}, criticalBG)
+			d.Canvas.Fill(gfx.Rect{X: box.X, Y: y, Width: 3, Height: remoteLogRowHeight}, p.danger)
+		}
+		if item.start == 0 {
+			number := gfx.Rect{X: box.X + 6, Y: y, Width: 55, Height: remoteLogRowHeight}
+			numberStyle := style
+			numberStyle.Weight = gfx.WeightRegular
+			numberStyle.Color = p.muted
+			d.Canvas.LabelAligned(strconv.FormatInt(view.snapshot.first+int64(item.line)+1, 10), number, numberStyle, gfx.AlignRight)
+		}
+		if len(searchRanges) > 0 {
+			state.paintSearchHighlights(d.Canvas, line, item.start, item.end, box.X+remoteLogTextLeft, y, cellWidth, searchRanges)
 		}
 		bounds := gfx.Rect{X: box.X + remoteLogTextLeft, Y: y, Width: max(0, box.Width-remoteLogTextInset), Height: remoteLogRowHeight}
 		if marks == nil {
@@ -655,13 +714,18 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 		}
 	}
 	d.Canvas.Unclip()
-	if view.buffer == nil || view.matchQuery != "" && view.outputRows() == 0 {
+	if view.logcat != nil {
+		if label := state.logcatEmptyStateLabel(view); label != "" {
+			emptyStyle := gfx.TextStyle{Size: metrics.FontSizeM, Color: p.muted, Mono: true}
+			d.Canvas.LabelCenter(label, box, emptyStyle)
+		}
+	} else if view.buffer == nil || view.matchQuery != "" && view.outputRows() == 0 {
 		label := m.SelectPath
 		if view.matchQuery != "" {
 			label = m.NoMatches
 		}
-		style.Color = p.muted
-		d.Canvas.LabelCenter(label, box, style)
+		emptyStyle := gfx.TextStyle{Size: metrics.FontSizeM, Color: p.muted, Mono: true}
+		d.Canvas.LabelCenter(label, box, emptyStyle)
 	}
 }
 
@@ -739,10 +803,19 @@ func (state *State) drawLogKeywords(canvas *gfx.Canvas, bounds gfx.Rect, style g
 // line number and reused, so a live tail only measures the lines it newly
 // received.
 func (view *remoteLogView) refreshRows(cols int) {
-	if view.rowsReady && view.rowsRevision == view.snapshot.revision && view.rowsCols == cols && view.rowsQuery == view.matchQuery {
+	if view.rowsReady && view.rowsRevision == view.snapshot.revision && view.rowsCols == cols && view.rowsFilterKey == view.matchFilterKey {
 		return
 	}
-	view.rowsRevision, view.rowsCols, view.rowsQuery, view.rowsReady = view.snapshot.revision, cols, view.matchQuery, true
+	if lc := view.logcat; lc != nil {
+		// Offset only the visible wrapped rows lost from the previous frame.
+		if dropped := view.snapshot.first - lc.rowsFirst; dropped > 0 && view.rowsReady && !view.follow && !view.resetScroll && view.scroll != nil {
+			removed := sort.Search(len(view.rows), func(i int) bool { return int64(view.rows[i].line) >= dropped })
+			view.scroll.Prepend(-float32(removed) * remoteLogRowHeight)
+			view.lastOffset = view.scroll.Offset
+		}
+		lc.rowsFirst = view.snapshot.first
+	}
+	view.rowsRevision, view.rowsCols, view.rowsFilterKey, view.rowsReady = view.snapshot.revision, cols, view.matchFilterKey, true
 	view.rows = view.rows[:0]
 	lines := view.snapshot.lines
 	view.lineStarts = view.lineStarts[:0]
@@ -762,9 +835,10 @@ func (view *remoteLogView) refreshRows(cols int) {
 			view.wrap[index].abs = -1
 		}
 	}
+	filtered := view.filterActive()
 	match := 0
 	for index, line := range lines {
-		if view.matchQuery != "" {
+		if filtered {
 			for match < len(view.matches) && view.matches[match] < index {
 				match++
 			}
@@ -836,12 +910,18 @@ func remoteLogCells(value string) int {
 func (view *remoteLogView) resetOutput() {
 	view.snapshot = remoteLogSnapshot{}
 	view.keywordLines = nil
-	view.rows, view.rowsReady, view.rowsRevision, view.rowsQuery, view.rowsCols = view.rows[:0], false, 0, "", 0
+	view.rows, view.rowsReady, view.rowsRevision, view.rowsFilterKey, view.rowsCols = view.rows[:0], false, 0, "", 0
 	view.lineStarts = view.lineStarts[:0]
 	view.plainStart, view.plainEnd = 0, 0
 	view.wrapCols = 0
 	for index := range view.wrap {
 		view.wrap[index].abs = -1
+	}
+	if view.logcat != nil {
+		view.logcat.parsedFirst, view.logcat.parsedEnd = 0, 0
+		clear(view.logcat.parsedMeta[:])
+		clear(view.logcat.tombstoneTarget)
+		view.matchRevision, view.matches = 0, view.matches[:0]
 	}
 	view.selection.Clear()
 	view.lastRequestedWidth = 0
@@ -881,7 +961,8 @@ func (view *remoteLogView) clampSelection() {
 }
 
 // selectedText is what a copy puts on the clipboard. Soft wraps stay out of it:
-// a wrapped line is copied as the one line the remote host wrote.
+// a wrapped line is copied as the one line the remote host wrote, and lines
+// hidden by active filters are excluded.
 func (view *remoteLogView) selectedText() (string, bool) {
 	start, end, ok := view.selectionRange()
 	if !ok {
@@ -891,10 +972,44 @@ func (view *remoteLogView) selectedText() (string, bool) {
 	if len(lines) == 0 {
 		return "", false
 	}
+	var out strings.Builder
+	if view.filterActive() {
+		wrote := false
+		for _, index := range view.matches {
+			if index < 0 || index >= len(lines) || index >= len(view.lineStarts) {
+				continue
+			}
+			begin := view.lineStarts[index]
+			lineEnd := begin + int64(len(lines[index]))
+			if lineEnd < start {
+				continue
+			}
+			if begin > end {
+				break
+			}
+			if lineEnd == start && len(lines[index]) > 0 {
+				continue
+			}
+			if begin == end && len(lines[index]) > 0 {
+				break
+			}
+			if wrote {
+				out.WriteByte('\n')
+			}
+			lo, hi := max(start, begin), min(end, lineEnd)
+			if lo < hi {
+				out.WriteString(lines[index][lo-begin : hi-begin])
+			}
+			wrote = true
+			if lineEnd >= end {
+				break
+			}
+		}
+		return out.String(), out.Len() > 0
+	}
 	first := sort.Search(len(lines), func(index int) bool {
 		return view.lineStarts[index]+int64(len(lines[index])) > start
 	})
-	var out strings.Builder
 	for index := first; index < len(lines); index++ {
 		begin := view.lineStarts[index]
 		if index > first {
@@ -917,6 +1032,23 @@ func (view *remoteLogView) selectedText() (string, bool) {
 func (view *remoteLogView) selectAll() bool {
 	if len(view.snapshot.lines) == 0 || view.plainEnd <= view.plainStart {
 		return false
+	}
+	if view.filterActive() {
+		if len(view.matches) == 0 {
+			return false
+		}
+		first := view.matches[0]
+		last := view.matches[len(view.matches)-1]
+		if first < 0 || last >= len(view.lineStarts) || last >= len(view.snapshot.lines) {
+			return false
+		}
+		start := view.lineStarts[first]
+		end := view.lineStarts[last] + int64(len(view.snapshot.lines[last]))
+		if end <= start {
+			return false
+		}
+		view.selection.Select(ui.TextPoint{Offset: int(start)}, ui.TextPoint{Offset: int(end)})
+		return true
 	}
 	view.selection.Select(ui.TextPoint{Offset: int(view.plainStart)}, ui.TextPoint{Offset: int(view.plainEnd)})
 	return true
@@ -1029,6 +1161,11 @@ func (view *remoteLogView) keyLogOutput(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if event.Key == gfx.KeyEnd {
+		if view.logcat != nil && !view.follow {
+			area.ScrollTo(area.Max())
+			view.lastOffset = area.Offset
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		area.ScrollToEnd()
 		view.follow, view.lastFollow = true, true
 		return gfx.EventResult{Handled: true, Repaint: true}
@@ -1048,29 +1185,57 @@ func (view *remoteLogView) keyLogOutput(event gfx.KeyEvent) gfx.EventResult {
 	default:
 		return gfx.EventResult{}
 	}
+	view.recordLogScroll(area)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+// Scrolling away from the end pauses following; only the switch or End resumes it.
+func (view *remoteLogView) recordLogScroll(area *ui.ScrollState) {
 	if view.follow {
 		view.follow = area.AtEnd()
 	}
 	view.lastFollow = view.follow
 	view.lastOffset = area.Offset
-	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+func (view *remoteLogView) filterActive() bool {
+	if view.logcat != nil {
+		return view.logcat.filterActive(view.matchQuery)
+	}
+	return view.matchQuery != ""
+}
+
+func (view *remoteLogView) currentFilterKey(query string) string {
+	if view.logcat != nil {
+		return view.logcat.filterKey(query)
+	}
+	return strings.ToLower(query)
 }
 
 func (view *remoteLogView) updateMatches() {
-	query := strings.ToLower(strings.TrimSpace(view.query.Text()))
-	if query == view.matchQuery && view.matchRevision == view.snapshot.revision {
+	query := strings.TrimSpace(view.query.Text())
+	key := view.currentFilterKey(query)
+	changed := key != view.matchFilterKey
+	if !changed && view.matchRevision == view.snapshot.revision {
 		return
 	}
-	if query != view.matchQuery {
+	if changed {
 		view.resetScroll = true
+		view.selection.Clear()
 	}
-	view.matchQuery, view.matchRevision = query, view.snapshot.revision
+	view.matchQuery = query
+	view.matchFilterKey = key
+	view.matchRevision = view.snapshot.revision
+	if view.logcat != nil {
+		view.updateLogcatMatches(query, changed)
+		return
+	}
 	view.matches = view.matches[:0]
 	if query == "" {
 		return
 	}
 	for index, line := range view.snapshot.lines {
-		if strings.Contains(strings.ToLower(line), query) {
+		if len(findCaseInsensitiveRanges(line, query)) > 0 {
 			view.matches = append(view.matches, index)
 		}
 	}

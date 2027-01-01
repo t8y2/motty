@@ -77,6 +77,17 @@ signs with SHA-512 (notably Bitwarden's) made the client declare
 against a scripted server that checks the declared algorithm against the
 signature format.
 
+`ssh/agent/client.go`, `ssh/client_auth.go`: an `SSH_AGENT_FAILURE` reply to
+a signing request (such as rejecting a hardware security key prompt) skips only
+that key and continues offering the remaining keys in order, as OpenSSH does
+(Motty issue #4695). The agent returns a typed `signFailureError` that keeps
+the `"agent: failed to sign challenge"` message and exposes
+`SignFailure() bool`, so transport errors, unexpected agent message types,
+cancellations, and untyped errors with matching text still stop authentication.
+When no later key succeeds, the first signing refusal error is returned.
+`ssh/agent/client_sign_error_test.go`, `ssh/client_auth_agent_fail_test.go`,
+and `internal/sshconn/auth_agent_fail_test.go` cover these paths.
+
 `ssh/mux.go`, `ssh/messages.go`, `ssh/handshake.go`, `ssh/transport.go`: an
 `SSH_MSG_UNIMPLEMENTED` (RFC 4253 section 11.4) after authentication no longer
 ends the connection. Restricted bastion hosts answer a global request they do
@@ -107,7 +118,8 @@ Drop this directory and the `replace` line in `go.mod` once `x/crypto` releases
 the upstreamable changes (handling the partial success flag on the key query,
 decrypting the full set of OpenSSH private-key ciphers, handling
 `SSH_MSG_UNIMPLEMENTED` after authentication, preferring `rsa-sha2-512`, and
-retrying a signature returned in another algorithm). The AES-CBC cipher
+retrying a signature returned in another algorithm, and continuing past a
+per-key `SSH_AGENT_FAILURE` signing refusal). The AES-CBC cipher
 additions, the `ssh-dss` host-key implementation and the cancelable channels are
 Motty's own, not an upstream patch: keep them until `x/crypto` implements
 `aes192-cbc` and `aes256-cbc` itself, DSA host keys are no longer needed, and a

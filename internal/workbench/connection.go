@@ -360,6 +360,10 @@ type Options struct {
 	// Raise brings this window to the front, for a request from outside (a link,
 	// or a second launch). Nil leaves the window where it is.
 	Raise func()
+	// RequestAttention asks the desktop to mark this window while it is in the
+	// background: the taskbar button flashes on Windows, the Dock tile bounces
+	// on macOS. Nil asks for nothing.
+	RequestAttention func() error
 	// StartAtLogin reads and changes starting the program at login. Nil hides
 	// the setting.
 	StartAtLogin *LoginStart
@@ -1033,6 +1037,19 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.role = sshconn.EndpointTarget
 	session.jumpPath = ""
 	session.desktopTunnel = false
+	pendingRelayTarget := session.reuseRoute.pendingRelayTarget
+	if pendingRelayTarget == "" && host.tunneled() {
+		if _, routed := state.proxyRouteForTarget(host.ID); !routed {
+			_, _, pendingRelayTarget = state.hostCatalog.resolveProxyChain(state.gatewayFor(host), true, nil)
+		}
+	}
+	if pendingRelayTarget != "" {
+		session.conn = nil
+		session.dialedTarget = session.endpoint
+		state.finishStartingConnection(session, automatic)
+		state.apply(session, sshconn.Status{Phase: sshconn.PhaseFailed, Endpoint: session.endpoint, Err: state.relayApprovalError(pendingRelayTarget)})
+		return
+	}
 	if host.isLocal() {
 		// A shell on this machine: nothing to dial, so it is connected at once.
 		if state.preparingInitialLocal {

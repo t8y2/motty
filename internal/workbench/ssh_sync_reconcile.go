@@ -1051,6 +1051,7 @@ func (state *State) setProxyChain(target uint32, chain []uint32) bool {
 		state.proxies = append(state.proxies, proxyRecord{
 			ID: state.nextProxyID, TargetID: added.target, JumpID: added.jump,
 			Stopped: kept.Stopped, ViaShell: kept.ViaShell, Relay: kept.Relay,
+			RelayUnconfirmed: kept.RelayUnconfirmed,
 		})
 		state.nextProxyID++
 	}

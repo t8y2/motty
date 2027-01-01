@@ -1,16 +1,20 @@
 import type { ContributorActivity } from '@/lib/contributorActivity';
 
-export type Contributor = {
-  login: string;
-  avatar_url: string;
-  html_url: string;
-  contributions: number;
+import type { Lang } from '@/lib/i18n';
+
+export type RankedContributor = { contributor: ContributorActivity; position: number };
+
+const numberFormat: Record<Lang, Intl.NumberFormat> = {
+  en: new Intl.NumberFormat('en-US'),
+  zh: new Intl.NumberFormat('zh-CN'),
 };
 
+export function formatNumber(value: number, lang: Lang) {
+  return numberFormat[lang].format(value);
+}
+
 /**
- * GitHub serves avatars from `avatars.githubusercontent.com` and honours the
- * `s` size parameter; asking for 64px instead of the default 460px keeps the
- * landing page's wall of avatars small.
+ * Request smaller avatars from GitHub for the contributor grid.
  */
 export function contributorAvatarUrl(avatarUrl: string, size = 64): string {
   try {
@@ -23,11 +27,6 @@ export function contributorAvatarUrl(avatarUrl: string, size = 64): string {
   }
 }
 
-export function contributorsFromActivity(contributors: readonly ContributorActivity[]): Contributor[] {
-  return contributors.map((contributor) => ({
-    login: contributor.login,
-    avatar_url: contributor.avatarUrl,
-    html_url: contributor.profileUrl,
-    contributions: contributor.commits,
-  }));
+export function rankContributors(contributors: readonly ContributorActivity[]): RankedContributor[] {
+  return contributors.map((contributor, index) => ({ contributor, position: index + 1 }));
 }

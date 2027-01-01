@@ -616,13 +616,13 @@ func TestRetentionPreservesFavorites(t *testing.T) {
 		t.Fatalf("finished rows after age prune = %d, want %d", got, maxUnfavoritedRecords-1)
 	}
 
-	// Un-favoriting an expired record must not wait for another connection.
+	// Un-favoriting an expired record must prune it immediately without waiting
+	// for another Start or List call.
 	if err := store.SetFavorite("old-favorite-1", false); err != nil {
 		t.Fatalf("SetFavorite: %v", err)
 	}
-	mustList(t, store, Query{})
 	if recordExists(t, store, "old-favorite-1") {
-		t.Fatal("expired un-favorited row survived a read without another connection")
+		t.Fatal("expired un-favorited row survived SetFavorite(false)")
 	}
 }
 

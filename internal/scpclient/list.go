@@ -2,8 +2,10 @@ package scpclient
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +43,11 @@ func listCommand(flags, quoted string) string {
 // List reads a directory. A trailing slash asks `ls` for the contents of the
 // folder a symbolic link points at rather than the link itself, whose name is
 // the path it was given and would be dropped from the listing.
+//
+// `ls` exits with 1 when it could not read a single entry, although it printed
+// all the others. Those are the listing then, like in the one of an OpenSSH SFTP
+// server. Any other status, such as 2 for the folder itself or 137 for an `ls`
+// that was killed, can mean that rows are missing and is an error.
 func (c *Client) List(directory string) ([]Item, error) {
 	if directory != "" && !strings.HasSuffix(directory, "/") {
 		directory += "/"
@@ -50,10 +57,30 @@ func (c *Client) List(directory string) ([]Item, error) {
 		return nil, err
 	}
 	out, err := c.Run(command, maxListingBytes)
-	if err != nil {
+	var remote *RemoteError
+	if err != nil && !(errors.As(err, &remote) && remote.status == 1) {
 		return nil, mapMissing(err)
 	}
-	return ParseListing(out, time.Now())
+	items, parseErr := ParseListing(out, time.Now())
+	if err != nil && len(items) == 0 {
+		return nil, mapMissing(err)
+	}
+	return firstOfEachName(items), parseErr
+}
+
+// firstOfEachName drops the rows of the second `ls`, which also runs after the
+// first one listed the folder but failed on an entry. The first rows have the
+// more exact times.
+func firstOfEachName(items []Item) []Item {
+	seen := make(map[string]struct{}, len(items))
+	kept := items[:0]
+	for _, item := range items {
+		if _, found := seen[item.Name]; !found {
+			seen[item.Name] = struct{}{}
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 // Stat describes one path. With follow a symbolic link is resolved.
@@ -182,9 +209,9 @@ func parseListingLine(line string, now time.Time, named bool) (Item, bool) {
 			name, target = before, after
 		}
 	}
-	if named {
+	if named && name != "" {
 		// `ls -d` echoes the path it was given.
-		name = name[strings.LastIndex(name, "/")+1:]
+		name = path.Base(name)
 	}
 	if name == "" || (!named && checkName(name) != nil) || strings.ContainsRune(name, 0) {
 		return Item{}, false

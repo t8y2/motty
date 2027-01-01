@@ -467,3 +467,64 @@ func (conn *adbConn) Exec(context.Context, string, int) (sshconn.ExecResult, err
 func (conn *adbConn) StreamCommand(context.Context, string, int, func([]byte) bool) error {
 	return errNoServer
 }
+
+func (conn *adbConn) bindContext(ctx context.Context) (context.Context, func()) {
+	opCtx, cancel := context.WithCancel(ctx)
+	if conn.ctx == nil {
+		return opCtx, cancel
+	}
+	if conn.ctx.Err() != nil {
+		cancel()
+		return opCtx, cancel
+	}
+	stop := context.AfterFunc(conn.ctx, cancel)
+	return opCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// StreamLogcat follows `adb -s <serial> logcat -v threadtime` on the connected
+// device. Canceling either ctx or the connection terminates the adb subprocess.
+func (conn *adbConn) StreamLogcat(ctx context.Context, options adb.LogcatOptions, maxLineBytes int, onStart func(), onLine func([]byte) bool) error {
+	executable, err := conn.client.Executable()
+	if err != nil {
+		return err
+	}
+	opCtx, cleanup := conn.bindContext(ctx)
+	defer cleanup()
+	return conn.client.StreamLogcat(opCtx, executable, conn.serial, options, maxLineBytes, onStart, onLine)
+}
+
+// ClearLogcat clears the device's logcat ring buffer via `adb logcat -c`.
+func (conn *adbConn) ClearLogcat(ctx context.Context, buffer adb.LogcatBuffer) error {
+	executable, err := conn.client.Executable()
+	if err != nil {
+		return err
+	}
+	opCtx, cleanup := conn.bindContext(ctx)
+	defer cleanup()
+	return conn.client.ClearLogcat(opCtx, executable, conn.serial, buffer)
+}
+
+// ResolvePackagePIDs resolves an Android package or process name via `pidof`.
+func (conn *adbConn) ResolvePackagePIDs(ctx context.Context, pkg string) ([]int, error) {
+	executable, err := conn.client.Executable()
+	if err != nil {
+		return nil, err
+	}
+	opCtx, cleanup := conn.bindContext(ctx)
+	defer cleanup()
+	return conn.client.ResolvePackagePIDs(opCtx, executable, conn.serial, pkg)
+}
+
+// ListProcesses lists running processes on the connected Android device.
+func (conn *adbConn) ListProcesses(ctx context.Context) ([]adb.LogcatProcess, error) {
+	executable, err := conn.client.Executable()
+	if err != nil {
+		return nil, err
+	}
+	opCtx, cleanup := conn.bindContext(ctx)
+	defer cleanup()
+	return conn.client.ListProcesses(opCtx, executable, conn.serial)
+}

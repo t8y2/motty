@@ -151,7 +151,9 @@ func (state *State) declareProxiesWorkspace() {
 			// 基于当前表体可用宽度动态分配弹性列宽，确保在 960px 最小窗口下第 5 列操作按钮区始终至少保留 76px
 			const minActionsW float32 = 76
 			const col0W float32 = 42
-			const col3W float32 = 108
+			theme := state.Theme()
+			statusControlsWidth := 24 + 8 + theme.Metrics.GapItem + 4 // switch, gap and margins
+			col3W := max(108, canvas.TextWidth(messages.ProxyRelayPendingApproval, theme.Metrics.FontSizeS)+statusControlsWidth)
 			availW := max(bounds.Width-36-float32(catalogBarGutter), 400)
 			flexW := max(availW-col0W-col3W-minActionsW, 260)
 			col1W := min(float32(180), max(float32(100), flexW*0.28))
@@ -184,7 +186,6 @@ func (state *State) declareProxiesWorkspace() {
 				listHeight -= state.proxyHubChipStripHeight(canvas, bounds.Width-36, hubs)
 			}
 			overflow := float32(count)*52 > listHeight
-			theme := state.Theme()
 			headerPad := theme.Metrics.GapItem
 			totalVis, checkedVis := state.proxyVisibleStats()
 			allChecked := totalVis > 0 && totalVis == checkedVis
@@ -342,11 +343,17 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 			ui.Text(route.cells[column-1]).PadX(theme.Metrics.GapItem).Width(width).Shrink(0).Ellipsis()
 		}
 		ui.Row().Width(state.proxyColumns[3].Width).Height(height).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
-			state.switchBox(hitProxyRowSwitchList.At(int(route.ID)), state.pageFlag(!route.Stopped), route.label).
+			toggle := state.switchBox(hitProxyRowSwitchList.At(int(route.ID)), state.pageFlag(!route.Stopped && !route.RelayUnconfirmed), route.label).
 				Small().Size(24, 14).
 				MarginSides(0, 0, 0, theme.Metrics.GapItem).Shrink(0)
+			if route.RelayUnconfirmed {
+				toggle.Disabled(true)
+			}
 			statusText, statusColor := messages.ProxyRunning, pal.accent
-			if route.Stopped {
+			switch {
+			case route.RelayUnconfirmed:
+				statusText, statusColor = messages.ProxyRelayPendingApproval, pal.warning
+			case route.Stopped:
 				statusText, statusColor = messages.ProxyStopped, pal.muted
 			}
 			ui.Text(statusText).FontSize(metrics.FontSizeS).Color(statusColor).LineHeight(16).
@@ -558,6 +565,9 @@ func (state *State) declareProxyDialogBody() {
 				ui.TextField(&editor.relayText, messages.ProxyFieldRelay, messages.ProxyRelayPlaceholder, ui.WithID(hitProxyDialogRelay))
 			})
 			ui.Paragraph(state.proxyRelayNote(), 2).FontSize(metrics.FontSizeS).Color(state.pal.muted).MarginSides(0, 6, 0, 6)
+			if editor.relayUnconfirmed {
+				ui.Paragraph(messages.ProxyRelayUnconfirmedNote, 2).FontSize(metrics.FontSizeS).Color(state.pal.warning).MarginSides(0, 6, 0, 6)
+			}
 		}
 		if state.proxyDialogError != "" {
 			ui.Text(state.proxyDialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
@@ -592,6 +602,9 @@ func (state *State) proxyDialogBodyHeight(theme *base.Theme) float32 {
 	height := 2*dialogRowHeight(theme) + dialogCheckRowHeight // two fields, then the checkbox
 	if state.proxyEditor.viaShell {
 		height += dialogRowHeight(theme) + 44 // the relay field, then a note of two lines
+		if state.proxyEditor.relayUnconfirmed {
+			height += 44 // pending approval warning
+		}
 	}
 	return height
 }

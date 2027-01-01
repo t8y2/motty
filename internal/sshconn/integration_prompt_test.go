@@ -137,7 +137,7 @@ func TestDirectoryHooksReportWhenPromptCommandIsReadonly(t *testing.T) {
 		line string
 		want string
 	}{
-		{"pty", PtyDirectoryIntegration("issue3636", ""), "\x1b]7;file://host/\a"},
+		{"pty", PtyDirectoryIntegration("issue3636", ""), "\x1b]777;motty-cwd;issue3636;pty;file://host/\a"},
 		{"subshell", SubshellDirectoryIntegration("issue3636"), "\x1b]777;motty-cwd;issue3636;su;file://host/\a"},
 	}
 	for _, tc := range cases {
@@ -338,6 +338,43 @@ func TestPtyDirectoryIntegrationCanonicalLineBudget(t *testing.T) {
 	}
 	if !strings.Contains(longLine, "motty-ready;"+token) {
 		t.Fatalf("long assembled line omitted ready marker")
+	}
+}
+
+func TestPtyDirectoryIntegrationKeepsSetAFromExportingHooks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	line := PtyDirectoryIntegration("issue4686", "")
+	script := "set -a\n" + line + `__motty_oscdir
+__motty_oscdir
+case $- in *a*) echo "ALLEXPORT=on" ;; *) echo "ALLEXPORT=off" ;; esac
+for v in PROMPT_COMMAND PS1 _motty_first_prompt_erase _motty_a _motty_hist_on; do
+    if declare -p "$v" 2>/dev/null | grep -q 'declare -x'; then
+        echo "EXPORTED=$v"
+    fi
+done
+`
+	var stderr strings.Builder
+	cmd := exec.Command(bash, "--noprofile", "--norc", "-c", script)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bash failed: %v\nstdout: %q\nstderr: %s", err, out, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("bash wrote to stderr: %q", stderr.String())
+	}
+	text := string(out)
+	if !strings.Contains(text, "ALLEXPORT=on") {
+		t.Fatalf("set -a was not restored: %q", text)
+	}
+	if strings.Contains(text, "EXPORTED=") {
+		t.Fatalf("pty hook exported variables under set -a: %q", text)
 	}
 }
 

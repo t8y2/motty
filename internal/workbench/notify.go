@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -95,7 +96,7 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 		return nil
 	}
 	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok {
+	if !ok || !state.notificationOccasionMet(session, note.When) {
 		return nil
 	}
 	if state.usesTerminalDockBadge() {
@@ -107,6 +108,11 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 		return nil // a program that notifies in a loop is shown the first time only
 	}
 	session.notified, session.didNotify = now, true
+	if state.inBackground() || !state.notificationTerminalVisible(session) {
+		session.notifyUnseen = true
+		session.notifyUnseenHint = notificationHint(note)
+	}
+	state.requestAttention()
 	title := session.Title
 	if note.Title != "" {
 		title += " (" + note.Title + ")"
@@ -170,6 +176,49 @@ func (group *Group) refreshTerminalDockBadge() {
 		group.dockUnread = unread
 		group.setDockBadge(unread)
 	}
+}
+
+// notificationOccasionMet applies a program's condition for showing a
+// notification. A terminal is seen when it is painted in a window the user is
+// in, and focused when it is also the pane that takes the keyboard.
+func (state *State) notificationOccasionMet(session *Session, when term.NotifyOccasion) bool {
+	if when == term.NotifyAlways || state.inBackground() {
+		return true
+	}
+	if !state.notificationTerminalVisible(session) {
+		return true
+	}
+	if when == term.NotifyInvisible {
+		return false
+	}
+	return state.runningTerminalSession(state.keyboardFocus) != session
+}
+
+// requestAttention marks the window in the taskbar while the user works in
+// another application. A window in use is already seen. The request is a
+// notification of its own, so it follows the notification setting: off and
+// the Dock count do not ask.
+func (state *State) requestAttention() {
+	if state.options.RequestAttention == nil || !state.inBackground() ||
+		!state.usesSystemNotifications() || state.appAccessBlocked() {
+		return
+	}
+	// A platform that cannot ask leaves the tab mark alone to say it.
+	if err := state.options.RequestAttention(); err != nil && !errors.Is(err, app.ErrUnsupported) {
+		state.status = err.Error()
+	}
+}
+
+// notificationHint is a missed notification as the tab's hover shows it: the
+// title, then the body on its own line. The text came from the terminal, so it
+// is disarmed like a program status before it leaves the grid.
+func notificationHint(note term.Notification) string {
+	title := cleanProgramDisplayText(note.Title, 80)
+	body := cleanProgramDisplayText(note.Body, 240)
+	if title == "" || body == "" {
+		return title + body
+	}
+	return title + "\n" + body
 }
 
 func notifyString(off bool) string {

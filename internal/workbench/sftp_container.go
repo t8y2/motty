@@ -654,10 +654,18 @@ func transportEnded(key any) bool {
 	return ok && conn.Status().Phase == sshconn.PhaseClosed
 }
 
-// sftpContainerRunner runs scripts inside one container through the host's SSH
-// connection and streams files through its command pipe.
+// sftpContainerExecutor runs one host command for container files, preserving
+// its stdout, stderr and exit status. An SSH connection and the local shell
+// both provide it.
+type sftpContainerExecutor interface {
+	Exec(context.Context, string, int) (sshconn.ExecResult, error)
+}
+
+// sftpContainerRunner runs scripts inside one container through the host's
+// connection (or this computer for a local terminal) and streams files through
+// its command pipe.
 type sftpContainerRunner struct {
-	conn   Connection
+	conn   sftpContainerExecutor
 	engine sftpContainerEngine
 	id     string
 	// channels and streams are the slots this runner takes from the budget its
@@ -671,7 +679,7 @@ type sftpContainerRunner struct {
 // newSFTPContainerRunner returns a runner that takes its channels from budget,
 // the slots shared by every view of the host connection, so a transfer cannot
 // outrun the host's session limit.
-func newSFTPContainerRunner(conn Connection, engine sftpContainerEngine, id string, budget *containerChannelBudget) *sftpContainerRunner {
+func newSFTPContainerRunner(conn sftpContainerExecutor, engine sftpContainerEngine, id string, budget *containerChannelBudget) *sftpContainerRunner {
 	if budget == nil {
 		budget = newContainerChannelBudget()
 	}
@@ -683,6 +691,12 @@ func newSFTPContainerRunner(conn Connection, engine sftpContainerEngine, id stri
 		streams:  budget.streams,
 		writes:   budget.writes,
 	}
+}
+
+// newLocalSFTPContainerRunner returns a runner that executes container file
+// commands on this computer for a local terminal.
+func newLocalSFTPContainerRunner(engine sftpContainerEngine, id string, budget *containerChannelBudget) *sftpContainerRunner {
+	return newSFTPContainerRunner(localContainerFilesExecutor{}, engine, id, budget)
 }
 
 // acquireChannel takes one channel slot, waiting for another command to finish

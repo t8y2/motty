@@ -295,6 +295,8 @@ type savedTransport struct {
 	Backspace term.DeleteSequence `json:"backspace,omitempty"`  // Default: DEL
 	DeleteKey term.DeleteSequence `json:"delete_key,omitempty"` // Default: VT220 Delete
 	EnterCRLF bool                `json:"enter_crlf,omitempty"`
+	// ReceiveCRLF is opt-in for serial hosts. Older records keep VT behavior.
+	ReceiveCRLF bool `json:"receive_crlf,omitempty"`
 	// Proxy is nil when this host inherits the global outbound proxy. An entry
 	// whose kind is "direct" explicitly bypasses it.
 	Proxy *savedOutboundProxy `json:"proxy,omitempty"`
@@ -518,6 +520,7 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "web"}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
+		transport.ReceiveCRLF = host.ReceiveCRLF
 		switch host.Line.Flow {
 		case serial.FlowHardware:
 			transport.Flow = "rtscts"
@@ -589,6 +592,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.applyIdleKeepAlive(transport)
 	host.ContainerTool = ""
 	host.EnterCRLF = false
+	host.ReceiveCRLF = false
 	host.DeleteKeys = term.DeleteKeys{}
 	switch transport.Protocol {
 	case "", "ssh", "sftp":
@@ -744,6 +748,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			return false
 		}
 		host.Protocol, host.Line = protocolSerial, line
+		host.ReceiveCRLF = transport.ReceiveCRLF
 		host.EnterCRLF = transport.EnterCRLF
 		host.DeleteKeys = transport.deleteKeys()
 	default:

@@ -69,6 +69,44 @@ func TestPuTTYRegistryExportReadsEverySSHSession(t *testing.T) {
 		if result.Skipped != 0 || result.Keys != 0 {
 			t.Errorf("%s: skipped %d keys %d", name, result.Skipped, result.Keys)
 		}
+		if len(result.Warnings) != 0 {
+			t.Errorf("%s: warnings = %q, want none", name, result.Warnings)
+		}
+	}
+}
+
+func TestPuTTYRegistryExportLeavesOutTheDefaultSettings(t *testing.T) {
+	const sessions = `[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\`
+	const web = sessions + "web]\r\n\"HostName\"=\"web.example.com\"\r\n\"Protocol\"=\"ssh\"\r\n"
+	const serial = sessions + "console]\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM3\"\r\n"
+	for _, test := range []struct {
+		name, values string
+	}{
+		{"empty host", "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n"},
+		{"network host", "\"HostName\"=\"db.example.com\"\r\n\"Protocol\"=\"ssh\"\r\n"},
+		{"proxy", "\"HostName\"=\"\"\r\n\"Protocol\"=\"ssh\"\r\n\"ProxyMethod\"=dword:00000005\r\n"},
+		{"default serial line", "\"HostName\"=\"\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM1\"\r\n"},
+		{"custom serial line", "\"HostName\"=\"\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM3\"\r\n"},
+		{"serial with stale host", "\"HostName\"=\"db.example.com\"\r\n\"Protocol\"=\"serial\"\r\n\"SerialLine\"=\"COM1\"\r\n"},
+		{"raw", "\"HostName\"=\"\"\r\n\"Protocol\"=\"raw\"\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reg := "Windows Registry Editor Version 5.00\r\n\r\n" + sessions +
+				"Default%20Settings]\r\n" + test.values + "\r\n" + web + "\r\n" + serial
+			result, err := ParsePuTTY(write(t, t.TempDir(), "putty.reg", []byte(reg)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Entries) != 2 || result.Skipped != 0 || len(result.Warnings) != 0 {
+				t.Fatalf("entries %+v skipped %d warnings %q, want only web and console", result.Entries, result.Skipped, result.Warnings)
+			}
+			if host := result.Entries[0]; host.Name != "web" || host.Host != "web.example.com" || host.Protocol != SSH {
+				t.Errorf("web = %+v", host)
+			}
+			if host := result.Entries[1]; host.Name != "console" || host.Host != "COM3" || host.Protocol != Serial {
+				t.Errorf("console = %+v", host)
+			}
+		})
 	}
 }
 
@@ -1506,5 +1544,36 @@ func TestXPipeVaultNeedsItsStoresAndConnections(t *testing.T) {
 	})
 	if _, err := ParseXPipe(empty); err == nil {
 		t.Fatal("a vault without SSH, RDP or VNC connections was accepted")
+	}
+}
+
+func TestParseMobaXtermBracketedNamesAndSectionComments(t *testing.T) {
+	const text = `[Bookmarks] ; first group
+SubRep=Servers
+ImgNum=42
+[prod] web=#109#0%10.0.0.1%22%root%%-1%-1%%
+after=#109#0%10.0.0.2%22%deploy%%-1%-1%%
+[Bookmarks_1] # next group
+SubRep=Lab
+ImgNum=42
+[lab]=#109#0%10.0.0.3%22%[deploy]
+`
+	path := write(t, t.TempDir(), "sessions.mxtsessions", []byte(text))
+	result, err := ParseMobaXterm(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ name, group, user string }{
+		{"[prod] web", "Servers", "root"},
+		{"after", "Servers", "deploy"},
+		{"[lab]", "Lab", "deploy"},
+	}
+	if len(result.Entries) != len(want) {
+		t.Fatalf("entries = %+v, want %d sessions", result.Entries, len(want))
+	}
+	for i, entry := range result.Entries {
+		if entry.Name != want[i].name || entry.Group != want[i].group || entry.User != want[i].user {
+			t.Errorf("entry %d = %+v, want %+v", i, entry, want[i])
+		}
 	}
 }

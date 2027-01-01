@@ -370,6 +370,8 @@ type ToolsMessages struct {
 	CursorShapeUnderline            string
 	CursorProgramRow                string
 	ScrollbarLabel                  string
+	BackspaceSelectionRow           string
+	BackspaceSelectionDescription   string
 	CopyOnSelectRow                 string
 	WordSeparatorsRow               string
 	WordSeparatorsPlaceholder       string
@@ -666,6 +668,7 @@ type ToolsMessages struct {
 	FieldBackspace         string
 	FieldDeleteKey         string
 	DeleteSequenceVT220    string
+	FieldReceiveNewline    string
 	FieldEnterKey          string
 	DeleteSequenceDEL      string
 	DeleteSequenceCtrlH    string
@@ -1123,6 +1126,8 @@ type ToolsMessages struct {
 	SyncErrVersionsUnavailable           string
 	SyncAuto                             string
 	SyncAutoDescription                  string
+	SyncKeep                             string
+	SyncKeepDescription                  string
 	SyncRunFailedFmt                     string
 	SyncWorking                          string
 	SyncDone                             string
@@ -1243,6 +1248,7 @@ type ToolsMessages struct {
 	RemoteTabCompose                     string
 	RemoteDockerContext                  string
 	RemoteDockerContextFmt               string
+	RemoteContainerRuntime               string
 	RemoteColConfig                      string
 	RemoteEmptyCompose                   string
 	RemoteConfirmDownTitle               string

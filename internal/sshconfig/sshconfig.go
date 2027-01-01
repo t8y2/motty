@@ -99,6 +99,8 @@ type parser struct {
 	// so a ~/.ssh/config symlinked into a dotfiles tree still finds config.d
 	// beside the link, and nested includes resolve from the same place.
 	includeDir string
+	// noFiles says the caller handed over contents, so no Include is read.
+	noFiles bool
 	// docs holds every file read, by canonical path, in the order they were met.
 	// A caller that edits them re-evaluates over the same documents.
 	docs       map[string]*doc
@@ -148,10 +150,10 @@ func ParseFile(path string) (Result, error) {
 // reported as a warning; everything written in the contents is imported as
 // usual.
 func ParseContent(name string, data []byte) (Result, error) {
-	// A path none of the caller's files occupy: relative includes resolve
-	// beside it and find nothing, which is the warning they deserve.
+	// Use a synthetic path to identify the picked file in diagnostics.
 	canonical := canonicalPath(filepath.Join("@picked", filepath.Base(name)))
 	p := newParser(make(map[string]*doc), new([]string))
+	p.noFiles = true
 	p.docs[canonical] = newDoc(canonical, data, true, 0o600)
 	if err := p.readFile(canonical, 0, nil); err != nil {
 		return Result{}, fmt.Errorf("read SSH config: %w", err)
@@ -307,6 +309,11 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 		p.warn(WarningIncludeDepth, source, line, "include", fmt.Sprintf("maximum include depth %d reached", maxIncludeDepth))
 		return
 	}
+	if p.noFiles {
+		p.unreadInclude = true
+		p.warn(WarningIncludeRead, source, line, "include", "Include was not followed: only the given file is imported")
+		return
+	}
 	for _, pattern := range patterns {
 		if hasDynamicValue(pattern) {
 			p.unreadInclude = true
@@ -430,18 +437,23 @@ func (p *parser) evaluate(alias string) Host {
 			}
 			host.Port = port
 		case "identityfile":
-			first := !identitySet
-			identitySet = true
 			value, ok := p.singleValue(d)
 			if !ok || p.rejectDynamic(d, value) {
+				identitySet = true
 				continue
 			}
 			expanded, ok := expandTilde(value, p.home)
 			if !ok {
+				identitySet = true
 				p.warn(WarningDynamicValue, d.path, d.line, d.name, "IdentityFile uses an unsupported home expansion")
 				continue
 			}
-			if first {
+			// "none" names no file. It stays among the options, where it
+			// keeps the connection from offering the default keys.
+			if strings.EqualFold(expanded, "none") {
+				expanded = "none"
+			} else if !identitySet {
+				identitySet = true
 				host.IdentityFile = expanded
 			}
 			if host.Options == nil {

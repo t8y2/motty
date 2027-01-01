@@ -1,9 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Download, ExternalLink, LogOut, Search, ShieldCheck } from 'lucide-react';
+import { Award, Download, LogOut, Search } from 'lucide-react';
 import type { ContributorActivity, ContributorActivityData } from '@/lib/contributorActivity';
+import { formatNumber, rankContributors } from '@/lib/contributors';
 import type { Lang } from '@/lib/i18n';
+import { ContributorCertificate, certificateDate, downloadContributorCertificate } from "./ContributorCertificate";
+import { ContributorsGrid } from './ContributorsGrid';
 import styles from './ContributorsExperience.module.css';
 
 type AuthUser = { login: string; avatarUrl: string; profileUrl: string };
@@ -15,9 +18,9 @@ type AuthState =
 
 const copy = {
   en: {
-    title: 'Your work is part of Motty.',
+    title: 'Thanks for building Motty',
     intro:
-      'Sign in with GitHub to verify your identity and collect a shareable certificate for the pull requests and commits accepted into Motty.',
+      "Verify your GitHub identity to receive your open-source contributor certificate.",
     signIn: 'Verify with GitHub',
     contributors: 'contributors',
     merged: 'merged pull requests',
@@ -25,27 +28,24 @@ const copy = {
     stars: 'GitHub stars',
     directory: 'Contributor directory',
     search: 'Search GitHub login',
-    showAll: 'Show all contributors',
-    showLess: 'Show fewer contributors',
+    loadMore: 'Load more',
     noResults: 'No matching contributor.',
     signedInAs: 'Verified as',
     claim: 'Open my certificate',
     notEligible: 'This GitHub account does not have a contribution accepted into Motty yet.',
-    contributionCallout: 'Land a focused pull request and join the wall.',
-    viewGuide: 'How to contribute',
+    actions: 'Get involved',
+    reportIssue: 'Report an issue',
+    viewGuide: 'Development guide',
     signOut: 'Sign out',
-    certificate: 'Open-source contributor',
-    awardedTo: 'Presented to',
-    certificateBody:
-      'For work accepted and merged into Motty, helping make a faster native SSH workspace for everyone.',
+    sampleTitle: "Certificate sample",
+    sampleCertificate: "View sample certificate",
+    certificate: "Open-source contributor certificate",
     download: 'Download certificate',
     close: 'Close',
-    mergedLabel: 'MERGED PULL REQUESTS',
-    verified: 'GITHUB IDENTITY VERIFIED',
   },
   zh: {
-    title: '你的代码，已经成为 Motty 的一部分。',
-    intro: '使用 GitHub 验证身份，领取一张属于你的贡献者证书，记录被 Motty 接受的 Pull Request 和提交。',
+    title: '感谢你参与 Motty',
+    intro: "用 GitHub 验证身份，领取你的开源贡献者证书。",
     signIn: '使用 GitHub 验证身份',
     contributors: '位贡献者',
     merged: '个已合并 PR',
@@ -53,188 +53,25 @@ const copy = {
     stars: '个 GitHub Star',
     directory: '完整贡献者名单',
     search: '搜索 GitHub 用户名',
-    showAll: '展开全部贡献者',
-    showLess: '收起贡献者名单',
+    loadMore: '加载更多',
     noResults: '没有匹配的贡献者。',
     signedInAs: '已验证身份',
     claim: '打开我的证书',
     notEligible: '这个 GitHub 账号暂时还没有被 Motty 接受的贡献。',
-    contributionCallout: '提交一个专注、可合并的 Pull Request，加入这面贡献者墙。',
-    viewGuide: '如何参与贡献',
+    actions: '参与贡献',
+    reportIssue: '报告问题',
+    viewGuide: '参与开发',
     signOut: '退出验证',
-    certificate: '开源项目贡献者',
-    awardedTo: '授予',
-    certificateBody: '感谢你的代码被 Motty 接受并合并，让每个人都能用上更快的原生 SSH 工作台。',
+    sampleTitle: "证书样张",
+    sampleCertificate: "查看证书样张",
+    certificate: "开源贡献者证书",
     download: '下载贡献者证书',
     close: '关闭',
-    mergedLabel: '已合并 PULL REQUEST',
-    verified: 'GITHUB 身份已验证',
   },
 } as const;
 
-const NUMBER_LOCALE: Record<Lang, string> = { en: 'en-US', zh: 'zh-CN' };
+const DIRECTORY_PAGE_SIZE = 24;
 
-function formatNumber(value: number, lang: Lang) {
-  return new Intl.NumberFormat(NUMBER_LOCALE[lang]).format(value);
-}
-
-function initials(login: string) {
-  return login.slice(0, 2).toUpperCase();
-}
-
-function loadImage(source: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const image = new Image();
-    // GitHub avatars are served with `access-control-allow-origin: *`; asking
-    // for CORS keeps the canvas exportable instead of tainted.
-    image.crossOrigin = 'anonymous';
-    image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
-    image.src = source;
-  });
-}
-
-/** Wraps at word boundaries so the English body never runs past the border. */
-function wrapCanvasText(context: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
-  const words = text.split(' ');
-  const lines: string[] = [];
-  let line = '';
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (line && context.measureText(candidate).width > maxWidth) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
-function paintCertificate(
-  context: CanvasRenderingContext2D,
-  contributor: ContributorActivity,
-  lang: Lang,
-  logo: HTMLImageElement | null,
-  avatar: HTMLImageElement | null,
-) {
-  const text = copy[lang];
-
-  context.fillStyle = '#fffdf8';
-  context.fillRect(0, 0, 1800, 1120);
-
-  context.beginPath();
-  context.roundRect(92, 82, 1616, 956, 38);
-  context.fill();
-  context.strokeStyle = '#c9a227';
-  context.lineWidth = 4;
-  context.strokeRect(126, 116, 1548, 888);
-  context.strokeStyle = 'rgba(201, 162, 39, 0.38)';
-  context.lineWidth = 1;
-  context.strokeRect(144, 134, 1512, 852);
-
-  if (logo) context.drawImage(logo, 196, 174, 58, 58);
-  context.fillStyle = '#0a8f6b';
-  context.font = '800 32px ui-monospace, monospace';
-  context.fillText('MOTTY · NATIVE SSH WORKSPACE', 276, 216);
-  context.fillStyle = '#8a6d18';
-  context.font = '700 22px ui-monospace, monospace';
-  context.fillText(text.verified, 196, 260);
-
-  context.fillStyle = '#1b2a24';
-  context.font = '800 70px sans-serif';
-  context.fillText(text.certificate, 196, 410);
-  context.fillStyle = '#74787a';
-  context.font = '500 28px sans-serif';
-  context.fillText(text.awardedTo, 196, 474);
-  context.fillStyle = '#0a8f6b';
-  context.font = '800 104px sans-serif';
-  context.fillText(`@${contributor.login}`, 196, 596);
-
-  context.fillStyle = '#5c6662';
-  context.font = '400 27px sans-serif';
-  // Keep the text left of the avatar seal, not merely inside the border.
-  wrapCanvasText(context, text.certificateBody, 1080)
-    .slice(0, 2)
-    .forEach((line, index) => context.fillText(line, 196, 672 + index * 36));
-
-  const metrics = [
-    [formatNumber(contributor.mergedPullRequests, lang), text.mergedLabel],
-    [formatNumber(contributor.commits, lang), 'COMMITS'],
-  ];
-  metrics.forEach(([value, label], index) => {
-    const x = 196 + index * 500;
-    context.fillStyle = '#f5f1e3';
-    context.beginPath();
-    context.roundRect(x, 746, 470, 142, 22);
-    context.fill();
-    context.fillStyle = '#1b2a24';
-    context.font = '800 58px ui-monospace, monospace';
-    context.fillText(value, x + 34, 818);
-    context.fillStyle = '#8a6d18';
-    context.font = '700 18px ui-monospace, monospace';
-    context.fillText(label, x + 34, 854);
-  });
-
-  context.fillStyle = '#c9a227';
-  context.beginPath();
-  context.arc(1458, 540, 134, 0, Math.PI * 2);
-  context.fill();
-  context.save();
-  context.beginPath();
-  context.arc(1458, 540, 118, 0, Math.PI * 2);
-  context.clip();
-  if (avatar) {
-    context.drawImage(avatar, 1340, 422, 236, 236);
-  } else {
-    context.fillStyle = '#fffdf6';
-    context.fillRect(1340, 422, 236, 236);
-    context.fillStyle = '#0a8f6b';
-    context.font = '800 60px ui-monospace, monospace';
-    context.textAlign = 'center';
-    context.fillText(initials(contributor.login), 1458, 560);
-    context.textAlign = 'left';
-  }
-  context.restore();
-
-  context.fillStyle = '#8b8f8d';
-  context.font = '500 19px ui-monospace, monospace';
-  context.fillText(
-    `t8y2/motty · motty.page · ${new Date().toISOString().slice(0, 10)}`,
-    196,
-    948,
-  );
-}
-
-async function downloadCertificate(contributor: ContributorActivity, lang: Lang) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1800;
-  canvas.height = 1120;
-  const context = canvas.getContext('2d');
-  if (!context) return;
-
-  const [logo, avatar] = await Promise.all([loadImage('/icon-512.png'), loadImage(contributor.avatarUrl)]);
-
-  let href: string;
-  try {
-    paintCertificate(context, contributor, lang, logo, avatar);
-    href = canvas.toDataURL('image/png');
-  } catch {
-    // An avatar that answered without CORS headers taints the canvas; the
-    // certificate is still worth exporting without it.
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    paintCertificate(context, contributor, lang, logo, null);
-    href = canvas.toDataURL('image/png');
-  }
-
-  const link = document.createElement('a');
-  link.download = `motty-contributor-${contributor.login}.png`;
-  link.href = href;
-  link.click();
-}
-
-/** Lucide dropped brand icons, so the GitHub mark is inline. */
 function GithubMark() {
   return (
     <svg viewBox="0 0 24 24" width={19} height={19} fill="currentColor" aria-hidden="true">
@@ -247,11 +84,11 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
   const text = copy[lang];
   const [auth, setAuth] = useState<AuthState>({ status: 'loading' });
   const [query, setQuery] = useState('');
-  const [certificateOpen, setCertificateOpen] = useState(false);
-  const [directoryExpanded, setDirectoryExpanded] = useState(false);
-  const claimButton = useRef<HTMLButtonElement>(null);
-  const certificateDialog = useRef<HTMLElement>(null);
-  const certificateWasOpen = useRef(false);
+  const [certificateMode, setCertificateMode] = useState<"personal" | "sample" | null>(null);
+  const certificateDialog = useRef<HTMLDialogElement>(null);
+  const [directoryLimit, setDirectoryLimit] = useState(DIRECTORY_PAGE_SIZE);
+  const directoryList = useRef<HTMLOListElement>(null);
+  const nextContributor = useRef<number | null>(null);
 
   const mergedPullRequests = useMemo(
     () => data.contributors.reduce((total, contributor) => total + contributor.mergedPullRequests, 0),
@@ -269,11 +106,29 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
       ) ?? null
     );
   }, [auth, data.contributors]);
-  const filtered = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    if (!normalized) return data.contributors;
-    return data.contributors.filter((contributor) => contributor.login.toLowerCase().includes(normalized));
-  }, [data.contributors, query]);
+  const sampleContributor = data.contributors[0];
+  const previewContributor = verifiedContributor ?? sampleContributor;
+  const selectedContributor = certificateMode === "personal" ? verifiedContributor : certificateMode === "sample" ? sampleContributor : null;
+  const issuedOn = certificateMode === "personal" ? certificateDate() : undefined;
+
+  useEffect(() => {
+    const dialog = certificateDialog.current;
+    if (!dialog) return;
+    if (selectedContributor && !dialog.open) dialog.showModal();
+    if (!selectedContributor && dialog.open) dialog.close();
+  }, [selectedContributor]);
+
+  const ranked = useMemo(() => rankContributors(data.contributors), [data.contributors]);
+  const normalizedQuery = query.trim().toLowerCase();
+  const visible = normalizedQuery
+    ? ranked.filter(({ contributor }) => contributor.login.toLowerCase().includes(normalizedQuery))
+    : ranked.slice(0, directoryLimit);
+
+  useEffect(() => {
+    if (nextContributor.current === null) return;
+    directoryList.current?.children[nextContributor.current]?.querySelector('a')?.focus();
+    nextContributor.current = null;
+  }, [directoryLimit]);
 
   useEffect(() => {
     fetch('/api/auth/me', { credentials: 'include' })
@@ -286,25 +141,6 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
       .catch(() => setAuth({ status: 'signed-out' }));
   }, []);
 
-  useEffect(() => {
-    if (!certificateOpen) {
-      // Closing returns focus to the control that opened the dialog, not to
-      // whatever was under the pointer.
-      if (certificateWasOpen.current) {
-        certificateWasOpen.current = false;
-        claimButton.current?.focus();
-      }
-      return;
-    }
-    certificateWasOpen.current = true;
-    certificateDialog.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCertificateOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [certificateOpen]);
-
   function signIn() {
     const returnTo = `${window.location.pathname}${window.location.search}`;
     window.location.assign(`/api/auth/github/start?returnTo=${encodeURIComponent(returnTo)}`);
@@ -313,120 +149,60 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
   async function signOut() {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => undefined);
     setAuth({ status: 'signed-out' });
-    setCertificateOpen(false);
+    setCertificateMode(null);
   }
 
   return (
     <div className={styles.experience}>
       <section className={styles.hero}>
         <div className={styles.heroCopy}>
+          <div className={styles.heroBrand}><img src="/icon-512.png" alt="" width={30} height={30} />Motty</div>
           <h1>{text.title}</h1>
           <p>{text.intro}</p>
 
-          {auth.status === 'signed-out' ? (
-            <button type="button" className={styles.githubButton} onClick={signIn}>
-              <GithubMark /> {text.signIn}
-            </button>
-          ) : null}
-
-          {auth.status === 'signed-in' ? (
+          {auth.status === "signed-in" ? (
             <div className={styles.verifiedPanel}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={auth.user.avatarUrl} alt="" width={48} height={48} />
-              <div>
-                <small>{text.signedInAs}</small>
-                <strong>@{auth.user.login}</strong>
-              </div>
-              {verifiedContributor ? (
-                <button ref={claimButton} type="button" onClick={() => setCertificateOpen(true)}>
-                  <Award size={17} aria-hidden /> {text.claim}
-                </button>
-              ) : (
-                <a href="https://github.com/t8y2/motty/issues/11" target="_blank" rel="noopener noreferrer">
-                  {text.viewGuide}
-                  <ExternalLink size={14} aria-hidden />
-                </a>
-              )}
-              <button
-                type="button"
-                className={styles.logoutButton}
-                onClick={signOut}
-                aria-label={text.signOut}
-              >
+              <img src={auth.user.avatarUrl} alt="" width={34} height={34} />
+              <div><small>{text.signedInAs}</small><strong>@{auth.user.login}</strong></div>
+              <button type="button" className={styles.logoutButton} onClick={signOut} aria-label={text.signOut}>
                 <LogOut size={16} aria-hidden />
               </button>
             </div>
           ) : null}
 
-          {auth.status === 'signed-in' && !verifiedContributor ? (
-            <p className={styles.notEligible}>
-              {text.notEligible}
-              <br />
-              {text.contributionCallout}
-            </p>
-          ) : null}
-        </div>
-
-        <div className={styles.heroCertificate}>
-          <div className={styles.certificatePreview}>
-            <div className={styles.previewTop}>
-              <span>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/icon-512.png" alt="" aria-hidden width={28} height={28} />
-                MOTTY
-              </span>
-              <ShieldCheck size={18} aria-hidden />
-            </div>
-            <small>{text.certificate}</small>
-            <strong>@{verifiedContributor?.login ?? 'YOUR_NAME'}</strong>
-            <p>{text.certificateBody}</p>
-            <div className={styles.previewMetrics}>
-              <div>
-                <b>{verifiedContributor?.mergedPullRequests ?? '—'}</b>
-                <span>{text.mergedLabel}</span>
-              </div>
-              <div>
-                <b>{verifiedContributor?.commits ?? '—'}</b>
-                <span>COMMITS</span>
-              </div>
-            </div>
-            <div className={styles.previewSeal}>
-              {verifiedContributor ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={verifiedContributor.avatarUrl}
-                  alt={verifiedContributor.login}
-                  width={92}
-                  height={92}
-                />
-              ) : (
-                <Award size={32} aria-hidden />
-              )}
-            </div>
+          <div className={styles.heroActions}>
+            {verifiedContributor ? (
+              <button type="button" className={styles.primaryButton} onClick={() => setCertificateMode("personal")}>
+                <Award size={17} aria-hidden /> {text.claim}
+              </button>
+            ) : sampleContributor ? (
+              <button type="button" className={styles.primaryButton} onClick={() => setCertificateMode("sample")}>
+                {text.sampleCertificate}
+              </button>
+            ) : null}
+            {auth.status === "signed-out" ? (
+              <button type="button" className={styles.githubButton} onClick={signIn}><GithubMark /> {text.signIn}</button>
+            ) : null}
           </div>
+
+          {auth.status === "signed-in" && !verifiedContributor ? (
+            <p className={styles.notEligible}>{text.notEligible}</p>
+          ) : null}
+
+          <dl className={styles.heroMetrics}>
+            <div><dt>{text.contributors}</dt><dd>{formatNumber(data.contributors.length, lang)}</dd></div>
+            <div><dt>{text.merged}</dt><dd>{formatNumber(mergedPullRequests, lang)}</dd></div>
+            <div><dt>{text.commits}</dt><dd>{formatNumber(commits, lang)}</dd></div>
+            <div><dt>{text.stars}</dt><dd>{formatNumber(data.stars, lang)}</dd></div>
+          </dl>
         </div>
+
+        {previewContributor ? (
+          <ContributorCertificate contributor={previewContributor} lang={lang} sample={!verifiedContributor} compact />
+        ) : null}
       </section>
 
-      <section className={styles.metrics}>
-        <div>
-          <strong>{formatNumber(data.contributors.length, lang)}</strong>
-          <span>{text.contributors}</span>
-        </div>
-        <div>
-          <strong>{formatNumber(mergedPullRequests, lang)}</strong>
-          <span>{text.merged}</span>
-        </div>
-        <div>
-          <strong>{formatNumber(commits, lang)}</strong>
-          <span>{text.commits}</span>
-        </div>
-        <div>
-          <strong>{formatNumber(data.stars, lang)}</strong>
-          <span>{text.stars}</span>
-        </div>
-      </section>
-
-      <section className={styles.directorySection}>
+      <section id="contributor-directory" className={styles.directorySection}>
         <div className={styles.directoryHeader}>
           <h2>{text.directory}</h2>
           <label>
@@ -439,102 +215,61 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
             />
           </label>
         </div>
-        {filtered.length > 0 ? (
-          <div className={styles.directoryGrid} data-expanded={directoryExpanded || query.trim().length > 0}>
-            {filtered.map((contributor) => (
-              <a key={contributor.login} href={contributor.profileUrl} target="_blank" rel="noopener noreferrer">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={contributor.avatarUrl} alt="" width={46} height={46} loading="lazy" />
-                <span>
-                  <strong>@{contributor.login}</strong>
-                  <small>
-                    {contributor.mergedPullRequests} {text.merged} · {contributor.commits} Commit
-                  </small>
-                </span>
-                <ExternalLink size={15} aria-hidden />
-              </a>
-            ))}
-          </div>
+        {visible.length > 0 ? (
+          <ContributorsGrid id="contributor-results" listRef={directoryList} contributors={visible} lang={lang} />
         ) : (
-          <div className={styles.empty}>{text.noResults}</div>
+          <p className={styles.empty} role="status">{text.noResults}</p>
         )}
-        {filtered.length > 24 && query.trim().length === 0 ? (
+        {!normalizedQuery && directoryLimit < ranked.length ? (
           <button
             type="button"
             className={styles.directoryToggle}
-            aria-expanded={directoryExpanded}
-            onClick={() => setDirectoryExpanded((current) => !current)}
+            aria-controls="contributor-results"
+            onClick={() => {
+              nextContributor.current = directoryLimit;
+              setDirectoryLimit(directoryLimit + DIRECTORY_PAGE_SIZE);
+            }}
           >
-            {directoryExpanded ? text.showLess : `${text.showAll} (${filtered.length})`}
+            {text.loadMore}
           </button>
         ) : null}
+
+        <nav id="contributor-actions" className={styles.contributorActions} aria-label={text.actions}>
+          <a href="https://github.com/t8y2/motty/issues/new">{text.reportIssue}</a>
+          <a href="https://github.com/t8y2/motty/issues/11">{text.viewGuide}</a>
+        </nav>
       </section>
 
-      {certificateOpen && verifiedContributor ? (
-        <div
-          className={styles.modalBackdrop}
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setCertificateOpen(false);
-          }}
-        >
-          <section
-            ref={certificateDialog}
-            tabIndex={-1}
-            className={styles.modal}
-            role="dialog"
-            aria-modal="true"
-            aria-label={text.certificate}
-          >
-            <div className={styles.fullCertificate}>
-              <div className={styles.previewTop}>
-                <span>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src="/icon-512.png" alt="" aria-hidden width={30} height={30} />
-                  MOTTY · NATIVE SSH WORKSPACE
-                </span>
-                <ShieldCheck size={20} aria-hidden />
-              </div>
-              <span className={styles.verifiedText}>{text.verified}</span>
-              <small>{text.certificate}</small>
-              <em>{text.awardedTo}</em>
-              <h2>@{verifiedContributor.login}</h2>
-              <p>{text.certificateBody}</p>
-              <div className={styles.fullMetrics}>
-                <div>
-                  <b>{formatNumber(verifiedContributor.mergedPullRequests, lang)}</b>
-                  <span>{text.mergedLabel}</span>
-                </div>
-                <div>
-                  <b>{formatNumber(verifiedContributor.commits, lang)}</b>
-                  <span>COMMITS</span>
-                </div>
-              </div>
-              <div className={styles.fullSeal}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={verifiedContributor.avatarUrl}
-                  alt={verifiedContributor.login}
-                  width={128}
-                  height={128}
-                />
-              </div>
-              <footer>
-                <span>t8y2/motty</span>
-                <span>motty.page</span>
-              </footer>
-            </div>
+      <dialog
+        ref={certificateDialog}
+        className={styles.modal}
+        aria-label={certificateMode === "sample" ? text.sampleTitle : text.certificate}
+        onClose={() => setCertificateMode(null)}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+      >
+        {selectedContributor ? (
+          <div>
+            <ContributorCertificate
+              contributor={selectedContributor}
+              lang={lang}
+              sample={certificateMode === "sample"}
+              date={issuedOn}
+            />
             <div className={styles.modalActions}>
-              <button type="button" onClick={() => downloadCertificate(verifiedContributor, lang)}>
-                <Download size={17} aria-hidden /> {text.download}
-              </button>
-              <button type="button" onClick={() => setCertificateOpen(false)}>
+              {certificateMode === "personal" && issuedOn ? (
+                <button type="button" className={styles.primaryButton} onClick={() => downloadContributorCertificate(selectedContributor, lang, issuedOn)}>
+                  <Download size={17} aria-hidden /> {text.download}
+                </button>
+              ) : null}
+              <button type="button" className={styles.githubButton} onClick={() => certificateDialog.current?.close()}>
                 {text.close}
               </button>
             </div>
-          </section>
-        </div>
-      ) : null}
+          </div>
+        ) : null}
+      </dialog>
     </div>
   );
 }

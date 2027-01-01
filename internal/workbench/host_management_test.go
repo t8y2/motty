@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -83,6 +84,36 @@ func TestHostListKeepsNotesInNarrowWindow(t *testing.T) {
 	c.layout(880, 110, hostListFields{}, true)
 	if c.widths[hostColNotes] == 0 || c.widths[hostColName] < 110+170+hostColumnGap-0.01 {
 		t.Fatalf("narrow row lost notes or crowded another column: %+v", c.widths)
+	}
+}
+
+func TestHostColumnNameHeaderStaysAlignedWithNestedGroups(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	headerX := func() float32 {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1200, Height: 900})
+		for _, item := range canvas.Texts() {
+			if item.Value == state.messages.Tools.HostFieldName {
+				return item.Bounds.X
+			}
+		}
+		t.Fatalf("missing %q column header", state.messages.Tools.HostFieldName)
+		return 0
+	}
+	baseX := headerX()
+	state.hosts[0].Group = "a/b/c"
+	state.hostDataChanged()
+	nestedX := headerX()
+	if nestedX != baseX {
+		t.Fatalf("name column header shifted from x=%v to x=%v after nesting host (delta=%v)", baseX, nestedX, nestedX-baseX)
+	}
+	if i := state.hostGroupIndex("a"); i >= 0 {
+		state.hostGroups[i].Expanded = false
+		state.syncVisible()
+		if collapsedX := headerX(); collapsedX != baseX {
+			t.Fatalf("name column header shifted from x=%v to x=%v after collapsing group", baseX, collapsedX)
+		}
 	}
 }
 
@@ -200,6 +231,170 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	paint()
 	if c.widths != fitted {
 		t.Fatalf("restored %v, want %v", c.widths, fitted)
+	}
+}
+
+func TestHostColumnLayoutKeepsLegacyManualWidthsAndDropsFits(t *testing.T) {
+	var saved savedState
+	const legacy = `{"host_column_widths":[0,360,0,170,0,0],"host_column_fits":[271,110.21484,68,68,285.6504,0]}`
+	if err := json.Unmarshal([]byte(legacy), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if want := (hostColumnWidths{hostColAddress: 360, hostColTags: 170}); saved.HostColumnWidths != want {
+		t.Fatalf("legacy manual widths = %v, want %v", saved.HostColumnWidths, want)
+	}
+	if saved.HostColumnFits != (hostColumnFits{}) {
+		t.Fatalf("legacy fit was replayed: %v", saved.HostColumnFits)
+	}
+
+	const current = `{"host_column_fits":[271,110.21484,68,68,285.6504,0,140]}`
+	if err := json.Unmarshal([]byte(current), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if want := (hostColumnFits{271, 110.21484, 68, 68, 285.6504, 0, 140}); saved.HostColumnFits != want {
+		t.Fatalf("current fits = %v, want %v", saved.HostColumnFits, want)
+	}
+	if err := json.Unmarshal([]byte(legacy), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.HostColumnFits != (hostColumnFits{}) {
+		t.Fatalf("legacy fit retained the previous value: %v", saved.HostColumnFits)
+	}
+	if err := json.Unmarshal([]byte(`{"host_column_fits":[271,"wide"]}`), &saved); err == nil {
+		t.Fatal("a malformed fit was accepted")
+	}
+}
+
+func TestHostColumnDragPersistsAfterLegacyLayoutLoad(t *testing.T) {
+	options := testOptions(t)
+	store, err := configstore.Open(options.StatePath, configFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	legacy := []configstore.Entry{
+		{Kind: kindSetting, ID: "host_column_widths", Payload: []byte(`{"d":[0,360,0,170,0,0]}`)},
+		{Kind: kindSetting, ID: "host_column_fits", Payload: []byte(`{"d":[271,110,68,68,285,0]}`)},
+	}
+	if _, err := store.Commit(configstore.Change{Put: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	columns := &state.hostList.columns
+	columns.layout(1750, hostRowLeadWidth(state.Theme()), state.hostFields, false)
+	divider := slices.Index(columns.visible[:columns.count], hostColAddress)
+	if divider < 0 || divider+1 >= columns.count || columns.widths[hostColAddress] != 360 {
+		t.Fatalf("unexpected restored address column: divider %d, widths %v", divider, columns.widths)
+	}
+	columns.resize(divider, 48, false)
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newTestState(t, options)
+	widths := restarted.hostList.columns.chosen
+	if widths[hostColAddress] != 408 || widths[hostColTags] != 170 {
+		t.Fatalf("manual widths after restarting = %v, want address 408 and tags 170", widths)
+	}
+}
+
+func TestHostColumnSettingsFromNewerLayoutSurviveSave(t *testing.T) {
+	options := testOptions(t)
+	store, err := configstore.Open(options.StatePath, configFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	future := []configstore.Entry{
+		{Kind: kindSetting, ID: "host_column_widths", Payload: []byte(`{"d":[0,360,0,170,0,0,140,120]}`)},
+		{Kind: kindSetting, ID: "host_column_fits", Payload: []byte(`{"d":[271,110,68,68,285,0,140,120]}`)},
+	}
+	if _, err := store.Commit(configstore.Change{Put: future}); err != nil {
+		t.Fatal(err)
+	}
+	columnRecords := func() []configstore.Record {
+		t.Helper()
+		records, err := store.Records()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(records, func(record configstore.Record) bool {
+			return record.Kind != kindSetting || (record.ID != "host_column_widths" && record.ID != "host_column_fits")
+		})
+	}
+	before := columnRecords()
+	if kept, refused := holdableRecords(before); len(kept) != len(future) || refused != 0 {
+		t.Fatalf("newer layouts in sync: kept %d, refused %d", len(kept), refused)
+	}
+	state := newTestState(t, options)
+	if columns := state.hostList.columns; columns.chosen != (hostColumnWidths{}) || columns.fitted != (hostColumnWidths{}) {
+		t.Fatalf("applied an unsupported layout: manual %v, fitted %v", columns.chosen, columns.fitted)
+	}
+	state.hostView = hostViewGrid
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	if after := columnRecords(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("saving an unrelated preference changed newer layouts: before %+v, after %+v", before, after)
+	}
+}
+
+func TestHostListTruncatesTagWhenColumnIsNarrow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Tags = "SkyWalking-prod"
+	state.hosts[0].Notes = "trace-node"
+	state.hosts[1].Tags = "会员中心-prod, ops"
+	state.hosts[2].Tags = "ops"
+	state.hostList.columns.fitted[hostColTags] = 68
+	state.syncVisible()
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	canvas.RunAfterPaint()
+
+	if got := state.hostList.columns.widths[hostColTags]; got != 68 {
+		t.Fatalf("tags column width = %v, want 68", got)
+	}
+	var notesX float32
+	for _, item := range canvas.Texts() {
+		if item.Value == "trace-node" {
+			notesX = item.Bounds.X
+			break
+		}
+	}
+	if notesX == 0 {
+		t.Fatal("missing notes column text for boundary check")
+	}
+
+	var asciiTruncated, cjkTruncated, shortWhole bool
+	for _, item := range canvas.Texts() {
+		if item.Value == "SkyWalking-prod" || item.Value == "会员中心-prod" {
+			t.Fatalf("untruncated long tag %q unexpectedly fit in 68px column", item.Value)
+		}
+		switch {
+		case strings.HasPrefix(item.Value, "Sky") && strings.HasSuffix(item.Value, "…"):
+			if item.Bounds.Right() > notesX-hostColumnGap+0.5 {
+				t.Fatalf("truncated tag %q overflowed gutter: right=%v notesX=%v", item.Value, item.Bounds.Right(), notesX)
+			}
+			asciiTruncated = true
+		case strings.HasPrefix(item.Value, "会员") && strings.HasSuffix(item.Value, "…"):
+			cjkTruncated = true
+		case item.Value == "ops":
+			shortWhole = true
+		}
+	}
+	if !asciiTruncated || !cjkTruncated || !shortWhole {
+		t.Fatalf("tag visibility mismatch: asciiTruncated=%v cjkTruncated=%v shortWhole=%v", asciiTruncated, cjkTruncated, shortWhole)
+	}
+
+	var shown [maxHostTags]string
+	if count := state.fitHostTags(&canvas, Host{Tags: "SkyWalking-prod"}, 4, &shown); count != 0 {
+		t.Fatalf("tiny width fitted %d tag(s) %q, want 0", count, shown[:count])
+	}
+	if count := state.fitHostTags(&canvas, Host{Tags: ""}, 60, &shown); count != 0 {
+		t.Fatalf("empty tags fitted %d tag(s), want 0", count)
 	}
 }
 

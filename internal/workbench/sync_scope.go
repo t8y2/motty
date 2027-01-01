@@ -259,10 +259,12 @@ func (state *State) restoreSyncScope(saved savedState) {
 }
 
 // restoreDeviceSettings applies installation records kept alongside shared
-// records in the configuration store (sync account and category selection).
+// records in the configuration store (sync account, category selection, and
+// backup version retention).
 func (state *State) restoreDeviceSettings(saved savedState) {
 	state.restoreSync(saved.Sync)
 	state.restoreSyncScope(saved)
+	state.syncKeepVersions = saved.SyncKeepVersions
 }
 
 var (

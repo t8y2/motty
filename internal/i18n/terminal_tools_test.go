@@ -14,7 +14,7 @@ var sameInEveryLanguage = map[string]bool{
 	"FieldDevicePlaceholder": true, "FieldLinePlaceholder": true, "FlowHardware": true, "FlowSoftware": true,
 	"DeleteSequenceVT220": true, "DeleteSequenceDEL": true, "DeleteSequenceCtrlH": true,
 	"AlgoCustomPlaceholder": true, "RemoteColPID": true, "RemoteColCPU": true, "RemoteColID": true, "RemoteTabCompose": true,
-	"RemoteDurationFmt": true, "RemoteStatusNone": true,
+	"RemoteDurationFmt": true, "RemoteStatusNone": true, "RemoteContainerRuntimeDocker": true, "RemoteContainerRuntimeCRI": true,
 	"RemoteContainerNetworkColIPv4": true, "RemoteContainerNetworkColMAC": true, "RemoteContainerNetworkFieldPlaceholder": true,
 	"CatMCP": true, "SyncConfigure": true, "SyncConfigureS3": true, "SyncConfigureGist": true, "SyncConfigureGitee": true, "SyncConfigureGitea": true, "SyncConfigureGitLab": true, "SyncConfigureCNB": true,
 	"GiteeDialogTitle": true, "GeneralUpdateSourceCNB": true,

@@ -215,6 +215,22 @@ func TestEncodeInputUnrepresentableRuneIsKept(t *testing.T) {
 	}
 }
 
+func TestEncodeInputUnrepresentableRuneLeavesTheRestEncoded(t *testing.T) {
+	for _, tc := range []struct{ name, before, kept, after string }{
+		{"GBK", "echo 部署", "\u00a0", "完成"}, // a no-break space copied from a web page
+		{"GBK", "", "🎉", "部署完成"},
+		{"Big5", "部署", "🎉🎉", ""},
+		{"Shift_JIS", "完了 ", "🎉", " 日本語"},
+		{"ISO-8859-1", "caf\u00e9 ", "→", " cr\u00e8me"},
+	} {
+		input := "\x1b[200~" + tc.before + tc.kept + tc.after + "\x1b[201~\r"
+		want := "\x1b[200~" + string(encoded(t, tc.name, tc.before)) + tc.kept + string(encoded(t, tc.name, tc.after)) + "\x1b[201~\r"
+		if got := EncodeInput([]byte(input), tc.name); string(got) != want {
+			t.Errorf("%s: EncodeInput(%q) = %q, want %q", tc.name, input, got, want)
+		}
+	}
+}
+
 func TestInertDecoderCopiesBytes(t *testing.T) {
 	for _, name := range []string{"", UTF8} {
 		d := NewDecoder(name)

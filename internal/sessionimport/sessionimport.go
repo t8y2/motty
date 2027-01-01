@@ -402,13 +402,9 @@ func parseINI(text string) ini {
 		if line == "" || line[0] == ';' || line[0] == '#' {
 			continue
 		}
-		if line[0] == '[' {
-			end := strings.IndexByte(line, ']')
-			if end < 0 {
-				continue
-			}
+		if name, ok := iniSectionName(line); ok {
 			file.sections = append(file.sections, iniSection{
-				name: line[1:end], values: map[string]string{}, raw: map[string]string{},
+				name: name, values: map[string]string{}, raw: map[string]string{},
 			})
 			current = len(file.sections) - 1
 			continue
@@ -429,6 +425,20 @@ func parseINI(text string) ini {
 		section.values[strings.ToLower(key)] = strings.TrimSpace(value)
 	}
 	return file
+}
+
+// iniSectionName allows a trailing comment after a section header. Other
+// trailing text may be part of a bracket-prefixed bookmark assignment.
+func iniSectionName(line string) (string, bool) {
+	if line[0] != '[' {
+		return "", false
+	}
+	name, tail, ok := strings.Cut(line[1:], "]")
+	if !ok {
+		return "", false
+	}
+	tail = strings.TrimSpace(tail)
+	return name, tail == "" || tail[0] == ';' || tail[0] == '#'
 }
 
 func (file ini) section(name string) (iniSection, bool) {
@@ -802,7 +812,8 @@ func parsePuTTYRegistry(text, source string) Result {
 		values map[string]string
 		inKey  bool
 		flush  = func() {
-			if inKey && values != nil {
+			// PuTTY treats this reserved profile as defaults for new sessions.
+			if inKey && values != nil && !strings.EqualFold(name, defaultName) {
 				addPuTTYSession(&result, name, values, source)
 			}
 			inKey, values = false, nil

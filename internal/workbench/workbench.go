@@ -284,6 +284,7 @@ var (
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
+	hitSettingsBackspaceSelection       = tree.ID(settingsHits, "settings-backspace-selection")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
@@ -979,6 +980,7 @@ type State struct {
 	menuBarTerminalInput bool
 	menuBarInactive      bool
 	windowInactive       bool
+	keyboardFocus        gfx.ID // the focused control reported by Viva during paint
 	appearance           appearance
 	appearanceMode       appearanceMode
 	applicationTheme     applicationTheme
@@ -1063,6 +1065,7 @@ type State struct {
 	scrollbackEdit              numberStepperEdit
 	autoLogFileSizeEdit         numberStepperEdit
 	autoLogKeepEdit             numberStepperEdit
+	syncKeepEdit                numberStepperEdit
 	workspacePanesEdit          numberStepperEdit
 	workspaceMaxPanes           int
 	terminalFindPrefs           terminalFindPreferences
@@ -1282,6 +1285,7 @@ type State struct {
 	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
 	// Control+V to the foreground program instead of pasting there, for
 	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
+	terminalBackspaceSelection                    bool
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
@@ -1525,8 +1529,11 @@ type State struct {
 	// syncScopeGen records the sync_scope_generation last loaded from the
 	// store so saves never downgrade a generation written by a newer build.
 	syncScopeGen int
-	sshSync      sshSyncState
-	remote       remoteToolsView
+	// syncKeepVersions is how many replaced backups WebDAV and S3 keep; unset
+	// means versionKeep. It is this installation's preference, like syncScope.
+	syncKeepVersions int
+	sshSync          sshSyncState
+	remote           remoteToolsView
 	// remoteColumnWidths are the widths the user dragged each tools tab's
 	// columns to. The dialog and every content window share them, so reopening
 	// a surface keeps the sizes for the session.
@@ -1657,6 +1664,7 @@ type State struct {
 	// the tools window the next command tab is a shell for.
 	pendingContainer      *sftpContainerTarget
 	pendingContainerTools *remoteToolsWindow
+	pendingContainerArgv  []string
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
 	// pendingMux is the multiplexer session the next command tab attaches to,
@@ -2608,6 +2616,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.autoLogKeepEdit.editing && id != hitAutoLogKeepValue && id != hitAutoLogKeepMinus && id != hitAutoLogKeepPlus {
 		state.commitAutoLogKeepEdit()
+	}
+	if state.syncKeepEdit.editing && id != hitSyncKeepValue && id != hitSyncKeepMinus && id != hitSyncKeepPlus {
+		state.commitSyncKeepEdit()
 	}
 	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
 		state.commitWorkspacePanesEdit()
@@ -4219,6 +4230,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogKeepValue, state.beginAutoLogKeepEdit); handled {
 		return result
 	}
+	if result, handled := state.stepperPointer(event, settingsBackup, hitSyncKeepValue, state.beginSyncKeepEdit); handled {
+		return result
+	}
 	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
 		return result
 	}
@@ -4523,8 +4537,10 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 					return result
 				}
 			}
-			if result := view.pathSplit.Key(event); result.Handled {
-				return result
+			if view.logcat == nil {
+				if result := view.pathSplit.Key(event); result.Handled {
+					return result
+				}
 			}
 		}
 	}
@@ -5134,7 +5150,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	container, containerTools := state.pendingContainer, state.pendingContainerTools
-	state.pendingContainer, state.pendingContainerTools = nil, nil
+	containerArgv := state.pendingContainerArgv
+	state.pendingContainer, state.pendingContainerTools, state.pendingContainerArgv = nil, nil, nil
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
 	mux := state.pendingMux
@@ -5171,9 +5188,10 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	if command != "" {
 		session.containerTools = containerTools
+		session.containerArgv = containerArgv
 		if container != nil {
 			session.containerName = container.name
-			if !sudo && !session.isLocal() {
+			if !sudo {
 				session.initialContainer = container
 			}
 		}

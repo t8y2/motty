@@ -371,3 +371,139 @@ func TestInjectionStillSkipsREPLAndBareGTPrompts(t *testing.T) {
 		})
 	}
 }
+
+type fixedShellProbe struct {
+	Connection
+	path      string
+	kind      shellkind.Kind
+	probeErr  error
+	uploadErr error
+}
+
+func (p fixedShellProbe) ProbeShellResult(context.Context) (string, shellkind.Kind, error) {
+	return p.path, p.kind, p.probeErr
+}
+
+func (p fixedShellProbe) UploadIntegration(context.Context, string, string, string, string) (string, error) {
+	return "", p.uploadErr
+}
+
+func (fixedShellProbe) PtyShellIntegration(string, string) (string, bool) {
+	return "pty-fallback\n", true
+}
+
+func TestStartInjectionDoesNotFallBackForEmptyUnconfirmedPOSIXProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		path         string
+		kind         shellkind.Kind
+		probeErr     error
+		uploadErr    error
+		wantFallback bool
+	}{
+		{name: "empty POSIX path", path: "", kind: shellkind.POSIX, wantFallback: false},
+		{name: "empty fish path", path: "", kind: shellkind.Fish, wantFallback: false},
+		{name: "empty unknown path", path: "", kind: shellkind.Unknown, wantFallback: false},
+		{name: "unsupported POSIX shell", path: "/bin/tcsh", kind: shellkind.POSIX, uploadErr: sshconn.ErrIntegrationUnsupported, wantFallback: false},
+		{name: "probe error falls back", path: "", kind: shellkind.Unknown, probeErr: sshconn.ErrIntegrationUnavailable, wantFallback: true},
+		{name: "upload error falls back", path: "/bin/bash", kind: shellkind.POSIX, uploadErr: context.DeadlineExceeded, wantFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, conn, shell := liveSession(t)
+			s := &state.sessions[0]
+			s.term.integrated = true
+			s.term.shell = kindShell{fakeShell: shell}
+			synctest.Test(t, func(t *testing.T) {
+				s.conn = fixedShellProbe{
+					Connection: conn,
+					path:       tc.path,
+					kind:       tc.kind,
+					probeErr:   tc.probeErr,
+					uploadErr:  tc.uploadErr,
+				}
+				state.startInjection(s, s.term.shell)
+				synctest.Wait()
+				state.advanceInjection(s, state.now())
+				got := s.term.injection.probe
+				if tc.wantFallback {
+					if !got.directoryOnly || got.line != "pty-fallback\n" {
+						t.Fatalf("probe = %+v, want directoryOnly pty fallback", got)
+					}
+				} else if got.line != "" || got.directoryOnly {
+					t.Fatalf("probe = %+v, want no fallback", got)
+				}
+			})
+		})
+	}
+}
+
+func TestApplyInjectionHandlesUnavailableMarker(t *testing.T) {
+	const token = "tok4674"
+	t.Run("initial shell fails open immediately", func(t *testing.T) {
+		screen := term.New(80, 24, 0)
+		shell := &fakeShell{}
+		tr := &terminal{screen: screen, folderToken: token, shell: shell, integrated: true}
+		tr.injection = terminalInjection{
+			phase:             injectionSuppressing,
+			token:             token,
+			marker:            sshconn.IntegrationReadyMarker(token),
+			unavailableMarker: sshconn.IntegrationUnavailableMarker(token),
+			echoTag:           sshconn.IntegrationEchoTag(token),
+			queued:            []injectionInput{{kind: injectionInputBytes, bytes: []byte("ls\r")}},
+		}
+		state := &State{}
+		session := &Session{term: tr}
+
+		// The literal escape text in the echoed activation line must not match.
+		if _, applied := state.applyInjection(session, []byte(`printf '\033]7777;motty-unavailable;`+token+`\007'`)); applied {
+			t.Fatal("echoed literal text prematurely ended injection")
+		}
+		marker := sshconn.IntegrationUnavailableMarker(token)
+		rest, applied := state.applyInjection(session, append(append([]byte(nil), marker...), "PROMPT$ "...))
+		if !applied {
+			t.Fatal("unavailable marker was not recognized")
+		}
+		if string(rest) != "PROMPT$ " {
+			t.Fatalf("rest = %q, want %q", rest, "PROMPT$ ")
+		}
+		if tr.injection.phase != injectionFailed || tr.integrated || tr.injection.awaitPrompt {
+			t.Fatalf("state after unavailable: phase=%v integrated=%v awaitPrompt=%v", tr.injection.phase, tr.integrated, tr.injection.awaitPrompt)
+		}
+		if got := shell.typed(); got != "ls\r" {
+			t.Fatalf("queued input = %q, want %q", got, "ls\r")
+		}
+	})
+
+	t.Run("subshell preserves parent probe", func(t *testing.T) {
+		screen := term.New(80, 24, 0)
+		shell := &fakeShell{}
+		parent := shellProbe{path: "/bin/bash", kind: shellkind.POSIX, line: "parent-line"}
+		tr := &terminal{screen: screen, folderToken: token, shell: shell, integrated: true}
+		tr.injection = terminalInjection{
+			phase:             injectionSuppressing,
+			token:             token,
+			marker:            sshconn.IntegrationReadyMarker(token),
+			unavailableMarker: sshconn.IntegrationUnavailableMarker(token),
+			echoTag:           sshconn.IntegrationEchoTag(token),
+			subshellActive:    true,
+			parentProbe:       parent,
+			queued:            []injectionInput{{kind: injectionInputBytes, bytes: []byte("pwd\r")}},
+		}
+		state := &State{}
+		session := &Session{term: tr}
+
+		_, applied := state.applyInjection(session, sshconn.IntegrationUnavailableMarker(token))
+		if !applied {
+			t.Fatal("unavailable marker was not recognized")
+		}
+		if tr.injection.phase != injectionFailed || tr.injection.subshellActive || !tr.integrated {
+			t.Fatalf("subshell state: phase=%v subshellActive=%v integrated=%v", tr.injection.phase, tr.injection.subshellActive, tr.integrated)
+		}
+		if tr.injection.probe.path != parent.path || tr.injection.probe.line != parent.line {
+			t.Fatalf("parent probe not restored: %+v", tr.injection.probe)
+		}
+		if got := shell.typed(); got != "pwd\r" {
+			t.Fatalf("queued input = %q, want %q", got, "pwd\r")
+		}
+	})
+}

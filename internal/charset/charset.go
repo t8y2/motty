@@ -300,18 +300,21 @@ func EncodeInput(p []byte, name string) []byte {
 	// ESC starts a control sequence whose payload is ASCII, so it is a boundary.
 	out := make([]byte, 0, len(p))
 	start := 0
+	encoder := enc.NewEncoder()
 	flush := func(end int) {
-		if end <= start {
-			return
+		for start < end {
+			var n int
+			var err error
+			out, n, err = transform.Append(encoder, out, p[start:end])
+			start += n
+			if err != nil {
+				// A rune the remote charset cannot represent: keep its UTF-8
+				// bytes rather than dropping the user's input.
+				_, size := utf8.DecodeRune(p[start:end])
+				out = append(out, p[start:start+size]...)
+				start += size
+			}
 		}
-		converted, err := enc.NewEncoder().Bytes(p[start:end])
-		if err != nil {
-			// A rune the remote charset cannot represent: keep the UTF-8 bytes
-			// rather than dropping the user's input.
-			out = append(out, p[start:end]...)
-			return
-		}
-		out = append(out, converted...)
 	}
 	for i, b := range p {
 		if b < 0x20 || b == 0x7f || b == 0x1b {
