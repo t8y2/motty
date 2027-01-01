@@ -2415,6 +2415,34 @@ func TestPendingSpoolMultiLevelRestartSyncsFullAncestorChain(t *testing.T) {
 		}
 		assertSyncedChainInOrder(t, synced, root, dirA, dirB, spoolDir)
 	})
+
+	// 3. A pre-existing traverse-only system ancestor (e.g. 0711 /home above
+	// existing user home dir) returning os.ErrPermission must not block Stage,
+	// while the newly created subdirectory parents are still strictly synced.
+	t.Run("skips_unreadable_preexisting_system_ancestor", func(t *testing.T) {
+		sysParent := filepath.Clean(t.TempDir())
+		userHome := filepath.Join(sysParent, "alice")
+		if err := os.Mkdir(userHome, 0o700); err != nil {
+			t.Fatalf("Mkdir userHome: %v", err)
+		}
+		cfgDir := filepath.Join(userHome, ".config")
+		spoolDir := filepath.Join(cfgDir, "pending")
+
+		spool := NewPendingSpool(spoolDir)
+		var synced []string
+		spool.syncDirFn = func(d string) error {
+			clean := filepath.Clean(d)
+			if clean == sysParent {
+				return os.ErrPermission
+			}
+			synced = append(synced, clean)
+			return syncDir(clean)
+		}
+		if _, _, err := spool.Stage([]byte("upload-under-0711-home"), RemoteStat{ModTime: 300}); err != nil {
+			t.Fatalf("Stage under unreadable system parent failed: %v", err)
+		}
+		assertSyncedChainInOrder(t, synced, userHome, cfgDir, spoolDir)
+	})
 }
 
 func TestServerPostRenameDirSyncFailurePreservesRecoveryAndBlocksStaleCAS(t *testing.T) {

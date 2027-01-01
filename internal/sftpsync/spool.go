@@ -110,7 +110,7 @@ func (t *dirSyncTracker) ensure(dir string, syncFn func(string) error) error {
 		for i := len(ancestors) - 1; i >= 0; i-- {
 			anc := ancestors[i]
 			if err := syncFn(anc); err != nil {
-				if anc != startAncestor && isIgnorableAncestorSyncErr(err) {
+				if isIgnorableAncestorSyncErr(err) {
 					continue
 				}
 				return err
