@@ -378,6 +378,30 @@ func (state *State) pumpCompletionPath(session *Session) {
 	state.completionMaybeAuto(session)
 }
 
+// pumpCompletionChain advances Tab presses held while the rows of a directory
+// a Tab just completed were loading. It runs in Wake after the path results
+// are in, so a rapid Tab run through single-child directories completes one
+// level per press.
+func (state *State) pumpCompletionChain(session *Session) {
+	if session == nil || session.term == nil {
+		return
+	}
+	list := &state.completion.list
+	if !list.active || list.sessionID != session.ID || list.owner != session.term {
+		return
+	}
+	if !list.chain || list.cycle.active || list.chainTabs <= 0 || list.loading || len(list.candidates) == 0 {
+		return
+	}
+	if state.completion.accepting || state.modal != modalNone || session.term.preedit.Composing {
+		return
+	}
+	if !state.completionStep(session, 1) {
+		list.chain, list.chainTabs = false, 0
+		state.closeCompletionList()
+	}
+}
+
 func (state *State) drainPathWorker(session *Session, pc *pathCompletion) bool {
 	changed := false
 	for pc.worker != nil {

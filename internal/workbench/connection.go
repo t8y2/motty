@@ -1554,6 +1554,7 @@ func (state *State) Wake() {
 		state.pump(session)
 		state.checkPendingExec(session.term)
 		state.pumpCompletionPath(session)
+		state.pumpCompletionChain(session)
 		state.advanceInjection(session, findNow)
 		state.advancePasteQueue(session, findNow)
 		state.runLoginCommand(session)
