@@ -947,6 +947,12 @@ func (state *State) completionCandidates(session *Session, line string, historyF
 		if _, ok := seen[key]; ok {
 			return
 		}
+		// Keep the match with the candidate: arrow and Tab previews update the
+		// prompt snapshot while these rows still belong to the original filter.
+		// Catalog and path rows already carry a match in their displayed token.
+		if !candidate.FromCatalog && candidate.Kind != completion.KindPath && strings.HasPrefix(candidate.Text, line) {
+			candidate.MatchBytes = len(line)
+		}
 		seen[key] = struct{}{}
 		candidates = append(candidates, candidate)
 	}
@@ -998,7 +1004,14 @@ func (state *State) completionHistoryCandidates(session *Session, line string) [
 		// the host already matched is skipped, leaving a full cap for the other
 		// hosts' commands.
 		fullEntries := cmdhistory.SuggestAllFull(state.completionHistory(session), line, completionHistoryRows)
-		hostMatches := len(fullEntries)
+		// A host command outside the five displayed host rows can still enter
+		// via the merged list. Resolve scope from the full cache, not its rank.
+		host := historyKey(session)
+		hostEntries, hostLoaded := state.history.ghost[host]
+		hostCommands := make(map[string]struct{}, len(hostEntries))
+		for _, entry := range hostEntries {
+			hostCommands[entry.Command] = struct{}{}
+		}
 		seenCommand := make(map[string]struct{}, len(fullEntries)+completionHistoryRows)
 		for _, entry := range fullEntries {
 			seenCommand[entry.Command] = struct{}{}
@@ -1034,11 +1047,11 @@ func (state *State) completionHistoryCandidates(session *Session, line string) [
 
 		// Add individual matches
 		now := time.Now()
-		for index, entry := range fullEntries {
+		for _, entry := range fullEntries {
 			insertText := entry.Command[len(line):]
-			candidate := completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand, FromHistory: true}
-			if index < hostMatches {
-				candidate.HistoryHost = historyKey(session)
+			candidate := completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand, FromHistory: true, HistoryScopeKnown: hostLoaded}
+			if _, onHost := hostCommands[entry.Command]; onHost {
+				candidate.HistoryHost = host
 			}
 			rows = append(rows, candidate)
 		}
@@ -2034,7 +2047,7 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		// end: what tells one candidate from its neighbours is the last name,
 		// not the parent they share.
 		label := canvas.FitLineMiddle(candidate.Text, textStyle.Size, textStyle.Weight, text.Width)
-		paintCompletionMatch(canvas, candidate.Text, label, completionMatchLength(candidate, list.line), text, textStyle)
+		paintCompletionMatch(canvas, candidate.Text, label, candidate.MatchBytes, text, textStyle)
 		canvas.Label(label, text, textStyle)
 	}
 }

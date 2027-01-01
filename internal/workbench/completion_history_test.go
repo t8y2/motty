@@ -27,9 +27,11 @@ func TestCompletionHistoryRemoveDeletesOnlyTheDisplayedHistoryEntry(t *testing.T
 	for _, tc := range []struct {
 		name, command      string
 		wantHost, wantPeer []string
+		capHost            bool
 	}{
-		{"host", local, []string{other}, []string{local, merged, other}},
-		{"merged", merged, []string{local, other}, []string{local, other}},
+		{"host", local, []string{other}, []string{local, merged, other}, false},
+		{"merged", merged, []string{local, other}, []string{local, other}, false},
+		{"host outside row cap", local, []string{other}, []string{local, merged, other}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state, shell, advance := shellSuggestionSession(t)
@@ -37,7 +39,15 @@ func TestCompletionHistoryRemoveDeletesOnlyTheDisplayedHistoryEntry(t *testing.T
 			host := historyKey(session)
 			state.history.on = true
 			store := state.historyStore()
-			for key, commands := range map[string][]string{host: {local, other}, peer: {local, merged, other}} {
+			commandsByHost := map[string][]string{host: {local, other}, peer: {local, merged, other}}
+			if tc.capHost {
+				for index := range completionHistoryRows {
+					command := prefix + "-new-" + strconv.Itoa(index)
+					commandsByHost[host] = append(commandsByHost[host], command)
+					tc.wantHost = append(tc.wantHost, command)
+				}
+			}
+			for key, commands := range commandsByHost {
 				for index, command := range commands {
 					err := store.RecordExecution(cmdhistory.Execution{Host: key, Command: command, ID: key + strconv.Itoa(index), At: time.Now()})
 					if err != nil {
@@ -53,6 +63,13 @@ func TestCompletionHistoryRemoveDeletesOnlyTheDisplayedHistoryEntry(t *testing.T
 				}
 				state.history.ghost[key] = entries
 			}
+			if tc.capHost {
+				for _, entry := range cmdhistory.SuggestAllFull(state.history.ghost[host], prefix, completionHistoryRows) {
+					if entry.Command == local {
+						t.Fatal("test command must fall outside the displayed host rows")
+					}
+				}
+			}
 			echoCompletionLine(shell)
 			advance(100 * time.Millisecond)
 			typeTerminalText(state, prefix)
@@ -65,6 +82,13 @@ func TestCompletionHistoryRemoveDeletesOnlyTheDisplayedHistoryEntry(t *testing.T
 			for _, row := range list.historyRemoves {
 				if row.command == tc.command {
 					remove = row.id
+					wantScope := host
+					if tc.command == merged {
+						wantScope = ""
+					}
+					if row.host != wantScope {
+						t.Fatalf("delete scope for %q = %q, want %q", tc.command, row.host, wantScope)
+					}
 				}
 			}
 			hit, ok := hitByID(&canvas, remove)
@@ -127,6 +151,113 @@ func TestCompletionHistoryRemoveDeletesOnlyTheDisplayedHistoryEntry(t *testing.T
 				slices.Sort(want)
 				if !slices.Equal(got, want) {
 					t.Errorf("history for %q: got %v, want %v", key, got, want)
+				}
+				executions, err := store.Executions(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = nil
+				for _, execution := range executions {
+					got = append(got, execution.Command)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Errorf("executions for %q: got %v, want %v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCompletionHistoryRemoveWaitsForHostCache(t *testing.T) {
+	for _, scope := range []string{"host", "merged"} {
+		t.Run(scope, func(t *testing.T) {
+			state, shell, advance := shellSuggestionSession(t)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			host := historyKey(session)
+			const command = "motty-cache-arrival command"
+			entries := []cmdhistory.Entry{{Command: command}}
+			state.history.on = true
+			state.history.ghost = map[string][]cmdhistory.Entry{"": entries}
+			state.completion.historyPending = map[string]bool{host: true}
+			state.completion.historyReady = make(chan completionHistoryLoad, 1)
+			echoCompletionLine(shell)
+			advance(100 * time.Millisecond)
+			typeTerminalText(state, "motty-cache-arrival")
+			state.Wake()
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: 900, Height: 700})
+			list := &state.completion.list
+			if !list.active || len(list.candidates) != 1 || !list.candidates[0].FromHistory {
+				t.Fatalf("missing merged candidate while the host cache loads: %+v", list.candidates)
+			}
+			for _, remove := range list.historyRemoves {
+				if !remove.id.IsZero() {
+					t.Fatal("offered deletion before the host scope was known")
+				}
+			}
+			// Even a delayed hit for this row must not delete with unknown scope.
+			stale := hitCompletionRemove.At(999)
+			list.historyRemoves[0] = completionHistoryRemove{id: stale, index: 0, command: command}
+			state.Click(stale)
+			if !list.active || state.history.ghost == nil {
+				t.Fatal("a delayed click deleted history with unknown scope")
+			}
+			var hostEntries []cmdhistory.Entry
+			wantHost := ""
+			if scope == "host" {
+				hostEntries, wantHost = entries, host
+			}
+			state.completion.historyReady <- completionHistoryLoad{key: host, entries: hostEntries, generation: state.completion.generation}
+			state.Wake()
+			state.Paint(&canvas, gfx.Size{Width: 900, Height: 700})
+			for _, remove := range list.historyRemoves {
+				if remove.command == command && !remove.id.IsZero() {
+					if remove.host != wantHost {
+						t.Fatalf("scope after cache arrival = %q, want %q", remove.host, wantHost)
+					}
+					return
+				}
+			}
+			t.Fatal("missing delete button after the host cache arrived")
+		})
+	}
+}
+
+func TestCompletionHistoryHighlightsStayOnOriginalPrefixDuringPreview(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  gfx.Key
+	}{
+		{"Down", gfx.KeyDown},
+		{"Up", gfx.KeyUp},
+		{"Tab", gfx.KeyTab},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, shell, advance := shellSuggestionSession(t)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			const prefix = "motty-preview "
+			state.history.on = true
+			state.history.tabCycle = true
+			state.history.ghost = map[string][]cmdhistory.Entry{
+				historyKey(session): {{Command: prefix + "alpha"}, {Command: prefix + "beta"}},
+				"":                  nil,
+			}
+			echoCompletionLine(shell)
+			advance(100 * time.Millisecond)
+			typeTerminalText(state, prefix)
+			state.Wake()
+			list := &state.completion.list
+			for range 2 {
+				key(state, 0, gfx.KeyEvent{Key: tc.key})
+				state.Wake()
+				if !list.active || !list.cycle.active || list.line == prefix || len(list.candidates) != 2 {
+					t.Fatalf("preview did not keep the original rows: %+v", list)
+				}
+				for _, candidate := range list.candidates {
+					if got := candidate.MatchBytes; got != len(prefix) {
+						t.Errorf("highlight for %q after previewing %q = %d bytes, want %d", candidate.Text, list.line, got, len(prefix))
+					}
 				}
 			}
 		})
@@ -454,7 +585,7 @@ func TestCommandHistoryBeforePathArgument(t *testing.T) {
 					t.Fatal("history row placed above a directory row")
 				}
 			}
-			if got := completionMatchLength(&rows[0], command+" "); got != 0 {
+			if got := rows[0].MatchBytes; got != 0 {
 				t.Fatalf("highlighted %d bytes in a path with no typed prefix", got)
 			}
 			typeTerminalText(state, "dir")
@@ -463,7 +594,7 @@ func TestCommandHistoryBeforePathArgument(t *testing.T) {
 			if len(rows) == 0 || rows[0].Text != "dir0/" || rows[0].Kind != completion.KindPath {
 				t.Fatalf("expected a path matching dir, got %+v", rows)
 			}
-			if got := completionMatchLength(&rows[0], command+" dir"); got != len("dir") {
+			if got := rows[0].MatchBytes; got != len("dir") {
 				t.Fatalf("highlighted %d bytes in the path, want only the typed prefix", got)
 			}
 		})

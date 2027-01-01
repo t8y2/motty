@@ -19,7 +19,7 @@ type completionHistoryRemove struct {
 func (state *State) completionHistoryRemoveAt(row, index int, candidate *completion.Candidate) gfx.ID {
 	c := &state.completion
 	remove := &c.list.historyRemoves[row]
-	if !candidate.FromHistory {
+	if !candidate.FromHistory || !candidate.HistoryScopeKnown {
 		*remove = completionHistoryRemove{}
 		return gfx.ID{}
 	}
@@ -47,7 +47,7 @@ func (state *State) clickCompletionHistoryRemove(id gfx.ID) {
 		}
 		if remove.index == list.top+row && remove.index < len(list.candidates) {
 			candidate := list.candidates[remove.index]
-			if candidate.FromHistory && candidate.HistoryHost == remove.host && candidate.Text == remove.command {
+			if candidate.FromHistory && candidate.HistoryScopeKnown && candidate.HistoryHost == remove.host && candidate.Text == remove.command {
 				state.deleteHistoryCommand(remove.host, remove.command)
 			}
 		}
@@ -78,16 +78,6 @@ func (state *State) paintCompletionHistoryRemove(canvas *gfx.Canvas, id gfx.ID, 
 	inset := (completionRemoveSize - completionIconSize) / 2
 	icon := gfx.Rect{X: bounds.X + inset, Y: bounds.Y + inset, Width: completionIconSize, Height: completionIconSize}
 	canvas.DrawIcon(lucideIcons[iconTrash], icon, color)
-}
-
-func completionMatchLength(candidate *completion.Candidate, line string) int {
-	if candidate.FromCatalog || candidate.Kind == completion.KindPath {
-		return candidate.MatchBytes
-	}
-	if strings.HasPrefix(candidate.Text, line) {
-		return len(line)
-	}
-	return 0
 }
 
 // Use the shaped label for the highlight, including when it displays only
