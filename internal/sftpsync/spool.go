@@ -28,8 +28,9 @@ type PendingUpload struct {
 // a dedicated directory so neither process restarts nor subsequent uploads can
 // discard unmerged peer snapshots.
 type PendingSpool struct {
-	dir       string
-	syncDirFn func(string) error // optional test hook; defaults to syncDir
+	dir        string
+	syncDirFn  func(string) error // optional test hook; defaults to syncDir
+	dirTracker dirSyncTracker
 
 	mu      sync.Mutex
 	nextSeq uint64
@@ -46,14 +47,27 @@ func (s *PendingSpool) syncDirectory() error {
 	return s.syncDirPath(s.dir)
 }
 
-// ensureDirDurable ensures dir exists with mode 0700 and fsyncs the parent of
-// every newly created directory component so freshly created directories are
-// durable across power loss before any files inside them are acknowledged.
-func ensureDirDurable(dir string, syncFn func(string) error) error {
+// dirSyncTracker ensures a directory exists and remembers any parent directory
+// fsyncs that have not yet succeeded so retries cannot skip making a newly
+// created directory entry durable.
+type dirSyncTracker struct {
+	mu             sync.Mutex
+	synced         bool
+	pendingParents []string
+}
+
+func (t *dirSyncTracker) ensure(dir string, syncFn func(string) error) error {
 	clean := filepath.Clean(dir)
-	if info, err := os.Stat(clean); err == nil && info.IsDir() {
-		return nil
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.synced {
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			return nil
+		}
+		t.synced = false
 	}
+
 	var missing []string
 	for cur := clean; ; {
 		if info, err := os.Stat(cur); err == nil && info.IsDir() {
@@ -66,21 +80,46 @@ func ensureDirDurable(dir string, syncFn func(string) error) error {
 		}
 		cur = parent
 	}
-	if err := os.MkdirAll(clean, 0o700); err != nil {
-		return err
-	}
-	if syncFn == nil {
-		return nil
-	}
-	for i := len(missing) - 1; i >= 0; i-- {
-		parent := filepath.Dir(missing[i])
-		if parent != missing[i] {
-			if err := syncFn(parent); err != nil {
-				return err
+	if len(missing) > 0 {
+		if err := os.MkdirAll(clean, 0o700); err != nil {
+			return err
+		}
+		for i := len(missing) - 1; i >= 0; i-- {
+			parent := filepath.Dir(missing[i])
+			if parent != missing[i] {
+				t.enqueueParentLocked(parent)
 			}
 		}
+	} else if len(t.pendingParents) == 0 {
+		// Even if dir already existed (for example after an earlier failed
+		// parent sync or a recreated tracker), sync its immediate parent once
+		// before marking the directory durable.
+		if parent := filepath.Dir(clean); parent != clean {
+			t.enqueueParentLocked(parent)
+		}
 	}
+
+	if syncFn != nil {
+		for len(t.pendingParents) > 0 {
+			if err := syncFn(t.pendingParents[0]); err != nil {
+				return err
+			}
+			t.pendingParents = t.pendingParents[1:]
+		}
+	} else {
+		t.pendingParents = nil
+	}
+	t.synced = true
 	return nil
+}
+
+func (t *dirSyncTracker) enqueueParentLocked(parent string) {
+	for _, existing := range t.pendingParents {
+		if existing == parent {
+			return
+		}
+	}
+	t.pendingParents = append(t.pendingParents, parent)
 }
 
 // NewPendingSpool creates a spool backed by dir.
@@ -149,7 +188,7 @@ func (s *PendingSpool) Stage(data []byte, stat RemoteStat) (PendingUpload, func(
 	if s == nil || s.dir == "" {
 		return PendingUpload{Stat: stat}, nil, nil
 	}
-	if err := ensureDirDurable(s.dir, s.syncDirPath); err != nil {
+	if err := s.dirTracker.ensure(s.dir, s.syncDirPath); err != nil {
 		return PendingUpload{}, nil, err
 	}
 	s.mu.Lock()

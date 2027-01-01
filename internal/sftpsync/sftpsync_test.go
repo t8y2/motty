@@ -2258,3 +2258,386 @@ func TestDerivedMergedSSHHostIDsRespectsTerminal(t *testing.T) {
 		t.Fatalf("et host was erroneously folded into default SSH host: %v", merged)
 	}
 }
+
+func TestPendingSpoolRetriesParentDirSyncAfterInitialFailure(t *testing.T) {
+	parent := filepath.Clean(t.TempDir())
+	spoolDir := filepath.Join(parent, "pending")
+	spool := NewPendingSpool(spoolDir)
+
+	var failParent atomic.Bool
+	failParent.Store(true)
+	var synced []string
+	var mu sync.Mutex
+	spool.syncDirFn = func(d string) error {
+		clean := filepath.Clean(d)
+		mu.Lock()
+		synced = append(synced, clean)
+		mu.Unlock()
+		if clean == parent && failParent.Load() {
+			return errors.New("injected parent fsync failure")
+		}
+		return syncDir(clean)
+	}
+
+	// Attempt 1: MkdirAll creates spoolDir, then parent sync fails.
+	if _, _, err := spool.Stage([]byte("upload-1"), RemoteStat{ModTime: 100}); err == nil {
+		t.Fatal("expected initial Stage to fail when parent dir fsync fails")
+	}
+	if _, err := os.Stat(spoolDir); err != nil {
+		t.Fatalf("expected spoolDir to exist after MkdirAll: %v", err)
+	}
+	if items, err := NewPendingSpool(spoolDir).Load(); err != nil || len(items) != 0 {
+		t.Fatalf("failed initial Stage left spool entries: items=%v err=%v", items, err)
+	}
+
+	// Attempt 2: spoolDir already exists on disk, so retry MUST still sync parent
+	// before syncing spoolDir and acknowledging success.
+	failParent.Store(false)
+	mu.Lock()
+	synced = nil
+	mu.Unlock()
+
+	if _, _, err := spool.Stage([]byte("upload-1"), RemoteStat{ModTime: 100}); err != nil {
+		t.Fatalf("retry Stage failed: %v", err)
+	}
+	mu.Lock()
+	got := append([]string(nil), synced...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != parent || got[1] != spoolDir {
+		t.Fatalf("retry synced dirs = %v, want [%s %s]", got, parent, spoolDir)
+	}
+
+	// Attempt 3: once parent is confirmed durable, normal uploads only sync spoolDir.
+	mu.Lock()
+	synced = nil
+	mu.Unlock()
+	if _, _, err := spool.Stage([]byte("upload-2"), RemoteStat{ModTime: 101}); err != nil {
+		t.Fatalf("subsequent Stage failed: %v", err)
+	}
+	mu.Lock()
+	got3 := append([]string(nil), synced...)
+	mu.Unlock()
+	if len(got3) != 1 || got3[0] != spoolDir {
+		t.Fatalf("subsequent synced dirs = %v, want [%s]", got3, spoolDir)
+	}
+
+	// Even a brand-new PendingSpool instance pointed at an existing directory
+	// syncs the parent once before acknowledging.
+	freshSpool := NewPendingSpool(spoolDir)
+	var freshSynced []string
+	freshSpool.syncDirFn = func(d string) error {
+		freshSynced = append(freshSynced, filepath.Clean(d))
+		return syncDir(d)
+	}
+	if _, _, err := freshSpool.Stage([]byte("upload-3"), RemoteStat{ModTime: 102}); err != nil {
+		t.Fatalf("freshSpool Stage failed: %v", err)
+	}
+	if len(freshSynced) != 2 || freshSynced[0] != parent || freshSynced[1] != spoolDir {
+		t.Fatalf("freshSpool synced dirs = %v, want [%s %s]", freshSynced, parent, spoolDir)
+	}
+}
+
+func TestServerPostRenameDirSyncFailurePreservesRecoveryAndBlocksStaleCAS(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+
+	t.Run("remote_upload", func(t *testing.T) {
+		root := t.TempDir()
+		storageDir := filepath.Join(root, "storage")
+		storagePath := filepath.Join(storageDir, "server.mottybak")
+		spoolDir := filepath.Join(root, "pending")
+		spool := NewPendingSpool(spoolDir)
+
+		var rollbackCalled atomic.Bool
+		var onRemoteWriteCalled atomic.Bool
+		srv, err := StartServer(ServerConfig{
+			ListenAddr:  "127.0.0.1:0",
+			HostKey:     hostKey,
+			User:        DefaultUser,
+			Password:    "pw",
+			StoragePath: storagePath,
+			StageRemoteWrite: func(data []byte, stat RemoteStat) (func(), error) {
+				_, rb, err := spool.Stage(data, stat)
+				if err != nil {
+					return nil, err
+				}
+				return func() {
+					rollbackCalled.Store(true)
+					if rb != nil {
+						rb()
+					}
+				}, nil
+			},
+			OnRemoteWrite: func([]byte, RemoteStat) {
+				onRemoteWriteCalled.Store(true)
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartServer: %v", err)
+		}
+		defer srv.Close()
+
+		v1 := []byte("snapshot-v1")
+		if err := srv.Publish(v1); err != nil {
+			t.Fatalf("Publish v1: %v", err)
+		}
+		stat1, ok := srv.StatInfo()
+		if !ok {
+			t.Fatal("missing stat1")
+		}
+
+		// Fail post-rename directory fsync on storageDir.
+		var failStorageSync atomic.Bool
+		failStorageSync.Store(true)
+		srv.syncDirFn = func(d string) error {
+			if filepath.Clean(d) == filepath.Clean(storageDir) && failStorageSync.Load() {
+				return errors.New("injected post-rename dir fsync failure")
+			}
+			return syncDir(d)
+		}
+
+		store, err := NewLiveStore(DefaultPath, dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey()))
+		if err != nil {
+			t.Fatalf("NewLiveStore: %v", err)
+		}
+		defer store.Close()
+
+		_, tag1, err := store.Get(context.Background())
+		if err != nil {
+			t.Fatalf("Get v1: %v", err)
+		}
+
+		v2 := []byte("snapshot-v2-post-rename-dir-sync-fail")
+		if _, err := store.Put(context.Background(), v2, tag1); err == nil {
+			t.Fatal("expected Put to fail when post-rename storage dir fsync fails")
+		}
+
+		// 1. Durable spool entry must NOT have been rolled back.
+		if rollbackCalled.Load() {
+			t.Fatal("rollback was called after rename already replaced StoragePath")
+		}
+		if onRemoteWriteCalled.Load() {
+			t.Fatal("OnRemoteWrite fired despite post-rename durability failure")
+		}
+		items, err := NewPendingSpool(spoolDir).Load()
+		if err != nil || len(items) != 1 {
+			t.Fatalf("expected 1 preserved spool item, got items=%v err=%v", items, err)
+		}
+		spooled, err := NewPendingSpool(spoolDir).Read(items[0])
+		if err != nil || !bytes.Equal(spooled, v2) {
+			t.Fatalf("spooled payload = %q (err=%v), want %q", spooled, err, v2)
+		}
+
+		// 2. Running server must match on-disk snapshot (v2), preventing divergence.
+		diskBytes, err := os.ReadFile(storagePath)
+		if err != nil {
+			t.Fatalf("ReadFile storagePath: %v", err)
+		}
+		memBytes, stat2, ok := srv.CurrentData()
+		if !ok || !bytes.Equal(diskBytes, v2) || !bytes.Equal(memBytes, v2) {
+			t.Fatalf("disk=%q mem=%q ok=%v, want both %q", diskBytes, memBytes, ok, v2)
+		}
+
+		// 3. While storageDir fsync still fails, subsequent PublishIfMatch must fail.
+		if applied, err := srv.PublishIfMatch(true, stat1.ModTime, []byte("stale-v3")); err == nil || applied {
+			t.Fatalf("PublishIfMatch during dirty dir sync = (%v, %v), want (false, err)", applied, err)
+		}
+		if applied, err := srv.PublishIfMatch(true, stat2.ModTime, []byte("fresh-v3")); err == nil || applied {
+			t.Fatalf("PublishIfMatch(stat2) during dirty dir sync = (%v, %v), want (false, err)", applied, err)
+		}
+
+		// 4. Once storageDir fsync recovers, stale CAS against stat1 must be rejected
+		// (applied=false), while fresh CAS against stat2 succeeds.
+		failStorageSync.Store(false)
+		if applied, err := srv.PublishIfMatch(true, stat1.ModTime, []byte("stale-v3")); err != nil || applied {
+			t.Fatalf("stale PublishIfMatch after recovery = (%v, %v), want (false, nil)", applied, err)
+		}
+		if applied, err := srv.PublishIfMatch(true, stat2.ModTime, []byte("fresh-v3")); err != nil || !applied {
+			t.Fatalf("fresh PublishIfMatch after recovery = (%v, %v), want (true, nil)", applied, err)
+		}
+	})
+
+	t.Run("local_publish_if_match", func(t *testing.T) {
+		storageDir := filepath.Join(t.TempDir(), "storage")
+		storagePath := filepath.Join(storageDir, "server.mottybak")
+		srv, err := StartServer(ServerConfig{
+			ListenAddr:  "127.0.0.1:0",
+			HostKey:     hostKey,
+			User:        DefaultUser,
+			Password:    "pw",
+			StoragePath: storagePath,
+		})
+		if err != nil {
+			t.Fatalf("StartServer: %v", err)
+		}
+		defer srv.Close()
+
+		v1 := []byte("local-v1")
+		if err := srv.Publish(v1); err != nil {
+			t.Fatalf("Publish v1: %v", err)
+		}
+		stat1, _ := srv.StatInfo()
+
+		var failSync atomic.Bool
+		failSync.Store(true)
+		srv.syncDirFn = func(d string) error {
+			if filepath.Clean(d) == filepath.Clean(storageDir) && failSync.Load() {
+				return errors.New("injected dir fsync error")
+			}
+			return syncDir(d)
+		}
+
+		v2 := []byte("local-v2")
+		if applied, err := srv.PublishIfMatch(true, stat1.ModTime, v2); err == nil || applied {
+			t.Fatalf("PublishIfMatch(v2) = (%v, %v), want (false, err)", applied, err)
+		}
+		memBytes, stat2, ok := srv.CurrentData()
+		if !ok || !bytes.Equal(memBytes, v2) {
+			t.Fatalf("CurrentData after post-rename dir sync fail = %q (ok=%v), want %q", memBytes, ok, v2)
+		}
+
+		// Retrying Publish(v2) while sync still fails must NOT report success.
+		if err := srv.Publish(v2); err == nil {
+			t.Fatal("expected Publish(v2) to fail while storage dir sync still fails")
+		}
+
+		failSync.Store(false)
+		// Stale CAS using pre-rename stat1 must not overwrite v2.
+		if applied, err := srv.PublishIfMatch(true, stat1.ModTime, []byte("stale-v3")); err != nil || applied {
+			t.Fatalf("stale PublishIfMatch = (%v, %v), want (false, nil)", applied, err)
+		}
+		if applied, err := srv.PublishIfMatch(true, stat2.ModTime, []byte("local-v3")); err != nil || !applied {
+			t.Fatalf("fresh PublishIfMatch = (%v, %v), want (true, nil)", applied, err)
+		}
+	})
+}
+
+func TestServerLoopbackOpenHandleFstatMatchesPinnedSnapshot(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Close()
+
+	srv.mu.Lock()
+	srv.maxRetainedVersions = 2
+	srv.mu.Unlock()
+
+	v1 := []byte("12345678")
+	if err := srv.Publish(v1); err != nil {
+		t.Fatalf("Publish v1: %v", err)
+	}
+	stat1, _ := srv.StatInfo()
+
+	sshCli, closer, err := dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey())(context.Background())
+	if err != nil {
+		t.Fatalf("dialPassword: %v", err)
+	}
+	defer func() {
+		if closer != nil {
+			_ = closer.Close()
+		} else {
+			_ = sshCli.Close()
+		}
+	}()
+	sftpCli, err := sftp.NewClient(sshCli)
+	if err != nil {
+		t.Fatalf("sftp.NewClient: %v", err)
+	}
+	defer sftpCli.Close()
+
+	// Open handle against 8-byte snapshot v1, then publish shorter 3-byte snapshot v2.
+	f1, err := sftpCli.Open(DefaultPath)
+	if err != nil {
+		t.Fatalf("Open v1: %v", err)
+	}
+	defer f1.Close()
+
+	v2 := []byte("abc")
+	if err := srv.Publish(v2); err != nil {
+		t.Fatalf("Publish v2: %v", err)
+	}
+	stat2, _ := srv.StatInfo()
+
+	// Fstat on open handle f1 must report v1's 8-byte size and mtime, while
+	// path-based Stat reports v2's 3-byte size and mtime.
+	fi1, err := f1.Stat()
+	if err != nil {
+		t.Fatalf("f1.Stat (Fstat): %v", err)
+	}
+	if fi1.Size() != int64(len(v1)) || fi1.ModTime().Unix() != stat1.ModTime {
+		t.Fatalf("f1 Fstat = (size=%d, mtime=%d), want (%d, %d)", fi1.Size(), fi1.ModTime().Unix(), len(v1), stat1.ModTime)
+	}
+	pathInfo, err := sftpCli.Stat(DefaultPath)
+	if err != nil {
+		t.Fatalf("sftpCli.Stat: %v", err)
+	}
+	if pathInfo.Size() != int64(len(v2)) || pathInfo.ModTime().Unix() != stat2.ModTime {
+		t.Fatalf("path Stat = (size=%d, mtime=%d), want (%d, %d)", pathInfo.Size(), pathInfo.ModTime().Unix(), len(v2), stat2.ModTime)
+	}
+
+	got1, err := io.ReadAll(f1)
+	if err != nil {
+		t.Fatalf("ReadAll f1: %v", err)
+	}
+	if !bytes.Equal(got1, v1) {
+		t.Fatalf("f1 content = %q, want %q", got1, v1)
+	}
+
+	// Open handle on v2, publish v3, v4, v5 (exceeding maxRetainedVersions=2):
+	// once v2 is evicted, BOTH Fstat and Read on that handle must fail cleanly.
+	f2, err := sftpCli.Open(DefaultPath)
+	if err != nil {
+		t.Fatalf("Open v2: %v", err)
+	}
+	defer f2.Close()
+	if err := srv.Publish([]byte("v3-payload")); err != nil {
+		t.Fatalf("Publish v3: %v", err)
+	}
+	f3, err := sftpCli.Open(DefaultPath)
+	if err != nil {
+		t.Fatalf("Open v3: %v", err)
+	}
+	defer f3.Close()
+	if err := srv.Publish([]byte("v4-payload")); err != nil {
+		t.Fatalf("Publish v4: %v", err)
+	}
+	f4, err := sftpCli.Open(DefaultPath)
+	if err != nil {
+		t.Fatalf("Open v4: %v", err)
+	}
+	defer f4.Close()
+	if err := srv.Publish([]byte("v5-payload")); err != nil {
+		t.Fatalf("Publish v5: %v", err)
+	}
+
+	// f1 (v1) and f2 (v2) are evicted (only v3 and v4 are retained).
+	if _, err := f2.Stat(); err == nil {
+		t.Fatal("expected evicted handle f2.Stat (Fstat) to fail")
+	}
+	var scratch [8]byte
+	if _, err := f2.Read(scratch[:]); err == nil {
+		t.Fatal("expected evicted handle f2.Read to fail")
+	}
+	// f3 (v3) is still retained, so both Fstat and Read succeed with v3.
+	fi3, err := f3.Stat()
+	if err != nil || fi3.Size() != int64(len("v3-payload")) {
+		t.Fatalf("f3.Stat = (%v, %v), want size=%d", fi3, err, len("v3-payload"))
+	}
+	got3, err := io.ReadAll(f3)
+	if err != nil || string(got3) != "v3-payload" {
+		t.Fatalf("f3 ReadAll = (%q, %v), want v3-payload", got3, err)
+	}
+}

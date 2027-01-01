@@ -4,8 +4,10 @@ package sftpsync
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +45,7 @@ const (
 	authLockoutThreshold      = 15
 	authLockoutDuration       = 30 * time.Second
 	authFailsPruneLimit       = 64
+	virtualHandlePrefix       = "/.mottyhandle/"
 )
 
 // ServerConfig configures an embedded virtual single-file SFTP sync server.
@@ -88,12 +91,15 @@ type Server struct {
 	listener net.Listener
 	sshCfg   *ssh.ServerConfig
 
-	commitMu sync.Mutex // serializes remote commits & publishes with StageRemoteWrite
+	commitMu        sync.Mutex // serializes remote commits & publishes with StageRemoteWrite
+	storageDirTrack dirSyncTracker
+	syncDirFn       func(string) error // optional test hook; defaults to syncDir
 
 	mu                  sync.Mutex
 	closed              bool
 	closedCh            chan struct{}
 	current             *snapshotVersion
+	storageDirDirty     bool
 	retained            []*snapshotVersion // oldest first; all have refs > 0 and !revoked
 	retainedBytes       int64
 	snapshotSeq         uint64
@@ -275,13 +281,25 @@ func (s *Server) Publish(data []byte) error {
 	if s.closed {
 		return ErrServerClosed
 	}
+	if err := s.clearStorageDirDirtyLocked(); err != nil {
+		return err
+	}
 	if s.current != nil && bytes.Equal(s.current.data, cp) {
 		return nil
 	}
-	if err := s.persistLocked(cp); err != nil {
+	nextMtime := s.nextMtimeLocked()
+	renamed, err := s.persistLocked(cp)
+	if err != nil {
+		if renamed {
+			// The canonical file on disk now holds cp; advance in-memory state
+			// to match disk and require directory sync recovery before any
+			// subsequent commit/CAS can proceed.
+			s.replaceSnapshotLocked(cp, nextMtime)
+			s.storageDirDirty = true
+		}
 		return err
 	}
-	s.replaceSnapshotLocked(cp, s.nextMtimeLocked())
+	s.replaceSnapshotLocked(cp, nextMtime)
 	return nil
 }
 
@@ -301,6 +319,9 @@ func (s *Server) PublishIfMatch(expectHasData bool, expectedMtime int64, data []
 	if s.closed {
 		return false, ErrServerClosed
 	}
+	if err := s.clearStorageDirDirtyLocked(); err != nil {
+		return false, err
+	}
 	if s.lockHolder != nil && time.Since(s.lockModTime) < lockStaleAge {
 		return false, nil
 	}
@@ -311,10 +332,16 @@ func (s *Server) PublishIfMatch(expectHasData bool, expectedMtime int64, data []
 	if hasData && bytes.Equal(s.current.data, cp) {
 		return true, nil
 	}
-	if err := s.persistLocked(cp); err != nil {
+	nextMtime := s.nextMtimeLocked()
+	renamed, err := s.persistLocked(cp)
+	if err != nil {
+		if renamed {
+			s.replaceSnapshotLocked(cp, nextMtime)
+			s.storageDirDirty = true
+		}
 		return false, err
 	}
-	s.replaceSnapshotLocked(cp, s.nextMtimeLocked())
+	s.replaceSnapshotLocked(cp, nextMtime)
 	return true, nil
 }
 
@@ -391,17 +418,35 @@ func (s *Server) removeRetainedVersionLocked(v *snapshotVersion) {
 	}
 }
 
-func (s *Server) persistLocked(data []byte) error {
-	if s.config.StoragePath == "" {
+func (s *Server) syncStorageDir(dir string) error {
+	if s.syncDirFn != nil {
+		return s.syncDirFn(dir)
+	}
+	return syncDir(dir)
+}
+
+func (s *Server) clearStorageDirDirtyLocked() error {
+	if !s.storageDirDirty || s.config.StoragePath == "" {
 		return nil
 	}
-	dir := filepath.Dir(s.config.StoragePath)
-	if err := ensureDirDurable(dir, syncDir); err != nil {
+	if err := s.syncStorageDir(filepath.Dir(s.config.StoragePath)); err != nil {
 		return err
+	}
+	s.storageDirDirty = false
+	return nil
+}
+
+func (s *Server) persistLocked(data []byte) (renamed bool, err error) {
+	if s.config.StoragePath == "" {
+		return false, nil
+	}
+	dir := filepath.Dir(s.config.StoragePath)
+	if err := s.storageDirTrack.ensure(dir, s.syncStorageDir); err != nil {
+		return false, err
 	}
 	tmp, err := os.CreateTemp(dir, ".sftp-sync-*.tmp")
 	if err != nil {
-		return err
+		return false, err
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -413,20 +458,23 @@ func (s *Server) persistLocked(data []byte) error {
 	_ = tmp.Chmod(0o600)
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return err
+		return false, err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return err
+		return false, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(tmpPath, s.config.StoragePath); err != nil {
-		return err
+		return false, err
 	}
 	cleanup = false
-	return syncDir(dir)
+	if err := s.syncStorageDir(dir); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 func (s *Server) commitRemoteUpload(h *virtualFSHandler, data []byte) error {
@@ -449,6 +497,11 @@ func (s *Server) commitRemoteUpload(h *virtualFSHandler, data []byte) error {
 	s.commitMu.Lock()
 	s.mu.Lock()
 	if s.closed {
+		s.mu.Unlock()
+		s.commitMu.Unlock()
+		return sftp.ErrSSHFxFailure
+	}
+	if err := s.clearStorageDirDirtyLocked(); err != nil {
 		s.mu.Unlock()
 		s.commitMu.Unlock()
 		return sftp.ErrSSHFxFailure
@@ -481,7 +534,20 @@ func (s *Server) commitRemoteUpload(h *virtualFSHandler, data []byte) error {
 		s.commitMu.Unlock()
 		return sftp.ErrSSHFxFailure
 	}
-	if err := s.persistLocked(cp); err != nil {
+	renamed, err := s.persistLocked(cp)
+	if err != nil {
+		if renamed {
+			// StoragePath on disk already holds cp, and StageRemoteWrite has
+			// already persisted the durable spool entry: keep the spool entry
+			// intact for recovery, advance in-memory state to match disk so
+			// subsequent CAS cannot use a stale snapshot, and mark the storage
+			// directory dirty until fsync succeeds.
+			s.replaceSnapshotLocked(cp, nextMtime)
+			s.storageDirDirty = true
+			s.mu.Unlock()
+			s.commitMu.Unlock()
+			return sftp.ErrSSHFxFailure
+		}
 		s.mu.Unlock()
 		if rollback != nil {
 			rollback()
@@ -527,6 +593,9 @@ func (s *Server) tryAcquireLock(h *virtualFSHandler) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
+		return false
+	}
+	if err := s.clearStorageDirDirtyLocked(); err != nil {
 		return false
 	}
 	if s.lockHolder != nil && time.Since(s.lockModTime) < lockStaleAge {
@@ -831,6 +900,7 @@ type virtualFSHandler struct {
 	inFlightBytes int64
 	openReaders   int
 	readers       map[io.Closer]struct{}
+	readerHandles map[string]io.Closer
 	heldLockSeq   uint64
 }
 
@@ -843,10 +913,17 @@ var (
 
 func newVirtualFSHandler(server *Server) *virtualFSHandler {
 	return &virtualFSHandler{
-		server:  server,
-		temps:   make(map[string][]byte),
-		readers: make(map[io.Closer]struct{}),
+		server:        server,
+		temps:         make(map[string][]byte),
+		readers:       make(map[io.Closer]struct{}),
+		readerHandles: make(map[string]io.Closer),
 	}
+}
+
+func newVirtualHandlePath() string {
+	var raw [16]byte
+	_, _ = rand.Read(raw[:])
+	return virtualHandlePrefix + hex.EncodeToString(raw[:])
 }
 
 func (h *virtualFSHandler) close() {
@@ -913,7 +990,7 @@ func classifyVirtualPath(raw string) (string, virtualPathKind) {
 }
 
 func (h *virtualFSHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
-	_, kind := classifyVirtualPath(r.Filepath)
+	cleaned, kind := classifyVirtualPath(r.Filepath)
 	s := h.server
 	switch kind {
 	case vpathCanonical:
@@ -925,15 +1002,23 @@ func (h *virtualFSHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 		if h.openReaders >= s.maxSessionReaders || s.openReaders >= s.maxOpenReaders {
 			return nil, sftp.ErrSSHFxFailure
 		}
+		handlePath := newVirtualHandlePath()
 		reader := &virtualSnapshotReader{
-			server:  s,
-			handler: h,
-			version: s.current,
+			server:     s,
+			handler:    h,
+			version:    s.current,
+			handlePath: handlePath,
+			name:       path.Base(cleaned),
 		}
 		s.current.refs++
 		h.openReaders++
 		s.openReaders++
 		h.readers[reader] = struct{}{}
+		h.readerHandles[handlePath] = reader
+		// Rebind the open request's path to this handle token so subsequent
+		// SSH_FXP_FSTAT requests (which pkg/sftp routes through Filelist using
+		// request.Filepath) return the pinned snapshot's size and mtime.
+		r.Filepath = handlePath
 		return reader, nil
 	case vpathLock:
 		s.mu.Lock()
@@ -944,14 +1029,20 @@ func (h *virtualFSHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 		if h.openReaders >= s.maxSessionReaders || s.openReaders >= s.maxOpenReaders {
 			return nil, sftp.ErrSSHFxFailure
 		}
+		handlePath := newVirtualHandlePath()
 		reader := &virtualBufferReader{
-			server:  s,
-			handler: h,
-			data:    append([]byte(nil), s.lockData...),
+			server:     s,
+			handler:    h,
+			data:       append([]byte(nil), s.lockData...),
+			handlePath: handlePath,
+			name:       path.Base(cleaned),
+			modTime:    s.lockModTime,
 		}
 		h.openReaders++
 		s.openReaders++
 		h.readers[reader] = struct{}{}
+		h.readerHandles[handlePath] = reader
+		r.Filepath = handlePath
 		return reader, nil
 	default:
 		return nil, sftp.ErrSSHFxNoSuchFile
@@ -959,10 +1050,12 @@ func (h *virtualFSHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 }
 
 type virtualSnapshotReader struct {
-	server  *Server
-	handler *virtualFSHandler
-	version *snapshotVersion
-	closed  bool
+	server     *Server
+	handler    *virtualFSHandler
+	version    *snapshotVersion
+	handlePath string
+	name       string
+	closed     bool
 }
 
 func (r *virtualSnapshotReader) ReadAt(p []byte, off int64) (int, error) {
@@ -1000,6 +1093,9 @@ func (s *Server) releaseSnapshotReaderLocked(r *virtualSnapshotReader) {
 	r.closed = true
 	if r.handler != nil {
 		delete(r.handler.readers, r)
+		if r.handlePath != "" {
+			delete(r.handler.readerHandles, r.handlePath)
+		}
 		if r.handler.openReaders > 0 {
 			r.handler.openReaders--
 		}
@@ -1018,10 +1114,13 @@ func (s *Server) releaseSnapshotReaderLocked(r *virtualSnapshotReader) {
 }
 
 type virtualBufferReader struct {
-	server  *Server
-	handler *virtualFSHandler
-	data    []byte
-	closed  bool
+	server     *Server
+	handler    *virtualFSHandler
+	data       []byte
+	handlePath string
+	name       string
+	modTime    time.Time
+	closed     bool
 }
 
 func (r *virtualBufferReader) ReadAt(p []byte, off int64) (int, error) {
@@ -1060,6 +1159,9 @@ func (s *Server) releaseBufferReaderLocked(r *virtualBufferReader) {
 	r.data = nil
 	if r.handler != nil {
 		delete(r.handler.readers, r)
+		if r.handlePath != "" {
+			delete(r.handler.readerHandles, r.handlePath)
+		}
 		if r.handler.openReaders > 0 {
 			r.handler.openReaders--
 		}
@@ -1104,6 +1206,15 @@ func (h *virtualFSHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 func (h *virtualFSHandler) Filecmd(r *sftp.Request) error {
 	switch r.Method {
 	case "Setstat":
+		if strings.HasPrefix(r.Filepath, virtualHandlePrefix) {
+			h.server.mu.Lock()
+			_, ok := h.readerHandles[r.Filepath]
+			h.server.mu.Unlock()
+			if !ok {
+				return sftp.ErrSSHFxPermissionDenied
+			}
+			return nil
+		}
 		// Accept Chmod/Setstat on valid virtual paths as a no-op.
 		_, kind := classifyVirtualPath(r.Filepath)
 		if kind == vpathInvalid {
@@ -1174,6 +1285,45 @@ func (h *virtualFSHandler) rename(r *sftp.Request, overwrite bool) error {
 }
 
 func (h *virtualFSHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	if (r.Method == "Stat" || r.Method == "Lstat") && strings.HasPrefix(r.Filepath, virtualHandlePrefix) {
+		h.server.mu.Lock()
+		reader, ok := h.readerHandles[r.Filepath]
+		if !ok {
+			h.server.mu.Unlock()
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+		switch sr := reader.(type) {
+		case *virtualSnapshotReader:
+			if sr.closed || sr.version == nil || sr.version.revoked {
+				h.server.mu.Unlock()
+				return nil, sftp.ErrSSHFxFailure
+			}
+			info := virtualFileInfo{
+				name:    sr.name,
+				size:    int64(len(sr.version.data)),
+				mode:    0o600,
+				modTime: time.Unix(sr.version.mtime, 0),
+			}
+			h.server.mu.Unlock()
+			return virtualLister{info}, nil
+		case *virtualBufferReader:
+			if sr.closed {
+				h.server.mu.Unlock()
+				return nil, sftp.ErrSSHFxFailure
+			}
+			info := virtualFileInfo{
+				name:    sr.name,
+				size:    int64(len(sr.data)),
+				mode:    0o600,
+				modTime: sr.modTime,
+			}
+			h.server.mu.Unlock()
+			return virtualLister{info}, nil
+		default:
+			h.server.mu.Unlock()
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+	}
 	cleaned, kind := classifyVirtualPath(r.Filepath)
 	switch r.Method {
 	case "Stat", "Lstat":
