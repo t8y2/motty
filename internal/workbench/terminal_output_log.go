@@ -47,18 +47,19 @@ type logCell struct {
 }
 
 type outputLogStripper struct {
-	state        uint8
-	afterCR      bool // resumeLine saw a trailing '\r' already written to disk
-	pendingCR    bool // saw '\r' on the current line; wait for '\n', erase, or overwrite
-	lineOverflow bool // prefix of the current line was already written to dst
-	csiInvalid   bool // CSI had a private prefix, intermediate, or multiple params
-	csiParam     int  // saturating first CSI parameter for EL (CSI Ps K)
-	cursor       int
-	cells        []logCell
-	combining    map[int][]rune // optional zero-width marks attached to a cell index
-	lineStamp    []byte
-	utf8Len      uint8
-	utf8Buf      [utf8.UTFMax]byte
+	state          uint8
+	afterCR        bool // resumeLine saw a trailing '\r' already written to disk
+	pendingCR      bool // saw '\r' on the current line; wait for '\n', erase, or overwrite
+	lineOverflow   bool // prefix of the current line was already written to dst
+	csiInvalid     bool // CSI had a private prefix, intermediate, or multiple params
+	csiParam       int  // saturating first CSI parameter for EL (CSI Ps K)
+	cursor         int
+	cells          []logCell
+	combining      map[int][]rune // optional zero-width marks attached to a cell index
+	combiningCount int
+	lineStamp      []byte
+	utf8Len        uint8
+	utf8Buf        [utf8.UTFMax]byte
 }
 
 const (
@@ -72,6 +73,7 @@ const (
 func (strip *outputLogStripper) clearLine() {
 	strip.cells = strip.cells[:0]
 	strip.combining = nil
+	strip.combiningCount = 0
 	strip.lineStamp = strip.lineStamp[:0]
 	strip.cursor = 0
 	strip.pendingCR = false
@@ -98,6 +100,7 @@ func (strip *outputLogStripper) flushLine(dst []byte) []byte {
 	}
 	strip.cells = strip.cells[:0]
 	strip.combining = nil
+	strip.combiningCount = 0
 	strip.lineStamp = strip.lineStamp[:0]
 	strip.cursor = 0
 	return dst
@@ -129,7 +132,7 @@ func (strip *outputLogStripper) writeRune(dst []byte, r rune, timestamp []byte) 
 		if strip.lineOverflow {
 			return utf8.AppendRune(dst, r)
 		}
-		if strip.cursor > 0 && strip.cursor <= len(strip.cells) {
+		if strip.cursor > 0 && strip.cursor <= len(strip.cells) && strip.combiningCount < outputLogMaxLine {
 			idx := strip.cursor - 1
 			if strip.cells[idx].kind == logCellWideTail && idx > 0 {
 				idx--
@@ -137,7 +140,10 @@ func (strip *outputLogStripper) writeRune(dst []byte, r rune, timestamp []byte) 
 			if strip.combining == nil {
 				strip.combining = make(map[int][]rune)
 			}
-			strip.combining[idx] = append(strip.combining[idx], r)
+			if len(strip.combining[idx]) < 8 {
+				strip.combining[idx] = append(strip.combining[idx], r)
+				strip.combiningCount++
+			}
 		}
 		return dst
 	}
@@ -221,7 +227,7 @@ func (strip *outputLogStripper) eraseLine(dst []byte, mode int, timestamp []byte
 	case 2:
 		strip.cells = strip.cells[:0]
 		strip.combining = nil
-		strip.cursor = 0
+		strip.combiningCount = 0
 	default:
 		return dst
 	}

@@ -76,9 +76,9 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 			want:   "   def\r\n   def\r\n",
 		},
 		{
-			name:   "CSI 2 K across chunks erases entire line",
-			chunks: []string{"abcdef", "\x1b[", "2K\r\n", "abcdef", "\x1b[2", "K\rnew\r\n", "abcdef\r\x1b[2", "Knew\r\n"},
-			want:   "\r\nnew\r\nnew\r\n",
+			name:   "CSI 2 K across chunks erases entire line and preserves cursor",
+			chunks: []string{"abcdef", "\x1b[", "2K\r\n", "abcdef", "\x1b[2", "K\rnew\r\n", "abcdef\r\x1b[2", "Knew\r\n", "abc", "\x1b[2KX\r\n"},
+			want:   "\r\nnew\r\nnew\r\n   X\r\n",
 		},
 		{
 			name:   "private or out-of-range CSI K does not erase suffix",
