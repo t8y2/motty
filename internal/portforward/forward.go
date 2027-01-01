@@ -31,7 +31,17 @@ const (
 	ModeHTTPConnect
 	ModeRemote
 	ModeRemoteSOCKS5
+	// ModeADBForward and ModeADBReverse are carried out by the adb server
+	// (`adb forward` / `adb reverse`), not by Start: they name the kind of a
+	// saved forward that travels over an Android device link.
+	ModeADBForward
+	ModeADBReverse
 )
+
+// IsADB reports whether mode is carried out by adb rather than by Start.
+func (mode Mode) IsADB() bool {
+	return mode == ModeADBForward || mode == ModeADBReverse
+}
 
 // ListensRemotely reports whether a mode opens its listener on the SSH server
 // through Listen instead of on this computer.

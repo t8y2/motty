@@ -1509,6 +1509,27 @@ type Messages struct {
 	ForwardBindWarning            string
 	ForwardModeLocal              string
 	ForwardModeRemote             string
+	ForwardModeADBForward         string
+	ForwardModeADBReverse         string
+	ForwardADBForwardHint         string
+	ForwardADBReverseHint         string
+	ForwardFieldADBComputerListen string
+	ForwardFieldADBDeviceListen   string
+	ForwardFieldADBComputerPort   string
+	ForwardFieldADBDevicePort     string
+	ForwardADBComputerFmt         string
+	ForwardADBDeviceFmt           string
+	ForwardADBRunningFmt          string
+	ForwardADBMissing             string
+	ForwardADBDeviceOffline       string
+	ForwardADBDeviceMissing       string
+	ForwardADBUnauthorized        string
+	ForwardADBStopFailedFmt       string
+	ForwardADBPortInUseFmt        string
+	ForwardADBUnsupported         string
+	ForwardADBRemovedOutside      string
+	ForwardADBTimeout             string
+	ErrForwardADBReverseTaken     string
 	ForwardModeSOCKS5             string
 	ForwardModeHTTPConnect        string
 	ForwardModeRemoteSOCKS5       string

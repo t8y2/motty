@@ -41,6 +41,10 @@ func forwardViewMode(mode portforward.Mode) string {
 		return "http-connect"
 	case portforward.ModeRemoteSOCKS5:
 		return "remote-socks5"
+	case portforward.ModeADBForward:
+		return "adb-forward"
+	case portforward.ModeADBReverse:
+		return "adb-reverse"
 	default:
 		return "local"
 	}
@@ -95,7 +99,21 @@ func savedForwardOf(forward forwardRecord) savedForward {
 // the same validity rules as restoring the list at start.
 func forwardRecordFromSaved(entry savedForward, id uint32) (forwardRecord, bool) {
 	mode, modeOK := restoreForwardMode(entry.Mode)
-	if !modeOK || entry.Label == "" || entry.HostAddress == "" || entry.HostPort == 0 || entry.LocalPort == 0 {
+	if !modeOK || entry.Label == "" || entry.HostAddress == "" || entry.LocalPort == 0 {
+		return forwardRecord{}, false
+	}
+	if mode.IsADB() {
+		if entry.DestinationPort == 0 {
+			return forwardRecord{}, false
+		}
+		return forwardRecord{
+			ID: id, Label: entry.Label, Mode: mode,
+			HostLabel: entry.HostLabel, HostAddress: entry.HostAddress,
+			LocalPort: entry.LocalPort, DestinationPort: entry.DestinationPort,
+			AutoStart: entry.AutoStart,
+		}, true
+	}
+	if entry.HostPort == 0 {
 		return forwardRecord{}, false
 	}
 	if !portforward.UsesClientDestination(mode) && (entry.DestinationHost == "" || entry.DestinationPort == 0) {

@@ -1,0 +1,442 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"motty/internal/adb"
+	"motty/internal/i18n"
+	"motty/internal/portforward"
+)
+
+// adbForwardOps serializes create and remove commands for the same device
+// port, so a stop followed quickly by a start cannot have the older remove
+// delete the rule the new start just created.
+type adbForwardOps struct {
+	mu    sync.Mutex
+	tails map[string]chan struct{}
+}
+
+var adbForwardCommands adbForwardOps
+
+func adbForwardOpKey(serial string, direction adb.ForwardDirection, listen int) string {
+	if direction == adb.ForwardToDevice {
+		serial = "" // The local listener belongs to the adb server across all devices.
+	}
+	return fmt.Sprintf("%s|%d|%d", serial, direction, listen)
+}
+
+func (q *adbForwardOps) enqueue(key string) (<-chan struct{}, chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.tails == nil {
+		q.tails = make(map[string]chan struct{})
+	}
+	wait := q.tails[key]
+	done := make(chan struct{})
+	q.tails[key] = done
+	return wait, done
+}
+
+func (q *adbForwardOps) finish(key string, done chan struct{}) {
+	q.mu.Lock()
+	if q.tails[key] == done {
+		delete(q.tails, key)
+	}
+	q.mu.Unlock()
+	close(done)
+}
+
+// ADB forwards are carried out by the local adb server rather than by a
+// listener Motty owns: starting one runs `adb -s <serial> forward|reverse`,
+// stopping one removes it, and a periodic `--list` keeps the page honest when
+// the device disconnects or something else removes the rule.
+
+// adbForwardCheckInterval is how often running ADB forwards are verified.
+const adbForwardCheckInterval = 3 * time.Second
+
+// adbForwardClient runs the adb commands ADB forwards need. Tests replace it.
+type adbForwardClient interface {
+	Forward(ctx context.Context, serial string, direction adb.ForwardDirection, listen, target int) error
+	RemoveForward(ctx context.Context, serial string, direction adb.ForwardDirection, listen int) error
+	ListForwards(ctx context.Context, serial string, direction adb.ForwardDirection) ([]adb.ForwardEntry, error)
+}
+
+// systemADBForwards runs the adb found on this computer.
+type systemADBForwards struct{ client adb.Client }
+
+func (s systemADBForwards) Forward(ctx context.Context, serial string, direction adb.ForwardDirection, listen, target int) error {
+	return s.client.Forward(ctx, "", serial, direction, listen, target)
+}
+
+func (s systemADBForwards) RemoveForward(ctx context.Context, serial string, direction adb.ForwardDirection, listen int) error {
+	return s.client.RemoveForward(ctx, "", serial, direction, listen)
+}
+
+func (s systemADBForwards) ListForwards(ctx context.Context, serial string, direction adb.ForwardDirection) ([]adb.ForwardEntry, error) {
+	return s.client.ListForwards(ctx, "", serial, direction)
+}
+
+var defaultADBForwards adbForwardClient = systemADBForwards{}
+
+func (state *State) adbForwards() adbForwardClient {
+	if state.adbForwardClient != nil {
+		return state.adbForwardClient
+	}
+	return defaultADBForwards
+}
+
+// adbForwardCheck is the result of verifying one device's forwards.
+type adbForwardCheck struct {
+	startedAt time.Time
+	serial    string
+	direction adb.ForwardDirection
+	entries   []adb.ForwardEntry
+	err       error
+}
+
+func adbDirection(mode portforward.Mode) adb.ForwardDirection {
+	if mode == portforward.ModeADBReverse {
+		return adb.ReverseToHost
+	}
+	return adb.ForwardToDevice
+}
+
+// adbForwardMessage turns an adb failure into words the page shows.
+func adbForwardMessage(messages i18n.Messages, forward forwardRecord, err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return messages.ForwardADBTimeout
+	}
+	switch adb.ForwardKind(err) {
+	case adb.ForwardErrADBMissing:
+		return messages.ForwardADBMissing
+	case adb.ForwardErrDeviceOffline:
+		return messages.ForwardADBDeviceOffline
+	case adb.ForwardErrDeviceMissing:
+		return messages.ForwardADBDeviceMissing
+	case adb.ForwardErrUnauthorized:
+		return messages.ForwardADBUnauthorized
+	case adb.ForwardErrPortInUse:
+		return fmt.Sprintf(messages.ForwardADBPortInUseFmt, forward.adbListenerText(messages))
+	case adb.ForwardErrUnsupported:
+		return messages.ForwardADBUnsupported
+	}
+	return err.Error()
+}
+
+// adbListenerText and adbTargetText name both ends of an ADB forward with the
+// side they are on, so the direction reads in the list.
+func (forward *forwardRecord) adbListenerText(messages i18n.Messages) string {
+	if forward.Mode == portforward.ModeADBReverse {
+		return fmt.Sprintf(messages.ForwardADBDeviceFmt, forward.LocalPort)
+	}
+	return fmt.Sprintf(messages.ForwardADBComputerFmt, forward.LocalPort)
+}
+
+func (forward *forwardRecord) adbTargetText(messages i18n.Messages) string {
+	if forward.Mode == portforward.ModeADBReverse {
+		return fmt.Sprintf(messages.ForwardADBComputerFmt, forward.DestinationPort)
+	}
+	return fmt.Sprintf(messages.ForwardADBDeviceFmt, forward.DestinationPort)
+}
+
+// adbHostCount counts the saved Android devices.
+func (state *State) adbHostCount() int {
+	count := 0
+	for _, host := range state.hosts {
+		if host.Protocol == protocolADB {
+			count++
+		}
+	}
+	return count
+}
+
+// forwardHostFits reports whether host can carry a forward of mode.
+func forwardHostFits(host Host, mode portforward.Mode) bool {
+	if mode.IsADB() {
+		return host.Protocol == protocolADB
+	}
+	return host.isSSH() && !host.bootTerminal()
+}
+
+// adbForwardPortConflict reports why an ADB forward cannot take its port
+// because another running forward Motty knows of already holds it.
+func (state *State) adbForwardPortConflict(forward forwardRecord) string {
+	conflict := func(other *forwardRecord) string {
+		switch forward.Mode {
+		case portforward.ModeADBForward:
+			// adb listens on this computer's loopback, like a local forward.
+			if portforward.ListensRemotely(other.Mode) || other.Mode == portforward.ModeADBReverse {
+				return ""
+			}
+			if forwardListenersOverlap(*other, forward) {
+				return fmt.Sprintf(state.messages.ForwardADBPortInUseFmt, forward.adbListenerText(state.messages))
+			}
+		case portforward.ModeADBReverse:
+			if other.Mode == portforward.ModeADBReverse && other.HostAddress == forward.HostAddress && other.LocalPort == forward.LocalPort {
+				return state.messages.ErrForwardADBReverseTaken
+			}
+		}
+		return ""
+	}
+	for index := range state.forwards {
+		other := &state.forwards[index]
+		if other.ID == forward.ID || !(other.runner != nil || other.adbActive) {
+			continue
+		}
+		if message := conflict(other); message != "" {
+			return message
+		}
+	}
+	for _, share := range state.options.Group.activeForwardShares() {
+		if share.owner == state || share.config.ID == forward.ID || (share.runner == nil && !share.adbActive) {
+			continue
+		}
+		other := share.config
+		if message := conflict(&other); message != "" {
+			return message
+		}
+	}
+	return ""
+}
+
+// startADBForward asks adb for the forward in the background. The result comes
+// back through forwardStarts like a remote SSH forward's.
+func (state *State) startADBForward(forward *forwardRecord, host Host) {
+	forward.pending = false
+	forward.reviveSessionID = 0
+	forward.lastError = ""
+	client := state.adbForwards()
+	state.nextForwardStartID++
+	startID := state.nextForwardStartID
+	forward.startID = startID
+	forward.starting = true
+	forward.sessionID = 0
+	forward.adbSerial = host.Address
+	run := &adbForwardRun{
+		owner: state, client: client, serial: host.Address, direction: adbDirection(forward.Mode),
+		listen: int(forward.LocalPort), target: int(forward.DestinationPort), stopped: make(chan struct{}),
+	}
+	forward.adbRun = run
+	forward.refresh(state.messages, true)
+	state.publishForward(forward)
+	state.status = fmt.Sprintf(state.messages.ForwardStartingFmt, forward.adbListenerText(state.messages))
+
+	forwardID := forward.ID
+	invalidate := state.options.Invalidate
+	run.enqueue(func() {
+		select {
+		case <-run.stopped:
+			return
+		default:
+		}
+		err := client.Forward(context.Background(), run.serial, run.direction, run.listen, run.target)
+		run.created = err == nil
+		select {
+		case state.forwardStarts <- forwardStartResult{forwardID: forwardID, startID: startID, err: err}:
+			if invalidate != nil {
+				invalidate()
+			}
+		case <-run.stopped:
+		}
+	})
+}
+
+// finishADBForwardStart applies the outcome of startADBForward.
+func (state *State) finishADBForwardStart(forward *forwardRecord, err error) {
+	if err != nil {
+		forward.adbRun = nil
+		forward.adbSerial = ""
+		state.failForward(forward, adbForwardMessage(state.messages, *forward, err))
+		return
+	}
+	forward.adbActive = true
+	forward.adbActivatedAt = time.Now()
+	forward.refresh(state.messages, true)
+	state.publishForward(forward)
+	state.status = fmt.Sprintf(state.messages.ForwardStartedFmt, forward.adbListenerText(state.messages), forward.adbTargetText(state.messages))
+	state.scheduleADBForwardCheck()
+}
+
+// Both commands for one run use the listener queue. Only queued work
+// touches created, including when the window closes before the start result.
+type adbForwardRun struct {
+	owner          *State
+	client         adbForwardClient
+	serial         string
+	direction      adb.ForwardDirection
+	listen, target int
+	stopped        chan struct{}
+	created        bool
+}
+
+func (run *adbForwardRun) enqueue(command func()) {
+	key := adbForwardOpKey(run.serial, run.direction, run.listen)
+	wait, done := adbForwardCommands.enqueue(key)
+	run.owner.adbForwardJobs.Go(func() {
+		defer adbForwardCommands.finish(key, done)
+		if wait != nil {
+			<-wait
+		}
+		command()
+	})
+}
+
+func (run *adbForwardRun) stop() {
+	close(run.stopped)
+	invalidate := run.owner.options.Invalidate
+	run.enqueue(func() {
+		if !run.created {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// adb removes by port alone. Recheck before each attempt in case
+		// another tool has since replaced our mapping.
+		var err error
+		for attempt := 0; attempt < 2; attempt++ {
+			var entries []adb.ForwardEntry
+			entries, err = run.client.ListForwards(ctx, run.serial, run.direction)
+			if err == nil {
+				if !slices.ContainsFunc(entries, func(e adb.ForwardEntry) bool { return e.Listen == run.listen && e.Target == run.target }) {
+					return
+				}
+				err = run.client.RemoveForward(ctx, run.serial, run.direction, run.listen)
+			}
+			if err == nil {
+				return
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		run.owner.aiPostWithInvalidator(func(state *State) {
+			state.showActionWarning(fmt.Sprintf("ADB %s tcp:%d", run.serial, run.listen), fmt.Sprintf(state.messages.ForwardADBStopFailedFmt, err.Error()))
+		}, invalidate)
+	})
+}
+
+// scheduleADBForwardCheck wakes the window when the next verification is due.
+func (state *State) scheduleADBForwardCheck() {
+	if state.adbForwardCheckTimer != nil || state.options.Invalidate == nil {
+		return
+	}
+	invalidate := state.options.Invalidate
+	state.adbForwardCheckTimer = time.AfterFunc(adbForwardCheckInterval, func() {
+		state.adbForwardTimerFired.Store(true)
+		invalidate()
+	})
+}
+
+// pumpADBForwards applies finished verifications and starts the next round
+// once it is due.
+func (state *State) pumpADBForwards() {
+	for {
+		select {
+		case check := <-state.adbForwardChecks:
+			state.applyADBForwardCheck(check)
+			continue
+		default:
+		}
+		break
+	}
+	if state.adbForwardTimerFired.Swap(false) {
+		state.adbForwardCheckTimer = nil
+	}
+	if state.adbForwardCheckTimer != nil || state.adbForwardChecking > 0 {
+		return
+	}
+	type query struct {
+		serial    string
+		direction adb.ForwardDirection
+	}
+	var queries map[query]bool
+	for i := range state.forwards {
+		f := &state.forwards[i]
+		if !f.adbActive {
+			continue
+		}
+		if queries == nil {
+			queries = make(map[query]bool)
+		}
+		queries[query{f.adbSerial, adbDirection(f.Mode)}] = true
+	}
+	if len(queries) == 0 {
+		return
+	}
+	if time.Since(state.adbForwardCheckedAt) < adbForwardCheckInterval {
+		state.scheduleADBForwardCheck()
+		return
+	}
+	state.adbForwardCheckedAt = time.Now()
+	client := state.adbForwards()
+	invalidate := state.options.Invalidate
+	for q := range queries {
+		state.adbForwardChecking++
+		check := adbForwardCheck{serial: q.serial, direction: q.direction, startedAt: state.adbForwardCheckedAt}
+		go func() {
+			check.entries, check.err = client.ListForwards(context.Background(), check.serial, check.direction)
+			select {
+			case state.adbForwardChecks <- check:
+				if invalidate != nil {
+					invalidate()
+				}
+			case <-state.adbForwardClosed:
+			}
+		}()
+	}
+}
+
+// applyADBForwardCheck stops the forwards of a device that went away, and the
+// ones adb no longer holds, with the reason on their rows.
+func (state *State) applyADBForwardCheck(check adbForwardCheck) {
+	state.adbForwardChecking = max(state.adbForwardChecking-1, 0)
+	kind := adb.ForwardKind(check.err)
+	deviceGone := kind == adb.ForwardErrDeviceOffline || kind == adb.ForwardErrDeviceMissing ||
+		kind == adb.ForwardErrUnauthorized
+	for index := range state.forwards {
+		forward := &state.forwards[index]
+		if !forward.adbActive || forward.adbSerial != check.serial || adbDirection(forward.Mode) != check.direction || forward.adbActivatedAt.After(check.startedAt) {
+			continue
+		}
+		var message string
+		switch {
+		case deviceGone:
+			message = adbForwardMessage(state.messages, *forward, check.err)
+		case check.err != nil:
+			// A transient failure (a timeout, say) proves nothing either way.
+			continue
+		default:
+			if slices.ContainsFunc(check.entries, func(entry adb.ForwardEntry) bool {
+				return entry.Listen == int(forward.LocalPort) && entry.Target == int(forward.DestinationPort)
+			}) {
+				continue
+			}
+			message = state.messages.ForwardADBRemovedOutside
+		}
+		// The rule is already gone from adb: forget it without removing it.
+		forward.adbRun = nil
+		forward.adbActive = false
+		forward.adbSerial = ""
+		forward.lastError = message
+		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
+		state.status = fmt.Sprintf(state.messages.ForwardStartFailedFmt, message)
+	}
+}
+
+// startADBAutoForwards starts the idle ADB forwards marked to follow their
+// device when a tab connects to it.
+func (state *State) startADBAutoForwards(session *Session) {
+	for index := range state.forwards {
+		forward := &state.forwards[index]
+		if !forward.Mode.IsADB() || !forward.AutoStart || forwardRunnerActive(forward) || !forward.matchesHost(session.host) {
+			continue
+		}
+		state.beginForwardStart(forward, session)
+	}
+}

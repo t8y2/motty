@@ -1,0 +1,235 @@
+package workbench
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"motty/internal/adb"
+	"motty/internal/portforward"
+)
+
+type fakeADBForwardClient struct {
+	mu       sync.Mutex
+	forwards []adb.ForwardEntry
+	reverses []adb.ForwardEntry
+	err      error
+	removed  []adb.ForwardEntry
+}
+
+func (f *fakeADBForwardClient) Forward(_ context.Context, serial string, direction adb.ForwardDirection, listen, target int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	entry := adb.ForwardEntry{Serial: serial, Listen: listen, Target: target}
+	if direction == adb.ReverseToHost {
+		f.reverses = append(f.reverses, entry)
+	} else {
+		f.forwards = append(f.forwards, entry)
+	}
+	return nil
+}
+
+func (f *fakeADBForwardClient) RemoveForward(_ context.Context, serial string, _ adb.ForwardDirection, listen int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, adb.ForwardEntry{Serial: serial, Listen: listen})
+	return nil
+}
+
+func (f *fakeADBForwardClient) ListForwards(_ context.Context, serial string, direction adb.ForwardDirection) ([]adb.ForwardEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	var src []adb.ForwardEntry
+	if direction == adb.ReverseToHost {
+		src = f.reverses
+	} else {
+		src = f.forwards
+	}
+	var out []adb.ForwardEntry
+	for _, entry := range src {
+		if entry.Serial == serial {
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
+func TestADBForwardLifecycleAndDeviceDisconnect(t *testing.T) {
+	state := newTestState(t, Options{})
+	client := &fakeADBForwardClient{}
+	state.adbForwardClient = client
+	state.hosts = []Host{{ID: 1, Label: "Pixel 8", Protocol: protocolADB, Address: "R58M123"}}
+	state.selectedHostID = 1
+
+	// Create adb forward (computer -> device) via dialog.
+	state.openForwardDialog()
+	if state.forwardEditor.mode != portforward.ModeADBForward {
+		t.Fatalf("default mode for ADB host = %v, want ModeADBForward", state.forwardEditor.mode)
+	}
+	state.forwardEditor.label.Insert("DevTools")
+	replaceForwardField(state, hitForwardDialogLocalPort, "9222")
+	replaceForwardField(state, hitForwardDialogDestinationPort, "9222")
+	state.submitForwardDialog()
+	if state.forwardDialogError != "" || len(state.forwards) != 1 {
+		t.Fatalf("submit failed: err=%q count=%d", state.forwardDialogError, len(state.forwards))
+	}
+
+	// Start and pump start result.
+	id := state.forwards[0].ID
+	state.toggleForwardByID(id)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		state.pumpForwards()
+		if state.forwards[0].status == forwardRunning {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if state.forwards[0].status != forwardRunning || !state.forwards[0].adbActive {
+		t.Fatalf("expected running ADB forward, got status=%v detail=%q", state.forwards[0].status, state.forwards[0].detail)
+	}
+	if got := state.forwards[0].listenerURL(); got != "http://127.0.0.1:9222" {
+		t.Fatalf("listenerURL() = %q, want http://127.0.0.1:9222", got)
+	}
+
+	// A list taken before activation cannot prove this rule disappeared.
+	state.applyADBForwardCheck(adbForwardCheck{serial: "R58M123", startedAt: state.forwards[0].adbActivatedAt.Add(-time.Second)})
+	if !state.forwards[0].adbActive {
+		t.Fatal("stale check stopped a new forward")
+	}
+
+	// Losing the CLI does not terminate the server's listener.
+	state.applyADBForwardCheck(adbForwardCheck{serial: "R58M123", startedAt: time.Now(), err: adb.ErrADBNotFound})
+	if !state.forwards[0].adbActive {
+		t.Fatal("lost track of listener when CLI was unavailable")
+	}
+
+	// Simulate device offline during periodic check.
+	state.applyADBForwardCheck(adbForwardCheck{
+		serial:    "R58M123",
+		startedAt: time.Now(),
+		err:       &adb.ForwardError{Kind: adb.ForwardErrDeviceOffline, Message: "device offline"},
+	})
+	if state.forwards[0].adbActive || state.forwards[0].status != forwardStoppedError {
+		t.Fatalf("expected stoppedError on offline, got active=%v status=%v", state.forwards[0].adbActive, state.forwards[0].status)
+	}
+	if state.forwards[0].lastError != state.messages.ForwardADBDeviceOffline {
+		t.Fatalf("lastError = %q, want %q", state.forwards[0].lastError, state.messages.ForwardADBDeviceOffline)
+	}
+}
+
+func TestADBForwardSaveRestoreAndReverseConflict(t *testing.T) {
+	state := newTestState(t, Options{})
+	state.hosts = []Host{
+		{ID: 1, Label: "Pixel 8", Protocol: protocolADB, Address: "R58M123"},
+		{ID: 2, Label: "Pixel 9", Protocol: protocolADB, Address: "R58M999"},
+	}
+	entry := savedForward{
+		ID: 1, Label: "API", Mode: "adb-reverse",
+		HostLabel: "Pixel 8", HostAddress: "R58M123",
+		LocalPort: 8081, DestinationPort: 3000, AutoStart: true,
+	}
+	state.restoreForwards([]savedForward{entry})
+	if len(state.forwards) != 1 || state.forwards[0].Mode != portforward.ModeADBReverse {
+		t.Fatalf("restoreForwards failed: %+v", state.forwards)
+	}
+
+	// Same device + same device port conflicts; different device does not.
+	state.forwards[0].adbActive = true
+	sameDevice := forwardRecord{ID: 2, Mode: portforward.ModeADBReverse, HostAddress: "R58M123", LocalPort: 8081, DestinationPort: 4000}
+	if msg := state.forwardPortConflict(sameDevice); msg == "" {
+		t.Fatal("expected reverse conflict on same device port")
+	}
+	otherDevice := forwardRecord{ID: 3, Mode: portforward.ModeADBReverse, HostAddress: "R58M999", LocalPort: 8081, DestinationPort: 4000}
+	if msg := state.forwardPortConflict(otherDevice); msg != "" {
+		t.Fatalf("unexpected reverse conflict on different device: %q", msg)
+	}
+}
+
+func TestADBForwardListenerSide(t *testing.T) {
+	state := newTestState(t, Options{})
+	f := forwardRecord{Mode: portforward.ModeADBForward, HostAddress: "device", LocalPort: 9081, DestinationPort: 80}
+	err := &adb.ForwardError{Kind: adb.ForwardErrPortInUse}
+	local := adbForwardMessage(state.messages, f, err)
+	if f.matchesHost(Host{Address: "device", Protocol: protocolSSH}) {
+		t.Error("ADB rule matched SSH host")
+	}
+	f.Mode = portforward.ModeADBReverse
+	if local == adbForwardMessage(state.messages, f, err) {
+		t.Error("ambiguous port conflict")
+	}
+	if adbForwardOpKey("A", adb.ForwardToDevice, 9081) != adbForwardOpKey("B", adb.ForwardToDevice, 9081) {
+		t.Error("local port queue split by device")
+	}
+}
+
+func TestADBForwardCloseBeforePump(t *testing.T) {
+	state := newTestState(t, Options{})
+	client := &fakeADBForwardClient{}
+	state.adbForwardClient = client
+	state.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBForward, LocalPort: 19081, DestinationPort: 9081}}
+	state.startADBForward(&state.forwards[0], Host{Address: "device", Protocol: protocolADB})
+	select {
+	case <-state.forwardStarts:
+	case <-time.After(time.Second):
+		t.Fatal("start timed out")
+	}
+	state.Close()
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if len(client.removed) != 1 {
+		t.Fatal("window closed with a live ADB listener")
+	}
+}
+
+func TestADBForwardStopPreservesReplacement(t *testing.T) {
+	state := newTestState(t, Options{})
+	client := &fakeADBForwardClient{}
+	state.adbForwardClient = client
+	state.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBReverse, LocalPort: 19081, DestinationPort: 9081}}
+	state.startADBForward(&state.forwards[0], Host{Address: "device", Protocol: protocolADB})
+	state.applyForwardStartResult(&state.forwards[0], <-state.forwardStarts)
+	client.mu.Lock()
+	client.reverses[0].Target = 3000
+	client.mu.Unlock()
+	state.Close()
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if len(client.removed) != 0 {
+		t.Fatal("removed external replacement")
+	}
+}
+
+func TestADBForwardCheckSeparatesDirections(t *testing.T) {
+	state := newTestState(t, Options{})
+	state.forwards = []forwardRecord{
+		{ID: 1, Mode: portforward.ModeADBForward, adbSerial: "device", adbActive: true},
+		{ID: 2, Mode: portforward.ModeADBReverse, adbSerial: "device", adbActive: true},
+	}
+	state.applyADBForwardCheck(adbForwardCheck{serial: "device", direction: adb.ForwardToDevice, startedAt: time.Now()})
+	if state.forwards[0].adbActive || !state.forwards[1].adbActive {
+		t.Fatal("forward list changed reverse status")
+	}
+}
+
+func TestADBForwardDeviceChangeStopsOldListener(t *testing.T) {
+	state := newTestState(t, Options{})
+	client := &fakeADBForwardClient{}
+	state.adbForwardClient = client
+	state.hosts = []Host{{ID: 1, Address: "old", Protocol: protocolADB}}
+	state.forwards = []forwardRecord{{ID: 1, HostAddress: "old", Mode: portforward.ModeADBForward, LocalPort: 19081, DestinationPort: 9081}}
+	f := &state.forwards[0]
+	state.beginForwardStart(f, nil)
+	state.applyForwardStartResult(f, <-state.forwardStarts)
+	state.replaceHost(0, state.hosts[0], Host{ID: 1, Address: "new", Protocol: protocolADB})
+	if state.forwardActive(f) {
+		t.Fatal("old listener reported as running on new device")
+	}
+}

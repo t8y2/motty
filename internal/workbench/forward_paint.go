@@ -65,7 +65,7 @@ func (state *State) declareForwardsWorkspace() {
 	if selected.lastError != "" {
 		detailColor = pal.danger
 	}
-	canAdd := state.sshHostCount() > 0
+	canAdd := state.sshHostCount() > 0 || state.adbHostCount() > 0
 	view := &state.sectionBodies.forwards
 	draw := view.draw
 	*view = forwardSectionUI{addWidth: addWidth, addIcon: addIcon, condensed: condensed}
@@ -296,16 +296,20 @@ func (state *State) declareForwardDialog() {
 	if state.forwardEditor.sessionID != 0 {
 		description = messages.ForwardSessionDescription
 		bodyHeight = 3 * dialogRowHeight(ui.PageTheme())
+	} else if state.forwardEditor.mode.IsADB() {
+		bodyHeight = 4*dialogRowHeight(ui.PageTheme()) + dialogCheckRowHeight + 38
 	}
 	bodyHeight = withError(bodyHeight, state.forwardDialogError)
-	if modeUsesServerDestination(state.forwardEditor.mode) {
-		bodyHeight += dialogCheckRowHeight
-		if state.forwardEditor.viaShell {
-			bodyHeight += dialogRowHeight(ui.PageTheme())
+	if !state.forwardEditor.mode.IsADB() {
+		if modeUsesServerDestination(state.forwardEditor.mode) {
+			bodyHeight += dialogCheckRowHeight
+			if state.forwardEditor.viaShell {
+				bodyHeight += dialogRowHeight(ui.PageTheme())
+			}
 		}
-	}
-	if state.forwardEditor.bindExposed() {
-		bodyHeight += 38
+		if state.forwardEditor.bindExposed() {
+			bodyHeight += 38
+		}
 	}
 	viewport := dialogViewport()
 	width := state.forwardDialogWidth()
@@ -358,42 +362,62 @@ func (state *State) declareForwardDialogBody() {
 			}
 		}
 		ui.Column().Height(rowHeight).Children(func() { state.declareForwardMode() })
-		ui.Row().Height(rowHeight).Children(func() {
-			portTitle := messages.ForwardFieldLocalPort
-			if portforward.ListensRemotely(mode) {
-				portTitle = messages.ForwardFieldRemotePort
+		if mode.IsADB() {
+			listenTitle := messages.ForwardFieldADBComputerListen
+			targetTitle := messages.ForwardFieldADBDevicePort
+			adbHint := messages.ForwardADBForwardHint
+			if mode == portforward.ModeADBReverse {
+				listenTitle = messages.ForwardFieldADBDeviceListen
+				targetTitle = messages.ForwardFieldADBComputerPort
+				adbHint = messages.ForwardADBReverseHint
 			}
-			state.declareForwardDialogField(hitForwardDialogBindAddress, forwardFieldBindAddress, messages.ForwardFieldBindAddress, messages.ForwardBindPlaceholder).Grow(30)
-			ui.Spacer().Grow(3)
-			state.declareForwardDialogField(hitForwardDialogLocalPort, forwardFieldLocalPort, portTitle, "").Grow(20)
-			ui.Spacer().Grow(4)
-			if !modeUsesClientDestination(mode) {
-				placeholder := messages.ForwardDestinationPlaceholder
-				if mode == portforward.ModeRemote {
-					placeholder = messages.ForwardLocalDestinationHint
+			ui.Row().Height(rowHeight).Children(func() {
+				state.declareForwardDialogField(hitForwardDialogLocalPort, forwardFieldLocalPort, listenTitle, "").Grow(1)
+				ui.Spacer().Width(12)
+				state.declareForwardDialogField(hitForwardDialogDestinationPort, forwardFieldDestinationPort, targetTitle, "").Grow(1)
+			})
+			ui.Wrap(adbHint).Height(38).FontSize(ui.PageTheme().Metrics.FontSizeS).
+				Color(state.pal.muted).MarginSides(6, 0, 0, 0)
+		} else {
+			ui.Row().Height(rowHeight).Children(func() {
+				portTitle := messages.ForwardFieldLocalPort
+				if portforward.ListensRemotely(mode) {
+					portTitle = messages.ForwardFieldRemotePort
 				}
-				state.declareForwardDialogField(hitForwardDialogDestination, forwardFieldDestinationHost, messages.ForwardFieldDestination, placeholder).Grow(44)
+				state.declareForwardDialogField(hitForwardDialogBindAddress, forwardFieldBindAddress, messages.ForwardFieldBindAddress, messages.ForwardBindPlaceholder).Grow(30)
+				ui.Spacer().Grow(3)
+				state.declareForwardDialogField(hitForwardDialogLocalPort, forwardFieldLocalPort, portTitle, "").Grow(20)
 				ui.Spacer().Grow(4)
-				state.declareForwardDialogField(hitForwardDialogDestinationPort, forwardFieldDestinationPort, messages.ForwardFieldDestinationPort, "").Grow(24)
-			} else {
-				ui.Column().Grow(72).Basis(0).PadSides(22, 0, 0, 0).Children(func() {
-					ui.Text(hint).FontSize(metrics.FontSizeS).Color(state.pal.muted)
-				})
+				if !modeUsesClientDestination(mode) {
+					placeholder := messages.ForwardDestinationPlaceholder
+					if mode == portforward.ModeRemote {
+						placeholder = messages.ForwardLocalDestinationHint
+					}
+					state.declareForwardDialogField(hitForwardDialogDestination, forwardFieldDestinationHost, messages.ForwardFieldDestination, placeholder).Grow(44)
+					ui.Spacer().Grow(4)
+					state.declareForwardDialogField(hitForwardDialogDestinationPort, forwardFieldDestinationPort, messages.ForwardFieldDestinationPort, "").Grow(24)
+				} else {
+					ui.Column().Grow(72).Basis(0).PadSides(22, 0, 0, 0).Children(func() {
+						ui.Text(hint).FontSize(metrics.FontSizeS).Color(state.pal.muted)
+					})
+				}
+			})
+			if editor.bindExposed() {
+				ui.Wrap(messages.ForwardBindWarning).Height(38).FontSize(ui.PageTheme().Metrics.FontSizeS).
+					Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
 			}
-		})
-		if editor.bindExposed() {
-			ui.Wrap(messages.ForwardBindWarning).Height(38).FontSize(ui.PageTheme().Metrics.FontSizeS).
-				Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
-		}
-		if modeUsesServerDestination(mode) {
-			_, b.viaShellHelp = state.declareDialogCheckHelp(hitForwardDialogViaShell, messages.ForwardFieldViaShell, state.forwardEditor.viaShell, dialogCheckGapAbove, dialogCheckGapBelow)
-			if editor.viaShell {
-				state.declareForwardDialogField(hitForwardDialogRelay, forwardFieldRelay, messages.ForwardFieldRelay, messages.ForwardRelayPlaceholder).FillWidth()
+			if modeUsesServerDestination(mode) {
+				_, b.viaShellHelp = state.declareDialogCheckHelp(hitForwardDialogViaShell, messages.ForwardFieldViaShell, state.forwardEditor.viaShell, dialogCheckGapAbove, dialogCheckGapBelow)
+				if editor.viaShell {
+					state.declareForwardDialogField(hitForwardDialogRelay, forwardFieldRelay, messages.ForwardFieldRelay, messages.ForwardRelayPlaceholder).FillWidth()
+				}
 			}
 		}
 		if editor.sessionID == 0 {
 			_, b.autoStartHelp = state.declareDialogCheckHelp(hitForwardDialogAutoStart, messages.ForwardFieldAutoStart, editor.autoStart, dialogCheckGapAbove, dialogCheckGapBelow)
-			_, b.resumeHelp = state.declareDialogCheckHelp(hitForwardDialogResume, messages.ForwardFieldResume, editor.resume, dialogCheckGapAbove, dialogCheckGapBelow)
+			if !mode.IsADB() {
+				_, b.resumeHelp = state.declareDialogCheckHelp(hitForwardDialogResume, messages.ForwardFieldResume, editor.resume, dialogCheckGapAbove, dialogCheckGapBelow)
+			}
 		}
 		if state.forwardDialogError != "" {
 			ui.Text(state.forwardDialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).MarginSides(6, 0, 0, 0)
@@ -407,18 +431,25 @@ func (state *State) declareForwardDialogBody() {
 func (state *State) paintForwardDialogFields(canvas *gfx.Canvas, mode portforward.Mode) {
 	messages := state.messages
 	b := &state.forwardEditor.dialogBody
-	if modeUsesServerDestination(mode) {
+	if !mode.IsADB() && modeUsesServerDestination(mode) {
 		state.paintHelpIcon(canvas, hitForwardDialogViaShellHelp, messages.ForwardViaShellHelp, b.viaShellHelp.Rect())
 	}
 	if state.forwardEditor.sessionID == 0 {
 		state.paintHelpIcon(canvas, hitForwardDialogAutoStartHelp, messages.ForwardAutoStartHelp, b.autoStartHelp.Rect())
-		state.paintHelpIcon(canvas, hitForwardDialogResumeHelp, messages.ForwardResumeHelp, b.resumeHelp.Rect())
+		if !mode.IsADB() {
+			state.paintHelpIcon(canvas, hitForwardDialogResumeHelp, messages.ForwardResumeHelp, b.resumeHelp.Rect())
+		}
 	}
 }
 
-// forwardModeChoices are the kinds of forward the dialog offers.
+// forwardModeChoices are the kinds of SSH forward the dialog offers.
 var forwardModeChoices = [...]portforward.Mode{
 	portforward.ModeLocal, portforward.ModeRemote, portforward.ModeSOCKS5, portforward.ModeHTTPConnect, portforward.ModeRemoteSOCKS5,
+}
+
+// adbForwardModeChoices are the two directions an ADB forward offers.
+var adbForwardModeChoices = [...]portforward.Mode{
+	portforward.ModeADBForward, portforward.ModeADBReverse,
 }
 
 func (state *State) forwardModeLabel(mode portforward.Mode) string {
@@ -432,6 +463,10 @@ func (state *State) forwardModeLabel(mode portforward.Mode) string {
 		return m.ForwardModeHTTPConnect
 	case portforward.ModeRemoteSOCKS5:
 		return m.ForwardModeRemoteSOCKS5
+	case portforward.ModeADBForward:
+		return m.ForwardModeADBForward
+	case portforward.ModeADBReverse:
+		return m.ForwardModeADBReverse
 	}
 	return m.ForwardModeLocal
 }
@@ -458,7 +493,11 @@ func (state *State) declareForwardMode() {
 	metrics := ui.PageTheme().Metrics
 	gap := metrics.GapItem / 2
 	ui.Text(state.messages.ForwardFieldType).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(metrics.FontSizeM + 4).Ellipsis()
-	choice := ui.Choice(&state.forwardEditor.mode, forwardModeChoices[:], state.forwardModeLabel).Height(metrics.ControlHeight).MarginSides(gap, 0, 0, 0)
+	choices := forwardModeChoices[:]
+	if state.forwardEditor.mode.IsADB() {
+		choices = adbForwardModeChoices[:]
+	}
+	choice := ui.Choice(&state.forwardEditor.mode, choices, state.forwardModeLabel).Height(metrics.ControlHeight).MarginSides(gap, 0, 0, 0)
 	// Any press on the switch clears a validation error, including a press on the
 	// mode that is already chosen.
 	if _, clicked := choice.ChosenIndex(); clicked {

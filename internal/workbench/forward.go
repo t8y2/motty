@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -80,7 +81,11 @@ type forwardRecord struct {
 	// mirrorOwner is the window whose listener this record shows when another
 	// window of the process owns the forward. The mirrored fields above are
 	// display state only; this record never owns the listener.
-	mirrorOwner *State
+	mirrorOwner    *State
+	adbActive      bool
+	adbActivatedAt time.Time
+	adbSerial      string
+	adbRun         *adbForwardRun
 }
 
 type forwardStartResult struct {
@@ -230,6 +235,12 @@ func (forward *forwardRecord) listenAddress() string {
 // A proxy listener is not an HTTP origin, and remote loopback (or wildcard)
 // does not identify a browser destination on this machine.
 func (forward *forwardRecord) listenerURL() string {
+	if forward.Mode == portforward.ModeADBForward {
+		if forward.LocalPort == 0 || !forward.adbActive {
+			return ""
+		}
+		return "http://" + net.JoinHostPort(defaultForwardBindAddress, strconv.Itoa(int(forward.LocalPort)))
+	}
 	if forward.LocalPort == 0 || forward.runner == nil || !forward.runner.Status().Listening {
 		return ""
 	}
@@ -289,6 +300,9 @@ func (forward *forwardRecord) destination() string {
 }
 
 func (forward *forwardRecord) displayListener(messages i18n.Messages) string {
+	if forward.Mode.IsADB() {
+		return forward.adbListenerText(messages)
+	}
 	address := forward.listenAddress()
 	if portforward.ListensRemotely(forward.Mode) {
 		return fmt.Sprintf(messages.ForwardRemoteListenerFmt, address)
@@ -302,6 +316,8 @@ func (forward *forwardRecord) displayDestination(messages i18n.Messages) string 
 		return messages.ForwardModeSOCKS5
 	case portforward.ModeHTTPConnect:
 		return messages.ForwardModeHTTPConnect
+	case portforward.ModeADBForward, portforward.ModeADBReverse:
+		return forward.adbTargetText(messages)
 	default:
 		return forward.destination()
 	}
@@ -317,12 +333,19 @@ func (forward *forwardRecord) savedMode() string {
 		return "http-connect"
 	case portforward.ModeRemoteSOCKS5:
 		return "remote-socks5"
+	case portforward.ModeADBForward:
+		return "adb-forward"
+	case portforward.ModeADBReverse:
+		return "adb-reverse"
 	default:
 		return ""
 	}
 }
 
 func (forward forwardRecord) matchesHost(host Host) bool {
+	if forward.Mode.IsADB() || host.Protocol == protocolADB {
+		return forward.Mode.IsADB() && host.Protocol == protocolADB && forward.HostAddress == host.Address
+	}
 	return forward.HostAddress == host.Address && forward.HostUser == host.User && forward.HostPort == host.Port
 }
 
@@ -347,6 +370,10 @@ func (forward *forwardRecord) refresh(messages i18n.Messages, hostAvailable bool
 	case forward.starting:
 		forward.status = forwardStarting
 		forward.detail = ""
+	case forward.adbActive:
+		forward.lastError = ""
+		forward.detail = fmt.Sprintf(messages.ForwardADBRunningFmt, forward.adbListenerText(messages), forward.adbTargetText(messages))
+		forward.status = forwardRunning
 	case forward.runner != nil:
 		runtime := forward.runner.Status()
 		forward.runnerVersion = runtime.Version
@@ -383,6 +410,12 @@ func (forward *forwardRecord) stop() {
 	if forward.sessionStart != nil {
 		forward.sessionStart.cancel()
 		forward.sessionStart = nil
+	}
+	if forward.adbRun != nil {
+		forward.adbRun.stop()
+		forward.adbRun = nil
+		forward.adbActive = false
+		forward.adbSerial = ""
 	}
 	if forward.runner != nil {
 		runner := forward.runner
@@ -584,30 +617,45 @@ func (editor *forwardEditor) validate(state *State) string {
 			return state.messages.ForwardConnectionClosed
 		}
 		rules = session.forwards.rules
-	} else if _, ok := state.hostByID(editor.hostID); !ok {
-		if editor.editing {
-			return state.messages.ErrForwardHostMissing
+	} else {
+		host, ok := state.hostByID(editor.hostID)
+		if !ok {
+			if editor.editing {
+				return state.messages.ErrForwardHostMissing
+			}
+			return state.messages.ErrForwardHostRequired
 		}
-		return state.messages.ErrForwardHostRequired
+		if !forwardHostFits(host, editor.mode) {
+			return state.messages.ErrForwardHostRequired
+		}
 	}
-	if !validForwardBindAddress(editor.value(forwardFieldBindAddress)) {
-		return state.messages.ErrForwardBindInvalid
-	}
-	if _, ok := editor.port(forwardFieldLocalPort); !ok {
-		return state.messages.ErrForwardPortInvalid
-	}
-	if !editor.usesClientDestination() {
+	if editor.mode.IsADB() {
+		if _, ok := editor.port(forwardFieldLocalPort); !ok {
+			return state.messages.ErrForwardPortInvalid
+		}
 		if _, ok := editor.port(forwardFieldDestinationPort); !ok {
 			return state.messages.ErrForwardPortInvalid
 		}
-		destination := editor.value(forwardFieldDestinationHost)
-		if !portforward.ValidDestinationHost(destination) {
-			return state.messages.ErrForwardDestinationRequired
+	} else {
+		if !validForwardBindAddress(editor.value(forwardFieldBindAddress)) {
+			return state.messages.ErrForwardBindInvalid
 		}
-	}
-	if editor.viaShell && modeUsesServerDestination(editor.mode) {
-		if err := sshconn.CheckRelay(sshconn.Relay{Command: editor.relayCommand()}); err != nil {
-			return fmt.Sprintf(state.messages.ErrForwardRelayFmt, err.Error())
+		if _, ok := editor.port(forwardFieldLocalPort); !ok {
+			return state.messages.ErrForwardPortInvalid
+		}
+		if !editor.usesClientDestination() {
+			if _, ok := editor.port(forwardFieldDestinationPort); !ok {
+				return state.messages.ErrForwardPortInvalid
+			}
+			destination := editor.value(forwardFieldDestinationHost)
+			if !portforward.ValidDestinationHost(destination) {
+				return state.messages.ErrForwardDestinationRequired
+			}
+		}
+		if editor.viaShell && modeUsesServerDestination(editor.mode) {
+			if err := sshconn.CheckRelay(sshconn.Relay{Command: editor.relayCommand()}); err != nil {
+				return fmt.Sprintf(state.messages.ErrForwardRelayFmt, err.Error())
+			}
 		}
 	}
 	// A port may sit on several forwards: the catalog keeps only names unique,
@@ -628,9 +676,14 @@ func (editor *forwardEditor) record(id uint32, host Host) forwardRecord {
 	forward := forwardRecord{
 		ID: id, Label: editor.value(forwardFieldLabel), Mode: editor.mode,
 		HostLabel: host.Label, HostAddress: host.Address, HostUser: host.User, HostPort: host.Port,
-		BindAddress: bindAddressForSave(editor.bindHost()),
-		LocalPort:   localPort, Resume: editor.resume, AutoStart: editor.autoStart,
+		LocalPort: localPort, AutoStart: editor.autoStart,
 	}
+	if editor.mode.IsADB() {
+		forward.DestinationPort, _ = editor.port(forwardFieldDestinationPort)
+		return forward
+	}
+	forward.BindAddress = bindAddressForSave(editor.bindHost())
+	forward.Resume = editor.resume
 	if editor.viaShell && modeUsesServerDestination(editor.mode) {
 		forward.ViaShell, forward.Relay = true, editor.relayCommand()
 	}
@@ -641,13 +694,13 @@ func (editor *forwardEditor) record(id uint32, host Host) forwardRecord {
 	return forward
 }
 
-// forwardHostChoices are the hosts a forward can travel through: the SSH hosts
-// that start their own connection rather than a mosh one.
+// forwardHostChoices are the hosts a forward can travel through: SSH hosts
+// that start their own connection and saved Android (ADB) devices.
 func (state *State) forwardHostChoices() []uint32 {
 	editor := &state.forwardEditor
 	choices := editor.hostChoices[:0]
 	for _, host := range state.hosts {
-		if host.isSSH() && !host.bootTerminal() {
+		if (host.isSSH() && !host.bootTerminal()) || host.Protocol == protocolADB {
 			choices = append(choices, host.ID)
 		}
 	}
@@ -655,12 +708,19 @@ func (state *State) forwardHostChoices() []uint32 {
 	return choices
 }
 
-// applyForwardHostChoice commits a host chosen in the page combobox.
+// applyForwardHostChoice commits a host chosen in the page combobox, switching
+// the mode when the user crosses between SSH and ADB.
 func (state *State) applyForwardHostChoice(id uint32) {
-	if _, ok := state.hostByID(id); !ok {
+	host, ok := state.hostByID(id)
+	if !ok {
 		return
 	}
 	state.forwardEditor.hostID = id
+	if host.Protocol == protocolADB && !state.forwardEditor.mode.IsADB() {
+		state.forwardEditor.mode = portforward.ModeADBForward
+	} else if host.Protocol != protocolADB && state.forwardEditor.mode.IsADB() {
+		state.forwardEditor.mode = portforward.ModeLocal
+	}
 }
 
 func (state *State) openForwardDialog() {
@@ -674,11 +734,13 @@ func (state *State) openForwardDialogFor(hostID uint32) {
 		state.showActionWarning(state.messages.ForwardDialogTitle, state.messages.ErrForwardHostRequired)
 		return
 	}
-	if host, ok := state.hostByID(hostID); !ok || !host.isSSH() || host.bootTerminal() {
+	host, ok := state.hostByID(hostID)
+	if !ok || !((host.isSSH() && !host.bootTerminal()) || host.Protocol == protocolADB) {
 		hostID = 0
-		for _, host := range state.hosts {
-			if host.isSSH() && !host.bootTerminal() {
-				hostID = host.ID
+		for _, candidate := range state.hosts {
+			if (candidate.isSSH() && !candidate.bootTerminal()) || candidate.Protocol == protocolADB {
+				hostID = candidate.ID
+				host = candidate
 				break
 			}
 		}
@@ -688,6 +750,9 @@ func (state *State) openForwardDialogFor(hostID uint32) {
 		return
 	}
 	state.forwardEditor.reset(hostID)
+	if host.Protocol == protocolADB {
+		state.forwardEditor.mode = portforward.ModeADBForward
+	}
 	state.forwardDialogError = ""
 	state.modal = modalNewForward
 }
@@ -743,29 +808,7 @@ func (state *State) submitForwardDialog() {
 			}
 			f := &state.forwards[index]
 			state.stopForwardRuntime(f)
-			localPort, _ := state.forwardEditor.port(forwardFieldLocalPort)
-			f.Label = state.forwardEditor.value(forwardFieldLabel)
-			f.Mode = state.forwardEditor.mode
-			f.HostLabel = host.Label
-			f.HostAddress = host.Address
-			f.HostUser = host.User
-			f.HostPort = host.Port
-			f.BindAddress = bindAddressForSave(state.forwardEditor.bindHost())
-			f.LocalPort = localPort
-			f.Resume = state.forwardEditor.resume
-			f.AutoStart = state.forwardEditor.autoStart
-			f.ViaShell, f.Relay = false, ""
-			if state.forwardEditor.viaShell && modeUsesServerDestination(state.forwardEditor.mode) {
-				f.ViaShell, f.Relay = true, state.forwardEditor.relayCommand()
-			}
-			f.lastError = ""
-			if !state.forwardEditor.usesClientDestination() {
-				f.DestinationHost = state.forwardEditor.value(forwardFieldDestinationHost)
-				f.DestinationPort, _ = state.forwardEditor.port(forwardFieldDestinationPort)
-			} else {
-				f.DestinationHost = ""
-				f.DestinationPort = 0
-			}
+			*f = state.forwardEditor.record(f.ID, host)
 			f.refresh(state.messages, state.forwardHostAvailable(*f))
 			state.syncLinkWatch()
 			state.status = state.messages.ForwardUpdated + f.Label
@@ -890,7 +933,7 @@ func (state *State) toggleForward(forward *forwardRecord, preferred *Session) {
 // forwardRunnerActive reports whether a forward currently runs, waits for a
 // connection or asks the server for its listener.
 func forwardRunnerActive(forward *forwardRecord) bool {
-	return forward.runner != nil || forward.pending || forward.starting
+	return forward.runner != nil || forward.adbActive || forward.pending || forward.starting
 }
 
 // stopForwardRecord stops whatever a forward is doing and clears its error,
@@ -932,6 +975,10 @@ func (state *State) beginForwardStart(forward *forwardRecord, preferred *Session
 		state.failForward(forward, message)
 		return false
 	}
+	if forward.Mode.IsADB() {
+		state.startADBForward(forward, host)
+		return false
+	}
 	if session := state.connectedSessionForHost(host, preferred); session != nil {
 		state.startForward(forward, session)
 		return false
@@ -965,9 +1012,12 @@ func (state *State) beginForwardStart(forward *forwardRecord, preferred *Session
 // saved on several forwards; the listener decides which of them runs, so the
 // second one to start is told which port it lost.
 func (state *State) forwardPortConflict(forward forwardRecord) string {
+	if forward.Mode.IsADB() {
+		return state.adbForwardPortConflict(forward)
+	}
 	for index := range state.forwards {
 		other := &state.forwards[index]
-		if other.ID == forward.ID || other.runner == nil {
+		if other.ID == forward.ID || !(other.runner != nil || other.adbActive) || other.Mode == portforward.ModeADBReverse {
 			continue
 		}
 		if message := forwardConflictMessage(state.messages, *other, forward); message != "" {
@@ -975,7 +1025,7 @@ func (state *State) forwardPortConflict(forward forwardRecord) string {
 		}
 	}
 	for _, share := range state.options.Group.activeForwardShares() {
-		if share.owner == state || share.runner == nil || share.config.ID == forward.ID {
+		if share.owner == state || (share.runner == nil && !share.adbActive) || share.config.ID == forward.ID || share.config.Mode == portforward.ModeADBReverse {
 			continue
 		}
 		if message := forwardConflictMessage(state.messages, share.config, forward); message != "" {
@@ -1176,6 +1226,10 @@ func (state *State) startAutoStartForwards() {
 // startPendingForwards starts the forwards waiting for this session, and those
 // set to start with their host.
 func (state *State) startPendingForwards(session *Session) {
+	if session.host.Protocol == protocolADB {
+		state.startADBAutoForwards(session)
+		return
+	}
 	if !session.hasServer() {
 		return // a mosh, Telnet, serial or local session has no SSH server to forward through
 	}
@@ -1339,6 +1393,7 @@ func (state *State) releaseWaitingForwards() {
 
 func (state *State) pumpForwards() {
 	state.pumpForwardStarts()
+	state.pumpADBForwards()
 	state.releaseWaitingForwards()
 	for index := range state.forwards {
 		state.refreshRunningForward(&state.forwards[index])
@@ -1383,6 +1438,10 @@ func (state *State) pumpForwardStarts() {
 func (state *State) applyForwardStartResult(forward *forwardRecord, result forwardStartResult) {
 	forward.starting = false
 	forward.startID = 0
+	if forward.Mode.IsADB() {
+		state.finishADBForwardStart(forward, result.err)
+		return
+	}
 	if result.err != nil {
 		message := result.err.Error()
 		if sshconn.IsRemoteForwardRefused(result.err) {
@@ -1405,7 +1464,7 @@ func (state *State) applyForwardStartResult(forward *forwardRecord, result forwa
 // literal IP is ignored, so a damaged local document leaves the listener on
 // loopback instead of failing to start.
 func forwardBindAddressFrom(forward forwardRecord, addresses map[string]string) string {
-	if len(addresses) == 0 {
+	if forward.Mode.IsADB() || len(addresses) == 0 {
 		return ""
 	}
 	address := strings.TrimSpace(addresses[forwardBindKey(forward)])
@@ -1511,6 +1570,10 @@ func restoreForwardMode(saved string) (portforward.Mode, bool) {
 		return portforward.ModeHTTPConnect, true
 	case "remote-socks5":
 		return portforward.ModeRemoteSOCKS5, true
+	case "adb-forward":
+		return portforward.ModeADBForward, true
+	case "adb-reverse":
+		return portforward.ModeADBReverse, true
 	default:
 		return 0, false
 	}
@@ -1522,7 +1585,11 @@ func (state *State) refreshForwards() {
 		if forward.mirrorOwner != nil {
 			continue
 		}
-		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		available := state.forwardHostAvailable(*forward)
+		if forward.adbRun != nil && (!available || forward.HostAddress != forward.adbSerial) {
+			forward.stop()
+		}
+		forward.refresh(state.messages, available)
 		state.publishForward(forward)
 	}
 	state.syncSharedForwards()
