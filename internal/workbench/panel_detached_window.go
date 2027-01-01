@@ -940,6 +940,7 @@ func (w *detachedPanelWindow) declareAssistantTitlebarActions() {
 	state.declareAIFindButton(24)
 	panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(24, 24)
 	panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(24, 24)
+	state.declareAIHostMemoryButton(24)
 }
 
 func (state *State) declareDetachedMonitorBody(body gfx.Rect) {

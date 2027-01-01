@@ -161,10 +161,16 @@ type AIPanelMessages struct {
 	CopyCode    string
 	CopyAnswer  string
 	EditMessage string // opens a sent question for editing and resending
-	EditNotice  string // what sending an edited question does to the reply and later messages
-	CopyCommand string // copies a tool card's command
-	CopyOutput  string // copies a tool card's output
-	AnswerText  string // the selectable body of an assistant answer
+	// Host memory is a local, per-saved-host note sent as environment facts.
+	HostMemory          string
+	HostMemoryDesc      string
+	HostMemoryPH        string
+	HostMemoryLimitFmt  string // takes the rune limit
+	HostMemoryTruncated string
+	EditNotice          string // what sending an edited question does to the reply and later messages
+	CopyCommand         string // copies a tool card's command
+	CopyOutput          string // copies a tool card's output
+	AnswerText          string // the selectable body of an assistant answer
 
 	ToolListSessions       string
 	ToolTerminalRead       string
@@ -248,12 +254,13 @@ type AIPanelMessages struct {
 	// limit, so a half answer is not read as a finished one.
 	AnswerTruncated string
 
-	MenuAddSelection  string
-	MenuAskSelection  string
-	MenuAskMessage    string
-	MenuExplainOutput string
-	MenuCopyMessage   string
-	MenuAskFiles      string
-	PromptSelectionFn string // introduces a quoted selection
-	PromptExplain     string
+	MenuAddSelection   string
+	MenuAskSelection   string
+	MenuAskMessage     string
+	MenuExplainOutput  string
+	MenuCopyMessage    string
+	MenuSaveHostMemory string
+	MenuAskFiles       string
+	PromptSelectionFn  string // introduces a quoted selection
+	PromptExplain      string
 }

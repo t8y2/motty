@@ -912,6 +912,7 @@ func (state *State) declareAIPanelBody() {
 				state.declareAIFindButton(barToolSize)
 				panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 				panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
+				state.declareAIHostMemoryButton(barToolSize)
 				panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 			})
 		}
@@ -973,6 +974,8 @@ func (state *State) declareAIPanelBody() {
 			state.after(func() { state.stepAIFind(-1) })
 		case canvas.Clicked(hitAIHistory):
 			state.after(state.toggleAIHistory)
+		case canvas.Clicked(hitAIHostMemory):
+			state.after(func() { state.openHostMemoryEditor("") })
 		case canvas.Clicked(hitAINew):
 			state.after(state.aiNewConversation)
 		}

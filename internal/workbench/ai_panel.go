@@ -34,6 +34,7 @@ var (
 	hitAIClose                    = tree.ID(aiPanelHits, "ai-close")
 	hitAINew                      = tree.ID(aiPanelHits, "ai-new")
 	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
+	hitAIHostMemory               = tree.ID(aiPanelHits, "ai-host-memory")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
 	hitAIEditCancel               = tree.ID(aiPanelHits, "ai-edit-cancel")
@@ -1027,6 +1028,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		if index, ok := id.In(hitAIAttachRemove); ok {
 			state.aiRemoveAttachment(index)
 		}
+	case id == hitAIHostMemory:
+		state.openHostMemoryEditor("")
 	case id == hitAISetup:
 		state.openAIModelSettings()
 		if ai.needLogin != "" {
