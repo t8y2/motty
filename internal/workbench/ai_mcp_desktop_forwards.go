@@ -255,7 +255,6 @@ func (state *State) desktopMCPStopForward(previous forwardRecord) (map[string]an
 		return nil, errors.New("forward changed during this request; list forwards and try again")
 	}
 	state.stopForwardRecord(forward)
-	state.status = state.messages.ForwardStoppedStatus + forward.Label
 	state.invalidateWindow()
 	return map[string]any{"status": "ok", "forward": forwardViewOf(*forward, true)}, nil
 }

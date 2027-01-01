@@ -183,6 +183,7 @@ func TestADBForwardCloseBeforePump(t *testing.T) {
 		t.Fatal("start timed out")
 	}
 	state.Close()
+	state.adbForwardJobs.Wait()
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	if len(client.removed) != 1 {
@@ -201,6 +202,7 @@ func TestADBForwardStopPreservesReplacement(t *testing.T) {
 	client.reverses[0].Target = 3000
 	client.mu.Unlock()
 	state.Close()
+	state.adbForwardJobs.Wait()
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	if len(client.removed) != 0 {
@@ -277,4 +279,58 @@ func TestADBForwardStopAfterDisconnect(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestADBForwardStopRecovery(t *testing.T) {
+	for _, closeWindow := range []bool{false, true} {
+		state := newTestState(t, Options{})
+		client := &fakeADBForwardClient{}
+		state.adbForwardClient = client
+		state.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBForward, LocalPort: 19082, DestinationPort: 9081}}
+		f := &state.forwards[0]
+		state.startADBForward(f, Host{Address: "device", Protocol: protocolADB})
+		state.applyForwardStartResult(f, <-state.forwardStarts)
+		client.mu.Lock()
+		client.err = adb.ErrADBNotFound
+		client.mu.Unlock()
+		state.toggleForwardByID(1)
+		state.adbForwardJobs.Wait()
+		state.drainAI()
+		if !f.adbActive || f.adbRun == nil {
+			t.Fatal("failed stop lost ownership")
+		}
+		client.mu.Lock()
+		client.err = nil
+		client.mu.Unlock()
+		if closeWindow {
+			state.Close()
+		} else {
+			state.toggleForwardByID(1)
+		}
+		state.adbForwardJobs.Wait()
+		state.drainAI()
+		if len(client.removed) != 1 || f.adbActive {
+			t.Fatal("recovery did not stop listener")
+		}
+	}
+}
+
+func TestADBForwardCloseDoesNotWaitForQueue(t *testing.T) {
+	state := newTestState(t, Options{})
+	key := adbForwardOpKey("device", adb.ForwardToDevice, 19083)
+	_, block := adbForwardCommands.enqueue(key)
+	var release sync.Once
+	unblock := func() { release.Do(func() { adbForwardCommands.finish(key, block) }) }
+	defer unblock()
+	state.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBForward, LocalPort: 19083}}
+	state.adbForwardClient = &fakeADBForwardClient{}
+	state.startADBForward(&state.forwards[0], Host{Address: "device"})
+	timer := time.AfterFunc(time.Second, unblock)
+	state.Close()
+	WaitForADBForwards(10 * time.Millisecond)
+	if !timer.Stop() {
+		t.Fatal("close blocked on listener queue")
+	}
+	unblock()
+	state.adbForwardJobs.Wait()
 }

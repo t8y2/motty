@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -273,6 +274,7 @@ func main() {
 		hotkeys.Close()
 	}
 	hub.Close()
+	workbench.WaitForADBForwards(3 * time.Second)
 	// fatal exits without running deferred functions; stop the agents here as
 	// well so a failed shutdown does not leave one running.
 	workbench.ShutdownSecurityKeyAgents()

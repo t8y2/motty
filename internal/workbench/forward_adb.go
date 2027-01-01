@@ -272,6 +272,7 @@ type adbForwardRun struct {
 	listen, target int
 	stopped        chan struct{}
 	created        bool
+	stopping       bool // window thread only
 }
 
 func (run *adbForwardRun) enqueue(command func()) {
@@ -287,43 +288,100 @@ func (run *adbForwardRun) enqueue(command func()) {
 }
 
 func (run *adbForwardRun) stop() {
-	close(run.stopped)
+	select {
+	case <-run.stopped:
+	default:
+		close(run.stopped)
+	}
+	run.stopping = true
 	invalidate := run.owner.options.Invalidate
 	run.enqueue(func() {
-		if !run.created {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		// adb removes by port alone. Recheck before each attempt in case
-		// another tool has since replaced our mapping.
-		var err error
-		for attempt := 0; attempt < 2; attempt++ {
-			var entries []adb.ForwardEntry
-			entries, err = run.client.ListForwards(ctx, run.serial, run.direction)
-			if err == nil {
-				if !slices.ContainsFunc(entries, func(e adb.ForwardEntry) bool { return e.Listen == run.listen && e.Target == run.target }) {
-					return
-				}
-				err = run.client.RemoveForward(ctx, run.serial, run.direction, run.listen)
-			}
-			if err == nil {
-				return
-			}
-			// adb drops listeners with the transport, even if the periodic
-			// check has not yet observed the disconnect.
-			switch adb.ForwardKind(err) {
-			case adb.ForwardErrDeviceMissing, adb.ForwardErrDeviceOffline:
-				return
-			}
-			if ctx.Err() != nil {
-				break
-			}
+		err := run.remove()
+		if err == nil {
+			run.created = false
 		}
 		run.owner.aiPostWithInvalidator(func(state *State) {
-			state.showActionWarning(fmt.Sprintf("ADB %s tcp:%d", run.serial, run.listen), fmt.Sprintf(state.messages.ForwardADBStopFailedFmt, err.Error()))
+			run.stopping = false
+			for i := range state.forwards {
+				f := &state.forwards[i]
+				if f.adbRun != run {
+					continue
+				}
+				if err == nil {
+					f.adbRun = nil
+					f.adbActive = false
+					f.adbSerial = ""
+					f.lastError = ""
+					state.status = state.messages.ForwardStoppedStatus + f.Label
+				} else {
+					f.adbActive = true
+					f.lastError = fmt.Sprintf(state.messages.ForwardADBStopFailedFmt, err.Error())
+					state.status = f.lastError
+				}
+				f.starting = false
+				f.refresh(state.messages, state.forwardHostAvailable(*f))
+				state.publishForward(f)
+				break
+			}
+			if err != nil {
+				state.showActionWarning(fmt.Sprintf("ADB %s tcp:%d", run.serial, run.listen), fmt.Sprintf(state.messages.ForwardADBStopFailedFmt, err.Error()))
+			}
 		}, invalidate)
 	})
+}
+
+func (run *adbForwardRun) remove() error {
+	if !run.created {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// adb removes by port alone. Recheck before each attempt in case
+	// another tool has since replaced our mapping.
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		var entries []adb.ForwardEntry
+		entries, err = run.client.ListForwards(ctx, run.serial, run.direction)
+		if err == nil {
+			if !slices.ContainsFunc(entries, func(e adb.ForwardEntry) bool { return e.Listen == run.listen && e.Target == run.target }) {
+				return nil
+			}
+			err = run.client.RemoveForward(ctx, run.serial, run.direction, run.listen)
+		}
+		if err == nil {
+			return nil
+		}
+		// adb drops listeners with the transport, even if the periodic
+		// check has not yet observed the disconnect.
+		switch adb.ForwardKind(err) {
+		case adb.ForwardErrDeviceMissing, adb.ForwardErrDeviceOffline:
+			return nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return err
+}
+
+// WaitForADBForwards waits at application exit. Each tail includes all
+// commands queued before it, and all listeners share one deadline.
+func WaitForADBForwards(timeout time.Duration) {
+	deadline := time.After(timeout)
+	q := &adbForwardCommands
+	q.mu.Lock()
+	tails := make([]chan struct{}, 0, len(q.tails))
+	for _, tail := range q.tails {
+		tails = append(tails, tail)
+	}
+	q.mu.Unlock()
+	for _, tail := range tails {
+		select {
+		case <-tail:
+		case <-deadline:
+			return
+		}
+	}
 }
 
 // scheduleADBForwardCheck wakes the window when the next verification is due.
@@ -406,7 +464,7 @@ func (state *State) applyADBForwardCheck(check adbForwardCheck) {
 		kind == adb.ForwardErrUnauthorized
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forward.adbActive || forward.adbSerial != check.serial || adbDirection(forward.Mode) != check.direction || forward.adbActivatedAt.After(check.startedAt) {
+		if (forward.adbRun != nil && forward.adbRun.stopping) || !forward.adbActive || forward.adbSerial != check.serial || adbDirection(forward.Mode) != check.direction || forward.adbActivatedAt.After(check.startedAt) {
 			continue
 		}
 		var message string

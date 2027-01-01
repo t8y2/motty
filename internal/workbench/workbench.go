@@ -1858,7 +1858,6 @@ func (state *State) Close() {
 	for index := range state.forwards {
 		state.forwards[index].stop()
 	}
-	state.adbForwardJobs.Wait()
 	state.closeForwardTunnels()
 	state.closeWebBrowsers()
 	if p := state.appProtection; p != nil && (state.appLockEnabled() || p.busy) && len(state.profileWindows()) == 0 {

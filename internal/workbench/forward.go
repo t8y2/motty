@@ -370,8 +370,9 @@ func (forward *forwardRecord) refresh(messages i18n.Messages, hostAvailable bool
 	case forward.starting:
 		forward.status = forwardStarting
 		forward.detail = ""
+	case forward.adbActive && forward.lastError != "":
+		forward.status = forwardRunningError
 	case forward.adbActive:
-		forward.lastError = ""
 		forward.detail = fmt.Sprintf(messages.ForwardADBRunningFmt, forward.adbListenerText(messages), forward.adbTargetText(messages))
 		forward.status = forwardRunning
 	case forward.runner != nil:
@@ -922,7 +923,6 @@ func (state *State) toggleForwardByID(id uint32) {
 func (state *State) toggleForward(forward *forwardRecord, preferred *Session) {
 	if state.forwardActive(forward) {
 		state.stopForwardRecord(forward)
-		state.status = state.messages.ForwardStoppedStatus + forward.Label
 		return
 	}
 	if state.beginForwardStart(forward, preferred) {
@@ -945,6 +945,14 @@ func (state *State) stopForwardRecord(forward *forwardRecord) {
 		}
 		return
 	}
+	if run := forward.adbRun; run != nil {
+		if !run.stopping {
+			forward.startID = 0
+			run.stop()
+		}
+		return
+	}
+	state.status = state.messages.ForwardStoppedStatus + forward.Label
 	tunnelID := forward.sessionID
 	forward.stop()
 	forward.lastError = ""
