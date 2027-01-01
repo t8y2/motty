@@ -839,12 +839,14 @@ func (state *State) declareHostADBDevicesSelect(parent ui.Box, rowHeight float32
 						editor.adbPairCode = text.Editor{}
 						editor.adbPairError = ""
 						editor.adbPairStatus = ""
+						editor.adbPairedHost = ""
 						editor.pendingFocus = hitDialogADBPairCode
 						state.dialogError = ""
 					} else {
 						editor.address = text.Editor{}
 						editor.address.Insert(selected.Address)
 						editor.adbPairedHost = ""
+						editor.adbPairStatus = ""
 						state.dialogError = ""
 					}
 				}
@@ -948,6 +950,7 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		}
 		editor.adbPairError = ""
 		editor.adbPairStatus = ""
+		editor.adbPairedHost = ""
 		if editor.adbPairAddress.String() == "" {
 			var only *adb.MDNSService
 			for index := range editor.adbMDNSServices {

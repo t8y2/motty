@@ -237,12 +237,14 @@ func (state *State) pairADBDevice() {
 	address, ok := adb.NormalizeSelector(editor.adbPairAddress.String())
 	if !ok || !adb.IsNetworkSelector(address) {
 		editor.adbPairStatus = ""
+		editor.adbPairedHost = ""
 		editor.adbPairError = state.messages.Tools.ADBPairInvalidAddress
 		return
 	}
 	code, ok := adb.NormalizePairingCode(editor.adbPairCode.String())
 	if !ok {
 		editor.adbPairStatus = ""
+		editor.adbPairedHost = ""
 		editor.adbPairError = state.messages.Tools.ADBPairInvalidCode
 		return
 	}
@@ -253,6 +255,7 @@ func (state *State) pairADBDevice() {
 	generation := editor.adbPairGeneration
 	editor.adbPairError = ""
 	editor.adbPairStatus = ""
+	editor.adbPairedHost = ""
 	state.dialogError = ""
 	pair := state.options.ADBPair
 	selector := editor.value(fieldAddress)
