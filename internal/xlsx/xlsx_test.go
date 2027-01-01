@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -162,6 +164,42 @@ func TestReadTakesWhatSpreadsheetProgramsWrite(t *testing.T) {
 	}
 }
 
+func TestReadDecodesSpreadsheetEscapesOnce(t *testing.T) {
+	for _, test := range []struct {
+		text string
+		want string
+	}{
+		{"before_x000D_after", "before\rafter"},
+		{"_x005F_x0041_", "_x0041_"},
+		{"_x005f_x000D_", "_x000D_"},
+		{"_x0041__x0042_", "AB"},
+		{"_xD83D__xDE00_", "😀"},
+		{"_x00&#52;1_", "A"},
+		{"_xZZZZ_ _x123_ _x12345_", "_xZZZZ_ _x123_ _x12345_"},
+	} {
+		t.Run(test.text, func(t *testing.T) {
+			sheet := `<worksheet><sheetData><row>
+<c t="s"><v>0</v></c>
+<c t="inlineStr"><is><t>` + test.text + `</t></is></c>
+<c t="str"><f>"cached"</f><v>` + test.text + `</v></c>
+</row></sheetData></worksheet>`
+			shared := `<sst><si><t>` + test.text + `</t></si></sst>`
+			read, err := Read(workbookFixture(t, sheet, shared))
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if len(read.Rows) != 1 || len(read.Rows[0].Cells) != 3 {
+				t.Fatalf("read rows = %+v, want one row with three cells", read.Rows)
+			}
+			for column, got := range read.Rows[0].Cells {
+				if got != test.want {
+					t.Errorf("column %d = %q, want %q", column, got, test.want)
+				}
+			}
+		})
+	}
+}
+
 func TestReadRefusesWhatIsNotAWorkbook(t *testing.T) {
 	if _, err := Read([]byte("not a zip")); !errors.Is(err, ErrNotWorkbook) {
 		t.Fatalf("Read of text = %v, want ErrNotWorkbook", err)
@@ -264,4 +302,46 @@ func workbookFixture(t *testing.T, sheet, shared string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestWrittenTextThatLooksEscapedReadsBackUnchanged(t *testing.T) {
+	want := []string{"_x0041_", "_x0041_x0042_", "a_x000D_b", "_x005F_", "_xyz_"}
+	row := make([]Cell, len(want))
+	for index, text := range want {
+		row[index] = TextCell(text)
+	}
+	data, err := Write(Sheet{Name: "Sheet", Header: want, Rows: [][]Cell{row}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shared := writtenPart(t, data, "xl/sharedStrings.xml"); !strings.Contains(shared, ">_x005F_x0041_<") {
+		t.Fatalf("shared strings do not escape the underscore: %s", shared)
+	}
+	sheet, err := Read(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range sheet.Rows {
+		if !slices.Equal(got.Cells, want) {
+			t.Fatalf("row %d = %q, want %q", got.Number, got.Cells, want)
+		}
+	}
+}
+
+func writtenPart(t *testing.T, data []byte, name string) string {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := archive.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer part.Close()
+	content, err := io.ReadAll(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
 }

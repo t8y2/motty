@@ -290,7 +290,7 @@ func (table *stringTable) xml() string {
 	builder.WriteString(`">`)
 	for _, text := range table.list {
 		builder.WriteString(`<si><t xml:space="preserve">`)
-		escapeXML(&builder, text)
+		escapeXML(&builder, escapeSpreadsheetText(text))
 		builder.WriteString(`</t></si>`)
 	}
 	builder.WriteString(`</sst>`)
@@ -421,6 +421,25 @@ func columnName(column int) string {
 
 // escapeXML writes text as element content or an attribute value. Line breaks
 // are written as character references so a parser keeps them exactly.
+// escapeSpreadsheetText keeps text that looks like an _xHHHH_ escape literal by
+// escaping the underscore that starts it.
+func escapeSpreadsheetText(text string) string {
+	if !strings.Contains(text, "_x") {
+		return text
+	}
+	var escaped strings.Builder
+	for index := 0; index < len(text); index++ {
+		if index+7 <= len(text) && text[index+1] == 'x' && text[index] == '_' && text[index+6] == '_' {
+			if _, err := strconv.ParseUint(text[index+2:index+6], 16, 16); err == nil {
+				escaped.WriteString("_x005F_")
+				continue
+			}
+		}
+		escaped.WriteByte(text[index])
+	}
+	return escaped.String()
+}
+
 func escapeXML(builder *strings.Builder, text string) {
 	for _, r := range text {
 		switch r {
