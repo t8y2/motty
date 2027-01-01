@@ -35,11 +35,52 @@ type PendingSpool struct {
 	nextSeq uint64
 }
 
-func (s *PendingSpool) syncDirectory() error {
+func (s *PendingSpool) syncDirPath(dir string) error {
 	if s.syncDirFn != nil {
-		return s.syncDirFn(s.dir)
+		return s.syncDirFn(dir)
 	}
-	return syncDir(s.dir)
+	return syncDir(dir)
+}
+
+func (s *PendingSpool) syncDirectory() error {
+	return s.syncDirPath(s.dir)
+}
+
+// ensureDirDurable ensures dir exists with mode 0700 and fsyncs the parent of
+// every newly created directory component so freshly created directories are
+// durable across power loss before any files inside them are acknowledged.
+func ensureDirDurable(dir string, syncFn func(string) error) error {
+	clean := filepath.Clean(dir)
+	if info, err := os.Stat(clean); err == nil && info.IsDir() {
+		return nil
+	}
+	var missing []string
+	for cur := clean; ; {
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			break
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if err := os.MkdirAll(clean, 0o700); err != nil {
+		return err
+	}
+	if syncFn == nil {
+		return nil
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		parent := filepath.Dir(missing[i])
+		if parent != missing[i] {
+			if err := syncFn(parent); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // NewPendingSpool creates a spool backed by dir.
@@ -108,7 +149,7 @@ func (s *PendingSpool) Stage(data []byte, stat RemoteStat) (PendingUpload, func(
 	if s == nil || s.dir == "" {
 		return PendingUpload{Stat: stat}, nil, nil
 	}
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+	if err := ensureDirDurable(s.dir, s.syncDirPath); err != nil {
 		return PendingUpload{}, nil, err
 	}
 	s.mu.Lock()

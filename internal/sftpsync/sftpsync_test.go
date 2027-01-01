@@ -2144,6 +2144,23 @@ func TestPendingSpoolDurableDirSyncAndRecoveryOrder(t *testing.T) {
 			t.Fatalf("recovered2 item %d = %q, want %q", i, raw, want)
 		}
 	}
+
+	// 5. Verify creating a fresh spool directory also fsyncs its parent directory.
+	freshParent := t.TempDir()
+	freshDir := filepath.Join(freshParent, "pending")
+	freshSpool := NewPendingSpool(freshDir)
+	var syncedDirs []string
+	freshSpool.syncDirFn = func(d string) error {
+		syncedDirs = append(syncedDirs, filepath.Clean(d))
+		return syncDir(d)
+	}
+	if _, _, err := freshSpool.Stage([]byte("first-fresh"), RemoteStat{ModTime: 2000}); err != nil {
+		t.Fatalf("freshSpool.Stage: %v", err)
+	}
+	wantSynced := []string{filepath.Clean(freshParent), filepath.Clean(freshDir)}
+	if len(syncedDirs) != len(wantSynced) || syncedDirs[0] != wantSynced[0] || syncedDirs[1] != wantSynced[1] {
+		t.Fatalf("fresh spool synced dirs = %v, want %v", syncedDirs, wantSynced)
+	}
 }
 
 func TestLiveStoreServerRejectionDoesNotRetryUploadAndStatRecordsLastStat(t *testing.T) {

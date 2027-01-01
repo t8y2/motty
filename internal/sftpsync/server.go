@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	serverHandshakeTimeout  = 15 * time.Second
-	serverKeepAliveIdle     = 30 * time.Second
-	serverKeepAliveInterval = 10 * time.Second
-	serverKeepAliveCount    = 3
+	serverHandshakeTimeout    = 15 * time.Second
+	serverKeepAliveIdle       = 30 * time.Second
+	serverKeepAliveInterval   = 10 * time.Second
+	serverKeepAliveCount      = 3
 	serverMaxConns            = 16
 	serverMaxConnsPerIP       = 4
 	serverMaxChansPerConn     = 4
@@ -38,11 +38,11 @@ const (
 	maxSessionTempFiles       = 4
 	maxSessionTempBytes       = MaxBytes
 	serverMaxTempBytes        = 2 * MaxBytes
-	authRateWindow          = time.Minute
-	authSlowThreshold       = 4
-	authLockoutThreshold    = 15
-	authLockoutDuration     = 30 * time.Second
-	authFailsPruneLimit     = 64
+	authRateWindow            = time.Minute
+	authSlowThreshold         = 4
+	authLockoutThreshold      = 15
+	authLockoutDuration       = 30 * time.Second
+	authFailsPruneLimit       = 64
 )
 
 // ServerConfig configures an embedded virtual single-file SFTP sync server.
@@ -396,7 +396,7 @@ func (s *Server) persistLocked(data []byte) error {
 		return nil
 	}
 	dir := filepath.Dir(s.config.StoragePath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := ensureDirDurable(dir, syncDir); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".sftp-sync-*.tmp")
