@@ -20,6 +20,7 @@ var (
 	hitStartupHostsQuery        = tree.ID(startupHostsHits, "query")
 	hitStartupHostsSelectedOnly = tree.ID(startupHostsHits, "selected-only")
 	hitStartupHostsLocal        = tree.ID(startupHostsHits, "local-default")
+	hitStartupHostsPendingShell = tree.ID(startupHostsHits, "local-pending-shell")
 	hitStartupHostsMissingShell = tree.ID(startupHostsHits, "local-missing-shell")
 	hitStartupHostsShells       = tree.Sub(startupHostsHits, tree.Name("shell"))
 	hitStartupHostsList         = tree.Sub(startupHostsHits, tree.Name("host"))
@@ -37,13 +38,26 @@ type startupHostsDialogUI struct {
 	selectedCount, shown, total int
 }
 
+func startupShellWSLDistro(program string) (string, bool) {
+	if len(program) < len("wsl:") || !strings.EqualFold(program[:len("wsl:")], "wsl:") {
+		return "", false
+	}
+	return localshell.WSLDistro("wsl:" + program[len("wsl:"):])
+}
+
+func startupShellFallbackLabel(program string) string {
+	if distro, ok := startupShellWSLDistro(program); ok {
+		return localshell.WSLName(distro)
+	}
+	return filepath.Base(program)
+}
+
 func startupShellKey(program string) string {
 	if program == "" {
 		return ""
 	}
-	lower := strings.ToLower(program)
-	if _, wsl := localshell.WSLDistro(lower); wsl {
-		return lower
+	if distro, wsl := startupShellWSLDistro(program); wsl {
+		return localshell.WSLShell(strings.ToLower(distro))
 	}
 	return localStartupKey(program)
 }
@@ -141,7 +155,7 @@ func (state *State) clickStartupHostsDialog(id gfx.ID) bool {
 		} else {
 			state.startupShell, state.startupLocal = choice.Path, false
 		}
-	case id == hitStartupHostsMissingShell:
+	case id == hitStartupHostsMissingShell || id == hitStartupHostsPendingShell:
 		state.startupShell = ""
 	case id.Scope() == hitStartupHostsList:
 		host, ok := state.hostByID(uint32(item(id)))
@@ -349,7 +363,12 @@ func (state *State) declareStartupShells() {
 					state.declareStartupShellChip(hitStartupHostsShells.At(view.shellSlot(choice.Path)), choice.Name, selected, pal.text)
 				}
 				if missing {
-					state.declareStartupShellChip(hitStartupHostsMissingShell, filepath.Base(state.startupShell), true, pal.warning)
+					label := startupShellFallbackLabel(state.startupShell)
+					if _, isWSL := startupShellWSLDistro(state.startupShell); isWSL && state.localShellMenu.listing != nil {
+						state.declareStartupShellChip(hitStartupHostsPendingShell, label, true, pal.text)
+					} else {
+						state.declareStartupShellChip(hitStartupHostsMissingShell, label, true, pal.warning)
+					}
 				}
 			})
 		})

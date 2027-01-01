@@ -242,17 +242,48 @@ func TestStartupHostsMissingShellAndLiveWSL(t *testing.T) {
 		t.Fatal("removed shell still visible")
 	}
 
-	state.startupShell = "wsl:debian"
+	state.startupShell = "wsl:Debian"
 	state.localShellMenu.listing = make(chan []localshell.Choice, 1)
-	state.localShellMenu.listing <- []localshell.Choice{{Name: "Debian", Path: "WSL:Debian"}}
+	if got := state.startupSummary(); got != "WSL: Debian" {
+		t.Fatalf("pending WSL summary = %q, want %q", got, "WSL: Debian")
+	}
 	canvas = paintStartupHosts(state)
-	if _, ok := hitByID(canvas, missing.ID); ok {
+	if _, ok := hitByID(canvas, hitStartupHostsMissingShell); ok {
+		t.Fatal("pending WSL distribution shown as missing warning while discovery is running")
+	}
+	pending := startupCheckbox(t, canvas, hitStartupHostsPendingShell, true)
+	if pending.Label != "WSL: Debian" || !slices.ContainsFunc(canvas.Texts(), func(label gfx.Text) bool {
+		return label.Value == "WSL: Debian" && label.Style.Color == state.pal.text
+	}) {
+		t.Fatalf("pending WSL shell label = %q, expected normal text style", pending.Label)
+	}
+
+	state.localShellMenu.listing <- []localshell.Choice{{Name: "WSL: Debian", Path: "WSL:Debian"}}
+	canvas = paintStartupHosts(state)
+	if _, ok := hitByID(canvas, hitStartupHostsMissingShell); ok {
 		t.Fatal("detected distribution still marked missing")
+	}
+	if _, ok := hitByID(canvas, hitStartupHostsPendingShell); ok {
+		t.Fatal("detected distribution still shown as pending")
 	}
 	distro := startupCheckbox(t, canvas, hitStartupHostsShells.At(2), true)
 	state.Click(distro.ID)
 	if state.startupShell != "" {
 		t.Fatal("case-insensitive WSL choice did not toggle off")
+	}
+
+	state.startupShell = "wsl:Removed"
+	state.localShellMenu.listing = nil
+	canvas = paintStartupHosts(state)
+	missingWSL := startupCheckbox(t, canvas, hitStartupHostsMissingShell, true)
+	if missingWSL.Label != "WSL: Removed" || !slices.ContainsFunc(canvas.Texts(), func(label gfx.Text) bool {
+		return label.Value == "WSL: Removed" && label.Style.Color == state.pal.warning
+	}) {
+		t.Fatalf("missing WSL shell label = %q, expected warning style", missingWSL.Label)
+	}
+	state.Click(missingWSL.ID)
+	if state.startupShell != "" {
+		t.Fatal("missing WSL shell did not clear on click")
 	}
 }
 

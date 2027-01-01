@@ -66,7 +66,7 @@ func (state *State) startupSummary() string {
 		if choice := state.resolveStartupShell(); choice.Name != "" {
 			parts = append(parts, choice.Name)
 		} else {
-			parts = append(parts, filepath.Base(state.startupShell))
+			parts = append(parts, startupShellFallbackLabel(state.startupShell))
 		}
 	}
 	ids := cleanStartupHosts(state.startupHosts)
