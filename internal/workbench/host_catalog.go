@@ -244,6 +244,7 @@ type mergeKey struct {
 	localCommand   string
 	label          string
 	group          string
+	vncAuthOnly    bool
 }
 
 func mergeKeyOf(host Host) mergeKey {
@@ -257,6 +258,9 @@ func mergeKeyOf(host Host) mergeKey {
 	if host.isLocalShell() {
 		key.address, key.user, key.port, key.viaSSH = localStartupKey(host.Address), "", 0, false
 		key.localDirectory, key.localCommand = localStartupKey(host.LocalDirectory), host.LoginCommand
+	}
+	if host.Protocol == protocolVNC {
+		key.vncAuthOnly = host.VNCAuthOnly
 	}
 	return key
 }

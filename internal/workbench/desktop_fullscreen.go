@@ -209,12 +209,21 @@ func (state *State) SetWindowFullscreen(fullscreen bool) {
 }
 
 func (state *State) fullscreenDesktop() *Session {
-	if !state.winChrome.fullscreen || state.modal != modalNone || state.activeSection != sectionTerminal {
+	if !state.winChrome.fullscreen || state.activeSection != sectionTerminal {
 		return nil
 	}
 	session, ok := state.sessionByIDPointer(state.winChrome.fullscreenSession)
 	if !ok || session.ID != state.activeSessionID || session.desk == nil || session.desk.ended {
 		return nil
+	}
+	// The VNC security dialog and the command palette used to reach it
+	// are overlays on the fullscreen desktop. Other dialogs need the shell.
+	if state.modal != modalNone {
+		palette := &state.commandPalette
+		commands := state.modal == modalCommandPalette && !palette.connect && !palette.snippets && !palette.workspaces
+		if session.host.Protocol != protocolVNC || (!commands && state.modal != modalDesktopSecurity) {
+			return nil
+		}
 	}
 	return session
 }

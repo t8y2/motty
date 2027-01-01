@@ -227,6 +227,8 @@ type hostEditor struct {
 	// (State.retryWithStandardSecurity). Standard security alone and TLS only
 	// make it moot, so it is not saved with either.
 	standardFallback bool
+
+	vncAuthOnly bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
 	// and the visual effects an RDP server may render.
@@ -687,6 +689,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.fullscreenMonitor = host.FullscreenMonitor
 	}
 	editor.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen
+	editor.vncAuthOnly = host.Protocol == protocolVNC && host.VNCAuthOnly
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
 	editor.spiceTLS = host.Protocol == protocolSPICE && host.SpiceTLS
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
@@ -845,6 +848,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		if editor.desktopEncoding.ValidVNC() {
 			host.PreferredEncoding = editor.desktopEncoding
 		}
+		host.VNCAuthOnly = editor.vncAuthOnly
 	}
 	if editor.protocol.usesSSH() {
 		host.SSHOptions = editor.sshOptions.Clone()
@@ -1010,6 +1014,7 @@ func (editor *hostEditor) reset() {
 	editor.spiceTLS = false
 	editor.standardFallback = false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
+	editor.vncAuthOnly = false
 }
 
 // defaultPortText is what the port field holds for a protocol until the user

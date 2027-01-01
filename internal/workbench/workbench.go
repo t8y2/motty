@@ -1493,6 +1493,8 @@ type State struct {
 	form         formDialog
 	hostBatch    hostBatchEditState
 	formSerial   uint32
+
+	desktopSecurity desktopSecurityDialog
 	// syncEpoch changes whenever the cloud service is replaced or cleared, so work
 	// that started against the old one can tell its result no longer belongs here.
 	syncEpoch     uint32
@@ -2700,6 +2702,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalNewHost:
 		state.clickHostDialog(id)
+		return
+	case modalDesktopSecurity:
+		state.clickDesktopSecurity(id)
 		return
 	case modalDeleteHost:
 		state.clickDeleteHostDialog(id)
@@ -4786,6 +4791,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if result, handled := state.updateKey(event); handled {
 		return result
+	}
+	if state.modal == modalDesktopSecurity && event.Target == hitDesktopSecurityText && state.desktopSecurity.scroll.Valid() {
+		return state.desktopSecurity.scroll.ScrollState().Key(event, 0)
 	}
 	if result, handled := state.launchKey(event); handled {
 		return result
