@@ -144,11 +144,12 @@ func TestHostMemoryRedactOnInjectAndCorruptJSON(t *testing.T) {
 	if err := db.SetSetting(hostMemoryKey(id), `{"text":"token=supersecret","updated_unix":1}`); err != nil {
 		t.Fatal(err)
 	}
-	note := state.aiHostMemoryNote(gate.SessionInfo{HostID: id})
+	info := gate.SessionInfo{HostID: id}
+	note := state.aiHostMemoryNote(info)
 	if strings.Contains(note, "supersecret") {
 		t.Fatalf("inject leaked a secret: %s", note)
 	}
-	if !strings.Contains(note, hostMemoryFactsLabel) || !strings.Contains(note, "***") {
+	if !strings.Contains(note, hostMemoryFactsLabel(info)) || !strings.Contains(note, "***") {
 		t.Fatalf("inject = %q", note)
 	}
 
@@ -174,19 +175,20 @@ func TestAIHostMemoryNoteTargetMentionsAndAdHoc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	target := gate.SessionInfo{ID: "s1", HostID: "host_alpha", Title: "alpha"}
-	mention := gate.SessionInfo{ID: "s2", HostID: "host_beta", Title: "beta"}
+	target := gate.SessionInfo{ID: "s1", HostID: "host_alpha", HostName: "alpha", Title: "alpha"}
+	mention := gate.SessionInfo{ID: "s2", HostID: "host_beta", HostName: "beta", Title: "beta"}
 	other := gate.SessionInfo{ID: "s3", HostID: "host_other", Title: "other"}
 	adhoc := gate.SessionInfo{ID: "s4", Title: "typed"}
 
 	note := state.aiHostMemoryNote(target, mention)
-	if !strings.Contains(note, hostMemoryFactsLabel) {
-		t.Fatalf("missing facts label: %q", note)
+	want := hostMemoryPrompt(target, "alpha uses bookworm") + hostMemoryPrompt(mention, "beta is the replica")
+	if note != want {
+		t.Fatalf("labeled note:\n got %q\nwant %q", note, want)
 	}
-	if !strings.Contains(note, "alpha uses bookworm") || !strings.Contains(note, "beta is the replica") {
-		t.Fatalf("missing host facts: %q", note)
+	if hostMemoryFactsLabel(target) == hostMemoryFactsLabel(mention) {
+		t.Fatalf("headers collide: %q", hostMemoryFactsLabel(target))
 	}
-	if strings.Count(note, hostMemoryFactsLabel) != 2 {
+	if strings.Count(note, hostMemoryFactsPrefix) != 2 {
 		t.Fatalf("want one block per host, got %q", note)
 	}
 
@@ -204,8 +206,46 @@ func TestAIHostMemoryNoteTargetMentionsAndAdHoc(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleared := state.aiHostMemoryNote(target, mention)
-	if strings.Contains(cleared, "alpha uses bookworm") || !strings.Contains(cleared, "beta is the replica") {
+	if cleared != hostMemoryPrompt(mention, "beta is the replica") {
 		t.Fatalf("clear did not drop only alpha: %q", cleared)
+	}
+	if strings.Contains(cleared, hostMemoryFactsLabel(target)) || strings.Contains(cleared, "this saved host") {
+		t.Fatalf("empty target still labeled as the facts host: %q", cleared)
+	}
+}
+
+func TestAIHostMemoryNoteDistinguishesReferencedHost(t *testing.T) {
+	state, _ := panelState(t, nil)
+	if err := state.saveHostMemoryText("host_beta", "beta is the replica"); err != "" {
+		t.Fatal(err)
+	}
+	target := gate.SessionInfo{ID: "s1", HostID: "host_alpha", HostName: "Alpha"}
+	mention := gate.SessionInfo{ID: "s2", HostID: "host_beta", HostName: "Beta"}
+
+	onlyMention := state.aiHostMemoryNote(target, mention)
+	if onlyMention != hostMemoryPrompt(mention, "beta is the replica") {
+		t.Fatalf("referenced-only note:\n got %q\nwant %q", onlyMention, hostMemoryPrompt(mention, "beta is the replica"))
+	}
+	if strings.Contains(onlyMention, `host_id="host_alpha"`) || strings.Contains(onlyMention, `host_name="Alpha"`) {
+		t.Fatalf("empty target identity leaked into referenced facts: %q", onlyMention)
+	}
+
+	if err := state.saveHostMemoryText("host_alpha", "alpha uses bookworm"); err != "" {
+		t.Fatal(err)
+	}
+	both := state.aiHostMemoryNote(target, mention)
+	if both != hostMemoryPrompt(target, "alpha uses bookworm")+hostMemoryPrompt(mention, "beta is the replica") {
+		t.Fatalf("both-host note:\n got %q\nwant %q", both, hostMemoryPrompt(target, "alpha uses bookworm")+hostMemoryPrompt(mention, "beta is the replica"))
+	}
+
+	namelessTarget := gate.SessionInfo{HostID: "host_alpha"}
+	namelessMention := gate.SessionInfo{HostID: "host_beta"}
+	nameless := state.aiHostMemoryNote(namelessTarget, namelessMention)
+	if hostMemoryFactsLabel(namelessTarget) == hostMemoryFactsLabel(namelessMention) {
+		t.Fatal("labels collided without host names")
+	}
+	if nameless != hostMemoryPrompt(namelessTarget, "alpha uses bookworm")+hostMemoryPrompt(namelessMention, "beta is the replica") {
+		t.Fatalf("nameless note:\n got %q\nwant %q", nameless, hostMemoryPrompt(namelessTarget, "alpha uses bookworm")+hostMemoryPrompt(namelessMention, "beta is the replica"))
 	}
 }
 
@@ -223,20 +263,29 @@ func TestHostMemoryInjectCapsPerHost(t *testing.T) {
 	if err := db.SetSetting(hostMemoryKey("host_long"), string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	note := state.aiHostMemoryNote(gate.SessionInfo{HostID: "host_long"})
-	body := strings.TrimPrefix(note, "\n\n"+hostMemoryFactsLabel+"\n")
+	info := gate.SessionInfo{HostID: "host_long"}
+	note := state.aiHostMemoryNote(info)
+	body := strings.TrimPrefix(note, "\n\n"+hostMemoryFactsLabel(info)+"\n")
 	if utf8.RuneCountInString(body) != maxHostMemoryRunes {
 		t.Fatalf("injected runes = %d, want %d", utf8.RuneCountInString(body), maxHostMemoryRunes)
 	}
 }
 
 func TestHostMemoryPromptEmpty(t *testing.T) {
-	if hostMemoryPrompt("") != "" || hostMemoryPrompt("  ") != "" {
+	info := gate.SessionInfo{HostID: "host_x", HostName: "X"}
+	if hostMemoryPrompt(info, "") != "" || hostMemoryPrompt(info, "  ") != "" {
 		t.Fatal("empty prompt should be omitted")
 	}
-	got := hostMemoryPrompt("uses nftables")
-	if !strings.HasPrefix(got, "\n\n"+hostMemoryFactsLabel+"\n") || !strings.Contains(got, "uses nftables") {
+	got := hostMemoryPrompt(info, "uses nftables")
+	if !strings.HasPrefix(got, "\n\n"+hostMemoryFactsLabel(info)+"\n") || !strings.Contains(got, "uses nftables") {
 		t.Fatalf("prompt = %q", got)
+	}
+	if !strings.Contains(got, `host_id="host_x"`) || !strings.Contains(got, `host_name="X"`) {
+		t.Fatalf("prompt missing identity: %q", got)
+	}
+	nameless := hostMemoryPrompt(gate.SessionInfo{HostID: "host_y"}, "uses nftables")
+	if !strings.Contains(nameless, `host_id="host_y"`) || strings.Contains(nameless, "host_name=") {
+		t.Fatalf("nameless prompt = %q", nameless)
 	}
 }
 
@@ -342,11 +391,15 @@ func TestHostMemoryHeadlessNewConversationKeepsFacts(t *testing.T) {
 	model.mu.Lock()
 	first := model.requests[0].System
 	model.mu.Unlock()
-	block := hostMemoryPrompt(fact)
+	target := state.aiTarget()
+	block := hostMemoryPrompt(target, fact)
 	if !strings.Contains(first, block) {
 		t.Fatalf("first system missing host memory block:\n%s", first)
 	}
-	factsAt := strings.Index(first, hostMemoryFactsLabel)
+	if !strings.Contains(block, `host_id="`+id+`"`) {
+		t.Fatalf("injected block missing catalog ID: %q", block)
+	}
+	factsAt := strings.Index(first, hostMemoryFactsLabel(target))
 	if factsAt < 0 || !strings.Contains(first[:factsAt], "You are an SSH operations assistant") {
 		t.Fatal("host memory was not appended after DefaultSystem")
 	}
