@@ -142,6 +142,31 @@ func (state *State) SetFullscreenControl(set func(bool) error) {
 	state.winChrome.setFullscreen = set
 }
 
+// SetMinimizeControl connects the fullscreen bar to a window that can minimize.
+func (state *State) SetMinimizeControl(minimize func() error) {
+	state.winChrome.minimize = minimize
+}
+
+func (state *State) minimizeDesktopWindow(session *Session) {
+	if state.winChrome.minimize == nil {
+		return
+	}
+	if session != nil && session.desk != nil {
+		session.desk.dockMenu = false
+		state.desktopBar.drag = desktopBarDrag{}
+		session.desk.releaseInput()
+	}
+	err := state.winChrome.minimize()
+	if err != nil {
+		state.showActionFailure(state.messages.LabelWindowMinimize, err, err.Error())
+		return
+	}
+	state.desktopBar.over = false
+	if session != nil && session.desk != nil && !session.desk.released && !session.desk.readOnly {
+		session.desk.focusPending = true
+	}
+}
+
 // SetMonitorControl connects the desktop action to the window's monitor list
 // and its fullscreen over all of them, which a host that uses all monitors asks
 // for.
