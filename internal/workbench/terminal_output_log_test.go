@@ -127,8 +127,8 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 		},
 		{
 			name:   "tab after CR moves to next 8-column stop keeping existing cells",
-			chunks: []string{"0123456789\r\tX\r\n", "a\tb\r\tX\r\n", "\tcol\rX\r\n"},
-			want:   "01234567X9\r\na\tX\r\nX       col\r\n",
+			chunks: []string{"0123456789\r\tX\r\n", "a\tb\r\tX\r\n", "\tcol\rX\r\n", "abc\r\t\tX\r\n"},
+			want:   "01234567X9\r\na\tX\r\nX       col\r\nabc     \tX\r\n",
 		},
 		{
 			name:   "bare LF after replacement text preserved",

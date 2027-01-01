@@ -177,6 +177,9 @@ func (strip *outputLogStripper) advanceTab(dst []byte, timestamp []byte) []byte 
 		return append(dst, '\t')
 	}
 	if strip.cursor >= len(strip.cells) {
+		for len(strip.cells) < strip.cursor {
+			strip.cells = append(strip.cells, logCell{r: ' '})
+		}
 		strip.cells = append(strip.cells, logCell{r: '\t', kind: logCellTabHead})
 		for len(strip.cells) < next {
 			strip.cells = append(strip.cells, logCell{kind: logCellTabTail})
