@@ -2,8 +2,11 @@ package remotestats
 
 import (
 	"context"
+	"fmt"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -158,7 +161,7 @@ func TestParseAndroidUnavailableMemory(t *testing.T) {
 	}
 }
 
-func TestStartAndroidWorkerWithCoresAndFallback(t *testing.T) {
+func TestStartAndroidWorkerWithCoresAndRestrictedCPU(t *testing.T) {
 	runner := fakeAndroidStreamRunner{
 		lines: []string{
 			"gop-core 0 10 100",
@@ -204,25 +207,6 @@ func TestStartAndroidWorkerWithCoresAndFallback(t *testing.T) {
 	}
 	if res2.Sample.MemoryUsedBytes != 3072000<<10 {
 		t.Fatalf("MemoryUsedBytes = %d, want %d", res2.Sample.MemoryUsedBytes, 3072000<<10)
-	}
-
-	// Non-root Android 8+ where /proc/stat is unreadable but toybox top succeeds.
-	topFallback := fakeAndroidStreamRunner{
-		lines: []string{
-			"gop-stats-android-cpu-pct 800%cpu  40%user   0%nice  40%sys 720%idle   0%iow",
-			"gop-stats-android-v1 - - 1000 500 4096000 2048000 50.0 wlan0",
-			"gop-stats-android-cpu-pct 800%cpu  80%user   0%nice  80%sys 640%idle   0%iow",
-			"gop-stats-android-v1 - - 3000 1500 4096000 1024000 52.0 wlan0",
-		},
-	}
-	w3 := StartAndroid(topFallback, nil, 2)
-	defer w3.Close()
-	res3 := <-w3.Results()
-	if res3.Err != nil {
-		t.Fatalf("unexpected error on top fallback: %v", res3.Err)
-	}
-	if res3.Sample.CPUUnavailable || math.Abs(res3.Sample.CPUPercent-20) > 0.01 {
-		t.Fatalf("top fallback CPU = %.2f (unavailable=%v), want 20", res3.Sample.CPUPercent, res3.Sample.CPUUnavailable)
 	}
 }
 
@@ -401,12 +385,49 @@ func TestAndroidSampleBounds(t *testing.T) {
 			t.Errorf("accepted %q", line)
 		}
 	}
-	for _, line := range []string{"+Inf%cpu 1%idle", "100%cpu +Inf%idle"} {
-		if _, ok := parseAndroidTopCPU(line); ok {
-			t.Errorf("accepted %q", line)
-		}
+}
+
+func TestAndroidStreamDoesNotUseUnmeasurableTopCPU(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
 	}
-	if pct, ok := parseAndroidTopCPU("1e308%cpu 5e307%idle"); !ok || pct != 50 {
-		t.Errorf("large CPU values gave %v, %v", pct, ok)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "meminfo"), []byte("MemTotal: 4096000 kB\nMemAvailable: 1024000 kB\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "uptime"), []byte("60.00 30.00\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("/proc/stat", "unreadable-stat", "/proc/meminfo", "meminfo", "/proc/uptime", "uptime").
+		Replace(selectedAndroidStreamScript(androidStreamScript(2), CPU|Memory))
+	// toybox top emits an idle-only header when it cannot read CPU counters.
+	// Let the real sampler reach a second frame without waiting indefinitely.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", "top() { echo '800%cpu 0%user 0%nice 0%sys 800%idle'; }\n"+
+		"sleep() { if [ \"$1\" = 2 ]; then exit 0; fi; }\n"+script)
+	cmd.Dir = dir
+	data, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "gop-stats-android-v1 - - - - 4096000 1024000 60.00 -\n"
+	if string(data) != want+want {
+		t.Fatalf("sampler returned %q, want two samples with memory and unavailable CPU", data)
+	}
+}
+
+func TestParseAndroidProcessesKeepsSampleBound(t *testing.T) {
+	var raw strings.Builder
+	raw.WriteString("PID RSS %CPU NAME\n")
+	for i := range maxProcesses + 1 {
+		fmt.Fprintf(&raw, "%d %d 1.0 worker-%d\n", i+1000, maxProcesses+1-i, i)
+	}
+	procs := parseAndroidProcesses(raw.String(), 4096000<<10)
+	if len(procs) != maxProcesses {
+		t.Fatalf("got %d processes, want %d", len(procs), maxProcesses)
+	}
+	if p := procs[30]; p.PID != 1030 || p.Name != "worker-30" {
+		t.Fatalf("31st process = %+v, want worker-30 (PID 1030)", p)
 	}
 }

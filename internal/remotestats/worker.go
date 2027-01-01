@@ -206,8 +206,6 @@ func (worker *Worker) run(first, next time.Duration) {
 		androidPrevious      androidReading
 		androidAt            time.Time
 		androidHave          bool
-		androidTopCPU        float64
-		androidHasTopCPU     bool
 		androidCPUAvailable  bool
 		androidCPUBusy       uint64
 		androidCPUTotal      uint64
@@ -247,13 +245,6 @@ func (worker *Worker) run(first, next time.Duration) {
 				worker.publish(Result{Sample: sample})
 			}
 			darwinPrevious, darwinAt, darwinHave = reading, at, true
-			return true
-		}
-		if strings.HasPrefix(string(line), androidCPUPctPrefix) {
-			if pct, ok := parseAndroidTopCPU(strings.TrimPrefix(string(line), androidCPUPctPrefix)); ok {
-				androidTopCPU = pct
-				androidHasTopCPU = true
-			}
 			return true
 		}
 		if strings.HasPrefix(string(line), androidCPURawPrefix) {
@@ -328,14 +319,10 @@ func (worker *Worker) run(first, next time.Duration) {
 				sample := androidSample(androidPrevious, reading, at.Sub(androidAt))
 				if reading.cpuAvailable {
 					sample.Cores = coreUsage(previousCores, cores)
-				} else if androidHasTopCPU {
-					sample.CPUPercent = androidTopCPU
-					sample.CPUUnavailable = false
 				}
 				worker.publish(Result{Sample: sample})
 			}
 			androidPrevious, androidAt, androidHave = reading, at, true
-			androidHasTopCPU = false
 			previousCores = cores
 			cores = nil
 			return true

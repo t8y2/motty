@@ -11,7 +11,6 @@ import (
 
 const (
 	androidPrefix        = "gop-stats-android-v1 "
-	androidCPUPctPrefix  = "gop-stats-android-cpu-pct "
 	androidCPURawPrefix  = "gop-stats-android-cpu "
 	androidCoreRawPrefix = "gop-core-raw "
 	androidNetRawPrefix  = "gop-stats-android-net "
@@ -225,8 +224,8 @@ func selectedAndroidStreamScript(script string, m Metrics) string {
 const androidStreamScriptTemplate = `
 warm=1
 while :; do
-	cpu_seen=0
 # android-cpu-begin
+	# toybox top also needs /proc/stat. Leave CPU unavailable when it is unreadable.
 	if [ -r /proc/stat ]; then
 		while read -r k u n s i io irq sirq st _; do
 			case "$k" in
@@ -234,7 +233,6 @@ while :; do
 				u=${u:-0}; n=${n:-0}; s=${s:-0}; i=${i:-0}
 				io=${io:-0}; irq=${irq:-0}; sirq=${sirq:-0}; st=${st:-0}
 				printf 'gop-stats-android-cpu %s %s %s %s %s %s %s %s\n' "$u" "$n" "$s" "$i" "$io" "$irq" "$sirq" "$st"
-				cpu_seen=1
 				;;
 			cpu[0-9]*)
 				u=${u:-0}; n=${n:-0}; s=${s:-0}; i=${i:-0}
@@ -246,17 +244,6 @@ while :; do
 				;;
 			esac
 		done < /proc/stat 2>/dev/null
-	fi
-
-	if [ "$cpu_seen" != "1" ] && command -v top >/dev/null 2>&1; then
-		top_line=$(top -b -n 1 2>/dev/null | while IFS= read -r l; do
-			case "$l" in
-			*%cpu*%idle*) printf '%s\n' "$l"; break ;;
-			esac
-		done)
-		if [ -n "$top_line" ]; then
-			printf 'gop-stats-android-cpu-pct %s\n' "$top_line"
-		fi
 	fi
 # android-cpu-end
 
@@ -373,7 +360,7 @@ true
 `
 
 // StartDetailsAndroid polls Android device details (memory breakdown, storage,
-// network interfaces, load, and top processes) over adb shell.
+// network interfaces, load, and processes) over adb shell.
 func StartDetailsAndroid(runner DetailRunner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
 	if !validInterval(seconds) {
 		seconds = 2
@@ -413,7 +400,7 @@ func StartDetailsAndroid(runner DetailRunner, notify func(), seconds int, select
 		var prevAt time.Time
 		for {
 			callCtx, callCancel := context.WithTimeout(ctx, 10*time.Second)
-			raw, err := runner.RunCommand(callCtx, script, 512*1024)
+			raw, err := runner.RunCommand(callCtx, script, maxDetailsOutput)
 			callCancel()
 			if ctx.Err() != nil {
 				return
@@ -784,10 +771,7 @@ func parseAndroidProcesses(raw string, totalMemBytes uint64) []Process {
 		}
 		return procs[i].MemoryBytes > procs[j].MemoryBytes
 	})
-	if len(procs) > 30 {
-		procs = procs[:30]
-	}
-	return procs
+	return procs[:min(len(procs), maxProcesses)]
 }
 
 // parseAndroidLogins extracts running Android multi-user accounts from
@@ -831,37 +815,6 @@ func parseAndroidLogins(usersRaw, whoamiRaw string) ([]Login, bool) {
 		return []Login{{User: who, Terminal: "adb"}}, true
 	}
 	return nil, false
-}
-
-// parseAndroidTopCPU parses toybox top's CPU summary line, e.g.:
-// "800%cpu  42%user   0%nice  10%sys 748%idle   0%iow   0%irq   0%sirq   0%host"
-func parseAndroidTopCPU(line string) (float64, bool) {
-	var total, idle float64
-	var hasTotal, hasIdle bool
-	for _, field := range strings.Fields(line) {
-		if numStr, ok := strings.CutSuffix(field, "%cpu"); ok {
-			if v, err := strconv.ParseFloat(numStr, 64); err == nil && v > 0 {
-				total = v
-				hasTotal = true
-			}
-		} else if numStr, ok := strings.CutSuffix(field, "%idle"); ok {
-			if v, err := strconv.ParseFloat(numStr, 64); err == nil && v >= 0 {
-				idle = v
-				hasIdle = true
-			}
-		}
-	}
-	if !hasTotal || !hasIdle || !finiteLoad(total, idle) {
-		return 0, false
-	}
-	pct := (total - idle) / total * 100
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	return pct, true
 }
 
 func finiteLoad(values ...float64) bool {
