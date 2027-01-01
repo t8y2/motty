@@ -73,9 +73,10 @@ func TestDecodeDocumentGuessesWhenTheHostEncodingCannotDecodeTheFile(t *testing.
 func TestDecodeDocumentDetectsLegacyTextAfterALongASCIIStart(t *testing.T) {
 	const comment = "配置文件：请检查服务器地址和端口设置。服务器启动失败，请检查日志。"
 	for name, value := range map[string]string{
-		"lines":         strings.Repeat("static const int value = 1;\n", 1500) + strings.Repeat("// "+comment+"\n", 5),
-		"one long line": strings.Repeat("value = 1; ", 4000) + "/* " + comment + comment + " */",
-		"few per page":  strings.Repeat(strings.Repeat("return compute(value, other);\n", 1200)+"// "+comment+"\n", 4),
+		"lines":             strings.Repeat("static const int value = 1;\n", 1500) + strings.Repeat("// "+comment+"\n", 5),
+		"one long line":     strings.Repeat("value = 1; ", 4000) + "/* " + comment + comment + " */",
+		"after a long line": strings.Repeat("x", 40000) + "// 中文\n" + strings.Repeat("// "+comment+"\n", 5),
+		"few per page":      strings.Repeat(strings.Repeat("return compute(value, other);\n", 1200)+"// "+comment+"\n", 4),
 	} {
 		t.Run(name, func(t *testing.T) {
 			data, err := Encode(value, Format{Encoding: "GBK"}, testTextLimit)

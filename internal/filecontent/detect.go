@@ -86,13 +86,16 @@ func detectionSample(data []byte, limit int) []byte {
 		if start < 0 {
 			continue
 		}
-		if room := limit - len(sample); len(line) > room {
+		room := limit - len(sample)
+		if len(line) > room {
 			// The first byte above ASCII always starts a character, so the
 			// plain start of a very long line can be left out.
 			line = line[start:]
-			return append(sample, line[:min(len(line), room)]...)
 		}
-		sample = append(sample, line...)
+		sample = append(sample, line[:min(len(line), room)]...)
+		if len(sample) == limit {
+			break
+		}
 	}
 	return sample
 }
