@@ -258,6 +258,7 @@ func TestADBForwardUpdateOnlyAcceptsPort(t *testing.T) {
 func resetADBForwardCleanups() {
 	adbForwardCommands.mu.Lock()
 	adbForwardCommands.pending = nil
+	adbForwardCommands.gen = nil
 	adbForwardCommands.mu.Unlock()
 }
 
@@ -429,7 +430,56 @@ func (c *blockedADBForwardClient) ListForwards(context.Context, string, adb.Forw
 	return nil, nil
 }
 
+func TestADBForwardDetachedClosePreservesRecreatedMapping(t *testing.T) {
+	t.Cleanup(resetADBForwardCleanups)
+	first := newTestState(t, Options{})
+	second := newTestState(t, Options{WindowID: 2})
+	client := &fakeADBForwardClient{}
+	first.adbForwardClient = client
+	second.adbForwardClient = client
+	host := Host{Address: "device", Protocol: protocolADB}
+	first.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBForward, LocalPort: 19086, DestinationPort: 9081}}
+	first.startADBForward(&first.forwards[0], host)
+	first.applyForwardStartResult(&first.forwards[0], <-first.forwardStarts)
+
+	client.mu.Lock()
+	client.err = adb.ErrADBNotFound
+	client.mu.Unlock()
+	first.removeForwardByID(1)
+	first.adbForwardJobs.Wait()
+	first.drainAI()
+
+	client.mu.Lock()
+	client.err = nil
+	client.mu.Unlock()
+	second.forwards = []forwardRecord{{ID: 2, Mode: portforward.ModeADBForward, LocalPort: 19086, DestinationPort: 9081}}
+	second.startADBForward(&second.forwards[0], host)
+	second.applyForwardStartResult(&second.forwards[0], <-second.forwardStarts)
+
+	// Closing the older window must not remove the mapping recreated by another window.
+	first.Close()
+	first.adbForwardJobs.Wait()
+	first.drainAI()
+	WaitForADBForwards(time.Second)
+	client.mu.Lock()
+	if len(client.removed) != 0 {
+		client.mu.Unlock()
+		t.Fatalf("closing superseded window removed live mapping: removed=%d", len(client.removed))
+	}
+	client.mu.Unlock()
+
+	// Closing the new owner must still remove its mapping.
+	second.Close()
+	second.adbForwardJobs.Wait()
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if len(client.removed) != 1 {
+		t.Fatalf("removed = %d, want 1 when new owner closes", len(client.removed))
+	}
+}
+
 func TestADBForwardExitBoundsBlockedRetry(t *testing.T) {
+	t.Cleanup(resetADBForwardCleanups)
 	client := &blockedADBForwardClient{entered: make(chan struct{}), release: make(chan struct{})}
 	m := adbForwardMapping{client: client, serial: "device", direction: adb.ReverseToHost, listen: 19085, target: 9081}
 	adbForwardCommands.setPending(m, true)

@@ -21,6 +21,7 @@ type adbForwardOps struct {
 	mu      sync.Mutex
 	tails   map[string]chan struct{}
 	pending map[string]adbForwardMapping // failed removals outlive their window
+	gen     map[string]uint64            // incremented when a run creates a mapping on key
 }
 
 var adbForwardCommands adbForwardOps
@@ -30,6 +31,29 @@ type adbForwardMapping struct {
 	serial         string
 	direction      adb.ForwardDirection
 	listen, target int
+}
+
+func (q *adbForwardOps) claim(m adbForwardMapping) uint64 {
+	key := adbForwardOpKey(m.serial, m.direction, m.listen)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.gen == nil {
+		q.gen = make(map[string]uint64)
+	}
+	q.gen[key]++
+	delete(q.pending, key)
+	return q.gen[key]
+}
+
+func (q *adbForwardOps) superseded(m adbForwardMapping, gen uint64) bool {
+	if gen == 0 {
+		return false
+	}
+	key := adbForwardOpKey(m.serial, m.direction, m.listen)
+	q.mu.Lock()
+	current := q.gen[key]
+	q.mu.Unlock()
+	return current != gen
 }
 
 func (q *adbForwardOps) setPending(m adbForwardMapping, pending bool) {
@@ -264,8 +288,8 @@ func (state *State) startADBForward(forward *forwardRecord, host Host) {
 		run.created = err == nil
 		if run.created {
 			// A new listener on this port supersedes any cleanup left from an
-			// older mapping.
-			adbForwardCommands.setPending(run.adbForwardMapping, false)
+			// older mapping, including detached runs in other windows.
+			run.gen = adbForwardCommands.claim(run.adbForwardMapping)
 		}
 		select {
 		case state.forwardStarts <- forwardStartResult{forwardID: forwardID, startID: startID, err: err}:
@@ -300,6 +324,7 @@ type adbForwardRun struct {
 	owner    *State
 	stopped  chan struct{}
 	created  bool
+	gen      uint64
 	stopping bool // window thread only
 }
 
@@ -326,11 +351,15 @@ func (run *adbForwardRun) stop() {
 	run.enqueue(func() {
 		var err error
 		if run.created {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err = run.remove(ctx)
-			cancel()
-			run.created = err != nil
-			adbForwardCommands.setPending(run.adbForwardMapping, err != nil)
+			if adbForwardCommands.superseded(run.adbForwardMapping, run.gen) {
+				run.created = false
+			} else {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				err = run.remove(ctx)
+				cancel()
+				run.created = err != nil
+				adbForwardCommands.setPending(run.adbForwardMapping, err != nil)
+			}
 		}
 		run.owner.aiPostWithInvalidator(func(state *State) {
 			run.stopping = false
