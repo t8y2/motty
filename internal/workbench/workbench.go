@@ -534,6 +534,9 @@ const (
 // Paint reads it synchronously and never starts work or allocates background
 // resources.
 type State struct {
+	// connectAnim paces the connecting card's animation repaints with a timer
+	// of its own; see requestConnectAnimation.
+	connectAnim         connectAnimationHeartbeat
 	connectionTimings   connectionTimingsDialog
 	lockUI              appLockUI
 	cancelLockAction    context.CancelFunc
