@@ -77,6 +77,8 @@ func TestWrapIsolatesFatalPOSIXOptionsInSubshell(t *testing.T) {
 		"echo \"foo$(echo bar)\" && set -e",
 		"cat <<EOF; set -e\nhello\nEOF",
 		"if (( 1 << 2 )); then set -e; fi",
+		"set -e\nx=$(case a in a) echo ok;; esac)\nfalse",
+		"set -e\necho \"unterminated",
 	}
 	for _, cmd := range cases {
 		t.Run(strings.ReplaceAll(cmd, "\n", "\\n"), func(t *testing.T) {

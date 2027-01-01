@@ -10,9 +10,9 @@ import "strings"
 func EnablesFatalPOSIXOption(src string) bool {
 	p := &parser{src: src}
 	p.run()
-	if p.err != "" {
-		return false
-	}
+	// Still inspect commands already parsed before a later syntax or lexer error
+	// (for example a `case` inside `$(...)` tripping scanClose) so a direct
+	// top-level `set -e` / `set -u` is never dropped back into a brace group.
 	for _, pl := range p.pipes {
 		for _, c := range pl {
 			if c.noexec || c.subshell || c.nameIdx >= len(c.words) {
