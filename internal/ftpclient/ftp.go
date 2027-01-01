@@ -1583,6 +1583,16 @@ func IsNotFoundError(err error) bool {
 	return isNotFoundReason(ftpErrorReason(err))
 }
 
+// IsExistError reports whether err is a server reply meaning the target path
+// already exists, inspecting only the reply reason outside echoed filenames.
+func IsExistError(err error) bool {
+	if err == nil || IsPermissionError(err) {
+		return false
+	}
+	text := strings.ToLower(ftpErrorReason(err))
+	return strings.Contains(text, "exists") || strings.Contains(text, "already")
+}
+
 func isNotFoundFTP(err error) bool {
 	var fe *ftpError
 	if !errors.As(err, &fe) || IsPermissionError(err) {

@@ -3044,6 +3044,22 @@ func TestFTPErrorQuotedFilenameDoesNotSpoofClassification(t *testing.T) {
 			t.Errorf("isNotFoundFTP(%d target=%q %q) = %v, want %v", tc.code, tc.target, tc.text, got, tc.wantNotFound)
 		}
 	}
+
+	for _, tc := range []struct {
+		target string
+		text   string
+		want   bool
+	}{
+		{target: "/already exists.txt", text: `550 无法打开 "already exists.txt"`, want: false},
+		{target: "/already exists.txt", text: `550 /already exists.txt: 无法打开`, want: false},
+		{target: "/already exists.txt", text: `550 /already exists.txt: File exists`, want: true},
+		{target: "/file.txt", text: `550 Permission denied: already exists`, want: false},
+	} {
+		err := &ftpError{code: 550, target: tc.target, text: tc.text}
+		if got := IsExistError(err); got != tc.want {
+			t.Errorf("IsExistError(target=%q %q) = %v, want %v", tc.target, tc.text, got, tc.want)
+		}
+	}
 }
 
 func TestStatUnquotedProFTPDFilenameDoesNotSpoofClassification(t *testing.T) {

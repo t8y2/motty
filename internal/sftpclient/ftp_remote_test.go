@@ -620,10 +620,11 @@ func TestFTPBackendGBKChinesePermissionRefusalBlocksUpload(t *testing.T) {
 	}{
 		{path: "/不存在说明.txt", msg: `ftp: 550 无法打开 "不存在说明.txt"`},
 		{path: "/nothing to.txt", msg: `ftp: 550 无法打开 "nothing to.txt"`},
+		{path: "/already exists.txt", msg: `ftp: 550 无法打开 "already exists.txt"`},
 	} {
 		fake.statErrs = map[string]error{tc.path: errors.New(tc.msg)}
-		if err := remote.CreateFile(tc.path); err == nil || errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("CreateFile(%s) after %q = %v, want non-NotExist error", tc.path, tc.msg, err)
+		if err := remote.CreateFile(tc.path); err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrExist) {
+			t.Fatalf("CreateFile(%s) after %q = %v, want ambiguous error", tc.path, tc.msg, err)
 		}
 		if _, ok := fake.files[tc.path]; ok {
 			t.Fatalf("CreateFile(%s) wrote after %q", tc.path, tc.msg)
