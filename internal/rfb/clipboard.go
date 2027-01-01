@@ -172,14 +172,8 @@ func (client *Client) clipboardCaps(flags uint32, payload []byte) error {
 	client.clipWantNotify = flags&clipNotify != 0
 	client.clipMax = maxUnsolicited
 	client.mu.Unlock()
-	// Advertise what we take unsolicited, not zero: a server that announces a
-	// change and then fails to answer our Notify with a Request (the answer
-	// crosses the X selection machinery asynchronously, and x0vncserver only
-	// asks once it holds the data) would otherwise never see our text. With a
-	// nonzero size the server that does not answer takes the text as an
-	// unsolicited Provide, which the protocol allows up to this size.
 	const advertise = clipRequest | clipNotify | clipProvide
-	if err := client.write(extendedMessage(clipCaps|advertise|clipUTF8, binary.BigEndian.AppendUint32(nil, uint32(MaxClipboard)))); err != nil {
+	if err := client.write(extendedMessage(clipCaps|advertise|clipUTF8, binary.BigEndian.AppendUint32(nil, 0))); err != nil {
 		return err
 	}
 	return client.settleClipboard()
@@ -263,33 +257,26 @@ func (client *Client) clipboardPeeked() error {
 }
 
 // sendExtendedClipboard keeps text for the server's Request and hands it over.
-// A server that takes a Notify is told the text changed and sent the Provide;
-// one that does not (libvncserver) gets the text as an unsolicited Provide right
-// away, which the spec allows up to its advertised size. The Provide goes out
-// with every send: a server whose Request never comes (its X selection read can
-// fail silently, as x0vncserver's does) already has the copy, and one that
-// answers both ways takes the latest text twice. A limit the server advertised
-// as zero (TigerVNC's own) bounds nothing: its SConnection reads a Provide of
-// any size (see the FIXME there), so zero means no limit rather than none.
+// A server that takes a Notify is told the text changed and sends the Request;
+// one that does not (libvncserver) gets the text as an unsolicited Provide
+// right away, which the spec allows up to its advertised size. A zero limit
+// keeps that word: the spec reserves it to "force all clipboard updates to be
+// sent in the form of a notify action", so the text waits for the peer's
+// Request and is never provided unasked. Verified against TigerVNC 1.12: its
+// Xvnc answers the announcement with a Request once a client of the remote
+// desktop pastes, and its x0vncserver carries no clipboard at all.
 func (client *Client) sendExtendedClipboard(text string) error {
 	wire := clipboardWire(text)
 	client.mu.Lock()
 	client.clip = wire
-	client.mu.Unlock()
 	notify, maxUnsolicited := client.clipWantNotify, client.clipMax
-	if maxUnsolicited != 0 && len(wire) > maxUnsolicited {
-		// Beyond the size the server said it takes without asking: announce
-		// the change and let its Request pull the text.
-		return client.write(extendedMessage(clipNotify|clipUTF8, nil))
-	}
-	if notify {
-		if err := client.write(extendedMessage(clipNotify|clipUTF8, nil)); err != nil {
+	client.mu.Unlock()
+	if !notify && (maxUnsolicited == 0 || len(wire) <= maxUnsolicited) {
+		message, err := provideMessage(wire)
+		if err != nil {
 			return err
 		}
+		return client.write(message)
 	}
-	message, err := provideMessage(wire)
-	if err != nil {
-		return err
-	}
-	return client.write(message)
+	return client.write(extendedMessage(clipNotify|clipUTF8, nil))
 }
