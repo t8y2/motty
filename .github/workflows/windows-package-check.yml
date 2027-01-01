@@ -5,6 +5,11 @@ name: Windows package check
 
 on:
   workflow_dispatch:
+    inputs:
+      win7:
+        description: Include the Win7 portable ZIP
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,4 +34,5 @@ jobs:
     with:
       viva: ${{ needs.viva.outputs.commit }}
       upload: false
+      win7: ${{ inputs.win7 }}
     secrets: inherit

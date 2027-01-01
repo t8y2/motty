@@ -894,6 +894,9 @@ func wrapContentWindowIcon(
 // updater replaces the program with a newer release, or is nil when there is
 // nowhere to keep downloads.
 func updater() workbench.Updater {
+	if buildinfo.Windows7Portable {
+		return nil // The ordinary update feed can offer a ZIP that cannot start on Windows 7.
+	}
 	if elevatedRun {
 		return nil // a program that replaces itself does so from the user's copy
 	}

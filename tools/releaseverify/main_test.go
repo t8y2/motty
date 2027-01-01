@@ -60,7 +60,7 @@ func TestParseChecksums(t *testing.T) {
 }
 
 func TestExpectedAssetsCoversTheMatrix(t *testing.T) {
-	assets := expectedAssets(testVersion)
+	assets := expectedAssets(testVersion, "")
 	if len(assets) != 22 {
 		t.Fatalf("expected 22 assets, got %d", len(assets))
 	}
@@ -77,6 +77,15 @@ func TestExpectedAssetsCoversTheMatrix(t *testing.T) {
 	}
 }
 
+func TestReleaseNotesOptInToWin7Portable(t *testing.T) {
+	const asset = "motty-0.1.6-windows-amd64-win7.zip"
+	base := expectedAssets(testVersion, "Windows portable ZIPs")
+	withWin7 := expectedAssets(testVersion, "| Windows 7 (x64) | `"+asset+"` |")
+	if len(withWin7) != len(base)+1 || withWin7[len(withWin7)-3] != asset {
+		t.Fatalf("unexpected Win7 asset matrix: %v", withWin7)
+	}
+}
+
 func TestCheckAssets(t *testing.T) {
 	signatures := []byte("one signature line\n")
 	checksums, _ := checksumsFor(t, signatures)
@@ -89,7 +98,7 @@ func TestCheckAssets(t *testing.T) {
 	}
 	assets = append(assets, githubAsset{Name: "SIGNATURES", Digest: "sha256:" + checksums["SIGNATURES"]})
 	assets = append(assets, githubAsset{Name: "SHA256SUMS"})
-	expected := expectedAssets(testVersion)
+	expected := expectedAssets(testVersion, "")
 	if problems := checkAssets(expected, assets, checksums, signatures); len(problems) != 0 {
 		t.Fatalf("unexpected problems: %v", problems)
 	}

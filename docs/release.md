@@ -116,6 +116,24 @@ and where `SHA256SUMS` is written: a build job that signed only its own platform
 would have its manifest replaced by the other job's upload. The Linux packages
 are not code-signed.
 
+## Include the Windows 7 portable ZIP
+
+Add a Windows 7 (x64) row to the committed release notes and name the ZIP
+in backticks, for example `motty-0.5.24-windows-amd64-win7.zip` for version
+0.5.24. The tag and draft carry these same notes. The filename opts that
+release into the Win7 build and makes the ZIP a required asset at the
+Checksums gate. The Windows job builds the ZIP with the pinned XTLS Go patch
+and signs its executable with the same Windows signing service.
+
+To try the package before tagging, run **Windows package check** with
+`win7` enabled. The trial stores the packages as workflow artifacts.
+`tools/release.sh --platforms windows --win7 --viva-ref <commit>` is the
+corresponding local packaging command.
+
+The Win7 ZIP is for remote SSH on Windows 7 SP1 x64 with Platform Update
+KB2670838. It uses manual updates from the release page. Download a newer
+Win7 ZIP and replace the executable beside the existing `motty-data` folder.
+
 ## The Viva update feed
 
 Every release publishes two update feeds during the migration:
@@ -152,7 +170,7 @@ The tag is a promise that the artifacts are right, so the *Checksums* job proves
 it before *Publish* runs. `tools/release.sh --sums TAG --expect-viva SHA` stops
 the release unless
 
-- the draft holds exactly the twenty-two assets of the matrix and nothing else;
+- the draft holds the twenty-two standard assets and the Win7 ZIP when declared in the notes;
 - `SHA256SUMS` lists every package and matches the uploaded bytes;
 - `SIGNATURES` has one line per package and each signature verifies against the
   key compiled into the app, bound to that file name and version;
@@ -161,7 +179,7 @@ the release unless
 
 `--verify TAG --expect-viva SHA` runs the same checks on a release without
 signing or uploading anything, and `--check-dir DIR --version V` runs the file
-checks on a build directory. What the gate cannot see is the app itself: tests
+checks on a build directory. Add `--win7` to check a matrix that includes the Win7 ZIP. What the gate cannot see is the app itself: tests
 and, when a change touches windows, input or updates, a headless run are still
 what keeps a release worth publishing.
 

@@ -11,9 +11,12 @@
 #   tools/release.sh --verify TAG --expect-viva SHA
 #   tools/release.sh --check-dir DIR --version V [--pubkey KEY]
 #
+# --win7 includes the Windows 7 portable ZIP in a trial Windows build or
+# --check-dir. Tagged releases take this choice from the committed notes.
+#
 # --sums is the last step of a release, and the gate in front of publishing it:
 # it signs the whole matrix, writes SHA256SUMS, and then refuses the release
-# unless it carries exactly the twenty-two assets of the matrix, SHA256SUMS matches
+# unless it carries exactly the declared assets of the matrix, SHA256SUMS matches
 # the files, every signature verifies against the key compiled into the app, the
 # title is "Motty <tag>", the release is still a draft, and its notes name the
 # expected Viva commit. --verify runs the same checks on a release without
@@ -78,13 +81,14 @@ appimage_runtime_x86_64_sha256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f
 appimage_runtime_aarch64_sha256=9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900
 ref=HEAD viva_ref=main out="" installer="" tag="" notes="" sums_tag="" platforms=""
 verify_tag="" check_dir="" check_version="" pubkey="" expect_viva=""
-linux_deb="" qt_adapter=""
+linux_deb="" qt_adapter="" win7=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--ref) ref=$2; shift 2 ;;
 	--viva-ref) viva_ref=$2; shift 2 ;;
 	--out) out=$2; shift 2 ;;
 	--platforms) platforms=$2; shift 2 ;;
+	--win7) win7=1; shift ;;
 	--linux-deb) linux_deb=$2; shift 2 ;;
 	--qt-webengine-adapter) qt_adapter=$2; shift 2 ;;
 	--installer) installer=$2; shift 2 ;;
@@ -106,7 +110,7 @@ if [ -n "$linux_deb" ]; then
 		amd64|arm64) ;;
 		*) echo "--linux-deb expects amd64 or arm64" >&2; exit 2 ;;
 	esac
-	if [ -n "$tag$sums_tag$verify_tag$check_dir$installer" ] || { [ -n "$platforms" ] && [ "$platforms" != linux ]; }; then
+	if [ -n "$tag$sums_tag$verify_tag$check_dir$installer" ] || [ "$win7" = 1 ] || { [ -n "$platforms" ] && [ "$platforms" != linux ]; }; then
 		echo "--linux-deb builds a single local package; use the release matrix for upload or verification" >&2
 		exit 2
 	fi
@@ -123,9 +127,13 @@ sums_packages() { if [ -f SIGNATURES ]; then sums motty* SIGNATURES; else sums m
 
 manifest_version() { sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$here/viva.toml" | head -1; }
 
-# The matrix of a release: twenty packages and two manifests. Keep this in one
-# place; --sums verifies a release against it and the build jobs check the
-# platforms they were asked for.
+win7_archive() { printf 'motty-%s-windows-amd64-win7.zip' "$1"; }
+
+# The committed notes declare the optional download, so reruns build and verify
+# the same matrix as the tag originally authorized.
+win7_in_notes() { grep -F -- "\`$(win7_archive "$1")\`" >/dev/null; }
+
+# The release matrix with the optional Win7 portable ZIP.
 release_assets() {
 	cat <<-EOF
 	motty-$1-darwin-arm64.dmg
@@ -151,6 +159,10 @@ release_assets() {
 	SHA256SUMS
 	SIGNATURES
 	EOF
+	if [ "$win7" = 1 ]; then
+		win7_archive "$1"
+		printf '\n'
+	fi
 }
 
 # check_release_dir DIR VERSION [PUBKEY] refuses a directory that is not the
@@ -234,6 +246,8 @@ if [ -n "$verify_tag" ]; then
 	[ -n "$expect_viva" ] || { echo "--verify needs --expect-viva <sha>: the notes and the build must name the same frame" >&2; exit 2; }
 	version=$(manifest_version)
 	[ -n "$version" ] || { echo "no version in viva.toml" >&2; exit 1; }
+	win7=0
+	if win7_in_notes "$version" < "$here/docs/releases/$version.md"; then win7=1; fi
 	# The body is cheap to read and the assets are not: refuse a release whose
 	# notes or title are wrong before downloading the matrix.
 	check_release_body "$verify_tag" "$expect_viva"
@@ -253,6 +267,8 @@ if [ -n "$sums_tag" ]; then
 	[ -n "$expect_viva" ] || { echo "--sums needs --expect-viva <sha>: the notes and the build must name the same frame" >&2; exit 2; }
 	version=$(manifest_version)
 	[ -n "$version" ] || { echo "no version in viva.toml" >&2; exit 1; }
+	win7=0
+	if win7_in_notes "$version" < "$here/docs/releases/$version.md"; then win7=1; fi
 	# A published release is final: its assets are what installed copies already
 	# downloaded, and rewriting them would break the signatures the feed carries.
 	[ "$(gh release view "$sums_tag" --json isDraft --jq .isDraft)" = true ] || {
@@ -309,6 +325,13 @@ if [ -n "$tag" ] && [ "$tag" != "v$version" ]; then
 	echo "the release tag is $tag but viva.toml says version $version: the tag must be v$version" >&2
 	exit 1
 fi
+if [ -n "$tag" ]; then
+	if [ "$win7" = 1 ]; then
+		echo "tagged releases opt in to Win7 through docs/releases/$version.md" >&2
+		exit 2
+	fi
+	if git -C "$here" show "$commit:docs/releases/$version.md" | win7_in_notes "$version"; then win7=1; fi
+fi
 if [ -n "$linux_deb" ]; then
 	out=${out:-$here/build/deb-$version-$linux_deb}
 else
@@ -360,21 +383,21 @@ windows_conpty_files() {
 	;;
 	esac
 }
+build_program() {
+	local target=$1 arch=$2 program=$3 tags=$4
+	# Package uses a supplied program as it is, signature included.
+	"$work/viva-cli" build --target "$target" --arch "$arch" --tags "$tags" -o "$program" || return
+	[ "$target" != windows ] || "$work/viva-cli" sign --target windows --program "$program" || return
+	go run ./tools/checkbuild -program "$program" -revision "$commit" -time "$commit_time" -target "$target" -arch "$arch"
+}
 build_package() {
 	local target=$1 arch=$2 program
 	shift 2
 	program="$work/program-$target-$arch/motty"
 	[ "$target" != windows ] || program="$program.exe"
-	# Build once, check the executable itself (including foreign targets), then
-	# package those same bytes. Explicit returns also work inside the Windows
-	# conditional below, where bash suppresses errexit inside called functions.
 	local tags=""
 	[ -z "$qt_adapter" ] || tags=vivagtk
-	"$work/viva-cli" build --target "$target" --arch "$arch" --tags "$tags" -o "$program" || return
-	# Package uses a supplied program as it is, signature included, so the
-	# Windows executable is signed here, before the check reads its bytes.
-	[ "$target" != windows ] || "$work/viva-cli" sign --target windows --program "$program" || return
-	go run ./tools/checkbuild -program "$program" -revision "$commit" -time "$commit_time" -target "$target" -arch "$arch" || return
+	build_program "$target" "$arch" "$program" "$tags" || return
 	local -a conpty=() portable=()
 	if [ "$target" = windows ]; then
 		local entry
@@ -494,6 +517,13 @@ if want windows; then
 			[ "$strict" != 1 ] || exit 1
 		fi
 	done
+	if [ "$win7" = 1 ]; then
+		echo "== Windows 7 portable"
+		win7_go=$(bash ./tools/build-win7-go.sh "$work/win7-sdk" go.mod)
+		program="$work/program-windows-amd64-win7/motty.exe"
+		VIVA_GO="$win7_go" GOTOOLCHAIN=local build_program windows amd64 "$program" mottywin7
+		go run ./tools/portablezip -program "$program" -time "$commit_time" -o "$out/$(win7_archive "$version")"
+	fi
 fi
 
 rm -rf "$out/Motty.app"
@@ -527,6 +557,7 @@ if [ "$strict" = 1 ]; then
 		have 'motty-*-windows-arm64-setup.exe'
 		have 'motty-*-windows-amd64.zip'
 		have 'motty-*-windows-arm64.zip'
+		if [ "$win7" = 1 ]; then have "$(win7_archive "$version")"; fi
 	fi
 	[ "$missing" = 0 ] || { echo "refusing to upload an incomplete release" >&2; exit 1; }
 fi
