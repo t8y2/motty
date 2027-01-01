@@ -101,10 +101,8 @@ func (state *State) applyAutoLog(cfg autoLogSettings) {
 		case cfg.Directory != previous.Directory:
 			// Redirect only running logs. Do not resume a tab stopped by the user
 			// or start logging an older connection without its consent.
-			strip := t.outputLog.strip
 			state.stopTerminalOutputLog(t)
 			state.startAutoOutputLog(session)
-			t.outputLog.strip = strip
 		default:
 			t.outputLog.auto.days.Store(int32(cfg.retention()))
 			t.outputLog.auto.segmentMB.Store(int32(cfg.fileSizeMB()))

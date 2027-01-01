@@ -137,7 +137,7 @@ func TestAutoOutputLogScopeAndManualFallback(t *testing.T) {
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
 	state.toggleTerminalOutputLog(session)
 	state.applyAutoLog(autoLogSettings{})
-	state.appendTerminalOutputLog(term, []byte("manual"))
+	state.withTerminalOutputLog(term, func() { term.write([]byte("manual")) })
 	state.toggleTerminalOutputLog(session)
 	if data, err := os.ReadFile(path); err != nil || string(data) != "manual" {
 		t.Fatalf("fallback = %q, %v", data, err)
@@ -188,7 +188,7 @@ func TestAutoOutputLogSerialProtocol(t *testing.T) {
 		t.Fatal("serial connection was not logged")
 	}
 	w := term.outputLog.auto
-	state.appendTerminalOutputLog(term, []byte("boot ok\r\n"))
+	state.withTerminalOutputLog(term, func() { term.write([]byte("boot ok\r\n")) })
 	state.flushTerminalOutputLog(term)
 	state.closeAutoOutputLog(term)
 	select {

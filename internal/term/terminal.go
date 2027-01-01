@@ -222,6 +222,8 @@ type historyRing struct {
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
 	outputLine     func(string, uint64)
+	logLine        func(string, uint64, bool)
+	logSawCR       bool // a CR arrived on the current logical line before LF
 	cols, rows     int
 	wordSeparators string
 
@@ -492,6 +494,37 @@ func (t *Terminal) emitOutputLine() {
 			t.outputLine(line, id)
 		}
 	}
+}
+
+// maxLogLineBytes caps the logical line text delivered to SetLogLine and
+// LogLiveLine so untrusted streams cannot allocate unbounded strings.
+const maxLogLineBytes = 64 << 10
+
+// SetLogLine installs a receiver for main-screen logical lines when LF, VT, FF
+// or NEL advances the line. Unlike SetOutputLine, it does not fire on
+// cursor-positioning escapes, so append-only logs do not duplicate lines.
+// crlf reports whether a carriage return was seen on the line before the
+// linefeed. The receiver runs inside Write and must not write to the terminal.
+func (t *Terminal) SetLogLine(receive func(text string, id uint64, crlf bool)) { t.logLine = receive }
+
+// LogLiveLine returns the current main-screen logical line text and identity
+// for flushing when logging starts, stops or redirects.
+func (t *Terminal) LogLiveLine(maxBytes int) (text string, id uint64, ok bool) {
+	if t == nil || t.onAlt || t.cy < 0 || t.cy >= len(t.scr.lines) {
+		return "", 0, false
+	}
+	index := t.cy + t.activeHistory().histCount
+	text, _, ok = t.logicalLineText(index, maxBytes, true)
+	return text, t.scr.lines[t.cy].logical, ok
+}
+
+func (t *Terminal) emitLogLine() {
+	if t.logLine != nil && !t.onAlt {
+		if line, id, ok := t.LogLiveLine(maxLogLineBytes); ok {
+			t.logLine(line, id, t.logSawCR)
+		}
+	}
+	t.logSawCR = false
 }
 
 // SetLineDropped reports each line ID evicted from the oldest end of the buffer.
@@ -991,6 +1024,7 @@ func (t *Terminal) resetState() {
 	t.setSync(false)
 	t.cx, t.cy, t.pend = 0, 0, false
 	t.crAtStart = false
+	t.logSawCR = false
 	t.top, t.bot = 0, t.rows-1
 	t.charsets, t.gl = [4]charset{}, 0
 	t.cursor, t.cursorSteady = t.defaultCursor, false

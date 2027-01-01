@@ -4,101 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/termoutput"
 )
 
-// Manual and automatic logs consume the same decoded terminal stream, from
-// the moment logging starts. They share the Stop action. Saving a screen
-// snapshot and recording a replay have separate lifetimes and formats.
+// Manual and automatic logs consume the terminal's main-screen logical lines
+// during remote writes, from the moment logging starts. They share the Stop
+// action. Saving a screen snapshot and recording a replay have separate
+// lifetimes and formats.
 
-// outputLogStripper turns a stream of terminal output into the text it leaves
-// on the screen: printable characters (the bytes arrive already decoded to
-// UTF-8) and tabs, newlines and carriage returns are kept; escape sequences
-// and the other C0 controls are dropped. It is a streaming state machine, so a
-// sequence that straddles a chunk boundary is still stripped. A final byte
-// that ends no sequence is dropped with it, the way the emulator would.
-type outputLogStripper struct {
-	state   uint8
-	midLine bool
-	afterCR bool
-}
+// outputLogMaxLine bounds the logical line text read from the terminal when
+// flushing an unfinished line on stop or redirect.
+const outputLogMaxLine = 64 << 10
 
-const (
-	logGround = iota
-	logEscape // after ESC, before the sequence type is known
-	logCSI    // after ESC [, in parameters and intermediates
-	logString // inside OSC/DCS/SOS/PM/APC, waiting for BEL or ST
-	logStringESC
-)
-
-func (strip *outputLogStripper) append(dst, src, timestamp []byte) []byte {
-	for _, b := range src {
-		switch strip.state {
-		case logGround:
-			switch {
-			case b == 0x1b:
-				strip.state = logEscape
-			case b == '\t', b == '\n', b == '\r', b >= 0x20 && b != 0x7f:
-				if len(timestamp) != 0 {
-					if !strip.midLine && !(strip.afterCR && b == '\n') {
-						dst = append(dst, timestamp...)
-					}
-					strip.midLine = b != '\n' && b != '\r'
-					strip.afterCR = b == '\r'
-				}
-				dst = append(dst, b)
-			}
-		case logEscape:
-			switch {
-			case b == '[':
-				strip.state = logCSI
-			case b == ']', b == 'P', b == 'X', b == '^', b == '_':
-				strip.state = logString
-			case b == 0x1b:
-				// A new escape abandons the incomplete one, as the parser does.
-			case b >= 0x20 && b <= 0x2f:
-				// An intermediate: the escape continues.
-			default:
-				strip.state = logGround
-			}
-		case logCSI:
-			switch {
-			case b >= 0x30 && b <= 0x3f, b >= 0x20 && b <= 0x2f:
-				// Parameters and intermediates: the sequence continues.
-			case b == 0x1b:
-				strip.state = logEscape
-			default:
-				// The final byte (0x40-0x7e), or noise: either way it ends it.
-				strip.state = logGround
-			}
-		case logString:
-			switch b {
-			case 0x07:
-				strip.state = logGround
-			case 0x1b:
-				strip.state = logStringESC
-			}
-		case logStringESC:
-			switch {
-			case b == '\\':
-				strip.state = logGround
-			case b == '[':
-				// ESC [ ends an OSC by convention and opens a CSI.
-				strip.state = logCSI
-			case b == 0x1b:
-				// Another ESC waits for its own terminator.
-			default:
-				strip.state = logString
-			}
-		}
-	}
-	return dst
-}
-
-// terminalOutputLog is one terminal's live log file and the stream state that
+// terminalOutputLog is one terminal's live log file and the line state that
 // goes with it. It is active between the toggle that picks the file and the
 // toggle, disconnect or close that stops it.
 type terminalOutputLog struct {
@@ -106,9 +28,12 @@ type terminalOutputLog struct {
 	auto       *autoOutputWriter
 	path       string
 	active     bool
-	strip      outputLogStripper
 	timeLayout string
-	// pending is stripped text waiting for the pump to hand it to the file.
+	midLine    bool
+	afterCR    bool
+	skipLineID uint64
+	skipPrefix string
+	// pending is normalized text waiting for the pump to hand it to the file.
 	// applyOutput runs inside the frame's parse budget, so it must not touch
 	// the disk: one write per pump pass keeps a slow drive, network share or
 	// FUSE mount from stalling frames.
@@ -141,20 +66,74 @@ func (format outputLogTimeFormat) layout() string {
 
 // Continue the file's last line across logging sessions. If the file only
 // permits writing, wait for the next line before inserting a timestamp.
-func (strip *outputLogStripper) resumeLine(file *os.File) {
-	strip.midLine = true
+func (logger *terminalOutputLog) resumeLine(file *os.File) {
+	logger.midLine = true
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
 	if info.Size() == 0 {
-		strip.midLine = false
+		logger.midLine = false
 		return
 	}
 	var last [1]byte
 	if _, err := file.ReadAt(last[:], info.Size()-1); err == nil {
-		strip.afterCR = last[0] == '\r'
-		strip.midLine = last[0] != '\n' && !strip.afterCR
+		logger.afterCR = last[0] == '\r'
+		logger.midLine = last[0] != '\n' && !logger.afterCR
+	}
+}
+
+// markLiveLinePrefix records any text already present on the active terminal
+// line when logging starts or redirects so it is not written twice.
+func (logger *terminalOutputLog) markLiveLinePrefix(t *terminal) {
+	if t == nil || t.screen == nil {
+		return
+	}
+	if text, id, ok := t.screen.LogLiveLine(outputLogMaxLine); ok && text != "" {
+		logger.skipLineID = id
+		logger.skipPrefix = text
+	}
+}
+
+func (logger *terminalOutputLog) appendLine(text string, id uint64, ended, crlf bool, timestamp []byte) {
+	if logger.skipLineID != 0 {
+		if id == logger.skipLineID {
+			if strings.HasPrefix(text, logger.skipPrefix) {
+				text = text[len(logger.skipPrefix):]
+			}
+			if ended {
+				logger.skipLineID = 0
+				logger.skipPrefix = ""
+			}
+		} else {
+			logger.skipLineID = 0
+			logger.skipPrefix = ""
+		}
+	}
+	if !ended && text == "" {
+		return
+	}
+	if logger.afterCR {
+		// Complete an existing file's trailing bare CR before writing the next
+		// line (or its timestamp) so Notepad/Notepad++ do not split mid-entry.
+		logger.pending = append(logger.pending, '\n')
+		logger.afterCR = false
+	}
+	if len(timestamp) != 0 && !logger.midLine {
+		logger.pending = append(logger.pending, timestamp...)
+	}
+	logger.pending = append(logger.pending, text...)
+	if ended {
+		if crlf {
+			logger.pending = append(logger.pending, '\r', '\n')
+		} else {
+			logger.pending = append(logger.pending, '\n')
+		}
+		logger.midLine = false
+		return
+	}
+	if text != "" {
+		logger.midLine = true
 	}
 }
 
@@ -207,29 +186,56 @@ func (state *State) toggleTerminalOutputLog(session *Session) {
 		_ = os.Chmod(path, 0o600)
 	}
 	t.outputLog = terminalOutputLog{file: file, path: path, active: true, timeLayout: layout}
+	t.outputLog.markLiveLinePrefix(t)
 	if layout != "" && !created {
-		t.outputLog.strip.resumeLine(file)
+		t.outputLog.resumeLine(file)
 	}
 	state.showActionWarning(m.OutputLogFileTitle, m.OutputLogSecretNotice)
 	state.status = fmt.Sprintf(m.OutputLogStartedFmt, path)
 }
 
-// appendTerminalOutputLog keeps the stripped chunk as the shell delivered it,
-// in the buffer until the pump's flush.
-func (state *State) appendTerminalOutputLog(t *terminal, data []byte) {
+func (state *State) outputLogTimestampBytes(logger *terminalOutputLog, buf *[32]byte) []byte {
+	if logger.timeLayout == "" {
+		return nil
+	}
+	return state.wallNow().AppendFormat(buf[:0], logger.timeLayout)
+}
+
+// withTerminalOutputLog installs the live log receiver on the terminal screen
+// while fn writes decoded remote output, so local messages and secret input
+// are excluded and committed lines match the terminal's cell, width, tab-stop,
+// erase and combining-mark semantics.
+func (state *State) withTerminalOutputLog(t *terminal, fn func()) {
 	logger := &t.outputLog
-	if !logger.active || len(data) == 0 {
+	if !logger.active || t.screen == nil {
+		fn()
 		return
 	}
 	var buf [32]byte
-	var timestamp []byte
-	if logger.timeLayout != "" {
-		timestamp = state.wallNow().AppendFormat(buf[:0], logger.timeLayout)
+	t.screen.SetLogLine(func(text string, id uint64, crlf bool) {
+		if !logger.active {
+			return
+		}
+		logger.appendLine(text, id, true, crlf, state.outputLogTimestampBytes(logger, &buf))
+		if len(logger.pending) >= outputLogMaxPending {
+			state.flushTerminalOutputLog(t)
+		}
+	})
+	fn()
+	t.screen.SetLogLine(nil)
+}
+
+func (state *State) flushLiveOutputLogLine(t *terminal) {
+	logger := &t.outputLog
+	if !logger.active || t.screen == nil {
+		return
 	}
-	logger.pending = logger.strip.append(logger.pending, data, timestamp)
-	if len(logger.pending) >= outputLogMaxPending {
-		state.flushTerminalOutputLog(t)
+	text, id, ok := t.screen.LogLiveLine(outputLogMaxLine)
+	if !ok {
+		return
 	}
+	var buf [32]byte
+	logger.appendLine(text, id, false, false, state.outputLogTimestampBytes(logger, &buf))
 }
 
 // flushTerminalOutputLog hands the buffered text to the file. The pump calls it
@@ -260,6 +266,7 @@ func (state *State) flushTerminalOutputLog(t *terminal) {
 }
 
 func (state *State) stopTerminalOutputLog(t *terminal) {
+	state.flushLiveOutputLogLine(t)
 	state.flushTerminalOutputLog(t)
 	logger := &t.outputLog
 	if !logger.active {

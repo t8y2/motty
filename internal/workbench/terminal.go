@@ -2654,12 +2654,13 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	state.receiveBackgroundOutput(session)
 	t.lastShellOutput = state.now()
 	state.recordShellOutput(session, data)
-	state.appendTerminalOutputLog(t, data)
 	wasAlt := t.screen.Modes().AltScreen
 	beforeID, beforeVer := t.screen.LiveCursorStamp()
 	t.execPromptReadyChunk = false
 	t.aiWriting = wasExec
-	state.writeTriggerOutput(session, data, hidden)
+	state.withTerminalOutputLog(t, func() {
+		state.writeTriggerOutput(session, data, hidden)
+	})
 	state.noteTelnetLogin(session, data, hidden)
 	// Readline repeats the input marker when a resize repaints the same
 	// prompt. Only a new marker invalidates the erase for Locate.
@@ -2790,8 +2791,9 @@ func (state *State) shellEnded(session *Session) {
 	// decoder. Flush it to the screen before the session-local closing lines.
 	if tail := t.flushRemoteDecoder(); len(tail) > 0 {
 		state.recordShellOutput(session, tail)
-		state.appendTerminalOutputLog(t, tail)
-		t.writeScreen(tail)
+		state.withTerminalOutputLog(t, func() {
+			t.writeScreen(tail)
+		})
 	}
 	state.goLive(session) // whatever it said, and that it ended, is the terminal's to show
 	err := t.shell.Err()

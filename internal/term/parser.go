@@ -375,12 +375,14 @@ func (t *Terminal) control(b byte) {
 		t.scr.lines[t.cy].recordTab(start, t.cx)
 	case 0x0A, 0x0B, 0x0C: // LF, VT, FF
 		t.emitOutputLine()
+		t.emitLogLine()
 		t.pend = false
 		t.index()
 		if t.modes.Newline {
 			t.cx = 0
 		}
 	case 0x0D: // CR
+		t.logSawCR = true
 		if !t.onAlt && !t.crAtStart {
 			// Follow the cell just printed if a resize splits a CRLF.
 			// At the right edge a pending wrap or disabled autowrap

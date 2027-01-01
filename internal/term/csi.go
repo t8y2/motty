@@ -15,7 +15,9 @@ func (t *Terminal) escDispatch(b byte) {
 		t.pend = false
 		t.index()
 	case 'E':
+		t.logSawCR = true
 		t.emitOutputLine()
+		t.emitLogLine()
 		t.pend = false
 		t.cx = 0
 		t.index()
@@ -601,6 +603,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false
 	t.crAtStart = false
+	t.logSawCR = false
 	t.generation++
 	t.version++
 }
@@ -630,6 +633,7 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false
 	t.crAtStart = false
+	t.logSawCR = false
 	t.generation++
 	t.version++
 }
