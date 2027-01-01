@@ -1383,6 +1383,11 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 	}
+	if state.settingsCategory == settingsBackup {
+		if result, handled := state.stepperKey(event, &state.syncKeepEdit, hitSyncKeepValue, state.commitSyncKeepEdit); handled {
+			return result, true
+		}
+	}
 	if state.settingsCategory == settingsGeneral {
 		if result, handled := state.stepperKey(event, &state.workspacePanesEdit, hitSettingsWorkspacePanesValue, state.commitWorkspacePanesEdit); handled {
 			return result, true

@@ -1,6 +1,29 @@
 package workbench
 
-import "github.com/vivaui/viva/gfx"
+import (
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+// The number stepper row: a field wide enough for the digits between its two
+// buttons, in a control as wide as the other settings rows.
+const (
+	numberStepperValueWidth = float32(84)
+	numberStepperWidth      = float32(180)
+)
+
+// paintNumberStepper declares a settings row whose control is a − number +
+// stepper. Its middle field can be typed into; the buttons move the count by
+// one inside [minValue, maxValue].
+func (page *settingsPage) paintNumberStepper(label, description string, minus, value, plus gfx.ID, edit *numberStepperEdit, current, minValue, maxValue, digits int) {
+	page.lineWith(label, description, numberStepperWidth, func() {
+		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+			page.button(minus, "−", aiButtonOutline, current <= minValue)
+			edit.declare(value, label, numberStepperValueWidth, current, digits)
+			page.button(plus, "+", aiButtonOutline, current >= maxValue)
+		})
+	})
+}
 
 // stepperPointer gives a stepper's field the whole number on a press, so the
 // first digit replaces it instead of placing a caret. The press is handled

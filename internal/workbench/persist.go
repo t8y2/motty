@@ -375,7 +375,11 @@ type savedState struct {
 	// SyncExcluded is this installation's selection of what cloud sync exchanges,
 	// stored as the closed categories. It is device-local: it never becomes a
 	// shared record, and a computer without it syncs everything.
-	SyncExcluded       []syncCategory   `json:"sync_excluded,omitempty"`
+	SyncExcluded []syncCategory `json:"sync_excluded,omitempty"`
+	// SyncKeepVersions is how many replaced backups WebDAV and S3 keep on the
+	// service. Like the sync account it belongs to this installation; unset
+	// means versionKeep.
+	SyncKeepVersions   int              `json:"sync_keep_versions,omitempty"`
 	HostView           string           `json:"host_view,omitempty"`
 	HostOrder          string           `json:"host_order,omitempty"`
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
@@ -1287,6 +1291,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.AICLIProviders = state.savedAICLIProviders()
 	saved.Sync = state.savedSyncValue()
 	saved.SyncExcluded = state.syncScope.excludedCopy()
+	saved.SyncKeepVersions = state.syncKeepVersions
 	saved.HostView = state.hostView.saved()
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
@@ -1765,6 +1770,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.agentHostMode = agentHostModeFromSaved(saved.AgentHostMode)
 	state.restoreSync(saved.Sync)
 	state.syncScope = newSyncScope(saved.SyncExcluded)
+	state.syncKeepVersions = saved.SyncKeepVersions
 	state.hostView = hostViewFromString(saved.HostView)
 	if saved.HostSideWidth >= hostSideMinWidth && saved.HostSideWidth <= hostSideMaxWidth {
 		state.hostSide.width = saved.HostSideWidth

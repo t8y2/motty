@@ -3747,6 +3747,8 @@ var chineseTools = ToolsMessages{
 	SyncErrVersionsUnavailable:           "此同步服务不支持保留更早的备份。",
 	SyncAuto:                             "自动同步",
 	SyncAutoDescription:                  "启动时及本机数据变更后同步。",
+	SyncKeep:                             "旧备份保留数量",
+	SyncKeepDescription:                  "超出数量的旧备份会在下次上传后删除。",
 	SyncRunFailedFmt:                     "上次操作失败：%s",
 	SyncWorking:                          "正在与服务器通信",
 	SyncDone:                             "已与服务器同步。",

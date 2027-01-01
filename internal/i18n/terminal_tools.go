@@ -1125,6 +1125,8 @@ type ToolsMessages struct {
 	SyncErrVersionsUnavailable           string
 	SyncAuto                             string
 	SyncAutoDescription                  string
+	SyncKeep                             string
+	SyncKeepDescription                  string
 	SyncRunFailedFmt                     string
 	SyncWorking                          string
 	SyncDone                             string

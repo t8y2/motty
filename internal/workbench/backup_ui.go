@@ -50,6 +50,9 @@ var (
 	hitSyncNow             = tree.ID(backupUiHits, "sync-now")
 	hitSyncRestore         = tree.ID(backupUiHits, "sync-restore")
 	hitSyncAuto            = tree.ID(backupUiHits, "sync-auto")
+	hitSyncKeepMinus       = tree.ID(backupUiHits, "sync-keep-minus")
+	hitSyncKeepValue       = tree.ID(backupUiHits, "sync-keep-value")
+	hitSyncKeepPlus        = tree.ID(backupUiHits, "sync-keep-plus")
 	// hitSyncCategories is the list of content switches; an item is its index in
 	// syncCategories.
 	hitSyncCategories = tree.Sub(backupUiHits, tree.Name("sync-category"))
@@ -1215,6 +1218,12 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 		state.openSyncRestore()
 	case hitSyncAuto:
 		state.clickSyncAuto()
+	case hitSyncKeepMinus:
+		state.stepSyncKeepVersions(-1)
+	case hitSyncKeepPlus:
+		state.stepSyncKeepVersions(1)
+	case hitSyncKeepValue:
+		state.beginSyncKeepEdit()
 	default:
 		if state.clickSyncTarget(id) {
 			return true
@@ -1347,6 +1356,44 @@ func (state *State) syncTexts() (row, run string) {
 	return view.rowText, view.runText
 }
 
+// paintSyncKeep declares the row for how many replaced backups WebDAV and S3
+// keep beside the current one; the stepper moves it by one inside the bounds.
+func (state *State) paintSyncKeep(page *settingsPage) {
+	m := state.messages.Tools
+	page.paintNumberStepper(m.SyncKeep, m.SyncKeepDescription, hitSyncKeepMinus, hitSyncKeepValue, hitSyncKeepPlus,
+		&state.syncKeepEdit, state.syncKeepCount(), minVersionKeep, maxVersionKeep, 3)
+}
+
+// beginSyncKeepEdit opens the retained-backup count for typing.
+func (state *State) beginSyncKeepEdit() {
+	state.syncKeepEdit.begin(state.syncKeepCount(), 3)
+}
+
+// commitSyncKeepEdit stores the typed count.
+func (state *State) commitSyncKeepEdit() {
+	if value, ok := state.syncKeepEdit.commit(); ok {
+		state.setSyncKeepVersions(value)
+	}
+}
+
+// stepSyncKeepVersions moves the count by delta, settling a typed number first.
+func (state *State) stepSyncKeepVersions(delta int) {
+	state.commitSyncKeepEdit()
+	state.setSyncKeepVersions(state.syncKeepCount() + delta)
+}
+
+// setSyncKeepVersions stores the count, clamped to the bounds the stepper
+// allows, and saves it with this computer's other installation settings.
+func (state *State) setSyncKeepVersions(value int) bool {
+	value = min(max(value, minVersionKeep), maxVersionKeep)
+	if state.syncKeepVersions == value {
+		return false
+	}
+	state.syncKeepVersions = value
+	state.save()
+	return true
+}
+
 func (state *State) paintBackupSettings(page *settingsPage) {
 	m := state.messages.Tools
 	row, run := state.syncTexts()
@@ -1390,6 +1437,9 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			page.lineWith(m.SyncAuto, m.SyncAutoDescription, aiSwitchWidth, func() {
 				page.switchSlot(hitSyncAuto, !state.sync.manual, !state.sync.configured(), m.SyncAuto)
 			})
+			if state.sync.configured() && state.sync.keepsVersions() {
+				state.paintSyncKeep(page)
+			}
 			page.actionRowFlow(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},

@@ -20,6 +20,7 @@ type versionStore struct {
 		when time.Time
 		data []byte
 	}
+	pruned []int
 }
 
 func (store *versionStore) Test(context.Context) error { return nil }
@@ -46,6 +47,10 @@ func (store *versionStore) PutVersion(_ context.Context, when time.Time, data []
 }
 func (store *versionStore) Versions(context.Context) ([]cloudsync.Version, error) {
 	return store.versions, nil
+}
+func (store *versionStore) PruneVersions(_ context.Context, keep int) error {
+	store.pruned = append(store.pruned, keep)
+	return nil
 }
 func (store *versionStore) GetVersion(_ context.Context, id string) ([]byte, error) {
 	for _, version := range store.versions {
@@ -312,5 +317,72 @@ func TestOldVersionRestoreKeepsSnapshotTombstone(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the next merge did not carry the restored tombstone")
+	}
+}
+
+// Pruning keeps the count the user chose: ten until they change it, and the
+// stored count after, both for the running window and after a restart.
+func TestSyncPrunesVersionsWithTheConfiguredCount(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.setLanguage(i18n.English)
+	state.sync.url = "https://dav.example.invalid/backups"
+
+	runRound := func(store *versionStore) {
+		t.Helper()
+		state.sync.working = true
+		state.syncMerge(store, "backup password", 1, backup.Document{}, "", true, nil, nil)
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			state.drainAI()
+			if !state.sync.working {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the sync did not finish")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	store := &versionStore{}
+	runRound(store)
+	if len(store.pruned) != 1 || store.pruned[0] != versionKeep {
+		t.Fatalf("pruned with %v, want the default %d", store.pruned, versionKeep)
+	}
+
+	if !state.setSyncKeepVersions(4) || state.syncKeepCount() != 4 {
+		t.Fatalf("stored keep = %d, want 4", state.syncKeepCount())
+	}
+	store = &versionStore{}
+	runRound(store)
+	if len(store.pruned) != 1 || store.pruned[0] != 4 {
+		t.Fatalf("pruned with %v, want 4", store.pruned)
+	}
+
+	restarted := newTestState(t, options)
+	if got := restarted.syncKeepCount(); got != 4 {
+		t.Fatalf("keep after restart = %d, want 4", got)
+	}
+}
+
+// The stepper clamps typed and stepped counts to the bounds the sync service
+// supports, and a stored count outside them falls back to the default.
+func TestSyncKeepCountStaysWithinBounds(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if got := state.syncKeepCount(); got != versionKeep {
+		t.Fatalf("default keep = %d, want %d", got, versionKeep)
+	}
+	state.setSyncKeepVersions(0)
+	if got := state.syncKeepCount(); got != minVersionKeep {
+		t.Fatalf("keep after storing 0 = %d, want %d", got, minVersionKeep)
+	}
+	state.setSyncKeepVersions(maxVersionKeep + 50)
+	if got := state.syncKeepCount(); got != maxVersionKeep {
+		t.Fatalf("keep after storing %d = %d, want %d", maxVersionKeep+50, got, maxVersionKeep)
+	}
+	state.syncKeepVersions = maxVersionKeep + 50
+	if got := state.syncKeepCount(); got != versionKeep {
+		t.Fatalf("damaged stored keep = %d, want the default %d", got, versionKeep)
 	}
 }

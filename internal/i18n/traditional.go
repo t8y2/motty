@@ -3746,6 +3746,8 @@ var traditionalTools = ToolsMessages{
 	SyncErrVersionsUnavailable:           "此同步服務不支援保留更早的備份。",
 	SyncAuto:                             "自動同步",
 	SyncAutoDescription:                  "啟動時及本機資料變更後同步。",
+	SyncKeep:                             "舊備份保留數量",
+	SyncKeepDescription:                  "超出數量的舊備份會在下次上傳後刪除。",
 	SyncRunFailedFmt:                     "上次操作失敗：%s",
 	SyncWorking:                          "正在與伺服器通訊",
 	SyncDone:                             "已與伺服器同步。",

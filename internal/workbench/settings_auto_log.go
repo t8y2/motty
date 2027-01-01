@@ -8,8 +8,6 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/outputlog"
 )
 
@@ -75,8 +73,6 @@ var (
 	hitAutoLogKeepMinus    = tree.ID(settingsHits, "auto-output-log-keep-minus")
 	hitAutoLogKeepValue    = tree.ID(settingsHits, "auto-output-log-keep-value")
 	hitAutoLogKeepPlus     = tree.ID(settingsHits, "auto-output-log-keep-plus")
-	autoLogStepperWidth    = float32(180)
-	autoLogValueWidth      = float32(84)
 	autoLogFileSizeStep    = 16
 	autoLogKeepStep        = 1
 )
@@ -239,18 +235,8 @@ func (state *State) paintAutoLog(page *settingsPage) {
 		state.applyAutoLog(next)
 		state.save()
 	})
-	state.paintAutoLogStepper(page, m.AutoLogSegment, "", hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
-		&state.autoLogFileSizeEdit, cfg.fileSizeMB(), outputlog.MinSegmentMiB, outputlog.MaxSegmentMiB)
-	state.paintAutoLogStepper(page, m.AutoLogKeep, m.AutoLogKeepDescription, hitAutoLogKeepMinus, hitAutoLogKeepValue, hitAutoLogKeepPlus,
-		&state.autoLogKeepEdit, cfg.keepFiles(), outputlog.MinMaxFiles, outputlog.MaxMaxFiles)
-}
-
-func (state *State) paintAutoLogStepper(page *settingsPage, label, description string, minus, value, plus gfx.ID, edit *numberStepperEdit, current, minValue, maxValue int) {
-	page.lineWith(label, description, autoLogStepperWidth, func() {
-		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
-			page.button(minus, "−", aiButtonOutline, current <= minValue)
-			edit.declare(value, label, autoLogValueWidth, current, 4)
-			page.button(plus, "+", aiButtonOutline, current >= maxValue)
-		})
-	})
+	page.paintNumberStepper(m.AutoLogSegment, "", hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
+		&state.autoLogFileSizeEdit, cfg.fileSizeMB(), outputlog.MinSegmentMiB, outputlog.MaxSegmentMiB, 4)
+	page.paintNumberStepper(m.AutoLogKeep, m.AutoLogKeepDescription, hitAutoLogKeepMinus, hitAutoLogKeepValue, hitAutoLogKeepPlus,
+		&state.autoLogKeepEdit, cfg.keepFiles(), outputlog.MinMaxFiles, outputlog.MaxMaxFiles, 4)
 }
