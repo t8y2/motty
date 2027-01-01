@@ -71,18 +71,21 @@ func detectLegacyText(data []byte, limit int) (Text, error) {
 	return decoded, nil
 }
 
-// detectionSample returns at most limit bytes of data for the detector. Only
-// bytes above ASCII tell legacy charsets apart, and a long source file or log
-// can start with more plain ASCII than the sample holds, so a file that does
-// not fit is represented by its lines that have such bytes. A line feed is
-// never part of a multibyte character in the charsets the detector can name.
+// detectionSample keeps the initial sample when it contains non-ASCII bytes,
+// because the detector uses the surrounding language to score single-byte
+// encodings. If plain ASCII fills the sample, collect lines with non-ASCII
+// bytes from later in the file. Line feeds are safe boundaries in the
+// supported encodings.
 func detectionSample(data []byte, limit int) []byte {
-	if len(data) <= limit {
-		return data
+	head := data[:min(len(data), limit)]
+	nonASCII := func(b byte) bool { return b >= utf8.RuneSelf }
+	if len(data) <= limit || slices.ContainsFunc(head, nonASCII) {
+		return head
 	}
+
 	sample := make([]byte, 0, limit)
 	for line := range bytes.Lines(data) {
-		start := slices.IndexFunc(line, func(b byte) bool { return b >= utf8.RuneSelf })
+		start := slices.IndexFunc(line, nonASCII)
 		if start < 0 {
 			continue
 		}

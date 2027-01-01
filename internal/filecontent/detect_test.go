@@ -90,3 +90,16 @@ func TestDecodeDocumentDetectsLegacyTextAfterALongASCIIStart(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeDocumentKeepsASCIIContextForALegacySample(t *testing.T) {
+	const context = "The application reads the configuration from the server and writes the result to the local file.\n"
+	value := strings.Repeat(context, 25) + "Owner: O’Neil\n" + strings.Repeat(context, 400)
+	data, err := Encode(value, Format{Encoding: "Windows-1252"}, testTextLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := DecodeDocument(data, "", testTextLimit)
+	if err != nil || doc.Format.Encoding != "Windows-1252" || doc.Value != value {
+		t.Fatalf("automatic decode = %s, %v; want the Windows-1252 text", doc.Format.Encoding, err)
+	}
+}
