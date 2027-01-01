@@ -166,6 +166,10 @@ func TestMSLogonIIHandshakeWithUltraMarker(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
+			if client.SecurityMode != "MS-Logon II" || client.Authentication != "user-password" {
+				client.Close()
+				t.Fatalf("negotiated mode = %q, authentication = %q", client.SecurityMode, client.Authentication)
+			}
 			if client.Security != securityMSLogonII {
 				client.Close()
 				t.Fatalf("Security = %d, want %d", client.Security, securityMSLogonII)

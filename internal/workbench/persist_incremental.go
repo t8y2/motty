@@ -406,6 +406,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.AutoFullscreen == right.AutoFullscreen && left.FullscreenMonitor == right.FullscreenMonitor &&
 		left.ReconnectOnResize == right.ReconnectOnResize &&
 		left.Chromeless == right.Chromeless && left.TLS == right.TLS &&
+		left.VNCAuthOnly == right.VNCAuthOnly &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&
 		left.DesktopScale == right.DesktopScale &&

@@ -979,8 +979,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	// lie over the panel, and the wheel there is the dialog's, not the panel's
 	// to swallow.
 	if state.modal != modalNone {
-		if state.modal == modalProxyBatchAssociate {
-			// The jump picker's open list and the candidates are the page's.
+		if state.modal == modalProxyBatchAssociate || state.modal == modalDesktopSecurity {
+			// The page owns the jump picker and the security details scroll area.
 			result := state.windowPage().RouteWheel(event)
 			result.Handled = true
 			return result
@@ -1087,6 +1087,10 @@ func (state *State) declareShell() {
 	// and picture area in the same page, with no shell around them.
 	if session := state.fullscreenDesktop(); session != nil {
 		state.declareDesktopBody(session, gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height})
+		if state.modal == modalDesktopSecurity {
+			state.declareDesktopSecurityDialog()
+		}
+		state.declareCommandPalette()
 		state.declareTransferProgressCards()
 		state.declareAIApprovalPopup()
 		state.declareDashboardDialog()
@@ -4196,6 +4200,8 @@ func (state *State) declareDialogs() {
 		state.declareX11AccessDialog()
 	case modalDeleteRule:
 		state.declareDeleteRuleDialog()
+	case modalDesktopSecurity:
+		state.declareDesktopSecurityDialog()
 	case modalUpdate:
 		state.declareUpdateDialog()
 	case modalUpdateProgress:

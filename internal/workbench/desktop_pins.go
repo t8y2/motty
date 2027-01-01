@@ -19,7 +19,7 @@ func canForgetServerIdentity(session *Session) bool {
 	if err != nil || address != session.host.Address || port != string(strconv.AppendUint(portBuffer[:0], uint64(session.host.Port), 10)) {
 		return false
 	}
-	return session.host.Protocol == protocolVNC && session.hostKey.Type == vncServerKeyType ||
+	return session.host.Protocol == protocolVNC && vncIdentityKind(session.hostKey.Type) ||
 		session.host.Protocol == protocolRDP && session.hostKey.Type == rdpCertificateType ||
 		session.host.Protocol == protocolSPICE && session.hostKey.Type == spiceCertificateType
 }
@@ -35,7 +35,7 @@ func (state *State) forgetServerIdentity(session *Session) bool {
 		return false
 	}
 	protocol := pins.RDP
-	if session.hostKey.Type == vncServerKeyType {
+	if vncIdentityKind(session.hostKey.Type) {
 		protocol = pins.VNC
 	} else if session.hostKey.Type == spiceCertificateType {
 		protocol = pins.SPICE

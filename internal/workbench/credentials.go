@@ -131,7 +131,7 @@ func (catalog *hostCatalog) passwordSecret(target Host, endpoint sshconn.Endpoin
 	if _, redirected := rdpRedirectAccount(target, endpoint); catalog.usesPasswordCredential(owner) && !(role == sshconn.EndpointTarget && redirected) {
 		return credentialSecretName(owner.Credential)
 	}
-	return hostSecretName(catalog.secretOwner(target, endpoint, role), askedUserPasswordPart(target, role, passwordPart(target, endpoint)))
+	return hostSecretName(catalog.secretOwner(target, endpoint, role), askedUserPasswordPart(target, role, passwordPart(owner, endpoint)))
 }
 
 // passwordShared reports whether the password a prompt would be answered with
