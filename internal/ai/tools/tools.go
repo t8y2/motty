@@ -102,7 +102,7 @@ func DecodeRequestAgentMode(raw []byte) (RequestAgentModeArgs, error) {
 // into the user's terminal. The command runs in that interactive shell, not in
 // a child, so its state stays for later calls and anything that ends the shell
 // ends the user's session.
-const terminalCommandHint = "The shell command line, typed into the user's interactive shell: cd and variables carry over to later calls, and exit, exec or set -e end the user's session, so run a script that needs them in bash -c '...'."
+const terminalCommandHint = "The shell command line, typed into the user's interactive shell: cd and variables carry over to later calls, and exit or exec ends the user's session (run scripts that need them in bash -c '...'). Commands that enable set -e or set -u run in a subshell so they cannot close the session, so their cd and variable changes do not carry over."
 
 const (
 	NameListSessions      = "list_sessions"

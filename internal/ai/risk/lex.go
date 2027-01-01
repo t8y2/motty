@@ -58,11 +58,12 @@ type redir struct {
 }
 
 type cmd struct {
-	words   []word
-	redirs  []redir
-	nameIdx int  // words[:nameIdx] are assignments and reserved words
-	noexec  bool // for/case/[[ ... : words are data, not a command
-	heredoc string
+	words    []word
+	redirs   []redir
+	nameIdx  int  // words[:nameIdx] are assignments and reserved words
+	noexec   bool // for/case/[[ ... : words are data, not a command
+	subshell bool // inside a (...) subshell
+	heredoc  string
 }
 
 type hereDoc struct {
@@ -102,6 +103,9 @@ func (p *parser) fail(msg string) {
 
 // sub analyzes the body of a command or process substitution.
 func (p *parser) sub(inner string) {
+	if p.s == nil {
+		return
+	}
 	r := p.s.analyze(inner, p.depth+1)
 	if r.level == Low {
 		return
@@ -833,6 +837,7 @@ func (p *parser) run() {
 	lastPipe := false
 	flush := func(keep bool) {
 		if len(cur.words) > 0 || len(cur.redirs) > 0 {
+			cur.subshell = p.parens > 0
 			pipe = append(pipe, cur)
 		}
 		cur = &cmd{}
@@ -918,7 +923,7 @@ func (p *parser) run() {
 				}
 				continue
 			case '(':
-				if atStart && strings.HasPrefix(rest, "((") {
+				if len(cur.words) == cur.nameIdx && len(cur.redirs) == 0 && strings.HasPrefix(rest, "((") {
 					end, ok := scanClose(p.src, p.pos+1, ')', 0)
 					if !ok {
 						p.fail("unterminated (( ))")
@@ -943,11 +948,12 @@ func (p *parser) run() {
 						continue
 					}
 				}
+				flush(false)
 				p.pos++
 				p.parens++
-				flush(false)
 				continue
 			case ')':
+				flush(false)
 				p.pos++
 				p.parens--
 				if p.parens < 0 {
@@ -957,7 +963,6 @@ func (p *parser) run() {
 						p.fail("unbalanced )")
 					}
 				}
-				flush(false)
 				continue
 			case '<', '>':
 				if !(p.pos+1 < n && p.src[p.pos+1] == '(') {

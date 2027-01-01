@@ -611,3 +611,46 @@ func TestSessionEndedMentionsReconnectOnlyWhenEnabled(t *testing.T) {
 		})
 	}
 }
+
+func TestSubshellExecResultExplainsNonPersistentState(t *testing.T) {
+	ctx := WithOutputOwner(context.Background(), "client")
+	subshell := Gate{
+		Backend: endedExecBackend{
+			fakeBackend: &fakeBackend{},
+			result:      ExecResult{Output: "FAILED", ExitCode: 1, Subshell: true},
+		},
+		Mode: ModeAllowAll,
+	}
+	res := subshell.Run(ctx, tools.NameTerminalExec, []byte(`{"command":"set -e\nfalse"}`))
+	if res.IsError || !strings.Contains(res.Text, "[exit status 1]") || !strings.Contains(res.Text, "ran in a subshell") {
+		t.Fatalf("expected exit status 1 with subshell note, got %+v", res)
+	}
+	manyRes := subshell.Run(ctx, tools.NameTerminalExecMany, []byte(`{"sessions":["1","2"],"command":"set -e\nfalse"}`))
+	if manyRes.IsError || !strings.Contains(manyRes.Text, "ran in a subshell") {
+		t.Fatalf("terminal_exec_many missing subshell note: %+v", manyRes)
+	}
+
+	normal := Gate{
+		Backend: endedExecBackend{
+			fakeBackend: &fakeBackend{},
+			result:      ExecResult{Output: "ok", ExitCode: 0, Subshell: false},
+		},
+		Mode: ModeAllowAll,
+	}
+	plain := normal.Run(ctx, tools.NameTerminalExec, []byte(`{"command":"echo ok"}`))
+	if strings.Contains(plain.Text, "ran in a subshell") {
+		t.Fatalf("normal command should not report subshell note: %+v", plain)
+	}
+
+	ended := Gate{
+		Backend: endedExecBackend{
+			fakeBackend: &fakeBackend{},
+			result:      ExecResult{Output: "gone", SessionEnded: true, ShellExitCode: 1, Subshell: true},
+		},
+		Mode: ModeAllowAll,
+	}
+	endedRes := ended.Run(ctx, tools.NameTerminalExec, []byte(`{"command":"set -e\nfalse"}`))
+	if strings.Contains(endedRes.Text, "ran in a subshell") {
+		t.Fatalf("ended session should report session end instead of subshell note: %+v", endedRes)
+	}
+}

@@ -102,3 +102,39 @@ func TestShellUnterminatedQuoteNeverCompletes(t *testing.T) {
 		t.Fatal("must not complete")
 	}
 }
+
+func TestShellSetEDoesNotTerminateInteractiveSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not found")
+	}
+	nonce := NewNonce()
+	sent := Wrap("set -e\nfalse\necho SHOULD_NOT_RUN", nonce)
+	// Follow the wrapped command with a failing command to prove set -e neither
+	// aborted the shell during the call nor persisted afterwards.
+	script := string(sent) + "false\necho ALIVE\n"
+	cmd := exec.Command("sh")
+	cmd.Stdin = strings.NewReader(script)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("sh exited unexpectedly: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "SHOULD_NOT_RUN") {
+		t.Fatalf("set -e did not abort inside the subshell: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "ALIVE") {
+		t.Fatalf("shell did not stay alive after set -e failed: %q", out.String())
+	}
+	tp := NewTap(nonce, 4096)
+	tp.SetEcho(sent)
+	stream := strings.ReplaceAll(string(sent), "\n", "\r\n") + strings.ReplaceAll(out.String(), "\n", "\r\n")
+	if _, done := tp.Feed([]byte(stream)); !done {
+		t.Fatalf("marker not seen: %q", stream)
+	}
+	if r := tp.Result(); r.ExitCode != 1 {
+		t.Fatalf("got exit code %d, want 1 (%+v)", r.ExitCode, r)
+	}
+}
