@@ -22,10 +22,10 @@ import (
 //
 // The flags carry one action in the top byte and the formats it concerns in
 // the low 16 bits. Caps says what its sender is willing to receive: the
-// formats and actions, with a U32 size limit per format. So a server whose caps
-// list request and provide (as libvncserver sends, without notify) takes our
-// Provide and answers our Request; notify is what it sends, not what it
-// receives. Notify announces that formats are available, Request asks for them
+// formats and actions, with a U32 size limit per format. A server whose caps
+// list request and provide (as libvncserver sends, without notify) claims the
+// Provide as its vehicle, yet drops it - see sendExtendedClipboard. Notify
+// announces that formats are available, Request asks for them
 // and Provide sends them: a zlib stream of one U32 length and the data per
 // format, in ascending format bit. Peek asks for a Notify. Text is UTF-8 with
 // CRLF line ends and a terminating NUL.
@@ -149,28 +149,20 @@ func (client *Client) extendedCutText(sink Sink, length uint32) error {
 // waits for before it uses the extended clipboard; from then on SendClipboard
 // sends UTF-8. Notify is not required: it is a message the server sends, not
 // one it receives, and libvncserver advertises text|request|peek|provide
-// without it. A server that takes a Notify asks for the text; one that does not
-// is handed the text as an unsolicited Provide. The size limit given for text
-// in our own caps is 0, which the protocol recommends: the server then
-// announces every change with a Notify and the client asks for the text, so a
-// Provide is never in doubt about what it replaces.
+// without it. A server that takes a Notify asks for the text; one that does
+// not drops the Provide its caps advertise, so its text travels as the plain
+// cut text (see sendExtendedClipboard). The size limit given for text in our
+// own caps is 0, which the protocol recommends: the server then announces
+// every change with a Notify and the client asks for the text, so a Provide is
+// never in doubt about what it replaces.
 func (client *Client) clipboardCaps(flags uint32, payload []byte) error {
 	const needed = clipRequest | clipProvide
 	if flags&clipUTF8 == 0 || flags&needed != needed {
 		return client.settleClipboard()
 	}
-	// Text is format bit 0, so its size is the first U32 and the largest text
-	// the server takes unsolicited. Zero means it only wants a Notify first.
-	maxUnsolicited := MaxClipboard
-	if len(payload) >= 4 {
-		if size := binary.BigEndian.Uint32(payload); int(size) < MaxClipboard {
-			maxUnsolicited = int(size)
-		}
-	}
 	client.mu.Lock()
 	client.extClipboard = true
 	client.clipWantNotify = flags&clipNotify != 0
-	client.clipMax = maxUnsolicited
 	client.mu.Unlock()
 	const advertise = clipRequest | clipNotify | clipProvide
 	if err := client.write(extendedMessage(clipCaps|advertise|clipUTF8, binary.BigEndian.AppendUint32(nil, 0))); err != nil {
@@ -257,26 +249,22 @@ func (client *Client) clipboardPeeked() error {
 }
 
 // sendExtendedClipboard keeps text for the server's Request and hands it over.
-// A server that takes a Notify is told the text changed and sends the Request;
-// one that does not (libvncserver) gets the text as an unsolicited Provide
-// right away, which the spec allows up to its advertised size. A zero limit
-// keeps that word: the spec reserves it to "force all clipboard updates to be
-// sent in the form of a notify action", so the text waits for the peer's
-// Request and is never provided unasked. Verified against TigerVNC 1.12: its
-// Xvnc answers the announcement with a Request once a client of the remote
-// desktop pastes, and its x0vncserver carries no clipboard at all.
+// A server that takes a Notify is told the text changed and sends the Request,
+// which pulls the text. One that takes no Notify - libvncserver, and x11vnc
+// on top of it - advertises the Provide as the vehicle of shared text, yet
+// never delivers one: its handler hands the bytes to screen.setXCutTextUTF8,
+// a hook x11vnc has never registered (rfbserver.c of 0.9.14; 0.9.15 added the
+// nil guard, the drop stayed), so every unsolicited Provide silently vanishes.
+// The plain cut text is the only share that reaches its X selections, so the
+// text goes out the Latin-1 way there, '?' and all.
 func (client *Client) sendExtendedClipboard(text string) error {
 	wire := clipboardWire(text)
 	client.mu.Lock()
 	client.clip = wire
-	notify, maxUnsolicited := client.clipWantNotify, client.clipMax
+	notify := client.clipWantNotify
 	client.mu.Unlock()
-	if !notify && (maxUnsolicited == 0 || len(wire) <= maxUnsolicited) {
-		message, err := provideMessage(wire)
-		if err != nil {
-			return err
-		}
-		return client.write(message)
+	if !notify {
+		return client.sendPlainClipboard(text)
 	}
 	return client.write(extendedMessage(clipNotify|clipUTF8, nil))
 }

@@ -47,6 +47,17 @@ func (s *server) readClipboard() (flags uint32, payload []byte) {
 	return binary.BigEndian.Uint32(body), body[4:]
 }
 
+// readPlainCutText reads a plain ClientCutText and returns its bytes.
+func (s *server) readPlainCutText() []byte {
+	s.t.Helper()
+	header := s.read(8)
+	length := int32(binary.BigEndian.Uint32(header[4:]))
+	if header[0] != 6 || length < 0 {
+		s.t.Fatalf("client sent %v, want a plain cut text", header)
+	}
+	return s.read(int(length))
+}
+
 func (s *server) serverCaps(flags uint32) {
 	s.write(serverClipboard(flags, u32(20<<20)))
 }
@@ -266,10 +277,12 @@ func TestExtendedClipboardNeedsRequestAndProvide(t *testing.T) {
 }
 
 // A server whose capabilities take request and provide but not notify (what
-// libvncserver advertises) cannot answer a Notify with a Request, so the text
-// goes out as a Provide as it changes. Before this, that server was judged
-// unable to hold UTF-8 and every non-Latin-1 character left as '?'.
-func TestExtendedClipboardWithoutNotifyProvidesOnChange(t *testing.T) {
+// libvncserver advertises) claims the Provide as the vehicle of shared text,
+// yet never delivers one - its handler calls screen.setXCutTextUTF8, a hook
+// x11vnc has never registered, so every unsolicited Provide silently vanishes.
+// The text therefore travels as the plain cut text, '?' for characters beyond
+// Latin-1: that is the only share that reaches its X selections.
+func TestExtendedClipboardWithoutNotifyFallsBackToPlainCutText(t *testing.T) {
 	for name, wrap := range map[string]func(net.Conn) net.Conn{
 		"whole":  func(conn net.Conn) net.Conn { return conn },
 		"1 byte": func(conn net.Conn) net.Conn { return slowConn{conn} },
@@ -291,19 +304,9 @@ func TestExtendedClipboardWithoutNotifyProvidesOnChange(t *testing.T) {
 			if flags, _ := s.readClipboard(); flags&clipCaps == 0 || flags&clipUTF8 == 0 {
 				t.Fatalf("client capabilities = %#x", flags)
 			}
-			text := "中文 注释\r\nSELECT '€';"
 			go client.SendClipboard("中文 注释\nSELECT '€';")
-			flags, payload := s.readClipboard()
-			if flags != clipProvide|clipUTF8 {
-				t.Fatalf("answer = %#x, want a Provide", flags)
-			}
-			stream, err := zlib.NewReader(bytes.NewReader(payload))
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, _ := io.ReadAll(stream)
-			if want := append(append(u32(len(text)+1), text...), 0); !bytes.Equal(got, want) {
-				t.Fatalf("provided %q, want %q", got, want)
+			if got := string(s.readPlainCutText()); got != "?? ??\nSELECT '?';" {
+				t.Fatalf("clipboard = %q", got)
 			}
 			s.finish()
 			wait(t, done)
@@ -312,10 +315,11 @@ func TestExtendedClipboardWithoutNotifyProvidesOnChange(t *testing.T) {
 }
 
 // A caps update replaces the send path with the peer's latest word, taken
-// under the lock that stores the text: after TigerVNC-style caps (notify,
-// text limit 0) a libvncserver-style Provide is over, and the send announces
-// the text and waits for the server's Request. The spec reserves a zero limit
-// to "force all clipboard updates to be sent in the form of a notify action".
+// under the lock that stores the text: after libvncserver-style caps (no
+// notify) the send is the plain cut text its Provide hook would drop, and
+// after TigerVNC-style caps (notify, text limit 0) the send announces the text
+// and waits for the server's Request. The spec reserves a zero limit to
+// "force all clipboard updates to be sent in the form of a notify action".
 func TestExtendedClipboardCapsUpdateSwitchesToSendPath(t *testing.T) {
 	sink := &canvas{}
 	clientSide, serverSide := pair(t)
@@ -328,14 +332,14 @@ func TestExtendedClipboardCapsUpdateSwitchesToSendPath(t *testing.T) {
 	done := run(client, sink)
 	s.readRequest()
 	// libvncserver sends text|request|peek|provide, no notify, with a
-	// 1 MiB text limit: the send goes out as a Provide.
+	// 1 MiB text limit: the send goes out as the plain cut text.
 	s.write(serverClipboard(clipCaps|clipUTF8|clipRequest|clipPeek|clipProvide, u32(1<<20)))
 	if flags, _ := s.readClipboard(); flags&clipCaps == 0 || flags&clipUTF8 == 0 {
 		t.Fatalf("client capabilities = %#x", flags)
 	}
 	go client.SendClipboard("first copy")
-	if flags, _ := s.readClipboard(); flags != clipProvide|clipUTF8 {
-		t.Fatalf("first send = %#x, want a Provide", flags)
+	if got := string(s.readPlainCutText()); got != "first copy" {
+		t.Fatalf("first send = %q", got)
 	}
 	// TigerVNC caps: the server wants a Notify and takes no unsolicited
 	// Provide. It answers our caps again before anything else.
