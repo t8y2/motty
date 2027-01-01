@@ -1498,6 +1498,7 @@ var EnglishMessages = Messages{
 	KeySavePassphraseFmt:        "Save the passphrase of %s so it unlocks by itself when connecting. Save with the field empty to remove a saved passphrase.",
 	KeySavePassphraseSubmit:     "Save",
 	KeyPassphraseWrong:          "Incorrect passphrase.",
+	KeyPassphraseNotNeeded:      "This private key is not encrypted. Clear the passphrase to continue.",
 	KeyPassphraseSavedFmt:       "Saved the passphrase of %s",
 	KeyPassphraseRemovedFmt:     "Removed the saved passphrase of %s",
 	KeyPassphraseHostHint:       "Encrypted keys ask for their passphrase when connecting. You can also save it under Keychain.",
