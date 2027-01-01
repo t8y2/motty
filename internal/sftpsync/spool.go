@@ -47,17 +47,19 @@ func (s *PendingSpool) syncDirectory() error {
 	return s.syncDirPath(s.dir)
 }
 
-// dirSyncTracker ensures a directory exists and remembers any parent directory
-// fsyncs that have not yet succeeded so retries cannot skip making a newly
-// created directory entry durable.
+// dirSyncTracker ensures a directory exists and makes the full directory chain
+// durable across both same-process retries and process restarts before
+// acknowledging writes inside it.
 type dirSyncTracker struct {
-	mu             sync.Mutex
-	synced         bool
-	pendingParents []string
+	mu     sync.Mutex
+	synced bool
 }
 
 func (t *dirSyncTracker) ensure(dir string, syncFn func(string) error) error {
 	clean := filepath.Clean(dir)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -68,8 +70,10 @@ func (t *dirSyncTracker) ensure(dir string, syncFn func(string) error) error {
 		t.synced = false
 	}
 
+	// Collect any missing directory components from clean upward.
 	var missing []string
-	for cur := clean; ; {
+	cur := clean
+	for {
 		if info, err := os.Stat(cur); err == nil && info.IsDir() {
 			break
 		}
@@ -80,46 +84,59 @@ func (t *dirSyncTracker) ensure(dir string, syncFn func(string) error) error {
 		}
 		cur = parent
 	}
-	if len(missing) > 0 {
-		if err := os.MkdirAll(clean, 0o700); err != nil {
-			return err
-		}
-		for i := len(missing) - 1; i >= 0; i-- {
-			parent := filepath.Dir(missing[i])
-			if parent != missing[i] {
-				t.enqueueParentLocked(parent)
+	existingAnchor := cur
+
+	// Sync all pre-existing ancestors above existingAnchor (or above clean when
+	// all levels already exist on disk) on the same filesystem top-down. This
+	// guarantees that even after a restart following a partial multi-level
+	// creation where directories remain on disk, the full ancestor chain is
+	// fsynced before acknowledging any upload.
+	var ancestors []string
+	startAncestor := filepath.Dir(existingAnchor)
+	if len(missing) == 0 {
+		startAncestor = filepath.Dir(clean)
+	}
+	if startAncestor != existingAnchor && sameDevice(startAncestor, existingAnchor) {
+		for p := startAncestor; ; {
+			ancestors = append(ancestors, p)
+			next := filepath.Dir(p)
+			if next == p || !sameDevice(next, existingAnchor) {
+				break
 			}
-		}
-	} else if len(t.pendingParents) == 0 {
-		// Even if dir already existed (for example after an earlier failed
-		// parent sync or a recreated tracker), sync its immediate parent once
-		// before marking the directory durable.
-		if parent := filepath.Dir(clean); parent != clean {
-			t.enqueueParentLocked(parent)
+			p = next
 		}
 	}
-
 	if syncFn != nil {
-		for len(t.pendingParents) > 0 {
-			if err := syncFn(t.pendingParents[0]); err != nil {
+		for i := len(ancestors) - 1; i >= 0; i-- {
+			anc := ancestors[i]
+			if err := syncFn(anc); err != nil {
+				if anc != startAncestor && isIgnorableAncestorSyncErr(err) {
+					continue
+				}
 				return err
 			}
-			t.pendingParents = t.pendingParents[1:]
 		}
-	} else {
-		t.pendingParents = nil
 	}
+
+	// Create missing directory levels one by one (top-down), fsyncing each
+	// parent immediately before descending so a failed parent sync never leaves
+	// deeper un-synced levels behind.
+	for i := len(missing) - 1; i >= 0; i-- {
+		target := missing[i]
+		parent := filepath.Dir(target)
+		if err := os.Mkdir(target, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if parent != target && syncFn != nil {
+			if err := syncFn(parent); err != nil {
+				_ = os.Remove(target)
+				return err
+			}
+		}
+	}
+
 	t.synced = true
 	return nil
-}
-
-func (t *dirSyncTracker) enqueueParentLocked(parent string) {
-	for _, existing := range t.pendingParents {
-		if existing == parent {
-			return
-		}
-	}
-	t.pendingParents = append(t.pendingParents, parent)
 }
 
 // NewPendingSpool creates a spool backed by dir.

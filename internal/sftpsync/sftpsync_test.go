@@ -2158,8 +2158,19 @@ func TestPendingSpoolDurableDirSyncAndRecoveryOrder(t *testing.T) {
 		t.Fatalf("freshSpool.Stage: %v", err)
 	}
 	wantSynced := []string{filepath.Clean(freshParent), filepath.Clean(freshDir)}
-	if len(syncedDirs) != len(wantSynced) || syncedDirs[0] != wantSynced[0] || syncedDirs[1] != wantSynced[1] {
-		t.Fatalf("fresh spool synced dirs = %v, want %v", syncedDirs, wantSynced)
+	assertSyncedChainInOrder(t, syncedDirs, wantSynced...)
+}
+
+func assertSyncedChainInOrder(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	pos := 0
+	for _, d := range got {
+		if pos < len(want) && filepath.Clean(d) == filepath.Clean(want[pos]) {
+			pos++
+		}
+	}
+	if pos != len(want) {
+		t.Fatalf("synced dirs %v did not include chain %v in order", got, want)
 	}
 }
 
@@ -2279,19 +2290,16 @@ func TestPendingSpoolRetriesParentDirSyncAfterInitialFailure(t *testing.T) {
 		return syncDir(clean)
 	}
 
-	// Attempt 1: MkdirAll creates spoolDir, then parent sync fails.
+	// Attempt 1: Mkdir creates spoolDir, then parent sync fails (and rolls back
+	// the empty un-synced directory).
 	if _, _, err := spool.Stage([]byte("upload-1"), RemoteStat{ModTime: 100}); err == nil {
 		t.Fatal("expected initial Stage to fail when parent dir fsync fails")
-	}
-	if _, err := os.Stat(spoolDir); err != nil {
-		t.Fatalf("expected spoolDir to exist after MkdirAll: %v", err)
 	}
 	if items, err := NewPendingSpool(spoolDir).Load(); err != nil || len(items) != 0 {
 		t.Fatalf("failed initial Stage left spool entries: items=%v err=%v", items, err)
 	}
 
-	// Attempt 2: spoolDir already exists on disk, so retry MUST still sync parent
-	// before syncing spoolDir and acknowledging success.
+	// Attempt 2: retry MUST sync parent before syncing spoolDir and acknowledging.
 	failParent.Store(false)
 	mu.Lock()
 	synced = nil
@@ -2303,9 +2311,7 @@ func TestPendingSpoolRetriesParentDirSyncAfterInitialFailure(t *testing.T) {
 	mu.Lock()
 	got := append([]string(nil), synced...)
 	mu.Unlock()
-	if len(got) != 2 || got[0] != parent || got[1] != spoolDir {
-		t.Fatalf("retry synced dirs = %v, want [%s %s]", got, parent, spoolDir)
-	}
+	assertSyncedChainInOrder(t, got, parent, spoolDir)
 
 	// Attempt 3: once parent is confirmed durable, normal uploads only sync spoolDir.
 	mu.Lock()
@@ -2322,7 +2328,7 @@ func TestPendingSpoolRetriesParentDirSyncAfterInitialFailure(t *testing.T) {
 	}
 
 	// Even a brand-new PendingSpool instance pointed at an existing directory
-	// syncs the parent once before acknowledging.
+	// syncs the parent chain before acknowledging.
 	freshSpool := NewPendingSpool(spoolDir)
 	var freshSynced []string
 	freshSpool.syncDirFn = func(d string) error {
@@ -2332,9 +2338,83 @@ func TestPendingSpoolRetriesParentDirSyncAfterInitialFailure(t *testing.T) {
 	if _, _, err := freshSpool.Stage([]byte("upload-3"), RemoteStat{ModTime: 102}); err != nil {
 		t.Fatalf("freshSpool Stage failed: %v", err)
 	}
-	if len(freshSynced) != 2 || freshSynced[0] != parent || freshSynced[1] != spoolDir {
-		t.Fatalf("freshSpool synced dirs = %v, want [%s %s]", freshSynced, parent, spoolDir)
-	}
+	assertSyncedChainInOrder(t, freshSynced, parent, spoolDir)
+}
+
+func TestPendingSpoolMultiLevelRestartSyncsFullAncestorChain(t *testing.T) {
+	// 1. Multi-level spool creation where the top parent sync fails on first
+	// attempt, followed by reopening a brand-new PendingSpool (restart).
+	t.Run("reopen_after_failed_top_parent_sync", func(t *testing.T) {
+		root := filepath.Clean(t.TempDir())
+		dirA := filepath.Join(root, "a")
+		dirB := filepath.Join(dirA, "b")
+		spoolDir := filepath.Join(dirB, "pending")
+
+		spool1 := NewPendingSpool(spoolDir)
+		spool1.syncDirFn = func(d string) error {
+			if filepath.Clean(d) == root {
+				return errors.New("injected top parent fsync failure")
+			}
+			return syncDir(d)
+		}
+		if _, _, err := spool1.Stage([]byte("upload-1"), RemoteStat{ModTime: 100}); err == nil {
+			t.Fatal("expected spool1.Stage to fail when root fsync fails")
+		}
+
+		// Reopen fresh PendingSpool (simulating restart) and verify full chain
+		// root -> a -> b -> pending is synced in order before acknowledging.
+		spool2 := NewPendingSpool(spoolDir)
+		var synced []string
+		spool2.syncDirFn = func(d string) error {
+			synced = append(synced, filepath.Clean(d))
+			return syncDir(d)
+		}
+		if _, _, err := spool2.Stage([]byte("upload-1"), RemoteStat{ModTime: 100}); err != nil {
+			t.Fatalf("spool2.Stage after restart failed: %v", err)
+		}
+		assertSyncedChainInOrder(t, synced, root, dirA, dirB, spoolDir)
+	})
+
+	// 2. Even if all multi-level directories already exist on disk when reopened
+	// (e.g. crash before cleanup after MkdirAll), a reopened PendingSpool MUST
+	// still sync the entire ancestor chain root -> a -> b -> pending before
+	// acknowledging, and refuse to acknowledge while root fsync still fails.
+	t.Run("reopen_with_existing_multilevel_dirs_on_disk", func(t *testing.T) {
+		root := filepath.Clean(t.TempDir())
+		dirA := filepath.Join(root, "a")
+		dirB := filepath.Join(dirA, "b")
+		spoolDir := filepath.Join(dirB, "pending")
+		if err := os.MkdirAll(spoolDir, 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+
+		var failRoot atomic.Bool
+		failRoot.Store(true)
+		var synced []string
+		spool := NewPendingSpool(spoolDir)
+		spool.syncDirFn = func(d string) error {
+			clean := filepath.Clean(d)
+			synced = append(synced, clean)
+			if clean == root && failRoot.Load() {
+				return errors.New("injected root fsync failure on restart")
+			}
+			return syncDir(clean)
+		}
+
+		if _, _, err := spool.Stage([]byte("upload-preexisting"), RemoteStat{ModTime: 200}); err == nil {
+			t.Fatal("expected Stage to fail while root ancestor fsync fails on pre-existing multi-level spool")
+		}
+		if items, err := NewPendingSpool(spoolDir).Load(); err != nil || len(items) != 0 {
+			t.Fatalf("failed Stage left entries: items=%v err=%v", items, err)
+		}
+
+		failRoot.Store(false)
+		synced = nil
+		if _, _, err := spool.Stage([]byte("upload-preexisting"), RemoteStat{ModTime: 200}); err != nil {
+			t.Fatalf("retry Stage after root fsync recovery failed: %v", err)
+		}
+		assertSyncedChainInOrder(t, synced, root, dirA, dirB, spoolDir)
+	})
 }
 
 func TestServerPostRenameDirSyncFailurePreservesRecoveryAndBlocksStaleCAS(t *testing.T) {
