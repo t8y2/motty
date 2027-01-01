@@ -88,7 +88,7 @@ func (s *State) openNoteFind(n *notesUI, replacing bool) {
 	if n.selected == "" || !s.activateNoteView(n) || n.composing() {
 		return
 	}
-	if n.view.mode == notePreview {
+	if n.displayMode() == notePreview {
 		n.view.mode = noteSource
 	}
 	edit := &n.editing

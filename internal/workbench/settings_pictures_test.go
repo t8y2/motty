@@ -26,7 +26,7 @@ func pictureRows(state *State) []struct {
 			func() bool { return state.appearanceMode == appearancePinnedLight }},
 		{settingsAppearance, m.SettingsTabOrientation, m.SettingsTabsHorizontal, m.SettingsTabsVertical,
 			func() bool { return state.tabOrientation == tabsVertical }},
-		{settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionRight, m.SettingsToolbarPositionLeft,
+		{settingsGeneral, m.SettingsToolbarPosition, m.SettingsToolbarPositionRight, m.SettingsToolbarPositionLeft,
 			func() bool { return state.terminalToolbarPosition == terminalToolbarLeft }},
 		{settingsAppearance, m.SettingsIconColor, state.iconColorLabel(iconMint), state.iconColorLabel(iconBlue),
 			func() bool { return state.iconColor == iconBlue }},

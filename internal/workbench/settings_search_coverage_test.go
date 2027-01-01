@@ -82,6 +82,16 @@ var settingsSearchStates = []struct {
 }{
 	{name: "default"},
 	{
+		name: "active sync server",
+		apply: func(t *testing.T, state *State) {
+			state.sync.url = "https://dav.example.invalid/backups"
+		},
+		expect: func(state *State) map[settingsCategory][]string {
+			m := state.messages.Tools
+			return map[settingsCategory][]string{settingsBackup: {m.SyncRow, m.SyncAddServer}}
+		},
+	},
+	{
 		name: "custom appearance",
 		apply: func(t *testing.T, state *State) {
 			state.appearanceMode = appearanceCustom
@@ -361,7 +371,7 @@ func TestSettingsSearchEnterOpensTheRowsItNowFinds(t *testing.T) {
 			}{
 				{m.Tools.LatencyRow, settingsTerminal, m.Tools.LatencyRow},
 				{m.SettingsSSHBrowser, settingsConnection, m.SettingsSSHBrowser},
-				{m.Tools.BackupGroupSync, settingsBackup, m.Tools.BackupGroupSync},
+				{m.Tools.BackupGroupSync, settingsBackup, m.SettingsTabBackupSync},
 				{m.AISettings.AttachmentTextLimit, settingsAssistant, m.AISettings.AttachmentTextLimit},
 				{m.SessionLogs.ClearAll, settingsSecurity, m.SessionLogs.SettingsStorageRow},
 				{m.SessionLogs.ClearUnfavorited, settingsSecurity, m.SessionLogs.SettingsStorageRow},
@@ -1887,7 +1897,7 @@ func TestSettingsSearchFindsAIRoutingRowsOnInnerTabs(t *testing.T) {
 				{state.noteText("Retention (days)", "保留天数", "Срок хранения (дни)"), state.noteText("Retention (days)", "保留天数", "Срок хранения (дни)"), routeSettingsGeneral},
 				{state.noteText("This conversation", "仅当前会话", "Только этот чат"), state.noteText("This conversation", "仅当前会话", "Только этот чат"), routeSettingsHistory},
 				{source, source, routeSettingsFailover},
-				{source + " · " + schedule, source, routeSettingsSchedule},
+				{source + " / " + schedule, source, routeSettingsSchedule},
 			}
 			for _, c := range cases {
 				opened := settingsSearchEnter(t, state, c.query, size)
@@ -1982,5 +1992,77 @@ func TestSettingsSearchFindsAIRoutingRowsAfterTheStoreLoads(t *testing.T) {
 	state.Paint(&canvas, size)
 	if !found() {
 		t.Fatal("searching on a restored page did not find the routing rows once the store loaded")
+	}
+}
+
+func TestSettingsSearchFormerRussianLabels(t *testing.T) {
+	opts := freshOptions(t)
+	opts.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+		t.Fatal("search opened a module window")
+		return nil, nil
+	}
+	s := newTestState(t, opts)
+	s.setLanguage(i18n.Russian)
+	s.tabOrientation = tabsVertical
+	s.localShellMenu.loaded = true
+	s.Click(hitSettings)
+	m := s.messages
+	check := func(query, want string) {
+		t.Helper()
+		if got := settingsSearchEnter(t, s, query, gfx.Size{Width: 1200, Height: 700}); got != want {
+			t.Errorf("%q opened %q, want %q", query, got, want)
+		}
+	}
+	check("Поведение окон модулей", m.ModuleWindows.Group)
+	check("поведение окон", m.ModuleWindows.Group)
+	check("Группировать вертикальные вкладки", m.SettingsTabsGrouping)
+	check("Удалённый буфер обмена (OSC 52)", m.SettingsTerminalClipboard)
+	check("По умолчанию показывать панель SFTP", m.Tools.FilesPanelAutoOpen)
+	check("Предельный размер файла для предпросмотра", m.Tools.FilesPreviewLimit)
+	check("Наблюдение", m.AISettings.MCPMode)
+	if !browserPlatform() {
+		check("Синхронизировать сейчас", m.SSHSync.NowRow)
+		check("Локальная папка для передачи файлов", m.AISettings.MCPTransferDirectory)
+	}
+}
+
+func TestSettingsSearchOldLabelsAndTabMode(t *testing.T) {
+	s := newTestState(t, freshOptions(t))
+	s.Click(hitSettings)
+	s.setLanguage(i18n.Chinese)
+	m := s.messages
+	for query, want := range map[string]string{
+		"终端上下文":  m.AISettings.ContextLines,
+		"主机数量上限": m.AISettings.TargetLimit,
+		"文件预览上限": m.Tools.FilesPreviewLimit,
+	} {
+		s.clearSettingsSearch()
+		s.settings.search.Insert(query)
+		if !s.settingsSearching() || s.settings.count != 1 || s.settings.results[0].label != want {
+			t.Errorf("search for %q did not uniquely identify %q", query, want)
+		}
+	}
+	s.clearSettingsSearch()
+	s.settings.search.Insert("Tab")
+	for _, cycle := range []bool{false, true, false} {
+		s.history.tabCycle = cycle
+		if !s.settingsSearching() {
+			t.Fatal("Tab search inactive")
+		}
+		var foundCycle, foundShell bool
+		for _, row := range s.settings.results[:s.settings.count] {
+			switch row.label {
+			case m.Completion.KeysCycle:
+				foundCycle = true
+				if row.description != m.Completion.KeysCycleHint {
+					t.Errorf("missing Tab completion hint: %+v", row)
+				}
+			case m.Completion.KeysShell:
+				foundShell = true
+			}
+		}
+		if foundCycle != cycle || foundShell == cycle {
+			t.Errorf("tabCycle=%v: cycle=%v shell=%v", cycle, foundCycle, foundShell)
+		}
 	}
 }

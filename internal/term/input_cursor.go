@@ -338,8 +338,15 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 		position.Row < 0 || position.Row >= t.rows || position.Column < 0 || position.Column >= t.cols {
 		return 0, false
 	}
+	return t.inputMovePoint(t.PointAt(position), false)
+}
+
+func (t *Terminal) inputMovePoint(target Point, strict bool) (moves int, ok bool) {
+	if !t.inputStartSet || t.onAlt || t.pend || target.Column < 0 || target.Column > t.cols {
+		return 0, false
+	}
+	original := target
 	base, count := t.lineBase(), uint64(t.bufferLineCount())
-	target := t.PointAt(position)
 	cursor := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
 	start := t.inputStart
 	last := max(target.Line, cursor.Line)
@@ -352,8 +359,11 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 			return 0, false
 		}
 	}
-	row := t.bufferLine(int(target.Line - base))
-	if !row.wrapped {
+	rowIndex := int(target.Line - base)
+	row := t.bufferLine(rowIndex)
+	if row.wrapped && strict {
+		target.Column = min(target.Column, t.inputWrappedRowEnd(row, rowIndex))
+	} else if !row.wrapped {
 		var limit int
 		if target.Line <= bottom {
 			limit = t.inputRowEnd(row, target.Line, cursor)
@@ -368,15 +378,19 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 	if target.Column < row.cellCount() && row.cellAt(target.Column).Attr&WideTail != 0 && target.Column > 0 {
 		target.Column--
 	}
-	if pointLess(target, start) {
+	// A partial tab is a screen-cell position the shell cannot address.
+	if strict && target.Column < row.cellCount() && row.cellAt(target.Column).tab < 0 {
+		return 0, false
+	}
+	if pointLess(target, start) || (strict && target != original) {
 		return 0, false
 	}
 	sign, from, to := 1, cursor, target
 	if pointLess(target, cursor) {
 		sign, from, to = -1, target, cursor
 	}
-	moves = t.charactersBetween(from, to, base, cursor)
-	if moves > maxInputMove {
+	moves, ok = t.charactersBetween(from, to, base, cursor, strict && sign > 0)
+	if !ok || moves > maxInputMove {
 		return 0, false
 	}
 	return sign * moves, true
@@ -431,31 +445,73 @@ func inputFirstRowWidth(row *line, first int) int {
 	return max(first, end)
 }
 
+// inputWrappedRowEnd excludes the spare cell before a wide character wraps.
+func (t *Terminal) inputWrappedRowEnd(row *line, index int) int {
+	return min(row.contentWidth(), t.RetainedRowLayout(index).Width)
+}
+
 // charactersBetween counts characters between buffer points. Crossing an
 // explicit newline takes one step, and crossing a screen wrap adds none.
-func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point) int {
+// A strict move to the right cannot step through a possible shell suggestion:
+// the shell may accept it instead of moving the cursor one character.
+func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point, rejectSuggestion bool) (int, bool) {
 	total := 0
 	for line := from.Line; line <= to.Line; line++ {
 		first := 0
 		if line == from.Line {
 			first = from.Column
 		}
-		row := t.bufferLine(int(line - base))
+		index := int(line - base)
+		row := t.bufferLine(index)
 		stop := to.Column
 		if line != to.Line {
 			if row.wrapped {
-				// A wide character can leave the last column unwritten.
-				stop = row.contentWidth()
+				stop = t.inputWrappedRowEnd(row, index)
 			} else {
 				stop = t.inputRowEnd(row, line, cursor)
 				total++
 			}
 		}
 		for column := first; column < stop; column++ {
-			if column >= row.cellCount() || row.cellAt(column).Attr&WideTail == 0 {
+			var cell Cell
+			if column < row.cellCount() {
+				cell = row.cellAt(column)
+			}
+			if rejectSuggestion && cell.R != 0 && t.IsSuggestionCell(cell) {
+				return 0, false
+			}
+			if cell.Attr&WideTail == 0 && cell.tab >= 0 {
 				total++
 			}
 		}
 	}
-	return total
+	return total, true
+}
+
+// InputSelectionDelete measures a linear selection inside the shell's current
+// editable input, including both endpoint cells, like SelectedRange. Move to
+// its end, then erase count characters with Backspace.
+// Strict endpoints prevent a selection extending into padding or a right prompt
+// from silently becoming a different edit. Buffer points also work in scrollback.
+func (t *Terminal) InputSelectionDelete(start, end Point) (move, count int, ok bool) {
+	if pointLess(end, start) {
+		start, end = end, start
+	}
+	// Selection endpoints name included cells. Cursor positions name the gap
+	// before a cell, so advance past the final selected character first.
+	base, retained := t.lineBase(), uint64(t.bufferLineCount())
+	if end.Line < base || end.Line-base >= retained || end.Column < 0 || end.Column >= t.cols {
+		return 0, 0, false
+	}
+	row := t.bufferLine(int(end.Line - base))
+	if end.Column < row.cellCount() && row.cellAt(end.Column).Attr&WideHead != 0 {
+		end.Column++
+	}
+	end.Column++
+	from, fromOK := t.inputMovePoint(start, true)
+	to, toOK := t.inputMovePoint(end, true)
+	if !fromOK || !toOK || to <= from {
+		return 0, 0, false
+	}
+	return to, to - from, true
 }

@@ -52,6 +52,18 @@ func (state *State) outputTerminalVisible(session *Session) bool {
 	return state.terminalOnScreen(session) && session.term.live
 }
 
+// notificationTerminalVisible reports whether the user can see the terminal a
+// notification came from: on screen, and not a pane that a maximized
+// neighbour or another pane tab of a tabbed workspace hides. OSC 99 calls the
+// rest "not visible to the user".
+func (state *State) notificationTerminalVisible(session *Session) bool {
+	if !state.outputTerminalVisible(session) {
+		return false
+	}
+	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	return ok && state.paneVisible(workspace, pane)
+}
+
 func (state *State) clearOutputAlerts() {
 	for i := range state.sessions {
 		state.sessions[i].outputAlert.kind = outputAlertNone
@@ -167,6 +179,10 @@ func (state *State) paintTabAlertTitle(canvas *gfx.Canvas, tab *barTab, strip gf
 		style.Color, sweep = blue, true
 	case tab.program == programAlertDone:
 		style.Color = state.pal.success
+	case tab.program == programAlertUnread:
+		// A missed notification waits for the user; it does not pulse, which
+		// would repaint the window until the user came back.
+		style.Color = state.pal.warning
 	case tab.output == outputAlertRunning:
 		style.Color, sweep = blue, true
 	case tab.output == outputAlertError:

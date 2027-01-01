@@ -89,6 +89,19 @@ var pixel8BGRA = func() (table [256]uint32) {
 	return table
 }()
 
+// packed is the colour of the pixel that starts src as one little-endian word
+// of blue, green, red and a zero byte, ready for the ZRLE tile decoder to store.
+func (format PixelFormat) packed(src []byte) uint32 {
+	switch format {
+	case Pixel16:
+		value := uint16(src[0]) | uint16(src[1])<<8
+		return uint32(expand5[value&31]) | uint32(expand6[value>>5&63])<<8 | uint32(expand5[value>>11&31])<<16
+	case Pixel8:
+		return pixel8BGRA[src[0]]
+	}
+	return uint32(src[0]) | uint32(src[1])<<8 | uint32(src[2])<<16
+}
+
 // expand writes the pixels in src, whole pixels of the wire format, to dst as
 // blue, green, red and a zero byte each; dst has room for four bytes per pixel.
 func (format PixelFormat) expand(dst, src []byte) {

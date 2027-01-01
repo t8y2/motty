@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"motty/internal/ai/gate"
+	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/sshconn"
 )
@@ -230,5 +231,119 @@ gotMid:
 	connecting := call(tools.NameTerminalExec, execArgs)
 	if !connecting.IsError || strings.Contains(connecting.Content[0].Text, "session_reconnect") {
 		t.Errorf("exec while connecting = %+v, must not claim session ended", connecting)
+	}
+}
+
+func TestDesktopMCPUnintegratedUnsettledTerminalReportsBusy(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	session := &state.sessions[0]
+	term := session.term
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	term.integrated = false
+	term.folderIntegrationSeen = false
+	term.commandReporting = false
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+	shell.say("VSG-XXXX:/> ")
+	state.Wake()
+
+	if got := desktopTerminalReady(term); got != gate.TerminalUnconfirmed {
+		t.Fatalf("idle unintegrated terminal_ready = %q, want %q", got, gate.TerminalUnconfirmed)
+	}
+
+	first, err := state.beginExec(tools.TerminalExecArgs{Command: "?"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want sent", first, err)
+	}
+	if res, err := awaitAIExec(t, state, first, time.Millisecond, nil); err != nil || !res.TimedOut {
+		t.Fatalf("first wait = %+v, %v; want timeout", res, err)
+	}
+	if !term.execUnsettled {
+		t.Fatal("timeout did not mark unintegrated shell unsettled")
+	}
+
+	shell.say("\r\nVSG-XXXX:/> ")
+	state.Wake()
+	now += aiPromptQuiet + 100*time.Millisecond
+	if got := desktopTerminalReady(term); got != gate.TerminalBusy {
+		t.Fatalf("unsettled unintegrated terminal_ready = %q, want %q", got, gate.TerminalBusy)
+	}
+	if got := desktopReconnectStatus(session); got.Status != "ready" || got.TerminalReady != gate.TerminalBusy {
+		t.Fatalf("reconnect status = %+v, want ready connection with terminal_ready=%q", got, gate.TerminalBusy)
+	}
+
+	// Once a recognized clean shell prompt settles quietly, terminal_ready
+	// leaves busy and returns to unconfirmed because there are no OSC 133 markers.
+	shell.say("\r\nroot@host:~# ")
+	state.Wake()
+	now += aiPromptQuiet + 100*time.Millisecond
+	if got := desktopTerminalReady(term); got != gate.TerminalUnconfirmed {
+		t.Fatalf("settled familiar prompt terminal_ready = %q, want %q", got, gate.TerminalUnconfirmed)
+	}
+}
+
+func TestJobTerminalStateUnintegratedUnsettledReportsBusy(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	term.integrated = false
+	term.folderIntegrationSeen = false
+	term.commandReporting = false
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+	shell.say("VSG-XXXX:/> ")
+	state.Wake()
+
+	// Keep the result of a successful job while a later command uses the same terminal.
+	zshEchoShell(shell)
+	first, err := state.startJob("client-1", tools.TerminalExecArgs{Command: "echo ok"}, nil)
+	if err != nil {
+		t.Fatalf("start first job: %v", err)
+	}
+	completed, err := state.job("client-1", first.ID)
+	if err != nil {
+		t.Fatalf("first job lookup: %v", err)
+	}
+	state.Wake()
+	shell.onWrite = nil
+	if got := completed.status(0, 1024); got.State != gate.JobCompleted || got.Terminal != gate.TerminalReady {
+		t.Fatalf("first job status = %+v, want completed job and ready terminal", got)
+	}
+
+	started, err := state.startJob("client-1", tools.TerminalExecArgs{Command: "?"}, nil)
+	if err != nil {
+		t.Fatalf("startJob: %v", err)
+	}
+	job, err := state.job("client-1", started.ID)
+	if err != nil {
+		t.Fatalf("job lookup: %v", err)
+	}
+	stopped, _, err := state.stopJob("client-1", started.ID)
+	if err != nil || !stopped.Interrupted {
+		t.Fatalf("stopJob = %+v, %v; want interrupted", stopped, err)
+	}
+	shell.say("\r\nVSG-XXXX:/> ")
+	state.Wake()
+	now += aiPromptQuiet + 100*time.Millisecond
+	if got := job.status(0, 1024).Terminal; got != gate.TerminalBusy {
+		t.Fatalf("stopped unintegrated job terminal_ready = %q, want %q", got, gate.TerminalBusy)
+	}
+	if got := completed.status(0, 1024); got.State != gate.JobCompleted || got.Terminal != gate.TerminalBusy {
+		t.Fatalf("first job status = %+v, want completed job and busy terminal", got)
+	}
+	shell.say("\r\nroot@host:~# ")
+	state.Wake()
+	now += aiPromptQuiet + 100*time.Millisecond
+	if got := job.status(0, 1024).Terminal; got != gate.TerminalUnconfirmed {
+		t.Fatalf("settled familiar prompt job terminal_ready = %q, want %q", got, gate.TerminalUnconfirmed)
+	}
+	if got := completed.status(0, 1024); got.State != gate.JobCompleted || got.Terminal != gate.TerminalReady {
+		t.Fatalf("first job status = %+v, want completed job and ready terminal after prompt recovery", got)
 	}
 }

@@ -43,12 +43,17 @@ func (c *collect) Open(info zmodem.FileInfo) (io.WriteCloser, error) {
 // the remote end on.
 func transferState(t *testing.T) (*State, *Session, *fakeShell) {
 	t.Helper()
+	return transferStateForHost(t, Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default})
+}
+
+func transferStateForHost(t *testing.T, host Host) (*State, *Session, *fakeShell) {
+	t.Helper()
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	state.options.Invalidate = func() {}
 	streams := &streamWorld{}
 	streams.install(state)
-	addStreamHost(state, Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default})
+	addStreamHost(state, host)
 	openHost(state)
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	waitUntil(t, state, "the shell", func() bool { return session.term.shell != nil })

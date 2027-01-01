@@ -291,6 +291,19 @@ func (state *State) armRZSZ(session *Session, job *rzszJob, command string) bool
 	return true
 }
 
+// newTerminalUploadSender selects a window for the session's transport. A
+// low-baud serial line can time out before a large window's first ZACK reaches
+// it, so serial keeps the default 32 KiB. Buffered PTY connections benefit
+// from a larger window over high-latency links. Keep the default 1 KiB
+// subpacket for receivers that advertise no buffer limit but require it.
+func newTerminalUploadSender(session *Session, files []zmodem.SendFile) *zmodem.Sender {
+	var options zmodem.SendOptions
+	if session.host.Protocol != protocolSerial {
+		options.Window = 512 << 10
+	}
+	return zmodem.NewSender(files, options)
+}
+
 func (state *State) prepareRZSZ(session *Session, req tools.RZSZRequest) (string, *rzszJob, error) {
 	job := &rzszJob{
 		sessionID: session.ID,
@@ -307,9 +320,9 @@ func (state *State) prepareRZSZ(session *Session, req tools.RZSZRequest) (string
 		job.localPath = filepath.Clean(req.LocalPath)
 		job.remote = name
 		job.bytes = info.Size()
-		job.engine = zmodem.NewSender([]zmodem.SendFile{{
+		job.engine = newTerminalUploadSender(session, []zmodem.SendFile{{
 			Name: name, Size: info.Size(), ModTime: info.ModTime(), Mode: uint32(info.Mode().Perm()), Source: file,
-		}}, zmodem.SendOptions{})
+		}})
 		job.store(rzszSnapshot(session, job))
 		command, err := rzszShellCommand(true, req.Remote, req.Overwrite)
 		if err != nil {
@@ -414,7 +427,7 @@ func rzszShellCommand(upload bool, remote string, overwrite bool) (string, error
 	if remote == "" {
 		return "", errors.New("remote_path is required")
 	}
-	return "sz -b -- " + shellQuote(remote), nil
+	return "sz -b -l 8192 -q -- " + shellQuote(remote), nil
 }
 
 func toolsPath(remote string) error {

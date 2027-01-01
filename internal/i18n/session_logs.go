@@ -11,7 +11,6 @@ type SessionLogsMessages struct {
 	FilterSort, SortNewest, SortOldest, SortLongest, SortShortest                            string
 	FieldStopped                                                                             string
 	Title                                                                                    string
-	Description                                                                              string
 
 	// The search box and the four filters. The labels are what assistive
 	// technology reads on a trigger whose visible text is the current choice.
@@ -55,7 +54,7 @@ type SessionLogsMessages struct {
 	CountFmt, CountFilteredFmt   string
 	LoadMore                     string
 	Loading, LoadingHint         string
-	Empty, EmptyHint             string
+	Empty                        string
 	NoMatches, NoMatchesHint     string
 	ClearFilters                 string
 	Unavailable, UnavailableHint string
@@ -133,8 +132,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	EventStarted: "开始会话", EventHostKeyPrompt: "等待主机密钥确认", EventAuthenticating: "认证中",
 	EventFinished: "会话结束", EventRecovered: "恢复时发现会话中断", ResultSummaryFmt: "依据记录结果：%s",
 	FieldRecovered: "恢复发现", DurationRecoveredFmt: "%s（截至恢复）", FieldHostname: "主机名", FieldPort: "端口", FieldShell: "Shell",
-	Title:       "会话日志",
-	Description: "记录从工作台发起连接的主机、开始时间与结束方式。只保存在本机，不含终端内容。",
+	Title: "会话日志",
 
 	Search:            "搜索会话",
 	SearchPlaceholder: "搜索主机名、地址或账号",
@@ -194,7 +192,6 @@ var chineseSessionLogs = SessionLogsMessages{
 	Loading:          "正在读取会话",
 	LoadingHint:      "正在读取本机会话日志。",
 	Empty:            "还没有会话记录",
-	EmptyHint:        "从工作台发起的连接会记录在这里，并标明开始与结束方式。只在本机保存元数据。",
 	NoMatches:        "没有符合筛选条件的会话",
 	NoMatchesHint:    "可以换个搜索词，或清除筛选条件。",
 	ClearFilters:     "清除筛选",
@@ -273,7 +270,7 @@ var chineseSessionLogs = SessionLogsMessages{
 var englishSessionLogs = SessionLogsMessages{
 	ApplyRange: "Apply range",
 	DateToday:  "Today", DateYesterday: "Yesterday", DateEarlier: "Earlier",
-	CountSummaryFmt: "Loaded %d / %d · Total %d", TimeCustom: "Custom dates", DateFrom: "Start date", DateThrough: "End date (inclusive)", InvalidDateRange: "Enter valid YYYY-MM-DD dates with the start on or before the end.", CustomRangeHintFmt: "Date range: %s through %s",
+	CountSummaryFmt: "Loaded %d of %d (%d total)", TimeCustom: "Custom dates", DateFrom: "Start date", DateThrough: "End date (inclusive)", InvalidDateRange: "Enter valid YYYY-MM-DD dates with the start on or before the end.", CustomRangeHintFmt: "Date range: %s through %s",
 	FilterSort: "Sort sessions", SortNewest: "Newest first", SortOldest: "Oldest first", SortLongest: "Longest first", SortShortest: "Shortest first",
 	FieldStopped:      "Capture ended",
 	More:              "More session log actions",
@@ -286,8 +283,7 @@ var englishSessionLogs = SessionLogsMessages{
 	EventStarted: "Session started", EventHostKeyPrompt: "Waiting for host key verification", EventAuthenticating: "Authenticating",
 	EventFinished: "Session ended", EventRecovered: "Interrupted session detected on recovery", ResultSummaryFmt: "From recorded result: %s",
 	FieldRecovered: "Recovered", DurationRecoveredFmt: "%s (until recovery)", FieldHostname: "Hostname", FieldPort: "Port", FieldShell: "Shell",
-	Title:       "Session Logs",
-	Description: "Connections opened from the workbench, when they started and how they ended. Stored locally, without terminal contents.",
+	Title: "Session Logs",
 
 	Search:            "Search sessions",
 	SearchPlaceholder: "Search host name, address or account",
@@ -347,7 +343,6 @@ var englishSessionLogs = SessionLogsMessages{
 	Loading:          "Reading sessions",
 	LoadingHint:      "Reading the local session journal.",
 	Empty:            "No sessions recorded yet",
-	EmptyHint:        "Connections you open from the workbench appear here with how and when they ended. Only metadata is stored, on this computer.",
 	NoMatches:        "No sessions match these filters",
 	NoMatchesHint:    "Try another search, or clear the filters.",
 	ClearFilters:     "Clear filters",

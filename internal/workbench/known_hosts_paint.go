@@ -56,7 +56,7 @@ func (state *State) declareKnownHostsWorkspace() {
 		emptyTitle, emptyDescription, emptyIconKind = messages.KnownHostsError, view.errorText, iconHelp
 		emptyDescriptionColor = pal.danger
 	case len(view.rows) == 0:
-		emptyTitle, emptyDescription = messages.KnownHostsEmpty, messages.KnownHostsEmptySub
+		emptyTitle = messages.KnownHostsEmpty
 	case len(view.visible) == 0:
 		emptyTitle, emptyDescription, emptyIconKind = messages.KnownHostsNoMatches, messages.KnownHostsNoMatchesSub, iconSearch
 	}
@@ -73,10 +73,7 @@ func (state *State) declareKnownHostsWorkspace() {
 	layout.draw = draw
 	body := ui.Column().Fill().PadSides(12, knownHostsSidePad, 0, knownHostsSidePad)
 	body.Children(func() {
-		ui.Column().MarginSides(4, 0, 12, 0).Gap(3).Children(func() {
-			ui.Text(messages.KnownHostsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-			ui.Paragraph(messages.KnownHostsDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted)
-		})
+		ui.Text(messages.KnownHostsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().MarginSides(4, 0, 12, 0)
 		ui.Row().Height(40).Gap(gap).Items(ui.Center).Children(func() {
 			if !view.searchBound {
 				view.searchField.Bind(&view.search)
@@ -136,6 +133,9 @@ func (state *State) declareKnownHostsWorkspace() {
 				ui.List(&view.list, end-start, view.rowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
 					Scrollbars().Label(messages.KnownHostsTitle)
 			})
+		}
+		if len(view.rows) == 0 && view.status == "" {
+			return
 		}
 		ui.Divider().Background(pal.line)
 		// The footer's columns narrow with the card so the status, page-size switcher and pagination keep their room.

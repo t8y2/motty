@@ -10,15 +10,17 @@ import (
 
 const maxSFTPLastDirectories = 500
 
-// savedSFTPLastDir records the last remote and local SFTP folders visited for a
-// host on this computer. It is device-local and never synced across devices.
+// savedSFTPLastDir records a host's last remote and local SFTP browsing folders
+// and the local folder used by the upload picker. It is never synced across devices.
 type savedSFTPLastDir struct {
 	Remote        string    `json:"remote,omitempty"`
 	Local         string    `json:"local,omitempty"`
+	Upload        string    `json:"upload,omitempty"`
 	Endpoint      string    `json:"endpoint,omitempty"`
 	Updated       time.Time `json:"updated,omitempty"`
 	RemoteUpdated time.Time `json:"remote_updated,omitempty"`
 	LocalUpdated  time.Time `json:"local_updated,omitempty"`
+	UploadUpdated time.Time `json:"upload_updated,omitempty"`
 }
 
 func laterSFTPLastDirTime(a, b time.Time) time.Time {
@@ -28,7 +30,11 @@ func laterSFTPLastDirTime(a, b time.Time) time.Time {
 	return a
 }
 
-// normalizeSFTPLastDir fills the per-side timestamps for entries written before
+func (entry savedSFTPLastDir) latestDirectoryUpdate() time.Time {
+	return laterSFTPLastDirTime(entry.UploadUpdated, laterSFTPLastDirTime(entry.RemoteUpdated, entry.LocalUpdated))
+}
+
+// normalizeSFTPLastDir fills the per-directory timestamps for entries written before
 // they existed and keeps the combined Updated timestamp current for eviction.
 func normalizeSFTPLastDir(entry savedSFTPLastDir) savedSFTPLastDir {
 	entry.Remote = strings.TrimSpace(entry.Remote)
@@ -39,6 +45,12 @@ func normalizeSFTPLastDir(entry savedSFTPLastDir) savedSFTPLastDir {
 		} else {
 			entry.Local = ""
 		}
+	}
+	if validLocalDirectory(entry.Upload) {
+		entry.Upload = filepath.Clean(entry.Upload)
+	} else {
+		entry.Upload = ""
+		entry.UploadUpdated = time.Time{}
 	}
 	if entry.Remote != "" && entry.RemoteUpdated.IsZero() {
 		entry.RemoteUpdated = entry.Updated
@@ -52,7 +64,7 @@ func normalizeSFTPLastDir(entry savedSFTPLastDir) savedSFTPLastDir {
 	if entry.Local == "" {
 		entry.LocalUpdated = time.Time{}
 	}
-	entry.Updated = laterSFTPLastDirTime(entry.Updated, laterSFTPLastDirTime(entry.RemoteUpdated, entry.LocalUpdated))
+	entry.Updated = laterSFTPLastDirTime(entry.Updated, entry.latestDirectoryUpdate())
 	return entry
 }
 
@@ -77,7 +89,7 @@ func cleanSFTPLastDirectories(saved map[string]savedSFTPLastDir) map[string]save
 			continue
 		}
 		entry = normalizeSFTPLastDir(entry)
-		if entry.Remote == "" && entry.Local == "" {
+		if entry.Remote == "" && entry.Local == "" && entry.Upload == "" {
 			continue
 		}
 		cleaned[key] = entry
@@ -134,7 +146,7 @@ func (state *State) rememberSFTPLastRemote(host Host, address, remotePath string
 	next.Endpoint = address
 	now := state.wallNow().UTC()
 	next.RemoteUpdated = now
-	next.Updated = laterSFTPLastDirTime(next.RemoteUpdated, next.LocalUpdated)
+	next.Updated = next.latestDirectoryUpdate()
 	if exists && next == existing {
 		return
 	}
@@ -164,13 +176,43 @@ func (state *State) rememberSFTPLastLocal(host Host, address, localPath string) 
 	}
 	now := state.wallNow().UTC()
 	next.LocalUpdated = now
-	next.Updated = laterSFTPLastDirTime(next.RemoteUpdated, next.LocalUpdated)
+	next.Updated = next.latestDirectoryUpdate()
 	if exists && next == existing {
 		return
 	}
 	state.sftpLastDirs[key] = next
 	pruneSFTPLastDirectories(state.sftpLastDirs)
 	state.save()
+}
+
+func (state *State) rememberSFTPLastUpload(host Host, address, directory string) {
+	key := sftpLastDirKey(host, address)
+	if state.restoring || key == "" {
+		return
+	}
+	directory = existingLocalDirectory(directory)
+	if directory == "" {
+		return
+	}
+	existing := state.sftpLastDirs[key]
+	next := normalizeSFTPLastDir(existing)
+	next.Upload = directory
+	next.UploadUpdated = state.wallNow().UTC()
+	next.Updated = next.latestDirectoryUpdate()
+	if next == existing {
+		return
+	}
+	if state.sftpLastDirs == nil {
+		state.sftpLastDirs = make(map[string]savedSFTPLastDir)
+	}
+	state.sftpLastDirs[key] = next
+	pruneSFTPLastDirectories(state.sftpLastDirs)
+	state.save()
+}
+
+func (state *State) lastSFTPUploadDir(host Host, address string) string {
+	entry := state.sftpLastDirs[sftpLastDirKey(host, address)]
+	return existingLocalDirectory(entry.Upload)
 }
 
 func (state *State) lastSFTPRemoteDir(host Host, address string) string {

@@ -908,7 +908,7 @@ func (state *State) containerOverviewItems(container remotetools.Container) []co
 				label: m.RemoteContainerMounts,
 				value: src + " → " + processText(mount.Destination),
 				kind:  "mount",
-				extra: mount.Type + " · " + mode,
+				extra: mount.Type + " (" + mode + ")",
 			})
 		}
 	}
@@ -931,7 +931,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 	if len(shortID) > 12 {
 		shortID = shortID[:12]
 	}
-	subtitle := ct.Name + " · " + ct.Image + " · " + shortID
+	subtitle := ct.Name + " (" + shortID + ")  " + ct.Image
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), contentWidth, subtitle, bodyHeight) - smallDialogFooterAdjust(*ui.PageTheme())
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.RemoteContainerDetailsTitle, Description: subtitle, Width: contentWidth,
@@ -1638,7 +1638,7 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 	if token == 0 {
 		return
 	}
-	sourceID, dockerContext := session.ID, view.dockerContext
+	scope := view.actionScope()
 	detailsSerial := details.serial
 	details.networksNotice = ""
 	view.failed, view.status = false, state.messages.Tools.RemoteLoading
@@ -1650,7 +1650,7 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
 			state.endRemoteAction(keys, token)
-			if view.session != sourceID || view.dockerContext != dockerContext {
+			if view.actionScope() != scope {
 				return
 			}
 			if !state.remoteToolsVisible() {

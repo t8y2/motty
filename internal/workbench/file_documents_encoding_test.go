@@ -102,13 +102,64 @@ func TestDecodeFileEventUsesHostEncoding(t *testing.T) {
 	}
 }
 
+func TestDocumentReopensOriginalBytesWithSelectedEncoding(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	raw := gbkBytes(t, "中文\n")
+	doc := &fileDocument{owner: state, cacheKey: "local:legacy", name: "legacy.txt", local: true, raw: raw}
+	wrong, err := filecontent.Decode(raw, "Windows-1252", doc.previewLimitBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.setText(wrong, nil)
+	state.openDocumentInMainTab(doc)
+	editor := openWorkbenchHeadless(t, state)
+	m := state.messages.FileWindow
+
+	if err := editor.ClickLabel(m.ReloadOptions); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.ClickLabel(m.ReopenEncoding + "…"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !editor.HasText(m.ReopenEncoding) {
+		t.Fatal("encoding correction did not open")
+	}
+	if err := editor.ClickLabel(m.Encoding); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Type("GBK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.ClickLabel("GBK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.ClickLabel(m.Reopen); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for doc.busy && time.Now().Before(deadline) {
+		state.pumpFileWindows()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if doc.editor.String() != "中文\n" || doc.dirty() || doc.sourceFormat.Encoding != "GBK" {
+		t.Errorf("reopen: text=%q dirty=%v original encoding=%q", doc.editor.String(), doc.dirty(), doc.sourceFormat.Encoding)
+	}
+	doc.convertEncoding("UTF-8")
+	if doc.canReopenEncoding() {
+		t.Error("reopening would discard an unsaved format change")
+	}
+}
+
 // The web client has no content windows, so a remote file opens in a main-window
 // document tab. A non-UTF-8 file there asks for its encoding instead of failing
 // with the UTF-8-only inline editor's unsupported-encoding error (#4235).
 func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	view := session.files
-	want := "中文 ANSI 文件\n第二行\n"
+	want := "中文\n" // Too few characters to distinguish the legacy encodings.
 	data := gbkBytes(t, want)
 	remote.mu.Lock()
 	remote.entries[view.path] = append(remote.entries[view.path], workbenchFileInfo{

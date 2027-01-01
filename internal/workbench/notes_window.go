@@ -172,7 +172,7 @@ func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
 			ui.Row().FillWidth().Height(barTabHeight).Gap(8).Shrink(0).Items(ui.Center).Children(func() {
 				label := d.name
 				if d.source != "" {
-					label = d.source + " · " + d.name
+					label = d.name + " (" + d.source + ")"
 				}
 				ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
 					Ellipsis().LineHeight(20).Grow(1).Shrink(1).MinWidth(0)
@@ -214,7 +214,7 @@ func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI, width floa
 // the mode switch.
 func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	v := &n.view
-	mode := v.mode
+	mode := n.displayMode()
 	if mode == noteSplit && width < 640 {
 		mode = noteSource
 	}

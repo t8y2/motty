@@ -17,7 +17,7 @@
 #
 # Two rule kinds besides local: a SOCKS5 and an HTTP CONNECT rule, whose
 # destination cell names the kind instead of an address. No remote forward: its
-# listener cell carries the "Remote · " prefix and is cut off at this width, and
+# listener cell carries the "Remote " prefix and is cut off at this width, and
 # a clipped address in the README reads as a defect rather than as the feature.
 #
 # Light is chosen in Settings rather than with the appearance line: Motty opens

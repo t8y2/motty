@@ -93,6 +93,8 @@ func desktopTerminalReady(t *terminal) string {
 	switch {
 	case t.exec != nil:
 		return gate.TerminalBusy
+	case t.shellKind() != shellkind.Console && t.execUnsettled && !t.execPromptReady():
+		return gate.TerminalBusy
 	case !t.integrated || t.shellKind() == shellkind.Console:
 		return gate.TerminalUnconfirmed
 	case t.execPromptReady():

@@ -54,7 +54,7 @@ func (s *State) routeChip(box ui.Box) ui.Box {
 		case x.Attempts > 0:
 			status = t("Check failed", "检测失败", "Проверка не пройдена")
 			if next := r.nextProbe(); !next.IsZero() {
-				status += t(" · Next check ", "，下次检测 ", " · Следующая проверка: ") + next.Local().Format("01-02 15:04:05")
+				status += t(". Next check ", "，下次检测 ", ". Следующая проверка: ") + next.Local().Format("01-02 15:04:05")
 			}
 		}
 	}
@@ -216,7 +216,8 @@ func (s *State) routeBanner() {
 			title = t("Switch back?", "切回原模型？", "Вернуться к исходной модели?")
 		}
 		ui.Row().Gap(6).Items(ui.Center).Children(func() {
-			ui.Text(title + " · " + s.routeEventLabel(q.reason)).Ellipsis().Grow(1)
+			ui.Text(title).Weight(gfx.WeightMedium).Shrink(0)
+			ui.Text(s.routeEventLabel(q.reason)).Color(s.pal.muted).Ellipsis().Grow(1)
 			if q.details != "" && ui.Button(t("Details", "详情", "Подробнее")).Small().Clicked() {
 				s.routePause()
 				q.expanded = !q.expanded

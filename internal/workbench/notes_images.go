@@ -66,7 +66,7 @@ func resolveNoteImage(dest string, link *noteLink) (noteImageRef, bool) {
 // images. A ninth distinct image is enough to show the loading limit.
 func (n *notesUI) noteImageRefs() []noteImageRef {
 	source := n.body.String()
-	if !strings.Contains(source, "![") {
+	if n.sourceLanguage() != "markdown" || !strings.Contains(source, "![") {
 		return nil
 	}
 	if n.doc.Source() != source {

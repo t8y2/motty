@@ -630,7 +630,7 @@ func (state *State) commitX11DisplayEdit() {
 // sets the port, how local programs connect, and the devices already allowed.
 func (state *State) paintX11RemoteSettings(page *settingsPage) {
 	m := state.messages
-	settingsChoiceRow(page, m.X11Server, m.X11ServerDescription, &state.x11Server, settingsX11ServerChoices[:], state.settingsX11ServerLabel,
+	settingsChoiceRow(page, m.X11Server, "", &state.x11Server, settingsX11ServerChoices[:], state.settingsX11ServerLabel,
 		func() { state.save() }, nil)
 	description := ""
 	switch state.x11RemoteMode {

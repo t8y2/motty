@@ -168,11 +168,20 @@ type sftpFolder struct {
 }
 
 // A count records what the action reported, not what is selected or visible
-// when the panel next paints. Plain feedback (including system errors) is literal.
+// when the panel next paints. A composed summary keeps its counts in the same
+// way, so the current catalog can format it on every paint. Plain feedback
+// (including system errors) is literal.
 type sftpStatus struct {
 	text  string
 	kind  sftpCountKind
 	count int
+	// total is the second count of a filter or search summary; shown, failed,
+	// truncated and detail are the other search facts the summary reports.
+	total     int
+	shown     int
+	failed    int
+	truncated bool
+	detail    string
 }
 
 type sftpCountKind uint8
@@ -181,6 +190,10 @@ const (
 	sftpItems sftpCountKind = iota + 1
 	sftpSCPItems
 	sftpContainerItems
+	sftpFilterCount
+	sftpSearchMatches
+	sftpSearchScanning
+	sftpSearchUnavailable
 )
 
 type sftpView struct {
@@ -405,7 +418,29 @@ func (state *State) openSFTP(session *Session) {
 		return // no distribution to browse until it resolves on launch
 	}
 	saved := savedHistoryFor(session)
-	if session != nil && session.isLocal() && session.files == nil {
+	if session != nil && session.isLocal() {
+		if session.files != nil {
+			if session.files.container && session.files.worker == nil && session.filesContainer != nil && session.filesContainer.view == session.files {
+				state.startSessionContainerWorker(session, session.filesContainer)
+				if session.files.worker != nil {
+					if session.files.path != "" {
+						state.refreshSFTPDirectory(session.files, session.files.path)
+					} else {
+						state.listSFTP(session.files, "/")
+					}
+				}
+			}
+			return
+		}
+		// Start directly in the shell's container without listing the host.
+		// Consume the target once so an explicit return to host files sticks.
+		if target := session.initialContainer; target != nil {
+			session.initialContainer = nil
+			if target.engine.program != "" && remotetools.ValidContainerFileID(target.id) && !session.sudoCommands && state.sessionContainerSupported(session) {
+				state.openSessionContainer(session, target)
+				return
+			}
+		}
 		view := &sftpView{local: true, localOnly: true}
 		view.lfolder.showHidden = state.sftpLocalShowHidden
 		view.adoptHistory(saved)
@@ -549,7 +584,7 @@ func (state *State) openSFTP(session *Session) {
 	state.configureSFTPWorker(view)
 	session.files = view
 	if session.term != nil {
-		if cwd, ok := session.term.screen.WorkingDirectory(); ok {
+		if cwd, ok := session.terminalFileDirectory(); ok {
 			state.terminalDirectory(session.ID, cwd)
 		}
 	}
@@ -2472,12 +2507,21 @@ func (state *State) uploadSFTPDirectory(view *sftpView) {
 }
 
 func (state *State) pickNativeUpload(view *sftpView, recursive bool, run sftpclient.ArchiveCommand) {
+	session, hasSession := state.sftpSession(view)
+	var initialDirectory string
+	if hasSession {
+		initialDirectory = state.lastSFTPUploadDir(session.host, session.Address)
+	}
 	var localPaths []string
 	var err error
 	if recursive {
-		localPaths, err = state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
+		localPaths, err = state.options.OpenDirectories(app.OpenDirectoryOptions{
+			Title: state.messages.SFTPUploadDirectoryTitle, InitialDirectory: initialDirectory,
+		})
 	} else {
-		localPaths, err = state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
+		localPaths, err = state.options.OpenFiles(app.OpenFileOptions{
+			Title: state.messages.SFTPUploadTitle, InitialDirectory: initialDirectory, AllowMultiple: true,
+		})
 	}
 	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
 		return
@@ -2485,6 +2529,9 @@ func (state *State) pickNativeUpload(view *sftpView, recursive bool, run sftpcli
 	if len(localPaths) == 0 {
 		view.status = sftpStatus{text: state.messages.SFTPUploadCanceled}
 		return
+	}
+	if hasSession {
+		state.rememberSFTPLastUpload(session.host, session.Address, filepath.Dir(localPaths[0]))
 	}
 	var firstError string
 	var batch []uint64
@@ -3917,7 +3964,7 @@ func (state *State) sftpUploadStatus(result sftpclient.Result) string {
 	if result.Files > result.Skipped.Files {
 		status += " · " + formatBytes(result.Bytes-result.Skipped.Bytes)
 	}
-	return status + " · " + result.Path
+	return status + "  " + result.Path
 }
 
 func (state *State) pumpSFTP(session *Session) {

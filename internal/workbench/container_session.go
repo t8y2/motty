@@ -10,19 +10,32 @@ import (
 	"motty/internal/sshconn"
 )
 
+// containerShellSupported reports whether session can run an interactive
+// container shell. Windows SSH hosts have no POSIX shell, while a local
+// Windows terminal runs the command through PowerShell.
+func containerShellSupported(session *Session) bool {
+	if session == nil {
+		return false
+	}
+	return commandSystem(session) != sshconn.SystemWindows || session.isLocal()
+}
+
 // openContainerTab opens a shell inside a container in a new tab. An SSH host's
 // tab borrows its authenticated transport, never another matching host or a new
-// login; a WSL host's tab starts in the same distribution, which runs the
-// container engine there. The command is constructed by remotetools.
+// login; a local terminal, including a WSL distribution, starts in the same
+// environment, which runs the container engine there. The command is
+// constructed by remotetools.
 func (state *State) openContainerTab(sourceID uint32, target sftpContainerTarget, command string) error {
 	name := target.name
 	// What the tab is a shell for goes to this tab only, opened or not.
-	defer func() { state.pendingContainer, state.pendingContainerTools = nil, nil }()
+	defer func() {
+		state.pendingContainer, state.pendingContainerTools, state.pendingContainerArgv = nil, nil, nil
+	}()
 	source, ok := state.sessionByIDPointer(sourceID)
 	if !ok || !state.remoteToolsOffered(source) {
 		return errors.New("the host is no longer connected")
 	}
-	if commandSystem(source) == sshconn.SystemWindows {
+	if !containerShellSupported(source) {
 		return errors.New("container shells are not supported on Windows hosts")
 	}
 	if remotetools.ValidName(name) {
@@ -77,20 +90,16 @@ func (state *State) openCommandTab(source *Session, label, command string) error
 	}
 	created.inheritDialedSSHPolicy(source)
 	if label != "" {
-		state.renameSession(created, title+" · "+label)
+		state.renameSession(created, label+" ("+title+")")
 		state.rebuildTabOptions()
 		state.save()
 	}
 	return nil
 }
 
-// openLocalContainerTab starts a new tab in the WSL distribution source runs in,
-// with command as its shell. Only a distribution is a container environment: a
-// plain local terminal has none to enter.
+// openLocalContainerTab starts a new tab on this computer, or in the WSL
+// distribution source runs in, with command as its shell.
 func (state *State) openLocalContainerTab(source *Session, name, command string) error {
-	if source.wslDistro() == "" {
-		return errors.New("container shells need a WSL distribution")
-	}
 	label := ""
 	if remotetools.ValidName(name) {
 		label = name
@@ -120,7 +129,7 @@ func (state *State) openLocalCommandTab(source *Session, label, command string) 
 		return errors.New("unable to create a new terminal tab")
 	}
 	if label != "" {
-		state.renameSession(created, title+" · "+label)
+		state.renameSession(created, label+" ("+title+")")
 		state.rebuildTabOptions()
 		state.save()
 	}

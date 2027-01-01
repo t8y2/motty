@@ -132,6 +132,13 @@ type connectionRoute struct {
 	// jumpPath is the chain of jump hosts, "a → b", or empty for a direct host.
 	jumpPath     string
 	jumpPolicies []jumpPolicy
+	// pendingRelayTarget names the target of the hop that requires approval.
+	pendingRelayTarget string
+}
+
+func (route connectionRoute) equal(other connectionRoute) bool {
+	return route.proxyKey == other.proxyKey && route.jumpPath == other.jumpPath &&
+		slices.EqualFunc(route.jumpPolicies, other.jumpPolicies, jumpPolicy.equal)
 }
 
 type jumpPolicy struct {
@@ -458,41 +465,39 @@ func (catalog *hostCatalog) proxyJumpAncestors(jumpID uint32, routeIndex map[uin
 }
 
 func (catalog *hostCatalog) proxyChainIndexed(target Host, runningOnly bool, routeIndex map[uint32]int) ([]Host, bool) {
+	chain, valid, _ := catalog.resolveProxyChain(target, runningOnly, routeIndex)
+	return chain, valid
+}
+
+func (catalog *hostCatalog) resolveProxyChain(target Host, runningOnly bool, routeIndex map[uint32]int) ([]Host, bool, string) {
 	var chain []Host
 	current := target
 	for range len(catalog.proxies) + 1 {
-		var (
-			jump          Host
-			routed, valid bool
-		)
-		if routeIndex != nil {
-			if idx, ok := routeIndex[current.ID]; ok {
-				route := catalog.proxies[idx]
-				if runningOnly && route.Stopped {
-					routed, valid = false, true
-				} else {
-					jump, valid = catalog.hostByID(route.JumpID)
-					routed = true
-				}
-			} else {
-				routed, valid = false, true
+		var route proxyRecord
+		var routed bool
+		if routeIndex == nil {
+			route, routed = catalog.proxyRouteForTarget(current.ID, 0)
+		} else if index, ok := routeIndex[current.ID]; ok {
+			route, routed = catalog.proxies[index], true
+		}
+		if !routed || runningOnly && route.Stopped {
+			return chain, true, ""
+		}
+		if runningOnly && route.RelayUnconfirmed {
+			label := current.Label
+			if label == "" {
+				label = current.Address
 			}
-		} else {
-			jump, routed, valid = catalog.proxyJump(current.ID, runningOnly)
+			return nil, false, label
 		}
-		if !routed {
-			return chain, true
-		}
-		if !valid {
-			return nil, false
+		jump, valid := catalog.hostByID(route.JumpID)
+		if !valid || jump.ID == target.ID {
+			return nil, false, ""
 		}
 		for _, seen := range chain {
 			if seen.ID == jump.ID {
-				return nil, false
+				return nil, false, ""
 			}
-		}
-		if jump.ID == target.ID {
-			return nil, false
 		}
 		if chain == nil {
 			chain = make([]Host, 0, min(len(catalog.proxies), 4))
@@ -500,25 +505,16 @@ func (catalog *hostCatalog) proxyChainIndexed(target Host, runningOnly bool, rou
 		chain = append(chain, jump)
 		current = jump
 	}
-	return nil, false
+	return nil, false, ""
 }
 
-func (catalog *hostCatalog) proxyJump(targetID uint32, runningOnly bool) (Host, bool, bool) {
-	return catalog.proxyJumpExcluding(targetID, runningOnly, 0)
-}
-
-func (catalog *hostCatalog) proxyJumpExcluding(targetID uint32, runningOnly bool, excludeRouteID uint32) (Host, bool, bool) {
+func (catalog *hostCatalog) proxyRouteForTarget(targetID, excludeRouteID uint32) (proxyRecord, bool) {
 	for _, route := range catalog.proxies {
-		if (excludeRouteID != 0 && route.ID == excludeRouteID) || route.TargetID != targetID {
-			continue
+		if route.TargetID == targetID && (excludeRouteID == 0 || route.ID != excludeRouteID) {
+			return route, true
 		}
-		if runningOnly && route.Stopped {
-			return Host{}, false, true
-		}
-		jump, ok := catalog.hostByID(route.JumpID)
-		return jump, true, ok
 	}
-	return Host{}, false, true
+	return proxyRecord{}, false
 }
 
 func (catalog *hostCatalog) proxyWouldCycle(targetID, jumpID uint32) bool {
@@ -531,10 +527,11 @@ func (catalog *hostCatalog) proxyWouldCycleExcluding(targetID, jumpID, excludeRo
 		if current == targetID {
 			return true
 		}
-		jump, routed, valid := catalog.proxyJumpExcluding(current, false, excludeRouteID)
+		route, routed := catalog.proxyRouteForTarget(current, excludeRouteID)
 		if !routed {
 			return false
 		}
+		jump, valid := catalog.hostByID(route.JumpID)
 		if !valid {
 			return true
 		}
@@ -652,7 +649,8 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	}
 	config.AcceptNewHostKeys = catalog.acceptNewHostKeysFor(host, synced)
 	config.OpenSSHKnownHosts = sshconn.OpenSSHKnownHostsFiles()
-	chain, valid := catalog.proxyChainFor(host)
+	chain, valid, pendingRelayTarget := catalog.resolveProxyChain(host, true, nil)
+	route.pendingRelayTarget = pendingRelayTarget
 	// Non-interactive callers cannot answer a per-host login prompt. Never
 	// let the transport substitute the local account, including on a hop.
 	if host.PromptUsername && !host.askedUser {
@@ -790,7 +788,7 @@ func (catalog *hostCatalog) addRelays(config *sshconn.Config, route *connectionR
 // proxyRoute is the running route that reaches the host, if it has one.
 func (catalog *hostCatalog) proxyRoute(targetID uint32) (proxyRecord, bool) {
 	for _, route := range catalog.proxies {
-		if route.TargetID == targetID && !route.Stopped {
+		if route.TargetID == targetID && !route.Stopped && !route.RelayUnconfirmed {
 			return route, true
 		}
 	}
@@ -867,6 +865,7 @@ func decodeProxies(saved []savedProxy, hosts []Host) []proxyRecord {
 			if command := strings.TrimSpace(entry.RelayCommand); sshconn.CheckRelay(sshconn.Relay{Command: command}) == nil {
 				route.Relay = command
 			}
+			route.RelayUnconfirmed = entry.RelayUnconfirmed
 		}
 		catalog.proxies = append(catalog.proxies, route)
 	}

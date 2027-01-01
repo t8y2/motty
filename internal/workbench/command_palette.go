@@ -267,7 +267,7 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.Tools.ImportSessions, hitImportSessions)
 		}
 		for _, host := range state.hosts {
-			palette.addDetailed(messages.Connect+" · "+host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
+			palette.addDetailed(messages.Connect+" "+host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
 			entry := &palette.entries[len(palette.entries)-1]
 			entry.primary = host.Label
 			entry.searchOnly = true
@@ -296,7 +296,11 @@ func (state *State) rebuildCommandPalette() {
 		}
 		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full {
 			if session.canViewRemoteLogs() {
-				palette.add(messages.RemoteLogs.Title, hitServerLogs)
+				title := messages.RemoteLogs.Title
+				if session.isADBLogcatHost() {
+					title = messages.RemoteLogs.LogcatTitle
+				}
+				palette.add(title, hitServerLogs)
 			}
 			if muxHost(session) {
 				palette.add(messages.Mux.Title, hitMuxToggle)

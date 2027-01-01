@@ -37,6 +37,10 @@ func preferencePath(s *State, row aiPreference) []string {
 	if row.section != "" && row.section != row.title {
 		path = append(path, row.section)
 	}
+	// The path follows the UI, even when the public key describes the inverse.
+	if row.id == "animations_off" {
+		return append(path, s.messages.SettingsAnimations)
+	}
 	path = append(path, row.title)
 	return path
 }
@@ -49,7 +53,11 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 		label    string
 	}
 	index := make(map[key]settingsEntry)
-	s.eachSettingsEntry(func(e settingsEntry) {
+	values := s.ai.settings
+	if live != nil {
+		values = *live
+	}
+	s.eachSettingsEntryWithAI(&values, func(e settingsEntry) {
 		if e.category == settingsConnection && e.label == s.messages.X11RemoteAllowedDevices {
 			return
 		}
@@ -65,10 +73,6 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 	total := 0
 	writableIDs := []string{}
 	results := make([]any, 0, pageSize)
-	values := s.ai.settings
-	if live != nil {
-		values = *live
-	}
 	rows := publicPreferences(s, &s.pristine, saved != nil, values)
 	if saved != nil {
 		defaults := make(map[string]any, len(rows))
@@ -87,8 +91,8 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 		if live == nil && (row.category == settingsAssistant || row.category == settingsMCP) {
 			continue
 		}
-		e := index[key{row.category, row.tab, row.title}]
 		path := preferencePath(s, row)
+		e := index[key{row.category, row.tab, path[len(path)-1]}]
 		if row.id == tools.TabDoubleClick {
 			e.description = "duplicate_terminal attempts to reuse the current SSH connection. duplicate opens a separate session and may require authentication. Clarify ambiguous copy requests. Reuse is not guaranteed."
 		}

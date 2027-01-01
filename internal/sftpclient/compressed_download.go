@@ -104,7 +104,9 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 	if dereference {
 		tarFlags = "-chzf "
 	}
-	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar " + tarFlags + archive + " " + base
+	// The archive goes to a file. Discard verbose listings on stdout so
+	// they cannot exceed the SSH command's output limit.
+	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar " + tarFlags + archive + " " + base + " >/dev/null"
 	_, err = next.archiveCommand(ctx, cmd, 4096)
 	worker.releaseSource(next.id)
 	cancel()

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // shellRunner runs the listing in a local shell with a fake `ls`, for the adb
@@ -108,6 +109,50 @@ echo "-rw-r--r-- 1 root root    5 2026-12-06 11:00 notes.txt"
 				}
 			}
 		})
+	}
+}
+
+// `ls` prints the local time of the device without a zone, and it is read as
+// UTC. The fake one stands for a phone set to UTC+8.
+func TestListingTimesAreUTC(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	const ls = `#!/bin/sh
+clock=19:00
+[ "$TZ" = UTC0 ] && clock=11:00
+echo "-rw-rw---- 1 u0_a303 media_rw 5 2026-12-06 $clock notes.txt"
+`
+	t.Setenv("TZ", "CST-8")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ls"), []byte(ls), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	container := OpenContainer(shellContainerRunner{shellRunner{bin}})
+	defer container.Close()
+	want := time.Date(2026, time.December, 6, 11, 0, 0, 0, time.UTC)
+	for name, remote := range map[string]interface {
+		Remote
+		Lstat(string) (os.FileInfo, error)
+		Stat(string) (os.FileInfo, error)
+	}{
+		"adb":       OpenDevice(shellDeviceRunner{shellRunner{bin}}).(*deviceRemote),
+		"container": container.(*containerRemote),
+	} {
+		infos, err := remote.ReadDir("/sdcard")
+		if err != nil || len(infos) != 1 {
+			t.Fatalf("%s: ReadDir = %d entries, %v", name, len(infos), err)
+		}
+		lstat, lstatErr := remote.Lstat("/sdcard/notes.txt")
+		stat, statErr := remote.Stat("/sdcard/notes.txt")
+		if lstatErr != nil || statErr != nil {
+			t.Fatalf("%s: Lstat: %v, Stat: %v", name, lstatErr, statErr)
+		}
+		for call, info := range map[string]os.FileInfo{"ReadDir": infos[0], "Lstat": lstat, "Stat": stat} {
+			if !info.ModTime().Equal(want) {
+				t.Errorf("%s: %s time = %v, want %v", name, call, info.ModTime(), want)
+			}
+		}
 	}
 }
 

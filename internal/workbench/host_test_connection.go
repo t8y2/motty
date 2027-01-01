@@ -189,7 +189,11 @@ func (state *State) startHostTestWithUsername(user string) {
 	}
 	config, route, valid := catalog.sshConfigFor(draft, draft, env)
 	if !valid {
-		test.finish(hostTestFailed, m.HostTestBrokenRoute)
+		reason := m.HostTestBrokenRoute
+		if route.pendingRelayTarget != "" {
+			reason = state.relayApprovalError(route.pendingRelayTarget).Error()
+		}
+		test.finish(hostTestFailed, reason)
 		return
 	}
 	test.jumpPolicies = route.jumpPolicies
@@ -238,7 +242,7 @@ func (state *State) pumpHostTest() {
 	case sshconn.PhaseConnected:
 		who := formatEndpoint(status.Endpoint)
 		if status.ServerVersion != "" {
-			who += " · " + status.ServerVersion
+			who += " (" + status.ServerVersion + ")"
 		}
 		test.finish(hostTestConnected, fmt.Sprintf(m.HostTestConnectedFmt, who))
 	case sshconn.PhaseFailed, sshconn.PhaseClosed:

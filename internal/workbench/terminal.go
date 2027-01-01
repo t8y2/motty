@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -97,14 +98,15 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
-	commandDraft      *ui.Field
-	draftRecall       *draftRecall
-	commandFilter     terminalCommandFilter
-	expect            *expectRun
-	expectResult      string
-	expectResultUntil time.Duration
-	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
-	screen            *term.Terminal
+	commandDraft         *ui.Field
+	commandDraftInterval *ui.Field
+	draftRecall          *draftRecall
+	commandFilter        terminalCommandFilter
+	expect               *expectRun
+	expectResult         string
+	expectResultUntil    time.Duration
+	expectGuard          bool // after handoff, ignore stale automation until the next manual submission
+	screen               *term.Terminal
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
 	commandView terminalCommandView
@@ -137,7 +139,9 @@ type terminal struct {
 	// enterCRLF says the host's Enter sends CR LF instead of CR. Every line
 	// break in input the terminal sends for the user, pasted ones included,
 	// uses it.
-	enterCRLF bool
+	enterCRLF     bool
+	receiveCRLF   bool
+	lastReceiveCR bool // the previous slice of decoded output ended in CR
 	// pumpBudget is the window-thread time a Wake may spend parsing this
 	// terminal's output; see pumpBudget.
 	pumpBudget time.Duration
@@ -397,6 +401,7 @@ type terminal struct {
 	idlePayload  []byte
 	idleStop     func()
 	idleTimerAt  time.Duration
+	idleGen      uint64
 	// idleConsole says this shell's channel is a console whose command line waits
 	// for a line by construction, so the probe needs no prompt proof; see
 	// idleKeepAliveConsole.
@@ -883,6 +888,16 @@ func (state *State) configureTerminal(session *Session) {
 			}
 			return
 		}
+		if current.hasServer() && promptID == "pty" &&
+			!t.injection.childDirectory && !t.folderIntegrationSeen &&
+			current.containerCommand == "" && validSyncDirectory(cwd.Path) {
+			if directory := path.Clean(cwd.Path); directory != current.startDirectory {
+				current.startDirectory = directory
+				state.terminalDirectoryDirty = true
+			}
+			state.acceptTerminalDirectory(current, cwd, false)
+			return
+		}
 		if current.host.Protocol == protocolADB {
 			if shell, ok := t.shell.(*adbStartupShell); ok && !shell.directoryFollowing() {
 				return
@@ -1228,12 +1243,30 @@ func (t *terminal) setEncoding(encoding string) {
 
 // decodeRemote converts one slice of the shell's output to UTF-8. A partial
 // multibyte character at the end is held by the decoder for the next slice.
-// The returned buffer is independent of the caller's Drain buffer.
+// Serial newline conversion runs here, after binary transfers are separated
+// and before the screen and log consume the text.
 func (t *terminal) decodeRemote(p []byte) []byte {
-	if t.decoder == nil || len(p) == 0 {
+	if t.decoder != nil && len(p) != 0 {
+		p = t.decoder.Append(nil, p)
+	}
+	if !t.receiveCRLF || len(p) == 0 {
 		return p
 	}
-	return t.decoder.Append(nil, p)
+	// A CR and its LF may arrive in different reads. Copy only when inserting a CR.
+	var out []byte
+	start := 0
+	for i, b := range p {
+		if b == '\n' && !t.lastReceiveCR {
+			out = append(out, p[start:i]...)
+			out = append(out, '\r')
+			start = i
+		}
+		t.lastReceiveCR = b == '\r'
+	}
+	if out == nil {
+		return p
+	}
+	return append(out, p[start:]...)
 }
 
 // flushRemoteDecoder emits the last, incomplete character of a stream that has
@@ -2052,7 +2085,7 @@ func (state *State) openShell(session *Session) {
 		return // its session is being looked for first
 	}
 	size := state.terminalSize(t.screen.Size())
-	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.DeleteKeys.EraseByte()}
+	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, CommandArgv: session.containerArgv, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.DeleteKeys.EraseByte()}
 	// Local directory restoration needs reports even with file-panel following
 	// off. SSH also needs reports for automatic completion, independently of
 	// file-panel following and path tabs. A host confined to the interactive
@@ -2265,6 +2298,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.setEncoding(session.host.Encoding)
 	t.deleteKeys = session.host.DeleteKeys
 	t.enterCRLF = session.host.EnterCRLF
+	t.receiveCRLF = session.host.Protocol == protocolSerial && session.host.ReceiveCRLF
+	t.lastReceiveCR = false
 	if t.decoder != nil {
 		t.decoder.Reset()
 	}
@@ -3040,6 +3075,7 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 func (state *State) syncTerminalFocus() {
 	var focusedID uint32
 	if !state.windowInactive && !state.appAccessBlocked() {
+		state.markVisibleNotificationsSeen()
 		if session, ok := state.terminalSideRailSession(); ok {
 			focusedID = session.ID
 			if session.notifyUnread && state.terminalVisibleForNotification() {
@@ -3624,6 +3660,7 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 	t := session.term
 	if !event.Release && !event.Repeat {
 		t.screen.MarkProgramStatusSeen()
+		state.markNotificationSeen(session)
 	}
 	// The find bar closes from the terminal grid too, not only from its own
 	// field: Escape there dismissed the search instead of being typed into the
@@ -3735,6 +3772,9 @@ func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEven
 			return state.terminalKeyPerPane(session, event)
 		}
 	case gfx.KeyBackspace, gfx.KeyDelete:
+		if event.Key == gfx.KeyBackspace && event.Modifiers == 0 && !event.Release && state.deleteInputSelection(session) {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		return state.terminalKeyPerPane(session, event)
 	}
 	var bytes []byte

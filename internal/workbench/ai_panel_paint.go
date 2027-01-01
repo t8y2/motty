@@ -15,7 +15,6 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
-	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
 )
@@ -751,7 +750,7 @@ func (state *State) aiMenuOpen() bool {
 		return true
 	}
 	if panel.modelMenu {
-		if _, has := state.aiModelText(); has {
+		if state.aiHasModel() {
 			return true
 		}
 	}
@@ -876,7 +875,7 @@ func (state *State) declareAIPanelBody() {
 	pal := state.pal
 	width := panel.rect.Width - 2*aiPad
 	s := &panel.pageScratch
-	_, hasModel := state.aiModelText()
+	hasModel := state.aiHasModel()
 	s.setupLabel, s.setupSummary = m.SetupModel, m.SetupSummary
 	s.showSetup = !hasModel || ai.needLogin != ""
 	if ai.needLogin != "" {
@@ -980,31 +979,9 @@ func (state *State) declareAIPanelBody() {
 	}
 }
 
-// aiModelText is the line naming the model that answers, and whether there is one.
-func (state *State) aiModelText() (string, bool) {
-	ai, panel := &state.ai, &state.ai.panel
-	if ai.modelName == "" {
-		return "", false
-	}
-	for index := range ai.providers {
-		provider := &ai.providers[index]
-		if provider.ID != ai.modelProvider || !provider.Enabled {
-			continue
-		}
-		if store.IsCLIKind(provider.Kind) {
-			model := state.aiCurrentModel()
-			if model == nil {
-				model = &store.Model{Name: ai.modelName}
-			}
-			return provider.Name + " · " + state.aiModelLabel(true, *model), true
-		}
-		if panel.modelName != provider.Name || panel.modelID != ai.modelName {
-			panel.modelName, panel.modelID = provider.Name, ai.modelName
-			panel.modelText = provider.Name + " · " + ai.modelName
-		}
-		return panel.modelText, true
-	}
-	return "", false
+func (state *State) aiHasModel() bool {
+	provider, ok := state.aiProviderByID(state.ai.modelProvider)
+	return state.ai.modelName != "" && ok && provider.Enabled
 }
 
 func historyStyle(open bool) iconButtonStyle {
@@ -1885,12 +1862,7 @@ func (state *State) paintAIAssistant(canvas *gfx.Canvas, bounds, list gfx.Rect, 
 	// band the selected text barely stands out from. Use the terminal's
 	// selection recipe instead, so both places look the same.
 	look.Selection = withAlpha(pal.text, 0.25)
-	ansi := func(index int) gfx.Color { return gfx.RGB(pal.ansi[index][0], pal.ansi[index][1], pal.ansi[index][2]) }
-	look.Code = [components.MarkdownCodeClasses]gfx.Color{
-		components.CodeComment: pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3),
-		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
-		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
-	}
+	look.Code = state.panelCodeColors
 	if view.md.LinkCount() > 0 && panel.linkRows < len(panel.linkTable) {
 		panel.linkTable[panel.linkRows] = aiLinkRow{base: panel.linkBase, row: index}
 		panel.linkRows++
