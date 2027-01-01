@@ -282,36 +282,56 @@ func TestADBForwardStopAfterDisconnect(t *testing.T) {
 }
 
 func TestADBForwardStopRecovery(t *testing.T) {
-	for _, closeWindow := range []bool{false, true} {
-		state := newTestState(t, Options{})
-		client := &fakeADBForwardClient{}
-		state.adbForwardClient = client
-		state.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBForward, LocalPort: 19082, DestinationPort: 9081}}
-		f := &state.forwards[0]
-		state.startADBForward(f, Host{Address: "device", Protocol: protocolADB})
-		state.applyForwardStartResult(f, <-state.forwardStarts)
-		client.mu.Lock()
-		client.err = adb.ErrADBNotFound
-		client.mu.Unlock()
-		state.toggleForwardByID(1)
-		state.adbForwardJobs.Wait()
-		state.drainAI()
-		if !f.adbActive || f.adbRun == nil {
-			t.Fatal("failed stop lost ownership")
-		}
-		client.mu.Lock()
-		client.err = nil
-		client.mu.Unlock()
-		if closeWindow {
-			state.Close()
-		} else {
+	for _, scenario := range []string{"retry", "close", "delete", "stale check during start"} {
+		t.Run(scenario, func(t *testing.T) {
+			state := newTestState(t, Options{})
+			client := &fakeADBForwardClient{}
+			state.adbForwardClient = client
+			state.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBForward, LocalPort: 19082, DestinationPort: 9081}}
+			f := &state.forwards[0]
+			old := adbForwardCheck{serial: "device", direction: adb.ForwardToDevice, startedAt: time.Now()}
+			state.startADBForward(f, Host{Address: "device", Protocol: protocolADB})
+			result := <-state.forwardStarts
+			if scenario != "stale check during start" {
+				state.applyForwardStartResult(f, result)
+			}
+			client.mu.Lock()
+			client.err = adb.ErrADBNotFound
+			client.mu.Unlock()
 			state.toggleForwardByID(1)
-		}
-		state.adbForwardJobs.Wait()
-		state.drainAI()
-		if len(client.removed) != 1 || f.adbActive {
-			t.Fatal("recovery did not stop listener")
-		}
+			state.adbForwardJobs.Wait()
+			state.drainAI()
+			if !f.adbActive || f.adbRun == nil {
+				t.Fatal("failed stop lost ownership")
+			}
+			switch scenario {
+			case "delete":
+				state.removeForwardByID(1)
+				state.adbForwardJobs.Wait()
+				state.drainAI()
+				if len(state.forwards) != 0 {
+					t.Fatal("rule was not deleted")
+				}
+			case "stale check during start":
+				state.applyADBForwardCheck(old)
+				if !f.adbActive || f.adbRun == nil {
+					t.Fatal("old check discarded a live mapping")
+				}
+			}
+			client.mu.Lock()
+			client.err = nil
+			client.mu.Unlock()
+			if scenario != "retry" {
+				state.Close()
+			} else {
+				state.toggleForwardByID(1)
+			}
+			state.adbForwardJobs.Wait()
+			state.drainAI()
+			if len(client.removed) != 1 || (scenario == "retry" && f.adbActive) {
+				t.Fatal("recovery did not stop listener")
+			}
+		})
 	}
 }
 

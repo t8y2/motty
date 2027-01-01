@@ -302,6 +302,9 @@ func (run *adbForwardRun) stop() {
 		}
 		run.owner.aiPostWithInvalidator(func(state *State) {
 			run.stopping = false
+			if err == nil {
+				delete(state.detachedADBForwards, run)
+			}
 			for i := range state.forwards {
 				f := &state.forwards[i]
 				if f.adbRun != run {
@@ -315,6 +318,8 @@ func (run *adbForwardRun) stop() {
 					state.status = state.messages.ForwardStoppedStatus + f.Label
 				} else {
 					f.adbActive = true
+					// A stop can supersede the start result before it sets the activation time.
+					f.adbActivatedAt = time.Now()
 					f.lastError = fmt.Sprintf(state.messages.ForwardADBStopFailedFmt, err.Error())
 					state.status = f.lastError
 				}

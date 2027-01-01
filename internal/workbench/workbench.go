@@ -896,6 +896,7 @@ type State struct {
 	forwardStarts        chan forwardStartResult
 	adbForwardClient     adbForwardClient
 	adbForwardJobs       sync.WaitGroup
+	detachedADBForwards  map[*adbForwardRun]struct{}
 	adbForwardClosed     chan struct{}
 	adbForwardChecks     chan adbForwardCheck
 	adbForwardCheckTimer *time.Timer
@@ -1855,6 +1856,10 @@ func (state *State) Close() {
 		state.finishSessionLog(&state.sessions[index], sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	}
 	state.closeSessionLogs()
+	for run := range state.detachedADBForwards {
+		run.stop()
+	}
+	state.detachedADBForwards = nil
 	for index := range state.forwards {
 		state.forwards[index].stop()
 	}

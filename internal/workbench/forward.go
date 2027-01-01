@@ -413,7 +413,15 @@ func (forward *forwardRecord) stop() {
 		forward.sessionStart = nil
 	}
 	if forward.adbRun != nil {
-		forward.adbRun.stop()
+		run := forward.adbRun
+		// The record may be deleted or replaced before removal completes.
+		if !run.owner.closed {
+			if run.owner.detachedADBForwards == nil {
+				run.owner.detachedADBForwards = make(map[*adbForwardRun]struct{})
+			}
+			run.owner.detachedADBForwards[run] = struct{}{}
+		}
+		run.stop()
 		forward.adbRun = nil
 		forward.adbActive = false
 		forward.adbSerial = ""
