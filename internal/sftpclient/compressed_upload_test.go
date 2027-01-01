@@ -1,6 +1,9 @@
 package sftpclient
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +16,53 @@ import (
 	"testing"
 	"time"
 )
+
+func TestCompressedUploadArchivePermissions(t *testing.T) {
+	src := t.TempDir()
+	dir := filepath.Join(src, "assets")
+	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "app.js")
+	if err := os.WriteFile(file, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// Override the test process's umask so Unix modes also exercise group write.
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_, plan, err := planLocal(src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	root := &tar.Header{Name: "payload", Typeflag: tar.TypeDir, Mode: 0o777}
+	if err := new(Worker).packUpload(&buf, root, plan, func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	want := []int64{0o777, 0o777, 0o666}
+	if runtime.GOOS == "windows" {
+		want = []int64{0o755, 0o755, 0o644}
+	}
+	for _, mode := range want {
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Mode != mode {
+			t.Errorf("%s: mode %#o, want %#o", h.Name, h.Mode, mode)
+		}
+	}
+}
 
 // The SFTP protocol server and the shell share just the test's directory.
 // Run the actual tar command, including argument quoting and cleanup.

@@ -536,8 +536,16 @@ func (worker *Worker) transferArchive(client transferRemote, next request, gener
 func (worker *Worker) packUpload(out io.Writer, payloadDir *tar.Header, plan []localPlanItem, active func() bool) error {
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
+	writeHeader := func(h tar.Header) error {
+		// Windows synthesizes 0777/0666. Apply umask 022 here since tar
+		// running as root can preserve these modes even without -p.
+		if !localPermissionBits() && (h.Typeflag == tar.TypeDir || h.Typeflag == tar.TypeReg) {
+			h.Mode &^= 0o022
+		}
+		return tw.WriteHeader(&h)
+	}
 	if payloadDir != nil {
-		if err := tw.WriteHeader(payloadDir); err != nil {
+		if err := writeHeader(*payloadDir); err != nil {
 			return err
 		}
 	}
@@ -562,7 +570,7 @@ func (worker *Worker) packUpload(out io.Writer, payloadDir *tar.Header, plan []l
 		default:
 			h.Typeflag, h.Size = tar.TypeReg, item.info.Size()
 		}
-		if err := tw.WriteHeader(&h); err != nil {
+		if err := writeHeader(h); err != nil {
 			return err
 		}
 		if h.Typeflag == tar.TypeReg {
