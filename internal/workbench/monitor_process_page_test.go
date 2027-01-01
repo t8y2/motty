@@ -29,7 +29,10 @@ func TestMonitorProcessPageStartsWithProcesses(t *testing.T) {
 			t.Errorf("resource section %v still on process page", id)
 		}
 	}
-	if want := 8 + monitorProcessHeight(p) + monitorProcessHintHeight(); p.contentHeight != want {
+	if !canvasTextContains(&canvas, state.messages.Monitor.ProcessFullListHint) {
+		t.Error("SSH process panel did not paint the full-list hint")
+	}
+	if want := 8 + monitorProcessHeight(p) + monitorProcessHintHeight(true); p.contentHeight != want {
 		t.Errorf("process page height = %v, want %v", p.contentHeight, want)
 	}
 	state.clickMonitor(hitMonitorOverview)
@@ -98,5 +101,40 @@ func TestMonitorProcessTabStartsAtTopAfterScrollingOverview(t *testing.T) {
 		if _, ok := hitByIDSnapshot(driver.Snapshot().Hits, id); !ok {
 			t.Errorf("process control %v missing from first screen after switching tabs", id)
 		}
+	}
+}
+
+func TestMonitorAndroidProcessSearchWithoutFullListHint(t *testing.T) {
+	state, session, size := dockPanelsFixture(t, 1700, 950)
+	session.host.Protocol = protocolADB
+	v := session.stats
+	v.state = remoteStatsReady
+	p := &v.panel
+	p.count, p.procsOpen = 1, true
+	for i := range 30 {
+		p.data.Processes = append(p.data.Processes, remotestats.Process{PID: 1000 + i, Name: "worker-" + strconv.Itoa(i), CPUPercent: 10})
+	}
+	p.data.Processes = append(p.data.Processes, remotestats.Process{PID: 1030, Name: "com.example.background"})
+	state.formatMonitor(v)
+	state.clickMonitor(hitMonitorProcessPage)
+
+	for _, query := range []string{"example.background", "1030"} {
+		t.Run(query, func(t *testing.T) {
+			p.procSearch.SetText(query)
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			if len(p.procShown) != 1 || p.procShown[0].pid != 1030 {
+				t.Fatalf("query %q matched %+v, want PID 1030", query, p.procShown)
+			}
+			if !canvasTextContains(&canvas, "com.example.background") {
+				t.Error("matching Android process missing from the panel")
+			}
+			if canvasTextContains(&canvas, state.messages.Monitor.ProcessFullListHint) {
+				t.Error("Android process panel painted a hint to an unavailable full list")
+			}
+			if want := 8 + monitorProcessHeight(p) + monitorBottomPadding; p.contentHeight != want {
+				t.Errorf("Android process page height = %v, want %v", p.contentHeight, want)
+			}
+		})
 	}
 }

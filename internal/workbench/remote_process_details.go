@@ -220,6 +220,9 @@ func (state *State) remoteProcessMenuRows(process remotetools.Process) menuRows 
 
 func (state *State) remoteProcessActionsBlocked(process remotetools.Process) bool {
 	view := &state.remote
+	if session, ok := state.sessionByIDPointer(view.session); ok && session.host.Protocol == protocolADB {
+		return true
+	}
 	return view.actionPending(remoteProcessPendingKey(remotetools.ProcessKey(process))) ||
 		view.stale || view.collectedAt.IsZero() ||
 		process.PID <= 1 || process.StartIdentity == ""

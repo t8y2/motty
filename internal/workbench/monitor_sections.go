@@ -249,7 +249,7 @@ func monitorProcessHeight(p *monitorView) float32 {
 	}
 	return 32 + monitorProcessSearchRow + monitorProcessRowsHeight(p)
 }
-func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
+func monitorContentHeight(p *monitorView, currentSSHUser string, fullProcessList bool) float32 {
 	h := float32(8)
 	switch p.page {
 	case 0:
@@ -259,7 +259,7 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 		}
 		h += monitorTileHeight + monitorLowerTileHeight + monitorGap*3 + monitorHostSummaryHeight + monitorCoresBlock(p) + monitorDisksHeight(p)
 	case 1:
-		return h + monitorProcessHeight(p) + monitorProcessHintHeight()
+		return h + monitorProcessHeight(p) + monitorProcessHintHeight(fullProcessList)
 	case 2:
 		h += monitorTileHeight + monitorGap + monitorDisksHeight(p)
 	case 3:
@@ -748,10 +748,17 @@ func (s *State) paintMonitorHardware(c *gfx.Canvas, p *monitorView, session *Ses
 	if p.sample.MemoryTotalBytes > 0 {
 		memoryText = monitorBytes(p.sample.MemoryTotalBytes)
 	}
+	systemName := monitorSystemName(system)
+	if session != nil && session.host.Protocol == protocolADB {
+		systemName = "Android"
+		if ver := strings.TrimSpace(p.data.OSVersion); ver != "" {
+			systemName = "Android " + ver
+		}
+	}
 	facts := [...]struct {
 		label, value string
 	}{
-		{m.HardwareSystem, monitorSystemName(system)},
+		{m.HardwareSystem, systemName},
 		{versionLabel, monitorHardwareVersion(p, system)},
 		{m.HardwareLogicalProcessors, coreText},
 		{m.HardwarePhysicalMemory, memoryText},
@@ -910,7 +917,10 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 
 // monitorProcessHintHeight is the line under the card and the page's bottom
 // padding after it.
-func monitorProcessHintHeight() float32 {
+func monitorProcessHintHeight(fullProcessList bool) float32 {
+	if !fullProcessList {
+		return monitorBottomPadding
+	}
 	return monitorGap + monitorHintHeight + monitorBottomPadding
 }
 

@@ -387,7 +387,8 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 	// so the card is never a frame too tall or too short for what it shows.
 	p.procQuery = p.procSearch.Text()
 	p.refilterProcesses()
-	p.contentHeight = monitorContentHeight(p, state.monitorCurrentSSHUser(session))
+	fullProcessList := state.remoteToolsOffered(session)
+	p.contentHeight = monitorContentHeight(p, state.monitorCurrentSSHUser(session), fullProcessList)
 	scroll := ui.Scroll().Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).
 		HitWith(hitMonitorScroll, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
 	if area := scroll.ScrollState(); area != nil {
@@ -400,7 +401,7 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 	state.monitorUI.scroll = scroll
 	scroll.Children(func() {
 		if p.page == 1 {
-			state.declareMonitorProcessPage(p)
+			state.declareMonitorProcessPage(p, fullProcessList)
 			return
 		}
 		ui.Slot().FillWidth().Height(p.contentHeight).Draw(func(d *ui.DrawContext) {
@@ -432,12 +433,15 @@ func (state *State) monitorDrawViewport(d *ui.DrawContext) gfx.Rect {
 
 // The search field lives in the process card, so the card and the hint
 // below it are separate controls in the scroll area.
-func (state *State) declareMonitorProcessPage(p *monitorView) {
+func (state *State) declareMonitorProcessPage(p *monitorView, fullProcessList bool) {
 	ui.Slot().Height(8)
 	state.declareMonitorProcessCard(p)
-	ui.Slot().FillWidth().Height(monitorProcessHintHeight()).Draw(func(d *ui.DrawContext) {
-		state.paintMonitorProcessHint(d.Canvas, d.Rect, state.monitorDrawViewport(d))
-	})
+	footer := ui.Slot().FillWidth().Height(monitorProcessHintHeight(fullProcessList))
+	if fullProcessList {
+		footer.Draw(func(d *ui.DrawContext) {
+			state.paintMonitorProcessHint(d.Canvas, d.Rect, state.monitorDrawViewport(d))
+		})
+	}
 }
 
 // declareMonitorProcessCard declares the process card as one control: its

@@ -65,7 +65,7 @@ func monitorSupported(system sshconn.RemoteSystem) bool {
 // can sample: a shell on this computer or on a server. Desktop connections and
 // other transports have none.
 func monitorCapable(session *Session) bool {
-	return session != nil && session.conn != nil && session.term != nil && (session.isLocal() || session.hasServer())
+	return session != nil && session.conn != nil && session.term != nil && (session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB)
 }
 
 // monitorOffered reports whether a session can be monitored: a live shell on a
@@ -101,6 +101,20 @@ func commandSystem(session *Session) sshconn.RemoteSystem {
 		return sshconn.SystemLinux
 	}
 	return session.host.System
+}
+
+func startSessionMonitorWorker(session *Session, runner remotestats.Runner, notify func(), seconds int, selected ...remotestats.Metrics) *remotestats.Worker {
+	if session != nil && session.host.Protocol == protocolADB {
+		return remotestats.StartAndroid(runner, notify, seconds, selected...)
+	}
+	return startMonitorWorker(runner, notify, commandSystem(session), seconds, selected...)
+}
+
+func startSessionMonitorDetails(session *Session, runner sessionRunner, notify func(), seconds int, selected ...remotestats.Metrics) *remotestats.DetailsWorker {
+	if session != nil && session.host.Protocol == protocolADB {
+		return remotestats.StartDetailsAndroid(runner, notify, seconds, selected...)
+	}
+	return startMonitorDetails(runner, notify, commandSystem(session), seconds, selected...)
 }
 
 func startMonitorWorker(runner remotestats.Runner, notify func(), system sshconn.RemoteSystem, seconds int, selected ...remotestats.Metrics) *remotestats.Worker {
