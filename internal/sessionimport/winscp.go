@@ -153,7 +153,7 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 		key, value = strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value)
 		switch key {
 		case "hostname", "username", "portnumber", "fsprotocol", "ftps", "publickeyfile", "isworkspace",
-			"proxymethod", "proxyhost", "proxyport", "proxyusername",
+			"proxymethod", "proxyhost", "proxyport", "proxyusername", "ftpproxylogontype",
 			"tunnel", "tunnelhostname", "tunnelportnumber", "tunnelusername", "tunnelpublickeyfile":
 			if _, duplicate := fields[key]; duplicate {
 				return winSCPSite{}, false
@@ -194,10 +194,12 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 	proxy, jump, ok := parseWinSCPRoute(fields)
 	site.Proxy, site.Jump = proxy, jump
 	if ok && site.FTP {
-		// An FTP host has no jump host, so a site behind a tunnel is not read.
+		// An FTP host has no jump host and can't log in through an FTP proxy, so
+		// a site that needs either is not read.
 		site.KeyPath = ""
 		site.FTPMode, ok = winSCPFTPMode(fields["ftps"])
-		ok = ok && jump == nil
+		logon := fields["ftpproxylogontype"]
+		ok = ok && jump == nil && (logon == "" || logon == "0")
 	}
 	return site, ok
 }

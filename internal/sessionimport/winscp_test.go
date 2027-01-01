@@ -86,6 +86,13 @@ PortNumber=21
 FSProtocol=5
 Tunnel=1
 TunnelHostName=jump.example
+[Sessions\FTPProxy]
+HostName=ftp.example
+PortNumber=21
+FSProtocol=5
+FtpProxyLogonType=2
+ProxyHost=proxy.example
+ProxyPort=2121
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
@@ -102,8 +109,8 @@ TunnelHostName=jump.example
 			SSHSettings: &SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example:1080"}}},
 		{Protocol: SSH, Name: "SFTP", Host: "ssh.example", Port: 22, Source: "WinSCP.ini"},
 	}
-	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 2 {
-		t.Fatalf("entries = (%+v, %d skipped), want (%+v, 2 skipped)", result.Entries, result.Skipped, want)
+	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 3 {
+		t.Fatalf("entries = (%+v, %d skipped), want (%+v, 3 skipped)", result.Entries, result.Skipped, want)
 	}
 }
 
