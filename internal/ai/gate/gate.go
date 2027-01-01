@@ -984,9 +984,9 @@ func (g Gate) formatExec(r ExecResult) string {
 		b.WriteString("[timed out; the command may still be running on the host]")
 	case r.SessionEnded && r.ShellExitCode >= 0:
 		if g.SessionReconnectEnabled {
-			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session; wrap scripts that need them in bash -c. Call session_reconnect with this session_id if the host is authorized for MCP agents, or have the user reconnect]", r.ShellExitCode)
+			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec, or indirect set -e/-u (e.g. via eval or source) ends the session; wrap scripts that need them in bash -c. Call session_reconnect with this session_id if the host is authorized for MCP agents, or have the user reconnect]", r.ShellExitCode)
 		} else {
-			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
+			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec, or indirect set -e/-u (e.g. via eval or source) ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
 		}
 	case r.SessionEnded:
 		if g.SessionReconnectEnabled {

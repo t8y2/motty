@@ -74,19 +74,20 @@ func unwrapSetCommand(words []word) []word {
 	return nil
 }
 
+func isSetFlag(s string) bool {
+	return strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+")
+}
+
 func setArgsEnableFatal(args []word) bool {
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
-		if w == "--" || w == "-" || (!strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "+")) {
+		if w == "--" || w == "-" || !isSetFlag(w) {
 			return false
 		}
 		if strings.HasPrefix(w, "+") {
 			for j := 1; j < len(w); j++ {
-				if w[j] == 'o' {
-					if j+1 == len(w) {
-						i++
-					}
-					break
+				if w[j] == 'o' && j+1 == len(w) && i+1 < len(args) && !isSetFlag(args[i+1].text) {
+					i++
 				}
 			}
 			continue
@@ -96,15 +97,15 @@ func setArgsEnableFatal(args []word) bool {
 			case 'e', 'u':
 				return true
 			case 'o':
-				opt := w[j+1:]
-				if opt == "" && i+1 < len(args) {
+				// Only a trailing -o consumes the next word as an option name;
+				// attached characters such as "-oe" or "-ou" are short flags
+				// in bash and dash.
+				if j+1 == len(w) && i+1 < len(args) && !isSetFlag(args[i+1].text) {
 					i++
-					opt = args[i].text
+					if args[i].text == "errexit" || args[i].text == "nounset" {
+						return true
+					}
 				}
-				if opt == "errexit" || opt == "nounset" {
-					return true
-				}
-				j = len(w)
 			}
 		}
 	}
