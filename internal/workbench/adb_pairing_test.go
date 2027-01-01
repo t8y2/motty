@@ -452,6 +452,137 @@ func TestADBPairRetryAvoidsUnrelatedUSB(t *testing.T) {
 	}
 }
 
+func TestADBPairLoopbackDoesNotSelectExistingEmulator(t *testing.T) {
+	const host = "127.0.0.1"
+	old := adb.Device{Serial: host + ":5555", State: "device"}
+	s := newADBPairTestState(t)
+	s.editor.adbDevices = []adb.Device{old}
+	s.editor.adbPairAddress = text.Editor{}
+	s.editor.adbPairAddress.Insert(host + ":41235")
+	s.options.ADBDevices = func(context.Context, string) ([]adb.Device, error) {
+		return []adb.Device{old}, nil
+	}
+	s.options.ADBMDNSServices = func(context.Context) ([]adb.MDNSService, error) {
+		return []adb.MDNSService{{Name: "old", ServiceType: "_adb-tls-connect._tcp.", Address: old.Serial, IsConnect: true}}, nil
+	}
+	s.pairADBDevice()
+	waitForADBPairRefresh(t, s)
+	if got := s.editor.value(fieldAddress); got != "" {
+		t.Fatalf("selected existing emulator %q for a new pairing", got)
+	}
+	if s.editor.adbPairedHost != host {
+		t.Fatalf("paired host = %q, want %q", s.editor.adbPairedHost, host)
+	}
+	if want := fmt.Sprintf(s.messages.Tools.ADBPairConnectMissingFmt, host); s.editor.adbPairStatus != want {
+		t.Fatalf("pair status = %q, want %q", s.editor.adbPairStatus, want)
+	}
+
+	// Once discovery reports a new endpoint on the same host, retry selects it.
+	s.options.ADBMDNSServices = func(context.Context) ([]adb.MDNSService, error) {
+		return []adb.MDNSService{
+			{Name: "old", ServiceType: "_adb-tls-connect._tcp.", Address: old.Serial, IsConnect: true},
+			{Name: "new", ServiceType: "_adb-tls-connect._tcp.", Address: host + ":39876", IsConnect: true},
+		}, nil
+	}
+	s.clickHostProtocol(hitDialogADBDetect)
+	waitForADBPairRefresh(t, s)
+	if got := s.editor.value(fieldAddress); got != host+":39876" {
+		t.Fatalf("retry selected %q, want new endpoint", got)
+	}
+}
+
+func TestADBPairLoopbackWithoutSnapshotLeavesTargetEmpty(t *testing.T) {
+	const host = "127.0.0.1"
+	s := newADBPairTestState(t)
+	s.editor.adbPairAddress = text.Editor{}
+	s.editor.adbPairAddress.Insert(host + ":41235")
+	old := adb.Device{Serial: host + ":5555", State: "device"}
+	s.options.ADBDevices = func(context.Context, string) ([]adb.Device, error) {
+		return []adb.Device{old}, nil
+	}
+	s.options.ADBMDNSServices = func(context.Context) ([]adb.MDNSService, error) {
+		return []adb.MDNSService{{Name: "old", ServiceType: "_adb-tls-connect._tcp.", Address: old.Serial, IsConnect: true}}, nil
+	}
+	s.pairADBDevice()
+	waitForADBPairRefresh(t, s)
+	if got := s.editor.value(fieldAddress); got != "" {
+		t.Fatalf("selected unattributed loopback endpoint %q", got)
+	}
+	if s.editor.adbPairedHost != host {
+		t.Fatalf("paired host = %q, want %q", s.editor.adbPairedHost, host)
+	}
+	if want := fmt.Sprintf(s.messages.Tools.ADBPairConnectMissingFmt, host); s.editor.adbPairStatus != want {
+		t.Fatalf("pair status = %q, want %q", s.editor.adbPairStatus, want)
+	}
+}
+
+func TestADBPairKeepsPreAdvertisedConnectService(t *testing.T) {
+	t.Run("loopback matching pairing name", func(t *testing.T) {
+		const host = "127.0.0.1"
+		old := adb.Device{Serial: host + ":5555", State: "device"}
+		services := []adb.MDNSService{
+			{Name: "old", ServiceType: "_adb-tls-connect._tcp.", Address: old.Serial, IsConnect: true},
+			{Name: "phone", ServiceType: "_adb-tls-pairing._tcp.", Address: host + ":41235", IsPairing: true},
+			{Name: "phone", ServiceType: "_adb-tls-connect._tcp.", Address: host + ":39876", IsConnect: true},
+		}
+		s := newADBPairTestState(t)
+		s.editor.adbDevices = []adb.Device{old}
+		s.editor.adbMDNSServices = services
+		s.editor.adbPairAddress = text.Editor{}
+		s.editor.adbPairAddress.Insert(host + ":41235")
+		s.options.ADBDevices = func(context.Context, string) ([]adb.Device, error) {
+			return []adb.Device{old}, nil
+		}
+		s.options.ADBMDNSServices = func(context.Context) ([]adb.MDNSService, error) {
+			return services, nil
+		}
+		s.pairADBDevice()
+		waitForADBPairRefresh(t, s)
+		if got := s.editor.value(fieldAddress); got != host+":39876" {
+			t.Fatalf("selected %q, want %q", got, host+":39876")
+		}
+	})
+
+	t.Run("LAN pre-advertised connect service", func(t *testing.T) {
+		const host = "192.168.1.50"
+		services := []adb.MDNSService{
+			{Name: "studio-pair", ServiceType: "_adb-tls-pairing._tcp.", Address: host + ":41235", IsPairing: true},
+			{Name: "adb-pixel", ServiceType: "_adb-tls-connect._tcp.", Address: host + ":39876", IsConnect: true},
+		}
+		s := newADBPairTestState(t)
+		s.editor.adbMDNSServices = services
+		s.editor.adbPairAddress = text.Editor{}
+		s.editor.adbPairAddress.Insert(host + ":41235")
+		s.options.ADBMDNSServices = func(context.Context) ([]adb.MDNSService, error) {
+			return services, nil
+		}
+		s.pairADBDevice()
+		waitForADBPairRefresh(t, s)
+		if got := s.editor.value(fieldAddress); got != host+":39876" {
+			t.Fatalf("selected %q, want %q", got, host+":39876")
+		}
+	})
+
+	t.Run("loopback unlinked pre-existing connect service excluded", func(t *testing.T) {
+		const host = "127.0.0.1"
+		services := []adb.MDNSService{
+			{Name: "old", ServiceType: "_adb-tls-connect._tcp.", Address: host + ":5555", IsConnect: true},
+		}
+		s := newADBPairTestState(t)
+		s.editor.adbMDNSServices = services
+		s.editor.adbPairAddress = text.Editor{}
+		s.editor.adbPairAddress.Insert(host + ":41235")
+		s.options.ADBMDNSServices = func(context.Context) ([]adb.MDNSService, error) {
+			return services, nil
+		}
+		s.pairADBDevice()
+		waitForADBPairRefresh(t, s)
+		if got := s.editor.value(fieldAddress); got != "" {
+			t.Fatalf("selected unattributed loopback service %q", got)
+		}
+	})
+}
+
 func TestADBPairPrefersOnlineMDNSSerial(t *testing.T) {
 	svc := []adb.MDNSService{
 		{Name: "old", ServiceType: "_adb-tls-connect._tcp.", Address: "192.0.2.1:39001", IsConnect: true},

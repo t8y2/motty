@@ -141,14 +141,26 @@ func (state *State) scanADBDevices() {
 			if selector != "" || editor.adbPairOpen || editor.value(fieldAddress) != "" {
 				editor.adbPairedHost = ""
 				editor.adbPairStatus = ""
+				editor.adbPairKnownDevices = nil
 			}
 			pairedHost := editor.adbPairedHost
+			pairedDevices, pairedServices := devices, services
+			if pairedHost != "" {
+				if editor.adbPairKnownDevices != nil {
+					pairedDevices, pairedServices = adbNewPairEndpoints(devices, services, editor.adbPairKnownDevices)
+				} else if isLoopbackADBHost(pairedHost) {
+					// Several emulators can share loopback with different
+					// forwarded ports; without a pre-pair snapshot the
+					// endpoint cannot be attributed to the new pairing.
+					pairedDevices, pairedServices = nil, nil
+				}
+			}
 			if err != nil {
 				state.dialogError = state.adbError(err, selector)
 			} else if len(devices) == 0 && len(services) == 0 && pairedHost == "" {
 				state.dialogError = state.messages.Tools.ADBNoDevices
 			} else if !editor.adbPairing && selector == "" && editor.value(fieldAddress) == "" {
-				if address := adbScanAddress(devices, services, pairedHost); address != "" {
+				if address := adbScanAddress(pairedDevices, pairedServices, pairedHost); address != "" {
 					editor.address = text.Editor{}
 					editor.address.Insert(address)
 				}
@@ -160,10 +172,105 @@ func (state *State) scanADBDevices() {
 				} else {
 					editor.adbPairedHost = ""
 					editor.adbPairStatus = fmt.Sprintf(state.messages.Tools.ADBPairSuccessFmt, pairedHost)
+					editor.adbPairKnownDevices = nil
 				}
 			}
 		})
 	}()
+}
+
+// adbPairKnownDevices records endpoints that existed before a pair completes
+// and should not be attributed to the new pairing (for example an already
+// connected emulator sharing a loopback host). A nil result means discovery
+// never ran before the pair; an empty non-nil map means it did and found no
+// prior endpoints to exclude.
+func adbPairKnownDevices(devices []adb.Device, services []adb.MDNSService, target, pairAddress string) map[string]struct{} {
+	target = strings.TrimSuffix(strings.TrimSpace(target), ".")
+	if devices == nil && services == nil && target == "" {
+		return nil
+	}
+	known := make(map[string]struct{}, len(devices)+len(services)+1)
+	add := func(key string) {
+		key = strings.TrimSuffix(strings.TrimSpace(key), ".")
+		if key != "" {
+			known[key] = struct{}{}
+		}
+	}
+	has := func(key string) bool {
+		key = strings.TrimSuffix(strings.TrimSpace(key), ".")
+		if key == "" {
+			return false
+		}
+		_, ok := known[key]
+		return ok
+	}
+	add(target)
+	for _, device := range devices {
+		add(device.Serial)
+	}
+	// A phone with wireless debugging enabled may already advertise its
+	// connect service while the pairing code is shown. Match the pairing
+	// service's instance name so that connect service stays attributable.
+	pairedName := ""
+	pairAddress = strings.TrimSuffix(strings.TrimSpace(pairAddress), ".")
+	for _, service := range services {
+		if service.IsPairing && strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(service.Address), "."), pairAddress) {
+			pairedName = strings.TrimSuffix(strings.TrimSpace(service.Name), ".")
+			break
+		}
+	}
+	for _, service := range services {
+		if !service.IsConnect {
+			continue
+		}
+		name, serial := adbMDNSSerials(service)
+		if pairedName != "" && strings.EqualFold(name, pairedName) {
+			continue
+		}
+		attached := has(service.Address) || has(name) || has(serial)
+		host, _, err := net.SplitHostPort(strings.TrimSuffix(strings.TrimSpace(service.Address), "."))
+		if !attached && (err != nil || !isLoopbackADBHost(host)) {
+			continue
+		}
+		add(service.Address)
+		add(name)
+		add(serial)
+	}
+	return known
+}
+
+func isLoopbackADBHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func adbNewPairEndpoints(devices []adb.Device, services []adb.MDNSService, known map[string]struct{}) ([]adb.Device, []adb.MDNSService) {
+	if len(known) == 0 {
+		return devices, services
+	}
+	freshDevices := make([]adb.Device, 0, len(devices))
+	for _, device := range devices {
+		if _, ok := known[strings.TrimSuffix(strings.TrimSpace(device.Serial), ".")]; ok {
+			continue
+		}
+		freshDevices = append(freshDevices, device)
+	}
+	freshServices := make([]adb.MDNSService, 0, len(services))
+	name, serial := "", ""
+	for _, service := range services {
+		name, serial = adbMDNSSerials(service)
+		_, byAddress := known[strings.TrimSuffix(strings.TrimSpace(service.Address), ".")]
+		_, byName := known[name]
+		_, bySerial := known[serial]
+		if byAddress || byName || bySerial {
+			continue
+		}
+		freshServices = append(freshServices, service)
+	}
+	return freshDevices, freshServices
 }
 
 func adbScanAddress(devices []adb.Device, services []adb.MDNSService, pairedHost string) string {
@@ -238,6 +345,7 @@ func (state *State) pairADBDevice() {
 	if !ok || !adb.IsNetworkSelector(address) {
 		editor.adbPairStatus = ""
 		editor.adbPairedHost = ""
+		editor.adbPairKnownDevices = nil
 		editor.adbPairError = state.messages.Tools.ADBPairInvalidAddress
 		return
 	}
@@ -245,6 +353,7 @@ func (state *State) pairADBDevice() {
 	if !ok {
 		editor.adbPairStatus = ""
 		editor.adbPairedHost = ""
+		editor.adbPairKnownDevices = nil
 		editor.adbPairError = state.messages.Tools.ADBPairInvalidCode
 		return
 	}
@@ -256,6 +365,7 @@ func (state *State) pairADBDevice() {
 	editor.adbPairError = ""
 	editor.adbPairStatus = ""
 	editor.adbPairedHost = ""
+	editor.adbPairKnownDevices = nil
 	state.dialogError = ""
 	pair := state.options.ADBPair
 	selector := editor.value(fieldAddress)
@@ -280,7 +390,9 @@ func (state *State) pairADBDevice() {
 				}
 				return
 			}
+			knownDevices := adbPairKnownDevices(editor.adbDevices, editor.adbMDNSServices, editor.value(fieldAddress), address)
 			editor.cancelADBScan()
+			editor.adbPairKnownDevices = knownDevices
 			pairedHost := address
 			if host, _, splitErr := net.SplitHostPort(address); splitErr == nil {
 				pairedHost = host

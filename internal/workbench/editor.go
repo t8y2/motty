@@ -258,6 +258,10 @@ type hostEditor struct {
 	adbPairStatus     string
 	adbPairError      string
 	adbPairedHost     string
+	// adbPairKnownDevices holds device and connect-service endpoints visible
+	// when the current wireless pair finished, so refresh discovery cannot
+	// select an old target that only shares the paired host.
+	adbPairKnownDevices map[string]struct{}
 	// autoMirror opens scrcpy when this ADB host connects.
 	autoMirror bool
 	ftpMode    ftpclient.TLSMode
@@ -585,6 +589,7 @@ func (editor *hostEditor) cancelADBPair() {
 	editor.adbPairStatus = ""
 	editor.adbPairError = ""
 	editor.adbPairedHost = ""
+	editor.adbPairKnownDevices = nil
 }
 
 func (editor *hostEditor) supportsPasswordTOTP() bool {
