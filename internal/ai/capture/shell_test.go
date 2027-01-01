@@ -116,6 +116,7 @@ func TestShellSetEDoesNotTerminateInteractiveSession(t *testing.T) {
 		{"plain", "set -e\nfalse\necho SHOULD_NOT_RUN"},
 		{"case in command substitution", "set -e\nx=$(case a in a) echo ok;; esac)\nfalse\necho SHOULD_NOT_RUN"},
 		{"case in command substitution before set -e", "x=$(case a in a) echo ok;; esac)\nset -e\nfalse\necho SHOULD_NOT_RUN"},
+		{"quoted case subject before set -e", "v=a\nx=$(case \"$v\" in a) echo ok;; esac)\nset -e\nfalse\necho SHOULD_NOT_RUN"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
