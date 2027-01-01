@@ -3009,28 +3009,86 @@ func TestFTPErrorPrefixDoesNotSpoofClassification(t *testing.T) {
 func TestFTPErrorQuotedFilenameDoesNotSpoofClassification(t *testing.T) {
 	for _, tc := range []struct {
 		code         int
+		target       string
 		text         string
 		wantPerm     bool
 		wantNotFound bool
 	}{
-		{550, `550 找不到文件 "只读说明.txt"`, false, true},
-		{550, `550 找不到文件 "permission-denied.txt".`, false, true},
-		{550, `550 找不到文件 "a""只读说明.txt".`, false, true},
-		{550, `550 无法打开 "不存在说明.txt"`, false, false},
-		{550, `550 无法打开 "no such file.txt".`, false, false},
-		{550, `550 拒绝访问 "不存在说明.txt"`, true, false},
-		{550, `550 拒"x"绝访问 "file.txt"`, false, false},
+		{550, "/只读说明.txt", `550 找不到文件 "只读说明.txt"`, false, true},
+		{550, "/permission-denied.txt", `550 找不到文件 "permission-denied.txt".`, false, true},
+		{550, `/a"只读说明.txt`, `550 找不到文件 "a""只读说明.txt".`, false, true},
+		{550, "/不存在说明.txt", `550 无法打开 "不存在说明.txt"`, false, false},
+		{550, "/no such file.txt", `550 无法打开 "no such file.txt".`, false, false},
+		{550, "/nothing to.txt", `550 无法打开 "nothing to.txt".`, false, false},
+		{550, "/不存在说明.txt", `550 拒绝访问 "不存在说明.txt"`, true, false},
+		{550, "/file.txt", `550 拒"x"绝访问 "file.txt"`, false, false},
+		// Unquoted ProFTPD "%s: %s" replies.
+		{550, "/只读说明.txt", `550 /只读说明.txt: No such file or directory`, false, true},
+		{550, "/只读说明.txt", `550 只读说明.txt: No such file or directory`, false, true},
+		{550, "/只读说明.txt", `550 /srv/ftp/只读说明.txt: No such file or directory`, false, true},
+		{550, "/dir/只读: 说明.txt", `550 /dir/只读: 说明.txt: No such file or directory`, false, true},
+		{550, "/不存在说明.txt", `550 /不存在说明.txt: 无法打开`, false, false},
+		{550, "/不存在说明.txt", `550 /不存在说明.txt: Permission denied`, true, false},
+		{550, "/nothing to.txt", `550 /nothing to.txt: 无法打开`, false, false},
+		{550, "Permission denied", `550 Permission denied`, true, false},
+		{550, "/file.txt", `550 拒绝访问: 找不到文件`, true, false},
 	} {
-		err := &ftpError{code: tc.code, text: tc.text}
+		err := &ftpError{code: tc.code, target: tc.target, text: tc.text}
 		if got := IsPermissionError(err); got != tc.wantPerm {
-			t.Errorf("IsPermissionError(%d %q) = %v, want %v", tc.code, tc.text, got, tc.wantPerm)
+			t.Errorf("IsPermissionError(%d target=%q %q) = %v, want %v", tc.code, tc.target, tc.text, got, tc.wantPerm)
 		}
 		if got := IsNotFoundError(err); got != tc.wantNotFound {
-			t.Errorf("IsNotFoundError(%d %q) = %v, want %v", tc.code, tc.text, got, tc.wantNotFound)
+			t.Errorf("IsNotFoundError(%d target=%q %q) = %v, want %v", tc.code, tc.target, tc.text, got, tc.wantNotFound)
 		}
 		if got := isNotFoundFTP(err); got != tc.wantNotFound {
-			t.Errorf("isNotFoundFTP(%d %q) = %v, want %v", tc.code, tc.text, got, tc.wantNotFound)
+			t.Errorf("isNotFoundFTP(%d target=%q %q) = %v, want %v", tc.code, tc.target, tc.text, got, tc.wantNotFound)
 		}
+	}
+}
+
+func TestStatUnquotedProFTPDFilenameDoesNotSpoofClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mlst bool
+	}{
+		{name: "size_and_list", mlst: false},
+		{name: "mlst", mlst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rawNotFound, err := charset.EncodeFilename("550 /只读说明.txt: No such file or directory", "GBK")
+			if err != nil {
+				t.Fatalf("encode GBK reply: %v", err)
+			}
+			rawTarget, err := charset.EncodeFilename("/只读说明.txt", "GBK")
+			if err != nil {
+				t.Fatalf("encode GBK target: %v", err)
+			}
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "FEAT":
+					if tc.mlst {
+						say("211-Features:\n MLST\n UTF8\n EPSV\n211 End")
+					} else {
+						say("211-Features:\n UTF8\n EPSV\n211 End")
+					}
+				case "EPSV":
+					say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+				case "MLST", "SIZE", "LIST":
+					say(rawNotFound)
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff, Encoding: "GBK"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			if _, err := client.Stat(rawTarget); !errors.Is(err, os.ErrNotExist) || IsPermissionError(err) {
+				t.Fatalf("Stat(%q) = %v, want os.ErrNotExist", rawTarget, err)
+			}
+		})
 	}
 }
 

@@ -614,11 +614,19 @@ func TestFTPBackendGBKChinesePermissionRefusalBlocksUpload(t *testing.T) {
 
 	// A missing-file word inside a quoted filename must not turn an unknown
 	// error into os.ErrNotExist.
-	fake.statErrs = map[string]error{"/不存在说明.txt": errors.New(`ftp: 550 无法打开 "不存在说明.txt"`)}
-	if err := remote.CreateFile("/不存在说明.txt"); err == nil || errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("CreateFile after quoted filename = %v, want non-NotExist error", err)
-	}
-	if _, ok := fake.files["/不存在说明.txt"]; ok {
-		t.Fatal("CreateFile wrote after quoted filename error")
+	for _, tc := range []struct {
+		path string
+		msg  string
+	}{
+		{path: "/不存在说明.txt", msg: `ftp: 550 无法打开 "不存在说明.txt"`},
+		{path: "/nothing to.txt", msg: `ftp: 550 无法打开 "nothing to.txt"`},
+	} {
+		fake.statErrs = map[string]error{tc.path: errors.New(tc.msg)}
+		if err := remote.CreateFile(tc.path); err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("CreateFile(%s) after %q = %v, want non-NotExist error", tc.path, tc.msg, err)
+		}
+		if _, ok := fake.files[tc.path]; ok {
+			t.Fatalf("CreateFile(%s) wrote after %q", tc.path, tc.msg)
+		}
 	}
 }
