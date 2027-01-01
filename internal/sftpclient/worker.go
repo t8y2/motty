@@ -7616,6 +7616,7 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 	if rootName == "" || rootName == "." || rootName == "/" {
 		rootName = "download"
 	}
+	rootName = worker.localRelative(rootName)
 	var entries []zipEntry
 	root := zipEntry{path: next.remote, name: rootName + "/", info: rootInfo}
 	entries = append(entries, root)
@@ -7629,11 +7630,12 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 			return readErr
 		}
 		for _, info := range list {
-			name := info.Name()
+			name := worker.localRelative(info.Name())
+			// Judge the decoded name: a Shift_JIS trail byte can be a backslash.
 			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 				continue
 			}
-			childPath := path.Join(directory, name)
+			childPath := path.Join(directory, info.Name())
 			childName := relative + "/" + name
 			if info.IsDir() {
 				entries = append(entries, zipEntry{path: childPath, name: childName + "/", info: info})

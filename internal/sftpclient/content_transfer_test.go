@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 	"time"
@@ -180,5 +181,57 @@ func TestZipDownloadPacksAFolderTree(t *testing.T) {
 		if !entries[want] {
 			t.Fatalf("archive missing %s; entries=%v", want, entries)
 		}
+	}
+}
+
+func TestZipDownloadDecodesShiftJISNames(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		root   string
+		remote string
+		entry  string
+	}{
+		{name: "file", root: "/docs", remote: "/docs/\x95\x5c.txt", entry: "docs/表.txt"},
+		{name: "folder", root: "/docs", remote: "/docs/\x95\x5c/top.txt", entry: "docs/表/top.txt"},
+		{name: "root", root: "/\x95\x5c", remote: "/\x95\x5c/top.txt", entry: "表/top.txt"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			account := newFakeFTP()
+			account.dirs[test.root] = true
+			account.dirs[path.Dir(test.remote)] = true
+			account.files[test.remote] = "contents"
+			remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "Shift_JIS")
+			worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+			defer worker.Close()
+			worker.SetFilenameEncoding("Shift_JIS")
+			var archive bytes.Buffer
+			done := make(chan error, 1)
+			id, queued := worker.QueueZipDownload(test.root, &archive, func(err error) { done <- err })
+			result := queueResult(t, id, queued, worker)
+			if result.Err != nil || result.Files != 1 || result.Bytes != int64(len("contents")) {
+				t.Fatalf("zip download: %+v", result)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("sink done: %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("sink was not told the transfer ended")
+			}
+			reader, err := zip.NewReader(bytes.NewReader(archive.Bytes()), int64(archive.Len()))
+			if err != nil {
+				t.Fatalf("zip archive: %v", err)
+			}
+			opened, err := reader.Open(test.entry)
+			if err != nil {
+				t.Fatalf("open %s: %v", test.entry, err)
+			}
+			defer opened.Close()
+			content, err := io.ReadAll(opened)
+			if err != nil || string(content) != "contents" {
+				t.Fatalf("%s = %q, %v", test.entry, content, err)
+			}
+		})
 	}
 }
