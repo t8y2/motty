@@ -2,6 +2,7 @@ package trzsz
 
 import (
 	"bytes"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -96,11 +97,17 @@ func TestInterruptFreesAReceiveWaitingOnTheDisk(t *testing.T) {
 		t.Fatal("the queue did not fill, so nothing was blocked")
 	case <-time.After(50 * time.Millisecond):
 	}
-	transfer.Interrupt()
+	reason := errors.New("the shell ended")
+	transfer.Interrupt(reason)
 	select {
 	case <-blocked:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Interrupt left put blocked on a full queue")
+	}
+	// The transfer fails for the reason the owner gave, not as a cancel: a
+	// dropped connection is not the user's doing.
+	if err := r.err(); !errors.Is(err, reason) {
+		t.Fatalf("the interrupted receive failed with %v, want %v", err, reason)
 	}
 }
 

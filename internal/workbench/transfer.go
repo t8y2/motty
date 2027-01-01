@@ -504,6 +504,13 @@ func (state *State) abandonTransfer(session *Session) {
 	if session == nil {
 		return
 	}
+	// The loop goroutine drives the engine until it stops; Abort and discard
+	// below must not run beside it.
+	if loop := session.transfer.loop; loop != nil {
+		session.transfer.loop = nil
+		session.transfer.ownsRead = false
+		loop.stop()
+	}
 	if session.transfer.target != nil {
 		session.transfer.target.discard()
 	}

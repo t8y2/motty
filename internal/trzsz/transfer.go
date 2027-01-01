@@ -714,9 +714,10 @@ func (t *Transfer) failRemote(err error) {
 // slow disk to take a download, so the Cancel that follows is handled at once
 // instead of after the disk has caught up. It is the one method that may be
 // called from another goroutine; the transfer then fails when it next runs.
-func (t *Transfer) Interrupt() {
+//
+// err is why: ErrCancelled for a cancel, or what ended the stream.
+func (t *Transfer) Interrupt(err error) {
 	if r := t.receiving.Load(); r != nil {
-		err := ErrCancelled
 		r.failed.CompareAndSwap(nil, &err)
 		r.input.stop()
 	}
