@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,6 +30,10 @@ func (view syncState) backupSecretName() string {
 	return view.targetSecretName(backupPasswordSecret)
 }
 
+func (view syncState) credentialSecretName() string {
+	return view.targetSecretName(syncCredentialIDSecret)
+}
+
 // sameLogin prevents a blank credential field from forwarding a saved login
 // to a different server or account. The backup password is never sent there.
 func (view syncState) sameLogin(next syncState) bool {
@@ -54,7 +59,7 @@ func (view syncState) sameTarget(next syncState) bool {
 }
 
 func (view syncState) sameRevision(next syncState) bool {
-	return view.id == next.id && view.revision == next.revision && view.sameTarget(next)
+	return view.id == next.id && view.revision == next.revision && view.credentialID == next.credentialID && view.sameTarget(next)
 }
 
 func (state *State) restoreSync(saved *savedSync) {
@@ -67,16 +72,36 @@ func (state *State) restoreSync(saved *savedSync) {
 			}
 		}
 	}
+	work := state.sync
 	next := saved.target()
-	if !state.sync.sameRevision(next) {
-		state.replaceSyncTarget(next)
+	if state.restoring {
+		if state.options.Group != nil && state.options.Group.observeVaultSyncOnRestore(state.secrets.vault, next) && next.configured() {
+			next.staleCredentials = true
+		}
+		state.sync = next
 		return
 	}
-	// Normal reloads bring in persisted progress and the auto-sync preference
-	// without disturbing this window's timer, request, or retry state.
-	state.sync.etag, state.sync.last, state.sync.manual = next.etag, next.last, next.manual
-	if next.manual {
-		state.stopSyncTimer()
+	if work.sameRevision(next) {
+		// Normal reloads bring in persisted progress and the auto-sync preference
+		// without disturbing this window's timer, request, or retry state.
+		state.sync.etag, state.sync.last, state.sync.manual = next.etag, next.last, next.manual
+		if next.gist.id != "" {
+			state.sync.pendingGistID = ""
+		}
+		if next.manual {
+			state.stopSyncTimer()
+		}
+		return
+	}
+	wasConfigured := work.configured()
+	state.replaceSyncTarget(next)
+	if wasConfigured || next.configured() {
+		if state.options.Group != nil {
+			state.options.Group.markVaultSyncStale(state.secrets.vault)
+		}
+		if next.configured() {
+			state.sync.staleCredentials = true
+		}
 	}
 }
 
@@ -98,6 +123,7 @@ func (state *State) replaceSyncTarget(next syncState) {
 		state.status = ""
 	}
 	state.syncEpoch++
+	state.syncGeneration++
 	state.sync = next
 }
 
@@ -118,27 +144,85 @@ func (state *State) syncTargetIsCurrent(draft syncState) bool {
 	return index >= 0 && state.syncInactive[index].sameRevision(draft)
 }
 
+func (state *State) checkSyncSecretFor(target syncState, name string) (found, mismatch bool) {
+	opened := state.secrets.vault
+	if opened == nil || name == "" {
+		return false, false
+	}
+	_, ok, err := opened.Get(name)
+	if err != nil || !ok {
+		return false, false
+	}
+	matched, err := state.syncCredentialsMatchVaultFor(opened, target)
+	if err != nil {
+		return false, false
+	}
+	if !matched {
+		if state.sync.configured() && state.sync.id == target.id {
+			state.sync.staleCredentials = true
+			if state.options.Group != nil {
+				state.options.Group.markVaultSyncStale(opened)
+			}
+		}
+		return false, true
+	}
+	return true, false
+}
+
 func (state *State) saveSyncTarget(draft, target syncState, secret, password string) string {
 	m := state.messages.Tools
+	if password != "" && len(password) < backup.MinPasswordLength {
+		return m.BackupErrPasswordShort
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return state.backupErrorText(err)
+	}
 	if !state.syncTargetIsCurrent(draft) {
 		return m.SyncTargetChanged
 	}
 	editing := draft.configured()
+	editingActive := editing && state.sync.configured() && state.sync.id == draft.id
 	if editing {
 		target.id, target.revision = draft.id, draft.revision+1
 	} else {
 		target.id = uuid.NewString()
 	}
-	if target.secretName() != "" && secret == "" &&
-		(!editing || !draft.sameLogin(target) || !state.hasSyncSecret(draft.secretName())) {
-		return target.fieldsError(m)
+	if target.secretName() != "" && secret == "" {
+		if !editing || !draft.sameLogin(target) {
+			return target.fieldsError(m)
+		}
+		if editingActive && state.sync.staleCredentials {
+			return m.SyncErrAccountChanged
+		}
+		found, mismatch := state.checkSyncSecretFor(draft, draft.secretName())
+		if !found {
+			if mismatch {
+				return m.SyncErrAccountChanged
+			}
+			return target.fieldsError(m)
+		}
 	}
-	if password == "" && (!editing || !state.hasSyncSecret(draft.backupSecretName())) {
-		return target.fieldsError(m)
+	if password == "" {
+		if !editing {
+			return target.fieldsError(m)
+		}
+		if editingActive && state.sync.staleCredentials {
+			return m.SyncErrAccountChanged
+		}
+		found, mismatch := state.checkSyncSecretFor(draft, draft.backupSecretName())
+		if !found {
+			if mismatch {
+				return m.SyncErrAccountChanged
+			}
+			return target.fieldsError(m)
+		}
 	}
-	if password != "" && len(password) < backup.MinPasswordLength {
-		return m.BackupErrPasswordShort
+
+	credID, idErr := newSyncCredentialID()
+	if idErr != nil {
+		return fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(idErr))
 	}
+	target.credentialID = credID
 
 	var changes []vault.Change
 	if secret != "" {
@@ -150,6 +234,7 @@ func (state *State) saveSyncTarget(draft, target syncState, secret, password str
 	if old := draft.secretName(); editing && old != "" && old != target.secretName() {
 		changes = append(changes, vault.Change{Name: old, Delete: true})
 	}
+	changes = append(changes, vault.Change{Name: target.credentialSecretName(), Value: credID})
 
 	next, inactive := state.sync, state.syncInactive
 	switch {
@@ -182,39 +267,134 @@ func (state *State) saveSyncTarget(draft, target syncState, secret, password str
 // Commit the installation's target list and its vault changes together.
 // Window reloads can read the vault, so notify them after releasing its lock.
 func (state *State) commitSyncTargets(next syncState, inactive []syncState, changes []vault.Change) error {
-	previous, previousInactive, saved := state.sync, state.syncInactive, *state.lastSaved()
-	next.manual = previous.manual
-	state.sync, state.syncInactive = next, inactive
-	var err error
-	if len(changes) == 0 {
-		err = state.saveWithResultWithoutRefresh()
-	} else if state.secrets.vault == nil {
-		err = errors.New(state.messages.Tools.SyncErrNeedsVault)
-	} else {
-		err = state.secrets.vault.ApplyWithCommit(changes, state.saveWithResultWithoutRefresh)
+	m := state.messages.Tools
+	switch {
+	case state.appAccessBlocked():
+		return errors.New(state.backupErrorText(errAppLocked))
+	case state.saveBlocked:
+		if state.modal == modalNone {
+			state.modal = modalStateNotice
+		}
+		return fmt.Errorf(state.messages.StatusSaveFailedFmt, errors.New("configuration was written by a newer build"))
+	case !state.hasStore() || state.pauseSave > 0:
+		return errors.New(m.SyncErrNoStore)
+	}
+	if len(changes) > 0 && state.secrets.vault == nil {
+		return errors.New(m.SyncErrNeedsVault)
+	}
+
+	attempt := func() (previous syncState, wasStale bool, saved savedState, commitErr, err error) {
+		state.settleSaves()
+		previous, previousInactive, saved := state.sync, state.syncInactive, *state.lastSaved()
+		wasStale = previous.staleCredentials
+		nextCopy := next
+		nextCopy.manual = previous.manual
+		commit := func() error {
+			state.sync, state.syncInactive = nextCopy, inactive
+			if saveErr := state.saveWithResultWithoutRefresh(); saveErr != nil {
+				state.sync, state.syncInactive = previous, previousInactive
+				commitErr = saveErr
+				return saveErr
+			}
+			return nil
+		}
+		if len(changes) == 0 {
+			err = commit()
+		} else {
+			err = state.secrets.vault.ApplyWithCommit(changes, commit)
+		}
+		if err != nil {
+			state.sync, state.syncInactive = previous, previousInactive
+		}
+		return previous, wasStale, saved, commitErr, err
+	}
+
+	beforeBaseSync := append([]byte(nil), state.base().payloads[syncConfigKey]...)
+	_, beforeHadBaseSync := state.base().payloads[syncConfigKey]
+	_, beforeOpaqueSync := state.base().opaque[syncConfigKey]
+
+	previous, wasStale, saved, commitErr, err := attempt()
+	var refreshErr error
+	if errors.Is(commitErr, configstore.ErrConflict) && !errors.Is(err, vault.ErrConflict) && !errors.Is(err, vault.ErrRollbackFailed) {
+		refreshErr = state.refreshShared()
+		if refreshErr == nil {
+			afterBaseSync, afterHadBaseSync := state.base().payloads[syncConfigKey]
+			_, afterOpaqueSync := state.base().opaque[syncConfigKey]
+			syncRecordChanged := afterOpaqueSync != beforeOpaqueSync || afterHadBaseSync != beforeHadBaseSync || !bytes.Equal(afterBaseSync, beforeBaseSync)
+			if !syncRecordChanged {
+				previous, wasStale, saved, commitErr, err = attempt()
+				if errors.Is(commitErr, configstore.ErrConflict) {
+					refreshErr = state.refreshShared()
+				}
+			}
+		}
 	}
 	if err != nil {
-		state.sync, state.syncInactive = previous, previousInactive
-		if errors.Is(err, configstore.ErrConflict) {
-			err = errors.Join(err, state.refreshShared())
+		if errors.Is(err, vault.ErrConflict) || errors.Is(err, vault.ErrRollbackFailed) {
+			_ = state.refreshShared()
+			if errors.Is(err, vault.ErrRollbackFailed) && state.sync.configured() {
+				state.sync.staleCredentials = true
+				if state.options.Group != nil {
+					state.options.Group.markVaultSyncStale(state.secrets.vault)
+				}
+			}
+			if state.sync.staleCredentials {
+				return errors.New(m.SyncErrAccountChanged)
+			}
 		}
 		if errors.Is(err, vault.ErrNeedsConversion) {
-			return errors.New(state.messages.Tools.BackupErrVault)
+			return errors.New(m.BackupErrVault)
+		}
+		if commitErr != nil && !errors.Is(err, vault.ErrConflict) && !errors.Is(err, vault.ErrRollbackFailed) {
+			err = errors.Join(commitErr, refreshErr)
 		}
 		return fmt.Errorf(state.messages.StatusSaveFailedFmt, state.vaultErrorText(err))
 	}
-	if !previous.sameRevision(next) {
+	if !previous.sameRevision(state.sync) {
+		updated := state.sync
 		state.sync = previous
-		state.replaceSyncTarget(next)
+		state.replaceSyncTarget(updated)
 	}
 	fields := changedSavedFields(saved, *state.lastSaved())
 	state.configurationSaved(fields, false, false)
+	if state.options.Group != nil && !state.sync.staleCredentials && (!wasStale || len(changes) > 0) {
+		state.options.Group.syncAccountSaved(state)
+	}
+	state.sshSyncFlush()
 	return nil
 }
 
 func (state *State) activateSyncTarget(index int) {
+	if index < 0 || index >= len(state.syncInactive) {
+		return
+	}
 	target := state.syncInactive[index]
-	inactive := slices.Delete(slices.Clone(state.syncInactive), index, index+1)
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		state.status = state.backupErrorText(err)
+		return
+	}
+	if state.sync.staleCredentials {
+		state.status = state.messages.Tools.SyncErrAccountChanged
+		return
+	}
+	currentIndex := state.inactiveSyncIndex(target.id)
+	if currentIndex < 0 || !state.syncInactive[currentIndex].sameRevision(target) {
+		state.status = state.messages.Tools.SyncTargetChanged
+		return
+	}
+	target = state.syncInactive[currentIndex]
+	if opened := state.secrets.vault; opened != nil && opened.KeyLoaded() {
+		matched, err := state.syncCredentialsMatchVaultFor(opened, target)
+		if err != nil {
+			state.status = state.vaultErrorText(err)
+			return
+		}
+		if !matched {
+			state.status = state.messages.Tools.SyncErrAccountChanged
+			return
+		}
+	}
+	inactive := slices.Delete(slices.Clone(state.syncInactive), currentIndex, currentIndex+1)
 	if state.sync.configured() {
 		saved := state.sync.savedTarget()
 		inactive = append(inactive, saved.target())
@@ -227,6 +407,18 @@ func (state *State) activateSyncTarget(index int) {
 }
 
 func (state *State) stopCloudSync() {
+	before := state.sync
+	if !before.configured() {
+		return
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		state.status = state.backupErrorText(err)
+		return
+	}
+	if !state.sync.sameRevision(before) {
+		state.status = state.messages.Tools.SyncTargetChanged
+		return
+	}
 	saved := state.sync.savedTarget()
 	inactive := append(slices.Clone(state.syncInactive), saved.target())
 	if err := state.commitSyncTargets(syncState{}, inactive, nil); err != nil {
@@ -266,11 +458,17 @@ func (state *State) confirmRemoveSyncTarget(target syncState) {
 		title: m.SyncRemoveServer, description: fmt.Sprintf(m.SyncRemoveServerFmt, target.location()),
 		submit: m.SyncRemove, danger: true, initial: hitFormCancel,
 		run: func(state *State, _ *formDialog) string {
+			if err := state.refreshSyncScopeFromStore(); err != nil {
+				return state.backupErrorText(err)
+			}
 			index := state.inactiveSyncIndex(target.id)
 			if index < 0 || !state.syncInactive[index].sameRevision(target) {
 				return m.SyncTargetChanged
 			}
-			changes := []vault.Change{{Name: target.backupSecretName(), Delete: true}}
+			changes := []vault.Change{
+				{Name: target.backupSecretName(), Delete: true},
+				{Name: target.credentialSecretName(), Delete: true},
+			}
 			if name := target.secretName(); name != "" {
 				changes = append(changes, vault.Change{Name: name, Delete: true})
 			}

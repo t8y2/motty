@@ -62,10 +62,39 @@ func (state *State) syncNow() { state.runSync(false) }
 // runSync starts a sync unless one is running. A quiet one, started by a change
 // or at start, never opens a dialog and keeps the status line as it is.
 func (state *State) runSync(quiet bool) {
+	state.runSyncForEpoch(quiet, false, 0)
+}
+
+func (state *State) runSyncForEpoch(quiet, checkEpoch bool, epoch uint32) {
 	if state.appAccessBlocked() {
 		return
 	}
 	if state.sync.working {
+		return
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		if quiet {
+			state.sync.err, state.sync.runText = err, ""
+		} else {
+			state.status = state.backupErrorText(err)
+		}
+		return
+	}
+	if !state.sync.configured() {
+		return
+	}
+	if state.sync.staleCredentials {
+		if quiet {
+			state.sync.err, state.sync.runText = errSyncAccountChanged, ""
+		} else {
+			state.status = state.messages.Tools.SyncErrAccountChanged
+		}
+		return
+	}
+	if quiet && state.sync.manual {
+		return
+	}
+	if checkEpoch && state.syncEpoch != epoch {
 		return
 	}
 	if state.syncScope.empty() {
@@ -113,26 +142,46 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 		}
 		state.aiPost(func(state *State) {
 			if generation == state.syncGeneration {
-				state.syncMerge(store, password, attempt, remote, tag, missing, data, err)
+				state.syncMerge(store, password, attempt, generation, remote, tag, missing, data, err)
 			}
 		})
 	}()
 }
 
+// errSyncServiceChanged reports that another session replaced or cleared the
+// cloud sync account while a sync round was in progress.
+var errSyncServiceChanged = errors.New("sync service changed")
+
 // syncMerge takes the server's data in and, if the server lacks anything, sends
 // the union back.
-func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
+func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, generation uint64, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
+	refreshErr := state.refreshSyncScopeFromStore()
+	if generation != state.syncGeneration || state.sync.staleCredentials {
+		return
+	}
 	if err != nil {
 		state.syncFailed(err)
+		return
+	}
+	if refreshErr != nil {
+		state.syncFailed(refreshErr)
 		return
 	}
 	epoch := state.syncEpoch
 	upload, err := state.mergeRemote(remote, missing)
-	if state.syncEpoch != epoch {
+	if generation != state.syncGeneration || state.syncEpoch != epoch || state.sync.staleCredentials {
 		return
 	}
 	if err != nil {
 		state.syncFailed(err)
+		return
+	}
+	refreshErr = state.refreshSyncScopeFromStore()
+	if generation != state.syncGeneration || state.sync.staleCredentials {
+		return
+	}
+	if refreshErr != nil {
+		state.syncFailed(refreshErr)
 		return
 	}
 	if upload == nil {
@@ -156,7 +205,6 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
-	generation := state.syncGeneration
 	keep := state.syncKeepCount()
 	go func() {
 		defer cancel()
@@ -188,7 +236,19 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			created = holder.ID() // a first upload makes the gist; remember where
 		}
 		state.aiPost(func(state *State) {
-			if generation != state.syncGeneration {
+			refreshErr := state.refreshSyncAccountFromStore()
+			if generation != state.syncGeneration || state.sync.staleCredentials {
+				return
+			}
+			if refreshErr != nil {
+				// Keep a newly created Gist ID out-of-band (without mutating
+				// gist.id or writing to a failing store) so reloads of the same
+				// target keep it and retries update that gist instead of creating
+				// a duplicate, while a real target switch discards it.
+				if err == nil && state.sync.kind == syncGist && created != "" && state.sync.gist.id == "" {
+					state.sync.pendingGistID = created
+				}
+				state.syncFailed(refreshErr)
 				return
 			}
 			switch {
@@ -211,10 +271,37 @@ func (state *State) syncDone(tag, created string) {
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
 	state.sync.retryTag = ""
 	state.sync.runText = ""
-	if state.sync.kind == syncGist && created != "" && created != state.sync.gist.id {
-		state.sync.gist.id, state.sync.rowText = created, ""
+	if created == "" && state.sync.kind == syncGist && state.sync.gist.id == "" && state.sync.pendingGistID != "" {
+		created = state.sync.pendingGistID
 	}
-	state.save()
+	if state.sync.kind == syncGist && created != "" && created != state.sync.gist.id {
+		previous := state.sync
+		state.sync.gist.id, state.sync.pendingGistID, state.sync.rowText = created, "", ""
+		if err := state.saveWithResult(); err != nil {
+			if state.sync.gist.id == created || state.sync.gist.id == previous.gist.id {
+				sameWithoutGistID := state.sync
+				sameWithoutGistID.gist.id = previous.gist.id
+				if sameWithoutGistID.sameRevision(previous) {
+					state.sync.gist.id = previous.gist.id
+					if previous.gist.id == "" {
+						state.sync.pendingGistID = created
+					}
+					state.sync.rowText = ""
+					if !state.sync.staleCredentials && !state.sync.manual && syncRetryable(err) {
+						state.sync.retries++
+						state.armSyncTimer(min(state.syncRetryBase<<(state.sync.retries-1), syncRetryMax))
+					}
+				}
+			}
+			return
+		}
+		if state.options.Group != nil {
+			state.options.Group.syncAccountSaved(state)
+		}
+	} else {
+		state.sync.pendingGistID = ""
+		state.save()
+	}
 	state.status = state.messages.Tools.SyncDone
 	if state.sync.again {
 		state.sync.again = false
@@ -234,6 +321,13 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	if remote.Format > configFormat {
 		return nil, backup.ErrTooNew
 	}
+	beforeGen := state.syncGeneration
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return nil, err
+	}
+	if state.syncGeneration != beforeGen || state.sync.staleCredentials {
+		return nil, errSyncServiceChanged
+	}
 	opened := state.secrets.vault
 	// The selection is a snapshot of this round: changing it on the settings page
 	// while the file is on its way must not make half of a round follow one rule
@@ -246,6 +340,12 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	if opened != nil {
 		if _, err := opened.Export(); err != nil {
 			return nil, err
+		}
+		if err := state.refreshSyncScopeFromStore(); err != nil {
+			return nil, err
+		}
+		if state.syncGeneration != beforeGen || state.sync.staleCredentials {
+			return nil, errSyncServiceChanged
 		}
 	}
 	var received []vault.Secret
@@ -362,6 +462,12 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 			}
 		}
 	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		return nil, err
+	}
+	if state.syncGeneration != beforeGen || state.sync.staleCredentials {
+		return nil, errSyncServiceChanged
+	}
 	local.Secrets = unionSecrets(local.Secrets, received)
 	for _, secret := range remote.Secrets {
 		if excludedFromBackup(secret.Name) || scope.allowsSecret(secret.Name) {
@@ -460,28 +566,42 @@ func (state *State) refreshShared() error {
 	if err != nil {
 		return err
 	}
+	return state.applySharedEntries(entries, true)
+}
+
+func (state *State) applySharedEntries(entries []configstore.Entry, replaceBase bool) error {
 	development := append([]byte(nil), state.base().development...)
 	saved, base, err := joinState(entries, state.base().local)
 	if err != nil {
 		return err
 	}
-	base.development = development
-	// This window's own value is nobody else's to rewrite: it is carried over so
-	// the next save patches its own record rather than emptying it.
-	base.windowName, base.window = state.base().windowName, state.base().window
+	if replaceBase {
+		base.development = development
+		// This window's own value is nobody else's to rewrite: it is carried over so
+		// the next save patches its own record rather than emptying it.
+		base.windowName, base.window = state.base().windowName, state.base().window
+	}
 	if saved.AIProviders == nil && state.recordedProviders(kindAIProvider) > 0 {
 		saved.AIProviders = &[]savedAIProvider{} // all it had recorded are gone
 	}
 	if saved.AICLIProviders == nil && state.recordedProviders(kindAICLIProvider) > 0 {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
-	state.restoreShared(saved)
-	// The installation record may have changed since this window read it.
-	// Move the live target and the persistence baseline forward together.
-	if !bytes.Equal(state.base().payloads[syncConfigKey], base.payloads[syncConfigKey]) {
+	prevBase := state.base()
+	prevSync, hadPrevSync := prevBase.payloads[syncConfigKey]
+	_, hadPrevOpaqueSync := prevBase.opaque[syncConfigKey]
+	nextSync, hasNextSync := base.payloads[syncConfigKey]
+	_, hasNextOpaqueSync := base.opaque[syncConfigKey]
+	syncChanged := hadPrevOpaqueSync != hasNextOpaqueSync || hadPrevSync != hasNextSync || !bytes.Equal(prevSync, nextSync)
+	if replaceBase {
+		state.setBase(base)
+	}
+	state.restoreSyncScope(saved)
+	if syncChanged || !replaceBase {
 		state.restoreSync(saved.Sync)
 	}
-	state.setBase(base)
+	state.restoreShared(saved)
+	state.forgetSaved()
 	state.hostDataChanged()
 	state.rebuildTabOptions()
 	return nil

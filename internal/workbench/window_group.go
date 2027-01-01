@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
+	"motty/internal/vault"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -57,10 +58,19 @@ type Group struct {
 	// updateRun is the process's background update download and install. Its
 	// directory and installation are shared, so every window works with one run.
 	updateRun *updateRun
+	// vaultSync tracks the last sync account trusted for each shared Vault
+	// pointer in this process, so a newly opened window reusing a stale
+	// OpenShared vault inherits stale-credential protection immediately.
+	vaultSync map[*vault.Vault]groupVaultSync
 	// transferEntryIDs allocates unique transfer entry IDs across all windows
 	// in this group so cross-window entries never collide in detached docks or
 	// when a tab's transfers are adopted by another window.
 	transferEntryIDs atomic.Int64
+}
+
+type groupVaultSync struct {
+	target syncState
+	stale  bool
 }
 
 func (g *Group) nextTransferEntryID() int {
@@ -212,6 +222,107 @@ func (group *Group) settingsChanged(origin *State) {
 			}
 		}
 		member.invalidateWindow()
+	}
+}
+
+// recordVaultSync records target as the trusted sync account for opened within
+// this process.
+func (group *Group) recordVaultSync(opened *vault.Vault, target syncState) {
+	if group == nil || opened == nil {
+		return
+	}
+	group.mu.Lock()
+	if group.vaultSync == nil {
+		group.vaultSync = make(map[*vault.Vault]groupVaultSync)
+	}
+	group.vaultSync[opened] = groupVaultSync{target: target, stale: false}
+	group.mu.Unlock()
+}
+
+// markVaultSyncStale marks opened as holding credentials that may no longer
+// match the shared store, so any new window reusing opened starts blocked too.
+func (group *Group) markVaultSyncStale(opened *vault.Vault) {
+	if group == nil || opened == nil {
+		return
+	}
+	group.mu.Lock()
+	if group.vaultSync == nil {
+		group.vaultSync = make(map[*vault.Vault]groupVaultSync)
+	}
+	entry := group.vaultSync[opened]
+	entry.stale = true
+	group.vaultSync[opened] = entry
+	group.mu.Unlock()
+}
+
+// observeVaultSyncOnRestore checks target against what this process already
+// knows about opened: the first window registers target, while a later window
+// reusing the same in-memory vault for a different target (or an already stale
+// vault) inherits stale-credential protection.
+func (group *Group) observeVaultSyncOnRestore(opened *vault.Vault, target syncState) (stale bool) {
+	if group == nil || opened == nil {
+		return false
+	}
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if group.vaultSync == nil {
+		group.vaultSync = make(map[*vault.Vault]groupVaultSync)
+	}
+	entry, exists := group.vaultSync[opened]
+	if !exists {
+		group.vaultSync[opened] = groupVaultSync{target: target, stale: false}
+		return false
+	}
+	if entry.stale || !entry.target.sameRevision(target) {
+		entry.stale = true
+		group.vaultSync[opened] = entry
+		return true
+	}
+	return false
+}
+
+// syncAccountSaved notifies sibling windows that origin itself persisted fresh
+// sync credentials into their shared vault and config store.
+func (group *Group) syncAccountSaved(origin *State) {
+	if group == nil || origin == nil || origin.secrets.vault == nil || origin.sync.staleCredentials {
+		return
+	}
+	group.recordVaultSync(origin.secrets.vault, origin.sync)
+	group.mu.Lock()
+	members := make([]*State, len(group.members))
+	copy(members, group.members)
+	group.mu.Unlock()
+	for _, member := range members {
+		if member == origin || member.closed || member.callbacksClosed.Load() {
+			continue
+		}
+		if member.secrets.vault == origin.secrets.vault && member.sync.sameRevision(origin.sync) {
+			member.sync.staleCredentials = false
+		}
+	}
+}
+
+// syncVaultCleared clears stale-credential state across windows sharing a vault
+// that origin just emptied with Vault.Clear, after refreshing their sync config.
+func (group *Group) syncVaultCleared(origin *State) {
+	if group == nil || origin == nil || origin.secrets.vault == nil {
+		return
+	}
+	group.recordVaultSync(origin.secrets.vault, origin.sync)
+	group.mu.Lock()
+	members := make([]*State, len(group.members))
+	copy(members, group.members)
+	group.mu.Unlock()
+	for _, member := range members {
+		if member == origin || member.closed || member.callbacksClosed.Load() {
+			continue
+		}
+		if member.secrets.vault != origin.secrets.vault {
+			continue
+		}
+		if err := member.refreshSyncScopeFromStore(); err == nil && member.sync.sameRevision(origin.sync) {
+			member.sync.staleCredentials = false
+		}
 	}
 }
 

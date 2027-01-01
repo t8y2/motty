@@ -500,7 +500,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecSyncStatus
 	add("sync_auto", t.SyncAuto, !s.sync.manual, p.Sync == nil || !p.Sync.Manual)
 	tab, section = settingsTabBackupScope, t.SyncScopeGroup
-	scope := newSyncScope(p.SyncExcluded)
+	scope := migrateSyncScope(newSyncScope(p.SyncExcluded), p.SyncScopeGeneration)
 	for _, key := range syncCategories {
 		title, _ := s.syncCategoryText(key)
 		add("sync_scope_"+strings.ReplaceAll(string(key), "-", "_"), title, s.syncScope.allows(key), scope.allows(key))

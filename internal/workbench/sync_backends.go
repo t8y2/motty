@@ -307,7 +307,7 @@ func (settings s3Settings) config(secret string) s3.Config {
 
 // hasSyncSecret says whether the vault already holds the entry.
 func (state *State) hasSyncSecret(name string) bool {
-	if state.secrets.vault == nil {
+	if state.secrets.vault == nil || name == "" {
 		return false
 	}
 	_, found, err := state.secrets.vault.Get(name)

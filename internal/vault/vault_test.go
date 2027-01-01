@@ -1061,3 +1061,331 @@ func TestCopyOncePreservesExistingTargetAndCommitsAtomically(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleVaultWriteAndRollbackRefuseToOverwriteNewerFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vault.json")
+	keys := FileKeystore{Path: filepath.Join(dir, "vault.key")}
+
+	vaultA, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vaultA.Set("webdav:password", "pass-one"); err != nil {
+		t.Fatal(err)
+	}
+
+	vaultB, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := vaultB.Get("webdav:password"); err != nil || !ok || got != "pass-one" {
+		t.Fatalf("vaultB initial = %q ok=%v err=%v", got, ok, err)
+	}
+
+	// Session A updates the credential on disk.
+	if err := vaultA.Set("webdav:password", "pass-two"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale vault B must fail on Set, ApplyWithCommit, Merge, and restamping Export without touching disk.
+	if err := vaultB.Set("outbound-proxy:password", "proxy-secret"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale Set error = %v, want ErrConflict", err)
+	}
+	commitRan := false
+	if err := vaultB.ApplyWithCommit([]Change{{Name: "webdav:password", Value: "pass-b"}}, func() error {
+		commitRan = true
+		return nil
+	}); !errors.Is(err, ErrConflict) || commitRan {
+		t.Fatalf("stale ApplyWithCommit = %v commitRan=%v, want ErrConflict without commit", err, commitRan)
+	}
+	if _, err := vaultB.Merge([]Secret{{Name: "remote:secret", Value: "val", Stamp: "9999"}}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale Merge error = %v, want ErrConflict", err)
+	}
+	vaultB.SetStamper(func() (string, error) { return "0001", nil })
+	if _, err := vaultB.Export(); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale Export restamp error = %v, want ErrConflict", err)
+	}
+
+	reopened, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := reopened.Get("webdav:password"); err != nil || !ok || got != "pass-two" {
+		t.Fatalf("reopened after stale writes = %q ok=%v err=%v, want pass-two", got, ok, err)
+	}
+	if _, ok, err := reopened.Get("outbound-proxy:password"); err != nil || ok {
+		t.Fatalf("stale proxy write leaked: ok=%v err=%v", ok, err)
+	}
+
+	// Rollback guard: if another instance writes during ApplyWithCommit's commit(),
+	// rollback must refuse with ErrRollbackFailed + ErrConflict rather than clobbering the peer.
+	vaultC, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitBoom := errors.New("config conflict")
+	err = vaultC.ApplyWithCommit([]Change{{Name: "webdav:password", Value: "pass-c"}}, func() error {
+		vaultD, openErr := Open(path, keys)
+		if openErr != nil {
+			return openErr
+		}
+		if setErr := vaultD.Set("webdav:password", "pass-three"); setErr != nil {
+			return setErr
+		}
+		return commitBoom
+	})
+	if !errors.Is(err, commitBoom) || !errors.Is(err, ErrRollbackFailed) || !errors.Is(err, ErrConflict) {
+		t.Fatalf("interleaved rollback error = %v, want commitBoom + ErrRollbackFailed + ErrConflict", err)
+	}
+	afterRollback, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := afterRollback.Get("webdav:password"); err != nil || !ok || got != "pass-three" {
+		t.Fatalf("after guarded rollback = %q ok=%v err=%v, want pass-three", got, ok, err)
+	}
+
+	// No-op ApplyWithCommit must not write on rollback when commit fails.
+	noopErr := errors.New("noop commit failed")
+	if err := afterRollback.ApplyWithCommit([]Change{{Name: "webdav:password", Value: "pass-three"}}, func() error {
+		return noopErr
+	}); !errors.Is(err, noopErr) || errors.Is(err, ErrRollbackFailed) {
+		t.Fatalf("no-op ApplyWithCommit error = %v, want only noopErr", err)
+	}
+}
+
+func TestEmptyVaultConcurrentFirstKeyCreationDoesNotClobberWinner(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vault.json")
+	keys := FileKeystore{Path: filepath.Join(dir, "vault.key")}
+
+	vaultA, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vaultB, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vaultA.Set("a", "winner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := vaultB.Set("b", "loser"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second empty vault Set error = %v, want ErrConflict", err)
+	}
+	reopened, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := reopened.Get("a"); err != nil || !ok || got != "winner" {
+		t.Fatalf("reopened winner = %q ok=%v err=%v, want winner", got, ok, err)
+	}
+}
+
+func TestConvertLegacyConflictPreservesPeersNewKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vault.json")
+	keys := FileKeystore{Path: filepath.Join(dir, "vault.key")}
+
+	seed, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Set("legacy", "old-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.LegacyForTests("master-password"); err != nil {
+		t.Fatal(err)
+	}
+
+	vaultA, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vaultB, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer A clears the legacy vault and saves a brand-new secret under a fresh key.
+	if err := vaultA.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if err := vaultA.Set("fresh", "new-secret"); err != nil {
+		t.Fatal(err)
+	}
+	keyBefore, err := os.ReadFile(keys.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale vault B's ConvertLegacy must fail with ErrConflict without touching A's key or vault.
+	if err := vaultB.ConvertLegacy("master-password"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale ConvertLegacy error = %v, want ErrConflict", err)
+	}
+	keyAfter, err := os.ReadFile(keys.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(keyBefore, keyAfter) {
+		t.Fatal("stale ConvertLegacy overwrote peer's vault.key")
+	}
+	reopened, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := reopened.Get("fresh"); err != nil || !ok || got != "new-secret" {
+		t.Fatalf("reopened after stale ConvertLegacy = %q ok=%v err=%v, want new-secret", got, ok, err)
+	}
+
+	// Clearing without saving a new record yet must also reject ConvertLegacy and leave no resurrected key file.
+	dir2 := t.TempDir()
+	path2 := filepath.Join(dir2, "vault.json")
+	keys2 := FileKeystore{Path: filepath.Join(dir2, "vault.key")}
+	seed2, err := Open(path2, keys2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed2.Set("legacy", "old-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed2.LegacyForTests("master-password"); err != nil {
+		t.Fatal(err)
+	}
+	clearA, err := Open(path2, keys2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleB, err := Open(path2, keys2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clearA.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if err := staleB.ConvertLegacy("master-password"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ConvertLegacy after Clear-only = %v, want ErrConflict", err)
+	}
+	if _, err := os.Stat(keys2.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ConvertLegacy after Clear-only left vault.key behind: err=%v", err)
+	}
+}
+
+func TestStaleApplyRefusesBeforeInvokingStamper(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vault.json")
+	keys := FileKeystore{Path: filepath.Join(dir, "vault.key")}
+
+	vaultA, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vaultA.Set("k", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	vaultB, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vaultA.Set("k", "v2"); err != nil {
+		t.Fatal(err)
+	}
+	stampCalls := 0
+	vaultB.SetStamper(func() (string, error) {
+		stampCalls++
+		return "0001", nil
+	})
+	if err := vaultB.Set("other", "val"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale Set error = %v, want ErrConflict", err)
+	}
+	if stampCalls != 0 {
+		t.Fatalf("stale Set invoked stamper %d times, want 0", stampCalls)
+	}
+}
+
+func TestClearInvalidatesStaleEmptyVaultWritesAndRollback(t *testing.T) {
+	t.Run("set-after-peer-clear-and-recreate-empty", func(t *testing.T) {
+		for _, recreateEmpty := range []bool{false, true} {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "vault.json")
+			keys := FileKeystore{Path: filepath.Join(dir, "vault.key")}
+
+			vaultB, err := Open(path, keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := vaultB.Set("k", "v1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := vaultB.Delete("k"); err != nil {
+				t.Fatal(err)
+			}
+
+			vaultA, err := Open(path, keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := vaultA.Clear(); err != nil {
+				t.Fatal(err)
+			}
+			if recreateEmpty {
+				if err := vaultA.Set("k2", "v2"); err != nil {
+					t.Fatal(err)
+				}
+				if err := vaultA.Delete("k2"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := vaultB.Set("stale", "bad"); !errors.Is(err, ErrConflict) {
+				t.Fatalf("recreateEmpty=%v: stale Set after peer Clear = %v, want ErrConflict", recreateEmpty, err)
+			}
+			reopened, err := Open(path, keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reopened.Names(); err != nil {
+				t.Fatalf("recreateEmpty=%v: reopened vault damaged after stale Set: %v", recreateEmpty, err)
+			}
+		}
+	})
+
+	t.Run("rollback-after-peer-clear-during-delete-last-record", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "vault.json")
+		keys := FileKeystore{Path: filepath.Join(dir, "vault.key")}
+
+		vaultB, err := Open(path, keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := vaultB.Set("only", "val"); err != nil {
+			t.Fatal(err)
+		}
+		abortErr := errors.New("abort")
+		err = vaultB.ApplyWithCommit([]Change{{Name: "only", Delete: true}}, func() error {
+			vaultA, openErr := Open(path, keys)
+			if openErr != nil {
+				return openErr
+			}
+			if clearErr := vaultA.Clear(); clearErr != nil {
+				return clearErr
+			}
+			return abortErr
+		})
+		if !errors.Is(err, abortErr) || !errors.Is(err, ErrRollbackFailed) || !errors.Is(err, ErrConflict) {
+			t.Fatalf("delete-last rollback after Clear = %v, want abort + ErrRollbackFailed + ErrConflict", err)
+		}
+		reopened, err := Open(path, keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reopened.Len() != 0 {
+			t.Fatalf("reopened Len after peer Clear = %d, want 0", reopened.Len())
+		}
+		if _, err := reopened.Names(); err != nil {
+			t.Fatalf("reopened Names after guarded rollback = %v", err)
+		}
+	})
+}

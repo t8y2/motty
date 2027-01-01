@@ -19,6 +19,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,10 @@ var (
 	ErrKeystoreFull        = errors.New("vault: the system's secret store is full")
 	ErrKeystoreLocked      = errors.New("vault: the secret store is locked")
 	ErrRollbackFailed      = errors.New("vault: could not restore the previous records")
+	// ErrConflict means another session modified the vault file after this
+	// Vault loaded or last wrote it. The write or rollback was refused so
+	// newer secrets are not overwritten.
+	ErrConflict = errors.New("vault: saved secrets changed; reload before saving")
 )
 
 // Keystore is a store for a small secret: what the data key lives in.
@@ -101,6 +106,7 @@ type fileData struct {
 	Version    int        `json:"version"`
 	KDF        *kdfParams `json:"kdf,omitempty"`
 	WrappedKey []byte     `json:"wrapped_key,omitempty"`
+	KeyID      string     `json:"key_id,omitempty"`
 	Records    []record   `json:"records"`
 }
 
@@ -110,6 +116,7 @@ const (
 	keySize        = 32
 	wrapAssociated = "motty vault data key"
 	idContext      = "motty vault record id\x00"
+	keyIDContext   = "motty vault key id\x00"
 	// maxFileSize is the one bound on the vault: what it takes to read the whole
 	// file into memory, now and at every later Open. Record counts are not bounded
 	// separately, because a record costs what its name and value cost and a count
@@ -128,6 +135,26 @@ type Vault struct {
 	file    fileData
 	key     []byte
 	stamper func() (string, error)
+	// digest is the SHA-256 hex digest of the raw file bytes this Vault last
+	// loaded or wrote; "" means the file did not exist (or was empty on web).
+	digest string
+}
+
+func contentDigest(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func keyFingerprint(key []byte) string {
+	if len(key) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(keyIDContext))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Secret is one saved secret as it travels between devices: its name, its value
@@ -216,6 +243,7 @@ func Open(path string, keys Keystore) (*Vault, error) {
 		return nil, fmt.Errorf("%w: unusable key derivation settings", ErrCorrupt)
 	}
 	vault.file = file
+	vault.digest = contentDigest(data)
 	return vault, nil
 }
 
@@ -310,15 +338,48 @@ func (vault *Vault) prepareFrom(create bool, load func(string, string) ([]byte, 
 	if !create {
 		return nil
 	}
+	unlock, err := lockVaultPath(vault.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	actual, err := currentFileDigest(vault.path)
+	if err != nil {
+		return err
+	}
+	if actual != vault.digest {
+		return ErrConflict
+	}
+	// Another session may have stored the key while we waited for the lock.
+	key, err = load(KeyService, KeyAccount)
+	switch {
+	case err == nil && len(key) == keySize:
+		vault.key = key
+		return nil
+	case err == nil:
+		return fmt.Errorf("%w: the stored key has the wrong size", ErrCorrupt)
+	case errors.Is(err, ErrKeystoreUnavailable):
+		return ErrUnavailable
+	case errors.Is(err, ErrKeystoreDenied), errors.Is(err, ErrKeystoreLocked):
+		return err
+	case !errors.Is(err, ErrKeystoreNotFound):
+		return err
+	}
 	key = make([]byte, keySize)
 	if _, err := rand.Read(key); err != nil {
 		return err
 	}
-	if err := vault.keys.Store(KeyService, KeyAccount, key); err != nil {
-		if errors.Is(err, ErrKeystoreUnavailable) {
+	var storeErr error
+	if storer, ok := vault.keys.(newKeyStorer); ok {
+		storeErr = storer.storeNew(KeyService, KeyAccount, key)
+	} else {
+		storeErr = vault.keys.Store(KeyService, KeyAccount, key)
+	}
+	if storeErr != nil {
+		if errors.Is(storeErr, ErrKeystoreUnavailable) {
 			return ErrUnavailable
 		}
-		return err
+		return storeErr
 	}
 	vault.key = key
 	return nil
@@ -341,18 +402,48 @@ func (vault *Vault) ConvertLegacy(password string) error {
 	if err != nil {
 		return err
 	}
-	if err := vault.keys.Store(KeyService, KeyAccount, key); err != nil {
+	unlock, err := lockVaultPath(vault.path)
+	if err != nil {
 		clear(key)
-		if errors.Is(err, ErrKeystoreUnavailable) {
+		return err
+	}
+	defer unlock()
+	if actual, err := liveFileDigest(vault.path); err != nil {
+		clear(key)
+		return err
+	} else if actual != vault.digest {
+		clear(key)
+		return ErrConflict
+	}
+	var storeErr error
+	if storer, ok := vault.keys.(newKeyStorer); ok {
+		storeErr = storer.storeNew(KeyService, KeyAccount, key)
+	} else {
+		storeErr = vault.keys.Store(KeyService, KeyAccount, key)
+	}
+	if storeErr != nil {
+		clear(key)
+		if errors.Is(storeErr, ErrKeystoreUnavailable) {
 			return ErrUnavailable
 		}
-		return err
+		return storeErr
 	}
-	if err := vault.write(vault.file.Records); err != nil {
-		_ = vault.keys.Delete(KeyService, KeyAccount)
+	file := fileData{Version: fileVersion, KeyID: keyFingerprint(key), Records: vault.file.Records}
+	if file.Records == nil {
+		file.Records = []record{}
+	}
+	digest, err := writeFileIfMatchLocked(vault.path, vault.digest, file)
+	if err != nil {
+		if deleter, ok := vault.keys.(matchingKeyDeleter); ok {
+			_ = deleter.deleteMatching(KeyService, KeyAccount, key)
+		} else if !errors.Is(err, ErrConflict) {
+			_ = vault.keys.Delete(KeyService, KeyAccount)
+		}
 		clear(key)
 		return err
 	}
+	vault.file = file
+	vault.digest = digest
 	vault.key = key
 	return nil
 }
@@ -456,7 +547,8 @@ func (vault *Vault) CopyOnce(source, target, receipt, priorTargetsPrefix string)
 		}
 		for _, plain := range plains {
 			if !plain.Deleted && strings.HasPrefix(plain.Name, priorTargetsPrefix) {
-				return vault.apply([]Change{{Name: receipt, Value: plain.Name}})
+				_, err := vault.apply([]Change{{Name: receipt, Value: plain.Name}})
+				return err
 			}
 		}
 	}
@@ -466,7 +558,8 @@ func (vault *Vault) CopyOnce(source, target, receipt, priorTargetsPrefix string)
 	} else if !found {
 		changes = append(changes, Change{Name: target, Value: value})
 	}
-	return vault.apply(changes)
+	_, err = vault.apply(changes)
+	return err
 }
 
 // Apply validates and seals every local change before writing the vault once.
@@ -474,7 +567,8 @@ func (vault *Vault) CopyOnce(source, target, receipt, priorTargetsPrefix string)
 func (vault *Vault) Apply(changes []Change) error {
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
-	return vault.apply(changes)
+	_, err := vault.apply(changes)
+	return err
 }
 
 // ApplyWithCommit retains the previous encrypted records until commit succeeds.
@@ -519,13 +613,14 @@ func (vault *Vault) ApplyMissingWithCommit(changes []Change, commit func(int) er
 
 func (vault *Vault) applyWithCommit(changes []Change, commit func() error) error {
 	previous := append([]record(nil), vault.file.Records...)
-	if err := vault.apply(changes); err != nil {
+	changed, err := vault.apply(changes)
+	if err != nil {
 		return err
 	}
 	if err := commit(); err != nil {
-		if len(changes) > 0 {
+		if changed {
 			if restoreErr := vault.write(previous); restoreErr != nil {
-				return errors.Join(err, fmt.Errorf("%w: %v", ErrRollbackFailed, restoreErr))
+				return errors.Join(err, fmt.Errorf("%w: %w", ErrRollbackFailed, restoreErr))
 			}
 		}
 		return err
@@ -533,26 +628,31 @@ func (vault *Vault) applyWithCommit(changes []Change, commit func() error) error
 	return nil
 }
 
-func (vault *Vault) apply(changes []Change) error {
+func (vault *Vault) apply(changes []Change) (bool, error) {
 	if len(changes) == 0 {
-		return nil
+		return false, nil
 	}
 	create := false
 	for _, change := range changes {
 		if change.Name == "" {
-			return errors.New("vault: a secret needs a name")
+			return false, errors.New("vault: a secret needs a name")
 		}
 		create = create || !change.Delete || change.Restamp
 	}
 	if err := vault.prepare(create); err != nil {
-		return err
+		return false, err
 	}
 	if vault.key == nil {
-		return nil // deleting from an empty vault
+		return false, nil // deleting from an empty vault
+	}
+	if actual, err := currentFileDigest(vault.path); err != nil {
+		return false, err
+	} else if actual != vault.digest {
+		return false, ErrConflict
 	}
 	plains, err := vault.openAll()
 	if err != nil {
-		return err
+		return false, err
 	}
 	records := append([]record(nil), vault.file.Records...)
 	positions := make(map[string]int, len(plains))
@@ -581,12 +681,12 @@ func (vault *Vault) apply(changes []Change) error {
 			} else {
 				stamp, err := vault.stamp()
 				if err != nil {
-					return err
+					return false, err
 				}
 				plain := plainRecord{Name: change.Name, Deleted: true, Stamp: stamp}
 				sealed, err := seal(vault.key, plain)
 				if err != nil {
-					return err
+					return false, err
 				}
 				if known {
 					records[position], plains[position] = sealed, plain
@@ -604,12 +704,12 @@ func (vault *Vault) apply(changes []Change) error {
 		}
 		stamp, err := vault.stamp()
 		if err != nil {
-			return err
+			return false, err
 		}
 		plain := plainRecord{Name: change.Name, Value: change.Value, Stamp: stamp}
 		sealed, err := seal(vault.key, plain)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if known {
 			records[position], plains[position] = sealed, plain
@@ -620,9 +720,12 @@ func (vault *Vault) apply(changes []Change) error {
 		changed = true
 	}
 	if !changed {
-		return nil
+		return false, nil
 	}
-	return vault.write(records)
+	if err := vault.write(records); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Delete forgets the secret saved under name; there being none is not an error.
@@ -800,40 +903,95 @@ func (vault *Vault) Names() ([]string, error) {
 func (vault *Vault) Clear() error {
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
-	if err := vault.write(nil); err != nil {
-		return err
-	}
-	clear(vault.key)
-	vault.key = nil
-	if vault.keys != nil {
-		_ = vault.keys.Delete(KeyService, KeyAccount)
-	}
-	return nil
-}
-
-// write saves a new state of the file, atomically, and adopts it on success.
-func (vault *Vault) write(records []record) error {
-	file := fileData{Version: fileVersion, Records: records}
-	if file.Records == nil {
-		file.Records = []record{}
-	}
-	if err := writeFile(vault.path, file); err != nil {
-		return err
-	}
-	vault.file = file
-	return nil
-}
-
-func writeFile(path string, file fileData) error {
-	data, err := json.MarshalIndent(file, "", "  ")
+	unlock, err := lockVaultPath(vault.path)
 	if err != nil {
 		return err
 	}
+	defer unlock()
+	if err := clearVaultFiles(vault.path, vault.keys); err != nil {
+		return err
+	}
+	vault.file = fileData{Version: fileVersion}
+	vault.digest = ""
+	clear(vault.key)
+	vault.key = nil
+	return nil
+}
+
+// write saves a new state of the file atomically if the file on disk still
+// matches the digest this Vault last loaded or wrote, adopting it on success.
+func (vault *Vault) write(records []record) error {
+	file := fileData{Version: fileVersion, KeyID: keyFingerprint(vault.key), Records: records}
+	if file.Records == nil {
+		file.Records = []record{}
+	}
+	data, err := marshalVaultFile(file)
+	if err != nil {
+		return err
+	}
+	unlock, err := lockVaultPath(vault.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	expectedKeyDigest := ""
+	if vault.digest == "" && vault.key != nil && vault.keys != nil {
+		if currentKey, loadErr := vault.keys.LoadIfUnlocked(KeyService, KeyAccount); errors.Is(loadErr, ErrKeystoreNotFound) ||
+			(loadErr == nil && !hmac.Equal(currentKey, vault.key)) {
+			clear(vault.key)
+			vault.key = nil
+			return ErrConflict
+		}
+		if digester, ok := vault.keys.(fileKeyDigester); ok {
+			if digest, ok := digester.keyFileDigest(vault.key); ok {
+				expectedKeyDigest = digest
+			}
+		}
+	}
+	if err := writeFileAtomicIfMatchLockedWithKey(vault.path, vault.digest, expectedKeyDigest, data); err != nil {
+		if vault.digest == "" && errors.Is(err, ErrConflict) {
+			clear(vault.key)
+			vault.key = nil
+		}
+		return err
+	}
+	vault.file = file
+	vault.digest = contentDigest(data)
+	return nil
+}
+
+func writeFileIfMatchLocked(path, expectedDigest string, file fileData) (string, error) {
+	data, err := marshalVaultFile(file)
+	if err != nil {
+		return "", err
+	}
+	if err := writeFileAtomicIfMatchLocked(path, expectedDigest, data); err != nil {
+		return "", err
+	}
+	return contentDigest(data), nil
+}
+
+func marshalVaultFile(file fileData) ([]byte, error) {
+	data, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return nil, err
+	}
 	data = append(data, '\n')
 	if len(data) > maxFileSize {
-		return fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
+		return nil, fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
 	}
-	return writeFileAtomic(path, data)
+	return data, nil
+}
+
+func writeFileUnconditional(path string, file fileData) (string, error) {
+	data, err := marshalVaultFile(file)
+	if err != nil {
+		return "", err
+	}
+	if err := writeFileAtomicUnconditional(path, data); err != nil {
+		return "", err
+	}
+	return contentDigest(data), nil
 }
 
 type plainRecord struct {

@@ -36,12 +36,12 @@ func TestSyncAccountIsStoredAsInstallationRecord(t *testing.T) {
 		if record.Kind == kindDeviceSetting && !record.Deleted {
 			found[record.ID] = true
 		}
-		if record.Kind == kindSetting && (record.ID == "sync" || record.ID == "sync_excluded") {
+		if record.Kind == kindSetting && deviceSettings[record.ID] {
 			t.Fatalf("sync setting stored as a synced setting record: %+v", record)
 		}
 	}
-	if !found["sync"] || !found["sync_excluded"] {
-		t.Fatalf("installation records = %v, want sync and sync_excluded", found)
+	if !found["sync"] || !found["sync_excluded"] || !found["sync_scope_generation"] {
+		t.Fatalf("installation records = %v, want sync, sync_excluded and sync_scope_generation", found)
 	}
 
 	_, local, err := state.store().Load()
@@ -52,7 +52,7 @@ func TestSyncAccountIsStoredAsInstallationRecord(t *testing.T) {
 	if err := json.Unmarshal(local[localKey], &localFields); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"sync", "sync_excluded"} {
+	for _, name := range []string{"sync", "sync_excluded", "sync_scope_generation"} {
 		if _, present := localFields[name]; present {
 			t.Fatalf("device-local state still holds %q: %s", name, local[localKey])
 		}
@@ -74,6 +74,7 @@ func TestSyncAccountIsStoredAsInstallationRecord(t *testing.T) {
 func TestSyncAccountStaysOutOfExchangedRecords(t *testing.T) {
 	records := []configstore.Record{
 		{Kind: kindDeviceSetting, ID: "sync", Stamp: "000000000001.0000.deadbeef", Payload: []byte(`{"url":"https://dav.example.com"}`)},
+		{Kind: kindDeviceSetting, ID: "sync_scope_generation", Payload: []byte(`{"d":1}`)},
 		{Kind: kindSetting, ID: "host_order", Stamp: "000000000001.0000.deadbeef", Payload: []byte(`{}`)},
 		{Kind: "host", ID: "a", Stamp: "000000000001.0000.deadbeef", Payload: []byte(`{}`)},
 	}
@@ -197,6 +198,49 @@ func TestOpenConfigPublishesLegacyLocalSyncAccount(t *testing.T) {
 	}
 }
 
+// TestLegacyLocalSettingsExclusionMigratesEvenWithStoreGeneration ensures that
+// migrating a pre-split browser's local sync_excluded=["settings"] still
+// excludes outbound-proxy even when another browser already wrote
+// sync_scope_generation=1 to the shared relay store.
+func TestLegacyLocalSettingsExclusionMigratesEvenWithStoreGeneration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	store, err := configstore.Open(path, configFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit(configstore.Change{
+		Put:   []configstore.Entry{{Kind: kindDeviceSetting, ID: "sync_scope_generation", Payload: []byte(`{"d":1}`)}},
+		Local: map[string][]byte{localKey: []byte(`{"sync_excluded":["settings"]}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	options := freshOptions(t)
+	options.StatePath = path
+	state := newTestState(t, options)
+	want := []syncCategory{syncCategoryOutboundProxy, syncCategorySettings}
+	if !equalSyncCategories(state.syncScope.excluded, want) {
+		t.Fatalf("migrated exclusions = %v, want %v", state.syncScope.excluded, want)
+	}
+	saved, _, err := loadState(path)
+	if err != nil || !equalSyncCategories(saved.SyncExcluded, want) || saved.SyncScopeGeneration != syncScopeGeneration {
+		t.Fatalf("stored exclusions = %v, generation = %d, err = %v", saved.SyncExcluded, saved.SyncScopeGeneration, err)
+	}
+}
+
+func equalSyncCategories(a, b []syncCategory) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // TestSyncProgressDoesNotScheduleAnotherSync guards against a sync loop: each
 // sync saves its new version and time in the installation record, and that
 // save must not start the next sync. A change to synced content still does.
@@ -208,7 +252,9 @@ func TestSyncProgressDoesNotScheduleAnotherSync(t *testing.T) {
 	t.Cleanup(state.stopSyncTimer)
 	state.sync.url = "https://dav.example.com/backups"
 	state.save()
-	state.stopSyncTimer()
+	if state.sync.timer != nil {
+		t.Fatal("saving the sync account and scope generation scheduled a sync")
+	}
 
 	state.sync.etag, state.sync.last = `"v2"`, time.Now()
 	state.save()
@@ -221,5 +267,25 @@ func TestSyncProgressDoesNotScheduleAnotherSync(t *testing.T) {
 	state.save()
 	if state.sync.timer == nil {
 		t.Fatal("a host change did not schedule a sync")
+	}
+}
+
+func TestSyncScopeGenerationIncrementalSave(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	changes := changedSavedFields(savedState{}, savedState{SyncScopeGeneration: syncScopeGeneration})
+	shared, handled, err := writeChangedFields(state.store(), state.base(), state.persisted.defaults, changes)
+	if err != nil || !handled || shared {
+		t.Fatalf("incremental generation write: handled=%v, shared=%v, err=%v", handled, shared, err)
+	}
+	entries, local, err := state.store().Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Kind != kindDeviceSetting || entries[0].ID != "sync_scope_generation" {
+		t.Fatalf("expected only the installation generation record, got %v", entries)
+	}
+	saved, _, err := joinState(entries, local[localKey])
+	if err != nil || saved.SyncScopeGeneration != syncScopeGeneration {
+		t.Fatalf("generation after incremental save = %d, err=%v", saved.SyncScopeGeneration, err)
 	}
 }

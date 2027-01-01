@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/creack/pty"
@@ -327,21 +330,36 @@ func forwardHandler(upgrader *websocket.Upgrader, token string) http.HandlerFunc
 }
 
 // serveStoredFile acknowledges a mutation only after readers have been
-// notified of the new file (or its removal).
+// notified of the new file (or its removal). Callers that send If-Match or
+// If-None-Match: * get 412 Precondition Failed instead of clobbering a newer
+// revision written by another tab.
 func serveStoredFile(filename string, limit int64, token string, changed func()) http.HandlerFunc {
+	return serveStoredFileWithKey(filename, "", limit, token, changed)
+}
+
+// serveStoredFileWithKey pairs filename with an optional companion keyPath so
+// vault Clear (X-Motty-Clear-Key: 1) can remove both atomically and initial
+// vault creation (X-Motty-Key-Match) can verify the key still exists.
+func serveStoredFileWithKey(filename, keyPath string, limit int64, token string, changed func()) http.HandlerFunc {
+	var mu sync.Mutex
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, token) {
 			return
 		}
 		switch r.Method {
 		case http.MethodGet:
+			mu.Lock()
 			data, err := os.ReadFile(filename)
+			mu.Unlock()
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				log.Printf("stored file: read: %v", err)
 				http.Error(w, "cannot read the stored file", http.StatusInternalServerError)
 				return
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
+			if len(data) > 0 {
+				w.Header().Set("ETag", `"`+storedFileDigest(data)+`"`)
+			}
 			_, _ = w.Write(data)
 			return
 		case http.MethodPut:
@@ -351,27 +369,170 @@ func serveStoredFile(filename string, limit int64, token string, changed func())
 				http.Error(w, "bad body", http.StatusBadRequest)
 				return
 			}
+			mu.Lock()
+			unlockFile, lockErr := lockStoredFile(filename)
+			if lockErr != nil {
+				mu.Unlock()
+				log.Printf("stored file: lock: %v", lockErr)
+				http.Error(w, "cannot lock the stored file", http.StatusInternalServerError)
+				return
+			}
+			var unlockKey func()
+			keyMatch := strings.Trim(strings.TrimSpace(r.Header.Get("X-Motty-Key-Match")), `"`)
+			if keyPath != "" && keyMatch != "" {
+				var keyLockErr error
+				unlockKey, keyLockErr = lockStoredFile(keyPath)
+				if keyLockErr != nil {
+					unlockFile()
+					mu.Unlock()
+					log.Printf("stored file: key lock: %v", keyLockErr)
+					http.Error(w, "cannot lock the stored key", http.StatusInternalServerError)
+					return
+				}
+			}
+			release := func() {
+				if unlockKey != nil {
+					unlockKey()
+				}
+				unlockFile()
+				mu.Unlock()
+			}
+			ok, checkErr := checkStoredFilePrecondition(filename, r)
+			if checkErr != nil {
+				release()
+				log.Printf("stored file: precondition read: %v", checkErr)
+				http.Error(w, "cannot read the stored file", http.StatusInternalServerError)
+				return
+			}
+			if !ok {
+				release()
+				http.Error(w, "stored file changed", http.StatusPreconditionFailed)
+				return
+			}
+			if keyPath != "" && keyMatch != "" {
+				keyData, keyErr := os.ReadFile(keyPath)
+				if keyErr != nil && !errors.Is(keyErr, os.ErrNotExist) {
+					release()
+					log.Printf("stored file: key read: %v", keyErr)
+					http.Error(w, "cannot read the stored key", http.StatusInternalServerError)
+					return
+				}
+				if actualKey := storedFileDigest(keyData); actualKey == "" || actualKey != keyMatch {
+					release()
+					http.Error(w, "stored key changed", http.StatusPreconditionFailed)
+					return
+				}
+			}
 			if err := writeFileAtomic(filename, data); err != nil {
+				release()
 				log.Printf("stored file: write: %v", err)
 				http.Error(w, "cannot save the stored file", http.StatusInternalServerError)
 				return
 			}
+			if changed != nil {
+				changed()
+			}
+			release()
+			if len(data) > 0 {
+				w.Header().Set("ETag", `"`+storedFileDigest(data)+`"`)
+			}
 		case http.MethodDelete:
+			mu.Lock()
+			unlockFile, lockErr := lockStoredFile(filename)
+			if lockErr != nil {
+				mu.Unlock()
+				log.Printf("stored file: lock: %v", lockErr)
+				http.Error(w, "cannot lock the stored file", http.StatusInternalServerError)
+				return
+			}
+			clearKey := keyPath != "" && strings.TrimSpace(r.Header.Get("X-Motty-Clear-Key")) == "1"
+			var unlockKey func()
+			if clearKey {
+				var keyLockErr error
+				unlockKey, keyLockErr = lockStoredFile(keyPath)
+				if keyLockErr != nil {
+					unlockFile()
+					mu.Unlock()
+					log.Printf("stored file: key lock: %v", keyLockErr)
+					http.Error(w, "cannot lock the stored key", http.StatusInternalServerError)
+					return
+				}
+			}
+			release := func() {
+				if unlockKey != nil {
+					unlockKey()
+				}
+				unlockFile()
+				mu.Unlock()
+			}
+			ok, checkErr := checkStoredFilePrecondition(filename, r)
+			if checkErr != nil {
+				release()
+				log.Printf("stored file: precondition read: %v", checkErr)
+				http.Error(w, "cannot read the stored file", http.StatusInternalServerError)
+				return
+			}
+			if !ok {
+				release()
+				http.Error(w, "stored file changed", http.StatusPreconditionFailed)
+				return
+			}
 			if err := os.Remove(filename); err != nil && !errors.Is(err, os.ErrNotExist) {
+				release()
 				log.Printf("stored file: delete: %v", err)
 				http.Error(w, "cannot forget the stored file", http.StatusInternalServerError)
 				return
 			}
+			if clearKey {
+				if err := os.Remove(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					release()
+					log.Printf("stored file: key delete: %v", err)
+					http.Error(w, "cannot forget the stored key", http.StatusInternalServerError)
+					return
+				}
+			}
+			if changed != nil {
+				changed()
+			}
+			release()
 		default:
 			w.Header().Set("Allow", "GET, PUT, DELETE")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if changed != nil {
-			changed()
-		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func storedFileDigest(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func checkStoredFilePrecondition(filename string, r *http.Request) (bool, error) {
+	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	if ifNoneMatch == "" && ifMatch == "" {
+		return true, nil
+	}
+	current, err := os.ReadFile(filename)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	actual := storedFileDigest(current)
+	if ifNoneMatch == "*" && actual != "" {
+		return false, nil
+	}
+	if ifMatch != "" {
+		want := strings.Trim(ifMatch, `"`)
+		if actual == "" || actual != want {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // historyDocument is GET /history: every host's commands, newest first.

@@ -168,7 +168,21 @@ func writeChangedFields(store *configstore.Store, base *configBase, defaults con
 				return false, true, err
 			}
 		case deviceSettings[change.name]:
-			entries = withoutEntry(entries, configstore.Key{Kind: kindDeviceSetting, ID: change.name})
+			key := configstore.Key{Kind: kindDeviceSetting, ID: change.name}
+			if change.name == "sync_excluded" {
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					return false, true, fmt.Errorf("%s %s: %w", key.Kind, key.ID, configstore.ErrConflict)
+				}
+			}
+			if change.name == "sync_scope_generation" {
+				if _, opaque := base.opaque[syncScopeGenerationKey]; opaque {
+					continue
+				}
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					continue
+				}
+			}
+			entries = withoutEntry(entries, key)
 			entries, err = appendSettingEntry(entries, base, defaults, kindDeviceSetting, change.name, change.value)
 			if err != nil {
 				return false, true, err

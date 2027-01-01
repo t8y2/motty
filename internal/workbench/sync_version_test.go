@@ -331,7 +331,7 @@ func TestSyncPrunesVersionsWithTheConfiguredCount(t *testing.T) {
 	runRound := func(store *versionStore) {
 		t.Helper()
 		state.sync.working = true
-		state.syncMerge(store, "backup password", 1, backup.Document{}, "", true, nil, nil)
+		state.syncMerge(store, "backup password", 1, state.syncGeneration, backup.Document{}, "", true, nil, nil)
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			state.drainAI()

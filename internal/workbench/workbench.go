@@ -1528,6 +1528,9 @@ type State struct {
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
+	// syncScopeGen records the sync_scope_generation last loaded from the
+	// store so saves never downgrade a generation written by a newer build.
+	syncScopeGen int
 	// syncKeepVersions is how many replaced backups WebDAV and S3 keep; unset
 	// means versionKeep. It is this installation's preference, like syncScope.
 	syncKeepVersions int
