@@ -408,17 +408,27 @@ func desktopSnippetPairOf(sendable []desktopSnippetPair, sessionHandle, snippetI
 	return desktopSnippetPair{}, false
 }
 
+// currentDesktopSnippetSession refreshes the session's host from state. Local
+// handles are only unique within a window, so a session that belongs to another
+// window keeps the host it was planned with.
+func currentDesktopSnippetSession(state *State, session desktopSnippetSessionPlan) desktopSnippetSessionPlan {
+	if session.window == nil || session.window.state != state {
+		return session
+	}
+	if sess, err := state.aiSession(session.local); err == nil {
+		session.catalogID = sess.savedCatalogID()
+		session.id = sess.ID
+	}
+	return session
+}
+
 func desktopSnippetApprovedCommand(state *State, pair desktopSnippetPair, variables map[string]string) (command, reason string) {
 	index := state.snippetIndexByRecordID(pair.entry.recordID)
 	if index < 0 {
 		return "", "snippet no longer exists"
 	}
 	live := state.snippets.list[index]
-	session := pair.session
-	if sess, err := state.aiSession(pair.session.local); err == nil {
-		session.catalogID = sess.savedCatalogID()
-		session.id = sess.ID
-	}
+	session := currentDesktopSnippetSession(state, pair.session)
 	resolved, reason := desktopSnippetSkipReason(live, session, variables)
 	if reason != "" {
 		return "", reason
@@ -434,10 +444,7 @@ func desktopSnippetUnapprovedReason(state *State, session desktopSnippetSessionP
 	if index < 0 {
 		return "snippet no longer exists"
 	}
-	if sess, err := state.aiSession(session.local); err == nil {
-		session.catalogID = sess.savedCatalogID()
-		session.id = sess.ID
-	}
+	session = currentDesktopSnippetSession(state, session)
 	_, reason := desktopSnippetSkipReason(state.snippets.list[index], session, variables)
 	if reason == "" {
 		return mcpSnippetChangedReason

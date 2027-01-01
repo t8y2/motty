@@ -419,6 +419,30 @@ func TestDesktopMCPSnippetBoundHostMismatch(t *testing.T) {
 	}
 }
 
+func TestDesktopMCPSnippetBoundHostInAnotherWindow(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "allow-all")
+	bound := snippet{
+		recordID: "bound", Name: "Bound", Command: "echo bound", Run: true,
+		BoundHost: f.other.CatalogID,
+	}
+	f.setSnippets(bound)
+	// The other window's session has the same local handle as one in this
+	// window, which is connected to a different host.
+	session := desktopSnippetSessionPlan{
+		handle: hubHandle(2, sessionHandle(f.state.sessions[0].ID)),
+		local:  sessionHandle(f.state.sessions[0].ID),
+		window: &hubWindow{id: 2, state: &State{}}, id: f.state.sessions[0].ID,
+		catalogID: f.other.CatalogID,
+	}
+	pair := desktopSnippetPair{session: session, entry: bound, command: bound.Command}
+	if command, reason := desktopSnippetApprovedCommand(f.state, pair, nil); command != bound.Command || reason != "" {
+		t.Fatalf("approved command = %q, reason %q", command, reason)
+	}
+	if reason := desktopSnippetUnapprovedReason(f.state, session, bound, nil); reason != mcpSnippetChangedReason {
+		t.Fatalf("unapproved reason = %q", reason)
+	}
+}
+
 func TestDesktopMCPSnippetBackgroundAndTemplateSkip(t *testing.T) {
 	f := newDesktopSnippetMCP(t, "allow-all")
 	f.setSnippets(
