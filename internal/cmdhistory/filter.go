@@ -40,10 +40,12 @@ var programPrompt = regexp.MustCompile(`(?i)` + strings.Join([]string{
 	`^\s*\.{3}>(?:\s|$)`,                // continuation prompts
 	`^\s*in \[\d+\]:(?:\s|$)`,           // IPython
 	`^\s*(?:mysql|mariadb|sqlite3?|psql|redis-cli|redis|mongo|mongosh|node|deno|irb|pry|julia|scala|ghci|gdb|lldb|cqlsh|hive|spark-sql|jshell|trino|presto|duckdb|lftp|ftp|sftp)\s*>(?:\s|$)`,
-	`^\s*irb\([^)]*\)[^>]*>(?:\s|$)`,                        // irb
-	`^\s*(?:\[\d+\]\s+)?pry\([^)]*\)[^>]*>(?:\s|$)`,         // pry
-	`^\s*mariadb\s*\[[^\]]*\]>(?:\s|$)`,                     // mariadb
-	`^\s*sql>(?:\s|$)`,                                      // sqlplus
+	`^\s*irb\([^)]*\)[^>]*>(?:\s|$)`,                                         // irb
+	`^\s*(?:\[\d+\]\s+)?pry\([^)]*\)[^>]*>(?:\s|$)`,                          // pry
+	`^\s*(?:mariadb|mysql)\s*\[[^\]]*\]>(?:\s|$)`,                            // mariadb, and against a MySQL server
+	`^\s*(?:\[[\da-f:.]+\]|[\w.-]+):\d{4,5}(?:\[\d+\])?(?:\(tx\))?>(?:\s|$)`, // redis-cli, valkey-cli
+	`^\s*\((?:gdb|lldb|pdb|dlv|byebug|rdbg)\)\s*$`,                           // debuggers, not "(env) user@host:~$"
+	`^\s*sql>(?:\s|$)`, // sqlplus
 	`^\s*[a-z_][\w.-]*(?:\([^)]*\))?[=*!^#]?['"-]?[#>]\s*$`, // postgres=# ...
 }, "|"))
 
