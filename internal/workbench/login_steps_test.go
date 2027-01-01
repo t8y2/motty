@@ -907,7 +907,7 @@ func TestLoginExpectPromptGuards(t *testing.T) {
 }
 
 func TestLoginExpectTextStepAnswersConfiguredPasswordPrompt(t *testing.T) {
-	for _, prompt := range []string{"Password:", "密码：", "Enter your Password:", "请输入密码："} {
+	for _, prompt := range []string{"Password:", "[Bastion] Password:", "密码：", "Enter your Password:", "请输入密码："} {
 		t.Run(prompt, func(t *testing.T) {
 			state, s, sh, advance := expectFixture(t, expectStep{Reply: "123456", DelayMS: 100, Prompt: prompt})
 			sh.say(prompt + " ")
@@ -950,6 +950,8 @@ func TestLoginExpectPasswordPromptGuard(t *testing.T) {
 		{"text step other prompt", expectStep{Reply: "1", DelayMS: 100, Prompt: "Select:"}, "Password:"},
 		{"totp step", expectStep{TOTP: true, DelayMS: 100, Prompt: "Password:"}, "Password:"},
 		{"second password", expectStep{Reply: "123456", DelayMS: 100, Prompt: "2nd Password:"}, "2nd Password:"},
+		{"labeled second password", expectStep{Reply: "example", DelayMS: 100, Prompt: "[Bastion] 2nd Password:"}, "[Bastion] 2nd Password:"},
+		{"MFA label", expectStep{Reply: "example", DelayMS: 100, Prompt: "[MFA] Password:"}, "[MFA] Password:"},
 		{"combined password", expectStep{Reply: "123456", DelayMS: 100, Prompt: "Password + OTP:"}, "Password + OTP:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

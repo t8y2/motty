@@ -405,7 +405,9 @@ func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
 	code := codePrompt.MatchString(line)
 	if !step.TOTP {
 		if code || cmdhistory.PasswordPrompt(line) || classifyOTPPrompt(line) != noOTPPrompt {
-			if !(custom && ready && plainPasswordPrompt(prompt)) {
+			// The prompt body can name a second password, and the service
+			// label can carry an MFA qualifier. Check both before replying.
+			if !custom || !ready || !plainPasswordPrompt(line) || prompt != line && !plainPasswordPrompt(prompt) {
 				return false, true
 			}
 		}
