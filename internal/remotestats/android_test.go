@@ -3,6 +3,8 @@ package remotestats
 import (
 	"context"
 	"math"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -221,6 +223,33 @@ func TestStartAndroidWorkerWithCoresAndFallback(t *testing.T) {
 	}
 	if res3.Sample.CPUUnavailable || math.Abs(res3.Sample.CPUPercent-20) > 0.01 {
 		t.Fatalf("top fallback CPU = %.2f (unavailable=%v), want 20", res3.Sample.CPUPercent, res3.Sample.CPUUnavailable)
+	}
+}
+
+func TestAndroidDetailsBoundsNetstatBeforeADB(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	// Some Android netstat versions include non-listening TCP sockets even
+	// with -l. Run the actual script tail with more than 512 KiB of rows.
+	_, tail, ok := strings.Cut(androidDetailsCommand, "printf '__MOTTY_NETSTAT__\\n'\n")
+	if !ok {
+		t.Fatal("missing netstat section")
+	}
+	cmd := exec.Command("sh", "-c", `
+netstat() { cat; }
+ps() { echo '42 1024 1.0 system_server'; }
+echo __MOTTY_NETSTAT__
+`+tail)
+	cmd.Stdin = strings.NewReader(strings.Repeat("tcp 0 0 127.0.0.1:8000 127.0.0.1:9000 CLOSE_WAIT\n", 12000) +
+		"udp6 0 0 :::5353 :::*\n" + strings.Repeat("tcp 0 0 127.0.0.1:8080 0.0.0.0:* LISTEN\n", 12000))
+	out, err := cmd.Output()
+	if err != nil || len(out) > 512*1024 {
+		t.Fatalf("details command returned %d bytes, err = %v", len(out), err)
+	}
+	d := parseAndroidDetails(string(out))
+	if len(d.Listens) != maxListens || d.Listens[0].Port != 5353 || d.Listens[1].Port != 8080 || len(d.Processes) != 1 {
+		t.Fatalf("got %d listeners and %d processes", len(d.Listens), len(d.Processes))
 	}
 }
 

@@ -364,7 +364,9 @@ cat /proc/net/dev 2>/dev/null
 printf '__MOTTY_IP__\n'
 ip -o addr show 2>/dev/null
 printf '__MOTTY_NETSTAT__\n'
-netstat -tuln 2>/dev/null
+# Some Android builds ignore -l. Bound listeners before they cross adb
+# so other sockets cannot exhaust the shared details output limit.
+netstat -tuln 2>/dev/null | grep -E -m 64 '^(udp|tcp.*[[:space:]]LISTEN)'
 printf '__MOTTY_PS__\n'
 ps -A -o PID,RSS,%CPU,NAME 2>/dev/null || ps -A -o PID,RSS,NAME 2>/dev/null || ps -o PID,RSS,NAME 2>/dev/null
 true
@@ -897,6 +899,9 @@ func parseAndroidLoad(loadavgRaw, uptimeRaw string) ([3]float64, bool) {
 func parseAndroidListens(raw string) []Listen {
 	var listens []Listen
 	for _, line := range strings.Split(raw, "\n") {
+		if len(listens) >= maxListens {
+			break
+		}
 		fields := strings.Fields(line)
 		if len(fields) < 4 {
 			continue
