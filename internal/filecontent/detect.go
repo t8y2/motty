@@ -3,7 +3,9 @@ package filecontent
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
 )
@@ -34,7 +36,7 @@ func detectLegacyText(data []byte, limit int) (Text, error) {
 		minScore     = 80
 		minScoreLead = 15
 	)
-	candidates, err := chardet.NewTextDetector().DetectAll(data[:min(len(data), sampleBytes)])
+	candidates, err := chardet.NewTextDetector().DetectAll(detectionSample(data, sampleBytes))
 	if err != nil || candidates[0].Confidence < minScore ||
 		(len(candidates) > 1 && candidates[0].Confidence-candidates[1].Confidence < minScoreLead) {
 		return Text{}, ErrChooseEncoding
@@ -67,4 +69,36 @@ func detectLegacyText(data []byte, limit int) (Text, error) {
 		return Text{}, ErrChooseEncoding
 	}
 	return decoded, nil
+}
+
+// detectionSample keeps the initial sample when it contains non-ASCII bytes,
+// because the detector uses the surrounding language to score single-byte
+// encodings. If plain ASCII fills the sample, collect lines with non-ASCII
+// bytes from later in the file. Line feeds are safe boundaries in the
+// supported encodings.
+func detectionSample(data []byte, limit int) []byte {
+	head := data[:min(len(data), limit)]
+	nonASCII := func(b byte) bool { return b >= utf8.RuneSelf }
+	if len(data) <= limit || slices.ContainsFunc(head, nonASCII) {
+		return head
+	}
+
+	sample := make([]byte, 0, limit)
+	for line := range bytes.Lines(data) {
+		start := slices.IndexFunc(line, nonASCII)
+		if start < 0 {
+			continue
+		}
+		room := limit - len(sample)
+		if len(line) > room {
+			// The first byte above ASCII always starts a character, so the
+			// plain start of a very long line can be left out.
+			line = line[start:]
+		}
+		sample = append(sample, line[:min(len(line), room)]...)
+		if len(sample) == limit {
+			break
+		}
+	}
+	return sample
 }
