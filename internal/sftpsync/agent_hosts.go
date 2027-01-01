@@ -12,6 +12,9 @@ import (
 type AgentHostCandidate struct {
 	ID       string
 	Protocol string // "" or "ssh" is eligible; other protocols are skipped
+	// Terminal distinguishes SSH terminal kinds (e.g. default SSH vs mosh/ET),
+	// matching workbench mergeKeyOf so distinct terminal modes are not folded.
+	Terminal string
 	Address  string
 	Port     uint16
 	// User is the effective SSH login username (after credential/system user
@@ -82,17 +85,18 @@ func normalizeAgentHostGroup(raw string) string {
 }
 
 type sshMergeKey struct {
-	address string
-	user    string
-	port    uint16
-	viaSSH  bool
-	label   string
-	group   string
+	terminal string
+	address  string
+	user     string
+	port     uint16
+	viaSSH   bool
+	label    string
+	group    string
 }
 
 // DerivedMergedSSHHostIDs computes the same deterministic duplicate-host
 // folding map as workbench's mergeSameHosts for SSH hosts: when two records
-// describe the same destination/name/group with different IDs, the
+// describe the same destination/name/group/terminal with different IDs, the
 // lexicographically smallest ID survives and the other maps to it.
 func DerivedMergedSSHHostIDs(hosts []AgentHostCandidate) map[string]string {
 	first := make(map[sshMergeKey]string, len(hosts))
@@ -102,12 +106,13 @@ func DerivedMergedSSHHostIDs(hosts []AgentHostCandidate) map[string]string {
 			continue
 		}
 		key := sshMergeKey{
-			address: h.Address,
-			user:    h.RawUser,
-			port:    h.Port,
-			viaSSH:  h.ViaSSH,
-			label:   strings.ToLower(strings.TrimSpace(h.Label)),
-			group:   normalizeAgentHostGroup(h.Group),
+			terminal: strings.ToLower(strings.TrimSpace(h.Terminal)),
+			address:  h.Address,
+			user:     h.RawUser,
+			port:     h.Port,
+			viaSSH:   h.ViaSSH,
+			label:    strings.ToLower(strings.TrimSpace(h.Label)),
+			group:    normalizeAgentHostGroup(h.Group),
 		}
 		kept, seen := first[key]
 		if !seen {

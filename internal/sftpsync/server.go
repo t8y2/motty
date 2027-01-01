@@ -26,13 +26,18 @@ const (
 	serverKeepAliveIdle     = 30 * time.Second
 	serverKeepAliveInterval = 10 * time.Second
 	serverKeepAliveCount    = 3
-	serverMaxConns          = 16
-	serverMaxConnsPerIP     = 4
-	serverMaxChansPerConn   = 4
-	serverMaxAuthTries      = 6
-	maxSessionOpenWriters   = 4
-	maxSessionTempFiles     = 4
-	maxSessionTempBytes     = MaxBytes
+	serverMaxConns            = 16
+	serverMaxConnsPerIP       = 4
+	serverMaxChansPerConn     = 4
+	serverMaxAuthTries        = 6
+	serverMaxOpenReaders      = 16
+	maxSessionOpenReaders     = 4
+	serverMaxRetainedVersions = 2
+	serverMaxRetainedBytes    = 2 * MaxBytes
+	maxSessionOpenWriters     = 4
+	maxSessionTempFiles       = 4
+	maxSessionTempBytes       = MaxBytes
+	serverMaxTempBytes        = 2 * MaxBytes
 	authRateWindow          = time.Minute
 	authSlowThreshold       = 4
 	authLockoutThreshold    = 15
@@ -64,6 +69,18 @@ type ServerConfig struct {
 	OnRemoteWrite func(data []byte, stat RemoteStat)
 }
 
+// snapshotVersion holds one immutable published snapshot so concurrent read
+// handles share its backing slice without copying. When a newer version is
+// published while readers remain pinned, the old version stays in Server's
+// bounded retained queue until its readers close or it is evicted.
+type snapshotVersion struct {
+	seq     uint64
+	data    []byte // immutable once created; cleared on eviction/release
+	mtime   int64
+	refs    int
+	revoked bool
+}
+
 // Server is an embedded SSH/SFTP server that exposes only a single virtual
 // encrypted backup file and rejects all non-SFTP channels and path traversal.
 type Server struct {
@@ -73,21 +90,30 @@ type Server struct {
 
 	commitMu sync.Mutex // serializes remote commits & publishes with StageRemoteWrite
 
-	mu              sync.Mutex
-	closed          bool
-	closedCh        chan struct{}
-	data            []byte
-	hasData         bool
-	mtime           int64 // monotonic Unix seconds
-	conns           map[net.Conn]string
-	connsPerIP      map[string]int
-	authFails       map[string]*authRateEntry
-	lockHolder      *virtualFSHandler
-	lockSeq         uint64
-	lockBaseHasData bool
-	lockBaseMtime   int64
-	lockData        []byte
-	lockModTime     time.Time
+	mu                  sync.Mutex
+	closed              bool
+	closedCh            chan struct{}
+	current             *snapshotVersion
+	retained            []*snapshotVersion // oldest first; all have refs > 0 and !revoked
+	retainedBytes       int64
+	snapshotSeq         uint64
+	openReaders         int
+	tempBytes           int64 // total in-flight + staged temp bytes across all sessions
+	maxOpenReaders      int
+	maxSessionReaders   int
+	maxRetainedVersions int
+	maxRetainedBytes    int64
+	maxSessionTempBytes int64
+	maxTempBytes        int64
+	conns               map[net.Conn]string
+	connsPerIP          map[string]int
+	authFails           map[string]*authRateEntry
+	lockHolder          *virtualFSHandler
+	lockSeq             uint64
+	lockBaseHasData     bool
+	lockBaseMtime       int64
+	lockData            []byte
+	lockModTime         time.Time
 
 	wg sync.WaitGroup
 }
@@ -115,11 +141,17 @@ func StartServer(config ServerConfig) (*Server, error) {
 	}
 
 	s := &Server{
-		config:     config,
-		closedCh:   make(chan struct{}),
-		conns:      make(map[net.Conn]string),
-		connsPerIP: make(map[string]int),
-		authFails:  make(map[string]*authRateEntry),
+		config:              config,
+		closedCh:            make(chan struct{}),
+		maxOpenReaders:      serverMaxOpenReaders,
+		maxSessionReaders:   maxSessionOpenReaders,
+		maxRetainedVersions: serverMaxRetainedVersions,
+		maxRetainedBytes:    serverMaxRetainedBytes,
+		maxSessionTempBytes: maxSessionTempBytes,
+		maxTempBytes:        serverMaxTempBytes,
+		conns:               make(map[net.Conn]string),
+		connsPerIP:          make(map[string]int),
+		authFails:           make(map[string]*authRateEntry),
 	}
 
 	// Load existing persisted sealed backup if present. Only initialize empty
@@ -154,9 +186,12 @@ func StartServer(config ServerConfig) (*Server, error) {
 			if len(raw) == 0 {
 				return nil, fmt.Errorf("%w: %s is empty", ErrSnapshotUnreadable, filepath.Base(config.StoragePath))
 			}
-			s.data = raw
-			s.hasData = true
-			s.mtime = info.ModTime().Unix()
+			s.snapshotSeq = 1
+			s.current = &snapshotVersion{
+				seq:   1,
+				data:  raw,
+				mtime: info.ModTime().Unix(),
+			}
 		case errors.Is(openErr, os.ErrNotExist):
 			// Confirmed missing: initialize an empty snapshot.
 		default:
@@ -208,21 +243,21 @@ func (s *Server) Fingerprint() string {
 func (s *Server) StatInfo() (RemoteStat, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.hasData {
+	if s.current == nil {
 		return RemoteStat{}, false
 	}
-	return RemoteStat{Size: int64(len(s.data)), ModTime: s.mtime}, true
+	return RemoteStat{Size: int64(len(s.current.data)), ModTime: s.current.mtime}, true
 }
 
 // CurrentData returns a copy of the currently published sealed backup and its stat.
 func (s *Server) CurrentData() ([]byte, RemoteStat, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.hasData {
+	if s.current == nil {
 		return nil, RemoteStat{}, false
 	}
-	cp := append([]byte(nil), s.data...)
-	return cp, RemoteStat{Size: int64(len(cp)), ModTime: s.mtime}, true
+	cp := append([]byte(nil), s.current.data...)
+	return cp, RemoteStat{Size: int64(len(cp)), ModTime: s.current.mtime}, true
 }
 
 // Publish updates the server's exposed encrypted snapshot from the local Motty
@@ -240,15 +275,13 @@ func (s *Server) Publish(data []byte) error {
 	if s.closed {
 		return ErrServerClosed
 	}
-	if s.hasData && bytes.Equal(s.data, cp) {
+	if s.current != nil && bytes.Equal(s.current.data, cp) {
 		return nil
 	}
 	if err := s.persistLocked(cp); err != nil {
 		return err
 	}
-	s.data = cp
-	s.hasData = true
-	s.bumpMtimeLocked()
+	s.replaceSnapshotLocked(cp, s.nextMtimeLocked())
 	return nil
 }
 
@@ -271,18 +304,17 @@ func (s *Server) PublishIfMatch(expectHasData bool, expectedMtime int64, data []
 	if s.lockHolder != nil && time.Since(s.lockModTime) < lockStaleAge {
 		return false, nil
 	}
-	if s.hasData != expectHasData || (expectHasData && s.mtime != expectedMtime) {
+	hasData := s.current != nil
+	if hasData != expectHasData || (expectHasData && s.current.mtime != expectedMtime) {
 		return false, nil
 	}
-	if s.hasData && bytes.Equal(s.data, cp) {
+	if hasData && bytes.Equal(s.current.data, cp) {
 		return true, nil
 	}
 	if err := s.persistLocked(cp); err != nil {
 		return false, err
 	}
-	s.data = cp
-	s.hasData = true
-	s.bumpMtimeLocked()
+	s.replaceSnapshotLocked(cp, s.nextMtimeLocked())
 	return true, nil
 }
 
@@ -315,14 +347,48 @@ func (s *Server) Close() error {
 
 func (s *Server) nextMtimeLocked() int64 {
 	now := time.Now().Unix()
-	if now <= s.mtime {
-		return s.mtime + 1
+	if s.current != nil && now <= s.current.mtime {
+		return s.current.mtime + 1
 	}
 	return now
 }
 
-func (s *Server) bumpMtimeLocked() {
-	s.mtime = s.nextMtimeLocked()
+func (s *Server) replaceSnapshotLocked(data []byte, mtime int64) {
+	if old := s.current; old != nil && old.refs > 0 {
+		s.retained = append(s.retained, old)
+		s.retainedBytes += int64(len(old.data))
+	}
+	s.snapshotSeq++
+	s.current = &snapshotVersion{
+		seq:   s.snapshotSeq,
+		data:  data,
+		mtime: mtime,
+	}
+	s.evictRetainedLocked()
+}
+
+func (s *Server) evictRetainedLocked() {
+	for len(s.retained) > 0 && (len(s.retained) > s.maxRetainedVersions || s.retainedBytes > s.maxRetainedBytes) {
+		victim := s.retained[0]
+		s.retained[0] = nil
+		s.retained = s.retained[1:]
+		s.retainedBytes -= int64(len(victim.data))
+		victim.revoked = true
+		victim.data = nil
+	}
+}
+
+func (s *Server) removeRetainedVersionLocked(v *snapshotVersion) {
+	for i, entry := range s.retained {
+		if entry == v {
+			s.retainedBytes -= int64(len(v.data))
+			copy(s.retained[i:], s.retained[i+1:])
+			s.retained[len(s.retained)-1] = nil
+			s.retained = s.retained[:len(s.retained)-1]
+			v.data = nil
+			return
+		}
+	}
 }
 
 func (s *Server) persistLocked(data []byte) error {
@@ -360,7 +426,7 @@ func (s *Server) persistLocked(data []byte) error {
 		return err
 	}
 	cleanup = false
-	return nil
+	return syncDir(dir)
 }
 
 func (s *Server) commitRemoteUpload(h *virtualFSHandler, data []byte) error {
@@ -369,9 +435,9 @@ func (s *Server) commitRemoteUpload(h *virtualFSHandler, data []byte) error {
 	}
 	var heldSeq uint64
 	if h != nil {
-		h.mu.Lock()
+		s.mu.Lock()
 		heldSeq = h.heldLockSeq
-		h.mu.Unlock()
+		s.mu.Unlock()
 	}
 	if s.config.ValidateUpload != nil {
 		if err := s.config.ValidateUpload(data); err != nil {
@@ -423,15 +489,13 @@ func (s *Server) commitRemoteUpload(h *virtualFSHandler, data []byte) error {
 		s.commitMu.Unlock()
 		return sftp.ErrSSHFxFailure
 	}
-	s.data = cp
-	s.hasData = true
-	s.mtime = nextMtime
-	committedStat := RemoteStat{Size: int64(len(cp)), ModTime: s.mtime}
+	s.replaceSnapshotLocked(cp, nextMtime)
+	committedStat := RemoteStat{Size: int64(len(cp)), ModTime: nextMtime}
 	s.mu.Unlock()
 	s.commitMu.Unlock()
 
 	if s.config.OnRemoteWrite != nil {
-		s.config.OnRemoteWrite(cp, committedStat)
+		s.config.OnRemoteWrite(append([]byte(nil), cp...), committedStat)
 	}
 	return nil
 }
@@ -447,7 +511,12 @@ func (s *Server) canCommitUploadLocked(h *virtualFSHandler, heldSeq uint64) bool
 		if s.lockHolder != h || s.lockSeq != heldSeq {
 			return false
 		}
-		if s.hasData != s.lockBaseHasData || (s.hasData && s.mtime != s.lockBaseMtime) {
+		hasData := s.current != nil
+		var curMtime int64
+		if hasData {
+			curMtime = s.current.mtime
+		}
+		if hasData != s.lockBaseHasData || (hasData && curMtime != s.lockBaseMtime) {
 			return false
 		}
 	}
@@ -456,26 +525,25 @@ func (s *Server) canCommitUploadLocked(h *virtualFSHandler, heldSeq uint64) bool
 
 func (s *Server) tryAcquireLock(h *virtualFSHandler) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
-		s.mu.Unlock()
 		return false
 	}
 	if s.lockHolder != nil && time.Since(s.lockModTime) < lockStaleAge {
-		s.mu.Unlock()
 		return false
 	}
 	s.lockSeq++
 	seq := s.lockSeq
 	s.lockHolder = h
-	s.lockBaseHasData = s.hasData
-	s.lockBaseMtime = s.mtime
+	s.lockBaseHasData = s.current != nil
+	if s.current != nil {
+		s.lockBaseMtime = s.current.mtime
+	} else {
+		s.lockBaseMtime = 0
+	}
 	s.lockData = nil
 	s.lockModTime = time.Now()
-	s.mu.Unlock()
-
-	h.mu.Lock()
 	h.heldLockSeq = seq
-	h.mu.Unlock()
 	return true
 }
 
@@ -487,8 +555,7 @@ func (s *Server) setLockData(h *virtualFSHandler, data []byte) {
 	s.mu.Unlock()
 }
 
-func (s *Server) releaseLock(h *virtualFSHandler) {
-	s.mu.Lock()
+func (s *Server) releaseLockLocked(h *virtualFSHandler) {
 	if s.lockHolder == h {
 		s.lockHolder = nil
 		s.lockBaseHasData = false
@@ -496,16 +563,15 @@ func (s *Server) releaseLock(h *virtualFSHandler) {
 		s.lockData = nil
 		s.lockModTime = time.Time{}
 	}
-	s.mu.Unlock()
 	if h != nil {
-		h.mu.Lock()
 		h.heldLockSeq = 0
-		h.mu.Unlock()
 	}
 }
 
-func (s *Server) releaseSessionLocks(h *virtualFSHandler) {
-	s.releaseLock(h)
+func (s *Server) releaseLock(h *virtualFSHandler) {
+	s.mu.Lock()
+	s.releaseLockLocked(h)
+	s.mu.Unlock()
 }
 
 func (s *Server) readLock() ([]byte, time.Time, bool) {
@@ -726,7 +792,7 @@ func (s *Server) handleSession(channel ssh.Channel, requests <-chan *ssh.Request
 			// SFTP serves so the SSH channel mux buffer can never fill and deadlock.
 			go ssh.DiscardRequests(requests)
 			handler := newVirtualFSHandler(s)
-			defer s.releaseSessionLocks(handler)
+			defer handler.close()
 			reqServer := sftp.NewRequestServer(channel, sftp.Handlers{
 				FileGet:  handler,
 				FilePut:  handler,
@@ -756,11 +822,15 @@ func isSFTPSubsystemPayload(payload []byte) bool {
 type virtualFSHandler struct {
 	server *Server
 
-	mu            sync.Mutex
+	// All mutable fields below are guarded by server.mu so per-session and
+	// server-wide reader, retained-version, and temp-buffer quotas are updated
+	// atomically without cross-lock ordering hazards.
 	temps         map[string][]byte // per-session in-memory temp buffers
 	tempsBytes    int64
 	openWriters   int
 	inFlightBytes int64
+	openReaders   int
+	readers       map[io.Closer]struct{}
 	heldLockSeq   uint64
 }
 
@@ -773,9 +843,30 @@ var (
 
 func newVirtualFSHandler(server *Server) *virtualFSHandler {
 	return &virtualFSHandler{
-		server: server,
-		temps:  make(map[string][]byte),
+		server:  server,
+		temps:   make(map[string][]byte),
+		readers: make(map[io.Closer]struct{}),
 	}
+}
+
+func (h *virtualFSHandler) close() {
+	s := h.server
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseLockLocked(h)
+	for r := range h.readers {
+		switch reader := r.(type) {
+		case *virtualSnapshotReader:
+			s.releaseSnapshotReaderLocked(reader)
+		case *virtualBufferReader:
+			s.releaseBufferReaderLocked(reader)
+		}
+	}
+	if h.tempsBytes > 0 {
+		s.tempBytes -= h.tempsBytes
+		h.tempsBytes = 0
+	}
+	clear(h.temps)
 }
 
 type virtualPathKind uint8
@@ -823,21 +914,158 @@ func classifyVirtualPath(raw string) (string, virtualPathKind) {
 
 func (h *virtualFSHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	_, kind := classifyVirtualPath(r.Filepath)
+	s := h.server
 	switch kind {
 	case vpathCanonical:
-		data, _, ok := h.server.CurrentData()
-		if !ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.current == nil {
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
-		return bytes.NewReader(data), nil
+		if h.openReaders >= s.maxSessionReaders || s.openReaders >= s.maxOpenReaders {
+			return nil, sftp.ErrSSHFxFailure
+		}
+		reader := &virtualSnapshotReader{
+			server:  s,
+			handler: h,
+			version: s.current,
+		}
+		s.current.refs++
+		h.openReaders++
+		s.openReaders++
+		h.readers[reader] = struct{}{}
+		return reader, nil
 	case vpathLock:
-		data, _, ok := h.server.readLock()
-		if !ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.lockHolder == nil {
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
-		return bytes.NewReader(data), nil
+		if h.openReaders >= s.maxSessionReaders || s.openReaders >= s.maxOpenReaders {
+			return nil, sftp.ErrSSHFxFailure
+		}
+		reader := &virtualBufferReader{
+			server:  s,
+			handler: h,
+			data:    append([]byte(nil), s.lockData...),
+		}
+		h.openReaders++
+		s.openReaders++
+		h.readers[reader] = struct{}{}
+		return reader, nil
 	default:
 		return nil, sftp.ErrSSHFxNoSuchFile
+	}
+}
+
+type virtualSnapshotReader struct {
+	server  *Server
+	handler *virtualFSHandler
+	version *snapshotVersion
+	closed  bool
+}
+
+func (r *virtualSnapshotReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, sftp.ErrSSHFxFailure
+	}
+	r.server.mu.Lock()
+	if r.closed || r.version == nil || r.version.revoked {
+		r.server.mu.Unlock()
+		return 0, sftp.ErrSSHFxFailure
+	}
+	data := r.version.data
+	r.server.mu.Unlock()
+	if off >= int64(len(data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (r *virtualSnapshotReader) Close() error {
+	r.server.mu.Lock()
+	r.server.releaseSnapshotReaderLocked(r)
+	r.server.mu.Unlock()
+	return nil
+}
+
+func (s *Server) releaseSnapshotReaderLocked(r *virtualSnapshotReader) {
+	if r.closed {
+		return
+	}
+	r.closed = true
+	if r.handler != nil {
+		delete(r.handler.readers, r)
+		if r.handler.openReaders > 0 {
+			r.handler.openReaders--
+		}
+	}
+	if s.openReaders > 0 {
+		s.openReaders--
+	}
+	v := r.version
+	r.version = nil
+	if v != nil && v.refs > 0 {
+		v.refs--
+		if v.refs == 0 && v != s.current && !v.revoked {
+			s.removeRetainedVersionLocked(v)
+		}
+	}
+}
+
+type virtualBufferReader struct {
+	server  *Server
+	handler *virtualFSHandler
+	data    []byte
+	closed  bool
+}
+
+func (r *virtualBufferReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, sftp.ErrSSHFxFailure
+	}
+	r.server.mu.Lock()
+	if r.closed {
+		r.server.mu.Unlock()
+		return 0, sftp.ErrSSHFxFailure
+	}
+	data := r.data
+	r.server.mu.Unlock()
+	if off >= int64(len(data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (r *virtualBufferReader) Close() error {
+	r.server.mu.Lock()
+	r.server.releaseBufferReaderLocked(r)
+	r.server.mu.Unlock()
+	return nil
+}
+
+func (s *Server) releaseBufferReaderLocked(r *virtualBufferReader) {
+	if r.closed {
+		return
+	}
+	r.closed = true
+	r.data = nil
+	if r.handler != nil {
+		delete(r.handler.readers, r)
+		if r.handler.openReaders > 0 {
+			r.handler.openReaders--
+		}
+	}
+	if s.openReaders > 0 {
+		s.openReaders--
 	}
 }
 
@@ -859,13 +1087,13 @@ func (h *virtualFSHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	if kind != vpathTemp {
 		return nil, sftp.ErrSSHFxPermissionDenied
 	}
-	h.mu.Lock()
+	h.server.mu.Lock()
 	if h.openWriters >= maxSessionOpenWriters {
-		h.mu.Unlock()
+		h.server.mu.Unlock()
 		return nil, sftp.ErrSSHFxFailure
 	}
 	h.openWriters++
-	h.mu.Unlock()
+	h.server.mu.Unlock()
 	return &virtualWriter{
 		handler: h,
 		path:    cleaned,
@@ -899,12 +1127,13 @@ func (h *virtualFSHandler) Filecmd(r *sftp.Request) error {
 			// Refuse deleting the canonical backup file or directories.
 			return sftp.ErrSSHFxPermissionDenied
 		}
-		h.mu.Lock()
+		h.server.mu.Lock()
 		if old, ok := h.temps[cleaned]; ok {
 			h.tempsBytes -= int64(len(old))
+			h.server.tempBytes -= int64(len(old))
 			delete(h.temps, cleaned)
 		}
-		h.mu.Unlock()
+		h.server.mu.Unlock()
 		return nil
 	case "Rename":
 		return h.rename(r, false)
@@ -930,13 +1159,14 @@ func (h *virtualFSHandler) rename(r *sftp.Request, overwrite bool) error {
 			return sftp.ErrSSHFxFailure
 		}
 	}
-	h.mu.Lock()
+	h.server.mu.Lock()
 	buf, ok := h.temps[srcPath]
 	if ok {
 		h.tempsBytes -= int64(len(buf))
+		h.server.tempBytes -= int64(len(buf))
 		delete(h.temps, srcPath)
 	}
-	h.mu.Unlock()
+	h.server.mu.Unlock()
 	if !ok {
 		return sftp.ErrSSHFxNoSuchFile
 	}
@@ -964,9 +1194,9 @@ func (h *virtualFSHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 				modTime: time.Unix(st.ModTime, 0),
 			}}, nil
 		case vpathTemp:
-			h.mu.Lock()
+			h.server.mu.Lock()
 			buf, ok := h.temps[cleaned]
-			h.mu.Unlock()
+			h.server.mu.Unlock()
 			if !ok {
 				return nil, sftp.ErrSSHFxNoSuchFile
 			}
@@ -1093,14 +1323,16 @@ func (w *virtualWriter) WriteAt(p []byte, off int64) (int, error) {
 			}
 			delta := int64(newCap) - w.reserved
 			if delta > 0 {
-				w.handler.mu.Lock()
-				if w.handler.inFlightBytes+w.handler.tempsBytes+delta > maxSessionTempBytes {
-					w.handler.mu.Unlock()
+				s := w.handler.server
+				s.mu.Lock()
+				if w.handler.inFlightBytes+w.handler.tempsBytes+delta > s.maxSessionTempBytes || s.tempBytes+delta > s.maxTempBytes {
+					s.mu.Unlock()
 					w.overflow = true
 					return 0, sftp.ErrSSHFxFailure
 				}
 				w.handler.inFlightBytes += delta
-				w.handler.mu.Unlock()
+				s.tempBytes += delta
+				s.mu.Unlock()
 				w.reserved += delta
 			}
 			grown := make([]byte, end, newCap)
@@ -1125,32 +1357,45 @@ func (w *virtualWriter) Close() error {
 	transferErr := w.transferErr
 	reserved := w.reserved
 	w.reserved = 0
-	data := append([]byte(nil), w.buf...)
+	buf := w.buf
 	w.buf = nil
 	w.mu.Unlock()
 
-	w.handler.mu.Lock()
+	var data []byte
+	if !overflow && transferErr == nil && len(buf) > 0 {
+		if cap(buf)-len(buf) > 64<<10 {
+			data = append([]byte(nil), buf...)
+		} else {
+			data = buf[:len(buf):len(buf)]
+		}
+	}
+
+	s := w.handler.server
+	s.mu.Lock()
 	if w.handler.openWriters > 0 {
 		w.handler.openWriters--
 	}
 	w.handler.inFlightBytes -= reserved
+	s.tempBytes -= reserved
 	if overflow || transferErr != nil || len(data) == 0 {
-		w.handler.mu.Unlock()
+		s.mu.Unlock()
 		return sftp.ErrSSHFxFailure
 	}
 	old, replacing := w.handler.temps[w.path]
 	if !replacing && len(w.handler.temps) >= maxSessionTempFiles {
-		w.handler.mu.Unlock()
+		s.mu.Unlock()
 		return sftp.ErrSSHFxFailure
 	}
-	newTempsBytes := w.handler.tempsBytes - int64(len(old)) + int64(len(data))
-	if w.handler.inFlightBytes+newTempsBytes > maxSessionTempBytes {
-		w.handler.mu.Unlock()
+	newSessionTempsBytes := w.handler.tempsBytes - int64(len(old)) + int64(len(data))
+	newServerTempBytes := s.tempBytes - int64(len(old)) + int64(len(data))
+	if w.handler.inFlightBytes+newSessionTempsBytes > s.maxSessionTempBytes || newServerTempBytes > s.maxTempBytes {
+		s.mu.Unlock()
 		return sftp.ErrSSHFxFailure
 	}
 	w.handler.temps[w.path] = data
-	w.handler.tempsBytes = newTempsBytes
-	w.handler.mu.Unlock()
+	w.handler.tempsBytes = newSessionTempsBytes
+	s.tempBytes = newServerTempBytes
+	s.mu.Unlock()
 	return nil
 }
 

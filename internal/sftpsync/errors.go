@@ -63,6 +63,11 @@ var (
 	// lockfile creation (O_CREATE|O_EXCL), so atomic conditional publish cannot
 	// be guaranteed.
 	ErrLockUnsupported = errors.New("sftpsync: remote server does not support atomic publish locking")
+	// ErrAtomicReplaceUnsupported reports that the remote SFTP server neither
+	// supports posix-rename@openssh.com nor atomic overwrite via Rename, so
+	// replacing an existing backup file would risk leaving no canonical snapshot
+	// on disconnect. The existing remote snapshot is preserved untouched.
+	ErrAtomicReplaceUnsupported = errors.New("sftpsync: remote server does not support atomic file replacement")
 	// ErrSnapshotRecovery reports that the embedded SFTP server holds an
 	// unreadable shared snapshot awaiting password recovery and refuses peer
 	// uploads so unsynced pass-through records cannot be overwritten.

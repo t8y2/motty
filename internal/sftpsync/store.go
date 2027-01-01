@@ -322,14 +322,24 @@ func isTerminalSFTPError(err error) bool {
 		errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, os.ErrPermission) ||
 		errors.Is(err, sftp.ErrSSHFxNoSuchFile) ||
-		errors.Is(err, sftp.ErrSSHFxPermissionDenied) {
+		errors.Is(err, sftp.ErrSSHFxPermissionDenied) ||
+		errors.Is(err, sftp.ErrSSHFxFailure) ||
+		errors.Is(err, sftp.ErrSSHFxBadMessage) ||
+		errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
 		return true
+	}
+	var se *sftp.StatusError
+	if errors.As(err, &se) {
+		code := se.FxCode()
+		if code != sftp.ErrSSHFxNoConnection && code != sftp.ErrSSHFxConnectionLost {
+			return true
+		}
 	}
 	var hostKeyErr *HostKeyError
 	if errors.As(err, &hostKeyErr) {
 		return true
 	}
-	if errors.Is(err, ErrInteractiveOnly) || errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrUnsupportedAuth) || errors.Is(err, ErrHostMissing) || errors.Is(err, ErrStoreClosed) || errors.Is(err, ErrLockBusy) || errors.Is(err, ErrLockUnsupported) || errors.Is(err, cloudsync.ErrChanged) {
+	if errors.Is(err, ErrInteractiveOnly) || errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrUnsupportedAuth) || errors.Is(err, ErrHostMissing) || errors.Is(err, ErrStoreClosed) || errors.Is(err, ErrLockBusy) || errors.Is(err, ErrLockUnsupported) || errors.Is(err, ErrAtomicReplaceUnsupported) || errors.Is(err, cloudsync.ErrChanged) {
 		return true
 	}
 	return false
@@ -383,6 +393,7 @@ func (s *LiveStore) Stat(ctx context.Context) (RemoteStat, error) {
 			return fmt.Errorf("sftpsync: remote path %s is a directory, not a backup file", s.remotePath)
 		}
 		out = RemoteStat{Size: info.Size(), ModTime: info.ModTime().Unix()}
+		s.recordStat(out)
 		return nil
 	})
 	return out, err
@@ -677,29 +688,24 @@ func replaceRemoteFile(cli *sftp.Client, tmpName, target string) error {
 	} else {
 		if err := cli.PosixRename(tmpName, target); err == nil {
 			return nil
-		} else if !isSFTPOpUnsupported(err) {
+		} else if !isSFTPOpUnsupported(err) && !errors.Is(err, sftp.ErrSSHFxFailure) {
 			return err
 		}
 	}
-	// Safe fallback when server does not support posix-rename@openssh.com:
-	// move existing target to a sibling .old backup first so a failed Rename
-	// restores the original file instead of deleting it.
-	if err := cli.Rename(tmpName, target); err == nil {
+	// Fallback when server does not support posix-rename@openssh.com:
+	// try a single Rename (which creates the file when target does not yet
+	// exist on SFTP v3, or replaces it atomically on servers whose Rename
+	// overwrites). Never move or delete an existing canonical snapshot to work
+	// around missing atomic replacement: a disconnect between moving the old
+	// file aside and placing the new one would leave no valid snapshot behind.
+	err := cli.Rename(tmpName, target)
+	if err == nil {
 		return nil
 	}
-	backupOld := tempSiblingPath(target) + ".old"
-	if err := cli.Rename(target, backupOld); err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, sftp.ErrSSHFxNoSuchFile) {
-			return cli.Rename(tmpName, target)
-		}
-		return err
+	if _, statErr := cli.Stat(target); statErr == nil {
+		return fmt.Errorf("%w: %v", ErrAtomicReplaceUnsupported, err)
 	}
-	if err := cli.Rename(tmpName, target); err != nil {
-		_ = cli.Rename(backupOld, target)
-		return err
-	}
-	_ = cli.Remove(backupOld)
-	return nil
+	return err
 }
 
 func tempSiblingPath(target string) string {

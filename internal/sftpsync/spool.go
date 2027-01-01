@@ -28,10 +28,18 @@ type PendingUpload struct {
 // a dedicated directory so neither process restarts nor subsequent uploads can
 // discard unmerged peer snapshots.
 type PendingSpool struct {
-	dir string
+	dir       string
+	syncDirFn func(string) error // optional test hook; defaults to syncDir
 
 	mu      sync.Mutex
 	nextSeq uint64
+}
+
+func (s *PendingSpool) syncDirectory() error {
+	if s.syncDirFn != nil {
+		return s.syncDirFn(s.dir)
+	}
+	return syncDir(s.dir)
 }
 
 // NewPendingSpool creates a spool backed by dir.
@@ -93,9 +101,9 @@ func (s *PendingSpool) Load() ([]PendingUpload, error) {
 	return items, nil
 }
 
-// Stage writes data atomically (Write + fsync + Rename) to a new FIFO file in
-// the spool directory. The returned rollback deletes the staged file if the
-// caller later aborts the commit.
+// Stage writes data atomically (Write + fsync + Rename + dir fsync) to a new
+// FIFO file in the spool directory. The returned rollback deletes the staged
+// file if the caller later aborts the commit.
 func (s *PendingSpool) Stage(data []byte, stat RemoteStat) (PendingUpload, func(), error) {
 	if s == nil || s.dir == "" {
 		return PendingUpload{Stat: stat}, nil, nil
@@ -137,12 +145,17 @@ func (s *PendingSpool) Stage(data []byte, stat RemoteStat) (PendingUpload, func(
 		return PendingUpload{}, nil, err
 	}
 	cleanup = false
+	if err := s.syncDirectory(); err != nil {
+		_ = os.Remove(finalPath)
+		return PendingUpload{}, nil, err
+	}
 	item := PendingUpload{
 		Path: finalPath,
 		Stat: RemoteStat{Size: int64(len(data)), ModTime: stat.ModTime},
 	}
 	rollback := func() {
 		_ = os.Remove(finalPath)
+		_ = s.syncDirectory()
 	}
 	return item, rollback, nil
 }
@@ -152,7 +165,8 @@ func (s *PendingSpool) Read(item PendingUpload) ([]byte, error) {
 	return os.ReadFile(item.Path)
 }
 
-// Remove deletes a successfully merged upload from the spool directory.
+// Remove deletes a successfully merged upload from the spool directory and
+// syncs the directory entry so a crash does not resurrect it.
 func (s *PendingSpool) Remove(item PendingUpload) error {
 	if item.Path == "" {
 		return nil
@@ -161,7 +175,10 @@ func (s *PendingSpool) Remove(item PendingUpload) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return s.syncDirectory()
 }
 
 func parseSpoolFilename(name string) (seq uint64, mtime int64) {

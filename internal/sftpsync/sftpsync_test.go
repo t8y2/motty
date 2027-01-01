@@ -12,9 +12,12 @@ import (
 	"math"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1559,4 +1562,682 @@ func TestStartServerFailsClosedOnUnreadableOrOversizedSnapshot(t *testing.T) {
 			t.Fatal("unreadable snapshot file was modified on failed startup")
 		}
 	})
+}
+
+// noAtomicReplaceHandler simulates a strict SFTP v3 server that does not
+// implement posix-rename@openssh.com and rejects Rename onto an existing path.
+type noAtomicReplaceHandler struct {
+	mu                       sync.Mutex
+	root                     string
+	renameFromCanonicalCount int
+	removeCanonicalCount     int
+}
+
+func (h *noAtomicReplaceHandler) resolve(p string) string {
+	cleaned := path.Clean("/" + strings.TrimPrefix(p, "/"))
+	return filepath.Join(h.root, filepath.FromSlash(strings.TrimPrefix(cleaned, "/")))
+}
+
+func (h *noAtomicReplaceHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	f, err := os.Open(h.resolve(r.Filepath))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+		return nil, sftp.ErrSSHFxFailure
+	}
+	return f, nil
+}
+
+func (h *noAtomicReplaceHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	flags := os.O_WRONLY
+	pflags := r.Pflags()
+	if pflags.Creat {
+		flags |= os.O_CREATE
+	}
+	if pflags.Excl {
+		flags |= os.O_EXCL
+	}
+	if pflags.Trunc {
+		flags |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(h.resolve(r.Filepath), flags, 0o600)
+	if err != nil {
+		return nil, sftp.ErrSSHFxFailure
+	}
+	return f, nil
+}
+
+func (h *noAtomicReplaceHandler) Filecmd(r *sftp.Request) error {
+	src := h.resolve(r.Filepath)
+	switch r.Method {
+	case "Setstat":
+		return nil
+	case "Mkdir":
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			return sftp.ErrSSHFxFailure
+		}
+		return nil
+	case "Remove":
+		if path.Base(r.Filepath) == "backup.mottybak" {
+			h.mu.Lock()
+			h.removeCanonicalCount++
+			h.mu.Unlock()
+		}
+		if err := os.Remove(src); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return sftp.ErrSSHFxNoSuchFile
+			}
+			return sftp.ErrSSHFxFailure
+		}
+		return nil
+	case "Rename":
+		dst := h.resolve(r.Target)
+		if path.Base(r.Filepath) == "backup.mottybak" {
+			h.mu.Lock()
+			h.renameFromCanonicalCount++
+			h.mu.Unlock()
+		}
+		// SFTP v3 Rename fails when target already exists.
+		if _, err := os.Stat(dst); err == nil {
+			return sftp.ErrSSHFxFailure
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return sftp.ErrSSHFxFailure
+		}
+		return nil
+	default:
+		return sftp.ErrSSHFxOpUnsupported
+	}
+}
+
+func (h *noAtomicReplaceHandler) PosixRename(_ *sftp.Request) error {
+	return sftp.ErrSSHFxOpUnsupported
+}
+
+func (h *noAtomicReplaceHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	info, err := os.Stat(h.resolve(r.Filepath))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+		return nil, sftp.ErrSSHFxFailure
+	}
+	return virtualLister{info}, nil
+}
+
+func TestLiveStorePreservesSnapshotWhenAtomicReplaceUnsupported(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+	rootDir := t.TempDir()
+	handler := &noAtomicReplaceHandler{root: rootDir}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	defer ln.Close()
+
+	sshCfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "u" && string(pass) == "p" {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("bad auth")
+		},
+	}
+	sshCfg.AddHostKey(hostKey)
+
+	go func() {
+		for {
+			rawConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sc, chans, reqs, err := ssh.NewServerConn(c, sshCfg)
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				go ssh.DiscardRequests(reqs)
+				for nc := range chans {
+					if nc.ChannelType() != "session" {
+						_ = nc.Reject(ssh.Prohibited, "")
+						continue
+					}
+					ch, chReqs, err := nc.Accept()
+					if err != nil {
+						continue
+					}
+					go func() {
+						defer ch.Close()
+						for req := range chReqs {
+							if req.Type == "subsystem" && isSFTPSubsystemPayload(req.Payload) {
+								_ = req.Reply(true, nil)
+								go ssh.DiscardRequests(chReqs)
+								srv := sftp.NewRequestServer(ch, sftp.Handlers{
+									FileGet:  handler,
+									FilePut:  handler,
+									FileCmd:  handler,
+									FileList: handler,
+								})
+								_ = srv.Serve()
+								_ = srv.Close()
+								return
+							}
+							if req.WantReply {
+								_ = req.Reply(false, nil)
+							}
+						}
+					}()
+				}
+			}(rawConn)
+		}
+	}()
+
+	store, err := NewLiveStore(DefaultPath, dialPassword(ln.Addr().String(), "u", "p", hostKey.PublicKey()))
+	if err != nil {
+		t.Fatalf("NewLiveStore: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	v1 := []byte("snapshot-version-1-must-survive")
+	tag1, err := store.Put(ctx, v1, "")
+	if err != nil {
+		t.Fatalf("initial Put failed: %v", err)
+	}
+
+	// Second Put must refuse non-atomic fallback, preserve v1 at canonical path,
+	// never rename or delete canonical path, and clean up temp files.
+	_, err = store.Put(ctx, []byte("snapshot-version-2"), tag1)
+	if !errors.Is(err, ErrAtomicReplaceUnsupported) {
+		t.Fatalf("overwrite Put error = %v, want ErrAtomicReplaceUnsupported", err)
+	}
+
+	got, _, err := store.Get(ctx)
+	if err != nil {
+		t.Fatalf("Get after failed overwrite: %v", err)
+	}
+	if !bytes.Equal(got, v1) {
+		t.Fatalf("canonical snapshot = %q, want %q", got, v1)
+	}
+	handler.mu.Lock()
+	moved, removed := handler.renameFromCanonicalCount, handler.removeCanonicalCount
+	handler.mu.Unlock()
+	if moved != 0 || removed != 0 {
+		t.Fatalf("canonical snapshot was moved (%d) or removed (%d) during unsupported overwrite", moved, removed)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(rootDir, "motty"))
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".mottytmp.") || strings.HasSuffix(entry.Name(), ".old") {
+			t.Fatalf("unexpected leftover temp/old file: %s", entry.Name())
+		}
+	}
+}
+
+func TestServerSharedImmutableSnapshotsAndBoundedReaderResources(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Close()
+
+	// Tighten bounds to verify exact enforcement cleanly and quickly.
+	srv.mu.Lock()
+	srv.maxSessionReaders = 3
+	srv.maxOpenReaders = 4
+	srv.maxRetainedVersions = 2
+	srv.maxRetainedBytes = 32 << 10
+	srv.mu.Unlock()
+
+	v1 := bytes.Repeat([]byte("A"), 8<<10)
+	v2 := bytes.Repeat([]byte("B"), 8<<10)
+	v3 := bytes.Repeat([]byte("C"), 8<<10)
+	v4 := bytes.Repeat([]byte("D"), 8<<10)
+	if err := srv.Publish(v1); err != nil {
+		t.Fatalf("Publish v1: %v", err)
+	}
+
+	// 1. Verify two open read handles share the exact same immutable backing slice.
+	h1 := newVirtualFSHandler(srv)
+	r1Raw, err := h1.Fileread(&sftp.Request{Filepath: "/" + DefaultPath})
+	if err != nil {
+		t.Fatalf("Fileread r1: %v", err)
+	}
+	r2Raw, err := h1.Fileread(&sftp.Request{Filepath: "/" + DefaultPath})
+	if err != nil {
+		t.Fatalf("Fileread r2: %v", err)
+	}
+	r1 := r1Raw.(*virtualSnapshotReader)
+	r2 := r2Raw.(*virtualSnapshotReader)
+	srv.mu.Lock()
+	sameVersion := r1.version == r2.version
+	sameBacking := len(r1.version.data) > 0 && &r1.version.data[0] == &r2.version.data[0]
+	refs := r1.version.refs
+	srv.mu.Unlock()
+	if !sameVersion || !sameBacking || refs != 2 {
+		t.Fatalf("shared snapshot check failed: sameVersion=%v sameBacking=%v refs=%d", sameVersion, sameBacking, refs)
+	}
+
+	// 2. Verify per-session and server-wide open reader caps.
+	r3Raw, err := h1.Fileread(&sftp.Request{Filepath: "/" + DefaultPath})
+	if err != nil {
+		t.Fatalf("Fileread r3: %v", err)
+	}
+	if _, err := h1.Fileread(&sftp.Request{Filepath: "/" + DefaultPath}); err == nil {
+		t.Fatal("expected 4th reader in same session to hit maxSessionReaders=3")
+	}
+	h2 := newVirtualFSHandler(srv)
+	r4Raw, err := h2.Fileread(&sftp.Request{Filepath: "/" + DefaultPath})
+	if err != nil {
+		t.Fatalf("Fileread r4 on second session: %v", err)
+	}
+	if _, err := h2.Fileread(&sftp.Request{Filepath: "/" + DefaultPath}); err == nil {
+		t.Fatal("expected 5th server-wide reader to hit maxOpenReaders=4")
+	}
+	_ = r2.Close()
+	_ = r3Raw.(io.Closer).Close()
+	_ = r4Raw.(io.Closer).Close()
+
+	// 3. Pin V1 (r1), then publish V2 (pin r2v2), V3 (pin r3v3), V4.
+	// With maxRetainedVersions=2, V1 must be evicted while V2 and V3 remain readable.
+	if err := srv.Publish(v2); err != nil {
+		t.Fatalf("Publish v2: %v", err)
+	}
+	r2v2Raw, err := h1.Fileread(&sftp.Request{Filepath: "/" + DefaultPath})
+	if err != nil {
+		t.Fatalf("Fileread v2: %v", err)
+	}
+	if err := srv.Publish(v3); err != nil {
+		t.Fatalf("Publish v3: %v", err)
+	}
+	r3v3Raw, err := h1.Fileread(&sftp.Request{Filepath: "/" + DefaultPath})
+	if err != nil {
+		t.Fatalf("Fileread v3: %v", err)
+	}
+	if err := srv.Publish(v4); err != nil {
+		t.Fatalf("Publish v4: %v", err)
+	}
+
+	srv.mu.Lock()
+	retainedCount := len(srv.retained)
+	retainedBytes := srv.retainedBytes
+	srv.mu.Unlock()
+	if retainedCount != 2 || retainedBytes != int64(len(v2)+len(v3)) {
+		t.Fatalf("retained = (%d versions, %d bytes), want (2, %d)", retainedCount, retainedBytes, len(v2)+len(v3))
+	}
+
+	// Evicted V1 reader must fail cleanly and no longer pin V1 bytes.
+	buf := make([]byte, 64)
+	if _, err := r1.ReadAt(buf, 0); !errors.Is(err, sftp.ErrSSHFxFailure) {
+		t.Fatalf("evicted reader ReadAt err = %v, want ErrSSHFxFailure", err)
+	}
+	// Retained V2 and V3 readers must still read their immutable snapshots intact.
+	got2 := make([]byte, len(v2))
+	if n, err := r2v2Raw.ReadAt(got2, 0); (err != nil && !errors.Is(err, io.EOF)) || n != len(v2) || !bytes.Equal(got2, v2) {
+		t.Fatalf("v2 reader failed: n=%d err=%v", n, err)
+	}
+	got3 := make([]byte, len(v3))
+	if n, err := r3v3Raw.ReadAt(got3, 0); (err != nil && !errors.Is(err, io.EOF)) || n != len(v3) || !bytes.Equal(got3, v3) {
+		t.Fatalf("v3 reader failed: n=%d err=%v", n, err)
+	}
+
+	// Closing session handlers must release all open readers and retained versions.
+	h1.close()
+	h2.close()
+	srv.mu.Lock()
+	remReaders, remRetained, remBytes := srv.openReaders, len(srv.retained), srv.retainedBytes
+	srv.mu.Unlock()
+	if remReaders != 0 || remRetained != 0 || remBytes != 0 {
+		t.Fatalf("after close: openReaders=%d retained=%d retainedBytes=%d, want all 0", remReaders, remRetained, remBytes)
+	}
+
+	// 4. Verify retained byte cap evicts old versions even when count <= maxRetainedVersions.
+	srv.mu.Lock()
+	srv.maxRetainedVersions = 5
+	srv.maxRetainedBytes = 10 << 10 // fits one 8KB retained snapshot, not two
+	srv.mu.Unlock()
+
+	h3 := newVirtualFSHandler(srv)
+	defer h3.close()
+	rOldRaw, err := h3.Fileread(&sftp.Request{Filepath: "/" + DefaultPath}) // pins v4 (8KB)
+	if err != nil {
+		t.Fatalf("Fileread v4: %v", err)
+	}
+	v5 := bytes.Repeat([]byte("E"), 8<<10)
+	if err := srv.Publish(v5); err != nil {
+		t.Fatalf("Publish v5: %v", err)
+	}
+	rMidRaw, err := h3.Fileread(&sftp.Request{Filepath: "/" + DefaultPath}) // pins v5 (8KB)
+	if err != nil {
+		t.Fatalf("Fileread v5: %v", err)
+	}
+	v6 := bytes.Repeat([]byte("F"), 8<<10)
+	if err := srv.Publish(v6); err != nil {
+		t.Fatalf("Publish v6: %v", err)
+	}
+	if _, err := rOldRaw.ReadAt(buf, 0); !errors.Is(err, sftp.ErrSSHFxFailure) {
+		t.Fatalf("expected v4 to be evicted by retained byte cap, got err=%v", err)
+	}
+	got5 := make([]byte, len(v5))
+	if n, err := rMidRaw.ReadAt(got5, 0); (err != nil && !errors.Is(err, io.EOF)) || n != len(v5) || !bytes.Equal(got5, v5) {
+		t.Fatalf("v5 reader failed after byte-cap eviction of v4: n=%d err=%v", n, err)
+	}
+}
+
+func TestServerTempBytesCappedAcrossSessions(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Close()
+
+	srv.mu.Lock()
+	srv.maxSessionTempBytes = 64 << 10
+	srv.maxTempBytes = 96 << 10
+	srv.mu.Unlock()
+
+	h1 := newVirtualFSHandler(srv)
+	h2 := newVirtualFSHandler(srv)
+
+	payload := bytes.Repeat([]byte("X"), 60<<10)
+	w1Raw, err := h1.Filewrite(&sftp.Request{Filepath: "/motty/.backup.mottybak.mottytmp.s1"})
+	if err != nil {
+		t.Fatalf("h1 Filewrite: %v", err)
+	}
+	if _, err := w1Raw.WriteAt(payload, 0); err != nil {
+		t.Fatalf("h1 WriteAt: %v", err)
+	}
+	if err := w1Raw.(io.Closer).Close(); err != nil {
+		t.Fatalf("h1 Close: %v", err)
+	}
+
+	// Second session writing 60KB exceeds server-wide 96KB cap even though it is
+	// under the 64KB per-session cap.
+	w2Raw, err := h2.Filewrite(&sftp.Request{Filepath: "/motty/.backup.mottybak.mottytmp.s2"})
+	if err != nil {
+		t.Fatalf("h2 Filewrite: %v", err)
+	}
+	if _, err := w2Raw.WriteAt(payload, 0); !errors.Is(err, sftp.ErrSSHFxFailure) {
+		t.Fatalf("h2 WriteAt err = %v, want ErrSSHFxFailure (server-wide temp cap)", err)
+	}
+	_ = w2Raw.(io.Closer).Close()
+
+	// Closing session 1 must release its staged temp bytes from server-wide quota.
+	h1.close()
+	srv.mu.Lock()
+	afterCloseBytes := srv.tempBytes
+	srv.mu.Unlock()
+	if afterCloseBytes != 0 {
+		t.Fatalf("server tempBytes = %d after closing session 1, want 0", afterCloseBytes)
+	}
+
+	w3Raw, err := h2.Filewrite(&sftp.Request{Filepath: "/motty/.backup.mottybak.mottytmp.s3"})
+	if err != nil {
+		t.Fatalf("h2 retry Filewrite: %v", err)
+	}
+	if _, err := w3Raw.WriteAt(payload, 0); err != nil {
+		t.Fatalf("h2 retry WriteAt: %v", err)
+	}
+	if err := w3Raw.(io.Closer).Close(); err != nil {
+		t.Fatalf("h2 retry Close: %v", err)
+	}
+	h2.close()
+}
+
+func TestPendingSpoolDurableDirSyncAndRecoveryOrder(t *testing.T) {
+	dir := t.TempDir()
+	spool := NewPendingSpool(dir)
+
+	// 1. Verify directory fsync runs AFTER the renamed .mottybak file is visible
+	// and BEFORE Stage returns.
+	var syncedAfterRename atomic.Bool
+	var syncCalls atomic.Int32
+	var failNextSync atomic.Bool
+	spool.syncDirFn = func(d string) error {
+		syncCalls.Add(1)
+		if failNextSync.Load() {
+			return errors.New("injected dir fsync error")
+		}
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".mottybak") {
+				syncedAfterRename.Store(true)
+			}
+		}
+		return syncDir(d)
+	}
+
+	// 2. When directory fsync fails, Stage must fail and remove the entry so
+	// an upload is never acknowledged without a durable directory entry.
+	failNextSync.Store(true)
+	if _, _, err := spool.Stage([]byte("not-durable"), RemoteStat{ModTime: 100}); err == nil {
+		t.Fatal("expected Stage to fail when directory fsync fails")
+	}
+	if items, err := NewPendingSpool(dir).Load(); err != nil || len(items) != 0 {
+		t.Fatalf("failed dir fsync left spool items: items=%v err=%v", items, err)
+	}
+
+	// Wire the failing spool into Server.StageRemoteWrite and confirm Put fails
+	// and does not publish or acknowledge the upload.
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+		StageRemoteWrite: func(data []byte, stat RemoteStat) (func(), error) {
+			_, rollback, err := spool.Stage(data, stat)
+			return rollback, err
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Close()
+
+	store, err := NewLiveStore(DefaultPath, dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey()))
+	if err != nil {
+		t.Fatalf("NewLiveStore: %v", err)
+	}
+	defer store.Close()
+
+	if _, err := store.Put(context.Background(), []byte("must-not-ack"), ""); err == nil {
+		t.Fatal("expected Put to fail when spool directory fsync fails")
+	}
+	if _, ok := srv.StatInfo(); ok {
+		t.Fatal("server published snapshot despite failed spool directory fsync")
+	}
+
+	// 3. Enable dir fsync and stage 3 uploads in order, plus a stray crash .tmp file.
+	failNextSync.Store(false)
+	wantPayloads := []string{"upload-1", "upload-2", "upload-3"}
+	for i, p := range wantPayloads {
+		if _, _, err := spool.Stage([]byte(p), RemoteStat{ModTime: int64(1000 + i)}); err != nil {
+			t.Fatalf("Stage %d: %v", i, err)
+		}
+	}
+	if !syncedAfterRename.Load() {
+		t.Fatal("expected directory fsync to execute after rename made .mottybak visible")
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".pending-crash.tmp"), []byte("partial"), 0o600); err != nil {
+		t.Fatalf("write stray tmp: %v", err)
+	}
+
+	// 4. Simulate process restart and verify strict FIFO recovery order.
+	recovered1 := NewPendingSpool(dir)
+	items, err := recovered1.Load()
+	if err != nil {
+		t.Fatalf("recovered1.Load: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("recovered %d items, want 3", len(items))
+	}
+	for i, want := range wantPayloads {
+		raw, err := recovered1.Read(items[i])
+		if err != nil {
+			t.Fatalf("Read item %d: %v", i, err)
+		}
+		if string(raw) != want {
+			t.Fatalf("item %d = %q, want %q", i, raw, want)
+		}
+	}
+
+	// Remove item 0, stage item 4 after restart, and verify another restart sees [2, 3, 4].
+	if err := recovered1.Remove(items[0]); err != nil {
+		t.Fatalf("Remove item 0: %v", err)
+	}
+	if _, _, err := recovered1.Stage([]byte("upload-4"), RemoteStat{ModTime: 1004}); err != nil {
+		t.Fatalf("Stage upload-4 after recovery: %v", err)
+	}
+	recovered2 := NewPendingSpool(dir)
+	items2, err := recovered2.Load()
+	if err != nil {
+		t.Fatalf("recovered2.Load: %v", err)
+	}
+	wantAfter := []string{"upload-2", "upload-3", "upload-4"}
+	if len(items2) != len(wantAfter) {
+		t.Fatalf("recovered2 got %d items, want %d", len(items2), len(wantAfter))
+	}
+	for i, want := range wantAfter {
+		raw, err := recovered2.Read(items2[i])
+		if err != nil {
+			t.Fatalf("recovered2 Read %d: %v", i, err)
+		}
+		if string(raw) != want {
+			t.Fatalf("recovered2 item %d = %q, want %q", i, raw, want)
+		}
+	}
+}
+
+func TestLiveStoreServerRejectionDoesNotRetryUploadAndStatRecordsLastStat(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+
+	var validateCalls atomic.Int32
+	rejectUploads := atomic.Bool{}
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+		ValidateUpload: func(data []byte) error {
+			validateCalls.Add(1)
+			if rejectUploads.Load() {
+				return errors.New("rejected payload")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Close()
+
+	var dialCalls atomic.Int32
+	baseDial := dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey())
+	countingDial := func(ctx context.Context) (*ssh.Client, io.Closer, error) {
+		dialCalls.Add(1)
+		return baseDial(ctx)
+	}
+
+	store, err := NewLiveStore(DefaultPath, countingDial)
+	if err != nil {
+		t.Fatalf("NewLiveStore: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	v1 := []byte("initial-ok-payload")
+	tag1, err := store.Put(ctx, v1, "")
+	if err != nil {
+		t.Fatalf("initial Put: %v", err)
+	}
+	if dialCalls.Load() != 1 || validateCalls.Load() != 1 {
+		t.Fatalf("after initial Put: dials=%d validates=%d, want 1/1", dialCalls.Load(), validateCalls.Load())
+	}
+
+	// Reject upload on reused connection: must NOT tear down connection or retry upload.
+	rejectUploads.Store(true)
+	if _, err := store.Put(ctx, []byte("bad-payload"), tag1); err == nil {
+		t.Fatal("expected rejected Put to fail")
+	}
+	if dialCalls.Load() != 1 {
+		t.Fatalf("dials after server-side rejection = %d, want 1 (must not reconnect/retry)", dialCalls.Load())
+	}
+	if validateCalls.Load() != 2 {
+		t.Fatalf("validateCalls after single rejected Put = %d, want 2 (no duplicate upload)", validateCalls.Load())
+	}
+
+	// Publish a larger snapshot on the server and verify Stat updates LastRemoteStat.
+	v2 := []byte("newer-larger-snapshot-published-by-server")
+	if err := srv.Publish(v2); err != nil {
+		t.Fatalf("Publish v2: %v", err)
+	}
+	st, err := store.Stat(ctx)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	last, ok := store.LastRemoteStat()
+	if !ok || last != st || last.Size != int64(len(v2)) {
+		t.Fatalf("LastRemoteStat() = (%+v, %v), want (%+v, true) with size=%d", last, ok, st, len(v2))
+	}
+}
+
+func TestDerivedMergedSSHHostIDsRespectsTerminal(t *testing.T) {
+	hosts := []AgentHostCandidate{
+		{ID: "h-ssh-a", Protocol: "ssh", Terminal: "", Address: "10.0.0.1", Port: 22, RawUser: "ops", Label: "Prod", Group: "core"},
+		{ID: "h-ssh-b", Protocol: "ssh", Terminal: "", Address: "10.0.0.1", Port: 22, RawUser: "ops", Label: "Prod", Group: "core"},
+		{ID: "h-mosh", Protocol: "ssh", Terminal: "mosh", Address: "10.0.0.1", Port: 22, RawUser: "ops", Label: "Prod", Group: "core"},
+		{ID: "h-et", Protocol: "ssh", Terminal: "et", Address: "10.0.0.1", Port: 22, RawUser: "ops", Label: "Prod", Group: "core"},
+	}
+	merged := DerivedMergedSSHHostIDs(hosts)
+	if merged["h-ssh-b"] != "h-ssh-a" {
+		t.Fatalf("identical default SSH hosts not folded: %v", merged)
+	}
+	if _, folded := merged["h-mosh"]; folded {
+		t.Fatalf("mosh host was erroneously folded into default SSH host: %v", merged)
+	}
+	if _, folded := merged["h-et"]; folded {
+		t.Fatalf("et host was erroneously folded into default SSH host: %v", merged)
+	}
 }
