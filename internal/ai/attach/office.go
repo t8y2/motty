@@ -9,6 +9,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"motty/internal/xlsx"
 )
 
 // Word, Excel and PowerPoint files (Office Open XML) are zip archives of XML.
@@ -284,7 +286,7 @@ func sharedStrings(parts map[string]*zip.File, maxTextBytes int) ([]string, erro
 		return nil, nil
 	}
 	var table []string
-	var current strings.Builder
+	var current, run strings.Builder
 	inText, phonetic, size := false, 0, 0
 	err := walk(parts, "xl/sharedStrings.xml", func(token xml.Token) bool {
 		switch t := token.(type) {
@@ -296,6 +298,7 @@ func sharedStrings(parts map[string]*zip.File, maxTextBytes int) ([]string, erro
 				phonetic++
 			case "t":
 				inText = phonetic == 0
+				run.Reset()
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
@@ -305,11 +308,14 @@ func sharedStrings(parts map[string]*zip.File, maxTextBytes int) ([]string, erro
 			case "rPh":
 				phonetic--
 			case "t":
+				if inText {
+					current.WriteString(xlsx.DecodeSpreadsheetText(run.String()))
+				}
 				inText = false
 			}
 		case xml.CharData:
 			if inText {
-				current.Write(t)
+				run.Write(t)
 			}
 		}
 		return size > 4*maxTextBytes
@@ -378,6 +384,7 @@ func xlsxText(parts map[string]*zip.File, maxTextBytes int) (string, error) {
 func sheetRows(parts map[string]*zip.File, name string, table []string, out *strings.Builder, maxTextBytes int) error {
 	var row []string
 	var kind, value string
+	var inlineText strings.Builder
 	var column int
 	var inValue, inInline, inCell bool
 	return walk(parts, name, func(token xml.Token) bool {
@@ -398,6 +405,7 @@ func sheetRows(parts map[string]*zip.File, name string, table []string, out *str
 				inInline = inCell
 			case "t":
 				inValue = inValue || inInline
+				inlineText.Reset()
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
@@ -413,6 +421,8 @@ func sheetRows(parts map[string]*zip.File, name string, table []string, out *str
 					}
 				} else if kind == "b" {
 					value = map[string]string{"1": "TRUE", "0": "FALSE"}[strings.TrimSpace(value)]
+				} else if kind == "str" {
+					value = xlsx.DecodeSpreadsheetText(value)
 				}
 				for len(row) <= column && len(row) < 16384 {
 					row = append(row, "")
@@ -426,11 +436,18 @@ func sheetRows(parts map[string]*zip.File, name string, table []string, out *str
 					out.WriteByte('\n')
 				}
 			case "t":
+				if inInline {
+					value += xlsx.DecodeSpreadsheetText(inlineText.String())
+				}
 				inValue = false
 			}
 		case xml.CharData:
 			if inValue && inCell {
-				value += string(t)
+				if inInline {
+					inlineText.Write(t)
+				} else {
+					value += string(t)
+				}
 			}
 		}
 		return out.Len() > maxTextBytes

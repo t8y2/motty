@@ -232,7 +232,7 @@ func readSharedStrings(data []byte) ([]string, error) {
 			switch t.Name.Local {
 			case "t":
 				if inText {
-					text.WriteString(decodeSpreadsheetText(run.String()))
+					text.WriteString(DecodeSpreadsheetText(run.String()))
 				}
 				inText = false
 			case "rPh":
@@ -305,7 +305,7 @@ func sheetRows(data []byte, shared []string) ([]Row, error) {
 			switch t.Name.Local {
 			case "t":
 				if inText {
-					text += decodeSpreadsheetText(inlineText.String())
+					text += DecodeSpreadsheetText(inlineText.String())
 				}
 				inText = false
 			case "rPh":
@@ -319,7 +319,7 @@ func sheetRows(data []byte, shared []string) ([]Row, error) {
 				value := text
 				switch kind {
 				case "str":
-					value = decodeSpreadsheetText(value)
+					value = DecodeSpreadsheetText(value)
 				case "s":
 					index, err := strconv.Atoi(strings.TrimSpace(value))
 					if err != nil || index < 0 || index >= len(shared) {
@@ -365,9 +365,9 @@ func sheetRows(data []byte, shared []string) ([]Row, error) {
 	}
 }
 
-// decodeSpreadsheetText decodes _xHHHH_ UTF-16 escapes once, so an escaped
+// DecodeSpreadsheetText decodes _xHHHH_ UTF-16 escapes once, so an escaped
 // underscore leaves a literal escape sequence rather than decoding it again.
-func decodeSpreadsheetText(text string) string {
+func DecodeSpreadsheetText(text string) string {
 	if !strings.Contains(text, "_x") {
 		return text
 	}
