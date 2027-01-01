@@ -27,6 +27,8 @@ const (
 
 	mcpSnippetMaxBatch    = 8
 	mcpSnippetMaxInterval = 60_000
+
+	mcpSnippetChangedReason = "snippet changed after approval"
 )
 
 func desktopSnippetTools() []tools.Spec {
@@ -272,7 +274,7 @@ func (hub *AIHub) runDesktopSnippetExecute(ctx context.Context, window *hubWindo
 			return *denied
 		}
 	}
-	results := hub.runDesktopSnippetBatch(ctx, plan, args)
+	results := hub.runDesktopSnippetBatch(ctx, window.state, plan, args)
 	return desktopForwardResult(map[string]any{"status": "ok", "results": results})
 }
 
@@ -397,7 +399,53 @@ func desktopSnippetAssessment(pairs []desktopSnippetPair) risk.Assessment {
 	return highest
 }
 
-func (hub *AIHub) runDesktopSnippetBatch(ctx context.Context, plan desktopSnippetExecPlan, args desktopSnippetExecuteArgs) []desktopSnippetOutcome {
+func desktopSnippetPairOf(sendable []desktopSnippetPair, sessionHandle, snippetID string) (desktopSnippetPair, bool) {
+	for _, pair := range sendable {
+		if pair.session.handle == sessionHandle && pair.entry.recordID == snippetID {
+			return pair, true
+		}
+	}
+	return desktopSnippetPair{}, false
+}
+
+func desktopSnippetApprovedCommand(state *State, pair desktopSnippetPair, variables map[string]string) (command, reason string) {
+	index := state.snippetIndexByRecordID(pair.entry.recordID)
+	if index < 0 {
+		return "", "snippet no longer exists"
+	}
+	live := state.snippets.list[index]
+	session := pair.session
+	if sess, err := state.aiSession(pair.session.local); err == nil {
+		session.catalogID = sess.savedCatalogID()
+		session.id = sess.ID
+	}
+	resolved, reason := desktopSnippetSkipReason(live, session, variables)
+	if reason != "" {
+		return "", reason
+	}
+	if resolved != pair.command || live.Run != pair.entry.Run || live.Lines != pair.entry.Lines || live.BoundHost != pair.entry.BoundHost {
+		return "", mcpSnippetChangedReason
+	}
+	return pair.command, ""
+}
+
+func desktopSnippetUnapprovedReason(state *State, session desktopSnippetSessionPlan, entry snippet, variables map[string]string) string {
+	index := state.snippetIndexByRecordID(entry.recordID)
+	if index < 0 {
+		return "snippet no longer exists"
+	}
+	if sess, err := state.aiSession(session.local); err == nil {
+		session.catalogID = sess.savedCatalogID()
+		session.id = sess.ID
+	}
+	_, reason := desktopSnippetSkipReason(state.snippets.list[index], session, variables)
+	if reason == "" {
+		return mcpSnippetChangedReason
+	}
+	return reason
+}
+
+func (hub *AIHub) runDesktopSnippetBatch(ctx context.Context, library *State, plan desktopSnippetExecPlan, args desktopSnippetExecuteArgs) []desktopSnippetOutcome {
 	nSess, nSnip := len(plan.sessions), len(plan.snippets)
 	results := make([]desktopSnippetOutcome, nSess*nSnip)
 	var wg sync.WaitGroup
@@ -420,7 +468,12 @@ func (hub *AIHub) runDesktopSnippetBatch(ctx context.Context, plan desktopSnippe
 					results[idx] = desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", stopReason)
 					continue
 				}
-				outcome, stop := hub.sendDesktopSnippet(ctx, session, entry, args.Variables, sent)
+				pair, ok := desktopSnippetPairOf(plan.sendable, session.handle, entry.recordID)
+				if !ok {
+					results[idx] = hub.skipUnapprovedDesktopSnippet(ctx, library, session, entry, args.Variables)
+					continue
+				}
+				outcome, stop := hub.sendDesktopSnippet(ctx, library, pair, args.Variables, sent)
 				results[idx] = outcome
 				if stop != "" {
 					stopReason = stop
@@ -452,75 +505,119 @@ func waitDesktopSnippetInterval(ctx context.Context, interval time.Duration) err
 	}
 }
 
-func (hub *AIHub) sendDesktopSnippet(ctx context.Context, session desktopSnippetSessionPlan, planned snippet, variables map[string]string, afterOwnSend bool) (desktopSnippetOutcome, string) {
-	state := session.window.state
-	type sent struct {
-		outcome desktopSnippetOutcome
-		stop    string
-	}
-	result, err := aiCall(state, ctx, func() (sent, error) {
-		index := state.snippetIndexByRecordID(planned.recordID)
-		if index < 0 {
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, planned.recordID, "skipped", "snippet no longer exists")}, nil
-		}
-		entry := state.snippets.list[index]
-		live := session
-		if sess, err := state.aiSession(session.local); err == nil {
-			live.catalogID = sess.savedCatalogID()
-			live.id = sess.ID
-		}
-		command, reason := desktopSnippetSkipReason(entry, live, variables)
-		if reason != "" {
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "skipped", reason)}, nil
-		}
-		var restoreRaw func()
-		if afterOwnSend {
-			if sess, err := state.aiSession(session.local); err == nil && sess.term != nil {
-				prev := sess.term.lastInputRaw
-				sess.term.lastInputRaw = true
-				restoreRaw = func() { sess.term.lastInputRaw = prev }
-			}
-		}
-		target, err := state.desktopSendTarget(session.local)
-		if restoreRaw != nil {
-			restoreRaw()
-		}
-		if err != nil {
-			status := "skipped"
-			stop := ""
-			if errors.Is(err, errNoShell) {
-				stop = "session disconnected"
-			}
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, status, err.Error()), stop: stop}, nil
-		}
-		if entry.BoundHost != "" && target.hostID != entry.BoundHost {
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "skipped", "snippet is bound to a different host")}, nil
-		}
-		if err := hub.commandBlocklist().Check(mcpSnippetExecute, command); err != nil {
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "blocked", err.Error())}, nil
-		}
-		sess, err := state.aiSession(session.local)
-		if err != nil {
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", err.Error()), stop: "session disconnected"}, nil
-		}
-		if sess.ID != session.id {
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", "the terminal changed during this request"), stop: "session disconnected"}, nil
-		}
-		if !state.deliverSnippet(entry, command, sess) {
-			return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", "could not send snippet"), stop: "session disconnected"}, nil
-		}
-		return sent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "sent", "")}, nil
+func (hub *AIHub) skipUnapprovedDesktopSnippet(ctx context.Context, library *State, session desktopSnippetSessionPlan, entry snippet, variables map[string]string) desktopSnippetOutcome {
+	reason, err := aiCall(library, ctx, func() (string, error) {
+		return desktopSnippetUnapprovedReason(library, session, entry, variables), nil
 	})
 	if err != nil {
 		status := "failed"
-		stop := ""
 		if errors.Is(err, errNoShell) || errors.Is(err, errAppLocked) {
 			status = "skipped"
-			if errors.Is(err, errNoShell) {
-				stop = "session disconnected"
-			}
 		}
-		return desktopSnippetOutcomeAt(session.handle, planned.recordID, status, err.Error()), stop
+		return desktopSnippetOutcomeAt(session.handle, entry.recordID, status, err.Error())
+	}
+	return desktopSnippetOutcomeAt(session.handle, entry.recordID, "skipped", reason)
+}
+
+type desktopSnippetSent struct {
+	outcome desktopSnippetOutcome
+	stop    string
+}
+
+type desktopSnippetPrepared struct {
+	command string
+	reason  string
+}
+
+func desktopSnippetCallError(session desktopSnippetSessionPlan, snippetID string, err error) (desktopSnippetOutcome, string) {
+	status := "failed"
+	stop := ""
+	if errors.Is(err, errNoShell) || errors.Is(err, errAppLocked) {
+		status = "skipped"
+		if errors.Is(err, errNoShell) {
+			stop = "session disconnected"
+		}
+	}
+	return desktopSnippetOutcomeAt(session.handle, snippetID, status, err.Error()), stop
+}
+
+func (hub *AIHub) sendDesktopSnippet(ctx context.Context, library *State, pair desktopSnippetPair, variables map[string]string, afterOwnSend bool) (desktopSnippetOutcome, string) {
+	session := pair.session
+	state := session.window.state
+	write := func(command string, check bool) (desktopSnippetSent, error) {
+		return aiCall(state, ctx, func() (desktopSnippetSent, error) {
+			if check {
+				var reason string
+				command, reason = desktopSnippetApprovedCommand(state, pair, variables)
+				if reason != "" {
+					return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, pair.entry.recordID, "skipped", reason)}, nil
+				}
+			}
+			return hub.finishDesktopSnippet(state, pair, command, afterOwnSend), nil
+		})
+	}
+	if library != state {
+		prep, err := aiCall(library, ctx, func() (desktopSnippetPrepared, error) {
+			command, reason := desktopSnippetApprovedCommand(library, pair, variables)
+			return desktopSnippetPrepared{command: command, reason: reason}, nil
+		})
+		if err != nil {
+			return desktopSnippetCallError(session, pair.entry.recordID, err)
+		}
+		if prep.reason != "" {
+			return desktopSnippetOutcomeAt(session.handle, pair.entry.recordID, "skipped", prep.reason), ""
+		}
+		result, err := write(prep.command, false)
+		if err != nil {
+			return desktopSnippetCallError(session, pair.entry.recordID, err)
+		}
+		return result.outcome, result.stop
+	}
+	result, err := write("", true)
+	if err != nil {
+		return desktopSnippetCallError(session, pair.entry.recordID, err)
 	}
 	return result.outcome, result.stop
+}
+
+func (hub *AIHub) finishDesktopSnippet(state *State, pair desktopSnippetPair, command string, afterOwnSend bool) desktopSnippetSent {
+	session := pair.session
+	entry := pair.entry
+	var restoreRaw func()
+	if afterOwnSend {
+		if sess, err := state.aiSession(session.local); err == nil && sess.term != nil {
+			prev := sess.term.lastInputRaw
+			sess.term.lastInputRaw = true
+			restoreRaw = func() { sess.term.lastInputRaw = prev }
+		}
+	}
+	target, err := state.desktopSendTarget(session.local)
+	if restoreRaw != nil {
+		restoreRaw()
+	}
+	if err != nil {
+		status := "skipped"
+		stop := ""
+		if errors.Is(err, errNoShell) {
+			stop = "session disconnected"
+		}
+		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, status, err.Error()), stop: stop}
+	}
+	if entry.BoundHost != "" && target.hostID != entry.BoundHost {
+		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "skipped", "snippet is bound to a different host")}
+	}
+	if err := hub.commandBlocklist().Check(mcpSnippetExecute, command); err != nil {
+		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "blocked", err.Error())}
+	}
+	sess, err := state.aiSession(session.local)
+	if err != nil {
+		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", err.Error()), stop: "session disconnected"}
+	}
+	if sess.ID != session.id {
+		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", "the terminal changed during this request"), stop: "session disconnected"}
+	}
+	if !state.deliverSnippetInput(entry, command, sess, true) {
+		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", "could not send snippet"), stop: "session disconnected"}
+	}
+	return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "sent", "")}
 }

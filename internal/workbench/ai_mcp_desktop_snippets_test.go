@@ -15,6 +15,7 @@ import (
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
@@ -91,7 +92,75 @@ func (f *desktopSnippetMCP) typed(i int) string {
 
 func (f *desktopSnippetMCP) call(name, args string, answer ...bool) mcpHTTPTestResult {
 	f.t.Helper()
-	return mcpHTTPToolCall(f.t, f.state, f.hub.Address(), f.state.ai.mcpToken, name, args, answer...)
+	return f.callAtApproval(name, args, nil, answer...)
+}
+
+func (f *desktopSnippetMCP) callAtApproval(name, args string, atApproval func(), answer ...bool) mcpHTTPTestResult {
+	f.t.Helper()
+	if atApproval == nil {
+		return mcpHTTPToolCall(f.t, f.state, f.hub.Address(), f.state.ai.mcpToken, name, args, answer...)
+	}
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+	type reply struct {
+		result mcpHTTPTestResult
+		err    error
+	}
+	done := make(chan reply, 1)
+	go func() {
+		request, err := http.NewRequest(http.MethodPost, f.hub.Address(), strings.NewReader(body))
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+f.state.ai.mcpToken)
+		client := http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		response, err := client.Do(request)
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		var out struct {
+			Result mcpHTTPTestResult `json:"result"`
+			Error  json.RawMessage   `json:"error"`
+		}
+		err = json.Unmarshal(data, &out)
+		if err == nil && (response.StatusCode != http.StatusOK || len(out.Error) != 0) {
+			err = fmt.Errorf("HTTP %d: %s", response.StatusCode, data)
+		}
+		done <- reply{result: out.Result, err: err}
+	}()
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case response := <-done:
+			if response.err != nil {
+				f.t.Fatal(response.err)
+			}
+			if len(response.result.Content) == 0 {
+				f.t.Fatal("MCP returned no tool result")
+			}
+			return response.result
+		case <-ticker.C:
+			f.state.Wake()
+			if len(answer) > 0 && len(f.state.ai.approvals) > 0 {
+				atApproval()
+				f.state.aiAnswerApproval(answer[0])
+				answer = answer[1:]
+			}
+		case <-deadline.C:
+			f.t.Fatal("HTTP MCP call did not finish")
+		}
+	}
 }
 
 func (f *desktopSnippetMCP) text(result mcpHTTPTestResult) string {
@@ -454,6 +523,131 @@ func TestDesktopMCPSnippetInvalidSessions(t *testing.T) {
 		if f.typed(0) != "" || f.typed(1) != "" || f.typed(2) != before {
 			t.Fatalf("fallback typed after %s: %q %q %q", args, f.typed(0), f.typed(1), f.typed(2))
 		}
+	}
+}
+
+func TestDesktopMCPSnippetSkipsEditedCommand(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "ask")
+	f.setSnippets(snippet{recordID: "snip-a", Name: "Alpha", Command: "echo approved", Run: true})
+	args := fmt.Sprintf(`{"session_ids":[%q],"snippet_ids":["snip-a"]}`, f.handle(0))
+	result := f.callAtApproval(mcpSnippetExecute, args, func() {
+		f.state.snippets.list[0].Command = "echo unapproved"
+	}, true)
+	if result.IsError {
+		t.Fatal(f.text(result))
+	}
+	body := f.text(result)
+	if strings.Contains(body, "unapproved") || strings.Contains(body, "echo") {
+		t.Fatalf("result leaked command: %s", body)
+	}
+	if !strings.Contains(body, `"status":"skipped"`) || !strings.Contains(body, mcpSnippetChangedReason) {
+		t.Fatalf("edit skip: %s", body)
+	}
+	if f.typed(0) != "" || f.typed(1) != "" || f.typed(2) != "" {
+		t.Fatalf("typed unapproved command %q %q %q", f.typed(0), f.typed(1), f.typed(2))
+	}
+}
+
+func TestDesktopMCPSnippetSkipsEditDuringInterval(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "allow-all")
+	f.setSnippets(
+		snippet{recordID: "snip-a", Name: "Alpha", Command: "echo A", Run: true},
+		snippet{recordID: "snip-b", Name: "Bravo", Command: "echo B", Run: true},
+	)
+	f.shells[0].onWrite = func(p []byte) {
+		if strings.Contains(string(p), "echo A") {
+			f.state.snippets.list[1].Command = "echo edited"
+		}
+	}
+	result := f.call(mcpSnippetExecute, fmt.Sprintf(
+		`{"session_ids":[%q],"snippet_ids":["snip-a","snip-b"],"interval_ms":40}`, f.handle(0)))
+	if result.IsError {
+		t.Fatal(f.text(result))
+	}
+	body := f.text(result)
+	if strings.Contains(body, "edited") || strings.Contains(body, "echo") {
+		t.Fatalf("result leaked command: %s", body)
+	}
+	if !strings.Contains(body, `"status":"sent"`) || !strings.Contains(body, `"status":"skipped"`) ||
+		!strings.Contains(body, mcpSnippetChangedReason) {
+		t.Fatalf("interval edit: %s", body)
+	}
+	if f.typed(0) != "echo A\r" {
+		t.Fatalf("typed %q", f.typed(0))
+	}
+}
+
+func TestDesktopMCPSnippetDoesNotSendNewlyEnabledSnippet(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "ask")
+	f.setSnippets(
+		snippet{recordID: "ok", Name: "OK", Command: "echo ok", Run: true},
+		snippet{recordID: "later", Name: "Later", Command: "echo later", Run: true, Background: true},
+	)
+	args := fmt.Sprintf(`{"session_ids":[%q],"snippet_ids":["ok","later"]}`, f.handle(0))
+	result := f.callAtApproval(mcpSnippetExecute, args, func() {
+		f.state.snippets.list[1].Background = false
+	}, true)
+	if result.IsError {
+		t.Fatal(f.text(result))
+	}
+	body := f.text(result)
+	var out struct {
+		Results []desktopSnippetOutcome `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Results) != 2 {
+		t.Fatalf("results: %s", body)
+	}
+	byID := map[string]desktopSnippetOutcome{}
+	for _, row := range out.Results {
+		byID[row.SnippetID] = row
+	}
+	if byID["ok"].Status != "sent" || byID["later"].Status != "skipped" || byID["later"].Reason != mcpSnippetChangedReason {
+		t.Fatalf("newly enabled skip: %s", body)
+	}
+	if strings.Contains(body, "echo") {
+		t.Fatalf("result leaked command: %s", body)
+	}
+	if f.typed(0) != "echo ok\r" {
+		t.Fatalf("typed %q", f.typed(0))
+	}
+}
+
+func TestDesktopMCPSnippetDoesNotBroadcast(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "allow-all")
+	workspaceID, panes := createEmptyWorkspace(t, f.state, 2)
+	if err := f.state.deck.Bind(workspaceID, panes[0], layoutcore.SessionID(f.state.sessions[0].ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.state.deck.Bind(workspaceID, panes[1], layoutcore.SessionID(f.state.sessions[1].ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := f.state.deck.PaneForSession(layoutcore.SessionID(f.state.sessions[0].ID)); !ok {
+		t.Fatal("named session is not in a pane")
+	}
+	f.state.broadcastAll = true
+	if !f.state.broadcasting(f.state.sessions[0].ID) {
+		t.Fatal("named session is not in the window broadcast")
+	}
+	f.setSnippets(snippet{recordID: "snip-a", Name: "Alpha", Command: "echo A", Run: true})
+	result := f.call(mcpSnippetExecute, fmt.Sprintf(
+		`{"session_ids":[%q],"snippet_ids":["snip-a"]}`, f.handle(0)))
+	if result.IsError {
+		t.Fatal(f.text(result))
+	}
+	if f.typed(0) != "echo A\r" {
+		t.Fatalf("named session typed %q; result %s", f.typed(0), f.text(result))
+	}
+	if f.typed(1) != "" {
+		t.Fatalf("snippet followed broadcast into the sibling pane: %q", f.typed(1))
+	}
+	if f.typed(2) != "" {
+		t.Fatalf("snippet typed into an unlisted session: %q", f.typed(2))
+	}
+	if !f.state.typed(&f.state.sessions[0], []byte("z")) || f.typed(1) != "z" {
+		t.Fatalf("window broadcast was not active: sibling typed %q", f.typed(1))
 	}
 }
 
