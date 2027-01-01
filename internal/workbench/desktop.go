@@ -32,25 +32,26 @@ import (
 var desktopHits = tree.Feature("desktop")
 
 var (
-	hitDesktopFit        = tree.ID(desktopHits, "fit")
-	hitDesktopActual     = tree.ID(desktopHits, "actual")
-	hitDesktopCapture    = tree.ID(desktopHits, "capture")
-	hitDesktopCtrlAltDel = tree.ID(desktopHits, "ctrl-alt-del")
-	hitDesktopLogin      = tree.ID(desktopHits, "type-login-password")
-	hitDesktopReconnect  = tree.ID(desktopHits, "reconnect")
-	hitDesktopFullscreen = tree.ID(desktopHits, "fullscreen")
-	hitDesktopBarPin     = tree.ID(desktopHits, "bar-pin")
-	hitDesktopBarDock    = tree.ID(desktopHits, "bar-dock")
-	hitDesktopBarDrag    = tree.ID(desktopHits, "bar-drag")
-	hitDesktopLatency    = tree.ID(desktopHits, "latency")
-	hitDesktopClipboard  = tree.ID(desktopHits, "clipboard")
-	hitDesktopRefresh    = tree.ID(desktopHits, "refresh")
-	hitDesktopQuality    = tree.ID(desktopHits, "quality")
-	hitDesktopDisplay    = tree.ID(desktopHits, "display")
-	hitDesktopResolution = tree.ID(desktopHits, "resolution")
-	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
-	hitDesktopReadOnly   = tree.ID(desktopHits, "read-only")
-	hitDesktopHideBars   = tree.ID(desktopHits, "hide-bars")
+	hitDesktopFit         = tree.ID(desktopHits, "fit")
+	hitDesktopActual      = tree.ID(desktopHits, "actual")
+	hitDesktopCapture     = tree.ID(desktopHits, "capture")
+	hitDesktopCtrlAltDel  = tree.ID(desktopHits, "ctrl-alt-del")
+	hitDesktopLogin       = tree.ID(desktopHits, "type-login-password")
+	hitDesktopReconnect   = tree.ID(desktopHits, "reconnect")
+	hitDesktopFullscreen  = tree.ID(desktopHits, "fullscreen")
+	hitDesktopBarPin      = tree.ID(desktopHits, "bar-pin")
+	hitDesktopBarMinimize = tree.ID(desktopHits, "bar-minimize")
+	hitDesktopBarDock     = tree.ID(desktopHits, "bar-dock")
+	hitDesktopBarDrag     = tree.ID(desktopHits, "bar-drag")
+	hitDesktopLatency     = tree.ID(desktopHits, "latency")
+	hitDesktopClipboard   = tree.ID(desktopHits, "clipboard")
+	hitDesktopRefresh     = tree.ID(desktopHits, "refresh")
+	hitDesktopQuality     = tree.ID(desktopHits, "quality")
+	hitDesktopDisplay     = tree.ID(desktopHits, "display")
+	hitDesktopResolution  = tree.ID(desktopHits, "resolution")
+	hitDesktopAIStop      = tree.ID(desktopHits, "ai-stop")
+	hitDesktopReadOnly    = tree.ID(desktopHits, "read-only")
+	hitDesktopHideBars    = tree.ID(desktopHits, "hide-bars")
 )
 
 const (
@@ -1821,6 +1822,8 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		state.toggleDesktopFullscreen(session)
 	case hitDesktopBarPin:
 		state.setDesktopFullscreenBarAutoHide(!state.desktopBar.autoHide)
+	case hitDesktopBarMinimize:
+		state.minimizeDesktopWindow(session)
 	case hitDesktopBarDock:
 		view.dockMenu = !view.dockMenu
 	case hitDesktopRefresh:

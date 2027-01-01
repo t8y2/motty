@@ -28,6 +28,7 @@ type windowChrome struct {
 	fullscreen        bool
 	fullscreenSession uint32
 	setFullscreen     func(bool) error
+	minimize          func() error
 	// monitors lists this computer's displays and setFullscreenAll makes the
 	// window cover all of them, nil where the window cannot. spanMonitors are
 	// the displays the fullscreen window was asked to cover, empty when it
@@ -160,6 +161,15 @@ func (state *State) SetWindowMinimized(minimized bool) {
 		return
 	}
 	state.winChrome.minimized = minimized
+	if minimized {
+		state.desktopBar.over = false
+		state.desktopBar.drag = desktopBarDrag{}
+		if session, ok := state.sessionByIDPointer(state.winChrome.fullscreenSession); ok && session.desk != nil {
+			session.desk.dockMenu = false
+		}
+	} else {
+		state.keepKeyboardOnDesktop()
+	}
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}

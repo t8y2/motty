@@ -55,6 +55,14 @@ func (h *minSizeHost) Quit() {
 	}
 }
 
+func TestSupportsFullscreenMinimize(t *testing.T) {
+	for goos, want := range map[string]bool{"windows": true, "linux": true, "darwin": false} {
+		if got := supportsFullscreenMinimize(goos); got != want {
+			t.Errorf("supportsFullscreenMinimize(%q) = %t, want %t", goos, got, want)
+		}
+	}
+}
+
 // The main window must carry the minimum into the native config, and a
 // minimized frame reported after a usable one must not replace it.
 func TestMainWindowKeepsItsMinimumAndIgnoresAMinimizedFrame(t *testing.T) {

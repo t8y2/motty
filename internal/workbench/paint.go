@@ -149,6 +149,7 @@ const (
 	// The fullscreen desktop bar's pin: pinned, it keeps the bar visible.
 	iconPin
 	iconPinOff
+	iconMinus
 	// The dedicated SFTP file operation glyphs: up directory, upload, upload folder, new file, new folder.
 	iconSFTPUp
 	iconSFTPUpload
@@ -4002,6 +4003,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPaneRestore:         remoteLogRestoreIcon,
 	iconPin:                 icons.Pin,
 	iconPinOff:              icons.PinOff,
+	iconMinus:               icons.Minus,
 	iconChevronsExpand:      icons.ChevronsUpDown,
 	iconChevronsCollapse:    icons.ChevronsDownUp,
 	iconSliders:             icons.SlidersHorizontal,

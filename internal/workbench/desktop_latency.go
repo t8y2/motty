@@ -67,9 +67,8 @@ func (state *State) paintDesktopLatency(canvas *gfx.Canvas, bounds gfx.Rect, bad
 }
 
 // declareDesktopFullscreenControls declares the fullscreen view's bar over the
-// picture: the pin, the exit button, the keyboard switch and the room the
-// latency badge takes, at the spot along its edge, or the free place, it was
-// left at. A bar set to auto-hide that the pointer is not on slides under its
+// picture, with a minimize button where the window supports it.
+// A bar set to auto-hide that the pointer is not on slides under its
 // edge and leaves a translucent marker holding the connection light where it
 // sits; only that marker, not the rest of the edge, brings the bar out, so
 // content along the edge keeps its clicks. The platform client reveals its
@@ -108,6 +107,10 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	if canRefresh {
 		icons++
 	}
+	canMinimize := state.winChrome.minimize != nil
+	if canMinimize {
+		icons++
+	}
 	width := 2*pad + float32(icons)*barToolSize + float32(icons)*barToolGap + labelWidth
 	if captureNamed {
 		width += captureWidth - barToolSize
@@ -129,7 +132,7 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	s := state.paneBody(session)
 	s.fullscreenText, s.fullscreenColor, s.fullscreenHint = "", gfx.Color{}, ""
 	s.fullscreenLatency = gfx.Rect{}
-	ids := [6]gfx.ID{
+	ids := [7]gfx.ID{
 		state.paneIdentity(session, hitDesktopBarPin),
 		state.paneIdentity(session, hitDesktopFullscreen),
 		state.paneIdentity(session, hitDesktopCapture),
@@ -138,6 +141,9 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	}
 	if canRefresh {
 		ids[5] = state.paneIdentity(session, hitDesktopRefresh)
+	}
+	if canMinimize {
+		ids[6] = state.paneIdentity(session, hitDesktopBarMinimize)
 	}
 	dragID := state.paneIdentity(session, hitDesktopBarDrag)
 	// How far out the bar is animates on its drag surface's identity. The
@@ -211,6 +217,11 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	state.declareIconButton(ids[4], iconSwitchConnection, state.messages.SwitchConnection, false, iconButtonQuiet).
 		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
 	at += barToolSize + barToolGap
+	if canMinimize {
+		state.declareIconButton(ids[6], iconMinus, state.messages.LabelWindowMinimize, false, iconButtonQuiet).
+			Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
+		at += barToolSize + barToolGap
+	}
 	dockButton := state.declareIconButton(ids[3], iconEllipsis, m.FullscreenBarDock, false, iconButtonQuiet).
 		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
 	state.declareDesktopBarDockMenu(view, dockButton)
