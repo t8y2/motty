@@ -497,8 +497,20 @@ esac`
 	if tool != "" {
 		permissionFallback = `: "${motty_version:=version check failed}"`
 	}
+	// podman-docker prints its notice on stderr before every command. The
+	// listing merges stderr into its rows, so let automatic discovery try
+	// native Podman when the successful Docker probe carries that notice.
+	onSuccess := "return 0"
+	if tool == "" && dockerContext == "" {
+		onSuccess = `{
+case "${1##*/}:$motty_version" in
+"docker:Emulate Docker CLI using podman."*) return 1 ;;
+esac
+return 0
+}`
+	}
 	chain.WriteString(`motty_engine_answers() {
-motty_version=$("$1" ` + versionArgs + ` 2>&1) && return 0
+motty_version=$("$1" ` + versionArgs + ` 2>&1) && ` + onSuccess + `
 ` + permissionFallback + `
 return 1
 }

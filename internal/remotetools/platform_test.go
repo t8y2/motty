@@ -286,6 +286,38 @@ func TestContainerCommandPrefersDockerWhenBothExist(t *testing.T) {
 	}
 }
 
+func TestAutoUsesNativePodmanBehindDockerWrapper(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	dir := t.TempDir()
+	writeFakeEngine(t, dir, "docker", `#!/bin/sh
+echo 'Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.' >&2
+exec podman "$@"
+`)
+	writeFakeEngine(t, dir, "podman", `#!/bin/sh
+case "$1" in
+version) echo 'Client:       Podman Engine' ;;
+ps) echo '2452aaf857d3|motty4767|localhost/motty4767:latest|created|Created|||""' ;;
+esac
+`)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		tool string
+		want Runtime
+	}{{"", RuntimePodman}, {"docker", RuntimeDocker}, {"podman", RuntimePodman}} {
+		runner := ForContainerTool(localShellRunner{path: dir}, "linux", tc.tool)
+		resolved, got, err := ResolveEngine(ctx, runner)
+		if err != nil || got != tc.want {
+			t.Errorf("tool %q: runtime=%v err=%v, want %v", tc.tool, got, err, tc.want)
+		}
+		if tc.tool == "" {
+			rows, err := Containers(ctx, resolved)
+			if err != nil || len(rows) != 1 || rows[0].Name != "motty4767" {
+				t.Errorf("automatic listing=%+v err=%v", rows, err)
+			}
+		}
+	}
+}
+
 // The Docker a WSL distribution inherits from Docker Desktop on Windows is on
 // PATH but reaches no engine there, while Podman runs inside the distribution
 // (#2006). Being installed is not enough: the engine that answers is used.
