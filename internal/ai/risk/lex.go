@@ -340,18 +340,9 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 				}
 				return i, true
 			}
-			if c == '[' && closer == ')' && inCasePat() {
-				i = skipBracketExpr(s, i)
-				cases[len(cases)-1].patStarted = true
-				atCmd = false
-				continue
-			}
 			if closer == ')' && strings.IndexByte("<>{}", c) < 0 {
 				start := i
 				for i < n && strings.IndexByte(" \t\n\r;&|()<>'\"\\$`#", s[i]) < 0 {
-					if s[i] == '[' && inCasePat() {
-						break
-					}
 					i++
 				}
 				word := s[start:i]
@@ -409,44 +400,6 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-// skipBracketExpr advances past a POSIX bracket expression starting at s[i] == '['.
-// If the expression is unclosed, it returns i+1 so scanning continues safely.
-func skipBracketExpr(s string, i int) int {
-	orig := i
-	n := len(s)
-	i++
-	if i < n && (s[i] == '!' || s[i] == '^') {
-		i++
-	}
-	if i < n && s[i] == ']' {
-		i++
-	}
-	for i < n {
-		c := s[i]
-		if c == '\\' {
-			i += min(2, n-i)
-			continue
-		}
-		if c == '[' && i+1 < n && (s[i+1] == ':' || s[i+1] == '.' || s[i+1] == '=') {
-			kind := s[i+1]
-			i += 2
-			for i+1 < n && !(s[i] == kind && s[i+1] == ']') {
-				i++
-			}
-			if i+1 < n {
-				i += 2
-				continue
-			}
-			return orig + 1
-		}
-		if c == ']' {
-			return i + 1
-		}
-		i++
-	}
-	return orig + 1
 }
 
 func scanDQ(s string, i, depth int) (int, bool) {
