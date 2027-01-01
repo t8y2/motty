@@ -906,6 +906,65 @@ func TestLoginExpectPromptGuards(t *testing.T) {
 	}
 }
 
+func TestLoginExpectTextStepAnswersConfiguredPasswordPrompt(t *testing.T) {
+	for _, prompt := range []string{"Password:", "[Bastion] Password:", "密码：", "Enter your Password:", "请输入密码："} {
+		t.Run(prompt, func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{Reply: "123456", DelayMS: 100, Prompt: prompt})
+			sh.say(prompt + " ")
+			advance(time.Second)
+			if got := sh.typed(); got != "123456\r" || s.term.expect != nil || state.status != state.expectText().done {
+				t.Fatalf("configured password prompt %q got %q, status %q", prompt, got, state.status)
+			}
+		})
+	}
+}
+
+func TestLoginExpectBastionTargetPassword(t *testing.T) {
+	state, _, sh, advance := expectFixture(t,
+		expectStep{Reply: "192.168.0.25", DelayMS: 100, Prompt: "admin@HAC-bash:~>"},
+		expectStep{Reply: "1", DelayMS: 100, Prompt: "admin@HAC-bash:~>"},
+		expectStep{Reply: "1", DelayMS: 100, Prompt: "admin@HAC-bash:~>"},
+		expectStep{Reply: "root", DelayMS: 100, Prompt: "Server login:"},
+		expectStep{Reply: "123456", DelayMS: 100, Prompt: "Password:"})
+	settle := func(output string) {
+		sh.say(output)
+		advance(time.Second)
+	}
+	settle("1:192.168.0.25_ssh[192.168.0.25]\r\n2:192.168.0.32_ssh[10.52.5.32]\r\nadmin@HAC-bash:~> ")
+	settle("192.168.0.25\r\n 1:192.168.0.25_ssh[192.168.0.25]\r\nadmin@HAC-bash:~> ")
+	settle("1\r\n 1:[Other]\r\nadmin@HAC-bash:~> ")
+	settle("1\r\nTrying 192.168.0.25...\r\nServer login: ")
+	settle("root\r\nWarning: Permanently added '192.168.0.25' (RSA) to the list of known hosts.\r\nPassword: ")
+	if got := sh.typed(); got != "192.168.0.25\r1\r1\rroot\r123456\r" || state.status != state.expectText().done {
+		t.Fatalf("bastion sequence = %q, status = %q", got, state.status)
+	}
+}
+
+func TestLoginExpectPasswordPromptGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step expectStep
+		line string
+	}{
+		{"auto text step", expectStep{Reply: "1", DelayMS: 100}, "Password:"},
+		{"text step other prompt", expectStep{Reply: "1", DelayMS: 100, Prompt: "Select:"}, "Password:"},
+		{"totp step", expectStep{TOTP: true, DelayMS: 100, Prompt: "Password:"}, "Password:"},
+		{"second password", expectStep{Reply: "123456", DelayMS: 100, Prompt: "2nd Password:"}, "2nd Password:"},
+		{"labeled second password", expectStep{Reply: "example", DelayMS: 100, Prompt: "[Bastion] 2nd Password:"}, "[Bastion] 2nd Password:"},
+		{"MFA label", expectStep{Reply: "example", DelayMS: 100, Prompt: "[MFA] Password:"}, "[MFA] Password:"},
+		{"combined password", expectStep{Reply: "123456", DelayMS: 100, Prompt: "Password + OTP:"}, "Password + OTP:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, s, sh, advance := expectFixture(t, tc.step)
+			sh.say(tc.line + " ")
+			advance(time.Second)
+			if sh.typed() != "" || s.term.expect != nil {
+				t.Fatalf("answered %q with %q", tc.line, sh.typed())
+			}
+		})
+	}
+}
+
 func TestLoginExpectLegacyPlan(t *testing.T) {
 	const raw = `{"Steps":[{"Reply":"1","TOTP":false,"DelayMS":1000}]}`
 	plan, ok := (&State{}).decodeExpect(raw)
