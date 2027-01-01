@@ -492,6 +492,28 @@ func (client *Client) readLine() (string, error) {
 	}
 }
 
+// commandTarget returns the raw path argument of a filesystem FTP command so
+// ftpError retains target context without mistaking non-path options (like
+// TYPE I or PBSZ 0) for echoed paths.
+func commandTarget(line string) string {
+	verb, rest, ok := strings.Cut(line, " ")
+	if !ok {
+		return ""
+	}
+	switch strings.ToUpper(verb) {
+	case "CWD", "MKD", "DELE", "RMD", "RNFR", "RNTO", "RETR", "STOR", "APPE", "LIST", "MLSD", "MLST", "SIZE", "MDTM":
+		return rest
+	case "SITE":
+		sub, modeAndPath, ok := strings.Cut(rest, " ")
+		if ok && strings.EqualFold(sub, "CHMOD") {
+			if _, path, ok := strings.Cut(modeAndPath, " "); ok {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
 // expect runs one command and turns any other code into an error.
 func (client *Client) expect(want []int, line string) (string, error) {
 	code, text, err := client.command(line)
@@ -499,7 +521,11 @@ func (client *Client) expect(want []int, line string) (string, error) {
 		return "", err
 	}
 	if !slices.Contains(want, code) {
-		return text, fmt.Errorf("ftp: %s", client.decodeText(text))
+		return text, &ftpError{
+			code:   code,
+			target: client.decodeText(commandTarget(line)),
+			text:   client.decodeText(text),
+		}
 	}
 	return text, nil
 }
@@ -1056,7 +1082,11 @@ func (client *Client) expectLocked(want []int, line string) (string, error) {
 		return "", err
 	}
 	if !slices.Contains(want, code) {
-		return text, fmt.Errorf("ftp: %s", client.decodeText(text))
+		return text, &ftpError{
+			code:   code,
+			target: client.decodeText(commandTarget(line)),
+			text:   client.decodeText(text),
+		}
 	}
 	return text, nil
 }
@@ -1149,8 +1179,7 @@ func (client *Client) startLocked(line string, offset int64) (net.Conn, error) {
 	if code/100 != 1 && code != 226 && code != 250 {
 		_ = data.Close()
 		client.clearData(data)
-		_, rawTarget, _ := strings.Cut(line, " ")
-		return nil, &ftpError{code: code, prefix: client.decodeText(line) + ": ", target: client.decodeText(rawTarget), text: client.decodeText(text)}
+		return nil, &ftpError{code: code, prefix: client.decodeText(line) + ": ", target: client.decodeText(commandTarget(line)), text: client.decodeText(text)}
 	}
 	// RFC 4217 12.7: for passive transfers the TLS handshake on the data
 	// connection happens after the command/reply, not before sending the command,
@@ -1588,6 +1617,14 @@ func IsNotFoundError(err error) bool {
 func IsExistError(err error) bool {
 	if err == nil || IsPermissionError(err) {
 		return false
+	}
+	var fe *ftpError
+	if errors.As(err, &fe) {
+		switch fe.code {
+		case 521, 550, 553:
+		default:
+			return false
+		}
 	}
 	text := strings.ToLower(ftpErrorReason(err))
 	return strings.Contains(text, "exists") || strings.Contains(text, "already")

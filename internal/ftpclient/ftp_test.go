@@ -3108,6 +3108,73 @@ func TestStatUnquotedProFTPDFilenameDoesNotSpoofClassification(t *testing.T) {
 	}
 }
 
+func TestMKDQuotaErrorDoesNotClassifyAsExist(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		target    string
+		reply     string
+		wantExist bool
+	}{
+		{name: "proftpd_quota_550", target: "/already-archived", reply: "550 /already-archived: Disk quota exceeded", wantExist: false},
+		{name: "quota_552", target: "/already-archived", reply: "552 /already-archived: Exceeded storage allocation (already exists)", wantExist: false},
+		{name: "proftpd_exists_550", target: "/already-archived", reply: "550 /already-archived: File exists", wantExist: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "MKD":
+					say(tc.reply)
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			err = client.Mkdir(tc.target)
+			if err == nil {
+				t.Fatal("expected MKD error")
+			}
+			if got := IsExistError(err); got != tc.wantExist {
+				t.Fatalf("IsExistError(%q) = %v, want %v", err, got, tc.wantExist)
+			}
+			if IsNotFoundError(err) || IsPermissionError(err) {
+				t.Fatalf("unexpected classification for %q", err)
+			}
+		})
+	}
+}
+
+func TestExpectLockedRetainsTargetForRenameAndChmod(t *testing.T) {
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "RNFR":
+			say("350 ready")
+		case "RNTO":
+			say("550 /already-archived: Disk quota exceeded")
+		case "SITE":
+			say("550 /只读说明.txt: No such file or directory")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if err := client.Rename("/src", "/already-archived"); err == nil || IsExistError(err) {
+		t.Fatalf("Rename = %v, want non-exist quota error", err)
+	}
+	if err := client.Chmod("/只读说明.txt", 0o644); err == nil || !IsNotFoundError(err) || IsPermissionError(err) {
+		t.Fatalf("Chmod = %v, want not-found error", err)
+	}
+}
+
 func TestIsNotFoundError_LocalizedAndCounterexamples(t *testing.T) {
 	for _, tc := range []struct {
 		code int
