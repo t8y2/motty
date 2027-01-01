@@ -232,6 +232,25 @@ func TestROCmJSONInTwoShapes(t *testing.T) {
 	}
 }
 
+// rocm-smi prints a PCI ID as "Card Model" beside the product name.
+func TestROCmNameIsTheCardSeries(t *testing.T) {
+	for _, c := range []struct{ fields, want string }{
+		{`"Card Series": "AMD Instinct MI250X", "Card Model": "0x7408", "Card Vendor": "Advanced Micro Devices, Inc. [AMD/ATI]", "Card SKU": "D65209"`, "AMD Instinct MI250X"},
+		{`"Card series": "Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]", "Card model": "0x0e3a"`, "Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]"},
+		{`"Card Series": "N/A", "Card Model": "0x7408"`, "0x7408"},
+		{`"Card Model": "0x7408"`, "0x7408"},
+		{`"Card Series": "N/A", "Card Model": "N/A"`, "AMD card0"},
+	} {
+		// The fields come out of a map, so one pass can be right by chance.
+		for range 50 {
+			gpus := parseROCm(`{"card0": {` + c.fields + `}}`)
+			if len(gpus) != 1 || gpus[0].Name != c.want {
+				t.Fatalf("%s: gpus = %+v, want the name %q", c.fields, gpus, c.want)
+			}
+		}
+	}
+}
+
 func TestSysfsRowsFromTheAmdgpuFiles(t *testing.T) {
 	gpus := parseAll(t, "gop-gpu-sysfs card0 35 292503552 17163091968 45000\ngop-gpu-sysfs card1 - - - -\ngop-gpu-sysfs card2 1 2\ngop-gpu-sysfs cardx 1 2 3 4")
 	want := []GPU{

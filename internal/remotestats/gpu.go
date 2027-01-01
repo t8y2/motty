@@ -2,6 +2,7 @@ package remotestats
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"math"
 	"slices"
@@ -438,6 +439,7 @@ func parseROCm(text string) []GPU {
 			UtilPercent: -1, TemperatureC: -1, PowerWatts: -1, PowerLimitWatts: -1, FanPercent: -1,
 		}
 		temperature, edge := -1.0, false
+		series, model := "", ""
 		for label, value := range fields {
 			lower := strings.ToLower(label)
 			number := figure(rocmText(value))
@@ -460,17 +462,28 @@ func parseROCm(text string) []GPU {
 				if number >= 0 && gpu.PowerWatts < 0 {
 					gpu.PowerWatts = number
 				}
-			case lower == "card series" || lower == "card model":
-				if name := strings.TrimSpace(rocmText(value)); name != "" {
-					gpu.Name = name
-				}
+			case lower == "card series":
+				series = rocmName(value)
+			case lower == "card model":
+				model = rocmName(value)
 			}
 		}
+		// The series is the product name; the model is only a PCI ID.
+		gpu.Name = cmp.Or(series, model, gpu.Name)
 		gpu.TemperatureC = temperature
 		gpus = append(gpus, gpu)
 	}
 	slices.SortFunc(gpus, func(a, b GPU) int { return a.Index - b.Index })
 	return gpus
+}
+
+// rocmName is a product name, empty when rocm-smi has none ("N/A").
+func rocmName(raw json.RawMessage) string {
+	name := strings.TrimSpace(rocmText(raw))
+	if name == "N/A" {
+		return ""
+	}
+	return name
 }
 
 // rocmText is a JSON value as text: rocm-smi prints numbers as strings, other
