@@ -2312,7 +2312,7 @@ func finalShellGroupPath(folders map[string]finalShellFolder, id string) (string
 // tree above them are read; RDP, Telnet and tunnel records sit under other
 // store keys and are left alone. Xterminal encrypts passwords, private keys and
 // saved credentials with the repository password, so an import carries the
-// address, port, login, name, folder and command after login, never a secret.
+// address, port, login, name, folder, notes and command after login.
 const (
 	// xtermServerStoreSuffix ends the key of the local SSH connections, which
 	// Xterminal names after its local server database. The part before it
@@ -2331,6 +2331,7 @@ type xtermServer struct {
 	Port       lenientInt `json:"port"`
 	User       string     `json:"username"`
 	GroupID    string     `json:"groupId"`
+	Note       string     `json:"note"`
 	AuthType   string     `json:"authType"`
 	PrivateKey string     `json:"privateKey"`
 	// Xterminal's editor keeps the command it runs after login as a Bash
@@ -2559,7 +2560,7 @@ func xtermServers(store *sql.DB, keys []string, groups map[string]map[string]xte
 			result.add(Entry{
 				Name: server.Title, Group: group, Protocol: SSH, Host: server.Host,
 				Port: int(server.Port), User: server.User, Command: server.ConnectionConfig.Init.Bash,
-				Source: source,
+				Notes: server.Note, Source: source,
 			})
 		}
 		if err := rows.Err(); err != nil {
