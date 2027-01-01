@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -17,11 +18,33 @@ import (
 // port, so a stop followed quickly by a start cannot have the older remove
 // delete the rule the new start just created.
 type adbForwardOps struct {
-	mu    sync.Mutex
-	tails map[string]chan struct{}
+	mu      sync.Mutex
+	tails   map[string]chan struct{}
+	pending map[string]adbForwardMapping // failed removals outlive their window
 }
 
 var adbForwardCommands adbForwardOps
+
+type adbForwardMapping struct {
+	client         adbForwardClient
+	serial         string
+	direction      adb.ForwardDirection
+	listen, target int
+}
+
+func (q *adbForwardOps) setPending(m adbForwardMapping, pending bool) {
+	key := adbForwardOpKey(m.serial, m.direction, m.listen)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !pending {
+		delete(q.pending, key)
+		return
+	}
+	if q.pending == nil {
+		q.pending = make(map[string]adbForwardMapping)
+	}
+	q.pending[key] = m
+}
 
 func adbForwardOpKey(serial string, direction adb.ForwardDirection, listen int) string {
 	if direction == adb.ForwardToDevice {
@@ -218,8 +241,11 @@ func (state *State) startADBForward(forward *forwardRecord, host Host) {
 	forward.sessionID = 0
 	forward.adbSerial = host.Address
 	run := &adbForwardRun{
-		owner: state, client: client, serial: host.Address, direction: adbDirection(forward.Mode),
-		listen: int(forward.LocalPort), target: int(forward.DestinationPort), stopped: make(chan struct{}),
+		owner: state, stopped: make(chan struct{}),
+		adbForwardMapping: adbForwardMapping{
+			client: client, serial: host.Address, direction: adbDirection(forward.Mode),
+			listen: int(forward.LocalPort), target: int(forward.DestinationPort),
+		},
 	}
 	forward.adbRun = run
 	forward.refresh(state.messages, true)
@@ -236,6 +262,11 @@ func (state *State) startADBForward(forward *forwardRecord, host Host) {
 		}
 		err := client.Forward(context.Background(), run.serial, run.direction, run.listen, run.target)
 		run.created = err == nil
+		if run.created {
+			// A new listener on this port supersedes any cleanup left from an
+			// older mapping.
+			adbForwardCommands.setPending(run.adbForwardMapping, false)
+		}
 		select {
 		case state.forwardStarts <- forwardStartResult{forwardID: forwardID, startID: startID, err: err}:
 			if invalidate != nil {
@@ -265,14 +296,11 @@ func (state *State) finishADBForwardStart(forward *forwardRecord, err error) {
 // Both commands for one run use the listener queue. Only queued work
 // touches created, including when the window closes before the start result.
 type adbForwardRun struct {
-	owner          *State
-	client         adbForwardClient
-	serial         string
-	direction      adb.ForwardDirection
-	listen, target int
-	stopped        chan struct{}
-	created        bool
-	stopping       bool // window thread only
+	adbForwardMapping
+	owner    *State
+	stopped  chan struct{}
+	created  bool
+	stopping bool // window thread only
 }
 
 func (run *adbForwardRun) enqueue(command func()) {
@@ -296,9 +324,13 @@ func (run *adbForwardRun) stop() {
 	run.stopping = true
 	invalidate := run.owner.options.Invalidate
 	run.enqueue(func() {
-		err := run.remove()
-		if err == nil {
-			run.created = false
+		var err error
+		if run.created {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err = run.remove(ctx)
+			cancel()
+			run.created = err != nil
+			adbForwardCommands.setPending(run.adbForwardMapping, err != nil)
 		}
 		run.owner.aiPostWithInvalidator(func(state *State) {
 			run.stopping = false
@@ -335,23 +367,18 @@ func (run *adbForwardRun) stop() {
 	})
 }
 
-func (run *adbForwardRun) remove() error {
-	if !run.created {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+func (m adbForwardMapping) remove(ctx context.Context) error {
 	// adb removes by port alone. Recheck before each attempt in case
 	// another tool has since replaced our mapping.
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		var entries []adb.ForwardEntry
-		entries, err = run.client.ListForwards(ctx, run.serial, run.direction)
+		entries, err = m.client.ListForwards(ctx, m.serial, m.direction)
 		if err == nil {
-			if !slices.ContainsFunc(entries, func(e adb.ForwardEntry) bool { return e.Listen == run.listen && e.Target == run.target }) {
+			if !slices.ContainsFunc(entries, func(e adb.ForwardEntry) bool { return e.Listen == m.listen && e.Target == m.target }) {
 				return nil
 			}
-			err = run.client.RemoveForward(ctx, run.serial, run.direction, run.listen)
+			err = m.client.RemoveForward(ctx, m.serial, m.direction, m.listen)
 		}
 		if err == nil {
 			return nil
@@ -370,20 +397,52 @@ func (run *adbForwardRun) remove() error {
 }
 
 // WaitForADBForwards waits at application exit. Each tail includes all
-// commands queued before it, and all listeners share one deadline.
+// commands queued before it, and all listeners share one deadline. Cleanups
+// left by a closed window are retried until that same deadline.
 func WaitForADBForwards(timeout time.Duration) {
-	deadline := time.After(timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	q := &adbForwardCommands
 	q.mu.Lock()
-	tails := make([]chan struct{}, 0, len(q.tails))
-	for _, tail := range q.tails {
-		tails = append(tails, tail)
+	keys := slices.Collect(maps.Keys(q.tails))
+	for key := range q.pending {
+		if q.tails[key] == nil {
+			keys = append(keys, key)
+		}
 	}
 	q.mu.Unlock()
+
+	// Queue behind each listener's last command. A slow adb command must
+	// neither block other ports nor keep the application waiting past exit.
+	tails := make([]chan struct{}, 0, len(keys))
+	for _, key := range keys {
+		wait, done := q.enqueue(key)
+		tails = append(tails, done)
+		go func() {
+			defer q.finish(key, done)
+			if wait != nil {
+				<-wait
+			}
+			q.mu.Lock()
+			m, pending := q.pending[key]
+			q.mu.Unlock()
+			for pending && ctx.Err() == nil {
+				if m.remove(ctx) == nil {
+					q.setPending(m, false)
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		}()
+	}
 	for _, tail := range tails {
 		select {
 		case <-tail:
-		case <-deadline:
+		case <-ctx.Done():
 			return
 		}
 	}

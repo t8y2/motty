@@ -255,6 +255,12 @@ func TestADBForwardUpdateOnlyAcceptsPort(t *testing.T) {
 	}
 }
 
+func resetADBForwardCleanups() {
+	adbForwardCommands.mu.Lock()
+	adbForwardCommands.pending = nil
+	adbForwardCommands.mu.Unlock()
+}
+
 func TestADBForwardStopAfterDisconnect(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -267,10 +273,15 @@ func TestADBForwardStopAfterDisconnect(t *testing.T) {
 		{"missing CLI", adb.ErrADBNotFound, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(resetADBForwardCleanups)
 			state := newTestState(t, Options{})
 			client := &fakeADBForwardClient{err: tc.err}
-			run := &adbForwardRun{owner: state, client: client, serial: "device", direction: adb.ReverseToHost,
-				listen: 8081, target: 3000, stopped: make(chan struct{}), created: true}
+			run := &adbForwardRun{
+				owner: state, stopped: make(chan struct{}), created: true,
+				adbForwardMapping: adbForwardMapping{
+					client: client, serial: "device", direction: adb.ReverseToHost, listen: 8081, target: 3000,
+				},
+			}
 			run.stop()
 			state.adbForwardJobs.Wait()
 			state.drainAI()
@@ -284,6 +295,7 @@ func TestADBForwardStopAfterDisconnect(t *testing.T) {
 func TestADBForwardStopRecovery(t *testing.T) {
 	for _, scenario := range []string{"retry", "close", "delete", "stale check during start"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Cleanup(resetADBForwardCleanups)
 			state := newTestState(t, Options{})
 			client := &fakeADBForwardClient{}
 			state.adbForwardClient = client
@@ -335,6 +347,56 @@ func TestADBForwardStopRecovery(t *testing.T) {
 	}
 }
 
+func TestADBForwardCleanupRetriedAfterOwningWindowCloses(t *testing.T) {
+	t.Cleanup(resetADBForwardCleanups)
+	other := newTestState(t, Options{WindowID: 2})
+	owner := newTestState(t, Options{})
+	client := &fakeADBForwardClient{}
+	owner.adbForwardClient = client
+	owner.forwards = []forwardRecord{{ID: 1, Mode: portforward.ModeADBForward, LocalPort: 19084, DestinationPort: 9081}}
+	f := &owner.forwards[0]
+	owner.startADBForward(f, Host{Address: "device", Protocol: protocolADB})
+	owner.applyForwardStartResult(f, <-owner.forwardStarts)
+	client.mu.Lock()
+	client.err = adb.ErrADBNotFound
+	client.mu.Unlock()
+	owner.Close()
+	owner.adbForwardJobs.Wait()
+	owner.drainAI()
+	client.mu.Lock()
+	if len(client.removed) != 0 {
+		client.mu.Unlock()
+		t.Fatal("remove unexpectedly succeeded while adb was unavailable")
+	}
+	client.mu.Unlock()
+
+	// Waiting at exit stays bounded while adb is still unavailable.
+	started := time.Now()
+	WaitForADBForwards(50 * time.Millisecond)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("exit wait exceeded its bound: %v", elapsed)
+	}
+	client.mu.Lock()
+	if len(client.removed) != 0 {
+		client.mu.Unlock()
+		t.Fatal("removed while adb was unavailable")
+	}
+	client.err = nil
+	client.mu.Unlock()
+
+	// After adb recovers, shutting down the remaining window and exiting must
+	// retry the cleanup the closed owner could not confirm.
+	other.Close()
+	WaitForADBForwards(time.Second)
+	// A confirmed removal must not be retried on the next wait.
+	WaitForADBForwards(time.Second)
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if len(client.removed) != 1 {
+		t.Fatalf("removed = %d, want 1 retried cleanup", len(client.removed))
+	}
+}
+
 func TestADBForwardCloseDoesNotWaitForQueue(t *testing.T) {
 	state := newTestState(t, Options{})
 	key := adbForwardOpKey("device", adb.ForwardToDevice, 19083)
@@ -353,4 +415,38 @@ func TestADBForwardCloseDoesNotWaitForQueue(t *testing.T) {
 	}
 	unblock()
 	state.adbForwardJobs.Wait()
+}
+
+type blockedADBForwardClient struct {
+	fakeADBForwardClient
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockedADBForwardClient) ListForwards(context.Context, string, adb.ForwardDirection) ([]adb.ForwardEntry, error) {
+	close(c.entered)
+	<-c.release
+	return nil, nil
+}
+
+func TestADBForwardExitBoundsBlockedRetry(t *testing.T) {
+	client := &blockedADBForwardClient{entered: make(chan struct{}), release: make(chan struct{})}
+	m := adbForwardMapping{client: client, serial: "device", direction: adb.ReverseToHost, listen: 19085, target: 9081}
+	adbForwardCommands.setPending(m, true)
+	// Simulate an adb command that takes extra time to return after cancellation.
+	timer := time.AfterFunc(time.Second, func() { close(client.release) })
+	WaitForADBForwards(100 * time.Millisecond)
+	bounded := timer.Stop()
+	if bounded {
+		close(client.release)
+	}
+	select {
+	case <-client.entered:
+	default:
+		t.Error("cleanup was never attempted")
+	}
+	WaitForADBForwards(time.Second)
+	if !bounded {
+		t.Fatal("exit waited for the blocked adb command past its deadline")
+	}
 }
