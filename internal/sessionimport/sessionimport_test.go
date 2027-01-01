@@ -667,13 +667,13 @@ func TestWindTermSessionsFileKeepsGroupsAndSkipsOtherProtocols(t *testing.T) {
 	]`
 	dir := t.TempDir()
 	result, err := ParseWindTerm(write(t, dir, "user.sessions", []byte(text)))
-	if err != nil || len(result.Entries) != 3 || result.Skipped != 1 || result.Keys != 1 {
+	if err != nil || len(result.Entries) != 3 || result.Skipped != 1 || result.Keys != 0 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	if got := result.Entries[0]; got.Name != "Web" || got.Group != "00-admin/01-infini" || got.Host != "web.example.com" || got.Port != 2222 {
 		t.Fatalf("first = %+v", got)
 	}
-	if got := result.Entries[1]; got.Host != "10.0.0.9" || got.User != "root" || got.Command != "10.0.0.9" {
+	if got := result.Entries[1]; got.Host != "10.0.0.9" || got.User != "root" || got.Command != "10.0.0.9" || got.SSHSettings == nil || !slices.Equal(got.SSHSettings.IdentityFiles, []string{`C:\k`}) {
 		t.Fatalf("second = %+v", got)
 	}
 	if _, err := ParseWindTerm(write(t, dir, "x.json", []byte(`{"a":1}`))); err == nil {
@@ -1457,7 +1457,7 @@ func TestXPipeVaultReadsSSHRDPAndVNCWithTheirFolders(t *testing.T) {
 		"categories/ring-b/category.json":  `{"uuid":"ring-b","name":"RingB","parentUuid":"ring-a"}`,
 		// An SSH connection with its login written into the connection.
 		"stores/web/entry.json": `{"uuid":"web","name":"Web","categoryUuid":"acme","tags":["prod"]}`,
-		"stores/web/store.json": `{"type":"ssh","host":"web.acme.test","port":2222,"identity":{"type":"inPlace","identityStore":{"type":"localIdentity","username":"deploy","password":{"secrets":[{"name":"vault","secret":"cipher"}]},"sshIdentity":{"type":"none"}}}}`,
+		"stores/web/store.json": `{"type":"ssh","host":"web.acme.test","port":2222,"identity":{"type":"inPlace","identityStore":{"type":"localIdentity","username":"deploy","password":{"secrets":[{"name":"vault","secret":"cipher"}]},"sshIdentity":{"type":"file","file":"/home/me/.ssh/web","password":{"type":"none"}}}}}`,
 		// An SSH connection whose login and key are a referenced identity.
 		"stores/db/entry.json":    `{"uuid":"db","name":"DB","categoryUuid":"clients"}`,
 		"stores/db/store.json":    `{"type":"ssh","host":"db.acme.test","port":22,"identity":{"type":"ref","ref":"ident"}}`,
@@ -1471,7 +1471,7 @@ func TestXPipeVaultReadsSSHRDPAndVNCWithTheirFolders(t *testing.T) {
 		"stores/docker/store.json": `{"type":"docker","host":"container"}`,
 		// A default-category connection has no user folder.
 		"stores/plain/entry.json": `{"uuid":"plain","name":"Plain","categoryUuid":"97458c07-75c0-4f9d-a06e-92d8cdf67c40"}`,
-		"stores/plain/store.json": `{"type":"ssh","host":"plain.example.test","port":22}`,
+		"stores/plain/store.json": `{"type":"ssh","host":"plain.example.test","port":22,"identity":{"type":"inPlace","identityStore":{"sshIdentity":{"type":"file","file":"~/.ssh/plain"}}}}`,
 		// A damaged or encrypted record is skipped, not fatal.
 		"stores/broken/store.json": `not json`,
 	})
@@ -1490,19 +1490,27 @@ func TestXPipeVaultReadsSSHRDPAndVNCWithTheirFolders(t *testing.T) {
 	if web.Group != "Clients/Acme" || web.Host != "web.acme.test" || web.Port != 2222 || web.User != "deploy" || web.Protocol != SSH {
 		t.Fatalf("web = %+v", web)
 	}
+	if web.SSHSettings == nil || !slices.Equal(web.SSHSettings.IdentityFiles, []string{"/home/me/.ssh/web"}) {
+		t.Fatalf("web key = %+v", web.SSHSettings)
+	}
 	if web.Password != "" {
 		t.Fatalf("an encrypted XPipe password was taken: %q", web.Password)
 	}
-	if db := byName["DB"]; db.Group != "Clients" || db.User != "root" || db.Protocol != SSH {
+	if db := byName["DB"]; db.Group != "Clients" || db.User != "root" || db.Protocol != SSH || db.SSHSettings != nil {
 		t.Fatalf("db = %+v", db)
 	}
-	if desk := byName["Windows"]; desk.Group != "Clients/Acme" || desk.Protocol != RDP || desk.Port != 3389 || desk.User != "root" {
+	if desk := byName["Windows"]; desk.Group != "Clients/Acme" || desk.Protocol != RDP || desk.Port != 3389 || desk.User != "root" || desk.SSHSettings != nil {
 		t.Fatalf("rdp = %+v", desk)
 	}
 	if vnc := byName["Desktop"]; vnc.Protocol != VNC || vnc.Host != "10.1.1.2" || vnc.Port != 0 {
 		t.Fatalf("vnc = %+v", vnc)
 	}
-	if plain := byName["Plain"]; plain.Group != "" || plain.User != "" {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain := byName["Plain"]; plain.Group != "" || plain.User != "" ||
+		plain.SSHSettings == nil || !slices.Equal(plain.SSHSettings.IdentityFiles, []string{filepath.Join(home, ".ssh", "plain")}) {
 		t.Fatalf("plain = %+v", plain)
 	}
 	if box := byName["Desktop"]; box.Group != "RingA/RingB" && box.Group != "RingB/RingA" {

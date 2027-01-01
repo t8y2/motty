@@ -2660,10 +2660,29 @@ type xpipeCategory struct {
 	ParentUUID string `json:"parentUuid"`
 }
 
-// xpipeSSHIdentity is the key part of an identity. A key stored inside an
-// encrypted wrapper has no readable type and is not counted.
+// localKeyPath is the path of a key file as a client saved it, with a leading
+// "~/" read as the user's home folder. It is false for one that can't be used.
+func localKeyPath(path string) (string, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" || !validText(path) {
+		return "", false
+	}
+	if relative, ok := strings.CutPrefix(path, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		path = filepath.Join(home, relative)
+	}
+	return path, true
+}
+
+// xpipeSSHIdentity is the key part of an identity, File being the path of a
+// "file" one. A key stored inside an encrypted wrapper has no readable type and
+// is not counted.
 type xpipeSSHIdentity struct {
 	Type string `json:"type"`
+	File string `json:"file"`
 }
 
 // xpipeIdentityRef is an identity store's login name and key, both when it is
@@ -2754,8 +2773,16 @@ func ParseXPipe(path string) (Result, error) {
 				identity = xpipeIdentityRef{}
 			}
 		}
+		var settings *SSHSettings
 		if protocol == SSH && identity.SSHIdentity.Type == "file" {
-			result.Keys++
+			// "<DATA>" stands for a folder of the vault, whose key files XPipe
+			// may keep encrypted, so only a path outside it is a key to use.
+			key, ok := localKeyPath(identity.SSHIdentity.File)
+			if ok && !strings.Contains(key, "<DATA>") {
+				settings = &SSHSettings{IdentityFiles: []string{key}}
+			} else {
+				result.Keys++
+			}
 		}
 		group := ""
 		if record.entry.CategoryUUID != "" {
@@ -2766,7 +2793,7 @@ func ParseXPipe(path string) (Result, error) {
 		result.add(Entry{
 			Name: record.entry.Name, Group: group, Protocol: protocol,
 			Host: record.store.Host, Port: int(record.store.Port), User: identity.Username,
-			Source: filepath.Join("stores", record.dir),
+			SSHSettings: settings, Source: filepath.Join("stores", record.dir),
 		})
 	}
 	if shortened {
