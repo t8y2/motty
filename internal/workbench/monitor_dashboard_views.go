@@ -2,14 +2,11 @@ package workbench
 
 import (
 	"fmt"
-	"net"
-	"strconv"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/monitoring"
 	"motty/internal/remotestats"
-	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 )
 
@@ -44,7 +41,7 @@ func (s *State) paintDashboardIdentity(c *gfx.Canvas, h Host, b gfx.Rect) {
 	if name != h.Label && h.ID != 0 {
 		// The column may be narrower than the name: the whole name is still
 		// reachable by hovering it, as a truncated file name is in the lists.
-		c.HitWithOptions(hitDashboardHostLabel.At(int(h.ID)), label, h.Label, gfx.HitOptions{Hint: h.Label, SkipFocus: true})
+		c.HitWithOptions(hitDashboardHostLabel.At(dashboardHostItem(h)), label, h.Label, gfx.HitOptions{Hint: h.Label, SkipFocus: true})
 	}
 	monitorLabel(c, h.Address, gfx.Rect{X: b.X + 46, Y: b.Y + 30, Width: b.Width - 50, Height: 22}, 12, s.pal.muted, gfx.WeightRegular)
 }
@@ -52,7 +49,7 @@ func (s *State) paintDashboardIdentity(c *gfx.Canvas, h Host, b gfx.Rect) {
 func (s *State) paintDashboardHeading(c *gfx.Canvas, p *monitoring.Panel, h Host, r *dashboardRow, b gfx.Rect) float32 {
 	pal := s.pal
 	source := s.dashboard.sources[h.CatalogID]
-	canSudo := source != nil && source.session.phase == sshconn.PhaseConnected && source.session.host.System != sshconn.SystemWindows
+	canSudo := dashboardCanSudo(source)
 	header := dashboardHeadingHeight(b.Width)
 	y := b.Y
 	s.paintHostCatalogIcon(c, h, gfx.Rect{X: b.X + 4, Y: y + 7, Width: 28, Height: 28}, pal.workspace)
@@ -63,14 +60,9 @@ func (s *State) paintDashboardHeading(c *gfx.Canvas, p *monitoring.Panel, h Host
 	if name != h.Label && h.ID != 0 {
 		// The heading keeps the card's actions on one line, so a long name is
 		// elided; hovering it still gives the whole name.
-		c.HitWithOptions(hitDashboardHostLabel.At(int(h.ID)), label, h.Label, gfx.HitOptions{Hint: h.Label, SkipFocus: true})
+		c.HitWithOptions(hitDashboardHostLabel.At(dashboardHostItem(h)), label, h.Label, gfx.HitOptions{Hint: h.Label, SkipFocus: true})
 	}
-	port := h.Port
-	if port == 0 {
-		port = 22
-	}
-	address := net.JoinHostPort(h.Address, strconv.Itoa(int(port)))
-	monitorLabel(c, address, rects.address, 12, pal.muted, gfx.WeightRegular)
+	monitorLabel(c, dashboardHostAddress(h), rects.address, 12, pal.muted, gfx.WeightRegular)
 	s.paintDashboardState(c, p, h, r, rects.retry)
 	if b.Width > 1120 {
 		end := min(rects.terminal.X, rects.display.X) - 12
@@ -335,30 +327,29 @@ func dashboardViewIcons(index int) gfx.Icon {
 
 // dashboardViewOptions is the host view strip; the page declares it as ui.Tabs
 // and the window's key handler still uses Viva's tab navigation.
-func (s *State) dashboardViewOptions(host uint32, simple bool) [4]components.TabOption {
+func (s *State) dashboardViewOptions(item int, simple bool) [4]components.TabOption {
 	labels := [3]string{s.messages.Monitor.Overview, s.messages.Monitor.Disks, s.messages.Monitor.Network}
 	var out [4]components.TabOption
 	out[3].Disabled = true
+	host, exists := s.dashboardHostByItem(item)
 	for i, label := range labels {
-		id := hitDashboardViewList.At(int(host)*3 + i)
+		id := hitDashboardViewList.At(item*3 + i)
 		if simple {
-			id = hitDashboardSimpleViewList.At(int(host)*3 + i)
+			id = hitDashboardSimpleViewList.At(item*3 + i)
 		}
-		out[i] = components.TabOption{ID: id, Label: label, Icon: []gfx.Icon{icons.Gauge, icons.HardDrive, icons.Wifi}[i], Disabled: host == 0}
+		out[i] = components.TabOption{ID: id, Label: label, Icon: []gfx.Icon{icons.Gauge, icons.HardDrive, icons.Wifi}[i], Disabled: !exists}
 	}
-	if p := s.dashboardPanel(); p != nil {
-		if h, ok := s.hostByID(host); ok {
-			out[1].Disabled = !p.Shows(h.CatalogID, "disks")
-			out[2].Disabled = !p.Shows(h.CatalogID, "network")
-			if row := s.dashboard.rows[p.ID+"/"+h.CatalogID]; row != nil && row.visible[4] {
-				index := int(host) * 2
-				if simple {
-					index++
-				}
-				out[3] = components.TabOption{ID: hitDashboardGPUView.At(index), Label: s.messages.Monitor.GPU, Icon: icons.Cpu}
-				if !simple {
-					out[1], out[2], out[3] = out[3], out[1], out[2]
-				}
+	if p := s.dashboardPanel(); p != nil && exists {
+		out[1].Disabled = !p.Shows(host.CatalogID, "disks")
+		out[2].Disabled = !p.Shows(host.CatalogID, "network")
+		if row := s.dashboard.rows[p.ID+"/"+host.CatalogID]; row != nil && row.visible[4] {
+			index := item * 2
+			if simple {
+				index++
+			}
+			out[3] = components.TabOption{ID: hitDashboardGPUView.At(index), Label: s.messages.Monitor.GPU, Icon: icons.Cpu}
+			if !simple {
+				out[1], out[2], out[3] = out[3], out[1], out[2]
 			}
 		}
 	}

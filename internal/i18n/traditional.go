@@ -4787,10 +4787,10 @@ var traditionalDashboard = DashboardMessages{
 	Host: "主機", Mount: "掛載路徑", Interface: "網路介面", Used: "已用", Total: "總容量", Available: "可用", ReceivedTotal: "累計接收", SentTotal: "累計傳送",
 	Title: "監控", New: "新增面板", Edit: "編輯目前面板", Delete: "刪除目前面板", Start: "開始監控", Stop: "停止監控", Simple: "簡潔", Detailed: "詳細", Search: "搜尋主機、位址或標籤",
 	Name: "面板名稱", Note: "備註（可選）", Hosts: "選擇主機", HostSearch: "搜尋名稱、位址或群組", Create: "建立面板", Save: "儲存更改", Empty: "暫無監控面板",
-	NameRequired: "請輸入面板名稱（最多 40 字）", DuplicateName: "已存在同名面板", HostsRequired: "請至少選擇一台 SSH 主機", DeletePrompt: "刪除此監控面板？採集將停止並清除面板歷史。",
+	NameRequired: "請輸入面板名稱（最多 40 字）", DuplicateName: "已存在同名面板", HostsRequired: "請至少選擇一台主機", DeletePrompt: "刪除此監控面板？採集將停止並清除面板歷史。",
 	Sampling: "採集", Retention: "保留", Every: "每 %d 秒", Minutes: "%d 分鐘", Hours: "%d 小時", Count: "共 %d 台主機", Collecting: "%d / %d 主機採集中",
 	Waiting: "未開始", Connecting: "連線中", Live: "監控中", Stopped: "已停止", Failed: "採集失敗", Unsupported: "暫不支援採集", Missing: "主機已移除", Updated: "最近更新",
-	CPU: "CPU", Memory: "記憶體", Disk: "磁碟", Network: "網路收發", Receive: "接收", Send: "傳送", Read: "讀取", Write: "寫入", Terminal: "開啟終端機", Retry: "重試", PickerHint: "可跨群組選擇 SSH 主機。建立後點選「開始監控」才會連線並採集。", ResizeColumn: "調整欄寬",
+	CPU: "CPU", Memory: "記憶體", Disk: "磁碟", Network: "網路收發", Receive: "接收", Send: "傳送", Read: "讀取", Write: "寫入", Terminal: "開啟終端機", Retry: "重試", PickerHint: "可跨群組選擇主機和本機。建立後點選「開始監控」才會連線並採集。", ResizeColumn: "調整欄寬",
 }
 
 var traditionalHostsPanel = HostsPanelMessages{
