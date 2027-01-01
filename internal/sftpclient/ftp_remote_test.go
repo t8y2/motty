@@ -301,6 +301,64 @@ func mustOpen(t *testing.T, remote Remote, name string) io.ReadCloser {
 	return stream
 }
 
+type ftpDownloadReply struct {
+	*fakeFTP
+	body     string
+	closeErr error
+}
+
+func (account *ftpDownloadReply) OpenRead(_ string, offset int64) (io.ReadCloser, error) {
+	return closeErrReadCloser{
+		ReadCloser: io.NopCloser(strings.NewReader(account.body[offset:])),
+		closeErr:   account.closeErr,
+	}, nil
+}
+
+func TestFTPDownloadFailurePreservesDestination(t *testing.T) {
+	aborted := errors.New("ftp: 426 Transfer aborted")
+	for _, tc := range []struct {
+		name     string
+		body     string
+		closeErr error
+	}{
+		{name: "ShortBody", body: "abc"},
+		{name: "Aborted", body: "abc", closeErr: aborted},
+		{name: "AbortedAfterFullBody", body: "0123456789", closeErr: aborted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &ftpDownloadReply{fakeFTP: newFakeFTP(), body: tc.body, closeErr: tc.closeErr}
+			account.files["/notes.txt"] = "0123456789"
+			remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "")
+			worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+			defer worker.Close()
+
+			localPath := filepath.Join(t.TempDir(), "notes.txt")
+			if err := os.WriteFile(localPath, []byte("original"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := worker.QueueDownload("/notes.txt", localPath, false, ExistingReplace); !ok {
+				t.Fatal("download was not queued")
+			}
+			result := waitResult(t, worker)
+			if result.Err == nil || result.Files != 0 {
+				t.Fatalf("download = %+v, want a failed transfer", result)
+			}
+			if len(tc.body) != 10 && !errors.Is(result.Err, io.ErrUnexpectedEOF) {
+				t.Fatalf("short download error = %v, want unexpected EOF", result.Err)
+			}
+			if tc.closeErr != nil && !errors.Is(result.Err, tc.closeErr) {
+				t.Fatalf("download error = %v, want %v", result.Err, tc.closeErr)
+			}
+			if snaps := worker.Transfers(nil); len(snaps) != 1 || snaps[0].State != TransferFailed {
+				t.Fatalf("transfer snapshot = %+v, want TransferFailed", snaps)
+			}
+			if got, err := os.ReadFile(localPath); err != nil || string(got) != "original" {
+				t.Fatalf("destination = %q, %v, want original", got, err)
+			}
+		})
+	}
+}
+
 // TestFTPBackendResumesADownload is the reason the backend asks for a seekable
 // transfer file: a download that stopped part way restarts at the offset the
 // local file already holds, which FTP answers with REST.
@@ -559,6 +617,43 @@ func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
 		}
 		if _, ok := fake.files["/new"]; ok {
 			t.Fatalf("CreateFile wrote after %q", msg)
+		}
+	}
+}
+
+func TestFTPSaveAndZipDownloadReportACutTransfer(t *testing.T) {
+	aborted := errors.New("ftp: 426 Transfer aborted")
+	for name, reply := range map[string]struct {
+		body     string
+		closeErr error
+	}{
+		"ShortBody":            {body: "abc"},
+		"AbortedAfterFullBody": {body: "0123456789", closeErr: aborted},
+	} {
+		for _, zipped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/zip=%t", name, zipped), func(t *testing.T) {
+				account := &ftpDownloadReply{fakeFTP: newFakeFTP(), body: reply.body, closeErr: reply.closeErr}
+				account.dirs["/docs"] = true
+				account.files["/docs/notes.txt"] = "0123456789"
+				remote := OpenFTP(func() (FTPAccount, error) { return account, nil }, "")
+				worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+				defer worker.Close()
+
+				var sink bytes.Buffer
+				done := func(error) {}
+				var queued bool
+				if zipped {
+					_, queued = worker.QueueZipDownload("/docs", &sink, done)
+				} else {
+					_, queued = worker.QueueDownloadTo("/docs/notes.txt", &sink, done)
+				}
+				if !queued {
+					t.Fatal("download was not queued")
+				}
+				if result := waitResult(t, worker); result.Err == nil {
+					t.Fatalf("download = %+v, want a failed transfer", result)
+				}
+			})
 		}
 	}
 }

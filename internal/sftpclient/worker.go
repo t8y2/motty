@@ -4996,6 +4996,9 @@ func (worker *Worker) download(held *hold, next request, generation uint64) (fil
 		}
 		defer source.Close()
 		written, copyErr := worker.copy(next.sink, source, generation, next.id, 0, 0, 0)
+		if copyErr == nil {
+			copyErr = finishFTPRead(client, source, written, info.Size())
+		}
 		if copyErr != nil {
 			return 0, written, 0, copyErr
 		}
@@ -5561,7 +5564,9 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 		offset += newBytes
 		written = offset
 		if err == nil {
-			if sequential && offset != size {
+			// A file may hold more than its listing said, but fewer bytes over
+			// FTP means the data stream was cut.
+			if (sequential && offset != size) || (IsFTP(client) && offset < size) {
 				return written, resumed, io.ErrUnexpectedEOF
 			}
 			break
@@ -5637,6 +5642,16 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 				seekErr = fmt.Errorf("sftp: failed to seek local partial to %d", offset)
 			}
 			return written, resumed, seekErr
+		}
+	}
+	if IsFTP(client) && source != nil {
+		// FTP reports transfer completion when the data stream is closed.
+		closeErr := source.Close()
+		source = nil
+		releaseHandle(closeErr == nil)
+		releaseHandle = nil
+		if closeErr != nil {
+			return written, resumed, closeErr
 		}
 	}
 	if err := destination.Sync(); err != nil {
@@ -7685,6 +7700,9 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 			return files, bytes, 0, openErr
 		}
 		written, copyErr := copyStoppable(worker, generation, next.id, writer, source)
+		if copyErr == nil {
+			copyErr = finishFTPRead(client, source, written, entry.info.Size())
+		}
 		source.Close()
 		bytes += written
 		if copyErr != nil {
@@ -7697,6 +7715,19 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 		return files, bytes, 0, err
 	}
 	return files, bytes, 0, nil
+}
+
+// finishFTPRead checks an FTP download that read to the end. Fewer bytes than
+// listed means the data stream was cut, and the server reports whether the
+// transfer completed only when the stream is closed.
+func finishFTPRead(client Remote, source io.Closer, read, size int64) error {
+	if !IsFTP(client) {
+		return nil
+	}
+	if read < size {
+		return io.ErrUnexpectedEOF
+	}
+	return source.Close()
 }
 
 // copyStoppable copies a remote file into the archive until EOF, a read or
