@@ -118,20 +118,39 @@ func (state *State) ownsDesktopClipboard(view *desktopView) bool {
 // our own write may arrive during the next remote copy.
 type desktopClipboardWrite struct {
 	generation uint64 // immediately before writing
-	sequence   uint32 // native sequence immediately after writing
+	sequence   uint32 // native sequence returned by the write itself
 }
 
-func (state *State) recordDesktopClipboardWrite(view *desktopView, generation uint64) {
-	if !view.isRDP() || !state.ownsDesktopClipboard(view) || state.options.ClipboardSequence == nil {
-		view.writtenClip = desktopClipboardWrite{}
-		return
+func (state *State) writeDesktopClipboardText(text string) (uint32, error) {
+	if write := state.options.SetClipboardTextWithSequence; write != nil {
+		return write(text)
 	}
-	sequence := state.options.ClipboardSequence()
-	if sequence == 0 {
+	return 0, state.options.SetClipboardText(text)
+}
+
+func (state *State) writeDesktopClipboardImage(png []byte) (uint32, error) {
+	if write := state.options.SetClipboardImageWithSequence; write != nil {
+		return write(png)
+	}
+	return 0, state.options.SetClipboardImage(png)
+}
+
+func (state *State) recordDesktopClipboardWrite(view *desktopView, generation uint64, sequence uint32) {
+	if !view.isRDP() || !state.ownsDesktopClipboard(view) || sequence == 0 || state.options.ClipboardSequence == nil {
 		view.writtenClip = desktopClipboardWrite{}
 		return
 	}
 	view.writtenClip = desktopClipboardWrite{generation: generation, sequence: sequence}
+}
+
+// rdpClipboardSequenceChanged reports whether the native clipboard has moved
+// away from the last RDP write even before an OS notification arrives.
+func (state *State) rdpClipboardSequenceChanged(view *desktopView) bool {
+	if view.writtenClip.sequence == 0 || state.options.ClipboardSequence == nil {
+		return false
+	}
+	sequence := state.options.ClipboardSequence()
+	return sequence != 0 && sequence != view.writtenClip.sequence
 }
 
 // clipboardWriteCurrent reports whether generation is the single delayed
@@ -160,6 +179,10 @@ func (state *State) canReceiveDesktopText(view *desktopView) bool {
 		// On Windows the system can already have a new local copy
 		// before the watcher reports it.
 		if view.isVNC() && state.desktopSequenceChanged(hold) {
+			state.clipboardDirty.Store(true)
+			return false
+		}
+		if view.isRDP() && state.rdpClipboardSequenceChanged(view) {
 			state.clipboardDirty.Store(true)
 			return false
 		}

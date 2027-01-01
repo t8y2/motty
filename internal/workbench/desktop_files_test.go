@@ -186,12 +186,24 @@ func fileDesktopState(t *testing.T, remote desktop.Session, clipboard bool, opti
 	}
 	if options.SetClipboardImage != nil {
 		state.options.SetClipboardImage = options.SetClipboardImage
+		if options.SetClipboardImageWithSequence == nil {
+			state.options.SetClipboardImageWithSequence = nil
+		}
+	}
+	if options.SetClipboardImageWithSequence != nil {
+		state.options.SetClipboardImageWithSequence = options.SetClipboardImageWithSequence
 	}
 	if options.SetClipboardFiles != nil {
 		state.options.SetClipboardFiles = options.SetClipboardFiles
 	}
 	if options.SetClipboardText != nil {
 		state.options.SetClipboardText = options.SetClipboardText
+		if options.SetClipboardTextWithSequence == nil {
+			state.options.SetClipboardTextWithSequence = nil
+		}
+	}
+	if options.SetClipboardTextWithSequence != nil {
+		state.options.SetClipboardTextWithSequence = options.SetClipboardTextWithSequence
 	}
 	if options.SetClipboardFilePromises != nil {
 		state.options.SetClipboardFilePromises = options.SetClipboardFilePromises

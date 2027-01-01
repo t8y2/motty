@@ -831,7 +831,8 @@ func (state *State) pumpDesktop(session *Session) {
 				generationBefore := state.clipboardGeneration.Load()
 				view.sentClip = text // what the remote has: not to be sent back
 				state.dropPendingRemoteFiles(view)
-				if err := state.options.SetClipboardText(text); err != nil {
+				writeSequence, err := state.writeDesktopClipboardText(text)
+				if err != nil {
 					view.writtenClip = desktopClipboardWrite{}
 					state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
 				} else if view.isVNC() {
@@ -840,7 +841,7 @@ func (state *State) pumpDesktop(session *Session) {
 					*state.desktopTextHold() = desktopClipboardHold{}
 					if view.isRDP() {
 						view.sharedGeneration = generationBefore
-						state.recordDesktopClipboardWrite(view, generationBefore)
+						state.recordDesktopClipboardWrite(view, generationBefore, writeSequence)
 					}
 				}
 			}
@@ -863,7 +864,8 @@ func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
 	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
 	view.sentClip = ""
 	state.dropPendingRemoteFiles(view)
-	if err := state.options.SetClipboardImage(png); err != nil {
+	writeSequence, err := state.writeDesktopClipboardImage(png)
+	if err != nil {
 		view.writtenClip = desktopClipboardWrite{}
 		state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
 		return
@@ -871,7 +873,7 @@ func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
 	*state.desktopTextHold() = desktopClipboardHold{}
 	if view.isRDP() && owns {
 		view.sharedGeneration = generationBefore
-		state.recordDesktopClipboardWrite(view, generationBefore)
+		state.recordDesktopClipboardWrite(view, generationBefore, writeSequence)
 	}
 }
 
@@ -925,15 +927,16 @@ func (state *State) offerClipboard() {
 			}
 			generation := state.clipboardGeneration.Load()
 			generationChanged := session.desk.sharedGeneration != generation
-			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && generationChanged {
-				selfEcho := session.desk.writtenClip.generation == session.desk.sharedGeneration && state.clipboardWriteCurrent(session.desk, generation)
+			sequenceChanged := session.desk.isRDP() && state.rdpClipboardSequenceChanged(session.desk)
+			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && (generationChanged || sequenceChanged) {
+				selfEcho := !sequenceChanged && session.desk.writtenClip.generation == session.desk.sharedGeneration && state.clipboardWriteCurrent(session.desk, generation)
 				if !selfEcho && !state.keepPendingFileList(session.desk, confirmer) {
 					confirmer.InvalidateClipboardReads()
 				}
 			}
 			state.syncClipboard(session.desk)
 			session.desk.sharedGeneration = generation
-			if generationChanged {
+			if generationChanged || sequenceChanged {
 				session.desk.writtenClip = desktopClipboardWrite{}
 			}
 			if wait := session.desk.files.crossHostPaste; wait != nil && wait.source != nil {

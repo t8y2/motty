@@ -523,6 +523,11 @@ type Options struct {
 	// SetClipboardText replaces the system clipboard after the configured OSC
 	// 52 policy permits it. Nil uses app.SetClipboardText.
 	SetClipboardText func(string) error
+	// SetClipboardTextWithSequence replaces the system clipboard and returns
+	// the sequence number associated with that native write (or 0 when
+	// unavailable). Nil uses app.SetClipboardTextWithSequence when
+	// SetClipboardText is also nil.
+	SetClipboardTextWithSequence func(string) (uint32, error)
 	// Async text access is used for user gestures on platforms that cannot
 	// access the clipboard synchronously. A start error skips the callback.
 	SetClipboardTextAsync func(string, func(error)) error
@@ -572,6 +577,11 @@ type Options struct {
 	// SetClipboardImage puts a picture the remote desktop copied on the system
 	// clipboard as PNG bytes. Nil uses app.SetClipboardImage.
 	SetClipboardImage func([]byte) error
+	// SetClipboardImageWithSequence puts a picture on the system clipboard and
+	// returns the sequence number associated with that native write (or 0 when
+	// unavailable). Nil uses app.SetClipboardImageWithSequence when
+	// SetClipboardImage is also nil.
+	SetClipboardImageWithSequence func([]byte) (uint32, error)
 	// HistoryPath is the command history's database. Empty means history.db
 	// next to the state file; it is only opened once history is used.
 	HistoryPath string
@@ -738,6 +748,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetClipboardText == nil {
 		options.SetClipboardText = app.SetClipboardText
+		if options.SetClipboardTextWithSequence == nil {
+			options.SetClipboardTextWithSequence = app.SetClipboardTextWithSequence
+		}
 		if !app.Supports(app.CapabilityClipboardText) && options.SetClipboardTextAsync == nil {
 			options.SetClipboardTextAsync = app.SetClipboardTextAsync
 		}
@@ -756,6 +769,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetClipboardImage == nil {
 		options.SetClipboardImage = app.SetClipboardImage
+		if options.SetClipboardImageWithSequence == nil {
+			options.SetClipboardImageWithSequence = app.SetClipboardImageWithSequence
+		}
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
