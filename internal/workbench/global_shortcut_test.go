@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"motty/internal/i18n"
@@ -211,5 +212,94 @@ func TestGlobalTogglePortalStartupFailureStaysInSettings(t *testing.T) {
 	}
 	if len(state.fileNotices.items) != 0 {
 		t.Fatalf("portal startup failure raised a notice: %+v", state.fileNotices.items)
+	}
+}
+
+func TestGlobalTogglePermissionDeniedShowsDistinctMessage(t *testing.T) {
+	denied := errors.Join(app.ErrPermissionDenied, errors.New("org.freedesktop.portal.Error.NotAllowed: An app id is required"))
+	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
+	state.options.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return denied }
+	state.options.GlobalShortcutPortal = &GlobalShortcutPortal{
+		Request: func(app.GlobalShortcut, func(app.GlobalShortcutResult)) error { return denied },
+		Binding: func() (keymap.Chord, bool) { return keymap.Chord{}, false },
+	}
+
+	want := fmt.Sprintf(state.messages.ShortcutsGlobalDeniedFmt, denied)
+	if got := state.globalShortcutErrorText(denied); got != want || got == fmt.Sprintf(state.messages.ShortcutsGlobalRegisterFailedFmt, denied) {
+		t.Fatalf("globalShortcutErrorText(denied) = %q, want %q", got, want)
+	}
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Char: 'm'})
+	if state.shortcutError != want {
+		t.Fatalf("capture shortcutError = %q, want %q", state.shortcutError, want)
+	}
+	state.NoteGlobalShortcutError(denied)
+	if state.globalToggleError != want {
+		t.Fatalf("settings globalToggleError = %q, want %q", state.globalToggleError, want)
+	}
+}
+
+func TestGlobalTogglePortalEmptyTriggerShowsManualBindHint(t *testing.T) {
+	var reply func(app.GlobalShortcutResult)
+	known := false
+	desktop := keymap.Chord{}
+	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
+	state.options.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return nil }
+	state.options.GlobalShortcutPortal = &GlobalShortcutPortal{
+		Request: func(_ app.GlobalShortcut, done func(app.GlobalShortcutResult)) error {
+			reply = done
+			return nil
+		},
+		Binding: func() (keymap.Chord, bool) { return desktop, known },
+	}
+
+	// Startup registration with empty trigger sets the Settings hint without raising a toast.
+	state.restoreGlobalToggleShortcut(&savedGlobalShortcut{Key: "m", Modifiers: uint8(gfx.ModifierControl | gfx.ModifierAlt), PortalApproved: true})
+	state.ApplyGlobalToggleShortcut()
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: ""})
+	if !state.globalToggleTriggerUnset || !state.globalToggleApproved {
+		t.Fatalf("startup empty trigger: unset=%v approved=%v", state.globalToggleTriggerUnset, state.globalToggleApproved)
+	}
+	if len(state.fileNotices.items) != 0 {
+		t.Fatalf("startup empty trigger raised a notice: %+v", state.fileNotices.items)
+	}
+
+	// User-initiated capture with empty trigger raises an info notice and keeps the hint.
+	state.fileNotices.items = nil
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, defaultGlobalToggleShortcut())
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: ""})
+	if !state.globalToggleTriggerUnset {
+		t.Fatal("expected globalToggleTriggerUnset after empty trigger capture")
+	}
+	if len(state.fileNotices.items) != 1 || state.fileNotices.items[0].kind != components.ToastInfo {
+		t.Fatalf("empty trigger notice = %+v, want single info toast", state.fileNotices.items)
+	}
+
+	// A non-empty localized trigger clears the hint.
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, defaultGlobalToggleShortcut())
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "Strg+Alt+M"})
+	if state.globalToggleTriggerUnset {
+		t.Fatal("non-empty localized trigger must clear globalToggleTriggerUnset")
+	}
+
+	// When the desktop binding is already known (e.g. GNOME gsettings), an empty trigger string does not trigger the hint.
+	known, desktop = true, defaultGlobalToggleShortcut()
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, defaultGlobalToggleShortcut())
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: ""})
+	if state.globalToggleTriggerUnset {
+		t.Fatal("known desktop binding must clear globalToggleTriggerUnset")
+	}
+
+	// Clearing the shortcut resets the hint.
+	known = false
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, defaultGlobalToggleShortcut())
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: ""})
+	state.clearGlobalToggleShortcut()
+	if state.globalToggleTriggerUnset {
+		t.Fatal("clearing shortcut must reset globalToggleTriggerUnset")
 	}
 }
