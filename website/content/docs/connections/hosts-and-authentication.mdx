@@ -212,9 +212,10 @@ Shell entry that uses a private key is imported without a password. A password
 that Remote Desktop Manager stores in any other protected form cannot be read
 and is left out.
 
-WinSCP import reads SFTP and SCP sites from the INI file and keeps their names,
+WinSCP import reads SFTP, SCP and FTP sites from the INI file and keeps their names,
 folders, addresses, users, ports, and local key paths. A site that uses a SOCKS5 or HTTP proxy keeps it as an outbound proxy, and a
-tunnel becomes an extra jump host named `<site> → <jump host>`. Saved WinSCP
+tunnel becomes an extra jump host named `<site> → <jump host>`. An FTP site keeps
+its encryption (none, explicit or implicit TLS); one behind a tunnel is skipped. Saved WinSCP
 passwords, including the proxy's and the tunnel's, stay in the original file.
 
 UniTerm import reads a `.utm` export. SSH (including SFTP and SCP), RDP, VNC,
