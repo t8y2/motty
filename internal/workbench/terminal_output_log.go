@@ -93,6 +93,7 @@ func (logger *terminalOutputLog) markLiveLinePrefix(t *terminal) {
 		logger.skipLineID = id
 		logger.skipPrefix = text
 	}
+	t.screen.ClearLogDirty()
 }
 
 func (logger *terminalOutputLog) appendLine(text string, id uint64, ended, crlf bool, timestamp []byte) {
@@ -227,10 +228,11 @@ func (state *State) withTerminalOutputLog(t *terminal, fn func()) {
 
 func (state *State) flushLiveOutputLogLine(t *terminal) {
 	logger := &t.outputLog
-	if !logger.active || t.screen == nil {
+	if !logger.active || t.screen == nil || !t.screen.LogDirty() {
 		return
 	}
 	text, id, ok := t.screen.LogLiveLine(outputLogMaxLine)
+	t.screen.ClearLogDirty()
 	if !ok {
 		return
 	}

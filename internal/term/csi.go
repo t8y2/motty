@@ -604,6 +604,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	t.pend = false
 	t.crAtStart = false
 	t.logSawCR = false
+	t.logDirty = false
 	t.generation++
 	t.version++
 }
@@ -634,6 +635,7 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 	t.pend = false
 	t.crAtStart = false
 	t.logSawCR = false
+	t.logDirty = false
 	t.generation++
 	t.version++
 }

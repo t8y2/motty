@@ -223,7 +223,8 @@ type historyRing struct {
 type Terminal struct {
 	outputLine     func(string, uint64)
 	logLine        func(string, uint64, bool)
-	logSawCR       bool // a CR arrived on the current logical line before LF
+	logSawCR       bool // a CR arrived since the last printed text on this line
+	logDirty       bool // printed text arrived on the current line since the last emit/clear
 	cols, rows     int
 	wordSeparators string
 
@@ -518,6 +519,18 @@ func (t *Terminal) LogLiveLine(maxBytes int) (text string, id uint64, ok bool) {
 	return text, t.scr.lines[t.cy].logical, ok
 }
 
+// LogDirty reports whether printed output has arrived on the main screen since
+// the last emitted line or ClearLogDirty call.
+func (t *Terminal) LogDirty() bool { return t != nil && t.logDirty }
+
+// ClearLogDirty clears the pending live-line flag after logging starts or
+// flushes the unfinished line.
+func (t *Terminal) ClearLogDirty() {
+	if t != nil {
+		t.logDirty = false
+	}
+}
+
 func (t *Terminal) emitLogLine() {
 	if t.logLine != nil && !t.onAlt {
 		if line, id, ok := t.LogLiveLine(maxLogLineBytes); ok {
@@ -525,6 +538,7 @@ func (t *Terminal) emitLogLine() {
 		}
 	}
 	t.logSawCR = false
+	t.logDirty = false
 }
 
 // SetLineDropped reports each line ID evicted from the oldest end of the buffer.
@@ -1025,6 +1039,7 @@ func (t *Terminal) resetState() {
 	t.cx, t.cy, t.pend = 0, 0, false
 	t.crAtStart = false
 	t.logSawCR = false
+	t.logDirty = false
 	t.top, t.bot = 0, t.rows-1
 	t.charsets, t.gl = [4]charset{}, 0
 	t.cursor, t.cursorSteady = t.defaultCursor, false

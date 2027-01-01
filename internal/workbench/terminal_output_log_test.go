@@ -89,6 +89,16 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 			want:   "XYcdef\r\n",
 		},
 		{
+			name:   "bare LF after inline CR stays bare LF",
+			chunks: []string{"abcdef\rXY\n"},
+			want:   "XYcdef\n",
+		},
+		{
+			name:   "cursor up before stop does not re-emit already logged line",
+			chunks: []string{"one\r\ntwo\r\n\x1b[1A"},
+			want:   "one\r\ntwo\r\n",
+		},
+		{
 			name:   "wide character overwrite matches terminal cell semantics",
 			chunks: []string{"abcdef\r中\r\n中cdef\rX\r\na好def\r中\r\n"},
 			want:   "中cdef\r\nX cdef\r\n中 def\r\n",
@@ -238,11 +248,11 @@ func TestOutputLogManualStartSkipsExistingPromptPrefix(t *testing.T) {
 	}
 	state := newTestState(t, testOptions(t))
 	term := newTerminal(80, 24)
-	term.write([]byte("user@host:~$ "))
+	term.write([]byte("old line\r\nuser@host:~$ "))
 	term.outputLog = terminalOutputLog{file: file, path: file.Name(), active: true}
 	term.outputLog.markLiveLinePrefix(term)
 	state.withTerminalOutputLog(term, func() {
-		term.write([]byte("whoami\r\nroot\r\n"))
+		term.write([]byte("whoami\r\nroot\r\n\x1b[1A"))
 	})
 	state.stopTerminalOutputLog(term)
 	got, err := os.ReadFile(file.Name())
@@ -251,6 +261,29 @@ func TestOutputLogManualStartSkipsExistingPromptPrefix(t *testing.T) {
 	}
 	if string(got) != "whoami\r\nroot\r\n" {
 		t.Fatalf("got %q, want %q", got, "whoami\r\nroot\r\n")
+	}
+}
+
+func TestOutputLogCursorUpBeforeStopDoesNotLeakPriorLine(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "cursor-up-prior")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, testOptions(t))
+	term := newTerminal(80, 24)
+	term.write([]byte("old1\r\nold2"))
+	term.outputLog = terminalOutputLog{file: file, path: file.Name(), active: true}
+	term.outputLog.markLiveLinePrefix(term)
+	state.withTerminalOutputLog(term, func() {
+		term.write([]byte("\x1b[1A"))
+	})
+	state.stopTerminalOutputLog(term)
+	got, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %q, want empty", got)
 	}
 }
 
@@ -291,8 +324,11 @@ func runOutputLogBytes(data []byte, step int) []byte {
 		}
 	}
 	term.screen.SetLogLine(nil)
-	if text, id, ok := term.screen.LogLiveLine(outputLogMaxLine); ok {
-		logger.appendLine(text, id, false, false, nil)
+	if term.screen.LogDirty() {
+		if text, id, ok := term.screen.LogLiveLine(outputLogMaxLine); ok {
+			logger.appendLine(text, id, false, false, nil)
+		}
+		term.screen.ClearLogDirty()
 	}
 	return logger.pending
 }

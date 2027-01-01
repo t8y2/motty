@@ -429,6 +429,10 @@ func (t *Terminal) clearStalePrompt() {
 // returning to the prompt's first cell, so text that starts anywhere else is
 // ordinary output and cancels the wait.
 func (t *Terminal) notePrintableWrite() {
+	t.logSawCR = false
+	if !t.onAlt {
+		t.logDirty = true
+	}
 	if !t.promptRedrawTracking {
 		return
 	}
