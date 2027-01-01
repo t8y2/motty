@@ -93,6 +93,14 @@ type Transfer struct {
 	stats     transferStats
 	// window is how many base64 bytes a protocol 2 upload keeps in flight.
 	window int
+	// tunnel means the transfer runs over a tunnel (see OpenTunnel), and
+	// binary that the remote then chose raw data lines: "#DATA:<n>" and n
+	// bytes. rawLeft is how many of those bytes are still to come, and
+	// rawLine holds the ones that came.
+	tunnel  bool
+	binary  bool
+	rawLeft int
+	rawLine []byte
 
 	expect string
 	stage  stage
@@ -123,11 +131,17 @@ type Transfer struct {
 // NewSend starts an upload for an offer from trz. The caller has already asked
 // the user which files to send.
 func NewSend(files []SendFile, trigger Trigger) (*Transfer, error) {
-	return newSend(files, trigger, streamProtocol)
+	return newSend(files, trigger, streamProtocol, false)
+}
+
+// NewSendOverTunnel is NewSend for a transfer whose bytes go through a tunnel
+// the owner opened (see OpenTunnel) instead of the terminal.
+func NewSendOverTunnel(files []SendFile, trigger Trigger) (*Transfer, error) {
+	return newSend(files, trigger, streamProtocol, true)
 }
 
 // newSend offers protocol to the remote; the tests use it to compare versions.
-func newSend(files []SendFile, trigger Trigger, protocol int) (*Transfer, error) {
+func newSend(files []SendFile, trigger Trigger, protocol int, tunnel bool) (*Transfer, error) {
 	if !trigger.Sending() {
 		return nil, errors.New("trzsz: the remote is not receiving files")
 	}
@@ -155,6 +169,7 @@ func newSend(files []SendFile, trigger Trigger, protocol int) (*Transfer, error)
 		digest:    md5.New(),
 		chunkSize: sendChunk,
 		window:    streamWindow,
+		tunnel:    tunnel,
 	}
 	transfer.declare(true, protocol)
 	return transfer, nil
@@ -162,12 +177,18 @@ func newSend(files []SendFile, trigger Trigger, protocol int) (*Transfer, error)
 
 // NewReceive starts a download for an offer from tsz into dir.
 func NewReceive(dir string, trigger Trigger) (*Transfer, error) {
-	return newReceive(dir, trigger, streamProtocol)
+	return newReceive(dir, trigger, streamProtocol, false)
+}
+
+// NewReceiveOverTunnel is NewReceive for a transfer whose bytes go through a
+// tunnel the owner opened (see OpenTunnel) instead of the terminal.
+func NewReceiveOverTunnel(dir string, trigger Trigger) (*Transfer, error) {
+	return newReceive(dir, trigger, streamProtocol, true)
 }
 
 // newReceive offers protocol to the remote; the tests use it to compare
 // versions.
-func newReceive(dir string, trigger Trigger, protocol int) (*Transfer, error) {
+func newReceive(dir string, trigger Trigger, protocol int, tunnel bool) (*Transfer, error) {
 	if trigger.Sending() {
 		return nil, errors.New("trzsz: the remote is not sending files")
 	}
@@ -186,6 +207,7 @@ func newReceive(dir string, trigger Trigger, protocol int) (*Transfer, error) {
 		expect:   "CFG",
 		stage:    stageConfig,
 		topNames: make(map[int]string),
+		tunnel:   tunnel,
 	}
 	transfer.declare(true, protocol)
 	return transfer, nil
@@ -211,6 +233,18 @@ func (t *Transfer) Feed(data []byte) {
 	}
 	t.input = append(t.input, data...)
 	for len(t.input) > 0 && !t.finished {
+		if t.rawLeft > 0 {
+			n := min(t.rawLeft, len(t.input))
+			t.rawLine = append(t.rawLine, t.input[:n]...)
+			t.input = t.input[n:]
+			t.rawLeft -= n
+			if t.rawLeft == 0 {
+				raw := t.rawLine
+				t.rawLine = t.rawLine[:0]
+				t.handleRaw(raw)
+			}
+			continue
+		}
 		newline := bytes.IndexByte(t.input, '\n')
 		if newline < 0 {
 			if len(t.input) > maxChunk {
@@ -268,8 +302,64 @@ func (t *Transfer) handleLine(line []byte) {
 		t.fail(fmt.Errorf("trzsz: the remote sent %s while %s was expected", kind, t.expect))
 		return
 	}
+	if t.binary && kind == "DATA" {
+		// "#DATA:<n>" is followed by n raw bytes, not a payload.
+		n, err := parseCount(payload)
+		if err != nil || n > maxChunk {
+			t.fail(errors.New("trzsz: the remote announced an invalid data length"))
+			return
+		}
+		if n == 0 {
+			t.handleRaw(nil)
+			return
+		}
+		t.rawLeft = int(n)
+		return
+	}
 	t.expect = ""
 	t.handle(kind, payload)
+}
+
+// handleRaw takes the bytes of one binary data line.
+func (t *Transfer) handleRaw(raw []byte) {
+	t.expect = ""
+	if t.stage != stageReceiveData {
+		t.fail(errors.New("trzsz: the remote sent data out of turn"))
+		return
+	}
+	if t.protocol >= streamProtocol {
+		t.onStreamRaw(raw)
+		return
+	}
+	t.onReceiveChunk(raw)
+}
+
+// onStreamRaw saves one raw line of a file under protocol 2 and answers with
+// its length and the bytes saved so far. The empty line ends the file.
+func (t *Transfer) onStreamRaw(raw []byte) {
+	if len(raw) > 0 {
+		if t.done+int64(len(raw)) > t.size {
+			t.fail(errors.New("trzsz: the remote sent more bytes than it announced"))
+			return
+		}
+		if _, err := t.current.Write(raw); err != nil {
+			t.fail(err)
+			return
+		}
+		t.digest.Write(raw)
+		t.done += int64(len(raw))
+	}
+	t.sendLine("SUCC", strconv.Itoa(len(raw))+"/"+strconv.FormatInt(t.done, 10))
+	if len(raw) > 0 {
+		t.expect = "DATA"
+		return
+	}
+	if t.done != t.size {
+		t.fail(fmt.Errorf("trzsz: the file ended at %d bytes, not %d", t.done, t.size))
+		return
+	}
+	t.sendInteger("SUCC", t.done)
+	t.expect, t.stage = "MD5", stageReceiveDigest
 }
 
 func isRemoteFailure(kind string) bool {
@@ -308,7 +398,9 @@ func (t *Transfer) handle(kind, payload string) {
 }
 
 func (t *Transfer) declare(confirm bool, protocol int) {
-	payload, err := json.Marshal(declarationFor(confirm, protocol))
+	offer := declarationFor(confirm, protocol)
+	offer.Tunnel = t.tunnel
+	payload, err := json.Marshal(offer)
 	if err != nil {
 		t.fail(err)
 		return
@@ -327,13 +419,14 @@ func (t *Transfer) onConfig(payload string) {
 		t.fail(err)
 		return
 	}
-	if cfg.Binary {
-		// The offer said binary mode was not available, so a remote that still
-		// asks for it did not read the offer, and its data would look like
-		// terminal output.
+	if cfg.Binary && (!t.tunnel || len(cfg.EscapeChars) > 0) {
+		// Raw bytes are only safe through a tunnel, where no terminal reads
+		// them. The offer did not ask for them on the terminal, so a remote
+		// that sends them there, or escaped for it, did not read the offer.
 		t.fail(errors.New("trzsz: the remote asked for a binary stream"))
 		return
 	}
+	t.binary = cfg.Binary
 	t.dirMode = cfg.Dir
 	t.protocol = cfg.Protocol
 	t.bufSize = cfg.BufSize
@@ -492,7 +585,12 @@ func (t *Transfer) sendChunk() {
 		return
 	}
 	t.digest.Write(buffer)
-	t.sendBinary("DATA", buffer)
+	if t.binary {
+		t.output = appendRawHeader(t.output, len(buffer))
+		t.output = append(t.output, buffer...)
+	} else {
+		t.sendBinary("DATA", buffer)
+	}
 	t.pending = length
 	t.expect, t.stage = "SUCC", stageSendData
 }
@@ -593,8 +691,14 @@ func (t *Transfer) onReceiveSize(payload string) {
 	t.size = size
 	t.sendInteger("SUCC", size)
 	t.digest = md5.New()
-	if t.protocol >= streamProtocol {
+	if t.protocol >= streamProtocol && !t.binary {
 		t.startReceiveStream(t.current, t.digest, size)
+		t.expect, t.stage = "DATA", stageReceiveData
+		return
+	}
+	if t.protocol >= streamProtocol {
+		// Raw lines carry the file itself, so there is nothing to decode on a
+		// goroutine of its own: each line is written as it arrives.
 		t.expect, t.stage = "DATA", stageReceiveData
 		return
 	}
@@ -615,6 +719,12 @@ func (t *Transfer) onReceiveData(payload string) {
 		t.fail(err)
 		return
 	}
+	t.onReceiveChunk(data)
+}
+
+// onReceiveChunk saves one chunk of a file under protocol 1, decoded from a
+// line or taken raw from a binary one.
+func (t *Transfer) onReceiveChunk(data []byte) {
 	if t.current == nil {
 		t.fail(errors.New("trzsz: data arrived without a file"))
 		return

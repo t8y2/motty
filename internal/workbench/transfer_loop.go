@@ -49,11 +49,11 @@ type transferLoop struct {
 	closingArmed bool
 }
 
-func newTransferLoop(state *State, session *Session, initial []byte) *transferLoop {
+func newTransferLoop(state *State, session *Session, shell Shell, initial []byte) *transferLoop {
 	return &transferLoop{
 		state:      state,
 		id:         session.ID,
-		shell:      session.term.shell,
+		shell:      shell,
 		engine:     session.transfer.engine,
 		slot:       session.transfer.progressSlot,
 		trace:      zmodemDetailEnabled(),
@@ -114,6 +114,11 @@ func (loop *transferLoop) run() {
 	defer loop.markStarted()
 
 	loop.shell.WatchOutput(loop.wake)
+	if _, tunnel := loop.shell.(*tunnelShell); tunnel {
+		// The terminal holds nothing for a tunnel transfer, so the window need
+		// not wait for the first write, which can wait on the remote.
+		loop.markStarted()
+	}
 	loop.feed(loop.initial)
 	loop.markStarted()
 

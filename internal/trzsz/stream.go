@@ -78,7 +78,10 @@ type streamSend struct {
 }
 
 type streamLine struct {
+	// length is what the acknowledgement repeats, and wire the bytes the
+	// line took in the window.
 	length int
+	wire   int
 	sent   time.Time
 }
 
@@ -117,6 +120,10 @@ func (s *streamSend) close() {
 // fill reads the file and queues data lines until the window is full or the
 // file and its end marker are out.
 func (t *Transfer) streamFill() {
+	if t.binary {
+		t.streamFillRaw()
+		return
+	}
 	s := t.stream
 	for !s.ended && s.waiting < s.window {
 		if s.encoded.Len() >= s.line || (s.closed && s.encoded.Len() > 0) {
@@ -157,18 +164,63 @@ func (t *Transfer) streamFill() {
 	}
 }
 
+// streamFillRaw is fill over a tunnel: each line is "#DATA:<n>" and n bytes of
+// the file, with no compression, as the reference programs send it there.
+func (t *Transfer) streamFillRaw() {
+	s := t.stream
+	for !s.ended && s.waiting < s.window {
+		if t.done >= t.size {
+			t.sendRawData(nil)
+			s.ended = true
+			return
+		}
+		n := int(min(int64(s.line), t.size-t.done))
+		lineStart := len(t.output)
+		t.output = appendRawHeader(t.output, n)
+		dataStart := len(t.output)
+		t.output = append(t.output, make([]byte, n)...)
+		if _, err := io.ReadFull(t.source, t.output[dataStart:]); err != nil {
+			t.fail(fmt.Errorf("trzsz: reading the file failed: %w", err))
+			return
+		}
+		t.digest.Write(t.output[dataStart:])
+		t.done += int64(n)
+		t.trackLine(n, len(t.output)-lineStart)
+	}
+}
+
+// sendRawData writes one raw data line.
+func (t *Transfer) sendRawData(payload []byte) {
+	start := len(t.output)
+	t.output = appendRawHeader(t.output, len(payload))
+	t.output = append(t.output, payload...)
+	t.trackLine(len(payload), len(t.output)-start)
+}
+
+func appendRawHeader(dst []byte, n int) []byte {
+	dst = append(dst, "#DATA:"...)
+	dst = strconv.AppendInt(dst, int64(n), 10)
+	return append(dst, '\n')
+}
+
+// trackLine counts a line of length bytes (what the acknowledgement repeats)
+// that took sent bytes on the wire as in flight.
+func (t *Transfer) trackLine(length, sent int) {
+	s := t.stream
+	s.inflight = append(s.inflight, streamLine{length: length, sent: time.Now(), wire: sent})
+	s.waiting += sent
+	t.stats.mostInFlight = max(t.stats.mostInFlight, len(s.inflight))
+}
+
 // streamFraming is what a data line adds to its payload: "#DATA:" and the
 // newline. The window counts it, since a shell queues it all.
 const streamFraming = len("#DATA:\n")
 
 func (t *Transfer) sendData(payload []byte) {
-	s := t.stream
 	t.output = append(t.output, "#DATA:"...)
 	t.output = append(t.output, payload...)
 	t.output = append(t.output, '\n')
-	s.inflight = append(s.inflight, streamLine{length: len(payload), sent: time.Now()})
-	s.waiting += len(payload) + streamFraming
-	t.stats.mostInFlight = max(t.stats.mostInFlight, len(s.inflight))
+	t.trackLine(len(payload), len(payload)+streamFraming)
 }
 
 // transferStats are counts of how the transfer used the link, kept for the
@@ -227,7 +279,7 @@ func (t *Transfer) onStreamAck(payload string) {
 	}
 	s.acked = saved
 	s.inflight = s.inflight[1:]
-	s.waiting -= oldest.length + streamFraming
+	s.waiting -= oldest.wire
 	t.adjustLine(oldest)
 	t.expect = "SUCC"
 	t.streamFill()

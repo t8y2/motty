@@ -5,10 +5,10 @@
 // ("::TRZSZ:TRANSFER:...") and then speaks a line protocol of its own: a
 // capability exchange, one request and one acknowledgement per step, and a
 // base64/zlib payload for every string and chunk. This package implements the
-// terminal side of that protocol for the path the transfer takes through the
-// terminal stream, which is the path every SSH client has. The tunnel and tmux
-// transport modes are deliberately left out: they need a port forward or a tmux
-// control client, neither of which is part of the stream.
+// terminal side of that protocol. It runs over the terminal stream, which every
+// shell has, or over a tunnel: a TCP stream to the port the remote program
+// listens on, which an SSH session can open beside the shell (see tunnel.go).
+// The tmux control mode is left out: it needs a tmux control client.
 //
 // The protocol negotiates its version: the client offers one and the server
 // answers with the lower of the two. Motty offers 2, which streams a file
@@ -45,6 +45,11 @@ type Trigger struct {
 	Mode byte
 	// Version is the remote program's version.
 	Version [3]int
+	// ID and Port name the remote program's tunnel: it listens on Port on the
+	// remote host's loopback and answers a hello that carries ID. Port is 0
+	// when the announcement names none.
+	ID   string
+	Port int
 }
 
 // Sending reports whether the terminal sends the files.
@@ -138,9 +143,11 @@ func parseTriggerLine(line string) (Trigger, bool) {
 		}
 		trigger.Version[i] = value
 	}
-	// The unique id and tunnel port follow; the stream path ignores both. They
-	// still have to be decimal, so a line that merely starts like an
-	// announcement does not swallow what follows it.
+	// The unique id and tunnel port follow. They have to be decimal, so a line
+	// that merely starts like an announcement does not swallow what follows it.
+	if len(fields) > 4 {
+		return Trigger{}, false
+	}
 	for _, field := range fields[2:] {
 		if field == "" {
 			return Trigger{}, false
@@ -149,8 +156,15 @@ func parseTriggerLine(line string) (Trigger, bool) {
 			return Trigger{}, false
 		}
 	}
-	if len(fields) > 4 {
-		return Trigger{}, false
+	if len(fields) > 2 {
+		trigger.ID = fields[2]
+	}
+	if len(fields) > 3 {
+		port, _ := strconv.ParseUint(fields[3], 10, 64)
+		if port > 65535 {
+			return Trigger{}, false
+		}
+		trigger.Port = int(port)
 	}
 	return trigger, true
 }
@@ -222,8 +236,8 @@ func declarationFor(confirm bool, protocol int) declaration {
 // config is what the remote program says about the transfer it is about to
 // start.
 type config struct {
-	// Binary says the remote will send raw bytes instead of base64 lines. The
-	// declaration refuses it, so a remote that sets it did not read the offer.
+	// Binary says the remote will send raw bytes instead of base64 lines. It
+	// does that over a tunnel, never over the terminal.
 	Binary bool `json:"binary"`
 	// Dir says the names carry a directory entry (a JSON path) rather than a
 	// plain file name.
@@ -232,6 +246,9 @@ type config struct {
 	Protocol int `json:"protocol"`
 	// BufSize is the longest data line the remote wants under protocol 2.
 	BufSize int64 `json:"bufsize"`
+	// EscapeChars is the table a binary stream over the terminal escapes
+	// with. Over a tunnel there is none.
+	EscapeChars json.RawMessage `json:"escape_chars"`
 }
 
 func parseConfig(payload string) (config, error) {

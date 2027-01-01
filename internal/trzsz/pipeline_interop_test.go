@@ -106,7 +106,7 @@ func TestInteropReceivesWithoutAskingPerChunkOverASlowLink(t *testing.T) {
 		local := t.TempDir()
 		p := startSlowPeer(t, latency, remote, "tsz", "big.bin")
 		trigger, rest := p.trigger(t)
-		engine, err := newReceive(local, trigger, protocol)
+		engine, err := newReceive(local, trigger, protocol, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,9 +147,9 @@ func BenchmarkSlowLink(b *testing.B) {
 					var engine *Transfer
 					var err error
 					if direction == "download" {
-						engine, err = newReceive(target, trigger, protocol)
+						engine, err = newReceive(target, trigger, protocol, false)
 					} else {
-						engine, err = newSend(sendFiles(b, source, "big.bin"), trigger, protocol)
+						engine, err = newSend(sendFiles(b, source, "big.bin"), trigger, protocol, false)
 					}
 					if err != nil {
 						b.Fatal(err)
