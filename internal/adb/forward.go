@@ -88,11 +88,7 @@ func classifyForwardOutput(output string) ForwardErrorKind {
 	case strings.Contains(text, "cannot rebind existing socket"), strings.Contains(text, "address already in use"),
 		strings.Contains(text, "already bound"), strings.Contains(text, "already in use"):
 		return ForwardErrPortInUse
-	case strings.Contains(text, "unknown command"), strings.Contains(text, "not supported"),
-		strings.Contains(text, "more than one device"):
-		if strings.Contains(text, "more than one") {
-			return ForwardErrDeviceMissing
-		}
+	case strings.Contains(text, "unknown command"), strings.Contains(text, "not supported"):
 		return ForwardErrUnsupported
 	}
 	return ForwardErrOther

@@ -62,6 +62,7 @@ func TestClassifyForwardOutput(t *testing.T) {
 	}{
 		{"adb: error: device unauthorized.", ForwardErrUnauthorized},
 		{"adb: error: device offline", ForwardErrDeviceOffline},
+		{"adb: error: more than one device/emulator", ForwardErrOther},
 		{"adb: error: device 'R58M123' not found", ForwardErrDeviceMissing},
 		{"adb: error: cannot bind listener: Address already in use", ForwardErrPortInUse},
 		{"adb: error: cannot bind listener: Permission denied", ForwardErrOther},

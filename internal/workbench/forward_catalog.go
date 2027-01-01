@@ -183,6 +183,9 @@ func applyForwardDestination(forward *forwardRecord, a tools.ForwardUpdateArgs) 
 	}
 	host, port := forward.DestinationHost, forward.DestinationPort
 	if a.DestinationHost != nil {
+		if forward.Mode.IsADB() {
+			return false, errors.New("ADB forwards support only destination_port, not destination_host")
+		}
 		host = strings.TrimSpace(*a.DestinationHost)
 		if !portforward.ValidDestinationHost(host) {
 			return false, errors.New("destination_host must be non-empty without spaces or control characters")

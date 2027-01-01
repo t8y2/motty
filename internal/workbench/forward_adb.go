@@ -310,6 +310,12 @@ func (run *adbForwardRun) stop() {
 			if err == nil {
 				return
 			}
+			// adb drops listeners with the transport, even if the periodic
+			// check has not yet observed the disconnect.
+			switch adb.ForwardKind(err) {
+			case adb.ForwardErrDeviceMissing, adb.ForwardErrDeviceOffline:
+				return
+			}
 			if ctx.Err() != nil {
 				break
 			}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"motty/internal/adb"
+	"motty/internal/ai/tools"
 	"motty/internal/portforward"
 )
 
@@ -231,5 +232,49 @@ func TestADBForwardDeviceChangeStopsOldListener(t *testing.T) {
 	state.replaceHost(0, state.hosts[0], Host{ID: 1, Address: "new", Protocol: protocolADB})
 	if state.forwardActive(f) {
 		t.Fatal("old listener reported as running on new device")
+	}
+}
+
+func TestADBForwardUpdateOnlyAcceptsPort(t *testing.T) {
+	for _, mode := range []string{"adb-forward", "adb-reverse"} {
+		t.Run(mode, func(t *testing.T) {
+			rule := savedForward{ID: 1, Label: "API", Mode: mode, HostAddress: "device", LocalPort: 8081, DestinationPort: 3000}
+			saved := savedState{Forwards: []savedForward{rule}}
+			host, port := "example.com", 4000
+			args := tools.ForwardUpdateArgs{ForwardID: 1, DestinationHost: &host, DestinationPort: &port}
+			if got := applySavedForwardUpdate(&saved, args); got.status != "validation_error" || saved.Forwards[0] != rule {
+				t.Fatalf("host update = %+v, saved = %+v", got, saved.Forwards[0])
+			}
+			args.DestinationHost = nil
+			if got := applySavedForwardUpdate(&saved, args); got.status != "saved" || saved.Forwards[0].DestinationPort != 4000 {
+				t.Fatalf("port update = %+v, saved = %+v", got, saved.Forwards[0])
+			}
+		})
+	}
+}
+
+func TestADBForwardStopAfterDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantWarning bool
+	}{
+		{"offline", &adb.ForwardError{Kind: adb.ForwardErrDeviceOffline}, false},
+		{"missing", &adb.ForwardError{Kind: adb.ForwardErrDeviceMissing}, false},
+		{"timeout", context.DeadlineExceeded, true},
+		{"missing CLI", adb.ErrADBNotFound, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestState(t, Options{})
+			client := &fakeADBForwardClient{err: tc.err}
+			run := &adbForwardRun{owner: state, client: client, serial: "device", direction: adb.ReverseToHost,
+				listen: 8081, target: 3000, stopped: make(chan struct{}), created: true}
+			run.stop()
+			state.adbForwardJobs.Wait()
+			state.drainAI()
+			if got := len(state.fileNotices.items) > 0; got != tc.wantWarning {
+				t.Fatalf("stop warning = %v, want %v", got, tc.wantWarning)
+			}
+		})
 	}
 }
