@@ -126,6 +126,11 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 			want:   "设备\n\tcol\n",
 		},
 		{
+			name:   "tab after CR moves to next 8-column stop keeping existing cells",
+			chunks: []string{"0123456789\r\tX\r\n", "a\tb\r\tX\r\n", "\tcol\rX\r\n"},
+			want:   "01234567X9\r\na\tX\r\nX       col\r\n",
+		},
+		{
 			name:   "bare LF after replacement text preserved",
 			chunks: []string{"stale\rfresh\n"},
 			want:   "fresh\n",
@@ -321,6 +326,26 @@ func TestManualOutputLogWritesNormalizedFileWithoutOrphanCR(t *testing.T) {
 	want := "root@zuki:~# whoami\r\nroot\r\nroot@zuki:~# "
 	if string(data) != want {
 		t.Fatalf("log = %q, want %q", data, want)
+	}
+}
+
+func TestOutputLogCombiningMarkBudgetTracksLiveCells(t *testing.T) {
+	var strip outputLogStripper
+	var out []byte
+	chunk := []byte("e\u0301\r")
+	for i := 0; i < outputLogMaxLine+100; i++ {
+		out = strip.append(out, chunk, nil)
+	}
+	if strip.combiningCount != 1 {
+		t.Fatalf("live combiningCount = %d, want 1", strip.combiningCount)
+	}
+	out = strip.append(out, []byte("e\u0301\r\n"), nil)
+	out = strip.finish(out)
+	if strip.combiningCount != 0 {
+		t.Fatalf("post-flush combiningCount = %d, want 0", strip.combiningCount)
+	}
+	if got, want := string(out), "e\u0301\r\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
 

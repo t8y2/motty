@@ -39,6 +39,8 @@ const (
 	logCellNormal logCellKind = iota
 	logCellWideHead
 	logCellWideTail
+	logCellTabHead
+	logCellTabTail
 )
 
 type logCell struct {
@@ -84,7 +86,7 @@ func (strip *outputLogStripper) clearLine() {
 func (strip *outputLogStripper) flushLine(dst []byte) []byte {
 	dst = append(dst, strip.lineStamp...)
 	for i, c := range strip.cells {
-		if c.kind == logCellWideTail {
+		if c.kind == logCellWideTail || c.kind == logCellTabTail {
 			continue
 		}
 		if c.r == 0 {
@@ -106,6 +108,41 @@ func (strip *outputLogStripper) flushLine(dst []byte) []byte {
 	return dst
 }
 
+func (strip *outputLogStripper) clearCombining(idx int) {
+	if strip.combining == nil {
+		return
+	}
+	if n := len(strip.combining[idx]); n > 0 {
+		strip.combiningCount -= n
+		delete(strip.combining, idx)
+	}
+}
+
+// expandTab converts a tab span overlapping [from, to) into plain spaces so
+// partial overwrites and erases preserve column alignment without keeping a
+// literal tab character whose width no longer matches the cells.
+func (strip *outputLogStripper) expandTabAt(x int) {
+	if x < 0 || x >= len(strip.cells) {
+		return
+	}
+	k := strip.cells[x].kind
+	if k != logCellTabHead && k != logCellTabTail {
+		return
+	}
+	start := x
+	for start > 0 && strip.cells[start].kind == logCellTabTail {
+		start--
+	}
+	end := start + 1
+	for end < len(strip.cells) && strip.cells[end].kind == logCellTabTail {
+		end++
+	}
+	for i := start; i < end; i++ {
+		strip.cells[i] = logCell{r: ' '}
+		strip.clearCombining(i)
+	}
+}
+
 // repairWide blanks an orphaned half of a double-width character, matching
 // internal/term.Terminal.repairWide.
 func (strip *outputLogStripper) repairWide(x int) {
@@ -116,14 +153,37 @@ func (strip *outputLogStripper) repairWide(x int) {
 	case logCellWideTail:
 		if x == 0 || strip.cells[x-1].kind != logCellWideHead {
 			strip.cells[x] = logCell{r: ' '}
-			delete(strip.combining, x)
+			strip.clearCombining(x)
 		}
 	case logCellWideHead:
 		if x+1 >= len(strip.cells) || strip.cells[x+1].kind != logCellWideTail {
 			strip.cells[x] = logCell{r: ' '}
-			delete(strip.combining, x)
+			strip.clearCombining(x)
 		}
 	}
+}
+
+func (strip *outputLogStripper) advanceTab(dst []byte, timestamp []byte) []byte {
+	if strip.lineOverflow {
+		return append(dst, '\t')
+	}
+	if len(strip.cells) == 0 && len(timestamp) != 0 {
+		strip.lineStamp = append(strip.lineStamp[:0], timestamp...)
+	}
+	next := ((strip.cursor / 8) + 1) * 8
+	if next > outputLogMaxLine {
+		dst = strip.flushLine(dst)
+		strip.lineOverflow = true
+		return append(dst, '\t')
+	}
+	if strip.cursor >= len(strip.cells) {
+		strip.cells = append(strip.cells, logCell{r: '\t', kind: logCellTabHead})
+		for len(strip.cells) < next {
+			strip.cells = append(strip.cells, logCell{kind: logCellTabTail})
+		}
+	}
+	strip.cursor = next
+	return dst
 }
 
 func (strip *outputLogStripper) writeRune(dst []byte, r rune, timestamp []byte) []byte {
@@ -164,18 +224,21 @@ func (strip *outputLogStripper) writeRune(dst []byte, r rune, timestamp []byte) 
 	for len(strip.cells) < strip.cursor+width {
 		strip.cells = append(strip.cells, logCell{r: ' '})
 	}
+	for i := strip.cursor; i < strip.cursor+width; i++ {
+		strip.expandTabAt(i)
+	}
 	if width == 2 {
 		strip.cells[strip.cursor] = logCell{r: r, kind: logCellWideHead}
 		strip.cells[strip.cursor+1] = logCell{kind: logCellWideTail}
-		delete(strip.combining, strip.cursor)
-		delete(strip.combining, strip.cursor+1)
+		strip.clearCombining(strip.cursor)
+		strip.clearCombining(strip.cursor + 1)
 		strip.repairWide(strip.cursor - 1)
 		strip.repairWide(strip.cursor + 2)
 		strip.cursor += 2
 		return dst
 	}
 	strip.cells[strip.cursor] = logCell{r: r, kind: logCellNormal}
-	delete(strip.combining, strip.cursor)
+	strip.clearCombining(strip.cursor)
 	strip.repairWide(strip.cursor - 1)
 	strip.repairWide(strip.cursor + 1)
 	strip.cursor++
@@ -211,17 +274,21 @@ func (strip *outputLogStripper) eraseLine(dst []byte, mode int, timestamp []byte
 	switch mode {
 	case 0:
 		if strip.cursor < len(strip.cells) {
+			strip.expandTabAt(strip.cursor)
 			for i := strip.cursor; i < len(strip.cells); i++ {
-				delete(strip.combining, i)
+				strip.clearCombining(i)
 			}
 			strip.cells = strip.cells[:strip.cursor]
 			strip.repairWide(strip.cursor - 1)
 		}
 	case 1:
 		end := min(strip.cursor+1, len(strip.cells))
+		if end > 0 {
+			strip.expandTabAt(end - 1)
+		}
 		for i := 0; i < end; i++ {
 			strip.cells[i] = logCell{r: ' '}
-			delete(strip.combining, i)
+			strip.clearCombining(i)
 		}
 		strip.repairWide(end)
 	case 2:
@@ -285,6 +352,9 @@ func (strip *outputLogStripper) ground(dst []byte, b byte, timestamp []byte) []b
 		}
 		if strip.lineOverflow {
 			return append(dst, b)
+		}
+		if b == '\t' && strip.utf8Len == 0 {
+			return strip.advanceTab(dst, timestamp)
 		}
 		if b < utf8.RuneSelf && strip.utf8Len == 0 {
 			return strip.writeRune(dst, rune(b), timestamp)
