@@ -54,3 +54,15 @@ func IsNetworkSelector(selector string) bool {
 	number, err := strconv.Atoi(port)
 	return err == nil && number > 0 && number <= 65535
 }
+
+// WriteMode says how a device file stream opens its destination.
+type WriteMode uint8
+
+const (
+	// WriteTruncate creates the file or replaces its contents.
+	WriteTruncate WriteMode = iota
+	// WriteExclusive creates the file and fails when it already exists.
+	WriteExclusive
+	// WriteAppend creates the file or appends to it.
+	WriteAppend
+)

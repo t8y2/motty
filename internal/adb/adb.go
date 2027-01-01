@@ -509,6 +509,14 @@ func (client Client) StreamShell(ctx context.Context, executable, serial, comman
 // OpenRead streams one file from the device. The final read waits for adb to
 // finish, so a command failure cannot look like a clean end of the file.
 func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
+	return runner.OpenReadContext(context.Background(), path)
+}
+
+// OpenReadContext is OpenRead with a context that ends the device process.
+func (runner Runner) OpenReadContext(ctx context.Context, path string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
@@ -517,7 +525,7 @@ func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(executable, "-s", runner.Serial, "exec-out", "cat -- "+quoted)
+	cmd := exec.CommandContext(ctx, executable, "-s", runner.Serial, "exec-out", "cat -- "+quoted)
 	configureCommand(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -525,6 +533,9 @@ func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
 	}
 	stream := &readStream{cmd: cmd, stdout: stdout}
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("adb exec-out: %w", err)
 	}
 	return stream, nil
@@ -539,6 +550,23 @@ func (runner Runner) OpenWrite(path string, append bool) (io.WriteCloser, error)
 
 // OpenWriteContext cancels the device process when ctx ends.
 func (runner Runner) OpenWriteContext(ctx context.Context, path string, append bool) (io.WriteCloser, error) {
+	mode := device.WriteTruncate
+	if append {
+		mode = device.WriteAppend
+	}
+	return runner.OpenWriteMode(ctx, path, mode)
+}
+
+// OpenWriteMode opens a write stream that creates, exclusively creates or
+// appends according to mode. Exclusive creation uses the device shell's own
+// noclobber redirection so an existing file is refused atomically.
+func (runner Runner) OpenWriteMode(ctx context.Context, path string, mode device.WriteMode) (io.WriteCloser, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
@@ -547,9 +575,16 @@ func (runner Runner) OpenWriteContext(ctx context.Context, path string, append b
 	if err != nil {
 		return nil, err
 	}
-	redirect := "cat > "
-	if append {
+	var redirect string
+	switch mode {
+	case device.WriteTruncate:
+		redirect = "cat > "
+	case device.WriteAppend:
 		redirect = "cat >> "
+	case device.WriteExclusive:
+		redirect = "set -C; cat > "
+	default:
+		return nil, fmt.Errorf("adb: invalid write mode %d", mode)
 	}
 	cmd := exec.CommandContext(ctx, executable, "-s", runner.Serial, "shell", redirect+quoted)
 	configureCommand(cmd)
@@ -560,6 +595,9 @@ func (runner Runner) OpenWriteContext(ctx context.Context, path string, append b
 	stream := &writeStream{cmd: cmd, stdin: stdin}
 	cmd.Stderr = &stream.stderr
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("adb shell: %w", err)
 	}
 	return stream, nil

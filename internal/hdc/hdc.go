@@ -466,13 +466,23 @@ func (client Client) Output(ctx context.Context, executable, serial, command str
 		maxRaw = 24
 	}
 	data, readErr := io.ReadAll(io.LimitReader(stdout, maxRaw))
+	parsed, status, found := splitExitMarker(data)
+	overLimit := len(data) > limit
+	if found {
+		overLimit = len(parsed) > limit
+	}
+	if readErr != nil || overLimit {
+		cmd.Cancel()
+	}
 	waitErr := cmd.Wait()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if readErr != nil {
 		return nil, readErr
 	}
-	parsed, status, found := splitExitMarker(data)
 	if !found {
-		if len(data) > limit {
+		if overLimit {
 			return nil, fmt.Errorf("hdc shell: output exceeds %d bytes", limit)
 		}
 		if waitErr != nil {
@@ -483,7 +493,7 @@ func (client Client) Output(ctx context.Context, executable, serial, command str
 		}
 		return data, nil
 	}
-	if len(parsed) > limit {
+	if overLimit {
 		return nil, fmt.Errorf("hdc shell: output exceeds %d bytes", limit)
 	}
 	if status != 0 {
@@ -565,6 +575,18 @@ func (client Client) StreamShell(ctx context.Context, executable, serial, comman
 // and streams it. `hdc shell cat` cannot carry binary files: hdc prints shell
 // output as C strings, which stop at the first NUL byte.
 func (runner Runner) OpenRead(remotePath string) (io.ReadCloser, error) {
+	return runner.OpenReadContext(context.Background(), remotePath)
+}
+
+// OpenReadContext is OpenRead with the transfer's context, so cancelling the
+// transfer ends the hdc file recv process waiting on the device.
+func (runner Runner) OpenReadContext(ctx context.Context, remotePath string) (io.ReadCloser, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
@@ -582,18 +604,30 @@ func (runner Runner) OpenRead(remotePath string) (io.ReadCloser, error) {
 	// a path separator or reserved on this computer must not change its folder.
 	base = strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(base)
 	local := filepath.Join(dir, base)
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, "-t", runner.Serial, "file", "recv", remotePath, local)
 	configureCommand(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		cleanup()
-		return nil, fmt.Errorf("hdc file recv: %w: %s", err, strings.TrimSpace(string(output)))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		message := strings.TrimSpace(string(output))
+		if hdcMissingMessage(message) {
+			return nil, fmt.Errorf("hdc file recv: %w: %s", os.ErrNotExist, message)
+		}
+		return nil, fmt.Errorf("hdc file recv: %w: %s", err, message)
 	}
 	if message := hdcFailure(output, nil); message != "" {
 		cleanup()
+		if hdcMissingMessage(message) {
+			return nil, fmt.Errorf("hdc file recv: %w: %s", os.ErrNotExist, message)
+		}
 		return nil, fmt.Errorf("hdc file recv: %s", message)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		cleanup()
+		return nil, ctxErr
 	}
 	info, err := os.Stat(local)
 	if err != nil || info.IsDir() {
@@ -609,6 +643,21 @@ func (runner Runner) OpenRead(remotePath string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("hdc file recv: %w", err)
 	}
 	return &tempReadStream{file: file, cleanup: cleanup}, nil
+}
+
+// hdcMissingMessage reports the hdc/device message for a path that is not
+// there, so an append can create it while genuine failures still fail.
+func hdcMissingMessage(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "no such file") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "not found")
+}
+
+func hdcExistsMessage(text string) bool {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "no such file") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "not found") {
+		return false
+	}
+	return strings.Contains(lower, "exist")
 }
 
 type tempReadStream struct {
@@ -638,9 +687,43 @@ func (runner Runner) OpenWrite(remotePath string, append bool) (io.WriteCloser, 
 
 // OpenWriteContext cancels the send when ctx ends.
 func (runner Runner) OpenWriteContext(ctx context.Context, remotePath string, append bool) (io.WriteCloser, error) {
+	mode := device.WriteTruncate
+	if append {
+		mode = device.WriteAppend
+	}
+	return runner.OpenWriteMode(ctx, remotePath, mode)
+}
+
+// OpenWriteMode opens a write stream that creates or replaces, exclusively
+// creates, or appends to the destination. Close sends the result to the device
+// and waits for it, with the transfer context ending the process if cancelled.
+func (runner Runner) OpenWriteMode(ctx context.Context, remotePath string, mode device.WriteMode) (io.WriteCloser, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
+	}
+	if mode == device.WriteExclusive {
+		// Reserve the name in the device shell with noclobber so an existing
+		// file is refused atomically rather than replaced by hdc file send.
+		quoted, err := quotePath(remotePath)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := runShell(ctx, executable, runner.Serial, "set -C; : > "+quoted); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if hdcExistsMessage(err.Error()) {
+				return nil, fmt.Errorf("hdc exclusive create: %w: %s", os.ErrExist, err)
+			}
+			return nil, fmt.Errorf("hdc exclusive create: %w", err)
+		}
 	}
 	dir, err := os.MkdirTemp("", "motty-hdc-send-")
 	if err != nil {
@@ -653,29 +736,45 @@ func (runner Runner) OpenWriteContext(ctx context.Context, remotePath string, ap
 		return nil, err
 	}
 	stream := &writeStream{runner: runner, executable: executable, ctx: ctx, remote: remotePath, dir: dir, file: file}
-	if append {
+	if mode == device.WriteAppend {
 		// hdc file send replaces the destination, so an append starts from the
-		// bytes already on the device and sends the whole file back.
-		existing, err := runner.OpenRead(remotePath)
-		if err != nil {
+		// bytes already on the device (or nothing for a file not there yet)
+		// and sends the whole file back.
+		existing, err := runner.OpenReadContext(ctx, remotePath)
+		switch {
+		case err == nil:
+			_, copyErr := io.Copy(file, existing)
+			closeErr := existing.Close()
+			if copyErr != nil {
+				_ = file.Close()
+				_ = os.RemoveAll(dir)
+				return nil, copyErr
+			}
+			if closeErr != nil {
+				_ = file.Close()
+				_ = os.RemoveAll(dir)
+				return nil, closeErr
+			}
+		case errors.Is(err, os.ErrNotExist):
+			// Appending to a missing path creates it, matching cat >>.
+		default:
 			_ = file.Close()
 			_ = os.RemoveAll(dir)
 			return nil, err
 		}
-		_, copyErr := io.Copy(file, existing)
-		closeErr := existing.Close()
-		if copyErr != nil {
-			_ = file.Close()
-			_ = os.RemoveAll(dir)
-			return nil, copyErr
-		}
-		if closeErr != nil {
-			_ = file.Close()
-			_ = os.RemoveAll(dir)
-			return nil, closeErr
-		}
+	} else if mode != device.WriteTruncate && mode != device.WriteExclusive {
+		_ = file.Close()
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("hdc: invalid write mode %d", mode)
 	}
 	return stream, nil
+}
+
+func quotePath(value string) (string, error) {
+	if strings.ContainsRune(value, 0) || strings.ContainsAny(value, "\n\r") {
+		return "", fmt.Errorf("hdc: cannot pass a path with a line break")
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'", nil
 }
 
 type writeStream struct {
@@ -713,12 +812,18 @@ func (stream *writeStream) Close() error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
+	if err := ctx.Err(); err != nil {
+		stream.err = err
+		return err
+	}
 	cmd := exec.CommandContext(ctx, stream.executable, "-t", stream.runner.Serial, "file", "send", stream.file.Name(), stream.remote)
 	configureCommand(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			stream.err = ctxErr
+			return stream.err
+		}
 		stream.err = fmt.Errorf("hdc file send: %w: %s", err, strings.TrimSpace(string(output)))
 		return stream.err
 	}
@@ -753,7 +858,9 @@ func ParseTargets(output string) []Device {
 		switch {
 		case len(fields) >= 3 && isConnectionMode(fields[1]):
 			device.State = normalizeState(fields[2])
-			device.Model = fields[3]
+			if len(fields) >= 4 {
+				device.Model = fields[3]
+			}
 		case len(fields) >= 2 && isConnectionMode(fields[1]):
 			// A verbose row cut off before the state column is still connected.
 			device.State = "device"

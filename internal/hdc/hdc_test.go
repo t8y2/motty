@@ -12,6 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"motty/internal/device"
 )
 
 func TestParseTargetsReadsPlainRows(t *testing.T) {
@@ -35,12 +38,16 @@ func TestParseTargetsReadsVerboseRows(t *testing.T) {
 	output := "connect-key1            USB     Connected       localhost       hdc\n" +
 		"127.0.0.1:5555          TCP     Offline         localhost       hdc\n" +
 		"ABC                     USB     Unauthorized    My_Phone        hdc\n" +
-		"XYZ                     USB     Ready           Test            hdc\n"
+		"XYZ                     USB     Ready           Test            hdc\n" +
+		"THREE                   USB     Offline\n" +
+		"FOUR                    USB     Connected       Pixel\n"
 	want := []Device{
 		{Serial: "connect-key1", State: "device", Model: "localhost"},
 		{Serial: "127.0.0.1:5555", State: "offline", Model: "localhost"},
 		{Serial: "ABC", State: "unauthorized", Model: "My_Phone"},
 		{Serial: "XYZ", State: "device", Model: "Test"},
+		{Serial: "THREE", State: "offline"},
+		{Serial: "FOUR", State: "device", Model: "Pixel"},
 	}
 	if got := ParseTargets(output); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ParseTargets() = %#v, want %#v", got, want)
@@ -388,19 +395,130 @@ func TestRunnerFileStreamsUseHDCFileTransfer(t *testing.T) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing")
-	if _, err := runner.OpenRead(missing); err == nil {
+	if reader, err := runner.OpenRead(missing); err == nil {
+		_ = reader.Close()
 		t.Fatal("OpenRead of a missing file succeeded")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenRead missing error = %v, want os.ErrNotExist", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	writer, err = runner.OpenWriteContext(ctx, remote, false)
+	if writer, err := runner.OpenWriteContext(ctx, remote, false); err == nil {
+		_, _ = writer.Write([]byte("cancelled"))
+		if err := writer.Close(); err == nil {
+			t.Fatal("cancelled send succeeded")
+		}
+	} else if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled open error = %v, want context.Canceled", err)
+	}
+}
+
+func TestRunnerWriteModesKeepCreateExclusiveAndAppendDistinct(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	runner := Runner{HDC: shellHelperHDC(t), Serial: "device-1"}
+	ctx := context.Background()
+
+	newPath := filepath.Join(t.TempDir(), "new.txt")
+	writer, err := runner.OpenWriteMode(ctx, newPath, device.WriteExclusive)
+	if err != nil {
+		t.Fatalf("exclusive create of a new file: %v", err)
+	}
+	if _, err := writer.Write([]byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(newPath); err != nil || string(data) != "one" {
+		t.Fatalf("exclusive create data = %q, %v", data, err)
+	}
+	if writer, err := runner.OpenWriteMode(ctx, newPath, device.WriteExclusive); err == nil {
+		_ = writer.Close()
+		t.Fatal("exclusive create of an existing file succeeded")
+	} else if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("exclusive create error = %v, want os.ErrExist", err)
+	}
+
+	missingAppend := filepath.Join(t.TempDir(), "missing.txt")
+	writer, err = runner.OpenWriteMode(ctx, missingAppend, device.WriteAppend)
+	if err != nil {
+		t.Fatalf("append to a missing file: %v", err)
+	}
+	if _, err := writer.Write([]byte("fresh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(missingAppend); err != nil || string(data) != "fresh" {
+		t.Fatalf("append created data = %q, %v", data, err)
+	}
+	writer, err = runner.OpenWriteMode(ctx, missingAppend, device.WriteAppend)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = writer.Write([]byte("cancelled"))
-	if err := writer.Close(); err == nil {
-		t.Fatal("cancelled send succeeded")
+	if _, err := writer.Write([]byte("more")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(missingAppend); err != nil || string(data) != "freshmore" {
+		t.Fatalf("appended data = %q, %v", data, err)
+	}
+
+	writer, err = runner.OpenWriteMode(ctx, missingAppend, device.WriteTruncate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("replace")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(missingAppend); err != nil || string(data) != "replace" {
+		t.Fatalf("truncate data = %q, %v", data, err)
+	}
+
+	denied := filepath.Join(t.TempDir(), "denied", "file")
+	if writer, err := runner.OpenWriteMode(ctx, denied, device.WriteAppend); err == nil {
+		_ = writer.Close()
+		t.Fatal("append to a denied path succeeded")
+	} else if errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("genuine recv failure was treated as missing: %v", err)
+	}
+}
+
+func TestOpenReadContextCancelsFileRecv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	runner := Runner{HDC: shellHelperHDC(t), Serial: "device-1"}
+	remote := filepath.Join(t.TempDir(), "file.bin")
+	if err := os.WriteFile(remote, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MOTTY_HDC_SLOW_RECV", "1")
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	reader, err := runner.OpenReadContext(ctx, remote)
+	if err == nil {
+		_ = reader.Close()
+		t.Fatal("cancelled receive succeeded")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("receive error = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("cancelled receive took %v", elapsed)
 	}
 }
 
@@ -482,6 +600,13 @@ file)
 		echo "FileTransfer finish"
 		;;
 	recv)
+		case "$first" in
+		*denied*)
+			echo "Permission denied" >&2
+			exit 1
+			;;
+		esac
+		if [ -n "$MOTTY_HDC_SLOW_RECV" ]; then sleep 5; fi
 		cp "$first" "$second"
 		echo "FileTransfer finish"
 		;;

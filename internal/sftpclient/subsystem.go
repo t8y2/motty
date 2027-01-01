@@ -267,6 +267,7 @@ func (worker *Worker) underWay(id uint64) (generation uint64, ctx context.Contex
 	ctx, stop = context.WithCancel(worker.work)
 	if record := worker.transferLocked(id); record != nil {
 		record.stop = stop
+		record.ctx = ctx
 		if record.snapshot.State == TransferCanceled {
 			stop()
 		}

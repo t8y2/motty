@@ -470,8 +470,10 @@ type transferRecord struct {
 	// the transfer up. Cancel and Close end a transfer too, but they are about
 	// the connection, and what the transfer left behind is kept for a retry.
 	canceledByUser bool
-	// stop ends the wait of a running transfer for a subsystem.
+	// stop ends the wait of a running transfer for a subsystem, and ctx tells
+	// its device streams when the transfer is given up.
 	stop context.CancelFunc
+	ctx  context.Context
 	// interrupted is set by Interrupt, which a lost connection calls before it
 	// closes the worker. The goroutine that was running the transfer finishes
 	// without overwriting the state, so a new worker can continue it.
@@ -3205,6 +3207,48 @@ func openCapacityOf(client transferRemote) int {
 	return capacity.OpenCapacity()
 }
 
+// transferContext is the context of transfer id, ending when the transfer is
+// cancelled or the worker closes. It lets a device transport end the process a
+// transfer is waiting on (hdc file recv, for example) instead of running to
+// completion after the user cancelled it.
+func (worker *Worker) transferContext(id uint64) context.Context {
+	if id == 0 {
+		return context.Background()
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if record := worker.transferLocked(id); record != nil && record.ctx != nil {
+		return record.ctx
+	}
+	return context.Background()
+}
+
+// transferFileContextOpener is implemented by a backend whose transfer streams
+// can be cancelled by the transfer that opened them.
+type transferFileContextOpener interface {
+	OpenTransferFileContext(ctx context.Context, path string, flags int) (TransferFile, error)
+}
+
+// remoteContextOpener is implemented by a backend whose plain file reader can
+// be cancelled by the transfer that opened it.
+type remoteContextOpener interface {
+	OpenContext(ctx context.Context, path string) (io.ReadCloser, error)
+}
+
+func openTransferFileContext(ctx context.Context, client transferRemote, remotePath string, flags int) (TransferFile, error) {
+	if opener, ok := client.(transferFileContextOpener); ok {
+		return opener.OpenTransferFileContext(ctx, remotePath, flags)
+	}
+	return client.OpenTransferFile(remotePath, flags)
+}
+
+func openRemoteFileContext(ctx context.Context, client Remote, remotePath string) (io.ReadCloser, error) {
+	if opener, ok := client.(remoteContextOpener); ok {
+		return opener.OpenContext(ctx, remotePath)
+	}
+	return client.Open(remotePath)
+}
+
 func (worker *Worker) openRemoteTransferFile(client transferRemote, remotePath string, flags int, stop <-chan struct{}, generation, transferID uint64, onBackoff func()) (TransferFile, func(bool), error) {
 	worker.handles.capAt(openCapacityOf(client))
 	for attempt := 0; ; attempt++ {
@@ -3212,7 +3256,7 @@ func (worker *Worker) openRemoteTransferFile(client transferRemote, remotePath s
 		if !ok {
 			return nil, nil, ErrCanceled
 		}
-		file, err := client.OpenTransferFile(remotePath, flags)
+		file, err := openTransferFileContext(worker.transferContext(transferID), client, remotePath, flags)
 		if err == nil {
 			return file, release, nil
 		}
@@ -4658,7 +4702,7 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			}
 			sourcePath := item.remote
 			open := func() (io.ReadCloser, error) {
-				return remoteSource.OpenTransferFile(sourcePath, os.O_RDONLY)
+				return openTransferFileContext(worker.transferContext(next.id), remoteSource, sourcePath, os.O_RDONLY)
 			}
 			info := plannedFileInfo{name: path.Base(sourcePath), size: item.size, mode: item.mode, modTime: item.modTime}
 			bytesBefore, resumedBefore := bytes, resumed
@@ -4990,7 +5034,7 @@ func (worker *Worker) download(held *hold, next request, generation uint64) (fil
 			return 0, 0, 0, fmt.Errorf("sftp: %s is a folder", next.remote)
 		}
 		worker.setTotals(next.id, 1, info.Size())
-		source, openErr := client.Open(next.remote)
+		source, openErr := openRemoteFileContext(worker.transferContext(next.id), client, next.remote)
 		if openErr != nil {
 			return 0, 0, 0, openErr
 		}
@@ -7680,7 +7724,7 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 		if createErr != nil {
 			return files, bytes, 0, createErr
 		}
-		source, openErr := client.Open(entry.path)
+		source, openErr := openRemoteFileContext(worker.transferContext(next.id), client, entry.path)
 		if openErr != nil {
 			return files, bytes, 0, openErr
 		}
