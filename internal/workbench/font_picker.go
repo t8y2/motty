@@ -19,8 +19,10 @@ import (
 // the picker is first opened (reading it takes a moment, so never on a paint).
 //
 // Behind the font sit up to maxFallbackFonts more families, tried in order for the
-// characters it has no glyph for (a Latin programming font and a CJK one, say). The
-// picker serves both: it opens for the font, or for the next fallback.
+// characters it has no glyph for (a Latin programming font and a CJK one, say). Any
+// installed family can be a fallback, fixed-pitch or not, while the font itself is
+// chosen from the fixed-pitch families. The picker serves both: it opens for the
+// font, or for the next fallback.
 //
 // The same picker also chooses the interface's font (interface_font.go): what
 // differs between the three is the list of families it offers, the rows it adds
@@ -62,20 +64,25 @@ type fontList struct {
 }
 
 // pickerList is the list the open picker offers: the fixed-pitch families for the
-// terminal, every family for the interface.
+// terminal's own font, every installed family for a fallback and for the interface.
 func (state *State) pickerList() *fontList {
-	if state.fonts.kind == pickInterfaceFont {
+	switch state.fonts.kind {
+	case pickInterfaceFont:
 		return &state.uiFont.fontList
+	case pickFallbackFont:
+		return &state.fonts.all
 	}
 	return &state.fonts.fontList
 }
 
-// pickerFamilies reads the installed families the open picker offers.
+// pickerFamilies reads the installed families the open picker offers: only the
+// fixed-pitch ones for the terminal's own font, every installed family for a
+// fallback and for the interface.
 func (state *State) pickerFamilies() func() []string {
-	if state.fonts.kind == pickInterfaceFont {
-		return state.options.FontFamilies
+	if state.fonts.kind == pickTerminalFont {
+		return state.options.MonoFamilies
 	}
-	return state.options.MonoFamilies
+	return state.options.FontFamilies
 }
 
 // fallbackActions are the buttons of the fallback fonts row: add one more while there
@@ -131,10 +138,12 @@ type fontsUI struct {
 	// the user's choice, is never saved, and is not offered in the picker.
 	symbol string
 	fontList
-	// available is every installed family read while validating the saved
-	// terminal face; it filters saved fallbacks without measuring all
-	// fixed-pitch candidates at start, until the picker reads that list.
-	available []string
+	// all is every installed family, fixed-pitch or not: the list the fallback
+	// picker offers, and the one a saved fallback family is checked against. It is
+	// read while validating the saved terminal face and when the fallback picker
+	// opens; the embedded list is only the fixed-pitch families the terminal's own
+	// font is chosen from.
+	all fontList
 	// kind is what the picker is open for; the fields below are the picker's,
 	// whichever it is open for.
 	kind fontPickerKind
@@ -204,15 +213,13 @@ func (state *State) fallbackDescription() string {
 	return fonts.fallbackText
 }
 
-// installedFamily reports whether the system listed family. While the list has not
-// been read every family is taken to be installed: the face is made again once it
-// arrives.
+// installedFamily reports whether the system listed family among the installed
+// families. While the complete list has not been read every family is taken to be
+// installed: the face is made again once it arrives. The fixed-pitch list is not
+// consulted: a fallback family need not be fixed-pitch.
 func (state *State) installedFamily(family string) bool {
-	if state.fonts.installed != nil {
-		return slices.Contains(state.fonts.installed, family)
-	}
-	if len(state.fonts.available) > 0 {
-		return slices.Contains(state.fonts.available, family)
+	if state.fonts.all.installed != nil {
+		return slices.Contains(state.fonts.all.installed, family)
 	}
 	return true
 }
@@ -319,7 +326,7 @@ func (state *State) validateTerminalFont() {
 	}
 	family := state.fonts.family
 	state.listFonts(state.options.FontFamilies, func(s *State, families []string) {
-		s.fonts.available = families
+		s.fonts.all.installed = families
 		s.fonts.built = false
 		if s.fonts.family != family {
 			return // the user chose another while the list was being read

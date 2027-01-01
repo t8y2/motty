@@ -86,7 +86,7 @@ func TestTerminalFontValidationReadsAllFamiliesWithoutMonoScan(t *testing.T) {
 	seed.Close()
 
 	state := newTestState(t, options)
-	waitFor(t, state, func() bool { return state.fonts.available != nil })
+	waitFor(t, state, func() bool { return state.fonts.all.installed != nil })
 	if state.fonts.family != "Menlo" {
 		t.Fatalf("the saved terminal font became %q", state.fonts.family)
 	}
@@ -97,6 +97,51 @@ func TestTerminalFontValidationReadsAllFamiliesWithoutMonoScan(t *testing.T) {
 	case <-monoScanned:
 		t.Fatal("startup measured the fixed-pitch families")
 	default:
+	}
+}
+
+// A fallback may be any installed family: the CJK fonts a terminal usually
+// falls back to are proportional, so the fallback picker offers every installed
+// family while the terminal's own font stays fixed-pitch. A fallback chosen there
+// also stays in the face after the terminal-font picker has read its fixed-pitch
+// list, which must not make a proportional fallback look uninstalled.
+func TestFallbackPickerOffersEveryInstalledFamily(t *testing.T) {
+	options := fontOptions(t, testFonts)
+	all := []string{"Fira Code", "Iosevka", "JetBrains Mono", "Menlo", "Noto Sans CJK SC"}
+	options.FontFamilies = func() []string { return all }
+	state := newTestState(t, options)
+	state.useTerminalFont(fontEntry{family: "Menlo"})
+
+	// Read the fixed-pitch list first, as a user choosing the font would.
+	state.openFontPicker(false)
+	waitForPicker(t, state, func() bool { return !state.fonts.loading })
+	state.cancelFontPicker()
+
+	state.openFontPicker(true)
+	waitForPicker(t, state, func() bool { return !state.fonts.all.loading })
+	state.refreshFontPicker()
+	offered := map[string]bool{}
+	for _, index := range state.fonts.filtered {
+		offered[state.fonts.entries[index].family] = true
+	}
+	if !offered["Noto Sans CJK SC"] {
+		t.Fatalf("the fallback picker does not offer the proportional CJK family: %v", offered)
+	}
+	if offered["Menlo"] {
+		t.Fatalf("the fallback picker offers the terminal's own font: %v", offered)
+	}
+	typeInto(state, hitFontPickerSearch, "noto")
+	paintedTexts(state)
+	clickFontPickerRow(t, state, 0)
+	state.Click(hitFontPickerConfirm)
+	if state.modal != modalNone {
+		t.Fatalf("confirming the fallback left modal %d open", state.modal)
+	}
+	if got := state.fonts.fallbacks; len(got) != 1 || got[0] != "Noto Sans CJK SC" {
+		t.Fatalf("fallbacks = %v", got)
+	}
+	if got := gfx.MonoFallbacks(state.terminalFace()); len(got) != 1 || got[0] != "Noto Sans CJK SC" {
+		t.Fatalf("the terminal face's fallbacks = %v, want the proportional family kept", got)
 	}
 }
 
