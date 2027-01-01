@@ -192,6 +192,32 @@ func TestRenameKeepsTheBlock(t *testing.T) {
 	}
 }
 
+func TestRenameKeepsAllDedicatedBlocks(t *testing.T) {
+	config, path := loadText(t, "Host old\n HostName server.example\nHost old\n User deploy\n Port 2222\n")
+	if err := config.Rename("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(config *Config) {
+		t.Helper()
+		host, ok := config.Host("new")
+		if !ok || host.HostName != "server.example" || host.User != "deploy" || host.Port != 2222 {
+			t.Errorf("evaluated host = %+v, %v", host, ok)
+		}
+		if host, ok := config.Host("old"); ok {
+			t.Errorf("old alias remains: %+v", host)
+		}
+	}
+	check(config)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(reloaded)
+}
+
 func TestSaveCreatesMissingFileAndDirectoryPrivately(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".ssh", "config")
 	config, err := Load(path)
