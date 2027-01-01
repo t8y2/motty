@@ -3,7 +3,9 @@ package filecontent
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
 )
@@ -34,7 +36,7 @@ func detectLegacyText(data []byte, limit int) (Text, error) {
 		minScore     = 80
 		minScoreLead = 15
 	)
-	candidates, err := chardet.NewTextDetector().DetectAll(data[:min(len(data), sampleBytes)])
+	candidates, err := chardet.NewTextDetector().DetectAll(detectionSample(data, sampleBytes))
 	if err != nil || candidates[0].Confidence < minScore ||
 		(len(candidates) > 1 && candidates[0].Confidence-candidates[1].Confidence < minScoreLead) {
 		return Text{}, ErrChooseEncoding
@@ -67,4 +69,30 @@ func detectLegacyText(data []byte, limit int) (Text, error) {
 		return Text{}, ErrChooseEncoding
 	}
 	return decoded, nil
+}
+
+// detectionSample returns at most limit bytes of data for the detector. Only
+// bytes above ASCII tell legacy charsets apart, and a long source file or log
+// can start with more plain ASCII than the sample holds, so a file that does
+// not fit is represented by its lines that have such bytes. A line feed is
+// never part of a multibyte character in the charsets the detector can name.
+func detectionSample(data []byte, limit int) []byte {
+	if len(data) <= limit {
+		return data
+	}
+	sample := make([]byte, 0, limit)
+	for line := range bytes.Lines(data) {
+		start := slices.IndexFunc(line, func(b byte) bool { return b >= utf8.RuneSelf })
+		if start < 0 {
+			continue
+		}
+		if room := limit - len(sample); len(line) > room {
+			// The first byte above ASCII always starts a character, so the
+			// plain start of a very long line can be left out.
+			line = line[start:]
+			return append(sample, line[:min(len(line), room)]...)
+		}
+		sample = append(sample, line...)
+	}
+	return sample
 }

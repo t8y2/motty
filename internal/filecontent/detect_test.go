@@ -69,3 +69,23 @@ func TestDecodeDocumentGuessesWhenTheHostEncodingCannotDecodeTheFile(t *testing.
 		t.Fatalf("fallback = %+v, %v", decoded, err)
 	}
 }
+
+func TestDecodeDocumentDetectsLegacyTextAfterALongASCIIStart(t *testing.T) {
+	const comment = "配置文件：请检查服务器地址和端口设置。服务器启动失败，请检查日志。"
+	for name, value := range map[string]string{
+		"lines":         strings.Repeat("static const int value = 1;\n", 1500) + strings.Repeat("// "+comment+"\n", 5),
+		"one long line": strings.Repeat("value = 1; ", 4000) + "/* " + comment + comment + " */",
+		"few per page":  strings.Repeat(strings.Repeat("return compute(value, other);\n", 1200)+"// "+comment+"\n", 4),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data, err := Encode(value, Format{Encoding: "GBK"}, testTextLimit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := DecodeDocument(data, "", testTextLimit)
+			if err != nil || doc.Format.Encoding != "GBK" || doc.Value != value {
+				t.Fatalf("automatic decode = %s, %v; want the GBK text", doc.Format.Encoding, err)
+			}
+		})
+	}
+}
