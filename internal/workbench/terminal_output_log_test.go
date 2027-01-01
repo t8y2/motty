@@ -51,9 +51,9 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 			want:   "XYcdef\r\n",
 		},
 		{
-			name:   "shorter UTF-8 CR overwrite preserves untouched suffix",
-			chunks: []string{"你好世界\r甲\r\n", "abcdef\r中\r\n", "你好\rAB\r\n"},
-			want:   "甲好世界\r\n中bcdef\r\nAB\r\n",
+			name:   "shorter UTF-8 CR overwrite matches terminal cell width",
+			chunks: []string{"你好世界\r甲\r\n", "abcdef\r中\r\n", "你好\rAB\r\n", "中cdef\rX\r\n", "a好def\r中\r\n"},
+			want:   "甲好世界\r\n中cdef\r\nAB好\r\nX cdef\r\n中 def\r\n",
 		},
 		{
 			name:   "shorter prompt redraw without erase preserves suffix",
@@ -71,9 +71,19 @@ func TestOutputLogNormalizesCarriageReturns(t *testing.T) {
 			want:   "XY\r\n",
 		},
 		{
-			name:   "private or non-zero CSI K does not erase suffix",
-			chunks: []string{"abcdef\rXY\x1b[?0K\r\n", "abcdef\rXY\x1b[1K\r\n", "abcdef\rXY\x1b[2K\r\n", "abcdef\rXY\x1b[256K\r\n"},
-			want:   "XYcdef\r\nXYcdef\r\nXYcdef\r\nXYcdef\r\n",
+			name:   "CSI 1 K across chunks erases from start through cursor",
+			chunks: []string{"abcdef\rXY", "\x1b[1", "K\r\n", "a中def\rX", "\x1b[", "1K\r\n"},
+			want:   "   def\r\n   def\r\n",
+		},
+		{
+			name:   "CSI 2 K across chunks erases entire line",
+			chunks: []string{"abcdef", "\x1b[", "2K\r\n", "abcdef", "\x1b[2", "K\rnew\r\n", "abcdef\r\x1b[2", "Knew\r\n"},
+			want:   "\r\nnew\r\nnew\r\n",
+		},
+		{
+			name:   "private or out-of-range CSI K does not erase suffix",
+			chunks: []string{"abcdef\rXY\x1b[?0K\r\n", "abcdef\rXY\x1b[?2K\r\n", "abcdef\rXY\x1b[3K\r\n", "abcdef\rXY\x1b[0;2K\r\n", "abcdef\rXY\x1b[256K\r\n"},
+			want:   "XYcdef\r\nXYcdef\r\nXYcdef\r\nXYcdef\r\nXYcdef\r\n",
 		},
 		{
 			name:   "prompt redraw across chunks keeps only final line",
@@ -168,9 +178,22 @@ func TestOutputLogOversizedLineFlushesWithoutBareCR(t *testing.T) {
 
 	atCap := strings.Repeat("a", outputLogMaxLine)
 	got = stripOutputLogChunks([]string{atCap + "\r中\r\n"})
-	want = "中" + atCap[1:] + "\r\n"
+	want = "中" + atCap[2:] + "\r\n"
 	if got != want {
 		t.Fatalf("at-cap multibyte CR overwrite mismatch: len=%d want=%d bareCR=%v", len(got), len(want), hasBareCR(got))
+	}
+}
+
+func BenchmarkOutputLogStripperWideOverwrite64K(b *testing.B) {
+	line := strings.Repeat("a", outputLogMaxLine)
+	redraw := "\r" + strings.Repeat("中", outputLogMaxLine/2) + "\r\n"
+	src := []byte(line + redraw)
+	var strip outputLogStripper
+	var dst []byte
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		dst = strip.append(dst[:0], src, nil)
+		dst = strip.finish(dst)
 	}
 }
 

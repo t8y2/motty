@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
+	"motty/internal/term"
 	"motty/internal/termoutput"
 )
 
@@ -18,28 +19,43 @@ import (
 // outputLogStripper turns a stream of terminal output into the text it leaves
 // on the screen: printable characters (the bytes arrive already decoded to
 // UTF-8), tabs and newlines are kept; escape sequences and the other C0
-// controls are dropped. Carriage returns are normalized as a single line
-// buffer: leading or redundant CRs are dropped, CR+LF collapses to a single
-// CRLF, a CR followed by printable text overwrites from column zero while
-// preserving any untouched suffix, and CSI K / CSI 0 K erases from the cursor
-// to the end of the line. It is a streaming state machine, so sequences and
-// line endings that straddle chunk boundaries behave identically to a single
-// write. A final byte that ends no sequence is dropped with it, the way the
-// emulator would.
+// controls are dropped. Carriage returns are normalized as a cell-indexed line
+// buffer matching the terminal's column widths (via term.Width): leading or
+// redundant CRs are dropped, CR+LF collapses to a single CRLF, a CR followed
+// by printable text overwrites in place from column zero (O(1) per rune,
+// preserving untouched suffixes and repairing split wide characters), and
+// CSI K (0, 1, 2) erases matching cells. It is a streaming state machine, so
+// sequences and line endings that straddle chunk boundaries behave identically
+// to a single write. A final byte that ends no sequence is dropped with it,
+// the way the emulator would.
 //
-// outputLogMaxLine caps the buffered line so an unbounded single-line stream
-// cannot grow memory without limit.
+// outputLogMaxLine caps the buffered cell count so an unbounded single-line
+// stream cannot grow memory without limit.
 const outputLogMaxLine = 64 << 10
+
+type logCellKind uint8
+
+const (
+	logCellNormal logCellKind = iota
+	logCellWideHead
+	logCellWideTail
+)
+
+type logCell struct {
+	r    rune
+	kind logCellKind
+}
 
 type outputLogStripper struct {
 	state        uint8
 	afterCR      bool // resumeLine saw a trailing '\r' already written to disk
 	pendingCR    bool // saw '\r' on the current line; wait for '\n', erase, or overwrite
 	lineOverflow bool // prefix of the current line was already written to dst
-	csiInvalid   bool // CSI had a private prefix, intermediate, or extra params
-	csiNonZero   bool // CSI had a non-zero parameter digit
+	csiInvalid   bool // CSI had a private prefix, intermediate, or multiple params
+	csiParam     int  // saturating first CSI parameter for EL (CSI Ps K)
 	cursor       int
-	line         []byte
+	cells        []logCell
+	combining    map[int][]rune // optional zero-width marks attached to a cell index
 	lineStamp    []byte
 	utf8Len      uint8
 	utf8Buf      [utf8.UTFMax]byte
@@ -54,7 +70,8 @@ const (
 )
 
 func (strip *outputLogStripper) clearLine() {
-	strip.line = strip.line[:0]
+	strip.cells = strip.cells[:0]
+	strip.combining = nil
 	strip.lineStamp = strip.lineStamp[:0]
 	strip.cursor = 0
 	strip.pendingCR = false
@@ -63,98 +80,172 @@ func (strip *outputLogStripper) clearLine() {
 }
 
 func (strip *outputLogStripper) flushLine(dst []byte) []byte {
-	strip.flushUTF8()
 	dst = append(dst, strip.lineStamp...)
-	dst = append(dst, strip.line...)
-	strip.line = strip.line[:0]
+	for i, c := range strip.cells {
+		if c.kind == logCellWideTail {
+			continue
+		}
+		if c.r == 0 {
+			dst = append(dst, ' ')
+		} else {
+			dst = utf8.AppendRune(dst, c.r)
+		}
+		if strip.combining != nil {
+			for _, m := range strip.combining[i] {
+				dst = utf8.AppendRune(dst, m)
+			}
+		}
+	}
+	strip.cells = strip.cells[:0]
+	strip.combining = nil
 	strip.lineStamp = strip.lineStamp[:0]
 	strip.cursor = 0
 	return dst
 }
 
-func (strip *outputLogStripper) writeRuneBytes(data []byte) {
-	if strip.cursor >= len(strip.line) {
-		strip.line = append(strip.line, data...)
-		strip.cursor = len(strip.line)
+// repairWide blanks an orphaned half of a double-width character, matching
+// internal/term.Terminal.repairWide.
+func (strip *outputLogStripper) repairWide(x int) {
+	if x < 0 || x >= len(strip.cells) {
 		return
 	}
-	_, oldSize := utf8.DecodeRune(strip.line[strip.cursor:])
-	newSize := len(data)
-	switch {
-	case newSize == oldSize:
-		copy(strip.line[strip.cursor:], data)
-	case newSize < oldSize:
-		copy(strip.line[strip.cursor:], data)
-		copy(strip.line[strip.cursor+newSize:], strip.line[strip.cursor+oldSize:])
-		strip.line = strip.line[:len(strip.line)-(oldSize-newSize)]
-	default:
-		grow := newSize - oldSize
-		need := len(strip.line) + grow
-		if need > cap(strip.line) {
-			newCap := max(need, cap(strip.line)*2)
-			next := make([]byte, need, newCap)
-			copy(next, strip.line[:strip.cursor])
-			copy(next[strip.cursor:], data)
-			copy(next[strip.cursor+newSize:], strip.line[strip.cursor+oldSize:])
-			strip.line = next
-			strip.cursor += newSize
-			return
+	switch strip.cells[x].kind {
+	case logCellWideTail:
+		if x == 0 || strip.cells[x-1].kind != logCellWideHead {
+			strip.cells[x] = logCell{r: ' '}
+			delete(strip.combining, x)
 		}
-		strip.line = strip.line[:need]
-		copy(strip.line[strip.cursor+newSize:], strip.line[strip.cursor+oldSize:])
-		copy(strip.line[strip.cursor:], data)
+	case logCellWideHead:
+		if x+1 >= len(strip.cells) || strip.cells[x+1].kind != logCellWideTail {
+			strip.cells[x] = logCell{r: ' '}
+			delete(strip.combining, x)
+		}
 	}
-	strip.cursor += newSize
 }
 
-func (strip *outputLogStripper) flushUTF8() {
+func (strip *outputLogStripper) writeRune(dst []byte, r rune, timestamp []byte) []byte {
+	width := term.Width(r)
+	if width == 0 {
+		if strip.lineOverflow {
+			return utf8.AppendRune(dst, r)
+		}
+		if strip.cursor > 0 && strip.cursor <= len(strip.cells) {
+			idx := strip.cursor - 1
+			if strip.cells[idx].kind == logCellWideTail && idx > 0 {
+				idx--
+			}
+			if strip.combining == nil {
+				strip.combining = make(map[int][]rune)
+			}
+			strip.combining[idx] = append(strip.combining[idx], r)
+		}
+		return dst
+	}
+	if strip.lineOverflow {
+		return utf8.AppendRune(dst, r)
+	}
+	if width < 1 {
+		width = 1
+	}
+	if len(strip.cells) == 0 && len(timestamp) != 0 {
+		strip.lineStamp = append(strip.lineStamp[:0], timestamp...)
+	}
+	if strip.cursor+width > outputLogMaxLine {
+		dst = strip.flushLine(dst)
+		strip.lineOverflow = true
+		return utf8.AppendRune(dst, r)
+	}
+	for len(strip.cells) < strip.cursor+width {
+		strip.cells = append(strip.cells, logCell{r: ' '})
+	}
+	if width == 2 {
+		strip.cells[strip.cursor] = logCell{r: r, kind: logCellWideHead}
+		strip.cells[strip.cursor+1] = logCell{kind: logCellWideTail}
+		delete(strip.combining, strip.cursor)
+		delete(strip.combining, strip.cursor+1)
+		strip.repairWide(strip.cursor - 1)
+		strip.repairWide(strip.cursor + 2)
+		strip.cursor += 2
+		return dst
+	}
+	strip.cells[strip.cursor] = logCell{r: r, kind: logCellNormal}
+	delete(strip.combining, strip.cursor)
+	strip.repairWide(strip.cursor - 1)
+	strip.repairWide(strip.cursor + 1)
+	strip.cursor++
+	return dst
+}
+
+func (strip *outputLogStripper) flushUTF8Into(dst []byte, timestamp []byte) []byte {
 	if strip.utf8Len == 0 {
-		return
+		return dst
 	}
 	for strip.utf8Len > 0 {
-		_, size := utf8.DecodeRune(strip.utf8Buf[:strip.utf8Len])
+		r, size := utf8.DecodeRune(strip.utf8Buf[:strip.utf8Len])
 		if size <= 0 {
 			size = 1
 		}
-		strip.writeRuneBytes(strip.utf8Buf[:size])
+		dst = strip.writeRune(dst, r, timestamp)
 		remaining := int(strip.utf8Len) - size
 		copy(strip.utf8Buf[:remaining], strip.utf8Buf[size:strip.utf8Len])
 		strip.utf8Len = uint8(remaining)
 	}
+	return dst
 }
 
-func (strip *outputLogStripper) eraseToEnd() {
+func (strip *outputLogStripper) eraseLine(dst []byte, mode int, timestamp []byte) []byte {
 	if strip.lineOverflow {
-		return
+		return dst
 	}
-	strip.flushUTF8()
+	dst = strip.flushUTF8Into(dst, timestamp)
 	if strip.pendingCR {
 		strip.cursor = 0
 		strip.pendingCR = false
 	}
-	if strip.cursor < len(strip.line) {
-		strip.line = strip.line[:strip.cursor]
+	switch mode {
+	case 0:
+		if strip.cursor < len(strip.cells) {
+			for i := strip.cursor; i < len(strip.cells); i++ {
+				delete(strip.combining, i)
+			}
+			strip.cells = strip.cells[:strip.cursor]
+			strip.repairWide(strip.cursor - 1)
+		}
+	case 1:
+		end := min(strip.cursor+1, len(strip.cells))
+		for i := 0; i < end; i++ {
+			strip.cells[i] = logCell{r: ' '}
+			delete(strip.combining, i)
+		}
+		strip.repairWide(end)
+	case 2:
+		strip.cells = strip.cells[:0]
+		strip.combining = nil
+		strip.cursor = 0
+	default:
+		return dst
 	}
-	if len(strip.line) == 0 {
+	if len(strip.cells) == 0 {
 		strip.lineStamp = strip.lineStamp[:0]
 	}
+	return dst
 }
 
 func (strip *outputLogStripper) ground(dst []byte, b byte, timestamp []byte) []byte {
 	switch b {
 	case '\r':
-		strip.flushUTF8()
+		dst = strip.flushUTF8Into(dst, timestamp)
 		if !strip.afterCR {
 			strip.pendingCR = true
 		}
 	case '\n':
-		strip.flushUTF8()
+		dst = strip.flushUTF8Into(dst, timestamp)
 		if strip.afterCR {
 			strip.afterCR = false
 			return append(dst, '\n')
 		}
 		if !strip.lineOverflow {
-			if len(strip.line) == 0 {
+			if len(strip.cells) == 0 {
 				dst = append(dst, timestamp...)
 			} else {
 				dst = strip.flushLine(dst)
@@ -189,27 +280,13 @@ func (strip *outputLogStripper) ground(dst []byte, b byte, timestamp []byte) []b
 		if strip.lineOverflow {
 			return append(dst, b)
 		}
-		if strip.cursor >= len(strip.line) {
-			if len(strip.line) >= outputLogMaxLine {
-				dst = strip.flushLine(dst)
-				strip.lineOverflow = true
-				return append(dst, b)
-			}
-			if len(strip.line) == 0 && len(timestamp) != 0 {
-				strip.lineStamp = append(strip.lineStamp[:0], timestamp...)
-			}
-			strip.line = append(strip.line, b)
-			strip.cursor = len(strip.line)
-			return dst
-		}
 		if b < utf8.RuneSelf && strip.utf8Len == 0 {
-			strip.writeRuneBytes([]byte{b})
-			return dst
+			return strip.writeRune(dst, rune(b), timestamp)
 		}
 		strip.utf8Buf[strip.utf8Len] = b
 		strip.utf8Len++
 		if strip.utf8Len == utf8.UTFMax || utf8.FullRune(strip.utf8Buf[:strip.utf8Len]) {
-			strip.flushUTF8()
+			return strip.flushUTF8Into(dst, timestamp)
 		}
 	}
 	return dst
@@ -218,7 +295,8 @@ func (strip *outputLogStripper) ground(dst []byte, b byte, timestamp []byte) []b
 // finish emits any incomplete line buffered when logging stops, dropping a
 // trailing bare carriage return.
 func (strip *outputLogStripper) finish(dst []byte) []byte {
-	if !strip.lineOverflow && len(strip.line) > 0 {
+	dst = strip.flushUTF8Into(dst, nil)
+	if !strip.lineOverflow && len(strip.cells) > 0 {
 		dst = strip.flushLine(dst)
 	}
 	strip.afterCR = false
@@ -241,7 +319,7 @@ func (strip *outputLogStripper) append(dst, src, timestamp []byte) []byte {
 			case b == '[':
 				strip.state = logCSI
 				strip.csiInvalid = false
-				strip.csiNonZero = false
+				strip.csiParam = 0
 			case b == ']', b == 'P', b == 'X', b == '^', b == '_':
 				strip.state = logString
 			case b == 0x1b:
@@ -253,18 +331,18 @@ func (strip *outputLogStripper) append(dst, src, timestamp []byte) []byte {
 			}
 		case logCSI:
 			switch {
-			case b == '0':
-				// Parameter 0 keeps EL (CSI 0 K) eligible.
-			case b >= '1' && b <= '9':
-				strip.csiNonZero = true
+			case b >= '0' && b <= '9':
+				if strip.csiParam < 10 {
+					strip.csiParam = strip.csiParam*10 + int(b-'0')
+				}
 			case b >= 0x30 && b <= 0x3f, b >= 0x20 && b <= 0x2f:
 				// Private prefixes, separators, or intermediates.
 				strip.csiInvalid = true
 			case b == 0x1b:
 				strip.state = logEscape
 			default:
-				if b == 'K' && !strip.csiInvalid && !strip.csiNonZero {
-					strip.eraseToEnd()
+				if b == 'K' && !strip.csiInvalid && strip.csiParam <= 2 {
+					dst = strip.eraseLine(dst, strip.csiParam, timestamp)
 				}
 				// The final byte (0x40-0x7e), or noise: either way it ends it.
 				strip.state = logGround
@@ -284,7 +362,7 @@ func (strip *outputLogStripper) append(dst, src, timestamp []byte) []byte {
 				// ESC [ ends an OSC by convention and opens a CSI.
 				strip.state = logCSI
 				strip.csiInvalid = false
-				strip.csiNonZero = false
+				strip.csiParam = 0
 			case b == 0x1b:
 				// Another ESC waits for its own terminator.
 			default:
