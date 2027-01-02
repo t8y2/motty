@@ -1,17 +1,98 @@
 package workbench
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
+	"motty/internal/shellkind"
 )
+
+func TestLocalTerminalPathsUseShellQuoting(t *testing.T) {
+	otherShellWant := `'C:\docs\it'\''s.txt' `
+	if runtime.GOOS == "windows" {
+		otherShellWant = `"C:\docs\it's.txt" `
+	}
+	for _, tc := range []struct {
+		name string
+		kind shellkind.Kind
+		path string
+		want string
+	}{
+		{"PowerShell expression", shellkind.PowerShell, `C:\docs\$(Write-Output INJECTION).txt`, `'C:\docs\$(Write-Output INJECTION).txt' `},
+		{"PowerShell quotes", shellkind.PowerShell, `C:\docs\it's ‘quoted’ ‚and‛.txt`, `'C:\docs\it''s ‘‘quoted’’ ‚‚and‛‛.txt' `},
+		{"POSIX", shellkind.POSIX, `C:\docs\it's.txt`, `'C:\docs\it'\''s.txt' `},
+		{"cmd", shellkind.Cmd, `C:\docs\report.txt`, `"C:\docs\report.txt" `},
+		{"Nushell keeps platform quoting", shellkind.Nushell, `C:\docs\it's.txt`, otherShellWant},
+		{"fish keeps platform quoting", shellkind.Fish, `C:\docs\it's.txt`, otherShellWant},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			session.HostID = localHostID
+			session.term.shell = kindShell{fakeShell: shell, kind: tc.kind}
+			if !dropFilesOnTerminal(t, state, session, tc.path).Handled {
+				t.Fatal("terminal did not consume the drop")
+			}
+			if got := shell.typed(); got != tc.want {
+				t.Fatalf("drop wrote %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocalTerminalPowerShellPathsRoundTrip(t *testing.T) {
+	program, err := exec.LookPath("pwsh")
+	if err != nil && runtime.GOOS == "windows" {
+		program, err = exec.LookPath("powershell.exe")
+	}
+	if err != nil {
+		t.Skip("PowerShell is not installed")
+	}
+	state, _, _, shell := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	session.HostID = localHostID
+	session.term.shell = kindShell{fakeShell: shell, kind: shellkind.PowerShell}
+	paths := []string{
+		`C:\docs\$(Write-Output INJECTION).txt`,
+		`C:\docs\it's ‘quoted’ ‚and‛.txt`,
+		"C:\\docs\\`$HOME 项目.txt",
+	}
+	if !session.sendTerminalPaths(true, paths) {
+		t.Fatal("paths were not sent")
+	}
+	// Interpret the actual terminal input as arguments to a harmless command.
+	// Expansion, lost quotes or split arguments change the JSON round trip.
+	script := `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ` +
+		`function Test-Paths { ConvertTo-Json -Compress -InputObject @($args) }; Test-Paths ` + shell.typed()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "POWERSHELL_TELEMETRY_OPTOUT=1", "POWERSHELL_UPDATECHECK=Off")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("PowerShell: %v\n%s", err, output)
+	}
+	var got []string
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("PowerShell output %q: %v", output, err)
+	}
+	if !reflect.DeepEqual(got, paths) {
+		t.Fatalf("PowerShell received %q, want %q", got, paths)
+	}
+}
 
 func TestLocalTerminalDropRejectsWholeBatchWithControlCharacters(t *testing.T) {
 	state, _, _, shell := liveSession(t)

@@ -184,6 +184,9 @@ jobs:
       - name: Test Windows Save As downloads and overwrite decisions
         working-directory: motty
         run: go test ./internal/sftpclient ./internal/workbench -run '^Test(PickedDownload.*|SFTPSaveAs.*|SFTPPickedDownloadRemovedDuringTransfer)$' -timeout 3m
+      - name: Test terminal path quoting in PowerShell
+        working-directory: motty
+        run: go test ./internal/workbench -run '^Test(LocalTerminal(PathsUseShellQuoting|PowerShellPathsRoundTrip|DropRejectsWholeBatchWithControlCharacters)|InsertSFTPPathsRejectsControlsBeforeWriting)$' -timeout 2m
       - name: Test remote tools platform handling
         working-directory: motty
         run: go test -short -run 'Test(Windows|Darwin|Docker)' ./internal/remotetools
