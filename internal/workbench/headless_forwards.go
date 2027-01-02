@@ -76,14 +76,17 @@ func (h *headlessForwards) List(a tools.ForwardListArgs) (string, error) {
 // application restores them under.
 func savedForwardViews(saved savedState) []forwardView {
 	numbers := savedForwardNumbers(saved.Forwards)
-	views := make([]forwardView, 0, len(saved.Forwards))
+	records := make([]forwardRecord, 0, len(saved.Forwards))
 	for index, entry := range saved.Forwards {
-		forward, ok := forwardRecordFromSaved(entry, numbers[index])
-		if !ok {
-			continue
+		if forward, ok := forwardRecordFromSaved(entry, numbers[index]); ok {
+			records = append(records, forward)
 		}
-		forward.BindAddress = forwardBindAddressFrom(forward, saved.ForwardBindAddresses)
-		views = append(views, forwardViewOf(forward, false))
+	}
+	resolved := resolveForwardBindAddresses(records, saved.ForwardBindAddresses)
+	views := make([]forwardView, len(records))
+	for index, forward := range records {
+		forward.BindAddress = resolved[index]
+		views[index] = forwardViewOf(forward, false)
 	}
 	return views
 }
@@ -161,11 +164,11 @@ func applySavedForwardUpdate(saved *savedState, a tools.ForwardUpdateArgs) forwa
 		if err != nil {
 			return forwardEditFailure("validation_error", "%s", err)
 		}
+		before, target := collectForwardBindRecords(saved.Forwards, saved.ForwardBindAddresses, index)
 		if !changed {
-			forward.BindAddress = forwardBindAddressFrom(forward, saved.ForwardBindAddresses)
+			forward.BindAddress = before[target].BindAddress
 			return forwardEditSaved(forwardViewOf(forward, false))
 		}
-		before, target := collectForwardBindRecords(saved.Forwards, saved.ForwardBindAddresses, index)
 		after := slices.Clone(before)
 		after[target].DestinationHost, after[target].DestinationPort = forward.DestinationHost, forward.DestinationPort
 		updated := entry
@@ -175,9 +178,8 @@ func applySavedForwardUpdate(saved *savedState, a tools.ForwardUpdateArgs) forwa
 		}
 		saved.Forwards[index] = updated
 		saved.ForwardBindAddresses = rewriteForwardBindAddresses(saved.ForwardBindAddresses, before, after)
-		view, _ := forwardRecordFromSaved(updated, forward.ID)
-		view.BindAddress = forwardBindAddressFrom(view, saved.ForwardBindAddresses)
-		return forwardEditSaved(forwardViewOf(view, false))
+		forward.BindAddress = after[target].BindAddress
+		return forwardEditSaved(forwardViewOf(forward, false))
 	}
 	return forwardEditFailure("not_found", "no saved port forward has that forward_id")
 }
@@ -218,8 +220,8 @@ func (h *headlessForwards) Create(a tools.ForwardCreateArgs, host Host) (string,
 		return hostFailureJSON("validation_error", "%s", err), nil
 	}
 	saved.Forwards = append(saved.Forwards, savedForwardOf(forward))
-	for index := range existing {
-		existing[index].BindAddress = forwardBindAddressFrom(existing[index], saved.ForwardBindAddresses)
+	for index, address := range resolveForwardBindAddresses(existing, saved.ForwardBindAddresses) {
+		existing[index].BindAddress = address
 	}
 	saved.ForwardBindAddresses = rewriteForwardBindAddresses(saved.ForwardBindAddresses, existing, append(existing, forward))
 	changes := changedSavedFields(previous, saved)
@@ -281,23 +283,28 @@ func collectForwardBindRecords(forwards []savedForward, addresses map[string]str
 	target := -1
 	for index, entry := range forwards {
 		if record, ok := forwardRecordFromSaved(entry, 0); ok {
-			record.BindAddress = forwardBindAddressFrom(record, addresses)
 			if index == targetIndex {
 				target = len(records)
 			}
 			records = append(records, record)
 		}
 	}
+	for index, address := range resolveForwardBindAddresses(records, addresses) {
+		records[index].BindAddress = address
+	}
 	return records, target
 }
 
 // rewriteForwardBindAddresses replaces the bind-address keys belonging to
-// before with the keys computed for after, leaving unrelated keys untouched.
+// before and after with the keys computed for after, so a stale entry is never
+// inherited by a created or moved rule, leaving unrelated keys untouched.
 func rewriteForwardBindAddresses(previous map[string]string, before, after []forwardRecord) map[string]string {
 	addresses := maps.Clone(previous)
-	for _, forward := range before {
-		delete(addresses, forwardBindKey(forward))
-		delete(addresses, labeledForwardBindKey(forward))
+	for _, list := range [][]forwardRecord{before, after} {
+		for _, forward := range list {
+			delete(addresses, forwardBindKey(forward))
+			delete(addresses, labeledForwardBindKey(forward))
+		}
 	}
 	for key, address := range forwardBindAddresses(after) {
 		if addresses == nil {

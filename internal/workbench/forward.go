@@ -259,9 +259,7 @@ func (forward *forwardRecord) listenerURL() string {
 
 // forwardBindKey names a forward in the device-local listener map. It is the
 // identity the shared records carry (see the "forwards" record key), so renaming a
-// forward on another device does not detach this device's address from it. When
-// two or more rules share endpoints, they are written under labeledForwardBindKey
-// instead so each keeps its own address.
+// unique forward on another device does not detach this device's address from it.
 func forwardBindKey(forward forwardRecord) string {
 	return joinKey(forward.savedMode(), forward.HostAddress, forward.HostUser,
 		strconv.Itoa(int(forward.HostPort)), strconv.Itoa(int(forward.LocalPort)),
@@ -269,7 +267,8 @@ func forwardBindKey(forward forwardRecord) string {
 }
 
 // labeledForwardBindKey includes the case-folded label so rules that share
-// endpoints keep separate device-local addresses.
+// endpoints keep separate device-local addresses and incoming rules cannot
+// inherit another rule's address through the endpoint-only key.
 func labeledForwardBindKey(forward forwardRecord) string {
 	return joinKey(forward.savedMode(), forward.HostAddress, forward.HostUser,
 		strconv.Itoa(int(forward.HostPort)), strconv.Itoa(int(forward.LocalPort)),
@@ -278,8 +277,8 @@ func labeledForwardBindKey(forward forwardRecord) string {
 }
 
 // forwardBindAddresses builds the device-local listener map for forwards,
-// using forwardBindKey for unique endpoints and labeledForwardBindKey only
-// when two or more rules share endpoints.
+// writing labeledForwardBindKey for every rule with a custom address and also
+// forwardBindKey when that rule is the only one with those endpoints.
 func forwardBindAddresses(forwards []forwardRecord) map[string]string {
 	counts := make(map[string]int, len(forwards))
 	for _, forward := range forwards {
@@ -291,14 +290,13 @@ func forwardBindAddresses(forwards []forwardRecord) map[string]string {
 		if address == "" {
 			continue
 		}
-		key := forwardBindKey(forward)
-		if counts[key] > 1 {
-			key = labeledForwardBindKey(forward)
-		}
 		if addresses == nil {
 			addresses = make(map[string]string)
 		}
-		addresses[key] = address
+		addresses[labeledForwardBindKey(forward)] = address
+		if key := forwardBindKey(forward); counts[key] == 1 {
+			addresses[key] = address
+		}
 	}
 	return addresses
 }
@@ -1437,23 +1435,38 @@ func (state *State) applyForwardStartResult(forward *forwardRecord, result forwa
 	state.status = fmt.Sprintf(state.messages.ForwardStartedFmt, forward.displayListener(state.messages), forward.displayDestination(state.messages))
 }
 
-// forwardBindAddressFrom is the device-local address this forward should use,
-// or "" when this device has no custom address for it. A value that is not a
-// literal IP is ignored, so a damaged local document leaves the listener on
-// loopback instead of failing to start.
-func forwardBindAddressFrom(forward forwardRecord, addresses map[string]string) string {
+// resolveForwardBindAddresses returns the device-local address for each rule in
+// forwards, or "" for loopback. A rule uses its label key when present; else it
+// falls back to the endpoint-only key only when no rule with those endpoints
+// has a label key present (which claims that entry). A value that is not a
+// literal IP is ignored, leaving the listener on loopback instead of failing to
+// start.
+func resolveForwardBindAddresses(forwards []forwardRecord, addresses map[string]string) []string {
+	resolved := make([]string, len(forwards))
 	if len(addresses) == 0 {
-		return ""
+		return resolved
 	}
-	address, present := addresses[labeledForwardBindKey(forward)]
-	if !present {
-		address = addresses[forwardBindKey(forward)]
+	claimed := make(map[string]bool, len(forwards))
+	for _, forward := range forwards {
+		if _, present := addresses[labeledForwardBindKey(forward)]; present {
+			claimed[forwardBindKey(forward)] = true
+		}
 	}
-	address = strings.TrimSpace(address)
-	if !validForwardBindAddress(address) || address == "" || address == defaultForwardBindAddress {
-		return ""
+	for index, forward := range forwards {
+		address, present := addresses[labeledForwardBindKey(forward)]
+		if !present {
+			key := forwardBindKey(forward)
+			if claimed[key] {
+				continue
+			}
+			address = addresses[key]
+		}
+		address = strings.TrimSpace(address)
+		if validForwardBindAddress(address) && address != defaultForwardBindAddress {
+			resolved[index] = address
+		}
 	}
-	return address
+	return resolved
 }
 
 // restoreForwards replaces the list of forwards with the shared records alone,
@@ -1473,16 +1486,23 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 	previous := state.forwards
 	state.forwards = nil
 	numbers := savedForwardNumbers(saved)
+	restored := make([]forwardRecord, 0, len(saved))
+	savedIDs := make([]uint32, 0, len(saved))
 	for index, entry := range saved {
 		forward, ok := forwardRecordFromSaved(entry, numbers[index])
 		if !ok {
 			continue
 		}
-		forward.BindAddress = forwardBindAddressFrom(forward, addresses)
+		restored = append(restored, forward)
+		savedIDs = append(savedIDs, entry.ID)
+	}
+	resolved := resolveForwardBindAddresses(restored, addresses)
+	for index, forward := range restored {
+		forward.BindAddress = resolved[index]
 		// A number tells which record this is; an older save without one falls
 		// back to recognising the forward by what it listens on and where it goes.
 		match := -1
-		if entry.ID != 0 {
+		if savedIDs[index] != 0 {
 			match = slices.IndexFunc(previous, func(kept forwardRecord) bool { return kept.ID == forward.ID })
 		}
 		if match < 0 {

@@ -427,8 +427,8 @@ func TestForwardBindAddressesSurviveRename(t *testing.T) {
 				t.Fatalf("restored labeled forward = %+v", state.forwards)
 			}
 			saved := state.snapshot()
-			if len(saved.ForwardBindAddresses) != 1 || saved.ForwardBindAddresses[key] != "::1" {
-				t.Fatalf("snapshot bind addresses = %v, want only %q: %q", saved.ForwardBindAddresses, key, "::1")
+			if len(saved.ForwardBindAddresses) != 2 || saved.ForwardBindAddresses[key] != "::1" || saved.ForwardBindAddresses[labeledKey] != "::1" {
+				t.Fatalf("snapshot bind addresses = %v, want %q and %q: %q", saved.ForwardBindAddresses, key, labeledKey, "::1")
 			}
 			renamed := saved.Forwards[0]
 			renamed.Label = "Renamed"
@@ -437,6 +437,36 @@ func TestForwardBindAddressesSurviveRename(t *testing.T) {
 				t.Fatalf("renamed forward = %+v", state.forwards)
 			}
 		})
+	}
+}
+
+func TestSyncedForwardWithSameEndpointsStaysLoopback(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	addForwardRuleWithBind(t, state, "Local", "0.0.0.0", 8080, "example.test", 80)
+	local := state.forwards[0]
+	saved := state.snapshot()
+	if len(saved.ForwardBindAddresses) != 2 ||
+		saved.ForwardBindAddresses[labeledForwardBindKey(local)] != "0.0.0.0" ||
+		saved.ForwardBindAddresses[forwardBindKey(local)] != "0.0.0.0" {
+		t.Fatalf("unique bind addresses = %v", saved.ForwardBindAddresses)
+	}
+	synced := saved.Forwards[0]
+	synced.Label = "Synced"
+	state.restoreForwardsWithBindAddresses([]savedForward{synced, saved.Forwards[0]}, saved.ForwardBindAddresses)
+	if len(state.forwards) != 2 {
+		t.Fatalf("restored forwards = %+v", state.forwards)
+	}
+	if got := state.forwards[0].listenHost(); got != defaultForwardBindAddress {
+		t.Fatalf("synced forward bind address = %q, want %q", got, defaultForwardBindAddress)
+	}
+	if got := state.forwards[1].listenHost(); got != "0.0.0.0" {
+		t.Fatalf("local forward bind address = %q, want %q", got, "0.0.0.0")
+	}
+
+	// Legacy data from main has only the endpoint-only key, so both rules still load it.
+	state.restoreForwardsWithBindAddresses([]savedForward{synced, saved.Forwards[0]}, map[string]string{forwardBindKey(local): "0.0.0.0"})
+	if len(state.forwards) != 2 || state.forwards[0].listenHost() != "0.0.0.0" || state.forwards[1].listenHost() != "0.0.0.0" {
+		t.Fatalf("legacy duplicate bind addresses = %+v", state.forwards)
 	}
 }
 

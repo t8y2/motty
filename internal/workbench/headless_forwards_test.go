@@ -195,7 +195,10 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 		reloaded, _ := loadSavedForwards(t, path)
 		updatedLocal := local
 		updatedLocal.DestinationHost = newHost
-		if len(reloaded.ForwardBindAddresses) != 1 || reloaded.ForwardBindAddresses[savedForwardBindKey(updatedLocal)] != "0.0.0.0" {
+		updatedLocalRecord, _ := forwardRecordFromSaved(updatedLocal, updatedLocal.ID)
+		if len(reloaded.ForwardBindAddresses) != 2 ||
+			reloaded.ForwardBindAddresses[savedForwardBindKey(updatedLocal)] != "0.0.0.0" ||
+			reloaded.ForwardBindAddresses[labeledForwardBindKey(updatedLocalRecord)] != "0.0.0.0" {
 			t.Fatalf("bind addresses after update = %v", reloaded.ForwardBindAddresses)
 		}
 
@@ -241,7 +244,10 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 		if len(reloaded.Forwards) != 1 || reloaded.Forwards[0].Label != "Local" {
 			t.Fatalf("forwards after removing incoming = %+v", reloaded.Forwards)
 		}
-		if len(reloaded.ForwardBindAddresses) != 1 || reloaded.ForwardBindAddresses[localKey] != "0.0.0.0" {
+		localRecord, _ := forwardRecordFromSaved(local, local.ID)
+		if len(reloaded.ForwardBindAddresses) != 2 ||
+			reloaded.ForwardBindAddresses[localKey] != "0.0.0.0" ||
+			reloaded.ForwardBindAddresses[labeledForwardBindKey(localRecord)] != "0.0.0.0" {
 			t.Fatalf("bind addresses after removing incoming = %v", reloaded.ForwardBindAddresses)
 		}
 		list := listForwards(t, forwards)
@@ -250,7 +256,7 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 		}
 	})
 
-	t.Run("remove keyed rule preserves sibling legacy address", func(t *testing.T) {
+	t.Run("remove keyed rule does not leak endpoint entry to sibling", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.db")
 		first := savedForward{ID: 1, Label: "First", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 8080, DestinationHost: "10.0.0.1", DestinationPort: 80}
 		second := first
@@ -275,12 +281,12 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 			t.Fatalf("removed first forward = %+v", reply)
 		}
 		reloaded, _ := loadSavedForwards(t, path)
-		if len(reloaded.ForwardBindAddresses) != 1 || reloaded.ForwardBindAddresses[legacyKey] != "::1" {
+		if len(reloaded.ForwardBindAddresses) != 0 {
 			t.Fatalf("bind addresses after removing first = %v", reloaded.ForwardBindAddresses)
 		}
 		list := listForwards(t, forwards)
-		if len(list.Forwards) != 1 || list.Forwards[0].ID != 2 || list.Forwards[0].Label != "Second" || list.Forwards[0].BindAddress != "::1" {
-			t.Fatalf("listed remaining legacy forward = %+v", list.Forwards)
+		if len(list.Forwards) != 1 || list.Forwards[0].ID != 2 || list.Forwards[0].Label != "Second" || list.Forwards[0].BindAddress != defaultForwardBindAddress {
+			t.Fatalf("listed remaining forward = %+v", list.Forwards)
 		}
 	})
 
@@ -340,10 +346,13 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 		if reply := parseForwardReply(t, out); reply.Status != "saved" || reply.Forward.ID != 1 || reply.Forward.BindAddress != "0.0.0.0" {
 			t.Fatalf("unshared update reply = %+v", reply)
 		}
+		firstRecord, _ := forwardRecordFromSaved(first, first.ID)
 		reloaded, _ = loadSavedForwards(t, path)
-		if len(reloaded.ForwardBindAddresses) != 2 ||
+		if len(reloaded.ForwardBindAddresses) != 4 ||
 			reloaded.ForwardBindAddresses[firstUniqueKey] != "0.0.0.0" ||
-			reloaded.ForwardBindAddresses[secondUniqueKey] != "::1" {
+			reloaded.ForwardBindAddresses[labeledForwardBindKey(firstRecord)] != "0.0.0.0" ||
+			reloaded.ForwardBindAddresses[secondUniqueKey] != "::1" ||
+			reloaded.ForwardBindAddresses[labeledForwardBindKey(secondRecord)] != "::1" {
 			t.Fatalf("bind addresses after separating endpoints = %v", reloaded.ForwardBindAddresses)
 		}
 		checkListed("separated")
@@ -462,6 +471,37 @@ func TestHeadlessForwardsCreateAndRemove(t *testing.T) {
 	}
 	if reply := parseForwardReply(t, out); reply.Status != "not_found" {
 		t.Fatalf("unknown remove reply = %+v", reply)
+	}
+}
+
+func TestHeadlessForwardsCreateIgnoresStaleBindAddress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	stale := forwardRecord{
+		Label: "Proxy", Mode: portforward.ModeSOCKS5,
+		HostAddress: "staging.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 1080,
+	}
+	if err := saveState(path, savedState{
+		ForwardBindAddresses: map[string]string{
+			forwardBindKey(stale):        "0.0.0.0",
+			labeledForwardBindKey(stale): "::1",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forwards := newHeadlessForwards(path)
+	t.Cleanup(forwards.Close)
+
+	host := Host{Label: "Staging", Address: "staging.example.com", User: "deploy", Port: 22}
+	out, err := forwards.Create(tools.ForwardCreateArgs{Label: "Proxy", Mode: portforward.ModeSOCKS5, LocalPort: 1080}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := parseForwardReply(t, out); reply.Status != "saved" || reply.Forward.BindAddress != defaultForwardBindAddress {
+		t.Fatalf("created forward = %+v", reply)
+	}
+	reloaded, _ := loadSavedForwards(t, path)
+	if len(reloaded.ForwardBindAddresses) != 0 {
+		t.Fatalf("stale bind addresses survived create: %v", reloaded.ForwardBindAddresses)
 	}
 }
 
