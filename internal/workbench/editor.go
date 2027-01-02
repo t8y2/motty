@@ -120,6 +120,8 @@ type hostEditor struct {
 	// loginPrompt is the prompt pattern the login command waits for.
 	loginPrompt text.Editor
 	setEnv      text.Editor
+	// wakeMAC and wakeTarget are the Wake-on-LAN fields under Details.
+	wakeMAC, wakeTarget text.Editor
 	// idleKeepAlive is the Advanced section's inactivity probe: the chosen
 	// interval, its custom value and unit, and what the probe sends.
 	idleKeepAlive   idleKeepAlivePreset
@@ -276,6 +278,8 @@ const (
 	fieldIdleInputCustom
 	fieldResolution
 	fieldNotes
+	fieldWakeMAC
+	fieldWakeTarget
 	fieldCount
 )
 
@@ -316,6 +320,10 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 		return &editor.idleInputCustom
 	case fieldNotes:
 		return &editor.notes
+	case fieldWakeMAC:
+		return &editor.wakeMAC
+	case fieldWakeTarget:
+		return &editor.wakeTarget
 	case fieldETPort:
 		return &editor.etPort
 	default:
@@ -538,6 +546,12 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	if !validHostNotes(editor.value(fieldNotes)) {
 		return messages.ErrHostNotesInvalid
 	}
+	if editor.showsWake() {
+		if _, _, ok := normalizeHostWake(editor.value(fieldWakeMAC), editor.value(fieldWakeTarget)); !ok {
+			editor.detailsOpen = true
+			return messages.ErrHostWake
+		}
+	}
 	candidate := editor.host(0)
 	for _, host := range hosts {
 		if host.ID != ignoreID && sameHost(host, candidate) && sameHostGroup(host, candidate) {
@@ -578,7 +592,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)
-	editor.detailsOpen = host.Notes != "" || host.Color != "" || host.Icon != hostIconAuto
+	editor.wakeMAC, editor.wakeTarget = text.Editor{}, text.Editor{}
+	editor.wakeMAC.Insert(host.WakeMAC)
+	editor.wakeTarget.Insert(host.WakeTarget)
+	editor.detailsOpen = host.Notes != "" || host.WakeMAC != "" || host.Color != "" || host.Icon != hostIconAuto
 	editor.color = text.Editor{}
 	editor.color.Insert(host.Color)
 	editor.label = text.Editor{}
@@ -779,6 +796,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		Encoding:   editor.encoding,
 		AppendTOTP: editor.supportsPasswordTOTP() && editor.appendTOTP,
 	}
+	if editor.protocol.canWake() {
+		host.WakeMAC, host.WakeTarget, _ = normalizeHostWake(editor.value(fieldWakeMAC), editor.value(fieldWakeTarget))
+	}
 	if host.isWSL() {
 		host.Address, host.User = editor.wslDistro, ""
 		if editor.wslUseUser {
@@ -946,6 +966,7 @@ func (editor *hostEditor) reset() {
 	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
+	editor.wakeMAC, editor.wakeTarget = text.Editor{}, text.Editor{}
 	editor.color = text.Editor{}
 	editor.label = text.Editor{}
 	editor.address = text.Editor{}

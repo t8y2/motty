@@ -65,6 +65,7 @@ type hostFormScroll struct {
 	localStartField, remoteStartField                                dialogField
 	sharedFolderField                                                dialogField
 	alternateShellField                                              dialogField
+	wakeMACField, wakeTargetField                                    dialogField
 	wslUserField, startupDirectoryField, startupCommandField         dialogField
 	wslDistroField                                                   ui.FormFieldState
 	wslDistroBox                                                     ui.Box

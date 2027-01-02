@@ -59,6 +59,10 @@ type Host struct {
 	// shell chosen in Settings) and LocalDirectory for its startup folder.
 	// LoginCommand runs in each new shell once it is ready for input.
 	LocalDirectory string
+	// WakeMAC is the MAC address Wake Up sends a Wake-on-LAN packet for, empty
+	// when the host has none. WakeTarget is where the packet goes, an address
+	// with an optional port; empty broadcasts on every local network.
+	WakeMAC, WakeTarget string
 	// Algo, when set, replaces the default SSH algorithms for this host. Nil is
 	// the default, so a host that never asked costs one pointer.
 	Algo *hostAlgo

@@ -525,6 +525,9 @@ type savedHost struct {
 	// host, saved beside System rather than with how it is reached.
 	ProbesAnswered bool `json:"probes_answered,omitempty"`
 	ProbesRefused  bool `json:"probes_refused,omitempty"`
+	// WakeMAC and WakeTarget are where Wake Up sends a Wake-on-LAN packet.
+	WakeMAC    string `json:"wake_mac,omitempty"`
+	WakeTarget string `json:"wake_target,omitempty"`
 	savedTransport
 }
 
@@ -818,6 +821,8 @@ func (state *State) snapshotHosts(previous []savedHost) ([]savedHost, map[string
 			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
 			ProbesAnswered: host.ProbesAnswered,
 			ProbesRefused:  host.ProbesRefused,
+			WakeMAC:        host.WakeMAC,
+			WakeTarget:     host.WakeTarget,
 			savedTransport: host.transport(),
 		}
 		if shared {

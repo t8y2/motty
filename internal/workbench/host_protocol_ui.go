@@ -1097,6 +1097,9 @@ func (state *State) hostFormHeight(sections hostSections, split bool, availWidth
 	editor := &state.editor
 	height := float32(2+2*hostFormRowHeight+advancedHeaderHeight) + state.hostEndpointHeight(availWidth) + state.hostDialogExtra(sections)
 	height += sections.details * (hostFormRowHeight + hostNotesAreaHeight)
+	if editor.showsWake() {
+		height += sections.details * hostFormRowHeight
+	}
 	if !split {
 		height += 44
 	}
