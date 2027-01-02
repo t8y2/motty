@@ -4374,11 +4374,7 @@ func (state *State) declareHostDialog() {
 	// A taller protocol can fit at rest yet overflow for a few frames as
 	// the dialog grows. Don't flash a scrollbar over its rightmost fields.
 	growingToFit := height < layout.Content.Height && bodyHeight <= body.Height
-	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Width: width, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: hitDialogLabel,
-	})
-	dialog.Body(func() {
+	state.declareDraggableHostDialog(title, width, height, hitDialogLabel, func() {
 		if split {
 			ui.Row().Fill().Gap(hostTypeSidebarGap).Children(func() {
 				state.declareHostTypeSidebar()
@@ -4394,8 +4390,7 @@ func (state *State) declareHostDialog() {
 		form.sidebarSearchBox = ui.Box{}
 		form.sidebarItemCount = 0
 		state.declareHostFormBody(title, false, growingToFit)
-	})
-	dialog.Footer(func() { state.declareHostDialogFooter(m.Cancel, submit) })
+	}, func() { state.declareHostDialogFooter(m.Cancel, submit) })
 }
 
 // declareHostDialogFooter declares the form's footer: the Test connection

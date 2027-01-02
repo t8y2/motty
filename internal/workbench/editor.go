@@ -204,6 +204,7 @@ type hostEditor struct {
 	choosingType bool
 	typeSearch   ui.Field
 	pendingFocus gfx.ID
+	drag         hostDialogDrag
 	flow         serial.Flow
 	deleteKeys   term.DeleteKeys
 	enterCRLF    bool
@@ -940,6 +941,7 @@ func (editor *hostEditor) reset() {
 	editor.choosingType = false
 	editor.typeSearch.SetText("")
 	editor.pendingFocus = gfx.ID{}
+	editor.drag.reset()
 	editor.loadWSL(Host{})
 	editor.loadLocalHost(Host{})
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}

@@ -456,11 +456,7 @@ func (state *State) declareHostTypeDialog() {
 	bodyHeight := min(float32(500), max(viewport.Height-220, 260))
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, hostTypeDialogWidth, "", bodyHeight)
 	height = editor.form.dialogHeight(viewport, height)
-	dialog := ui.Dialog(ui.DialogSpec{
-		Title: state.hostDialogTitle(), Width: hostTypeDialogWidth, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: initial,
-	})
-	dialog.Body(func() {
+	state.declareDraggableHostDialog(state.hostDialogTitle(), hostTypeDialogWidth, height, initial, func() {
 		form := &state.editor.form
 		form.chooserItemCount = 0
 		chrome := &state.chrome
@@ -526,8 +522,7 @@ func (state *State) declareHostTypeDialog() {
 				content.DrawOver(chrome.hostTypeChooserDraw)
 			})
 		})
-	})
-	dialog.Footer(func() {
+	}, func() {
 		ui.Button(m.Cancel).Secondary().Hit(hitDialogCancel, m.Cancel)
 	})
 }

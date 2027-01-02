@@ -4353,6 +4353,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if result, handled := state.updateDialogPointer(event); handled {
 		return result
 	}
+	if result, handled := state.hostDialogDragPointer(event); handled {
+		return result
+	}
 	if result, handled := state.remoteProcessDetailsTextPointer(event); handled {
 		return result
 	}
