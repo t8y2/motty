@@ -175,7 +175,7 @@ func (state *State) openHostMemoryEditor(appendText string) {
 	}
 	text, truncated := joinHostMemory(state.loadHostMemory(catalogID), appendText)
 	m := state.messages.AIPanel
-	form := state.openForm(formDialog{
+	form := state.openPanelForm(formDialog{
 		title:       m.HostMemory,
 		description: m.HostMemoryDesc,
 		submit:      state.messages.AISettings.FormSave,

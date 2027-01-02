@@ -335,11 +335,18 @@ func (state *State) initModuleWindows() {
 	}
 }
 
-// modalBlocksPanel reports whether an open main-window modal dialog should
-// block panel interaction. Detached panel windows set detachedInput while
-// rendering or dispatching events so main-window dialogs never freeze them.
+// modalBlocksPanel reports whether an open modal dialog should block panel
+// interaction. Detached panel windows set detachedInput while rendering or
+// dispatching events so main-window dialogs never freeze them, while a form
+// hosted inside that detached window still blocks the panel behind it.
 func (state *State) modalBlocksPanel() bool {
-	return state != nil && state.modal != modalNone && !state.moduleWindows.detachedInput
+	if state == nil {
+		return false
+	}
+	if w := state.moduleWindows.detachedOwner; w != nil && w.formOpen {
+		return true
+	}
+	return state.modal != modalNone && !state.moduleWindows.detachedInput
 }
 
 // after defers fn until after the paint that delivered the event. When the

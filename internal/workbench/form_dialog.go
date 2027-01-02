@@ -118,20 +118,34 @@ type formDialog struct {
 	initial  gfx.ID
 }
 
-// openForm shows a form. The fields are copied in; use the returned form to
-// preset their text.
+func initForm(dst *formDialog, form formDialog, fields ...formField) *formDialog {
+	*dst = form
+	dst.count = copy(dst.fields[:], fields)
+	for index := range dst.fields {
+		// A field copied from another form is bound to that form's editor.
+		dst.fields[index].pageBound, dst.fields[index].shown = false, false
+	}
+	dst.dialogError = ""
+	dst.testRunning = false
+	return dst
+}
+
+// openForm shows a form on the main workbench window. The fields are copied in;
+// use the returned form to preset their text.
 func (state *State) openForm(form formDialog, fields ...formField) *formDialog {
 	state.formSerial++
-	state.form = form
-	state.form.count = copy(state.form.fields[:], fields)
-	for index := range state.form.fields {
-		// A field copied from another form is bound to that form's editor.
-		state.form.fields[index].pageBound, state.form.fields[index].shown = false, false
-	}
-	state.form.dialogError = ""
-	state.form.testRunning = false
+	initForm(&state.form, form, fields...)
 	state.modal = modalForm
 	return &state.form
+}
+
+// openPanelForm shows a form in the detached panel window currently handling
+// an event, or on the main workbench window when invoked from a docked panel.
+func (state *State) openPanelForm(form formDialog, fields ...formField) *formDialog {
+	if w := state.moduleWindows.detachedOwner; w != nil && !w.closed && w.owner == state {
+		return w.openForm(form, fields...)
+	}
+	return state.openForm(form, fields...)
 }
 
 // value is the trimmed-free text of field index.
@@ -167,22 +181,41 @@ const (
 	formChoiceRowGap    = float32(2)
 )
 
-// multilineField is the field that has the focus when it is a multiline one.
-func (state *State) multilineField(hit gfx.ID) *formField {
-	if state.modal != modalForm || hit.Scope() != hitFormFieldList {
+func (form *formDialog) multilineField(hit gfx.ID) *formField {
+	if hit.Scope() != hitFormFieldList {
 		return nil
 	}
-	if field := &state.form.fields[uint32(item(hit))]; field.multiline {
+	index := int(uint32(item(hit)))
+	if index < 0 || index >= form.count {
+		return nil
+	}
+	if field := &form.fields[index]; field.multiline {
 		return field
 	}
 	return nil
 }
 
-func (state *State) formEditor(hit gfx.ID) *text.Editor {
+func (form *formDialog) editor(hit gfx.ID) *text.Editor {
 	if hit.Scope() != hitFormFieldList {
 		return nil
 	}
-	return &state.form.fields[uint32(item(hit))].editor
+	index := int(uint32(item(hit)))
+	if index < 0 || index >= form.count {
+		return nil
+	}
+	return &form.fields[index].editor
+}
+
+// multilineField is the field that has the focus when it is a multiline one.
+func (state *State) multilineField(hit gfx.ID) *formField {
+	if state.modal != modalForm {
+		return nil
+	}
+	return state.form.multilineField(hit)
+}
+
+func (state *State) formEditor(hit gfx.ID) *text.Editor {
+	return state.form.editor(hit)
 }
 
 func (state *State) clickForm(id gfx.ID) {
@@ -320,11 +353,15 @@ const (
 // formProblemHeight is the room the error or test note under the form's fields
 // takes: its gap above and as many lines as its words need at the body's width.
 func (state *State) formProblemHeight(canvas *gfx.Canvas, problem string) float32 {
+	return state.formProblemHeightFor(canvas, formWidth, problem)
+}
+
+func (state *State) formProblemHeightFor(canvas *gfx.Canvas, dialogWidth float32, problem string) float32 {
 	if problem == "" {
 		return 0
 	}
 	metrics := state.Theme().Metrics
-	width := formWidth - 2*(metrics.PadSurface+metrics.GapItem) - 2*formBodyPad
+	width := dialogWidth - 2*(metrics.PadSurface+metrics.GapItem) - 2*formBodyPad
 	// The scratch holds the lines of a reason of ordinary length; a longer one
 	// allocates, which is rare enough not to keep room for.
 	var scratch [8]string
@@ -353,7 +390,10 @@ func (state *State) problemWrapC(problem string) {
 
 // declareFormDialog declares the open form as a dialog of the page.
 func (state *State) declareFormDialog() {
-	form := &state.form
+	state.declareFormDialogFor(&state.form)
+}
+
+func (state *State) declareFormDialogFor(form *formDialog) {
 	initial := hitFormSubmit
 	if form.count > 0 {
 		initial = hitFormFieldList.At(0)
@@ -365,17 +405,18 @@ func (state *State) declareFormDialog() {
 		initial = form.initial
 	}
 	viewport := dialogViewport()
-	bodyHeight := form.bodyHeight(ui.PageTheme()) + state.formProblemHeight(ui.Canvas(), form.formProblem())
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, formWidth, form.description, bodyHeight)
+	width := min(formWidth, max(viewport.Width-32, 1))
+	bodyHeight := form.bodyHeight(ui.PageTheme()) + state.formProblemHeightFor(ui.Canvas(), width, form.formProblem())
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, form.description, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input. The
 	// form stands above a details window it was opened from, which is the layer
 	// the container and process details take. Its own focus scope keeps clicks
 	// and Tab from reaching the dialogs or page controls beneath it.
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: form.title, Description: form.description, Width: formWidth, Height: height, Layer: dialogLayer + 4,
+		Title: form.title, Description: form.description, Width: width, Height: height, Layer: dialogLayer + 4,
 		Scope: formDialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
-	dialog.Body(func() { state.declareFormDialogBody() })
+	dialog.Body(func() { state.declareFormDialogBodyFor(form) })
 	dialog.Footer(func() {
 		cancelLabel := state.messages.Cancel
 		if form.cancelLabel != "" {
@@ -409,7 +450,10 @@ func (state *State) declareFormDialog() {
 // declareFormDialogBody lays out a form: its fields, its consent box and the
 // error or test note under them, and paints the fields into their slots.
 func (state *State) declareFormDialogBody() {
-	form := &state.form
+	state.declareFormDialogBodyFor(&state.form)
+}
+
+func (state *State) declareFormDialogBodyFor(form *formDialog) {
 	column := ui.Column().Fill().PadSides(4, 4, 0, 4)
 	column.Children(func() {
 		if form.batchEdit {
@@ -417,7 +461,7 @@ func (state *State) declareFormDialogBody() {
 				state.declareHostBatchEditFields()
 			})
 		} else {
-			state.declareFormFields()
+			state.declareFormFieldsFor(form)
 		}
 		if form.checkLabel != "" {
 			ui.Column().Height(formConsentHeight).PadSides(8, 0, 4, 0).Children(func() {
@@ -443,7 +487,10 @@ func (state *State) declareFormDialogBody() {
 // reserves for it. Every surface that shows a form declares them here, so a field
 // is the same labelled row wherever the form opens.
 func (state *State) declareFormFields() {
-	form := &state.form
+	state.declareFormFieldsFor(&state.form)
+}
+
+func (state *State) declareFormFieldsFor(form *formDialog) {
 	for index := 0; index < form.count; index++ {
 		field := &form.fields[index]
 		if field.multiline {
@@ -452,7 +499,7 @@ func (state *State) declareFormFields() {
 				field.area.declare(state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
 			})
 		} else {
-			state.declareFormField(index)
+			state.declareFormFieldFor(form, index)
 		}
 	}
 }
@@ -462,7 +509,11 @@ func (state *State) declareFormFields() {
 // typing, scrolled when there are more than fit. The form's own height does
 // not change, and the list opens over whatever stands behind the dialog.
 func (state *State) declareFormChoices(index int, anchor ui.Box) {
-	field := &state.form.fields[index]
+	state.declareFormChoicesFor(&state.form, index, anchor)
+}
+
+func (state *State) declareFormChoicesFor(form *formDialog, index int, anchor ui.Box) {
+	field := &form.fields[index]
 	choices := field.choices
 	if !field.choicesOpen || len(choices) == 0 {
 		return
@@ -473,7 +524,7 @@ func (state *State) declareFormChoices(index int, anchor ui.Box) {
 		Side: components.PopoverBottom, Align: ui.Start, Offset: 4,
 		MatchAnchorWidth: true, Padding: formChoicePanelPad,
 		KeepOpenOnAnchor: true, ConsumeOutsidePress: true,
-	}, func() { state.declareFormChoiceList(index) })
+	}, func() { state.declareFormChoiceListFor(form, index) })
 	if !opens {
 		field.choicesOpen = false
 	}
@@ -482,8 +533,8 @@ func (state *State) declareFormChoices(index int, anchor ui.Box) {
 // declareFormChoiceList is the popover's body: one row per choice, the row
 // holding what the field holds marked as chosen, the rows scrolled when there
 // are more than formChoiceRowsMax.
-func (state *State) declareFormChoiceList(index int) {
-	field := &state.form.fields[index]
+func (state *State) declareFormChoiceListFor(form *formDialog, index int) {
+	field := &form.fields[index]
 	choices := field.choices
 	current := field.editor.String()
 	pal := state.pal
@@ -506,8 +557,7 @@ func (state *State) declareFormChoiceList(index int) {
 						row = row.Background(pal.accentSoft)
 					}
 					if row.Clicked() {
-						ui.After(func() {
-							form := &state.form
+						state.after(func() {
 							form.set(index, choice)
 							form.fields[index].choicesOpen = false
 						})
@@ -530,7 +580,11 @@ func (state *State) declareFormChoiceList(index int) {
 // declareFormField declares a single-line field i of the form: a labelled row around a page
 // text bound to the field's editor. A secret one has a button that reveals it.
 func (state *State) declareFormField(i int) {
-	field, m := &state.form.fields[i], state.messages
+	state.declareFormFieldFor(&state.form, i)
+}
+
+func (state *State) declareFormFieldFor(form *formDialog, i int) {
+	field, m := &form.fields[i], state.messages
 	if !field.pageBound {
 		field.pageField.Bind(&field.editor)
 		field.pageBound = true
@@ -566,9 +620,9 @@ func (state *State) declareFormField(i int) {
 				field.choicesOpen = !field.choicesOpen
 				if field.choicesOpen {
 					// One list at a time: opening this field's closes another's.
-					for other := range state.form.fields[:state.form.count] {
+					for other := range form.fields[:form.count] {
 						if other != i {
-							state.form.fields[other].choicesOpen = false
+							form.fields[other].choicesOpen = false
 						}
 					}
 				}
@@ -576,6 +630,6 @@ func (state *State) declareFormField(i int) {
 		}
 	})
 	if len(field.choices) > 0 {
-		state.declareFormChoices(i, anchor)
+		state.declareFormChoicesFor(form, i, anchor)
 	}
 }

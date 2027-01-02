@@ -2160,7 +2160,7 @@ var traditionalAIPanel = AIPanelMessages{
 	CopyAnswer:          "複製回答",
 	EditMessage:         "編輯訊息",
 	HostMemory:          "主機記憶",
-	HostMemoryDesc:      "針對此已儲存主機的備註，僅儲存在本機。之後向該主機傳送 Ask 或 Agent 請求時，會作為環境事實附帶，不會改變權限。儲存時會脫敏。清空並儲存即可停止附帶。最多 1024 個字元。",
+	HostMemoryDesc:      "僅儲存在本機的已儲存主機備註。請求針對或引用該主機時，會作為環境事實傳送給所選模型，不改變權限。請勿寫入憑證，脫敏僅涵蓋可識別的格式。清空並儲存即停止傳送。最多 1024 個字元。",
 	HostMemoryPH:        "此主機的系統、版面或約定",
 	HostMemoryLimitFmt:  "主機記憶最多 %d 個字元。",
 	HostMemoryTruncated: "訊息已截斷，以符合主機記憶 1024 個字元的上限。",

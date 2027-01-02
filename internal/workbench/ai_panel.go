@@ -1028,8 +1028,6 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		if index, ok := id.In(hitAIAttachRemove); ok {
 			state.aiRemoveAttachment(index)
 		}
-	case id == hitAIHostMemory:
-		state.openHostMemoryEditor("")
 	case id == hitAISetup:
 		state.openAIModelSettings()
 		if ai.needLogin != "" {

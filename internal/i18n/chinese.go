@@ -2160,7 +2160,7 @@ var chineseAIPanel = AIPanelMessages{
 	CopyAnswer:          "复制回答",
 	EditMessage:         "编辑消息",
 	HostMemory:          "主机记忆",
-	HostMemoryDesc:      "针对此已保存主机的备注，仅保存在本机。之后向该主机发送 Ask 或 Agent 请求时，会作为环境事实附带，不会改变权限。保存时会脱敏。清空并保存即可停止附带。最多 1024 个字符。",
+	HostMemoryDesc:      "仅保存在本机的已保存主机备注。请求针对或引用该主机时，会作为环境事实发给所选模型，不改变权限。请勿写入凭据，脱敏仅覆盖可识别的格式。清空并保存即停止发送。最多 1024 个字符。",
 	HostMemoryPH:        "此主机的系统、布局或约定",
 	HostMemoryLimitFmt:  "主机记忆最多 %d 个字符。",
 	HostMemoryTruncated: "消息已截断，以符合主机记忆 1024 个字符的上限。",

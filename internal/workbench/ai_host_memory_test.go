@@ -10,7 +10,9 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 )
 
 func hostMemorySetting(t *testing.T, state *State, catalogID string) (string, bool) {
@@ -441,5 +443,310 @@ func TestHostMemoryJoinTruncatesAtCap(t *testing.T) {
 	}
 	if strings.Contains(got, "secret") {
 		t.Fatalf("join leaked a secret: %q", got)
+	}
+}
+
+func openPinnedDetachedHostMemoryView(t *testing.T, application *app.Application, host *remoteWindowHost) (*State, *detachedPanelWindow, *headless.Session, string, *int) {
+	t.Helper()
+	host.acceptTopmost = true
+	state, _, _ := newModuleWindowTestState(t, application)
+	t.Cleanup(state.Close)
+	withModel(t, state)
+	raiseCalls := 0
+	state.options.Raise = func() { raiseCalls++ }
+	addReadyTargetSession(t, state, 701, "pinned-host", "10.0.7.1")
+	const catalogID = "host_pinned_assistant"
+	state.hosts[len(state.hosts)-1].CatalogID = catalogID
+	state.sessions[len(state.sessions)-1].host.CatalogID = catalogID
+	state.ai.items = []aiItem{{kind: aiAssistant, text: "nginx listens on :8443"}}
+	state.setAIPanelOpen(true)
+	if !state.detachSidePanelAt(sidePanelAssistant, nil) {
+		t.Fatal("assistant panel did not detach")
+	}
+	win := state.moduleWindows.panels[sidePanelAssistant]
+	if win == nil || win.closed {
+		t.Fatal("detached assistant window was not recorded")
+	}
+	view, err := headless.Open(win.config(480, 760, nil), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatalf("headless.Open detached assistant: %v", err)
+	}
+	t.Cleanup(view.Close)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	pin, ok := detachedHitByID(view, detachedPanelPinIDs[sidePanelAssistant])
+	if !ok || pin.Bounds.Width <= 0 {
+		t.Fatal("detached assistant titlebar has no pin button")
+	}
+	if err := view.Click(pin.Bounds.X+pin.Bounds.Width/2, pin.Bounds.Y+pin.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if !win.pinned() {
+		t.Fatal("detached assistant window did not pin")
+	}
+	return state, win, view, catalogID, &raiseCalls
+}
+
+func clickDetachedHit(t *testing.T, view *headless.Session, id gfx.ID) {
+	t.Helper()
+	hit, ok := detachedHitByID(view, id)
+	if !ok || hit.Bounds.Width <= 0 {
+		t.Fatalf("detached window missing hit %v", id)
+	}
+	if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func clickDetachedMenuLabel(t *testing.T, view *headless.Session, label string) {
+	t.Helper()
+	hit, ok := snapshotMenuHit(view, label)
+	if !ok || hit.Bounds.Width <= 0 {
+		t.Fatalf("detached menu missing item %q", label)
+	}
+	if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openDetachedAIMenu(t *testing.T, view *headless.Session, state *State) {
+	t.Helper()
+	row, ok := detachedHitByID(view, hitAIAnswerText.At(0))
+	if !ok || row.Bounds.Width <= 0 {
+		t.Fatal("detached assistant missing message row")
+	}
+	if err := view.RightClick(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if !state.ai.panel.contextMenu.open {
+		t.Fatal("right-click in detached assistant did not open context menu")
+	}
+}
+
+func TestHostMemoryPinnedDetachedAssistantEditor(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, win, view, catalogID, raiseCalls := openPinnedDetachedHostMemoryView(t, application, host)
+
+		assertOwnedByDetached := func(label string) {
+			t.Helper()
+			if !win.formOpen || win.form.title != state.messages.AIPanel.HostMemory {
+				t.Fatalf("%s: detached formOpen=%v title=%q", label, win.formOpen, win.form.title)
+			}
+			if state.modal != modalNone {
+				t.Fatalf("%s: leaked onto main workbench modal=%v", label, state.modal)
+			}
+			if *raiseCalls != 0 {
+				t.Fatalf("%s: raised main window %d times", label, *raiseCalls)
+			}
+			mainCanvas, _ := paintAt(state, panelWide)
+			if _, ok := hitByID(mainCanvas, hitFormFieldList.At(0)); ok {
+				t.Fatalf("%s: form field painted on main workbench", label)
+			}
+			if _, ok := hitByID(mainCanvas, hitFormSubmit); ok {
+				t.Fatalf("%s: form submit painted on main workbench", label)
+			}
+			if _, ok := detachedHitByID(view, hitFormFieldList.At(0)); !ok {
+				t.Fatalf("%s: form field missing from detached window", label)
+			}
+			if _, ok := detachedHitByID(view, hitFormSubmit); !ok {
+				t.Fatalf("%s: form submit missing from detached window", label)
+			}
+			if !win.pinned() {
+				t.Fatalf("%s: detached window lost pin state", label)
+			}
+		}
+
+		// 1. Open from title-bar button on pinned detached window, type multiline text,
+		// Tab to Save, and submit with Enter.
+		clickDetachedHit(t, view, hitAIHostMemory)
+		assertOwnedByDetached("titlebar")
+		if got := view.Snapshot().Focused; got != hitFormFieldList.At(0) {
+			t.Fatalf("initial focus = %v, want %v", got, hitFormFieldList.At(0))
+		}
+		if err := view.Type("debian 12"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Keys("enter"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Type("uses nftables"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !win.formOpen {
+			t.Fatal("Enter inside multiline host memory field closed the form")
+		}
+		if got := win.form.value(0); got != "debian 12\nuses nftables" {
+			t.Fatalf("detached editor text = %q, want %q", got, "debian 12\nuses nftables")
+		}
+		if got := state.ai.input.String(); got != "" {
+			t.Fatalf("typing leaked into assistant composer: %q", got)
+		}
+
+		// Tab from textarea -> Cancel -> Save, then press Enter to submit.
+		if err := view.Keys("tab"); err != nil {
+			t.Fatal(err)
+		}
+		if got := view.Snapshot().Focused; got != hitFormCancel {
+			t.Fatalf("focus after first Tab = %v, want Cancel (%v)", got, hitFormCancel)
+		}
+		if err := view.Keys("tab"); err != nil {
+			t.Fatal(err)
+		}
+		if got := view.Snapshot().Focused; got != hitFormSubmit {
+			t.Fatalf("focus after second Tab = %v, want Save (%v)", got, hitFormSubmit)
+		}
+		if err := view.Keys("enter"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if win.formOpen || state.modal != modalNone {
+			t.Fatalf("Enter on Save did not dismiss form: detached=%v modal=%v", win.formOpen, state.modal)
+		}
+		if got := state.loadHostMemory(catalogID); got != "debian 12\nuses nftables" {
+			t.Fatalf("saved host memory = %q, want %q", got, "debian 12\nuses nftables")
+		}
+
+		// 2. Open from context menu "Host memory", edit text, and dismiss with Escape.
+		openDetachedAIMenu(t, view, state)
+		clickDetachedMenuLabel(t, view, state.messages.AIPanel.HostMemory)
+		assertOwnedByDetached("context menu Host memory")
+		if got := view.Snapshot().Focused; got != hitFormFieldList.At(0) {
+			t.Fatalf("context menu initial focus = %v, want %v", got, hitFormFieldList.At(0))
+		}
+		if err := view.Type(" discard"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Keys("escape"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if win.formOpen || state.modal != modalNone {
+			t.Fatalf("Escape did not dismiss detached form: detached=%v modal=%v", win.formOpen, state.modal)
+		}
+		if got := state.loadHostMemory(catalogID); got != "debian 12\nuses nftables" {
+			t.Fatalf("Escape persisted changes: %q", got)
+		}
+
+		// 3. Open from context menu "Save to host memory" and dismiss with Cancel.
+		openDetachedAIMenu(t, view, state)
+		clickDetachedMenuLabel(t, view, state.messages.AIPanel.MenuSaveHostMemory)
+		assertOwnedByDetached("context menu Save to host memory")
+		wantAppended := "debian 12\nuses nftables\nnginx listens on :8443"
+		if got := win.form.value(0); got != wantAppended {
+			t.Fatalf("Save to host memory draft = %q, want %q", got, wantAppended)
+		}
+		clickDetachedHit(t, view, hitFormCancel)
+		if win.formOpen || state.modal != modalNone {
+			t.Fatalf("Cancel did not dismiss detached form: detached=%v modal=%v", win.formOpen, state.modal)
+		}
+		if got := state.loadHostMemory(catalogID); got != "debian 12\nuses nftables" {
+			t.Fatalf("Cancel persisted appended text: %q", got)
+		}
+
+		// 4. Open from context menu "Save to host memory" and submit with Save button.
+		openDetachedAIMenu(t, view, state)
+		clickDetachedMenuLabel(t, view, state.messages.AIPanel.MenuSaveHostMemory)
+		assertOwnedByDetached("context menu Save to host memory submit")
+		clickDetachedHit(t, view, hitFormSubmit)
+		if win.formOpen || state.modal != modalNone {
+			t.Fatalf("Save button did not dismiss detached form: detached=%v modal=%v", win.formOpen, state.modal)
+		}
+		if got := state.loadHostMemory(catalogID); got != wantAppended {
+			t.Fatalf("saved host memory = %q, want %q", got, wantAppended)
+		}
+	})
+}
+
+func TestHostMemoryDetachedWindowCloseClearsOpenEditor(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, win, view, _, _ := openPinnedDetachedHostMemoryView(t, application, host)
+		clickDetachedHit(t, view, hitAIHostMemory)
+		if !win.formOpen || state.modal != modalNone {
+			t.Fatalf("expected open detached form: detached=%v modal=%v", win.formOpen, state.modal)
+		}
+
+		win.onClosed()
+		if win.formOpen || win.form.count != 0 {
+			t.Fatalf("closing detached window left form state: open=%v count=%d", win.formOpen, win.form.count)
+		}
+		if state.modal != modalNone || state.form.count != 0 {
+			t.Fatalf("closing detached window left main modal stuck: modal=%v count=%d", state.modal, state.form.count)
+		}
+
+		state.setAIPanelVisibility(true)
+		mainCanvas, _ := paintAt(state, panelWide)
+		if _, ok := hitByID(mainCanvas, hitFormFieldList.At(0)); ok {
+			t.Fatal("reopening docked assistant showed a stuck form on the main window")
+		}
+	})
+}
+
+func TestHostMemoryDockedPathOpensOnMainWindow(t *testing.T) {
+	state, _ := panelState(t, nil)
+	id := savedSessionCatalogID(t, state)
+	state.setAIPanelVisibility(true)
+	state.ai.items = []aiItem{{kind: aiAssistant, text: "docked note"}}
+
+	// Title-bar button opens on the main workbench window and Escape closes it.
+	paintAt(state, panelWide)
+	clickAIPanelPage(t, state, hitAIHostMemory)
+	if state.modal != modalForm || state.form.title != state.messages.AIPanel.HostMemory {
+		t.Fatalf("docked titlebar opened modal=%v title=%q", state.modal, state.form.title)
+	}
+	mainCanvas, _ := paintAt(state, panelWide)
+	if _, ok := hitByID(mainCanvas, hitFormFieldList.At(0)); !ok {
+		t.Fatal("docked form field missing from main workbench")
+	}
+	if _, ok := hitByID(mainCanvas, hitFormSubmit); !ok {
+		t.Fatal("docked form submit missing from main workbench")
+	}
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: hitFormFieldList.At(0)})
+	if state.modal != modalNone {
+		t.Fatalf("Escape did not dismiss docked form: modal=%v", state.modal)
+	}
+
+	// Context menu "Host memory" opens on the main window and Cancel closes it.
+	openHostMemoryMenu(t, state)
+	chooseMenu(t, state, hitAIMenuHostMemory)
+	if state.modal != modalForm || state.form.title != state.messages.AIPanel.HostMemory {
+		t.Fatalf("docked Host memory menu opened modal=%v title=%q", state.modal, state.form.title)
+	}
+	state.Click(hitFormCancel)
+	if state.modal != modalNone {
+		t.Fatalf("Cancel did not dismiss docked form: modal=%v", state.modal)
+	}
+
+	// Context menu "Save to host memory" opens on the main window and Save stores it.
+	openHostMemoryMenu(t, state)
+	chooseMenu(t, state, hitAIMenuSaveHostMemory)
+	if state.modal != modalForm || state.form.value(0) != "docked note" {
+		t.Fatalf("docked Save to host memory opened modal=%v value=%q", state.modal, state.form.value(0))
+	}
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("Save did not close docked form: modal=%v", state.modal)
+	}
+	if got := state.loadHostMemory(id); got != "docked note" {
+		t.Fatalf("docked Save stored %q, want %q", got, "docked note")
 	}
 }

@@ -2160,7 +2160,7 @@ var englishAIPanel = AIPanelMessages{
 	CopyAnswer:          "Copy answer",
 	EditMessage:         "Edit message",
 	HostMemory:          "Host memory",
-	HostMemoryDesc:      "Notes for this saved host, stored only on this computer. They are sent as environment facts with later Ask and Agent requests to this host, and do not change permissions. Secrets are redacted. Clear the field and save to stop sending them. Up to 1024 characters.",
+	HostMemoryDesc:      "Local note for this saved host. The selected model receives it as environment facts when a request targets or references this host; permissions do not change. Keep credentials out: redaction only covers recognized formats. Clear and save to stop. Up to 1024 characters.",
 	HostMemoryPH:        "OS, layout, or conventions for this host",
 	HostMemoryLimitFmt:  "Host memory is limited to %d characters.",
 	HostMemoryTruncated: "The message was truncated to fit the 1024-character host memory limit.",
