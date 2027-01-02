@@ -337,7 +337,7 @@ func (session *Session) readLoop() {
 		n, err := session.port.Read(buffer)
 		if n > 0 {
 			session.mu.Lock()
-			for len(session.data) >= maxPendingOutput && !session.closed {
+			for len(session.data) >= maxPendingOutput && !session.closed && !session.finished {
 				session.space.Wait()
 			}
 			first := len(session.data) == 0
