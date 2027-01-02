@@ -141,17 +141,17 @@ Tabby Vault 内的私钥和私钥口令需要另行配置。
 
 Electerm 和 Netcatty 会把已保存的密码以明文写进导出文件。Remote Desktop Manager 用内置于每份软件的固定密钥混淆密码，Motty 同样能还原。选择保存密码后，
 可读取的登录密码进入 Motty 保险库，但源文件不会被删除；用完请妥善保管或删除。
-Xterminal 和 XPipe 会加密已保存的密码和密钥，因此导入它们的数据文件夹只会得到连接，不会带走密码或密钥。
+Xterminal 和 XPipe 会加密已保存的密码和密钥，因此导入它们的数据文件夹只会得到连接，不会带走密码或密钥。使用本机密钥文件的 XPipe 连接会保留密钥路径。
 MobaXterm 的 UTF-8、带 BOM 的 UTF-16 和 GB18030 文本可读取；
 不支持或损坏的编码会报错，不会静默丢字。无 BOM 文件若同时符合 UTF-8 和
 GB18030，Motty 会先展示两种名称供选择，在确认前不会保存主机。
 多文件中出现编码歧义时，请逐个导入，以便分别选择正确的编码。
 
-WindTerm 导入会读取 `user.sessions` 里每个会话的 `session.autoLogin`，以及同一 `terminal` 文件夹中 `onekeys.config` 里的一键登录账号，带入保存的登录账号和密码。未设置主密码时可以直接读取；设置了主密码时，请选择 `terminal` 文件夹里的 `user.sessions`，Motty 会从上一级的 `user.config` 读取解密参数并提示输入主密码，也可以跳过解锁只导入连接。私钥文件不会被导入。
+WindTerm 导入会读取 `user.sessions` 里每个会话的 `session.autoLogin`，以及同一 `terminal` 文件夹中 `onekeys.config` 里的一键登录账号，带入保存的登录账号和密码。未设置主密码时可以直接读取；设置了主密码时，请选择 `terminal` 文件夹里的 `user.sessions`，Motty 会从上一级的 `user.config` 读取解密参数并提示输入主密码，也可以跳过解锁只导入连接。会话会保留私钥文件的路径，密钥本身不会被复制。
 
 Remote Desktop Manager 导入会读取 SSH Shell 和 RDP 条目，保留名称、文件夹、地址、端口和登录用户；RDP 条目还会带上 Windows 域。其他类型的条目计入“已跳过”。使用私钥的 SSH Shell 条目导入时不带密码；Remote Desktop Manager 以其他受保护形式存放的密码无法读取，会被省略。
 
-WinSCP 导入会读取 INI 中的 SFTP 和 SCP 站点，保留名称、文件夹、地址、用户、端口和本地密钥路径。使用 SOCKS5 或 HTTP 代理的站点会保留为出站代理，隧道会变成一台名为“站点 → 跳板主机”的额外跳板主机。WinSCP 保存的密码，包括代理和隧道的密码，都留在原文件里。
+WinSCP 导入会读取 INI 中的 SFTP、SCP 和 FTP 站点，保留名称、文件夹、地址、用户、端口和本地密钥路径。使用 SOCKS5 或 HTTP 代理的站点会保留为出站代理，隧道会变成一台名为“站点 → 跳板主机”的额外跳板主机。FTP 站点会保留加密方式（不加密、显式或隐式 TLS），使用 SSH 隧道、FTP 专用代理登录或旧式显式 SSL 的 FTP 站点会跳过。WinSCP 保存的密码，包括代理和隧道的密码，都留在原文件里。
 
 UniTerm 导入会读取 `.utm` 导出文件。SSH（含 SFTP 和 SCP）、RDP、VNC、Telnet 和串口会话会连同名称、多级文件夹、备注、登录后脚本、跳板主机引用和本地密钥路径一起导入；其他连接类型计入“已跳过”。使用代理配置或无法解析的隧道的会话会跳过，需要在 Motty 中另行配置路由。UniTerm 在导出文件中用导出密码加密保存的登录密码、私钥内容和 TOTP 密钥。选择单个 `.utm` 文件后，输入导出密码可以读取已保存的登录密码，也可以跳过解锁只导入连接。私钥内容和 TOTP 密钥不会导入，导出中的快捷命令也不会导入。
 

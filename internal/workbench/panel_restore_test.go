@@ -123,3 +123,91 @@ func TestRestoredAssistantPanelReadsItsModel(t *testing.T) {
 		t.Fatal("the restored assistant panel shows the setup card although a default model is configured")
 	}
 }
+
+func TestRestoredAssistantPanelReadsModelAfterSettingsOpened(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveProvider(store.Provider{ID: "wb", Name: "workbuddy", Kind: store.KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDefaultModel("wb", "deepseek-v4.1-flash"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.setAIPanelOpen(true)
+	state.openSettings()
+	state.Close()
+
+	restored := New(state.options)
+	t.Cleanup(restored.Close)
+	restored.Resize(size)
+	if restored.activeSection != sectionSettings {
+		t.Fatalf("restored section = %d, want settings", restored.activeSection)
+	}
+	restored.setActiveSection(sectionTerminal)
+	if !restored.aiPanelVisible() {
+		t.Fatal("the assistant panel did not come back open for the workspace")
+	}
+	if !restored.aiHasModel() {
+		t.Fatal("the restored assistant panel shows the setup card after settings was open at exit")
+	}
+}
+
+func TestRestoredAssistantPanelReadsModelFromOtherSection(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveProvider(store.Provider{ID: "wb", Name: "workbuddy", Kind: store.KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDefaultModel("wb", "deepseek-v4.1-flash"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.setAIPanelOpen(true)
+	state.setActiveSection(sectionNotes)
+	state.Close()
+
+	restored := New(state.options)
+	t.Cleanup(restored.Close)
+	restored.Resize(size)
+	if restored.activeSection != sectionNotes {
+		t.Fatalf("restored section = %d, want notes", restored.activeSection)
+	}
+	restored.setActiveSection(sectionTerminal)
+	if !restored.aiPanelVisible() {
+		t.Fatal("the assistant panel did not come back open for the workspace")
+	}
+	if !restored.aiHasModel() {
+		t.Fatal("the restored assistant panel shows the setup card after another section was open at exit")
+	}
+}
+
+func TestAssistantPanelRestoredOpenSeesEveryPage(t *testing.T) {
+	state := &State{}
+	if state.assistantPanelOpenAnywhere() {
+		t.Fatal("a window with no open panel counts as having one")
+	}
+	state.ai.openWorkspaces = map[layoutcore.WorkspaceID]bool{2: true}
+	if !state.assistantPanelOpenAnywhere() {
+		t.Fatal("an open panel in a workspace that is not in front was not seen")
+	}
+	state.ai.openWorkspaces = map[layoutcore.WorkspaceID]bool{2: false}
+	state.ai.open = true
+	if !state.assistantPanelOpenAnywhere() {
+		t.Fatal("an open panel on a section page was not seen")
+	}
+	state.ai.open = false
+	if state.assistantPanelOpenAnywhere() {
+		t.Fatal("a closed panel counts as open")
+	}
+}

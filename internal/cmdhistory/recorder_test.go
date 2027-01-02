@@ -97,6 +97,19 @@ func TestACommandAtAPromptIsRecorded(t *testing.T) {
 	s.wantRecorded("ls -la /var/log")
 }
 
+func TestInteractiveProgramInputStaysOutOfShellHistory(t *testing.T) {
+	for _, prompt := range []string{"127.0.0.1:6379> ", "redis /run/redis.sock> ", "MySQL [shop]> ", "(gdb) "} {
+		s := newShell(t, 80)
+		s.prompt(prompt)
+		s.typeEchoed("help")
+		s.wantNothing()
+
+		s.prompt("root# ")
+		s.typeEchoed("pwd")
+		s.wantRecorded("pwd")
+	}
+}
+
 func TestAPasswordTypedWithoutEchoIsNeverRecorded(t *testing.T) {
 	s := newShell(t, 80)
 	// A prompt whose wording gives nothing away: only the missing echo does.

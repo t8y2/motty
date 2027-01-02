@@ -107,6 +107,8 @@ type Writer struct {
 	nextSweep    time.Time
 	segmentLimit int64
 	maxFiles     int
+	pending      [utf8.UTFMax - 1]byte
+	pendingSize  int
 }
 
 func (w *Writer) totalLimit() int64 {
@@ -230,8 +232,8 @@ func (w *Writer) startPart() error {
 	return nil
 }
 
-// splitText keeps a split UTF-8 character in the next part even when
-// its final bytes have not arrived yet. Invalid input must make progress.
+// splitText keeps complete UTF-8 characters together at a segment boundary.
+// A truncated final sequence passed by Close is treated as raw bytes.
 func splitText(p []byte, space int) int {
 	n := min(len(p), space)
 	if n == 0 || space-n >= utf8.UTFMax-1 {
@@ -240,9 +242,6 @@ func splitText(p []byte, space int) int {
 	for i := n - 1; i >= 0 && space-i < utf8.UTFMax; i-- {
 		if !utf8.RuneStart(p[i]) {
 			continue
-		}
-		if !utf8.FullRune(p[i:]) {
-			return i
 		}
 		_, size := utf8.DecodeRune(p[i:])
 		if i+size > space {
@@ -253,13 +252,47 @@ func splitText(p []byte, space int) int {
 	return n
 }
 
-// Write carries a line's original timestamp across file boundaries.
+// Write buffers an incomplete UTF-8 character across calls so segment and
+// directory limits can be applied once the character's full size is known.
 func (w *Writer) Write(p []byte) (int, error) {
 	w.budget.Lock()
 	defer w.budget.Unlock()
 	if w.file == nil {
 		return 0, fs.ErrClosed
 	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	carried := w.pendingSize
+	if carried > 0 {
+		p = append(append(make([]byte, 0, carried+len(p)), w.pending[:carried]...), p...)
+	}
+	end := len(p)
+	for i := end - 1; i >= 0 && end-i < utf8.UTFMax; i-- {
+		if utf8.RuneStart(p[i]) {
+			if !utf8.FullRune(p[i:]) {
+				end = i
+			}
+			break
+		}
+	}
+	if end == 0 {
+		w.pendingSize = copy(w.pending[:], p)
+		return len(p) - carried, nil
+	}
+
+	n, err := w.writeText(p[:end])
+	if err != nil {
+		w.pendingSize = copy(w.pending[:], p[min(n, carried):carried])
+		return max(n-carried, 0), err
+	}
+	w.pendingSize = copy(w.pending[:], p[end:])
+	return len(p) - carried, nil
+}
+
+// writeText applies rotation and retention while the directory budget is locked.
+func (w *Writer) writeText(p []byte) (int, error) {
 	if w.size >= w.segmentLimit {
 		if err := w.finishPart(); err != nil {
 			return 0, err
@@ -302,7 +335,17 @@ func (w *Writer) Write(p []byte) (int, error) {
 		n := splitText(p, int(min(bound, int64(len(p)+utf8.UTFMax))))
 		if n <= 0 {
 			if remaining <= space {
-				return written, ErrFull
+				removed, err := w.evictOldest()
+				if err != nil {
+					return written, err
+				}
+				if removed {
+					continue
+				}
+				// Only the current part is left to remove: rotate it.
+				if w.size == 0 {
+					return written, ErrFull
+				}
 			}
 			if err := w.finishPart(); err != nil {
 				return written, err
@@ -331,7 +374,12 @@ func (w *Writer) Close() error {
 	if w.root == nil {
 		return nil
 	}
-	err := errors.Join(w.finishPart(), w.root.Close())
+	var writeErr error
+	if w.pendingSize > 0 && w.file != nil {
+		_, writeErr = w.writeText(w.pending[:w.pendingSize])
+		w.pendingSize = 0
+	}
+	err := errors.Join(writeErr, w.finishPart(), w.root.Close())
 	w.root = nil
 	release(w.dir)
 	return err

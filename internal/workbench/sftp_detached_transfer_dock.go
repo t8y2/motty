@@ -1157,7 +1157,7 @@ func (w *sftpWindow) dockEntryShortRoute(entry *transferEntry) string {
 	host := state.transferRowHost(entry)
 	switch entry.snapshot.Operation {
 	case sftpclient.OperationUpload:
-		dir := path.Dir(entry.snapshot.Destination)
+		dir := entry.displayDestinationPath(path.Dir(entry.snapshot.Destination))
 		if host != "" && dir != "" && dir != "." {
 			return fmt.Sprintf("%s → %s:%s", m.DockLocal, host, dir)
 		}
@@ -1178,7 +1178,7 @@ func (w *sftpWindow) dockEntryShortRoute(entry *transferEntry) string {
 		if host != "" {
 			return host
 		}
-		return fmt.Sprintf("%s → %s", path.Dir(entry.snapshot.Source), path.Dir(entry.snapshot.Destination))
+		return fmt.Sprintf("%s → %s", entry.displaySourcePath(path.Dir(entry.snapshot.Source)), entry.displayDestinationPath(path.Dir(entry.snapshot.Destination)))
 	}
 }
 
@@ -1188,21 +1188,25 @@ func (w *sftpWindow) dockEntryDetailRoute(entry *transferEntry) string {
 	host := state.transferRowHost(entry)
 	switch entry.snapshot.Operation {
 	case sftpclient.OperationUpload:
+		dest := entry.displayDestinationPath(entry.snapshot.Destination)
 		if host != "" {
-			return fmt.Sprintf("%s · %s → %s:%s", m.DockLocal, entry.snapshot.Source, host, entry.snapshot.Destination)
+			return fmt.Sprintf("%s · %s → %s:%s", m.DockLocal, entry.snapshot.Source, host, dest)
 		}
-		return fmt.Sprintf("%s → %s", entry.snapshot.Source, entry.snapshot.Destination)
+		return fmt.Sprintf("%s → %s", entry.snapshot.Source, dest)
 	case sftpclient.OperationDownload:
+		source := entry.displaySourcePath(entry.snapshot.Source)
 		localDest := state.maskAutoHostPath(entry.snapshot.Destination, entry.autoHostDir)
 		if host != "" {
-			return fmt.Sprintf("%s:%s → %s · %s", host, entry.snapshot.Source, m.DockLocal, localDest)
+			return fmt.Sprintf("%s:%s → %s · %s", host, source, m.DockLocal, localDest)
 		}
-		return fmt.Sprintf("%s → %s", entry.snapshot.Source, localDest)
+		return fmt.Sprintf("%s → %s", source, localDest)
 	default:
+		source := entry.displaySourcePath(entry.snapshot.Source)
+		dest := entry.displayDestinationPath(entry.snapshot.Destination)
 		if host != "" {
-			return fmt.Sprintf("%s · %s → %s", host, entry.snapshot.Source, entry.snapshot.Destination)
+			return fmt.Sprintf("%s · %s → %s", host, source, dest)
 		}
-		return fmt.Sprintf("%s → %s", entry.snapshot.Source, entry.snapshot.Destination)
+		return fmt.Sprintf("%s → %s", source, dest)
 	}
 }
 

@@ -3,14 +3,12 @@ package workbench
 import (
 	"fmt"
 	"math"
-	"net"
 	"strconv"
 	"time"
 
 	"motty/internal/i18n"
 	"motty/internal/monitoring"
 	"motty/internal/remotestats"
-	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 
 	"github.com/vivaui/viva/components"
@@ -251,7 +249,7 @@ func dashboardBar(canvas *gfx.Canvas, b gfx.Rect, value float64, color, track gf
 func (s *State) dashboardHeadingRects(c *gfx.Canvas, h Host, b gfx.Rect, retry bool) dashboardRowControls {
 	out := dashboardRowControls{retryShown: retry}
 	source := s.dashboard.sources[h.CatalogID]
-	canSudo := source != nil && source.session.phase == sshconn.PhaseConnected && source.session.host.System != sshconn.SystemWindows
+	canSudo := dashboardCanSudo(source)
 	y := b.Y
 	displayW := float32(32)
 	nameW := min(float32(190), c.TextWidthWeight(h.Label, 15, gfx.WeightSemibold)+4)
@@ -262,11 +260,7 @@ func (s *State) dashboardHeadingRects(c *gfx.Canvas, h Host, b gfx.Rect, retry b
 		}
 		nameW = min(nameW, max(64, b.Width-reserve))
 	}
-	port := h.Port
-	if port == 0 {
-		port = 22
-	}
-	address := net.JoinHostPort(h.Address, strconv.Itoa(int(port)))
+	address := dashboardHostAddress(h)
 	addrX := b.X + 42 + nameW + 12
 	addrW := min(float32(220), c.TextWidthWeight(address, 12, gfx.WeightRegular)+4)
 	if b.Width < 600 {
@@ -281,7 +275,7 @@ func (s *State) dashboardHeadingRects(c *gfx.Canvas, h Host, b gfx.Rect, retry b
 		tabsX = b.X + 4
 		tabsY = y + 40
 	}
-	options := s.dashboardViewOptions(h.ID, false)
+	options := s.dashboardViewOptions(dashboardHostItem(h), false)
 	tabsW := float32(210)
 	count := 0
 	for _, option := range options {

@@ -1498,6 +1498,7 @@ var ChineseMessages = Messages{
 	KeySavePassphraseFmt:        "保存 %s 的口令，之后连接时自动解锁。字段留空并保存会移除已保存的口令。",
 	KeySavePassphraseSubmit:     "保存",
 	KeyPassphraseWrong:          "口令错误。",
+	KeyPassphraseNotNeeded:      "此私钥未加密，请清空口令后继续。",
 	KeyPassphraseSavedFmt:       "已保存 %s 的口令",
 	KeyPassphraseRemovedFmt:     "已移除 %s 保存的口令",
 	KeyPassphraseHostHint:       "加密密钥在连接时询问口令，可在「密钥链」页保存。",

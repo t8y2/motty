@@ -93,8 +93,7 @@ func (hash *pickerHash) number(value uint32) {
 func (s *State) dashboardPickerKey(columns int) dashboardPickerKey {
 	e := &s.dashboard.editor
 	hosts := newPickerHash()
-	for index := range s.hosts {
-		h := &s.hosts[index]
+	hashHost := func(h *Host) {
 		eligible := uint32(0)
 		if dashboardHostEligible(*h) {
 			eligible = 1
@@ -109,13 +108,20 @@ func (s *State) dashboardPickerKey(columns int) dashboardPickerKey {
 		hosts.text(h.Tags)
 		hosts.text(h.Color)
 	}
+	// This computer's label carries the machine's name, so a hostname or
+	// language change must rebuild the rows as a host edit does.
+	local := s.dashboardLocalHost()
+	hashHost(&local)
+	for index := range s.hosts {
+		hashHost(&s.hosts[index])
+	}
 	selection := newPickerHash()
 	for _, id := range e.selected {
 		selection.text(id)
 	}
 	return dashboardPickerKey{
 		hosts: uint64(hosts), selection: uint64(selection),
-		count: len(s.hosts), selected: len(e.selected),
+		count: len(s.hosts) + 1, selected: len(e.selected),
 		query:        strings.ToLower(strings.TrimSpace(e.query.String())),
 		group:        e.group,
 		groupFilter:  e.groupFilter,
@@ -177,14 +183,14 @@ func (s *State) dashboardPickerGroups() ([]dashboardPickerGroup, int, int) {
 	byName := make(map[string]*dashboardPickerGroup)
 	total, shown := 0, 0
 	selected := make(map[string]bool, len(e.selected))
-	known := make(map[string]bool, len(s.hosts))
+	known := make(map[string]bool, len(s.hosts)+1)
 	for _, id := range e.selected {
 		selected[id] = true
 	}
-	for _, h := range s.hosts {
+	addHost := func(h Host) {
 		known[h.CatalogID] = dashboardHostEligible(h)
 		if !dashboardHostEligible(h) {
-			continue
+			return
 		}
 		name := strings.TrimSpace(h.Group)
 		group := byName[name]
@@ -195,16 +201,20 @@ func (s *State) dashboardPickerGroups() ([]dashboardPickerGroup, int, int) {
 		group.total++
 		total++
 		if e.groupFilter && name != e.group {
-			continue
+			return
 		}
 		if e.selectedOnly && !selected[h.CatalogID] {
-			continue
+			return
 		}
 		if query != "" && !strings.Contains(strings.ToLower(h.Label+" "+h.Address+" "+h.User+" "+h.Group+" "+h.Tags), query) {
-			continue
+			return
 		}
 		group.hosts = append(group.hosts, h)
 		shown++
+	}
+	addHost(s.dashboardLocalHost())
+	for _, h := range s.hosts {
+		addHost(h)
 	}
 	e.groups = e.groups[:0]
 	for name := range byName {

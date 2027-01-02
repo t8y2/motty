@@ -351,3 +351,69 @@ func TestAToolsCallNotificationIsNotAProgressCall(t *testing.T) {
 		t.Fatal("a tools/call without an id was treated as a progress call")
 	}
 }
+
+func TestBridgeSSELineSizes(t *testing.T) {
+	makeReply := func(text string) string {
+		b, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": text}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	serveSSE := func(t *testing.T, body string) *httptest.Server {
+		t.Helper()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(ts.Close)
+		return ts
+	}
+
+	const req = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`
+
+	t.Run("over 64KiB", func(t *testing.T) {
+		payload := strings.Repeat("x", 70<<10)
+		want := makeReply(payload)
+		progress := `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p1","progress":1}}`
+		ts := serveSSE(t, "event: message\ndata: "+progress+"\n\nevent: message\ndata: "+want+"\n\n")
+		lines := runBridge(t, ts.URL, testToken, req)
+		if len(lines) != 2 {
+			t.Fatalf("got %d lines: %q", len(lines), lines)
+		}
+		if lines[0] != progress {
+			t.Fatalf("progress line: %q", lines[0])
+		}
+		if lines[1] != want {
+			t.Fatalf("result mismatch (len=%d, want=%d): %.120s", len(lines[1]), len(want), lines[1])
+		}
+	})
+
+	t.Run("CRLF across 64KiB boundary", func(t *testing.T) {
+		const prefix = "data: "
+		empty := makeReply("")
+		pad := (64 << 10) - 1 - len(prefix) - len(empty)
+		want := makeReply(strings.Repeat("a", pad))
+		if len(prefix)+len(want) != (64<<10)-1 {
+			t.Fatalf("line length = %d, want %d", len(prefix)+len(want), (64<<10)-1)
+		}
+		ts := serveSSE(t, prefix+want+"\r\n\r\n")
+		lines := runBridge(t, ts.URL, testToken, req)
+		if len(lines) != 1 || lines[0] != want {
+			t.Fatalf("got %d lines (len=%d, want=%d)", len(lines), len(strings.Join(lines, "")), len(want))
+		}
+	})
+
+	t.Run("over maxBridgeReply", func(t *testing.T) {
+		want := makeReply(strings.Repeat("z", maxBridgeReply))
+		ts := serveSSE(t, "event: message\ndata: "+want+"\n\n")
+		lines := runBridge(t, ts.URL, testToken, req)
+		if len(lines) != 1 || !strings.Contains(lines[0], `"reply too large"`) {
+			t.Fatalf("expected reply too large, got %q", lines)
+		}
+	})
+}

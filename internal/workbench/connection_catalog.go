@@ -327,6 +327,9 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 			authentication.IdentityFiles = options.IdentityFiles
 		}
 		importedOnly := options != nil && options.IdentitiesOnly != nil && *options.IdentitiesOnly
+		if len(authentication.IdentityFiles) > 0 && options.KeepDefaultIdentities && !importedOnly {
+			authentication.IdentityFiles = append(slices.Clone(authentication.IdentityFiles), sshconn.DefaultIdentityFiles()...)
+		}
 		switch {
 		case host.IdentitiesOnly:
 			// The app's own switch. Every identity configured here stays

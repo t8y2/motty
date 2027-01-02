@@ -508,16 +508,7 @@ func (worker *Worker) transferArchive(client transferRemote, next request, gener
 		return uploaded, false, err
 	}
 	worker.setArchiveStage(next.id, ArchiveExtracting)
-	flags := "-xzo" // extract as the SSH user, including on a root session
-	if localPermissionBits() {
-		flags += "p"
-	}
-	if !worker.preserveTimes() {
-		flags += "m"
-	}
-	// A verbose tar can list enough names to exceed the SSH output limit.
-	// Only its exit status matters for extraction.
-	if err := command(ctx, "cd "+quoted+" && tar "+flags+"f upload.tar.gz >/dev/null"); err != nil {
+	if err := command(ctx, archiveExtractCommand(quoted, localPermissionBits(), worker.preserveTimes())); err != nil {
 		if errors.Is(err, ErrCanceled) {
 			return uploaded, false, err
 		}
@@ -531,6 +522,22 @@ func (worker *Worker) transferArchive(client transferRemote, next request, gener
 		return uploaded, false, err
 	}
 	return uploaded, true, nil
+}
+
+// archiveExtractCommand keeps source modes when they are meaningful. For
+// Windows sources, explicitly request the server's umask even as root.
+func archiveExtractCommand(stage string, keepModes, keepTimes bool) string {
+	flags := "-xzo" // extract as the SSH user, including on a root session
+	option := " --no-same-permissions"
+	if keepModes {
+		flags += "p"
+		option = ""
+	}
+	if !keepTimes {
+		flags += "m"
+	}
+	// A verbose tar can list enough names to exceed the SSH output limit.
+	return "cd " + stage + " && tar" + option + " " + flags + "f upload.tar.gz >/dev/null"
 }
 
 func (worker *Worker) packUpload(out io.Writer, payloadDir *tar.Header, plan []localPlanItem, active func() bool) error {

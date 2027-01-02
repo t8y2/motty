@@ -255,9 +255,19 @@ func EncodePaste(text string, bracketed bool) []byte {
 	if !bracketed {
 		return []byte(text)
 	}
-	text = strings.ReplaceAll(text, "\x1b[201~", "")
+	const endMarker = "\x1b[201~"
 	out := make([]byte, 0, len(text)+12)
 	out = append(out, "\x1b[200~"...)
-	out = append(out, text...)
-	return append(out, "\x1b[201~"...)
+	if !strings.Contains(text, endMarker) {
+		out = append(out, text...)
+		return append(out, endMarker...)
+	}
+	bodyStart := len(out)
+	for i := 0; i < len(text); i++ {
+		out = append(out, text[i])
+		if len(out)-bodyStart >= len(endMarker) && string(out[len(out)-len(endMarker):]) == endMarker {
+			out = out[:len(out)-len(endMarker)]
+		}
+	}
+	return append(out, endMarker...)
 }

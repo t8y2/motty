@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -449,6 +451,46 @@ func TestHostCatalogApplyRollsBackProxiesOnCommitFailure(t *testing.T) {
 	}
 	if _, found, err := dst.secrets.vault.Get("host:host_new_t:password"); err != nil || found {
 		t.Fatalf("vault kept secret after rollback: found=%v err=%v", found, err)
+	}
+}
+
+func TestHostCatalogExcelDecodesPasswordAndNotesEscapes(t *testing.T) {
+	var data bytes.Buffer
+	archive := zip.NewWriter(&data)
+	for name, contents := range map[string]string{
+		"xl/workbook.xml":            `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Hosts" r:id="rId1"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/sharedStrings.xml":       `<sst><si><t>_x005F_x0041_</t></si><si><t>before_x000D_after</t></si></sst>`,
+		"xl/worksheets/sheet1.xml": `<worksheet><sheetData>
+<row><c t="inlineStr"><is><t>Name</t></is></c><c t="inlineStr"><is><t>Address</t></is></c><c t="inlineStr"><is><t>Password</t></is></c><c t="inlineStr"><is><t>Notes</t></is></c></row>
+<row><c t="inlineStr"><is><t>Escaped</t></is></c><c t="inlineStr"><is><t>escaped.example</t></is></c><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>
+</sheetData></worksheet>`,
+	} {
+		part, err := archive.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte(contents)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dst := newTestState(t, Options{})
+	dst.messages = i18n.For(i18n.English)
+	imported, err := dst.readHostCatalogWorkbook(data.Bytes())
+	if err != nil {
+		t.Fatalf("readHostCatalogWorkbook: %v", err)
+	}
+	if len(imported.problems) != 0 || len(imported.document.Hosts) != 1 || len(imported.secrets) != 1 {
+		t.Fatalf("imported = (%d hosts, %d secrets, %+v problems)", len(imported.document.Hosts), len(imported.secrets), imported.problems)
+	}
+	if got := imported.secrets[0].Value; got != "_x0041_" {
+		t.Fatalf("password = %q, want _x0041_", got)
+	}
+	if got := imported.document.Hosts[0].Notes; got != "before\rafter" {
+		t.Fatalf("notes = %q, want %q", got, "before\rafter")
 	}
 }
 

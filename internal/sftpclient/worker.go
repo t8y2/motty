@@ -7616,6 +7616,7 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 	if rootName == "" || rootName == "." || rootName == "/" {
 		rootName = "download"
 	}
+	rootName = worker.localRelative(rootName)
 	var entries []zipEntry
 	root := zipEntry{path: next.remote, name: rootName + "/", info: rootInfo}
 	entries = append(entries, root)
@@ -7628,13 +7629,19 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 		if readErr != nil {
 			return readErr
 		}
+		seen := make(map[string]struct{}, len(list))
 		for _, info := range list {
-			name := info.Name()
+			name := worker.localRelative(info.Name())
+			// Judge the decoded name: a Shift_JIS trail byte can be a backslash.
 			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 				continue
 			}
-			childPath := path.Join(directory, name)
 			childName := relative + "/" + name
+			if _, exists := seen[name]; exists {
+				return fmt.Errorf("sftp: multiple entries have the archive path %q after filename decoding", childName)
+			}
+			seen[name] = struct{}{}
+			childPath := path.Join(directory, info.Name())
 			if info.IsDir() {
 				entries = append(entries, zipEntry{path: childPath, name: childName + "/", info: info})
 				if err := walk(childPath, childName, depth+1); err != nil {

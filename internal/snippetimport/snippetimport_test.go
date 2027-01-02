@@ -133,6 +133,28 @@ func TestParseBareArrayUsesEitherFieldSet(t *testing.T) {
 	}
 }
 
+func TestParseBareArrayPreservesBackgroundAndBoundHost(t *testing.T) {
+	const data = `[{"name":"job","command":"uptime","background":true,"bound_host":"host-123"}]`
+	want := Entry{Name: "job", Command: "uptime", Run: true, Background: true, BoundHost: "host-123"}
+	for name, input := range map[string]string{
+		"bare array": data,
+		"motty":      `{"format":"motty-snippets","version":1,"snippets":` + data + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := Parse([]byte(input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Entries) != 1 || result.Skipped != 0 {
+				t.Fatalf("got %d entries, %d skipped", len(result.Entries), result.Skipped)
+			}
+			if result.Entries[0] != want {
+				t.Fatalf("entry = %+v, want %+v", result.Entries[0], want)
+			}
+		})
+	}
+}
+
 func TestParseRejectsOtherFilesAndNewerVersions(t *testing.T) {
 	for name, data := range map[string]string{
 		"garbage":            `not json`,

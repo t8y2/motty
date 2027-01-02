@@ -548,6 +548,15 @@ func TestFTPBackendDiscardsFailedDirectoryProbe(t *testing.T) {
 	}
 }
 
+func TestFTPBackendDoesNotMapDNSErrorToNotExist(t *testing.T) {
+	dnsErr := errors.New("dial tcp: lookup example.invalid: no such host")
+	remote := OpenFTP(func() (FTPAccount, error) { return nil, dnsErr }, "").(*ftpRemote)
+	defer remote.Close()
+	if err := remote.CreateFile("/new"); !errors.Is(err, dnsErr) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CreateFile DNS error = %v, want raw DNS error", err)
+	}
+}
+
 func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
 	fake := newFakeFTP()
 	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
@@ -559,6 +568,59 @@ func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
 		}
 		if _, ok := fake.files["/new"]; ok {
 			t.Fatalf("CreateFile wrote after %q", msg)
+		}
+	}
+}
+
+func TestFTPBackendGBKChineseNotFoundAllowsUpload(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "GBK").(*ftpRemote)
+	defer remote.Close()
+	for _, msg := range []string{
+		`550 找不到文件 "IMG_20251031_115331.jpg".`,
+		`550 找不到文件 "只读说明.txt".`,
+	} {
+		fake.statErrs = map[string]error{"/new": errors.New("ftp: " + msg)}
+		if _, err := remote.Lstat("/new"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Lstat(%q) = %v, want os.ErrNotExist", msg, err)
+		}
+		if err := remote.CreateFile("/new"); err != nil {
+			t.Fatalf("CreateFile(%q) = %v, want nil", msg, err)
+		}
+		delete(fake.files, "/new")
+	}
+}
+
+func TestFTPBackendGBKChinesePermissionAndAmbiguousBlockUpload(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "GBK").(*ftpRemote)
+	defer remote.Close()
+	for _, tc := range []struct {
+		msg      string
+		wantPerm bool
+	}{
+		{`550 拒绝访问 "new".`, true},
+		{`550 没有权限 "new".`, true},
+		{`550 无法打开 "不存在说明.txt".`, false},
+		{`550 无法打开 '未找到文件说明.txt'.`, false},
+		{`550 无法打开 '未找到说明.txt'.`, false},
+		{`550 无法打开 "未找到文件说明.txt`, false},
+		{`550 无法打开 "nothing to.txt".`, false},
+		{`550 无法打开 "already exists.txt".`, false},
+	} {
+		fake.statErrs = map[string]error{"/new": errors.New("ftp: " + tc.msg)}
+		err := remote.CreateFile("/new")
+		if err == nil {
+			t.Fatalf("CreateFile(%q) unexpectedly succeeded", tc.msg)
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrExist) {
+			t.Fatalf("CreateFile(%q) misclassified as %v", tc.msg, err)
+		}
+		if gotPerm := errors.Is(err, os.ErrPermission); gotPerm != tc.wantPerm {
+			t.Fatalf("CreateFile(%q) permission=%v, want %v (err=%v)", tc.msg, gotPerm, tc.wantPerm, err)
+		}
+		if _, ok := fake.files["/new"]; ok {
+			t.Fatalf("CreateFile wrote after %q", tc.msg)
 		}
 	}
 }

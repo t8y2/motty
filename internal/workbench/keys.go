@@ -570,14 +570,49 @@ func (state *State) keepCertificate(identity identityRecord, certificate string)
 // connection looks it up under.
 func (state *State) openKeyPassphraseForm() {
 	identity, ok := state.identityByID(state.selectedIdentityID)
+	if !ok || identity.Path == "" {
+		return
+	}
+	state.openKeyPassphraseFormFor(identity.Path)
+}
+
+// Reloading the settings or unlocking the vault can renumber the keys while
+// the dialog is open. Only the path stays with the key across those reloads.
+func (state *State) openKeyPassphraseFormFor(path string) {
+	identity, ok := state.identityByPath(path)
 	if !ok || !identity.Encrypted || identity.SecurityKey {
 		return
 	}
 	m := state.messages
-	state.openForm(formDialog{
+	vaultFile := state.secrets.vault
+	if vaultFile == nil {
+		state.showActionInfo(m.KeySavePassphraseTitle, m.VaultUnavailable)
+		return
+	}
+	if vaultFile.NeedsConversion() {
+		state.openVaultUnlock(nil, func() { state.openKeyPassphraseFormFor(path) })
+		return
+	}
+	saved, revision, found, err := vaultFile.GetWithRevision(passphraseSecretName(path))
+	if err != nil {
+		// An empty submission removes the secret, so a failed read must stop here.
+		state.showActionFailure(m.KeySavePassphraseTitle, err, state.vaultErrorText(err))
+		return
+	}
+	form := state.openForm(formDialog{
 		title: m.KeySavePassphraseTitle, description: fmt.Sprintf(m.KeySavePassphraseFmt, identity.Name), submit: m.KeySavePassphraseSubmit,
-		run: func(state *State, form *formDialog) string { return state.keepKeyPassphrase(identity, form.value(0)) },
+		run: func(state *State, form *formDialog) string {
+			serial := state.formSerial
+			message := state.keepKeyPassphrase(path, identity.Fingerprint, form.value(0), revision)
+			if message == "" && state.formSerial == serial {
+				form.set(0, "")
+			}
+			return message
+		},
 	}, formField{label: m.KeyPassphraseLabel, secure: true})
+	if found {
+		form.set(0, saved)
+	}
 }
 
 // keyPassphraseOpens reports whether passphrase opens the private key the
@@ -590,25 +625,32 @@ func (state *State) keyPassphraseOpens(identity identityRecord, passphrase []byt
 }
 
 // keepKeyPassphrase saves, or with an empty passphrase forgets, the passphrase
-// of identity. A passphrase that does not open the key is refused: it would
+// of the key at path. A passphrase that does not open the key is refused: it would
 // only fail at the next connection, after the saved one is tried and forgotten.
 // Forgetting is refused while a host signs in with the key and the passphrase
 // is what names it: the host would otherwise be left pointing at a key that
 // cannot be found.
-func (state *State) keepKeyPassphrase(identity identityRecord, passphrase string) string {
+func (state *State) keepKeyPassphrase(path, fingerprint, passphrase string, revision [32]byte) string {
 	m := state.messages
 	vaultFile := state.secrets.vault
 	if vaultFile == nil {
 		return m.VaultUnavailable
 	}
-	if passphrase != "" {
+	identity, ok := state.identityByPath(path)
+	if !ok || !identity.Encrypted || identity.SecurityKey ||
+		(fingerprint != "" && identity.Fingerprint != "" && fingerprint != identity.Fingerprint) {
+		return m.AuthKeyUnavailable
+	}
+	// A stored key can only be read and checked after the vault is unlocked.
+	needsConversion := vaultFile.NeedsConversion()
+	if passphrase != "" && !(identity.Stored && needsConversion) {
 		secret := []byte(passphrase)
 		err := state.keyPassphraseOpens(identity, secret)
 		clear(secret)
 		if err != nil {
 			return m.KeyPassphraseWrong
 		}
-	} else if identity.UnlockedByPassphrase {
+	} else if passphrase == "" && identity.UnlockedByPassphrase {
 		// A key that its own bytes name keeps its fingerprint after the saved
 		// passphrase is forgotten; this one would lose the name a host pins.
 		for _, host := range state.hosts {
@@ -617,22 +659,16 @@ func (state *State) keepKeyPassphrase(identity identityRecord, passphrase string
 			}
 		}
 	}
-	if vaultFile.NeedsConversion() {
+	if needsConversion {
 		state.openVaultUnlock(nil, func() {
-			if message := state.keepKeyPassphrase(identity, passphrase); message != "" {
+			if message := state.keepKeyPassphrase(path, fingerprint, passphrase, revision); message != "" {
 				state.status = message
 			}
 		})
 		return ""
 	}
-	name := passphraseSecretName(identity.Path)
-	var err error
-	if passphrase == "" {
-		err = vaultFile.Delete(name)
-	} else {
-		err = vaultFile.Set(name, passphrase)
-	}
-	if err != nil {
+	change := vault.Change{Name: passphraseSecretName(identity.Path), Value: passphrase, Delete: passphrase == ""}
+	if err := vaultFile.ApplyIfRevision(change, revision); err != nil {
 		return fmt.Sprintf(m.VaultSaveFailedFmt, state.vaultErrorText(err))
 	}
 	state.refreshIdentity(identity.ID)
@@ -712,6 +748,15 @@ func (state *State) identityByID(id uint32) (identityRecord, bool) {
 	return identityRecord{}, false
 }
 
+func (state *State) identityByPath(path string) (identityRecord, bool) {
+	for _, identity := range state.identities {
+		if path != "" && identity.Path == path {
+			return identity, true
+		}
+	}
+	return identityRecord{}, false
+}
+
 // identityLabel names the key a connection asks the passphrase of: the name of a
 // stored key, the file name of a file.
 func (state *State) identityLabel(ref string) string {
@@ -735,26 +780,29 @@ func (state *State) openPasteKeyForm() {
 	state.openForm(formDialog{
 		title: m.KeyPasteTitle, description: m.KeyPasteDescription, submit: m.KeyPasteSubmit,
 		run: func(state *State, form *formDialog) string {
-			message := state.pasteKey(form.value(1), form.value(0))
-			if message == "" {
-				form.set(0, "") // the key does not stay in the form's memory
+			serial := state.formSerial
+			message := state.pasteKey(form.value(1), form.value(0), form.value(2))
+			if message == "" && state.formSerial == serial {
+				form.set(0, "")
+				form.set(2, "")
 			}
 			return message
 		},
 	},
 		formField{label: m.KeyTextLabel, placeholder: m.KeyTextPlaceholder, multiline: true},
 		formField{label: m.KeyNameLabel, placeholder: m.KeyNamePlaceholder},
+		formField{label: m.KeyGeneratePassphraseLabel, secure: true},
 	)
 }
 
 // pasteKey keeps pasted key text under name (a default when it is empty). It
 // returns what is wrong with it, "" when it was kept.
-func (state *State) pasteKey(name, text string) string {
+func (state *State) pasteKey(name, text, passphrase string) string {
 	data, err := keyidentity.Normalize(text)
 	if err != nil {
 		return fmt.Sprintf(state.messages.KeyInvalidTextFmt, err)
 	}
-	return state.addStoredKey(name, data, func(record identityRecord) {
+	return state.addStoredKeyWithPassphrase(name, data, passphrase, func(record identityRecord) {
 		state.status = fmt.Sprintf(state.messages.KeyAddedFmt, record.Name)
 		state.save()
 	})

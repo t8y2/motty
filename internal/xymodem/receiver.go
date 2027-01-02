@@ -27,7 +27,7 @@ type Receiver struct {
 
 	state  receiverState
 	useCRC bool
-	// started says a block has arrived, so 'C' is no longer sent.
+	// started says a block has arrived, ending the initial handshake.
 	started bool
 	// block is the one being collected.
 	size   int
@@ -43,7 +43,8 @@ type Receiver struct {
 	files   int
 	// info0 says the next block is YMODEM's block 0.
 	expectInfo bool
-	asked      int // 'C' or NAK sent while waiting for the first block
+	waitData   bool // YMODEM: block 0 was accepted, but no data block has arrived
+	asked      int  // 'C' or NAK sent while waiting for the first block
 }
 
 // NewReceiver starts a receiver. name is what XMODEM saves as; YMODEM ignores it.
@@ -117,6 +118,8 @@ func (r *Receiver) Timeout() {
 		r.out = append(r.out, nak)
 	case r.state == rWaitSecondEOT:
 		r.out = append(r.out, nak)
+	case r.waitData:
+		r.ask()
 	default:
 		r.out = append(r.out, nak)
 	}
@@ -176,6 +179,7 @@ func (r *Receiver) headerByte(value byte) {
 
 // endOfFile answers an EOT.
 func (r *Receiver) endOfFile() {
+	r.waitData = false
 	if r.mode == YMODEM && r.state != rWaitSecondEOT {
 		// The first EOT is refused, to be sure it was not noise.
 		r.out = append(r.out, nak)
@@ -260,6 +264,9 @@ func (r *Receiver) endBlock() {
 	case number == r.last && !r.expectInfo:
 		// The sender did not hear the acknowledgement and sent it again.
 		r.out = append(r.out, ack)
+		if r.waitData {
+			r.ask()
+		}
 	default:
 		r.abort(ErrOutOfStep)
 	}
@@ -280,6 +287,7 @@ func (r *Receiver) takeBlock(number byte, data []byte) {
 		r.takeInfo(data)
 		return
 	}
+	r.waitData = false
 	r.last = number
 	if r.file == nil && r.mode != YMODEM {
 		if r.openFile(zmodem.FileInfo{Name: plainName(r.name), Size: -1}) != nil {
@@ -315,7 +323,7 @@ func (r *Receiver) takeInfo(data []byte) {
 	if r.openFile(info) != nil {
 		return
 	}
-	r.expectInfo, r.last = false, 0
+	r.expectInfo, r.waitData, r.last = false, true, 0
 	r.out = append(r.out, ack)
 	r.ask() // and then the data
 }

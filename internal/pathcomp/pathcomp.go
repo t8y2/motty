@@ -322,6 +322,11 @@ func Candidates(ctx Context, entries []Entry) []Candidate {
 	if !ctx.Path {
 		return nil
 	}
+	leading := ""
+	if ctx.Home && ctx.Word == "~" {
+		// Parse sets Dir to "~/" for display, though the line lacks the slash.
+		leading = "/"
+	}
 	hidden := strings.HasPrefix(ctx.Base, ".")
 	out := make([]Candidate, 0, min(len(entries), MaxCandidates))
 	for _, entry := range entries {
@@ -364,9 +369,9 @@ func Candidates(ctx Context, entries []Entry) []Candidate {
 		case ctx.Separate:
 			insert = " " + suffix + trailing
 		case suffix == rest:
-			insert = text[len(ctx.Dir)+len(ctx.Base):]
+			insert = leading + text[len(ctx.Dir)+len(ctx.Base):]
 		default:
-			insert = suffix + trailing
+			insert = leading + suffix + trailing
 		}
 		out = append(out, Candidate{Text: text, Insert: insert, Dir: entry.Dir})
 	}

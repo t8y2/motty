@@ -10,6 +10,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // Read limits keep a damaged or hostile workbook from using the machine. A host
@@ -90,7 +91,7 @@ func Read(data []byte) (ReadResult, error) {
 		if err != nil {
 			return ReadResult{}, err
 		}
-		if shared, err = readSharedStrings(data); err != nil {
+		if shared, err = readSharedStrings(data, !legacyMottyWorkbook(files, workbook, name)); err != nil {
 			return ReadResult{}, err
 		}
 	}
@@ -103,6 +104,27 @@ func Read(data []byte) (ReadResult, error) {
 		return ReadResult{}, err
 	}
 	return ReadResult{Name: name, Rows: rows}, nil
+}
+
+// legacyMottyWorkbook recognizes the exact metadata envelope emitted by the
+// pre-ST_Xstring writer. It wrote literal shared strings without a producer
+// marker. Workbooks saved by another application use standard XLSX decoding.
+func legacyMottyWorkbook(files map[string]*zip.File, workbook []byte, name string) bool {
+	if len(files) != 7 || string(workbook) != strings.Replace(workbookXML(name), workbookFileVersionXML, "", 1) {
+		return false
+	}
+	for _, part := range []zipPart{
+		{"[Content_Types].xml", contentTypesXML},
+		{"_rels/.rels", rootRelsXML},
+		{"xl/_rels/workbook.xml.rels", workbookRelsXML},
+		{"xl/styles.xml", stylesXML},
+	} {
+		data, err := readPart(files, part.name)
+		if err != nil || string(data) != part.data {
+			return false
+		}
+	}
+	return files["xl/worksheets/sheet1.xml"] != nil
 }
 
 // readPart returns one part of the package, refusing one larger than a part may
@@ -202,9 +224,9 @@ func sheetPart(target string) (string, error) {
 
 // sharedStrings reads the shared string table: one entry per distinct text,
 // rich runs joined and phonetic hints left out.
-func readSharedStrings(data []byte) ([]string, error) {
+func readSharedStrings(data []byte, escaped bool) ([]string, error) {
 	var table []string
-	var text strings.Builder
+	var text, run strings.Builder
 	inText, inPhonetic := false, false
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	for {
@@ -225,10 +247,18 @@ func readSharedStrings(data []byte) ([]string, error) {
 				inPhonetic = true
 			case "t":
 				inText = !inPhonetic
+				run.Reset()
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
 			case "t":
+				if inText {
+					value := run.String()
+					if escaped {
+						value = DecodeSpreadsheetText(value)
+					}
+					text.WriteString(value)
+				}
 				inText = false
 			case "rPh":
 				inPhonetic = false
@@ -237,7 +267,7 @@ func readSharedStrings(data []byte) ([]string, error) {
 			}
 		case xml.CharData:
 			if inText {
-				text.Write(t)
+				run.Write(t)
 			}
 		}
 	}
@@ -250,6 +280,7 @@ func sheetRows(data []byte, shared []string) ([]Row, error) {
 	var rows []Row
 	var cells []string
 	var text, kind string
+	var inlineText strings.Builder
 	rowNumber, nextRow := 0, 1
 	column, sequential, total := 0, 0, 0
 	inCell, inValue, inInline, inPhonetic, inText := false, false, false, false, false
@@ -293,10 +324,14 @@ func sheetRows(data []byte, shared []string) ([]Row, error) {
 				inPhonetic = true
 			case "t":
 				inText = inInline && !inPhonetic
+				inlineText.Reset()
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
 			case "t":
+				if inText {
+					text += DecodeSpreadsheetText(inlineText.String())
+				}
 				inText = false
 			case "rPh":
 				inPhonetic = false
@@ -308,6 +343,8 @@ func sheetRows(data []byte, shared []string) ([]Row, error) {
 				inCell = false
 				value := text
 				switch kind {
+				case "str":
+					value = DecodeSpreadsheetText(value)
 				case "s":
 					index, err := strconv.Atoi(strings.TrimSpace(value))
 					if err != nil || index < 0 || index >= len(shared) {
@@ -344,11 +381,43 @@ func sheetRows(data []byte, shared []string) ([]Row, error) {
 				}
 			}
 		case xml.CharData:
-			if inValue || (inInline && inText) {
+			if inValue {
 				text += string(t)
+			} else if inInline && inText {
+				inlineText.Write(t)
 			}
 		}
 	}
+}
+
+// DecodeSpreadsheetText decodes _xHHHH_ UTF-16 escapes once, so an escaped
+// underscore leaves a literal escape sequence rather than decoding it again.
+func DecodeSpreadsheetText(text string) string {
+	if !strings.Contains(text, "_x") {
+		return text
+	}
+	var decoded strings.Builder
+	for index := 0; index < len(text); {
+		if index+7 <= len(text) && text[index:index+2] == "_x" && text[index+6] == '_' {
+			value, err := strconv.ParseUint(text[index+2:index+6], 16, 16)
+			if err == nil {
+				r := rune(value)
+				index += 7
+				if r >= 0xD800 && r <= 0xDBFF && index+7 <= len(text) && text[index:index+2] == "_x" && text[index+6] == '_' {
+					low, err := strconv.ParseUint(text[index+2:index+6], 16, 16)
+					if err == nil && low >= 0xDC00 && low <= 0xDFFF {
+						r = utf16.DecodeRune(r, rune(low))
+						index += 7
+					}
+				}
+				decoded.WriteRune(r)
+				continue
+			}
+		}
+		decoded.WriteByte(text[index])
+		index++
+	}
+	return decoded.String()
 }
 
 // trimCells drops the empty cells after the last value, which carry nothing.
