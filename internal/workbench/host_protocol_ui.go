@@ -89,6 +89,7 @@ var (
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
 	hitDialogAgentAccess          = tree.ID(hostProtocolUiHits, "dialog-agent-access")
 	hitDialogAgentAccessHelp      = tree.ID(hostProtocolUiHits, "dialog-agent-access-help")
+	hitMoveLoginPassword          = tree.ID(hostProtocolUiHits, "move-login-password")
 	hitDialogLoginPassword        = tree.ID(hostProtocolUiHits, "dialog-login-password")
 	hitDialogLoginPrompt          = tree.ID(hostProtocolUiHits, "dialog-login-prompt")
 	hitDialogOTPSection           = tree.ID(hostProtocolUiHits, "dialog-otp-section")
@@ -997,6 +998,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
 	case id == hitDialogGlobalLogin:
 		editor.skipGlobalLogin = !editor.skipGlobalLogin
+	case id == hitMoveLoginPassword:
+		editor.moveLoginPassword()
 	case id == hitDialogLoginCommandPolicy:
 		if editor.loginFailurePolicy == loginFailureStop {
 			editor.loginFailurePolicy = loginFailureContinue
@@ -1492,7 +1495,14 @@ func (state *State) declareHostAlgoRows() {
 		}
 		if form.loginPasswordLayout {
 			b.loginPassword = ui.Slot().Height(rowHeight)
-			state.declareHostTextField(b.loginPassword, &form.fieldLoginPassword, hitDialogLoginPassword, &editor.loginPassword, m.LoginPasswordField, m.LoginPasswordPlaceholder, true, rowHeight)
+			spec := dialogFieldSpec{ID: hitDialogLoginPassword, Label: m.LoginPasswordField, Placeholder: m.LoginPasswordPlaceholder, Secret: true, Height: rowHeight}
+			if _, _, ok := editor.splitLoginPassword(); ok {
+				spec.Trailing = func() {
+					ui.Button(m.MoveLoginPassword).Small().Outline().Hit(hitMoveLoginPassword, m.MoveLoginPassword)
+				}
+			}
+			b.loginPassword.Children(func() { form.fieldLoginPassword.declare(state, &editor.loginPassword, spec) })
+			form.body.addField(hitDialogLoginPassword, &form.fieldLoginPassword)
 		}
 		heading := func(title string) {
 			ui.Column().Height(groupHeadingHeight).Children(func() {

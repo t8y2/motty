@@ -186,6 +186,9 @@ func parseLoginCommands(value string) []string {
 // relayPrelude returns the jump host's post-login command as a single shell line
 // suitable for an SSH shell relay prelude.
 func (host Host) relayPrelude() string {
+	if host.loginSteps.Command != "" {
+		return ""
+	}
 	return strings.Join(parseLoginCommands(host.LoginCommand), " && ")
 }
 
@@ -1477,6 +1480,9 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		state.armExpect(session)
 		return
 	}
+	if session.host.loginSteps.Command != "" {
+		return // enabled after dialing, never interpret menu replies as shell commands
+	}
 	lines := parseLoginCommands(state.globalLoginFor(session))
 	globalCount := len(lines)
 	t.inheritedLogin = globalCount > 0
@@ -1559,6 +1565,13 @@ func (state *State) sendInitializationCommand(session *Session) {
 		return
 	}
 	if !login.local && !login.isWorkspaceStep {
+		// An older list may still contain a password after the account.
+		// Never resume its tail at the shell, even on passwordless login.
+		if login.next >= login.globalCount && login.next+1 < len(login.lines) && loginAccountPrompt(t.login.beforePrompt) {
+			// Only discard the untrusted host lines. A workspace command or
+			// bound snippet has its own readiness checks after login.
+			t.login.lines = t.login.lines[:login.next+1]
+		}
 		if sw, ok := parseInteractiveShellSwitch(login.line); ok {
 			t.login.subshellQuiet = true
 			if sw.remote {

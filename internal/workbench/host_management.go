@@ -449,6 +449,27 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	if len(loginPasswordChanges) > 0 && !loginPasswordChanges[0].Delete {
+		// Only entering the password can authorize a new destination or menu.
+		// Keep the original approval on edits so replaceHost can pause it.
+		if !state.editor.loginPassword.AtSavePoint() {
+			candidate.loginSteps.Command = state.menuApproval(candidate)
+		} else if previous != nil {
+			candidate.loginSteps.Command = previous.loginSteps.Command
+		} else if source != nil && source.loginSteps.Command != "" {
+			// A copy has its own catalog ID and never goes through replaceHost.
+			candidate.loginSteps.Command = pausedMenu
+		}
+	} else if previous != nil && len(loginPasswordChanges) == 0 {
+		// With the vault unavailable, never transfer a menu password to
+		// edited replies or a different destination.
+		if previous.loginSteps.Command != "" && state.menuApproval(candidate) != state.menuApproval(*previous) {
+			state.editor.advancedOpen = true
+			state.dialogError = state.expectText().unreadable
+			return
+		}
+		candidate.loginSteps.Command = previous.loginSteps.Command
+	}
 	changes := append(passwordChanges, proxyChanges...)
 	changes = append(changes, steps...)
 	changes = append(changes, loginPasswordChanges...)
@@ -718,6 +739,7 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 		(!sameEndpoint(previous, updated) || previous.Credential != updated.Credential || previous.Identity != updated.Identity) {
 		updated.loginSteps = savedLoginSteps{Draft: key}
 	}
+	state.pauseChangedMenu(&updated)
 	state.hosts[index] = updated
 	for index := range state.sessions {
 		session := &state.sessions[index]

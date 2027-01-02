@@ -2,10 +2,15 @@ package workbench
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/vivaui/viva/text"
+
 	"motty/internal/autofill"
+	"motty/internal/cmdhistory"
 	"motty/internal/vault"
 )
 
@@ -14,12 +19,9 @@ import (
 // password the host signs in with. It is kept in the saved-passwords vault under
 // the host, like the host's own password, and never becomes part of Host.
 //
-// The answer is given only to the prompt of a command the login command itself
-// typed that asks for a privilege password rather than an account's: su, Cisco's
-// enable and Huawei/H3C's super. It is given once per command line, and only when
-// the prompt is the bare "Password:" of those commands. sudo and nested ssh
-// prompts name an account whose password is not this one, so they keep going
-// through the password list.
+// Privilege commands use the one-shot watch below. On a bastion the same
+// field supplies the final answer to a prompt-driven sequence. The password
+// itself is never appended to the commands or saved in the sequence.
 
 // hostLoginPasswordName is where the login command password of a host is kept.
 func hostLoginPasswordName(host Host) string {
@@ -32,8 +34,7 @@ func hostLoginPasswordName(host Host) string {
 // was emptied takes it away. A vault that could not be read left the field empty
 // without showing the secret, which saving reads as "keep what is saved".
 func (state *State) hostLoginPasswordChanges(host Host, source *Host) (changes []vault.Change, failure string) {
-	// A password typed while the field was shown and kept after the su line was
-	// edited away is not saved: the form no longer shows it.
+	// A password typed in a field subsequently hidden is not saved.
 	typed := ""
 	if state.editor.loginPasswordShown() {
 		typed = state.editor.loginPassword.String()
@@ -41,6 +42,9 @@ func (state *State) hostLoginPasswordChanges(host Host, source *Host) (changes [
 	editing := state.hostDialogMode == hostDialogEdit && source != nil
 	switch {
 	case host.isSSH() && typed != "":
+		if source != nil && source.loginSteps.Command != "" && state.editor.loginPassword.AtSavePoint() && state.menuApproval(host) == "" {
+			return nil, state.messages.Tools.LoginPasswordPurpose
+		}
 		if state.secrets.vault == nil {
 			return nil, state.hostPasswordSaveError(vault.ErrUnavailable)
 		}
@@ -62,10 +66,6 @@ var loginPasswordCommand = regexp.MustCompile(`^\s*(?:(?:builtin|command)\s+)?(?
 // login command password answers.
 func asksLoginPassword(line string) bool { return loginPasswordCommand.MatchString(line) }
 
-// loginPasswordShown says whether the host form offers the login command
-// password: when a line of the login command asks for it, which is the only
-// prompt the password answers, or when the host already has one saved, so that
-// it can still be seen and taken away after the command was edited.
 func (editor *hostEditor) loginPasswordShown() bool {
 	if editor.protocol != protocolSSH {
 		return false
@@ -73,15 +73,57 @@ func (editor *hostEditor) loginPasswordShown() bool {
 	if editor.loginPasswordSaved {
 		return true
 	}
-	asks := false
-	forEachLoginCommand(editor.loginCommand.String(), func(line string) bool {
+	if editor.bootTerminal() {
+		return hasPrivilegeCommand(editor.loginCommand.String())
+	}
+	return hasLoginCommand(editor.loginCommand.String())
+}
+
+func hasPrivilegeCommand(commands string) bool {
+	for _, line := range parseLoginCommands(commands) {
 		if asksLoginPassword(line) {
-			asks = true
-			return false
+			return true
 		}
-		return true
-	})
-	return asks
+	}
+	return false
+}
+
+var menuToken = regexp.MustCompile(`^[\pL\pN_.@:-]+$`)
+
+// Move only on an explicit click. Preserve spaces and leading # in the
+// password, and discard the command editor's undo history with the old text.
+func (editor *hostEditor) splitLoginPassword() (string, string, bool) {
+	if editor.protocol != protocolSSH || editor.bootTerminal() || !editor.loginCommand.AtSavePoint() || editor.loginPassword.String() != "" {
+		return "", "", false
+	}
+	raw := strings.TrimRight(editor.loginCommand.String(), "\r\n")
+	i := strings.LastIndexAny(raw, "\r\n")
+	if i < 0 || !hasLoginCommand(raw[:i]) || !validSingleLineCommand(raw[i+1:]) || strings.TrimSpace(raw[i+1:]) == "" {
+		return "", "", false
+	}
+	// Limit the shortcut to an existing menu-like list. This is only a
+	// visibility hint, never a rule for running a sequence or saving a secret.
+	menu := false
+	for _, line := range parseLoginCommands(raw[:i]) {
+		if asksLoginPassword(line) || !menuToken.MatchString(line) {
+			return "", "", false
+		}
+		_, err := netip.ParseAddr(line)
+		menu = menu || err == nil || strings.Trim(line, "0123456789") == ""
+	}
+	if !menu {
+		return "", "", false
+	}
+	return strings.TrimRight(raw[:i], "\r\n"), raw[i+1:], true
+}
+
+func (editor *hostEditor) moveLoginPassword() {
+	if commands, password, ok := editor.splitLoginPassword(); ok {
+		editor.loginCommand = text.Editor{}
+		editor.loginCommand.Insert(commands)
+		editor.loginPassword.Insert(password)
+		editor.form.fieldLoginPassword.shown = false
+	}
 }
 
 // loginPasswordPrompt is the prompt the login command password answers.
@@ -171,4 +213,87 @@ func (state *State) loginPasswordOpen() bool {
 		}
 	}
 	return false
+}
+
+// A paused menu still owns the command list. Clearing the key outright
+// would run menu replies as shell commands, or repurpose the vault password.
+const pausedMenu = "paused"
+
+func (state *State) pauseChangedMenu(h *Host) {
+	if key := h.loginSteps.Command; key != "" && key != state.menuApproval(*h) {
+		h.loginSteps.Command = pausedMenu
+	}
+}
+
+// Commands paired with a separate password describe a menu conversation,
+// unless the password already belongs to a privilege command such as su.
+func (state *State) menuApproval(h Host) string {
+	if !workspaceCommandHost(h) || h.quickConnect || h.linkOrigin != 0 || !hasLoginCommand(h.LoginCommand) {
+		return ""
+	}
+	if hasPrivilegeCommand(h.LoginCommand) {
+		return ""
+	}
+	return state.expectApproval(h, h.LoginPrompt+"\x00"+h.LoginCommand)
+}
+
+// Only the public replies are steps. The final empty slot waits for a bare
+// password prompt. Read its answer from the vault only at that point.
+func (state *State) armMenuCommands(h Host) *expectRun {
+	if h.loginSteps.Command == "" || h.loginSteps.Command != state.menuApproval(h) {
+		return nil
+	}
+	e := &expectRun{commands: true, prompt: compileLoginPrompt(h.LoginPrompt)}
+	if h.LoginPrompt != "" && e.prompt == nil {
+		return nil
+	}
+	for _, line := range parseLoginCommands(h.LoginCommand) {
+		e.plan.Steps = append(e.plan.Steps, expectStep{Reply: line, DelayMS: defaultStepDelay})
+	}
+	e.plan.Steps = append(e.plan.Steps, expectStep{DelayMS: defaultStepDelay})
+	return e
+}
+
+// Numbered options followed by a vendor-specific prompt, e.g. user@host:>.
+// A trailing '>' alone is also common in ordinary shells.
+var numberedMenuOption = regexp.MustCompile(`^(?:[0-9]+[.:：)、]|[A-Za-z]\)|\[(?:[0-9]+|[A-Za-z])\])\s*[^\s>]`)
+
+var russianAccount = regexp.MustCompile(`(?i)^(?:логин|имя пользователя|пользователь)\s*[:：>]$`)
+
+func loginAccountPrompt(line string) bool {
+	return telnetLoginIsUsername(line) || russianAccount.MatchString(line)
+}
+
+// Device and account prompts can end in '>' just like a gateway menu.
+// Only treat them as completion after the last public reply.
+var devicePrompt = regexp.MustCompile(`^[\pL\pN_.-]+(?:@[\pL\pN_.-]+(?::[~./\pL\pN_-]*)?)?>$`)
+
+func (e *expectRun) atTargetShell(line string) bool {
+	return expectShellPrompt(line) || e.commands && e.step == len(e.plan.Steps)-1 &&
+		!e.menu.numbered && devicePrompt.MatchString(line) && !e.menuReady(line) &&
+		!loginAccountPrompt(line) && !cmdhistory.PasswordPrompt(line)
+}
+
+func (e *expectRun) commandPrompt(line string) (ready, cancel bool) {
+	final := e.step == len(e.plan.Steps)-1
+	if final && loginPasswordPrompt.MatchString(line) {
+		return true, false
+	}
+	// Use the same narrow exception as literal menu steps. A real OTP
+	// prompt cannot match customMenu, even with a permissive host pattern.
+	if !final && e.prompt != nil && e.prompt.MatchString(line) && customMenu.MatchString(line) {
+		return true, false
+	}
+	if codePrompt.MatchString(line) || classifyOTPPrompt(line) != noOTPPrompt || cmdhistory.PasswordPrompt(line) || awaitsConfirmationPrompt(line) {
+		return false, true
+	}
+	account := loginAccountPrompt(line)
+	menu := e.menuReady(line) || e.menu.numbered && strings.HasSuffix(line, ">")
+	if e.prompt != nil {
+		menu = e.prompt.MatchString(line)
+	}
+	if final {
+		return false, account || menu
+	}
+	return account || menu, false
 }

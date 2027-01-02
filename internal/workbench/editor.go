@@ -601,6 +601,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
 	editor.loginCommand.Insert(host.LoginCommand)
+	editor.loginCommand.SetSavePoint()
 	editor.loginPrompt = text.Editor{}
 	editor.loginPrompt.Insert(host.LoginPrompt)
 	editor.setEnv = text.Editor{}

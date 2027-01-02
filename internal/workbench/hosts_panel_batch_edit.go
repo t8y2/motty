@@ -313,6 +313,10 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 		}
 		if form.selectedFields[batchLoginCommand] {
 			updated.LoginCommand = strings.TrimSpace(form.value(batchLoginCommand))
+			if updated.loginSteps.Command != "" && updated.LoginCommand != previous.LoginCommand {
+				failures = append(failures, label+" — "+m.Tools.MenuLoginPaused)
+				continue
+			}
 			if updated.loginSteps.Approval != "" && hasLoginCommand(updated.LoginCommand) {
 				failures = append(failures, label+" — "+state.expectText().conflict)
 				continue
