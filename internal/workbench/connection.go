@@ -322,6 +322,12 @@ type Options struct {
 	// ADBDevices discovers local ADB devices, connecting the wireless selector
 	// it is given first. Nil uses the installed adb.
 	ADBDevices func(context.Context, string) ([]adb.Device, error)
+	// ADBMDNSServices discovers wireless ADB mDNS services (connect and pairing).
+	// Nil uses the installed adb.
+	ADBMDNSServices func(context.Context) ([]adb.MDNSService, error)
+	// ADBPair pairs a wireless ADB device at host:port with a 6-digit code.
+	// Nil uses the installed adb.
+	ADBPair func(context.Context, string, string) error
 	// ADBConn builds the device tab's connection. Nil runs the installed adb.
 	ADBConn func(Host, func()) Connection
 	// LaunchADBMirror opens scrcpy for a device. Nil uses the installed scrcpy.
@@ -658,6 +664,14 @@ func (options Options) withDefaults() Options {
 	if options.ADBDevices == nil {
 		client := adb.Client{}
 		options.ADBDevices = client.Discover
+	}
+	if options.ADBMDNSServices == nil {
+		client := adb.Client{}
+		options.ADBMDNSServices = client.MDNSServices
+	}
+	if options.ADBPair == nil {
+		client := adb.Client{}
+		options.ADBPair = client.Pair
 	}
 	if options.LaunchADBMirror == nil {
 		client := adb.Client{}
@@ -2322,6 +2336,9 @@ func (state *State) showNextPrompt() {
 func (state *State) closeModal() {
 	if state.modal == modalStateNotice {
 		state.abandonProfileRetry()
+	}
+	if state.modal == modalNewHost {
+		state.editor.cancelADBScan()
 	}
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}

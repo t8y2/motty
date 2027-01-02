@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"motty/internal/adb"
 	"motty/internal/ftpclient"
 	"motty/internal/i18n"
 	"motty/internal/serial"
@@ -63,6 +64,10 @@ var (
 	hitDialogADBDevices           = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
 	hitDialogADBDetect            = tree.ID(hostProtocolUiHits, "dialog-adb-detect")
 	hitDialogPromptUsername       = tree.ID(hostProtocolUiHits, "dialog-prompt-username")
+	hitDialogADBPairToggle        = tree.ID(hostProtocolUiHits, "dialog-adb-pair-toggle")
+	hitDialogADBPairAddress       = tree.ID(hostProtocolUiHits, "dialog-adb-pair-address")
+	hitDialogADBPairCode          = tree.ID(hostProtocolUiHits, "dialog-adb-pair-code")
+	hitDialogADBPairSubmit        = tree.ID(hostProtocolUiHits, "dialog-adb-pair-submit")
 	hitDialogADBAutoMirror        = tree.ID(hostProtocolUiHits, "dialog-adb-auto-mirror")
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
@@ -470,9 +475,37 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.ADBDevice, tools.ADBDevicePlaceholder, false, rowHeight)
 				ui.Button(detectLabel).Small().Outline().Hit(hitDialogADBDetect, detectLabel).
 					MinWidth(92).Height(30).Shrink(0).Self(ui.Center).Disabled(editor.adbScanning)
+				pairToggleLabel := tools.ADBPair
+				if editor.adbPairOpen {
+					pairToggleLabel = tools.ADBPairCancel
+				}
+				ui.Button(pairToggleLabel).Small().Outline().Hit(hitDialogADBPairToggle, pairToggleLabel).
+					MinWidth(76).Height(30).Shrink(0).Self(ui.Center)
 			})
+			if editor.adbPairOpen {
+				pairLabel := tools.ADBPair
+				if editor.adbPairing {
+					pairLabel = tools.ADBPairing
+				}
+				ui.Row().Height(rowHeight).Gap(8).Children(func() {
+					pairAddrSlot := ui.Slot().Grow(1)
+					state.declareHostTextField(pairAddrSlot, &form.adbPairAddressField, hitDialogADBPairAddress, &editor.adbPairAddress, tools.ADBPairAddress, tools.ADBPairAddressPlaceholder, false, rowHeight)
+					pairCodeSlot := ui.Slot().Width(148).Shrink(0)
+					state.declareHostTextField(pairCodeSlot, &form.adbPairCodeField, hitDialogADBPairCode, &editor.adbPairCode, tools.ADBPairCode, tools.ADBPairCodePlaceholder, true, rowHeight)
+					ui.Button(pairLabel).Small().Outline().Hit(hitDialogADBPairSubmit, pairLabel).
+						MinWidth(84).Height(30).Shrink(0).Self(ui.Center).Disabled(editor.adbPairing)
+				})
+				ui.Text(tools.ADBPairHint).Color(state.pal.muted).Height(24).Ellipsis().EllipsisTooltip(true)
+			}
 			slots.second = ui.Slot().Grow(1)
 			state.declareHostADBDevicesSelect(slots.second, rowHeight)
+			if editor.adbPairError != "" {
+				ui.Text(editor.adbPairError).Color(state.pal.danger).Height(24).Ellipsis().EllipsisTooltip(true)
+			} else if editor.adbPairedHost != "" {
+				ui.Paragraph(editor.adbPairStatus, 2).Color(state.pal.muted).LineHeight(20).Height(40).EllipsisTooltip(true)
+			} else if editor.adbPairStatus != "" {
+				ui.Text(editor.adbPairStatus).Color(state.pal.muted).Height(24).Ellipsis().EllipsisTooltip(true)
+			}
 			row := ui.Row().Height(rowHeight).Items(ui.Center).Children(func() {
 				ui.Checkbox(state.pageFlag(editor.autoMirror), tools.ADBMirrorAuto).
 					Hit(hitDialogADBAutoMirror, tools.ADBMirrorAuto).Grow(1)
@@ -771,17 +804,20 @@ func (editor *hostEditor) portLabel(device string) string {
 	return device
 }
 
-// declareHostADBDevicesSelect declares the devices found by the last explicit
-// detection. Choosing one writes its exact serial into the editable field.
+// declareHostADBDevicesSelect declares the devices and mDNS wireless services
+// found by the last explicit detection. Choosing a connected or ready-to-connect
+// entry writes its exact serial/address into the editable field; choosing a
+// pairing service opens the wireless pairing section with its address prefilled.
 func (state *State) declareHostADBDevicesSelect(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
+	options := adbDiscoveredOptions(editor.adbDevices, editor.adbMDNSServices, state.messages.Tools)
 	form.adbChoices = form.adbChoices[:0]
 	form.adbChoice = ""
-	for _, device := range editor.adbDevices {
-		label := device.Label()
-		form.adbChoices = append(form.adbChoices, label)
-		if device.Serial == editor.value(fieldAddress) {
-			form.adbChoice = label
+	currentAddress := editor.value(fieldAddress)
+	for _, option := range options {
+		form.adbChoices = append(form.adbChoices, option.Label)
+		if option.Kind != adbDiscoveredWirelessPairing && option.Address == currentAddress {
+			form.adbChoice = option.Label
 		}
 	}
 	label := state.messages.Tools.ADBDevices
@@ -792,12 +828,30 @@ func (state *State) declareHostADBDevicesSelect(parent ui.Box, rowHeight float32
 	parent.Children(func() {
 		ui.FormField(&form.adbField, label).FillWidth().Height(rowHeight).Children(func() {
 			form.adbBox = ui.Select(&form.adbChoice, form.adbChoices, func(choice string) string { return choice }).
-				Label(label).Placeholder(placeholder).Small().Disabled(len(form.adbChoices) == 0)
+				Label(label).Placeholder(placeholder).Small().Disabled(editor.adbPairing || len(form.adbChoices) == 0)
 			if form.adbBox.Changed() {
-				if index := slices.Index(form.adbChoices, form.adbChoice); index >= 0 && index < len(editor.adbDevices) {
-					editor.address = text.Editor{}
-					editor.address.Insert(editor.adbDevices[index].Serial)
-					state.dialogError = ""
+				if index := slices.Index(form.adbChoices, form.adbChoice); index >= 0 && index < len(options) {
+					selected := options[index]
+					if selected.Kind == adbDiscoveredWirelessPairing {
+						editor.form.adbPairCodeField.shown = false
+						editor.adbPairOpen = true
+						editor.adbPairAddress = text.Editor{}
+						editor.adbPairAddress.Insert(selected.Address)
+						editor.adbPairCode = text.Editor{}
+						editor.adbPairError = ""
+						editor.adbPairStatus = ""
+						editor.adbPairedHost = ""
+						editor.adbPairKnownDevices = nil
+						editor.pendingFocus = hitDialogADBPairCode
+						state.dialogError = ""
+					} else {
+						editor.address = text.Editor{}
+						editor.address.Insert(selected.Address)
+						editor.adbPairedHost = ""
+						editor.adbPairStatus = ""
+						editor.adbPairKnownDevices = nil
+						state.dialogError = ""
+					}
 				}
 			}
 		})
@@ -890,6 +944,41 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case id == hitDialogPromptUsername && editor.protocol.usesSSH():
 		editor.promptUsername = !editor.promptUsername
 		state.dialogError = ""
+		return true
+	case id == hitDialogADBPairToggle:
+		editor.form.adbPairCodeField.shown = false
+		editor.adbPairOpen = !editor.adbPairOpen
+		if !editor.adbPairOpen {
+			editor.cancelADBPair()
+			editor.adbPairCode = text.Editor{}
+			editor.adbPairError = ""
+			return true
+		}
+		editor.adbPairError = ""
+		editor.adbPairStatus = ""
+		editor.adbPairedHost = ""
+		editor.adbPairKnownDevices = nil
+		if editor.adbPairAddress.String() == "" {
+			var only *adb.MDNSService
+			for index := range editor.adbMDNSServices {
+				if !editor.adbMDNSServices[index].IsPairing {
+					continue
+				}
+				if only != nil {
+					only = nil
+					break
+				}
+				only = &editor.adbMDNSServices[index]
+			}
+			if only != nil {
+				editor.adbPairAddress = text.Editor{}
+				editor.adbPairAddress.Insert(only.Address)
+				editor.pendingFocus = hitDialogADBPairCode
+			}
+		}
+		return true
+	case id == hitDialogADBPairSubmit:
+		state.pairADBDevice()
 		return true
 	case id == hitDialogADBAutoMirror:
 		editor.autoMirror = !editor.autoMirror
@@ -1340,6 +1429,15 @@ func (state *State) hostEndpointHeight(availWidth float32) float32 {
 		height += passwordTOTPRowHeight
 		if state.editor.appendTOTP {
 			height += otpFieldHeight + state.otpButtonsHeight(availWidth)
+		}
+	case protocolADB:
+		if state.editor.adbPairOpen {
+			height += hostFormRowHeight + 24
+		}
+		if state.editor.adbPairError == "" && state.editor.adbPairedHost != "" {
+			height += 40
+		} else if state.editor.adbPairError != "" || state.editor.adbPairStatus != "" {
+			height += 24
 		}
 	}
 	return height

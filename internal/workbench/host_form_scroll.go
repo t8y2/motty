@@ -81,6 +81,8 @@ type hostFormScroll struct {
 	adbBox                ui.Box
 	adbChoice             string
 	adbChoices            []string
+	adbPairAddressField   dialogField
+	adbPairCodeField      dialogField
 	// baudField and baudBox are the serial line's common-rate select, baudChoice
 	// the rate it shows, and baudChoices the options, rebuilt each paint.
 	baudField   ui.FormFieldState

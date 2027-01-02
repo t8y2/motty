@@ -1739,6 +1739,7 @@ func (state *State) Close() {
 	if state.cancelLockAction != nil {
 		state.cancelLockAction()
 	}
+	state.editor.cancelADBScan()
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
@@ -2341,6 +2342,14 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 		if hit == hitDialogOTP && state.editor.protocol.supportsPasswordTOTP() {
 			return &state.editor.otp
+		}
+		if state.editor.protocol == protocolADB && state.editor.adbPairOpen {
+			switch hit {
+			case hitDialogADBPairAddress:
+				return &state.editor.adbPairAddress
+			case hitDialogADBPairCode:
+				return &state.editor.adbPairCode
+			}
 		}
 		if state.editor.protocol == protocolWSL || state.editor.protocol == protocolLocal {
 			switch hit {
@@ -4821,7 +4830,11 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if state.modal == modalNewHost && event.Key == gfx.KeyEnter && event.Modifiers == 0 && event.Target != hitDialogLoginCommand && event.Target != hitDialogSetEnv && event.Target != hitDialogNotes && state.EditorFor(event.Target) != nil {
 		_, composing := state.EditorFor(event.Target).Composition()
 		if !event.Repeat && !composing {
-			state.submitHostDialog()
+			if event.Target == hitDialogADBPairAddress || event.Target == hitDialogADBPairCode {
+				state.pairADBDevice()
+			} else {
+				state.submitHostDialog()
+			}
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
