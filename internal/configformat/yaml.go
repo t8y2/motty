@@ -265,6 +265,7 @@ func foldYAML(src string) []FoldRange {
 		blank   bool
 		comment bool
 		block   bool
+		item    bool
 	}
 
 	infos := make([]lineInfo, len(lines))
@@ -280,6 +281,8 @@ func foldYAML(src string) []FoldRange {
 			infos[i] = lineInfo{
 				indent: indent,
 				block:  isYAMLBlockScalarHeader(trimmed),
+				// "---" separates documents and "-1" is a scalar: neither is a list item.
+				item: trimmed == "-" || strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "-\t"),
 			}
 		}
 	}
@@ -296,8 +299,7 @@ func foldYAML(src string) []FoldRange {
 				continue
 			}
 			// 列表项允许与父 key 同缩进（如 key:\n- item）。
-			trimmed := strings.TrimSpace(lines[j])
-			if infos[j].indent > baseIndent || (!infos[i].block && infos[j].indent == baseIndent && strings.HasPrefix(trimmed, "-") && !strings.HasPrefix(strings.TrimSpace(lines[i]), "-")) {
+			if infos[j].indent > baseIndent || (!infos[i].block && infos[j].indent == baseIndent && infos[j].item && !infos[i].item) {
 				lastContent = j
 				continue
 			}
