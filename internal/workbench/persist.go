@@ -185,7 +185,7 @@ type savedState struct {
 	DesktopCommandCtrlOff        bool         `json:"desktop_command_ctrl_off,omitempty"`
 	TerminalWordSeparators       string       `json:"terminal_word_separators,omitempty"`
 	TerminalRightClickPaste      bool         `json:"terminal_right_click_paste,omitempty"`
-	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"`
+	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"` // legacy: read only for migration
 	TerminalCtrlVPasteOff        bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
 	TerminalCtrlCMode            string       `json:"terminal_ctrl_c_mode,omitempty"`
 	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
@@ -434,7 +434,8 @@ type savedState struct {
 	CommandsWidth float32 `json:"commands_width,omitempty"`
 	// CommandsRows is how many chip rows the bottom bar was dragged to; below
 	// two is the single strip.
-	CommandsRows int `json:"commands_rows,omitempty"`
+	CommandsRows        int                       `json:"commands_rows,omitempty"`
+	TerminalMiddleClick terminalMiddleClickAction `json:"terminal_middle_click,omitempty"`
 }
 
 type savedOutboundProxy struct {
@@ -981,7 +982,8 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		DesktopCommandCtrlOff:        state.desktopCommandCtrlOff,
 		TerminalWordSeparators:       state.terminalWordSeparators,
 		TerminalRightClickPaste:      state.terminalRightClickPaste,
-		TerminalMiddleClickPasteOff:  state.terminalMiddleClickPasteOff,
+		TerminalMiddleClick:          state.terminalMiddleClickAction(),
+		TerminalMiddleClickPasteOff:  state.terminalMiddleClickAction() != terminalMiddleClickPaste,
 		TerminalCtrlVPasteOff:        state.terminalCtrlVPasteOff,
 		TerminalCtrlCMode:            string(state.terminalCtrlCMode),
 		TabTitleMode:                 state.tabTitleMode,
@@ -1948,7 +1950,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
-	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
+	state.terminalMiddleClick = parseTerminalMiddleClick(saved.TerminalMiddleClick.String(), saved.TerminalMiddleClickPasteOff)
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
 	state.terminalCtrlCMode = normalizeTerminalCtrlCMode(terminalCtrlCMode(saved.TerminalCtrlCMode))
 	state.cancelCtrlCArm()

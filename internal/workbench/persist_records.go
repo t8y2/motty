@@ -342,6 +342,7 @@ var syncedSettings = map[string]bool{
 	"terminal_word_separators":        true,
 	"terminal_right_click_paste":      true,
 	"terminal_middle_click_paste_off": true,
+	"terminal_middle_click":           true,
 	"terminal_tab_title":              true, // read legacy shared preference
 	"tab_title_mode":                  true,
 	"tab_ip_suffix":                   true,

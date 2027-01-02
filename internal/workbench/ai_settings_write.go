@@ -689,6 +689,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.terminalCtrlCMode = terminalCtrlCChoices[idx]; s.cancelCtrlCArm() }
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
+	case "terminal_middle_click":
+		change = func() { s.terminalMiddleClick = settingsMiddleClickChoices[idx] }
 	case "terminal_link_detect":
 		change = func() { s.setTerminalLinkDetection(on) }
 	case "terminal_word_separators":

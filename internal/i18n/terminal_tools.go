@@ -377,8 +377,11 @@ type ToolsMessages struct {
 	WordSeparatorsPlaceholder       string
 	RightClickPasteRow              string
 	RightClickPasteDescription      string
-	MiddleClickPasteRow             string
-	MiddleClickPasteDescription     string
+	MiddleClickRow                  string
+	MiddleClickDescription          string
+	MiddleClickPaste                string
+	MiddleClickMenu                 string
+	MiddleClickOff                  string
 	RightPasteShiftHint             string // shown under the row while right-click pastes
 	CtrlVPasteRow                   string
 	InputClickRow                   string

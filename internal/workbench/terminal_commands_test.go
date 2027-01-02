@@ -135,6 +135,100 @@ func TestTerminalCommandRailHitTogglesTheBlock(t *testing.T) {
 	}
 }
 
+func TestTerminalCommandRailMiddleClickMenuOpensWithBlock(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := commandTestTerminal(t, 20, 5)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	state.terminalMiddleClick = terminalMiddleClickMenu
+	feedCommandBlock(t, terminal, "show", "first\r\nsecond\r\n")
+	block := terminal.screen.CommandBlocks()[0].ID
+	geometry := state.terminalWindowLayout(session.ID)
+	left, width := state.commandRail(terminal, geometry)
+	result := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle,
+		Target: terminal.commandFoldID(block), X: left + width/2, Y: geometry.top + state.cellHeight/2, Viewport: state.viewport})
+	if !result.Handled || !state.terminalMenu.open || state.terminalMenu.block != block {
+		t.Fatalf("middle fold menu = %+v open=%v block=%d, want block %d", result, state.terminalMenu.open, state.terminalMenu.block, block)
+	}
+}
+
+func TestTerminalCommandRailMiddleClickRespectsMouseReporting(t *testing.T) {
+	for _, action := range []terminalMiddleClickAction{terminalMiddleClickPaste, terminalMiddleClickMenu, terminalMiddleClickOff} {
+		t.Run(string(action), func(t *testing.T) {
+			state, session, _ := selectionState()
+			terminal := commandTestTerminal(t, 20, 5)
+			session.term = terminal
+			shell := &fakeShell{done: make(chan struct{})}
+			terminal.shell = shell
+			state.installTerminalHandlers(session)
+			state.terminalMiddleClick = action
+			feedCommandBlock(t, terminal, "show", "first\r\nsecond\r\n")
+			terminal.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+			block := terminal.screen.CommandBlocks()[0].ID
+			geometry := state.terminalWindowLayout(session.ID)
+			left, width := state.commandRail(terminal, geometry)
+			x, y := left+width/2, geometry.top+state.cellHeight/2
+			hit := terminal.commandFoldID(block)
+			state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: hit, X: x, Y: y, Viewport: state.viewport})
+			state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonMiddle, Target: hit, Captured: true, X: x, Y: y, Viewport: state.viewport})
+			if got := string(shell.input); !strings.Contains(got, "\x1b[<1;") || !strings.Contains(got, "M") || !strings.Contains(got, "m") {
+				t.Fatalf("mouse reporting action %s sent %q", action, got)
+			}
+			if state.terminalMenu.open {
+				t.Fatal("mouse reporting middle click opened terminal menu")
+			}
+		})
+	}
+
+	state, session, _ := selectionState()
+	terminal := commandTestTerminal(t, 20, 5)
+	session.term = terminal
+	shell := &fakeShell{done: make(chan struct{})}
+	terminal.shell = shell
+	state.installTerminalHandlers(session)
+	state.terminalMiddleClick = terminalMiddleClickMenu
+	feedCommandBlock(t, terminal, "show", "first\r\nsecond\r\n")
+	block := terminal.screen.CommandBlocks()[0].ID
+	geometry := state.terminalWindowLayout(session.ID)
+	left, width := state.commandRail(terminal, geometry)
+	hit := terminal.commandFoldID(block)
+	result := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Modifiers: gfx.ModifierShift, Target: hit, X: left + width/2, Y: geometry.top + state.cellHeight/2, Viewport: state.viewport})
+	if !result.Handled || !state.terminalMenu.open || state.terminalMenu.block != block || len(shell.input) != 0 {
+		t.Fatalf("Shift+middle fold menu = %+v open=%v block=%d input=%q", result, state.terminalMenu.open, state.terminalMenu.block, shell.input)
+	}
+}
+
+func TestTerminalCommandRailMiddleClickShiftReleaseClearsMouseButton(t *testing.T) {
+	state, session, geometry := selectionState()
+	terminal := commandTestTerminal(t, 20, 5)
+	session.term = terminal
+	shell := &fakeShell{done: make(chan struct{})}
+	terminal.shell = shell
+	state.installTerminalHandlers(session)
+	state.terminalMiddleClick = terminalMiddleClickMenu
+	feedCommandBlock(t, terminal, "show", "first\r\nsecond\r\n")
+	terminal.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	block := terminal.screen.CommandBlocks()[0].ID
+	left, width := state.commandRail(terminal, state.terminalWindowLayout(session.ID))
+	foldX, foldY := left+width/2, geometry.top+state.cellHeight/2
+	hit := terminal.commandFoldID(block)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: hit, X: foldX, Y: foldY, Viewport: state.viewport})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonMiddle, Modifiers: gfx.ModifierShift, Target: hit, Captured: true, X: foldX, Y: foldY, Viewport: state.viewport})
+	if terminal.mouseButton != term.MouseButtonNone {
+		t.Fatalf("mouse button remained %v after Shift release", terminal.mouseButton)
+	}
+	got := string(shell.input)
+	if !strings.Contains(got, "\x1b[<1;") || !strings.Contains(got, "M") || !strings.Contains(got, "m") {
+		t.Fatalf("fold press/release reports = %q", got)
+	}
+	beforeMove := len(shell.input)
+	bodyX, bodyY := cellPoint(geometry, 0, 2, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: terminalTestHit(state, session), X: bodyX, Y: bodyY, Viewport: state.viewport})
+	if len(shell.input) != beforeMove {
+		t.Fatalf("post-release body move sent a drag report: %q", string(shell.input[beforeMove:]))
+	}
+}
+
 func TestTerminalCommandBlocksSettingIsPersisted(t *testing.T) {
 	state := &State{terminalCommandBlocks: true}
 	if !state.snapshot().TerminalCommandBlocks {

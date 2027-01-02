@@ -279,7 +279,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecMouse
 	addBool("terminal_input_click", t.InputClickRow, &s.terminalInputClickOff, !p.TerminalInputClickOff, true)
 	addBool("terminal_right_click_paste", t.RightClickPasteRow, &s.terminalRightClickPaste, p.TerminalRightClickPaste, false)
-	addBool("terminal_middle_click_paste", t.MiddleClickPasteRow, &s.terminalMiddleClickPasteOff, !p.TerminalMiddleClickPasteOff, true)
+	add("terminal_middle_click", t.MiddleClickRow, s.terminalMiddleClickAction().String(), parseTerminalMiddleClick(p.TerminalMiddleClick.String(), p.TerminalMiddleClickPasteOff).String(), aiChoiceLabels(settingsMiddleClickChoices[:], s.settingsMiddleClickLabel))
 	add("terminal_link_detect", t.LinkDetectRow, !s.terminalLinkDetectionOff, !p.TerminalLinkDetectionOff)
 	addBool("terminal_link_plain_click", t.LinkPlainClickRow, &s.terminalLinkPlainClick, p.TerminalLinkPlainClick, false)
 	addBool("terminal_backspace_selection", t.BackspaceSelectionRow, &s.terminalBackspaceSelection, p.TerminalBackspaceSelection, false)

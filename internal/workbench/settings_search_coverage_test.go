@@ -2026,6 +2026,37 @@ func TestSettingsSearchFormerRussianLabels(t *testing.T) {
 	}
 }
 
+func TestSettingsSearchMiddleClickChoiceLabels(t *testing.T) {
+	for _, test := range []struct {
+		language i18n.Language
+		queries  []string
+	}{
+		{i18n.Chinese, []string{"打开菜单", "中键粘贴"}},
+		{i18n.English, []string{"Menu", "Paste", "Off"}},
+		{i18n.Russian, []string{"Выкл."}},
+	} {
+		s := newTestState(t, freshOptions(t))
+		s.setLanguage(test.language)
+		s.Click(hitSettings)
+		want := s.messages.Tools.MiddleClickRow
+		for _, query := range test.queries {
+			s.clearSettingsSearch()
+			s.settings.search.Insert(query)
+			s.settingsSearching()
+			found := false
+			for _, row := range s.settings.results[:s.settings.count] {
+				if row.label == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s search %q did not find %q", test.language, query, want)
+			}
+		}
+	}
+}
+
 func TestSettingsSearchOldLabelsAndTabMode(t *testing.T) {
 	s := newTestState(t, freshOptions(t))
 	s.Click(hitSettings)

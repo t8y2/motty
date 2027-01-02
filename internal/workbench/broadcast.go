@@ -720,9 +720,6 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsRightClickPaste:
 		state.terminalRightClickPaste = !state.terminalRightClickPaste
 		state.save()
-	case id == hitSettingsMiddleClickPaste:
-		state.terminalMiddleClickPasteOff = !state.terminalMiddleClickPasteOff
-		state.save()
 	case id == hitSettingsCtrlVPaste:
 		state.terminalCtrlVPasteOff = !state.terminalCtrlVPasteOff
 		state.save()

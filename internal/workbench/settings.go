@@ -1172,6 +1172,7 @@ func (state *State) settingsRelaunchLabel(action relaunchAction) string {
 // binds.
 var (
 	settingsOptionChoices          = [...]terminalOptionMode{terminalOptionText, terminalOptionMeta}
+	settingsMiddleClickChoices     = [...]terminalMiddleClickAction{terminalMiddleClickPaste, terminalMiddleClickMenu, terminalMiddleClickOff}
 	settingsScrollbarSizeChoices   = [...]scrollbarSize{scrollbarThin, scrollbarMedium, scrollbarWide}
 	settingsPaddingChoices         = [...]terminalPad{padCompact, padNormal, padRoomy}
 	settingsTerminalBottomRows     = [...]int{0, 1, 2, 3, 5, 8}
@@ -1194,6 +1195,17 @@ func (state *State) settingsOptionLabel(mode terminalOptionMode) string {
 		return state.messages.SettingsTerminalOptionMeta
 	}
 	return state.messages.SettingsTerminalOptionText
+}
+
+func (state *State) settingsMiddleClickLabel(action terminalMiddleClickAction) string {
+	switch action {
+	case terminalMiddleClickMenu:
+		return state.messages.Tools.MiddleClickMenu
+	case terminalMiddleClickOff:
+		return state.messages.Tools.MiddleClickOff
+	default:
+		return state.messages.Tools.MiddleClickPaste
+	}
 }
 
 func (state *State) settingsScrollbarSizeLabel(size scrollbarSize) string {
