@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"motty/internal/charset"
 )
 
 // The session runs over in-memory pipes here, so the test needs no socket: the
@@ -2775,4 +2777,483 @@ func TestStatAmbiguousSameNamedChildSkipsCalibration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFTPErrorDecodesGBKAndPrefixDoesNotSpoofClassification(t *testing.T) {
+	gbkReply, err := charset.EncodeFilename(`550 找不到文件 "IMG_20251031_115331.jpg".`, "GBK")
+	if err != nil {
+		t.Fatalf("encode GBK: %v", err)
+	}
+	client := &Client{config: Config{Encoding: "GBK"}}
+	fe := client.replyError("SIZE /IMG_20251031_115331.jpg", 550, gbkReply)
+	if !strings.Contains(fe.Error(), `550 找不到文件 "IMG_20251031_115331.jpg".`) {
+		t.Fatalf("decoded Error() = %q", fe.Error())
+	}
+	if !IsNotFoundError(fe) {
+		t.Fatalf("expected IsNotFoundError(%q) = true", fe.Error())
+	}
+
+	// Display-only command prefix must never spoof permission or missing-file checks.
+	spoof := client.replyError("LIST /permission denied/not found", 550, "550 Temporary failure")
+	spoof.prefix = "LIST /permission denied/not found"
+	if IsPermissionError(spoof) || IsNotFoundError(spoof) || IsExistError(spoof) {
+		t.Fatalf("prefix spoofed classification for %q", spoof.Error())
+	}
+}
+
+func TestFTPErrorQuotedAndUnquotedFilenameDoesNotSpoofClassification(t *testing.T) {
+	cases := []struct {
+		name           string
+		code           int
+		target         string
+		text           string
+		wantPermission bool
+		wantNotFound   bool
+		wantExist      bool
+	}{
+		{
+			name:         "quoted permission word in missing reply",
+			code:         550,
+			target:       "/只读说明.txt",
+			text:         `550 找不到文件 "只读说明.txt".`,
+			wantNotFound: true,
+		},
+		{
+			name:   "quoted missing word in ambiguous reply",
+			code:   550,
+			target: "/不存在说明.txt",
+			text:   `550 无法打开 "不存在说明.txt".`,
+		},
+		{
+			name:   "single-quoted missing phrase in ambiguous reply",
+			code:   550,
+			target: "/未找到文件说明.txt",
+			text:   `550 无法打开 '未找到文件说明.txt'.`,
+		},
+		{
+			name:   "unclosed single-quoted filename in ambiguous reply",
+			code:   550,
+			target: "/not found.txt",
+			text:   `550 Failed to open 'not found.txt`,
+		},
+		{
+			name:   "unclosed double-quoted filename in ambiguous reply",
+			code:   550,
+			target: "/not found.txt",
+			text:   `550 Failed to open "not found.txt`,
+		},
+		{
+			name:         "contraction and single-quoted permission word",
+			code:         550,
+			target:       "/read only.txt",
+			text:         `550 Can't find 'read only.txt'.`,
+			wantNotFound: true,
+		},
+		{
+			name:         "Chinese missing reason with a single-quoted filename",
+			code:         550,
+			target:       "/只读说明.txt",
+			text:         `550 未找到文件 '只读说明.txt'.`,
+			wantNotFound: true,
+		},
+		{
+			name:   "quoted nothing to in ambiguous reply",
+			code:   550,
+			target: "/nothing to.txt",
+			text:   `550 无法打开 "nothing to.txt".`,
+		},
+		{
+			name:   "quoted already exists in ambiguous reply",
+			code:   550,
+			target: "/already exists.txt",
+			text:   `550 无法打开 "already exists.txt".`,
+		},
+		{
+			name:         "doubled quotes inside quoted filename",
+			code:         550,
+			target:       `/a"拒绝访问".txt`,
+			text:         `550 找不到文件 "a""拒绝访问"".txt".`,
+			wantNotFound: true,
+		},
+		{
+			name:   "replaced quote span does not merge adjacent runes",
+			code:   550,
+			target: "/file.txt",
+			text:   `550 拒"x"绝访问 "file.txt"`,
+		},
+		{
+			name:           "unclosed quote fails closed",
+			code:           550,
+			target:         "/file.txt",
+			text:           `550 拒绝访问 "file.txt`,
+			wantPermission: true,
+		},
+		{
+			name:         "proftpd unquoted permission word in missing reply",
+			code:         550,
+			target:       "/只读说明.txt",
+			text:         `550 /只读说明.txt: No such file or directory`,
+			wantNotFound: true,
+		},
+		{
+			name:         "proftpd unquoted basename prefix",
+			code:         550,
+			target:       "/dir/只读说明.txt",
+			text:         `550 只读说明.txt: No such file or directory`,
+			wantNotFound: true,
+		},
+		{
+			name:         "proftpd unquoted chroot prefix",
+			code:         550,
+			target:       "/dir/只读说明.txt",
+			text:         `550 /chroot/dir/只读说明.txt: No such file or directory`,
+			wantNotFound: true,
+		},
+		{
+			name:         "unquoted target containing colon",
+			code:         550,
+			target:       "/a: b/只读说明.txt",
+			text:         `550 /a: b/只读说明.txt: No such file or directory`,
+			wantNotFound: true,
+		},
+		{
+			name:   "unquoted missing word in ambiguous reply",
+			code:   550,
+			target: "/不存在说明.txt",
+			text:   `550 /不存在说明.txt: 无法打开`,
+		},
+		{
+			name:           "permission wins over missing phrase after target",
+			code:           550,
+			target:         "/file.txt",
+			text:           `550 /file.txt: 拒绝访问: 找不到文件`,
+			wantPermission: true,
+		},
+		{
+			name:           "real reason not stripped when target equals reason",
+			code:           550,
+			target:         "/Permission denied",
+			text:           `550 Permission denied`,
+			wantPermission: true,
+		},
+		{
+			name:           "permission wins over real reason delimiter and echoed path",
+			code:           550,
+			target:         "/file.txt",
+			text:           `550 拒绝访问: /file.txt: 找不到文件`,
+			wantPermission: true,
+		},
+		{
+			name:      "550 file exists classifies as exist",
+			code:      550,
+			target:    "/already-archived",
+			text:      `550 /already-archived: File exists`,
+			wantExist: true,
+		},
+		{
+			name:   "550 quota error on already-named target does not classify as exist",
+			code:   550,
+			target: "/already-archived",
+			text:   `550 /already-archived: Disk quota exceeded`,
+		},
+		{
+			name:   "552 quota code never classifies as exist",
+			code:   552,
+			target: "/already-archived",
+			text:   `552 /already-archived: Exceeded storage allocation (already exists)`,
+		},
+		{
+			name:           "permission beats exists phrase",
+			code:           550,
+			target:         "/file.txt",
+			text:           `550 Permission denied: file already exists`,
+			wantPermission: true,
+		},
+		{
+			name:         "553 missing file reply classifies as not found",
+			code:         553,
+			target:       "/missing.txt",
+			text:         `553 Can't open that file: No such file or directory`,
+			wantNotFound: true,
+		},
+		{
+			name:   "550 no such host reply does not classify as not found",
+			code:   550,
+			target: "/file.txt",
+			text:   `550 lookup example.invalid: no such host`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fe := &ftpError{code: tc.code, target: tc.target, text: tc.text}
+			reason, _ := ftpErrorReason(fe)
+			if got := IsPermissionError(fe); got != tc.wantPermission {
+				t.Errorf("IsPermissionError = %v, want %v (reason=%q)", got, tc.wantPermission, reason)
+			}
+			if got := IsNotFoundError(fe); got != tc.wantNotFound {
+				t.Errorf("IsNotFoundError = %v, want %v (reason=%q)", got, tc.wantNotFound, reason)
+			}
+			if got := IsExistError(fe); got != tc.wantExist {
+				t.Errorf("IsExistError = %v, want %v (reason=%q)", got, tc.wantExist, reason)
+			}
+		})
+	}
+
+	// Non-FTP transport/DNS errors must never be classified as FTP replies.
+	for _, err := range []error{
+		errors.New("dial tcp: lookup example.invalid: no such host"),
+		errors.New("connectex: permission denied"),
+		errors.New("file already exists"),
+	} {
+		if IsPermissionError(err) || IsNotFoundError(err) || IsExistError(err) {
+			t.Errorf("non-FTP error %q misclassified as FTP reply", err)
+		}
+	}
+}
+
+func TestStatGBKChineseAndUnquotedProFTPD(t *testing.T) {
+	t.Run("GBK missing file allows Stat to return ErrNotExist", func(t *testing.T) {
+		rawReply, err := charset.EncodeFilename(`550 找不到文件 "IMG_20251031_115331.jpg".`, "GBK")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := dialScriptedFTP(t, Config{TLS: TLSOff, Encoding: "GBK"}, func(cmd, arg string, say func(string), _ func() net.Conn) {
+			switch cmd {
+			case "FEAT":
+				say("211-Features:\n SIZE\n EPSV\n211 End")
+			case "EPSV":
+				say("229 Entering Extended Passive Mode (|||0|)")
+			case "SIZE", "LIST":
+				say(rawReply)
+			}
+		})
+		if _, err := client.Stat("/IMG_20251031_115331.jpg"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Stat GBK missing = %v, want os.ErrNotExist", err)
+		}
+	})
+
+	t.Run("GBK permission refusal stays non-NotExist", func(t *testing.T) {
+		rawReply, err := charset.EncodeFilename(`550 拒绝访问 "secret.jpg".`, "GBK")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := dialScriptedFTP(t, Config{TLS: TLSOff, Encoding: "GBK"}, func(cmd, arg string, say func(string), _ func() net.Conn) {
+			switch cmd {
+			case "FEAT":
+				say("211-Features:\n SIZE\n EPSV\n211 End")
+			case "EPSV":
+				say("229 Entering Extended Passive Mode (|||0|)")
+			case "SIZE", "LIST":
+				say(rawReply)
+			}
+		})
+		_, err = client.Stat("/secret.jpg")
+		if err == nil || errors.Is(err, os.ErrNotExist) || !IsPermissionError(err) {
+			t.Fatalf("Stat GBK denied = %v, want permission error", err)
+		}
+		if !strings.Contains(err.Error(), "拒绝访问") {
+			t.Fatalf("Stat GBK denied error not decoded: %q", err.Error())
+		}
+	})
+
+	for _, withMLST := range []bool{false, true} {
+		name := "proftpd unquoted SIZE+LIST"
+		feat := "211-Features:\n SIZE\n EPSV\n211 End"
+		if withMLST {
+			name = "proftpd unquoted MLST"
+			feat = "211-Features:\n MLST type*;size*;\n SIZE\n EPSV\n211 End"
+		}
+		t.Run(name, func(t *testing.T) {
+			rawReply, err := charset.EncodeFilename("550 /只读说明.txt: No such file or directory", "GBK")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawTarget, err := charset.EncodeFilename("/只读说明.txt", "GBK")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := dialScriptedFTP(t, Config{TLS: TLSOff, Encoding: "GBK"}, func(cmd, arg string, say func(string), _ func() net.Conn) {
+				switch cmd {
+				case "FEAT":
+					say(feat)
+				case "EPSV":
+					say("229 Entering Extended Passive Mode (|||0|)")
+				case "MLST", "SIZE", "LIST":
+					say(rawReply)
+				}
+			})
+			if _, err := client.Stat(rawTarget); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("Stat(%q) = %v, want os.ErrNotExist", rawTarget, err)
+			}
+		})
+	}
+}
+
+func TestMKDQuotaErrorDoesNotClassifyAsExist(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reply     string
+		wantExist bool
+	}{
+		{"550 quota on already-named dir", "550 /already-archived: Disk quota exceeded", false},
+		{"552 quota with already exists wording", "552 /already-archived: Exceeded storage allocation (already exists)", false},
+		{"550 actual exists", "550 /already-archived: File exists", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := dialScriptedFTP(t, Config{TLS: TLSOff}, func(cmd, arg string, say func(string), _ func() net.Conn) {
+				switch cmd {
+				case "FEAT":
+					say("211-Features:\n211 End")
+				case "MKD":
+					say(tc.reply)
+				}
+			})
+			err := client.Mkdir("/already-archived")
+			if err == nil {
+				t.Fatal("Mkdir unexpectedly succeeded")
+			}
+			if got := IsExistError(err); got != tc.wantExist {
+				t.Fatalf("IsExistError(%v) = %v, want %v", err, got, tc.wantExist)
+			}
+		})
+	}
+}
+
+func TestExpectLockedAndFinishLockedRetainTarget(t *testing.T) {
+	rawReadOnly, err := charset.EncodeFilename("/只读说明.txt", "GBK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawChmodReply, err := charset.EncodeFilename("550 /只读说明.txt: No such file or directory", "GBK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := dialScriptedFTP(t, Config{TLS: TLSOff, Encoding: "GBK"}, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n211 End")
+		case "RNFR":
+			say("350 File or directory exists, ready for destination name")
+		case "RNTO":
+			say("550 /already-archived: Disk quota exceeded")
+		case "SITE":
+			say(rawChmodReply)
+		case "STOR":
+			data := openData()
+			if data == nil {
+				say("425 Can't open data connection")
+				return
+			}
+			say("150 Ok to send data.")
+			_, _ = io.Copy(io.Discard, data)
+			_ = data.Close()
+			say("550 /already-archived: Disk quota exceeded")
+		}
+	})
+
+	if err := client.Rename("/src", "/already-archived"); err == nil || IsExistError(err) || IsPermissionError(err) {
+		t.Fatalf("Rename quota error = %v, want unclassified refusal", err)
+	}
+	if err := client.Chmod(rawReadOnly, 0o644); err == nil || !IsNotFoundError(err) || IsPermissionError(err) {
+		t.Fatalf("Chmod missing error = %v, want not-found without permission", err)
+	}
+	stream, err := client.OpenWrite("/already-archived", false)
+	if err != nil {
+		t.Fatalf("OpenWrite: %v", err)
+	}
+	if _, err := stream.Write([]byte("hi")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := stream.Close(); err == nil || IsExistError(err) || IsPermissionError(err) {
+		t.Fatalf("STOR finish quota error = %v, want unclassified refusal", err)
+	}
+}
+
+func dialScriptedFTP(t *testing.T, cfg Config, handle func(cmd, arg string, say func(string), openData func() net.Conn)) *Client {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var dataListener net.Listener
+		defer func() {
+			if dataListener != nil {
+				_ = dataListener.Close()
+			}
+		}()
+		say := func(line string) { _, _ = io.WriteString(conn, line+"\r\n") }
+		openData := func() net.Conn {
+			if dataListener == nil {
+				return nil
+			}
+			c, err := dataListener.Accept()
+			if err != nil {
+				return nil
+			}
+			return c
+		}
+		say("220 scripted")
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			line := scanner.Text()
+			cmd, arg, _ := strings.Cut(line, " ")
+			cmd = strings.ToUpper(cmd)
+			switch cmd {
+			case "USER":
+				say("331 password")
+			case "PASS":
+				say("230 ok")
+			case "TYPE":
+				say("200 ok")
+			case "PWD":
+				say(`257 "/"`)
+			case "OPTS":
+				say("200 ok")
+			case "QUIT":
+				say("221 bye")
+				return
+			case "PASV":
+				if dataListener != nil {
+					_ = dataListener.Close()
+				}
+				var err error
+				dataListener, err = net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					say("425 Can't open data connection")
+					continue
+				}
+				port := dataListener.Addr().(*net.TCPAddr).Port
+				say(fmt.Sprintf("227 Entering Passive Mode (127,0,0,1,%d,%d)", port>>8, port&0xff))
+			case "EPSV":
+				if dataListener != nil {
+					_ = dataListener.Close()
+				}
+				var err error
+				dataListener, err = net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					say("425 Can't open data connection")
+					continue
+				}
+				port := dataListener.Addr().(*net.TCPAddr).Port
+				say(fmt.Sprintf("229 Entering Extended Passive Mode (|||%d|)", port))
+			default:
+				handle(cmd, arg, say, openData)
+			}
+		}
+	}()
+	cfg.Address = listener.Addr().String()
+	client, err := Dial(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
 }

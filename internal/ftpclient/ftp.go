@@ -191,6 +191,45 @@ func filenameEncodingUTF8(name string) bool {
 	return name == "" || name == charset.UTF8
 }
 
+func (client *Client) decodeText(raw string) string {
+	return charset.DecodeFilename(raw, client.config.Encoding)
+}
+
+func (client *Client) replyError(line string, code int, text string) *ftpError {
+	return &ftpError{
+		code:   code,
+		target: client.decodeText(commandTarget(line)),
+		text:   client.decodeText(text),
+	}
+}
+
+// commandTarget extracts the filesystem path argument from an FTP command line
+// so echoed targets can be stripped before reply-reason classification.
+// Non-path commands (PWD, TYPE, REST, PBSZ, PROT, PASV, ...) return "".
+func commandTarget(line string) string {
+	verb, rest, ok := strings.Cut(line, " ")
+	if !ok || rest == "" {
+		return ""
+	}
+	switch strings.ToUpper(verb) {
+	case "CWD", "MKD", "DELE", "RMD", "RNFR", "RNTO",
+		"RETR", "STOR", "APPE", "LIST", "MLSD", "MLST", "SIZE", "MDTM":
+		return rest
+	case "SITE":
+		sub, afterSub, ok := strings.Cut(rest, " ")
+		if !ok || !strings.EqualFold(sub, "CHMOD") {
+			return ""
+		}
+		_, target, ok := strings.Cut(afterSub, " ")
+		if !ok {
+			return ""
+		}
+		return target
+	default:
+		return ""
+	}
+}
+
 // login walks the server from its greeting to a usable account.
 func (client *Client) login(ctx context.Context) error {
 	// The greeting's code decides. A multiline banner (Pure-FTPd's, for one) has
@@ -206,7 +245,7 @@ func (client *Client) login(ctx context.Context) error {
 	if greet, banner, err := client.replyLocked(""); err != nil {
 		return err
 	} else if greet/100 != 2 {
-		return fmt.Errorf("ftp: %s", banner)
+		return fmt.Errorf("ftp: %s", client.decodeText(banner))
 	}
 	switch client.config.TLS {
 	case TLSRequired:
@@ -243,10 +282,10 @@ func (client *Client) login(ctx context.Context) error {
 			return err
 		}
 		if code != 230 {
-			return loginError(code, text)
+			return loginError(code, client.decodeText(text))
 		}
 	default:
-		return loginError(code, text)
+		return loginError(code, client.decodeText(text))
 	}
 	if err := client.features(); err != nil {
 		return err
@@ -284,7 +323,7 @@ func (client *Client) startTLS(ctx context.Context) error {
 		// A server that advertises AUTH TLS in FEAT and then answers the command
 		// with a 500 of its own is one that cannot do it after all, and a
 		// refusal leaves the control conversation untouched.
-		return fmt.Errorf("%w: %s", ErrNoTLS, text)
+		return fmt.Errorf("%w: %s", ErrNoTLS, client.decodeText(text))
 	}
 	return client.secureControl(ctx)
 }
@@ -414,7 +453,7 @@ func (client *Client) replyLocked(verb string) (int, string, error) {
 		return 0, "", err
 	}
 	if len(first) < 3 || first[0] < '1' || first[0] > '5' || first[1] < '0' || first[1] > '9' || first[2] < '0' || first[2] > '9' {
-		return 0, first, fmt.Errorf("ftp: damaged reply %q", first)
+		return 0, first, fmt.Errorf("ftp: damaged reply %q", client.decodeText(first))
 	}
 	code, _ := strconv.Atoi(first[:3])
 	if len(first) == 3 || first[3] != '-' {
@@ -481,7 +520,7 @@ func (client *Client) expect(want []int, line string) (string, error) {
 		return "", err
 	}
 	if !slices.Contains(want, code) {
-		return text, fmt.Errorf("ftp: %s", text)
+		return text, client.replyError(line, code, text)
 	}
 	return text, nil
 }
@@ -512,7 +551,7 @@ func (client *Client) getwdLocked() (string, error) {
 			return strings.ReplaceAll(tail[:i], "\"\"", "\""), nil
 		}
 	}
-	return "", fmt.Errorf("ftp: damaged PWD reply %q", text)
+	return "", fmt.Errorf("ftp: damaged PWD reply %q", client.decodeText(text))
 }
 
 // probeDirLocked confirms whether name is an existing directory when LIST
@@ -529,7 +568,7 @@ func (client *Client) probeDirLocked(name string, sizeErr error) error {
 	}
 	code, text, err := client.commandLocked("CWD " + name)
 	if err == nil && code != 250 {
-		return emptyListError(sizeErr, &ftpError{code: code, text: text})
+		return emptyListError(sizeErr, client.replyError("CWD "+name, code, text))
 	}
 	if err == nil && prev != name {
 		_, err = client.expectLocked([]int{250}, "CWD "+prev)
@@ -641,7 +680,7 @@ func (client *Client) Stat(name string) (Entry, error) {
 		case 500, 501, 502, 504:
 			client.feat["mlst"] = false
 		default:
-			failure := &ftpError{code: code, text: text}
+			failure := client.replyError("MLST "+name, code, text)
 			if isNotFoundFTP(failure) {
 				return Entry{}, os.ErrNotExist
 			}
@@ -760,7 +799,7 @@ func (client *Client) sizeLocked(name string) (int64, error) {
 		return 0, err
 	}
 	if code != 213 {
-		return 0, &ftpError{code: code, text: text}
+		return 0, client.replyError("SIZE "+name, code, text)
 	}
 	return strconv.ParseInt(fileStatusValue(text), 10, 64)
 }
@@ -776,7 +815,7 @@ func (client *Client) modTimeRawLocked(name string) (time.Time, int, error) {
 		return time.Time{}, 0, err
 	}
 	if code != 213 {
-		return time.Time{}, code, &ftpError{code: code, text: text}
+		return time.Time{}, code, client.replyError("MDTM "+name, code, text)
 	}
 	stamp := fileStatusValue(text)
 	if len(stamp) < 14 {
@@ -1038,7 +1077,7 @@ func (client *Client) expectLocked(want []int, line string) (string, error) {
 		return "", err
 	}
 	if !slices.Contains(want, code) {
-		return text, fmt.Errorf("ftp: %s", text)
+		return text, client.replyError(line, code, text)
 	}
 	return text, nil
 }
@@ -1094,7 +1133,7 @@ func (client *Client) beginLocked(line string, offset int64) (*Stream, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Stream{client: client, conn: data}, nil
+	return &Stream{client: client, conn: data, line: line}, nil
 }
 
 // startLocked opens the data connection and sends the command that starts a
@@ -1112,7 +1151,9 @@ func (client *Client) startLocked(line string, offset int64) (net.Conn, error) {
 	if offset > 0 {
 		code, text, err := client.commandLocked(fmt.Sprintf("REST %d", offset))
 		if err == nil && code != 350 {
-			err = fmt.Errorf("ftp: resume: %s", text)
+			fe := client.replyError("", code, text)
+			fe.prefix = "resume"
+			err = fe
 		}
 		if err != nil {
 			_ = data.Close()
@@ -1131,7 +1172,9 @@ func (client *Client) startLocked(line string, offset int64) (net.Conn, error) {
 	if code/100 != 1 && code != 226 && code != 250 {
 		_ = data.Close()
 		client.clearData(data)
-		return nil, &ftpError{code: code, text: line + ": " + text}
+		fe := client.replyError(line, code, text)
+		fe.prefix = client.decodeText(line)
+		return nil, fe
 	}
 	// RFC 4217 12.7: for passive transfers the TLS handshake on the data
 	// connection happens after the command/reply, not before sending the command,
@@ -1187,7 +1230,7 @@ func (client *Client) clearData(data net.Conn) {
 
 // finishLocked ends a transfer: the data connection goes, and the server's
 // completion reply is read before the caller lets go of the session.
-func (client *Client) finishLocked(data net.Conn) (int, string, error) {
+func (client *Client) finishLocked(data net.Conn, line string) (int, string, error) {
 	_, immediate := data.(*immediateConn)
 	err := data.Close()
 	if err != nil && isBenignTLSClose(err) {
@@ -1208,7 +1251,7 @@ func (client *Client) finishLocked(data net.Conn) (int, string, error) {
 		err = replyErr
 	}
 	if err == nil && code != 0 && code/100 != 2 {
-		err = fmt.Errorf("ftp: %s", text)
+		err = client.replyError(line, code, text)
 	}
 	return code, text, err
 }
@@ -1247,11 +1290,11 @@ func (client *Client) openDataLocked() (net.Conn, error) {
 			return nil, err
 		}
 		if code != 227 {
-			return nil, fmt.Errorf("ftp: PASV: %s", text)
+			return nil, fmt.Errorf("ftp: PASV: %s", client.decodeText(text))
 		}
 		_, port, ok := passiveAddress(text)
 		if !ok {
-			return nil, fmt.Errorf("ftp: damaged PASV reply %q", text)
+			return nil, fmt.Errorf("ftp: damaged PASV reply %q", client.decodeText(text))
 		}
 		// Use the control connection's host and take only the port from PASV: a
 		// server-supplied IP can steer the client to an internal address.
@@ -1313,7 +1356,7 @@ func (client *Client) listTextLocked(line string) ([]string, error) {
 	_ = data.SetReadDeadline(time.Now().Add(client.timeout))
 	const maxListing = 32 << 20
 	text, readErr := io.ReadAll(io.LimitReader(data, maxListing+1))
-	_, _, finishErr := client.finishLocked(data)
+	_, _, finishErr := client.finishLocked(data, line)
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -1366,6 +1409,7 @@ func (client *Client) listFactsLockedRaw(line string) ([]Entry, []string, error)
 type Stream struct {
 	client *Client
 	conn   net.Conn
+	line   string
 	mu     sync.Mutex
 	done   bool
 	moved  int64
@@ -1408,7 +1452,7 @@ func (stream *Stream) Close() error {
 	// The completion reply belongs to the transfer, so it is read before the
 	// session is handed back. A missing/failed completion reply means the server
 	// did not confirm the transfer.
-	_, _, err := stream.client.finishLocked(stream.conn)
+	_, _, err := stream.client.finishLocked(stream.conn, stream.line)
 	stream.client.mu.Unlock()
 	return err
 }
@@ -1425,43 +1469,200 @@ func (client *Client) replyLockedAfterTransfer() (int, string, error) {
 }
 
 // ftpError is a server reply that refused a command.
+// prefix is display-only (such as the FTP command line or "resume") and is
+// never inspected by error classifiers. target is the decoded filesystem path
+// argument supplied by the client so echoed paths are excluded from matching.
 type ftpError struct {
-	code int
-	text string
+	code   int
+	prefix string
+	target string
+	text   string
 }
 
-func (e *ftpError) Error() string { return "ftp: " + e.text }
+func (e *ftpError) Error() string {
+	if e.prefix != "" {
+		return "ftp: " + e.prefix + ": " + e.text
+	}
+	return "ftp: " + e.text
+}
+
+// ftpErrorReason extracts the lowercase server reply reason from err,
+// excluding display prefixes, leading 3-digit reply codes, quoted filenames,
+// and unquoted echoed target prefixes such as ProFTPD's "<target>: <reason>".
+func ftpErrorReason(err error) (string, bool) {
+	var fe *ftpError
+	if errors.As(err, &fe) {
+		return replyReason(fe.text, fe.target)
+	}
+	return replyReason(strings.TrimPrefix(err.Error(), "ftp: "), "")
+}
+
+func replyReason(text, target string) (string, bool) {
+	reason := strings.TrimSpace(text)
+	if len(reason) >= 3 && reason[0] >= '1' && reason[0] <= '5' && reason[1] >= '0' && reason[1] <= '9' && reason[2] >= '0' && reason[2] <= '9' {
+		if len(reason) == 3 {
+			return "", true
+		}
+		if reason[3] == ' ' || reason[3] == '-' {
+			reason = strings.TrimSpace(reason[4:])
+		}
+	}
+	if target != "" {
+		reason = stripEchoedTargetPrefix(reason, target)
+	}
+	reason, complete := stripQuotedReplyText(reason)
+	return strings.ToLower(reason), complete
+}
+
+func stripEchoedTargetPrefix(reason, target string) string {
+	if strings.HasPrefix(reason, target+": ") {
+		return strings.TrimSpace(reason[len(target)+2:])
+	}
+	if base := baseName(target); base != "" && strings.HasPrefix(reason, base+": ") {
+		return strings.TrimSpace(reason[len(base)+2:])
+	}
+	// Handle chroot-prefixed replies such as "/chroot/dir/file: No such file"
+	// without stripping across an earlier real reason delimiter (": ").
+	if strings.HasPrefix(reason, "/") && strings.HasPrefix(target, "/") {
+		needle := target + ": "
+		if idx := strings.Index(reason, needle); idx > 0 && !strings.Contains(reason[:idx], ": ") {
+			return strings.TrimSpace(reason[idx+len(needle):])
+		}
+	}
+	return reason
+}
+
+// stripQuotedReplyText removes quoted segments, replacing each with a space
+// so adjacent characters cannot form a keyword. Repeated quotes inside a span
+// escape the quote. An unterminated span leaves only the reason before it.
+func stripQuotedReplyText(text string) (string, bool) {
+	if !strings.ContainsAny(text, "\"'") {
+		return text, true
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		quote := text[i]
+		// An apostrophe inside an English word belongs to the reason.
+		singleQuote := quote == '\'' && (i == 0 || !asciiLetter(text[i-1]))
+		if quote != '"' && !singleQuote {
+			b.WriteByte(text[i])
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(text) {
+			if text[end] != quote {
+				end++
+				continue
+			}
+			if end+1 == len(text) || text[end+1] != quote {
+				break
+			}
+			end += 2
+		}
+		if end == len(text) {
+			return b.String(), false
+		}
+		b.WriteByte(' ')
+		i = end + 1
+	}
+	return b.String(), true
+}
+
+func asciiLetter(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+}
+
+// isFTPReplyError reports whether err carries an FTP server reply rather than
+// a transport, DNS, TLS, or local error.
+func isFTPReplyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var fe *ftpError
+	return errors.As(err, &fe) || strings.HasPrefix(err.Error(), "ftp: ")
+}
 
 // IsPermissionError recognizes access refusals before either the protocol
 // or file backend interprets other words in the reply as a missing path.
 func IsPermissionError(err error) bool {
-	if err == nil {
+	if !isFTPReplyError(err) {
 		return false
 	}
-	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "permission") || strings.Contains(text, "denied") ||
-		strings.Contains(text, "not allowed") || strings.Contains(text, "read-only") ||
-		strings.Contains(text, "read only") || strings.Contains(text, "forbidden")
+	reason, _ := ftpErrorReason(err)
+	return isPermissionReason(reason)
 }
 
-func isNotFoundFTP(err error) bool {
-	var fe *ftpError
-	if !errors.As(err, &fe) || IsPermissionError(err) {
-		return false
-	}
+func isPermissionReason(text string) bool {
+	return strings.Contains(text, "permission") || strings.Contains(text, "denied") ||
+		strings.Contains(text, "not allowed") || strings.Contains(text, "read-only") ||
+		strings.Contains(text, "read only") || strings.Contains(text, "forbidden") ||
+		strings.Contains(text, "拒绝访问") || strings.Contains(text, "没有权限") ||
+		strings.Contains(text, "无权限") || strings.Contains(text, "权限不足") ||
+		strings.Contains(text, "禁止访问") || strings.Contains(text, "只读")
+}
 
-	switch fe.code {
-	case 450, 550, 551:
-	default:
+// IsNotFoundError reports whether err is a server reply explicitly indicating
+// a missing file or directory (never a permission refusal or transport error).
+func IsNotFoundError(err error) bool {
+	if !isFTPReplyError(err) {
 		return false
 	}
-	t := strings.ToLower(fe.text)
-	for _, p := range []string{"no such", "not found", "doesn't exist", "does not exist", "cannot find", "can't find", "can't check for file existence", "cannot check for file existence", "no file", "not exist"} {
-		if strings.Contains(t, p) {
+	var fe *ftpError
+	if errors.As(err, &fe) {
+		switch fe.code {
+		case 450, 550, 551, 553:
+		default:
+			return false
+		}
+	}
+	reason, complete := ftpErrorReason(err)
+	return complete && !isPermissionReason(reason) && isNotFoundReason(reason)
+}
+
+func isNotFoundReason(reason string) bool {
+	for _, p := range []string{
+		"no such file", "no such directory", "no such path", "not found", "doesn't exist", "does not exist",
+		"cannot find", "can't find", "nothing to",
+		"can't check for file existence", "cannot check for file existence",
+		"no file", "not exist",
+		"找不到文件", "找不到指定的文件", "找不到路径", "找不到目录",
+		"文件不存在", "目录不存在", "路径不存在", "没有那个文件", "没有此文件",
+		"未找到文件", "未找到目录", "未找到路径", "文件未找到", "目录未找到", "路径未找到",
+	} {
+		if strings.Contains(reason, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// IsExistError reports whether err is a server reply explicitly indicating
+// that the target already exists (never a permission refusal, quota error, or
+// transport error).
+func IsExistError(err error) bool {
+	if !isFTPReplyError(err) {
+		return false
+	}
+	var fe *ftpError
+	if errors.As(err, &fe) {
+		switch fe.code {
+		case 521, 550, 553:
+		default:
+			return false
+		}
+	}
+	reason, complete := ftpErrorReason(err)
+	return complete && !isPermissionReason(reason) && (strings.Contains(reason, "exists") || strings.Contains(reason, "already"))
+}
+
+func isNotFoundFTP(err error) bool {
+	var fe *ftpError
+	if !errors.As(err, &fe) {
+		return false
+	}
+	return IsNotFoundError(err)
 }
 
 // passiveAddress reads the address and port out of a PASV reply. An empty

@@ -252,13 +252,13 @@ func (state *State) prepareTransferDetailBodyFor(details *transferDetails, canva
 			localPath = strings.Join(snapshot.Archive.Sources, ", ")
 		}
 		add(m.LocalPath, localPath, folder)
-		add(m.RemotePath, snapshot.Destination, folder)
+		add(m.RemotePath, entry.displayDestinationPath(snapshot.Destination), folder)
 	case transferDownload:
 		add(m.LocalPath, state.maskAutoHostPath(snapshot.Destination, entry.autoHostDir), folder)
-		add(m.RemotePath, snapshot.Source, folder)
+		add(m.RemotePath, entry.displaySourcePath(snapshot.Source), folder)
 	case transferRemoteCopy:
-		add(m.SourcePath, snapshot.Source, folder)
-		add(m.TargetPath, snapshot.Destination, folder)
+		add(m.SourcePath, entry.displaySourcePath(snapshot.Source), folder)
+		add(m.TargetPath, entry.displayDestinationPath(snapshot.Destination), folder)
 		if snapshot.Operation == sftpclient.OperationDirectCopy {
 			add(m.Mode, m.Direct, icons.Monitor)
 		}
