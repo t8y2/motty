@@ -220,6 +220,7 @@ var (
 	hitKeysRemove      = tree.ID(keysHits, "keys-remove")
 	hitKeysPassphrase  = tree.ID(keysHits, "keys-passphrase")
 	hitKeysCertificate = tree.ID(keysHits, "keys-certificate")
+	hitKeysFreshCert   = tree.ID(keysHits, "keys-fresh-certificate")
 	hitKeysScrollThumb = tree.ID(keysHits, "keys-scroll-thumb")
 	hitKeyRowList      = tree.Sub(keysHits, tree.Name("key-row"))
 )
