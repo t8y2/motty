@@ -194,6 +194,9 @@ func openRemoteFiles(conn Connection, mode transferMode) (sftpclient.Remote, err
 // openRemoteFilesContext is openRemoteFiles for a caller that may stop waiting.
 // The wait ends in the connection where that can be interrupted.
 func openRemoteFilesContext(ctx context.Context, conn Connection, mode transferMode) (sftpclient.Remote, error) {
+	if conn == nil {
+		return nil, sshconn.ErrInteractiveOnly
+	}
 	openSFTP := func() (sftpclient.Remote, error) {
 		if opener, ok := conn.(interface {
 			OpenSFTPContext(context.Context) (sftpclient.Remote, error)
@@ -992,6 +995,10 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	state.closeCompletionPath(session)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	state.stopSessionOnlyForwards(session, true)
+	if state.remote.session == session.ID {
+		state.stopAuxConnection(&state.remote.aux)
+	}
 	session.sudoCommands, session.sudoPassword = false, ""
 	if session.term != nil && session.term.shell != nil {
 		releaseShell(session.term.shell)
@@ -1235,6 +1242,7 @@ func (session *Session) inheritDialedSSHPolicy(source *Session) {
 	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
 	session.proxyRoute = source.proxyRoute
 	session.interactiveSFTP = source.interactiveSFTP
+	session.interactiveAuxConn = source.interactiveAuxConn
 	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
 }
 
@@ -1259,6 +1267,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 	// must not describe this dial after the fact.
 	session.authentication = config.Authentication[sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}]
 	session.interactiveSFTP = config.InteractiveSFTP
+	session.interactiveAuxConn = host.interactiveAuxConn()
 	session.interactiveOnly, session.deviceConsole = config.InteractiveOnly, config.DeviceConsole
 	return config, valid
 }
@@ -1330,7 +1339,7 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 		other.dialedAlgoMode == session.dialedAlgoMode && other.dialedAlgoList == session.dialedAlgoList &&
 		other.dialedHostAuth == session.dialedHostAuth && other.dialedHostIdentity == session.dialedHostIdentity &&
 		other.dialedHostCredential == session.dialedHostCredential && other.dialedHostIdentitiesOnly == session.dialedHostIdentitiesOnly &&
-		other.interactiveOnly == session.interactiveOnly && other.interactiveSFTP == session.interactiveSFTP && other.deviceConsole == session.deviceConsole &&
+		other.interactiveOnly == session.interactiveOnly && other.interactiveSFTP == session.interactiveSFTP && other.interactiveAuxConn == session.interactiveAuxConn && other.deviceConsole == session.deviceConsole &&
 		other.sshOptions.Equal(session.sshOptions) && other.authentication.Equal(session.authentication)
 }
 
@@ -1352,12 +1361,18 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 // no shell integration), while one dialed with them must not serve a host that
 // now refuses them.
 func (state *State) shareFrom(session *Session, host Host, only uint32) (Connection, *Session) {
+	if host.interactiveAuxConn() {
+		return nil, nil
+	}
 	address := state.sessionAddress(host)
 	if only == 0 {
 		only = session.splitFrom
 	}
 	for index := range state.sessions {
 		other := &state.sessions[index]
+		if other.usesAuxiliaryConnection() {
+			continue
+		}
 		// A split borrows only the transport of the pane it repeats, and a
 		// multiplexer tab only that of the tab it was opened on.
 		if only != 0 && other.ID != only {
@@ -1551,6 +1566,7 @@ func (state *State) Wake() {
 		}
 		state.pumpSFTP(session)
 		state.pumpRemoteStats(session)
+		state.pumpSessionForwardAux(session)
 		state.pumpDesktop(session)
 		state.pump(session)
 		state.checkPendingExec(session.term)
@@ -1618,6 +1634,7 @@ func (state *State) Wake() {
 	state.syncNoteWindows()
 	state.aiPumpCLILogin()
 	state.syncRemoteToolsWindows()
+	state.pumpRemoteToolsAux()
 	state.pumpExternalEdits()
 	// Sessions were created, ended, or moved into a retry above: the network
 	// watcher follows the live ones, so idle windows poll nothing.
@@ -1772,8 +1789,13 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 			state.stopBitwardenUnlock()
 		}
 		state.stopSessionForwards(session.ID, true)
+		state.stopSessionOnlyForwards(session, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
+		state.stopRemoteStats(session)
+		if state.remote.session == session.ID {
+			state.stopAuxConnection(&state.remote.aux)
+		}
 		state.closeDisconnectedShell(session)
 		if status.Err != nil && !session.disconnected {
 			session.tone = toneFail
@@ -1796,8 +1818,13 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 			state.stopBitwardenUnlock()
 		}
 		state.stopSessionForwards(session.ID, true)
+		state.stopSessionOnlyForwards(session, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
+		state.stopRemoteStats(session)
+		if state.remote.session == session.ID {
+			state.stopAuxConnection(&state.remote.aux)
+		}
 		session.tone = toneFail
 		state.tell(session, toldEnded, status)
 		state.status = state.messages.StatusConnectFailed + session.Title
@@ -2489,6 +2516,9 @@ func (state *State) promptSession() *Session {
 		return &tab.session
 	}
 	if session := state.dedicatedFileSession(state.modalSession); session != nil {
+		return session
+	}
+	if session := state.auxPromptSession(state.modalSession); session != nil {
 		return session
 	}
 	return nil

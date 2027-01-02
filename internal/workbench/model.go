@@ -95,6 +95,10 @@ type Host struct {
 	InteractiveOnly bool
 	// InteractiveSFTP allows manual SFTP on an interactive-only connection.
 	InteractiveSFTP bool
+	// InteractiveAuxConn opens separate probe-free SSH connections for SFTP/SCP,
+	// server tools, resource monitor, and port forwards so an interactive-only
+	// single-channel terminal stays undisturbed.
+	InteractiveAuxConn bool
 	// ProbesRefused records that this host's server refused the client's
 	// command probes on a live connection, so no command session is sent to it.
 	// File transports remain available: a bastion may refuse exec while still
@@ -292,54 +296,55 @@ type Host struct {
 }
 
 type reuseHostPolicy struct {
-	line              serial.Settings
-	deleteKeys        term.DeleteKeys
-	enterCRLF         bool
-	receiveCRLF       bool
-	setEnv            string
-	encoding          string
-	user              string
-	localShell        string
-	wslDirectory      string
-	wslNoGUI          bool
-	wslCommand        string
-	localAddress      string
-	localDirectory    string
-	localCommand      string
-	viaSSH            bool
-	clipboard         bool
-	reconnectOnResize bool
-	console           bool
-	noAudio           bool
-	microphone        bool
-	allMonitors       bool
-	fullscreenMonitor string
-	standardSecurity  bool
-	standardFallback  bool
-	tlsOnly           bool
-	spiceTLS          bool
-	legacyTLS         bool
-	rawNTLM           bool
-	noH264            bool
-	sharedFolder      string
-	sharedDrives      driveLetters
-	alternateShell    string
-	interactiveOnly   bool
-	interactiveSFTP   bool
-	deviceConsole     bool
-	colorDepth        int
-	desktopEncoding   desktop.Encoding
-	effects           desktop.Effects
-	desktopWidth      int
-	desktopHeight     int
-	desktopScale      desktopScale
+	line               serial.Settings
+	deleteKeys         term.DeleteKeys
+	enterCRLF          bool
+	receiveCRLF        bool
+	setEnv             string
+	encoding           string
+	user               string
+	localShell         string
+	wslDirectory       string
+	wslNoGUI           bool
+	wslCommand         string
+	localAddress       string
+	localDirectory     string
+	localCommand       string
+	viaSSH             bool
+	clipboard          bool
+	reconnectOnResize  bool
+	console            bool
+	noAudio            bool
+	microphone         bool
+	allMonitors        bool
+	fullscreenMonitor  string
+	standardSecurity   bool
+	standardFallback   bool
+	tlsOnly            bool
+	spiceTLS           bool
+	legacyTLS          bool
+	rawNTLM            bool
+	noH264             bool
+	sharedFolder       string
+	sharedDrives       driveLetters
+	alternateShell     string
+	interactiveOnly    bool
+	interactiveSFTP    bool
+	interactiveAuxConn bool
+	deviceConsole      bool
+	colorDepth         int
+	desktopEncoding    desktop.Encoding
+	effects            desktop.Effects
+	desktopWidth       int
+	desktopHeight      int
+	desktopScale       desktopScale
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, deleteKeys: host.DeleteKeys, enterCRLF: host.EnterCRLF, receiveCRLF: host.ReceiveCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, fullscreenMonitor: host.FullscreenMonitor, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, sharedDrives: host.SharedDrives, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, interactiveSFTP: host.InteractiveSFTP, interactiveAuxConn: host.InteractiveAuxConn, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -512,8 +517,9 @@ type Session struct {
 	// frozen like authentication. A transport opened for a host confined to its
 	// interactive session sent no command probes and carries TCP keepalive, so
 	// another tab may not borrow it after the host is edited (see shareFrom).
-	interactiveOnly bool
-	interactiveSFTP bool
+	interactiveOnly    bool
+	interactiveSFTP    bool
+	interactiveAuxConn bool
 	// deviceConsole is the device CLI setting it was dialed with: the transport
 	// reports each shell it opens as a device console or not.
 	deviceConsole bool

@@ -306,6 +306,13 @@ func (state *State) applyRemoteTab() {
 	view.containerUsage, view.containerUsageError = nil, ""
 	view.netRate = nil
 	view.processesTruncated, view.commandsTruncated = false, false
+	if view.auxFailed {
+		state.rebuildRemoteRows()
+		view.serial++
+		view.tabReads = [6]uint32{}
+		view.loading, view.failed = false, true
+		return
+	}
 	if view.commandRefused {
 		state.rebuildRemoteRows()
 		view.serial++
@@ -568,6 +575,8 @@ type remoteToolsView struct {
 	sourceTotal                           int
 	processesTruncated, commandsTruncated bool
 	searchSummary                         string
+	aux                                   *auxConnection
+	auxFailed                             bool
 	collectedAt                           time.Time
 	stale                                 bool
 	snapshotStatus                        string
@@ -648,12 +657,16 @@ func (state *State) openRemoteToolsTab(session *Session, tab remoteTab, switchTa
 	state.closeRemoteDiskUsage()
 	state.closeRemoteComposeConfig()
 	state.closeRemoteImageHistory()
+	state.stopAuxConnection(&state.remote.aux)
 	state.remote = remoteToolsView{
 		session: session.ID, title: session.Title, mode: remoteModeForTab(tab), tab: tab, sort: state.remote.sort,
 		serial: state.remote.serial + 1, actionSeq: state.remote.actionSeq, engineEpoch: state.remote.engineEpoch + 1,
 		processDetailsSerial: detailsSerial, containerDetailsSerial: containerDetailsSerial,
 	}
 	state.modal = modalRemoteTools
+	if session.usesAuxiliaryConnection() && !state.ensureRemoteToolsAux(session, true) {
+		return
+	}
 	state.refreshRemoteTools()
 	state.prefetchRemoteToolsTabs()
 }
@@ -1236,8 +1249,18 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 	return remotetools.Container{}, false
 }
 
+func (state *State) remoteBaseRunner(session *Session) sessionRunner {
+	if w := state.remoteWindow; w != nil && w.aux != nil && w.aux.ready && w.aux.conn != nil {
+		return commandRunnerForConnection(session, w.aux.conn)
+	}
+	if state.remoteWindow == nil && state.remote.aux != nil && state.remote.aux.ready && state.remote.aux.conn != nil {
+		return commandRunnerForConnection(session, state.remote.aux.conn)
+	}
+	return commandRunnerFor(session)
+}
+
 func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
-	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), containerToolForSession(session))
+	runner := remotetools.ForContainerTool(state.remoteBaseRunner(session), commandSystem(session).String(), containerToolForSession(session))
 	if state.remote.mode == remoteModeContainers {
 		runner = remotetools.ForContext(runner, state.remote.dockerContext)
 	}
@@ -1384,7 +1407,11 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 		return
 	}
 	m := state.messages.Tools
-	if session.interactiveOnlySession() {
+	if session.usesAuxiliaryConnection() {
+		if !state.ensureRemoteToolsAux(session, false) {
+			return
+		}
+	} else if session.interactiveOnlySession() {
 		if view.tab == tab {
 			view.commandRefused = true
 			view.loading, view.failed, view.status = false, true, m.RemoteErrCommandRefused
@@ -1405,7 +1432,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
 	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded && visible
 	baseTool := containerToolForSession(session)
-	baseRunner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), baseTool)
+	baseRunner := remotetools.ForContainerTool(state.remoteBaseRunner(session), commandSystem(session).String(), baseTool)
 	runner := remotetools.ForContext(baseRunner, view.dockerContext)
 	if view.mode != remoteModeContainers {
 		runner = baseRunner
@@ -1874,7 +1901,106 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 	}()
 }
 
+func (state *State) ensureRemoteToolsAux(session *Session, allowDial bool) bool {
+	if !session.usesAuxiliaryConnection() {
+		return true
+	}
+	view := &state.remote
+	if w := state.remoteWindow; w != nil {
+		if w.aux != nil && w.aux.ready {
+			return true
+		}
+		if w.aux != nil {
+			view.loading, view.failed, view.status = true, false, w.owner.messages.AuxConnConnecting
+			return false
+		}
+		if view.auxFailed || !allowDial {
+			return false
+		}
+		owner, source, ok := w.source()
+		if !ok {
+			return false
+		}
+		aux, err := owner.dialAuxConnection(source, w.invalidate)
+		if err != nil {
+			view.auxFailed = true
+			view.auto.enabled = false
+			view.loading, view.failed, view.status = false, true, owner.auxConnErrorText(err)
+			return false
+		}
+		w.aux = aux
+		view.auxFailed = false
+		view.loading, view.failed, view.status = true, false, owner.messages.AuxConnConnecting
+		return false
+	}
+	if view.aux != nil && view.aux.ready {
+		return true
+	}
+	if view.aux != nil {
+		view.loading, view.failed, view.status = true, false, state.messages.AuxConnConnecting
+		return false
+	}
+	if view.auxFailed || !allowDial {
+		return false
+	}
+	aux, err := state.dialAuxConnection(session, nil)
+	if err != nil {
+		view.auxFailed = true
+		view.auto.enabled = false
+		view.loading, view.failed, view.status = false, true, state.auxConnErrorText(err)
+		return false
+	}
+	view.aux = aux
+	view.auxFailed = false
+	view.loading, view.failed, view.status = true, false, state.messages.AuxConnConnecting
+	return false
+}
+
+func (state *State) pumpRemoteToolsAux() {
+	if state.remote.aux != nil {
+		if state.modal != modalRemoteTools {
+			state.stopAuxConnection(&state.remote.aux)
+		} else {
+			event, err := state.pumpAuxConnection(state.remote.aux)
+			switch event {
+			case auxEventConnected:
+				state.refreshRemoteTools()
+				state.prefetchRemoteToolsTabs()
+			case auxEventFailed:
+				state.stopAuxConnection(&state.remote.aux)
+				state.remote.auxFailed = true
+				state.remote.auto.enabled = false
+				state.remote.loading, state.remote.failed, state.remote.status = false, true, state.auxConnErrorText(err)
+			}
+		}
+	}
+	for _, w := range state.remoteWindows {
+		if w == nil || w.closed || w.aux == nil {
+			continue
+		}
+		event, err := state.pumpAuxConnection(w.aux)
+		switch event {
+		case auxEventConnected:
+			w.ui.refreshRemoteTools()
+			w.ui.prefetchRemoteToolsTabs()
+			if w.invalidate != nil {
+				w.invalidate()
+			}
+		case auxEventFailed:
+			state.stopAuxConnection(&w.aux)
+			w.ui.remote.auxFailed = true
+			w.ui.remote.auto.enabled = false
+			w.ui.remote.loading, w.ui.remote.failed, w.ui.remote.status = false, true, state.auxConnErrorText(err)
+			if w.invalidate != nil {
+				w.invalidate()
+			}
+		}
+	}
+}
+
 func (state *State) closeRemoteToolsSurface() {
+	state.stopAuxConnection(&state.remote.aux)
+	state.remote.auxFailed = false
 	state.remote.auto.enabled, state.remote.auto.open = false, false
 	state.remote.tablePressRow = -1
 	state.closeRemoteProcessDetails()

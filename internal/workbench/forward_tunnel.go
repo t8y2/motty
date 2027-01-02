@@ -101,7 +101,15 @@ func (state *State) dialForwardTunnel(tunnel *forwardTunnel) {
 			_ = state.loadVaultIdentities()
 		}
 	}
-	config, valid := state.sshConfigFor(session, tunnel.host)
+	var (
+		config sshconn.Config
+		valid  bool
+	)
+	if tunnel.host.interactiveAuxConn() {
+		config, valid = state.auxiliarySSHConfigFor(session, tunnel.host)
+	} else {
+		config, valid = state.sshConfigFor(session, tunnel.host)
+	}
 	if !valid {
 		state.failForwardTunnel(tunnel, errors.New(state.status))
 		return
@@ -198,7 +206,7 @@ func (state *State) failForwardTunnel(tunnel *forwardTunnel, err error) {
 	if tunnel == nil || tunnel.closed {
 		return
 	}
-	retryable := !reconnectTerminalError(err)
+	retryable := !reconnectTerminalError(err) && !(tunnel.host.interactiveAuxConn() && !tunnel.connected)
 	waiting := 0
 	for index := range state.forwards {
 		forward := &state.forwards[index]
@@ -220,8 +228,12 @@ func (state *State) failForwardTunnel(tunnel *forwardTunnel, err error) {
 			continue
 		}
 		lastError := state.messages.ForwardConnectionClosed
-		if !tunnel.connected && err != nil {
-			lastError = err.Error()
+		if !tunnel.connected {
+			if tunnel.host.interactiveAuxConn() {
+				lastError = state.auxConnErrorText(err)
+			} else if err != nil {
+				lastError = err.Error()
+			}
 		}
 		forward.stop()
 		forward.lastError = lastError

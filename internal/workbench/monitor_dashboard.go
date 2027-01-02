@@ -384,7 +384,18 @@ func (s *State) dialDashboardSource(source *dashboardSource) {
 	v.endpoint = sshconn.Endpoint{Host: v.host.Address, Port: v.host.Port, User: s.login(v.host)}
 	v.role = sshconn.EndpointTarget
 	v.freezeDialedSSHPolicy(v.host)
-	config, ok := s.sshConfigFor(v, v.host)
+	auxConn := v.host.interactiveAuxConn()
+	var (
+		config sshconn.Config
+		ok     bool
+	)
+	if auxConn {
+		config, ok = s.auxiliarySSHConfigFor(v, v.host)
+		v.interactiveOnly = v.host.InteractiveOnly
+		v.interactiveAuxConn = true
+	} else {
+		config, ok = s.sshConfigFor(v, v.host)
+	}
 	if !ok {
 		v.phase = sshconn.PhaseFailed
 		source.blocked = true
@@ -392,7 +403,7 @@ func (s *State) dialDashboardSource(source *dashboardSource) {
 		return
 	}
 	v.conn, v.shared = nil, false
-	if s.shareConnections == shareConnectionsOn {
+	if s.shareConnections == shareConnectionsOn && !auxConn {
 		if shared, _ := s.shareFrom(v, v.host, 0); shared != nil {
 			v.conn, v.shared = shared, true
 		}
@@ -490,7 +501,7 @@ func (s *State) pumpDashboard() {
 					source.collecting = 0
 				}
 				s.dashboard.engine.SetStatus(id, monitoring.Failed)
-				if !v.host.PromptUsername && source.connected && (errors.Is(status.Err, sshconn.ErrDisconnected) || source.retry > 0) && !reconnectTerminalError(status.Err) && s.connectionReconnect.permits(source.retry+1) {
+				if !v.host.PromptUsername && (!v.host.interactiveAuxConn() || source.connected) && source.connected && (errors.Is(status.Err, sshconn.ErrDisconnected) || source.retry > 0) && !reconnectTerminalError(status.Err) && s.connectionReconnect.permits(source.retry+1) {
 					source.retry++
 					delay := reconnectDelay(source.retry)
 					source.retryAt = s.now() + delay
@@ -532,7 +543,7 @@ func (s *State) pumpDashboard() {
 
 func (s *State) startDashboardCollector(id string, source *dashboardSource) {
 	system := source.session.host.System
-	if !monitorSupported(system) || source.session.interactiveOnlySession() {
+	if !monitorSupported(system) || (source.session.interactiveOnlySession() && !source.session.host.interactiveAuxConn()) {
 		source.blocked = true
 		s.dashboard.engine.SetStatus(id, monitoring.Unsupported)
 		return

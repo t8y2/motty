@@ -27,6 +27,7 @@ type remoteToolsWindow struct {
 	owner      *State
 	group      *Group
 	connection Connection
+	aux        *auxConnection
 	mode       remoteToolsMode
 	session    Session // a stable presenter identity, independent of moved tab IDs
 	ui         State
@@ -186,7 +187,9 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 	if hostInMain {
 		state.remoteWindows = append(state.remoteWindows, w)
 		state.openRemoteToolInMainPanel(w)
-		w.ui.refreshRemoteTools()
+		if !session.usesAuxiliaryConnection() || w.ui.ensureRemoteToolsAux(&w.session, true) {
+			w.ui.refreshRemoteTools()
+		}
 		return
 	}
 	if err := w.openStandaloneWindow(nil); err != nil {
@@ -198,8 +201,10 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 		return
 	}
 	state.remoteWindows = append(state.remoteWindows, w)
-	w.ui.refreshRemoteTools()
-	w.ui.prefetchRemoteToolsTabs()
+	if !session.usesAuxiliaryConnection() || w.ui.ensureRemoteToolsAux(&w.session, true) {
+		w.ui.refreshRemoteTools()
+		w.ui.prefetchRemoteToolsTabs()
+	}
 }
 
 func (w *remoteToolsWindow) windowTitle() string {
@@ -330,6 +335,10 @@ func (w *remoteToolsWindow) bind(owner *State, source *Session) {
 	w.session.conn, w.session.term, w.session.phase = w.connection, source.term, source.phase
 	w.session.dialedProtocol = source.dialedProtocol
 	w.session.serverVersion = source.serverVersion
+	w.session.interactiveOnly = source.interactiveOnly
+	w.session.interactiveSFTP = source.interactiveSFTP
+	w.session.interactiveAuxConn = source.interactiveAuxConn
+	w.session.deviceConsole = source.deviceConsole
 	w.session.sudoCommands, w.session.sudoPassword = source.sudoCommands, source.sudoPassword
 	w.session.containerToolOverride = source.containerToolOverride
 	// The widths belong to the workbench presenting the session, so a window
@@ -390,6 +399,9 @@ func (w *remoteToolsWindow) dispose() {
 	w.ui.closeRemoteComposeConfig()
 	w.ui.closeRemoteImageHistory()
 	w.cancel()
+	if w.owner != nil {
+		w.owner.stopAuxConnection(&w.aux)
+	}
 	w.session.sudoCommands, w.session.sudoPassword = false, ""
 	if w.owner != nil {
 		panel := w.sidePanel()

@@ -110,7 +110,20 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	// alive without global requests a file gateway may not answer.
 	s.host.tcpKeepAlive = true
 	s.freezeDialedSSHPolicy(s.host)
-	config, valid := state.sshConfigFor(s, s.host)
+	auxConn := s.host.interactiveAuxConn()
+	var (
+		config sshconn.Config
+		valid  bool
+	)
+	if auxConn {
+		config, valid = state.auxiliarySSHConfigFor(s, s.host)
+		// Restore the dialed host policy on the tab session so host matching
+		// still recognizes it as an interactive-aux tab.
+		s.interactiveOnly = s.host.InteractiveOnly
+		s.interactiveAuxConn = true
+	} else {
+		config, valid = state.sshConfigFor(s, s.host)
+	}
 	if !valid {
 		s.phase, s.err = sshconn.PhaseFailed, errors.New(state.status)
 		if _, _, target := state.hostCatalog.resolveProxyChain(s.host, true, nil); target != "" {
@@ -119,7 +132,7 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 		w.invalidate()
 		return
 	}
-	if s.host.isSSH() && state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
+	if s.host.isSSH() && state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate && !auxConn {
 		s.conn, _ = state.shareFrom(s, s.host, 0)
 		s.shared = s.conn != nil
 	}
@@ -148,7 +161,7 @@ func (tab *sftpPaneTab) recoverOwnedFrom(source *Session) {
 	if status.Phase != sshconn.PhaseClosed || !errors.Is(status.Err, sshconn.ErrDisconnected) {
 		return
 	}
-	if state.shareConnections != shareConnectionsOn || s.fileConnectionSeparate {
+	if state.shareConnections != shareConnectionsOn || s.fileConnectionSeparate || s.host.interactiveAuxConn() || source.usesAuxiliaryConnection() {
 		tab.dialOwned(true)
 		return
 	}
@@ -175,7 +188,7 @@ func (state *State) raiseSFTPAuthentication(session *Session) {
 			}
 		}
 	}
-	if state.dedicatedFileSession(session.ID) != nil {
+	if state.dedicatedFileSession(session.ID) != nil || state.auxPromptSession(session.ID) != nil {
 		state.options.Raise()
 	}
 }
@@ -207,7 +220,16 @@ func (state *State) pumpSFTPConnections() {
 		if state.modalSession == s.ID && !isPromptPhase(s.phase) {
 			state.closeModal()
 		}
-		state.updateReconnect(s, status)
+		initialAuxFailure := s.host.interactiveAuxConn() && !s.established && s.reconnectAttempt == 0 &&
+			(s.phase == sshconn.PhaseFailed || s.phase == sshconn.PhaseClosed)
+		if initialAuxFailure {
+			state.cancelReconnect(s)
+			if s.err != nil {
+				s.err = errors.New(state.auxConnErrorText(s.err))
+			}
+		} else {
+			state.updateReconnect(s, status)
+		}
 		if s.phase == sshconn.PhaseConnected {
 			state.rememberSecret(s)
 			if tab.view.worker == nil {
@@ -272,6 +294,9 @@ func (state *State) connectionSessions() func(func(*Session) bool) {
 			if !web.closed && !yield(&web.session) {
 				return
 			}
+		}
+		if !state.auxConnectionSessions(yield) {
+			return
 		}
 		if w := state.sftpWorkspace; w != nil && !w.closed {
 			for side := range w.panes {

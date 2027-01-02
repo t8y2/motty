@@ -414,6 +414,12 @@ type Config struct {
 	// transport, say — where a server may allow only that channel and where a
 	// probe could take its place.
 	NoProbes bool
+	// Auxiliary marks a dedicated non-interactive connection dialed to carry
+	// SFTP/SCP, server tools, monitoring, or forwarding channels beside a
+	// single-channel interactive terminal. It suppresses background probes and
+	// uses OS TCP keepalive, while permitting explicit file and command
+	// channels even when the server banner matches a single-channel gateway.
+	Auxiliary bool
 	// Algorithms sets what each endpoint negotiates, keyed by "host:port" as
 	// Endpoint formats it. An endpoint without an entry keeps the defaults.
 	Algorithms map[string]Algorithms
@@ -443,6 +449,9 @@ func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || 
 // confinement (Config.interactiveOnly): a banner or a refused command probe
 // does not prove that SFTP is unavailable.
 func (conn *Conn) commandSessionsDisabled() bool {
+	if conn.config.Auxiliary {
+		return conn.probeState().hasRefused()
+	}
 	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion) ||
 		conn.config.ProbesRefused || conn.probeState().hasRefused()
 }
@@ -1183,7 +1192,7 @@ func (conn *Conn) connect() error {
 	// until the answer arrives, so a guess that is about to be checked is not
 	// published at all.
 	guess := classifyBanner(serverVersion)
-	ask := !conn.config.interactiveOnly() && !conn.config.ProbesRefused && !conn.config.NoProbes && StandardImplementation(serverVersion) &&
+	ask := !conn.config.interactiveOnly() && !conn.config.ProbesRefused && !conn.config.NoProbes && !conn.config.Auxiliary && StandardImplementation(serverVersion) &&
 		(guess == SystemUnknown || guess == SystemUbuntu || guess == SystemDebian)
 	conn.update(func(status *Status) {
 		status.Phase = PhaseConnected
@@ -1305,7 +1314,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	target := (Endpoint{Host: conn.config.Host, Port: conn.config.Port, User: conn.config.User}).normalized()
 	// Restricted gateways can end the transport on a global keepalive request;
 	// TCP probes detect a lost network path without sending SSH protocol traffic.
-	useTCP := keepAlive.UseTCP || conn.config.interactiveOnly() && endpoint.normalized() == target
+	useTCP := keepAlive.UseTCP || (conn.config.interactiveOnly() || conn.config.Auxiliary) && endpoint.normalized() == target
 	tcpKeepAlive := useTCP && ConfigureTCPKeepAlive(socket, keepAlive)
 	if endpoint.normalized() == target {
 		conn.mu.Lock()

@@ -493,7 +493,7 @@ func (state *State) releaseIdleSFTP(session *Session) {
 	if len(view.outgoingCopies) > 0 {
 		return
 	}
-	if (view.ownConnection() || sessionOwnFileConnection(session)) && !view.sudo {
+	if (view.ownConnection() || sessionOwnFileConnection(session)) && !view.sudo && !session.usesAuxiliaryConnection() {
 		return
 	}
 	state.closeSFTP(session)

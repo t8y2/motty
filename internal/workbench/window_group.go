@@ -668,6 +668,7 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 		if files := session.files; files != nil && files.dedicated != nil && state.modalSession == files.dedicated.session.ID {
 			state.closeModal()
 		}
+		state.closeSessionAuxModals(session)
 		state.clearWorkspaceBroadcast(id)
 	}
 	if state.sessionLogs.queue != nil {

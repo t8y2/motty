@@ -103,9 +103,19 @@ func commandSystem(session *Session) sshconn.RemoteSystem {
 	return session.host.System
 }
 
+// singleChannelMonitorSession reports whether this monitor runs over an
+// auxiliary connection to a single-channel gateway where opening a second
+// concurrent exec channel (metrics + details) would tear down the connection.
+func singleChannelMonitorSession(session *Session) bool {
+	return session != nil && !session.isLocal() && (session.usesAuxiliaryConnection() || session.host.interactiveAuxConn())
+}
+
 func startSessionMonitorWorker(session *Session, runner remotestats.Runner, notify func(), seconds int, selected ...remotestats.Metrics) *remotestats.Worker {
 	if session != nil && session.host.Protocol == protocolADB {
 		return remotestats.StartAndroid(runner, notify, seconds, selected...)
+	}
+	if singleChannelMonitorSession(session) {
+		return startSingleChannelMonitorWorker(runner, notify, commandSystem(session), seconds, max(seconds, 5), selected...)
 	}
 	return startMonitorWorker(runner, notify, commandSystem(session), seconds, selected...)
 }
@@ -114,7 +124,20 @@ func startSessionMonitorDetails(session *Session, runner sessionRunner, notify f
 	if session != nil && session.host.Protocol == protocolADB {
 		return remotestats.StartDetailsAndroid(runner, notify, seconds, selected...)
 	}
+	if singleChannelMonitorSession(session) {
+		return nil
+	}
 	return startMonitorDetails(runner, notify, commandSystem(session), seconds, selected...)
+}
+
+func startSingleChannelMonitorWorker(runner remotestats.Runner, notify func(), system sshconn.RemoteSystem, seconds, detailSeconds int, selected ...remotestats.Metrics) *remotestats.Worker {
+	switch system {
+	case sshconn.SystemWindows:
+		return remotestats.StartWindows(runner, notify, seconds, selected...)
+	case sshconn.SystemDarwin:
+		return remotestats.StartSingleChannelDarwin(runner, notify, seconds, detailSeconds, selected...)
+	}
+	return remotestats.StartSingleChannelWithInterval(runner, notify, seconds, detailSeconds, selected...)
 }
 
 func startMonitorWorker(runner remotestats.Runner, notify func(), system sshconn.RemoteSystem, seconds int, selected ...remotestats.Metrics) *remotestats.Worker {

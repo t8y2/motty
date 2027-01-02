@@ -863,7 +863,11 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 		}
 		if chain, valid := state.hostCatalog.proxyChainFor(host); valid && len(chain) > 0 {
 			gateway := chain[0]
-			config, _ = state.sshConfigFor(session, gateway)
+			if gateway.interactiveAuxConn() {
+				config, _ = state.auxiliarySSHConfigFor(session, gateway)
+			} else {
+				config, _ = state.sshConfigFor(session, gateway)
+			}
 			hop := formatEndpoint(sshconn.Endpoint{Host: gateway.Address, Port: gateway.Port, User: state.hostCatalog.login(gateway)})
 			if session.jumpPath != "" {
 				hop = session.jumpPath + " → " + hop
@@ -875,7 +879,11 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 		// Stopped: the host goes straight to its desktop, as an SSH host does.
 	case host.tunneled():
 		gateway := state.gatewayFor(host)
-		config, _ = state.sshConfigFor(session, gateway) // a broken route has no host, and dialing says so
+		if gateway.interactiveAuxConn() {
+			config, _ = state.auxiliarySSHConfigFor(session, gateway)
+		} else {
+			config, _ = state.sshConfigFor(session, gateway) // a broken route has no host, and dialing says so
+		}
 		tunneled = true
 	}
 	if !tunneled {

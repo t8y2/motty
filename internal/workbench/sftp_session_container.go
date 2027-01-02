@@ -198,12 +198,16 @@ func (state *State) prepareContainerFileConnection(session *Session, view *sftpV
 				view.worker = nil
 			}
 			view.busy, view.operation = true, sftpclient.OperationList
-			view.status = sftpStatus{text: state.messages.SFTPDedicatedConnecting}
+			connecting := state.messages.SFTPDedicatedConnecting
+			if session.usesAuxiliaryConnection() {
+				connecting = state.messages.AuxConnConnecting
+			}
+			view.status = sftpStatus{text: connecting}
 			view.errorText = ""
 			return false
 		}
 	}
-	if session.fileConnectionSeparate {
+	if session.fileConnectionSeparate || session.usesAuxiliaryConnection() {
 		path := view.sftpFolder.path
 		if path == "" {
 			path = view.restorePath

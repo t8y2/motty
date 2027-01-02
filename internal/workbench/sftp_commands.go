@@ -25,6 +25,9 @@ func (state *State) sftpCommands(session *Session, view *sftpView) sftpCommands 
 }
 
 func (commands sftpCommands) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
+	if commands.connection == nil {
+		return nil, sshconn.ErrCommandRefused
+	}
 	if !commands.elevated {
 		return commands.connection.RunCommand(ctx, command, limit)
 	}
@@ -38,6 +41,9 @@ func (commands sftpCommands) RunCommand(ctx context.Context, command string, lim
 }
 
 func (commands sftpCommands) RunCommandInput(ctx context.Context, command string, input []byte, limit int) ([]byte, error) {
+	if commands.connection == nil {
+		return nil, sshconn.ErrCommandRefused
+	}
 	if commands.elevated {
 		conn, ok := commands.connection.(interface {
 			RunSudoCommandInput(context.Context, string, []byte, string, int) ([]byte, error)
@@ -60,6 +66,9 @@ func (commands sftpCommands) RunCommandInput(ctx context.Context, command string
 // connection that cannot stream a privileged command still runs it privileged
 // and writes its output once, so packing only loses incremental progress.
 func (commands sftpCommands) ExecStream(ctx context.Context, command string, write io.Writer) (sshconn.ExecResult, error) {
+	if commands.connection == nil {
+		return sshconn.ExecResult{}, sshconn.ErrCommandRefused
+	}
 	if commands.elevated {
 		if stream, ok := commands.connection.(interface {
 			ExecStreamSudo(context.Context, string, string, io.Writer) (sshconn.ExecResult, error)

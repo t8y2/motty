@@ -1704,13 +1704,21 @@ type Messages struct {
 	SFTPDedicatedConnecting string
 	SFTPDedicatedFailedFmt  string
 	SFTPDedicatedCanceled   string
-	SFTPItemsFmt            string
-	SCPItemsFmt             string
-	SFTPDownloadedFmt       string
-	SFTPUploadTitle         string
-	SFTPUploadCanceled      string
-	SFTPUploadedFmt         string
-	SFTPCopiedFmt           string
+	// AuxConnConnecting, AuxConnUnsupported, AuxConnFailedFmt and AuxConnCanceled
+	// report the status of an independent auxiliary SSH connection opened for
+	// SFTP/SCP, resource monitor, server tools, or port forwards on a
+	// single-channel interactive-only gateway.
+	AuxConnConnecting  string
+	AuxConnUnsupported string
+	AuxConnFailedFmt   string
+	AuxConnCanceled    string
+	SFTPItemsFmt       string
+	SCPItemsFmt        string
+	SFTPDownloadedFmt  string
+	SFTPUploadTitle    string
+	SFTPUploadCanceled string
+	SFTPUploadedFmt    string
+	SFTPCopiedFmt      string
 	// SFTPCopiedUnknownSizeFmt is the panel status for a direct folder copy
 	// whose byte count the server did not report.
 	SFTPCopiedUnknownSizeFmt   string

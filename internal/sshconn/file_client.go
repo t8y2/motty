@@ -436,6 +436,12 @@ func (conn *Conn) InteractiveSFTP() bool {
 	return conn.config.InteractiveOnly && conn.config.InteractiveSFTP && !conn.config.DeviceConsole
 }
 
+// Auxiliary reports whether this connection is a dedicated non-interactive
+// transport dialed for auxiliary features beside a single-channel terminal.
+func (conn *Conn) Auxiliary() bool {
+	return conn.config.Auxiliary
+}
+
 // FileClientAlive reports whether client is still an active transport owned by
 // this connection. It checks synchronous socket liveness so callers never wait
 // on Wait's goroutine to observe a closed auxiliary connection.

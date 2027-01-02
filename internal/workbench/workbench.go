@@ -3361,6 +3361,9 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	state.closeCompletionPath(session)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	if state.remote.session == session.ID {
+		state.stopAuxConnection(&state.remote.aux)
+	}
 	state.forgetMuxLogin(session.ID)
 	session.endConnection()
 	if state.modalSession == id {
@@ -3855,6 +3858,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 			chosen.InteractiveSFTP = parsed.interactiveSFTP && !chosen.DeviceConsole
+			chosen.InteractiveAuxConn = false
 		}
 		if parsed.idleKeepAlive > 0 {
 			chosen.IdleKeepAlive = parsed.idleKeepAlive
@@ -5105,7 +5109,7 @@ func (session *Session) matchesDialedPolicy(host, dialed Host, route connectionR
 	// policy it dialed with, even after the saved host has been edited.
 	algoMode, algoList := host.savedAlgo()
 	if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
-		(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
+		(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.interactiveAuxConn != host.InteractiveAuxConn || session.deviceConsole != host.DeviceConsole)) ||
 		!session.reuseOptions.Equal(host.SSHOptions) ||
 		session.dialedHostAuth != host.Auth ||
 		session.dialedHostIdentity != host.Identity ||

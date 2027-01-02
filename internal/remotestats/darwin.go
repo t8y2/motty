@@ -94,6 +94,47 @@ func StartDarwin(runner Runner, notify func(), seconds int, selected ...Metrics)
 	return startCommand(runner, notify, firstReadingTimeout, time.Duration(seconds)*time.Second+readingTimeout, script, kindDarwin, selected...)
 }
 
+// StartSingleChannelDarwin combines macOS metrics and details onto one SSH
+// exec stream for single-channel auxiliary connections.
+func StartSingleChannelDarwin(runner Runner, notify func(), seconds, detailSeconds int, selected ...Metrics) *Worker {
+	if !validInterval(seconds) {
+		seconds = 2
+	}
+	if detailSeconds < seconds {
+		detailSeconds = seconds
+	}
+	detailScript := detailsCommandDarwin
+	if len(selected) > 0 {
+		if selection(selected)&(Disks|NetworkIO) == 0 {
+			return StartDarwin(runner, notify, seconds, selected...)
+		}
+		detailScript = selectedDetails(detailScript, true, selection(selected))
+	}
+	every := max(1, (detailSeconds+seconds-1)/seconds)
+	script := darwinScript(seconds)
+	if len(selected) > 0 {
+		script = selectedDarwin(script, seconds, selection(selected))
+	}
+	helper := "sample_details() (\n" + detailScript + "\n)\n" +
+		"emit_details() {\n" +
+		"\tprintf '" + detailsBegin + "\\n' || exit\n" +
+		"\tif sample_details </dev/null; then\n" +
+		"\t\tprintf '" + detailsEnd + "\\n' || exit\n" +
+		"\telse\n" +
+		"\t\tprintf '" + detailsError + "\\n' || exit\n" +
+		"\tfi\n" +
+		"}\n" +
+		"detail_tick=0\n"
+	script = strings.Replace(script, "emit() {\n", helper+"emit() {\n", 1)
+	script = strings.Replace(
+		script,
+		"printf 'gop-stats-darwin-v1 %s %s %s %s %s %s %s\\n'",
+		"if [ \"$1\" = 0 ]; then\n\t\tif [ \"$detail_tick\" -eq 0 ]; then\n\t\t\temit_details\n\t\tfi\n\t\tdetail_tick=$(((detail_tick + 1) % "+strconv.Itoa(every)+"))\n\tfi\n\tprintf 'gop-stats-darwin-v1 %s %s %s %s %s %s %s\\n'",
+		1,
+	)
+	return startCommand(runner, notify, firstReadingTimeout+detailsReadingTimeout, time.Duration(seconds)*time.Second+readingTimeout+detailsReadingTimeout, script, kindDarwin, selected...)
+}
+
 // StartDetailsDarwin is StartDetailsWithInterval for a macOS host.
 func StartDetailsDarwin(runner Runner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
 	script := detailsCommandDarwin

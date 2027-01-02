@@ -51,7 +51,7 @@ func (state *State) tickRemoteRefresh(now time.Duration) {
 	}
 	auto.now = now
 	auto.started, auto.next = now, now+auto.period()
-	if state.remoteToolsVisible() && !state.remote.loading {
+	if state.remoteToolsVisible() && !state.remote.loading && !state.remote.auxFailed {
 		state.refreshRemoteTools()
 	}
 }
@@ -240,6 +240,7 @@ func (state *State) refreshRemoteToolsExplicit() {
 	}
 	hadCommandRefused := state.remote.commandRefused
 	state.remote.noDocker, state.remote.needsPrivilege, state.remote.commandRefused = false, false, false
+	state.remote.auxFailed = false
 	// An explicit refresh rechecks the engine and drops the other tabs' reads,
 	// including any prefetch that is still running or the tab just left.
 	state.remote.serial++
@@ -252,6 +253,9 @@ func (state *State) refreshRemoteToolsExplicit() {
 		if hadCommandRefused || remoteTab(tab) != remoteProcesses {
 			state.remote.tabCache[tab] = remoteTabCache{}
 		}
+	}
+	if session, ok := state.remoteSession(); ok && session.usesAuxiliaryConnection() && !state.ensureRemoteToolsAux(session, true) {
+		return
 	}
 	state.refreshRemoteTools()
 }
