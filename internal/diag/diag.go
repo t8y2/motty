@@ -105,11 +105,15 @@ var (
 	email   = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 	userAt  = regexp.MustCompile(`\b[A-Za-z0-9._-]+@(\[?[A-Za-z0-9.:-]+\]?)`)
 	keyLike = regexp.MustCompile(`(?i)\b(password|passwd|passphrase|token|secret|api[_-]?key)\s*[=:]\s*\S+`)
+	// Header values can span several words. Keep the field name and optional
+	// trace marker, and stop at the line ending so the next header stays useful.
+	privateHeader = regexp.MustCompile(`(?im)^([ \t]*(?:[<>][ \t]+)?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)[ \t]*:)[^\r\n]*`)
 )
 
 // Apply returns text with the hidden values and anything that looks like an
 // address, an account or a credential replaced.
 func (r *Redactor) Apply(text string) string {
+	text = privateHeader.ReplaceAllString(text, "$1 <hidden>")
 	for _, p := range r.pairs {
 		text = strings.ReplaceAll(text, p.secret, p.stand)
 	}

@@ -51,6 +51,27 @@ func TestRedactingNamesAddressesAndCredentials(t *testing.T) {
 	}
 }
 
+func TestReportRedactsWholeHTTPHeaderValues(t *testing.T) {
+	report := NewReport(&Redactor{})
+	report.Field("trace", "> GET / HTTP/1.1\r\n> Authorization: Bearer example token\r\n> Accept: */*")
+	report.Line("\tproxy-authorization:\tBasic example")
+	report.Line("Cookie: first=one; second=two")
+	report.Line("< Set-Cookie: session=example; Path=/; HttpOnly")
+	report.Line("X-API-Key: example value")
+	report.Line("X-Cookie-Count: 2")
+	report.Line("missing authorization: check configuration")
+	want := "trace: > GET / HTTP/1.1\r\n> Authorization: <hidden>\r\n> Accept: */*\n" +
+		"\tproxy-authorization: <hidden>\n" +
+		"Cookie: <hidden>\n" +
+		"< Set-Cookie: <hidden>\n" +
+		"X-API-Key=<hidden>\n" +
+		"X-Cookie-Count: 2\n" +
+		"missing authorization: check configuration\n"
+	if got := report.String(); got != want {
+		t.Fatalf("report = %q, want %q", got, want)
+	}
+}
+
 func TestAReportReadsAsSections(t *testing.T) {
 	var r Redactor
 	r.Hide("secret.example", "host-1")
