@@ -301,6 +301,16 @@ func TestFormatYAMLKeepsBlanksInsideBlockScalars(t *testing.T) {
 	if again, err := Format(KindYAML, got, 2); err != nil || again != got {
 		t.Fatalf("Format(YAML) not idempotent: %q, err=%v", again, err)
 	}
+	// Blank lines alone hold no text, so nothing is kept of them.
+	for src, want := range map[string]string{
+		"a: |\n        \nb: 1\n":    "a: |\n\nb: 1\n",
+		"a: |+\n    \n  \n":         "a: |+\n\n\n",
+		"a:\n  - |\n      \n  - b\n": "a:\n  - |\n\n  - b\n",
+	} {
+		if got, err := Format(KindYAML, src, 2); err != nil || got != want {
+			t.Errorf("Format(%q) = %q, %v, want %q", src, got, err, want)
+		}
+	}
 }
 
 func TestFormatTOMLNeverChangesTheDecodedValue(t *testing.T) {

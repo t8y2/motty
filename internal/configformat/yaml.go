@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -206,7 +207,8 @@ func minYAMLBlockBodyIndent(lines []string, start, headerRaw int) int {
 		}
 	}
 	if minIndent < 0 {
-		return headerRaw + 1
+		// Only blank lines: none of their spaces are text.
+		return math.MaxInt
 	}
 	return minIndent
 }
