@@ -643,13 +643,17 @@ func (cache *rowCache) markCells(line term.Row, count int, rules *highlight.Set)
 			markIndex++
 		}
 	}
+	// Compacted spaces participate in matching but own no drawable cells.
+	for range line.OmittedSpaces {
+		text = append(text, ' ')
+	}
 	cache.hlText, cache.hlCell = text, owner
 	marks := markBuffer(&cache.hlMarks, len(text))
 	if !rules.Mark(text, marks) {
 		return nil
 	}
 	cells := markBuffer(&cache.hlCells, count)
-	for index, color := range marks {
+	for index, color := range marks[:len(owner)] {
 		if color != highlight.None {
 			cells[owner[index]] = color
 		}
@@ -760,6 +764,12 @@ func (cache *rowCache) markLogicalCells(group *logicalHighlight, logical []term.
 		}
 	}
 
+	// Only a hard-ended row can have a compacted suffix.
+	if len(logical) > 0 {
+		for range logical[len(logical)-1].OmittedSpaces {
+			text = append(text, ' ')
+		}
+	}
 	cache.hlLogicalText = text
 	cache.hlOwnerRow = ownerRow
 	cache.hlOwnerCol = ownerCol
@@ -770,7 +780,7 @@ func (cache *rowCache) markLogicalCells(group *logicalHighlight, logical []term.
 	}
 
 	cells := markBuffer(&group.cells, len(logical)*cols)
-	for index, color := range marks {
+	for index, color := range marks[:len(ownerRow)] {
 		if color != highlight.None {
 			cells[int(ownerRow[index])*cols+int(ownerCol[index])] = color
 		}

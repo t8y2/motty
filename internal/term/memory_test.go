@@ -298,3 +298,36 @@ func TestHistoryRecyclingReleasesOversizedCapacity(t *testing.T) {
 		t.Fatalf("histBytes = %d, counted %d", terminal.histBytes, terminal.historyBytes())
 	}
 }
+
+func TestScrollbackRestoresWrittenSpacesWithoutStoringPadding(t *testing.T) {
+	for _, prefix := range []string{"", "short", strings.Repeat("x", 40)} {
+		s := New(80, 2, 1)
+		s.Write([]byte(prefix + "  \r\n\r\n"))
+		s.Scroll(1)
+		check := func() {
+			t.Helper()
+			row := s.Row(0)
+			if row.OmittedSpaces == 2 && len(row.Cells) == len(prefix) {
+				return
+			}
+			end := len(prefix) + 2
+			if len(row.Cells) < end || row.Cells[end-2].R != ' ' || row.Cells[end-1].R != ' ' ||
+				len(row.Cells) > end && row.Cells[end].R != 0 {
+				t.Fatalf("lost written boundary after %q: %+v", prefix, row.Cells)
+			}
+		}
+		check()
+		if n := testing.AllocsPerRun(20, func() { _ = s.Row(0) }); n != 0 {
+			t.Fatalf("cached scrollback row allocated %v times", n)
+		}
+		s.Resize(90, 3)
+		check()
+		s.Resize(90, 2)
+		s.Write([]byte("next\r\n\r\n"))
+		s.Scroll(1)
+		if got := s.Row(0); got.OmittedSpaces != 0 || len(got.Cells) > 4 && got.Cells[4].R != 0 {
+			t.Fatal("reused history row inherited trailing spaces")
+		}
+		checkInvariants(t, s)
+	}
+}

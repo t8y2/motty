@@ -69,3 +69,30 @@ func TestRowCacheEndAnchoredHighlights(t *testing.T) {
 		})
 	}
 }
+
+func TestEndAnchoredHighlightsAfterScrollAndResize(t *testing.T) {
+	for _, prefix := range []string{"", strings.Repeat("x", 15), strings.Repeat("x", 35)} {
+		screen := term.New(24, 3, 20)
+		screen.Write([]byte(prefix + "READY  \r\n\r\n\r\n\r\n"))
+		for _, cols := range []int{24, 27, 48, 20, 21, 16, 24} {
+			screen.Resize(cols, 3)
+			screen.Scroll(screen.Scrollback())
+			rows := screen.LogicalLineRows(0)
+			for _, pattern := range []string{"READY$", "READY {2}$"} {
+				rules := highlight.Compile([]highlight.Rule{{Pattern: pattern, Regex: true, Color: highlight.Red}})
+				var cache rowCache
+				var marks []highlight.Color
+				if len(rows) == 1 {
+					marks = cache.markCells(rows[0], len(rows[0].Cells), rules)
+				} else {
+					var group logicalHighlight
+					cache.markLogicalCells(&group, rows, cols, rules)
+					marks = group.cells
+				}
+				if (len(marks) != 0) != (pattern == "READY {2}$") {
+					t.Fatalf("prefix=%d cols=%d: unexpected marks for %q: %v", len(prefix), cols, pattern, marks)
+				}
+			}
+		}
+	}
+}
