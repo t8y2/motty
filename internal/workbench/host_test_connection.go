@@ -57,6 +57,7 @@ type hostTest struct {
 	// otpSent records the endpoints that already received a one-time code.
 	// A repeated code prompt is a refusal, not a reason to spend another code.
 	otpSent map[otpEndpoint]bool
+	auth    authExchangeState
 	// signature digests what the test was run against, so a result is shown only
 	// while the form still says the same thing.
 	signature [sha256.Size]byte
@@ -278,6 +279,7 @@ func (state *State) finishFailedHostTest(status sshconn.Status) {
 
 func (state *State) answerHostTestPassword(status sshconn.Status) {
 	test, m := &state.hostTest, state.messages
+	test.auth.noteExchange(status)
 	if isOTPQuestion(status.Questions) {
 		state.answerHostTestOTP(status)
 		return
@@ -290,15 +292,19 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 		test.finish(hostTestReachable, m.HostTestNeedsInput)
 		return
 	}
-	name := state.hostCatalog.passwordTOTPSecret(test.draft, status.Endpoint, status.EndpointRole)
-	// A later round can be a password change, which this test does not invent.
-	// A code prompt is handled above, including the round after the password.
-	if status.Round > 1 || !isPasswordQuestion(status.Questions, name != "") {
-		test.finish(hostTestReachable, m.HostTestNeedsInput)
-		return
+	name := ""
+	if status.Round <= 1 {
+		name = state.hostCatalog.passwordTOTPSecret(test.draft, status.Endpoint, status.EndpointRole)
 	}
-	if status.Attempt > 1 {
-		test.finish(hostTestFailed, m.ConnAuthFailed)
+	// A later round may autofill the password only after OTP-only rounds in the
+	// same exchange; password-change and other follow-up rounds stay manual.
+	if status.Round <= 1 && isPasswordQuestion(status.Questions, name != "") {
+		if status.Attempt > 1 {
+			test.finish(hostTestFailed, m.ConnAuthFailed)
+			return
+		}
+	} else if !test.auth.otpRounds.passwordPromptAllowed(status.Endpoint, status.EndpointRole, status.Exchange, status.Attempt, status.Round, test.auth.factorAccepted, status.Questions, name != "") {
+		test.finish(hostTestReachable, m.HostTestNeedsInput)
 		return
 	}
 	if state.hostTestBitwardenAuth(status) {
@@ -333,6 +339,9 @@ func (state *State) submitHostTestPassword(status sshconn.Status, password, name
 		test.finish(hostTestReachable, m.HostTestNoPassword)
 		return
 	}
+	if status.Round > 1 {
+		name = ""
+	}
 	if name != "" {
 		var ok bool
 		switch {
@@ -351,6 +360,7 @@ func (state *State) submitHostTestPassword(status sshconn.Status, password, name
 			return
 		}
 	}
+	test.auth.otpRounds.reset()
 	test.conn.SubmitPassword(password)
 }
 
@@ -385,6 +395,7 @@ func (state *State) answerHostTestOTP(status sshconn.Status) {
 		return
 	}
 	state.recordHostTestOTP(status)
+	test.auth.otpRounds.recordOTP(status.Endpoint, status.EndpointRole, status.Exchange, status.Attempt, status.Round)
 	test.conn.SubmitPassword(code)
 }
 
@@ -418,6 +429,7 @@ func (state *State) hostTestFactorAnswers(status sshconn.Status) ([]string, bool
 		}
 	}
 	state.recordHostTestOTP(status)
+	state.hostTest.auth.otpRounds.reset()
 	return answers, true
 }
 

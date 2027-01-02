@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -269,16 +270,127 @@ func looksLikePasswordPrompt(wording string) bool {
 	return false
 }
 
+var nonLoginPasswordWords = []string{
+	"new", "current", "old", "retype", "repeat", "confirm", "verify", "change", "reenter",
+	"again", "2nd", "second", "secondary",
+}
+
+var nonLoginPasswordPhrases = []string{
+	"re-enter", "re-type",
+	"新密码", "新密碼", "新口令", "当前密码", "當前密碼", "当前口令",
+	"旧密码", "舊密碼", "旧口令", "原密码", "原密碼",
+	"确认密码", "確認密碼", "重复密码", "重複密碼", "重新输入", "重新輸入", "再次输入", "再次輸入",
+	"neues passwort", "altes passwort", "aktuelles passwort", "passwort wiederholen", "passwort bestätigen",
+	"nouveau mot de passe", "ancien mot de passe", "mot de passe actuel", "confirmer le mot de passe", "répéter le mot de passe",
+	"nueva contraseña", "contraseña actual", "contraseña anterior", "confirmar contraseña", "repetir contraseña",
+	"nova senha", "senha atual", "senha antiga", "confirmar senha", "repetir senha",
+	"новый пароль", "текущий пароль", "старый пароль", "повторите пароль", "подтвердите пароль",
+	"新しいパスワード", "現在のパスワード", "古いパスワード", "パスワードの確認", "パスワードを再入力",
+	"새 비밀번호", "현재 비밀번호", "이전 비밀번호", "비밀번호 확인", "비밀번호 다시",
+}
+
+func looksLikePasswordChangePrompt(wording string) bool {
+	lower := strings.ToLower(wording)
+	for _, phrase := range nonLoginPasswordPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	for _, word := range strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if slices.Contains(nonLoginPasswordWords, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLaterPasswordQuestion reports a single named password prompt safe to answer
+// from the vault after earlier OTP-only rounds in the same exchange. Blank
+// prompts, combined password+OTP prompts, and password-change wording stay manual.
+func isLaterPasswordQuestion(questions []sshconn.Question) bool {
+	if !isPasswordQuestion(questions, false) {
+		return false
+	}
+	wording := questions[0].Text
+	return strings.TrimSpace(wording) != "" && !looksLikePasswordChangePrompt(wording)
+}
+
+// otpOnlyRounds tracks consecutive standalone OTP prompts answered in one
+// keyboard-interactive exchange. A later round may autofill the saved password
+// only when every prior round for the same endpoint, role, and exchange asked
+// for a one-time code alone.
+type otpOnlyRounds struct {
+	endpoint sshconn.Endpoint
+	role     sshconn.EndpointRole
+	exchange int
+	round    int
+}
+
+func (r *otpOnlyRounds) reset() { *r = otpOnlyRounds{} }
+
+func (r *otpOnlyRounds) recordOTP(endpoint sshconn.Endpoint, role sshconn.EndpointRole, exchange, attempt, round int) {
+	if attempt != 1 || exchange <= 0 || round <= 0 {
+		r.reset()
+		return
+	}
+	if round == 1 || (r.round > 0 && r.endpoint == endpoint && r.role == role && r.exchange == exchange && round == r.round+1) {
+		*r = otpOnlyRounds{endpoint: endpoint, role: role, exchange: exchange, round: round}
+		return
+	}
+	r.reset()
+}
+
+func (r otpOnlyRounds) allowsPassword(endpoint sshconn.Endpoint, role sshconn.EndpointRole, exchange, attempt, round int) bool {
+	return attempt == 1 && exchange > 0 && round > 1 && r.round > 0 &&
+		r.endpoint == endpoint && r.role == role && r.exchange == exchange && r.round == round-1
+}
+
+func (r otpOnlyRounds) passwordPromptAllowed(endpoint sshconn.Endpoint, role sshconn.EndpointRole, exchange, attempt, round int, factorAccepted bool, questions []sshconn.Question, appendTOTP bool) bool {
+	if attempt != 1 {
+		return false
+	}
+	if round <= 1 {
+		return isPasswordQuestion(questions, appendTOTP)
+	}
+	return !factorAccepted && r.allowsPassword(endpoint, role, exchange, attempt, round) && isLaterPasswordQuestion(questions)
+}
+
+type authExchangeState struct {
+	endpoint       sshconn.Endpoint
+	role           sshconn.EndpointRole
+	seenExchange   int
+	factorAccepted bool
+	otpRounds      otpOnlyRounds
+}
+
+func (s *authExchangeState) noteExchange(status sshconn.Status) {
+	if status.Endpoint.Host != "" && (status.Endpoint != s.endpoint || status.EndpointRole != s.role) {
+		s.endpoint, s.role = status.Endpoint, status.EndpointRole
+		s.seenExchange, s.factorAccepted = 0, false
+		s.otpRounds.reset()
+	}
+	if status.Exchange != s.seenExchange {
+		if s.seenExchange != 0 && status.Attempt <= 1 {
+			s.factorAccepted = true
+		}
+		s.seenExchange = status.Exchange
+	}
+}
+
 // isOTPQuestion reports a single prompt whose wording asks for a one-time code.
 func isOTPQuestion(questions []sshconn.Question) bool {
 	return len(questions) == 1 && classifyOTPPrompt(questions[0].Text) == codeOnlyPrompt
 }
 
 // promptSecret names the reusable secret for the first password or passphrase
-// challenge. A repeated question leaves the answer to the user.
+// challenge, or for a password round immediately following OTP-only rounds in
+// the same exchange. A repeated password question leaves the answer to the user.
 func (state *State) promptSecret(session *Session, totpName string) (string, secretKind) {
 	switch {
-	case session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.round <= 1 && isPasswordQuestion(session.questions, totpName != ""):
+	case session.phase == sshconn.PhasePasswordPrompt &&
+		session.otpRounds.passwordPromptAllowed(session.endpoint, session.role, session.exchange, session.attempt, session.round, session.factorAccepted, session.questions, totpName != ""):
 		return state.passwordName(session), secretPassword
 	case session.phase == sshconn.PhaseKeyPassphrasePrompt && session.attempt == 1 && session.identity != "":
 		return passphraseSecretName(session.identity), secretPassphrase
@@ -416,13 +528,14 @@ func (state *State) autofill(session *Session) autofillResult {
 		if state.passwordCredential != "" {
 			state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
 		}
-		// Refusal of a combined answer does not tell us which factor failed.
-		if totpName != "" {
+		// Refusal of a combined or multi-round answer does not tell us which factor failed.
+		if totpName != "" || session.round > 1 {
 			name = ""
 		}
 	case secretPassphrase:
 		session.conn.SubmitKeyPassphrase(value)
 	}
+	session.otpRounds.reset()
 	session.answered = promptKey(session.phase, session.prompt)
 	session.filledSecret = name
 	return autofillSent
@@ -443,20 +556,28 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 		_, found, err := vaultFile.GetIfKeyLoaded(hostSecretName(owner, hostOTPPart))
 		return err == nil && found
 	}
-	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 || status.Round > 1 {
+	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 {
 		return false
 	}
+	endpoint, role := status.Endpoint, status.EndpointRole
+	if endpoint.Host == "" {
+		endpoint, role = session.endpoint, session.role
+	}
 	var name string
-	totpName := state.hostCatalog.passwordTOTPSecret(session.host, status.Endpoint, status.EndpointRole)
+	totpName := ""
+	if status.Round <= 1 {
+		totpName = state.hostCatalog.passwordTOTPSecret(session.host, status.Endpoint, status.EndpointRole)
+	}
 	switch {
-	case status.Phase == sshconn.PhasePasswordPrompt && isPasswordQuestion(status.Questions, totpName != ""):
+	case status.Phase == sshconn.PhasePasswordPrompt &&
+		session.otpRounds.passwordPromptAllowed(endpoint, role, status.Exchange, status.Attempt, status.Round, session.factorAccepted, status.Questions, totpName != ""):
 		name = state.passwordSecret(session.host, status.Endpoint, status.EndpointRole)
 		if totpName != "" {
 			if _, ok := state.savedPasswordTOTP(totpName); !ok || session.freshOTP {
 				return false
 			}
 		}
-	case status.Phase == sshconn.PhaseKeyPassphrasePrompt && status.IdentityPath != "":
+	case status.Phase == sshconn.PhaseKeyPassphrasePrompt && status.Round <= 1 && status.IdentityPath != "":
 		name = passphraseSecretName(status.IdentityPath)
 	default:
 		return false
@@ -924,6 +1045,7 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 	}
 	session.conn.SubmitPassword(secret.Code(state.options.WallNow()))
 	session.recordOTPSent()
+	session.otpRounds.recordOTP(session.endpoint, session.role, session.exchange, session.attempt, session.round)
 	session.answered = promptKey(session.phase, session.prompt)
 	if secret.Kind == otp.HOTP {
 		// The counter moves with every code used, or the next one would repeat.

@@ -279,6 +279,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.round = 0
 	v.prompt = 0
 	v.exchange, v.seenExchange, v.factorAccepted = 0, 0, false
+	v.otpRounds.reset()
 	v.passwordSaveChoice = passwordSaveChoice{}
 	v.questions = nil
 	v.err = nil

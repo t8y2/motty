@@ -420,6 +420,11 @@ func (state *State) submitPassword() {
 		answers[passwordIndex] = password
 	}
 	session.conn.SubmitAnswers(answers)
+	if isOTPQuestion(state.passwordQuestions) {
+		session.otpRounds.recordOTP(session.endpoint, session.role, session.exchange, session.attempt, session.round)
+	} else {
+		session.otpRounds.reset()
+	}
 	if passwordIndex >= 0 && passwordIndex < len(answers) {
 		session.passwordSaveChoice = passwordSaveChoice{
 			endpoint: session.endpoint, role: session.role, attempt: session.attempt, exchange: session.exchange,
