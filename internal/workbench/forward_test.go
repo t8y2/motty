@@ -348,6 +348,128 @@ func addViaShellForwardRule(t testing.TB, state *State, label string, localPort 
 	}
 }
 
+func TestForwardBindAddressesSurviveRestart(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	addForwardRuleWithBind(t, state, "IPv4", "127.0.0.1", 8080, "example.test", 80)
+	addForwardRuleWithBind(t, state, "IPv6", "::1", 8080, "example.test", 80)
+	saved := state.snapshot()
+	if _, shared := saved.ForwardBindAddresses[forwardBindKey(state.forwards[1])]; shared {
+		t.Fatalf("duplicate-endpoint forwards used the endpoint-only key: %v", saved.ForwardBindAddresses)
+	}
+	if got := saved.ForwardBindAddresses[labeledForwardBindKey(state.forwards[1])]; got != "::1" {
+		t.Fatalf("labeled bind address = %q, want %q", got, "::1")
+	}
+
+	restarted := newTestState(t, testOptions(t))
+	restarted.restoreForwardsWithBindAddresses(saved.Forwards, saved.ForwardBindAddresses)
+	if len(restarted.forwards) != 2 {
+		t.Fatalf("restored forwards = %+v", restarted.forwards)
+	}
+	for index, want := range []string{"127.0.0.1", "::1"} {
+		if got := restarted.forwards[index].listenHost(); got != want {
+			t.Errorf("forward %q bind address = %q, want %q", restarted.forwards[index].Label, got, want)
+		}
+	}
+}
+
+func TestForwardBindAddressesDoNotFollowReassignedIDs(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	addForwardRuleWithBind(t, state, "Local", "0.0.0.0", 8080, "example.test", 80)
+	saved := state.snapshot()
+	synced := saved.Forwards[0]
+	synced.Label, synced.LocalPort = "Synced", 8081
+
+	// Sync can insert a different rule with the same device-assigned ID first,
+	// causing the local rule to be renumbered.
+	state.restoreForwardsWithBindAddresses([]savedForward{synced, saved.Forwards[0]}, saved.ForwardBindAddresses)
+	if len(state.forwards) != 2 || state.forwards[0].ID != synced.ID || state.forwards[1].ID == synced.ID {
+		t.Fatalf("restored forwards = %+v", state.forwards)
+	}
+	if got := state.forwards[0].listenHost(); got != defaultForwardBindAddress {
+		t.Fatalf("synced forward inherited local bind address %q", got)
+	}
+	if got := state.forwards[1].listenHost(); got != "0.0.0.0" {
+		t.Fatalf("renumbered local forward bind address = %q, want %q", got, "0.0.0.0")
+	}
+
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newTestState(t, options)
+	if len(reloaded.forwards) != 2 || reloaded.forwards[0].ID != synced.ID || reloaded.forwards[1].ID == synced.ID {
+		t.Fatalf("reloaded forwards = %+v", reloaded.forwards)
+	}
+	if got := reloaded.forwards[0].listenHost(); got != defaultForwardBindAddress {
+		t.Fatalf("reloaded synced forward bind address = %q, want %q", got, defaultForwardBindAddress)
+	}
+	if got := reloaded.forwards[1].listenHost(); got != "0.0.0.0" {
+		t.Fatalf("reloaded local forward bind address = %q, want %q", got, "0.0.0.0")
+	}
+}
+
+func TestForwardBindAddressesSurviveRename(t *testing.T) {
+	for _, id := range []uint32{0, 7} {
+		t.Run(fmt.Sprint(id), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			entry := savedForward{
+				ID: id, Label: "Original", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22,
+				LocalPort: 8080, DestinationHost: "example.test", DestinationPort: 80,
+			}
+			key := joinKey("", "prod.example.com", "deploy", "22", "8080", "example.test", "80")
+			record, ok := forwardRecordFromSaved(entry, id)
+			if !ok {
+				t.Fatalf("invalid forward fixture: %+v", entry)
+			}
+			labeledKey := labeledForwardBindKey(record)
+			state.restoreForwardsWithBindAddresses([]savedForward{entry}, map[string]string{labeledKey: "::1"})
+			if len(state.forwards) != 1 || state.forwards[0].listenHost() != "::1" {
+				t.Fatalf("restored labeled forward = %+v", state.forwards)
+			}
+			saved := state.snapshot()
+			if len(saved.ForwardBindAddresses) != 2 || saved.ForwardBindAddresses[key] != "::1" || saved.ForwardBindAddresses[labeledKey] != "::1" {
+				t.Fatalf("snapshot bind addresses = %v, want %q and %q: %q", saved.ForwardBindAddresses, key, labeledKey, "::1")
+			}
+			renamed := saved.Forwards[0]
+			renamed.Label = "Renamed"
+			state.restoreForwardsWithBindAddresses([]savedForward{renamed}, saved.ForwardBindAddresses)
+			if len(state.forwards) != 1 || state.forwards[0].listenHost() != "::1" {
+				t.Fatalf("renamed forward = %+v", state.forwards)
+			}
+		})
+	}
+}
+
+func TestSyncedForwardWithSameEndpointsStaysLoopback(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	addForwardRuleWithBind(t, state, "Local", "0.0.0.0", 8080, "example.test", 80)
+	local := state.forwards[0]
+	saved := state.snapshot()
+	if len(saved.ForwardBindAddresses) != 2 ||
+		saved.ForwardBindAddresses[labeledForwardBindKey(local)] != "0.0.0.0" ||
+		saved.ForwardBindAddresses[forwardBindKey(local)] != "0.0.0.0" {
+		t.Fatalf("unique bind addresses = %v", saved.ForwardBindAddresses)
+	}
+	synced := saved.Forwards[0]
+	synced.Label = "Synced"
+	state.restoreForwardsWithBindAddresses([]savedForward{synced, saved.Forwards[0]}, saved.ForwardBindAddresses)
+	if len(state.forwards) != 2 {
+		t.Fatalf("restored forwards = %+v", state.forwards)
+	}
+	if got := state.forwards[0].listenHost(); got != defaultForwardBindAddress {
+		t.Fatalf("synced forward bind address = %q, want %q", got, defaultForwardBindAddress)
+	}
+	if got := state.forwards[1].listenHost(); got != "0.0.0.0" {
+		t.Fatalf("local forward bind address = %q, want %q", got, "0.0.0.0")
+	}
+
+	// Legacy data from main has only the endpoint-only key, so both rules still load it.
+	state.restoreForwardsWithBindAddresses([]savedForward{synced, saved.Forwards[0]}, map[string]string{forwardBindKey(local): "0.0.0.0"})
+	if len(state.forwards) != 2 || state.forwards[0].listenHost() != "0.0.0.0" || state.forwards[1].listenHost() != "0.0.0.0" {
+		t.Fatalf("legacy duplicate bind addresses = %+v", state.forwards)
+	}
+}
+
 func TestForwardWithAutoStartStartsWhenATabConnectsToItsHost(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
