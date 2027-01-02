@@ -62,8 +62,11 @@ func (t *terminal) unwrapActive() bool {
 }
 
 func (t *terminal) liveUnwrapActive() bool {
+	if !t.unwrapped.enabled {
+		return false
+	}
 	modes := t.screen.Modes()
-	return t.unwrapped.enabled && !modes.AltScreen && modes.Mouse == term.MouseOff
+	return !modes.AltScreen && modes.Mouse == term.MouseOff
 }
 
 func (t *terminal) wrapBounds() (int, int) {

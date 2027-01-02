@@ -1004,6 +1004,33 @@ func TestEditHostReusesDialogAndPersists(t *testing.T) {
 	}
 }
 
+func TestEditHostPreservesCustomTabTitle(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	previous := state.hosts[0]
+	openHost(state)
+	if len(state.sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1", len(state.sessions))
+	}
+	state.applyTabRename(state.deck.ActiveWorkspace(), "maintenance")
+
+	updated := previous
+	updated.Label = "Primary"
+	if err := state.saveEditedHost(updated, previous, true); err != nil {
+		t.Fatal(err)
+	}
+
+	session := &state.sessions[0]
+	if session.Title != "maintenance" || !session.customTitle {
+		t.Fatalf("session title = %q, custom = %t, want maintenance and custom", session.Title, session.customTitle)
+	}
+	if got := activeTab(state).Title; got != "maintenance" {
+		t.Fatalf("tab title = %q, want maintenance", got)
+	}
+	if state.hosts[0].Label != updated.Label || session.host.Label != updated.Label {
+		t.Fatalf("host labels = %q, %q, want %q", state.hosts[0].Label, session.host.Label, updated.Label)
+	}
+}
+
 func TestEditHostUpdatesSessionForwardAndProxyReferences(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	previous := state.hosts[0]

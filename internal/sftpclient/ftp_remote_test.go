@@ -479,6 +479,71 @@ func (droppy *droppyFTP) ReadDir(string) ([]ftpclient.Entry, error) {
 	return nil, net.ErrClosed
 }
 
+// A control connection that the server, or a NAT or firewall on the way, reset
+// is redialed like one the server closed. The error is the one a real reset
+// gives on this platform: on Windows that is WSAECONNRESET, whose text ("An
+// existing connection was forcibly closed by the remote host", or its
+// translation) does not say "connection reset".
+func TestFTPBackendRedialsAResetSession(t *testing.T) {
+	reset := loopbackResetError(t)
+	fake := newFakeFTP()
+	dials := 0
+	remote := OpenFTP(func() (FTPAccount, error) {
+		dials++
+		if dials == 1 {
+			return &resetFTP{err: reset}, nil
+		}
+		return fake, nil
+	}, "").(transferRemote)
+	if infos, err := remote.ReadDir("/"); err != nil || len(infos) != 3 {
+		t.Fatalf("listing after a reset session gave %d entries, %v", len(infos), err)
+	}
+	if dials != 2 {
+		t.Fatalf("sessions opened = %d, want 2", dials)
+	}
+}
+
+// resetFTP is a session whose listing fails with err.
+type resetFTP struct {
+	droppyFTP
+	err error
+}
+
+func (reset *resetFTP) ReadDir(string) ([]ftpclient.Entry, error) { return nil, reset.err }
+
+// loopbackResetError returns the error a read gives on this platform when the
+// peer resets the TCP connection.
+func loopbackResetError(t *testing.T) error {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.(*net.TCPConn).SetLinger(0) // close with a reset
+		_ = conn.Close()
+	}()
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err = conn.Read(make([]byte, 1))
+	switch {
+	case err == nil || errors.Is(err, os.ErrDeadlineExceeded):
+		t.Fatalf("read after a reset = %v, want an error", err)
+	case errors.Is(err, io.EOF):
+		t.Skip("this platform reports a reset as the end of the stream")
+	}
+	return err
+}
+
 func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
 	fake := newFakeFTP()
 	fake.statErrs = map[string]error{"/perm.txt": errors.New("ftp: 550 Permission denied")}

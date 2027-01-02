@@ -431,7 +431,15 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 		}
 	}
 
-	for x := 0; x < count; x++ {
+	// Highlighting above sees all columns, including padding. A suffix of
+	// untouched cells contributes no ink or background and would be stripped
+	// from the final run anyway. Preserve the block cursor, styled blanks,
+	// and the true storage boundary used by resize invalidation below.
+	limit := count
+	for limit > 0 && limit-1 > cursor && cells[limit-1] == (term.Cell{}) {
+		limit--
+	}
+	for x := 0; x < limit; x++ {
 		cell := cells[x]
 		if cell.Attr&term.WideTail != 0 {
 			continue
