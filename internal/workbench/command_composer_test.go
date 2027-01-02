@@ -216,6 +216,7 @@ func TestCommandComposerSnippet(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	before := shell.typed()
 	state.snippets.list = []snippet{{Name: "port", Command: "echo {{port:22}}"}, {BoundHost: "other", Command: "pwd"}, {Background: true, Command: "date"}}
+	state.refreshSnippets()
 	state.composeSnippet(0)
 	if state.modal != modalSnippetVariables {
 		t.Fatal("variable prompt missing")

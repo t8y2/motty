@@ -372,6 +372,38 @@ func TestAFailedWriteEndsTheSessionWithItsReason(t *testing.T) {
 	}
 }
 
+// A failed write while the reader is waiting for output space must still end
+// the session instead of leaving readLoop parked in space.Wait().
+func TestAFailedWriteEndsTheSessionWithAFullOutputBuffer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reason := errors.New("input/output error")
+		port := &failingPort{fakePort: newFakePort(), err: reason}
+		session := newSession(port, "/dev/tty-test", nil)
+		defer func() {
+			session.Close()
+			<-session.Done()
+		}()
+		chunk := make([]byte, 16<<10)
+		for range maxPendingOutput/len(chunk) + 1 {
+			port.toHost <- chunk
+			synctest.Wait()
+		}
+		if !session.Write([]byte("root\r")) {
+			t.Fatal("input refused")
+		}
+		select {
+		case <-session.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("a failed write left the session open with a full output buffer")
+		}
+		err := session.Err()
+		var pathErr *os.PathError
+		if !errors.Is(err, reason) || !errors.As(err, &pathErr) || pathErr.Op != "write" || pathErr.Path != "/dev/tty-test" {
+			t.Fatalf("Err = %v; want the write error naming the port", err)
+		}
+	})
+}
+
 func TestStartRefusesSettingsThatCannotWork(t *testing.T) {
 	if _, err := Start(context.Background(), Config{Device: "x", Settings: Settings{Baud: 1}}); err == nil {
 		t.Fatal("a 1 baud line was accepted")

@@ -127,7 +127,11 @@ func ParsePublic(data []byte) (ssh.PublicKey, string, bool, error) {
 	if err != nil {
 		return nil, "", false, err
 	}
-	return parsed.publicKey(), parsed.comment, parsed.encrypted(), nil
+	public, err := ssh.ParsePublicKey(parsed.public)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("ppk: public blob is not a valid SSH public key: %w", err)
+	}
+	return public, parsed.comment, parsed.encrypted(), nil
 }
 
 func (f *file) encrypted() bool { return f.encryption == "aes256-cbc" }

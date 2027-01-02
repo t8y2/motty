@@ -33,7 +33,7 @@ permissions:
 # Motty tree against exactly one framework tree. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 6db0e0fe750d7e4006015565744eee84a626dc0b
+  VIVA_REF: a1749e70b9d3d6ea51e98e3939438fd2bb6581a3
 
 # A superseded pull-request run is cancelled; main runs always finish so a
 # release tag can rely on every one of them.
@@ -125,6 +125,9 @@ jobs:
       - name: Test release build
         working-directory: motty
         run: go test ./... -timeout 15m
+      - name: Measure terminal replay
+        working-directory: motty
+        run: go test ./internal/workbench -run "^$" -bench "^BenchmarkTerminalReplay$" -benchmem -benchtime=200ms -count=3
       # The patched x/crypto is a module of its own, so ./... above skips it.
       - name: Test the patched x/crypto
         working-directory: motty/third_party/golang.org/x/crypto

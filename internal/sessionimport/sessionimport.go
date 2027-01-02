@@ -721,6 +721,9 @@ func puttyBypassesProxy(host string, values map[string]string) bool {
 		return true
 	}
 	return slices.ContainsFunc(puttyExclusions(values), func(rule string) bool {
+		if rule == "" {
+			return false
+		}
 		if suffix, ok := strings.CutPrefix(rule, "*"); ok {
 			return strings.HasSuffix(host, suffix)
 		}
@@ -735,6 +738,9 @@ func puttyBypass(host string, values map[string]string) (bypass, lost []string) 
 		bypass = []string{"localhost", "127.0.0.0/8", "::1"}
 	}
 	for _, rule := range puttyExclusions(values) {
+		if rule == "" {
+			continue
+		}
 		entry, ok := puttyBypassEntry(rule)
 		// Motty's *.example.com is also example.com itself, PuTTY's is not.
 		if !ok || strings.EqualFold(entry, "*."+host) || len(entry) > maxBypassEntryLength || len(bypass) >= maxBypassEntries {
@@ -750,7 +756,7 @@ func puttyBypass(host string, values map[string]string) (bypass, lost []string) 
 // *.example.com stay as they are, and 192.168.* is 192.168.0.0/16.
 func puttyBypassEntry(rule string) (string, bool) {
 	// A leading dot is a literal prefix here but a domain suffix in Motty.
-	if strings.HasPrefix(rule, ".") {
+	if rule == "" || strings.HasPrefix(rule, ".") {
 		return "", false
 	}
 	if !strings.Contains(rule, "*") {
