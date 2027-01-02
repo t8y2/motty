@@ -956,6 +956,8 @@ var TraditionalMessages = Messages{
 	ShortcutsGlobalUnverified:               "無法確認可用的全域快速鍵，請檢查系統鍵盤設定。",
 	ShortcutsGlobalInvalid:                  "請使用 Control、Command 或 Alt 搭配字母、數字、空格、Enter、Tab、Esc 或 F1–F12。",
 	ShortcutsGlobalUnsupported:              "目前桌面環境不支援全域快速鍵；Wayland 使用者可嘗試切換至 X11 工作階段。",
+	ShortcutsGlobalDeniedFmt:                "桌面拒絕註冊全域快速鍵（%s）。請確認應用程式存在對應的 .desktop 檔案且允許註冊全域快速鍵。",
+	ShortcutsGlobalPortalManualBind:         "桌面已註冊該動作但未分配按鍵，請在桌面或合成器快速鍵設定中手動綁定應用程式的 global-shortcut 動作（例如 motty:global-shortcut）。",
 	ShortcutsGlobalRegisterFailedFmt:        "無法註冊該全域快速鍵（%s），可能已被系統或其他應用程式佔用。",
 	ShortcutCommandPalette:                  "開啟指令面板",
 	ShortcutFind:                            "查詢終端機歷史",

@@ -956,6 +956,8 @@ var EnglishMessages = Messages{
 	ShortcutsGlobalUnverified:               "Could not verify a usable shortcut. Check your desktop’s keyboard settings.",
 	ShortcutsGlobalInvalid:                  "Use Control, Command or Alt with a letter, digit, Space, Enter, Tab, Esc or F1–F12.",
 	ShortcutsGlobalUnsupported:              "Global shortcuts are not supported in this desktop session. On Wayland, try switching to an X11 session.",
+	ShortcutsGlobalDeniedFmt:                "The desktop denied global shortcut registration (%s). Ensure the app has a matching desktop entry and permission to register global shortcuts.",
+	ShortcutsGlobalPortalManualBind:         "Registered without a key binding. Bind the app's global-shortcut action (e.g. motty:global-shortcut) in your desktop or compositor shortcut settings.",
 	ShortcutsGlobalRegisterFailedFmt:        "Could not register this global shortcut (%s). It may already be taken by the system or another app.",
 	ShortcutCommandPalette:                  "Open command palette",
 	ShortcutFind:                            "Find terminal history",

@@ -773,6 +773,8 @@ type Messages struct {
 	ShortcutsGlobalUnverified            string
 	ShortcutsGlobalInvalid               string
 	ShortcutsGlobalUnsupported           string
+	ShortcutsGlobalDeniedFmt             string
+	ShortcutsGlobalPortalManualBind      string
 	ShortcutsGlobalRegisterFailedFmt     string
 	ShortcutCommandPalette               string
 	ShortcutFind                         string

@@ -186,6 +186,9 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 	page.groups(func() {
 		if state.options.SetGlobalToggleShortcut != nil {
 			description := state.globalToggleError
+			if description == "" && state.globalToggleTriggerUnset {
+				description = messages.ShortcutsGlobalPortalManualBind
+			}
 			page.group(messages.ShortcutsGlobalGroup, func() {
 				page.actionRow(messages.ShortcutGlobalToggle, description, false,
 					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonDefault})

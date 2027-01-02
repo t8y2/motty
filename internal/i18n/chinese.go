@@ -956,6 +956,8 @@ var ChineseMessages = Messages{
 	ShortcutsGlobalUnverified:               "无法确认可用的全局快捷键，请检查系统键盘设置。",
 	ShortcutsGlobalInvalid:                  "请使用 Control、Command 或 Alt 搭配字母、数字、空格、回车、Tab、Esc 或 F1–F12。",
 	ShortcutsGlobalUnsupported:              "当前桌面环境不支持全局快捷键；Wayland 用户可尝试切换到 X11 会话。",
+	ShortcutsGlobalDeniedFmt:                "桌面拒绝注册全局快捷键（%s）。请确认应用存在对应的 .desktop 文件且允许注册全局快捷键。",
+	ShortcutsGlobalPortalManualBind:         "桌面已注册该动作但未分配按键，请在桌面或合成器快捷键设置中手动绑定应用的 global-shortcut 动作（例如 motty:global-shortcut）。",
 	ShortcutsGlobalRegisterFailedFmt:        "无法注册该全局快捷键（%s），可能已被系统或其他应用占用。",
 	ShortcutCommandPalette:                  "打开命令面板",
 	ShortcutFind:                            "查找终端历史",

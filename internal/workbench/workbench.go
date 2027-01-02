@@ -1396,6 +1396,7 @@ type State struct {
 	globalToggleShortcut     keymap.Chord
 	globalToggleChoice       keymap.Chord
 	globalToggleApproved     bool
+	globalToggleTriggerUnset bool
 	globalToggleText         string
 	globalToggleErr          error
 	globalToggleError        string

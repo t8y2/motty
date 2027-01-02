@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -219,11 +220,13 @@ func (state *State) setGlobalToggleChord(chord keymap.Chord) {
 		}
 		state.globalToggleShortcut = keymap.Chord{}
 		state.globalToggleApproved = false
+		state.globalToggleTriggerUnset = false
 		state.globalToggleText = "—"
 		return
 	}
 	if state.globalToggleShortcut != chord {
 		state.globalToggleApproved = false
+		state.globalToggleTriggerUnset = false
 		state.clearGlobalShortcutError()
 	}
 	state.globalToggleShortcut = chord
@@ -236,6 +239,9 @@ func (state *State) globalShortcutErrorText(err error) string {
 	}
 	if errors.Is(err, app.ErrUnsupported) {
 		return state.messages.ShortcutsGlobalUnsupported
+	}
+	if errors.Is(err, app.ErrPermissionDenied) {
+		return fmt.Sprintf(state.messages.ShortcutsGlobalDeniedFmt, err)
 	}
 	return fmt.Sprintf(state.messages.ShortcutsGlobalRegisterFailedFmt, err)
 }
@@ -376,6 +382,7 @@ func bindGlobalToggleShortcutChecked(state *State, chord keymap.Chord, global ap
 			return
 		}
 		var actual keymap.Chord
+		var triggerUnset bool
 		if result.Status == app.GlobalShortcutBound {
 			var known bool
 			actual, known = portal.Binding()
@@ -386,6 +393,9 @@ func bindGlobalToggleShortcutChecked(state *State, chord keymap.Chord, global ap
 					actual = keymap.Chord{}
 					if accept == nil {
 						actual = chord
+						// Compositors such as Hyprland ignore preferred_trigger
+						// and accept BindShortcuts with an empty description.
+						triggerUnset = strings.TrimSpace(result.Trigger) == ""
 					}
 				}
 			}
@@ -425,6 +435,12 @@ func bindGlobalToggleShortcutChecked(state *State, chord keymap.Chord, global ap
 		accepted := false
 		if result.Status == app.GlobalShortcutBound {
 			accepted = state.acceptGlobalToggleShortcut(chord, actual)
+			if accepted {
+				state.globalToggleTriggerUnset = triggerUnset
+				if triggerUnset && request != toggleStartup {
+					state.showActionInfo(state.messages.ShortcutGlobalToggle, state.messages.ShortcutsGlobalPortalManualBind)
+				}
+			}
 			if request == toggleResume && accept != nil && !accepted {
 				state.NoteGlobalShortcutError(fmt.Errorf("previous global shortcut could not be restored"))
 			}
