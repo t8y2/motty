@@ -9,9 +9,11 @@ func (t *Terminal) escDispatch(b byte) {
 		t.saveCursor()
 	case '8':
 		t.emitOutputLine()
+		t.SnapshotLogLine()
 		t.restoreCursor()
 	case 'D':
 		t.emitOutputLine()
+		t.SnapshotLogLine()
 		t.pend = false
 		t.index()
 	case 'E':
@@ -25,6 +27,7 @@ func (t *Terminal) escDispatch(b byte) {
 		t.tabs[t.cx] = true
 	case 'M':
 		t.emitOutputLine()
+		t.SnapshotLogLine()
 		t.pend = false
 		t.reverseIndex()
 	case 'c':
@@ -134,6 +137,7 @@ func (t *Terminal) csiStandard(final byte) {
 	// line; only moves that can leave it end the line.
 	case 'A', 'B', 'E', 'F', 'H', 'd', 'e', 'f', 'u':
 		t.emitOutputLine()
+		t.SnapshotLogLine()
 	}
 	n := t.num(0)
 	l := t.scr.lines[t.cy]
@@ -571,6 +575,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.SnapshotLogLine()
 	t.altHistory = historyRing{scrolled: t.scrolled}
 	t.altMainX, t.altMainY = t.cx, t.cy
 	t.mainScreenCleared = false

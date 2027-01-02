@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"motty/internal/term"
 )
 
 func runOutputLogStream(t *testing.T, chunks []string, layout string, seed string) string {
@@ -241,6 +243,96 @@ func TestOutputLogTimestampsAndResumeLine(t *testing.T) {
 	}
 }
 
+func TestOutputLogOversizedLinesArePreserved(t *testing.T) {
+	long := strings.Repeat("a", 65537)
+	t.Run("committed oversized line with CRLF", func(t *testing.T) {
+		got := runOutputLogStream(t, []string{long + "\r\n"}, "", "")
+		if got != long+"\r\n" {
+			t.Fatalf("len=%d, want %d", len(got), len(long)+2)
+		}
+		assertNoBareCR(t, got)
+	})
+	t.Run("unfinished oversized line flushed on stop", func(t *testing.T) {
+		got := runOutputLogStream(t, []string{long}, "", "")
+		if got != long {
+			t.Fatalf("len=%d, want %d", len(got), len(long))
+		}
+		assertNoBareCR(t, got)
+	})
+}
+
+func TestOutputLogCursorUpPreservesPendingRemoteLine(t *testing.T) {
+	cases := []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{
+			name:   "same chunk",
+			chunks: []string{"one\r\ntwo\x1b[1A"},
+			want:   "one\r\ntwo",
+		},
+		{
+			name:   "separate chunks",
+			chunks: []string{"one\r\ntwo", "\x1b[1A"},
+			want:   "one\r\ntwo",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runOutputLogStream(t, tc.chunks, "", "")
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			assertNoBareCR(t, got)
+		})
+	}
+}
+
+func TestOutputLogExcludesLocalOnlyScreenWrites(t *testing.T) {
+	t.Run("local write alone is not logged on stop", func(t *testing.T) {
+		file, err := os.CreateTemp(t.TempDir(), "local-only")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := newTestState(t, testOptions(t))
+		term := newTerminal(80, 24)
+		term.outputLog = terminalOutputLog{file: file, path: file.Name(), active: true}
+		term.outputLog.markLiveLinePrefix(term)
+		term.writeScreen([]byte("LOCAL-MESSAGE"))
+		state.stopTerminalOutputLog(term)
+		got, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("got %q, want empty", got)
+		}
+	})
+	t.Run("local write after remote unfinished line does not leak", func(t *testing.T) {
+		file, err := os.CreateTemp(t.TempDir(), "local-after-remote")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := newTestState(t, testOptions(t))
+		term := newTerminal(80, 24)
+		term.outputLog = terminalOutputLog{file: file, path: file.Name(), active: true}
+		term.outputLog.markLiveLinePrefix(term)
+		state.withTerminalOutputLog(term, func() {
+			term.writeRemote([]byte("one\r\ntwo"), 0)
+		})
+		term.writeScreen([]byte("LOCAL-SUFFIX"))
+		state.stopTerminalOutputLog(term)
+		got, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "one\r\ntwo" {
+			t.Fatalf("got %q, want %q", got, "one\r\ntwo")
+		}
+	})
+}
+
 func TestOutputLogManualStartSkipsExistingPromptPrefix(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "manual-prefix")
 	if err != nil {
@@ -311,24 +403,24 @@ func FuzzOutputLogNormalized(f *testing.F) {
 func runOutputLogBytes(data []byte, step int) []byte {
 	var logger terminalOutputLog
 	logger.active = true
-	term := newTerminal(80, 24)
-	term.screen.SetLogLine(func(text string, id uint64, crlf bool) {
-		logger.appendLine(text, id, true, crlf, nil)
+	screen := newTerminal(80, 24)
+	screen.screen.SetLogLine(func(chunk []byte, id uint64, kind term.LogLineState) {
+		logger.handleLogEvent(chunk, id, kind, nil)
 	})
 	if step <= 0 || step >= len(data) {
-		term.write(data)
+		screen.write(data)
 	} else {
 		for i := 0; i < len(data); i += step {
 			end := min(i+step, len(data))
-			term.write(data[i:end])
+			screen.write(data[i:end])
 		}
 	}
-	term.screen.SetLogLine(nil)
-	if term.screen.LogDirty() {
-		if text, id, ok := term.screen.LogLiveLine(outputLogMaxLine); ok {
-			logger.appendLine(text, id, false, false, nil)
-		}
-		term.screen.ClearLogDirty()
+	screen.screen.SnapshotLogLine()
+	screen.screen.SetLogLine(nil)
+	if logger.livePending {
+		logger.appendChunk(logger.liveText, logger.liveID, false, false, nil)
+		logger.livePending = false
+		logger.liveText = logger.liveText[:0]
 	}
 	return logger.pending
 }

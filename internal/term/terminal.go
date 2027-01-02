@@ -222,9 +222,9 @@ type historyRing struct {
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
 	outputLine     func(string, uint64)
-	logLine        func(string, uint64, bool)
+	logLine        func([]byte, uint64, LogLineState)
 	logSawCR       bool // a CR arrived since the last printed text on this line
-	logDirty       bool // printed text arrived on the current line since the last emit/clear
+	logDirty       bool // printed text arrived during SetLogLine since the last emit/snapshot
 	cols, rows     int
 	wordSeparators string
 
@@ -497,19 +497,34 @@ func (t *Terminal) emitOutputLine() {
 	}
 }
 
-// maxLogLineBytes caps the logical line text delivered to SetLogLine and
-// LogLiveLine so untrusted streams cannot allocate unbounded strings.
-const maxLogLineBytes = 64 << 10
+// LogLineState describes one chunk delivered to SetLogLine.
+type LogLineState uint8
 
-// SetLogLine installs a receiver for main-screen logical lines when LF, VT, FF
-// or NEL advances the line. Unlike SetOutputLine, it does not fire on
-// cursor-positioning escapes, so append-only logs do not duplicate lines.
-// crlf reports whether a carriage return was seen on the line before the
-// linefeed. The receiver runs inside Write and must not write to the terminal.
-func (t *Terminal) SetLogLine(receive func(text string, id uint64, crlf bool)) { t.logLine = receive }
+const (
+	// LogLineChunk is a non-final chunk of a committed logical line.
+	LogLineChunk LogLineState = iota
+	// LogLineEnd is the final chunk of a committed line terminated by LF/VT/FF.
+	LogLineEnd
+	// LogLineEndCRLF is the final chunk of a committed line terminated with CR before LF (or NEL).
+	LogLineEndCRLF
+	// LogLineLiveStart is the first chunk of an unfinished live line snapshot.
+	LogLineLiveStart
+	// LogLineLiveChunk continues an unfinished live line snapshot.
+	LogLineLiveChunk
+)
+
+// SetLogLine installs a receiver for main-screen logical lines. Committed lines
+// are emitted on LF, VT, FF, or NEL (streaming in bounded chunks for long
+// lines). Dirty unfinished lines are snapshotted before vertical cursor moves,
+// alternate-screen switches, and when FlushLogLiveLine is called, so stop or
+// redirect paths never read the wrong row or leak local-only writes.
+// The receiver runs inside Write and must not write to the terminal.
+func (t *Terminal) SetLogLine(receive func(chunk []byte, id uint64, state LogLineState)) {
+	t.logLine = receive
+}
 
 // LogLiveLine returns the current main-screen logical line text and identity
-// for flushing when logging starts, stops or redirects.
+// when it fits within maxBytes.
 func (t *Terminal) LogLiveLine(maxBytes int) (text string, id uint64, ok bool) {
 	if t == nil || t.onAlt || t.cy < 0 || t.cy >= len(t.scr.lines) {
 		return "", 0, false
@@ -519,22 +534,66 @@ func (t *Terminal) LogLiveLine(maxBytes int) (text string, id uint64, ok bool) {
 	return text, t.scr.lines[t.cy].logical, ok
 }
 
-// LogDirty reports whether printed output has arrived on the main screen since
-// the last emitted line or ClearLogDirty call.
+// LogDirty reports whether printed output has arrived on the main screen while
+// SetLogLine is installed since the last emitted or snapshotted line.
 func (t *Terminal) LogDirty() bool { return t != nil && t.logDirty }
 
 // ClearLogDirty clears the pending live-line flag after logging starts or
-// flushes the unfinished line.
+// snapshots the unfinished line.
 func (t *Terminal) ClearLogDirty() {
 	if t != nil {
 		t.logDirty = false
 	}
 }
 
+// SnapshotLogLine emits the current unfinished main-screen line as a live
+// snapshot when printed output arrived on it while SetLogLine was installed.
+func (t *Terminal) SnapshotLogLine() {
+	if t == nil || t.logLine == nil || t.onAlt || !t.logDirty {
+		return
+	}
+	first := true
+	var pending []byte
+	var lineID uint64
+	id, ok := t.ForEachLogLiveLineChunk(func(chunk []byte, id uint64) {
+		if pending != nil {
+			if first {
+				t.logLine(pending, lineID, LogLineLiveStart)
+				first = false
+			} else {
+				t.logLine(pending, lineID, LogLineLiveChunk)
+			}
+		}
+		lineID = id
+		pending = append(pending[:0], chunk...)
+	})
+	if ok {
+		if first {
+			t.logLine(pending, id, LogLineLiveStart)
+		} else {
+			t.logLine(pending, id, LogLineLiveChunk)
+		}
+	}
+	t.logDirty = false
+}
+
 func (t *Terminal) emitLogLine() {
 	if t.logLine != nil && !t.onAlt {
-		if line, id, ok := t.LogLiveLine(maxLogLineBytes); ok {
-			t.logLine(line, id, t.logSawCR)
+		endState := LogLineEnd
+		if t.logSawCR {
+			endState = LogLineEndCRLF
+		}
+		var pending []byte
+		var lineID uint64
+		id, ok := t.ForEachLogLiveLineChunk(func(chunk []byte, id uint64) {
+			if pending != nil {
+				t.logLine(pending, lineID, LogLineChunk)
+			}
+			lineID = id
+			pending = append(pending[:0], chunk...)
+		})
+		if ok {
+			t.logLine(pending, id, endState)
 		}
 	}
 	t.logSawCR = false

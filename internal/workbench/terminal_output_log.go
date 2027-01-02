@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"motty/internal/term"
 	"motty/internal/termoutput"
 )
 
@@ -16,23 +16,26 @@ import (
 // action. Saving a screen snapshot and recording a replay have separate
 // lifetimes and formats.
 
-// outputLogMaxLine bounds the logical line text read from the terminal when
-// flushing an unfinished line on stop or redirect.
+// outputLogMaxLine bounds the prompt prefix remembered when logging starts or
+// redirects mid-line. Committed lines stream in bounded chunks with no drop.
 const outputLogMaxLine = 64 << 10
 
 // terminalOutputLog is one terminal's live log file and the line state that
 // goes with it. It is active between the toggle that picks the file and the
 // toggle, disconnect or close that stops it.
 type terminalOutputLog struct {
-	file       *os.File
-	auto       *autoOutputWriter
-	path       string
-	active     bool
-	timeLayout string
-	midLine    bool
-	afterCR    bool
-	skipLineID uint64
-	skipPrefix string
+	file        *os.File
+	auto        *autoOutputWriter
+	path        string
+	active      bool
+	timeLayout  string
+	midLine     bool
+	afterCR     bool
+	skipLineID  uint64
+	skipPrefix  []byte
+	livePending bool
+	liveID      uint64
+	liveText    []byte
 	// pending is normalized text waiting for the pump to hand it to the file.
 	// applyOutput runs inside the frame's parse budget, so it must not touch
 	// the disk: one write per pump pass keeps a slow drive, network share or
@@ -89,29 +92,73 @@ func (logger *terminalOutputLog) markLiveLinePrefix(t *terminal) {
 	if t == nil || t.screen == nil {
 		return
 	}
-	if text, id, ok := t.screen.LogLiveLine(outputLogMaxLine); ok && text != "" {
+	logger.skipLineID = 0
+	logger.skipPrefix = logger.skipPrefix[:0]
+	if id, ok := t.screen.ForEachLogLiveLineChunk(func(chunk []byte, _ uint64) {
+		if len(logger.skipPrefix) < outputLogMaxLine {
+			remain := outputLogMaxLine - len(logger.skipPrefix)
+			if len(chunk) > remain {
+				chunk = chunk[:remain]
+			}
+			logger.skipPrefix = append(logger.skipPrefix, chunk...)
+		}
+	}); ok && len(logger.skipPrefix) > 0 {
 		logger.skipLineID = id
-		logger.skipPrefix = text
 	}
 	t.screen.ClearLogDirty()
 }
 
-func (logger *terminalOutputLog) appendLine(text string, id uint64, ended, crlf bool, timestamp []byte) {
+func (logger *terminalOutputLog) handleLogEvent(chunk []byte, id uint64, kind term.LogLineState, timestamp []byte) {
+	switch kind {
+	case term.LogLineLiveStart:
+		logger.livePending = true
+		logger.liveID = id
+		logger.liveText = logger.liveText[:0]
+		if len(chunk) > outputLogMaxPending {
+			chunk = chunk[:outputLogMaxPending]
+		}
+		logger.liveText = append(logger.liveText, chunk...)
+		return
+	case term.LogLineLiveChunk:
+		if len(logger.liveText) < outputLogMaxPending {
+			remain := outputLogMaxPending - len(logger.liveText)
+			if len(chunk) > remain {
+				chunk = chunk[:remain]
+			}
+			logger.liveText = append(logger.liveText, chunk...)
+		}
+		return
+	}
+	ended := kind != term.LogLineChunk
+	crlf := kind == term.LogLineEndCRLF
+	if ended && logger.livePending && logger.liveID == id {
+		logger.livePending = false
+		logger.liveText = logger.liveText[:0]
+	}
+	logger.appendChunk(chunk, id, ended, crlf, timestamp)
+}
+
+func (logger *terminalOutputLog) appendChunk(chunk []byte, id uint64, ended, crlf bool, timestamp []byte) {
 	if logger.skipLineID != 0 {
 		if id == logger.skipLineID {
-			if strings.HasPrefix(text, logger.skipPrefix) {
-				text = text[len(logger.skipPrefix):]
+			for len(logger.skipPrefix) > 0 && len(chunk) > 0 {
+				if chunk[0] != logger.skipPrefix[0] {
+					logger.skipPrefix = nil
+					break
+				}
+				chunk = chunk[1:]
+				logger.skipPrefix = logger.skipPrefix[1:]
 			}
 			if ended {
 				logger.skipLineID = 0
-				logger.skipPrefix = ""
+				logger.skipPrefix = nil
 			}
 		} else {
 			logger.skipLineID = 0
-			logger.skipPrefix = ""
+			logger.skipPrefix = nil
 		}
 	}
-	if !ended && text == "" {
+	if !ended && len(chunk) == 0 {
 		return
 	}
 	if logger.afterCR {
@@ -123,7 +170,7 @@ func (logger *terminalOutputLog) appendLine(text string, id uint64, ended, crlf 
 	if len(timestamp) != 0 && !logger.midLine {
 		logger.pending = append(logger.pending, timestamp...)
 	}
-	logger.pending = append(logger.pending, text...)
+	logger.pending = append(logger.pending, chunk...)
 	if ended {
 		if crlf {
 			logger.pending = append(logger.pending, '\r', '\n')
@@ -133,7 +180,7 @@ func (logger *terminalOutputLog) appendLine(text string, id uint64, ended, crlf 
 		logger.midLine = false
 		return
 	}
-	if text != "" {
+	if len(chunk) > 0 {
 		logger.midLine = true
 	}
 }
@@ -213,31 +260,29 @@ func (state *State) withTerminalOutputLog(t *terminal, fn func()) {
 		return
 	}
 	var buf [32]byte
-	t.screen.SetLogLine(func(text string, id uint64, crlf bool) {
+	t.screen.SetLogLine(func(chunk []byte, id uint64, kind term.LogLineState) {
 		if !logger.active {
 			return
 		}
-		logger.appendLine(text, id, true, crlf, state.outputLogTimestampBytes(logger, &buf))
+		logger.handleLogEvent(chunk, id, kind, state.outputLogTimestampBytes(logger, &buf))
 		if len(logger.pending) >= outputLogMaxPending {
 			state.flushTerminalOutputLog(t)
 		}
 	})
 	fn()
+	t.screen.SnapshotLogLine()
 	t.screen.SetLogLine(nil)
 }
 
 func (state *State) flushLiveOutputLogLine(t *terminal) {
 	logger := &t.outputLog
-	if !logger.active || t.screen == nil || !t.screen.LogDirty() {
-		return
-	}
-	text, id, ok := t.screen.LogLiveLine(outputLogMaxLine)
-	t.screen.ClearLogDirty()
-	if !ok {
+	if !logger.active || !logger.livePending {
 		return
 	}
 	var buf [32]byte
-	logger.appendLine(text, id, false, false, state.outputLogTimestampBytes(logger, &buf))
+	logger.appendChunk(logger.liveText, logger.liveID, false, false, state.outputLogTimestampBytes(logger, &buf))
+	logger.livePending = false
+	logger.liveText = logger.liveText[:0]
 }
 
 // flushTerminalOutputLog hands the buffered text to the file. The pump calls it

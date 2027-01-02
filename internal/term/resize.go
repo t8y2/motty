@@ -430,7 +430,7 @@ func (t *Terminal) clearStalePrompt() {
 // ordinary output and cancels the wait.
 func (t *Terminal) notePrintableWrite() {
 	t.logSawCR = false
-	if !t.onAlt {
+	if !t.onAlt && t.logLine != nil {
 		t.logDirty = true
 	}
 	if !t.promptRedrawTracking {
