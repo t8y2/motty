@@ -302,7 +302,14 @@ func (w *Writer) Write(p []byte) (int, error) {
 		n := splitText(p, int(min(bound, int64(len(p)+utf8.UTFMax))))
 		if n <= 0 {
 			if remaining <= space {
-				return written, ErrFull
+				removed, err := w.evictOldest()
+				if err != nil {
+					return written, err
+				}
+				if !removed {
+					return written, ErrFull
+				}
+				continue
 			}
 			if err := w.finishPart(); err != nil {
 				return written, err

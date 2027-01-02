@@ -147,6 +147,69 @@ func TestOneKeptFileIsTheCurrentPart(t *testing.T) {
 	}
 }
 
+func TestMultibyteRuneEvictsOldestClosedPart(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+	if _, err := w.Write([]byte("0123456789abcd")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.Write([]byte("中")); err != nil || n != len("中") {
+		t.Fatalf("wrote %d: %v, want %d, nil", n, err, len("中"))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 2 {
+		t.Fatalf("parts = %v, want 2", parts)
+	}
+	var got []byte
+	for _, path := range parts {
+		data, err := os.ReadFile(path)
+		if err != nil || !utf8.Valid(data) || len(data) > 8 {
+			t.Fatalf("%s: %q %v", path, data, err)
+		}
+		got = append(got, data...)
+	}
+	if string(got) != "89abcd中" {
+		t.Fatalf("kept %q, want %q", got, "89abcd中")
+	}
+
+	t.Run("protected", func(t *testing.T) {
+		dir := t.TempDir()
+		first := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+		if _, err := first.Write([]byte("01234567")); err != nil {
+			t.Fatal(err)
+		}
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+		edited := filepath.Join(dir, first.name)
+		if err := os.WriteFile(edited, []byte("replaced"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+		if _, err := w.Write([]byte("89abcd")); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := w.Write([]byte("中")); n != 0 || !errors.Is(err, ErrFull) {
+			t.Fatalf("wrote %d: %v, want 0, ErrFull", n, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(edited); err != nil || string(data) != "replaced" {
+			t.Fatalf("edited log changed: %q, %v", data, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, w.name)); err != nil || string(data) != "89abcd" {
+			t.Fatalf("current part = %q, %v", data, err)
+		}
+		if parts := logParts(t, dir); len(parts) != 2 {
+			t.Fatalf("parts = %v, want 2", parts)
+		}
+	})
+}
+
 func TestSetPolicyRotatesAndEvictsUnderNewLimits(t *testing.T) {
 	dir := t.TempDir()
 	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 16, MaxFiles: 5})
