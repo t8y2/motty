@@ -48,11 +48,25 @@ type CredentialMessages struct {
 	// SourceOwn is its first item: the password kept with this host alone.
 	FieldSource string
 	SourceOwn   string
+	Selection   CredentialSelectionMessages
 	// SourceMissing names a shared password the host asks for that is gone.
 	SourceMissing string
 	// StatusRefused is shown at the password prompt when a shared saved
 	// password was refused: it is kept, because other hosts use it too.
 	StatusRefused string
+}
+
+type CredentialSelectionMessages struct {
+	SelectAll           string
+	SelectRowLabel      string
+	SelectedFmt         string
+	CopySelected        string
+	CopiedSelectedFmt   string
+	ClearSelection      string
+	DeleteSelected      string
+	DeleteSelectedTitle string
+	DeleteSelectedFmt   string
+	DeletedSelectedFmt  string
 }
 
 var englishCredentials = CredentialMessages{
@@ -170,4 +184,43 @@ var traditionalCredentials = CredentialMessages{
 	SourceOwn:       "僅此主機",
 	SourceMissing:   "身份已不存在",
 	StatusRefused:   "該身份的密碼被拒絕，因仍有其他主機引用而未刪除，請在金鑰中修改。",
+}
+
+var englishCredentialSelection = CredentialSelectionMessages{
+	SelectAll:           "Select all identities",
+	SelectRowLabel:      "Select identity",
+	SelectedFmt:         "%d identities selected",
+	CopySelected:        "Copy login names",
+	CopiedSelectedFmt:   "Copied %d login names",
+	ClearSelection:      "Clear selection",
+	DeleteSelected:      "Delete selected",
+	DeleteSelectedTitle: "Delete selected identities?",
+	DeleteSelectedFmt:   "Delete %d selected identities? Their passwords will be removed. Hosts keep their login names and use host passwords.",
+	DeletedSelectedFmt:  "Deleted %d identities",
+}
+
+var chineseCredentialSelection = CredentialSelectionMessages{
+	SelectAll:           "全选身份",
+	SelectRowLabel:      "选择身份",
+	SelectedFmt:         "已选择 %d 个身份",
+	CopySelected:        "复制登录名",
+	CopiedSelectedFmt:   "已复制 %d 个登录名",
+	ClearSelection:      "清除选择",
+	DeleteSelected:      "删除所选",
+	DeleteSelectedTitle: "删除所选身份？",
+	DeleteSelectedFmt:   "确认删除选中的 %d 个身份？密码将从保险库移除，相关主机会保留登录名并改用主机密码。",
+	DeletedSelectedFmt:  "已删除 %d 个身份",
+}
+
+var traditionalCredentialSelection = CredentialSelectionMessages{
+	SelectAll:           "全選身份",
+	SelectRowLabel:      "選取身份",
+	SelectedFmt:         "已選取 %d 個身份",
+	CopySelected:        "複製登入名稱",
+	CopiedSelectedFmt:   "已複製 %d 個登入名稱",
+	ClearSelection:      "清除選取",
+	DeleteSelected:      "刪除所選",
+	DeleteSelectedTitle: "刪除所選身份？",
+	DeleteSelectedFmt:   "確認刪除選取的 %d 個身份？密碼會從保險庫移除，相關主機保留登入名稱並改用主機密碼。",
+	DeletedSelectedFmt:  "已刪除 %d 個身份",
 }

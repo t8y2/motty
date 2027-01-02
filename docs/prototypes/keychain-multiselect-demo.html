@@ -1,0 +1,1077 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>密钥链多选交互演示 · Motty</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #101514;
+      --rail: #151b19;
+      --surface: #1a211f;
+      --surface-raised: #222b28;
+      --surface-selected: #25352f;
+      --line: #303b37;
+      --line-strong: #43514b;
+      --ink: #e6ede9;
+      --muted: #9aa9a1;
+      --faint: #74837b;
+      --mint: #85d8b4;
+      --mint-dark: #18372b;
+      --amber: #e7bb73;
+      --red: #e68b80;
+      --red-dark: #392522;
+      --focus: #b4efd5;
+      --radius: 7px;
+      --font: "Inter", "Segoe UI", "Noto Sans CJK SC", system-ui, sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+      font-family: var(--font);
+      color: var(--ink);
+      background: var(--canvas);
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    button, input { font: inherit; }
+    button { color: inherit; }
+
+    :where(button, input, a, [tabindex]):focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .app-shell {
+      min-height: 100vh;
+      display: grid;
+      grid-template: 58px minmax(0, 1fr) / 216px minmax(0, 1fr);
+    }
+
+    .topbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding-inline: 20px;
+      border-bottom: 1px solid var(--line);
+      background: #141a18;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #476459;
+      border-radius: 8px;
+      color: var(--mint);
+      background: #1b2c25;
+    }
+
+    .brand-name { font-weight: 650; letter-spacing: -.02em; }
+    .topbar-path { margin-left: 12px; color: var(--muted); }
+    .topbar-path span { color: var(--faint); padding-inline: 7px; }
+    .topbar-spacer { flex: 1; }
+    .demo-chip {
+      padding: 4px 8px;
+      border: 1px solid #455249;
+      border-radius: 999px;
+      color: #c5d2ca;
+      background: #202925;
+      font-size: 11px;
+    }
+
+    .rail {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 22px 12px 16px;
+      border-right: 1px solid var(--line);
+      background: var(--rail);
+    }
+
+    .rail-label {
+      margin: 0 9px 10px;
+      color: var(--faint);
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: .035em;
+    }
+
+    .rail-item {
+      min-height: 39px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: #afbbb4;
+      text-align: left;
+      background: transparent;
+    }
+
+    .rail-item.current {
+      border-color: #344940;
+      color: #e1eee7;
+      background: #202b26;
+    }
+
+    .rail-item svg { width: 17px; height: 17px; flex: 0 0 auto; }
+    .rail-bottom { margin-top: auto; padding: 11px 10px 0; border-top: 1px solid var(--line); color: var(--faint); font-size: 12px; }
+
+    main { min-width: 0; padding: 28px clamp(18px, 3vw, 44px) 42px; }
+
+    .page-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 24px;
+      max-width: 1290px;
+      margin: 0 auto 20px;
+    }
+
+    .page-copy { min-width: 0; flex: 1; }
+    .page-copy h1 { margin: 0 0 5px; font-size: clamp(22px, 2.3vw, 28px); font-weight: 620; letter-spacing: -.035em; }
+    .page-copy p { max-width: 680px; margin: 0; color: var(--muted); }
+    .vault-state { display: flex; align-items: center; gap: 8px; padding-top: 6px; color: #b8c6bd; white-space: nowrap; font-size: 12px; }
+    .vault-state::before { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); content: ""; }
+
+    .workspace {
+      max-width: 1290px;
+      margin-inline: auto;
+      overflow: clip;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+
+    .library { min-width: 0; }
+    .library-head { padding: 18px 20px 0; }
+
+    .tabs {
+      display: flex;
+      width: max-content;
+      max-width: 100%;
+      gap: 5px;
+      overflow-x: auto;
+      border-bottom: 1px solid var(--line);
+      scrollbar-width: thin;
+    }
+
+    .tab {
+      position: relative;
+      min-height: 39px;
+      flex: 0 0 auto;
+      padding: 7px 13px 9px;
+      border: 0;
+      color: var(--muted);
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .tab[aria-selected="true"] { color: var(--ink); }
+    .tab[aria-selected="true"]::after { position: absolute; inset: auto 12px -1px; border-bottom: 2px solid var(--mint); content: ""; }
+
+    .page-panel { min-width: 0; }
+    .page-panel[hidden] { display: none; }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 18px 20px 14px;
+    }
+
+    .panel-title { flex: 1; min-width: 0; }
+    .panel-title h2 { margin: 0; font-size: 15px; font-weight: 610; }
+    .panel-title p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+
+    .toolbar { display: flex; align-items: center; gap: 7px; }
+    .toolbar[hidden] { display: none; }
+
+    .button {
+      min-height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border: 1px solid var(--line-strong);
+      border-radius: 5px;
+      color: #d7e2db;
+      background: #252e2a;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .button:hover { border-color: #63746a; background: #2b3530; }
+    .button.primary { border-color: #527a67; color: #e2f6eb; background: #254535; }
+    .button.primary:hover { background: #2d5540; }
+    .button.danger { border-color: #70453f; color: #f0c2bb; background: #352522; }
+    .button.danger:hover { background: #432b27; }
+    .button.icon-only { width: 34px; padding: 0; }
+    .button svg { width: 15px; height: 15px; flex: 0 0 auto; }
+
+    .selection-strip {
+      min-height: 42px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-inline: 20px;
+      padding: 6px 10px;
+      border: 1px solid #395648;
+      border-radius: 5px;
+      color: #d8eae0;
+      background: #1d2b24;
+    }
+
+    .selection-strip[hidden] { display: none; }
+    .selection-count { flex: 1; font-weight: 570; }
+    .selection-count small { display: block; color: #a8bdb0; font-size: 11px; font-weight: 400; }
+    .clear-selection { border: 0; color: #bdd8c9; text-decoration: underline; text-underline-offset: 3px; background: transparent; cursor: pointer; }
+
+    .table-wrap { max-width: 100%; overflow-x: auto; padding: 13px 20px 8px; }
+    table { width: 100%; min-width: 740px; border-collapse: separate; border-spacing: 0; text-align: left; }
+    caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    th { height: 36px; padding: 0 12px; border-bottom: 1px solid var(--line); color: var(--faint); font-size: 11px; font-weight: 600; }
+    td { height: 62px; padding: 8px 12px; border-bottom: 1px solid #2a332f; color: #dce5df; vertical-align: middle; }
+    tbody tr { cursor: default; }
+    tbody tr:hover td { background: #202825; }
+    tbody tr[data-selected="true"] td { background: var(--surface-selected); }
+    tbody tr[data-selected="true"] td:first-child { box-shadow: inset 2px 0 var(--mint); }
+    tbody tr:last-child td { border-bottom-color: transparent; }
+
+    .check-cell { width: 48px; padding-left: 8px; padding-right: 0; }
+    .name-cell { min-width: 220px; }
+    .type-cell { width: 145px; }
+    .status-cell { width: 138px; }
+    .uses-cell { width: 105px; }
+    .menu-cell { width: 52px; padding-left: 4px; padding-right: 8px; text-align: right; }
+
+    input[type="checkbox"] {
+      width: 17px;
+      height: 17px;
+      margin: 0;
+      accent-color: var(--mint);
+      vertical-align: middle;
+      cursor: pointer;
+    }
+
+    .check-hit { position: relative; min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; margin: -8px 0 -8px -8px; border-radius: 5px; cursor: pointer; }
+    .check-hit:hover { background: #2d3833; }
+    .check-hit input { width: 17px; height: 17px; }
+    .check-hit input[type="checkbox"] { position: absolute; width: 17px; height: 17px; opacity: 0; }
+    .check-hit::before {
+      width: 17px;
+      height: 17px;
+      display: block;
+      border: 1px solid #68766e;
+      border-radius: 3px;
+      background: #242c28;
+      content: "";
+    }
+    .check-hit:has(input:checked)::before {
+      border-color: #86d8b4;
+      background: #86d8b4;
+    }
+    .check-hit:has(input:checked)::after {
+      position: absolute;
+      width: 7px;
+      height: 4px;
+      margin-top: -3px;
+      border-bottom: 2px solid #173328;
+      border-left: 2px solid #173328;
+      content: "";
+      rotate: -45deg;
+    }
+    .check-hit:has(input:indeterminate)::before {
+      border-color: #86d8b4;
+      background: #86d8b4;
+    }
+    .check-hit:has(input:indeterminate)::after {
+      position: absolute;
+      width: 8px;
+      height: 2px;
+      background: #173328;
+      content: "";
+    }
+    .check-hit:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+    .item-name { display: flex; align-items: center; gap: 10px; }
+    .item-glyph { width: 28px; height: 28px; display: grid; flex: 0 0 auto; place-items: center; border: 1px solid #3c5147; border-radius: 6px; color: var(--mint); background: #23352d; }
+    .item-glyph.credential { border-color: #4d4b40; color: var(--amber); background: #302e26; }
+    .item-glyph svg { width: 15px; height: 15px; }
+    .item-name strong { display: block; font-size: 13px; font-weight: 580; }
+    .item-name small { display: block; margin-top: 2px; color: var(--faint); font-family: var(--mono); font-size: 10px; }
+
+    .tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 7px; border: 1px solid #394640; border-radius: 4px; color: #bcc9c0; background: #222a26; font-size: 11px; white-space: nowrap; }
+    .tag.key { color: #b4dfc9; border-color: #365543; background: #1d3026; }
+    .tag.password { color: #dfcc9f; border-color: #544a33; background: #302b20; }
+    .tag.warn { color: #e6bd83; border-color: #604c31; background: #352d21; }
+    .tag .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .fingerprint { color: #aab8af; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+    .muted-cell { color: var(--muted); font-size: 12px; }
+    .uses-link { padding: 0; border: 0; color: #bfdcc9; text-decoration: underline; text-decoration-color: #577263; text-underline-offset: 3px; background: transparent; cursor: pointer; }
+
+    .row-menu-trigger { width: 32px; height: 32px; display: inline-grid; place-items: center; border: 1px solid transparent; border-radius: 5px; color: var(--muted); background: transparent; cursor: pointer; }
+    .row-menu-trigger:hover, .row-menu-trigger[aria-expanded="true"] { border-color: var(--line-strong); color: var(--ink); background: #2a332f; }
+    .row-menu-trigger svg { width: 17px; height: 17px; }
+
+    .context-menu {
+      position: fixed;
+      inset: auto;
+      z-index: 10;
+      width: 198px;
+      max-width: calc(100vw - 16px);
+      margin: 0;
+      padding: 5px;
+      border: 1px solid #48554e;
+      border-radius: 6px;
+      color: var(--ink);
+      background: #202724;
+      box-shadow: 0 12px 28px #0008;
+    }
+
+    .context-menu[popover] { overflow: visible; }
+    .context-menu button { width: 100%; min-height: 34px; display: flex; align-items: center; gap: 9px; padding: 6px 9px; border: 0; border-radius: 4px; color: #dbe5df; text-align: left; background: transparent; cursor: pointer; }
+    .context-menu button:hover, .context-menu button:focus-visible { background: #303b35; }
+    .context-menu button:focus-visible { outline-offset: -2px; }
+    .context-menu button.danger { color: #efb4aa; }
+    .context-menu button svg { width: 15px; height: 15px; color: #a8baaf; }
+    .context-menu hr { margin: 4px 5px; border: 0; border-top: 1px solid #3b4640; }
+
+    .table-foot { display: flex; align-items: center; gap: 10px; padding: 11px 20px 16px; color: var(--faint); font-size: 11px; }
+    .table-foot .spacer { flex: 1; }
+    .key-hint { display: inline-flex; align-items: center; gap: 5px; }
+    kbd { min-width: 22px; padding: 1px 5px; border: 1px solid #46514b; border-radius: 3px; color: #c5d0c9; text-align: center; background: #232a27; font-family: var(--font); font-size: 10px; }
+
+    dialog {
+      width: min(520px, calc(100vw - 30px));
+      max-height: min(78vh, 700px);
+      padding: 0;
+      overflow: auto;
+      border: 1px solid #4a5850;
+      border-radius: 8px;
+      color: var(--ink);
+      background: #1b2320;
+      box-shadow: 0 24px 70px #0009;
+    }
+
+    dialog::backdrop { background: #080c0ba8; backdrop-filter: blur(2px); }
+    dialog:modal { overscroll-behavior: contain; }
+    dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
+    .dialog-head { padding: 21px 22px 12px; }
+    .dialog-head h2 { margin: 0 0 6px; font-size: 19px; font-weight: 620; letter-spacing: -.02em; }
+    .dialog-head p { margin: 0; color: var(--muted); font-size: 13px; }
+    .dialog-body { padding: 0 22px 18px; }
+    .review-list { display: grid; gap: 8px; max-height: 230px; margin: 12px 0 16px; padding: 0; overflow: auto; list-style: none; }
+    .review-list li { padding: 10px 11px; border: 1px solid #343f39; border-radius: 5px; background: #202825; }
+    .review-list strong { display: block; font-size: 12px; font-weight: 580; }
+    .review-list span { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .dialog-note { padding: 10px 11px; border-left: 2px solid var(--amber); color: #d2c4a5; background: #2a281f; font-size: 11px; }
+    .dialog-note.blocked { border-color: var(--red); color: #e2b5ad; background: #2d2220; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 13px 22px 18px; border-top: 1px solid var(--line); }
+    .dialog-actions .button:disabled { opacity: .45; cursor: not-allowed; }
+
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 20px;
+      z-index: 20;
+      max-width: min(400px, calc(100vw - 32px));
+      padding: 11px 14px;
+      border: 1px solid #4d6757;
+      border-radius: 6px;
+      color: #e1eee6;
+      background: #22352a;
+      box-shadow: 0 10px 28px #0006;
+    }
+
+    .toast[hidden] { display: none; }
+    .toast[data-kind="warn"] { border-color: #6b5140; color: #f1d1a5; background: #342b22; }
+
+    @media (max-width: 1000px) {
+      .app-shell { grid-template-columns: 184px minmax(0, 1fr); }
+    }
+
+    @media (max-width: 700px) {
+      .app-shell { grid-template: 52px auto minmax(0, 1fr) / minmax(0, 1fr); }
+      .topbar { padding-inline: 14px; }
+      .topbar-path { display: none; }
+      .rail { flex-direction: row; gap: 4px; padding: 7px 11px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+      .rail-label, .rail-bottom { display: none; }
+      .rail-item { flex: 0 0 auto; min-height: 34px; padding-inline: 9px; font-size: 12px; }
+      .rail-item svg { width: 15px; height: 15px; }
+      main { padding: 19px 11px 26px; }
+      .page-head { gap: 8px; margin-bottom: 14px; }
+      .page-copy p { max-width: 52ch; font-size: 12px; }
+      .vault-state { display: none; }
+      .library-head { padding: 12px 12px 0; }
+      .panel-head { align-items: flex-start; flex-wrap: wrap; padding: 13px 12px 11px; }
+      .toolbar { width: 100%; flex-wrap: wrap; }
+      .selection-strip { flex-wrap: wrap; margin-inline: 12px; }
+      .selection-count { min-width: 115px; }
+      .table-wrap { padding-inline: 12px; }
+      .table-foot { flex-wrap: wrap; padding-inline: 12px; }
+      .table-foot .spacer { display: none; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .button, .tab, .rail-item, .row-menu-trigger { transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3"/><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M12 14v3"/></svg>
+      </span>
+      <span class="brand-name">Motty</span>
+      <span class="topbar-path">设置<span>/</span>密钥链</span>
+      <span class="topbar-spacer"></span>
+      <span class="demo-chip">本地交互演示</span>
+    </header>
+
+    <nav class="rail" aria-label="设置">
+      <p class="rail-label">设置</p>
+      <button class="rail-item" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h5"/></svg>常规</button>
+      <button class="rail-item current" type="button" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3"/><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M12 14v3"/></svg>密钥链</button>
+      <button class="rail-item" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.7 2.9-.2-.1a1.7 1.7 0 0 0-1.8.2l-.1.1h-3.4l-.1-.2a1.7 1.7 0 0 0-1.6-1l-.2.1-2.9-1.7.1-.2a1.7 1.7 0 0 0-.2-1.8l-.1-.1v-3.4l.2-.1a1.7 1.7 0 0 0 1-1.6l-.1-.2 1.7-2.9.2.1a1.7 1.7 0 0 0 1.8-.2l.1-.1h3.4l.1.2a1.7 1.7 0 0 0 1.6 1l.2-.1 2.9 1.7-.1.2a1.7 1.7 0 0 0 .2 1.8l.1.1V15z" transform="translate(-1 -1) scale(.92)"/></svg>连接</button>
+      <button class="rail-item" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h10M4 17h13"/><circle cx="18" cy="12" r="2"/></svg>快捷键</button>
+      <div class="rail-bottom">身份与 SSH 密钥保存在本机保险库</div>
+    </nav>
+
+    <main>
+      <header class="page-head">
+        <div class="page-copy">
+          <h1>密钥链</h1>
+          <p>管理登录身份和 SSH 密钥。多选后可统一复制、导出或移除；被连接引用的密钥会在确认前标明。</p>
+        </div>
+        <div class="vault-state">保险库已解锁</div>
+      </header>
+
+      <section class="workspace" aria-label="密钥链项目">
+        <div class="library">
+          <div class="library-head">
+            <div class="tabs" role="tablist" aria-label="密钥链内容">
+              <button class="tab" id="tab-keys" type="button" role="tab" aria-selected="true" aria-controls="panel-keys" tabindex="0">SSH 密钥</button>
+              <button class="tab" id="tab-identities" type="button" role="tab" aria-selected="false" aria-controls="panel-identities" tabindex="-1">身份</button>
+            </div>
+          </div>
+
+          <section class="page-panel" id="panel-keys" role="tabpanel" aria-labelledby="tab-keys">
+            <header class="panel-head">
+              <div class="panel-title">
+                <h2>SSH 密钥</h2>
+                <p>已导入的私钥与其公钥指纹</p>
+              </div>
+              <div class="toolbar" id="key-toolbar" role="group" hidden aria-label="所选密钥操作">
+                <button class="button" type="button" data-bulk="copy-key-public"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>复制公钥</button>
+                <button class="button" type="button" data-bulk="export-key-public"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>导出公钥</button>
+                <button class="button danger" type="button" data-bulk="delete-keys"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 14h10l1-14M9 7V4h6v3"/></svg>删除所选</button>
+              </div>
+            </header>
+            <div class="selection-strip" id="key-selection-strip" hidden aria-live="polite">
+              <span class="selection-count" id="key-selection-count"></span>
+              <button class="clear-selection" type="button" data-clear="keys">清除选择</button>
+            </div>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="SSH 密钥表格，可横向滚动">
+              <table>
+                <caption>已导入 SSH 密钥；每行有独立复选框，可用 Shift 选择范围。</caption>
+                <thead><tr>
+                  <th class="check-cell"><label class="check-hit"><input id="key-select-all" type="checkbox" aria-label="选择全部 SSH 密钥"></label></th>
+                  <th class="name-cell" scope="col">名称</th><th class="type-cell" scope="col">类型</th><th class="status-cell" scope="col">保护</th><th scope="col">指纹</th><th class="uses-cell" scope="col">连接引用</th><th class="menu-cell"><span class="visually-hidden">操作</span></th>
+                </tr></thead>
+                <tbody id="key-rows"></tbody>
+              </table>
+            </div>
+            <footer class="table-foot"><span id="key-total"></span><span class="spacer"></span><span class="key-hint"><kbd>Ctrl</kbd>/<kbd>⌘</kbd> 单项</span><span class="key-hint"><kbd>Shift</kbd> 范围</span></footer>
+          </section>
+
+          <section class="page-panel" id="panel-identities" role="tabpanel" aria-labelledby="tab-identities" hidden>
+            <header class="panel-head">
+              <div class="panel-title">
+                <h2>身份</h2>
+                <p>供多台主机共用的登录名、密码或密钥引用</p>
+              </div>
+              <div class="toolbar" id="identity-toolbar" role="group" hidden aria-label="所选身份操作">
+                <button class="button" type="button" data-bulk="copy-identity-user"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>复制登录名</button>
+                <button class="button danger" type="button" data-bulk="delete-identities"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 14h10l1-14M9 7V4h6v3"/></svg>删除所选</button>
+              </div>
+            </header>
+            <div class="selection-strip" id="identity-selection-strip" hidden aria-live="polite">
+              <span class="selection-count" id="identity-selection-count"></span>
+              <button class="clear-selection" type="button" data-clear="identities">清除选择</button>
+            </div>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="身份表格，可横向滚动">
+              <table>
+                <caption>已保存身份；删除前会显示使用该身份的主机以及变更结果。</caption>
+                <thead><tr>
+                  <th class="check-cell"><label class="check-hit"><input id="identity-select-all" type="checkbox" aria-label="选择全部身份"></label></th>
+                  <th class="name-cell" scope="col">名称</th><th class="type-cell" scope="col">登录名</th><th class="status-cell" scope="col">认证方式</th><th scope="col">密钥</th><th class="uses-cell" scope="col">连接引用</th><th class="menu-cell"><span class="visually-hidden">操作</span></th>
+                </tr></thead>
+                <tbody id="identity-rows"></tbody>
+              </table>
+            </div>
+            <footer class="table-foot"><span id="identity-total"></span><span class="spacer"></span><span class="key-hint"><kbd>Ctrl</kbd>/<kbd>⌘</kbd> 单项</span><span class="key-hint"><kbd>Shift</kbd> 范围</span></footer>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="review-dialog" aria-labelledby="review-title">
+    <div class="dialog-head"><h2 id="review-title">确认删除所选项目</h2><p id="review-intro"></p></div>
+    <div class="dialog-body"><ul class="review-list" id="review-list"></ul><div class="dialog-note" id="review-note"></div></div>
+    <div class="dialog-actions"><button class="button" id="review-cancel" type="button" autofocus>返回检查</button><button class="button danger" id="review-confirm" type="button">删除可删除项目</button></div>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script>
+    const keys = [
+      { id: "deploy", name: "deploy-prod", fingerprint: "SHA256:5hQ8…w0xK", algorithm: "Ed25519", protection: "口令保护", protected: true, uses: ["api-prod", "bastion-prod"], certificate: "有证书" },
+      { id: "archive", name: "archive-key", fingerprint: "SHA256:8mN2…r4Za", algorithm: "Ed25519", protection: "未加密", protected: false, uses: [], certificate: "无证书" },
+      { id: "build", name: "build-runner", fingerprint: "SHA256:3cP1…k7Vy", algorithm: "RSA 4096", protection: "口令保护", protected: true, uses: ["ci-runner"], certificate: "无证书" },
+      { id: "security", name: "hardware-token", fingerprint: "SHA256:2fD9…m1Qs", algorithm: "FIDO2 / Ed25519", protection: "硬件安全密钥", protected: true, uses: ["prod-console"], certificate: "设备管理" }
+    ];
+
+    const identities = [
+      { id: "ops", name: "生产运维", user: "ops", auth: "共享密码", key: "—", uses: ["api-prod", "bastion-prod"], next: "主机继续保留登录名 ops，并改为使用各自主机密码。" },
+      { id: "ci", name: "CI 发布", user: "release", auth: "SSH 密钥", key: "SHA256:3cP1…k7Vy", uses: ["ci-runner"], next: "ci-runner 保留登录名 release，并改为使用主机密码。" },
+      { id: "audit", name: "审计只读", user: "auditor", auth: "共享密码", key: "—", uses: [], next: "没有主机正在使用此身份。" },
+      { id: "staging", name: "预发布维护", user: "stage", auth: "SSH 密钥", key: "SHA256:5hQ8…w0xK", uses: ["staging-shell"], next: "staging-shell 保留登录名 stage，并改为使用主机密码。" }
+    ];
+
+    const hostNames = {
+      "api-prod": "API · 生产",
+      "bastion-prod": "Bastion · 生产",
+      "ci-runner": "CI Runner",
+      "prod-console": "生产控制台",
+      "staging-shell": "预发布 Shell"
+    };
+
+    const selection = {
+      keys: new Set(["deploy", "archive"]),
+      identities: new Set(),
+      anchor: { keys: "deploy", identities: null },
+      active: "keys",
+      pendingDelete: null
+    };
+
+    const iconMarkup = {
+      key: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8 3 3-2 2 2 2-3 3-2-2-3 3"/></svg>',
+      credential: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.7-3.2 3-5 7-5s6.3 1.8 7 5"/></svg>',
+      more: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></svg>',
+      copy: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>',
+      edit: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20z"/></svg>',
+      export: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>',
+      remove: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 14h10l1-14M9 7V4h6v3"/></svg>'
+    };
+
+    function keyReference(item) {
+      const linkedIdentities = identities.filter(identity => identity.key === item.fingerprint);
+      const hostIDs = new Set(item.uses);
+      for (const identity of linkedIdentities) {
+        for (const hostID of identity.uses) hostIDs.add(hostID);
+      }
+      return { linkedIdentities, hostIDs: [...hostIDs] };
+    }
+
+    function keyReferenceName(fingerprint) {
+      return keys.find(item => item.fingerprint === fingerprint)?.name || "密钥未找到";
+    }
+
+    const rowMenu = (kind, item) => {
+      const id = `${kind}-menu-${item.id}`;
+      const deleteLabel = kind === "keys" ? "删除密钥" : "删除身份";
+      const copyLabel = kind === "keys" ? "复制公钥" : "复制登录名";
+      const exportItem = kind === "keys"
+        ? `<button type="button" role="menuitem" data-menu-action="export" data-kind="keys" data-id="${item.id}">${iconMarkup.export}<span>导出公钥</span></button>`
+        : "";
+      return `<button class="row-menu-trigger" id="${kind}-trigger-${item.id}" type="button" aria-label="${item.name} 的更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="${id}" data-open-menu="${id}">${iconMarkup.more}</button>
+        <div class="context-menu" id="${id}" popover="auto" role="menu" aria-label="${item.name} 的操作">
+          <button type="button" role="menuitem" data-menu-action="edit" data-kind="${kind}" data-id="${item.id}">${iconMarkup.edit}<span>编辑</span></button>
+          <button type="button" role="menuitem" data-menu-action="copy" data-kind="${kind}" data-id="${item.id}">${iconMarkup.copy}<span>${copyLabel}</span></button>
+          ${exportItem}<hr aria-hidden="true">
+          <button class="danger" type="button" role="menuitem" data-menu-action="delete" data-kind="${kind}" data-id="${item.id}">${iconMarkup.remove}<span>${deleteLabel}</span></button>
+        </div>`;
+    };
+
+    function renderKeys() {
+      const body = document.getElementById("key-rows");
+      body.innerHTML = keys.map((item, index) => {
+        const checked = selection.keys.has(item.id);
+        const references = keyReference(item);
+        const useText = references.hostIDs.length ? `${references.hostIDs.length} 台主机` : "未使用";
+        const statusClass = item.protection === "硬件安全密钥" ? "warn" : "";
+        return `<tr data-kind="keys" data-id="${item.id}" data-index="${index}" data-selected="${checked}">
+          <td class="check-cell"><label class="check-hit"><input type="checkbox" data-row-check="keys" data-id="${item.id}" aria-label="选择密钥 ${item.name}" ${checked ? "checked" : ""}></label></td>
+          <td class="name-cell"><div class="item-name"><span class="item-glyph">${iconMarkup.key}</span><span><strong>${item.name}</strong><small>${item.certificate}</small></span></div></td>
+          <td><span class="tag key">${item.algorithm}</span></td>
+          <td><span class="tag ${statusClass}"><span class="dot"></span>${item.protection}</span></td>
+          <td class="fingerprint">${item.fingerprint}</td>
+          <td class="muted-cell">${references.hostIDs.length ? `<button class="uses-link" type="button" data-show-uses="${item.id}" data-kind="keys">${useText}</button>` : useText}</td>
+          <td class="menu-cell">${rowMenu("keys", item)}</td>
+        </tr>`;
+      }).join("");
+      document.getElementById("key-total").textContent = `${keys.length} 把密钥`;
+      updateHeaderCheckbox("keys", keys);
+    }
+
+    function renderIdentities() {
+      const body = document.getElementById("identity-rows");
+      body.innerHTML = identities.map((item, index) => {
+        const checked = selection.identities.has(item.id);
+        const isKey = item.auth === "SSH 密钥";
+        return `<tr data-kind="identities" data-id="${item.id}" data-index="${index}" data-selected="${checked}">
+          <td class="check-cell"><label class="check-hit"><input type="checkbox" data-row-check="identities" data-id="${item.id}" aria-label="选择身份 ${item.name}" ${checked ? "checked" : ""}></label></td>
+          <td class="name-cell"><div class="item-name"><span class="item-glyph credential">${iconMarkup.credential}</span><span><strong>${item.name}</strong><small>${item.user ? `登录名 ${item.user}` : "未指定登录名"}</small></span></div></td>
+          <td>${item.user || "—"}</td>
+          <td><span class="tag ${isKey ? "key" : "password"}"><span class="dot"></span>${item.auth}</span></td>
+          <td class="muted-cell">${item.key === "—" ? item.key : keyReferenceName(item.key)}</td>
+          <td class="muted-cell">${item.uses.length ? `<button class="uses-link" type="button" data-show-uses="${item.id}" data-kind="identities">${item.uses.length} 台主机</button>` : "未使用"}</td>
+          <td class="menu-cell">${rowMenu("identities", item)}</td>
+        </tr>`;
+      }).join("");
+      document.getElementById("identity-total").textContent = `${identities.length} 个身份`;
+      updateHeaderCheckbox("identities", identities);
+    }
+
+    function updateHeaderCheckbox(kind, items) {
+      const checkbox = document.getElementById(`${kind === "keys" ? "key" : "identity"}-select-all`);
+      const count = selection[kind].size;
+      checkbox.checked = items.length > 0 && count === items.length;
+      checkbox.indeterminate = count > 0 && count < items.length;
+    }
+
+    function updateSelectionUI(kind) {
+      const set = selection[kind];
+      const label = kind === "keys" ? "密钥" : "身份";
+      const strip = document.getElementById(`${kind === "keys" ? "key" : "identity"}-selection-strip`);
+      const toolbar = document.getElementById(`${kind === "keys" ? "key" : "identity"}-toolbar`);
+      const count = document.getElementById(`${kind === "keys" ? "key" : "identity"}-selection-count`);
+      const items = kind === "keys" ? keys : identities;
+      const selectedCount = items.filter(item => set.has(item.id)).length;
+      strip.hidden = selectedCount === 0;
+      toolbar.hidden = selectedCount === 0;
+      count.innerHTML = `${selectedCount} 个${label}已选择${selectedCount > 1 ? "<small>批量操作仅作用于此页签</small>" : ""}`;
+      document.querySelectorAll(`tr[data-kind="${kind}"]`).forEach(tr => {
+        const chosen = set.has(tr.dataset.id);
+        tr.dataset.selected = String(chosen);
+        tr.querySelector("input[type=checkbox]").checked = chosen;
+      });
+      updateHeaderCheckbox(kind, items);
+    }
+
+    function selectAll(kind) {
+      selection[kind] = new Set((kind === "keys" ? keys : identities).map(item => item.id));
+      selection.anchor[kind] = (kind === "keys" ? keys : identities)[0]?.id ?? null;
+      updateSelectionUI(kind);
+    }
+
+    function clearSelection(kind) {
+      selection[kind].clear();
+      selection.anchor[kind] = null;
+      updateSelectionUI(kind);
+    }
+
+    function selectFromRow(kind, itemID, index, event) {
+      const items = kind === "keys" ? keys : identities;
+      const set = selection[kind];
+      const anchorID = selection.anchor[kind];
+      if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        const anchorIndex = items.findIndex(item => item.id === anchorID);
+        if (anchorIndex < 0) {
+          set.clear();
+          set.add(itemID);
+          selection.anchor[kind] = itemID;
+          updateSelectionUI(kind);
+          return;
+        }
+        set.clear();
+        const start = Math.min(anchorIndex, index);
+        const end = Math.max(anchorIndex, index);
+        for (let row = start; row <= end; row++) set.add(items[row].id);
+      } else if (event.ctrlKey || event.metaKey) {
+        if (set.has(itemID)) set.delete(itemID);
+        else set.add(itemID);
+        selection.anchor[kind] = itemID;
+      } else {
+        set.clear();
+        set.add(itemID);
+        selection.anchor[kind] = itemID;
+      }
+      updateSelectionUI(kind);
+    }
+
+    function toggleCheckbox(kind, itemID, index, event, checked) {
+      const items = kind === "keys" ? keys : identities;
+      const set = selection[kind];
+      if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        const anchorIndex = items.findIndex(item => item.id === selection.anchor[kind]);
+        if (anchorIndex < 0) {
+          set.clear();
+          set.add(itemID);
+          selection.anchor[kind] = itemID;
+          updateSelectionUI(kind);
+          return;
+        }
+        set.clear();
+        for (let row = Math.min(anchorIndex, index); row <= Math.max(anchorIndex, index); row++) set.add(items[row].id);
+      } else if (event.ctrlKey || event.metaKey) {
+        if (set.has(itemID)) set.delete(itemID);
+        else set.add(itemID);
+        selection.anchor[kind] = itemID;
+      } else {
+        set[checked ? "add" : "delete"](itemID);
+        selection.anchor[kind] = itemID;
+      }
+      updateSelectionUI(kind);
+    }
+
+    function showToast(message, kind = "ok") {
+      const toast = document.getElementById("toast");
+      toast.textContent = message;
+      toast.dataset.kind = kind;
+      toast.hidden = false;
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(() => { toast.hidden = true; }, 3200);
+    }
+
+    async function copyText(value, label) {
+      try {
+        await navigator.clipboard.writeText(value);
+        showToast(`${label}已复制到剪贴板。`);
+      } catch {
+        showToast(`演示环境未开放剪贴板；${label}操作已触发。`, "warn");
+      }
+    }
+
+    function menuPublicLine(item) {
+      return `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ${item.name} (演示公钥)`;
+    }
+
+    function exportPublic(items) {
+      const content = items.map(menuPublicLine).join("\n") + "\n";
+      const objectURL = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = objectURL;
+      link.download = items.length === 1 ? `${items[0].name}.pub` : "motty-public-keys.pub";
+      link.click();
+      URL.revokeObjectURL(objectURL);
+      showToast(`已导出 ${items.length} 把密钥的演示公钥。`);
+    }
+
+    function positionMenu(menu, point) {
+      const bounds = menu.getBoundingClientRect();
+      const left = Math.max(8, Math.min(point.x, window.innerWidth - bounds.width - 8));
+      const top = Math.max(8, Math.min(point.y, window.innerHeight - bounds.height - 8));
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    }
+
+    function openMenu(menu, trigger, point) {
+      document.querySelectorAll(".row-menu-trigger[aria-expanded=true]").forEach(button => {
+        if (button !== trigger) button.setAttribute("aria-expanded", "false");
+      });
+      if (!menu.matches(":popover-open")) {
+        try {
+          menu.showPopover({ source: trigger });
+        } catch {
+          menu.showPopover();
+        }
+      }
+      positionMenu(menu, point);
+      trigger.setAttribute("aria-expanded", "true");
+      menu.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+    }
+
+    function closeMenu(menu) {
+      if (menu.matches(":popover-open")) menu.hidePopover();
+    }
+
+    function menuAction(action, kind, itemID, trigger) {
+      const item = (kind === "keys" ? keys : identities).find(entry => entry.id === itemID);
+      if (!item) return;
+      const menu = trigger.parentElement.querySelector(".context-menu");
+      if (action === "delete") {
+        closeMenu(menu);
+        trigger.focus({ preventScroll: true });
+        selection[kind].clear();
+        selection[kind].add(itemID);
+        updateSelectionUI(kind);
+        openReview(kind);
+        return;
+      }
+      if (action === "edit") {
+        showToast(`打开“${item.name}”的编辑表单（原型操作）。`);
+      } else if (action === "copy") {
+        copyText(kind === "keys" ? menuPublicLine(item) : item.user, kind === "keys" ? "公钥" : "登录名");
+      } else if (action === "export") {
+        exportPublic([item]);
+      }
+      closeMenu(menu);
+      trigger.focus({ preventScroll: true });
+    }
+
+    function openReview(kind) {
+      const isKey = kind === "keys";
+      const selectedItems = (isKey ? keys : identities).filter(item => selection[kind].has(item.id));
+      const classified = selectedItems.map(item => ({
+        item,
+        references: isKey ? keyReference(item) : { linkedIdentities: [], hostIDs: item.uses },
+      }));
+      const eligible = classified.filter(entry => !isKey || entry.references.hostIDs.length === 0);
+      const blocked = isKey ? classified.filter(entry => entry.references.hostIDs.length > 0) : [];
+      selection.pendingDelete = { kind, eligible: eligible.map(entry => entry.item.id), blocked: blocked.map(entry => entry.item.id) };
+      document.getElementById("review-title").textContent = isKey ? "确认移除 SSH 密钥" : "确认删除身份";
+      document.getElementById("review-intro").textContent = isKey
+        ? `已选择 ${selectedItems.length} 把密钥。正在使用的密钥会保留。`
+        : `即将删除 ${selectedItems.length} 个身份，并解除它们与主机的关联。`;
+      document.getElementById("review-list").innerHTML = classified.map(({ item, references }) => {
+        const inUse = references.hostIDs.length > 0;
+        const isBlocked = isKey && inUse;
+        const detail = isKey
+          ? (inUse ? `保留：${references.linkedIdentities.length ? `关联身份 ${references.linkedIdentities.map(identity => identity.name).join("、")}；` : ""}引用主机 ${references.hostIDs.map(id => hostNames[id] || id).join("、")}` : "可移除：没有主机引用")
+          : (inUse ? `${item.uses.length} 台主机受影响 · ${item.next}` : item.next);
+        return `<li><strong>${item.name}${isBlocked ? " · 保留" : ""}</strong><span>${detail}</span></li>`;
+      }).join("");
+      const note = document.getElementById("review-note");
+      note.className = `dialog-note${blocked.length ? " blocked" : ""}`;
+      note.textContent = isKey
+        ? (blocked.length ? `${blocked.length} 把正在使用的密钥不会被删除；其余 ${eligible.length} 把可移除。` : "没有主机正在引用这些密钥。")
+        : "删除后，使用这些身份的主机保留已有登录名，并在下次连接时使用主机自己的密码。";
+      document.getElementById("review-confirm").textContent = isKey ? `删除 ${eligible.length} 把可移除密钥` : `删除 ${selectedItems.length} 个身份`;
+      document.getElementById("review-confirm").disabled = eligible.length === 0;
+      document.getElementById("review-dialog").showModal();
+    }
+
+    function confirmDelete() {
+      const pending = selection.pendingDelete;
+      if (!pending || pending.eligible.length === 0) return;
+      const kind = pending.kind;
+      const idSet = new Set(pending.eligible);
+      if (kind === "keys") {
+        const deleted = keys.filter(item => idSet.has(item.id));
+        for (const item of deleted) {
+          const index = keys.findIndex(entry => entry.id === item.id);
+          if (index >= 0) keys.splice(index, 1);
+          selection.keys.delete(item.id);
+        }
+        for (const id of pending.blocked) selection.keys.delete(id);
+        document.getElementById("review-dialog").close();
+        renderKeys();
+        updateSelectionUI("keys");
+        showToast(pending.blocked.length
+          ? `已删除 ${deleted.length} 把密钥；${pending.blocked.length} 把正在使用的密钥已保留。`
+          : `已删除 ${deleted.length} 把密钥。`, pending.blocked.length ? "warn" : "ok");
+      } else {
+        const deleted = identities.filter(item => idSet.has(item.id));
+        for (const item of deleted) {
+          const index = identities.findIndex(entry => entry.id === item.id);
+          if (index >= 0) identities.splice(index, 1);
+          selection.identities.delete(item.id);
+        }
+        document.getElementById("review-dialog").close();
+        renderIdentities();
+        updateSelectionUI("identities");
+        showToast(`已删除 ${deleted.length} 个身份；关联主机将在下次连接时使用各自主机密码。`);
+      }
+      selection.pendingDelete = null;
+    }
+
+    document.addEventListener("click", event => {
+      const tab = event.target.closest("[role=tab]");
+      if (tab) {
+        activateTab(tab.id === "tab-keys" ? "keys" : "identities", true);
+        return;
+      }
+      const clearButton = event.target.closest("[data-clear]");
+      if (clearButton) {
+        clearSelection(clearButton.dataset.clear);
+        return;
+      }
+      const openButton = event.target.closest("[data-open-menu]");
+      if (openButton) {
+        const menu = document.getElementById(openButton.dataset.openMenu);
+        if (menu.matches(":popover-open")) closeMenu(menu);
+        else {
+          const box = openButton.getBoundingClientRect();
+          openMenu(menu, openButton, { x: box.left, y: box.bottom + 4 });
+        }
+        return;
+      }
+      const actionButton = event.target.closest("[data-menu-action]");
+      if (actionButton) {
+        const trigger = actionButton.closest("td").querySelector(".row-menu-trigger");
+        menuAction(actionButton.dataset.menuAction, actionButton.dataset.kind, actionButton.dataset.id, trigger);
+        return;
+      }
+      const usageButton = event.target.closest("[data-show-uses]");
+      if (usageButton) {
+        const kind = usageButton.dataset.kind;
+        const data = kind === "keys" ? keys : identities;
+        const item = data.find(entry => entry.id === usageButton.dataset.showUses);
+        if (item) {
+          const references = kind === "keys" ? keyReference(item) : { hostIDs: item.uses };
+          const linked = kind === "keys" ? references.linkedIdentities.map(identity => `身份 ${identity.name}`) : [];
+          const hosts = references.hostIDs.map(id => hostNames[id] || id);
+          showToast(`${item.name}：${[...linked, ...hosts].join(" · ")}`);
+        }
+        return;
+      }
+      const bulkButton = event.target.closest("[data-bulk]");
+      if (bulkButton) {
+        const action = bulkButton.dataset.bulk;
+        if (action === "delete-keys") openReview("keys");
+        else if (action === "delete-identities") openReview("identities");
+        else if (action === "copy-key-public") {
+          const chosen = keys.filter(item => selection.keys.has(item.id));
+          copyText(chosen.map(menuPublicLine).join("\n"), "所选公钥");
+        } else if (action === "export-key-public") exportPublic(keys.filter(item => selection.keys.has(item.id)));
+        else if (action === "copy-identity-user") {
+          const chosen = identities.filter(item => selection.identities.has(item.id));
+          copyText(chosen.map(item => item.user).filter(Boolean).join("\n"), "所选登录名");
+        }
+        return;
+      }
+      const row = event.target.closest("tr[data-kind]");
+      if (row && !event.target.closest("button, input, label")) {
+        selectFromRow(row.dataset.kind, row.dataset.id, Number(row.dataset.index), event);
+      }
+    });
+
+    document.addEventListener("contextmenu", event => {
+      const row = event.target.closest("tr[data-kind]");
+      if (!row) return;
+      event.preventDefault();
+      const kind = row.dataset.kind;
+      const id = row.dataset.id;
+      if (!selection[kind].has(id)) {
+        selection[kind].clear();
+        selection[kind].add(id);
+        selection.anchor[kind] = id;
+        updateSelectionUI(kind);
+      }
+      const trigger = row.querySelector(".row-menu-trigger");
+      const menu = row.querySelector(".context-menu");
+      openMenu(menu, trigger, { x: event.clientX, y: event.clientY });
+    });
+
+    document.addEventListener("click", event => {
+      const checkbox = event.target.closest("input[data-row-check]");
+      if (!checkbox) return;
+      checkbox.selectionModifiers = {
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey
+      };
+    }, true);
+
+    document.addEventListener("change", event => {
+      const checkbox = event.target.closest("[data-row-check]");
+      if (!checkbox) return;
+      const kind = checkbox.dataset.rowCheck;
+      const row = checkbox.closest("tr");
+      const modifiers = checkbox.selectionModifiers || {};
+      toggleCheckbox(kind, checkbox.dataset.id, Number(row.dataset.index), modifiers, checkbox.checked);
+      delete checkbox.selectionModifiers;
+    });
+
+    document.addEventListener("change", event => {
+      const checkbox = event.target;
+      if (checkbox.id === "key-select-all") {
+        if (checkbox.checked) selectAll("keys"); else clearSelection("keys");
+      }
+      if (checkbox.id === "identity-select-all") {
+        if (checkbox.checked) selectAll("identities"); else clearSelection("identities");
+      }
+    });
+
+    document.addEventListener("keydown", event => {
+      const tab = event.target.closest("[role=tab]");
+      if (tab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const current = tab.id === "tab-keys" ? 0 : 1;
+        const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : (current + 1) % 2;
+        const kind = next === 0 ? "keys" : "identities";
+        activateTab(kind, true);
+        return;
+      }
+      const menu = event.target.closest("[role=menu]");
+      if (menu && event.key === "Escape") {
+        const trigger = menu.parentElement.querySelector(".row-menu-trigger");
+        if (trigger) menu.dataset.focusTarget = trigger.id;
+        return;
+      }
+      if (menu && event.key === "Tab") {
+        const trigger = menu.parentElement.querySelector(".row-menu-trigger");
+        const candidates = [...document.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+          .filter(element => !menu.contains(element) && !element.closest("[hidden]"));
+        const current = candidates.indexOf(trigger);
+        const next = candidates[current + (event.shiftKey ? -1 : 1)];
+        if (next) {
+          event.preventDefault();
+          closeMenu(menu);
+          next.focus({ preventScroll: true });
+        } else {
+          closeMenu(menu);
+        }
+        return;
+      }
+      if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const items = [...menu.querySelectorAll("[role=menuitem]:not(:disabled)")];
+      const current = items.indexOf(document.activeElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+        : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      event.preventDefault();
+      items[next]?.focus();
+    });
+
+    document.addEventListener("toggle", event => {
+      const menu = event.target.closest?.(".context-menu");
+      if (!menu) return;
+      const trigger = menu.parentElement.querySelector(".row-menu-trigger");
+      const open = menu.matches(":popover-open");
+      if (trigger) trigger.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!open && menu.dataset.focusTarget) {
+        document.getElementById(menu.dataset.focusTarget)?.focus({ preventScroll: true });
+        delete menu.dataset.focusTarget;
+      }
+    }, true);
+
+    document.getElementById("review-confirm").addEventListener("click", confirmDelete);
+    document.getElementById("review-cancel").addEventListener("click", () => document.getElementById("review-dialog").close());
+
+    function activateTab(kind, focus) {
+      selection.active = kind;
+      const keysActive = kind === "keys";
+      document.getElementById("tab-keys").setAttribute("aria-selected", String(keysActive));
+      document.getElementById("tab-identities").setAttribute("aria-selected", String(!keysActive));
+      document.getElementById("tab-keys").tabIndex = keysActive ? 0 : -1;
+      document.getElementById("tab-identities").tabIndex = keysActive ? -1 : 0;
+      document.getElementById("panel-keys").hidden = !keysActive;
+      document.getElementById("panel-identities").hidden = keysActive;
+      updateSelectionUI(kind);
+      if (focus) document.getElementById(keysActive ? "tab-keys" : "tab-identities").focus();
+    }
+
+    renderKeys();
+    renderIdentities();
+    updateSelectionUI("keys");
+  </script>
+</body>
+</html>

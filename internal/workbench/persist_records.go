@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1411,6 +1412,10 @@ func (base *configBase) acceptDeviceValues(local localWrite) {
 // writeConfig stores a state through a store and updates the base. It says
 // whether a shared record changed, which is what other computers will want.
 func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState, expected ...configstore.Key) (shared bool, err error) {
+	return writeConfigGuarded(store, base, defaults, saved, nil, expected...)
+}
+
+func writeConfigGuarded(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState, expectedKinds []string, expected ...configstore.Key) (shared bool, err error) {
 	entries, local, window, err := splitState(saved, base, defaults)
 	if err != nil {
 		return false, err
@@ -1420,7 +1425,7 @@ func writeConfig(store *configstore.Store, base *configBase, defaults configDefa
 		return false, err
 	}
 	localValues.windowName, localValues.window = base.windowName, window
-	return writeEntries(store, base, entries, localValues, expected...)
+	return writeEntriesGuarded(store, base, entries, localValues, expectedKinds, expected...)
 }
 
 // localWrite is the local values a save can replace: this device's document, the
@@ -1655,15 +1660,43 @@ func mergeSFTPLastDirectories(current, next []byte) ([]byte, error) {
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
 func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite, expected ...configstore.Key) (shared bool, err error) {
+	return writeEntriesGuarded(store, base, entries, local, nil, expected...)
+}
+
+func writeEntriesGuarded(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite, expectedKinds []string, expected ...configstore.Key) (shared bool, err error) {
 	puts, deletes := base.diff(entries)
-	return writeDelta(store, base, entries, puts, deletes, local, expected...)
+	return writeDeltaGuarded(store, base, entries, puts, deletes, local, expectedKinds, expected...)
 }
 
 // Local-only changes have no puts or deletes. Preserve record maps and opaque
 // fields verbatim instead of enumerating the catalog for every tab switch.
 func writeDelta(store *configstore.Store, base *configBase, entries, puts []configstore.Entry, deletes []configstore.Key, local localWrite, expected ...configstore.Key) (shared bool, err error) {
+	return writeDeltaGuarded(store, base, entries, puts, deletes, local, nil, expected...)
+}
+
+// writeDeltaGuarded checks the loaded membership of expectedKinds in the same
+// atomic commit as the requested changes. Opaque records participate so they
+// cannot be overwritten or skipped while guarding a reference collection.
+func writeDeltaGuarded(store *configstore.Store, base *configBase, entries, puts []configstore.Entry, deletes []configstore.Key, local localWrite, expectedKinds []string, expected ...configstore.Key) (shared bool, err error) {
 	base.stored = false
 	change := configstore.Change{Writer: configWriter(), Delete: deletes, Expected: map[configstore.Key][]byte{}}
+	if len(expectedKinds) > 0 {
+		change.ExpectedKinds = make(map[string][]configstore.Entry, len(expectedKinds))
+		for _, kind := range expectedKinds {
+			change.ExpectedKinds[kind] = make([]configstore.Entry, 0)
+			for key, payload := range base.payloads {
+				if key.Kind == kind {
+					change.ExpectedKinds[kind] = append(change.ExpectedKinds[kind], configstore.Entry{Kind: kind, ID: key.ID, Payload: payload})
+				}
+			}
+			for key, payload := range base.opaque {
+				if key.Kind == kind {
+					change.ExpectedKinds[kind] = append(change.ExpectedKinds[kind], configstore.Entry{Kind: kind, ID: key.ID, Payload: payload})
+				}
+			}
+			slices.SortFunc(change.ExpectedKinds[kind], func(left, right configstore.Entry) int { return strings.Compare(left.ID, right.ID) })
+		}
+	}
 	for _, key := range expected {
 		change.Expected[key] = base.payloads[key]
 	}
@@ -1785,7 +1818,7 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		}
 		change.LocalPatch[local.windowName] = patch
 	}
-	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil && len(expected) == 0 {
+	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil && len(expected) == 0 && len(expectedKinds) == 0 {
 		return false, nil
 	}
 	for key, patch := range change.LocalPatch {

@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -20,11 +21,43 @@ const (
 
 var keychainTabs = [...]uint8{keychainKeys, keychainIdentities}
 
+const keychainSelectionGap = float32(6)
+
+// keychainSelectionToolbarCompact measures exactly what the action row paints:
+// count, labelled actions, gaps and its side padding. It chooses named icons
+// when the labelled buttons would run outside the table's inner width.
+func keychainSelectionToolbarCompact(canvas *gfx.Canvas, available float32, count string, labels ...string) bool {
+	width := canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightMedium)
+	for _, label := range labels {
+		width += toolbarButtonWidth(canvas, label, true)
+	}
+	width += float32(len(labels))*keychainSelectionGap + 8
+	return width > available
+}
+
+// declareKeychainSelectionAction gives a batch action a quiet icon in compact
+// layouts and its complete labelled button when the header has room.
+func (state *State) declareKeychainSelectionAction(canvas *gfx.Canvas, id gfx.ID, label string, icon uint8, enabled, destructive, compact bool, width float32) {
+	if compact {
+		style := iconButtonQuiet
+		if destructive {
+			style = iconButtonDanger
+		}
+		state.declareIconButton(id, icon, label, !enabled, style).Size(toolbarIconButton, toolbarHeight).Shrink(0)
+		return
+	}
+	state.declareButtonSized(id, label, icon, false, destructive, enabled, toolbarFont, false).Size(width, toolbarHeight).Shrink(0)
+}
+
 var (
-	hitCredentialAdd     = tree.ID(credentialHits, "credential-add")
-	hitCredentialEdit    = tree.ID(credentialHits, "credential-edit")
-	hitCredentialDelete  = tree.ID(credentialHits, "credential-delete")
-	hitCredentialRowList = tree.Sub(credentialHits, tree.Name("credential-row"))
+	hitCredentialAdd              = tree.ID(credentialHits, "credential-add")
+	hitCredentialEdit             = tree.ID(credentialHits, "credential-edit")
+	hitCredentialDelete           = tree.ID(credentialHits, "credential-delete")
+	hitCredentialClearSelection   = tree.ID(credentialHits, "credential-clear-selection")
+	hitCredentialCopySelectedUser = tree.ID(credentialHits, "credential-copy-selected-user")
+	hitCredentialDeleteSelected   = tree.ID(credentialHits, "credential-delete-selected")
+	hitCredentialRowMenuDismiss   = tree.ID(credentialHits, "credential-row-menu-dismiss")
+	hitCredentialRowList          = tree.Sub(credentialHits, tree.Name("credential-row"))
 )
 
 // credentialsSectionUI is what the identities tab's declaration leaves for its
@@ -107,10 +140,11 @@ func (state *State) declareKeychainTabs() {
 		}
 	}
 	state.keychainChoice = state.keychainTab
-	ui.Tabs(&state.keychainChoice, keychainTabs[:], state.keychainTabLabel).Size(min(float32(260), state.catalogSectionBounds().Width*0.45), 34)
+	ui.Tabs(&state.keychainChoice, keychainTabs[:], state.keychainTabLabel).Size(min(float32(260), state.catalogSectionBounds().Width-32), 34)
 	if state.keychainChoice != state.keychainTab {
 		state.keychainTab = state.keychainChoice
 		state.keysMenu, state.keysMore, state.keysRowMenu = false, false, false
+		state.credentialRowMenu = false
 	}
 }
 
@@ -124,7 +158,9 @@ func (state *State) declareCredentialsWorkspace() {
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	m := messages.Credentials
+	selection := m.Selection
 	bounds := state.catalogSectionBounds()
+	narrow := bounds.Width < 620
 	const (
 		titleLeast = float32(220)
 		gap        = float32(10)
@@ -138,7 +174,19 @@ func (state *State) declareCredentialsWorkspace() {
 	if state.selectedCredentialIndex() < 0 && len(state.credentials) > 0 {
 		state.selectedCredentialID = state.credentials[0].ID
 	}
+	row := state.credentialSelection.sync(&state.credentialsTable, len(state.credentials), state.selectedCredentialID, func(index int) string {
+		return state.credentials[index].ID
+	})
+	state.credentialsTable.Select(row)
 	selected := state.selectedCredentialIndex()
+	selectedCount := state.credentialSelection.checked.Len()
+	hasSelectedLoginName := false
+	for _, id := range state.credentialSelection.selectedIDs() {
+		if entry, ok := state.credentialByID(id); ok && entry.User != "" {
+			hasSelectedLoginName = true
+			break
+		}
+	}
 
 	view := &state.sectionBodies.credentials
 	draw := view.draw
@@ -153,15 +201,55 @@ func (state *State) declareCredentialsWorkspace() {
 	view.draw = draw
 	body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 	body.Children(func() {
-		ui.Row().Children(func() {
-			ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
-				state.declareKeychainTabs()
-				ui.Paragraph(m.Description, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+		if narrow {
+			ui.Row().Children(func() { state.declareKeychainTabs() })
+		}
+		if selectedCount > 0 {
+			count := fmt.Sprintf(selection.SelectedFmt, selectedCount)
+			compact := keychainSelectionToolbarCompact(canvas, bounds.Width-36, count,
+				selection.ClearSelection, selection.CopySelected, selection.DeleteSelected)
+			selectedAddWidth, _ := toolbarButtonLayout(canvas, m.Add, iconPlus, iconPlus, condensed)
+			selectedTitleRoom := max(bounds.Width-36-selectedAddWidth-gap, 0)
+			ui.Column().FillWidth().Gap(keychainSelectionGap).Children(func() {
+				ui.Row().Items(ui.Center).Children(func() {
+					ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
+						if !narrow {
+							state.declareKeychainTabs()
+						}
+						ui.Paragraph(m.Description, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, selectedTitleRoom)).MarginSides(6, 0, 0, 0)
+					})
+					state.declareButtonSized(hitCredentialAdd, m.Add, addIcon, true, false, len(state.credentials) < maxCredentials, toolbarFont, condensed).
+						Size(addWidth, toolbarHeight).Shrink(0)
+				})
+				ui.Divider().Background(pal.line)
+				ui.Row().FillWidth().MinHeight(40).Items(ui.Center).Gap(keychainSelectionGap).PadSides(3, 4, 3, 4).Children(func() {
+					countWidth := canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightMedium)
+					ui.Text(count).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1).MinWidth(countWidth).Shrink(1)
+					clearWidth, clearIcon := toolbarButtonLayout(canvas, selection.ClearSelection, iconClose, iconClose, compact)
+					copyWidth, copyIcon := toolbarButtonLayout(canvas, selection.CopySelected, iconCopy, iconCopy, compact)
+					deleteWidth, deleteIcon := toolbarButtonLayout(canvas, selection.DeleteSelected, iconTrash, iconTrash, compact)
+					state.declareKeychainSelectionAction(canvas, hitCredentialClearSelection, selection.ClearSelection, clearIcon, true, false, compact, clearWidth)
+					state.declareKeychainSelectionAction(canvas, hitCredentialCopySelectedUser, selection.CopySelected, copyIcon, hasSelectedLoginName, false, compact, copyWidth)
+					state.declareKeychainSelectionAction(canvas, hitCredentialDeleteSelected, selection.DeleteSelected, deleteIcon, true, true, compact, deleteWidth)
+				})
 			})
-			state.declareButtonSized(hitCredentialEdit, m.Edit, editIcon, false, false, selected >= 0, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			state.declareButtonSized(hitCredentialDelete, m.Delete, removeIcon, false, false, selected >= 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			state.declareButtonSized(hitCredentialAdd, m.Add, addIcon, true, false, len(state.credentials) < maxCredentials, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
-		})
+			state.openCredentialRowMenuOn(ui.Canvas())
+			state.declareCredentialRowMenu()
+		} else {
+			ui.Row().Children(func() {
+				ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
+					if !narrow {
+						state.declareKeychainTabs()
+					}
+					ui.Paragraph(m.Description, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+				})
+				cursor := state.credentialsTable.Selected()
+				canEditSelected := selectedCount == 1 && cursor >= 0 && cursor < len(state.credentials) && state.credentialSelection.checked.Has(cursor)
+				state.declareButtonSized(hitCredentialEdit, m.Edit, editIcon, false, false, selectedCount == 1 && canEditSelected && selected >= 0, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+				state.declareButtonSized(hitCredentialDelete, m.Delete, removeIcon, false, false, selectedCount == 1 && canEditSelected && selected >= 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+				state.declareButtonSized(hitCredentialAdd, m.Add, addIcon, true, false, len(state.credentials) < maxCredentials, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
+			})
+		}
 		state.credentialRows.state = state
 		state.credentialRows.refresh()
 		if len(state.credentials) == 0 {
@@ -172,17 +260,22 @@ func (state *State) declareCredentialsWorkspace() {
 				{Title: m.User, Width: 200},
 				{Title: m.ColumnUsage},
 			}
+			row := state.credentialSelection.sync(&state.credentialsTable, len(state.credentials), state.selectedCredentialID, func(index int) string {
+				return state.credentials[index].ID
+			})
+			state.credentialsTable.Select(row)
+			state.credentialsTable.Selection = &state.credentialSelection.checked
 			ui.Table(&state.credentialsTable, ui.TableSpec{
 				Rows: hitCredentialRowList, Columns: state.credentialColumns[:], FitHeadings: true, Source: &state.credentialRows,
+				Checkboxes: true, SelectAllLabel: selection.SelectAll, SelectRowLabel: selection.SelectRowLabel,
 			}).Grow(1).Shrink(1)
 			// A click or an arrow key chose a row: the buttons follow it. Otherwise
 			// the table shows the identity the application selected.
 			if state.credentialsTable.Changed() && state.modal == modalNone {
 				if row := state.credentialsTable.Selected(); row >= 0 && row < len(state.credentials) {
 					state.selectedCredentialID = state.credentials[row].ID
+					state.credentialSelection.active = state.credentials[row].ID
 				}
-			} else {
-				state.credentialsTable.Select(state.selectedCredentialIndex())
 			}
 		}
 		ui.Divider().Background(pal.line)
@@ -202,15 +295,90 @@ func (state *State) clickCredentialPage(id gfx.ID) bool {
 	case hitCredentialAdd:
 		state.openCredentialDialog("")
 	case hitCredentialEdit:
-		if index := state.selectedCredentialIndex(); index >= 0 {
+		if index := state.selectedCredentialIndex(); index >= 0 && state.credentialSelection.checked.Len() == 1 && state.credentialSelection.checked.Has(state.credentialsTable.Selected()) {
 			state.openCredentialDialog(state.credentials[index].ID)
 		}
 	case hitCredentialDelete:
-		if index := state.selectedCredentialIndex(); index >= 0 {
+		if index := state.selectedCredentialIndex(); index >= 0 && state.credentialSelection.checked.Len() == 1 && state.credentialSelection.checked.Has(state.credentialsTable.Selected()) {
 			state.askDeleteCredential(index)
 		}
+	case hitCredentialClearSelection:
+		state.credentialSelection.clear(&state.credentialsTable)
+	case hitCredentialCopySelectedUser:
+		m := state.messages.Credentials.Selection
+		var users []string
+		for _, id := range state.credentialSelection.selectedIDs() {
+			if entry, ok := state.credentialByID(id); ok && entry.User != "" {
+				users = append(users, entry.User)
+			}
+		}
+		if len(users) > 0 {
+			state.writeClipboardText(strings.Join(users, "\n"), func() {
+				state.status = fmt.Sprintf(m.CopiedSelectedFmt, len(users))
+			}, func(err error) {
+				state.showActionFailure(m.CopySelected, err, state.messages.ActionFeedback.ClipboardFailed)
+			})
+		}
+	case hitCredentialDeleteSelected:
+		state.askDeleteSelectedCredentials()
 	default:
 		return false
 	}
 	return true
+}
+
+// openCredentialRowMenuOn selects the identity a secondary press landed on and
+// opens the same edit and delete actions available in the toolbar.
+func (state *State) openCredentialRowMenuOn(canvas *gfx.Canvas) {
+	index, event, ok := canvas.PointerIn(hitCredentialRowList)
+	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary ||
+		state.modal != modalNone || state.activeSection != sectionKeys || state.keychainTab != keychainIdentities ||
+		index < 0 || index >= len(state.credentials) {
+		return
+	}
+	state.selectedCredentialID = state.credentials[index].ID
+	state.credentialsTable.Select(index)
+	state.credentialSelection.rightClick(&state.credentialsTable, index)
+	state.credentialSelection.initialized = true
+	state.keysMenu, state.keysMore, state.keysRowMenu = false, false, false
+	state.credentialRowMenu, state.credentialRowMenuAt = true, gfx.Point{X: event.X, Y: event.Y}
+	canvas.Consume()
+}
+
+// declareCredentialRowMenu declares the menu for the identity row that was
+// right-clicked. Its actions use the selected identity just like the toolbar.
+func (state *State) declareCredentialRowMenu() {
+	if !state.credentialRowMenu {
+		return
+	}
+	if state.activeSection != sectionKeys || state.keychainTab != keychainIdentities || state.modal != modalNone || state.selectedCredentialIndex() < 0 {
+		state.credentialRowMenu = false
+		return
+	}
+	m := state.messages.Credentials
+	var rows menuRows
+	rows.add(components.ContextMenuItem{ID: hitCredentialEdit, Label: m.Edit, Icon: lucideIcons[iconPencil]})
+	rows.add(components.ContextMenuItem{ID: hitCredentialDelete, Label: m.Delete, Icon: lucideIcons[iconTrash], Variant: components.ContextMenuItemDestructive})
+	state.declareRowsMenu(&state.credentialRowMenu, state.credentialRowMenuAt, hitCredentialRowMenuDismiss, &rows, state.chooseCredentialMenu)
+}
+
+func (state *State) chooseCredentialMenu(id gfx.ID) {
+	if id == hitCredentialDelete {
+		if state.credentialSelection.checked.Len() > 1 {
+			state.askDeleteSelectedCredentials()
+			return
+		}
+		state.credentialSelection.selectIDs([]string{state.selectedCredentialID})
+		if index := state.selectedCredentialIndex(); index >= 0 {
+			state.askDeleteCredential(index)
+		}
+		return
+	}
+	if id == hitCredentialEdit {
+		if index := state.selectedCredentialIndex(); index >= 0 {
+			state.openCredentialDialog(state.credentials[index].ID)
+		}
+		return
+	}
+	state.clickCredentialPage(id)
 }

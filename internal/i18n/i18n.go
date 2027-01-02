@@ -1456,6 +1456,7 @@ type Messages struct {
 	KeyDeleteTitle              string
 	KeyDeleteDescriptionFmt     string
 	KeyDeleteConfirm            string
+	Keychain                    KeychainMessages
 	KeyDeletedFmt               string
 	KeyEdit                     string
 	KeyCopyPrivate              string
@@ -1905,6 +1906,23 @@ type Messages struct {
 	ConnSessionEnded           string
 }
 
+type KeychainMessages struct {
+	SelectAll                 string
+	SelectRow                 string
+	SelectedFmt               string
+	CopySelectedPublic        string
+	ExportSelectedPublic      string
+	RemoveSelected            string
+	BatchDeleteTitle          string
+	BatchDeleteDescriptionFmt string
+	BatchDeleteUsedFmt        string
+	BatchDeleteUnused         string
+	BatchDeleteIdentitiesFmt  string
+	DeleteSelectedFmt         string
+	PublicCopiedSelectedFmt   string
+	ExportedSelectedFmt       string
+}
+
 // English catalog.
 // Chinese catalog.
 // For returns the catalog for one language.
@@ -1919,9 +1937,13 @@ func For(language Language) Messages {
 func catalogFor(language Language) Messages {
 	switch language {
 	case Russian:
-		return russianMessages
+		messages := russianMessages
+		messages.Keychain = russianKeychain
+		messages.Credentials.Selection = russianCredentialSelection
+		return messages
 	case Chinese:
 		messages := ChineseMessages
+		messages.Keychain = chineseKeychain
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools
 		messages.ProgramStatus = chineseProgramStatus
 		messages.Toolbars = chineseToolbars
@@ -1929,6 +1951,7 @@ func catalogFor(language Language) Messages {
 		messages.Triggers = chineseTriggers
 		messages.RuleManagement = chineseRuleManagement
 		messages.Credentials = chineseCredentials
+		messages.Credentials.Selection = chineseCredentialSelection
 		messages.ProxyProfiles = chineseProxyProfiles
 		messages.HostTags = chineseHostTags
 		messages.History = chineseHistory
@@ -1939,6 +1962,7 @@ func catalogFor(language Language) Messages {
 		return messages
 	case TraditionalChinese:
 		messages := TraditionalMessages
+		messages.Keychain = traditionalKeychain
 		messages.AIPanel, messages.AISettings, messages.Tools = traditionalAIPanel, traditionalAISettings, traditionalTools
 		messages.ProgramStatus = traditionalProgramStatus
 		messages.Toolbars = traditionalToolbars
@@ -1946,6 +1970,7 @@ func catalogFor(language Language) Messages {
 		messages.Triggers = traditionalTriggers
 		messages.RuleManagement = traditionalRuleManagement
 		messages.Credentials = traditionalCredentials
+		messages.Credentials.Selection = traditionalCredentialSelection
 		messages.ProxyProfiles = traditionalProxyProfiles
 		messages.HostTags = traditionalHostTags
 		messages.History = traditionalHistory
@@ -1956,6 +1981,7 @@ func catalogFor(language Language) Messages {
 		return messages
 	default:
 		messages := EnglishMessages
+		messages.Keychain = englishKeychain
 		messages.AIPanel, messages.AISettings, messages.Tools = englishAIPanel, englishAISettings, englishTools
 		messages.ProgramStatus = englishProgramStatus
 		messages.Toolbars = englishToolbars
@@ -1963,6 +1989,7 @@ func catalogFor(language Language) Messages {
 		messages.Triggers = englishTriggers
 		messages.RuleManagement = englishRuleManagement
 		messages.Credentials = englishCredentials
+		messages.Credentials.Selection = englishCredentialSelection
 		messages.ProxyProfiles = englishProxyProfiles
 		messages.HostTags = englishHostTags
 		messages.History = englishHistory

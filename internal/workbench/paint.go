@@ -4203,7 +4203,11 @@ func (state *State) declareDialogs() {
 	case modalX11Access:
 		state.declareX11AccessDialog()
 	case modalDeleteRule:
-		state.declareDeleteRuleDialog()
+		if state.keychainDeleteReview.ids != nil {
+			state.declareKeychainDeleteReview()
+		} else {
+			state.declareDeleteRuleDialog()
+		}
 	case modalDesktopSecurity:
 		state.declareDesktopSecurityDialog()
 	case modalUpdate:

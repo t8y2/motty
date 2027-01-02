@@ -1261,6 +1261,9 @@ func (state *State) setActiveSection(section uint8) {
 		state.closeSettingsDemo()
 		state.ai.cfg.loginCheck = nil
 	}
+	if section != sectionKeys {
+		state.credentialRowMenu = false
+	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
 	state.activeSectionEpoch++

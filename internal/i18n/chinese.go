@@ -2017,6 +2017,23 @@ var ChineseMessages = Messages{
 	ConnChangedShort:           "主机密钥已变更,未发送任何数据。",
 	ConnSessionEnded:           "服务器结束了会话（例如有人在该电脑上登录接管了它），不会自动重连。",
 }
+
+var chineseKeychain = KeychainMessages{
+	SelectAll:                 "全选 SSH 密钥",
+	SelectRow:                 "选择 SSH 密钥",
+	SelectedFmt:               "已选择 %d 把 SSH 密钥",
+	CopySelectedPublic:        "复制所选公钥",
+	ExportSelectedPublic:      "导出所选公钥",
+	RemoveSelected:            "移除所选",
+	BatchDeleteTitle:          "移除所选 SSH 密钥？",
+	BatchDeleteDescriptionFmt: "确认移除选中的 %d 把密钥？被主机或登录身份引用的密钥会保留。",
+	BatchDeleteUsedFmt:        "保留：%s",
+	BatchDeleteUnused:         "没有主机或身份使用此密钥，将会移除。",
+	BatchDeleteIdentitiesFmt:  "被以下身份使用：%s",
+	DeleteSelectedFmt:         "已移除 %d 把 SSH 密钥",
+	PublicCopiedSelectedFmt:   "已复制 %d 把公钥",
+	ExportedSelectedFmt:       "已导出 %d 把公钥",
+}
 var chineseAIPanel = AIPanelMessages{
 	Title:     "AI 助手",
 	ToggleTip: "AI 助手",

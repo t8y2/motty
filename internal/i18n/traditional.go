@@ -2017,6 +2017,23 @@ var TraditionalMessages = Messages{
 	ConnChangedShort:           "主機金鑰已變更，未傳送任何資料。",
 	ConnSessionEnded:           "伺服器結束了工作階段（例如有人在該電腦上登入接管了它），不會自動重新連線。",
 }
+
+var traditionalKeychain = KeychainMessages{
+	SelectAll:                 "全選 SSH 金鑰",
+	SelectRow:                 "選取 SSH 金鑰",
+	SelectedFmt:               "已選取 %d 把 SSH 金鑰",
+	CopySelectedPublic:        "複製所選公開金鑰",
+	ExportSelectedPublic:      "匯出所選公開金鑰",
+	RemoveSelected:            "移除所選",
+	BatchDeleteTitle:          "移除所選 SSH 金鑰？",
+	BatchDeleteDescriptionFmt: "確認移除選取的 %d 把金鑰？被主機或登入身份引用的金鑰會保留。",
+	BatchDeleteUsedFmt:        "保留：%s",
+	BatchDeleteUnused:         "沒有主機或身份使用此金鑰，將會移除。",
+	BatchDeleteIdentitiesFmt:  "被以下身份使用：%s",
+	DeleteSelectedFmt:         "已移除 %d 把 SSH 金鑰",
+	PublicCopiedSelectedFmt:   "已複製 %d 把公開金鑰",
+	ExportedSelectedFmt:       "已匯出 %d 把公開金鑰",
+}
 var traditionalAIPanel = AIPanelMessages{
 	Title:     "AI 助手",
 	ToggleTip: "AI 助手",

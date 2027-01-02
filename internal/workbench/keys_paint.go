@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"fmt"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -25,9 +27,11 @@ func (state *State) declareKeysWorkspace() {
 		state.declareCredentialsWorkspace()
 		return
 	}
+	state.syncKeyTable()
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	bounds := state.catalogSectionBounds()
+	narrow := bounds.Width < 620
 	// The title keeps a readable column beside the buttons; a card too narrow for
 	// both shows the buttons as their icons, whose tooltips name them.
 	const (
@@ -55,6 +59,14 @@ func (state *State) declareKeysWorkspace() {
 	}
 	canEdit := state.keyCan(keyActionEdit)
 	moreEnabled := hasSelection
+	selectedCount := state.keySelection.checked.Len()
+	selectedRow := state.keysTable.Selected()
+	singleKey := selectedCount == 1 && selectedRow >= 0 && selectedRow < len(state.identities) && state.keySelection.checked.Has(selectedRow)
+	canRemove := selectedCount > 0
+	hasPublicKey := false
+	for _, identity := range state.selectedKeyRecords() {
+		hasPublicKey = hasPublicKey || identity.Error == "" && identity.PublicKey != ""
+	}
 	view := &state.sectionBodies.keys
 	draw := view.draw
 	*view = keysSectionUI{
@@ -68,20 +80,61 @@ func (state *State) declareKeysWorkspace() {
 	view.draw = draw
 	body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 	body.Children(func() {
-		ui.Row().Children(func() {
-			ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
-				state.declareKeychainTabs()
-				ui.Paragraph(messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+		if narrow {
+			ui.Row().Children(func() { state.declareKeychainTabs() })
+		}
+		if selectedCount > 0 {
+			count := fmt.Sprintf(messages.Keychain.SelectedFmt, selectedCount)
+			compact := keychainSelectionToolbarCompact(canvas, bounds.Width-36, count,
+				messages.RuleManagement.ClearSelection, messages.Keychain.CopySelectedPublic,
+				messages.Keychain.ExportSelectedPublic, messages.Keychain.RemoveSelected)
+			selectedAddWidth, _ := toolbarButtonLayout(canvas, messages.KeyAdd, iconPlus, iconPlus, condensed)
+			selectedTitleRoom := max(bounds.Width-36-selectedAddWidth-gap, 0)
+			ui.Column().FillWidth().Gap(keychainSelectionGap).Children(func() {
+				ui.Row().Items(ui.Center).Children(func() {
+					ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
+						if !narrow {
+							state.declareKeychainTabs()
+						}
+						ui.Paragraph(messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, selectedTitleRoom)).MarginSides(6, 0, 0, 0)
+					})
+					view.addButton = state.declareButtonSized(hitKeysAdd, messages.KeyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
+				})
+				ui.Divider().Background(pal.line)
+				ui.Row().FillWidth().MinHeight(40).Items(ui.Center).Gap(keychainSelectionGap).PadSides(3, 4, 3, 4).Children(func() {
+					countWidth := canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightMedium)
+					ui.Text(count).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1).MinWidth(countWidth).Shrink(1)
+					clearWidth, clearIcon := toolbarButtonLayout(canvas, messages.RuleManagement.ClearSelection, iconClose, iconClose, compact)
+					copyWidth, copyIcon := toolbarButtonLayout(canvas, messages.Keychain.CopySelectedPublic, iconCopy, iconCopy, compact)
+					exportWidth, exportIcon := toolbarButtonLayout(canvas, messages.Keychain.ExportSelectedPublic, iconDownload, iconDownload, compact)
+					removeWidth, removeIcon := toolbarButtonLayout(canvas, messages.Keychain.RemoveSelected, iconTrash, iconTrash, compact)
+					state.declareKeychainSelectionAction(canvas, hitKeysClearSelection, messages.RuleManagement.ClearSelection, clearIcon, true, false, compact, clearWidth)
+					state.declareKeychainSelectionAction(canvas, hitKeysCopySelectedPublic, messages.Keychain.CopySelectedPublic, copyIcon, hasPublicKey, false, compact, copyWidth)
+					state.declareKeychainSelectionAction(canvas, hitKeysExportSelectedPublic, messages.Keychain.ExportSelectedPublic, exportIcon, hasPublicKey, false, compact, exportWidth)
+					state.declareKeychainSelectionAction(canvas, hitKeysRemoveSelected, messages.Keychain.RemoveSelected, removeIcon, canRemove, true, compact, removeWidth)
+				})
 			})
-			view.editButton = state.declareButtonSized(hitKeysEdit, messages.KeyEdit, editIcon, false, false, canEdit, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.removeButton = state.declareButtonSized(hitKeysRemove, messages.KeyRemove, removeIcon, false, false, state.selectedIdentityID != 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.moreButton = state.declareButtonSized(hitKeysMore, messages.KeyMore, moreIcon, false, false, moreEnabled, toolbarFont, true).Size(moreWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.addButton = state.declareButtonSized(hitKeysAdd, messages.KeyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
 			state.declareKeysMenu(view.addButton)
-			state.declareKeysMoreMenu(view.moreButton)
 			state.declareKeysRowMenu()
 			state.openKeysRowMenuOn(ui.Canvas())
-		})
+		} else {
+			ui.Row().Items(ui.Center).Children(func() {
+				ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
+					if !narrow {
+						state.declareKeychainTabs()
+					}
+					ui.Paragraph(messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+				})
+				view.editButton = state.declareButtonSized(hitKeysEdit, messages.KeyEdit, editIcon, false, false, singleKey && canEdit, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+				view.removeButton = state.declareButtonSized(hitKeysRemove, messages.KeyRemove, removeIcon, false, false, singleKey, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+				view.moreButton = state.declareButtonSized(hitKeysMore, messages.KeyMore, moreIcon, false, false, singleKey && moreEnabled, toolbarFont, true).Size(moreWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+				view.addButton = state.declareButtonSized(hitKeysAdd, messages.KeyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
+				state.declareKeysMenu(view.addButton)
+				state.declareKeysMoreMenu(view.moreButton)
+				state.declareKeysRowMenu()
+				state.openKeysRowMenuOn(ui.Canvas())
+			})
+		}
 		if len(state.identities) == 0 {
 			view.empty = state.reserveEmptyPage(bounds, messages.KeyEmpty, "", messages.KeyAdd, hitKeysAdd, iconKey, true)
 		} else {
@@ -92,8 +145,10 @@ func (state *State) declareKeysWorkspace() {
 				{Title: messages.KeyColumnCertificate, Width: 105},
 				{Title: messages.KeyColumnFingerprint},
 			}
+			state.keysTable.Selection = &state.keySelection.checked
 			ui.Table(&state.keysTable, ui.TableSpec{
 				Rows: hitKeyRowList, Columns: state.keysColumns[:], FitHeadings: true, Source: &state.keysRows,
+				Checkboxes: true, SelectAllLabel: messages.Keychain.SelectAll, SelectRowLabel: messages.Keychain.SelectRow,
 				Scrollbar: hitKeysScrollThumb, ScrollbarLabel: messages.KeyListScroll,
 				ScrollbarGutter: catalogBarGutter,
 			}).Grow(1).Shrink(1)
@@ -102,8 +157,6 @@ func (state *State) declareKeysWorkspace() {
 			// after the declaration, so this paint already shows it.
 			if state.keysTable.Changed() && state.modal == modalNone {
 				state.takeKeyTableSelection()
-			} else {
-				state.syncKeyTable()
 			}
 		}
 		ui.Divider().Background(pal.line)
@@ -194,7 +247,7 @@ func (state *State) keyActionRows(rows *menuRows, withToolbarActions bool) {
 	m := state.messages
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	if withToolbarActions {
-		rows.add(components.ContextMenuItem{ID: hitKeysEdit, Label: m.KeyEdit, Icon: icon(iconPencil), Disabled: !state.keyCan(keyActionEdit)})
+		rows.add(components.ContextMenuItem{ID: hitKeysEdit, Label: m.KeyEdit, Icon: icon(iconPencil), Disabled: state.keySelection.checked.Len() != 1 || !state.keyCan(keyActionEdit)})
 		rows.separate()
 	}
 	rows.add(components.ContextMenuItem{ID: hitKeysCopyPublic, Label: m.KeyCopyPublic, Icon: icon(iconCopy), Disabled: !state.keyCan(keyActionCopyPublic)})
@@ -235,7 +288,7 @@ func (state *State) openKeysRowMenuOn(canvas *gfx.Canvas) {
 	if index < 0 || index >= len(state.identities) {
 		return
 	}
-	state.selectIdentity(state.identities[index].ID)
+	state.selectKeyRow(index)
 	state.keysMenu, state.keysMore = false, false
 	state.keysRowMenu, state.keysRowMenuAt = true, gfx.Point{X: event.X, Y: event.Y}
 	canvas.Consume()
@@ -260,6 +313,10 @@ func (state *State) declareKeysRowMenu() {
 func (state *State) chooseKeysMenu(id gfx.ID) {
 	if id == hitKeysDeploy {
 		state.openHostKeyDeployment()
+		return
+	}
+	if id == hitKeysEdit {
+		state.editSelectedKey()
 		return
 	}
 	state.clickKeys(id)
