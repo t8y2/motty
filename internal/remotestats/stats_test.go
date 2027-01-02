@@ -640,3 +640,56 @@ func TestDetailsKeepProcessCPUAboveOneCore(t *testing.T) {
 		t.Errorf("first process = %+v, want ffmpeg at 780.5%%", first)
 	}
 }
+
+func TestSingleChannelStreamCombinesMetricsAndDetails(t *testing.T) {
+	var streams atomic.Int32
+	runner := streamFunc(func(ctx context.Context, cmd string, _ int, line func([]byte) bool) error {
+		streams.Add(1)
+		if !strings.Contains(cmd, detailsBegin) || !strings.Contains(cmd, "gop-stats-v2") {
+			t.Errorf("combined stream command missing details or stats framing")
+		}
+		lines := []string{
+			reading(10),
+			detailsBegin + "\n",
+			"info\t4\t0.50\t0.30\t0.10\t11\t6.8.0\n",
+			"disk\t1048576\t524288\t524288\t50%\t0\t/\t100\t200\t1\n",
+			"net\teth0\t1000\t2000\n",
+			"proc\t42\t12.5\t3.0\t4096\tnginx\n",
+			detailsEnd + "\n",
+			reading(11),
+		}
+		for _, text := range lines {
+			if !line([]byte(text)) {
+				return nil
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	worker := StartSingleChannelWithInterval(runner, nil, 2, 5)
+	defer worker.Close()
+
+	select {
+	case res := <-worker.Results():
+		if res.Err != nil {
+			t.Fatalf("unexpected error: %v", res.Err)
+		}
+		if res.Sample.CPUPercent != 37.5 {
+			t.Fatalf("CPUPercent = %.1f, want 37.5", res.Sample.CPUPercent)
+		}
+		if res.Details == nil {
+			t.Fatal("expected combined Details alongside Sample")
+		}
+		if res.Details.CPUCount != 4 || len(res.Details.Disks) != 1 || res.Details.Disks[0].Path != "/" {
+			t.Fatalf("unexpected combined Details: %+v", *res.Details)
+		}
+		if len(res.Details.Processes) != 1 || res.Details.Processes[0].Name != "nginx" {
+			t.Fatalf("unexpected processes in combined Details: %+v", res.Details.Processes)
+		}
+	case <-time.After(statsWait()):
+		t.Fatal("timed out waiting for combined single-channel reading")
+	}
+	if streams.Load() != 1 {
+		t.Fatalf("opened %d streams, want 1", streams.Load())
+	}
+}

@@ -1361,12 +1361,18 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 // no shell integration), while one dialed with them must not serve a host that
 // now refuses them.
 func (state *State) shareFrom(session *Session, host Host, only uint32) (Connection, *Session) {
+	if host.interactiveAuxConn() {
+		return nil, nil
+	}
 	address := state.sessionAddress(host)
 	if only == 0 {
 		only = session.splitFrom
 	}
 	for index := range state.sessions {
 		other := &state.sessions[index]
+		if other.usesAuxiliaryConnection() {
+			continue
+		}
 		// A split borrows only the transport of the pane it repeats, and a
 		// multiplexer tab only that of the tab it was opened on.
 		if only != 0 && other.ID != only {

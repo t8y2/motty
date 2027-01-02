@@ -1,13 +1,19 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"motty/internal/portforward"
 	"motty/internal/sshconn"
 )
@@ -513,5 +519,357 @@ func TestNormalHostStillSharesTerminalConnection(t *testing.T) {
 	})
 	if len(world.configs) != 1 {
 		t.Fatalf("ordinary host SFTP dialed %d connections, want 1 shared connection", len(world.configs))
+	}
+}
+
+func TestInteractiveAuxConnStandaloneFilesExtractionAndNilTransport(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	state.hosts[0].InteractiveOnly = true
+	state.hosts[0].InteractiveAuxConn = true
+
+	// Open standalone Files tab from Hosts (ownsConnection=true, view.dedicated=nil).
+	state.openHostSFTPWindow(state.hosts[0])
+	waitUntil(t, state, "standalone files tab dial", func() bool { return len(world.configs) == 1 })
+	auxCfg := world.configs[0]
+	if !auxCfg.Auxiliary || !auxCfg.NoProbes || auxCfg.InteractiveOnly {
+		t.Fatalf("unexpected standalone files aux config: %+v", auxCfg)
+	}
+	w := state.sftpWorkspace
+	tab := w.visibleTabOn(1)
+	if tab == nil || !tab.ownsConnection {
+		t.Fatal("expected an owned standalone Files tab")
+	}
+
+	var ranCommand atomic.Bool
+	auxConn := world.conns[0]
+	auxConn.mu.Lock()
+	auxConn.sftp = separateConnectionRemote()
+	auxConn.runCommand = func(_ context.Context, cmd string, _ int) ([]byte, error) {
+		if strings.Contains(cmd, "bundle.zip") {
+			ranCommand.Store(true)
+			return nil, nil
+		}
+		return nil, errors.New("unexpected command: " + cmd)
+	}
+	auxConn.mu.Unlock()
+	auxConn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	waitSFTPWorkspace(t, state, func() bool {
+		return tab.view != nil && !tab.view.busy && tab.view.worker != nil && len(tab.folder().rows) > 0
+	})
+
+	if got := tab.view.fileConnection(&tab.session); got != tab.session.conn {
+		t.Fatalf("owned standalone Files tab fileConnection() = %v, want tab.session.conn", got)
+	}
+
+	// Extracting a remote ZIP must execute on the owned auxiliary connection
+	// without panicking.
+	state.startSFTPArchive(&tab.session, tab.view, "/home/test", []string{"bundle.zip"}, "/home/test", "unzip -o bundle.zip", false)
+	waitSFTPWorkspace(t, state, func() bool {
+		return ranCommand.Load() && !tab.view.extracting
+	})
+
+	// Unavailable (nil) command transports must fail cleanly without panicking.
+	nilCmds := sftpCommands{}
+	if _, err := nilCmds.RunCommand(context.Background(), "true", 1024); !errors.Is(err, sshconn.ErrCommandRefused) {
+		t.Fatalf("nil RunCommand err = %v, want ErrCommandRefused", err)
+	}
+	if _, err := nilCmds.RunCommandInput(context.Background(), "true", []byte("in"), 1024); !errors.Is(err, sshconn.ErrCommandRefused) {
+		t.Fatalf("nil RunCommandInput err = %v, want ErrCommandRefused", err)
+	}
+	var buf bytes.Buffer
+	if _, err := nilCmds.ExecStream(context.Background(), "true", &buf); !errors.Is(err, sshconn.ErrCommandRefused) {
+		t.Fatalf("nil ExecStream err = %v, want ErrCommandRefused", err)
+	}
+}
+
+func TestInteractiveAuxConnStandaloneFilesReconnectAndRecoveryWithSharing(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	state.shareConnections = shareConnectionsOn
+	state.connectionReconnect = reconnectForever
+	state.hosts[0].InteractiveOnly = true
+	state.hosts[0].InteractiveAuxConn = true
+
+	// 1. Open terminal and standalone Files tab; both connect independently.
+	termConn := connect(t, state, world)
+	termConn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.Method = "publickey"
+		status.ServerVersion = "SSH-2.0-bhostssh-1.0"
+	})
+	state.Wake()
+	termConn.shell(t).say("\x1b[0m")
+	state.Wake()
+
+	state.openHostSFTPWindow(state.hosts[0])
+	waitUntil(t, state, "standalone files aux dial", func() bool { return len(world.configs) == 2 })
+	tab := state.sftpWorkspace.visibleTabOn(1)
+	if tab == nil || !tab.ownsConnection || tab.session.shared {
+		t.Fatalf("expected independent owned files tab, got tab=%v", tab)
+	}
+	fileConn1 := world.conns[1]
+	fileConn1.mu.Lock()
+	fileConn1.sftp = separateConnectionRemote()
+	fileConn1.mu.Unlock()
+	fileConn1.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+
+	// Success must be recorded so established becomes true.
+	if !tab.session.established {
+		t.Fatal("standalone Files tab did not record established=true on first successful connection")
+	}
+
+	// 2. Network drop on both terminal and standalone Files tab.
+	fileConn1.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = sshconn.ErrDisconnected
+	})
+	termConn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = sshconn.ErrDisconnected
+	})
+	state.Wake()
+	if !tab.session.reconnectPending {
+		t.Fatal("established standalone Files tab did not queue reconnect after network drop")
+	}
+
+	// 3. Terminal reconnects first with shareConnectionsOn: recoverOwnedFrom must
+	// dial an independent auxiliary connection instead of sharing the terminal's
+	// single-channel transport.
+	termSession := &state.sessions[0]
+	state.startConnectionMode(termSession, termSession.host, true)
+	waitUntil(t, state, "terminal reconnect dial", func() bool { return len(world.configs) == 3 })
+	termConn2 := world.conns[2]
+	termConn2.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.Method = "publickey"
+		status.ServerVersion = "SSH-2.0-bhostssh-1.0"
+	})
+	state.Wake()
+
+	waitUntil(t, state, "standalone files independent recovery dial", func() bool { return len(world.configs) == 4 })
+	recoveryCfg := world.configs[3]
+	if !recoveryCfg.Auxiliary || !recoveryCfg.NoProbes || recoveryCfg.InteractiveOnly {
+		t.Fatalf("standalone Files recovery did not dial auxiliary config: %+v", recoveryCfg)
+	}
+	if tab.session.shared {
+		t.Fatal("standalone Files tab borrowed the terminal connection during recovery with sharing enabled")
+	}
+	fileConn2 := world.conns[3]
+	fileConn2.mu.Lock()
+	fileConn2.sftp = separateConnectionRemote()
+	fileConn2.mu.Unlock()
+	fileConn2.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if !tab.session.established || tab.session.reconnectPending || tab.session.shared {
+		t.Fatalf("standalone Files tab recovery state: established=%v reconnectPending=%v shared=%v",
+			tab.session.established, tab.session.reconnectPending, tab.session.shared)
+	}
+
+	// 4. An initial rejection on a brand-new standalone Files tab still suppresses
+	// retries and surfaces the auxiliary rejection message.
+	rejectHost := Host{
+		ID:                 99,
+		CatalogID:          "reject-bastion",
+		Label:              "Reject Bastion",
+		Protocol:           protocolSSH,
+		Address:            "reject.example.com",
+		Port:               22,
+		User:               "ops",
+		InteractiveOnly:    true,
+		InteractiveAuxConn: true,
+	}
+	state.hosts = append(state.hosts, rejectHost)
+	state.openHostSFTPWindow(rejectHost)
+	waitUntil(t, state, "rejected standalone files dial", func() bool { return len(world.configs) == 5 })
+	rejectTab, _ := state.sftpWorkspace.findOpenTabForHost(rejectHost)
+	if rejectTab == nil {
+		t.Fatal("expected standalone Files tab for reject host")
+	}
+	world.conns[4].set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseFailed
+		status.Err = errors.New("max sessions reached")
+	})
+	state.Wake()
+	if rejectTab.session.reconnectPending {
+		t.Fatal("initial auxiliary rejection on standalone Files tab must not queue reconnect")
+	}
+	if rejectTab.session.err == nil || !strings.Contains(rejectTab.session.err.Error(), "max sessions reached") {
+		t.Fatalf("rejected standalone Files tab error = %v, want auxiliary rejection text", rejectTab.session.err)
+	}
+}
+
+// TestInteractiveAuxConnMonitorRealStrictSingleChannelBastion exercises the
+// actual workbench Resource Monitor (State.showMonitor + remotestats worker)
+// against a real strict single-channel SSH server that tears down any TCP
+// connection if a second session channel is opened on it.
+func TestInteractiveAuxConnMonitorRealStrictSingleChannelBastion(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		NoClientAuth:  true,
+		ServerVersion: "SSH-2.0-bhostssh-1.0",
+	}
+	cfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var connSeq, tornDown, maxChannelsPerConn atomic.Int32
+	go func() {
+		for {
+			tc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connSeq.Add(1)
+			go func() {
+				defer tc.Close()
+				sc, chans, reqs, err := ssh.NewServerConn(tc, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				var channelsOnConn atomic.Int32
+				for nc := range chans {
+					if nc.ChannelType() != "session" {
+						_ = nc.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					n := channelsOnConn.Add(1)
+					for {
+						cur := maxChannelsPerConn.Load()
+						if n <= cur || maxChannelsPerConn.CompareAndSwap(cur, n) {
+							break
+						}
+					}
+					if n > 1 {
+						tornDown.Add(1)
+						_ = nc.Reject(ssh.Prohibited, "single channel only")
+						_ = sc.Close()
+						return
+					}
+					ch, sreqs, err := nc.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer ch.Close()
+						for req := range sreqs {
+							switch req.Type {
+							case "pty-req":
+								_ = req.Reply(true, nil)
+							case "shell":
+								_ = req.Reply(true, nil)
+								_, _ = io.WriteString(ch, "bastion$ ")
+								go func() {
+									buf := make([]byte, 256)
+									for {
+										if _, err := ch.Read(buf); err != nil {
+											return
+										}
+									}
+								}()
+							case "exec":
+								_ = req.Reply(true, nil)
+								go func() {
+									// Drain stdin (exec /bin/sh -s sends the script on stdin).
+									_, _ = io.Copy(io.Discard, ch)
+								}()
+								// Stream combined metrics + details over the single exec channel.
+								payload := "gop-stats-v2 3750 10000 1310720 655360 8388608 5242880 10.00\n" +
+									"motty-details-begin\n" +
+									"info\t4\t0.42\t0.30\t0.15\t11\t6.8.0\n" +
+									"disk\t1048576\t524288\t524288\t50%\t0\t/\t100\t200\t1\n" +
+									"net\teth0\t1000\t2000\n" +
+									"proc\t42\t12.5\t3.0\t4096\tnginx\n" +
+									"motty-details-end\n" +
+									"gop-stats-v2 4125 11000 1441792 720896 8388608 5242880 11.00\n"
+								_, _ = io.WriteString(ch, payload)
+								// Keep the stream open until the client closes the monitor.
+								_ = sc.Wait()
+								return
+							default:
+								if req.WantReply {
+									_ = req.Reply(false, nil)
+								}
+							}
+						}
+					}()
+				}
+			}()
+		}
+	}()
+
+	hostAddr, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	var port uint16
+	for _, c := range portStr {
+		port = port*10 + uint16(c-'0')
+	}
+
+	_, options := newWorld(t)
+	options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	state.hosts = []Host{{
+		ID:                 1,
+		CatalogID:          "strict-bastion",
+		Label:              "Strict Bastion",
+		Protocol:           protocolSSH,
+		Address:            hostAddr,
+		Port:               port,
+		User:               "tester",
+		InteractiveOnly:    true,
+		InteractiveAuxConn: true,
+	}}
+	state.openHostSession(state.hosts[0])
+	waitUntil(t, state, "terminal live on strict bastion", func() bool {
+		if state.modal == modalHostKey {
+			state.Click(hitHostKeyTrust)
+		}
+		s, ok := state.sessionByIDPointer(state.activeSessionID)
+		return ok && s.phase == sshconn.PhaseConnected && s.term != nil && s.term.live
+	})
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+
+	// Open the real resource monitor against the strict single-channel bastion.
+	state.showMonitor()
+	waitUntil(t, state, "monitor ready with metrics and details", func() bool {
+		if state.modal == modalHostKey {
+			state.Click(hitHostKeyTrust)
+		}
+		return session.stats != nil && session.stats.state == remoteStatsReady && session.stats.panel.haveDetails
+	})
+
+	if session.stats.panel.worker != nil {
+		t.Fatal("single-channel auxiliary monitor must not open a second DetailsWorker channel")
+	}
+	if session.stats.panel.data.CPUCount != 4 || len(session.stats.panel.data.Disks) != 1 {
+		t.Fatalf("monitor details = %+v, want CPUCount=4 and 1 disk", session.stats.panel.data)
+	}
+	if maxChannelsPerConn.Load() != 1 || tornDown.Load() != 0 {
+		t.Fatalf("strict single-channel violation: maxChannelsPerConn=%d tornDown=%d", maxChannelsPerConn.Load(), tornDown.Load())
+	}
+	if connSeq.Load() != 2 {
+		t.Fatalf("connections opened = %d, want 2 (terminal + 1 monitor auxiliary)", connSeq.Load())
+	}
+
+	// Closing the monitor disconnects its auxiliary connection while keeping the terminal alive.
+	state.closeMonitor()
+	state.Wake()
+	if session.phase != sshconn.PhaseConnected || session.conn.Status().Phase != sshconn.PhaseConnected {
+		t.Fatalf("terminal disrupted after closing monitor: phase=%v", session.phase)
 	}
 }

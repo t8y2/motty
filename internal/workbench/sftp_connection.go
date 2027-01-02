@@ -312,6 +312,9 @@ func (view *sftpView) fileConnection(session *Session) Connection {
 	if holder := sessionDedicatedView(session); holder != nil && holder.ownConnection() {
 		return holder.dedicated.conn
 	}
+	if view.paneTab != nil && view.paneTab.ownsConnection {
+		return session.conn
+	}
 	if session != nil && session.usesAuxiliaryConnection() {
 		return nil
 	}

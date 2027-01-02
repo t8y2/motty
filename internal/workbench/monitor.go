@@ -434,6 +434,9 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 				v.panel.worker.Close()
 				v.panel.worker = nil
 			}
+			if s.usesAuxiliaryConnection() {
+				state.stopAuxConnection(&v.aux)
+			}
 		} else {
 			v.state = remoteStatsMeasuring
 			state.ensureMonitor(s)
@@ -463,6 +466,9 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		if v.worker != nil {
 			v.worker.Close()
 			v.worker = nil
+		}
+		if s.usesAuxiliaryConnection() {
+			state.stopAuxConnection(&v.aux)
 		}
 		if !v.panel.paused {
 			v.state = remoteStatsMeasuring

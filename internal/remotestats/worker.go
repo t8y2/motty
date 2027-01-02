@@ -1,6 +1,7 @@
 package remotestats
 
 import (
+	"bytes"
 	"context"
 	"strconv"
 	"strings"
@@ -139,6 +140,54 @@ func StartWithInterval(runner Runner, notify func(), seconds int, selected ...Me
 	return startPOSIX(runner, notify, first, next, script, selected...)
 }
 
+// StartSingleChannelWithInterval combines the fast metric sampler and the slow
+// details summary onto a single SSH exec stream for single-channel gateways
+// that tear down an auxiliary connection if a second channel is opened on it.
+func StartSingleChannelWithInterval(runner Runner, notify func(), seconds, detailSeconds int, selected ...Metrics) *Worker {
+	if !validInterval(seconds) {
+		seconds = 2
+	}
+	if detailSeconds < seconds {
+		detailSeconds = seconds
+	}
+	detailScript := detailsCommand
+	if len(selected) > 0 {
+		if selection(selected)&(Disks|NetworkIO) == 0 {
+			return StartWithInterval(runner, notify, seconds, selected...)
+		}
+		detailScript = selectedDetails(detailScript, false, selection(selected))
+	}
+	every := max(1, (detailSeconds+seconds-1)/seconds)
+	base := command
+	if len(selected) > 0 {
+		base = selectedLinux(base, selection(selected))
+	}
+	const linuxLoop = "sample || exit 1\nsleep 0.25 2>/dev/null || sleep 1\nwhile :; do\n\tsample || sleep 1\n\tsleep 1\ndone"
+	combinedLoop := "sample_details() (\n" + detailScript + "\n)\n" +
+		"emit_details() {\n" +
+		"\tprintf '" + detailsBegin + "\\n' || exit\n" +
+		"\tif sample_details </dev/null; then\n" +
+		"\t\tprintf '" + detailsEnd + "\\n' || exit\n" +
+		"\telse\n" +
+		"\t\tprintf '" + detailsError + "\\n' || exit\n" +
+		"\tfi\n" +
+		"}\n" +
+		"sample || exit 1\n" +
+		"sleep 0.25 2>/dev/null || sleep 1\n" +
+		"detail_tick=0\n" +
+		"while :; do\n" +
+		"\tif [ \"$detail_tick\" -eq 0 ]; then\n" +
+		"\t\temit_details\n" +
+		"\tfi\n" +
+		"\tdetail_tick=$(((detail_tick + 1) % " + strconv.Itoa(every) + "))\n" +
+		"\tsample || sleep 1\n" +
+		"\tsleep " + strconv.Itoa(seconds) + "\n" +
+		"done"
+	script := strings.TrimSuffix(base, linuxLoop) + combinedLoop
+	first, next := linuxWatchdog(time.Duration(seconds) * time.Second)
+	return startPOSIX(runner, notify, first+detailsReadingTimeout, next+detailsReadingTimeout, script, selected...)
+}
+
 func startPOSIX(runner Runner, notify func(), first, next time.Duration, script string, selected ...Metrics) *Worker {
 	runner, script = posixStreamCommand(runner, script)
 	return startCommand(runner, notify, first, next, script, kindPOSIX, selected...)
@@ -214,12 +263,57 @@ func (worker *Worker) run(first, next time.Duration) {
 		androidNetSend       uint64
 		androidNetPrimary    string
 		androidNetBest       uint64
+		detailsFrame         []byte
+		inDetailsFrame       bool
+		detailsTooLarge      bool
+		previousDetails      Details
+		previousDetailsAt    time.Time
+		pendingDetails       *Details
 	)
 	limit := maxLineBytes
 	if worker.kind == kindWindows {
 		limit = maxWindowsLineBytes
 	}
 	err := worker.runner.StreamCommand(ctx, worker.command, limit, func(line []byte) bool {
+		row := bytes.TrimRight(line, "\r\n")
+		switch string(row) {
+		case detailsBegin:
+			detailsFrame, inDetailsFrame, detailsTooLarge = detailsFrame[:0], true, false
+			watchdog.Reset(next + detailsReadingTimeout)
+			return true
+		case detailsEnd, detailsError:
+			if inDetailsFrame {
+				inDetailsFrame = false
+				watchdog.Reset(next)
+				if !detailsTooLarge && string(row) == detailsEnd {
+					if current, err := parseDetails(detailsFrame); err == nil {
+						current = worker.metrics.FilterDetails(current)
+						at := worker.now()
+						if !previousDetailsAt.IsZero() {
+							elapsed := at.Sub(previousDetailsAt).Seconds()
+							networkRates(&current, previousDetails, elapsed)
+							diskRates(&current, previousDetails, elapsed)
+						}
+						previousDetails, previousDetailsAt = current, at
+						copied := current
+						pendingDetails = &copied
+					}
+				}
+				return true
+			}
+		default:
+			if inDetailsFrame {
+				if !detailsTooLarge {
+					if len(row) >= maxDetailsOutput-len(detailsFrame) {
+						detailsTooLarge = true
+					} else {
+						detailsFrame = append(detailsFrame, row...)
+						detailsFrame = append(detailsFrame, '\n')
+					}
+				}
+				return true
+			}
+		}
 		if strings.HasPrefix(string(line), "gop-stats-win-v1 ") {
 			result, err := parseWindows(line)
 			if err != nil {
@@ -242,7 +336,8 @@ func (worker *Worker) run(first, next time.Duration) {
 			if darwinHave && !reading.warm {
 				sample := darwinSample(darwinPrevious, reading, at.Sub(darwinAt))
 				sample.GPUs = darwinGPUs
-				worker.publish(Result{Sample: sample})
+				worker.publish(Result{Sample: sample, Details: pendingDetails})
+				pendingDetails = nil
 			}
 			darwinPrevious, darwinAt, darwinHave = reading, at, true
 			return true
@@ -394,7 +489,8 @@ func (worker *Worker) run(first, next time.Duration) {
 					reading.ReceiveBytesPerSecond = 0
 					reading.SendBytesPerSecond = 0
 				}
-				worker.publish(Result{Sample: reading})
+				worker.publish(Result{Sample: reading, Details: pendingDetails})
+				pendingDetails = nil
 			}
 		}
 		previous, have = current, true

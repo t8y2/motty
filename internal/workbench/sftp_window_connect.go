@@ -161,7 +161,7 @@ func (tab *sftpPaneTab) recoverOwnedFrom(source *Session) {
 	if status.Phase != sshconn.PhaseClosed || !errors.Is(status.Err, sshconn.ErrDisconnected) {
 		return
 	}
-	if state.shareConnections != shareConnectionsOn || s.fileConnectionSeparate {
+	if state.shareConnections != shareConnectionsOn || s.fileConnectionSeparate || s.host.interactiveAuxConn() || source.usesAuxiliaryConnection() {
 		tab.dialOwned(true)
 		return
 	}
@@ -220,10 +220,15 @@ func (state *State) pumpSFTPConnections() {
 		if state.modalSession == s.ID && !isPromptPhase(s.phase) {
 			state.closeModal()
 		}
-		if !s.host.interactiveAuxConn() || s.established {
+		initialAuxFailure := s.host.interactiveAuxConn() && !s.established && s.reconnectAttempt == 0 &&
+			(s.phase == sshconn.PhaseFailed || s.phase == sshconn.PhaseClosed)
+		if initialAuxFailure {
+			state.cancelReconnect(s)
+			if s.err != nil {
+				s.err = errors.New(state.auxConnErrorText(s.err))
+			}
+		} else {
 			state.updateReconnect(s, status)
-		} else if (s.phase == sshconn.PhaseFailed || s.phase == sshconn.PhaseClosed) && s.err != nil {
-			s.err = errors.New(state.auxConnErrorText(s.err))
 		}
 		if s.phase == sshconn.PhaseConnected {
 			state.rememberSecret(s)
