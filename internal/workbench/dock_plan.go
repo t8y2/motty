@@ -170,18 +170,27 @@ func panelStackOuterGrip(area gfx.Rect, at gfx.Point) bool {
 // panelStackDropAt reports the docked panel at the pointer the dragged panel
 // can stack with, and whether it would stand above it.
 func (state *State) panelStackDropAt(panel sidePanel, at gfx.Point) (sidePanel, bool, bool) {
-	if panel.windowLevel() && state.rdpWorkspaceHostsOverlay() {
+	if !state.terminalPage() {
 		return 0, false, false
 	}
-	plan, _ := state.panelPlan(panel, state.viewport)
+	rdpOverlay := state.rdpWorkspaceHostsOverlay()
+	if panel == sidePanelHosts && rdpOverlay {
+		return 0, false, false
+	}
+	windowPlan := state.windowDockPlan(state.viewport)
+	workspacePlan := state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport)
 	for other := sidePanel(0); other < sidePanelCount; other++ {
-		if other == panel || !plan.docked(other) || state.panelEdge(other) == components.DockBottom {
+		if other == panel || state.panelEdge(other) == components.DockBottom {
 			continue
 		}
-		if other.windowLevel() != panel.windowLevel() {
+		if other == sidePanelHosts && rdpOverlay {
 			continue
 		}
-		if !pointInRect(at.X, at.Y, plan.rect(other)) {
+		plan := workspacePlan
+		if !state.panelInWorkspaceDock(other) {
+			plan = windowPlan
+		}
+		if !plan.docked(other) || !pointInRect(at.X, at.Y, plan.rect(other)) {
 			continue
 		}
 		column := state.panelStackColumnRect(plan, other)
@@ -412,7 +421,7 @@ func (state *State) windowDockPlanIn(frame gfx.Rect) dockPlan {
 	var level dockLevel
 	hosts := state.hostsPanel.open && frame.Width >= hostsPanelMinFrame
 	floating := hosts && state.rdpWorkspaceHostsOverlay()
-	hostsDocked := hosts && !floating
+	hostsDocked := hosts && !floating && !state.panelInWorkspaceDock(sidePanelHosts)
 	if hostsDocked {
 		level.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(frame.Width), frame))
 	}
@@ -424,7 +433,7 @@ func (state *State) windowDockPlanIn(frame gfx.Rect) dockPlan {
 	if hostsDocked && !stackedHostsMux {
 		muxFrame -= state.hostsPanelWidth(frame.Width) + dockGap
 	}
-	if state.mux.open && !state.terminalOnly && (stackedHostsMux || muxFrame >= muxPanelMinFrame) {
+	if state.mux.open && !state.terminalOnly && !state.panelInWorkspaceDock(sidePanelMux) && (stackedHostsMux || muxFrame >= muxPanelMinFrame) {
 		level.add(sidePanelMux, state.dockSpec(sidePanelMux, state.muxPanelWidth(muxFrame), frame))
 	}
 	plan := level.solve(state, frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
@@ -529,6 +538,7 @@ func (state *State) restorePanelDocks(saved *savedPanelDocks) {
 				dock.partner = uint8(other) + 1
 				dock.top = in.StackTop
 				dock.share = in.StackShare
+				dock.anchor = in.StackAnchor
 			}
 		}
 		state.panelDocks[panel] = dock
@@ -629,6 +639,22 @@ func (panel sidePanel) windowLevel() bool {
 	return panel == sidePanelHosts || panel == sidePanelMux
 }
 
+// panelInWorkspaceDock reports whether panel is laid out in workspaceDockPlan
+// rather than windowDockPlan. Workspace panels always live there; a window-level
+// panel joins the workspace dock while stacked with a workspace panel so both
+// share one column, except while the session manager floats over an RDP
+// workspace.
+func (state *State) panelInWorkspaceDock(panel sidePanel) bool {
+	if !panel.windowLevel() {
+		return true
+	}
+	if panel == sidePanelHosts && state.rdpWorkspaceHostsOverlay() {
+		return false
+	}
+	partner, ok := state.panelStackPartner(panel)
+	return ok && !partner.windowLevel()
+}
+
 // panelPlan is the plan of the level the panel stands in, and the room that
 // level divides.
 func (state *State) panelPlan(panel sidePanel, size gfx.Size) (dockPlan, gfx.Rect) {
@@ -636,7 +662,7 @@ func (state *State) panelPlan(panel sidePanel, size gfx.Size) (dockPlan, gfx.Rec
 		section := state.aiSection(size)
 		return section.plan, section.area
 	}
-	if panel.windowLevel() {
+	if !state.panelInWorkspaceDock(panel) {
 		return state.windowDockPlan(size), state.toolbarDockFrame(size, true)
 	}
 	room := state.baseWorkspacePixelBounds(size)
@@ -660,8 +686,12 @@ func (state *State) setPanelExtent(panel sidePanel, extent float32, size gfx.Siz
 		changed = dock.height != extent
 		dock.height = extent
 	} else {
-		extent = state.setSidePanelWidth(panel, extent, room, plan)
-		changed = extent >= 0
+		changed = state.setSidePanelWidth(panel, extent, room, plan) >= 0
+		if partner, ok := state.panelStackPartner(panel); ok && plan.stackPartner[panel] == uint8(partner)+1 {
+			if state.setSidePanelWidth(partner, extent, room, plan) >= 0 {
+				changed = true
+			}
+		}
 	}
 	if changed {
 		state.reconcileWorkspacePanels(size, panel)
@@ -702,7 +732,8 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 		if partner, ok := state.panelStackPartner(sidePanelMux); ok && partner == sidePanelHosts {
 			stackedHosts = true
 		}
-		if state.hostsPanel.open && room.Width >= hostsPanelMinFrame && !state.rdpWorkspaceHostsOverlay() && !stackedHosts {
+		if !state.panelInWorkspaceDock(sidePanelMux) && !state.panelInWorkspaceDock(sidePanelHosts) &&
+			state.hostsPanel.open && room.Width >= hostsPanelMinFrame && !state.rdpWorkspaceHostsOverlay() && !stackedHosts {
 			inner -= state.hostsPanelWidth(room.Width) + dockGap
 		}
 		width = fit(muxPanelMinWidth, min(muxPanelMaxWidth, inner*muxPanelMaxShare))
@@ -1132,12 +1163,14 @@ func (state *State) panelDrawerExtent(panel sidePanel, width float32, size gfx.S
 func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 	edge := state.panelEdge(panel)
 	window := state.windowDockPlan(size)
+	partner, stacked := state.panelStackPartner(panel)
 	for other := sidePanel(0); other < sidePanelCount; other++ {
-		if other != panel && other.windowLevel() && window.docked(other) && state.panelEdge(other) == edge && (!panel.windowLevel() || other == sidePanelHosts) {
+		if other != panel && !state.panelInWorkspaceDock(other) && window.docked(other) && state.panelEdge(other) == edge &&
+			!(stacked && other == partner) && (state.panelInWorkspaceDock(panel) || other == sidePanelHosts) {
 			return false
 		}
 	}
-	if panel.windowLevel() {
+	if !state.panelInWorkspaceDock(panel) {
 		return true
 	}
 	plan := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size)
@@ -1156,7 +1189,6 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 		return false
 	}
 	column := state.panelStackColumnRect(plan, panel)
-	partner, stacked := state.panelStackPartner(panel)
 	for _, other := range workspaceDockOrder {
 		if other == panel || !plan.docked(other) || state.panelEdge(other) != edge || (stacked && other == partner) {
 			continue
@@ -1175,7 +1207,7 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 // workspaceDockOrder is the order the panels of a workspace stand in from their
 // edge inward.
 var workspaceDockOrder = [...]sidePanel{
-	sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory, sidePanelProcesses, sidePanelContainers,
+	sidePanelHosts, sidePanelMux, sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory, sidePanelProcesses, sidePanelContainers,
 }
 
 // paintPanelOuterEdge draws a docked panel's 1px boundary on the side where a
@@ -1238,6 +1270,23 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 	// needs only the span the dock asks for.
 	fits := func(panel sidePanel, wide bool) bool {
 		return wide || state.panelEdge(panel) == components.DockBottom
+	}
+	frame := state.toolbarDockFrame(size, true)
+	if state.panelInWorkspaceDock(sidePanelHosts) && state.hostsPanel.open && frame.Width >= hostsPanelMinFrame {
+		spec := state.dockSpec(sidePanelHosts, state.hostsPanelWidth(bounds.Width), bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = hostsPanelMinWidth
+			spec.Extent = max(spec.Extent, spec.Min)
+		}
+		level.add(sidePanelHosts, spec)
+	}
+	if state.panelInWorkspaceDock(sidePanelMux) && state.mux.open && !state.terminalOnly && frame.Width >= muxPanelMinFrame {
+		spec := state.dockSpec(sidePanelMux, state.muxPanelWidth(bounds.Width), bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = muxPanelMinWidth
+			spec.Extent = max(spec.Extent, spec.Min)
+		}
+		level.add(sidePanelMux, spec)
 	}
 	if assistant && !state.sidePanelDetached(sidePanelAssistant) && !state.workspaceHasDesktop(workspace) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
 		spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), bounds)

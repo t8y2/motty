@@ -346,3 +346,272 @@ func TestRestorePanelDocksRejectsBrokenStacks(t *testing.T) {
 		t.Fatal("a non-mutual panel kept its stack anchor")
 	}
 }
+
+func TestPanelStackHostsAboveFilesDragAndPaint(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	state.toggleHostsPanel()
+	ws := state.deck.ActiveWorkspace()
+
+	winBefore := state.windowDockPlan(size)
+	wsBefore := state.workspaceDockPlan(ws, size)
+	if !winBefore.docked(sidePanelHosts) || !wsBefore.docked(sidePanelFiles) {
+		t.Fatalf("setup: hosts docked=%v files docked=%v, want both", winBefore.docked(sidePanelHosts), wsBefore.docked(sidePanelFiles))
+	}
+	hostsBefore := winBefore.rect(sidePanelHosts)
+	filesBefore := wsBefore.rect(sidePanelFiles)
+	if filesBefore.X < hostsBefore.Right() {
+		t.Fatalf("setup: files %+v should stand beside hosts %+v", filesBefore, hostsBefore)
+	}
+	contentWidthBefore := wsBefore.content.Width
+
+	// Drag Files header onto the lower half of Hosts (outside the 24px outer grip).
+	dropAt := gfx.Point{X: hostsBefore.X + hostsBefore.Width/2, Y: hostsBefore.Y + hostsBefore.Height*0.75}
+	state.dockHandlePointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+		Target: panelDockHandles[sidePanelFiles], X: filesBefore.X + filesBefore.Width/2, Y: filesBefore.Y + 10,
+	})
+	state.dockHandlePointer(gfx.PointerEvent{
+		Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+		X: dropAt.X, Y: dropAt.Y,
+	})
+	drag := state.panelDockDrag
+	if !drag.stackOver || drag.stackPanel != sidePanelHosts || drag.stackAbove {
+		t.Fatalf("stack preview = over %v target %v above %v, want hosts below", drag.stackOver, drag.stackPanel, drag.stackAbove)
+	}
+	preview := state.panelStackPreviewPlan(drag.panel, drag.stackPanel, drag.stackAbove)
+	previewCol := state.panelStackColumnRect(preview, sidePanelHosts)
+	if previewCol.Height < hostsBefore.Height-2 {
+		t.Fatalf("preview column height = %v, want full height %v", previewCol.Height, hostsBefore.Height)
+	}
+	state.dockHandlePointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+		X: dropAt.X, Y: dropAt.Y,
+	})
+
+	if partner, ok := state.panelStackPartner(sidePanelHosts); !ok || partner != sidePanelFiles {
+		t.Fatalf("hosts partner = %v ok=%v, want files", partner, ok)
+	}
+	if !state.panelDocks[sidePanelHosts].top || state.panelDocks[sidePanelFiles].top {
+		t.Fatalf("order: hosts top=%v files top=%v, want hosts above files", state.panelDocks[sidePanelHosts].top, state.panelDocks[sidePanelFiles].top)
+	}
+	if state.windowDockPlan(size).docked(sidePanelHosts) {
+		t.Fatal("cross-stacked hosts panel should be laid out in workspaceDockPlan, not windowDockPlan")
+	}
+
+	plan := state.workspaceDockPlan(ws, size)
+	if !plan.docked(sidePanelHosts) || !plan.docked(sidePanelFiles) {
+		t.Fatalf("after drop: hosts docked=%v files docked=%v, want both", plan.docked(sidePanelHosts), plan.docked(sidePanelFiles))
+	}
+	hosts, files := plan.rect(sidePanelHosts), plan.rect(sidePanelFiles)
+	if hosts.X != files.X || hosts.Width != files.Width {
+		t.Fatalf("stacked column rects differ: hosts=%+v files=%+v", hosts, files)
+	}
+	if hosts.Bottom() >= files.Y || plan.stackAt[sidePanelFiles].Height <= 0 {
+		t.Fatalf("hosts should stand above files with a divider: hosts=%+v files=%+v gap=%+v", hosts, files, plan.stackAt[sidePanelFiles])
+	}
+	if plan.content.Width <= contentWidthBefore {
+		t.Fatalf("stacked column did not free horizontal space: before=%v after=%v", contentWidthBefore, plan.content.Width)
+	}
+	if !state.hostsPanelVisible() || !state.filesPanelShown() {
+		t.Fatalf("visibility: hosts=%v files=%v, want both", state.hostsPanelVisible(), state.filesPanelShown())
+	}
+	if !state.panelOutermost(sidePanelHosts, size) || !state.panelOutermost(sidePanelFiles, size) {
+		t.Fatalf("outermost: hosts=%v files=%v, want both", state.panelOutermost(sidePanelHosts, size), state.panelOutermost(sidePanelFiles, size))
+	}
+
+	// Paint the stacked column and verify its controls and dividers are hit-testable.
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	for _, id := range []gfx.ID{
+		panelDockHandles[sidePanelHosts],
+		panelDockHandles[sidePanelFiles],
+		hitHostsPanelDivider,
+		hitDockStackDivider.At(int(sidePanelFiles)),
+	} {
+		if _, ok := hitByID(&canvas, id); !ok {
+			t.Fatalf("painted stacked column is missing control %v", id)
+		}
+	}
+	if state.hostsPanel.bounds != hosts || state.contextRect != files {
+		t.Fatalf("painted bounds mismatch: hosts=%+v (want %+v) files=%+v (want %+v)", state.hostsPanel.bounds, hosts, state.contextRect, files)
+	}
+
+	// Drag the horizontal divider down to make Hosts taller than Files.
+	gap := plan.stackAt[sidePanelFiles]
+	beforeH := hosts.Height
+	state.dockDividerPointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+		Target: hitDockStackDivider.At(int(sidePanelFiles)), X: gap.X + gap.Width/2, Y: gap.Y + gap.Height/2, Viewport: size,
+	})
+	state.dockDividerPointer(gfx.PointerEvent{
+		Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+		X: gap.X + gap.Width/2, Y: gap.Y + 80, Viewport: size,
+	})
+	state.dockDividerPointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+		X: gap.X + gap.Width/2, Y: gap.Y + 80, Viewport: size,
+	})
+	plan = state.workspaceDockPlan(ws, size)
+	if got := plan.rect(sidePanelHosts).Height; got <= beforeH {
+		t.Fatalf("hosts height = %v after dragging stack divider down, want > %v", got, beforeH)
+	}
+
+	// Resize the shared column narrower and wider via the top panel's vertical divider.
+	state.setPanelExtent(sidePanelHosts, 280, size)
+	plan = state.workspaceDockPlan(ws, size)
+	if plan.rect(sidePanelHosts).Width != 280 || plan.rect(sidePanelFiles).Width != 280 {
+		t.Fatalf("shrunk column widths: hosts=%v files=%v, want 280", plan.rect(sidePanelHosts).Width, plan.rect(sidePanelFiles).Width)
+	}
+	state.setPanelExtent(sidePanelHosts, 400, size)
+	plan = state.workspaceDockPlan(ws, size)
+	if plan.rect(sidePanelHosts).Width != 400 || plan.rect(sidePanelFiles).Width != 400 {
+		t.Fatalf("widened column widths: hosts=%v files=%v, want 400", plan.rect(sidePanelHosts).Width, plan.rect(sidePanelFiles).Width)
+	}
+
+	// Persistence round-trip preserves the cross-level stack and anchor.
+	saved := state.savedPanelDocks()
+	if saved.Hosts.Stack != "files" || saved.Files.Stack != "hosts" || !saved.Hosts.StackTop || saved.Files.StackTop || !saved.Hosts.StackAnchor {
+		t.Fatalf("saved stack = hosts:%+v files:%+v", saved.Hosts, saved.Files)
+	}
+	reloaded, _, _, _ := openTestSFTP(t)
+	reloaded.Resize(size)
+	reloaded.toggleHostsPanel()
+	reloaded.restorePanelDocks(saved)
+	if partner, ok := reloaded.panelStackPartner(sidePanelHosts); !ok || partner != sidePanelFiles {
+		t.Fatalf("restored hosts partner = %v ok=%v, want files", partner, ok)
+	}
+	if !reloaded.panelDocks[sidePanelHosts].top || !reloaded.panelDocks[sidePanelHosts].anchor {
+		t.Fatalf("restored hosts dock = %+v, want top and anchor", reloaded.panelDocks[sidePanelHosts])
+	}
+
+	// Unstacking returns Hosts to windowDockPlan and moves Files to the right.
+	state.setPanelEdge(sidePanelFiles, components.DockRight)
+	if _, ok := state.panelStackPartner(sidePanelHosts); ok {
+		t.Fatal("hosts stayed stacked after moving files to the right")
+	}
+	if !state.windowDockPlan(size).docked(sidePanelHosts) {
+		t.Fatal("hosts did not return to windowDockPlan after unstacking")
+	}
+	if !state.workspaceDockPlan(ws, size).docked(sidePanelFiles) {
+		t.Fatal("files is not docked on the right after unstacking")
+	}
+	_ = session
+}
+
+func TestPanelStackDragHostsOntoFilesUpperHalf(t *testing.T) {
+	state, _, _, _ := openTestSFTP(t)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	state.toggleHostsPanel()
+	ws := state.deck.ActiveWorkspace()
+
+	hostsBefore := state.windowDockPlan(size).rect(sidePanelHosts)
+	filesBefore := state.workspaceDockPlan(ws, size).rect(sidePanelFiles)
+	dropAt := gfx.Point{X: filesBefore.X + filesBefore.Width/2, Y: filesBefore.Y + filesBefore.Height*0.25}
+
+	state.dockHandlePointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+		Target: panelDockHandles[sidePanelHosts], X: hostsBefore.X + hostsBefore.Width/2, Y: hostsBefore.Y + 10,
+	})
+	state.dockHandlePointer(gfx.PointerEvent{
+		Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+		X: dropAt.X, Y: dropAt.Y,
+	})
+	if !state.panelDockDrag.stackOver || state.panelDockDrag.stackPanel != sidePanelFiles || !state.panelDockDrag.stackAbove {
+		t.Fatalf("stack preview = over %v target %v above %v, want files above", state.panelDockDrag.stackOver, state.panelDockDrag.stackPanel, state.panelDockDrag.stackAbove)
+	}
+	state.dockHandlePointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+		X: dropAt.X, Y: dropAt.Y,
+	})
+
+	plan := state.workspaceDockPlan(ws, size)
+	hosts, files := plan.rect(sidePanelHosts), plan.rect(sidePanelFiles)
+	if !plan.docked(sidePanelHosts) || !plan.docked(sidePanelFiles) {
+		t.Fatalf("after drop: hosts docked=%v files docked=%v, want both", plan.docked(sidePanelHosts), plan.docked(sidePanelFiles))
+	}
+	if hosts.X != files.X || hosts.Width != files.Width || hosts.Bottom() >= files.Y {
+		t.Fatalf("expected hosts above files in one column: hosts=%+v files=%+v", hosts, files)
+	}
+}
+
+func TestPanelStackHostsWithFilesClosedKeepsHostsFullHeight(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	state.toggleHostsPanel()
+	ws := state.deck.ActiveWorkspace()
+	state.setPanelStack(sidePanelFiles, sidePanelHosts, false)
+
+	stacked := state.workspaceDockPlan(ws, size)
+	stackedHeight := stacked.rect(sidePanelHosts).Height
+
+	state.collapseFilesPanel()
+	if !state.hostsPanelVisible() {
+		t.Fatal("hosts panel disappeared when its stacked files partner closed")
+	}
+	solo := state.workspaceDockPlan(ws, size)
+	if solo.rect(sidePanelHosts).Height <= stackedHeight+100 {
+		t.Fatalf("solo hosts height = %v, want full height > %v", solo.rect(sidePanelHosts).Height, stackedHeight+100)
+	}
+	if solo.stackAt[sidePanelFiles].Height != 0 {
+		t.Fatalf("unexpected stack divider while files is closed: %+v", solo.stackAt[sidePanelFiles])
+	}
+
+	// Reopening files restores the stacked layout automatically.
+	state.showFilesPanel(session)
+	restored := state.workspaceDockPlan(ws, size)
+	if !restored.docked(sidePanelHosts) || !restored.docked(sidePanelFiles) {
+		t.Fatalf("reopened stack: hosts=%v files=%v, want both", restored.docked(sidePanelHosts), restored.docked(sidePanelFiles))
+	}
+	if restored.rect(sidePanelHosts).Bottom() >= restored.rect(sidePanelFiles).Y {
+		t.Fatalf("reopened stack did not place hosts above files: hosts=%+v files=%+v", restored.rect(sidePanelHosts), restored.rect(sidePanelFiles))
+	}
+}
+
+func TestPanelStackCrossLevelSkipsRDPHostsOverlay(t *testing.T) {
+	state, _, _, _ := openTestSFTP(t)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	state.toggleHostsPanel()
+	state.setPanelStack(sidePanelFiles, sidePanelHosts, false)
+
+	state.sessions[0].host.Protocol = protocolRDP
+	state.rdpFloatingHosts = true
+	if !state.rdpWorkspaceHostsOverlay() {
+		t.Fatal("test setup: expected RDP hosts overlay")
+	}
+	winPlan := state.windowDockPlan(size)
+	if !winPlan.docked(sidePanelHosts) {
+		t.Fatal("cross-stacked hosts should float in windowDockPlan while RDP overlay is active")
+	}
+	hosts := winPlan.rect(sidePanelHosts)
+	if _, _, ok := state.panelStackDropAt(sidePanelFiles, gfx.Point{X: hosts.X + hosts.Width/2, Y: hosts.Y + 20}); ok {
+		t.Fatal("the RDP floating hosts overlay accepted a files stack target")
+	}
+}
+
+func TestPanelStackMuxWithWorkspacePanel(t *testing.T) {
+	state, _ := panelState(t, nil)
+	ws := state.deck.ActiveWorkspace()
+	state.mux.open = true
+	state.clickNotes(hitNotesPanel)
+	state.setPanelStack(sidePanelMux, sidePanelNotes, true)
+
+	plan := state.workspaceDockPlan(ws, state.viewport)
+	if !plan.docked(sidePanelMux) || !plan.docked(sidePanelNotes) {
+		t.Fatalf("mux docked=%v notes docked=%v, want both stacked", plan.docked(sidePanelMux), plan.docked(sidePanelNotes))
+	}
+	if !state.muxPanelVisible() {
+		t.Fatal("muxPanelVisible() returned false for cross-stacked mux panel")
+	}
+	bounds, ok := state.muxPanelBounds()
+	if !ok || bounds != plan.rect(sidePanelMux) {
+		t.Fatalf("muxPanelBounds = %+v ok=%v, want %+v", bounds, ok, plan.rect(sidePanelMux))
+	}
+	if plan.rect(sidePanelMux).Bottom() >= plan.rect(sidePanelNotes).Y {
+		t.Fatalf("expected mux above notes: mux=%+v notes=%+v", plan.rect(sidePanelMux), plan.rect(sidePanelNotes))
+	}
+}
