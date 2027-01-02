@@ -59,6 +59,7 @@ func (state *State) startAutoOutputLog(session *Session) {
 	w.segmentMB.Store(int32(cfg.fileSizeMB()))
 	w.keepFiles.Store(int32(cfg.keepFiles()))
 	t.outputLog = terminalOutputLog{auto: w, active: true, timeLayout: state.outputLogTimestamp.layout()}
+	t.outputLog.markLiveLinePrefix(t)
 	go w.run(cfg.Directory, folder, state.wallNow())
 }
 

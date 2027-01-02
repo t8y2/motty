@@ -222,6 +222,9 @@ type historyRing struct {
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
 	outputLine     func(string, uint64)
+	logLine        func([]byte, uint64, LogLineState)
+	logSawCR       bool // a CR arrived since the last printed text on this line
+	logDirty       bool // printed text arrived during SetLogLine since the last emit/snapshot
 	cols, rows     int
 	wordSeparators string
 
@@ -492,6 +495,109 @@ func (t *Terminal) emitOutputLine() {
 			t.outputLine(line, id)
 		}
 	}
+}
+
+// LogLineState describes one chunk delivered to SetLogLine.
+type LogLineState uint8
+
+const (
+	// LogLineChunk is a non-final chunk of a committed logical line.
+	LogLineChunk LogLineState = iota
+	// LogLineEnd is the final chunk of a committed line terminated by LF/VT/FF.
+	LogLineEnd
+	// LogLineEndCRLF is the final chunk of a committed line terminated with CR before LF (or NEL).
+	LogLineEndCRLF
+	// LogLineLiveStart is the first chunk of an unfinished live line snapshot.
+	LogLineLiveStart
+	// LogLineLiveChunk continues an unfinished live line snapshot.
+	LogLineLiveChunk
+)
+
+// SetLogLine installs a receiver for main-screen logical lines. Committed lines
+// are emitted on LF, VT, FF, or NEL (streaming in bounded chunks for long
+// lines). Dirty unfinished lines are snapshotted before vertical cursor moves,
+// alternate-screen switches, and when FlushLogLiveLine is called, so stop or
+// redirect paths never read the wrong row or leak local-only writes.
+// The receiver runs inside Write and must not write to the terminal.
+func (t *Terminal) SetLogLine(receive func(chunk []byte, id uint64, state LogLineState)) {
+	t.logLine = receive
+}
+
+// LogLiveLine returns the current main-screen logical line text and identity
+// when it fits within maxBytes.
+func (t *Terminal) LogLiveLine(maxBytes int) (text string, id uint64, ok bool) {
+	if t == nil || t.onAlt || t.cy < 0 || t.cy >= len(t.scr.lines) {
+		return "", 0, false
+	}
+	index := t.cy + t.activeHistory().histCount
+	text, _, ok = t.logicalLineText(index, maxBytes, true)
+	return text, t.scr.lines[t.cy].logical, ok
+}
+
+// LogDirty reports whether printed output has arrived on the main screen while
+// SetLogLine is installed since the last emitted or snapshotted line.
+func (t *Terminal) LogDirty() bool { return t != nil && t.logDirty }
+
+// ClearLogDirty clears the pending live-line flag after logging starts or
+// snapshots the unfinished line.
+func (t *Terminal) ClearLogDirty() {
+	if t != nil {
+		t.logDirty = false
+	}
+}
+
+// SnapshotLogLine emits the current unfinished main-screen line as a live
+// snapshot when printed output arrived on it while SetLogLine was installed.
+func (t *Terminal) SnapshotLogLine() {
+	if t == nil || t.logLine == nil || t.onAlt || !t.logDirty {
+		return
+	}
+	first := true
+	var pending []byte
+	var lineID uint64
+	id, ok := t.ForEachLogLiveLineChunk(func(chunk []byte, id uint64) {
+		if pending != nil {
+			if first {
+				t.logLine(pending, lineID, LogLineLiveStart)
+				first = false
+			} else {
+				t.logLine(pending, lineID, LogLineLiveChunk)
+			}
+		}
+		lineID = id
+		pending = append(pending[:0], chunk...)
+	})
+	if ok {
+		if first {
+			t.logLine(pending, id, LogLineLiveStart)
+		} else {
+			t.logLine(pending, id, LogLineLiveChunk)
+		}
+	}
+	t.logDirty = false
+}
+
+func (t *Terminal) emitLogLine() {
+	if t.logLine != nil && !t.onAlt {
+		endState := LogLineEnd
+		if t.logSawCR {
+			endState = LogLineEndCRLF
+		}
+		var pending []byte
+		var lineID uint64
+		id, ok := t.ForEachLogLiveLineChunk(func(chunk []byte, id uint64) {
+			if pending != nil {
+				t.logLine(pending, lineID, LogLineChunk)
+			}
+			lineID = id
+			pending = append(pending[:0], chunk...)
+		})
+		if ok {
+			t.logLine(pending, id, endState)
+		}
+	}
+	t.logSawCR = false
+	t.logDirty = false
 }
 
 // SetLineDropped reports each line ID evicted from the oldest end of the buffer.
@@ -991,6 +1097,8 @@ func (t *Terminal) resetState() {
 	t.setSync(false)
 	t.cx, t.cy, t.pend = 0, 0, false
 	t.crAtStart = false
+	t.logSawCR = false
+	t.logDirty = false
 	t.top, t.bot = 0, t.rows-1
 	t.charsets, t.gl = [4]charset{}, 0
 	t.cursor, t.cursorSteady = t.defaultCursor, false

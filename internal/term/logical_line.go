@@ -98,6 +98,74 @@ func (t *Terminal) logicalLineText(index, maxBytes int, preserveSpaces bool) (te
 	return string(data), t.bufferLine(first).id, true
 }
 
+// ForEachLogLiveLineChunk emits the logical line under the live main-screen
+// cursor in bounded UTF-8 chunks without dropping lines longer than the buffer.
+// Written trailing spaces are preserved. Returns the line's logical identity.
+func (t *Terminal) ForEachLogLiveLineChunk(emit func(chunk []byte, id uint64)) (id uint64, ok bool) {
+	if t == nil || t.onAlt || t.cy < 0 || t.cy >= len(t.scr.lines) {
+		return 0, false
+	}
+	id = t.scr.lines[t.cy].logical
+	index := t.cy + t.activeHistory().histCount
+	first, last := index, index
+	for first > 0 && t.bufferLine(first-1).wrapped {
+		first--
+	}
+	for last+1 < t.bufferLineCount() && t.bufferLine(last).wrapped {
+		last++
+	}
+	var scratch [4096]byte
+	data := scratch[:0]
+	flush := func() {
+		if len(data) > 0 {
+			emit(data, id)
+			data = scratch[:0]
+		}
+	}
+	for i := first; i <= last; i++ {
+		line := t.bufferLine(i)
+		end := min(line.used, line.cellCount(), t.cols)
+		marked := 0
+		if len(line.marks) > 0 {
+			marked = int(line.marks[len(line.marks)-1].Col) + 1
+		}
+		for end > marked {
+			cell := line.cellAt(end - 1)
+			if cell.Attr&WideTail != 0 || cell.R != 0 {
+				break
+			}
+			end--
+		}
+		mark := 0
+		for x := 0; x < end; x++ {
+			cell := line.cellAt(x)
+			if cell.Attr&WideTail != 0 {
+				continue
+			}
+			r := cell.R
+			if r == 0 {
+				r = ' '
+			}
+			if len(data)+utf8.UTFMax > len(scratch) {
+				flush()
+			}
+			data = utf8.AppendRune(data, r)
+			for mark < len(line.marks) && int(line.marks[mark].Col) < x {
+				mark++
+			}
+			for mark < len(line.marks) && int(line.marks[mark].Col) == x {
+				if len(data)+utf8.UTFMax > len(scratch) {
+					flush()
+				}
+				data = utf8.AppendRune(data, line.marks[mark].R)
+				mark++
+			}
+		}
+	}
+	flush()
+	return t.scr.lines[t.cy].logical, true
+}
+
 // RowIsWrapped reports whether view row is part of a soft-wrapped line
 // (either it continues on the next row, or the row before it wrapped into it).
 func (t *Terminal) RowIsWrapped(row int) bool {

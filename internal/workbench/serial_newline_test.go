@@ -14,8 +14,8 @@ func TestSerialReceiveNewline(t *testing.T) {
 		name, settings, want string
 		column               int
 	}{
-		{"default", `{"protocol":"serial","line":"115200"}`, "ab\nc\r\nd\r\n\n\re", 3},
-		{"convert", `{"protocol":"serial","line":"115200","receive_crlf":true}`, "ab\r\nc\r\nd\r\n\r\n\re", 1},
+		{"default", `{"protocol":"serial","line":"115200"}`, "ab\n  c\r\nd\r\n\ne", 3},
+		{"convert", `{"protocol":"serial","line":"115200","receive_crlf":true}`, "ab\r\nc\r\nd\r\n\r\ne", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var transport savedTransport
