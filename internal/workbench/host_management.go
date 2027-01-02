@@ -727,7 +727,7 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 		// A login the tab was asked for outlives the edit while the host
 		// still names none.
 		session.host = state.withAskedUser(session.host, updated)
-		if previous.Label != updated.Label {
+		if previous.Label != updated.Label && !session.customTitle {
 			state.renameSession(session, updated.Label)
 		}
 		if session.conn == nil {
