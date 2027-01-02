@@ -639,6 +639,7 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 	// metadata for a large selection before the write can take long enough
 	// for the user to make another copy.
 	r := &view.files.receive
+	view.writtenClip = desktopClipboardWrite{}
 	r.written = desktopFileWrite{generation: state.clipboardGeneration.Load()}
 	if err := state.options.SetClipboardFiles(files.Paths); err != nil {
 		state.status = fmt.Sprintf(m.DesktopFilesReceiveFailedFmt, err)

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
+	"motty/internal/rdpcore/protocol/cliprdr"
 )
 
 // confirmedDesktop follows the RDP clipboard channel's offer state: an offer
@@ -275,5 +277,472 @@ func TestDesktopPasteFilesBeforeClipboardNotification(t *testing.T) {
 	waitUntil(t, state, "file offer", func() bool { return !session.desk.files.busy() })
 	if !remote.pasted() || len(remote.offered()) != 1 {
 		t.Fatalf("offers=%v, keys=%+v", remote.offered(), remote.keys)
+	}
+}
+
+type rdpSelfEchoDesktop struct {
+	*fileDesktop
+	handler    *cliprdr.Handler
+	remoteText string
+	hasRemote  bool
+	remotePNG  []byte
+	hasImage   bool
+	sentOffers []string
+}
+
+func newRDPSelfEchoDesktop() *rdpSelfEchoDesktop {
+	d := &rdpSelfEchoDesktop{fileDesktop: newFileDesktop()}
+	h := cliprdr.NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	h.OnTextData(func(text string) {
+		d.remoteText, d.hasRemote = text, true
+	})
+	h.ProcessPDU([]byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}) // CB_MONITOR_READY
+	d.handler = h
+	return d
+}
+
+func (d *rdpSelfEchoDesktop) Info() desktop.Info { return desktop.Info{Protocol: "RDP"} }
+
+func (d *rdpSelfEchoDesktop) SetClipboard(text string) error {
+	d.sentOffers = append(d.sentOffers, text)
+	return d.handler.SetLocalClipboard(text)
+}
+
+func (d *rdpSelfEchoDesktop) RemoteClipboard() (string, bool) {
+	text, ok := d.remoteText, d.hasRemote
+	d.remoteText, d.hasRemote = "", false
+	return text, ok
+}
+
+func (d *rdpSelfEchoDesktop) RemoteClipboardImage() ([]byte, bool) {
+	png, ok := d.remotePNG, d.hasImage
+	d.remotePNG, d.hasImage = nil, false
+	return png, ok
+}
+
+func (d *rdpSelfEchoDesktop) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
+	s := d.handler.OfferStatus()
+	return desktop.ClipboardOfferStatus{
+		Version: s.Version, Ready: s.Ready, Pending: s.Pending, Accepted: s.Accepted, Rejected: s.Rejected,
+	}
+}
+
+func (d *rdpSelfEchoDesktop) InvalidateClipboardReads() { d.handler.InvalidateReads() }
+
+func (d *rdpSelfEchoDesktop) pushRemoteText(text string) {
+	list := make([]byte, 8+36)
+	list[0] = 0x02 // CB_FORMAT_LIST
+	list[4] = 36
+	list[8] = 13 // CF_UNICODETEXT
+	d.handler.ProcessPDU(list)
+	_ = d.handler.RequestRemoteText()
+	d.respondRemoteText(text)
+}
+
+func (d *rdpSelfEchoDesktop) beginRemoteText() {
+	list := make([]byte, 8+36)
+	list[0] = 0x02 // CB_FORMAT_LIST
+	list[4] = 36
+	list[8] = 13 // CF_UNICODETEXT
+	d.handler.ProcessPDU(list)
+	_ = d.handler.RequestRemoteText()
+}
+
+func (d *rdpSelfEchoDesktop) respondRemoteText(text string) {
+	u16 := make([]byte, (len(text)+1)*2)
+	for i := 0; i < len(text); i++ {
+		u16[i*2] = text[i]
+	}
+	pdu := make([]byte, 8+len(u16))
+	pdu[0], pdu[2] = 0x05, 0x01 // CB_FORMAT_DATA_RESPONSE, CB_RESPONSE_OK
+	n := uint32(len(u16))
+	pdu[4], pdu[5], pdu[6], pdu[7] = byte(n), byte(n>>8), byte(n>>16), byte(n>>24)
+	copy(pdu[8:], u16)
+	d.handler.ProcessPDU(pdu)
+}
+
+// A delayed OS clipboard notification for Motty's own remote text write must
+// not cause subsequent remote copies to be dropped before offerClipboard runs.
+func TestRDPClipboardSelfEchoKeepsRemoteText(t *testing.T) {
+	remote := newRDPSelfEchoDesktop()
+	local := "initial"
+	sequence := uint32(1)
+	state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+		ClipboardText: func() (string, error) { return local, nil },
+		SetClipboardText: func(text string) error {
+			local = text
+			sequence++
+			return nil
+		},
+	})
+	state.options.ClipboardSequence = func() uint32 { return sequence }
+	state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+		local = text
+		sequence++
+		return sequence, nil
+	}
+	session.desk.session = remote
+	view := session.desk
+	state.syncDesktopSharing(view)
+	state.offerClipboard()
+
+	for _, want := range []string{"first", "second", "third"} {
+		remote.pushRemoteText(want)
+		state.pumpDesktop(session)
+		if local != want {
+			t.Fatalf("local clipboard = %q, want %q", local, want)
+		}
+		// Delayed WM_CLIPBOARDUPDATE for Motty's own write arrives before the next pumpDesktop.
+		state.ClipboardChanged()
+	}
+	state.offerClipboard()
+
+	// Outbound A->B copy must continue to work.
+	local = "from-A"
+	sequence++
+	state.ClipboardChanged()
+	state.offerClipboard()
+	if got := remote.sentOffers; len(got) == 0 || got[len(got)-1] != "from-A" {
+		t.Fatalf("outbound offers = %v, want trailing %q", got, "from-A")
+	}
+}
+
+// A delayed OS clipboard notification for Motty's own remote text write must
+// not invalidate an in-flight CB_FORMAT_DATA_RESPONSE for the next copy.
+func TestRDPClipboardSelfEchoPreservesInFlightResponse(t *testing.T) {
+	remote := newRDPSelfEchoDesktop()
+	local := "initial"
+	sequence := uint32(1)
+	state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+		ClipboardText: func() (string, error) { return local, nil },
+		SetClipboardText: func(text string) error {
+			local = text
+			sequence++
+			return nil
+		},
+	})
+	state.options.ClipboardSequence = func() uint32 { return sequence }
+	state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+		local = text
+		sequence++
+		return sequence, nil
+	}
+	session.desk.session = remote
+	view := session.desk
+	state.syncDesktopSharing(view)
+	state.offerClipboard()
+
+	remote.pushRemoteText("first")
+	state.pumpDesktop(session)
+	if local != "first" {
+		t.Fatalf("step 1: local = %q, want %q", local, "first")
+	}
+
+	remote.beginRemoteText()
+	// Delayed notification from "first" arrives while "second" is in flight.
+	state.ClipboardChanged()
+	state.offerClipboard()
+
+	remote.respondRemoteText("second")
+	state.pumpDesktop(session)
+	if local != "second" {
+		t.Fatalf("local = %q, want %q", local, "second")
+	}
+}
+
+// Real local copies, missing/zero native sequences, and focus changes must
+// fail closed so a stale remote copy never overwrites a local clipboard change.
+func TestRDPClipboardSelfEchoFailsClosed(t *testing.T) {
+	t.Run("new local sequence", func(t *testing.T) {
+		remote := newRDPSelfEchoDesktop()
+		local := "initial"
+		sequence := uint32(1)
+		state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+			ClipboardText: func() (string, error) { return local, nil },
+			SetClipboardText: func(text string) error {
+				local = text
+				sequence++
+				return nil
+			},
+		})
+		state.options.ClipboardSequence = func() uint32 { return sequence }
+		state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+			local = text
+			sequence++
+			return sequence, nil
+		}
+		session.desk.session = remote
+		view := session.desk
+		state.syncDesktopSharing(view)
+		state.offerClipboard()
+
+		remote.pushRemoteText("first")
+		state.pumpDesktop(session)
+
+		// User copies locally (even before offerClipboard), advancing sequence.
+		remote.beginRemoteText()
+		local = "local"
+		sequence++
+		state.ClipboardChanged()
+		state.offerClipboard()
+
+		remote.respondRemoteText("stale-remote")
+		state.pumpDesktop(session)
+		if local != "local" {
+			t.Fatalf("local = %q, want %q", local, "local")
+		}
+	})
+
+	t.Run("zero sequence fails closed", func(t *testing.T) {
+		remote := newRDPSelfEchoDesktop()
+		local := "initial"
+		state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+			ClipboardText: func() (string, error) { return local, nil },
+			SetClipboardText: func(text string) error {
+				local = text
+				return nil
+			},
+		})
+		state.options.ClipboardSequence = func() uint32 { return 0 }
+		session.desk.session = remote
+		view := session.desk
+		state.syncDesktopSharing(view)
+		state.offerClipboard()
+
+		remote.pushRemoteText("first")
+		state.pumpDesktop(session)
+		remote.beginRemoteText()
+		state.ClipboardChanged()
+		state.offerClipboard()
+		remote.respondRemoteText("second")
+		state.pumpDesktop(session)
+		if local != "first" {
+			t.Fatalf("zero sequence unexpectedly accepted notification: local = %q", local)
+		}
+	})
+
+	t.Run("focus change clears written write", func(t *testing.T) {
+		remote := newRDPSelfEchoDesktop()
+		local := "initial"
+		sequence := uint32(1)
+		state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+			ClipboardText: func() (string, error) { return local, nil },
+			SetClipboardText: func(text string) error {
+				local = text
+				sequence++
+				return nil
+			},
+		})
+		state.options.ClipboardSequence = func() uint32 { return sequence }
+		state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+			local = text
+			sequence++
+			return sequence, nil
+		}
+		session.desk.session = remote
+		view := session.desk
+		state.syncDesktopSharing(view)
+		state.offerClipboard()
+
+		remote.pushRemoteText("first")
+		state.pumpDesktop(session)
+		state.windowInactive = true
+		state.syncDesktopSharing(view)
+		state.windowInactive = false
+		state.syncDesktopSharing(view)
+		// After focus returns, a delayed notification must not be treated as a
+		// self-echo of the pre-focus write.
+		remote.beginRemoteText()
+		state.ClipboardChanged()
+		state.offerClipboard()
+		remote.respondRemoteText("second")
+		state.pumpDesktop(session)
+		if local != "first" {
+			t.Fatalf("post-focus notification unexpectedly accepted remote copy: local = %q", local)
+		}
+	})
+}
+
+// A delayed notification for Motty's own remote image write must not drop or
+// invalidate the next remote text copy either.
+func TestRDPClipboardSelfEchoAfterRemoteImage(t *testing.T) {
+	remote := newRDPSelfEchoDesktop()
+	local := ""
+	sequence := uint32(1)
+	state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+		ClipboardText: func() (string, error) { return local, nil },
+		SetClipboardText: func(text string) error {
+			local = text
+			sequence++
+			return nil
+		},
+		SetClipboardImage: func([]byte) error {
+			sequence++
+			return nil
+		},
+	})
+	state.options.ClipboardSequence = func() uint32 { return sequence }
+	state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+		local = text
+		sequence++
+		return sequence, nil
+	}
+	state.options.SetClipboardImageWithSequence = func([]byte) (uint32, error) {
+		sequence++
+		return sequence, nil
+	}
+	session.desk.session = remote
+	view := session.desk
+	state.syncDesktopSharing(view)
+	state.offerClipboard()
+
+	remote.remotePNG, remote.hasImage = []byte("png"), true
+	state.pumpDesktop(session)
+
+	remote.pushRemoteText("after-image")
+	state.ClipboardChanged()
+	state.pumpDesktop(session)
+	if local != "after-image" {
+		t.Fatalf("local = %q, want %q", local, "after-image")
+	}
+}
+
+// A local copy that races past the native write's lock release, or whose OS
+// notification is coalesced with the self-echo, must remain authoritative.
+func TestRDPClipboardSelfEchoKeepsNewerLocalCopyAuthoritative(t *testing.T) {
+	t.Run("local copy races before write returns", func(t *testing.T) {
+		remote := newRDPSelfEchoDesktop()
+		local := "initial"
+		sequence := uint32(1)
+		state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+			ClipboardText: func() (string, error) { return local, nil },
+		})
+		state.options.ClipboardSequence = func() uint32 { return sequence }
+		writes := 0
+		state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+			writes++
+			if writes == 1 {
+				// Simulate native write completing at sequence=2, then another
+				// local copy claiming sequence=3 before this call returns.
+				sequence++
+				written := sequence
+				local = "local-winner"
+				sequence++
+				return written, nil
+			}
+			local = text
+			sequence++
+			return sequence, nil
+		}
+		session.desk.session = remote
+		view := session.desk
+		state.syncDesktopSharing(view)
+		state.offerClipboard()
+
+		remote.pushRemoteText("remote-first")
+		state.pumpDesktop(session)
+
+		// Coalesced single OS notification arrives while another remote copy is ready.
+		state.ClipboardChanged()
+		remote.pushRemoteText("stale-remote")
+		state.pumpDesktop(session)
+		if local != "local-winner" {
+			t.Fatalf("local = %q, want %q", local, "local-winner")
+		}
+
+		// offerClipboard must treat the local copy as authoritative and offer it.
+		state.offerClipboard()
+		if got := remote.sentOffers; len(got) == 0 || got[len(got)-1] != "local-winner" {
+			t.Fatalf("outbound offers = %v, want trailing %q", got, "local-winner")
+		}
+	})
+
+	t.Run("unreported local copy before self-echo", func(t *testing.T) {
+		remote := newRDPSelfEchoDesktop()
+		local := "initial"
+		sequence := uint32(1)
+		state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+			ClipboardText: func() (string, error) { return local, nil },
+		})
+		state.options.ClipboardSequence = func() uint32 { return sequence }
+		state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+			local = text
+			sequence++
+			return sequence, nil
+		}
+		session.desk.session = remote
+		view := session.desk
+		state.syncDesktopSharing(view)
+		state.offerClipboard()
+
+		remote.pushRemoteText("remote-first")
+		state.pumpDesktop(session)
+
+		// User copies locally before the OS delivers any WM_CLIPBOARDUPDATE.
+		local = "local-before-notify"
+		sequence++
+		remote.beginRemoteText()
+		remote.respondRemoteText("stale-remote")
+		state.pumpDesktop(session)
+		if local != "local-before-notify" {
+			t.Fatalf("local = %q, want %q", local, "local-before-notify")
+		}
+		state.offerClipboard()
+		if got := remote.sentOffers; len(got) == 0 || got[len(got)-1] != "local-before-notify" {
+			t.Fatalf("outbound offers = %v, want trailing %q", got, "local-before-notify")
+		}
+	})
+}
+
+// Transitioning from remote text to local copied files must not drop the file
+// offer or overwrite it with a stale remote text copy, even when notifications
+// are coalesced.
+func TestRDPClipboardSelfEchoTextToFileTransition(t *testing.T) {
+	remote := newRDPSelfEchoDesktop()
+	local := "initial"
+	var files []string
+	sequence := uint32(1)
+	state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+		ClipboardText:  func() (string, error) { return local, nil },
+		ClipboardFiles: func() ([]string, error) { return files, nil },
+	})
+	state.options.ClipboardSequence = func() uint32 { return sequence }
+	state.options.SetClipboardTextWithSequence = func(text string) (uint32, error) {
+		local = text
+		sequence++
+		return sequence, nil
+	}
+	session.desk.session = remote
+	view := session.desk
+	state.syncDesktopSharing(view)
+	state.offerClipboard()
+
+	// Step 1: Remote text arrives and is written locally.
+	remote.pushRemoteText("remote-text")
+	state.pumpDesktop(session)
+	if local != "remote-text" {
+		t.Fatalf("step 1: local = %q, want %q", local, "remote-text")
+	}
+
+	// Step 2: Local user copies files (replacing the text); sequence advances
+	// and the OS coalesces the self-echo with the file copy into one event.
+	paths := copiedFiles(t, "report.txt")
+	files = paths
+	local = ""
+	sequence++
+	state.ClipboardChanged()
+
+	// A stale remote text copy arriving before offerClipboard must not overwrite local files.
+	remote.pushRemoteText("stale-remote-text")
+	state.pumpDesktop(session)
+	if len(files) != 1 || files[0] != paths[0] || local != "" {
+		t.Fatalf("stale remote text crossed file copy: local=%q files=%v", local, files)
+	}
+
+	// offerClipboard must offer the copied files to the remote host.
+	state.offerClipboard()
+	waitUntil(t, state, "file offer", func() bool { return len(remote.offered()) == 1 })
+	if got := remote.offered(); len(got) != 1 || !slices.Equal(got[0], paths) {
+		t.Fatalf("offered files = %v, want %v", got, paths)
 	}
 }

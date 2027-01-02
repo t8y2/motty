@@ -117,6 +117,10 @@ type desktopView struct {
 	pasteStop              func()
 	sentClip               string
 	sentImage              imageDigest
+	// writtenClip records the last remote text or picture write made to the
+	// local clipboard so its asynchronous OS notification is not mistaken for
+	// a new local copy.
+	writtenClip desktopClipboardWrite
 	// imageReceive is the remote picture that was in flight when the user left
 	// the window for another application.
 	imageReceive desktopImageReceive
@@ -824,14 +828,21 @@ func (state *State) pumpDesktop(session *Session) {
 		switch {
 		case hasText:
 			if state.canReceiveDesktopText(view) {
+				generationBefore := state.clipboardGeneration.Load()
 				view.sentClip = text // what the remote has: not to be sent back
 				state.dropPendingRemoteFiles(view)
-				if err := state.options.SetClipboardText(text); err != nil {
+				writeSequence, err := state.writeDesktopClipboardText(text)
+				if err != nil {
+					view.writtenClip = desktopClipboardWrite{}
 					state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
 				} else if view.isVNC() {
 					state.holdDesktopText(text, nil)
 				} else {
 					*state.desktopTextHold() = desktopClipboardHold{}
+					if view.isRDP() {
+						view.sharedGeneration = generationBefore
+						state.recordDesktopClipboardWrite(view, generationBefore, writeSequence)
+					}
 				}
 			}
 		case hasImage:
@@ -846,16 +857,24 @@ func (state *State) pumpDesktop(session *Session) {
 // computer's clipboard. The picture stands for the clipboard from then on: the
 // sync that offers the local clipboard to the remote must not send it back.
 func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
+	generationBefore := state.clipboardGeneration.Load()
+	owns := state.ownsDesktopClipboard(view)
 	view.imageReceive.revoke()
 	state.clipboardImageCache = desktopClipboardImageCache{}
 	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
 	view.sentClip = ""
 	state.dropPendingRemoteFiles(view)
-	if err := state.options.SetClipboardImage(png); err != nil {
+	writeSequence, err := state.writeDesktopClipboardImage(png)
+	if err != nil {
+		view.writtenClip = desktopClipboardWrite{}
 		state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
 		return
 	}
 	*state.desktopTextHold() = desktopClipboardHold{}
+	if view.isRDP() && owns {
+		view.sharedGeneration = generationBefore
+		state.recordDesktopClipboardWrite(view, generationBefore, writeSequence)
+	}
 }
 
 // ClipboardChanged reports that the system clipboard's content changed. It
@@ -906,13 +925,20 @@ func (state *State) offerClipboard() {
 					view.files.epoch.Add(1)
 				}
 			}
-			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && session.desk.sharedGeneration != state.clipboardGeneration.Load() {
-				if !state.keepPendingFileList(session.desk, confirmer) {
+			generation := state.clipboardGeneration.Load()
+			generationChanged := session.desk.sharedGeneration != generation
+			sequenceChanged := session.desk.isRDP() && state.rdpClipboardSequenceChanged(session.desk)
+			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && (generationChanged || sequenceChanged) {
+				selfEcho := !sequenceChanged && session.desk.writtenClip.generation == session.desk.sharedGeneration && state.clipboardWriteCurrent(session.desk, generation)
+				if !selfEcho && !state.keepPendingFileList(session.desk, confirmer) {
 					confirmer.InvalidateClipboardReads()
 				}
 			}
 			state.syncClipboard(session.desk)
-			session.desk.sharedGeneration = state.clipboardGeneration.Load()
+			session.desk.sharedGeneration = generation
+			if generationChanged || sequenceChanged {
+				session.desk.writtenClip = desktopClipboardWrite{}
+			}
 			if wait := session.desk.files.crossHostPaste; wait != nil && wait.source != nil {
 				state.finishDesktopFileCopyPaste(session.desk, wait)
 			}
