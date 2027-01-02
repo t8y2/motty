@@ -4362,7 +4362,7 @@ var traditionalTools = ToolsMessages{
 	LoginPasswordPlaceholder:          "用於堡壘機登入或 su、enable 等指令",
 	MoveLoginPassword:                 "將末行移入密碼欄",
 	LoginPasswordPurpose:              "已儲存的是堡壘機目標密碼。變更用途前，請清空或重新輸入登入後指令密碼。",
-	MenuLoginPaused:                   "請在主機編輯器中核對並儲存堡壘機登入設定。",
+	MenuLoginPaused:                   "請在主機編輯器中核對堡壘機登入設定，重新輸入「登入後指令密碼」並儲存。",
 	LoginCommandStopOnError:           "失敗即停止",
 	LoginCommandContinueOnError:       "忽略失敗繼續執行",
 	LoginCommandStepSuccessFmt:        "登入後指令 [%d/%d] 執行成功 (退出狀態 %d): %s",

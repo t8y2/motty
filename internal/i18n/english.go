@@ -4363,7 +4363,7 @@ var englishTools = ToolsMessages{
 	LoginPasswordPlaceholder:          "For bastion login or a command such as su or enable",
 	MoveLoginPassword:                 "Move last line to password",
 	LoginPasswordPurpose:              "The saved password is for a bastion target. Clear or re-enter it before changing its use.",
-	MenuLoginPaused:                   "Review and save the bastion login settings in the host editor.",
+	MenuLoginPaused:                   "Review the bastion settings in the host editor, re-enter the password for the login command, and save.",
 	LoginCommandStopOnError:           "Stop on failure",
 	LoginCommandContinueOnError:       "Ignore failure and continue",
 	LoginCommandStepSuccessFmt:        "Login command [%d/%d] succeeded (exit status %d): %s",

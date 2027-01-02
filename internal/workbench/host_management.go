@@ -450,10 +450,15 @@ func (state *State) submitHostDialog() {
 		return
 	}
 	if len(loginPasswordChanges) > 0 && !loginPasswordChanges[0].Delete {
-		// Prefilling a previous su/enable password is not consent to use it
-		// for a menu. Only a new edit or a saved menu may authorize that.
-		if !state.editor.loginPassword.AtSavePoint() || source != nil && source.loginSteps.Command != "" {
+		// Only entering the password can authorize a new destination or menu.
+		// Keep the original approval on edits so replaceHost can pause it.
+		if !state.editor.loginPassword.AtSavePoint() {
 			candidate.loginSteps.Command = state.menuApproval(candidate)
+		} else if previous != nil {
+			candidate.loginSteps.Command = previous.loginSteps.Command
+		} else if source != nil && source.loginSteps.Command != "" {
+			// A copy has its own catalog ID and never goes through replaceHost.
+			candidate.loginSteps.Command = pausedMenu
 		}
 	} else if previous != nil && len(loginPasswordChanges) == 0 {
 		// With the vault unavailable, never transfer a menu password to

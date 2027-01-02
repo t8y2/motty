@@ -154,8 +154,9 @@ func TestLoginPasswordMoveLastLine(t *testing.T) {
 		t.Fatal("did not save the commands and password separately")
 	}
 	state.openEditHostID(h.ID)
+	state.editor.label.Insert("2")
 	if saveLoginHost(t, state).loginSteps.Command != h.loginSteps.Command {
-		t.Fatal("reopening the host lost menu automation")
+		t.Fatal("renaming the host lost menu automation")
 	}
 	state.openEditHostID(h.ID)
 	for _, cmd := range []string{"", "su"} {
@@ -227,6 +228,43 @@ func TestLoginPasswordCustomMenuDoesNotAnswerOTP(t *testing.T) {
 	}
 }
 
+func TestLoginPasswordMenuApprovalInHostEditor(t *testing.T) {
+	for _, edit := range []string{"address", "account"} {
+		t.Run(edit, func(t *testing.T) {
+			state, world := otpState(t)
+			var now time.Duration
+			state.options.Now = func() time.Duration { return now }
+			editProduction(t, state)
+			state.editor.loginCommand.Insert("alice")
+			state.editor.loginPassword.Insert("target")
+			h := saveLoginHost(t, state)
+			state.openEditHostID(h.ID)
+			if edit == "address" {
+				state.editor.address = *text.NewEditor("other.example.com")
+			} else {
+				state.editor.user.Insert("2")
+			}
+			updated := saveLoginHost(t, state)
+			if updated.loginSteps.Command != pausedMenu {
+				t.Fatal("saving the host authorized the prefilled password for a new destination")
+			}
+			conn := connect(t, state, world)
+			conn.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			shell := conn.shell(t)
+			for _, prompt := range []string{"Login: ", "Password: "} {
+				shell.say("\r\n" + prompt)
+				state.Wake()
+				now += loginCommandGrace + time.Second
+				state.Wake()
+			}
+			if shell.typed() != "" {
+				t.Fatal("sent login input after changing the destination")
+			}
+		})
+	}
+}
+
 func TestLoginPasswordMenuApprovalAfterEdits(t *testing.T) {
 	state, _ := otpState(t)
 	editProduction(t, state)
@@ -240,9 +278,21 @@ func TestLoginPasswordMenuApprovalAfterEdits(t *testing.T) {
 		t.Fatal("changed endpoint did not pause the menu")
 	}
 	state.openEditHostID(updated.ID)
+	state.editor.label.Insert("2")
+	h = saveLoginHost(t, state)
+	if h.loginSteps.Command != pausedMenu {
+		t.Fatal("saving an unrelated edit resumed a paused menu")
+	}
+	state.openEditHostID(h.ID)
+	password := &state.editor.loginPassword
+	if password.String() != "target" {
+		t.Fatal("pausing lost the saved password")
+	}
+	password.SetSelection(text.Range{End: password.RuneCount()})
+	typeInto(state, hitDialogLoginPassword, "target")
 	h = saveLoginHost(t, state)
 	if state.armMenuCommands(h) == nil {
-		t.Fatal("saving the verified destination did not resume login")
+		t.Fatal("re-entering the password did not resume login")
 	}
 	state.secrets.vault = nil
 	state.openEditHostID(h.ID)

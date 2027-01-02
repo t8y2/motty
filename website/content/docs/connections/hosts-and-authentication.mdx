@@ -118,8 +118,9 @@ last reply, it answers a bare `Password:` prompt once. If the shell opens
 directly, Motty skips the password. For an unrecognized menu, set **Login
 command prompt** to match it. An authentication error, a verification code
 prompt or a timeout stops automatic input so you can take over. Only use
-this feature with trusted bastions. If a sync or batch edit changes the
-destination or login account, review and save the host before reconnecting.
+this feature with trusted bastions. Changing the destination, login account,
+menu replies or prompt pauses automatic input. To resume, review the host
+settings, re-enter **Password for login command** and save.
 
 To switch to root with `su`, put one command per line (for example `su - root`
 and then the command to run as root) and save root's password in **Password for
