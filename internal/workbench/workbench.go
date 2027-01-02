@@ -881,26 +881,35 @@ type State struct {
 
 	// pendingFocus asks the click that just ran for the keyboard, for a click
 	// that opened a field of its own and has no event result to carry it out.
-	pendingFocus       gfx.ID
-	tabsClose          tabsClose
-	sessionLink        sessionLink
-	hostDialogMode     hostDialogMode
-	hostDialogID       uint32
-	hostDialogOriginal *Host
-	ruleDelete         ruleDelete
-	ruleManager        ruleManagerUI
-	hostTest           hostTest
-	hostDialogText     string
-	identityCountText  string
-	forwardCountText   string
-	forwardStarts      chan forwardStartResult
-	proxyCountText     string
-	hostImportResult   hostImportResult
-	sessionImport      sessionImportPreview
-	hostCatalogExcel   hostCatalogExcelImport
-	mobaEncoding       mobaEncodingPrompt
-	fileZillaFTPMode   fileZillaEncryptionPrompt
-	knownHosts         knownHostsView
+	pendingFocus         gfx.ID
+	tabsClose            tabsClose
+	sessionLink          sessionLink
+	hostDialogMode       hostDialogMode
+	hostDialogID         uint32
+	hostDialogOriginal   *Host
+	ruleDelete           ruleDelete
+	ruleManager          ruleManagerUI
+	hostTest             hostTest
+	hostDialogText       string
+	identityCountText    string
+	forwardCountText     string
+	forwardStarts        chan forwardStartResult
+	adbForwardClient     adbForwardClient
+	adbForwardJobs       sync.WaitGroup
+	detachedADBForwards  map[*adbForwardRun]struct{}
+	adbForwardClosed     chan struct{}
+	adbForwardChecks     chan adbForwardCheck
+	adbForwardCheckTimer *time.Timer
+	adbForwardTimerFired atomic.Bool
+	adbForwardCheckedAt  time.Time
+	adbForwardChecking   int
+	proxyCountText       string
+	hostImportResult     hostImportResult
+	sessionImport        sessionImportPreview
+	hostCatalogExcel     hostCatalogExcelImport
+	mobaEncoding         mobaEncodingPrompt
+	fileZillaFTPMode     fileZillaEncryptionPrompt
+	knownHosts           knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
 	selectedWorkspaceTemplateID   string
@@ -1757,6 +1766,13 @@ func (state *State) Close() {
 	state.vaultSSHAgentEnabled = false
 	state.closed = true
 	state.closeTabPreview()
+	if state.adbForwardClosed != nil {
+		close(state.adbForwardClosed)
+	}
+	if state.adbForwardCheckTimer != nil {
+		state.adbForwardCheckTimer.Stop()
+		state.adbForwardCheckTimer = nil
+	}
 	state.remote.auto.enabled = false
 	state.closeRemoteProcessDetails()
 	state.closeRemoteContainerDetails()
@@ -1845,6 +1861,10 @@ func (state *State) Close() {
 		state.finishSessionLog(&state.sessions[index], sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	}
 	state.closeSessionLogs()
+	for run := range state.detachedADBForwards {
+		run.stop()
+	}
+	state.detachedADBForwards = nil
 	for index := range state.forwards {
 		state.forwards[index].stop()
 	}
@@ -1877,6 +1897,8 @@ func New(options Options) *State {
 		nextIdentityID:               1,
 		nextForwardID:                1,
 		forwardStarts:                make(chan forwardStartResult, 16),
+		adbForwardClosed:             make(chan struct{}),
+		adbForwardChecks:             make(chan adbForwardCheck, 16),
 		nextProxyID:                  1,
 		activeSection:                sectionHosts,
 		language:                     i18n.English,

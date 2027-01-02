@@ -1,6 +1,10 @@
 package workbench
 
-import "motty/internal/portforward"
+import (
+	"time"
+
+	"motty/internal/portforward"
+)
 
 // Port forwards live in the process, not in one window: the windows of a Group
 // share the saved rules, and a listener or remote bind can exist only once.
@@ -16,6 +20,7 @@ type forwardShare struct {
 	runner        *portforward.Forward
 	pending       bool
 	starting      bool
+	adbActive     bool
 	status        forwardStatus
 	detail        string
 	lastError     string
@@ -26,7 +31,7 @@ type forwardShare struct {
 // active reports whether the owner has a listener, a waiting bind, or a start
 // in flight for the rule.
 func (share forwardShare) active() bool {
-	return share.runner != nil || share.pending || share.starting
+	return share.runner != nil || share.pending || share.starting || share.adbActive
 }
 
 // forwardConfigSnapshot keeps only the saved configuration of a forward for
@@ -45,6 +50,10 @@ func forwardConfigSnapshot(forward forwardRecord) forwardRecord {
 	forward.detail = ""
 	forward.cells = [4]string{}
 	forward.mirrorOwner = nil
+	forward.adbActive = false
+	forward.adbSerial = ""
+	forward.adbRun = nil
+	forward.adbActivatedAt = time.Time{}
 	return forward
 }
 
@@ -61,7 +70,7 @@ func (group *Group) publishForward(forward forwardRecord, owner *State) {
 	if active {
 		share = &forwardShare{
 			owner: owner, config: forwardConfigSnapshot(forward),
-			runner: forward.runner, pending: forward.pending, starting: forward.starting,
+			runner: forward.runner, pending: forward.pending, starting: forward.starting, adbActive: forward.adbActive,
 			status: forward.status, detail: forward.detail, lastError: forward.lastError,
 			runnerVersion: forward.runnerVersion, listenerURL: forward.listenerURL(),
 		}
@@ -158,6 +167,9 @@ func (state *State) forwardActive(forward *forwardRecord) bool {
 // forwardListenerURL returns the browser address for a local forward that is
 // listening, whether this window or another window of the process owns it.
 func (state *State) forwardListenerURL(forward *forwardRecord) string {
+	if forward.Mode == portforward.ModeADBForward && forward.adbActive {
+		return forward.listenerURL()
+	}
 	if forward.runner != nil {
 		return forward.listenerURL()
 	}
