@@ -24,7 +24,24 @@ func removeHostFromRecord(line, host, keyType string) string {
 	if err != nil || marker != "" || known.Type() != keyType {
 		return line
 	}
-	if !hostPatternMatches(hosts, host) {
+	lowerHost := strings.ToLower(host)
+	matches := func(patterns []string) (asGiven, lower bool) {
+		asGiven = hostPatternMatches(patterns, host)
+		if len(patterns) > 0 && strings.HasPrefix(patterns[0], "|") {
+			if lowerHost != host {
+				lower = hostPatternMatches(patterns, lowerHost)
+			}
+			return asGiven, lower
+		}
+		lowerPatterns := make([]string, len(patterns))
+		for i, pattern := range patterns {
+			lowerPatterns[i] = strings.ToLower(pattern)
+		}
+		lower = hostPatternMatches(lowerPatterns, lowerHost)
+		return asGiven, lower
+	}
+	asGiven, lower := matches(hosts)
+	if !asGiven && !lower {
 		return line
 	}
 	if len(hosts) == 1 && strings.HasPrefix(hosts[0], "|") {
@@ -37,7 +54,7 @@ func removeHostFromRecord(line, host, keyType string) string {
 	patterns := strings.Join(hosts, ",")
 	hosts = slices.DeleteFunc(hosts, func(pattern string) bool {
 		patHost, patPort, negate, ok := parseHostPattern(pattern)
-		return ok && !negate && patPort == wantPort && patHost == wantHost
+		return ok && !negate && patPort == wantPort && strings.EqualFold(patHost, wantHost)
 	})
 	hasPositive := slices.ContainsFunc(hosts, func(pattern string) bool {
 		_, _, negate, ok := parseHostPattern(pattern)
@@ -46,7 +63,11 @@ func removeHostFromRecord(line, host, keyType string) string {
 	if !hasPositive {
 		return ""
 	}
-	if hostPatternMatches(hosts, host) {
+	asGiven, lower = matches(hosts)
+	if lower {
+		hosts = append(hosts, "!"+lowerHost)
+	}
+	if asGiven && host != lowerHost {
 		hosts = append(hosts, "!"+host)
 	}
 	return strings.Replace(line, patterns, strings.Join(hosts, ","), 1)

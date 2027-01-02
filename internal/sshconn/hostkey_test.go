@@ -197,6 +197,7 @@ func TestRememberReplacingExcludesHostFromMatchingPatterns(t *testing.T) {
 		target    string
 		sibling   string
 		unchanged bool
+		want      string
 	}{
 		{
 			name:    "same line wildcard",
@@ -235,6 +236,32 @@ func TestRememberReplacingExcludesHostFromMatchingPatterns(t *testing.T) {
 			target:  "a.example:22",
 			sibling: "b.example:22",
 		},
+		{
+			name:    "uppercase same record",
+			records: knownhosts.Line([]string{"a.example", "b.example"}, oldKey) + "\n",
+			target:  "A.EXAMPLE:22",
+			sibling: "b.example:22",
+		},
+		{
+			name:    "uppercase wildcard",
+			records: knownhosts.Line([]string{"*.example"}, oldKey) + "\n",
+			target:  "A.EXAMPLE:22",
+			sibling: "b.example:22",
+			want:    "*.example,!a.example ",
+		},
+		{
+			name:    "uppercase matching wildcard",
+			records: knownhosts.Line([]string{"*.EXAMPLE"}, oldKey) + "\n",
+			target:  "A.EXAMPLE:22",
+			sibling: "B.EXAMPLE:22",
+			want:    "*.EXAMPLE,!a.example,!A.EXAMPLE ",
+		},
+		{
+			name:    "uppercase hashed host",
+			records: knownhosts.Line([]string{knownhosts.HashHostname("a.example")}, oldKey) + "\n" + knownhosts.Line([]string{knownhosts.HashHostname("b.example")}, oldKey) + "\n",
+			target:  "A.EXAMPLE:22",
+			sibling: "b.example:22",
+		},
 	}
 	remote := &net.TCPAddr{IP: net.ParseIP("192.0.2.7"), Port: 22}
 	for _, tc := range cases {
@@ -250,13 +277,16 @@ func TestRememberReplacingExcludesHostFromMatchingPatterns(t *testing.T) {
 			if err := keys.rememberReplacing(tc.target, newKey); err != nil {
 				t.Fatal(err)
 			}
-			if tc.unchanged {
+			if tc.unchanged || tc.want != "" {
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.HasPrefix(string(data), tc.records) {
+				if tc.unchanged && !strings.HasPrefix(string(data), tc.records) {
 					t.Fatalf("already-negated record was rewritten:\n%s", data)
+				}
+				if tc.want != "" && !strings.HasPrefix(string(data), tc.want) {
+					t.Fatalf("record = %q, want prefix %q", string(data), tc.want)
 				}
 			}
 			reloaded, err := newHostKeys(path)
@@ -268,6 +298,11 @@ func TestRememberReplacingExcludesHostFromMatchingPatterns(t *testing.T) {
 			}
 			if err := reloaded.callback(tc.target, remote, oldKey); err == nil {
 				t.Fatal("the old key is still trusted after a replacement")
+			}
+			if lower := strings.ToLower(tc.target); lower != tc.target {
+				if err := reloaded.callback(lower, remote, oldKey); err == nil {
+					t.Fatal("the old key is still trusted for the lower case host after a replacement")
+				}
 			}
 			if err := reloaded.callback(tc.sibling, remote, oldKey); err != nil {
 				t.Fatalf("the sibling host's key is no longer trusted: %v", err)
