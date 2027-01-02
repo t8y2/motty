@@ -357,8 +357,9 @@ func (c *Config) Rename(from, to string) error {
 	if !equalFold(from, to) && c.Ownership(to) != Absent {
 		return ErrExists
 	}
-	header := blocks[0].header
-	blocks[0].d.setText(header, replaceValue(blocks[0].d.lines[header].text, to))
+	for _, own := range blocks {
+		own.d.setText(own.header, replaceValue(own.d.lines[own.header].text, to))
+	}
 	c.stale = true
 	return nil
 }

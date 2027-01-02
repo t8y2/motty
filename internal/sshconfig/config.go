@@ -115,6 +115,11 @@ func (c *Config) Changed() bool {
 // The first time a file is rewritten, its previous content is kept beside it
 // under the same name with ".motty-backup" added.
 func (c *Config) Save() error {
+	return c.save(os.Rename)
+}
+
+// save takes the replacement step so a test can make it fail part way.
+func (c *Config) save(rename func(string, string) error) error {
 	var edited []stagedDoc
 	for _, path := range c.order {
 		d := c.docs[path]
@@ -147,7 +152,7 @@ func (c *Config) Save() error {
 		}
 	}
 	for i, edit := range edited {
-		if err := os.Rename(edit.next, edit.doc.path); err != nil {
+		if err := rename(edit.next, edit.doc.path); err != nil {
 			saveErr := fmt.Errorf("replace SSH config %s: %w", edit.doc.path, err)
 			for j := i - 1; j >= 0; j-- {
 				saveErr = errors.Join(saveErr, edited[j].restore())

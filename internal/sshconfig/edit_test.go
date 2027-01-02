@@ -232,6 +232,139 @@ func TestRenameKeepsTheBlock(t *testing.T) {
 	}
 }
 
+func TestRenameKeepsAllDedicatedBlocks(t *testing.T) {
+	config, path := loadText(t, "Host old\n HostName server.example\nHost old\n User deploy\n Port 2222\n")
+	if err := config.Rename("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(config *Config) {
+		t.Helper()
+		host, ok := config.Host("new")
+		if !ok || host.HostName != "server.example" || host.User != "deploy" || host.Port != 2222 {
+			t.Errorf("evaluated host = %+v, %v", host, ok)
+		}
+		if host, ok := config.Host("old"); ok {
+			t.Errorf("old alias remains: %+v", host)
+		}
+	}
+	check(config)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(reloaded)
+}
+
+func loadCrossFileRename(t *testing.T) (*Config, map[string]string) {
+	t.Helper()
+	directory := canonicalPath(t.TempDir())
+	includedDir := filepath.Join(directory, "config.d")
+	if err := os.Mkdir(includedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(directory, "config")
+	included := filepath.Join(includedDir, "work.conf")
+	before := map[string]string{
+		root:     "Include config.d/work.conf\r\nHost old # keep\r\n  HostName server.example\r\n",
+		included: "Host old\n\tUser deploy\n\tPort 2222\n",
+	}
+	for path, content := range before {
+		writeTestConfig(t, path, content)
+	}
+	config, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Rename("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	return config, before
+}
+
+func checkCrossFileRenameUnchanged(t *testing.T, config *Config, before map[string]string) {
+	t.Helper()
+	for path, want := range before {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v; want %q", path, data, err, want)
+		}
+		if got := string(config.docs[path].raw); got != want {
+			t.Errorf("loaded bytes for %s = %q, want %q", path, got, want)
+		}
+		matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".ssh-config-*.tmp"))
+		if err != nil || len(matches) != 0 {
+			t.Errorf("temporary files remain beside %s: %v, %v", path, matches, err)
+		}
+	}
+	if !config.Changed() {
+		t.Error("failed save discarded the edits")
+	}
+}
+
+func TestRenameAcrossFilesStagesBeforeReplacing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	config, before := loadCrossFileRename(t)
+	directory := filepath.Join(filepath.Dir(config.Path()), "config.d")
+	t.Cleanup(func() { os.Chmod(directory, 0o700) })
+	if err := os.Chmod(directory, 0o500); err != nil {
+		t.Skipf("cannot make directory read-only: %v", err)
+	}
+	probe, err := os.CreateTemp(directory, ".probe-*")
+	if err == nil {
+		probe.Close()
+		os.Remove(probe.Name())
+		t.Skip("cannot make directory read-only on this filesystem")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if err := config.Save(); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("Save = %v, want permission error", err)
+	}
+	checkCrossFileRenameUnchanged(t, config, before)
+}
+
+func TestRenameAcrossFilesRollsBackFailedReplacement(t *testing.T) {
+	config, before := loadCrossFileRename(t)
+	failure := errors.New("injected replacement failure")
+	replacements := 0
+	err := config.save(func(from, to string) error {
+		replacements++
+		if replacements == 2 {
+			data, err := os.ReadFile(config.Path())
+			want := strings.Replace(before[config.Path()], "Host old", "Host new", 1)
+			if err != nil || string(data) != want {
+				t.Fatalf("first replacement = %q, %v; want %q", data, err, want)
+			}
+			return failure
+		}
+		return os.Rename(from, to)
+	})
+	if !errors.Is(err, failure) || replacements != 2 {
+		t.Fatalf("Save = %v after %d replacements, want injected failure after two", err, replacements)
+	}
+	checkCrossFileRenameUnchanged(t, config, before)
+	if err := config.Save(); err != nil {
+		t.Fatalf("retry Save: %v", err)
+	}
+	for path, content := range before {
+		data, err := os.ReadFile(path)
+		want := strings.Replace(content, "Host old", "Host new", 1)
+		if err != nil || string(data) != want {
+			t.Errorf("retry %s = %q, %v; want %q", path, data, err, want)
+		}
+		backup, err := os.ReadFile(path + backupSuffix)
+		if err != nil || string(backup) != content {
+			t.Errorf("backup of %s = %q, %v; want %q", path, backup, err, content)
+		}
+	}
+}
+
 func TestSaveCreatesMissingFileAndDirectoryPrivately(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".ssh", "config")
 	config, err := Load(path)
