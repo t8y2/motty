@@ -148,6 +148,8 @@ func (c *Config) save(rename func(string, string) error) error {
 		if err := edit.checkOriginal(); err != nil {
 			return err
 		}
+	}
+	for _, edit := range edited {
 		if err := edit.keepBackup(); err != nil {
 			return fmt.Errorf("keep a copy of %s: %w", edit.doc.path, err)
 		}
