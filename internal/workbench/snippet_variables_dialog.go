@@ -110,10 +110,8 @@ func (state *State) snippetReplacesDraft() bool {
 
 func (state *State) declareSnippetVariablesDialog() {
 	prompt := &state.snippetPrompt
-	if prompt.snippetIndex < 0 || prompt.snippetIndex >= len(state.snippets.list) {
-		return
-	}
-	entry := state.snippets.list[prompt.snippetIndex]
+	// The list can be reloaded under the dialog, so it shows what it was opened on.
+	entry := prompt.original
 	m := state.messages.Tools
 
 	title := m.SnippetVarTitle
@@ -293,8 +291,7 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	entry := state.snippets.list[prompt.snippetIndex]
-	if (prompt.compose || prompt.fillSend || entry.BoundHost != "" || prompt.original.BoundHost != "") &&
-		(entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original)) {
+	if entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original) {
 		prompt.dialogError = m.SnippetCancelled
 		return
 	}

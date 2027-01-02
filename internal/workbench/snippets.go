@@ -161,9 +161,9 @@ type snippetsUI struct {
 	countText string
 	// sendAt is where the menu of terminals opens from the Send button.
 	sendAt gfx.Point
-	// deleting is the snippet index plus one the delete confirmation asks about;
-	// zero means no confirmation is open.
-	deleting        int
+	// deleting is the snippet record ID the delete confirmation asks about;
+	// empty means no confirmation is open.
+	deleting        string
 	moveModal       snippetMoveGroupModal
 	quickSaveDialog quickSaveDialog
 
@@ -423,11 +423,15 @@ func (state *State) deleteSnippet(index int) {
 // openSnippetDelete asks before deleting a snippet: a saved command may be the
 // only copy the user has.
 func (state *State) openSnippetDelete(index int) {
-	state.flushInlineSnippetSave()
 	if index < 0 || index >= len(state.snippets.list) {
 		return
 	}
-	state.snippets.deleting = index + 1
+	id := state.snippets.list[index].recordID
+	state.flushInlineSnippetSave()
+	if state.snippetIndexByRecordID(id) < 0 {
+		return
+	}
+	state.snippets.deleting = id
 	state.modal = modalSnippetDelete
 }
 
@@ -435,11 +439,11 @@ func (state *State) openSnippetDelete(index int) {
 func (state *State) clickSnippetDeleteDialog(id gfx.ID) {
 	switch id {
 	case hitSnippetDeleteDismiss, hitSnippetDeleteClose, hitSnippetDeleteCancel:
-		state.snippets.deleting = 0
+		state.snippets.deleting = ""
 		state.closeModal()
 	case hitSnippetDeleteConfirm:
-		index := state.snippets.deleting - 1
-		state.snippets.deleting = 0
+		index := state.snippetIndexByRecordID(state.snippets.deleting)
+		state.snippets.deleting = ""
 		returnToPicker := state.commandPalette.returnToPicker
 		state.closeModal()
 		state.deleteSnippet(index)
@@ -704,8 +708,8 @@ func (state *State) sendSnippetOn(canvas *gfx.Canvas, id gfx.ID, index int) {
 func (state *State) declareSnippetDeleteDialog() {
 	m, form := state.messages.Tools, &state.snippets
 	name := ""
-	if form.deleting > 0 && form.deleting <= len(form.list) {
-		name = form.list[form.deleting-1].Name
+	if index := state.snippetIndexByRecordID(form.deleting); index >= 0 {
+		name = form.list[index].Name
 	}
 	description := fmt.Sprintf(m.SnippetDeleteBodyFmt, name)
 	viewport := dialogViewport()
