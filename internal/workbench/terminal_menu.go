@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	layoutcore "motty/internal/workspace"
@@ -168,7 +169,12 @@ func (state *State) actionAvailable(session *Session, item detected) bool {
 	case actionDownload:
 		return !session.isLocal() && state.filesReachable(session)
 	case actionExtract:
-		return session.term.shell != nil && session.host.System != sshconn.SystemWindows && !(session.isLocal() && runtime.GOOS == "windows")
+		// extractLine generates a POSIX command, including its path quoting.
+		if session.term.shell == nil || session.host.System == sshconn.SystemWindows || session.isLocal() && runtime.GOOS == "windows" {
+			return false
+		}
+		kind := session.term.shellKind()
+		return kind == shellkind.POSIX || kind == shellkind.Unknown
 	}
 	return true
 }
@@ -226,8 +232,10 @@ func (state *State) runAction(session *Session, item detected) {
 	case actionDownload:
 		state.showInFiles(session, item.target, sftpReveal{download: true, shellStays: item.link})
 	case actionExtract:
-		// Typed, not run: the user reads the line and presses Enter.
-		state.typed(session, []byte(item.target))
+		// The shell may have changed since the menu opened.
+		if state.actionAvailable(session, item) {
+			state.typed(session, []byte(item.target))
+		}
 	}
 }
 

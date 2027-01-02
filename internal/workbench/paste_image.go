@@ -14,6 +14,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/sftpclient"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 )
 
@@ -185,14 +186,17 @@ func (state *State) finishPasteImage(sessionID uint32, remote string, err error)
 	} else {
 		state.status = fmt.Sprintf(m.PasteImageDoneFmt, remote)
 	}
-	if session.term == nil || session.term.shell == nil {
+	if session.term == nil || session.term.shell == nil || pathHasControl(remote) {
 		return
 	}
 	// A space follows, as it does when a file is dropped on a terminal, so the
 	// next word is not part of the path.
 	quoted := shellEscapePath(remote)
-	if session.isLocal() && (session.wslDistro() != "" || filepath.Separator == '\\') {
-		quoted = quotedPaths([]string{remote}, session.wslDistro(), session.term.shellKind())
+	if session.isLocal() {
+		distro, kind := session.wslDistro(), session.term.shellKind()
+		if distro != "" || filepath.Separator == '\\' || kind == shellkind.PowerShell {
+			quoted = quotedPaths([]string{remote}, distro, kind)
+		}
 	}
 	state.pasteTerminal(session, quoted+" ")
 }

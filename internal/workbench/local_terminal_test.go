@@ -15,6 +15,7 @@ import (
 	"motty/internal/localshell"
 	"motty/internal/remotestats"
 	"motty/internal/remotetools"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
 
@@ -373,6 +374,43 @@ func TestLocalTerminalOffersTheMonitorAndContainerTools(t *testing.T) {
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if hit, ok := hitByID(&canvas, hitSFTPOpen); !ok || hit.Disabled {
 		t.Fatalf("Files should be offered for this computer's files: %+v, %v", hit, ok)
+	}
+}
+
+func TestLocalTerminalPowerShellImagePaste(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	session.HostID = localHostID
+	session.term.shell = kindShell{shell, shellkind.PowerShell}
+
+	state.finishPasteImage(session.ID, "/cache/Pat's files/$HOME/paste.png", nil)
+	if got, want := shell.typed(), "'/cache/Pat''s files/$HOME/paste.png' "; got != want {
+		t.Fatalf("image paste wrote %q, want %q", got, want)
+	}
+	before := shell.typed()
+	state.finishPasteImage(session.ID, "/cache/a\nb/paste.png", nil)
+	if got := shell.typed(); got != before {
+		t.Fatalf("image path with a control character changed input to %q", got)
+	}
+}
+
+func TestLocalTerminalExtractRequiresPOSIX(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	session.HostID = localHostID
+	item := detected{kind: actionExtract, target: extractLine("docs.zip")}
+	session.term.shell = kindShell{shell, shellkind.POSIX}
+	if state.actionAvailable(session, item) != (runtime.GOOS != "windows") {
+		t.Fatal("unexpected Extract availability for a POSIX shell")
+	}
+	session.term.shell = kindShell{shell, shellkind.PowerShell}
+	if state.actionAvailable(session, item) {
+		t.Fatal("PowerShell offered a POSIX Extract command")
+	}
+	// The shell can change between opening the menu and choosing the action.
+	state.runAction(session, item)
+	if got := shell.typed(); got != "" {
+		t.Fatalf("stale Extract action wrote %q to PowerShell", got)
 	}
 }
 
