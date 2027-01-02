@@ -523,9 +523,13 @@ func (h *oaHandler) slot(d oaToolDelta) *oaPartial {
 		idx = *d.Index
 	case d.ID != "" && len(h.calls) > 0:
 		idx = h.last + 1
-		for _, c := range h.calls {
+		for i, c := range h.calls {
 			if c.id == d.ID {
-				idx = h.last
+				idx = i
+				break
+			}
+			if i >= idx {
+				idx = i + 1
 			}
 		}
 	case len(h.calls) > 0:
