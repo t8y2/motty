@@ -2632,6 +2632,8 @@ var englishAISettings = AISettingsMessages{
 	MCPCopyFailed:               "Copy failed",
 	MCPToken:                    "Access token",
 	MCPTokenDesc:                "Resetting disconnects all clients.",
+	MCPTokenAutomatic:           "Automatic",
+	MCPTokenInvalidRow:          "Use at least 24 characters: letters, digits, and - . _ ~ + / = only.",
 	MCPReset:                    "Reset token",
 	MCPResetDone:                "Token reset",
 

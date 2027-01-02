@@ -2632,6 +2632,8 @@ var chineseAISettings = AISettingsMessages{
 	MCPCopyFailed:               "复制失败",
 	MCPToken:                    "访问令牌",
 	MCPTokenDesc:                "重置会断开所有客户端。",
+	MCPTokenAutomatic:           "自动生成",
+	MCPTokenInvalidRow:          "至少 24 个字符，仅可包含字母、数字及 - . _ ~ + / =。",
 	MCPReset:                    "重置令牌",
 	MCPResetDone:                "令牌已重置",
 

@@ -336,6 +336,8 @@ type AISettingsMessages struct {
 	MCPCopyFailed               string
 	MCPToken                    string
 	MCPTokenDesc                string
+	MCPTokenAutomatic           string
+	MCPTokenInvalidRow          string
 	MCPReset                    string
 	MCPResetDone                string
 	MCPConfig                   string

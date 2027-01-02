@@ -952,11 +952,13 @@ func (state *State) bindAIInputFields() {
 	cfg.stepsInput.Restrict(decimalDigit, 3)
 	cfg.mcpPortInput.Restrict(decimalDigit, 5)
 	cfg.mcpListenHostInput.Restrict(printableLine, 64)
+	cfg.mcpTokenInput.Restrict(printableLine, 1024)
 	cfg.agentCmdInput.Restrict(printableLine, 4096)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
 	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
 	cfg.mcpListenHostField.Bind(&cfg.mcpListenHostInput)
+	cfg.mcpTokenField.Bind(&cfg.mcpTokenInput)
 	cfg.agentCmdField.Bind(&cfg.agentCmdInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
@@ -1054,6 +1056,40 @@ func (state *State) declareAIMCPListenHostField() ui.Box {
 	m := state.messages.AISettings
 	return ui.TextField(&cfg.mcpListenHostField, m.MCPListenHost, defaultForwardBindAddress, ui.WithID(hitAISetMCPListenHost)).
 		Size(160, 32)
+}
+
+// declareAIMCPTokenField declares the custom master token's field. Tab reaches
+// it as well as a press: when the field gains the keyboard it opens an edit
+// seeded with the stored token and selected whole, so the token can be typed
+// over and applied with Enter, or left with Tab, without a pointer. Once the
+// edit is committed or cancelled the field stays closed while it keeps the
+// focus, and opens again when the keyboard comes back to it.
+func (state *State) declareAIMCPTokenField() ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	focused := false
+	if canvas := ui.Canvas(); canvas != nil {
+		focused = canvas.Focused() == hitAISetMCPToken
+	}
+	switch {
+	case !focused:
+		cfg.mcpTokenFocusOpened = false
+	case cfg.mcpTokenEditing:
+		cfg.mcpTokenFocusOpened = true
+	case !cfg.mcpTokenFocusOpened:
+		state.aiOpenMCPTokenEdit()
+		cfg.mcpTokenFocusOpened = true
+	}
+	if !cfg.mcpTokenEditing {
+		stored := state.ai.settings.mcpToken
+		if cfg.mcpTokenInput.String() != stored {
+			cfg.mcpTokenInput.SetSelection(text.Range{Start: 0, End: cfg.mcpTokenInput.RuneCount()})
+			cfg.mcpTokenInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(&cfg.mcpTokenField, m.MCPToken, m.MCPTokenAutomatic, ui.WithID(hitAISetMCPToken)).
+		Secure().Size(260, 32)
 }
 
 func (state *State) aiMCPListenHostExposed() bool {
@@ -1281,21 +1317,33 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !localReady)
 		})
 		description, color := m.MCPTokenDesc, pal.muted
-		if state.ai.cfg.tokenReset {
+		if state.ai.cfg.mcpTokenError {
+			description, color = m.MCPTokenInvalidRow, pal.danger
+		} else if state.ai.cfg.tokenReset {
 			description, color = m.MCPResetDone, pal.success
 		}
 		page.mcpFrame(m.MCPToken, description, color, func() {
-			// The two token actions do not fit side by side in a narrow page.
-			if page.width < 500 {
-				ui.Column().Gap(8).Children(func() {
+			tokenButtons := func() {
+				// The two token actions do not fit side by side in a narrow page.
+				if page.width < 500 {
+					ui.Column().Gap(8).Children(func() {
+						page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
+						page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
+					})
+					return
+				}
+				ui.Row().Gap(8).Children(func() {
 					page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
 					page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
 				})
+			}
+			if browserPlatform() {
+				tokenButtons()
 				return
 			}
-			ui.Row().Gap(8).Children(func() {
-				page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
-				page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
+			ui.Column().Gap(8).Children(func() {
+				state.declareAIMCPTokenField()
+				tokenButtons()
 			})
 		})
 		if !browserPlatform() {
