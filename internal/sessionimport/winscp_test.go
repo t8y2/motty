@@ -104,13 +104,12 @@ ProxyPort=2121
 	want := []Entry{
 		{Protocol: FTP, FTPMode: ftpclient.TLSOff, Name: "Plain", Group: "web", Host: "ftp.example", User: "ops", Port: 21, Source: "WinSCP.ini"},
 		{Protocol: FTP, FTPMode: ftpclient.TLSImplicit, Name: "Implicit", Host: "ftps.example", Port: 990, Source: "WinSCP.ini"},
-		{Protocol: FTP, FTPMode: ftpclient.TLSRequired, Name: "SSL", Host: "ssl.example", Port: 21, Source: "WinSCP.ini"},
 		{Protocol: FTP, FTPMode: ftpclient.TLSRequired, Name: "TLS", Host: "tls.example", User: "login", Port: 2121, Source: "WinSCP.ini",
 			SSHSettings: &SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example:1080"}}},
 		{Protocol: SSH, Name: "SFTP", Host: "ssh.example", Port: 22, Source: "WinSCP.ini"},
 	}
-	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 3 {
-		t.Fatalf("entries = (%+v, %d skipped), want (%+v, 3 skipped)", result.Entries, result.Skipped, want)
+	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 4 {
+		t.Fatalf("entries = (%+v, %d skipped), want (%+v, 4 skipped)", result.Entries, result.Skipped, want)
 	}
 }
 

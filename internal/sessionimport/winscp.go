@@ -205,14 +205,15 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 }
 
 // winSCPFTPMode reads the encryption of an FTP site. WinSCP leaves the key out
-// of a site without any, and tells an old explicit SSL (2) from TLS (3).
+// of a site without any. Motty supports explicit TLS (3), while WinSCP
+// explicit SSL (2) requires a different authentication command.
 func winSCPFTPMode(value string) (ftpclient.TLSMode, bool) {
 	switch value {
 	case "", "0":
 		return ftpclient.TLSOff, true
 	case "1":
 		return ftpclient.TLSImplicit, true
-	case "2", "3":
+	case "3":
 		return ftpclient.TLSRequired, true
 	}
 	return ftpclient.TLSOff, false
