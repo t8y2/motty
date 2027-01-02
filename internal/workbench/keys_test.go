@@ -680,6 +680,24 @@ func TestKeyPassphraseFormProtectsReferencedPKCS8(t *testing.T) {
 	}
 }
 
+func TestKeyPassphraseFormKeepsSecretSavedWhileOpen(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	identity := selectKeyForPassphrase(t, state, true, identityPEM(t, spacedKeyPassphrase))
+	state.openKeyPassphraseForm()
+	if state.modal != modalForm || state.form.value(0) != "" {
+		t.Fatal("expected a form for a key with no saved passphrase")
+	}
+	if err := state.secrets.vault.Set(passphraseSecretName(identity.Path), spacedKeyPassphrase); err != nil {
+		t.Fatal(err)
+	}
+	state.submitForm()
+	want := fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.messages.VaultConflict)
+	if state.modal != modalForm || state.form.dialogError != want {
+		t.Fatalf("a stale form should report a conflict, got %q", state.form.dialogError)
+	}
+	checkKeyPassphrase(t, state, identity, spacedKeyPassphrase)
+}
+
 func TestKeyPassphraseFormLegacyVault(t *testing.T) {
 	for _, removed := range []bool{false, true} {
 		state := newTestState(t, testOptions(t))

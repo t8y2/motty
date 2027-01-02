@@ -593,7 +593,7 @@ func (state *State) openKeyPassphraseFormFor(path string) {
 		state.openVaultUnlock(nil, func() { state.openKeyPassphraseFormFor(path) })
 		return
 	}
-	saved, found, err := vaultFile.Get(passphraseSecretName(path))
+	saved, revision, found, err := vaultFile.GetWithRevision(passphraseSecretName(path))
 	if err != nil {
 		// An empty submission removes the secret, so a failed read must stop here.
 		state.showActionFailure(m.KeySavePassphraseTitle, err, state.vaultErrorText(err))
@@ -603,7 +603,7 @@ func (state *State) openKeyPassphraseFormFor(path string) {
 		title: m.KeySavePassphraseTitle, description: fmt.Sprintf(m.KeySavePassphraseFmt, identity.Name), submit: m.KeySavePassphraseSubmit,
 		run: func(state *State, form *formDialog) string {
 			serial := state.formSerial
-			message := state.keepKeyPassphrase(path, form.value(0))
+			message := state.keepKeyPassphrase(path, identity.Fingerprint, form.value(0), revision)
 			if message == "" && state.formSerial == serial {
 				form.set(0, "")
 			}
@@ -630,14 +630,15 @@ func (state *State) keyPassphraseOpens(identity identityRecord, passphrase []byt
 // Forgetting is refused while a host signs in with the key and the passphrase
 // is what names it: the host would otherwise be left pointing at a key that
 // cannot be found.
-func (state *State) keepKeyPassphrase(path, passphrase string) string {
+func (state *State) keepKeyPassphrase(path, fingerprint, passphrase string, revision [32]byte) string {
 	m := state.messages
 	vaultFile := state.secrets.vault
 	if vaultFile == nil {
 		return m.VaultUnavailable
 	}
 	identity, ok := state.identityByPath(path)
-	if !ok || !identity.Encrypted || identity.SecurityKey {
+	if !ok || !identity.Encrypted || identity.SecurityKey ||
+		(fingerprint != "" && identity.Fingerprint != "" && fingerprint != identity.Fingerprint) {
 		return m.AuthKeyUnavailable
 	}
 	// A stored key can only be read and checked after the vault is unlocked.
@@ -660,20 +661,14 @@ func (state *State) keepKeyPassphrase(path, passphrase string) string {
 	}
 	if needsConversion {
 		state.openVaultUnlock(nil, func() {
-			if message := state.keepKeyPassphrase(path, passphrase); message != "" {
+			if message := state.keepKeyPassphrase(path, fingerprint, passphrase, revision); message != "" {
 				state.status = message
 			}
 		})
 		return ""
 	}
-	name := passphraseSecretName(identity.Path)
-	var err error
-	if passphrase == "" {
-		err = vaultFile.Delete(name)
-	} else {
-		err = vaultFile.Set(name, passphrase)
-	}
-	if err != nil {
+	change := vault.Change{Name: passphraseSecretName(identity.Path), Value: passphrase, Delete: passphrase == ""}
+	if err := vaultFile.ApplyIfRevision(change, revision); err != nil {
 		return fmt.Sprintf(m.VaultSaveFailedFmt, state.vaultErrorText(err))
 	}
 	state.refreshIdentity(identity.ID)
