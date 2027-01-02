@@ -49,6 +49,7 @@ type sftpWindow struct {
 	deferredListings  [2]func()
 	externalConflict  uint32
 	browse            sftpBrowseSync
+	dirSync           sftpDirSync
 	fileProperties    sftpFileProperties
 	sudoSFTP          sudoSFTPDialog
 	sudoSFTPOpen      bool
@@ -205,6 +206,7 @@ func (w *sftpWindow) onClosed() {
 	w.closed = true
 	w.detachTransferOrigin()
 	w.transferDock.clearTransient()
+	w.closeDirSync()
 	w.fileProperties.close()
 	w.clearPendingSudoSFTP()
 	w.clearTransientUI()
@@ -335,6 +337,9 @@ func (w *sftpWindow) closeConfirmButtonText() string {
 func (w *sftpWindow) hasWork() bool {
 	if w == nil || w.closed {
 		return false
+	}
+	if w.dirSync.syncing {
+		return true
 	}
 	for _, tab := range w.allTabs() {
 		if tab.hasWork() {
