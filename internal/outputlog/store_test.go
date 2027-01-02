@@ -147,6 +147,93 @@ func TestOneKeptFileIsTheCurrentPart(t *testing.T) {
 	}
 }
 
+// A character that does not fit what the budget has left rotates the current
+// part, as plain text does.
+func TestMultibyteRuneRotatesTheOnlyPart(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 1})
+	if _, err := w.Write([]byte("0123456")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.Write([]byte("中")); err != nil || n != len("中") {
+		t.Fatalf("wrote %d: %v, want %d, nil", n, err, len("中"))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 1 {
+		t.Fatalf("parts = %v, want 1", parts)
+	}
+	if data, err := os.ReadFile(parts[0]); err != nil || string(data) != "中" {
+		t.Fatalf("kept %q, %v", data, err)
+	}
+}
+
+func TestMultibyteRuneEvictsOldestClosedPart(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+	if _, err := w.Write([]byte("0123456789abcd")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.Write([]byte("中")); err != nil || n != len("中") {
+		t.Fatalf("wrote %d: %v, want %d, nil", n, err, len("中"))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 2 {
+		t.Fatalf("parts = %v, want 2", parts)
+	}
+	var got []byte
+	for _, path := range parts {
+		data, err := os.ReadFile(path)
+		if err != nil || !utf8.Valid(data) || len(data) > 8 {
+			t.Fatalf("%s: %q %v", path, data, err)
+		}
+		got = append(got, data...)
+	}
+	if string(got) != "89abcd中" {
+		t.Fatalf("kept %q, want %q", got, "89abcd中")
+	}
+
+	t.Run("protected", func(t *testing.T) {
+		dir := t.TempDir()
+		first := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+		if _, err := first.Write([]byte("01234567")); err != nil {
+			t.Fatal(err)
+		}
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+		edited := filepath.Join(dir, first.name)
+		if err := os.WriteFile(edited, []byte("replaced"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+		if _, err := w.Write([]byte("89abcd")); err != nil {
+			t.Fatal(err)
+		}
+		// The edited part stays; the current one rotates out instead.
+		if n, err := w.Write([]byte("中")); err != nil || n != len("中") {
+			t.Fatalf("wrote %d: %v, want %d, nil", n, err, len("中"))
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(edited); err != nil || string(data) != "replaced" {
+			t.Fatalf("edited log changed: %q, %v", data, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, w.name)); err != nil || string(data) != "中" {
+			t.Fatalf("current part = %q, %v", data, err)
+		}
+		if parts := logParts(t, dir); len(parts) != 2 {
+			t.Fatalf("parts = %v, want 2", parts)
+		}
+	})
+}
+
 func TestSetPolicyRotatesAndEvictsUnderNewLimits(t *testing.T) {
 	dir := t.TempDir()
 	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 16, MaxFiles: 5})
@@ -313,5 +400,28 @@ func TestNoSymlinkOrMissingFolderFallback(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
 		t.Fatalf("outside: %v %v", entries, err)
+	}
+}
+
+func TestSplitUTF8CharacterKeepsOldestPartWhenItFits(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+	for _, chunk := range []string{"0123456789abcd", "\xc3", "\xa9"} {
+		if n, err := w.Write([]byte(chunk)); err != nil || n != len(chunk) {
+			t.Fatalf("write %q = %d, %v", chunk, n, err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 2 {
+		t.Fatalf("parts = %v, want 2", parts)
+	}
+	for i, want := range []string{"01234567", "89abcd\u00e9"} {
+		data, err := os.ReadFile(parts[i])
+		if err != nil || string(data) != want {
+			t.Fatalf("part %d = %q, %v, want %q", i, data, err, want)
+		}
 	}
 }

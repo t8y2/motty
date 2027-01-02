@@ -157,13 +157,18 @@ shows the same people as a wall of avatars.
 - **Deploy**: the snapshot commit is pushed with `GITHUB_TOKEN`, which does not
   trigger a `push` workflow, so the workflow calls `website.yml` directly
   (declared with `workflow_call`) after committing.
+- **Star count**: the landing nav pill paints `website/data/stars.json` first,
+  then asks `functions/api/stars` for the live count so it stays current between
+  weekly snapshot refreshes. The function caches a successful GitHub response
+  for an hour at the edge, answers 502 without caching on failure, and the pill
+  then keeps the snapshot number.
 - **Certificate verification** runs as Cloudflare Pages Functions in
   `website/functions/api/auth/`: `github/start` and `github/callback` implement
   GitHub OAuth with PKCE, `me` reports the signed-in identity and `logout`
   clears the session. The access token is read once for the public login/avatar
   and discarded; the session is an HMAC-signed, `HttpOnly` cookie. Only
-  `/api/auth/*` invokes Functions (`website/public/_routes.json`), so the rest of
-  the static site is served as files.
+  `/api/auth/*` and `/api/stars` invoke Functions (`website/public/_routes.json`),
+  so the rest of the static site is served as files.
 - **One-time OAuth setup**: create a GitHub OAuth App whose callback URL is
   `https://motty.page/api/auth/github/callback`, then set three variables on the
   `motty-page` Pages project (*Settings → Environment variables*, production and

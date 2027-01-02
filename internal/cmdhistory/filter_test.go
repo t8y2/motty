@@ -13,6 +13,10 @@ func TestAProgramsOwnPromptIsNotAShellPrompt(t *testing.T) {
 		":", "::",
 		"mysql> ", "sqlite> ", "sqlite3> ", "MariaDB [db]> ", "SQL> ",
 		"node> ", "irb(main):001:0> ", "[1] pry(main)> ", "postgres=# ", "postgres-# ",
+		"MySQL [(none)]> ", "MySQL [shop]> ",
+		"127.0.0.1:6379> ", "127.0.0.1:6379[2]> ", "127.0.0.1:6379(TX)> ", "cache.internal:6380> ", "[::1]:6379> ",
+		"redis /run/redis.sock> ", "127.0.0.1:6379(subscribed mode)> ",
+		"(gdb) ", "(lldb) ", "(Pdb) ", "(dlv) ", "(byebug) ",
 	} {
 		if !ProgramPrompt(prompt) {
 			t.Errorf("%q was not recognised as a program's prompt", prompt)
@@ -22,6 +26,7 @@ func TestAProgramsOwnPromptIsNotAShellPrompt(t *testing.T) {
 		"$ ", "# ", "user@host:~$ ", "root@host:/home/u# ",
 		"[deploy@prod ~]$ ", "deploy@prod:~/srv$ ", "❯ ", "➜  ~ ",
 		"PS C:\\Users\\me> ",
+		"host:~> ", "host:12> ", "(gdb) user@host:~$ ", "(venv) $ ",
 	} {
 		if ProgramPrompt(prompt) {
 			t.Errorf("shell prompt %q was taken for a program's", prompt)

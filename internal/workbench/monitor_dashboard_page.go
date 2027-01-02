@@ -9,7 +9,6 @@ import (
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/monitoring"
-	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 )
 
@@ -418,27 +417,27 @@ func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host,
 	state.declareDashboardGPUControls(p, h, r, gfx.Rect{Width: rowWidth}, y)
 	if controls.mountsShown {
 		label := r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
-		ui.Button(label).HitWith(hitDashboardSimpleMounts.At(int(h.ID)), m.ShowAllMounts, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.ShowAllMounts}).
+		ui.Button(label).HitWith(hitDashboardSimpleMounts.At(dashboardHostItem(h)), m.ShowAllMounts, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.ShowAllMounts}).
 			Ghost().Small().FontSize(10).PadX(4).Gap(4).Absolute().Left(controls.mounts.X).Top(y+controls.mounts.Y).
 			Size(controls.mounts.Width, controls.mounts.Height).Tooltip(m.ShowAllMounts).Children(func() {
 			ui.Text(label).FontSize(10).Color(state.pal.muted).Ellipsis().Grow(1)
 			ui.Icon(lucideIcons[iconChevronRight]).Size(10, 10).Color(state.pal.muted).Shrink(0)
 		})
 	}
-	if h.ID != 0 {
-		state.declareIconButton(hitDashboardTerminalList.At(int(h.ID)), iconTerminal, m.Terminal, false, iconButtonQuiet).
+	if dashboardCanOpenTerminal(h) {
+		state.declareIconButton(hitDashboardTerminalList.At(dashboardHostItem(h)), iconTerminal, m.Terminal, false, iconButtonQuiet).
 			Absolute().Left(controls.terminal.X).Top(y+controls.terminal.Y).Size(controls.terminal.Width, controls.terminal.Height)
-		if source := state.dashboard.sources[h.CatalogID]; source != nil && source.session.phase == sshconn.PhaseConnected && source.session.host.System != sshconn.SystemWindows {
+		if source := state.dashboard.sources[h.CatalogID]; dashboardCanSudo(source) {
 			label := state.messages.DashboardSudoEnable
 			if source.session.sudoCommands {
 				label = state.messages.DashboardSudoDisable
 			}
-			state.declareIconButton(hitDashboardSudoList.At(int(h.ID)), iconLock, label, false, iconButtonQuiet).
+			state.declareIconButton(hitDashboardSudoList.At(dashboardHostItem(h)), iconLock, label, false, iconButtonQuiet).
 				Absolute().Left(controls.sudo.X).Top(y+controls.sudo.Y).Size(controls.sudo.Width, controls.sudo.Height)
 		}
 	}
 	if controls.retryShown {
-		ui.Button(m.Retry).Hit(hitDashboardRetryList.At(int(h.ID)), m.Retry).Ghost().Small().
+		ui.Button(m.Retry).Hit(hitDashboardRetryList.At(dashboardHostItem(h)), m.Retry).Ghost().Small().
 			Absolute().Left(controls.retry.X).Top(y+controls.retry.Y).Size(controls.retry.Width, controls.retry.Height)
 	}
 }
@@ -824,7 +823,7 @@ func (state *State) declareDashboardPickerRow(row ui.ListRow, cardW float32) {
 	// scrolls by both.
 	row.Element.Height(44).Items(ui.Start).Gap(8).Children(func() {
 		for _, host := range entry.hosts {
-			state.declareDashboardHostChoice(host, hitDashboardHostList.At(int(host.ID)), p.chosen[host.CatalogID], false, cardW)
+			state.declareDashboardHostChoice(host, hitDashboardHostList.At(dashboardHostItem(host)), p.chosen[host.CatalogID], false, cardW)
 		}
 		for _, at := range entry.missing {
 			host, exists := state.dashboardHost(e.selected[at])

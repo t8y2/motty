@@ -593,14 +593,10 @@ func mapFTPError(err error) error {
 	if ftpclient.IsPermissionError(err) {
 		return fmt.Errorf("%w: %s", os.ErrPermission, err)
 	}
-	text := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(text, "no such file"), strings.Contains(text, "not found"),
-		strings.Contains(text, "cannot find"), strings.Contains(text, "nothing to"),
-		strings.Contains(text, "can't check for file existence"),
-		strings.Contains(text, "cannot check for file existence"):
+	if ftpclient.IsNotFoundError(err) {
 		return fmt.Errorf("%w: %s", os.ErrNotExist, err)
-	case strings.Contains(text, "exists"), strings.Contains(text, "already"):
+	}
+	if ftpclient.IsExistError(err) {
 		return fmt.Errorf("%w: %s", os.ErrExist, err)
 	}
 	return err

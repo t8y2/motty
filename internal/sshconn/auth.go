@@ -147,14 +147,22 @@ var errAgentWithoutKeys = errors.New("the ssh-agent holds no keys")
 func identityFiles(authentication Authentication) []string {
 	paths := authentication.IdentityFiles
 	if paths == nil {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			for _, name := range defaultIdentities {
-				paths = append(paths, filepath.Join(home, ".ssh", name))
-			}
-		}
+		paths = DefaultIdentityFiles()
 	}
 	return append(append([]string(nil), paths...), authentication.AdditionalIdentityFiles...)
+}
+
+// DefaultIdentityFiles returns the conventional local OpenSSH key paths.
+func DefaultIdentityFiles() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	paths := make([]string, 0, len(defaultIdentities))
+	for _, name := range defaultIdentities {
+		paths = append(paths, filepath.Join(home, ".ssh", name))
+	}
+	return paths
 }
 
 // hasSecurityKeyIdentity reports whether one of the endpoint's identities is a

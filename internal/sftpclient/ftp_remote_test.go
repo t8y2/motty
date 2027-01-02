@@ -18,8 +18,11 @@ import (
 )
 
 // fakeFTP is an FTP account in memory: a tree of names, and transfers that read
+
 // and write it. The protocol itself has its own tests in internal/ftpclient;
+
 // what this one checks is the adapter the panel drives.
+
 type fakeFTP struct {
 	files    map[string]string
 	dirs     map[string]bool
@@ -301,6 +304,346 @@ func mustOpen(t *testing.T, remote Remote, name string) io.ReadCloser {
 	return stream
 }
 
+// TestFTPBackendResumesADownload is the reason the backend asks for a seekable
+
+// transfer file: a download that stopped part way restarts at the offset the
+
+// local file already holds, which FTP answers with REST.
+
+func TestFTPBackendResumesADownload(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(transferRemote)
+	file, err := remote.OpenTransferFile("/big.bin", os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := make([]byte, 10)
+	if _, err := io.ReadFull(file, head); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := file.Seek(4990, io.SeekStart); err != nil || at != 4990 {
+		t.Fatalf("Seek = %d, %v", at, err)
+	}
+	rest, err := io.ReadAll(file)
+	if err != nil || len(rest) != 10 {
+		t.Fatalf("after a seek read %d bytes, %v", len(rest), err)
+	}
+	if at, err := file.Seek(-5, io.SeekEnd); err != nil || at != 4995 {
+		t.Fatalf("SeekEnd = %d, %v", at, err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The transfer ran on an account of its own, so the panel could still list a
+	// folder and ask the size while bytes moved.
+	if fake.closed != 1 {
+		t.Fatalf("transfer left %d sessions closed, want 1", fake.closed)
+	}
+	if err := remote.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.closed != 2 {
+		t.Fatalf("closing the backend left %d sessions closed, want 2", fake.closed)
+	}
+}
+
+// ftpExtended is what the transfer worker reaches for by assertion: a backend
+
+// that can make an empty file and a chain of folders in one call.
+
+type ftpExtended interface {
+	CreateFile(string) error
+	MkdirAll(string) error
+}
+
+func TestFTPBackendRenameRefusesInsteadOfReplacing(t *testing.T) {
+	// FTP's rename always replaces, and a Stat before it races another client,
+	// so the backend refuses the operation and leaves the server untouched.
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
+		Remote
+		Rename(string, string) error
+	})
+	fake.files["/src.txt"] = "hello"
+	err := remote.Rename("/src.txt", "/notes.txt")
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("rename over an existing name gave %v, want ErrUnsupported", err)
+	}
+	if fake.files["/src.txt"] != "hello" || fake.files["/notes.txt"] != "hello ftp" {
+		t.Fatalf("refused rename touched the files: %+v", fake.files)
+	}
+}
+
+func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
+		Remote
+		Create(string) (io.WriteCloser, error)
+		MkdirAll(string) error
+		Rename(string, string) error
+		PosixRename(string, string) error
+	})
+	writer, err := remote.Create("/new.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(writer, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.files["/new.txt"] != "hello" {
+		t.Fatalf("created file = %q", fake.files["/new.txt"])
+	}
+	if err := remote.MkdirAll("/a/b/c"); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.dirs["/a"] || !fake.dirs["/a/b"] || !fake.dirs["/a/b/c"] {
+		t.Fatalf("dirs = %+v", fake.dirs)
+	}
+	// Rename is refused outright: FTP's rename always replaces, so it cannot
+	// promise not to. PosixRename is the call that puts a file over another.
+	if err := remote.Rename("/new.txt", "/moved.txt"); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("rename gave %v, want ErrUnsupported", err)
+	}
+	if fake.files["/new.txt"] != "hello" || len(fake.renames) != 0 {
+		t.Fatalf("refused rename touched the server: files=%+v renames=%v", fake.files, fake.renames)
+	}
+	if err := remote.PosixRename("/new.txt", "/notes.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.files["/notes.txt"] != "hello" {
+		t.Fatalf("posix-renamed file = %q", fake.files["/notes.txt"])
+	}
+}
+
+func TestFTPBackendCreateFileExclusive(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
+		Remote
+		CreateFile(string) error
+	})
+	if err := remote.CreateFile("/brandnew.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.CreateFile("/brandnew.txt"); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("exclusive create over existing gave %v, want ErrExist", err)
+	}
+	fake.files["/keep.txt"] = "keep"
+	if err := remote.CreateFile("/keep.txt"); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("exclusive create over existing gave %v, want ErrExist", err)
+	}
+	if fake.files["/keep.txt"] != "keep" {
+		t.Fatalf("exclusive create truncated existing file: %q", fake.files["/keep.txt"])
+	}
+}
+
+func TestFTPBackendRedialsADroppedSession(t *testing.T) {
+	fake := newFakeFTP()
+	dials := 0
+	remote := OpenFTP(func() (FTPAccount, error) {
+		dials++
+		if dials == 1 {
+			return &droppyFTP{fake: fake}, nil
+		}
+		return fake, nil
+	}, "").(transferRemote)
+	// The server hung up on the session that was open. The panel's next listing
+	// dials another one and answers, rather than showing an error the user
+	// cannot do anything about.
+	if infos, err := remote.ReadDir("/"); err != nil || len(infos) != 3 {
+		t.Fatalf("listing after a dropped session gave %d entries, %v", len(infos), err)
+	}
+	if dials != 2 {
+		t.Fatalf("sessions opened = %d, want 2", dials)
+	}
+	if _, err := remote.ReadDir("/"); err != nil {
+		t.Fatalf("the fresh session was not kept: %v", err)
+	}
+	if dials != 2 {
+		t.Fatalf("a live session was dialed again: %d", dials)
+	}
+}
+
+// droppyFTP answers one command and then reports that the server hung up.
+
+type droppyFTP struct{ fake *fakeFTP }
+
+func (droppy *droppyFTP) Getwd() (string, error) { return "/", nil }
+
+func (droppy *droppyFTP) Mkdir(string) error { return net.ErrClosed }
+
+func (droppy *droppyFTP) Remove(string) error { return net.ErrClosed }
+
+func (droppy *droppyFTP) RemoveDirectory(string) error { return net.ErrClosed }
+
+func (droppy *droppyFTP) Rename(string, string) error { return net.ErrClosed }
+
+func (droppy *droppyFTP) Chmod(string, uint32) error { return net.ErrClosed }
+
+func (droppy *droppyFTP) OpenRead(string, int64) (io.ReadCloser, error) { return nil, net.ErrClosed }
+
+func (droppy *droppyFTP) OpenWrite(string, bool) (io.WriteCloser, error) {
+	return nil, net.ErrClosed
+}
+
+func (droppy *droppyFTP) Stat(string) (ftpclient.Entry, error) {
+	return ftpclient.Entry{}, net.ErrClosed
+}
+
+func (droppy *droppyFTP) Close() error { return nil }
+
+func (droppy *droppyFTP) ReadDir(string) ([]ftpclient.Entry, error) {
+	return nil, net.ErrClosed
+}
+
+func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
+	fake := newFakeFTP()
+	fake.statErrs = map[string]error{"/perm.txt": errors.New("ftp: 550 Permission denied")}
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
+		Remote
+		CreateFile(string) error
+	})
+	if err := remote.CreateFile("/perm.txt"); err == nil {
+		t.Fatal("expected error")
+	} else if !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := fake.files["/perm.txt"]; ok {
+		t.Fatal("CreateFile must not create when stat fails non-NotExist")
+	}
+}
+
+func TestFTPBackend_PureFTPdFileExistenceMapsToNotExist(t *testing.T) {
+	fake := newFakeFTP()
+	fake.statErrs = map[string]error{"/new.bin": errors.New("ftp: 550 Can't check for file existence")}
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
+
+	if _, err := remote.Lstat("/new.bin"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Lstat(/new.bin) = %v, want os.ErrNotExist", err)
+	}
+	if err := remote.CreateFile("/new.bin"); err != nil {
+		t.Fatalf("CreateFile(/new.bin) failed: %v", err)
+	}
+
+	fake.statErrs["/upload.bin"] = errors.New("ftp: 550 Can't check for file existence")
+	tf, err := remote.OpenTransferFile("/upload.bin", os.O_WRONLY|os.O_CREATE)
+	if err != nil {
+		t.Fatalf("OpenTransferFile(/upload.bin) failed: %v", err)
+	}
+	if _, err := tf.Write([]byte("payload")); err != nil {
+		_ = tf.Close()
+		t.Fatalf("Write failed: %v", err)
+	}
+	if err := tf.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if got := string(fake.files["/upload.bin"]); got != "payload" {
+		t.Fatalf("uploaded content = %q, want %q", got, "payload")
+	}
+}
+
+func TestFTPBackendDiscardsFailedDirectoryProbe(t *testing.T) {
+	stale, next := newFakeFTP(), newFakeFTP()
+	stale.statErrs = map[string]error{"/empty": fmt.Errorf("%w: ftp: 550 No such file or directory", ftpclient.ErrDirectoryState)}
+	dials := 0
+	remote := OpenFTP(func() (FTPAccount, error) {
+		dials++
+		if dials == 1 {
+			return stale, nil
+		}
+		return next, nil
+	}, "").(*ftpRemote)
+	defer remote.Close()
+	if _, err := remote.Lstat("/empty"); !errors.Is(err, ftpclient.ErrDirectoryState) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed CWD restore was mistaken for a missing target: %v", err)
+	}
+	if dials != 1 || stale.closed != 1 {
+		t.Fatalf("after restore failure: dials=%d, closed=%d, want 1 each", dials, stale.closed)
+	}
+	if err := remote.Mkdir("/new"); err != nil || dials != 2 || stale.dirs["/new"] || !next.dirs["/new"] {
+		t.Fatalf("next command did not use a new session: dials=%d, err=%v", dials, err)
+	}
+}
+
+func TestFTPBackendDoesNotMapDNSErrorToNotExist(t *testing.T) {
+	dnsErr := errors.New("dial tcp: lookup example.invalid: no such host")
+	remote := OpenFTP(func() (FTPAccount, error) { return nil, dnsErr }, "").(*ftpRemote)
+	defer remote.Close()
+	if err := remote.CreateFile("/new"); !errors.Is(err, dnsErr) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CreateFile DNS error = %v, want raw DNS error", err)
+	}
+}
+
+func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
+	defer remote.Close()
+	for _, msg := range []string{"Not allowed", "Read-only", "Read only", "Permission denied or not found"} {
+		fake.statErrs = map[string]error{"/new": errors.New("ftp: 550 " + msg)}
+		if err := remote.CreateFile("/new"); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("CreateFile after %q = %v, want os.ErrPermission", msg, err)
+		}
+		if _, ok := fake.files["/new"]; ok {
+			t.Fatalf("CreateFile wrote after %q", msg)
+		}
+	}
+}
+
+func TestFTPBackendGBKChineseNotFoundAllowsUpload(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "GBK").(*ftpRemote)
+	defer remote.Close()
+	for _, msg := range []string{
+		`550 找不到文件 "IMG_20251031_115331.jpg".`,
+		`550 找不到文件 "只读说明.txt".`,
+	} {
+		fake.statErrs = map[string]error{"/new": errors.New("ftp: " + msg)}
+		if _, err := remote.Lstat("/new"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Lstat(%q) = %v, want os.ErrNotExist", msg, err)
+		}
+		if err := remote.CreateFile("/new"); err != nil {
+			t.Fatalf("CreateFile(%q) = %v, want nil", msg, err)
+		}
+		delete(fake.files, "/new")
+	}
+}
+
+func TestFTPBackendGBKChinesePermissionAndAmbiguousBlockUpload(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "GBK").(*ftpRemote)
+	defer remote.Close()
+	for _, tc := range []struct {
+		msg      string
+		wantPerm bool
+	}{
+		{`550 拒绝访问 "new".`, true},
+		{`550 没有权限 "new".`, true},
+		{`550 无法打开 "不存在说明.txt".`, false},
+		{`550 无法打开 '未找到文件说明.txt'.`, false},
+		{`550 无法打开 '未找到说明.txt'.`, false},
+		{`550 无法打开 "未找到文件说明.txt`, false},
+		{`550 无法打开 "nothing to.txt".`, false},
+		{`550 无法打开 "already exists.txt".`, false},
+	} {
+		fake.statErrs = map[string]error{"/new": errors.New("ftp: " + tc.msg)}
+		err := remote.CreateFile("/new")
+		if err == nil {
+			t.Fatalf("CreateFile(%q) unexpectedly succeeded", tc.msg)
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrExist) {
+			t.Fatalf("CreateFile(%q) misclassified as %v", tc.msg, err)
+		}
+		if gotPerm := errors.Is(err, os.ErrPermission); gotPerm != tc.wantPerm {
+			t.Fatalf("CreateFile(%q) permission=%v, want %v (err=%v)", tc.msg, gotPerm, tc.wantPerm, err)
+		}
+		if _, ok := fake.files["/new"]; ok {
+			t.Fatalf("CreateFile wrote after %q", tc.msg)
+		}
+	}
+}
+
 type ftpDownloadReply struct {
 	*fakeFTP
 	body     string
@@ -471,268 +814,6 @@ func TestFTPDownloadFailurePreservesDestination(t *testing.T) {
 				t.Fatalf("destination = %q, %v, want original", got, err)
 			}
 		})
-	}
-}
-
-// TestFTPBackendResumesADownload is the reason the backend asks for a seekable
-// transfer file: a download that stopped part way restarts at the offset the
-// local file already holds, which FTP answers with REST.
-func TestFTPBackendResumesADownload(t *testing.T) {
-	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(transferRemote)
-	file, err := remote.OpenTransferFile("/big.bin", os.O_RDONLY)
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := make([]byte, 10)
-	if _, err := io.ReadFull(file, head); err != nil {
-		t.Fatal(err)
-	}
-	if at, err := file.Seek(4990, io.SeekStart); err != nil || at != 4990 {
-		t.Fatalf("Seek = %d, %v", at, err)
-	}
-	rest, err := io.ReadAll(file)
-	if err != nil || len(rest) != 10 {
-		t.Fatalf("after a seek read %d bytes, %v", len(rest), err)
-	}
-	if at, err := file.Seek(-5, io.SeekEnd); err != nil || at != 4995 {
-		t.Fatalf("SeekEnd = %d, %v", at, err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// The transfer ran on an account of its own, so the panel could still list a
-	// folder and ask the size while bytes moved.
-	if fake.closed != 1 {
-		t.Fatalf("transfer left %d sessions closed, want 1", fake.closed)
-	}
-	if err := remote.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if fake.closed != 2 {
-		t.Fatalf("closing the backend left %d sessions closed, want 2", fake.closed)
-	}
-}
-
-// ftpExtended is what the transfer worker reaches for by assertion: a backend
-// that can make an empty file and a chain of folders in one call.
-type ftpExtended interface {
-	CreateFile(string) error
-	MkdirAll(string) error
-}
-
-func TestFTPBackendRenameRefusesInsteadOfReplacing(t *testing.T) {
-	// FTP's rename always replaces, and a Stat before it races another client,
-	// so the backend refuses the operation and leaves the server untouched.
-	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
-		Remote
-		Rename(string, string) error
-	})
-	fake.files["/src.txt"] = "hello"
-	err := remote.Rename("/src.txt", "/notes.txt")
-	if !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("rename over an existing name gave %v, want ErrUnsupported", err)
-	}
-	if fake.files["/src.txt"] != "hello" || fake.files["/notes.txt"] != "hello ftp" {
-		t.Fatalf("refused rename touched the files: %+v", fake.files)
-	}
-}
-
-func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
-	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
-		Remote
-		Create(string) (io.WriteCloser, error)
-		MkdirAll(string) error
-		Rename(string, string) error
-		PosixRename(string, string) error
-	})
-	writer, err := remote.Create("/new.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.WriteString(writer, "hello"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if fake.files["/new.txt"] != "hello" {
-		t.Fatalf("created file = %q", fake.files["/new.txt"])
-	}
-	if err := remote.MkdirAll("/a/b/c"); err != nil {
-		t.Fatal(err)
-	}
-	if !fake.dirs["/a"] || !fake.dirs["/a/b"] || !fake.dirs["/a/b/c"] {
-		t.Fatalf("dirs = %+v", fake.dirs)
-	}
-	// Rename is refused outright: FTP's rename always replaces, so it cannot
-	// promise not to. PosixRename is the call that puts a file over another.
-	if err := remote.Rename("/new.txt", "/moved.txt"); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("rename gave %v, want ErrUnsupported", err)
-	}
-	if fake.files["/new.txt"] != "hello" || len(fake.renames) != 0 {
-		t.Fatalf("refused rename touched the server: files=%+v renames=%v", fake.files, fake.renames)
-	}
-	if err := remote.PosixRename("/new.txt", "/notes.txt"); err != nil {
-		t.Fatal(err)
-	}
-	if fake.files["/notes.txt"] != "hello" {
-		t.Fatalf("posix-renamed file = %q", fake.files["/notes.txt"])
-	}
-}
-
-func TestFTPBackendCreateFileExclusive(t *testing.T) {
-	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
-		Remote
-		CreateFile(string) error
-	})
-	if err := remote.CreateFile("/brandnew.txt"); err != nil {
-		t.Fatal(err)
-	}
-	if err := remote.CreateFile("/brandnew.txt"); err == nil || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("exclusive create over existing gave %v, want ErrExist", err)
-	}
-	fake.files["/keep.txt"] = "keep"
-	if err := remote.CreateFile("/keep.txt"); err == nil || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("exclusive create over existing gave %v, want ErrExist", err)
-	}
-	if fake.files["/keep.txt"] != "keep" {
-		t.Fatalf("exclusive create truncated existing file: %q", fake.files["/keep.txt"])
-	}
-}
-
-func TestFTPBackendRedialsADroppedSession(t *testing.T) {
-	fake := newFakeFTP()
-	dials := 0
-	remote := OpenFTP(func() (FTPAccount, error) {
-		dials++
-		if dials == 1 {
-			return &droppyFTP{fake: fake}, nil
-		}
-		return fake, nil
-	}, "").(transferRemote)
-	// The server hung up on the session that was open. The panel's next listing
-	// dials another one and answers, rather than showing an error the user
-	// cannot do anything about.
-	if infos, err := remote.ReadDir("/"); err != nil || len(infos) != 3 {
-		t.Fatalf("listing after a dropped session gave %d entries, %v", len(infos), err)
-	}
-	if dials != 2 {
-		t.Fatalf("sessions opened = %d, want 2", dials)
-	}
-	if _, err := remote.ReadDir("/"); err != nil {
-		t.Fatalf("the fresh session was not kept: %v", err)
-	}
-	if dials != 2 {
-		t.Fatalf("a live session was dialed again: %d", dials)
-	}
-}
-
-// droppyFTP answers one command and then reports that the server hung up.
-type droppyFTP struct{ fake *fakeFTP }
-
-func (droppy *droppyFTP) Getwd() (string, error)                        { return "/", nil }
-func (droppy *droppyFTP) Mkdir(string) error                            { return net.ErrClosed }
-func (droppy *droppyFTP) Remove(string) error                           { return net.ErrClosed }
-func (droppy *droppyFTP) RemoveDirectory(string) error                  { return net.ErrClosed }
-func (droppy *droppyFTP) Rename(string, string) error                   { return net.ErrClosed }
-func (droppy *droppyFTP) Chmod(string, uint32) error                    { return net.ErrClosed }
-func (droppy *droppyFTP) OpenRead(string, int64) (io.ReadCloser, error) { return nil, net.ErrClosed }
-func (droppy *droppyFTP) OpenWrite(string, bool) (io.WriteCloser, error) {
-	return nil, net.ErrClosed
-}
-func (droppy *droppyFTP) Stat(string) (ftpclient.Entry, error) {
-	return ftpclient.Entry{}, net.ErrClosed
-}
-func (droppy *droppyFTP) Close() error { return nil }
-func (droppy *droppyFTP) ReadDir(string) ([]ftpclient.Entry, error) {
-	return nil, net.ErrClosed
-}
-
-func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
-	fake := newFakeFTP()
-	fake.statErrs = map[string]error{"/perm.txt": errors.New("ftp: 550 Permission denied")}
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(interface {
-		Remote
-		CreateFile(string) error
-	})
-	if err := remote.CreateFile("/perm.txt"); err == nil {
-		t.Fatal("expected error")
-	} else if !strings.Contains(err.Error(), "Permission denied") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := fake.files["/perm.txt"]; ok {
-		t.Fatal("CreateFile must not create when stat fails non-NotExist")
-	}
-}
-
-func TestFTPBackend_PureFTPdFileExistenceMapsToNotExist(t *testing.T) {
-	fake := newFakeFTP()
-	fake.statErrs = map[string]error{"/new.bin": errors.New("ftp: 550 Can't check for file existence")}
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
-
-	if _, err := remote.Lstat("/new.bin"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Lstat(/new.bin) = %v, want os.ErrNotExist", err)
-	}
-	if err := remote.CreateFile("/new.bin"); err != nil {
-		t.Fatalf("CreateFile(/new.bin) failed: %v", err)
-	}
-
-	fake.statErrs["/upload.bin"] = errors.New("ftp: 550 Can't check for file existence")
-	tf, err := remote.OpenTransferFile("/upload.bin", os.O_WRONLY|os.O_CREATE)
-	if err != nil {
-		t.Fatalf("OpenTransferFile(/upload.bin) failed: %v", err)
-	}
-	if _, err := tf.Write([]byte("payload")); err != nil {
-		_ = tf.Close()
-		t.Fatalf("Write failed: %v", err)
-	}
-	if err := tf.Close(); err != nil {
-		t.Fatalf("Close failed: %v", err)
-	}
-	if got := string(fake.files["/upload.bin"]); got != "payload" {
-		t.Fatalf("uploaded content = %q, want %q", got, "payload")
-	}
-}
-
-func TestFTPBackendDiscardsFailedDirectoryProbe(t *testing.T) {
-	stale, next := newFakeFTP(), newFakeFTP()
-	stale.statErrs = map[string]error{"/empty": fmt.Errorf("%w: ftp: 550 No such file or directory", ftpclient.ErrDirectoryState)}
-	dials := 0
-	remote := OpenFTP(func() (FTPAccount, error) {
-		dials++
-		if dials == 1 {
-			return stale, nil
-		}
-		return next, nil
-	}, "").(*ftpRemote)
-	defer remote.Close()
-	if _, err := remote.Lstat("/empty"); !errors.Is(err, ftpclient.ErrDirectoryState) || errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed CWD restore was mistaken for a missing target: %v", err)
-	}
-	if dials != 1 || stale.closed != 1 {
-		t.Fatalf("after restore failure: dials=%d, closed=%d, want 1 each", dials, stale.closed)
-	}
-	if err := remote.Mkdir("/new"); err != nil || dials != 2 || stale.dirs["/new"] || !next.dirs["/new"] {
-		t.Fatalf("next command did not use a new session: dials=%d, err=%v", dials, err)
-	}
-}
-
-func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
-	fake := newFakeFTP()
-	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
-	defer remote.Close()
-	for _, msg := range []string{"Not allowed", "Read-only", "Read only", "Permission denied or not found"} {
-		fake.statErrs = map[string]error{"/new": errors.New("ftp: 550 " + msg)}
-		if err := remote.CreateFile("/new"); !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("CreateFile after %q = %v, want os.ErrPermission", msg, err)
-		}
-		if _, ok := fake.files["/new"]; ok {
-			t.Fatalf("CreateFile wrote after %q", msg)
-		}
 	}
 }
 

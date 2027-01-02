@@ -17,6 +17,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -146,8 +147,32 @@ type transferEntry struct {
 	// container marks a transfer that reads or writes a container's files, and
 	// containerName is the container's, so the row never reads as the host's own
 	// filesystem.
-	container     bool
-	containerName string
+	container              bool
+	containerName          string
+	filenameEncoding       string
+	sourceFilenameEncoding string
+}
+
+func (entry *transferEntry) displayRemotePath(raw string) string {
+	return charset.DecodeFilename(raw, entry.filenameEncoding)
+}
+
+func (entry *transferEntry) displaySourcePath(raw string) string {
+	switch entry.snapshot.Operation {
+	case sftpclient.OperationDownload:
+		return entry.displayRemotePath(raw)
+	case sftpclient.OperationRemoteCopy, sftpclient.OperationDirectCopy:
+		return charset.DecodeFilename(raw, entry.sourceFilenameEncoding)
+	default:
+		return raw
+	}
+}
+
+func (entry *transferEntry) displayDestinationPath(raw string) string {
+	if entry.snapshot.Operation == sftpclient.OperationDownload {
+		return raw
+	}
+	return entry.displayRemotePath(raw)
 }
 
 type transferKey struct {
@@ -589,12 +614,15 @@ func (state *State) syncQueuedTransfersWithOrigin(view *sftpView, items map[tran
 				autoHostDir = view.autoDownloadHosts[snapshot.ID]
 				delete(view.autoDownloadHosts, snapshot.ID)
 			}
-			entry := transferEntry{download: items[key], id: state.nextTransferEntryID(), owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress, originWindow: origin, autoHostDir: autoHostDir}
+			entry := transferEntry{download: items[key], id: state.nextTransferEntryID(), owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress, originWindow: origin, autoHostDir: autoHostDir, filenameEncoding: view.filenameEncoding}
 			if view.container {
 				entry.container, entry.containerName = true, view.transferServer
 			}
 			if originCopy, ok := view.remoteCopies[snapshot.ID]; ok {
 				entry.sourceServer, entry.sourceAddress = originCopy.server, originCopy.address
+				if originCopy.source != nil {
+					entry.sourceFilenameEncoding = originCopy.source.filenameEncoding
+				}
 				if !entry.container && originCopy.source != nil && originCopy.source.container {
 					entry.container, entry.containerName = true, originCopy.source.transferServer
 				}
@@ -966,7 +994,7 @@ func (state *State) describeTransfer(entry *transferEntry) {
 		entry.title = fmt.Sprintf(state.messages.SFTPItemsFmt, len(snapshot.Archive.Sources))
 	}
 	if snapshot.Operation == sftpclient.OperationDownload || snapshot.Operation == sftpclient.OperationRemoteCopy || snapshot.Operation == sftpclient.OperationDirectCopy {
-		entry.title = path.Base(snapshot.Source)
+		entry.title = path.Base(entry.displaySourcePath(snapshot.Source))
 	}
 	mode := fs.FileMode(0)
 	if snapshot.Recursive || snapshot.Archive != nil {

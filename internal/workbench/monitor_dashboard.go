@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -157,8 +160,70 @@ func (d *dashboardState) panelDefinitions() []monitoring.Panel {
 	return panels
 }
 
+// The space keeps this reference outside the saved catalog ID namespace.
+const dashboardLocalHostID = "local monitor"
+
+// dashboardHostEligible reports whether this platform can sample the target.
 func dashboardHostEligible(h Host) bool {
-	return h.isSSH() && !h.bootTerminal() && !h.probesDisabled() && h.ID != localHostID
+	if h.ID == localHostID {
+		return runtime.GOOS != "js" && monitorSupported(h.System)
+	}
+	return h.isSSH() && !h.bootTerminal() && !h.probesDisabled()
+}
+
+func dashboardCanOpenTerminal(h Host) bool {
+	return h.ID != 0 && (h.ID != localHostID || dashboardHostEligible(h))
+}
+
+// dashboardLocalHost is the dashboard's stand-in for this computer: the shape a
+// local session carries, named by its hostname so several panels read plainly,
+// under the reserved panel id.
+func (s *State) dashboardLocalHost() Host {
+	name, _ := localMachineName()
+	label := s.messages.LocalTerminalTitle
+	if name != "" {
+		label += " (" + name + ")"
+	}
+	return Host{ID: localHostID, CatalogID: dashboardLocalHostID, Label: label, Address: name, System: localSystem()}
+}
+
+// dashboardHostItem is the list item number a host's dashboard controls carry.
+// A saved host keeps its ID; this computer is item zero, which no saved host
+// uses because host IDs start at one.
+func dashboardHostItem(h Host) int {
+	if h.ID == localHostID {
+		return 0
+	}
+	return int(h.ID)
+}
+
+// dashboardHostByItem is the host a dashboard control's item number names.
+func (s *State) dashboardHostByItem(item int) (Host, bool) {
+	if item == 0 {
+		return s.dashboardLocalHost(), true
+	}
+	return s.hostByID(uint32(item))
+}
+
+// dashboardCanSudo reports whether a card offers the sudo switch: a connected
+// saved host on a system with sudo. This computer runs the monitor as the
+// signed-in user already, so it has none.
+func dashboardCanSudo(source *dashboardSource) bool {
+	return source != nil && source.session.phase == sshconn.PhaseConnected &&
+		source.session.host.System != sshconn.SystemWindows && source.session.host.ID != localHostID
+}
+
+// dashboardHostAddress is the address a panel card shows: this computer's name,
+// or a saved host with the port it connects to.
+func dashboardHostAddress(h Host) string {
+	if h.ID == localHostID {
+		return h.Address
+	}
+	port := h.Port
+	if port == 0 {
+		port = 22
+	}
+	return net.JoinHostPort(h.Address, strconv.Itoa(int(port)))
 }
 
 func (s *State) dashboardPanel() *monitoring.Panel {
@@ -169,7 +234,12 @@ func (s *State) dashboardPanel() *monitoring.Panel {
 	}
 	return nil
 }
-func (s *State) dashboardHost(id string) (Host, bool) { return s.hostByCatalogID(id) }
+func (s *State) dashboardHost(id string) (Host, bool) {
+	if id == dashboardLocalHostID {
+		return s.dashboardLocalHost(), true
+	}
+	return s.hostByCatalogID(id)
+}
 
 func (s *State) reconcileDashboard() {
 	d := &s.dashboard
@@ -284,6 +354,16 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.err = nil
 	v.pendingSecretName = ""
 	v.pendingSecretValue = ""
+	if source.session.host.ID == localHostID {
+		// This computer has no transport to dial: the local connection is
+		// connected at once, and the monitor samples it in process (Windows) or
+		// with the same fixed commands a local terminal runs.
+		source.session.conn = newLocalConn("", networkProxyDirect)
+		source.blocked = false
+		source.retryAt = 0
+		s.dashboard.engine.SetStatus(source.session.host.CatalogID, monitoring.Connecting)
+		return
+	}
 	if s.asksSSHUsername(v.host) {
 		if !v.host.PromptUsername && s.pendingUsername == "" {
 			v.usernameSuggested = s.askedUserSuggestion(v.host)
@@ -677,7 +757,7 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			s.closeModal()
 			s.showNextPrompt()
 		case id.Scope() == hitDashboardHostList:
-			h, ok := s.hostByID(uint32(item(id)))
+			h, ok := s.dashboardHostByItem(item(id))
 			if ok && dashboardHostEligible(h) {
 				d.editor.orderMode = hostOrderManual
 				if slices.Contains(d.editor.selected, h.CatalogID) {
@@ -700,12 +780,12 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 	p := s.dashboardPanel()
 	switch {
 	case id.Scope() == hitDashboardGPULayoutList && p != nil:
-		if h, ok := s.hostByID(uint32(item(id))); ok {
+		if h, ok := s.dashboardHostByItem(item(id)); ok {
 			r := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			r.gpuAll = !r.gpuAll
 		}
 	case id.Scope() == hitDashboardGPUSelect && p != nil:
-		if h, ok := s.hostByID(uint32(item(id) / remotestats.MaxGPUs)); ok {
+		if h, ok := s.dashboardHostByItem(item(id) / remotestats.MaxGPUs); ok {
 			r := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			index := item(id) % remotestats.MaxGPUs
 			if index < len(r.snapshot.GPUs) {
@@ -715,7 +795,7 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			}
 		}
 	case id.Scope() == hitDashboardGPUView && p != nil:
-		if h, ok := s.hostByID(uint32(item(id) / 2)); ok {
+		if h, ok := s.dashboardHostByItem(item(id) / 2); ok {
 			r := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			if len(r.snapshot.GPUs) > 0 {
 				if item(id)%2 == 1 {
@@ -726,19 +806,19 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			}
 		}
 	case id.Scope() == hitDashboardSudoList && p != nil:
-		if h, ok := s.hostByID(uint32(item(id))); ok {
+		if h, ok := s.dashboardHostByItem(item(id)); ok {
 			if source := d.sources[h.CatalogID]; source != nil && source.session.phase == sshconn.PhaseConnected {
 				s.toggleSudoCommands(&source.session, false)
 			}
 		}
 	case id.Scope() == hitDashboardSimpleViewList && p != nil:
 		n := item(id)
-		if h, ok := s.hostByID(uint32(n / 3)); ok {
+		if h, ok := s.dashboardHostByItem(n / 3); ok {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			row.simplePage = n % 3
 		}
 	case id.Scope() == hitDashboardSimpleMounts && p != nil && p.Simple:
-		if h, ok := s.hostByID(uint32(item(id))); ok {
+		if h, ok := s.dashboardHostByItem(item(id)); ok {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			if row.visible[3] {
 				row.simplePage = 1
@@ -748,7 +828,7 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 
 	case id.Scope() == hitDashboardViewList && p != nil:
 		n := item(id)
-		if h, ok := s.hostByID(uint32(n / 3)); ok {
+		if h, ok := s.dashboardHostByItem(n / 3); ok {
 			row := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
 			row.page = n % 3
 		}
@@ -792,11 +872,15 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			s.save()
 		}
 	case id.Scope() == hitDashboardTerminalList:
-		if h, ok := s.hostByID(uint32(item(id))); ok {
-			s.openHostSession(h)
+		if h, ok := s.dashboardHostByItem(item(id)); ok && dashboardCanOpenTerminal(h) {
+			if h.ID == localHostID {
+				s.openLocalTerminal()
+			} else {
+				s.openHostSession(h)
+			}
 		}
 	case id.Scope() == hitDashboardRetryList:
-		if h, ok := s.hostByID(uint32(item(id))); ok {
+		if h, ok := s.dashboardHostByItem(item(id)); ok {
 			if source := d.sources[h.CatalogID]; source != nil {
 				if source.cancel != nil {
 					source.cancel()

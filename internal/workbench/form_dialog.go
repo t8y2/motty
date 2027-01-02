@@ -105,6 +105,9 @@ type formDialog struct {
 	count                        int
 	dialogError                  string
 	dialogErrorSelection         ui.TextSelectionState // what the user selected of dialogError, to copy it
+	scrollSerial                 uint32
+	lastProblem                  string
+	revealProblem                bool // a repeated submission can report the same error
 	run                          func(*State, *formDialog) string
 	// cancel, if set, runs instead of closing when the user cancels; a form that
 	// stands between two screens uses it to go back.
@@ -203,6 +206,7 @@ func (state *State) clickForm(id gfx.ID) {
 	case hitFormTest:
 		if message := state.startFormTest(); message != "" {
 			state.form.dialogError = message
+			state.form.revealProblem = true
 		}
 	case hitFormBack:
 		if state.form.back != nil {
@@ -260,6 +264,7 @@ func (state *State) finishFormTest(serial uint32, err error) {
 		return
 	}
 	state.form.testRunning = false
+	state.form.revealProblem = true
 	if err != nil {
 		state.clearFormTestStatus()
 		state.form.dialogError = state.backupErrorText(err)
@@ -282,6 +287,7 @@ func (state *State) submitForm() {
 	}
 	if message != "" {
 		form.dialogError = message
+		form.revealProblem = true
 		return
 	}
 	state.closeModal()
@@ -366,16 +372,16 @@ func (state *State) declareFormDialog() {
 	}
 	viewport := dialogViewport()
 	bodyHeight := form.bodyHeight(ui.PageTheme()) + state.formProblemHeight(ui.Canvas(), form.formProblem())
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, formWidth, form.description, bodyHeight)
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, formWidth, form.description, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input. The
 	// form stands above a details window it was opened from, which is the layer
 	// the container and process details take. Its own focus scope keeps clicks
 	// and Tab from reaching the dialogs or page controls beneath it.
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: form.title, Description: form.description, Width: formWidth, Height: height, Layer: dialogLayer + 4,
+		Title: form.title, Description: form.description, Width: formWidth, Height: layout.Content.Height, Layer: dialogLayer + 4,
 		Scope: formDialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
-	dialog.Body(func() { state.declareFormDialogBody() })
+	dialog.Body(func() { state.declareFormDialogBody(bodyHeight > layout.Body.Height) })
 	dialog.Footer(func() {
 		cancelLabel := state.messages.Cancel
 		if form.cancelLabel != "" {
@@ -408,10 +414,26 @@ func (state *State) declareFormDialog() {
 
 // declareFormDialogBody lays out a form: its fields, its consent box and the
 // error or test note under them, and paints the fields into their slots.
-func (state *State) declareFormDialogBody() {
+func (state *State) declareFormDialogBody(overflow bool) {
 	form := &state.form
-	column := ui.Column().Fill().PadSides(4, 4, 0, 4)
-	column.Children(func() {
+	problem := form.formProblem()
+	var body ui.Box
+	if overflow && !form.batchEdit {
+		// Keep the footer fixed and scroll the fields and their feedback together.
+		body = ui.Scroll().Scrollbars()
+		scroll := body.ScrollState()
+		if form.scrollSerial != state.formSerial {
+			form.scrollSerial = state.formSerial
+			scroll.ScrollTo(0)
+		}
+		if problem != "" && (problem != form.lastProblem || form.revealProblem) {
+			scroll.ScrollToEnd()
+		}
+	} else {
+		body = ui.Column()
+	}
+	form.lastProblem, form.revealProblem = problem, false
+	body.Fill().PadSides(4, 4, 0, 4).Children(func() {
 		if form.batchEdit {
 			ui.Scroll().Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
 				state.declareHostBatchEditFields()

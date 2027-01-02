@@ -33,7 +33,7 @@ jobs:
 
       - name: Test the snapshot rules
         working-directory: website
-        run: node --test scripts/contributors.test.mjs
+        run: node --test scripts/contributors.test.mjs scripts/stars.test.mjs
 
       - name: Refresh contributor activity
         working-directory: website

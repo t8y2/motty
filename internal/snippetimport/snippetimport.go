@@ -161,8 +161,11 @@ func (result *Result) add(raw json.RawMessage, motty bool) {
 		return
 	}
 	entry := Entry{Command: command, Note: item.Note, Run: true, NoBarHint: item.NoBarHint}
+	entry.BoundHost = item.BoundHost
+	if item.Background != nil {
+		entry.Background = *item.Background
+	}
 	if motty {
-		entry.BoundHost = item.BoundHost
 		if item.Name != nil {
 			entry.Name = *item.Name
 		}
@@ -171,9 +174,6 @@ func (result *Result) add(raw json.RawMessage, motty bool) {
 		}
 		if item.Run != nil {
 			entry.Run = *item.Run
-		}
-		if item.Background != nil {
-			entry.Background = *item.Background
 		}
 		if item.Lines != nil {
 			entry.Lines = *item.Lines

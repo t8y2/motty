@@ -11,7 +11,7 @@
 
   <p>
     <a href="https://hellogithub.com/repository/t8y2/motty" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=fbc1633f6fa949a5bd4e360f16e2bb68&amp;claim_uid=p0UjnC1TLtyvWSx&amp;theme=neutral" alt="Featured｜HelloGitHub" width="250" height="54" /></a>
-    <a href="https://trendshift.io/repositories/324140?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-324140" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/324140/daily?language=Go" alt="t8y2%2Fmotty | Trendshift" width="250" height="55" /></a>
+    <a href="https://trendshift.io/repositories/324140?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-324140" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/324140" alt="t8y2/motty | Trendshift" width="250" height="55"/></a>
     <a href="https://atomgit.com/t8y2/motty" target="_blank" rel="noopener noreferrer"><img src="https://atomgit.com/t8y2/motty/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54" /></a>
   </p>
 
@@ -311,7 +311,11 @@ Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使�
 ### AI 助手与 MCP
 
 **Ask** 用当前终端作为上下文回答；**Agent** 还可以执行命令，经过风险分级和
-审批门。发给模型的终端文本默认脱敏（私钥、赋值、URL 内嵌凭据与常见令牌格式），
+审批门。Ask 模式下，当请求需要工具时，助手可以请求切换到 Agent；批准切换后会以
+Agent 模式重试该请求，且这一选择会被记住。运行的命令会以命令本身加终端左边距标记
+的方式显示；Motty 会把捕获包装器和标记从屏幕以及自身命令历史中隐藏，但远程 shell
+自身的历史不在 Motty 控制范围内。发给模型的终端文本默认脱敏（私钥、赋值、
+URL 内嵌凭据与常见令牌格式），
 模型 Key 存在保险库里。长会话只按固定预算携带最近的对话轮次，不会超出模型的
 上下文窗口。悬停最后一条回答可查看本轮 token 用量并复制回答，保存的对话可以重命名。
 
@@ -331,6 +335,13 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
 
+桌面 HTTP 服务器还可以用 `host_update` 更新已授权 SSH 配置的标签或登录名，
+用 `terminal_open` 打开一个新的交互式终端。两个工具都接收 `list_hosts` 返回的
+`host_id`，并遵循 HTTP MCP 访问级别：Observe 拒绝执行，Ask 请求桌面批准，
+Allow All 无需批准直接执行。它们仍要求主机已授权，正常的 SSH 认证照常生效。
+保存的配置立即更新，已连接的终端保持原有 SSH 连接。待 `list_sessions` 显示
+就绪后，使用 `terminal_open` 返回的 `session_id`。
+
 窗口版 HTTP MCP 还提供 `serial_close` 和 `serial_reopen` 控制桌面上已打开的串口
 控制台：`serial_close` 关闭端口并把设备释放给其他程序，标签页和已保留的屏幕内容
 保持不变；`serial_reopen` 按该标签页当前的串口参数（包含已保存的主机修改）在原标签页里
@@ -341,7 +352,8 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 端口转发可通过 `forward_list`、`forward_update`、`forward_create` 和
 `forward_remove` 管理。`forward_list` 返回已保存转发的 id、模式、SSH 主机、监听地址和
 目标；窗口版 HTTP MCP 只列出其 SSH 主机已对 agent 开放的转发并附带运行状态，`mcp-serve`
-列出全部已保存转发。`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5、
+列出全部已保存转发。`forward_update` 修改已保存 local 或 remote 转发的
+目标主机和/或端口；`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5、
 HTTP CONNECT 或 remote-socks5 转发；`forward_remove` 按 id 删除。窗口版 HTTP 的这些修改遵循访问级别并
 立即生效，修改目标时会像界面编辑一样停止正在运行的转发；`mcp-serve` 仅在“全部允许”下
 提供，保存后由运行中的 Motty 重载时应用。

@@ -46,11 +46,15 @@ func (state *State) sortDashboardHosts(mode hostOrderMode) {
 	if mode == hostOrderManual {
 		return
 	}
-	hosts := make(map[string]Host, len(state.hosts))
-	for _, host := range state.hosts {
+	hosts := make(map[string]Host, len(state.hosts)+1)
+	addHost := func(host Host) {
 		if dashboardHostEligible(host) {
 			hosts[host.CatalogID] = host
 		}
+	}
+	addHost(state.dashboardLocalHost())
+	for _, host := range state.hosts {
+		addHost(host)
 	}
 	collator := state.hostNameCollator()
 	slices.SortStableFunc(editor.selected, func(leftID, rightID string) int {
