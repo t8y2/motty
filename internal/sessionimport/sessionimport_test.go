@@ -1341,8 +1341,8 @@ func TestXterminalLocalStoreReadsConnectionsAndTheirFolders(t *testing.T) {
 		{groupKey, `{"_id":"prod","type":"SERVER","name":"Prod","parentId":"acme"}`},
 		{groupKey, `{"_id":"ring-a","type":"SERVER","name":"RingA","parentId":"ring-b"}`},
 		{groupKey, `{"_id":"ring-b","type":"SERVER","name":"RingB","parentId":"ring-a"}`},
-		{serverKey, `{"_id":"h1","title":"Web","host":"web.acme.test","port":2222,"username":"deploy","groupId":"prod","authType":"password","password":"hunter2","note":"front end","connectionConfig":{"init":{"bash":"cd /srv/app"}}}`},
-		{serverKey, `{"_id":"h2","host":"db.acme.test","port":"2200","username":"admin","groupId":"missing","authType":"privateKey","privateKey":"-----BEGIN KEY-----"}`},
+		{serverKey, `{"_id":"h1","title":"Web","host":"web.acme.test","port":2222,"username":"deploy","groupId":"prod","authType":"password","password":"hunter2","note":"line1\nline2\nline3","connectionConfig":{"init":{"bash":"cd /srv/app"}}}`},
+		{serverKey, `{"_id":"h2","host":"db.acme.test","port":"2200","username":"admin","groupId":"missing","note":{"text":"unrecognized"},"authType":"privateKey","privateKey":"-----BEGIN KEY-----"}`},
 		{serverKey, `{"_id":"h3","title":"Box","host":"box.lab","groupId":"ring-a"}`},
 		{serverKey, `{"_id":`},
 		{"local-user-GeneralDatabaseLocalImp-rdp", `{"_id":"rdp","title":"Desktop","host":"win.lab","port":3389}`},
@@ -1364,12 +1364,15 @@ func TestXterminalLocalStoreReadsConnectionsAndTheirFolders(t *testing.T) {
 	if web.Group != "Clients/Acme/Prod" || web.Host != "web.acme.test" || web.Port != 2222 || web.User != "deploy" || web.Command != "cd /srv/app" {
 		t.Fatalf("web = %+v", web)
 	}
+	if web.Notes != "line1\nline2\nline3" {
+		t.Fatalf("web notes = %q", web.Notes)
+	}
 	if web.Password != "" {
 		t.Fatalf("an encrypted Xterminal password was taken: %q", web.Password)
 	}
 	// A connection with no title is named after its address; a port stored as
 	// text still reads as a port.
-	if db := byName["db.acme.test"]; db.Group != "" || db.Port != 2200 || db.User != "admin" || db.Protocol != SSH {
+	if db := byName["db.acme.test"]; db.Group != "" || db.Port != 2200 || db.User != "admin" || db.Protocol != SSH || db.Notes != "" {
 		t.Fatalf("db = %+v", db)
 	}
 	// Two folders that each sit in the other do not make a folder that runs on
