@@ -21,6 +21,7 @@ import (
 	"motty/internal/aiproviderimport"
 	"motty/internal/buildinfo"
 	"motty/internal/diag"
+	"motty/internal/hdc"
 	"motty/internal/linkwatch"
 	"motty/internal/localshell"
 	"motty/internal/sftpclient"
@@ -324,6 +325,11 @@ type Options struct {
 	ADBDevices func(context.Context, string) ([]adb.Device, error)
 	// ADBConn builds the device tab's connection. Nil runs the installed adb.
 	ADBConn func(Host, func()) Connection
+	// HDCDevices discovers local HDC devices, connecting a wireless selector
+	// first. Nil uses the installed hdc.
+	HDCDevices func(context.Context, string) ([]hdc.Device, error)
+	// HDCConn builds an HDC device tab's connection. Nil runs the installed hdc.
+	HDCConn func(Host, func()) Connection
 	// LaunchADBMirror opens scrcpy for a device. Nil uses the installed scrcpy.
 	LaunchADBMirror func(string) error
 	// TailscalePeers lists the other devices on the local Tailscale network.
@@ -658,6 +664,10 @@ func (options Options) withDefaults() Options {
 	if options.ADBDevices == nil {
 		client := adb.Client{}
 		options.ADBDevices = client.Discover
+	}
+	if options.HDCDevices == nil {
+		client := hdc.Client{}
+		options.HDCDevices = client.Discover
 	}
 	if options.LaunchADBMirror == nil {
 		client := adb.Client{}
@@ -1118,14 +1128,19 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		state.finishStartingConnection(session, automatic)
 		return
 	}
-	if host.Protocol == protocolADB {
-		// A device tab: adb answers here, the terminal runs `adb shell`, and
-		// the file panel streams through the same adb.
+	if host.Protocol.isDevice() {
+		// A device tab: adb or hdc answers here, the terminal runs the tool's
+		// shell, and the file panel streams through the same executable.
 		notify := state.notifyFor(session)
-		if state.options.ADBConn != nil {
+		switch {
+		case host.Protocol == protocolADB && state.options.ADBConn != nil:
 			session.conn = state.options.ADBConn(host, notify)
-		} else {
+		case host.Protocol == protocolADB:
 			session.conn = state.newADBConn(host, notify)
+		case state.options.HDCConn != nil:
+			session.conn = state.options.HDCConn(host, notify)
+		default:
+			session.conn = state.newHDCConn(host, notify)
 		}
 		state.finishStartingConnection(session, automatic)
 		return
@@ -1272,7 +1287,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 }
 
 func (state *State) reuseRouteFor(host Host) (connectionRoute, bool) {
-	if host.isLocal() || host.Protocol == protocolSerial || host.Protocol == protocolADB {
+	if host.isLocal() || host.Protocol == protocolSerial || host.Protocol.isDevice() {
 		return connectionRoute{}, true
 	}
 	config, route, valid := state.hostCatalog.sshConfigFor(host, host, state.connectionEnv(nil))

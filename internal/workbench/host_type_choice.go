@@ -179,6 +179,11 @@ var hostTypeCatalog = [...]hostTypeSpec{
 		icon: icons.Plug, port: "5555", aliases: "adb android usb scrcpy phone",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescADB },
 	},
+	{
+		kind: connectionHDC, group: hostTypeGroupLocal, tone: hostTypeToneLocal,
+		icon: icons.Plug, port: "", aliases: "hdc openharmony harmonyos harmony usb device",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescHDC },
+	},
 }
 
 // The sidebar groups terminal transports together and serial with devices.
@@ -425,7 +430,7 @@ func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) u
 		switch spec.kind {
 		case connectionSerial:
 			icon = icons.Plug
-		case connectionADB:
+		case connectionADB, connectionHDC:
 			icon = icons.Smartphone
 		}
 		ui.Icon(icon).Size(17, 17).Color(color).Shrink(0)

@@ -133,7 +133,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if session.isLocal() {
 		filesHint = state.messages.TipFilesLocal
 	}
-	if session.host.Protocol == protocolADB {
+	if session.host.Protocol.isDevice() {
 		filesHint = state.messages.TipFilesDevice
 	}
 	tools = append(tools, barTool{id: hitSFTPOpen, icon: iconFolderOpen, hint: filesHint, disabled: !session.canBrowseFiles(), style: filesStyle})

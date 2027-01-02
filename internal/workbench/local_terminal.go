@@ -362,7 +362,7 @@ func (state *State) sessionAddress(host Host) string {
 		}
 		name, _ := localMachineName()
 		return name
-	case host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
+	case host.Protocol == protocolSerial, host.Protocol.isDevice(), host.Protocol == protocolWeb:
 		return host.Address
 	case host.Protocol == protocolTelnet || host.isDesktop():
 		return fmt.Sprintf("%s:%d", host.Address, host.Port)

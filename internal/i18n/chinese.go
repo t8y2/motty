@@ -60,6 +60,7 @@ var ChineseMessages = Messages{
 		DescLocal:         "本机 Shell 预设与启动目录",
 		DescWSL:           "Windows Linux 子系统发行版",
 		DescADB:           "Android 设备调试 Shell 与屏幕镜像",
+		DescHDC:           "OpenHarmony 设备调试 Shell 与文件传输",
 	},
 	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待确认和输入的时间。", Title: "连接耗时", Preparation: "准备连接", Transport: "代理 / 跳板传输", KeyExchange: "密钥交换", Authentication: "认证", Running: "进行中", Completed: "完成", Failed: "失败"},
 	Themes: ThemeMessages{
@@ -3249,6 +3250,7 @@ var chineseTools = ToolsMessages{
 	FTPTLSUnavailable:      "服务器拒绝显式 FTPS，未发送登录信息。",
 	FTPPlaintext:           "用户名、密码和文件将以明文传输。",
 	ProtocolADB:            "ADB",
+	ProtocolHDC:            "HDC",
 	ProtocolWeb:            "网页",
 	ProtocolLocal:          "本地 Shell",
 	ProtocolMosh:           "Mosh",
@@ -3315,6 +3317,16 @@ var chineseTools = ToolsMessages{
 	ADBMirrorFailed:      "无法打开屏幕镜像。请确认设备已连接并已授权调试。",
 	ADBMirrorLaunchedFmt: "已用 scrcpy 打开 %s。",
 	CopyADBSerial:        "复制序列号",
+
+	HDCDevice:            "HDC 设备",
+	HDCDevicePlaceholder: "序列号或 IP:port",
+	HDCNoDevices:         "没有发现 HDC 设备。请解锁设备并授权 USB 调试。",
+	HDCDiscoveryFailed:   "无法查找 HDC 设备，请检查 hdc 是否可用后重试。",
+	HDCConnectFailedFmt:  "无法连接到 %s。请确认设备已开启无线调试，且地址和端口正确。",
+	HDCInvalid:           "请输入不含空格的 HDC 序列号或 IP:port。",
+	HDCNotFound:          "找不到 hdc。请安装 OpenHarmony 命令行工具，并将 hdc 加入 PATH。",
+	HDCDeviceMissingFmt:  "HDC 设备 %s 未连接。请重新连接后重试。",
+	HDCDeviceStateFmt:    "HDC 设备 %s 尚未就绪（%s）。请解锁设备并授权 USB 调试后重试。",
 
 	TransferSentFmt:               "已发送 %d 个文件。",
 	TransferReceivedFmt:           "已接收 %d 个文件，保存在 %s。",

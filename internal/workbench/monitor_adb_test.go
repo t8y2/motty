@@ -25,7 +25,7 @@ func TestMonitorHostInfoADBUsesDeviceUser(t *testing.T) {
 func TestADBMonitorClosedConnection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	conn := &adbConn{ctx: ctx, client: adb.Client{ADB: "missing-adb-test-binary"}}
+	conn := &deviceConn{ctx: ctx, tool: adbDeviceTool{client: adb.Client{ADB: "missing-adb-test-binary"}}}
 	if _, err := conn.RunCommand(context.Background(), "id", 512); !errors.Is(err, context.Canceled) {
 		t.Fatalf("details after disconnect: %v", err)
 	}

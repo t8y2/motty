@@ -1085,6 +1085,8 @@ func protocolName(protocol hostProtocol) string {
 		return "local"
 	case protocolADB:
 		return "ADB"
+	case protocolHDC:
+		return "HDC"
 	case protocolWeb:
 		return "web"
 	}

@@ -429,7 +429,7 @@ func (state *State) dropDirectoryLabel(drop terminalDrop) string {
 
 func (state *State) dropFolderGuidance(drop terminalDrop) string {
 	if session, ok := state.sessionByIDPointer(drop.session); ok {
-		if session.host.Protocol == protocolADB {
+		if session.host.Protocol.isDevice() {
 			return state.messages.SFTPPickFolderTitle
 		}
 		if session.shellRZ == sshconn.RZUnknown {

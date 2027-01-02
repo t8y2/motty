@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"motty/internal/ftpclient"
+	"motty/internal/hdc"
 	"net"
 	"net/url"
 	"slices"
@@ -41,6 +42,7 @@ const (
 	protocolWSL
 	protocolLocal
 	protocolADB
+	protocolHDC
 	protocolWeb
 	protocolSPICE
 	protocolFTP
@@ -163,10 +165,16 @@ func (host Host) defaultPort() uint16 {
 		return defaultRDPPort
 	case protocolSPICE:
 		return defaultSPICEPort
-	case protocolWSL, protocolLocal, protocolADB, protocolWeb:
+	case protocolWSL, protocolLocal, protocolADB, protocolHDC, protocolWeb:
 		return 0
 	}
 	return defaultPort
+}
+
+// isDevice reports whether the protocol drives a device connector on this
+// computer: Android's adb or OpenHarmony's hdc.
+func (protocol hostProtocol) isDevice() bool {
+	return protocol == protocolADB || protocol == protocolHDC
 }
 
 // isDesktop reports whether the protocol carries a remote desktop.
@@ -234,7 +242,7 @@ func (session *Session) hasServer() bool {
 // over SFTP, this computer's for a local terminal, or the Android device's
 // through adb.
 func (session *Session) canBrowseFiles() bool {
-	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB || session.host.Protocol.filesOnly()
+	return session.isLocal() || session.hasServer() || session.host.Protocol.isDevice() || session.host.Protocol.filesOnly()
 }
 
 // hostSixelMode is a host's Sixel advertisement override: default follows the
@@ -518,6 +526,8 @@ func (host Host) transport() savedTransport {
 			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory, AutoRecord: host.AutoRecord}
 	case protocolADB:
 		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
+	case protocolHDC:
+		return savedTransport{Protocol: "hdc"}
 	case protocolWeb:
 		return savedTransport{Protocol: "web"}
 	case protocolSerial:
@@ -733,6 +743,10 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Protocol, host.AutoMirror = protocolADB, transport.AutoMirror
 		_, valid := adb.NormalizeSelector(host.Address)
 		return valid
+	case "hdc":
+		host.Protocol = protocolHDC
+		_, valid := hdc.NormalizeSelector(host.Address)
+		return valid
 	case "web":
 		host.Protocol = protocolWeb
 		host.Address = strings.TrimSpace(host.Address)
@@ -783,6 +797,10 @@ func validEndpoint(protocol hostProtocol, address string) bool {
 	}
 	if protocol == protocolADB {
 		_, valid := adb.NormalizeSelector(address)
+		return valid
+	}
+	if protocol == protocolHDC {
+		_, valid := hdc.NormalizeSelector(address)
 		return valid
 	}
 	if protocol == protocolWSL {
@@ -843,7 +861,7 @@ func sameEndpoint(a Host, b Host) bool {
 	if a.Protocol != b.Protocol || a.Terminal != b.Terminal || a.Address != b.Address {
 		return false
 	}
-	return a.Protocol == protocolSerial || a.Protocol == protocolADB || a.Protocol == protocolWeb || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
+	return a.Protocol == protocolSerial || a.Protocol.isDevice() || a.Protocol == protocolWeb || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
 }
 
 // sameDestination reports whether two hosts dial the same server. Unlike
@@ -1104,7 +1122,7 @@ func hostTarget(host Host) string {
 		return target
 	case protocolSerial:
 		return fmt.Sprintf("%s · %s", host.Address, lineText(host.Line))
-	case protocolADB:
+	case protocolADB, protocolHDC:
 		return host.Address
 	case protocolWeb:
 		return host.Address
@@ -1143,8 +1161,12 @@ func (host *Host) normalizeEndpoint() {
 	if host.Protocol != protocolADB {
 		host.AutoMirror = false
 	}
-	if host.Protocol == protocolADB {
-		host.Address, _ = adb.NormalizeSelector(host.Address)
+	if host.Protocol.isDevice() {
+		if host.Protocol == protocolADB {
+			host.Address, _ = adb.NormalizeSelector(host.Address)
+		} else {
+			host.Address, _ = hdc.NormalizeSelector(host.Address)
+		}
 		host.User, host.Port, host.System = "", 0, sshconn.SystemUnknown
 		host.Credential, host.Proxy, host.ProxyProfile, host.ProxyBypass = "", nil, "", ""
 		host.Encoding, host.IdleKeepAlive, host.IdleInput, host.IdleInputCustom = "", 0, idleInputProtocolDefault, ""

@@ -688,6 +688,8 @@ func protocolHostProtocol(protocol string) hostProtocol {
 		return protocolLocal
 	case "adb":
 		return protocolADB
+	case "hdc":
+		return protocolHDC
 	case "web":
 		return protocolWeb
 	}

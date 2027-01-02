@@ -653,6 +653,7 @@ type ToolsMessages struct {
 	FTPTLSUnavailable      string
 	FTPPlaintext           string
 	ProtocolADB            string
+	ProtocolHDC            string
 	ProtocolWeb            string
 	ProtocolLocal          string
 	ProtocolMosh           string
@@ -720,6 +721,16 @@ type ToolsMessages struct {
 	ADBMirrorFailed      string
 	ADBMirrorLaunchedFmt string
 	CopyADBSerial        string
+
+	HDCDevice            string
+	HDCDevicePlaceholder string
+	HDCNoDevices         string
+	HDCDiscoveryFailed   string
+	HDCConnectFailedFmt  string
+	HDCInvalid           string
+	HDCNotFound          string
+	HDCDeviceMissingFmt  string
+	HDCDeviceStateFmt    string
 
 	// File transfer over the terminal (ZMODEM).
 	TransferSentFmt               string

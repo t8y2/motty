@@ -2800,6 +2800,8 @@ func (state *State) hostSubtitle(host Host) string {
 	switch {
 	case host.Protocol == protocolADB:
 		return state.messages.Tools.ProtocolADB
+	case host.Protocol == protocolHDC:
+		return state.messages.Tools.ProtocolHDC
 	case host.Protocol == protocolWeb:
 		return state.messages.Tools.ProtocolWeb
 	case host.Protocol == protocolLocal:

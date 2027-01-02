@@ -10,7 +10,7 @@ import (
 // example values, which read the same in every language.
 var sameInEveryLanguage = map[string]bool{
 	"FontPickerSampleSymbols": true, "ProxySOCKS5": true, "ProxyHTTP": true, "ProtocolSSH": true, "ProtocolTelnet": true,
-	"ProtocolMosh": true, "ProtocolET": true, "ProtocolADB": true, "ProtocolFTP": true,
+	"ProtocolMosh": true, "ProtocolET": true, "ProtocolADB": true, "ProtocolHDC": true, "ProtocolFTP": true,
 	"FieldDevicePlaceholder": true, "FieldLinePlaceholder": true, "FlowHardware": true, "FlowSoftware": true,
 	"DeleteSequenceVT220": true, "DeleteSequenceDEL": true, "DeleteSequenceCtrlH": true,
 	"AlgoCustomPlaceholder": true, "RemoteColPID": true, "RemoteColCPU": true, "RemoteColID": true, "RemoteTabCompose": true,

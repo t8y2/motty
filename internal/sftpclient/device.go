@@ -2,6 +2,7 @@ package sftpclient
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,12 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"motty/internal/device"
 	"motty/internal/scpclient"
 )
 
-// DeviceRunner is what an Android device's adb connection offers the file
-// backend: one shell command, and one file stream in each direction. The
-// process handling stays with the transport package.
+// DeviceRunner is what a device connection offers the file backend: one shell
+// command, and one file stream in each direction. The process handling stays
+// with the transport package. A runner that also has OpenReadContext and
+// OpenWriteMode receives each transfer's context and distinguishes creating,
+// exclusively creating and appending; see deviceContextReader and
+// deviceModeWriter.
 type DeviceRunner interface {
 	// Run returns what the command printed as well when it exits non-zero.
 	Run(command string) ([]byte, error)
@@ -114,11 +119,39 @@ func (remote *deviceRemote) ReadDir(directory string) ([]os.FileInfo, error) {
 
 // Open streams one file from the device.
 func (remote *deviceRemote) Open(name string) (io.ReadCloser, error) {
-	reader, err := remote.runner.OpenRead(name)
+	return remote.OpenContext(context.Background(), name)
+}
+
+// OpenContext streams one file from the device and cancels its transport when
+// ctx ends. A transport that cannot take a context falls back to Open.
+func (remote *deviceRemote) OpenContext(ctx context.Context, name string) (io.ReadCloser, error) {
+	reader, err := remote.openRead(ctx, name)
 	if err != nil {
 		return nil, mapDeviceError(err, name)
 	}
 	return reader, nil
+}
+
+type deviceContextReader interface {
+	OpenReadContext(ctx context.Context, path string) (io.ReadCloser, error)
+}
+
+type deviceModeWriter interface {
+	OpenWriteMode(ctx context.Context, path string, mode device.WriteMode) (io.WriteCloser, error)
+}
+
+func (remote *deviceRemote) openRead(ctx context.Context, name string) (io.ReadCloser, error) {
+	if runner, ok := remote.runner.(deviceContextReader); ok {
+		return runner.OpenReadContext(ctx, name)
+	}
+	return remote.runner.OpenRead(name)
+}
+
+func (remote *deviceRemote) openWrite(ctx context.Context, name string, mode device.WriteMode) (io.WriteCloser, error) {
+	if runner, ok := remote.runner.(deviceModeWriter); ok {
+		return runner.OpenWriteMode(ctx, name, mode)
+	}
+	return remote.runner.OpenWrite(name, mode == device.WriteAppend)
 }
 
 // Close ends the backend. Every command owns its own process, so there is
@@ -219,32 +252,50 @@ func (remote *deviceRemote) Chmod(name string, mode os.FileMode) error {
 }
 
 // OpenTransferFile opens a stream in the direction the flags ask for. A write
-// without O_TRUNC appends, which is how a resume continues the partial adb
-// left on the device: the stream cannot seek, so the engine starts it at the
-// size the file already had.
+// without O_TRUNC appends, which is how a resume continues the partial file
+// left on the device; O_EXCL is a create that refuses an existing file; and
+// O_TRUNC creates or replaces the file.
 func (remote *deviceRemote) OpenTransferFile(name string, flags int) (TransferFile, error) {
+	return remote.OpenTransferFileContext(context.Background(), name, flags)
+}
+
+// OpenTransferFileContext is OpenTransferFile with the transfer's own context,
+// so canceling the transfer cancels the device process it is waiting on.
+func (remote *deviceRemote) OpenTransferFileContext(ctx context.Context, name string, flags int) (TransferFile, error) {
 	if flags&(os.O_WRONLY|os.O_RDWR) != 0 {
-		appendMode := flags&os.O_TRUNC == 0
+		mode := device.WriteTruncate
+		switch {
+		case flags&os.O_EXCL != 0:
+			mode = device.WriteExclusive
+		case flags&os.O_TRUNC == 0:
+			mode = device.WriteAppend
+		}
 		var base int64
-		if appendMode {
+		if mode != device.WriteTruncate {
 			info, err := remote.Lstat(name)
 			switch {
 			case err == nil:
 				if info.IsDir() {
 					return nil, fmt.Errorf("%s: %w", name, os.ErrInvalid)
 				}
+				if mode == device.WriteExclusive {
+					return nil, fmt.Errorf("%s: %w", name, os.ErrExist)
+				}
 				base = info.Size()
-			case !errors.Is(err, os.ErrNotExist):
+			case errors.Is(err, os.ErrNotExist):
+				// Appending and exclusive creation both start from an empty
+				// file when the destination is not there yet.
+			default:
 				return nil, err
 			}
 		}
-		writer, err := remote.runner.OpenWrite(name, appendMode)
+		writer, err := remote.openWrite(ctx, name, mode)
 		if err != nil {
 			return nil, mapDeviceError(err, name)
 		}
 		return &deviceFile{remote: remote, path: name, writer: writer, base: base}, nil
 	}
-	reader, err := remote.runner.OpenRead(name)
+	reader, err := remote.openRead(ctx, name)
 	if err != nil {
 		return nil, mapDeviceError(err, name)
 	}
@@ -345,6 +396,14 @@ func (file *deviceFile) Close() error {
 func mapDeviceError(err error, name string) error {
 	if err == nil {
 		return nil
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("%s: %w", name, os.ErrNotExist)
+	case errors.Is(err, os.ErrExist):
+		return fmt.Errorf("%s: %w", name, os.ErrExist)
+	case errors.Is(err, os.ErrPermission):
+		return fmt.Errorf("%s: %w", name, os.ErrPermission)
 	}
 	text := strings.ToLower(err.Error())
 	switch {

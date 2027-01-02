@@ -407,6 +407,9 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if editor.protocol == protocolADB {
 			return messages.Tools.ADBInvalid
 		}
+		if editor.protocol == protocolHDC {
+			return messages.Tools.HDCInvalid
+		}
 		return messages.ErrAddressRequired
 	}
 	if editor.protocol == protocolWSL {
@@ -428,6 +431,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	} else if editor.protocol == protocolADB {
 		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
 			return messages.Tools.ADBInvalid
+		}
+	} else if editor.protocol == protocolHDC {
+		if !validEndpoint(protocolHDC, editor.value(fieldAddress)) {
+			return messages.Tools.HDCInvalid
 		}
 	} else if editor.protocol == protocolWeb {
 		if !validEndpoint(protocolWeb, strings.TrimSpace(editor.value(fieldAddress))) {
@@ -898,7 +905,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolADB {
 		host.AutoMirror = editor.autoMirror
 	}
-	if editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && editor.protocol != protocolLocal && !host.isWSL() {
+	if editor.protocol != protocolSerial && !editor.protocol.isDevice() && editor.protocol != protocolWeb && editor.protocol != protocolLocal && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -1023,7 +1030,7 @@ func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
 	}
-	if protocol == protocolADB || protocol == protocolWeb || protocol == protocolLocal {
+	if protocol.isDevice() || protocol == protocolWeb || protocol == protocolLocal {
 		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))
@@ -1134,6 +1141,9 @@ func (editor *hostEditor) switchPort(previous hostProtocol) {
 // from before the choice replaced it.
 func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
+	if previous.isDevice() || protocol.isDevice() {
+		editor.cancelADBScan()
+	}
 	if protocol.filesOnly() || previous.filesOnly() {
 		editor.agentAccess, editor.agentAccessChanged = false, false
 	}

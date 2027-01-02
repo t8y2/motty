@@ -134,7 +134,7 @@ func (state *State) declareHostMenu() {
 	}
 	rows.separate()
 	address, addressLabel := connectionAddressAndPort(host), messages.CopyAddressAndPort
-	if host.Protocol == protocolADB {
+	if host.Protocol.isDevice() {
 		addressLabel = messages.Tools.CopyADBSerial
 	}
 	if host.isWeb() {
@@ -155,7 +155,7 @@ func (state *State) declareHostMenu() {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostMenuEdit, Label: messages.EditHost, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
-	if host.Protocol != protocolADB {
+	if !host.Protocol.isDevice() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})

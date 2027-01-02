@@ -11,17 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
+
+	"motty/internal/device"
 )
 
 var (
@@ -39,23 +38,7 @@ const commandTimeout = 2 * time.Minute
 
 // Device is one row of adb devices -l. State is the state reported by adb,
 // such as "device", "offline" or "unauthorized".
-type Device struct {
-	Serial string
-	State  string
-	Model  string
-}
-
-// Label names a device without hiding the serial that a host stores.
-func (device Device) Label() string {
-	label := device.Serial
-	if device.Model != "" {
-		label += " (" + strings.ReplaceAll(device.Model, "_", " ") + ")"
-	}
-	if device.State != "" && device.State != "device" {
-		label += " (" + device.State + ")"
-	}
-	return label
-}
+type Device = device.Device
 
 // Client runs the user's adb and scrcpy executables. Empty paths are resolved
 // from PATH, the Android SDK environment, standard platform install locations,
@@ -68,16 +51,7 @@ type Client struct {
 // NormalizeSelector validates an ADB USB serial, mDNS name or host:port
 // selector. A selector is passed as one argument, never through a shell.
 func NormalizeSelector(value string) (string, bool) {
-	value = strings.TrimSpace(value)
-	if value == "" || len(value) > 256 || strings.HasPrefix(value, "-") {
-		return "", false
-	}
-	for _, char := range value {
-		if unicode.IsControl(char) || unicode.IsSpace(char) {
-			return "", false
-		}
-	}
-	return value, true
+	return device.NormalizeSelector(value)
 }
 
 // Launch opens scrcpy in its own window for selector. The child is reaped when
@@ -154,12 +128,7 @@ func envWithADB(executable string) []string {
 // IsNetworkSelector reports a host:port selector, which adb must connect to
 // before it appears in the device list.
 func IsNetworkSelector(selector string) bool {
-	host, port, err := net.SplitHostPort(selector)
-	if err != nil || host == "" {
-		return false
-	}
-	number, err := strconv.Atoi(port)
-	return err == nil && number > 0 && number <= 65535
+	return device.IsNetworkSelector(selector)
 }
 
 // Devices lists the devices known to the local adb server.
@@ -540,6 +509,14 @@ func (client Client) StreamShell(ctx context.Context, executable, serial, comman
 // OpenRead streams one file from the device. The final read waits for adb to
 // finish, so a command failure cannot look like a clean end of the file.
 func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
+	return runner.OpenReadContext(context.Background(), path)
+}
+
+// OpenReadContext is OpenRead with a context that ends the device process.
+func (runner Runner) OpenReadContext(ctx context.Context, path string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
@@ -548,7 +525,7 @@ func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(executable, "-s", runner.Serial, "exec-out", "cat -- "+quoted)
+	cmd := exec.CommandContext(ctx, executable, "-s", runner.Serial, "exec-out", "cat -- "+quoted)
 	configureCommand(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -556,6 +533,9 @@ func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
 	}
 	stream := &readStream{cmd: cmd, stdout: stdout}
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("adb exec-out: %w", err)
 	}
 	return stream, nil
@@ -570,6 +550,23 @@ func (runner Runner) OpenWrite(path string, append bool) (io.WriteCloser, error)
 
 // OpenWriteContext cancels the device process when ctx ends.
 func (runner Runner) OpenWriteContext(ctx context.Context, path string, append bool) (io.WriteCloser, error) {
+	mode := device.WriteTruncate
+	if append {
+		mode = device.WriteAppend
+	}
+	return runner.OpenWriteMode(ctx, path, mode)
+}
+
+// OpenWriteMode opens a write stream that creates, exclusively creates or
+// appends according to mode. Exclusive creation uses the device shell's own
+// noclobber redirection so an existing file is refused atomically.
+func (runner Runner) OpenWriteMode(ctx context.Context, path string, mode device.WriteMode) (io.WriteCloser, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
@@ -578,9 +575,16 @@ func (runner Runner) OpenWriteContext(ctx context.Context, path string, append b
 	if err != nil {
 		return nil, err
 	}
-	redirect := "cat > "
-	if append {
+	var redirect string
+	switch mode {
+	case device.WriteTruncate:
+		redirect = "cat > "
+	case device.WriteAppend:
 		redirect = "cat >> "
+	case device.WriteExclusive:
+		redirect = "set -C; cat > "
+	default:
+		return nil, fmt.Errorf("adb: invalid write mode %d", mode)
 	}
 	cmd := exec.CommandContext(ctx, executable, "-s", runner.Serial, "shell", redirect+quoted)
 	configureCommand(cmd)
@@ -591,6 +595,9 @@ func (runner Runner) OpenWriteContext(ctx context.Context, path string, append b
 	stream := &writeStream{cmd: cmd, stdin: stdin}
 	cmd.Stderr = &stream.stderr
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("adb shell: %w", err)
 	}
 	return stream, nil

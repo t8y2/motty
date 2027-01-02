@@ -68,7 +68,7 @@ func hostNeedsVaultIdentities(host Host) bool {
 	if host.isLocal() {
 		return false
 	}
-	return host.Protocol != protocolADB && host.Protocol != protocolSerial
+	return !host.Protocol.isDevice() && host.Protocol != protocolSerial
 }
 
 // connectionNeedsVaultIdentities reports whether a connection to host, or to
