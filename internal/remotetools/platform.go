@@ -53,7 +53,10 @@ func runnerSystem(runner Runner) string {
 // login shell (such as fish, csh, or zsh with nomatch). The host must provide
 // /bin/sh, matching internal/remotestats.
 func posixShellCommand(script string) string {
-	return "exec /bin/sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+	// Fish consumes pairs of backslashes even inside single quotes, unlike
+	// POSIX shells. Quote backslashes outside the single-quoted segments so
+	// both kinds of login shell pass the script to /bin/sh byte for byte.
+	return "exec /bin/sh -c '" + strings.NewReplacer(`\`, `'\\'`, "'", `'\''`).Replace(script) + "'"
 }
 
 // unixInputCommand runs a POSIX script read from standard input so long scripts
