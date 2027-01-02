@@ -11,7 +11,7 @@ import (
 )
 
 func TestAIImportChooseFilePreviewsSQLite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cc-switch.db")
+	path := filepath.Join(t.TempDir(), "cc-switch #1%20.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
