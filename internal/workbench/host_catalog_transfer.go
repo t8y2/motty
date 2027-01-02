@@ -366,7 +366,104 @@ func (state *State) importHostCatalogData(data []byte) {
 		state.showFileReadFailure(state.messages.HostCatalogPickerTitle, err, detail)
 		return
 	}
-	state.commitPlainHostCatalog(document)
+	imported, err := state.readPlainHostCatalogImport(document, data)
+	if err != nil {
+		state.showFileReadFailure(state.messages.HostCatalogPickerTitle, err, state.messages.ActionFeedback.ImportHostCatalogFailed)
+		return
+	}
+	if imported.passwords == 0 {
+		state.commitPlainHostCatalog(imported.document)
+		return
+	}
+	m := state.messages
+	state.openForm(formDialog{
+		title:       m.Tools.ImportPasswordPreviewTitle,
+		description: fmt.Sprintf(m.HostCatalogPasswordsFmt, imported.passwords),
+		submit:      m.Tools.ImportSavePasswords,
+		backLabel:   m.Tools.ImportConnectionsOnly,
+		cancel: func(*State) {
+			clear(imported.hostPasswords)
+		},
+		back: func(state *State, _ *formDialog) {
+			clear(imported.hostPasswords)
+			state.commitPlainHostCatalogImport(imported, false)
+		},
+		run: func(state *State, _ *formDialog) string {
+			failure := state.commitPlainHostCatalogImport(imported, true)
+			if failure == "" {
+				clear(imported.hostPasswords)
+			}
+			return failure
+		},
+	})
+}
+
+// hostCatalogPlainImport is a parsed plain catalog whose host entries may
+// carry a plaintext password field, waiting for the user to say whether those
+// passwords are saved with the hosts.
+type hostCatalogPlainImport struct {
+	document      hostCatalogDocument
+	hostPasswords []string
+	passwords     int
+}
+
+// readPlainHostCatalogImport reads the plaintext password each host entry may
+// carry so it can be saved to the vault when the user chooses to. Other
+// document-level secret fields are still dropped: a plain catalog is not a
+// backup.
+func (state *State) readPlainHostCatalogImport(document hostCatalogDocument, data []byte) (hostCatalogPlainImport, error) {
+	document.Credentials = nil
+	document.ProxyProfiles = nil
+	document.Secrets = nil
+	// A saved host never keeps a plaintext password, so read the fields from
+	// the file's host objects rather than from savedHost.
+	var raw struct {
+		Hosts []struct {
+			Password string `json:"password"`
+		} `json:"hosts"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return hostCatalogPlainImport{}, err
+	}
+	imported := hostCatalogPlainImport{document: document}
+	for index, entry := range document.Hosts {
+		if index >= len(raw.Hosts) {
+			break
+		}
+		password := raw.Hosts[index].Password
+		if strings.TrimSpace(password) == "" {
+			continue
+		}
+		host, ok := state.hostFromCatalogEntry(entry)
+		if !ok {
+			continue
+		}
+		if _, keeps := hostPasswordSecretName(host); !keeps {
+			continue
+		}
+		if imported.hostPasswords == nil {
+			imported.hostPasswords = make([]string, len(document.Hosts))
+		}
+		imported.hostPasswords[index] = password
+		imported.passwords++
+	}
+	return imported, nil
+}
+
+// commitPlainHostCatalogImport adds a parsed plain catalog and saves the
+// plaintext passwords it carried when the user chose to. The form's error line
+// takes the reason a save failed.
+func (state *State) commitPlainHostCatalogImport(imported hostCatalogPlainImport, savePasswords bool) string {
+	if !savePasswords {
+		state.commitPlainHostCatalog(imported.document)
+		return ""
+	}
+	added, duplicates, err := state.applyCatalogDocument(imported.document, true, imported.hostPasswords)
+	if err != nil {
+		return state.hostPasswordSaveError(err)
+	}
+	state.status = fmt.Sprintf(state.messages.HostCatalogImportedFmt, added, duplicates)
+	return ""
 }
 
 // commitPlainHostCatalog adds a parsed plain catalog's hosts and saves.
@@ -479,16 +576,25 @@ func parseHostCatalogDocument(data []byte) (hostCatalogDocument, error) {
 }
 
 func (state *State) applyHostCatalog(document hostCatalogDocument) (added, duplicates int) {
-	added, duplicates, _ = state.applyCatalogDocument(document, false)
+	added, duplicates, _ = state.applyCatalogDocument(document, false, nil)
 	return added, duplicates
 }
 
 func (state *State) applyHostCatalogWithSecrets(document hostCatalogDocument) (added, duplicates int, err error) {
-	return state.applyCatalogDocument(document, true)
+	return state.applyCatalogDocument(document, true, nil)
 }
 
-func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecrets bool) (added, duplicates int, err error) {
-	if withSecrets && len(document.Secrets) > 0 {
+func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecrets bool, hostPasswords []string) (added, duplicates int, err error) {
+	hasSecrets := len(document.Secrets) > 0
+	if !hasSecrets {
+		for _, password := range hostPasswords {
+			if password != "" {
+				hasSecrets = true
+				break
+			}
+		}
+	}
+	if withSecrets && hasSecrets {
 		if state.secrets.vault == nil {
 			return 0, 0, vault.ErrUnavailable
 		}
@@ -547,7 +653,7 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 	seenEntryIDs := make(map[string]int, len(document.Hosts))
 	addedByEntryID := make(map[string]uint32, len(document.Hosts))
 	dupJumpByEntryID := make(map[string]uint32)
-	for _, entry := range document.Hosts {
+	for index, entry := range document.Hosts {
 		host, ok := state.hostFromCatalogEntry(entry)
 		if !ok {
 			continue
@@ -579,6 +685,14 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 					vaultChanges = append(vaultChanges, vault.Change{
 						Name:  remapHostCatalogSecretName(secret.Name, entry.ID, host.CatalogID),
 						Value: secret.Value,
+					})
+				}
+			}
+			if index < len(hostPasswords) && hostPasswords[index] != "" {
+				if name, keeps := hostPasswordSecretName(host); keeps {
+					vaultChanges = append(vaultChanges, vault.Change{
+						Name:  name,
+						Value: hostPasswords[index],
 					})
 				}
 			}

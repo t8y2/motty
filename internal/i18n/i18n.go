@@ -1035,6 +1035,7 @@ type Messages struct {
 	HostCatalogImportPasswordTitle       string
 	HostCatalogImportPasswordDescription string
 	HostCatalogImportUnlock              string
+	HostCatalogPasswordsFmt              string
 
 	// The host spreadsheet: its columns, and what importing and exporting one
 	// says. The column names are the file's contract, so an import accepts them

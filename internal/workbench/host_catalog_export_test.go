@@ -691,3 +691,292 @@ func TestHostCatalogPendingRelayReportsTheHopAndDoesNotDial(t *testing.T) {
 		})
 	}
 }
+
+func TestHostCatalogPlainImportSavesPerHostPlaintextPasswordsAfterConfirmation(t *testing.T) {
+	raw := []byte(`{
+		"format": "motty-host-catalog",
+		"version": 4,
+		"hosts": [
+			{
+				"id": "host_efae7610422f34a9b444a4b3",
+				"label": "192.168.101.18",
+				"group": "01-test",
+				"icon": "auto",
+				"address": "192.168.101.18",
+				"user": "root",
+				"port": 22,
+				"authentication": "password",
+				"password": "123456"
+			},
+			{
+				"label": "No ID Host",
+				"group": "01-test",
+				"address": "192.168.101.19",
+				"user": "ops",
+				"port": 2222,
+				"password": " space secret "
+			},
+			{
+				"id": "host_key_only",
+				"label": "Key Only",
+				"address": "192.168.101.20",
+				"user": "ops",
+				"authentication": "key",
+				"password": "ignored-key-password"
+			},
+			{
+				"id": "host_blank_pw",
+				"label": "Blank PW",
+				"address": "192.168.101.21",
+				"user": "ops",
+				"password": "   "
+			}
+		],
+		"groups": [
+			{"name": "01-Home", "explicit": true}
+		],
+		"secrets": [
+			{"name": "host:host_efae7610422f34a9b444a4b3:password", "value": "dropped-top-level-secret"},
+			{"name": "credential:cred_drop", "value": "dropped-cred-secret"}
+		]
+	}`)
+
+	dst := newTestState(t, Options{})
+	dst.secrets.vault = openExportTestVault(t)
+	dst.importHostCatalogData(raw)
+
+	if dst.modal != modalForm {
+		t.Fatalf("modal = %v, want modalForm for plaintext password confirmation", dst.modal)
+	}
+	if len(dst.hosts) != 0 {
+		t.Fatalf("hosts imported before confirmation: %d", len(dst.hosts))
+	}
+	if !strings.Contains(dst.form.description, "2") {
+		t.Fatalf("form description = %q, want count 2 (key-only and blank passwords excluded)", dst.form.description)
+	}
+
+	dst.clickForm(hitFormSubmit)
+	if dst.modal != modalNone {
+		t.Fatalf("modal stayed open after save: %v (error=%q)", dst.modal, dst.form.dialogError)
+	}
+	if len(dst.hosts) != 4 {
+		t.Fatalf("dst.hosts = %d, want 4", len(dst.hosts))
+	}
+	if dst.hostGroupIndex("01-Home") < 0 {
+		t.Fatal("missing 01-Home group after import")
+	}
+
+	first, ok := dst.hostByCatalogID("host_efae7610422f34a9b444a4b3")
+	if !ok || first.Address != "192.168.101.18" || first.Group != "01-test" {
+		t.Fatalf("first host = %+v (ok=%v)", first, ok)
+	}
+	firstSecret, ok := hostPasswordSecretName(first)
+	if !ok {
+		t.Fatal("first host has no password secret name")
+	}
+	if got, found, err := dst.secrets.vault.Get(firstSecret); err != nil || !found || got != "123456" {
+		t.Fatalf("first host password = (%q, %v, %v), want %q", got, found, err, "123456")
+	}
+
+	var noIDHost Host
+	for _, host := range dst.hosts {
+		if host.Label == "No ID Host" {
+			noIDHost = host
+			break
+		}
+	}
+	if noIDHost.CatalogID == "" {
+		t.Fatal("No ID Host did not receive a catalog ID")
+	}
+	noIDSecret, _ := hostPasswordSecretName(noIDHost)
+	if got, found, err := dst.secrets.vault.Get(noIDSecret); err != nil || !found || got != " space secret " {
+		t.Fatalf("No ID Host password = (%q, %v, %v), want %q", got, found, err, " space secret ")
+	}
+
+	if _, found, err := dst.secrets.vault.Get("host:host_key_only:password"); err != nil || found {
+		t.Fatalf("key-only host unexpectedly saved password: found=%v err=%v", found, err)
+	}
+	if _, found, err := dst.secrets.vault.Get("host:host_blank_pw:password"); err != nil || found {
+		t.Fatalf("blank-password host unexpectedly saved password: found=%v err=%v", found, err)
+	}
+	if _, found, err := dst.secrets.vault.Get("credential:cred_drop"); err != nil || found {
+		t.Fatalf("plain catalog unexpectedly imported top-level secret: found=%v err=%v", found, err)
+	}
+}
+
+func TestHostCatalogPlainImportConnectionsOnlyCancelAndNoPasswordFastPath(t *testing.T) {
+	withPassword := []byte(`{
+		"format": "motty-host-catalog",
+		"version": 4,
+		"hosts": [
+			{"id": "host_1", "label": "App", "address": "10.0.0.1", "user": "root", "password": "secret"}
+		]
+	}`)
+
+	// Choosing "Connections only" imports hosts without writing passwords to the vault.
+	connOnly := newTestState(t, Options{})
+	connOnly.secrets.vault = openExportTestVault(t)
+	connOnly.importHostCatalogData(withPassword)
+	if connOnly.modal != modalForm {
+		t.Fatalf("modal = %v, want modalForm", connOnly.modal)
+	}
+	connOnly.clickForm(hitFormBack)
+	if connOnly.modal != modalNone || len(connOnly.hosts) != 1 {
+		t.Fatalf("connections-only import: modal=%v hosts=%d, want modalNone and 1 host", connOnly.modal, len(connOnly.hosts))
+	}
+	if _, found, err := connOnly.secrets.vault.Get("host:host_1:password"); err != nil || found {
+		t.Fatalf("connections-only import wrote password to vault: found=%v err=%v", found, err)
+	}
+
+	// Cancelling imports neither hosts nor passwords.
+	cancelled := newTestState(t, Options{})
+	cancelled.secrets.vault = openExportTestVault(t)
+	cancelled.importHostCatalogData(withPassword)
+	cancelled.clickForm(hitFormCancel)
+	if cancelled.modal != modalNone || len(cancelled.hosts) != 0 {
+		t.Fatalf("cancelled import mutated state: modal=%v hosts=%d", cancelled.modal, len(cancelled.hosts))
+	}
+
+	// Plain catalog without any password imports directly without opening a confirmation dialog.
+	withoutPassword := []byte(`{
+		"format": "motty-host-catalog",
+		"version": 4,
+		"hosts": [
+			{"id": "host_2", "label": "Plain", "address": "10.0.0.2", "user": "root"}
+		]
+	}`)
+	direct := newTestState(t, Options{})
+	direct.importHostCatalogData(withoutPassword)
+	if direct.modal != modalNone || len(direct.hosts) != 1 {
+		t.Fatalf("passwordless plain import: modal=%v hosts=%d, want modalNone and 1 host", direct.modal, len(direct.hosts))
+	}
+}
+
+func TestHostCatalogPlainImportIsolatesDuplicateIDsExistingHostsAndVaultErrors(t *testing.T) {
+	dst := newTestState(t, Options{})
+	dst.secrets.vault = openExportTestVault(t)
+	existingSameID := testCatalogHost(1, "host_shared_id", "Local Box", "Local", "local.example", "me", 22, "")
+	existingDup := testCatalogHost(2, "host_existing_dup", "Dup Box", "Prod", "dup.example", "root", 22, "")
+	dst.hosts = []Host{existingSameID, existingDup}
+	dst.nextHostID = 3
+	dst.hostDataChanged()
+
+	existingSameIDSecret, _ := hostPasswordSecretName(existingSameID)
+	existingDupSecret, _ := hostPasswordSecretName(existingDup)
+	if err := dst.secrets.vault.Apply([]vault.Change{
+		{Name: existingSameIDSecret, Value: "keep-local"},
+		{Name: existingDupSecret, Value: "keep-dup"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two imported hosts intentionally reuse the same ID (copy-pasted template),
+	// one collides with an existing local host ID, and one duplicates an existing host.
+	raw := []byte(`{
+		"format": "motty-host-catalog",
+		"version": 4,
+		"hosts": [
+			{"id": "host_shared_id", "label": "Imported A", "group": "Prod", "address": "10.0.1.1", "user": "root", "password": "pw-a"},
+			{"id": "host_shared_id", "label": "Imported B", "group": "Prod", "address": "10.0.1.2", "user": "root", "password": "pw-b"},
+			{"id": "host_existing_dup", "label": "Dup Box", "group": "Prod", "address": "dup.example", "user": "root", "password": "overwrite-attempt"}
+		]
+	}`)
+
+	dst.importHostCatalogData(raw)
+	dst.clickForm(hitFormSubmit)
+	if dst.modal != modalNone || len(dst.hosts) != 4 {
+		t.Fatalf("after import: modal=%v hosts=%d (err=%q)", dst.modal, len(dst.hosts), dst.form.dialogError)
+	}
+
+	// Existing hosts keep their original passwords untouched.
+	if got, found, err := dst.secrets.vault.Get(existingSameIDSecret); err != nil || !found || got != "keep-local" {
+		t.Fatalf("existingSameID password = (%q, %v, %v), want %q", got, found, err, "keep-local")
+	}
+	if got, found, err := dst.secrets.vault.Get(existingDupSecret); err != nil || !found || got != "keep-dup" {
+		t.Fatalf("existingDup password = (%q, %v, %v), want %q", got, found, err, "keep-dup")
+	}
+
+	// Both copy-pasted hosts received distinct remapped IDs and their own passwords.
+	want := map[string]string{"Imported A": "pw-a", "Imported B": "pw-b"}
+	for _, host := range dst.hosts {
+		expected, ok := want[host.Label]
+		if !ok {
+			continue
+		}
+		name, _ := hostPasswordSecretName(host)
+		if got, found, err := dst.secrets.vault.Get(name); err != nil || !found || got != expected {
+			t.Fatalf("%s (%s) password = (%q, %v, %v), want %q", host.Label, host.CatalogID, got, found, err, expected)
+		}
+	}
+
+	// When the vault is unavailable, Save passwords stays open with an error and
+	// does not mutate hosts; falling back to Connections only still succeeds.
+	noVault := newTestState(t, Options{})
+	noVault.secrets.vault = nil
+	noVault.importHostCatalogData([]byte(`{
+		"format": "motty-host-catalog",
+		"version": 4,
+		"hosts": [
+			{"id": "host_nv", "label": "No Vault", "address": "10.0.2.1", "user": "root", "password": "secret"}
+		]
+	}`))
+	noVault.clickForm(hitFormSubmit)
+	if noVault.modal != modalForm || noVault.form.dialogError == "" || len(noVault.hosts) != 0 {
+		t.Fatalf("vault-unavailable submit: modal=%v err=%q hosts=%d", noVault.modal, noVault.form.dialogError, len(noVault.hosts))
+	}
+	noVault.clickForm(hitFormBack)
+	if noVault.modal != modalNone || len(noVault.hosts) != 1 {
+		t.Fatalf("fallback to connections-only after vault error: modal=%v hosts=%d", noVault.modal, len(noVault.hosts))
+	}
+
+	// A commit save failure rolls back both hosts and vault passwords, and keeps
+	// the confirmation dialog open with the error.
+	rollback := newTestState(t, Options{})
+	rollback.secrets.vault = openExportTestVault(t)
+	rollback.importHostCatalogData([]byte(`{
+		"format": "motty-host-catalog",
+		"version": 4,
+		"hosts": [
+			{"id": "host_rb", "label": "Rollback", "address": "10.0.2.2", "user": "root", "password": "secret"}
+		]
+	}`))
+	rollback.pauseSave++
+	rollback.clickForm(hitFormSubmit)
+	rollback.pauseSave--
+	if rollback.modal != modalForm || rollback.form.dialogError == "" || len(rollback.hosts) != 0 {
+		t.Fatalf("rollback submit: modal=%v err=%q hosts=%d", rollback.modal, rollback.form.dialogError, len(rollback.hosts))
+	}
+	if _, found, err := rollback.secrets.vault.Get("host:host_rb:password"); err != nil || found {
+		t.Fatalf("vault kept secret after rollback: found=%v err=%v", found, err)
+	}
+	// Retrying after the save error clears succeeds without losing the password.
+	rollback.clickForm(hitFormSubmit)
+	if rollback.modal != modalNone || len(rollback.hosts) != 1 {
+		t.Fatalf("retry submit after rollback: modal=%v err=%q hosts=%d", rollback.modal, rollback.form.dialogError, len(rollback.hosts))
+	}
+	if got, found, err := rollback.secrets.vault.Get("host:host_rb:password"); err != nil || !found || got != "secret" {
+		t.Fatalf("retried password = (%q, %v, %v), want %q", got, found, err, "secret")
+	}
+}
+
+func TestAgentClipboardImportStillDropsPlaintextPasswords(t *testing.T) {
+	clipboard := `{
+		"format": "motty-host-catalog",
+		"version": 4,
+		"hosts": [
+			{"id": "host_agent", "label": "Agent Host", "address": "10.0.9.1", "user": "root", "password": "must-not-save"}
+		]
+	}`
+	dst := newTestState(t, Options{
+		ClipboardText: func() (string, error) { return clipboard, nil },
+	})
+	dst.secrets.vault = openExportTestVault(t)
+	dst.modal = modalImportAgent
+	dst.importAgentClipboard()
+	if dst.modal != modalNone || len(dst.hosts) != 1 {
+		t.Fatalf("agent import: modal=%v hosts=%d, want modalNone and 1 host", dst.modal, len(dst.hosts))
+	}
+	if _, found, err := dst.secrets.vault.Get("host:host_agent:password"); err != nil || found {
+		t.Fatalf("agent clipboard import saved a plaintext password: found=%v err=%v", found, err)
+	}
+}

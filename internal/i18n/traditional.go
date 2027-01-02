@@ -1213,6 +1213,7 @@ var TraditionalMessages = Messages{
 	HostCatalogImportPasswordTitle:       "輸入匯出密碼",
 	HostCatalogImportPasswordDescription: "該主機目錄已加密，請輸入匯出時設定的密碼以匯入主機和已儲存的密碼。",
 	HostCatalogImportUnlock:              "匯入",
+	HostCatalogPasswordsFmt:              "目錄中有 %d 個密碼可以存入保險庫；已有密碼不會被覆蓋。",
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "主機", Group: "群組", Name: "名稱", Address: "位址", Port: "連接埠",
 		User: "使用者", Password: "密碼", Protocol: "協議", ViaSSH: "透過 SSH", Tags: "標籤", Notes: "備註",

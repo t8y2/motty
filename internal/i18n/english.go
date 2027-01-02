@@ -1213,6 +1213,7 @@ var EnglishMessages = Messages{
 	HostCatalogImportPasswordTitle:       "Decrypt Host Catalog",
 	HostCatalogImportPasswordDescription: "This host catalog is encrypted. Enter the export password to import the hosts and their saved passwords.",
 	HostCatalogImportUnlock:              "Import",
+	HostCatalogPasswordsFmt:              "%d passwords in the catalog can be saved to the vault. Existing passwords are not replaced.",
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "Hosts", Group: "Group", Name: "Name", Address: "Address", Port: "Port",
 		User: "User", Password: "Password", Protocol: "Protocol", ViaSSH: "Via SSH", Tags: "Tags", Notes: "Notes",

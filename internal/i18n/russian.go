@@ -5109,6 +5109,7 @@ var russianMessages = Messages{
 	HostCatalogImportPasswordTitle:       "Расшифровать каталог хостов",
 	HostCatalogImportPasswordDescription: "Каталог хостов зашифрован. Введите пароль экспорта, чтобы импортировать хосты и их сохранённые пароли.",
 	HostCatalogImportUnlock:              "Импортировать",
+	HostCatalogPasswordsFmt:              "Паролей в каталоге, которые можно сохранить в хранилище: %d. Существующие пароли не будут заменены.",
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet:      "Хосты",
 		Group:      "Группа",
