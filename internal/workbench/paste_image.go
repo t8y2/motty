@@ -192,7 +192,7 @@ func (state *State) finishPasteImage(sessionID uint32, remote string, err error)
 	// next word is not part of the path.
 	quoted := shellEscapePath(remote)
 	if session.isLocal() && (session.wslDistro() != "" || filepath.Separator == '\\') {
-		quoted = quotedPaths([]string{remote}, session.wslDistro())
+		quoted = quotedPaths([]string{remote}, session.wslDistro(), session.term.shellKind())
 	}
 	state.pasteTerminal(session, quoted+" ")
 }

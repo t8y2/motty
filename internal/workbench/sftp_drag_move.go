@@ -426,7 +426,7 @@ func (session *Session) sendTerminalPaths(local bool, paths []string) bool {
 	}
 	var text string
 	if local {
-		text = quotedPaths(paths, session.wslDistro())
+		text = quotedPaths(paths, session.wslDistro(), session.term.shellKind())
 	} else {
 		quoted := make([]string, len(paths))
 		for index, p := range paths {
