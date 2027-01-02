@@ -1324,16 +1324,23 @@ type Messages struct {
 	KnownHostsVerifyWarning         string
 
 	// SSH identity management and private-key passphrase prompts.
-	KeyTitle                  string
-	KeyDescription            string
-	KeyImport                 string
-	KeyRemove                 string
-	KeyMore                   string
-	KeyColumnName             string
-	KeyColumnType             string
-	KeyColumnProtection       string
-	KeyColumnCertificate      string
-	KeyCertificate            string
+	KeyTitle             string
+	KeyDescription       string
+	KeyImport            string
+	KeyRemove            string
+	KeyMore              string
+	KeyColumnName        string
+	KeyColumnType        string
+	KeyColumnProtection  string
+	KeyColumnCertificate string
+	KeyCertificate       string
+	// FreshCertificate toggles reading a stored key's certificate beside its
+	// original file at connection time (issue #4525). The hint explains the
+	// fallback; OnFmt and OffFmt confirm the change.
+	KeyFreshCertificate       string
+	KeyFreshCertificateHint   string
+	KeyFreshCertificateOnFmt  string
+	KeyFreshCertificateOffFmt string
 	KeyCertificateTitle       string
 	KeyCertificatePresent     string
 	KeyCertificateAttachedFmt string

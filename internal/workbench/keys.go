@@ -76,12 +76,21 @@ type identityRecord struct {
 	// encrypted PEM block or an encrypted PKCS#8 file).
 	UnlockedByPassphrase bool
 	// Certificate is true when the key signs in with an OpenSSH user
-	// certificate: kept with a stored key in the vault, or in the -cert.pub file
-	// beside an identity file.
+	// certificate: kept with a stored key in the vault, in the -cert.pub file
+	// beside an identity file, or read beside a stored key's original file at
+	// connection time.
 	Certificate bool
 	// Stored marks a key kept in the vault (see stored_keys.go): Path is then its
 	// reference, not a file.
 	Stored bool
+	// SourcePath is where a stored key was imported from on this computer, and
+	// empty for one pasted or generated here. A stored key can read its
+	// certificate beside it fresh at connection time (FreshCertificate).
+	SourcePath string
+	// FreshCertificate is true when a stored key answers a connection with the
+	// certificate beside SourcePath as it is on disk then, falling back to the
+	// copy kept in the vault.
+	FreshCertificate bool
 	// SecurityKey marks a FIDO2/U2F key. It signs through an ssh-agent that
 	// reaches the device; the passphrase is asked by ssh-add, not saved here.
 	SecurityKey bool
@@ -252,6 +261,8 @@ func (state *State) clickKeys(id gfx.ID) {
 		state.openKeyPassphraseForm()
 	case id == hitKeysCertificate:
 		state.chooseCertificate()
+	case id == hitKeysFreshCert:
+		state.toggleFreshCertificate()
 	}
 }
 
@@ -420,6 +431,16 @@ func (state *State) importKeySources(sources []keyImportSource) {
 		if known >= 0 && state.identities[known].Stored {
 			// The key is already kept. A certificate beside the file it came from
 			// fills a gap, but never replaces one the user attached here.
+			if absolute != "" && state.identities[known].SourcePath == "" {
+				// A key kept before it remembered where it came from gains the
+				// path, so reading its certificate fresh beside the file can
+				// be turned on.
+				if err := state.setStoredKeySourcePath(state.identities[known].Path, absolute); err != nil {
+					state.showActionFailure(m.KeyImportTitle, err, fmt.Sprintf(m.VaultSaveFailedFmt, state.vaultErrorText(err)))
+					continue
+				}
+				state.identities[known].SourcePath = absolute
+			}
 			if certificate != "" && !state.identities[known].Certificate {
 				if err := state.storeCertificate(state.identities[known].Path, certificate); err != nil {
 					state.showActionFailure(m.KeyImportTitle, err, fmt.Sprintf(m.VaultSaveFailedFmt, state.vaultErrorText(err)))
@@ -453,7 +474,7 @@ func (state *State) importKeySources(sources []keyImportSource) {
 		if known >= 0 {
 			replaces = &state.identities[known]
 		}
-		record, err := state.sealStoredKey(storedKey{Name: name, Key: string(data), Certificate: certificate}, replaces)
+		record, err := state.sealStoredKey(storedKey{Name: name, Key: string(data), Certificate: certificate, SourcePath: absolute}, replaces)
 		if err != nil {
 			hadError = true
 			state.showActionFailure(m.KeyImportTitle, err, fmt.Sprintf(m.VaultSaveFailedFmt, state.vaultErrorText(err)))

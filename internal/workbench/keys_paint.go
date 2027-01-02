@@ -158,6 +158,7 @@ const (
 	keyActionDeploy
 	keyActionPassphrase
 	keyActionCertificate
+	keyActionFreshCertificate
 )
 
 // keyCan says whether an action applies to the selected key. It is the one place
@@ -183,6 +184,10 @@ func (state *State) keyCan(action keyAction) bool {
 		return selected.Encrypted && !selected.SecurityKey
 	case keyActionCertificate:
 		return usable && selected.Stored
+	case keyActionFreshCertificate:
+		// Only a key imported from a file on this computer has a path to read
+		// its renewed certificate beside.
+		return usable && selected.Stored && selected.SourcePath != ""
 	}
 	return false
 }
@@ -204,6 +209,8 @@ func (state *State) keyActionRows(rows *menuRows, withToolbarActions bool) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitKeysPassphrase, Label: m.KeySavePassphrase, Icon: icon(iconLock), Disabled: !state.keyCan(keyActionPassphrase)})
 	rows.add(components.ContextMenuItem{ID: hitKeysCertificate, Label: m.KeyCertificate, Icon: icon(iconCircleCheck), Disabled: !state.keyCan(keyActionCertificate)})
+	selected, ok := state.identityByID(state.selectedIdentityID)
+	rows.add(components.ContextMenuItem{ID: hitKeysFreshCert, Label: m.KeyFreshCertificate, Description: m.KeyFreshCertificateHint, Checked: ok && selected.FreshCertificate, Disabled: !state.keyCan(keyActionFreshCertificate)})
 	if withToolbarActions {
 		rows.separate()
 		rows.add(components.ContextMenuItem{ID: hitKeysRemove, Label: m.KeyRemove, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})

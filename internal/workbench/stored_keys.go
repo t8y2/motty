@@ -79,11 +79,75 @@ func (state *State) storeCertificate(ref, certificate string) error {
 	return vaultFile.Set(ref, marshalStoredKey(key))
 }
 
+// setStoredKeySourcePath remembers where a stored key came from on this
+// computer. Keys kept before the path was recorded gain it when the same key
+// file is imported again.
+func (state *State) setStoredKeySourcePath(ref, path string) error {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil {
+		return vault.ErrUnavailable
+	}
+	key, err := readStoredKeyRecord(vaultFile, ref)
+	if err != nil {
+		return err
+	}
+	if key.SourcePath == path {
+		return nil
+	}
+	key.SourcePath = path
+	return vaultFile.Set(ref, marshalStoredKey(key))
+}
+
+// toggleFreshCertificate turns reading the selected stored key's certificate
+// beside its original file at connection time on or off, keeping the vault copy
+// as the answer when that file cannot be read.
+func (state *State) toggleFreshCertificate() {
+	m := state.messages
+	identity, ok := state.identityByID(state.selectedIdentityID)
+	if !ok || !identity.Stored || identity.SourcePath == "" {
+		return
+	}
+	vaultFile := state.secrets.vault
+	if vaultFile == nil {
+		state.status = m.VaultUnavailable
+		return
+	}
+	key, err := readStoredKeyRecord(vaultFile, identity.Path)
+	if err != nil {
+		state.showActionFailure(m.KeyFreshCertificate, err, err.Error())
+		return
+	}
+	key.FreshCertificate = !key.FreshCertificate
+	if err := vaultFile.Set(identity.Path, marshalStoredKey(key)); err != nil {
+		state.showActionFailure(m.KeyFreshCertificate, err, fmt.Sprintf(m.VaultSaveFailedFmt, state.vaultErrorText(err)))
+		return
+	}
+	for index := range state.identities {
+		if state.identities[index].ID == identity.ID {
+			state.identities[index].FreshCertificate = key.FreshCertificate
+			state.identities[index].Certificate = key.Certificate != "" || key.FreshCertificate
+			state.identities[index].refreshCells(state.keyMessages())
+		}
+	}
+	if key.FreshCertificate {
+		state.status = fmt.Sprintf(m.KeyFreshCertificateOnFmt, identity.Name)
+	} else {
+		state.status = fmt.Sprintf(m.KeyFreshCertificateOffFmt, identity.Name)
+	}
+}
+
 // inspectStoredIdentity describes one stored key like inspectIdentity does a
 // file: from its text, and with the passphrase the vault keeps for it when the
 // text cannot name its own public half.
 func inspectStoredIdentity(id uint32, ref string, key storedKey, messages keyMessages, secrets passwordReader) identityRecord {
-	record := identityRecord{ID: id, Path: ref, Name: key.Name, Stored: true, Certificate: key.Certificate != ""}
+	record := identityRecord{
+		ID: id, Path: ref, Name: key.Name, Stored: true,
+		// A stored key signs in with a certificate through the kept copy, or,
+		// with FreshCertificate, through the one beside its original file.
+		Certificate:      key.Certificate != "" || key.FreshCertificate && key.SourcePath != "",
+		SourcePath:       key.SourcePath,
+		FreshCertificate: key.FreshCertificate,
+	}
 	info, err := keyidentity.InspectData(ref, []byte(key.Key))
 	if err != nil {
 		record.Error = err.Error()
