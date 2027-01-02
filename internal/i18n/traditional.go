@@ -1498,6 +1498,7 @@ var TraditionalMessages = Messages{
 	KeySavePassphraseFmt:        "儲存 %s 的密碼，之後連線時自動解鎖。欄位留空並儲存會移除已儲存的密碼。",
 	KeySavePassphraseSubmit:     "儲存",
 	KeyPassphraseWrong:          "密碼錯誤。",
+	KeyPassphraseNotNeeded:      "此私密金鑰未加密，請清空密碼後繼續。",
 	KeyPassphraseSavedFmt:       "已儲存 %s 的密碼",
 	KeyPassphraseRemovedFmt:     "已移除 %s 儲存的密碼",
 	KeyPassphraseHostHint:       "加密金鑰在連線時詢問密碼，可在「金鑰」頁儲存。",

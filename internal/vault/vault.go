@@ -472,17 +472,29 @@ func (vault *Vault) GetIfKeyLoaded(name string) (string, bool, error) {
 func (vault *Vault) Revision(name string) ([32]byte, error) {
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
+	_, revision, _, err := vault.getWithRevision(name)
+	return revision, err
+}
+
+// GetWithRevision reads a secret and its revision under the same lock.
+func (vault *Vault) GetWithRevision(name string) (string, [32]byte, bool, error) {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	return vault.getWithRevision(name)
+}
+
+func (vault *Vault) getWithRevision(name string) (string, [32]byte, bool, error) {
 	if len(vault.file.Records) == 0 {
-		return [32]byte{}, nil
+		return "", [32]byte{}, false, nil
 	}
 	if err := vault.prepare(false); err != nil {
-		return [32]byte{}, err
+		return "", [32]byte{}, false, err
 	}
-	_, data, err := vault.lookup(name)
+	value, data, err := vault.lookup(name)
 	if data == nil {
-		return [32]byte{}, err
+		return "", [32]byte{}, false, err
 	}
-	return sha256.Sum256(data), nil
+	return value, sha256.Sum256(data), true, nil
 }
 
 func (vault *Vault) get(name string) (string, bool, error) {
@@ -568,6 +580,22 @@ func (vault *Vault) Apply(changes []Change) error {
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
 	_, err := vault.apply(changes)
+	return err
+}
+
+// ApplyIfRevision writes a single change only while the named record is still
+// at the revision the caller read. The check and write share the vault lock.
+func (vault *Vault) ApplyIfRevision(change Change, expected [32]byte) error {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	_, current, _, err := vault.getWithRevision(change.Name)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return ErrConflict
+	}
+	_, err = vault.apply([]Change{change})
 	return err
 }
 
