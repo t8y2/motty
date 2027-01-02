@@ -66,6 +66,9 @@ type ExecResult struct {
 	TimedOut   bool
 	Retained   string
 	RetainLost bool
+	// Subshell means the command ran in a POSIX subshell because it enabled
+	// set -e / set -u, so cd and variable changes did not persist.
+	Subshell bool
 	// SessionEnded means the terminal's shell went away before the command
 	// printed its completion marker: the shell exited, or the connection
 	// closed. ExitCode is then unknown, and nothing more can run in the
@@ -981,9 +984,9 @@ func (g Gate) formatExec(r ExecResult) string {
 		b.WriteString("[timed out; the command may still be running on the host]")
 	case r.SessionEnded && r.ShellExitCode >= 0:
 		if g.SessionReconnectEnabled {
-			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session; wrap scripts that need them in bash -c. Call session_reconnect with this session_id if the host is authorized for MCP agents, or have the user reconnect]", r.ShellExitCode)
+			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec, or indirect set -e/-u (e.g. via eval or source) ends the session; wrap scripts that need them in bash -c. Call session_reconnect with this session_id if the host is authorized for MCP agents, or have the user reconnect]", r.ShellExitCode)
 		} else {
-			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
+			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec, or indirect set -e/-u (e.g. via eval or source) ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
 		}
 	case r.SessionEnded:
 		if g.SessionReconnectEnabled {
@@ -999,6 +1002,9 @@ func (g Gate) formatExec(r ExecResult) string {
 		fmt.Fprintf(&b, "[output truncated] [exit status %d]", r.ExitCode)
 	default:
 		fmt.Fprintf(&b, "[exit status %d]", r.ExitCode)
+	}
+	if r.Subshell && !r.SessionEnded {
+		b.WriteString(" [ran in a subshell because set -e/-u can close the interactive shell; cd and variable changes did not persist]")
 	}
 	return b.String()
 }

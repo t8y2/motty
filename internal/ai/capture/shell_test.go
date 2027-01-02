@@ -102,3 +102,54 @@ func TestShellUnterminatedQuoteNeverCompletes(t *testing.T) {
 		t.Fatal("must not complete")
 	}
 }
+
+func TestShellSetEDoesNotTerminateInteractiveSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not found")
+	}
+	tests := []struct {
+		name, command string
+	}{
+		{"plain", "set -e\nfalse\necho SHOULD_NOT_RUN"},
+		{"case in command substitution", "set -e\nx=$(case a in a) echo ok;; esac)\nfalse\necho SHOULD_NOT_RUN"},
+		{"case in command substitution before set -e", "x=$(case a in a) echo ok;; esac)\nset -e\nfalse\necho SHOULD_NOT_RUN"},
+		{"quoted case subject before set -e", "v=a\nx=$(case \"$v\" in a) echo ok;; esac)\nset -e\nfalse\necho SHOULD_NOT_RUN"},
+		{"literal unclosed bracket in case pattern before set -e", "v='a['\nx=$(case \"$v\" in a[) echo ']';; esac)\nset -e\nfalse\necho SHOULD_NOT_RUN"},
+		{"case subject variable named in before set -e", "in=a\nx=$(case $in in (a) echo ok;; esac)\nset -e\nfalse\necho SHOULD_NOT_RUN"},
+		{"case concatenated word subject before set -e", "x=$(case \"a\"in in (a) echo ok;; esac)\nset -e\nfalse\necho SHOULD_NOT_RUN"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			nonce := NewNonce()
+			sent := Wrap(tc.command, nonce)
+			// Follow the wrapped command with a failing command to prove set -e neither
+			// aborted the shell during the call nor persisted afterwards.
+			script := string(sent) + "false\necho ALIVE\n"
+			cmd := exec.Command("sh")
+			cmd.Stdin = strings.NewReader(script)
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("sh exited unexpectedly: %v\n%s", err, out.String())
+			}
+			if strings.Contains(out.String(), "SHOULD_NOT_RUN") {
+				t.Fatalf("set -e did not abort inside the subshell: %q", out.String())
+			}
+			if !strings.Contains(out.String(), "ALIVE") {
+				t.Fatalf("shell did not stay alive after set -e failed: %q", out.String())
+			}
+			tp := NewTap(nonce, 4096)
+			tp.SetEcho(sent)
+			stream := strings.ReplaceAll(string(sent), "\n", "\r\n") + strings.ReplaceAll(out.String(), "\n", "\r\n")
+			if _, done := tp.Feed([]byte(stream)); !done {
+				t.Fatalf("marker not seen: %q", stream)
+			}
+			if r := tp.Result(); r.ExitCode != 1 {
+				t.Fatalf("got exit code %d, want 1 (%+v)", r.ExitCode, r)
+			}
+		})
+	}
+}

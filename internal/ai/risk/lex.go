@@ -58,11 +58,12 @@ type redir struct {
 }
 
 type cmd struct {
-	words   []word
-	redirs  []redir
-	nameIdx int  // words[:nameIdx] are assignments and reserved words
-	noexec  bool // for/case/[[ ... : words are data, not a command
-	heredoc string
+	words    []word
+	redirs   []redir
+	nameIdx  int  // words[:nameIdx] are assignments and reserved words
+	noexec   bool // for/case/[[ ... : words are data, not a command
+	subshell bool // inside a (...) subshell
+	heredoc  string
 }
 
 type hereDoc struct {
@@ -102,6 +103,9 @@ func (p *parser) fail(msg string) {
 
 // sub analyzes the body of a command or process substitution.
 func (p *parser) sub(inner string) {
+	if p.s == nil {
+		return
+	}
 	r := p.s.analyze(inner, p.depth+1)
 	if r.level == Low {
 		return
@@ -183,35 +187,114 @@ func unescapeBacktick(s string) string {
 }
 
 // scanClose returns the index of the closer that ends a construct whose
-// contents start at i, skipping quotes and nested constructs.
+// contents start at i, skipping quotes, nested constructs, and (when closer is
+// ')') case/esac clauses so arm pattern ')' tokens do not end $(...) early.
 func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 	if depth > 24 {
 		return 0, false
+	}
+	type scanCasePhase uint8
+	const (
+		scWaitWord scanCasePhase = iota
+		scWaitIn
+		scWaitPat
+		scWaitBody
+	)
+	type scanCase struct {
+		phase      scanCasePhase
+		patStarted bool
+	}
+	var cases []scanCase
+	atCmd := true
+	inWord := false
+	inCasePat := func() bool {
+		return len(cases) > 0 && cases[len(cases)-1].phase == scWaitPat
+	}
+	isScanDelim := func(b byte) bool {
+		return strings.IndexByte(" \t\n\r;&|()<>", b) >= 0
+	}
+	finishWord := func() {
+		if !inWord {
+			return
+		}
+		inWord = false
+		if len(cases) > 0 && cases[len(cases)-1].phase == scWaitWord {
+			cases[len(cases)-1].phase = scWaitIn
+		} else if inCasePat() {
+			cases[len(cases)-1].patStarted = true
+		}
+		atCmd = false
 	}
 	n := len(s)
 	for i < n {
 		c := s[i]
 		switch c {
+		case ' ', '\t', '\r':
+			finishWord()
+			i++
+		case '\n':
+			finishWord()
+			i++
+			if !inCasePat() {
+				atCmd = true
+			}
+		case ';':
+			finishWord()
+			if closer == ')' && i+1 < n && (s[i+1] == ';' || s[i+1] == '&') {
+				if i+2 < n && s[i+1] == ';' && s[i+2] == '&' {
+					i += 3
+				} else {
+					i += 2
+				}
+				if len(cases) > 0 && cases[len(cases)-1].phase == scWaitBody {
+					cases[len(cases)-1] = scanCase{phase: scWaitPat}
+					atCmd = false
+				} else if !inCasePat() {
+					atCmd = true
+				}
+				continue
+			}
+			i++
+			if !inCasePat() {
+				atCmd = true
+			}
+		case '&', '|':
+			finishWord()
+			if i+1 < n && (s[i+1] == c || (c == '|' && s[i+1] == '&')) {
+				i += 2
+			} else {
+				i++
+			}
+			if !inCasePat() {
+				atCmd = true
+			}
 		case '\\':
+			cont := i+1 < n && s[i+1] == '\n'
 			i += 2
+			if !cont {
+				inWord = true
+			}
 		case '\'':
 			j := strings.IndexByte(s[i+1:], '\'')
 			if j < 0 {
 				return 0, false
 			}
 			i += j + 2
+			inWord = true
 		case '"':
 			j, ok := scanDQ(s, i+1, depth+1)
 			if !ok {
 				return 0, false
 			}
 			i = j + 1
+			inWord = true
 		case '`':
 			j := backtickEnd(s, i+1)
 			if j < 0 {
 				return 0, false
 			}
 			i = j + 1
+			inWord = true
 		case '$':
 			switch {
 			case i+1 < n && s[i+1] == '(':
@@ -238,29 +321,105 @@ func scanClose(s string, i int, closer byte, depth int) (int, bool) {
 			default:
 				i++
 			}
+			inWord = true
 		case '(':
+			finishWord()
 			if closer == ')' {
+				if inCasePat() && !cases[len(cases)-1].patStarted {
+					cases[len(cases)-1].patStarted = true
+					i++
+					continue
+				}
 				j, ok := scanClose(s, i+1, ')', depth+1)
 				if !ok {
 					return 0, false
 				}
 				i = j + 1
+				atCmd = false
 			} else {
 				i++
 			}
 		case '#':
-			if closer == ')' && (i == 0 || strings.IndexByte(" \t\n;(", s[i-1]) >= 0) {
+			if closer == ')' && !inWord {
 				for i < n && s[i] != '\n' {
 					i++
 				}
 			} else {
 				i++
+				inWord = true
 			}
 		default:
 			if c == closer {
+				finishWord()
+				if closer == ')' && inCasePat() {
+					cases[len(cases)-1] = scanCase{phase: scWaitBody}
+					atCmd = true
+					i++
+					continue
+				}
 				return i, true
 			}
+			if closer == ')' && strings.IndexByte("<>{}", c) < 0 {
+				start := i
+				for i < n && strings.IndexByte(" \t\n\r;&|()<>'\"\\$`", s[i]) < 0 {
+					i++
+				}
+				if inWord || (i < n && !isScanDelim(s[i])) {
+					inWord = true
+					continue
+				}
+				word := s[start:i]
+				if len(cases) > 0 {
+					top := &cases[len(cases)-1]
+					switch top.phase {
+					case scWaitWord:
+						top.phase = scWaitIn
+						atCmd = false
+						continue
+					case scWaitIn:
+						if word == "in" {
+							top.phase = scWaitPat
+							top.patStarted = false
+						}
+						atCmd = false
+						continue
+					case scWaitPat:
+						if !top.patStarted && word == "esac" {
+							cases = cases[:len(cases)-1]
+							atCmd = false
+							continue
+						}
+						top.patStarted = true
+						atCmd = false
+						continue
+					}
+				}
+				if atCmd {
+					switch word {
+					case "case":
+						cases = append(cases, scanCase{phase: scWaitWord})
+						atCmd = false
+					case "esac":
+						if len(cases) > 0 {
+							cases = cases[:len(cases)-1]
+						}
+						atCmd = false
+					case "if", "then", "elif", "else", "while", "until", "do", "!":
+						atCmd = true
+					default:
+						atCmd = false
+					}
+				}
+				continue
+			}
+			if c == '{' && atCmd {
+				i++
+				continue
+			}
 			i++
+			if !inCasePat() {
+				atCmd = false
+			}
 		}
 	}
 	return 0, false
@@ -833,6 +992,7 @@ func (p *parser) run() {
 	lastPipe := false
 	flush := func(keep bool) {
 		if len(cur.words) > 0 || len(cur.redirs) > 0 {
+			cur.subshell = p.parens > 0
 			pipe = append(pipe, cur)
 		}
 		cur = &cmd{}
@@ -918,7 +1078,7 @@ func (p *parser) run() {
 				}
 				continue
 			case '(':
-				if atStart && strings.HasPrefix(rest, "((") {
+				if len(cur.words) == cur.nameIdx && len(cur.redirs) == 0 && strings.HasPrefix(rest, "((") {
 					end, ok := scanClose(p.src, p.pos+1, ')', 0)
 					if !ok {
 						p.fail("unterminated (( ))")
@@ -943,11 +1103,12 @@ func (p *parser) run() {
 						continue
 					}
 				}
+				flush(false)
 				p.pos++
 				p.parens++
-				flush(false)
 				continue
 			case ')':
+				flush(false)
 				p.pos++
 				p.parens--
 				if p.parens < 0 {
@@ -957,7 +1118,6 @@ func (p *parser) run() {
 						p.fail("unbalanced )")
 					}
 				}
-				flush(false)
 				continue
 			case '<', '>':
 				if !(p.pos+1 < n && p.src[p.pos+1] == '(') {

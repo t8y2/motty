@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"strings"
 
+	"motty/internal/ai/risk"
 	"motty/internal/shellkind"
 )
 
@@ -78,9 +79,24 @@ func cleanNonce(n string) string {
 //     cannot be repaired: the shell keeps waiting for input and the marker is
 //     never printed, the Tap never completes, and the caller times out, calls
 //     [Tap.Abort] and interrupts the shell (Ctrl-C) itself.
+//   - A command that invokes "set" at top-level command position to enable
+//     errexit (-e / -o errexit) or nounset (-u / -o nounset) runs in a
+//     subshell "( <command>\n); printf ..." instead of a brace group, with a
+//     space after "(" so it never forms arithmetic "((...))". That keeps the
+//     option's abort-on-error semantics inside the command while preventing it
+//     from terminating or persisting on the user's interactive shell.
 //   - An empty command becomes ":" because an empty group is a syntax error.
 func Wrap(command, nonce string) []byte {
 	return wrapPOSIX(sanitizeCommand(command, shellkind.POSIX), nonce)
+}
+
+// UsesSubshell reports whether [WrapFor] isolates command in a subshell so
+// top-level "set -e" / "set -u" cannot close or persist on the user's shell.
+func UsesSubshell(kind shellkind.Kind, command string) bool {
+	if kind != shellkind.Unknown && kind != shellkind.POSIX {
+		return false
+	}
+	return risk.EnablesFatalPOSIXOption(sanitizeCommand(command, shellkind.POSIX))
 }
 
 // ErrUnsupportedShell is returned by [WrapFor] for a shell whose syntax has no
@@ -140,11 +156,15 @@ func wrapPowerShell(cmd, nonce string) []byte {
 }
 
 func wrapPOSIX(cmd, nonce string) []byte {
+	open, close := "{ ", "\n}; printf '\\n%s%s%d\\n' "
+	if risk.EnablesFatalPOSIXOption(cmd) {
+		open, close = "( ", "\n); printf '\\n%s%s%d\\n' "
+	}
 	var sb strings.Builder
 	sb.Grow(len(cmd) + 64)
-	sb.WriteString("{ ")
+	sb.WriteString(open)
 	sb.WriteString(cmd)
-	sb.WriteString("\n}; printf '\\n%s%s%d\\n' ")
+	sb.WriteString(close)
 	sb.WriteString(markerPrefix)
 	sb.WriteByte(' ')
 	sb.WriteString(cleanNonce(nonce))

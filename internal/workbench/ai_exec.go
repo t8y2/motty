@@ -53,6 +53,7 @@ type aiExec struct {
 	// nested shell's prompt; nil when none is armed.
 	promptCheck   *time.Timer
 	sent          bool
+	subshell      bool
 	countedSubmit bool
 	inputSeq      uint64
 	startErr      error
@@ -209,6 +210,7 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 	if err != nil {
 		return nil, err
 	}
+	subshell := capture.UsesSubshell(kind, args.Command)
 	tap := capture.NewTap(nonce, maxExecOutput)
 	if kind == shellkind.Console {
 		tap = capture.NewConsoleTap(maxExecOutput)
@@ -233,7 +235,7 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 	line := t.screen.Row(t.screen.Cursor().Y).ID
 	t.exec = &aiExec{
 		t: t, tap: tap, done: make(chan gate.ExecResult, 1),
-		consolePrompt: consolePrompt, consoleRow: line,
+		consolePrompt: consolePrompt, consoleRow: line, subshell: subshell,
 	}
 	if kind != shellkind.Console && (t.integrated || t.execUnsettled) && !t.execPromptReady() {
 		t.exec.pending = append([]byte(nil), wrapped...)
@@ -1706,7 +1708,7 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 	if exec.job != nil {
 		exec.job.finish(end, result.ExitCode)
 	}
-	ended := gate.ExecResult{Output: result.Output, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: timedOut, Retained: result.Retained, RetainLost: result.RetainLost, ShellExitCode: -1}
+	ended := gate.ExecResult{Output: result.Output, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: timedOut, Retained: result.Retained, RetainLost: result.RetainLost, Subshell: exec.subshell, ShellExitCode: -1}
 	if end == endShell && !result.Done {
 		ended.SessionEnded, ended.ShellExitCode = true, shellExit
 	}

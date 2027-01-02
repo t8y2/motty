@@ -656,3 +656,58 @@ func TestAssistantExecTwoLineBareGTPrompt(t *testing.T) {
 		t.Run("pending/"+tc.name, func(t *testing.T) { checkRejected(t, false) })
 	}
 }
+
+func TestAssistantExecIsolatesSetEInSubshell(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	session := &state.sessions[0]
+	session.term.shell = kindShell{shell, shellkind.POSIX}
+	session.term.integrated = false
+
+	replyWith := func(code string) func([]byte) {
+		return func(p []byte) {
+			lines := strings.Split(strings.TrimRight(string(p), "\n"), "\n")
+			nonce := ""
+			fields := strings.Fields(lines[len(lines)-1])
+			for i, field := range fields {
+				if field == "GOPAI_" && i+1 < len(fields) {
+					nonce = fields[i+1]
+				}
+			}
+			echo := strings.ReplaceAll(string(p), "\n", "\r\n")
+			shell.say(echo + "FAILED (errors=4)\r\n\r\nGOPAI_" + nonce + code + "\r\n$ ")
+		}
+	}
+
+	shell.onWrite = replyWith("1")
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "set -e\nDEV=/a\nfalse"})
+	if err != nil || exec == nil || !exec.sent {
+		t.Fatalf("set -e beginExec = %v, %v; want sent", exec, err)
+	}
+	if !strings.HasPrefix(shell.typed(), "( set -e\n") {
+		t.Fatalf("expected subshell wrapper, typed %q", shell.typed())
+	}
+	if !exec.subshell {
+		t.Fatal("expected exec.subshell = true for set -e command")
+	}
+	res, err := awaitAIExec(t, state, exec, time.Second, nil)
+	if err != nil || res.TimedOut || res.SessionEnded || !res.Subshell || res.ExitCode != 1 {
+		t.Fatalf("set -e result = %+v, %v; want exit 1 in subshell with live session", res, err)
+	}
+	if session.term.ended {
+		t.Fatal("session ended after set -e command failed")
+	}
+
+	typedBefore := len(shell.typed())
+	shell.onWrite = replyWith("0")
+	normal, err := state.beginExec(tools.TerminalExecArgs{Command: "echo ok"})
+	if err != nil || normal == nil || !normal.sent {
+		t.Fatalf("normal beginExec = %v, %v; want sent", normal, err)
+	}
+	if !strings.HasPrefix(shell.typed()[typedBefore:], "{ echo ok\n") || normal.subshell {
+		t.Fatalf("normal command should stay in brace group: typed=%q subshell=%v", shell.typed()[typedBefore:], normal.subshell)
+	}
+	res, err = awaitAIExec(t, state, normal, time.Second, nil)
+	if err != nil || res.Subshell || res.ExitCode != 0 {
+		t.Fatalf("normal result = %+v, %v; want exit 0 without subshell", res, err)
+	}
+}
