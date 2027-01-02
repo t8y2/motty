@@ -364,6 +364,14 @@ func TestParsePublicWithoutPassphrase(t *testing.T) {
 	}
 }
 
+func TestParsePublicRejectsMalformedPublicBlob(t *testing.T) {
+	writer := ed25519PPK(t, 2, "none", nil)
+	writer.public = []byte{0, 0, 0}
+	if public, _, _, err := ParsePublic(writePPK(writer)); err == nil || public != nil {
+		t.Fatalf("ParsePublic = %v, %v; want error and nil public key", public, err)
+	}
+}
+
 func TestMalformedFilesRejected(t *testing.T) {
 	full := string(writePPK(ed25519PPK(t, 2, "none", nil)))
 	cases := map[string]string{
