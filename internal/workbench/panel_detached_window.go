@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/sshconn"
@@ -71,6 +72,11 @@ type detachedPanelWindow struct {
 	// tooltip shows the hover hints of this window's own hits, such as the
 	// assistant target list's elided rows.
 	tooltip components.HoverTooltip
+	// form hosts modal form dialogs opened from this detached window (such as
+	// Host memory) so they stay inside this window instead of the main one.
+	formOpen   bool
+	form       formDialog
+	formSerial uint32
 }
 
 func panelIsPerSession(panel sidePanel) bool {
@@ -315,6 +321,7 @@ func (state *State) dockDetachedPanelWindow(w *detachedPanelWindow, edge *compon
 		return
 	}
 	panel, sessionID := w.panel, w.sessionID
+	w.closeForm()
 	w.chipDrag.cancel()
 	w.docking = true
 	w.closed = true
@@ -371,6 +378,7 @@ func (state *State) closeDetachedPanelWindow(w *detachedPanelWindow) {
 	if state == nil || w == nil {
 		return
 	}
+	w.closeForm()
 	w.chipDrag.cancel()
 	w.docking = true
 	w.closed = true
@@ -736,6 +744,9 @@ func (w *detachedPanelWindow) declareViewBody() {
 	case sidePanelAssistant:
 		state.declareDetachedAssistantBody(body)
 	}
+	if w.formOpen {
+		state.declareFormDialogFor(&w.form, w.formSerial)
+	}
 }
 
 func (w *detachedPanelWindow) boundSession() *Session {
@@ -859,6 +870,11 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	full := gfx.Rect{Width: size.Width, Height: size.Height}
 	canvas.Fill(full, state.pal.workspace)
 	w.withDetachedContext(w.panel != sidePanelAssistant, func() {
+		prevFlagsUsed, prevFlagsStops := state.chrome.flags.used, state.chrome.flags.stopCount
+		state.chrome.flags.used, state.chrome.flags.stopCount = 0, 0
+		defer func() {
+			state.chrome.flags.used, state.chrome.flags.stopCount = prevFlagsUsed, prevFlagsStops
+		}()
 		if w.panel == sidePanelAssistant {
 			state.ai.panel.targetBounds = gfx.Rect{}
 			state.aiPanelBeginPaint()
@@ -940,6 +956,7 @@ func (w *detachedPanelWindow) declareAssistantTitlebarActions() {
 	state.declareAIFindButton(24)
 	panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(24, 24)
 	panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(24, 24)
+	state.declareAIHostMemoryButton(24)
 }
 
 func (state *State) declareDetachedMonitorBody(body gfx.Rect) {
@@ -994,6 +1011,124 @@ func (state *State) declareDetachedAssistantBody(body gfx.Rect) {
 	})
 }
 
+func (w *detachedPanelWindow) openForm(form formDialog, fields ...formField) *formDialog {
+	w.formSerial++
+	w.formOpen = true
+	initForm(&w.form, form, fields...)
+	if w.window != nil && !w.window.Closed() {
+		w.window.Invalidate()
+	}
+	return &w.form
+}
+
+func (w *detachedPanelWindow) closeForm() {
+	if w == nil {
+		return
+	}
+	w.formOpen = false
+	w.form = formDialog{}
+}
+
+func (w *detachedPanelWindow) formEditor(hit gfx.ID) *text.Editor {
+	if w == nil || !w.formOpen {
+		return nil
+	}
+	return w.form.editor(hit)
+}
+
+func (w *detachedPanelWindow) formMultilineField(hit gfx.ID) *formField {
+	if w == nil || !w.formOpen {
+		return nil
+	}
+	return w.form.multilineField(hit)
+}
+
+func (w *detachedPanelWindow) submitForm() {
+	if w == nil || !w.formOpen || w.owner == nil {
+		return
+	}
+	form := &w.form
+	if form.run == nil {
+		w.closeForm()
+		return
+	}
+	serial := w.formSerial
+	message := form.run(w.owner, form)
+	if w.formSerial != serial || !w.formOpen {
+		return // run opened another form or closed this one
+	}
+	if message != "" {
+		form.dialogError = message
+		form.revealProblem = true
+		return
+	}
+	w.closeForm()
+}
+
+func (w *detachedPanelWindow) clickForm(id gfx.ID) {
+	if w == nil || !w.formOpen || w.owner == nil {
+		return
+	}
+	switch id {
+	case hitFormCheckbox:
+		if w.form.checkLabel != "" {
+			w.form.checked = !w.form.checked
+		}
+	case hitFormSubmit:
+		w.submitForm()
+	case hitFormBack:
+		if w.form.back != nil {
+			form := w.form
+			w.closeForm()
+			form.back(w.owner, &form)
+		}
+	case hitFormAlt:
+		alt := w.form.alt
+		w.closeForm()
+		if alt != nil {
+			alt(w.owner)
+		}
+	case hitFormCancel, hitFormClose:
+		cancel := w.form.cancel
+		w.closeForm()
+		if cancel != nil {
+			cancel(w.owner)
+		}
+	}
+}
+
+func (w *detachedPanelWindow) formKey(event gfx.KeyEvent) gfx.EventResult {
+	if w == nil || !w.formOpen || w.owner == nil || event.Release || event.Repeat {
+		return gfx.EventResult{}
+	}
+	if event.Key == gfx.KeyEscape {
+		if editor := w.formEditor(event.Target); editor != nil {
+			if _, composing := editor.Composition(); composing {
+				return gfx.EventResult{}
+			}
+		}
+		w.withDetachedContext(w.panel != sidePanelAssistant, func() { w.clickForm(hitFormClose) })
+		if !w.closed && w.window != nil {
+			w.window.Invalidate()
+		}
+		w.owner.invalidateWindow()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if event.Key == gfx.KeyEnter && event.Modifiers == 0 {
+		if editor := w.formEditor(event.Target); editor != nil && w.formMultilineField(event.Target) == nil {
+			if _, composing := editor.Composition(); !composing {
+				w.withDetachedContext(w.panel != sidePanelAssistant, w.submitForm)
+				if !w.closed && w.window != nil {
+					w.window.Invalidate()
+				}
+				w.owner.invalidateWindow()
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	return gfx.EventResult{}
+}
+
 func (w *detachedPanelWindow) click(id gfx.ID) {
 	if w == nil || w.closed || w.owner == nil {
 		return
@@ -1002,6 +1137,14 @@ func (w *detachedPanelWindow) click(id gfx.ID) {
 	// Dock-back and pin are handled once by declareDetachedTitlebar's
 	// btn.Clicked(); the panels must not see their hit IDs.
 	if id == detachedPanelDockIDs[w.panel] || id == detachedPanelPinIDs[w.panel] {
+		return
+	}
+	if w.formOpen {
+		w.withDetachedContext(w.panel != sidePanelAssistant, func() { w.clickForm(id) })
+		if !w.closed && w.window != nil {
+			w.window.Invalidate()
+		}
+		state.invalidateWindow()
 		return
 	}
 	switch w.panel {
@@ -1021,7 +1164,7 @@ func (w *detachedPanelWindow) click(id gfx.ID) {
 }
 
 func (w *detachedPanelWindow) bodyPointer(event gfx.PointerEvent) gfx.EventResult {
-	if w == nil || w.closed || w.owner == nil {
+	if w == nil || w.closed || w.owner == nil || w.formOpen {
 		return gfx.EventResult{}
 	}
 	state := w.owner
@@ -1065,6 +1208,9 @@ func (w *detachedPanelWindow) bodyPointer(event gfx.PointerEvent) gfx.EventResul
 func (w *detachedPanelWindow) bodyKey(event gfx.KeyEvent) gfx.EventResult {
 	if w == nil || w.closed || w.owner == nil {
 		return gfx.EventResult{}
+	}
+	if w.formOpen {
+		return w.formKey(event)
 	}
 	state := w.owner
 	switch w.panel {
@@ -1120,7 +1266,7 @@ func (w *detachedPanelWindow) bodyKey(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
-	if w == nil || w.closed || w.owner == nil {
+	if w == nil || w.closed || w.owner == nil || w.formOpen {
 		return gfx.EventResult{}
 	}
 	state := w.owner
@@ -1188,6 +1334,9 @@ func (w *detachedPanelWindow) bodyScroll(event gfx.ScrollEvent) gfx.EventResult 
 	if w == nil || w.closed || w.owner == nil {
 		return gfx.EventResult{}
 	}
+	if w.formOpen {
+		return gfx.EventResult{Handled: true}
+	}
 	state := w.owner
 	switch w.panel {
 	case sidePanelFiles:
@@ -1230,7 +1379,7 @@ func (w *detachedPanelWindow) bodyScroll(event gfx.ScrollEvent) gfx.EventResult 
 }
 
 func (w *detachedPanelWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
-	if w == nil || w.closed || w.owner == nil {
+	if w == nil || w.closed || w.owner == nil || w.formOpen {
 		return gfx.EventResult{}
 	}
 	state := w.owner
@@ -1257,6 +1406,12 @@ func (w *detachedPanelWindow) bodyTextInput(context app.TextInputContext) *app.T
 	if w == nil || w.closed || w.owner == nil || context.ID.IsZero() {
 		return nil
 	}
+	if w.formOpen {
+		if editor := w.formEditor(context.ID); editor != nil {
+			return &app.TextInput{Editor: editor}
+		}
+		return nil
+	}
 	state := w.owner
 	switch w.panel {
 	case sidePanelFiles:
@@ -1280,6 +1435,7 @@ func (w *detachedPanelWindow) onClosed() {
 		return
 	}
 	state := w.owner
+	w.closeForm()
 	w.chipDrag.cancel()
 	w.closed = true
 	state.removeDetachedPanelRecord(w)

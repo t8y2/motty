@@ -11,14 +11,16 @@ import (
 var aiMenuHits = tree.Feature("ai-menu")
 
 var (
-	hitAIMenuDismiss     = tree.ID(aiMenuHits, "ai-menu-dismiss")
-	hitAIMenuCopy        = tree.ID(aiMenuHits, "ai-menu-copy")
-	hitAIMenuCopyCode    = tree.ID(aiMenuHits, "ai-menu-copy-code")
-	hitAIMenuCopyMessage = tree.ID(aiMenuHits, "ai-menu-copy-message")
-	hitAIMenuEdit        = tree.ID(aiMenuHits, "ai-menu-edit")
-	hitAIMenuAsk         = tree.ID(aiMenuHits, "ai-menu-ask")
-	hitAIMenuAdd         = tree.ID(aiMenuHits, "ai-menu-add")
-	hitAIMenuSelectAll   = tree.ID(aiMenuHits, "ai-menu-select-all")
+	hitAIMenuDismiss        = tree.ID(aiMenuHits, "ai-menu-dismiss")
+	hitAIMenuCopy           = tree.ID(aiMenuHits, "ai-menu-copy")
+	hitAIMenuCopyCode       = tree.ID(aiMenuHits, "ai-menu-copy-code")
+	hitAIMenuCopyMessage    = tree.ID(aiMenuHits, "ai-menu-copy-message")
+	hitAIMenuEdit           = tree.ID(aiMenuHits, "ai-menu-edit")
+	hitAIMenuAsk            = tree.ID(aiMenuHits, "ai-menu-ask")
+	hitAIMenuAdd            = tree.ID(aiMenuHits, "ai-menu-add")
+	hitAIMenuHostMemory     = tree.ID(aiMenuHits, "ai-menu-host-memory")
+	hitAIMenuSaveHostMemory = tree.ID(aiMenuHits, "ai-menu-save-host-memory")
+	hitAIMenuSelectAll      = tree.ID(aiMenuHits, "ai-menu-select-all")
 )
 
 // aiContextMenu holds the state of the right-click context menu over the
@@ -188,6 +190,15 @@ func (state *State) declareAIMenu() {
 	rows.add(components.ContextMenuItem{
 		ID: hitAIMenuAsk, Label: askLabel, Icon: icon(iconBot), Disabled: !hasSelection && menu.messageText == "",
 	})
+	if state.aiHostMemoryCatalogID() != "" {
+		rows.separate()
+		rows.add(components.ContextMenuItem{
+			ID: hitAIMenuHostMemory, Label: aiMessages.HostMemory, Icon: icon(iconFilePen),
+		})
+		rows.add(components.ContextMenuItem{
+			ID: hitAIMenuSaveHostMemory, Label: aiMessages.MenuSaveHostMemory, Icon: icon(iconSave), Disabled: menu.messageText == "",
+		})
+	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{
 		ID: hitAIMenuSelectAll, Label: messages.MenuSelectAll, Icon: icon(iconSelectAll), Disabled: !menu.selectable,
@@ -219,6 +230,10 @@ func (state *State) chooseAIMenu(id gfx.ID) {
 			text = selected
 		}
 		state.aiFollowUpWith(text)
+	case hitAIMenuHostMemory:
+		state.openHostMemoryEditor("")
+	case hitAIMenuSaveHostMemory:
+		state.openHostMemoryEditor(menu.messageText)
 	case hitAIMenuSelectAll:
 		if state.aiSelectAll() {
 			if target := state.aiSelectableHit(menu.row); !target.IsZero() {

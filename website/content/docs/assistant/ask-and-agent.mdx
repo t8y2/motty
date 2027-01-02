@@ -124,6 +124,8 @@ local files or reach another MCP server.
 
 In **Settings > AI assistant > Custom instructions**, enter your preferences or operating conventions (up to 256 characters) and save. Motty stores them locally and sends them to the selected provider with each subsequent Ask or Agent request. Omit passwords and keys. Instructions do not change permissions or approval rules. Clear the field and save to disable them.
 
+**Host memory** in the assistant panel is a local note for the current saved host (up to 1024 characters). Motty stores it in the assistant database on this computer and sends it to the selected model as environment facts—not as permissions or extra tools—whenever a later Ask or Agent request targets or references that host. Keep credentials out of the note: redaction only covers recognized formats. New conversations on the same saved host still receive it; an unreferenced host, or an ad-hoc connection without a saved-host catalog ID, does not. Clear the field and save to stop sending it. **Save to host memory** on a message appends that text into the editor. The model cannot write host memory itself.
+
 ## Modes
 
 **Ask** answers questions with the visible terminal as context.

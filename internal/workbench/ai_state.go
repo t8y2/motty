@@ -1287,7 +1287,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		}
 		ai.panel.editRow, ai.panel.editDraft, ai.panel.editAttachments = 0, "", nil
 	}
-	system := agent.DefaultSystem(state.aiSessionSummary(target, references...), ai.settings.instructions) + state.aiNoSessionNote(target, references...)
+	system := agent.DefaultSystem(state.aiSessionSummary(target, references...), ai.settings.instructions) + state.aiHostMemoryNote(target, references...) + state.aiNoSessionNote(target, references...)
 	if fresh {
 		state.aiResetConversation()
 	}
