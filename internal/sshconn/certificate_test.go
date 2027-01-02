@@ -1,6 +1,7 @@
 package sshconn
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 // certificateFor signs public as a user or host certificate with ca.
@@ -32,6 +34,55 @@ func writeCertificate(t *testing.T, path string, certificate *ssh.Certificate) {
 	line := certificate.Type() + " " + base64.StdEncoding.EncodeToString(certificate.Marshal()) + " test-cert\n"
 	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAgentKeyWithCompanionCertificateIsKept proves an agent's bare key and
+// its certified copy at another identity path remain separate credentials.
+func TestAgentKeyWithCompanionCertificateIsKept(t *testing.T) {
+	barePath, signer := writeKey(t, t.TempDir())
+	data, err := os.ReadFile(barePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(t.TempDir(), "id_ed25519")
+	if err := os.WriteFile(certPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	certificate := certificateFor(t, newSigner(t), signer.PublicKey(), ssh.UserCert, []string{"tester"})
+	writeCertificate(t, certPath+"-cert.pub", certificate)
+
+	private, err := ssh.ParseRawPrivateKey(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: private}); err != nil {
+		t.Fatal(err)
+	}
+	agents, err := keyring.Signers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &Conn{}
+	signers, skipped, err := conn.loadIdentities(Authentication{
+		IdentityFiles: []string{barePath, certPath},
+		Agent:         true,
+	}, agents, true)
+	if err != nil {
+		t.Fatalf("loadIdentities error = %v", err)
+	}
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v", skipped)
+	}
+	if len(signers) != 2 {
+		t.Fatalf("signers = %d, want 2 (bare key and certified copy)", len(signers))
+	}
+	if !bytes.Equal(signers[0].PublicKey().Marshal(), signer.PublicKey().Marshal()) {
+		t.Fatal("first signer is not the bare key")
+	}
+	if !bytes.Equal(signers[1].PublicKey().Marshal(), certificate.Marshal()) {
+		t.Fatal("second signer is not the certified copy")
 	}
 }
 
