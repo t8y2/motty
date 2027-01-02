@@ -160,7 +160,7 @@ func (state *State) startupSession(hostID uint32, shell string) *Session {
 	if state.startupReuse {
 		for i := range state.sessions {
 			s := &state.sessions[i]
-			if s.HostID == hostID && (hostID != localHostID || strings.EqualFold(s.host.localShell, shell)) {
+			if s.HostID == hostID && (hostID != localHostID || startupShellKey(s.host.localShell) == startupShellKey(shell)) {
 				return s
 			}
 		}

@@ -42,6 +42,15 @@ func startupCheckbox(t *testing.T, canvas *gfx.Canvas, id gfx.ID, checked bool) 
 	return hit
 }
 
+func startupHostOption(t *testing.T, canvas *gfx.Canvas, id gfx.ID, selected bool) gfx.Hit {
+	t.Helper()
+	hit, ok := hitByID(canvas, id)
+	if !ok || hit.Role != gfx.RoleOption || hit.Selected != selected {
+		t.Fatalf("%v: found=%v role=%v selected=%v, want option selected=%v", id, ok, hit.Role, hit.Selected, selected)
+	}
+	return hit
+}
+
 func TestStartupHostsTriggerAndDisable(t *testing.T) {
 	state := startupSettingsState(t)
 	trigger := func(disabled bool) {
@@ -363,7 +372,7 @@ func TestStartupHostsAllProtocols(t *testing.T) {
 	canvas := paintStartupHosts(state)
 	var want []string
 	for _, host := range state.hosts {
-		card := startupCheckbox(t, canvas, hitStartupHostsList.At(int(host.ID)), false)
+		card := startupHostOption(t, canvas, hitStartupHostsList.At(int(host.ID)), false)
 		state.Click(card.ID)
 		if host.CatalogID != "" {
 			want = append(want, host.CatalogID)
@@ -374,7 +383,7 @@ func TestStartupHostsAllProtocols(t *testing.T) {
 	}
 	canvas = paintStartupHosts(state)
 	for _, host := range state.hosts {
-		startupCheckbox(t, canvas, hitStartupHostsList.At(int(host.ID)), host.CatalogID != "")
+		startupHostOption(t, canvas, hitStartupHostsList.At(int(host.ID)), host.CatalogID != "")
 	}
 }
 
@@ -392,7 +401,7 @@ func TestStartupHostsGroupsSearchAndOrder(t *testing.T) {
 		t.Fatal("groups were not trimmed, sorted and counted")
 	}
 	alpha, beta, gamma := hitStartupHostsList.At(1), hitStartupHostsList.At(2), hitStartupHostsList.At(3)
-	state.Click(startupCheckbox(t, canvas, gamma, false).ID)
+	state.Click(startupHostOption(t, canvas, gamma, false).ID)
 	for _, tc := range []struct {
 		query string
 		want  gfx.ID
@@ -411,7 +420,7 @@ func TestStartupHostsGroupsSearchAndOrder(t *testing.T) {
 	state.Click(hitStartupHostsSelectedOnly)
 	canvas = paintStartupHosts(state)
 	startupCheckbox(t, canvas, hitStartupHostsSelectedOnly, true)
-	startupCheckbox(t, canvas, gamma, true)
+	startupHostOption(t, canvas, gamma, true)
 	if view.shown != 1 || view.selectedCount != 2 || view.rows[0].header != "West  1 / 2" {
 		t.Fatal("selected-only filter lost the group or overall totals")
 	}
@@ -430,10 +439,11 @@ func TestStartupHostsGroupsSearchAndOrder(t *testing.T) {
 	view.queryField.SetText("mosh")
 	paintStartupHosts(state)
 	state.hosts[0].Terminal = terminalMosh
-	startupCheckbox(t, paintStartupHosts(state), alpha, true)
+	startupHostOption(t, paintStartupHosts(state), alpha, true)
 }
 
-func TestStartupHostsVirtualListKeepsPosition(t *testing.T) {
+func startupFleet(t *testing.T) *State {
+	t.Helper()
 	state := startupSettingsState(t)
 	state.hosts = make([]Host, 1200)
 	for i := range state.hosts {
@@ -441,6 +451,11 @@ func TestStartupHostsVirtualListKeepsPosition(t *testing.T) {
 		state.hosts[i] = Host{ID: uint32(i + 1), CatalogID: label, Label: label, Group: "Fleet"}
 	}
 	state.Click(hitSettingsStartupHosts)
+	return state
+}
+
+func TestStartupHostsVirtualListKeepsPosition(t *testing.T) {
+	state := startupFleet(t)
 	canvas := paintStartupHosts(state)
 	view := &state.startupHostsDialog
 	painted := 0
@@ -454,7 +469,7 @@ func TestStartupHostsVirtualListKeepsPosition(t *testing.T) {
 	if view.shown != 1200 || painted == 0 || end >= len(view.rows)-1 || painted > (end-start+1)*view.key.columns {
 		t.Fatalf("showing %d hosts with %d cards painted for rows %d..%d", view.shown, painted, start, end)
 	}
-	firstCard := startupCheckbox(t, canvas, hitStartupHostsList.At(1), false)
+	firstCard := startupHostOption(t, canvas, hitStartupHostsList.At(1), false)
 	scroll := state.Scroll(gfx.ScrollEvent{
 		X: firstCard.Bounds.X + 8, Y: firstCard.Bounds.Y + 8, Target: firstCard.ID,
 		DeltaY: 480, Precise: true, Viewport: gfx.Size{Width: 960, Height: 760},
@@ -471,9 +486,9 @@ func TestStartupHostsVirtualListKeepsPosition(t *testing.T) {
 		t.Fatalf("unexpected virtual range %d..%d", first, last)
 	}
 	card := hitStartupHostsList.At(int(view.rows[(first+last)/2].hosts[0].ID))
-	state.Click(startupCheckbox(t, canvas, card, false).ID)
+	state.Click(startupHostOption(t, canvas, card, false).ID)
 	canvas = paintStartupHosts(state)
-	startupCheckbox(t, canvas, card, true)
+	startupHostOption(t, canvas, card, true)
 	if now, _ := view.list.Visible(); now != first {
 		t.Fatalf("checking moved first row from %d to %d", first, now)
 	}
@@ -661,5 +676,344 @@ func TestStartupHostsCaseDistinctUnixShells(t *testing.T) {
 	saved, _, err := loadState(state.options.StatePath)
 	if err != nil || saved.StartupShell != "/opt/tools/CLI" {
 		t.Fatalf("saved StartupShell = %q err=%v, want /opt/tools/CLI", saved.StartupShell, err)
+	}
+}
+
+func startupPickerKey(t *testing.T, driver *app.Driver, key gfx.Key, mods gfx.Modifiers, want gfx.ID) {
+	t.Helper()
+	if err := driver.Key(key, mods); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := driver.Snapshot()
+	if snapshot.Focused != want {
+		t.Fatalf("key %v mods %v focused %v, want %v", key, mods, snapshot.Focused, want)
+	}
+	stops := 0
+	for _, hit := range snapshot.Hits {
+		if hit.ID.Scope() == hitStartupHostsList && hit.Focusable && !hit.SkipTab {
+			stops++
+			if want.Scope() == hitStartupHostsList && hit.ID != want {
+				t.Fatalf("tab stop %v differs from focused host %v", hit.ID, want)
+			}
+		}
+	}
+	if stops != 1 {
+		t.Fatalf("got %d host tab stops, want one", stops)
+	}
+}
+
+func TestStartupHostsKeyboardOptions(t *testing.T) {
+	state := startupSettingsState(t)
+	state.hosts = []Host{
+		{ID: 8, CatalogID: "build", Label: "build-runner", Group: "Build"},
+		{ID: 3, CatalogID: "cache", Label: "cache", Group: "Build"},
+		{ID: 6, CatalogID: "web", Label: "web-01", Group: "Web"},
+	}
+	state.Click(hitSettingsStartupHosts)
+	driver := modalEventDriverSize(t, state, 960, 760)
+	if driver.Snapshot().Focused != hitStartupHostsQuery {
+		t.Fatal("search did not receive initial focus")
+	}
+	check := func(want ...string) {
+		t.Helper()
+		if !slices.Equal(state.startupHosts, want) || state.startupHostsDialog.selectedCount != len(want) {
+			t.Fatalf("selected %v count %d, want %v", state.startupHosts, state.startupHostsDialog.selectedCount, want)
+		}
+		lists, options := 0, 0
+		for _, node := range driver.Accessibility() {
+			switch node.Role {
+			case gfx.RoleListBox:
+				if !node.MultiSelectable || node.Label != state.messages.SettingsStartupRow {
+					t.Fatalf("unexpected listbox %+v", node)
+				}
+				lists++
+			case gfx.RoleCheckbox:
+				if slices.ContainsFunc(state.hosts, func(host Host) bool { return host.Label == node.Label }) {
+					t.Fatalf("duplicate host checkbox %+v", node)
+				}
+			case gfx.RoleOption:
+				if lists != 1 || options >= len(state.hosts) {
+					t.Fatalf("extra or misplaced option %+v", node)
+				}
+				host := state.hosts[options]
+				options++
+				if node.ID != hitStartupHostsList.At(int(host.ID)) || node.Label != host.Label || !node.Focusable ||
+					node.PosInSet != int32(options) || node.SetSize != int32(len(state.hosts)) ||
+					node.Selected != slices.Contains(want, host.CatalogID) || node.Checked {
+					t.Fatalf("unexpected option for %s: %+v", host.Label, node)
+				}
+			}
+		}
+		if lists != 1 || options != len(state.hosts) {
+			t.Fatalf("got %d listboxes and %d options for %d hosts", lists, options, len(state.hosts))
+		}
+	}
+	build, cache, web := hitStartupHostsList.At(8), hitStartupHostsList.At(3), hitStartupHostsList.At(6)
+	check()
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsSelectedOnly)
+	startupPickerKey(t, driver, gfx.KeyTab, 0, build)
+	startupPickerKey(t, driver, gfx.KeyEnter, 0, build)
+	check("build")
+	startupPickerKey(t, driver, gfx.KeyDown, 0, web)
+	startupPickerKey(t, driver, gfx.KeyEnter, 0, web)
+	check("build", "web")
+	startupPickerKey(t, driver, gfx.KeySpace, 0, web)
+	check("build")
+	startupPickerKey(t, driver, gfx.KeyLeft, 0, cache)
+	startupPickerKey(t, driver, gfx.KeyLeft, 0, build)
+	startupPickerKey(t, driver, gfx.KeyRight, 0, cache)
+	startupPickerKey(t, driver, gfx.KeyEnter, 0, cache)
+	check("build", "cache")
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsClose)
+	startupPickerKey(t, driver, gfx.KeyTab, gfx.ModifierShift, cache)
+	startupPickerKey(t, driver, gfx.KeyDown, 0, web)
+	startupPickerKey(t, driver, gfx.KeyRight, 0, web)
+	startupPickerKey(t, driver, gfx.KeyUp, 0, build)
+	startupPickerKey(t, driver, gfx.KeyLeft, 0, build)
+	startupPickerKey(t, driver, gfx.KeyTab, gfx.ModifierShift, hitStartupHostsSelectedOnly)
+	startupPickerKey(t, driver, gfx.KeyTab, gfx.ModifierShift, hitStartupHostsQuery)
+	if err := driver.Type("web-01"); err != nil {
+		t.Fatal(err)
+	}
+	if driver.Snapshot().Focused != hitStartupHostsQuery || state.startupHostsDialog.shown != 1 {
+		t.Fatal("filtering should leave focus on search")
+	}
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsSelectedOnly)
+	startupPickerKey(t, driver, gfx.KeyTab, 0, web)
+}
+
+func startupSelectedOnlyDriver(t *testing.T) (*State, *app.Driver) {
+	t.Helper()
+	state := startupSettingsState(t)
+	state.hosts = []Host{
+		{ID: 1, CatalogID: "one", Label: "one", Group: "A"},
+		{ID: 2, CatalogID: "two", Label: "two", Group: "A"},
+		{ID: 3, CatalogID: "three", Label: "three", Group: "B"},
+	}
+	state.startupHosts = []string{"three", "one", "two"}
+	state.Click(hitSettingsStartupHosts)
+	driver := modalEventDriverSize(t, state, 960, 760)
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsSelectedOnly)
+	startupPickerKey(t, driver, gfx.KeySpace, 0, hitStartupHostsSelectedOnly)
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsList.At(1))
+	return state, driver
+}
+
+func TestStartupHostsKeyboardSelectedOnly(t *testing.T) {
+	state, driver := startupSelectedOnlyDriver(t)
+	for _, mods := range []gfx.Modifiers{gfx.ModifierControl, gfx.ModifierShift, gfx.ModifierAlt, gfx.ModifierMeta} {
+		for _, key := range []gfx.Key{gfx.KeySpace, gfx.KeyEnter} {
+			startupPickerKey(t, driver, key, mods, hitStartupHostsList.At(1))
+			if len(state.startupHosts) != 3 {
+				t.Fatalf("modified key %v/%v changed selection to %v", key, mods, state.startupHosts)
+			}
+		}
+	}
+	startupPickerKey(t, driver, gfx.KeyRight, 0, hitStartupHostsList.At(2))
+	startupPickerKey(t, driver, gfx.KeyEnter, 0, hitStartupHostsList.At(3))
+	if !slices.Equal(state.startupHosts, []string{"three", "one"}) {
+		t.Fatalf("removing middle option changed saved order: %v", state.startupHosts)
+	}
+	startupPickerKey(t, driver, gfx.KeySpace, 0, hitStartupHostsList.At(1))
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if driver.Snapshot().Focused != hitStartupHostsSelectedOnly || len(state.startupHosts) != 0 || state.startupHostsDialog.shown != 0 {
+		t.Fatalf("empty selection: focused %v, saved %v", driver.Snapshot().Focused, state.startupHosts)
+	}
+}
+
+func TestStartupHostsKeyboardVirtualList(t *testing.T) {
+	state := startupFleet(t)
+	driver := modalEventDriverSize(t, state, 960, 760)
+	view := &state.startupHostsDialog
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsSelectedOnly)
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsList.At(1))
+	first, last := view.list.Visible()
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), hitStartupHostsList.At(1200)); ok || first != 0 || last >= len(view.rows)-1 {
+		t.Fatal("last host should begin outside the viewport")
+	}
+	move := func(key gfx.Key, host int) {
+		t.Helper()
+		id := hitStartupHostsList.At(host)
+		startupPickerKey(t, driver, key, 0, id)
+		card, ok := hitByIDInSnapshot(driver.Snapshot(), id)
+		if !ok || card.Bounds.Height != 36 || card.PosInSet != int32(host) || card.SetSize != 1200 {
+			t.Fatalf("host %d: found=%v bounds=%v position=%d/%d", host, ok, card.Bounds, card.PosInSet, card.SetSize)
+		}
+		for _, node := range driver.Accessibility() {
+			if node.Role == gfx.RoleListBox && card.Bounds.Y < node.Bounds.Y+24 {
+				t.Fatalf("host %d at %v hidden by pinned header at %v", host, card.Bounds, node.Bounds)
+			}
+		}
+	}
+	move(gfx.KeyEnd, 1200)
+	move(gfx.KeyDown, 1200)
+	move(gfx.KeyEnter, 1200)
+	if !slices.Equal(state.startupHosts, []string{"Server-1199"}) {
+		t.Fatalf("End selected %v", state.startupHosts)
+	}
+	move(gfx.KeyHome, 1)
+	move(gfx.KeyUp, 1)
+	move(gfx.KeyEnter, 1)
+	columns := view.key.columns
+	first, last = view.list.Visible()
+	page := 1 + (last-first)*columns
+	move(gfx.KeyPageDown, page)
+	move(gfx.KeyEnter, page)
+	first, last = view.list.Visible()
+	move(gfx.KeyPageUp, max(1, page-(last-first)*columns))
+	move(gfx.KeyHome, 1)
+	for i := 1; i <= last+1; i++ {
+		move(gfx.KeyDown, 1+i*columns)
+	}
+	move(gfx.KeyEnter, 1+(last+1)*columns)
+	for i := last; i >= 0; i-- {
+		move(gfx.KeyUp, 1+i*columns)
+	}
+	want := []string{"Server-1199", "Server-0000", state.hosts[page-1].CatalogID, state.hosts[(last+1)*columns].CatalogID}
+	saved, _, err := loadState(state.options.StatePath)
+	if err != nil || !slices.Equal(state.startupHosts, want) || !slices.Equal(saved.StartupHosts, want) {
+		t.Fatalf("selected %v saved %v err=%v, want %v", state.startupHosts, saved.StartupHosts, err, want)
+	}
+}
+
+func TestStartupHostsKeyboardSelectedOnlyActivation(t *testing.T) {
+	state, driver := startupSelectedOnlyDriver(t)
+	clickPaintedHit(t, driver, hitStartupHostsList.At(1))
+	if got := driver.Snapshot().Focused; got != hitStartupHostsList.At(2) {
+		t.Fatalf("click left focus on %v, want the next host", got)
+	}
+	for i, want := range []gfx.ID{hitStartupHostsList.At(3), hitStartupHostsSelectedOnly} {
+		handled, err := driver.PerformAccess(app.AccessRequest{Node: hitStartupHostsList.At(i + 2), Action: app.AccessPress})
+		if got := driver.Snapshot().Focused; err != nil || !handled || got != want || len(state.startupHosts) != 1-i {
+			t.Fatalf("access press handled=%v err=%v focus=%v want %v, selected %v", handled, err, got, want, state.startupHosts)
+		}
+	}
+}
+
+func TestStartupHostsKeyboardExplicitTarget(t *testing.T) {
+	state, driver := startupSelectedOnlyDriver(t)
+	host := hitStartupHostsList.At(1)
+	if state.keyboardFocus != host || driver.Snapshot().Focused != host {
+		t.Fatal("expected a host to hold the last painted focus")
+	}
+	for _, target := range []gfx.ID{hitStartupHostsClose, hitStartupHostsQuery, hitStartupHostsSelectedOnly, hitStartupHostsLocal} {
+		for _, key := range []gfx.Key{gfx.KeyEnter, gfx.KeySpace, gfx.KeyLeft, gfx.KeyRight} {
+			event := gfx.KeyEvent{Key: key, Target: target}
+			if result := state.Key(event); result.Handled || len(state.startupHosts) != 3 {
+				t.Fatalf("target %v key %v: result %+v, selected %v", target, key, result, state.startupHosts)
+			}
+		}
+	}
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyRight}); !result.Handled || result.Focus != hitStartupHostsList.At(2) {
+		t.Fatalf("missing target did not use last painted focus: %+v", result)
+	}
+}
+
+func focusedStartupCard(t *testing.T, driver *app.Driver) gfx.Hit {
+	t.Helper()
+	snapshot := driver.Snapshot()
+	card, ok := hitByIDInSnapshot(snapshot, snapshot.Focused)
+	if !ok || card.ID.Scope() != hitStartupHostsList || card.Offscreen || card.Bounds.Height != 36 {
+		t.Fatalf("focus %v: expected a full host card, got %v", snapshot.Focused, card.Bounds)
+	}
+	for _, hit := range snapshot.Hits {
+		if hit.Role == gfx.RoleListBox {
+			b := card.Bounds
+			target, ok := driver.HitTest(b.X+b.Width/2, b.Y+b.Height/2)
+			if b.Y < hit.Bounds.Y+startupHostHeaderHeight || b.Y+b.Height > hit.Bounds.Y+hit.Bounds.Height || !ok || target != card.ID {
+				t.Fatalf("host %v at %v, list %v, center hit %v", card.ID, b, hit.Bounds, target)
+			}
+			return card
+		}
+	}
+	t.Fatal("missing host list")
+	return gfx.Hit{}
+}
+
+func TestStartupHostsKeyboardGroupedPageUp(t *testing.T) {
+	state := startupFleet(t)
+	for i := range state.hosts {
+		state.hosts[i].Group = fmt.Sprintf("G%04d", min(i, 8))
+	}
+	driver := modalEventDriverSize(t, state, 720, 465)
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsSelectedOnly)
+	startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsList.At(1))
+	startupPickerKey(t, driver, gfx.KeyEnd, 0, hitStartupHostsList.At(1200))
+	view := &state.startupHostsDialog
+	want := 1200
+	for range 2 {
+		first, last := view.list.Visible()
+		want -= (last - first) * view.key.columns
+		startupPickerKey(t, driver, gfx.KeyPageUp, 0, hitStartupHostsList.At(want))
+		focusedStartupCard(t, driver)
+	}
+	startupPickerKey(t, driver, gfx.KeyEnter, 0, hitStartupHostsList.At(want))
+	if !slices.Equal(state.startupHosts, []string{state.hosts[want-1].CatalogID}) {
+		t.Fatalf("PageUp selected %v, want host %d", state.startupHosts, want)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if focusedStartupCard(t, driver).ID != hitStartupHostsList.At(want) || view.pendingFocusHostID != 0 {
+		t.Fatal("host focus did not settle after paging")
+	}
+}
+
+func TestStartupHostsTabAfterWheel(t *testing.T) {
+	for _, tc := range []struct {
+		down  int
+		delta float32
+	}{{0, 48}, {0, 80}, {0, 120}, {0, 800}, {1, 60}, {12, -60}} {
+		t.Run(fmt.Sprintf("down%d/wheel%g", tc.down, tc.delta), func(t *testing.T) {
+			state := startupFleet(t)
+			driver := modalEventDriverSize(t, state, 960, 760)
+			startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsSelectedOnly)
+			startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsList.At(1))
+			card := focusedStartupCard(t, driver)
+			view := &state.startupHostsDialog
+			for i := 1; i <= tc.down; i++ {
+				startupPickerKey(t, driver, gfx.KeyDown, 0, hitStartupHostsList.At(1+i*view.key.columns))
+			}
+			startupPickerKey(t, driver, gfx.KeyTab, gfx.ModifierShift, hitStartupHostsSelectedOnly)
+			if err := driver.Scroll(gfx.ScrollEvent{X: card.Bounds.X + 8, Y: card.Bounds.Y + 8, DeltaY: tc.delta, Precise: true}); err != nil {
+				t.Fatal(err)
+			}
+			offset := view.list.GetList().Scroll.Offset
+			for _, hit := range driver.Snapshot().Hits {
+				if hit.ID.Scope() == hitStartupHostsList && hit.Bounds.Y >= card.Bounds.Y && hit.Bounds.Height == 36 && !hit.Offscreen {
+					if hit.ID == hitStartupHostsList.At(int(view.activeHostID)) {
+						t.Fatal("wheel did not move the old active host out of full view")
+					}
+					startupPickerKey(t, driver, gfx.KeyTab, 0, hit.ID)
+					if now := view.list.GetList().Scroll.Offset; now != offset {
+						t.Fatalf("Tab moved offset from %v to %v", offset, now)
+					}
+					focusedStartupCard(t, driver)
+					startupPickerKey(t, driver, gfx.KeyEnter, 0, hit.ID)
+					if !slices.Equal(state.startupHosts, []string{hit.Label}) {
+						t.Fatalf("selected %v, want %s", state.startupHosts, hit.Label)
+					}
+					startupPickerKey(t, driver, gfx.KeyTab, 0, hitStartupHostsClose)
+					return
+				}
+			}
+			t.Fatal("no visible card after wheel scroll")
+		})
+	}
+}
+
+func TestStartupHostsKeyboardYieldsToAccessFocus(t *testing.T) {
+	_, driver := startupSelectedOnlyDriver(t)
+	startupPickerKey(t, driver, gfx.KeyRight, 0, hitStartupHostsList.At(2))
+	for _, target := range []gfx.ID{hitStartupHostsList.At(3), hitStartupHostsQuery} {
+		handled, err := driver.PerformAccess(app.AccessRequest{Node: target, Action: app.AccessFocus})
+		if got := driver.Snapshot().Focused; err != nil || !handled || got != target {
+			t.Fatalf("access focus handled=%v err=%v focus=%v, want %v", handled, err, got, target)
+		}
+		if target.Scope() == hitStartupHostsList {
+			startupPickerKey(t, driver, gfx.KeyLeft, 0, hitStartupHostsList.At(2))
+		}
 	}
 }
