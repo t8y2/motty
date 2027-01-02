@@ -495,7 +495,7 @@ func (source *WindTermSessions) build(cipher *windTermCipher) (Result, int) {
 		var settings *SSHSettings
 		if kind == SSH && keyPath != "" {
 			if key, ok := localKeyPath(keyPath); ok {
-				settings = &SSHSettings{IdentityFiles: []string{key}}
+				settings = &SSHSettings{IdentityFiles: []string{key}, KeepDefaultIdentities: true}
 			} else {
 				result.Keys++
 			}

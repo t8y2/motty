@@ -102,7 +102,7 @@ func TestWindTermPlaintextAutoLoginImportsAccountAndPassword(t *testing.T) {
 	if got := byName["Web"]; got.Group != "Prod" || got.Host != "web.example.com" || got.Port != 2222 || got.User != "deploy" || got.Password != "hunter2" {
 		t.Fatalf("Web = %+v", got)
 	}
-	if got := byName["Key"]; got.Host != "10.0.0.9" || got.User != "other" || got.Password != "" || !reflect.DeepEqual(got.SSHSettings, &SSHSettings{IdentityFiles: []string{`C:\k`}}) {
+	if got := byName["Key"]; got.Host != "10.0.0.9" || got.User != "other" || got.Password != "" || !reflect.DeepEqual(got.SSHSettings, &SSHSettings{IdentityFiles: []string{`C:\k`}, KeepDefaultIdentities: true}) {
 		t.Fatalf("Key = %+v", got)
 	}
 	if got := byName["NoPass"]; got.User != "root" || got.Password != "" {

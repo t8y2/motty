@@ -1490,7 +1490,7 @@ func TestXPipeVaultReadsSSHRDPAndVNCWithTheirFolders(t *testing.T) {
 	if web.Group != "Clients/Acme" || web.Host != "web.acme.test" || web.Port != 2222 || web.User != "deploy" || web.Protocol != SSH {
 		t.Fatalf("web = %+v", web)
 	}
-	if web.SSHSettings == nil || !slices.Equal(web.SSHSettings.IdentityFiles, []string{"/home/me/.ssh/web"}) {
+	if web.SSHSettings == nil || !web.SSHSettings.KeepDefaultIdentities || !slices.Equal(web.SSHSettings.IdentityFiles, []string{"/home/me/.ssh/web"}) {
 		t.Fatalf("web key = %+v", web.SSHSettings)
 	}
 	if web.Password != "" {

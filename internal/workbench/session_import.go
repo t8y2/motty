@@ -871,7 +871,10 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 				host.Auth = authKerberos
 			}
 			if len(settings.IdentityFiles) > 0 {
-				host.SSHOptions = &sshconfig.ConnectionOptions{IdentityFiles: slices.Clone(settings.IdentityFiles)}
+				host.SSHOptions = &sshconfig.ConnectionOptions{
+					IdentityFiles:         slices.Clone(settings.IdentityFiles),
+					KeepDefaultIdentities: settings.KeepDefaultIdentities,
+				}
 			}
 		}
 		host.finish()

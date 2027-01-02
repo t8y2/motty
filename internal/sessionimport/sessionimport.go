@@ -106,6 +106,8 @@ type SSHSettings struct {
 	IdentityFiles []string
 	Proxy         *OutboundProxy
 	Jump          *SSHJump
+	// Keep the automatic authentication defaults after an imported key hint.
+	KeepDefaultIdentities bool
 }
 
 type OutboundProxy struct {
@@ -2779,7 +2781,7 @@ func ParseXPipe(path string) (Result, error) {
 			// may keep encrypted, so only a path outside it is a key to use.
 			key, ok := localKeyPath(identity.SSHIdentity.File)
 			if ok && !strings.Contains(key, "<DATA>") {
-				settings = &SSHSettings{IdentityFiles: []string{key}}
+				settings = &SSHSettings{IdentityFiles: []string{key}, KeepDefaultIdentities: true}
 			} else {
 				result.Keys++
 			}

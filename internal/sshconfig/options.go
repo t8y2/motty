@@ -11,6 +11,8 @@ type ConnectionOptions struct {
 	ServerAliveCountMax *int     `json:"server_alive_count_max,omitempty"`
 	IdentitiesOnly      *bool    `json:"identities_only,omitempty"`
 	IdentityFiles       []string `json:"identity_files,omitempty"`
+	// KeepDefaultIdentities preserves automatic key discovery after imported key hints.
+	KeepDefaultIdentities bool `json:"keep_default_identities,omitempty"`
 }
 
 func (options *ConnectionOptions) Clone() *ConnectionOptions {
@@ -42,6 +44,7 @@ func (options *ConnectionOptions) Equal(other *ConnectionOptions) bool {
 		equalOption(options.ServerAliveInterval, other.ServerAliveInterval) &&
 		equalOption(options.ServerAliveCountMax, other.ServerAliveCountMax) &&
 		equalOption(options.IdentitiesOnly, other.IdentitiesOnly) &&
+		options.KeepDefaultIdentities == other.KeepDefaultIdentities &&
 		slices.Equal(options.IdentityFiles, other.IdentityFiles)
 }
 
