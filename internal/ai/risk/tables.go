@@ -533,7 +533,7 @@ func shredCheck(c *call, a *acc) {
 }
 
 func mvCheck(c *call, a *acc) {
-	pos := positional(c.args, set("-t -S --target-directory --suffix"))
+	pos := targetOperands(c.args, "tS", copyValueOptions)
 	for i, w := range pos {
 		last := i == len(pos)-1
 		p, glob := normPath(w.text)
@@ -558,11 +558,67 @@ func mvCheck(c *call, a *acc) {
 	}
 }
 
+var copyValueOptions = set("--target-directory --suffix")
+var installValueOptions = set("--target-directory --suffix --mode --owner --group --strip-program")
+
+// targetOperands returns the operands in source-then-destination order.
+func targetOperands(args []word, shortValues string, longValues map[string]bool) []word {
+	var operands []word
+	var target word
+	hasTarget := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		text := arg.text
+		if text == "--" {
+			operands = append(operands, args[i+1:]...)
+			break
+		}
+		if len(text) < 2 || text[0] != '-' {
+			operands = append(operands, arg)
+			continue
+		}
+
+		var name, value string
+		var attached bool
+		if strings.HasPrefix(text, "--") {
+			name, value, attached = strings.Cut(text, "=")
+			if !longValues[name] {
+				continue
+			}
+		} else {
+			index := strings.IndexAny(text[1:], shortValues)
+			if index < 0 {
+				continue
+			}
+			index++
+			name, value = "-"+text[index:index+1], text[index+1:]
+			attached = value != ""
+		}
+		if attached {
+			arg.text = value
+		} else if i+1 < len(args) {
+			i++
+			arg = args[i]
+		} else {
+			break
+		}
+		if name == "-t" || name == "--target-directory" {
+			target, hasTarget = arg, true
+		}
+	}
+	if hasTarget {
+		operands = append(operands, target)
+	}
+	return operands
+}
+
 func writerCheck(c *call, a *acc) {
 	args := c.args
-	files := positional(args, set("-m -o -g -t -S -s -r -d -c -n --mode --owner --group --size --reference"))
-	if c.name == "tee" && len(files) == 0 {
-		return
+	var files []word
+	if c.name == "install" {
+		files = targetOperands(args, "tSmog", installValueOptions)
+	} else {
+		files = positional(args, set("-m -o -g -t -S -s -r -d -c -n --mode --owner --group --size --reference"))
 	}
 	if c.name == "tee" {
 		a.add(Medium, "tee writes to files", "")
