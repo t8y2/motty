@@ -264,6 +264,45 @@ func TestFormatYAMLNeverChangesTheDecodedValue(t *testing.T) {
 
 // Blanks at the end of the line that opens a multi-line string are part of the
 // string, so they must survive while the rest of that line is formatted.
+func TestFormatYAMLKeepsBlanksInsideBlockScalars(t *testing.T) {
+	input := strings.Join([]string{
+		"data:",
+		"    Makefile: |",
+		"        build:",
+		"        \tgo build ./...",
+		"            ",
+		"        \t\tmore",
+		"    run: |",
+		"          first  ",
+		"          \tsecond",
+		"    limit: .nan",
+		"",
+	}, "\n")
+	want := strings.Join([]string{
+		"data:",
+		"  Makefile: |",
+		"    build:",
+		"    \tgo build ./...",
+		"        ",
+		"    \t\tmore",
+		"  run: |",
+		"    first  ",
+		"    \tsecond",
+		"  limit: .nan",
+		"",
+	}, "\n")
+	got, err := Format(KindYAML, input, 2)
+	if err != nil {
+		t.Fatalf("Format(YAML) error = %v", err)
+	}
+	if got != want {
+		t.Fatalf("Format(YAML) =\n%q\nwant\n%q", got, want)
+	}
+	if again, err := Format(KindYAML, got, 2); err != nil || again != got {
+		t.Fatalf("Format(YAML) not idempotent: %q, err=%v", again, err)
+	}
+}
+
 func TestFormatTOMLNeverChangesTheDecodedValue(t *testing.T) {
 	src := strings.Join([]string{
 		`text="""one  `,

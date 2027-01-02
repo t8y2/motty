@@ -1,6 +1,7 @@
 package configformat
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"reflect"
@@ -41,7 +42,16 @@ func sameYAMLValues(a, b string) bool {
 		return false
 	}
 	vb, err := decodeYAMLDocuments(b)
-	return err == nil && reflect.DeepEqual(va, vb)
+	if err != nil {
+		return false
+	}
+	if reflect.DeepEqual(va, vb) {
+		return true
+	}
+	// reflect.DeepEqual never finds .nan equal to .nan; encoded, they are.
+	ea, errA := yaml.Marshal(va)
+	eb, errB := yaml.Marshal(vb)
+	return errA == nil && errB == nil && bytes.Equal(ea, eb)
 }
 
 func decodeYAMLDocuments(src string) ([]any, error) {
@@ -117,14 +127,18 @@ func normalizeYAMLIndentation(src string, indentWidth int) string {
 		trimmed := strings.TrimRight(trimmedLeft, " \t")
 
 		if inBlock {
+			// Only spaces indent a block scalar: a tab, and blanks past the
+			// indentation, belong to its text and are kept as they are.
+			spaces := countYAMLBlockSpaces(line)
 			if trimmed == "" {
 				out[i] = ""
+				if len(line) > blockBodyRaw && spaces >= blockBodyRaw {
+					out[i] = strings.Repeat(" ", blockTarget) + line[blockBodyRaw:]
+				}
 				continue
 			}
-			if rawIndent > blockHeaderRaw {
-				rel := max(0, rawIndent-blockBodyRaw)
-				// 块标量内部保留原始内容（包括刻意保留的行尾空格）。
-				out[i] = strings.Repeat(" ", blockTarget+rel) + trimmedLeft
+			if spaces > blockHeaderRaw {
+				out[i] = strings.Repeat(" ", blockTarget) + line[min(spaces, blockBodyRaw):]
 				continue
 			}
 			inBlock = false
@@ -183,7 +197,7 @@ func minYAMLBlockBodyIndent(lines []string, start, headerRaw int) int {
 		if strings.TrimSpace(lines[j]) == "" {
 			continue
 		}
-		ind := countLeadingSpaces(lines[j])
+		ind := countYAMLBlockSpaces(lines[j])
 		if ind <= headerRaw {
 			break
 		}
@@ -195,6 +209,11 @@ func minYAMLBlockBodyIndent(lines []string, start, headerRaw int) int {
 		return headerRaw + 1
 	}
 	return minIndent
+}
+
+// countYAMLBlockSpaces counts the spaces that indent a line of a block scalar.
+func countYAMLBlockSpaces(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " "))
 }
 
 // yamlSeqInlinePrefixLen 返回 "- <content>" 序列项前缀长度（含 '-' 与其后的空白），
