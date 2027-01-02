@@ -47,7 +47,7 @@ func (state *State) hostLoginPromptShown() bool {
 // host may inherit automatic input, never a menu, device or one-time link.
 func (h Host) savedShellTarget() bool {
 	return h.ID != 0 && h.CatalogID != "" && workspaceCommandHost(h) && !h.quickConnect &&
-		h.linkOrigin == 0 && !h.interactiveOnly() && h.loginSteps.key() == ""
+		h.linkOrigin == 0 && !h.interactiveOnly() && h.loginSteps == (savedLoginSteps{})
 }
 
 func (state *State) globalLoginFor(s *Session) string {

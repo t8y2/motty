@@ -26,9 +26,12 @@ const expectCodeInterval = 30 * time.Millisecond
 const maxExpectDelayMS = 60000
 
 type savedLoginSteps struct {
+	Command  string `json:"command,omitempty"` // local approval for commands paired with a vault password
 	Approval string `json:"approval,omitempty"`
 	Draft    string `json:"draft,omitempty"`
 }
+
+func (p savedLoginSteps) active() string { return cmp.Or(p.Approval, p.Command) }
 
 func (p savedLoginSteps) key() string { return cmp.Or(p.Approval, p.Draft) }
 
@@ -151,6 +154,8 @@ func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, stri
 // Only the window thread advances a sequence. No buffered terminal transcript
 // or generated code is kept.
 type expectRun struct {
+	commands         bool
+	prompt           *regexp.Regexp
 	plan             expectPlan
 	step             int
 	beforePrompt     string
@@ -203,8 +208,8 @@ func (s *Session) usesLoginSteps() bool {
 // from a shared credential. Both the tab and the catalog can change mid-dial.
 func (state *State) expectHost(s *Session) (Host, bool) {
 	h, ok := state.hostByCatalogID(s.host.CatalogID)
-	if !ok || s.dialedStepApproval == "" || h.loginSteps.Approval != s.dialedStepApproval ||
-		s.host.loginSteps.Approval != s.dialedStepApproval || !sameEndpoint(h, s.host) {
+	if !ok || s.dialedStepApproval == "" || h.loginSteps.active() != s.dialedStepApproval ||
+		s.host.loginSteps.active() != s.dialedStepApproval || !sameEndpoint(h, s.host) {
 		return Host{}, false
 	}
 	target := sshconn.Endpoint{Host: h.Address, Port: port22(h.Port), User: state.login(h)}
@@ -222,12 +227,15 @@ func (state *State) armExpect(s *Session) {
 		// Only use an already unlocked keystore on background reconnect.
 		_ = v.PrepareIfUnlocked()
 	}
-	p, ok := state.readExpect(h, s.dialedStepApproval)
-	if !ok {
+	if h.loginSteps.Command != "" {
+		t.expect = state.armMenuCommands(h)
+	} else if p, ok := state.readExpect(h, s.dialedStepApproval); ok {
+		t.expect = &expectRun{plan: p}
+	}
+	if t.expect == nil {
 		state.status = state.expectText().locked
 		return
 	}
-	t.expect = &expectRun{plan: p}
 	state.startExpectStep(t, 0)
 }
 
@@ -293,7 +301,7 @@ func qualifiedCodePassword(line string) bool {
 // The same ">" can end both menus. Only remember evidence printed since
 // the last reply, never the transcript or a previous menu's options.
 type stepMenu struct {
-	method, asset, listed bool
+	method, asset, listed, numbered bool
 }
 
 var (
@@ -315,7 +323,7 @@ var (
 )
 
 func (e *expectRun) observeLine(line string) {
-	if expectFailure.MatchString(line) {
+	if expectFailure.MatchString(line) || e.commands && expectShellPrompt(strings.TrimSpace(line)) {
 		e.rejected = true
 		return
 	}
@@ -328,6 +336,9 @@ func (e *expectRun) observeLine(line string) {
 		return
 	}
 	option := menuOption.FindStringSubmatch(line)
+	if e.commands && (option != nil || numberedMenuOption.MatchString(strings.TrimSpace(line))) {
+		e.menu.numbered = true
+	}
 	if methodMenu.MatchString(line) || option != nil && classifyOTPPrompt(line) != noOTPPrompt {
 		e.menu.method = true
 		if e.step > 0 && e.plan.Steps[e.step-1].TOTP {
@@ -381,6 +392,9 @@ func plainPasswordPrompt(line string) bool {
 // target server's static password after the menu, and the person named that
 // prompt for the step.
 func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
+	if e.commands {
+		return e.commandPrompt(line)
+	}
 	step := e.plan.Steps[e.step]
 	custom := step.Prompt != ""
 	if custom {
@@ -434,6 +448,10 @@ func (e *expectRun) scheduleNextDigit(state *State) {
 	e.schedule(state, e.sendAt)
 }
 
+func expectShellPrompt(line string) bool {
+	return familiarShellPrompt.MatchString(line) || posixPathShellPrompt.MatchString(line) || windowsPowerShellPrompt.MatchString(line) || windowsCmdPrompt.MatchString(line)
+}
+
 // A nonempty status ends the sequence. Otherwise keep waiting for output or a wake.
 func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	t, e := s.term, s.term.expect
@@ -484,7 +502,10 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		return ""
 	}
 	step := e.plan.Steps[e.step]
-	if familiarShellPrompt.MatchString(line) || windowsPowerShellPrompt.MatchString(line) || windowsCmdPrompt.MatchString(line) {
+	if expectShellPrompt(line) {
+		if e.commands && e.step == len(e.plan.Steps)-1 {
+			return m.done
+		}
 		return m.cancelled
 	}
 	if menuBusy.MatchString(line) {
@@ -499,7 +520,18 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		e.schedule(state, e.deadline)
 		return ""
 	}
-	if _, ok := state.approvedSteps(current, s.dialedStepApproval); !ok {
+	if e.commands {
+		if state.menuApproval(current) != s.dialedStepApproval {
+			return m.cancelled
+		}
+		if e.step == len(e.plan.Steps)-1 {
+			value, result := state.vaultSecret(hostLoginPasswordName(current))
+			if result != vaultFound || value == "" || !validSingleLineCommand(value) {
+				return m.locked
+			}
+			step.Reply = value
+		}
+	} else if _, ok := state.approvedSteps(current, s.dialedStepApproval); !ok {
 		return m.locked
 	}
 	if step.TOTP {

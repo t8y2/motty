@@ -105,11 +105,24 @@ shell integration, is limited to 128 KB, and its output is not shown. A snippet
 bound to a host is not loaded. The script is sent to the server, so keep secrets
 out of it.
 
+For an SSH bastion, enter menu replies and the target username in **Command
+after login**, one per line. Enter the target's static password separately in
+**Password for login command**. If the last line of an existing sequence is
+the password, click **Move last line to password**, check the fields and save.
+Motty stores the password in the vault. Keep passwords out of ordinary commands.
+
+Motty waits for a menu or username prompt before sending each line. After the
+last reply, it answers a bare `Password:` prompt once. If the shell opens
+directly, Motty skips the password. For an unrecognized menu, set **Login
+command prompt** to match it. An authentication error, a verification code
+prompt or a timeout stops automatic input so you can take over. Only use
+this feature with trusted bastions.
+
 To switch to root with `su`, put one command per line (for example `su - root`
 and then the command to run as root) and save root's password in **Password for
 login command**. A network device's privileged mode works the same way: put
 `enable` (Cisco) or `super` (Huawei, H3C) on a line and save the enable password
-there. The field appears once a line starts with one of those commands. Motty
+there. With these commands, the password is used for privilege elevation. Motty
 answers the `Password:` prompt that the login command raises, once per command
 line, and the lines after it run as root or in privileged mode. The password
 is kept encrypted in the vault under that host, so every host can have its own.

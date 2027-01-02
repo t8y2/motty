@@ -807,7 +807,7 @@ func (state *State) snapshotHosts(previous []savedHost) ([]savedHost, map[string
 		hosts = make([]savedHost, len(state.hosts))
 	}
 	for i, host := range state.hosts {
-		if host.loginSteps.key() != "" {
+		if host.loginSteps != (savedLoginSteps{}) {
 			if steps == nil {
 				steps = make(map[string]savedLoginSteps)
 			}

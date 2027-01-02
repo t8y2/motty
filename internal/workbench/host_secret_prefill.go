@@ -56,6 +56,7 @@ func (state *State) loadSavedHostSecret(field hostField) {
 			state.editor.passwordSaved = true
 		case fieldLoginPassword:
 			state.editor.loginPasswordSaved = true
+			editor.SetSavePoint() // distinguish a prefilled privilege password from a new menu password
 		}
 	}
 }

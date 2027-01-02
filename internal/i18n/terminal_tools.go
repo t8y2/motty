@@ -1734,6 +1734,8 @@ type ToolsMessages struct {
 	ErrLoginPrompt                    string
 	LoginPasswordField                string
 	LoginPasswordPlaceholder          string
+	MoveLoginPassword                 string
+	LoginPasswordPurpose              string
 	LoginCommandStopOnError           string
 	LoginCommandContinueOnError       string
 	LoginCommandStepSuccessFmt        string

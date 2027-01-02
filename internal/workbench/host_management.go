@@ -449,6 +449,16 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	if len(loginPasswordChanges) > 0 && !loginPasswordChanges[0].Delete {
+		// Prefilling a previous su/enable password is not consent to use it
+		// for a menu. Only a new edit or a saved menu may authorize that.
+		if !state.editor.loginPassword.AtSavePoint() || source != nil && source.loginSteps.Command != "" {
+			candidate.loginSteps.Command = state.menuApproval(candidate)
+		}
+	} else if previous != nil && len(loginPasswordChanges) == 0 {
+		// An unavailable vault cannot authorize a new sequence.
+		candidate.loginSteps.Command = previous.loginSteps.Command
+	}
 	changes := append(passwordChanges, proxyChanges...)
 	changes = append(changes, steps...)
 	changes = append(changes, loginPasswordChanges...)
