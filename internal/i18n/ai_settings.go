@@ -61,6 +61,10 @@ type AISettingsMessages struct {
 	FormProxyPH              string
 	FormProxyHelp            string
 	FormProxySaved           string
+	FormAutoModels           string
+	FormAutoModelsOn         string
+	FormAutoModelsOff        string
+	FormAutoModelsHelp       string
 	// The provider's extra request headers: one name-and-value pair per row,
 	// the buttons that add and remove a row, and the note and error the form
 	// shows about them.
@@ -194,15 +198,22 @@ type AISettingsMessages struct {
 	ModelDefault           string
 	ModelUse               string
 	ModelDelete            string
-	ModelDeleteManualOnly  string
-	ModelDeleteInUse       string
-	ModelEnabled           string // accessible name of a model's switch
-	ModelAddPH             string
-	ModelAdd               string
-	ModelExpandAll         string
-	ModelCollapse          string
-	ModelSearchPH          string
-	ModelsSearchEmpty      string
+	// ModelDeleteManualOnly is kept for upstream's manual-delete path; the
+	// discovery toggle makes discovered rows deletable, so #4040 no longer
+	// shows it, but the catalogs still fill it for consistency.
+	ModelDeleteManualOnly string
+	ModelDeleteInUse      string
+	ModelDeleteCLIDefault string
+	ModelEnabled          string // accessible name of a model's switch
+	ModelAddPH            string
+	ModelAdd              string
+	ModelExpandAll        string
+	ModelCollapse         string
+	ModelSearchPH         string
+	ModelsSearchEmpty     string
+	ModelsFetchOffTip     string // why the refresh button is disabled
+	ModelsEmptyManual     string // empty list while discovery is off
+	ModelsClearAll        string // button emptying the provider's model list
 
 	// Model filtering and sorting
 	ModelFilterAll       string
@@ -280,6 +291,9 @@ type AISettingsMessages struct {
 	ClearTitle          string
 	ClearBody           string
 	ClearConfirm        string
+	ClearModelsTitle    string
+	ClearModelsBodyFmt  string
+	ClearModelsConfirm  string
 
 	// External access.
 	MCPEnable          string

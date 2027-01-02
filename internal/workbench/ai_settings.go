@@ -49,62 +49,63 @@ import (
 var aiSettingsHits = tree.Feature("ai-settings")
 
 var (
-	hitAISetProviderAdd      = tree.ID(aiSettingsHits, "ai-set-provider-add")
-	hitAISetProviderImport   = tree.ID(aiSettingsHits, "ai-set-provider-import")
-	hitAISetImportSource     = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
-	hitAISetImportChoose     = tree.ID(aiSettingsHits, "ai-set-import-choose")
-	hitAISetImportBack       = tree.ID(aiSettingsHits, "ai-set-import-back")
-	hitAISetImportApply      = tree.ID(aiSettingsHits, "ai-set-import-apply")
-	hitAISetImportClose      = tree.ID(aiSettingsHits, "ai-set-import-close")
-	hitAISetImportList       = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
-	hitAISetImportRow        = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
-	hitAISetFormDismiss      = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
-	hitAISetFormClose        = tree.ID(aiSettingsHits, "ai-set-form-close")
-	hitAISetFormCancel       = tree.ID(aiSettingsHits, "ai-set-form-cancel")
-	hitAISetFormSubmit       = tree.ID(aiSettingsHits, "ai-set-form-submit")
-	hitAISetFormName         = tree.ID(aiSettingsHits, "ai-set-form-name")
-	hitAISetFormPreset       = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
-	hitAISetPresetRow        = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
-	hitAISetPresetDismiss    = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
-	hitAISetFormURL          = tree.ID(aiSettingsHits, "ai-set-form-url")
-	hitAISetFormModelsURL    = tree.ID(aiSettingsHits, "ai-set-form-models-url")
-	hitAISetFormProxy        = tree.ID(aiSettingsHits, "ai-set-form-proxy")
-	hitAISetFormHeader       = tree.Sub(aiSettingsHits, tree.Name("ai-set-form-header"))
-	hitAISetFormHeaderValue  = tree.Sub(aiSettingsHits, tree.Name("ai-set-form-header-value"))
-	hitAISetFormHeaderRemove = tree.Sub(aiSettingsHits, tree.Name("ai-set-form-header-remove"))
-	hitAISetFormHeaderAdd    = tree.ID(aiSettingsHits, "ai-set-form-header-add")
-	hitAISetFormHeaderHelp   = tree.ID(aiSettingsHits, "ai-set-form-header-help")
-	hitAISetFormKey          = tree.ID(aiSettingsHits, "ai-set-form-key")
-	hitAISetFormGetKey       = tree.ID(aiSettingsHits, "ai-set-form-get-key")
-	hitAISetFormProxyHelp    = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
-	hitAISetFormFormatHelp   = tree.ID(aiSettingsHits, "ai-set-form-format-help")
-	hitAISetFormCLIPath      = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
-	hitAISetConfirmCancel    = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
-	hitAISetConfirmAction    = tree.ID(aiSettingsHits, "ai-set-confirm-action")
-	hitAISetFetchModels      = tree.ID(aiSettingsHits, "ai-set-fetch-models")
-	hitAISetModelSearch      = tree.ID(aiSettingsHits, "ai-set-model-search")
-	hitAISetModelInput       = tree.ID(aiSettingsHits, "ai-set-model-input")
-	hitAISetModelAdd         = tree.ID(aiSettingsHits, "ai-set-model-add")
-	hitAISetModelsExpand     = tree.ID(aiSettingsHits, "ai-set-models-expand")
-	hitAISetStepsMinus       = tree.ID(aiSettingsHits, "ai-set-steps-minus")
-	hitAISetStepsValue       = tree.ID(aiSettingsHits, "ai-set-steps-value")
-	hitAISetStepsPlus        = tree.ID(aiSettingsHits, "ai-set-steps-plus")
-	hitAISetRedact           = tree.ID(aiSettingsHits, "ai-set-redact")
-	hitAIInstructions        = tree.ID(aiSettingsHits, "ai-instructions")
-	hitAISaveInstructions    = tree.ID(aiSettingsHits, "ai-save-instructions")
-	hitAISetHistory          = tree.ID(aiSettingsHits, "ai-set-history")
-	hitAISetClearHistory     = tree.ID(aiSettingsHits, "ai-set-clear-history")
-	hitAIMCPBlocklist        = tree.ID(aiSettingsHits, "ai-mcp-blocklist")
-	hitAISaveMCPBlocklist    = tree.ID(aiSettingsHits, "ai-save-mcp-blocklist")
-	hitAISetMCPEnabled       = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
-	hitAISetMCPPort          = tree.ID(aiSettingsHits, "ai-set-mcp-port")
-	hitAISetMCPListenHost    = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
-	hitAISetMCPCopyEntry     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
-	hitAISetMCPCopy          = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
-	hitAISetMCPCopyURL       = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
-	hitAISetMCPCopyToken     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
-	hitAISetMCPReset         = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
-	hitAISetMCPQuiet         = tree.ID(aiSettingsHits, "ai-set-mcp-approval-notify")
+	hitAISetProviderAdd        = tree.ID(aiSettingsHits, "ai-set-provider-add")
+	hitAISetProviderImport     = tree.ID(aiSettingsHits, "ai-set-provider-import")
+	hitAISetImportSource       = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
+	hitAISetImportChoose       = tree.ID(aiSettingsHits, "ai-set-import-choose")
+	hitAISetImportBack         = tree.ID(aiSettingsHits, "ai-set-import-back")
+	hitAISetImportApply        = tree.ID(aiSettingsHits, "ai-set-import-apply")
+	hitAISetImportClose        = tree.ID(aiSettingsHits, "ai-set-import-close")
+	hitAISetImportList         = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
+	hitAISetImportRow          = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
+	hitAISetFormDismiss        = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
+	hitAISetFormClose          = tree.ID(aiSettingsHits, "ai-set-form-close")
+	hitAISetFormCancel         = tree.ID(aiSettingsHits, "ai-set-form-cancel")
+	hitAISetFormSubmit         = tree.ID(aiSettingsHits, "ai-set-form-submit")
+	hitAISetFormName           = tree.ID(aiSettingsHits, "ai-set-form-name")
+	hitAISetFormPreset         = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
+	hitAISetPresetRow          = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
+	hitAISetPresetDismiss      = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
+	hitAISetFormURL            = tree.ID(aiSettingsHits, "ai-set-form-url")
+	hitAISetFormModelsURL      = tree.ID(aiSettingsHits, "ai-set-form-models-url")
+	hitAISetFormProxy          = tree.ID(aiSettingsHits, "ai-set-form-proxy")
+	hitAISetFormHeader         = tree.Sub(aiSettingsHits, tree.Name("ai-set-form-header"))
+	hitAISetFormHeaderValue    = tree.Sub(aiSettingsHits, tree.Name("ai-set-form-header-value"))
+	hitAISetFormHeaderRemove   = tree.Sub(aiSettingsHits, tree.Name("ai-set-form-header-remove"))
+	hitAISetFormHeaderAdd      = tree.ID(aiSettingsHits, "ai-set-form-header-add")
+	hitAISetFormHeaderHelp     = tree.ID(aiSettingsHits, "ai-set-form-header-help")
+	hitAISetFormKey            = tree.ID(aiSettingsHits, "ai-set-form-key")
+	hitAISetFormGetKey         = tree.ID(aiSettingsHits, "ai-set-form-get-key")
+	hitAISetFormProxyHelp      = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
+	hitAISetFormFormatHelp     = tree.ID(aiSettingsHits, "ai-set-form-format-help")
+	hitAISetFormAutoModelsHelp = tree.ID(aiSettingsHits, "ai-set-form-auto-models-help")
+	hitAISetFormCLIPath        = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
+	hitAISetConfirmCancel      = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
+	hitAISetConfirmAction      = tree.ID(aiSettingsHits, "ai-set-confirm-action")
+	hitAISetFetchModels        = tree.ID(aiSettingsHits, "ai-set-fetch-models")
+	hitAISetModelSearch        = tree.ID(aiSettingsHits, "ai-set-model-search")
+	hitAISetModelInput         = tree.ID(aiSettingsHits, "ai-set-model-input")
+	hitAISetModelAdd           = tree.ID(aiSettingsHits, "ai-set-model-add")
+	hitAISetModelsExpand       = tree.ID(aiSettingsHits, "ai-set-models-expand")
+	hitAISetStepsMinus         = tree.ID(aiSettingsHits, "ai-set-steps-minus")
+	hitAISetStepsValue         = tree.ID(aiSettingsHits, "ai-set-steps-value")
+	hitAISetStepsPlus          = tree.ID(aiSettingsHits, "ai-set-steps-plus")
+	hitAISetRedact             = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAIInstructions          = tree.ID(aiSettingsHits, "ai-instructions")
+	hitAISaveInstructions      = tree.ID(aiSettingsHits, "ai-save-instructions")
+	hitAISetHistory            = tree.ID(aiSettingsHits, "ai-set-history")
+	hitAISetClearHistory       = tree.ID(aiSettingsHits, "ai-set-clear-history")
+	hitAIMCPBlocklist          = tree.ID(aiSettingsHits, "ai-mcp-blocklist")
+	hitAISaveMCPBlocklist      = tree.ID(aiSettingsHits, "ai-save-mcp-blocklist")
+	hitAISetMCPEnabled         = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
+	hitAISetMCPPort            = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPListenHost      = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
+	hitAISetMCPCopyEntry       = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
+	hitAISetMCPCopy            = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
+	hitAISetMCPCopyURL         = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
+	hitAISetMCPCopyToken       = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
+	hitAISetMCPReset           = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
+	hitAISetMCPQuiet           = tree.ID(aiSettingsHits, "ai-set-mcp-approval-notify")
 )
 
 // Rows of the provider and model lists have a block of identities each.
@@ -123,6 +124,7 @@ var (
 	hitAISetModelUse       = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-use"))
 	hitAISetModelSwitch    = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-switch"))
 	hitAISetModelProbeAll  = tree.ID(aiSettingsHits, "ai-set-model-probe-all")
+	hitAISetModelsClear    = tree.ID(aiSettingsHits, "ai-set-models-clear")
 	hitAISetProbeStart     = tree.ID(aiSettingsHits, "ai-set-probe-start")
 	hitAISetModelProbe     = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-probe"))
 
@@ -148,6 +150,7 @@ const (
 	aiDialogProbe
 	aiDialogModelReasoning
 	aiDialogRouteRule
+	aiDialogClearModels
 )
 
 // aiModelFilter specifies the filtering condition for models of a provider.
@@ -178,10 +181,13 @@ const (
 	aiCopyFailed
 )
 
-// aiFetch is a model list being fetched from a provider.
+// aiFetch is a model list being fetched from a provider. revision is the
+// stored catalog revision the request started from; the result may only be
+// written while it holds.
 type aiFetch struct {
 	providerID string
 	cancel     context.CancelFunc
+	revision   int64
 }
 
 // aiSettingsUI is the transient state of the settings section: the open
@@ -375,8 +381,13 @@ type aiSettingsUI struct {
 	inputBound bool
 	// formKeyShown shows the API key instead of its bullets.
 	formKeyShown bool
-	// formKind, formAuth and formFormat are the forms' choices' bound values.
-	formKind, formAuth, formFormat string
+	// formKind, formAuth, formFormat and formAutoModels are the forms'
+	// choices' bound values.
+	formKind, formAuth, formFormat, formAutoModels string
+	// excluded is the selected provider's exclusion tombstone set, valid
+	// while excludedFor names that provider.
+	excluded    map[string]bool
+	excludedFor string
 }
 
 func (state *State) aiSettingsVisible() bool {
@@ -406,8 +417,41 @@ func (state *State) aiSettingsOpened() {
 		state.ai.cfg.agentPreviewConfig = ""
 	}
 	if state.settingsCategory == settingsAssistant {
+		state.aiRefreshExclusions()
 		state.aiAutoFetchModels()
 	}
+}
+
+// aiExclusions returns the selected provider's exclusion tombstones: model
+// names the user removed, which the fetch merge skips. The set reloads when
+// the inspected provider changes, follows deletions and clear-all, and reads
+// from the store once per provider.
+func (state *State) aiExclusions() map[string]bool {
+	cfg := &state.ai.cfg
+	provider, ok := state.aiSelectedProvider()
+	if !ok {
+		return nil
+	}
+	if cfg.excludedFor != provider.ID || cfg.excluded == nil {
+		db, err := state.aiStore()
+		var set map[string]bool
+		if err == nil {
+			set, err = db.ModelExclusions(provider.ID)
+		}
+		if err != nil {
+			set = map[string]bool{}
+		}
+		cfg.excluded, cfg.excludedFor = set, provider.ID
+	}
+	return cfg.excluded
+}
+
+// aiRefreshExclusions reloads the exclusion tombstones for the selected
+// provider, so a change another window made is seen on the next entry.
+func (state *State) aiRefreshExclusions() {
+	cfg := &state.ai.cfg
+	cfg.excluded, cfg.excludedFor = nil, ""
+	state.aiExclusions()
 }
 
 // aiAutoRefreshAttempted tracks one automatic attempt per provider and database
@@ -427,17 +471,26 @@ func (state *State) aiAutoRefreshKey(providerID string) [2]string {
 // or invalidated catalog and only uses credentials that are already available.
 func (state *State) aiAutoFetchModels() {
 	provider, ok := state.aiSelectedProvider()
-	if !ok || !provider.Enabled || state.ai.storeErr != nil ||
+	if !ok || !provider.Enabled || !provider.AutoModels || state.ai.storeErr != nil ||
 		state.ai.cfg.fetch != nil || !provider.ModelsRefreshedAt.IsZero() {
 		return
 	}
 	isCLI := store.IsCLIKind(provider.Kind)
-	if !provider.ModelsInvalidated {
-		for _, model := range state.ai.models {
-			if model.ProviderID == provider.ID && (!isCLI || model.Name != "default") {
-				return
-			}
+	excluded := state.aiExclusions()
+	shown := false
+	for _, model := range state.ai.models {
+		if model.ProviderID != provider.ID || excluded[model.Name] {
+			continue
 		}
+		if !provider.ModelsInvalidated && (!isCLI || model.Name != "default") {
+			return // the list already holds a model the user can see
+		}
+		shown = true
+	}
+	// A catalog the user excluded down to nothing stays empty: fetching
+	// again would only bring back the names the user removed.
+	if len(excluded) > 0 && !shown && !provider.ModelsInvalidated {
+		return
 	}
 	provider, ready := state.aiKeyedProvider(provider, nil)
 	if !ready || (!isCLI && provider.APIKey == "") {
@@ -447,7 +500,11 @@ func (state *State) aiAutoFetchModels() {
 		return
 	}
 	state.ai.cfg.selected = provider.ID
-	state.aiStartModelFetch(provider)
+	if !state.aiStartModelFetch(provider) {
+		// An attempt that did not leave does not use up the one automatic
+		// try: once discovery is on again the provider still gets it.
+		aiAutoRefreshAttempted.Delete(state.aiAutoRefreshKey(provider.ID))
+	}
 }
 
 // The step-count field accepts this range. The agent treats a zero MaxSteps as
@@ -746,6 +803,11 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id.Scope() == hitAISetModelDelete:
 		row, _ := id.In(hitAISetModelDelete)
 		state.aiDeleteModel(row)
+	case id == hitAISetModelsClear:
+		if provider, ok := state.aiSelectedProvider(); ok {
+			cfg.deleteID = provider.ID
+			cfg.dialog = aiDialogClearModels
+		}
 	case id.Scope() == hitAISetModelUse:
 		index, _ := id.In(hitAISetModelUse)
 		state.aiUseModel(index)
@@ -897,6 +959,14 @@ func (state *State) aiDialogClick(id gfx.ID) {
 			state.aiCloseDialog()
 		case hitAISetConfirmAction:
 			state.aiDeleteProvider(cfg.deleteID)
+			state.aiCloseDialog()
+		}
+	case aiDialogClearModels:
+		switch id {
+		case hitAISetConfirmCancel:
+			state.aiCloseDialog()
+		case hitAISetConfirmAction:
+			state.aiClearModels(cfg.deleteID)
 			state.aiCloseDialog()
 		}
 	case aiDialogClear:
@@ -1380,6 +1450,7 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.dialog, cfg.kind, cfg.preset = aiDialogProvider, store.KindOpenAI, aiPresetCustom
 	cfg.presetName = ""
 	cfg.formFocus = aiFormFocusNone
+	cfg.formAutoModels = aiFormAutoModelsOn
 	cfg.name.Restrict(printableLine, 64)
 	// The importer accepts a base URL up to MaxURLRunes; the editor must not
 	// silently shorten such a provider when it is opened for an unrelated edit.
@@ -1400,6 +1471,9 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.editID, cfg.kind, cfg.hadKey = provider.ID, provider.Kind, provider.HasKey
 	cfg.proxyHadPassword = provider.HasProxyPassword
 	cfg.authStyle, cfg.apiFormat = provider.AuthStyle, provider.APIFormat
+	if !provider.AutoModels {
+		cfg.formAutoModels = aiFormAutoModelsOff
+	}
 	cfg.name.Insert(provider.Name)
 	cfg.baseURL.Insert(provider.BaseURL)
 	cfg.modelsURL.Insert(provider.ModelsURL)
@@ -1625,6 +1699,9 @@ func (state *State) aiSubmitProvider() {
 	} else {
 		provider.APIFormat = cfg.apiFormat
 	}
+	if !cliProvider {
+		provider.AutoModels = cfg.formAutoModels != aiFormAutoModelsOff
+	}
 	connectionChanged := false
 	resetAuth := false
 	old, editing := store.Provider{}, false
@@ -1665,6 +1742,10 @@ func (state *State) aiSubmitProvider() {
 			headerChanges = append(headerChanges, vault.Change{Name: secret, Value: string(encoded)})
 		}
 	}
+	// The switch is stored only when the user moved it: saving an unrelated
+	// edit from a window whose cache still holds the old value must not turn
+	// discovery back on after another window turned it off.
+	autoModelsChanged := !cliProvider && (!editing || provider.AutoModels != old.AutoModels)
 	// A proxy password is a secret like the API key: the URL keeps only the
 	// address and user name, and the password goes to the vault.
 	var proxyChanges []vault.Change
@@ -1702,6 +1783,11 @@ func (state *State) aiSubmitProvider() {
 		default:
 			err = state.secrets.vault.ApplyWithCommit(changes, commit)
 		}
+		if err == nil && autoModelsChanged {
+			// SaveProvider keeps auto_models for every caller, so the form's
+			// choice is stored through the setter that owns the column.
+			err = db.SetProviderAutoModels(provider.ID, provider.AutoModels)
+		}
 	}
 	if err != nil {
 		message := state.aiScrub(err.Error(), key)
@@ -1732,6 +1818,12 @@ func (state *State) aiSubmitProvider() {
 	}
 	if resetAuth {
 		state.aiResetCLIAuth(provider.ID)
+	}
+	// Switching discovery off stops a fetch that is still running, so its
+	// result cannot fill the catalog the user just closed.
+	if !cliProvider && !provider.AutoModels && cfg.fetch != nil && cfg.fetch.providerID == provider.ID {
+		state.cancelAIFetch()
+		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported = false, "", false
 	}
 	state.aiCloseDialog()
 	state.aiWrote()
@@ -2007,23 +2099,90 @@ func (state *State) aiUseModel(row int) {
 	state.aiWrote()
 }
 
-// aiDeleteModel removes a manually added model that is not in use.
+// aiDeleteModel removes one model row, whether it was added by hand or found
+// by discovery, and records its name as an exclusion so a later catalog
+// refresh does not bring it back. The model in use keeps its row, a probing
+// model cannot be removed mid-flight, and a CLI provider keeps its built-in
+// default option.
 func (state *State) aiDeleteModel(row int) {
 	provider, model, ok := state.aiModelOnRow(row)
-	if !ok || !model.Manual || state.aiIsDefault(provider.ID, model.Name) || state.aiIsProbing(provider.ID, model.Name) {
+	if !ok || state.aiIsDefault(provider.ID, model.Name) || state.aiIsProbing(provider.ID, model.Name) {
 		return
+	}
+	if store.IsCLIKind(provider.Kind) && model.Name == "default" {
+		return // the built-in CLI option has no other way back
 	}
 	db, err := state.aiStore()
 	if err == nil {
-		err = db.DeleteManualModel(provider.ID, model.Name)
+		err = db.ExcludeModel(provider.ID, model.Name)
 	}
 	if err != nil {
 		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}
-	delete(state.ai.cfg.probeResults[provider.ID], model.Name)
-	if state.ai.cfg.probeErrModel == model.Name {
-		state.ai.cfg.probeErrModel = ""
+	cfg := &state.ai.cfg
+	if cfg.excludedFor == provider.ID && cfg.excluded != nil {
+		cfg.excluded[model.Name] = true
+	}
+	delete(cfg.probeResults[provider.ID], model.Name)
+	if cfg.probeErrModel == model.Name {
+		cfg.probeErrModel = ""
+	}
+	state.aiWrote()
+	// The summary line counts the discovered rows the list still shows, and
+	// a failed fetch keeps its error rather than a fresh count.
+	if cfg.fetched && cfg.fetchErr == "" && !cfg.fetchUnsupported {
+		cfg.fetchCount = state.aiDiscoveredCount(provider.ID)
+		if cfg.fetchCount == 0 {
+			cfg.fetched = false
+		}
+	}
+}
+
+// aiDiscoveredCount counts the discovered rows a provider's list holds.
+func (state *State) aiDiscoveredCount(providerID string) int {
+	n := 0
+	for _, model := range state.ai.models {
+		if model.ProviderID == providerID && model.Discovered {
+			n++
+		}
+	}
+	return n
+}
+
+// aiClearModels empties one provider's model list after the confirmation:
+// every row, exclusion and probe result goes, and a fetch or probe in flight
+// is abandoned because its catalog or results would refill the list. The
+// store stamps the refresh time, so the empty list stays until a manual
+// refresh.
+func (state *State) aiClearModels(providerID string) {
+	cfg := &state.ai.cfg
+	provider, ok := state.aiProviderByID(providerID)
+	if !ok {
+		return
+	}
+	db, err := state.aiStore()
+	if err == nil {
+		_, err = db.ClearModels(providerID)
+	}
+	if err != nil {
+		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	if cfg.fetch != nil && cfg.fetch.providerID == providerID {
+		state.cancelAIFetch()
+	}
+	if cfg.probeCancel != nil && cfg.probingProvider == providerID {
+		state.aiCancelProbe()
+		cfg.probeSeq++ // fence off results of probes already in flight
+	}
+	// The fetch summary described a list that no longer exists.
+	cfg.fetched, cfg.fetchCount = false, 0
+	cfg.fetchErr, cfg.fetchUnsupported = "", false
+	delete(cfg.probeResults, providerID)
+	cfg.probeErrModel = ""
+	if cfg.excludedFor == providerID {
+		cfg.excluded, cfg.excludedFor = nil, ""
 	}
 	state.aiWrote()
 }
@@ -2105,6 +2264,14 @@ func (state *State) aiAddModel() {
 		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}
+	// Adding a name by hand takes back an earlier exclusion of it.
+	if err := db.UnexcludeModel(provider.ID, name); err != nil {
+		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	if cfg.excluded != nil && cfg.excludedFor == provider.ID {
+		delete(cfg.excluded, name)
+	}
 	if active, _ := state.aiDefaultModel(); active == "" && state.ai.settings.defaultProvider == "" {
 		if err := db.SetDefaultModel(provider.ID, name); err != nil {
 			cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
@@ -2135,7 +2302,8 @@ func (state *State) aiModelList(providerID string) []store.Model {
 }
 
 // aiFetchModels asks the selected provider which models it offers, off the
-// window thread. A second press while it runs cancels it.
+// window thread. A second press while it runs cancels it. A provider with
+// discovery off keeps whatever list it holds, so the button stays out.
 func (state *State) aiFetchModels() {
 	cfg := &state.ai.cfg
 	if cfg.fetch != nil {
@@ -2143,7 +2311,7 @@ func (state *State) aiFetchModels() {
 		return
 	}
 	provider, ok := state.aiSelectedProvider()
-	if !ok {
+	if !ok || !provider.AutoModels {
 		return
 	}
 	provider, ready := state.aiKeyedProvider(provider, state.aiFetchModels)
@@ -2153,20 +2321,62 @@ func (state *State) aiFetchModels() {
 	state.aiStartModelFetch(provider)
 }
 
-// aiStartModelFetch starts discovery with the credentials already resolved.
-func (state *State) aiStartModelFetch(provider store.Provider) {
+// aiStartModelFetch starts discovery with the credentials already resolved and
+// reports whether a request left. The stored discovery switch and catalog
+// revision are read together here, before the request is dispatched: another
+// window may have turned discovery off after this one cached the provider, and
+// a clear or connection edit made while the request runs outranks its result.
+// Either way no request goes out for a provider whose stored switch is off.
+func (state *State) aiStartModelFetch(provider store.Provider) bool {
 	cfg := &state.ai.cfg
+	key := provider.APIKey
+	db, derr := state.aiStore()
+	var fence store.DiscoveryFence
+	if derr == nil {
+		fence, derr = db.DiscoveryFence(provider.ID)
+	}
+	if derr != nil {
+		// Without the stored switch and revision the result could not be
+		// fenced, so the request is not started and the failure is shown.
+		cfg.fetched, cfg.fetchErr = true, state.aiScrub(derr.Error(), key)
+		return false
+	}
+	if !fence.On {
+		// Discovery is off in the store — turned off here, or in another
+		// window whose write this one has not read back. The provider is not
+		// contacted and the page follows the stored choice.
+		state.aiAdoptDiscoveryOff(provider.ID)
+		return false
+	}
 	client := state.aiProvider(provider)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	fetch := &aiFetch{providerID: provider.ID, cancel: cancel}
+	fetch := &aiFetch{providerID: provider.ID, cancel: cancel, revision: fence.Revision}
 	cfg.probeErrModel = ""
 	cfg.fetch, cfg.fetched, cfg.fetchErr, cfg.modelErr = fetch, false, "", ""
 	cfg.fetchUnsupported = false
-	key := provider.APIKey
 	go func() {
 		models, err := client.Models(ctx)
 		state.aiPost(func(s *State) { s.aiFetchDone(fetch, models, err, key) })
 	}()
+	return true
+}
+
+// aiAdoptDiscoveryOff makes this window follow a discovery switch another
+// window turned off: the cached provider takes the stored choice, so the
+// refresh button and the empty-catalog text match it, and an open provider
+// form no longer offers to save the switch back on. A fetch already running
+// here is not touched: its result is refused by the store's fence, which then
+// reads the stored state back.
+func (state *State) aiAdoptDiscoveryOff(providerID string) {
+	cfg := &state.ai.cfg
+	for index := range state.ai.providers {
+		if state.ai.providers[index].ID == providerID {
+			state.ai.providers[index].AutoModels = false
+		}
+	}
+	if cfg.dialog == aiDialogProvider && cfg.editID == providerID {
+		cfg.formAutoModels = aiFormAutoModelsOff
+	}
 }
 
 // cancelAIFetch abandons a fetch in progress.
@@ -2176,6 +2386,15 @@ func (state *State) cancelAIFetch() {
 		cfg.fetch.cancel()
 		cfg.fetch = nil
 	}
+}
+
+// aiFenceDropped reports whether a catalog write was refused because the state
+// it depended on changed while the request ran: discovery was turned off, the
+// catalog was cleared or the connection was edited (in another window, which
+// does not share this one's cache), or the provider was removed.
+func aiFenceDropped(err error) bool {
+	return errors.Is(err, store.ErrDiscoveryOff) || errors.Is(err, store.ErrCatalogSuperseded) ||
+		errors.Is(err, store.ErrNotFound)
 }
 
 // aiFetchDone merges the fetched catalog with the user's existing model choices.
@@ -2188,6 +2407,11 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	fetch.cancel()
 	provider, ok := state.aiProviderByID(fetch.providerID)
 	if !ok {
+		return
+	}
+	// Discovery off means the catalog the fetch found is no longer wanted:
+	// a switch turned off while the request ran discards its result.
+	if !provider.AutoModels {
 		return
 	}
 	codex := provider.Kind == store.KindCodexCLI
@@ -2204,73 +2428,118 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 		}
 	}
 
-	existing := state.aiModelList(fetch.providerID)
-	byName := make(map[string]store.Model, len(existing))
-	for _, old := range existing {
-		byName[old.Name] = old
+	db, derr := state.aiStore()
+	if derr != nil {
+		cfg.fetched, cfg.fetchErr = true, state.aiScrub(derr.Error(), key)
+		return
 	}
-	seen := make(map[string]bool, len(models))
+	var refreshedAt time.Time
+	if err == nil {
+		refreshedAt = state.wallNow()
+	}
+	selected := state.aiProviderModel(provider)
+	// The merge runs inside the write transaction against the rows, exclusions
+	// and selection as they are stored at that moment, so an edit made while
+	// the request ran — a switch flipped, a model added or removed, another
+	// model selected, here or in another window — is merged with rather than
+	// overwritten. What fences the result off is discovery turned off, a
+	// clear and a change of the connection, which the transaction checks too.
 	var merged []store.Model
-	for _, info := range models {
-		name := strings.TrimSpace(info.ID)
-		if name == "" || seen[name] || (!cliProvider && !probe.IsChatOrReasoningModel(name)) {
-			continue
+	defaultFound := false
+	merged, derr = db.SaveDiscoveredCatalog(fetch.providerID, fetch.revision, refreshedAt, func(stored store.DiscoveredCatalog) []store.Model {
+		byName := make(map[string]store.Model, len(stored.Rows))
+		for _, old := range stored.Rows {
+			byName[old.Name] = old
 		}
-		seen[name] = true
-		model := store.Model{
-			ProviderID: fetch.providerID, Name: name, DisplayName: info.DisplayName,
-			Enabled: cliProvider, Discovered: !cliProvider || name != "default",
+		seen := make(map[string]bool, len(models))
+		var out []store.Model
+		for _, info := range models {
+			name := strings.TrimSpace(info.ID)
+			// Names the user removed stay removed: the catalog refresh skips
+			// them, so a deleted discovered row does not come back.
+			if name == "" || seen[name] || stored.Excluded[name] || (!cliProvider && !probe.IsChatOrReasoningModel(name)) {
+				continue
+			}
+			seen[name] = true
+			if name == "default" {
+				defaultFound = true
+			}
+			model := store.Model{
+				ProviderID: fetch.providerID, Name: name, DisplayName: info.DisplayName,
+				Enabled: cliProvider, Discovered: !cliProvider || name != "default",
+			}
+			if old, ok := byName[name]; ok {
+				model.Enabled, model.Discovered, model.Manual = old.Enabled, old.Discovered, old.Manual
+			}
+			out = append(out, model)
+			if len(out) >= 2000 {
+				break
+			}
 		}
-		if old, ok := byName[name]; ok {
-			model.Enabled, model.Discovered, model.Manual = old.Enabled, old.Discovered, old.Manual
+		// The first refresh of a provider that holds no rows switches its
+		// first listed model on, so the list has one usable entry. Applied
+		// after sorting so it is the same row "first" selects below.
+		enableFirst := len(out) > 0 && !cliProvider && len(stored.Rows) == 0
+		// Keep manual entries, entries of unknown origin, and the selected
+		// model. Drop stale CLI discoveries only after a complete refresh,
+		// preserving conversation picks.
+		for _, old := range stored.Rows {
+			pinned := state.ai.modelPinned && state.ai.modelProvider == old.ProviderID && state.ai.modelName == old.Name
+			keep := old.Manual || !old.Discovered || old.Name == stored.Selected || old.Name == selected ||
+				(cliProvider && (err != nil || pinned)) ||
+				(!cliProvider && old.Enabled)
+			// An excluded name a stale row brought back (a sync record or
+			// another window's list) stays out: the exclusion wins over the row.
+			if old.Discovered && stored.Excluded[old.Name] {
+				keep = false
+			}
+			if !seen[old.Name] && keep {
+				out = append(out, old)
+			}
 		}
-		merged = append(merged, model)
-		if len(merged) >= 2000 {
-			break
+		sortModels(out)
+		if enableFirst && len(out) > 0 {
+			out[0].Enabled = true
 		}
+		return out
+	})
+	if aiFenceDropped(derr) {
+		// The stored choice outranks this result: nothing is written, no
+		// summary describes rows that are not there, and the stored state is
+		// read back so the list shows what actually holds now.
+		cfg.fetched, cfg.fetchCount = false, 0
+		cfg.fetchErr, cfg.fetchUnsupported = "", false
+		state.reloadAI()
+		return
+	}
+	if derr != nil {
+		cfg.fetched, cfg.fetchErr = true, state.aiScrub(derr.Error(), key)
+		return
 	}
 	first := ""
 	if len(merged) > 0 {
 		first = merged[0].Name
-		if !cliProvider && len(existing) == 0 {
-			merged[0].Enabled = true
-		}
 	}
-	if cliProvider && seen["default"] {
+	if cliProvider && defaultFound {
 		first = "default"
 	}
-	// Keep manual entries, entries of unknown origin, and the selected model.
-	// Drop stale CLI discoveries only after a complete refresh, preserving conversation picks.
-	selected := state.aiProviderModel(provider)
-	for _, old := range existing {
-		pinned := state.ai.modelPinned && state.ai.modelProvider == old.ProviderID && state.ai.modelName == old.Name
-		keep := old.Manual || !old.Discovered || old.Name == selected ||
-			(cliProvider && (err != nil || pinned)) ||
-			(!cliProvider && old.Enabled)
-		if !seen[old.Name] && keep {
-			merged = append(merged, old)
-		}
-	}
-	sortModels(merged)
-	db, derr := state.aiStore()
-	if derr == nil {
-		var refreshedAt time.Time
-		if err == nil {
-			refreshedAt = state.wallNow()
-		}
-		derr = db.SaveModelCatalog(fetch.providerID, merged, refreshedAt)
-	}
-	if derr == nil && activeProvider == "" && state.ai.settings.defaultProvider == "" && first != "" {
+	if activeProvider == "" && state.ai.settings.defaultProvider == "" && first != "" {
 		derr = db.SetDefaultModel(fetch.providerID, first)
 	}
 	if derr != nil {
 		cfg.fetched, cfg.fetchErr = true, state.aiScrub(derr.Error(), key)
 		return
 	}
-	cfg.fetched, cfg.fetchCount = true, len(seen)
-	if cliProvider && seen["default"] {
-		cfg.fetchCount--
+	// The summary counts the discovered rows the catalog now holds — the
+	// delete path recomputes the same way — so a CLI provider's built-in
+	// default option and rows the user added by hand are not part of it.
+	count := 0
+	for _, model := range merged {
+		if model.Discovered {
+			count++
+		}
 	}
+	cfg.fetched, cfg.fetchCount = true, count
 	state.aiWrote()
 }
 

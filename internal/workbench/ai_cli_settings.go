@@ -100,9 +100,11 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 		// form keeps at least the one blank pair ready for a new header.
 		headerHeight = row + float32(len(cfg.headers))*metrics.ControlHeight + metrics.ControlHeight
 	}
+	// An HTTP provider can keep its model catalog discovery off.
+	autoModelsHeight := row
 	// name, kind, base URL, models URL, proxy and the header rows, then the
 	// key. CLI forms take only their rows.
-	height = 2 + presetHeight + 5*row + proxyHint + headerHeight + authHeight + formatHeight + row + keyHint + 4
+	height = 2 + presetHeight + 5*row + proxyHint + headerHeight + authHeight + formatHeight + autoModelsHeight + row + keyHint + 4
 	return title, description, submit, height
 }
 
@@ -205,6 +207,8 @@ func (state *State) declareAIProviderForm(height float32) {
 				state.aiFormChoice(m.FormFormat, aiFormHelp{hitAISetFormFormatHelp, route}, &cfg.formFormat, aiFormFormatChoices[:], state.aiFormatLabel, row,
 					func() { cfg.apiFormat = cfg.formFormat })
 			}
+			// The submit reads the choice directly, so the change needs no sync.
+			state.aiFormChoice(m.FormAutoModels, aiFormHelp{hitAISetFormAutoModelsHelp, m.FormAutoModelsHelp}, &cfg.formAutoModels, aiFormAutoModelsChoices[:], state.aiAutoModelsLabel, row, func() {})
 			hint := ""
 			keyHeight := row
 			if cfg.hadKey && !cfg.keySaved {

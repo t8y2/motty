@@ -48,6 +48,12 @@ var (
 	ErrTooLarge = errors.New("ai store: value too large")
 	// ErrClosed means the store was closed.
 	ErrClosed = errors.New("ai store: closed")
+	// ErrDiscoveryOff means a catalog write arrived after discovery was turned
+	// off, so the catalog it carries is no longer wanted.
+	ErrDiscoveryOff = errors.New("ai store: model discovery is off")
+	// ErrCatalogSuperseded means the catalog was cleared or invalidated after
+	// the discovery read its revision, so the rows it carries are stale.
+	ErrCatalogSuperseded = errors.New("ai store: model catalog changed during discovery")
 )
 
 // Limits.
@@ -74,7 +80,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 16
+const schemaVersion = 19
 
 var migrations = [...]string{
 	// version 1
@@ -181,6 +187,20 @@ var migrations = [...]string{
 	// but its value authenticates the request and is a secret like the key.
 	`ALTER TABLE providers ADD COLUMN headers TEXT NOT NULL DEFAULT '';
 	ALTER TABLE providers ADD COLUMN has_header_values INTEGER NOT NULL DEFAULT 0;`,
+	// version 17: a provider can keep model catalog discovery off, so an
+	// aggregator endpoint whose /models returns hundreds of entries never
+	// floods the list.
+	`ALTER TABLE providers ADD COLUMN auto_models INTEGER NOT NULL DEFAULT 1;`,
+	// version 18: a model the user removed from a discovered catalog stays
+	// removed across refreshes; the exclusion is a tombstone, not a row.
+	`CREATE TABLE model_exclusions (
+		provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+		name        TEXT NOT NULL,
+		PRIMARY KEY (provider_id, name)
+	);`,
+	// version 19: a catalog revision fences a discovery result against a clear
+	// or connection edit another window made while the request ran.
+	`ALTER TABLE providers ADD COLUMN catalog_revision INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is a handle to the sqlite file. It is safe for concurrent use.
@@ -372,6 +392,12 @@ type Provider struct {
 	HasHeaderValues   bool
 	ModelsRefreshedAt time.Time
 	ModelsInvalidated bool
+	// AutoModels says the provider's model catalog may be fetched: once
+	// automatically and then by the refresh button. Aggregator endpoints can
+	// return hundreds of models, so a provider may keep discovery off and a
+	// hand-picked list instead. Machine-local like CLIPath; the sync records
+	// never carry it, so a restore cannot turn it back on by accident.
+	AutoModels bool
 }
 
 // ProviderHeader is one extra request header: a bare-token name and the value
@@ -487,9 +513,11 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 		has_key=excluded.has_key, has_proxy_password=excluded.has_proxy_password, enabled=excluded.enabled,
 		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format,
 		headers=excluded.headers, has_header_values=excluded.has_header_values,
+		auto_models=providers.auto_models,
 		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END,
-		models_invalidated=CASE WHEN ? THEN 1 ELSE providers.models_invalidated END`,
-			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, encodedHeaders, b2i(p.HasHeaderValues), invalidateCatalog, invalidateCatalog)
+		models_invalidated=CASE WHEN ? THEN 1 ELSE providers.models_invalidated END,
+		catalog_revision=CASE WHEN ? THEN providers.catalog_revision+1 ELSE providers.catalog_revision END`,
+			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, encodedHeaders, b2i(p.HasHeaderValues), invalidateCatalog, invalidateCatalog, invalidateCatalog)
 		if err == nil && IsCLIKind(p.Kind) {
 			_, err = tx.Exec(insertCLIDefaultSQL, p.ID)
 		}
@@ -499,7 +527,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 
 // Providers lists all providers ordered by name then ID.
 func (s *Store) Providers() ([]Provider, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,headers,has_header_values,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,headers,has_header_values,models_refreshed_at,models_invalidated,auto_models FROM providers ORDER BY name, id`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -507,10 +535,10 @@ func (s *Store) Providers() ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		var hk, hpk, en, hhv, invalidated int
+		var hk, hpk, en, hhv, invalidated, autoModels int
 		var refreshedAt int64
 		var encodedHeaders []byte
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &encodedHeaders, &hhv, &refreshedAt, &invalidated); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &encodedHeaders, &hhv, &refreshedAt, &invalidated, &autoModels); err != nil {
 			return nil, wrapDB(err)
 		}
 		if len(encodedHeaders) > 0 {
@@ -530,6 +558,7 @@ func (s *Store) Providers() ([]Provider, error) {
 		p.HasHeaderValues = hhv != 0
 		p.Enabled = en != 0
 		p.ModelsInvalidated = invalidated != 0
+		p.AutoModels = autoModels != 0
 		out = append(out, p)
 	}
 	return out, wrapDB(rows.Err())
@@ -700,104 +729,249 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 // SaveModelCatalog records a successful refresh together with the replacement models.
 // A zero timestamp keeps the previous refresh time.
 func (s *Store) SaveModelCatalog(providerID string, models []Model, refreshedAt time.Time) error {
+	return s.saveModelCatalog(providerID, models, refreshedAt, nil)
+}
+
+// SaveModelCatalogAtRevision writes a discovered catalog only while discovery
+// is still on for the provider and its catalog revision is the one the fetch
+// started from. A clear or connection edit made meanwhile — in another window
+// that does not share this window's cache — wins over the late result: the
+// write is dropped and reports ErrDiscoveryOff or ErrCatalogSuperseded.
+func (s *Store) SaveModelCatalogAtRevision(providerID string, models []Model, refreshedAt time.Time, revision int64) error {
+	return s.saveModelCatalog(providerID, models, refreshedAt, &revision)
+}
+
+// DiscoveryFence is the stored state a discovery is checked against: whether
+// the provider has discovery on and the catalog revision a request starts
+// from. ClearModels and a connection edit advance the revision.
+type DiscoveryFence struct {
+	On       bool
+	Revision int64
+}
+
+// DiscoveryFence reads the provider's discovery switch and catalog revision
+// together in one query. A discovery checks both before its request leaves,
+// so a switch another window turned off stops the request instead of only
+// discarding its result, and again when the result is written. A missing
+// provider is ErrNotFound.
+func (s *Store) DiscoveryFence(providerID string) (DiscoveryFence, error) {
+	var autoModels int
+	var fence DiscoveryFence
+	if err := s.db.QueryRow(`SELECT auto_models, catalog_revision FROM providers WHERE id=?`, providerID).Scan(&autoModels, &fence.Revision); err != nil {
+		return DiscoveryFence{}, wrapDB(err)
+	}
+	fence.On = autoModels != 0
+	return fence, nil
+}
+
+func (s *Store) saveModelCatalog(providerID string, models []Model, refreshedAt time.Time, revision *int64) error {
 	return s.tx(func(tx *sql.Tx) error {
 		var kind string
-		var selectedExisted bool
-		if err := tx.QueryRow(`SELECT kind, EXISTS(
-			SELECT 1 FROM models WHERE provider_id=providers.id AND name=providers.selected_model
-		) FROM providers WHERE id=?`, providerID).Scan(&kind, &selectedExisted); err != nil {
+		var autoModels int
+		var current int64
+		if err := tx.QueryRow(`SELECT kind, auto_models, catalog_revision FROM providers WHERE id=?`, providerID).Scan(&kind, &autoModels, &current); err != nil {
 			return wrapDB(err)
 		}
-		// The reasoning declaration belongs to the user or cached configuration,
-		// keep it for every model still in the new set if not explicitly passed.
-		type oldReasoning struct {
-			cfg         *ReasoningConfig
-			autoDefault string
-			disabled    bool
-		}
-		old := map[string]oldReasoning{}
-		rows, rerr := tx.Query(`SELECT name, reasoning_enabled, reasoning_levels, reasoning_default
-			FROM models WHERE provider_id=? AND (reasoning_enabled<>0 OR reasoning_default<>'')`, providerID)
-		if rerr != nil {
-			return wrapDB(rerr)
-		}
-		for rows.Next() {
-			var name, levels, def string
-			var rEn int
-			if err := rows.Scan(&name, &rEn, &levels, &def); err != nil {
-				rows.Close()
-				return wrapDB(err)
+		// Checked inside the transaction so the setting and the revision the
+		// rows are written under cannot change between the check and the write.
+		if revision != nil {
+			if autoModels == 0 {
+				return ErrDiscoveryOff
 			}
-			if rEn == -1 {
-				old[name] = oldReasoning{disabled: true}
-			} else if rEn == 1 {
-				cfg, err := decodeReasoningConfig(levels, def)
-				if err != nil {
-					rows.Close()
-					return err
-				}
-				old[name] = oldReasoning{cfg: cfg}
-			} else if def != "" {
-				old[name] = oldReasoning{autoDefault: def}
+			if current != *revision {
+				return ErrCatalogSuperseded
 			}
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return wrapDB(err)
-		}
-
-		if _, err := tx.Exec(`DELETE FROM models WHERE provider_id=?`, providerID); err != nil {
-			return wrapDB(err)
-		}
-		for _, m := range models {
-			if m.Name == "" {
-				return fmt.Errorf("%w: empty model name", ErrInvalid)
-			}
-			if r, ok := old[m.Name]; ok && m.Reasoning == nil && !m.ReasoningDisabled {
-				m.Reasoning = r.cfg
-				m.ReasoningDisabled = r.disabled
-				if m.Reasoning == nil && m.ReasoningDefaultOverride == "" {
-					m.ReasoningDefaultOverride = r.autoDefault
-				}
-			}
-			reasoningEnabled, levels, def := 0, "", ""
-			if m.ReasoningDisabled {
-				reasoningEnabled = -1
-			} else if m.Reasoning != nil {
-				if err := m.Reasoning.validate(); err != nil {
-					return err
-				}
-				reasoningEnabled, levels, def = 1, strings.Join(m.Reasoning.Levels, ","), m.Reasoning.Default
-			} else {
-				def = m.ReasoningDefaultOverride
-			}
-			if _, err := tx.Exec(`INSERT OR REPLACE INTO models(provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered,manual) VALUES(?,?,?,?,?,?,?,?,?)`,
-				providerID, m.Name, b2i(m.Enabled), reasoningEnabled, levels, def, m.DisplayName, b2i(m.Discovered), b2i(m.Manual)); err != nil {
-				return wrapDB(err)
-			}
-		}
-		if IsCLIKind(kind) {
-			if _, err := tx.Exec(insertCLIDefaultSQL, providerID); err != nil {
-				return wrapDB(err)
-			}
-		}
-		// Older databases can have a selected model without a catalog row.
-		// Only clear a selection when this replacement actually removed it.
-		if selectedExisted {
-			_, err := tx.Exec(`UPDATE providers SET selected_model=''
-				WHERE id=? AND NOT EXISTS (
-					SELECT 1 FROM models WHERE provider_id=providers.id AND name=providers.selected_model
-				)`, providerID)
-			if err != nil {
-				return wrapDB(err)
-			}
-		}
-		if !refreshedAt.IsZero() {
-			_, err := tx.Exec(`UPDATE providers SET models_refreshed_at=?, models_invalidated=0 WHERE id=?`, refreshedAt.UnixNano(), providerID)
-			return wrapDB(err)
-		}
-		return nil
+		return writeModelCatalog(tx, providerID, kind, models, refreshedAt)
 	})
+}
+
+// DiscoveredCatalog is a provider's stored catalog as a discovery merge finds
+// it inside the write transaction: its rows, the names the user excluded and
+// the model its provider has selected.
+type DiscoveredCatalog struct {
+	Rows     []Model
+	Excluded map[string]bool
+	Selected string
+}
+
+// SaveDiscoveredCatalog merges a discovery result into the stored catalog in
+// one transaction and returns the rows it wrote. merge sees the rows,
+// exclusions and selection as they are stored right now and returns the
+// replacement, so an edit made while the request ran — a switch flipped, a
+// model added or removed, another model selected, in this window or another —
+// is merged with instead of overwritten and does not fence the result off.
+// Discovery off, a clear and a connection edit do: the write is refused with
+// ErrDiscoveryOff or ErrCatalogSuperseded and nothing is written.
+func (s *Store) SaveDiscoveredCatalog(providerID string, revision int64, refreshedAt time.Time, merge func(DiscoveredCatalog) []Model) ([]Model, error) {
+	var merged []Model
+	err := s.tx(func(tx *sql.Tx) error {
+		var kind string
+		var autoModels int
+		var current int64
+		var selected string
+		if err := tx.QueryRow(`SELECT kind, auto_models, catalog_revision, selected_model FROM providers WHERE id=?`, providerID).Scan(&kind, &autoModels, &current, &selected); err != nil {
+			return wrapDB(err)
+		}
+		if autoModels == 0 {
+			return ErrDiscoveryOff
+		}
+		if current != revision {
+			return ErrCatalogSuperseded
+		}
+		rows, err := modelsInTx(tx, providerID)
+		if err != nil {
+			return err
+		}
+		excluded, err := exclusionsInTx(tx, providerID)
+		if err != nil {
+			return err
+		}
+		merged = merge(DiscoveredCatalog{Rows: rows, Excluded: excluded, Selected: selected})
+		return writeModelCatalog(tx, providerID, kind, merged, refreshedAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return merged, nil
+}
+
+// modelsInTx lists one provider's rows inside tx, in Models' column order.
+func modelsInTx(tx *sql.Tx, providerID string) ([]Model, error) {
+	rows, err := tx.Query(`SELECT provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered,manual FROM models WHERE provider_id=? ORDER BY name`, providerID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	var out []Model
+	for rows.Next() {
+		m, err := scanModel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, wrapDB(rows.Err())
+}
+
+// exclusionsInTx lists the model names excluded for a provider inside tx.
+func exclusionsInTx(tx *sql.Tx, providerID string) (map[string]bool, error) {
+	rows, err := tx.Query(`SELECT name FROM model_exclusions WHERE provider_id=?`, providerID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, wrapDB(err)
+		}
+		out[name] = true
+	}
+	return out, wrapDB(rows.Err())
+}
+
+// writeModelCatalog replaces a provider's rows inside tx: each model keeps its
+// reasoning declaration, a CLI provider keeps its built-in option, a selection
+// the replacement removed is cleared, and the refresh time is stamped.
+func writeModelCatalog(tx *sql.Tx, providerID, kind string, models []Model, refreshedAt time.Time) error {
+	// Older databases can have a selected model without a catalog row.
+	// Only clear a selection when this replacement actually removed it.
+	var selectedExisted bool
+	if err := tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM models JOIN providers ON providers.id=models.provider_id
+		WHERE providers.id=? AND models.name=providers.selected_model
+	)`, providerID).Scan(&selectedExisted); err != nil {
+		return wrapDB(err)
+	}
+	// The reasoning declaration belongs to the user or cached configuration,
+	// keep it for every model still in the new set if not explicitly passed.
+	type oldReasoning struct {
+		cfg         *ReasoningConfig
+		autoDefault string
+		disabled    bool
+	}
+	old := map[string]oldReasoning{}
+	rows, rerr := tx.Query(`SELECT name, reasoning_enabled, reasoning_levels, reasoning_default
+		FROM models WHERE provider_id=? AND (reasoning_enabled<>0 OR reasoning_default<>'')`, providerID)
+	if rerr != nil {
+		return wrapDB(rerr)
+	}
+	for rows.Next() {
+		var name, levels, def string
+		var rEn int
+		if err := rows.Scan(&name, &rEn, &levels, &def); err != nil {
+			rows.Close()
+			return wrapDB(err)
+		}
+		if rEn == -1 {
+			old[name] = oldReasoning{disabled: true}
+		} else if rEn == 1 {
+			cfg, err := decodeReasoningConfig(levels, def)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			old[name] = oldReasoning{cfg: cfg}
+		} else if def != "" {
+			old[name] = oldReasoning{autoDefault: def}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return wrapDB(err)
+	}
+
+	if _, err := tx.Exec(`DELETE FROM models WHERE provider_id=?`, providerID); err != nil {
+		return wrapDB(err)
+	}
+	for _, m := range models {
+		if m.Name == "" {
+			return fmt.Errorf("%w: empty model name", ErrInvalid)
+		}
+		if r, ok := old[m.Name]; ok && m.Reasoning == nil && !m.ReasoningDisabled {
+			m.Reasoning = r.cfg
+			m.ReasoningDisabled = r.disabled
+			if m.Reasoning == nil && m.ReasoningDefaultOverride == "" {
+				m.ReasoningDefaultOverride = r.autoDefault
+			}
+		}
+		reasoningEnabled, levels, def := 0, "", ""
+		if m.ReasoningDisabled {
+			reasoningEnabled = -1
+		} else if m.Reasoning != nil {
+			if err := m.Reasoning.validate(); err != nil {
+				return err
+			}
+			reasoningEnabled, levels, def = 1, strings.Join(m.Reasoning.Levels, ","), m.Reasoning.Default
+		} else {
+			def = m.ReasoningDefaultOverride
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO models(provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered,manual) VALUES(?,?,?,?,?,?,?,?,?)`,
+			providerID, m.Name, b2i(m.Enabled), reasoningEnabled, levels, def, m.DisplayName, b2i(m.Discovered), b2i(m.Manual)); err != nil {
+			return wrapDB(err)
+		}
+	}
+	if IsCLIKind(kind) {
+		if _, err := tx.Exec(insertCLIDefaultSQL, providerID); err != nil {
+			return wrapDB(err)
+		}
+	}
+	if selectedExisted {
+		_, err := tx.Exec(`UPDATE providers SET selected_model=''
+			WHERE id=? AND NOT EXISTS (
+				SELECT 1 FROM models WHERE provider_id=providers.id AND name=providers.selected_model
+			)`, providerID)
+		if err != nil {
+			return wrapDB(err)
+		}
+	}
+	if !refreshedAt.IsZero() {
+		_, err := tx.Exec(`UPDATE providers SET models_refreshed_at=?, models_invalidated=0 WHERE id=?`, refreshedAt.UnixNano(), providerID)
+		return wrapDB(err)
+	}
+	return nil
 }
 
 // Models lists all models ordered by provider then name.
@@ -809,29 +983,120 @@ func (s *Store) Models() ([]Model, error) {
 	defer rows.Close()
 	var out []Model
 	for rows.Next() {
-		var m Model
-		var en, rEn, discovered, manual int
-		var levels, def string
-		if err := rows.Scan(&m.ProviderID, &m.Name, &en, &rEn, &levels, &def, &m.DisplayName, &discovered, &manual); err != nil {
-			return nil, wrapDB(err)
-		}
-		m.Enabled = en != 0
-		m.Discovered, m.Manual = discovered != 0, manual != 0
-		if rEn == 1 {
-			m.Reasoning, _ = decodeReasoningConfig(levels, def)
-		} else if rEn == -1 {
-			m.ReasoningDisabled = true
-		} else {
-			m.ReasoningDefaultOverride = def
+		m, err := scanModel(rows)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, m)
 	}
 	return out, wrapDB(rows.Err())
 }
 
-// DeleteManualModel removes a model explicitly added by the user.
-func (s *Store) DeleteManualModel(providerID, name string) error {
-	res, err := s.db.Exec(`DELETE FROM models WHERE provider_id=? AND name=? AND manual=1`, providerID, name)
+// scanModel reads one models row, in the column order Models selects.
+func scanModel(rows *sql.Rows) (Model, error) {
+	var m Model
+	var en, rEn, discovered, manual int
+	var levels, def string
+	if err := rows.Scan(&m.ProviderID, &m.Name, &en, &rEn, &levels, &def, &m.DisplayName, &discovered, &manual); err != nil {
+		return Model{}, wrapDB(err)
+	}
+	m.Enabled = en != 0
+	m.Discovered, m.Manual = discovered != 0, manual != 0
+	if rEn == 1 {
+		m.Reasoning, _ = decodeReasoningConfig(levels, def)
+	} else if rEn == -1 {
+		m.ReasoningDisabled = true
+	} else {
+		m.ReasoningDefaultOverride = def
+	}
+	return m, nil
+}
+
+// ExcludeModel removes one model row (whether the user added it by hand or
+// discovery found it) and records its name as an exclusion, so a later
+// catalog refresh does not bring it back. ErrNotFound if the row does not
+// exist.
+func (s *Store) ExcludeModel(providerID, name string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM models WHERE provider_id=? AND name=?`, providerID, name)
+		if err != nil {
+			return wrapDB(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO model_exclusions(provider_id,name) VALUES(?,?)`, providerID, name); err != nil {
+			return wrapDB(err)
+		}
+		return nil
+	})
+}
+
+// UnexcludeModel forgets a name's exclusion, so a model the user adds back
+// by hand may also be discovered again.
+func (s *Store) UnexcludeModel(providerID, name string) error {
+	_, err := s.db.Exec(`DELETE FROM model_exclusions WHERE provider_id=? AND name=?`, providerID, name)
+	return wrapDB(err)
+}
+
+// ModelExclusions lists the model names the user removed from a provider's
+// discovered catalog; the fetch merge skips them.
+func (s *Store) ModelExclusions(providerID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT name FROM model_exclusions WHERE provider_id=?`, providerID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, wrapDB(err)
+		}
+		out[name] = true
+	}
+	return out, wrapDB(rows.Err())
+}
+
+// ClearModels empties one provider's catalog: the rows, the exclusion
+// tombstones and the selection all go, and the refresh time is stamped so the
+// list stays empty until a manual refresh. A CLI provider keeps its built-in
+// default row, as after any catalog replacement. It reports how many model
+// rows were removed.
+func (s *Store) ClearModels(providerID string) (int, error) {
+	var removed int
+	err := s.tx(func(tx *sql.Tx) error {
+		var kind string
+		if err := tx.QueryRow(`SELECT kind FROM providers WHERE id=?`, providerID).Scan(&kind); err != nil {
+			return wrapDB(err)
+		}
+		res, err := tx.Exec(`DELETE FROM models WHERE provider_id=?`, providerID)
+		if err != nil {
+			return wrapDB(err)
+		}
+		n, _ := res.RowsAffected()
+		removed = int(n)
+		if _, err := tx.Exec(`DELETE FROM model_exclusions WHERE provider_id=?`, providerID); err != nil {
+			return wrapDB(err)
+		}
+		if IsCLIKind(kind) {
+			if _, err := tx.Exec(insertCLIDefaultSQL, providerID); err != nil {
+				return wrapDB(err)
+			}
+		}
+		// The revision moves so a discovery another window started earlier
+		// cannot refill the list it just emptied.
+		_, err = tx.Exec(`UPDATE providers SET selected_model='', models_refreshed_at=?,
+			models_invalidated=0, catalog_revision=catalog_revision+1 WHERE id=?`,
+			time.Now().UnixNano(), providerID)
+		return wrapDB(err)
+	})
+	return removed, err
+}
+
+// SetModelEnabled toggles one model; ErrNotFound if it does not exist.
+func (s *Store) SetModelEnabled(providerID, name string, enabled bool) error {
+	res, err := s.db.Exec(`UPDATE models SET enabled=? WHERE provider_id=? AND name=?`, b2i(enabled), providerID, name)
 	if err != nil {
 		return wrapDB(err)
 	}
@@ -841,9 +1106,12 @@ func (s *Store) DeleteManualModel(providerID, name string) error {
 	return nil
 }
 
-// SetModelEnabled toggles one model; ErrNotFound if it does not exist.
-func (s *Store) SetModelEnabled(providerID, name string, enabled bool) error {
-	res, err := s.db.Exec(`UPDATE models SET enabled=? WHERE provider_id=? AND name=?`, b2i(enabled), providerID, name)
+// SetProviderAutoModels turns one provider's model catalog discovery on or
+// off; ErrNotFound if the provider does not exist. This is the only write of
+// auto_models: SaveProvider keeps the column, so edits, imports and sync
+// restores never disturb the user's choice.
+func (s *Store) SetProviderAutoModels(providerID string, on bool) error {
+	res, err := s.db.Exec(`UPDATE providers SET auto_models=? WHERE id=?`, b2i(on), providerID)
 	if err != nil {
 		return wrapDB(err)
 	}

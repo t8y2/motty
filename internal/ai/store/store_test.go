@@ -28,6 +28,396 @@ func openTemp(t testing.TB) (*Store, string) {
 	return s, path
 }
 
+// TestProviderAutoModels covers the discovery switch end to end: new
+// providers start with discovery on, the setter persists, a later SaveProvider
+// keeps the user's choice, and a database from before version 17 upgrades
+// with discovery on.
+func TestProviderAutoModels(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	providers, err := s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 || !providers[0].AutoModels {
+		t.Fatalf("a new provider should discover models: %+v, %v", providers, err)
+	}
+	if err := s.SetProviderAutoModels("p", false); err != nil {
+		t.Fatal(err)
+	}
+	// A plain save from a stale record must not flip the choice back on.
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	providers, err = s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if providers[0].AutoModels {
+		t.Fatal("SaveProvider must keep auto_models off")
+	}
+	if err := s.SetProviderAutoModels("missing", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown provider = %v, want ErrNotFound", err)
+	}
+	s.Close()
+
+	// A pre-version-17 database has no auto_models column; opening it must
+	// migrate with discovery on, the historical behavior.
+	old := filepath.Join(t.TempDir(), "v15.db")
+	db, err := sql.Open("sqlite", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(strings.Join(migrations[:15], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled) VALUES('old','Old','openai','https://x','',1);
+		PRAGMA user_version=15;`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrated, err := Open(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	providers, err = migrated.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 || !providers[0].AutoModels {
+		t.Fatalf("a migrated provider should discover models: %+v, %v", providers, err)
+	}
+}
+
+// TestDiscoveryMigrationsFollowHeaders covers the path a database shipped with
+// the custom request headers takes: it stops at version 16, which already has
+// the header columns, and the discovery migrations are numbered after it. The
+// upgrade must add the switch, the exclusions and the revision without losing
+// the header data the row already carries.
+func TestDiscoveryMigrationsFollowHeaders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v16.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(strings.Join(migrations[:16], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled,headers,has_header_values) VALUES('p','P','openai','https://x','',1,'["X-Tenant"]',1);
+		PRAGMA user_version=16;`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrated, err := Open(path)
+	if err != nil {
+		t.Fatalf("opening a version 16 database: %v", err)
+	}
+	defer migrated.Close()
+	providers, err := migrated.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 {
+		t.Fatalf("providers = %+v", providers)
+	}
+	if !providers[0].AutoModels || !providers[0].HasHeaderValues || len(providers[0].Headers) != 1 || providers[0].Headers[0].Name != "X-Tenant" {
+		t.Fatalf("provider after the upgrade = %+v", providers[0])
+	}
+}
+
+// TestExcludeModelAndClearModels covers the exclusion tombstones and
+// clear-all: excluding removes the row and keeps the name out of later
+// catalogs, clearing wipes rows, exclusions and selection, stamps the refresh
+// time so the list stays empty until a manual refresh, and a CLI provider
+// keeps its built-in default row.
+func TestExcludeModelAndClearModels(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	models := []Model{
+		{ProviderID: "p", Name: "found", Enabled: true, Discovered: true},
+		{ProviderID: "p", Name: "hand", Enabled: true, Manual: true},
+	}
+	if err := s.SaveModels("p", models); err != nil {
+		t.Fatal(err)
+	}
+	// Excluding a discovered row removes it and remembers the name.
+	if err := s.ExcludeModel("p", "found"); err != nil {
+		t.Fatalf("exclude discovered: %v", err)
+	}
+	if err := s.ExcludeModel("p", "found"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second exclude = %v, want ErrNotFound", err)
+	}
+	excluded, err := s.ModelExclusions("p")
+	if err != nil || !excluded["found"] || len(excluded) != 1 {
+		t.Fatalf("exclusions = %v, %v", excluded, err)
+	}
+	// A manual row excludes too, and unexcluding forgets the name.
+	if err := s.ExcludeModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UnexcludeModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	if excluded, err = s.ModelExclusions("p"); err != nil || excluded["hand"] || !excluded["found"] {
+		t.Fatalf("after unexclude = %v, %v", excluded, err)
+	}
+
+	if err := s.SaveModels("p", models); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProviderModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.ClearModels("p")
+	if err != nil || removed != 2 {
+		t.Fatalf("clear = %d, %v; want 2 rows", removed, err)
+	}
+	if excluded, err = s.ModelExclusions("p"); err != nil || len(excluded) != 0 {
+		t.Fatalf("clear must wipe exclusions: %v, %v", excluded, err)
+	}
+	list, err := s.Models()
+	if err != nil || len(list) != 0 {
+		t.Fatalf("models after clear = %+v, %v", list, err)
+	}
+	providers, err := s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if providers[0].ModelsRefreshedAt.IsZero() {
+		t.Fatal("clearing must stamp the refresh time")
+	}
+	if _, name, ok, err := s.DefaultModel(); err != nil || ok && name != "" {
+		t.Fatalf("selection survived clear: %q %v %v", name, ok, err)
+	}
+
+	// A CLI provider keeps its built-in default row through clear-all.
+	if err := s.SaveProvider(Provider{ID: "codex", Name: "Codex", Kind: KindCodexCLI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClearModels("codex"); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, m := range list {
+		if m.ProviderID == "codex" && m.Name == "default" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("CLI default row did not survive clear: %+v", list)
+	}
+}
+
+// TestSaveModelCatalogAtRevisionFences covers the catalog revision: a
+// discovery writes while its provider still has discovery on and the revision
+// it started from holds, and its late result is dropped after another writer
+// cleared the catalog or edited the connection. Discovery switched off
+// refuses the write as discovery off.
+func TestSaveModelCatalogAtRevisionFences(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, BaseURL: "https://x", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	models := []Model{{ProviderID: "p", Name: "found", Enabled: true, Discovered: true}}
+	fence, err := s.DiscoveryFence("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fence.On {
+		t.Fatal("a new provider does not report discovery on")
+	}
+	start := fence.Revision
+	if err := s.SaveModelCatalogAtRevision("p", models, time.Now(), start); err != nil {
+		t.Fatalf("write at the revision the fetch started from: %v", err)
+	}
+
+	// Clearing the catalog moves the revision, so the earlier fetch cannot
+	// refill the list it emptied; a refresh started after the clear can.
+	if _, err := s.ClearModels("p"); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := s.DiscoveryFence("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Revision == start {
+		t.Fatalf("clearing left the revision at %d", start)
+	}
+	if err := s.SaveModelCatalogAtRevision("p", models, time.Now(), start); !errors.Is(err, ErrCatalogSuperseded) {
+		t.Fatalf("late write after clear = %v, want ErrCatalogSuperseded", err)
+	}
+	if list, err := s.Models(); err != nil || len(list) != 0 {
+		t.Fatalf("a stale result refilled the cleared catalog: %+v, %v", list, err)
+	}
+	if err := s.SaveModelCatalogAtRevision("p", models, time.Now(), cleared.Revision); err != nil {
+		t.Fatalf("write at the revision after clear: %v", err)
+	}
+
+	// A connection edit moves the revision as well: the old address' result is
+	// not the catalog of the new one.
+	edited, err := s.DiscoveryFence("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateProviderConnection(Provider{ID: "p", Name: "P", Kind: KindOpenAI, BaseURL: "https://y", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := s.DiscoveryFence("p"); err != nil || moved.Revision == edited.Revision {
+		t.Fatalf("revision after a connection edit = %d, %v; want it to move from %d", moved.Revision, err, edited.Revision)
+	}
+	if err := s.SaveModelCatalogAtRevision("p", models, time.Now(), edited.Revision); !errors.Is(err, ErrCatalogSuperseded) {
+		t.Fatalf("write across a connection edit = %v, want ErrCatalogSuperseded", err)
+	}
+
+	// Discovery turned off by another window refuses the write even when the
+	// revision still matches, and the fence reports it off, so a dispatch
+	// reads both from the same row.
+	fresh, err := s.DiscoveryFence("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fresh.On {
+		t.Fatal("the fence reports discovery off before it was turned off")
+	}
+	if err := s.SetProviderAutoModels("p", false); err != nil {
+		t.Fatal(err)
+	}
+	if off, err := s.DiscoveryFence("p"); err != nil || off.On || off.Revision != fresh.Revision {
+		t.Fatalf("fence after discovery off = %+v, %v; want off at revision %d", off, err, fresh.Revision)
+	}
+	if err := s.SaveModelCatalogAtRevision("p", models, time.Now(), fresh.Revision); !errors.Is(err, ErrDiscoveryOff) {
+		t.Fatalf("write with discovery off = %v, want ErrDiscoveryOff", err)
+	}
+	if list, err := s.Models(); err != nil || len(list) != 1 {
+		t.Fatalf("catalog after a refused write = %+v, %v; want the rows the edit left", list, err)
+	}
+	// The unfenced save keeps working with discovery off on purpose: imports,
+	// sync records and models added by hand do not come from discovery.
+	if err := s.SaveModels("p", models); err != nil {
+		t.Fatalf("unfenced save with discovery off: %v", err)
+	}
+	if _, err := s.DiscoveryFence("missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fence of an unknown provider = %v, want ErrNotFound", err)
+	}
+}
+
+// TestSaveDiscoveredCatalogMergesStoredState: the merge runs inside the write
+// transaction and sees the provider's rows, exclusions and selection as they
+// are stored at that moment, so edits made while a discovery ran — a row
+// excluded, a row added by hand, another model selected — are merged with
+// instead of overwritten and none of them fences the result off. Discovery
+// off, a clear and a connection edit do.
+func TestSaveDiscoveredCatalogMergesStoredState(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, BaseURL: "https://x", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModels("p", []Model{
+		{ProviderID: "p", Name: "gpt-4o", Enabled: true, Discovered: true},
+		{ProviderID: "p", Name: "gone", Enabled: true, Discovered: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fence, err := s.DiscoveryFence("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := fence.Revision
+	// Edits while the request is in flight: a row is excluded, a row is added
+	// by hand and another model is selected. None of them moves the revision.
+	if err := s.ExcludeModel("p", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModels("p", []Model{
+		{ProviderID: "p", Name: "gpt-4o", Enabled: true, Discovered: true},
+		{ProviderID: "p", Name: "hand", Enabled: true, Manual: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProviderModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetModelEnabled("p", "gpt-4o", false); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := s.DiscoveryFence("p"); err != nil || now.Revision != start {
+		t.Fatalf("revision after row edits = %d, %v; want it to stay at %d", now.Revision, err, start)
+	}
+
+	var saw DiscoveredCatalog
+	merged, err := s.SaveDiscoveredCatalog("p", start, time.Now(), func(stored DiscoveredCatalog) []Model {
+		saw = stored
+		out := append([]Model{}, stored.Rows...)
+		out = append(out, Model{ProviderID: "p", Name: "found", Enabled: true, Discovered: true})
+		return out
+	})
+	if err != nil {
+		t.Fatalf("a discovery write over row edits: %v", err)
+	}
+	rows := map[string]Model{}
+	for _, row := range saw.Rows {
+		rows[row.Name] = row
+	}
+	if len(rows) != 2 || rows["gpt-4o"].Enabled || !rows["hand"].Manual {
+		t.Fatalf("the merge did not see the stored rows: %+v", saw.Rows)
+	}
+	if !saw.Excluded["gone"] {
+		t.Fatalf("the merge did not see the exclusion: %v", saw.Excluded)
+	}
+	if saw.Selected != "hand" {
+		t.Fatalf("the merge saw selection %q, want hand", saw.Selected)
+	}
+	if len(merged) != 3 {
+		t.Fatalf("merged rows = %+v, want the stored rows plus found", merged)
+	}
+	list, err := s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Model{}
+	for _, row := range list {
+		got[row.Name] = row
+	}
+	if len(got) != 3 || got["gpt-4o"].Enabled || !got["hand"].Manual || !got["found"].Discovered {
+		t.Fatalf("stored rows after the merge = %+v", list)
+	}
+
+	// A clear moves the revision, so a discovery that started before it is
+	// refused and writes nothing.
+	if _, err := s.ClearModels("p"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveDiscoveredCatalog("p", start, time.Now(), func(DiscoveredCatalog) []Model {
+		t.Fatal("the merge ran after the result was fenced off")
+		return nil
+	}); !errors.Is(err, ErrCatalogSuperseded) {
+		t.Fatalf("write after a clear = %v, want ErrCatalogSuperseded", err)
+	}
+	if list, err := s.Models(); err != nil || len(list) != 0 {
+		t.Fatalf("a fenced discovery refilled the cleared catalog: %+v, %v", list, err)
+	}
+
+	// Discovery off refuses the write even when the revision matches.
+	current, err := s.DiscoveryFence("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProviderAutoModels("p", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveDiscoveredCatalog("p", current.Revision, time.Now(), func(DiscoveredCatalog) []Model {
+		t.Fatal("the merge ran with discovery off")
+		return nil
+	}); !errors.Is(err, ErrDiscoveryOff) {
+		t.Fatalf("write with discovery off = %v, want ErrDiscoveryOff", err)
+	}
+}
+
 // TestProviderModelSelectionsMigration preserves the old default and remembers
 // selections independently after the active provider changes.
 func TestProviderModelSelectionsMigration(t *testing.T) {
@@ -146,6 +536,10 @@ func TestProvidersModelsSettings(t *testing.T) {
 	if err := s.SaveProvider(p); err != nil {
 		t.Fatal(err)
 	}
+	// Catalog discovery starts on for a new provider, so the record read
+	// back carries auto_models even though the save was built from a zero
+	// value; from here on the struct tracks what the row holds.
+	p.AutoModels = true
 	p.Name = "A2"
 	p.Enabled = false
 	p.ModelsURL = "https://models.example.com/v1"

@@ -62,6 +62,9 @@ var (
 	aiFormKindChoices        = [...]string{store.KindOpenAI, store.KindAnthropic}
 	aiFormAuthChoices        = [...]string{store.AuthStyleAPIKey, store.AuthStyleBearer}
 	aiFormFormatChoices      = [...]string{"", store.APIFormatResponses}
+	aiFormAutoModelsOn       = "on"
+	aiFormAutoModelsOff      = "off"
+	aiFormAutoModelsChoices  = [...]string{aiFormAutoModelsOn, aiFormAutoModelsOff}
 	aiModelFilterChoices     = [...]aiModelFilter{
 		aiModelFilterAll,
 		aiModelFilterEnabled,
@@ -205,6 +208,13 @@ func (state *State) aiFormatLabel(format string) string {
 		return state.messages.AISettings.FormFormatResponses
 	}
 	return state.messages.AISettings.FormFormatChat
+}
+
+func (state *State) aiAutoModelsLabel(value string) string {
+	if value == aiFormAutoModelsOff {
+		return state.messages.AISettings.FormAutoModelsOff
+	}
+	return state.messages.AISettings.FormAutoModelsOn
 }
 
 // applyAIMCPMode stores the shared HTTP access level the choice already wrote.
@@ -647,7 +657,11 @@ func (state *State) paintAIModels(page *settingsPage) {
 				if probeLabel == m.ModelsProbeAll {
 					probeButton.Tooltip(m.ModelsProbeTip)
 				}
-				page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, false)
+				fetch := page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, !provider.AutoModels && cfg.fetch == nil)
+				if !provider.AutoModels && cfg.fetch == nil {
+					fetch.Tooltip(m.ModelsFetchOffTip)
+				}
+				page.button(hitAISetModelsClear, m.ModelsClearAll, aiButtonOutline, total == 0 || cfg.fetch != nil)
 			})
 		})
 
@@ -659,7 +673,11 @@ func (state *State) paintAIModels(page *settingsPage) {
 			page.aiText(aiStatusRowHeight, status, metrics.FontSizeS, gfx.WeightRegular, color)
 		}
 		if total == 0 {
-			page.aiText(aiModelRowHeight, m.ModelsEmpty, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
+			empty := m.ModelsEmpty
+			if !provider.AutoModels {
+				empty = m.ModelsEmptyManual
+			}
+			page.aiText(aiModelRowHeight, empty, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
 		} else {
 			search := page.rowOf(46).PadX(settingsRowPadX).Gap(10)
 			page.matchAnchor(m.ModelSearchPH, search, 0)
@@ -822,13 +840,14 @@ func (state *State) paintAIModels(page *settingsPage) {
 							Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelUse)
 					}
 					deleteHint := m.ModelDelete
+					cliDefault := store.IsCLIKind(provider.Kind) && model.Name == "default"
 					switch {
-					case !model.Manual:
-						deleteHint = m.ModelDeleteManualOnly
 					case isDefault:
 						deleteHint = m.ModelDeleteInUse
+					case cliDefault:
+						deleteHint = m.ModelDeleteCLIDefault
 					}
-					deleteDisabled := !model.Manual || isDefault || isProbing
+					deleteDisabled := isDefault || isProbing || cliDefault
 					deleteStyle := aiButtonDanger
 					if deleteDisabled {
 						deleteStyle = aiButtonOutline
@@ -1342,7 +1361,7 @@ func (state *State) declareAIDialogs() {
 		state.declareAICLILogin()
 	case aiDialogProvider:
 		state.declareAIProviderFormDialog()
-	case aiDialogDelete, aiDialogClear, aiDialogCLIConfirm, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
+	case aiDialogDelete, aiDialogClear, aiDialogClearModels, aiDialogCLIConfirm, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
 		title, body, action := state.aiConfirmTexts()
 		state.declareAIConfirm(title, body, action)
 	case aiDialogImport:
@@ -1366,6 +1385,9 @@ func (state *State) aiConfirmTexts() (title, body, action string) {
 		return m.DeleteTitle, fmt.Sprintf(m.DeleteBodyFmt, provider.Name), m.DeleteConfirm
 	case aiDialogClear:
 		return m.ClearTitle, m.ClearBody, m.ClearConfirm
+	case aiDialogClearModels:
+		provider, _ := state.aiProviderByID(cfg.deleteID)
+		return m.ClearModelsTitle, fmt.Sprintf(m.ClearModelsBodyFmt, provider.Name), m.ClearModelsConfirm
 	case aiDialogCLIConfirm:
 		return m.CLIAuthReplaceTitle, m.CLIAuthReplaceBody, m.CLIAuthReplaceConfirm
 	case aiDialogMCPAllowAll:
