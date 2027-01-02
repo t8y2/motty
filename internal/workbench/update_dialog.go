@@ -186,7 +186,7 @@ func (state *State) declareUpdateDialog() {
 	install := state.canInstallUpdate()
 	why := state.whyNoInstall()
 	run := state.currentUpdateRun()
-	active := run.version == version
+	active := run.matches(state.update.release)
 	phase := updateIdle
 	if active {
 		phase = run.phase
@@ -231,7 +231,12 @@ func (state *State) declareUpdateDialog() {
 		whyLines := min(wrappedLines(canvas, why, metrics.FontSizeS, bodyWidth), updateWhyLines)
 		whyHeight = 12 + float32(whyLines)*updateNotesLine
 	}
-	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, description, boxHeight+whyHeight)
+	showPackage := state.offerUpdatePackageChoice()
+	packageHeight := float32(0)
+	if showPackage {
+		packageHeight = 42
+	}
+	height := dialogContentHeight(canvas, *ui.PageTheme(), viewport, contentWidth, description, boxHeight+whyHeight+packageHeight)
 	focus := primary.ID
 	if phase == updateDownloading || phase == updateVerifying {
 		// Enter closes the dialog and lets the download continue; cancelling is
@@ -247,6 +252,17 @@ func (state *State) declareUpdateDialog() {
 	dialog.Body(func() {
 		column := ui.Column().Fill()
 		column.Children(func() {
+			if showPackage {
+				ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(0, 0, 10, 0).Children(func() {
+					ui.Text(m.GeneralUpdatePackage).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18).Shrink(0)
+					pkg := state.selectedUpdatePackage()
+					selector := ui.Select(&pkg, updatePackageChoices[:], state.updatePackageLabel).Width(160)
+					if selector.Changed() {
+						next := pkg
+						ui.After(func() { state.changeUpdatePackage(next) })
+					}
+				})
+			}
 			notes.box = ui.Slot().Height(boxHeight).Shrink(0)
 			if why != "" {
 				ui.Paragraph(why, updateWhyLines).FontSize(metrics.FontSizeS).Color(state.pal.text).

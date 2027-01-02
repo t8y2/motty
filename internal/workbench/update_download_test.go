@@ -447,7 +447,7 @@ func TestUpdateInstallDownloadsInTheBackgroundThenInstallsOnRequest(t *testing.T
 		notice.actionLabel != m.UpdateInstall {
 		t.Fatalf("the ready notice = %+v, ok=%v", notice, ok)
 	}
-	if got := state.updateToolbarHint("9.9.9"); got != fmt.Sprintf(m.UpdateReadyStatusFmt, "9.9.9") {
+	if got := state.updateToolbarHint(state.update.release); got != fmt.Sprintf(m.UpdateReadyStatusFmt, "9.9.9") {
 		t.Fatalf("toolbar hint = %q", got)
 	}
 
@@ -469,8 +469,9 @@ func TestUpdateDialogDescribesTheRpmPackageManager(t *testing.T) {
 	options.Quit = func() {}
 	updater := &fakeUpdateUpdater{reason: selfupdate.ReasonNone, pkg: update.PackageRPM}
 	options.Updater = updater
-	state := updateOfferState(t, options, downloadableAsset())
-	state.update.run = &updateRun{version: "9.9.9", phase: updateReady, staged: readyStaged()}
+	asset := downloadableAsset()
+	state := updateOfferState(t, options, asset)
+	state.update.run = &updateRun{version: "9.9.9", asset: assetKey(asset), phase: updateReady, staged: readyStaged()}
 	_, texts := paintedTexts(state)
 	if !contains(texts, "install the RPM with rpm") || !contains(texts, fmt.Sprintf("You are on %s.", update.Current)) {
 		t.Fatalf("the dialog does not explain the RPM package update: %q", texts)

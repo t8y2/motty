@@ -690,6 +690,10 @@ type updateState struct {
 	// source is where checks and downloads go: the official mirror or the CNB
 	// copy. It belongs to this computer, like the check itself.
 	source update.Source
+	// pkg is the package format chosen in the update dialog on Linux. When
+	// pkgSet is false the installation's own format is used.
+	pkg    update.Package
+	pkgSet bool
 	// checkSerial names the check whose answer is still wanted; a source change
 	// invalidates the one in flight.
 	checkSerial int
@@ -934,14 +938,14 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 	}
 	check := state.options.CheckUpdate
 	if check == nil {
-		pkg := update.PackageArchive
-		if state.options.Updater != nil {
-			pkg = state.options.Updater.Package()
-		}
+		// The check reads the settings the user is looking at; snapshot them
+		// here, on the window's thread, so the query cannot read a package
+		// format or a source that changes while it runs.
+		pkg, source := state.selectedUpdatePackage(), state.update.source
 		check = func(client *http.Client) (update.Release, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), update.CheckBudget)
 			defer cancel()
-			return update.CheckPackageFrom(ctx, client, runtime.GOOS, updateArch(), pkg, state.update.source)
+			return update.CheckPackageFrom(ctx, client, runtime.GOOS, updateArch(), pkg, source)
 		}
 	}
 	go func() {
@@ -986,7 +990,7 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				state.update.text = fmt.Sprintf(m.UpdateAvailableFmt, release.Version)
 				state.status = state.update.text
 				handled := state.maybeAutoDownloadUpdate()
-				if state.currentUpdateRun().covers(release.Version) {
+				if state.currentUpdateRun().covers(release) {
 					handled = true
 				}
 				// A check the user asked for always answers; one made at startup
@@ -1009,7 +1013,10 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				state.update.proxyFailed = false
 				state.update.direct = false
 				state.update.available = false
-				if state.currentUpdateRun().version != "" {
+				// An answer about no newer release is about the package this
+				// window asked for, so a download another window started for a
+				// different package of that same release keeps running.
+				if run := state.currentUpdateRun(); run.version != "" && run.matches(state.update.release) {
 					state.clearUpdateRun()
 				}
 				if asked {
@@ -1037,9 +1044,25 @@ func (state *State) changeUpdateSource() {
 
 // refreshUpdateSource clears cached results and checks the selected feed.
 func (state *State) refreshUpdateSource() {
+	state.refreshUpdate(true)
+}
+
+// refreshUpdate clears the cached release and asks the feed again. A changed
+// source drops the download in flight, whose package names the host the user
+// just left; a changed package format keeps it, because the download belongs to
+// the package it fetches rather than to the window that asked for it.
+func (state *State) refreshUpdate(dropDownload bool) {
 	inDialog := state.modal == modalUpdate
-	state.clearUpdateRun()
-	state.currentUpdateRun().autoTried = ""
+	if dropDownload {
+		state.clearUpdateRun()
+		state.currentUpdateRun().autoTried = ""
+	} else if run := state.currentUpdateRun(); run.version == "" || run.phase == updateFailed {
+		// With no run to keep, or a failed one replaced by the new format's
+		// attempt, automatic download gets a fresh try. A run kept for another
+		// package also keeps the version automatic download already tried, so
+		// it is not replaced while it is downloading or ready.
+		run.autoTried = ""
+	}
 	state.update.checkSerial++
 	state.update.checking = false
 	state.update.proxyFailed = false
@@ -1056,6 +1079,52 @@ func (state *State) refreshUpdateSource() {
 	} else {
 		state.checkForUpdates(false)
 	}
+}
+
+// updatePackageChoices are the Linux package formats the update dialog offers.
+var updatePackageChoices = [...]update.Package{update.PackageArchive, update.PackageDeb, update.PackageRPM}
+
+// updatePackageSelectable reports whether choosing a Linux package format is
+// offered: the release publishes deb, rpm and tar.gz for this architecture.
+func updatePackageSelectable() bool {
+	return runtime.GOOS == "linux" && update.StableNamePackage("linux", updateArch(), update.PackageDeb) != "" &&
+		update.StableNamePackage("linux", updateArch(), update.PackageRPM) != ""
+}
+
+// selectedUpdatePackage is the package format chosen for the next check and
+// download, defaulting to the one matching this installation.
+func (state *State) selectedUpdatePackage() update.Package {
+	if state.update.pkgSet {
+		return state.update.pkg
+	}
+	if state.options.Updater != nil {
+		return state.options.Updater.Package()
+	}
+	return update.PackageArchive
+}
+
+// updatePackageLabel names a package format in the update dialog.
+func (state *State) updatePackageLabel(pkg update.Package) string {
+	m := state.messages.Tools
+	switch pkg {
+	case update.PackageDeb:
+		return m.GeneralUpdatePackageDeb
+	case update.PackageRPM:
+		return m.GeneralUpdatePackageRPM
+	}
+	return m.GeneralUpdatePackageTarGz
+}
+
+// changeUpdatePackage remembers the chosen format and checks the feed again so
+// the release carries the matching package and checksums. The format is this
+// window's choice of what to download next, so a download already running for
+// another package is left alone.
+func (state *State) changeUpdatePackage(pkg update.Package) {
+	if pkg == state.selectedUpdatePackage() {
+		return
+	}
+	state.update.pkg, state.update.pkgSet = pkg, true
+	state.refreshUpdate(false)
 }
 
 // openExternal opens a web address in the browser.

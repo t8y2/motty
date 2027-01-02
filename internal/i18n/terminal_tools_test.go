@@ -18,6 +18,7 @@ var sameInEveryLanguage = map[string]bool{
 	"RemoteContainerNetworkColIPv4": true, "RemoteContainerNetworkColMAC": true, "RemoteContainerNetworkFieldPlaceholder": true,
 	"CatMCP": true, "SyncConfigure": true, "SyncConfigureS3": true, "SyncConfigureGist": true, "SyncConfigureGitee": true, "SyncConfigureGitea": true, "SyncConfigureGitLab": true, "SyncConfigureCNB": true,
 	"GiteeDialogTitle": true, "GeneralUpdateSourceCNB": true,
+	"GeneralUpdatePackageTarGz": true, "GeneralUpdatePackageDeb": true, "GeneralUpdatePackageRPM": true,
 	"FilesEditorVSCode": true, "FilesEditorZed": true,
 	"HighlightPresetUUID": true,
 }
