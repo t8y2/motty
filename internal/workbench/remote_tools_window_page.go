@@ -91,6 +91,10 @@ func (w *remoteToolsWindow) declareWindow() {
 }
 
 func (w *remoteToolsWindow) declareBodyContent() {
+	if w.mode == remoteModeSlurm {
+		w.ui.declareSlurm()
+		return
+	}
 	tab := w.declarePrototypePrimaryToolbar()
 	w.declarePrototypeSecondaryBar(tab)
 	w.declareTable(tab)
@@ -98,6 +102,10 @@ func (w *remoteToolsWindow) declareBodyContent() {
 }
 
 func (w *remoteToolsWindow) declareBodyOverlays() {
+	if w.mode == remoteModeSlurm {
+		w.ui.slurmDialog()
+		return
+	}
 	m := w.ui.messages.Tools
 	// Dialogs are overlays of the current page: they take no room in the column.
 	w.declareProcessDetails(m)

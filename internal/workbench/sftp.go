@@ -69,6 +69,7 @@ const (
 	sftpDialogCompress
 	sftpDialogBrowseCreateDirectory
 	sftpDialogDownloadConflict
+	sftpDialogSlurm
 )
 
 // sftpDialogShowsField reports whether the dialog edits a field: a folder, a
@@ -327,6 +328,9 @@ type sftpView struct {
 	archiveResults        chan archiveResult
 	editorResults         chan editorResult
 	cancelExtract         context.CancelFunc
+	slurmPath             string
+	slurmConn             Connection
+	slurmSending          bool
 	dialogEntry           sftpclient.Entry
 	linkSourcePath        string
 	dialogEntries         []sftpclient.Entry
@@ -1064,6 +1068,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.openSFTPDialog(view, sftpDialogCreateDirectory)
 	case id == hitSFTPOpenEntry && !view.busy:
 		state.openSelectedSFTP(view)
+	case id == hitSFTPMenuSlurm:
+		state.askSlurmSFTP(session, view)
 	case id == hitSFTPExecute && !view.busy:
 		state.executeRemoteSFTP(session, view)
 	case id == hitSFTPGoToLink && !view.busy:
@@ -1148,7 +1154,7 @@ func (view *sftpView) editorForHit(hit gfx.ID, pathVisible bool) *text.Editor {
 	if hit == hitSFTPDialogField2 && (view.dialog == sftpDialogSymlink || view.dialog == sftpDialogChown) {
 		return &view.dialogEditor2
 	}
-	if hit != hitSFTPDialogField || view.dialog == sftpDialogNone || view.dialog == sftpDialogDelete || view.dialog == sftpDialogDeleteForce || view.dialog == sftpDialogBrowseCreateDirectory || (view.dialog == sftpDialogExtract && view.extractIntoCurrent) {
+	if hit != hitSFTPDialogField || view.dialog == sftpDialogNone || view.dialog == sftpDialogSlurm || view.dialog == sftpDialogDelete || view.dialog == sftpDialogDeleteForce || view.dialog == sftpDialogBrowseCreateDirectory || (view.dialog == sftpDialogExtract && view.extractIntoCurrent) {
 		return nil
 	}
 	return &view.dialogEditor
@@ -2939,6 +2945,7 @@ func (state *State) closeSFTPDialog(view *sftpView) {
 		view.detached.cancelBrowseDirectoryPrompt()
 	}
 	view.ownership.reset()
+	view.slurmPath, view.slurmConn = "", nil
 	view.dialog = sftpDialogNone
 	view.linkSourcePath = ""
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
@@ -3763,6 +3770,9 @@ func (state *State) submitSFTPDialogNow(view *sftpView) {
 	operation := sftpclient.Operation(0)
 	status := ""
 	switch view.dialog {
+	case sftpDialogSlurm:
+		state.submitSlurmSFTP(view)
+		return
 	case sftpDialogPickFolder:
 		state.chooseSFTPFolder(view)
 		return

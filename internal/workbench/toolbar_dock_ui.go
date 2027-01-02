@@ -561,6 +561,8 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 		hitTerminalSaveOutput, hitTerminalEncoding, hitContainerToolsOpen, hitProcessToolsOpen, hitPaneSplitVertical, hitPaneSplitHorizontal,
 		hitTerminalSnippets:
 		return true
+	case hitSlurmToggle:
+		return state.slurmOffered(session)
 	case hitLocalProxyOpen:
 		return state.localProxyActionVisible(session)
 	case hitForwardMenu:

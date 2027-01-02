@@ -20,6 +20,7 @@ const (
 	moduleDocuments
 	moduleProcesses
 	moduleContainers
+	moduleSlurm
 	detachableModuleCount
 )
 
@@ -51,6 +52,7 @@ type savedModuleWindows struct {
 	AssistantPanel string                      `json:"assistant_panel,omitempty"`
 	Documents      string                      `json:"documents,omitempty"`
 	Processes      string                      `json:"processes,omitempty"`
+	Slurm          string                      `json:"slurm,omitempty"`
 	Containers     string                      `json:"containers,omitempty"`
 	Frames         map[string]savedModuleFrame `json:"frames,omitempty"`
 }
@@ -121,6 +123,8 @@ func (m detachableModule) key() string {
 		return "processes"
 	case moduleContainers:
 		return "containers"
+	case moduleSlurm:
+		return "slurm"
 	}
 	return ""
 }
@@ -130,7 +134,7 @@ func (m detachableModule) key() string {
 // existing UX; all other workbench modules default to the main window.
 func (m detachableModule) defaultMode() moduleWindowMode {
 	switch m {
-	case moduleDocuments, moduleProcesses, moduleContainers:
+	case moduleDocuments, moduleProcesses, moduleContainers, moduleSlurm:
 		return moduleModeWindow
 	}
 	return moduleModeMain
@@ -150,6 +154,8 @@ func (m detachableModule) sidePanel() (sidePanel, bool) {
 		return sidePanelProcesses, true
 	case moduleContainers:
 		return sidePanelContainers, true
+	case moduleSlurm:
+		return sidePanelSlurm, true
 	}
 	return 0, false
 }
@@ -168,6 +174,8 @@ func sidePanelDetachable(panel sidePanel) (detachableModule, bool) {
 		return moduleProcesses, true
 	case sidePanelContainers:
 		return moduleContainers, true
+	case sidePanelSlurm:
+		return moduleSlurm, true
 	}
 	return 0, false
 }
@@ -188,6 +196,8 @@ func (m detachableModule) icon() uint8 {
 		return iconProcess
 	case moduleContainers:
 		return iconDocker
+	case moduleSlurm:
+		return iconHosts
 	}
 	return iconFolderOpen
 }
@@ -206,7 +216,7 @@ func (m detachableModule) defaultSize() (width, height int) {
 		return 480, 760
 	case moduleDocuments:
 		return 980, 720
-	case moduleProcesses, moduleContainers:
+	case moduleProcesses, moduleContainers, moduleSlurm:
 		return 1240, 800
 	}
 	return 640, 640
@@ -226,7 +236,7 @@ func (m detachableModule) minSize() (width, height int) {
 		return 340, 420
 	case moduleDocuments:
 		return 560, 420
-	case moduleProcesses, moduleContainers:
+	case moduleProcesses, moduleContainers, moduleSlurm:
 		return remoteToolsMinWidth, remoteToolsMinHeight
 	}
 	return 320, 320
@@ -271,6 +281,8 @@ func (state *State) moduleLabel(m detachableModule) string {
 		return mw.Processes
 	case moduleContainers:
 		return mw.Containers
+	case moduleSlurm:
+		return "Slurm"
 	}
 	return ""
 }
@@ -325,6 +337,8 @@ func (saved *savedModuleWindows) field(m detachableModule) *string {
 		return &saved.Processes
 	case moduleContainers:
 		return &saved.Containers
+	case moduleSlurm:
+		return &saved.Slurm
 	}
 	return nil
 }

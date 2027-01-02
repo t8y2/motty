@@ -17,6 +17,7 @@ import (
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
 // exports; ID is the run-local hit identity and target is derived.
 type Host struct {
+	SlurmMode     string
 	ContainerTool string // Empty selects automatic discovery on SSH hosts.
 	ID            uint32
 	CatalogID     string

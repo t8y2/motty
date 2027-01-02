@@ -1507,6 +1507,9 @@ func (state *State) declareHostAlgoRows() {
 			state.declareHostDeleteKeys(&b.backspace, &b.deleteKey)
 		}
 		state.declareHostEnterKey()
+		if editor.protocol == protocolSSH && !editor.bootTerminal() && (editor.system == sshconn.SystemUnknown || editor.system.IsLinux()) {
+			hostFormChoice(state.slurmText().Mode, rowHeight, &editor.slurmMode, slurmHostModes, state.slurmModeLabel)
+		}
 		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
 			return containerToolLabel(tool, state.messages.IconAuto)
 		})

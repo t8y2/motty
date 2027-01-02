@@ -188,6 +188,7 @@ type terminal struct {
 	promptReady           bool
 	promptStarted         bool
 	promptDirty           bool
+	slurmAllocating       bool          // Motty started salloc and the parent shell has not returned
 	promptVersion         uint64        // invalidates a reverse navigation while its directory is being listed
 	inputScreenVersion    uint64        // screen before the latest input; a plain prompt needs a later echo
 	inputLineID           uint64        // live cursor row ID before the latest input
@@ -932,6 +933,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptStart(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			t.slurmAllocating = false
 			t.queryRepliesMuted = false
 			t.injection.subshell = subshellInjection{}
 			if t.injection.childDirectory && t.submittedLines > 0 {
@@ -1026,6 +1028,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetCommandFinished(func(code int) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok {
 			if current.term != nil {
+				current.term.slurmAllocating = false
 				current.term.recorder.Reset()
 				current.term.queryRepliesMuted = false
 				current.term.execCommandEnded = true
@@ -1108,6 +1111,7 @@ func (t *terminal) resetFolderSync() {
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
+	t.slurmAllocating = false
 	t.execUnsettled = false
 	t.lastInputRaw = false
 	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false

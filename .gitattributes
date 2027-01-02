@@ -19,3 +19,8 @@ internal/localshell/conpty/**/*.exe binary
 # Paint goldens are compared byte for byte; a checkout with core.autocrlf must
 # not rewrite their line endings.
 internal/workbench/testdata/paint/*.txt text eol=lf
+
+# These scripts are embedded on Windows and executed on Linux.
+internal/slurm/node_probe.sh text eol=lf
+internal/slurm/node_probe.py text eol=lf
+internal/slurm/tcp_probe.py text eol=lf

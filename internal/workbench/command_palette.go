@@ -315,6 +315,9 @@ func (state *State) rebuildCommandPalette() {
 		if full && state.remoteToolsOffered(session) {
 			palette.add(messages.Tools.RemoteContainersMenu, hitContainerToolsOpenOnly)
 			palette.add(messages.Tools.RemoteProcessesMenu, hitProcessToolsOpenOnly)
+			if state.slurmOffered(session) {
+				palette.add("Slurm", hitSlurmOpen)
+			}
 		}
 		if state.historyPanelAllowed(state.deck.ActiveWorkspace()) {
 			palette.add(messages.History.Title, hitHistoryOpen)

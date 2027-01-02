@@ -557,6 +557,9 @@ type Conn struct {
 	// answer to one is about the connection, not the tab.
 	probes *auxiliaryProbes
 
+	// Persistent monitoring commands share the transport's SSH session limit.
+	monitorSessions int // guarded by the transport owner's mu
+
 	// primary is closed once the interactive shell this connection is for has
 	// been accepted, or the connection ends without one. The optional probes
 	// wait on it so the login message reaches the shell, not a command session

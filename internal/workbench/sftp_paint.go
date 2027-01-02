@@ -1264,6 +1264,11 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 			}
 			description = fmt.Sprintf(m.BrowseCreateDescriptionFmt, side, request.paths[request.side])
 		}
+	case sftpDialogSlurm:
+		title = state.slurmText().SFTPSubmit
+		description = view.displayFilename(path.Base(view.slurmPath)) + "\n" + state.slurmText().Directory + "  " + view.displayFilename(path.Dir(view.slurmPath))
+		submitLabel = state.slurmText().Submit
+		initialFocus = hitSFTPDialogCancel
 	case sftpDialogCreateFile:
 		title = messages.SFTPNewFileTitle
 		fieldLabel = messages.SFTPFileName

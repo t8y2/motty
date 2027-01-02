@@ -51,6 +51,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
+		{"slurm", hitSlurmToggle, iconHosts},
 		{"remote-logs", hitServerLogs, iconFileClock},
 		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
 		// Last, so that a rail that was just full folds this away and not a tool
@@ -326,6 +327,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.Tools.LatencyRow
 	case hitProcessToolsOpen:
 		return m.Tools.RemoteProcessesMenu
+	case hitSlurmToggle:
+		return "Slurm"
 	case hitServerLogs:
 		return m.RemoteLogs.Title
 	case hitNotesPanel:

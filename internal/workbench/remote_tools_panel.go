@@ -9,7 +9,11 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
+var remotePanelModes = [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers, remoteModeSlurm}
+
 const (
+	remotePanelCount          = len(remotePanelModes)
+	slurmPanelPart            = "slurm-panel"
 	remoteProcessesPanelPart  = "remote-processes-panel"
 	remoteContainersPanelPart = "remote-containers-panel"
 
@@ -21,6 +25,8 @@ const (
 var (
 	remotePanelChromeHits = tree.Feature("remote-tools-panel")
 
+	hitSlurmDivider            = tree.ID(remotePanelChromeHits, "slurm-divider")
+	hitSlurmClose              = tree.ID(remotePanelChromeHits, "slurm-close")
 	hitRemoteProcessesDivider  = tree.ID(remotePanelChromeHits, "processes-divider")
 	hitRemoteContainersDivider = tree.ID(remotePanelChromeHits, "containers-divider")
 	hitRemoteProcessesClose    = tree.ID(remotePanelChromeHits, "processes-close")
@@ -47,6 +53,9 @@ func remoteContainersPanelScope() gfx.Scope {
 }
 
 func remotePanelSlot(panel sidePanel) int {
+	if panel == sidePanelSlurm {
+		return 2
+	}
 	if panel == sidePanelContainers {
 		return 1
 	}
@@ -54,6 +63,9 @@ func remotePanelSlot(panel sidePanel) int {
 }
 
 func remotePanelForMode(mode remoteToolsMode) sidePanel {
+	if mode == remoteModeSlurm {
+		return sidePanelSlurm
+	}
 	if mode == remoteModeProcesses {
 		return sidePanelProcesses
 	}
@@ -61,6 +73,9 @@ func remotePanelForMode(mode remoteToolsMode) sidePanel {
 }
 
 func remoteModeForPanel(panel sidePanel) remoteToolsMode {
+	if panel == sidePanelSlurm {
+		return remoteModeSlurm
+	}
 	if panel == sidePanelProcesses {
 		return remoteModeProcesses
 	}
@@ -169,7 +184,7 @@ func (state *State) activeDockedRemoteTool(mode remoteToolsMode) *remoteToolsWin
 }
 
 func (state *State) dockedRemoteToolForPanel(panel sidePanel) *remoteToolsWindow {
-	if panel != sidePanelProcesses && panel != sidePanelContainers {
+	if !panel.isRemoteTool() {
 		return nil
 	}
 	return state.activeDockedRemoteTool(remoteModeForPanel(panel))
@@ -250,7 +265,7 @@ func (state *State) dockRemoteToolToPanel(w *remoteToolsWindow, edge *components
 // dockRemoteToolPanelToMain docks the active session's standalone Processes or
 // Containers window into the main window on edge (when non-nil).
 func (state *State) dockRemoteToolPanelToMain(panel sidePanel, edge *components.DockEdge) {
-	if state == nil || state.closed || (panel != sidePanelProcesses && panel != sidePanelContainers) {
+	if state == nil || state.closed || (!panel.isRemoteTool()) {
 		return
 	}
 	mode := remoteModeForPanel(panel)
@@ -324,6 +339,8 @@ func (state *State) workspaceDrawerCandidate(panel sidePanel, workspace layoutco
 		return ok && context.Open && context.Kind == layoutcore.ContextSFTP && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace)
 	case sidePanelProcesses:
 		return !state.terminalOnly && state.dockedRemoteToolForWorkspace(workspace, remoteModeProcesses) != nil
+	case sidePanelSlurm:
+		return !state.terminalOnly && state.dockedRemoteToolForWorkspace(workspace, remoteModeSlurm) != nil
 	case sidePanelContainers:
 		return !state.terminalOnly && state.dockedRemoteToolForWorkspace(workspace, remoteModeContainers) != nil
 	}
@@ -347,7 +364,7 @@ func (state *State) activeWorkspaceDrawerPanel(size gfx.Size) (sidePanel, bool) 
 	if pref := state.preferredDrawerPanel; pref != 0 && state.workspaceDrawerCandidate(pref, workspace, plan) {
 		return pref, true
 	}
-	for _, panel := range [...]sidePanel{sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers} {
+	for _, panel := range [...]sidePanel{sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers, sidePanelSlurm} {
 		if state.workspaceDrawerCandidate(panel, workspace, plan) {
 			return panel, true
 		}
@@ -413,13 +430,13 @@ func (state *State) remoteToolPanelPlacement(panel sidePanel, size gfx.Size) (co
 
 func (state *State) declareDockedRemoteToolsPanels() {
 	if state.terminalOnly || state.activeSection != sectionTerminal {
-		state.remotePanelRects = [2]gfx.Rect{}
-		state.remotePanelDrawerOpen = [2]bool{}
+		state.remotePanelRects = [remotePanelCount]gfx.Rect{}
+		state.remotePanelDrawerOpen = [remotePanelCount]bool{}
 		return
 	}
 	size := state.viewport
-	var visible [2]*remoteToolsWindow
-	for slot, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
+	var visible [remotePanelCount]*remoteToolsWindow
+	for slot, mode := range remotePanelModes {
 		w := state.activeDockedRemoteTool(mode)
 		if w == nil || w.closed {
 			state.remotePanelRects[slot] = gfx.Rect{}
@@ -455,6 +472,10 @@ func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot i
 	w.ui.viewport = gfx.Size{Width: base.Width, Height: max(base.Height-infoBarHeight, 0)}
 	partName := remoteProcessesPanelPart
 	closeID := hitRemoteProcessesClose
+	if w.mode == remoteModeSlurm {
+		partName = slurmPanelPart
+		closeID = hitSlurmClose
+	}
 	if w.mode == remoteModeContainers {
 		partName = remoteContainersPanelPart
 		closeID = hitRemoteContainersClose
@@ -547,7 +568,8 @@ func (state *State) remoteToolPanelModalOpen(w *remoteToolsWindow) bool {
 	if w == nil || w.closed {
 		return false
 	}
-	return w.ui.modal == modalForm || w.ui.modal == modalSudoSFTP ||
+	return w.mode == remoteModeSlurm && w.ui.remote.slurm.dialogOpen() ||
+		w.ui.modal == modalForm || w.ui.modal == modalSudoSFTP ||
 		w.ui.remote.diskUsage.open || w.ui.remote.composeConfig.open ||
 		w.ui.remote.imageHistory.open || w.ui.remote.processDetails.open ||
 		w.ui.remote.containerDetails.open
@@ -565,7 +587,7 @@ func (state *State) remoteToolPanelOverlayOpen(w *remoteToolsWindow) bool {
 }
 
 func (state *State) dockedRemoteToolWithModal() *remoteToolsWindow {
-	for _, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
+	for _, mode := range remotePanelModes {
 		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && state.remoteToolPanelModalOpen(w) {
 			return w
 		}
@@ -577,7 +599,7 @@ func (state *State) dockedRemoteToolWithOverlay() *remoteToolsWindow {
 	if w := state.dockedRemoteToolWithModal(); w != nil {
 		return w
 	}
-	for _, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
+	for _, mode := range remotePanelModes {
 		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && state.remoteToolPanelPopupOpen(w) {
 			return w
 		}
@@ -592,6 +614,10 @@ func (state *State) remoteToolPanelOverlayOpenActive() bool {
 func (state *State) remoteToolPanelOwns(w *remoteToolsWindow, id gfx.ID) bool {
 	if w == nil || w.closed || !w.inMainPanel || id.IsZero() {
 		return false
+	}
+	if w.mode == remoteModeSlurm {
+		return id == hitSlurmClose || id == hitSlurmDialogClose ||
+			tree.Within(id.Scope(), tree.Sub(tree.Feature(shellPageRoot), tree.Name(slurmPanelPart)))
 	}
 	if w.mode == remoteModeContainers {
 		if tree.Within(id.Scope(), remoteContainersPanelScope()) ||
@@ -653,7 +679,7 @@ func (state *State) dockedRemoteToolForHit(id gfx.ID) *remoteToolsWindow {
 	if w := state.dockedRemoteToolWithModal(); w != nil && state.remoteToolPanelOwns(w, id) {
 		return w
 	}
-	for _, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
+	for _, mode := range remotePanelModes {
 		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && state.remoteToolPanelOwns(w, id) {
 			return w
 		}
@@ -665,7 +691,7 @@ func (state *State) dockedRemoteToolAtPoint(x, y float32) *remoteToolsWindow {
 	if state.activeSection != sectionTerminal {
 		return nil
 	}
-	for slot, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
+	for slot, mode := range remotePanelModes {
 		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && pointInRect(x, y, state.remotePanelRects[slot]) {
 			return w
 		}

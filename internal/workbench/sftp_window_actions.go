@@ -5,7 +5,7 @@ import (
 	"motty/internal/sshconn"
 )
 
-var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPDownloadTo, hitSFTPCompressedDownload, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPCompressedFile, hitSFTPCompressedFolder, hitSFTPCompressedSend, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs, hitSFTPEditCopy}
+var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPDownloadTo, hitSFTPCompressedDownload, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPCompressedFile, hitSFTPCompressedFolder, hitSFTPCompressedSend, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs, hitSFTPEditCopy, hitSFTPMenuSlurm}
 
 func sftpWindowActionIndex(id gfx.ID) int {
 	for i, action := range sftpWindowActionIDs {
@@ -107,7 +107,7 @@ func (tab *sftpPaneTab) supportsFileAction(id gfx.ID) bool {
 		return true
 	}
 	switch id {
-	case hitSFTPRename, hitSFTPMove, hitSFTPChown, hitSFTPNewLink, hitSFTPExecute, hitSFTPCutFiles, hitSFTPCompress, hitSFTPExtract, hitSFTPCompressedSend, hitSFTPCompressedDownload, hitSFTPCompressedFile, hitSFTPCompressedFolder:
+	case hitSFTPRename, hitSFTPMove, hitSFTPChown, hitSFTPNewLink, hitSFTPExecute, hitSFTPMenuSlurm, hitSFTPCutFiles, hitSFTPCompress, hitSFTPExtract, hitSFTPCompressedSend, hitSFTPCompressedDownload, hitSFTPCompressedFile, hitSFTPCompressedFolder:
 		return false
 	}
 	return true
@@ -153,6 +153,8 @@ func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 				break
 			}
 		}
+	case hitSFTPMenuSlurm:
+		w.owner.askSlurmSFTP(&tab.session, view)
 	case hitSFTPExecute:
 		if !local {
 			w.owner.executeRemoteSFTP(&tab.session, view)

@@ -24,8 +24,13 @@ const (
 	sidePanelHistory
 	sidePanelProcesses
 	sidePanelContainers
+	sidePanelSlurm
 	sidePanelCount
 )
+
+func (panel sidePanel) isRemoteTool() bool {
+	return panel == sidePanelProcesses || panel == sidePanelContainers || panel == sidePanelSlurm
+}
 
 // tool is the dock entry that opens the panel.
 func (panel sidePanel) tool() (toolbarGroup, string) {
@@ -44,6 +49,8 @@ func (panel sidePanel) tool() (toolbarGroup, string) {
 		return toolbarTerminal, "history"
 	case sidePanelProcesses:
 		return toolbarTerminal, "processes"
+	case sidePanelSlurm:
+		return toolbarTerminal, "slurm"
 	case sidePanelContainers:
 		return toolbarTerminal, "containers"
 	}
@@ -57,7 +64,7 @@ func (panel sidePanel) defaultEdge() components.DockEdge {
 	switch panel {
 	case sidePanelHosts, sidePanelFiles:
 		return components.DockLeft
-	case sidePanelProcesses, sidePanelContainers:
+	case sidePanelProcesses, sidePanelContainers, sidePanelSlurm:
 		return components.DockBottom
 	}
 	return components.DockRight
@@ -109,7 +116,7 @@ func (state *State) migratePanelDocks(saved savedState) bool {
 	}
 	own := saved.Toolbars == nil || !saved.Toolbars.PanelSides
 	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
-		if panel == sidePanelProcesses || panel == sidePanelContainers {
+		if panel.isRemoteTool() {
 			continue
 		}
 		left := state.toolOnLeft(panel)

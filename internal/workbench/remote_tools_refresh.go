@@ -52,6 +52,10 @@ func (state *State) tickRemoteRefresh(now time.Duration) {
 	auto.now = now
 	auto.started, auto.next = now, now+auto.period()
 	if state.remoteToolsVisible() && !state.remote.loading {
+		if state.remote.mode == remoteModeSlurm {
+			state.tickSlurmRefresh()
+			return
+		}
 		state.refreshRemoteTools()
 	}
 }
@@ -178,6 +182,15 @@ func (state *State) remoteAutoAccessibleLabel() string {
 	return auto.accessibleLabel
 }
 
+func (state *State) toggleRemoteAuto() {
+	auto := &state.remote.auto
+	auto.enabled = !auto.enabled
+	auto.restart()
+	if v := state.remote.slurm; v != nil && v.page == slurmMonitor && !auto.enabled {
+		v.stopCollectors()
+	}
+}
+
 // declareRemoteAutoMenu declares the auto-refresh interval menu: the
 // start/stop switch, then one row per interval. The tools window and the
 // workbench modal share it.
@@ -189,8 +202,7 @@ func (state *State) declareRemoteAutoMenu(menu *ui.MenuItems) {
 		label = m.RemoteAutoStop
 	}
 	if menu.Item(label).Checked(auto.enabled).Clicked() {
-		auto.enabled = !auto.enabled
-		auto.restart()
+		state.toggleRemoteAuto()
 	}
 	for i, period := range remoteRefreshIntervals {
 		chosen := auto.enabled && auto.period() == period
@@ -236,6 +248,10 @@ func (state *State) remoteAutoControlKey(event gfx.KeyEvent) gfx.EventResult {
 // before the refresh.
 func (state *State) refreshRemoteToolsExplicit() {
 	if state.remote.loading {
+		return
+	}
+	if state.remote.mode == remoteModeSlurm {
+		state.refreshSlurm()
 		return
 	}
 	hadCommandRefused := state.remote.commandRefused

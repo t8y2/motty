@@ -272,6 +272,7 @@ func parseHostSixelMode(value string) hostSixelMode {
 // without any of them describes an SSH host as before.
 type savedTransport struct {
 	FTPMode       ftpclient.TLSMode `json:"ftp_mode,omitempty"`
+	SlurmMode     string            `json:"slurm_mode,omitempty"`
 	ContainerTool string            `json:"container_tool,omitempty"`
 	Protocol      string            `json:"protocol,omitempty"`    // Empty for SSH, otherwise the protocol name in lowercase.
 	AutoMirror    bool              `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
@@ -450,6 +451,7 @@ func (host Host) transport() savedTransport {
 		AppendTOTP: host.supportsPasswordTOTP() && host.AppendTOTP,
 		EnterCRLF:  host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
 	if host.isSSH() {
+		transport.SlurmMode = host.SlurmMode
 		transport.ContainerTool = host.ContainerTool
 	}
 	if hostHasDeleteKeys(host.Protocol, host.Terminal) {
@@ -592,6 +594,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Encoding = encoding
 	host.Terminal = terminalSSH
 	host.applyIdleKeepAlive(transport)
+	host.SlurmMode = ""
 	host.ContainerTool = ""
 	host.EnterCRLF = false
 	host.ReceiveCRLF = false
@@ -622,6 +625,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			return true
 		}
 		host.Protocol = protocolSSH
+		host.SlurmMode = slurmHostMode(transport.SlurmMode)
 		host.ContainerTool = transport.ContainerTool
 		host.EnterCRLF = transport.EnterCRLF
 		host.ForwardX11 = transport.ForwardX11

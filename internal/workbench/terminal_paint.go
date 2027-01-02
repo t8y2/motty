@@ -189,6 +189,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: containerStyle},
 		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: processStyle},
 	)
+	if state.slurmOffered(session) {
+		style := iconButtonQuiet
+		if state.dockedRemoteToolForSession(session, remoteModeSlurm) != nil {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitSlurmToggle, icon: iconHosts, hint: "Slurm", style: style})
+	}
 	if tool, ok := state.serverLogsRailTool(session, true); ok {
 		tools = append(tools, tool)
 	}

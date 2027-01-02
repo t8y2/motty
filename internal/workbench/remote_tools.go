@@ -116,6 +116,15 @@ const (
 // clickRemoteToolsOpen opens (or toggles closed when docked, for toolbar
 // buttons) the dedicated tools surface for the active session.
 func (state *State) clickRemoteToolsOpen(id gfx.ID) bool {
+	if id == hitSlurmOpen || id == hitSlurmToggle {
+		if s, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.modal == modalNone {
+			if id == hitSlurmToggle && state.toggleVisibleDockedRemoteTool(s, remoteModeSlurm) {
+				return true
+			}
+			state.openSlurm(s)
+		}
+		return true
+	}
 	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen &&
 		id != hitContainerToolsOpenOnly && id != hitProcessToolsOpenOnly {
 		return false
@@ -142,6 +151,7 @@ type remoteToolsMode uint8
 const (
 	remoteModeContainers remoteToolsMode = iota
 	remoteModeProcesses
+	remoteModeSlurm
 )
 
 func remoteModeForTab(tab remoteTab) remoteToolsMode {
@@ -456,6 +466,7 @@ func (view *remoteToolsView) actionScope() remoteActionScope {
 }
 
 type remoteToolsView struct {
+	slurm    *slurmView
 	session  uint32
 	title    string
 	mode     remoteToolsMode
@@ -1370,6 +1381,10 @@ func (state *State) declareRemoteDockerContextMenu(menu *ui.MenuItems) {
 
 // refreshRemoteTools reads the current tab again, off the window thread.
 func (state *State) refreshRemoteTools() {
+	if state.remote.mode == remoteModeSlurm {
+		state.refreshSlurm()
+		return
+	}
 	state.startRemoteToolsRead(state.remote.tab)
 }
 
