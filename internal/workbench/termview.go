@@ -606,8 +606,16 @@ func (cache *rowCache) markCells(line term.Row, count int, rules *highlight.Set)
 		return nil
 	}
 	text, owner := cache.hlText[:0], cache.hlCell[:0]
+	end := count
+	marked := 0
+	if len(line.Marks) > 0 {
+		marked = int(line.Marks[len(line.Marks)-1].Col) + 1
+	}
+	for end > marked && line.Cells[end-1].R == 0 && line.Cells[end-1].Attr&term.WideTail == 0 {
+		end--
+	}
 	markIndex := 0
-	for x := 0; x < count; x++ {
+	for x := 0; x < end; x++ {
 		cell := line.Cells[x]
 		if cell.Attr&term.WideTail != 0 {
 			continue
@@ -711,13 +719,13 @@ func (cache *rowCache) markLogicalCells(group *logicalHighlight, logical []term.
 		rowCount := min(len(rowCells), cols)
 		if rowIndex < len(logical)-1 {
 			rowCount = min(rowCount, row.Used)
-			marked := 0
-			if len(row.Marks) > 0 {
-				marked = int(row.Marks[len(row.Marks)-1].Col) + 1
-			}
-			for rowCount > marked && rowCells[rowCount-1].R == 0 && rowCells[rowCount-1].Attr&term.WideTail == 0 {
-				rowCount--
-			}
+		}
+		marked := 0
+		if len(row.Marks) > 0 {
+			marked = int(row.Marks[len(row.Marks)-1].Col) + 1
+		}
+		for rowCount > marked && rowCells[rowCount-1].R == 0 && rowCells[rowCount-1].Attr&term.WideTail == 0 {
+			rowCount--
 		}
 		markIndex := 0
 		for x := 0; x < rowCount; x++ {
