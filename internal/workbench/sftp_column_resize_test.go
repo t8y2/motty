@@ -32,7 +32,7 @@ func TestSFTPColumnFitTracksFilteredRowsAndFont(t *testing.T) {
 			return 118
 		case "2026/08/28 11:22":
 			return 165
-		case "0777":
+		case "-rwxrwxrwx":
 			return 44
 		default:
 			return 24
@@ -107,7 +107,7 @@ func TestSFTPColumnFitReusesLargeListingAcrossFilters(t *testing.T) {
 		case "2026/08/28 11:22":
 			dates++
 			return 150
-		case "0644", "0000":
+		case "-rw-r--r--", "drwxrwxrwx":
 			permissions++
 		}
 		return 25
