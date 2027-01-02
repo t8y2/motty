@@ -543,3 +543,59 @@ func FuzzApplyLeavesOtherHostsAlone(f *testing.F) {
 		}
 	})
 }
+
+func TestSaveStagesEveryIncludeBeforeReplacingConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("this test requires Unix directory permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config")
+	includeDir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(includeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	includePath := filepath.Join(includeDir, "included")
+	main := "Host same\n    User first\nHost *\n    Include subdir/included\n"
+	included := "Host same\n    User second\n"
+	writeTestConfig(t, path, main)
+	writeTestConfig(t, includePath, included)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Apply(Edit{Alias: "same", User: str("")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(includeDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(includeDir, 0o700) })
+	if probe, err := os.CreateTemp(includeDir, ".probe-"); err == nil {
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+		t.Skip("the test user can write to a read-only directory")
+	}
+	if err := cfg.Save(); err == nil {
+		t.Fatal("Save succeeded with an unwritable Include directory")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != main {
+		t.Fatalf("main config changed on failure: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(includePath); err != nil || string(got) != included {
+		t.Fatalf("Include changed on failure: %q, %v", got, err)
+	}
+	if !cfg.Changed() {
+		t.Fatal("Save lost pending edits after failure")
+	}
+	if err := os.Chmod(includeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{path, includePath} {
+		if got, err := os.ReadFile(name); err != nil || strings.Contains(string(got), "User ") {
+			t.Fatalf("%s kept its User directive after retry: %q, %v", name, got, err)
+		}
+	}
+}
