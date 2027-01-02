@@ -98,6 +98,13 @@ func (host Host) isWeb() bool { return host.Protocol == protocolWeb }
 // by its own switch, or because that session is a device CLI.
 func (host Host) interactiveOnly() bool { return host.InteractiveOnly || host.DeviceConsole }
 
+// interactiveAuxConn reports whether this interactive-only SSH host should
+// dial independent non-interactive connections for SFTP/SCP, server tools,
+// monitoring, and port forwards rather than opening channels on the terminal.
+func (host Host) interactiveAuxConn() bool {
+	return host.isSSH() && !host.bootTerminal() && host.InteractiveOnly && !host.DeviceConsole && host.InteractiveAuxConn
+}
+
 // probesDisabled reports whether background command probes and other auxiliary
 // command sessions must not be sent: the host is kept to its interactive
 // session, or its server refused command probes. File transports remain
@@ -332,8 +339,9 @@ type savedTransport struct {
 	// requires. A host whose server ended a connection around the client's
 	// probes is saved this way; a server that merely refused exec requests is
 	// recorded in ProbesRefused instead.
-	InteractiveOnly bool `json:"interactive_only,omitempty"`
-	InteractiveSFTP bool `json:"interactive_sftp,omitempty"`
+	InteractiveOnly    bool `json:"interactive_only,omitempty"`
+	InteractiveSFTP    bool `json:"interactive_sftp,omitempty"`
+	InteractiveAuxConn bool `json:"interactive_aux_conn,omitempty"`
 	// DeviceConsole is set for an SSH host whose session is a network device's
 	// command line rather than a shell.
 	DeviceConsole bool `json:"device_console,omitempty"`
@@ -554,7 +562,8 @@ func (host Host) transport() savedTransport {
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.Sixel = host.SixelMode.saved()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
-	transport.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP
+	transport.InteractiveAuxConn = host.InteractiveOnly && !host.DeviceConsole && host.InteractiveAuxConn
+	transport.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && !transport.InteractiveAuxConn && host.InteractiveSFTP
 	transport.SkipGlobalLogin = host.SkipGlobalLogin
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
@@ -573,6 +582,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Credential = strings.TrimSpace(transport.Credential)
 	host.AppendTOTP = false
 	host.InteractiveSFTP = false
+	host.InteractiveAuxConn = false
 	host.ProxyProfile = strings.TrimSpace(transport.ProxyProfile)
 	host.ProxyBypass = strings.TrimSpace(transport.ProxyBypass)
 	if host.ProxyProfile != "" {
@@ -640,7 +650,8 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		switch transport.Terminal {
 		case "", "ssh":
 			host.Terminal = terminalSSH
-			host.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && transport.InteractiveSFTP
+			host.InteractiveAuxConn = host.InteractiveOnly && !host.DeviceConsole && transport.InteractiveAuxConn
+			host.InteractiveSFTP = host.InteractiveOnly && !host.DeviceConsole && !host.InteractiveAuxConn && transport.InteractiveSFTP
 			host.ShareTabs = transport.ShareTabs
 			host.SetEnv = transport.SetEnv
 		case "mosh":

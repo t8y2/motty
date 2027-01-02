@@ -22,6 +22,7 @@ const (
 	remoteStatsUnsupported
 	remoteStatsFailed
 	remoteStatsCommandRefused
+	remoteStatsAuxFailed
 )
 
 // A sampler that fails transiently (a stalled or ended command, a broken
@@ -38,6 +39,8 @@ const (
 type remoteStatsView struct {
 	panel       monitorView
 	worker      *remotestats.Worker
+	aux         *auxConnection
+	auxError    string
 	state       remoteStatsState
 	text        string   // the whole reading as one line, for accessibility and tests
 	parts       []string // the four metrics, then one piece per GPU when the server has any
@@ -105,6 +108,7 @@ func (state *State) stopRemoteStats(session *Session) {
 	if session.stats.panel.worker != nil {
 		session.stats.panel.worker.Close()
 	}
+	state.stopAuxConnection(&session.stats.aux)
 	session.stats = nil
 }
 
@@ -149,7 +153,7 @@ func (state *State) startRemoteStatsWorker(session *Session, view *remoteStatsVi
 		view.worker = startDeviceMonitorWorker(session, state.notifyFor(session), vendor, view.panel.interval)
 		return view.worker != nil
 	}
-	runner := commandRunnerFor(session)
+	runner := monitorCommandRunnerFor(session)
 	view.worker = startSessionMonitorWorker(session, runner, state.notifyFor(session), view.panel.interval)
 	return true
 }
@@ -183,6 +187,31 @@ func (state *State) pumpRemoteStats(session *Session) {
 	view := session.stats
 	if view == nil {
 		return
+	}
+	if view.aux != nil {
+		event, err := state.pumpAuxConnection(view.aux)
+		switch event {
+		case auxEventConnected:
+			state.ensureMonitor(session)
+		case auxEventFailed:
+			if view.worker != nil {
+				view.worker.Close()
+				view.worker = nil
+			}
+			if view.panel.worker != nil {
+				view.panel.worker.Close()
+				view.panel.worker = nil
+			}
+			state.stopAuxConnection(&view.aux)
+			state.cancelRemoteStatsRetry(view)
+			view.state = remoteStatsAuxFailed
+			view.auxError = state.auxConnErrorText(err)
+			view.text = ""
+			return
+		}
+		if view.aux == nil || !view.aux.ready {
+			return
+		}
 	}
 	if view.retryAt != 0 && state.now() >= view.retryAt {
 		state.retryRemoteStats(session, view)
@@ -248,8 +277,15 @@ func (state *State) pumpRemoteStats(session *Session) {
 					view.panel.worker.Close()
 					view.panel.worker = nil
 				}
-				if terminal {
+				if terminal || session.usesAuxiliaryConnection() {
 					state.cancelRemoteStatsRetry(view)
+					if session.usesAuxiliaryConnection() {
+						state.stopAuxConnection(&view.aux)
+						if view.state == remoteStatsFailed {
+							view.state = remoteStatsAuxFailed
+							view.auxError = state.auxConnErrorText(result.Err)
+						}
+					}
 				} else {
 					state.scheduleRemoteStatsRetry(session, view)
 				}
@@ -287,6 +323,11 @@ func (state *State) remoteStatsText(view *remoteStatsView) string {
 		return state.messages.StatsUnsupported
 	case remoteStatsCommandRefused:
 		return state.messages.StatsCommandRefused
+	case remoteStatsAuxFailed:
+		if view.auxError != "" {
+			return view.auxError
+		}
+		return state.messages.AuxConnUnsupported
 	case remoteStatsFailed:
 		return state.messages.StatsUnavailable
 	default:

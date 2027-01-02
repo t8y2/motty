@@ -273,8 +273,28 @@ func (state *State) ensureMonitor(session *Session) {
 			v.panel.loginsUnsupported = true
 		}
 	} else if session.interactiveOnlySession() {
-		v.state = remoteStatsCommandRefused
-		return
+		if !session.usesAuxiliaryConnection() {
+			v.state = remoteStatsCommandRefused
+			return
+		}
+		if v.panel.paused || v.state >= remoteStatsUnsupported {
+			return
+		}
+		if v.aux == nil {
+			aux, err := state.dialAuxConnection(session, nil)
+			if err != nil {
+				v.state = remoteStatsAuxFailed
+				v.auxError = state.auxConnErrorText(err)
+				return
+			}
+			v.aux = aux
+			v.state = remoteStatsMeasuring
+			v.auxError = ""
+			return
+		}
+		if !v.aux.ready {
+			return
+		}
 	}
 	if v.panel.paused {
 		return
@@ -289,7 +309,7 @@ func (state *State) ensureMonitor(session *Session) {
 		return
 	}
 	v.panel.noPerCore = system == sshconn.SystemDarwin
-	runner := commandRunnerFor(session)
+	runner := monitorCommandRunnerFor(session)
 	if v.worker == nil && v.state < remoteStatsUnsupported {
 		state.cancelRemoteStatsRetry(v)
 		state.startRemoteStatsWorker(session, v)
@@ -345,7 +365,8 @@ func (state *State) showMonitor() {
 // room, refits the workspace and saves; checking on connection keeps a panel the
 // user closes during the connection closed, until the session connects again.
 func (state *State) autoOpenMonitor(session *Session) {
-	if !state.monitorPanelAutoOpen || state.terminalOnly || !monitorCapable(session) || session.phase != sshconn.PhaseConnected {
+	if !state.monitorPanelAutoOpen || state.terminalOnly || !monitorCapable(session) || session.phase != sshconn.PhaseConnected ||
+		session.host.probesDisabled() || session.interactiveOnly {
 		return
 	}
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 
@@ -18,6 +19,7 @@ type sessionForwards struct {
 	open   bool
 	nextID uint32
 	rules  []forwardRecord
+	aux    *auxConnection
 }
 
 func (panel *sessionForwards) rule(id uint32) *forwardRecord {
@@ -90,10 +92,80 @@ func (state *State) submitSessionForwardDialog(session *Session) {
 		panel.rules = append(panel.rules, forward)
 		state.status = state.messages.ForwardAdded + forward.Label
 		if sessionForwardConnected(session) {
-			state.startForward(&panel.rules[len(panel.rules)-1], session)
+			state.startSessionForward(session, &panel.rules[len(panel.rules)-1])
 		}
 	}
 	state.closeForwardDialog()
+}
+
+func (state *State) startSessionForward(session *Session, forward *forwardRecord) {
+	if !session.usesAuxiliaryConnection() {
+		state.startForward(forward, session)
+		return
+	}
+	panel := session.forwards
+	if panel.aux != nil && panel.aux.ready {
+		state.startForward(forward, &panel.aux.session)
+		return
+	}
+	forward.pending = true
+	forward.lastError = ""
+	forward.refresh(state.messages, true)
+	if panel.aux == nil {
+		aux, err := state.dialAuxConnection(session, nil)
+		if err != nil {
+			forward.stop()
+			forward.lastError = state.auxConnErrorText(err)
+			forward.refresh(state.messages, true)
+			return
+		}
+		panel.aux = aux
+		state.status = fmt.Sprintf(state.messages.ForwardConnectingFmt, session.Title)
+	}
+}
+
+func (state *State) pumpSessionForwardAux(session *Session) {
+	if session == nil || session.forwards == nil || session.forwards.aux == nil {
+		return
+	}
+	panel := session.forwards
+	event, err := state.pumpAuxConnection(panel.aux)
+	switch event {
+	case auxEventConnected:
+		for i := range panel.rules {
+			forward := &panel.rules[i]
+			if forward.pending {
+				state.startForward(forward, &panel.aux.session)
+			}
+		}
+		state.releaseSessionForwardAux(session)
+	case auxEventFailed:
+		message := state.auxConnErrorText(err)
+		for i := range panel.rules {
+			forward := &panel.rules[i]
+			if !forward.pending && !forwardRunnerActive(forward) {
+				continue
+			}
+			forward.stop()
+			forward.lastError = message
+			forward.refresh(state.messages, true)
+		}
+		state.stopAuxConnection(&panel.aux)
+		state.status = fmt.Sprintf(state.messages.ForwardStartFailedFmt, message)
+	}
+}
+
+func (state *State) releaseSessionForwardAux(session *Session) {
+	if session == nil || session.forwards == nil || session.forwards.aux == nil {
+		return
+	}
+	for i := range session.forwards.rules {
+		forward := &session.forwards.rules[i]
+		if forward.pending || forwardRunnerActive(forward) {
+			return
+		}
+	}
+	state.stopAuxConnection(&session.forwards.aux)
 }
 
 func (state *State) toggleSessionForward(sessionID, ruleID uint32) {
@@ -105,13 +177,14 @@ func (state *State) toggleSessionForward(sessionID, ruleID uint32) {
 	if forward == nil {
 		return
 	}
-	if forwardRunnerActive(forward) {
+	if forward.pending || forwardRunnerActive(forward) {
 		forward.stop()
 		forward.lastError = ""
 		forward.refresh(state.messages, true)
+		state.releaseSessionForwardAux(session)
 		state.status = state.messages.ForwardStoppedStatus + forward.Label
 	} else if sessionForwardConnected(session) {
-		state.startForward(forward, session)
+		state.startSessionForward(session, forward)
 	}
 }
 
@@ -126,6 +199,7 @@ func (state *State) removeSessionForward(sessionID, ruleID uint32) {
 			panel.rules[i].stop()
 			state.status = state.messages.ForwardRemoved + panel.rules[i].Label
 			panel.rules = slices.Delete(panel.rules, i, i+1)
+			state.releaseSessionForwardAux(session)
 			return
 		}
 	}
@@ -137,7 +211,7 @@ func (state *State) stopSessionOnlyForwards(session *Session, disconnected bool)
 	}
 	for i := range session.forwards.rules {
 		forward := &session.forwards.rules[i]
-		if !forwardRunnerActive(forward) {
+		if !forward.pending && !forwardRunnerActive(forward) {
 			continue
 		}
 		forward.stop()
@@ -147,6 +221,7 @@ func (state *State) stopSessionOnlyForwards(session *Session, disconnected bool)
 		}
 		forward.refresh(state.messages, true)
 	}
+	state.stopAuxConnection(&session.forwards.aux)
 	if !disconnected {
 		session.forwards = nil
 		if state.modal == modalNewForward && state.forwardEditor.sessionID == session.ID {
@@ -210,6 +285,7 @@ func (state *State) pumpSessionForwards() {
 			}
 			state.refreshRunningForward(forward)
 		}
+		state.releaseSessionForwardAux(&state.sessions[i])
 	}
 }
 
@@ -258,7 +334,7 @@ func (state *State) declareSessionForwardPanel(session *Session, height float32)
 func (state *State) declareSessionForwardRow(session *Session, scope gfx.Scope, rule *forwardRecord) {
 	m, pal := state.messages, state.pal
 	sessionID, ruleID := session.ID, rule.ID
-	active := forwardRunnerActive(rule)
+	active := rule.pending || forwardRunnerActive(rule)
 	toggleLabel, toggleIcon := m.ForwardStart, uint8(iconPlay)
 	if active {
 		toggleLabel, toggleIcon = m.ForwardStop, iconStop

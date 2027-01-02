@@ -100,14 +100,26 @@ func (state *State) startFileConnection(session *Session, view *sftpView, path s
 	// it moves: the relay is the terminal session's, not the hidden session's.
 	state.notifyFor(session)
 	dedicated.session.relay = session.relay
-	config, valid := state.sshConfigFor(&dedicated.session, host)
-	// No shell rides on this connection, and the server may allow only one
-	// session in all: a system probe must not take the file session's place.
-	config.PrimaryShell = false
-	config.NoProbes = true
+	var (
+		config sshconn.Config
+		valid  bool
+	)
+	if session.usesAuxiliaryConnection() {
+		config, valid = state.auxiliarySSHConfigFor(&dedicated.session, host)
+	} else {
+		config, valid = state.sshConfigFor(&dedicated.session, host)
+		// No shell rides on this connection, and the server may allow only one
+		// session in all: a system probe must not take the file session's place.
+		config.PrimaryShell = false
+		config.NoProbes = true
+	}
 	if !valid {
 		view.busy, view.operation = false, 0
-		view.errorText = fmt.Sprintf(state.messages.SFTPDedicatedFailedFmt, state.messages.SFTPUnavailable)
+		if session.usesAuxiliaryConnection() {
+			view.errorText = state.auxConnErrorText(nil)
+		} else {
+			view.errorText = fmt.Sprintf(state.messages.SFTPDedicatedFailedFmt, state.messages.SFTPUnavailable)
+		}
 		return
 	}
 	dedicated.conn = state.options.Dial(config)
@@ -115,7 +127,11 @@ func (state *State) startFileConnection(session *Session, view *sftpView, path s
 	view.dedicated = dedicated
 	view.busy, view.operation = true, sftpclient.OperationList
 	view.errorText = ""
-	view.status = sftpStatus{text: state.messages.SFTPDedicatedConnecting}
+	if session.usesAuxiliaryConnection() {
+		view.status = sftpStatus{text: state.messages.AuxConnConnecting}
+	} else {
+		view.status = sftpStatus{text: state.messages.SFTPDedicatedConnecting}
+	}
 	state.options.Invalidate()
 }
 
@@ -137,7 +153,7 @@ func needsSeparateFileConnection(result sftpclient.Result) bool {
 // reports that the error was handled; the listing is asked for again once that
 // connection is up.
 func (state *State) separateFileConnection(session *Session, view *sftpView, result sftpclient.Result) bool {
-	if session.interactiveSFTP || session.host.InteractiveSFTP || !needsSeparateFileConnection(result) {
+	if session.interactiveSFTP || session.host.InteractiveSFTP || session.usesAuxiliaryConnection() || !needsSeparateFileConnection(result) {
 		return false
 	}
 	if tab := view.paneTab; tab != nil && tab.ownsConnection && session.shared &&
@@ -213,7 +229,9 @@ func (state *State) pumpFileConnection(session *Session, view *sftpView) {
 		if state.modalSession == hidden.ID {
 			state.closeModal()
 		}
-		if errors.Is(hidden.err, sshconn.ErrCanceled) {
+		if session.usesAuxiliaryConnection() {
+			view.errorText = state.auxConnErrorText(hidden.err)
+		} else if errors.Is(hidden.err, sshconn.ErrCanceled) {
 			view.errorText = state.messages.SFTPDedicatedCanceled
 		} else if hidden.err != nil {
 			view.errorText = fmt.Sprintf(state.messages.SFTPDedicatedFailedFmt, hidden.err)
@@ -293,6 +311,9 @@ func (view *sftpView) fileConnection(session *Session) Connection {
 	}
 	if holder := sessionDedicatedView(session); holder != nil && holder.ownConnection() {
 		return holder.dedicated.conn
+	}
+	if session != nil && session.usesAuxiliaryConnection() {
+		return nil
 	}
 	return session.conn
 }

@@ -93,6 +93,7 @@ type Config struct {
 	PrimaryShell              bool                          `json:"primary_shell,omitempty"`
 	ProbesRefused             bool                          `json:"probes_refused,omitempty"`
 	NoProbes                  bool                          `json:"no_probes,omitempty"`
+	Auxiliary                 bool                          `json:"auxiliary,omitempty"`
 	Algorithms                map[string]sshconn.Algorithms `json:"algorithms,omitempty"`
 }
 
@@ -153,6 +154,7 @@ func ConfigFromSSH(config sshconn.Config) Config {
 		PrimaryShell:            config.PrimaryShell,
 		ProbesRefused:           config.ProbesRefused,
 		NoProbes:                config.NoProbes,
+		Auxiliary:               config.Auxiliary,
 		Algorithms:              config.Algorithms,
 	}
 	for endpoint, authentication := range config.Authentication {
@@ -202,6 +204,7 @@ func (wire Config) SSHConfig() sshconn.Config {
 		PrimaryShell:            wire.PrimaryShell,
 		ProbesRefused:           wire.ProbesRefused,
 		NoProbes:                wire.NoProbes,
+		Auxiliary:               wire.Auxiliary,
 		Algorithms:              wire.Algorithms,
 	}
 	if len(wire.Authentication) > 0 {

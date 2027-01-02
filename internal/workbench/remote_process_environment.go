@@ -52,7 +52,7 @@ func (state *State) loadRemoteProcessEnvironment() {
 	details.loading = true
 	details.failed = false
 	details.status = ""
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := remotetools.ForSystem(state.remoteBaseRunner(session), commandSystem(session).String())
 	parent := state.remoteToolsContext()
 	ctx, cancel := context.WithTimeout(parent, remoteTimeout)
 	details.environmentCancel = cancel

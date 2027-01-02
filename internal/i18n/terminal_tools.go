@@ -1676,6 +1676,8 @@ type ToolsMessages struct {
 	InteractiveOnly                   string
 	InteractiveSFTP                   string
 	InteractiveSFTPNote               string
+	InteractiveAuxConn                string
+	InteractiveAuxConnNote            string
 	DeviceConsole                     string
 	AgentAccess                       string
 	AgentAccessNote                   string

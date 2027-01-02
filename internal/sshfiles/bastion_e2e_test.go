@@ -2,6 +2,7 @@ package sshfiles
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
@@ -376,5 +377,278 @@ func testBastionFileSession(t *testing.T, interactive bool) {
 	bastionBytes, _ := os.ReadFile(filepath.Join(bastionDir, "notes.txt"))
 	if string(bastionBytes) != "same\n" {
 		t.Fatalf("bastion /notes.txt unexpectedly changed: %q", string(bastionBytes))
+	}
+}
+
+// TestSingleChannelBastionAuxiliaryConnections verifies that a strict
+// single-channel bastion (which tears down a TCP connection if a second
+// session channel is opened on it and advertises a single-channel banner)
+// keeps the interactive terminal alive while separate Auxiliary connections
+// run SFTP transfers and exec commands without sending background probes.
+func TestSingleChannelBastionAuxiliaryConnections(t *testing.T) {
+	rootDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rootDir, "hello.txt"), []byte("from-bastion\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		NoClientAuth:  true,
+		ServerVersion: "SSH-2.0-bhostssh-1.0",
+	}
+	cfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var connSeq, terminalTornDown, sftpFileReads, unexpected atomic.Int32
+	go func() {
+		for {
+			tc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			cid := connSeq.Add(1)
+			go func() {
+				defer tc.Close()
+				sc, chans, reqs, err := ssh.NewServerConn(tc, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				var channelsOnConn atomic.Int32
+				for nc := range chans {
+					if nc.ChannelType() != "session" {
+						_ = nc.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					if channelsOnConn.Add(1) > 1 {
+						// Strict single-channel bastion: a second channel tears
+						// down the entire SSH connection.
+						if cid == 1 {
+							terminalTornDown.Add(1)
+						}
+						_ = nc.Reject(ssh.Prohibited, "single channel only")
+						_ = sc.Close()
+						return
+					}
+					ch, sreqs, err := nc.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer ch.Close()
+						for req := range sreqs {
+							switch req.Type {
+							case "pty-req":
+								_ = req.Reply(true, nil)
+							case "shell":
+								_ = req.Reply(true, nil)
+								go func() {
+									buf := make([]byte, 256)
+									for {
+										n, err := ch.Read(buf)
+										if err != nil {
+											return
+										}
+										_, _ = ch.Write(buf[:n])
+									}
+								}()
+							case "subsystem":
+								if len(req.Payload) >= 4 && string(req.Payload[4:]) == "sftp" {
+									_ = req.Reply(true, nil)
+									fs := simFS{root: rootDir, reads: &sftpFileReads}
+									srv := sftp.NewRequestServer(ch, sftp.Handlers{
+										FileGet: fs, FilePut: fs, FileCmd: fs, FileList: fs,
+									})
+									_ = srv.Serve()
+									_ = srv.Close()
+									return
+								}
+								_ = req.Reply(false, nil)
+							case "exec":
+								var payload struct{ Command string }
+								if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+									_ = req.Reply(false, nil)
+									return
+								}
+								_ = req.Reply(true, nil)
+								_, _ = io.WriteString(ch, "exec-ok:"+payload.Command+"\n")
+								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+								return
+							default:
+								unexpected.Add(1)
+								if req.WantReply {
+									_ = req.Reply(false, nil)
+								}
+							}
+						}
+					}()
+				}
+			}()
+		}
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	var port uint16
+	for _, c := range portStr {
+		port = port*10 + uint16(c-'0')
+	}
+	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
+
+	dialWait := func(cfg sshconn.Config) *sshconn.Conn {
+		t.Helper()
+		c := sshconn.Dial(cfg)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			st := c.Status()
+			if st.Phase == sshconn.PhaseConnected {
+				return c
+			}
+			if st.Phase == sshconn.PhaseHostKeyPrompt {
+				c.TrustHostKey(true)
+			}
+			if st.Phase == sshconn.PhaseFailed {
+				t.Fatalf("SSH connect failed: %v", st.Err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for SSH connect, phase=%v", st.Phase)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// 1. Open single-channel interactive terminal.
+	terminalConn := dialWait(sshconn.Config{
+		Host:            host,
+		Port:            port,
+		User:            "tester",
+		KnownHostsPath:  knownHosts,
+		IdentityFiles:   []string{},
+		PrimaryShell:    true,
+		InteractiveOnly: true,
+	})
+	defer terminalConn.Close()
+
+	shell, err := terminalConn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenShell failed: %v", err)
+	}
+	defer shell.Close()
+
+	// 2. Open an independent auxiliary connection for SFTP (reusing saved host key).
+	sftpConn := dialWait(sshconn.Config{
+		Host:           host,
+		Port:           port,
+		User:           "tester",
+		KnownHostsPath: knownHosts,
+		IdentityFiles:  []string{},
+		PrimaryShell:   false,
+		NoProbes:       true,
+		Auxiliary:      true,
+	})
+	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) {
+		return OpenSFTP(sftpConn)
+	}, func() {})
+	if !worker.List("/") {
+		t.Fatal("List failed to enqueue")
+	}
+	select {
+	case res := <-worker.Results():
+		if res.Err != nil || len(res.Entries) == 0 {
+			t.Fatalf("auxiliary SFTP listing failed: %v", res.Err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout listing via auxiliary SFTP connection")
+	}
+	if sftpFileReads.Load() != 0 {
+		t.Fatalf("auxiliary SFTP read %d identity/account files during listing, want 0", sftpFileReads.Load())
+	}
+	localDir := t.TempDir()
+	uploadSrc := filepath.Join(localDir, "up.txt")
+	if err := os.WriteFile(uploadSrc, []byte("aux-payload\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !worker.Upload(uploadSrc, "/up.txt") {
+		t.Fatal("Upload failed to enqueue")
+	}
+	select {
+	case res := <-worker.Results():
+		if res.Err != nil {
+			t.Fatalf("auxiliary SFTP upload failed: %v", res.Err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout uploading via auxiliary SFTP connection")
+	}
+	downloadDst := filepath.Join(localDir, "down.txt")
+	if !worker.Download("/up.txt", downloadDst) {
+		t.Fatal("Download failed to enqueue")
+	}
+	select {
+	case res := <-worker.Results():
+		if res.Err != nil {
+			t.Fatalf("auxiliary SFTP download failed: %v", res.Err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout downloading via auxiliary SFTP connection")
+	}
+	if got, err := os.ReadFile(downloadDst); err != nil || string(got) != "aux-payload\n" {
+		t.Fatalf("downloaded content = %q, %v", got, err)
+	}
+	worker.Close()
+	sftpConn.Close()
+
+	// 3. Open an independent auxiliary connection for server tools (exec) even
+	// though the gateway advertises single-channel banner SSH-2.0-bhostssh-1.0.
+	toolsConn := dialWait(sshconn.Config{
+		Host:           host,
+		Port:           port,
+		User:           "tester",
+		KnownHostsPath: knownHosts,
+		IdentityFiles:  []string{},
+		PrimaryShell:   false,
+		NoProbes:       true,
+		Auxiliary:      true,
+	})
+	out, err := toolsConn.RunCommand(context.Background(), "ps aux", 4096)
+	if err != nil {
+		t.Fatalf("auxiliary RunCommand failed on single-channel banner: %v", err)
+	}
+	if strings.TrimSpace(string(out)) != "exec-ok:ps aux" {
+		t.Fatalf("auxiliary RunCommand output = %q, want %q", string(out), "exec-ok:ps aux")
+	}
+	toolsConn.Close()
+
+	// 4. Terminal stays alive after auxiliary SFTP and exec connections close.
+	if terminalTornDown.Load() != 0 {
+		t.Fatalf("terminal connection was torn down %d times", terminalTornDown.Load())
+	}
+	if unexpected.Load() != 0 {
+		t.Fatalf("unexpected SSH requests sent: %d", unexpected.Load())
+	}
+	if terminalConn.Status().Phase != sshconn.PhaseConnected {
+		t.Fatalf("terminal phase = %v, want PhaseConnected", terminalConn.Status().Phase)
+	}
+	if !shell.Write([]byte("ping")) {
+		t.Fatal("shell.Write failed after auxiliary connections closed")
+	}
+	echoDeadline := time.Now().Add(2 * time.Second)
+	var echoed []byte
+	for !strings.Contains(string(echoed), "ping") && time.Now().Before(echoDeadline) {
+		echoed = append(echoed, shell.Drain(nil)...)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(string(echoed), "ping") {
+		t.Fatalf("terminal echo after auxiliary close = %q, want \"ping\"", string(echoed))
 	}
 }

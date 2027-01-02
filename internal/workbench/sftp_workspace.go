@@ -1064,22 +1064,22 @@ func (session *Session) matchesFileHost(host Host) bool {
 		return false
 	}
 	if session.conn == nil {
-		return session.host.interactiveOnly() == host.interactiveOnly() && session.host.InteractiveSFTP == host.InteractiveSFTP
+		return session.host.interactiveOnly() == host.interactiveOnly() && session.host.InteractiveSFTP == host.InteractiveSFTP && session.host.InteractiveAuxConn == host.InteractiveAuxConn
 	}
-	return (session.interactiveOnly || session.deviceConsole) == host.interactiveOnly() && session.interactiveSFTP == host.InteractiveSFTP
+	return (session.interactiveOnly || session.deviceConsole) == host.interactiveOnly() && session.interactiveSFTP == host.InteractiveSFTP && session.interactiveAuxConn == host.InteractiveAuxConn
 }
 
 func (state *State) connectedFileSessionForHost(host Host) *Session {
-	if host.ID == 0 {
+	if host.ID == 0 || host.interactiveAuxConn() {
 		return nil
 	}
 	if active, ok := state.sessionByIDPointer(state.activeSessionID); ok &&
-		active.matchesFileHost(host) && active.hasServer() && active.conn != nil && active.conn.Status().Phase == sshconn.PhaseConnected {
+		!active.usesAuxiliaryConnection() && active.matchesFileHost(host) && active.hasServer() && active.conn != nil && active.conn.Status().Phase == sshconn.PhaseConnected {
 		return active
 	}
 	for i := range state.sessions {
 		s := &state.sessions[i]
-		if s.matchesFileHost(host) && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
+		if !s.usesAuxiliaryConnection() && s.matchesFileHost(host) && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
 			return s
 		}
 	}

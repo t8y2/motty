@@ -62,6 +62,7 @@ func DialWeb(config sshconn.Config, url string) Connection {
 	conn := &webConn{
 		notify:           config.Notify,
 		interactiveSFTP:  config.InteractiveOnly && config.InteractiveSFTP && !config.DeviceConsole,
+		auxiliary:        config.Auxiliary,
 		url:              url,
 		status:           sshconn.Status{Phase: sshconn.PhaseConnecting, Endpoint: sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}},
 		shells:           map[uint32]*webShell{},
@@ -75,6 +76,7 @@ func DialWeb(config sshconn.Config, url string) Connection {
 
 type webConn struct {
 	interactiveSFTP bool
+	auxiliary       bool
 	notify          func()
 	url             string
 
@@ -188,6 +190,7 @@ func (conn *webConn) Share(notify func()) (Connection, error) {
 	child := &webConn{
 		notify:           notify,
 		interactiveSFTP:  conn.interactiveSFTP,
+		auxiliary:        conn.auxiliary,
 		url:              conn.url,
 		status:           sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting, Endpoint: status.Endpoint},
 		shells:           map[uint32]*webShell{},
@@ -604,7 +607,11 @@ func (shell *webShell) finish(wire *websession.WireError) {
 
 func (conn *webConn) InteractiveSFTP() bool { return conn.interactiveSFTP }
 
-func (remote *webRemote) NumericOwnersOnly() bool { return remote.conn.InteractiveSFTP() }
+func (conn *webConn) Auxiliary() bool { return conn.auxiliary }
+
+func (remote *webRemote) NumericOwnersOnly() bool {
+	return remote.conn.InteractiveSFTP() || remote.conn.Auxiliary()
+}
 
 func (conn *webConn) OpenSFTP() (sftpclient.Remote, error) {
 	return conn.openSFTP(websession.OpenSftpArgs{})

@@ -25,79 +25,81 @@ import (
 var hostProtocolUiHits = tree.Feature("host-protocol-ui")
 
 var (
-	hitDialogViaSSH               = tree.ID(hostProtocolUiHits, "dialog-via-ssh")
-	hitDialogClipboard            = tree.ID(hostProtocolUiHits, "dialog-clipboard")
-	hitDialogReadOnly             = tree.ID(hostProtocolUiHits, "dialog-read-only")
-	hitDialogShowLocalPointer     = tree.ID(hostProtocolUiHits, "dialog-show-local-pointer")
-	hitDialogConsole              = tree.ID(hostProtocolUiHits, "dialog-console")
-	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
-	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
-	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
-	hitDialogFullscreenDisplay    = tree.ID(hostProtocolUiHits, "dialog-fullscreen-display")
-	hitDialogAllMonitorsHelp      = tree.ID(hostProtocolUiHits, "dialog-all-monitors-help")
-	hitDialogAutoFullscreen       = tree.ID(hostProtocolUiHits, "dialog-auto-fullscreen")
-	hitDialogVNCAuthOnly          = tree.ID(hostProtocolUiHits, "dialog-vnc-auth-only")
-	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
-	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
-	hitDialogSpiceTLS             = tree.ID(hostProtocolUiHits, "dialog-spice-tls")
-	hitDialogTLSOnly              = tree.ID(hostProtocolUiHits, "dialog-tls-only")
-	hitDialogStandardFallback     = tree.ID(hostProtocolUiHits, "dialog-standard-fallback")
-	hitDialogTLSOnlyHelp          = tree.ID(hostProtocolUiHits, "dialog-tls-only-help")
-	hitDialogLegacyTLS            = tree.ID(hostProtocolUiHits, "dialog-legacy-tls")
-	hitDialogLegacyTLSHelp        = tree.ID(hostProtocolUiHits, "dialog-legacy-tls-help")
-	hitDialogRawNTLM              = tree.ID(hostProtocolUiHits, "dialog-raw-ntlm")
-	hitDialogRawNTLMHelp          = tree.ID(hostProtocolUiHits, "dialog-raw-ntlm-help")
-	hitDialogH264                 = tree.ID(hostProtocolUiHits, "dialog-h264")
-	hitDialogH264Help             = tree.ID(hostProtocolUiHits, "dialog-h264-help")
-	hitDialogResolution           = tree.ID(hostProtocolUiHits, "dialog-resolution")
-	hitDialogEffectWallpaper      = tree.ID(hostProtocolUiHits, "dialog-effect-wallpaper")
-	hitDialogEffectFontSmoothing  = tree.ID(hostProtocolUiHits, "dialog-effect-font-smoothing")
-	hitDialogEffectComposition    = tree.ID(hostProtocolUiHits, "dialog-effect-composition")
-	hitDialogEffectWindowDrag     = tree.ID(hostProtocolUiHits, "dialog-effect-window-drag")
-	hitDialogEffectAnimations     = tree.ID(hostProtocolUiHits, "dialog-effect-animations")
-	hitDialogEffectThemes         = tree.ID(hostProtocolUiHits, "dialog-effect-themes")
-	hitDialogEffectCursorShadow   = tree.ID(hostProtocolUiHits, "dialog-effect-cursor-shadow")
-	hitDialogReconnectOnResize    = tree.ID(hostProtocolUiHits, "dialog-reconnect-on-resize")
-	hitDialogChromeless           = tree.ID(hostProtocolUiHits, "dialog-chromeless")
-	hitDialogPortsTrigger         = tree.ID(hostProtocolUiHits, "dialog-ports-trigger")
-	hitDialogADBDevices           = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
-	hitDialogADBDetect            = tree.ID(hostProtocolUiHits, "dialog-adb-detect")
-	hitDialogPromptUsername       = tree.ID(hostProtocolUiHits, "dialog-prompt-username")
-	hitDialogADBAutoMirror        = tree.ID(hostProtocolUiHits, "dialog-adb-auto-mirror")
-	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
-	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
-	hitDialogSetEnv               = tree.ID(hostProtocolUiHits, "dialog-set-env")
-	hitDialogGlobalLogin          = tree.ID(hostProtocolUiHits, "dialog-global-login")
-	hitDialogLoginCommand         = tree.ID(hostProtocolUiHits, "dialog-login-command")
-	hitDialogLoginSnippet         = tree.ID(hostProtocolUiHits, "dialog-login-snippet")
-	hitDialogLoginCommandPolicy   = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
-	hitDialogNotes                = tree.ID(hostProtocolUiHits, "dialog-notes")
-	hitDialogDetails              = tree.ID(hostProtocolUiHits, "dialog-details")
-	hitDialogAdvanced             = tree.ID(hostProtocolUiHits, "dialog-advanced")
-	hitDialogForwardX11           = tree.ID(hostProtocolUiHits, "dialog-forward-x11")
-	hitDialogAgentForward         = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
-	hitDialogShareTabs            = tree.ID(hostProtocolUiHits, "dialog-share-tabs")
-	hitDialogShareTabsHelp        = tree.ID(hostProtocolUiHits, "dialog-share-tabs-help")
-	hitDialogInteractiveSFTP      = tree.ID(hostProtocolUiHits, "dialog-interactive-sftp")
-	hitDialogInteractiveSFTPHelp  = tree.ID(hostProtocolUiHits, "dialog-interactive-sftp-help")
-	hitDialogInteractiveOnly      = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
-	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
-	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
-	hitDialogNoShellIntegration   = tree.ID(hostProtocolUiHits, "dialog-no-shell-integration")
-	hitDialogAutoRecord           = tree.ID(hostProtocolUiHits, "dialog-auto-record")
-	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
-	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
-	hitDialogAgentAccess          = tree.ID(hostProtocolUiHits, "dialog-agent-access")
-	hitDialogAgentAccessHelp      = tree.ID(hostProtocolUiHits, "dialog-agent-access-help")
-	hitDialogLoginPassword        = tree.ID(hostProtocolUiHits, "dialog-login-password")
-	hitDialogLoginPrompt          = tree.ID(hostProtocolUiHits, "dialog-login-prompt")
-	hitDialogOTPSection           = tree.ID(hostProtocolUiHits, "dialog-otp-section")
-	hitDialogOTP                  = tree.ID(hostProtocolUiHits, "dialog-otp")
-	hitDialogAppendTOTP           = tree.ID(hostProtocolUiHits, "dialog-append-totp")
-	hitDialogAppendTOTPHelp       = tree.ID(hostProtocolUiHits, "dialog-append-totp-help")
-	hitDialogOTPRemove            = tree.ID(hostProtocolUiHits, "dialog-otp-remove")
-	hitDialogOTPScan              = tree.ID(hostProtocolUiHits, "dialog-otp-scan")
-	hitDialogOTPPaste             = tree.ID(hostProtocolUiHits, "dialog-otp-paste")
+	hitDialogViaSSH                 = tree.ID(hostProtocolUiHits, "dialog-via-ssh")
+	hitDialogClipboard              = tree.ID(hostProtocolUiHits, "dialog-clipboard")
+	hitDialogReadOnly               = tree.ID(hostProtocolUiHits, "dialog-read-only")
+	hitDialogShowLocalPointer       = tree.ID(hostProtocolUiHits, "dialog-show-local-pointer")
+	hitDialogConsole                = tree.ID(hostProtocolUiHits, "dialog-console")
+	hitDialogRemoteAudio            = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
+	hitDialogMicrophone             = tree.ID(hostProtocolUiHits, "dialog-microphone")
+	hitDialogAllMonitors            = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
+	hitDialogFullscreenDisplay      = tree.ID(hostProtocolUiHits, "dialog-fullscreen-display")
+	hitDialogAllMonitorsHelp        = tree.ID(hostProtocolUiHits, "dialog-all-monitors-help")
+	hitDialogAutoFullscreen         = tree.ID(hostProtocolUiHits, "dialog-auto-fullscreen")
+	hitDialogVNCAuthOnly            = tree.ID(hostProtocolUiHits, "dialog-vnc-auth-only")
+	hitDialogStandardSecurity       = tree.ID(hostProtocolUiHits, "dialog-standard-security")
+	hitDialogStandardSecurityHelp   = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
+	hitDialogSpiceTLS               = tree.ID(hostProtocolUiHits, "dialog-spice-tls")
+	hitDialogTLSOnly                = tree.ID(hostProtocolUiHits, "dialog-tls-only")
+	hitDialogStandardFallback       = tree.ID(hostProtocolUiHits, "dialog-standard-fallback")
+	hitDialogTLSOnlyHelp            = tree.ID(hostProtocolUiHits, "dialog-tls-only-help")
+	hitDialogLegacyTLS              = tree.ID(hostProtocolUiHits, "dialog-legacy-tls")
+	hitDialogLegacyTLSHelp          = tree.ID(hostProtocolUiHits, "dialog-legacy-tls-help")
+	hitDialogRawNTLM                = tree.ID(hostProtocolUiHits, "dialog-raw-ntlm")
+	hitDialogRawNTLMHelp            = tree.ID(hostProtocolUiHits, "dialog-raw-ntlm-help")
+	hitDialogH264                   = tree.ID(hostProtocolUiHits, "dialog-h264")
+	hitDialogH264Help               = tree.ID(hostProtocolUiHits, "dialog-h264-help")
+	hitDialogResolution             = tree.ID(hostProtocolUiHits, "dialog-resolution")
+	hitDialogEffectWallpaper        = tree.ID(hostProtocolUiHits, "dialog-effect-wallpaper")
+	hitDialogEffectFontSmoothing    = tree.ID(hostProtocolUiHits, "dialog-effect-font-smoothing")
+	hitDialogEffectComposition      = tree.ID(hostProtocolUiHits, "dialog-effect-composition")
+	hitDialogEffectWindowDrag       = tree.ID(hostProtocolUiHits, "dialog-effect-window-drag")
+	hitDialogEffectAnimations       = tree.ID(hostProtocolUiHits, "dialog-effect-animations")
+	hitDialogEffectThemes           = tree.ID(hostProtocolUiHits, "dialog-effect-themes")
+	hitDialogEffectCursorShadow     = tree.ID(hostProtocolUiHits, "dialog-effect-cursor-shadow")
+	hitDialogReconnectOnResize      = tree.ID(hostProtocolUiHits, "dialog-reconnect-on-resize")
+	hitDialogChromeless             = tree.ID(hostProtocolUiHits, "dialog-chromeless")
+	hitDialogPortsTrigger           = tree.ID(hostProtocolUiHits, "dialog-ports-trigger")
+	hitDialogADBDevices             = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
+	hitDialogADBDetect              = tree.ID(hostProtocolUiHits, "dialog-adb-detect")
+	hitDialogPromptUsername         = tree.ID(hostProtocolUiHits, "dialog-prompt-username")
+	hitDialogADBAutoMirror          = tree.ID(hostProtocolUiHits, "dialog-adb-auto-mirror")
+	hitDialogBaud                   = tree.ID(hostProtocolUiHits, "dialog-baud")
+	hitDialogAlgorithms             = tree.ID(hostProtocolUiHits, "dialog-algorithms")
+	hitDialogSetEnv                 = tree.ID(hostProtocolUiHits, "dialog-set-env")
+	hitDialogGlobalLogin            = tree.ID(hostProtocolUiHits, "dialog-global-login")
+	hitDialogLoginCommand           = tree.ID(hostProtocolUiHits, "dialog-login-command")
+	hitDialogLoginSnippet           = tree.ID(hostProtocolUiHits, "dialog-login-snippet")
+	hitDialogLoginCommandPolicy     = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
+	hitDialogNotes                  = tree.ID(hostProtocolUiHits, "dialog-notes")
+	hitDialogDetails                = tree.ID(hostProtocolUiHits, "dialog-details")
+	hitDialogAdvanced               = tree.ID(hostProtocolUiHits, "dialog-advanced")
+	hitDialogForwardX11             = tree.ID(hostProtocolUiHits, "dialog-forward-x11")
+	hitDialogAgentForward           = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
+	hitDialogShareTabs              = tree.ID(hostProtocolUiHits, "dialog-share-tabs")
+	hitDialogShareTabsHelp          = tree.ID(hostProtocolUiHits, "dialog-share-tabs-help")
+	hitDialogInteractiveSFTP        = tree.ID(hostProtocolUiHits, "dialog-interactive-sftp")
+	hitDialogInteractiveSFTPHelp    = tree.ID(hostProtocolUiHits, "dialog-interactive-sftp-help")
+	hitDialogInteractiveAuxConn     = tree.ID(hostProtocolUiHits, "dialog-interactive-aux-conn")
+	hitDialogInteractiveAuxConnHelp = tree.ID(hostProtocolUiHits, "dialog-interactive-aux-conn-help")
+	hitDialogInteractiveOnly        = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
+	hitDialogDeviceConsole          = tree.ID(hostProtocolUiHits, "dialog-device-console")
+	hitDialogNoHistory              = tree.ID(hostProtocolUiHits, "dialog-no-history")
+	hitDialogNoShellIntegration     = tree.ID(hostProtocolUiHits, "dialog-no-shell-integration")
+	hitDialogAutoRecord             = tree.ID(hostProtocolUiHits, "dialog-auto-record")
+	hitDialogIdentitiesOnly         = tree.ID(hostProtocolUiHits, "dialog-identities-only")
+	hitDialogIdentitiesOnlyHelp     = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
+	hitDialogAgentAccess            = tree.ID(hostProtocolUiHits, "dialog-agent-access")
+	hitDialogAgentAccessHelp        = tree.ID(hostProtocolUiHits, "dialog-agent-access-help")
+	hitDialogLoginPassword          = tree.ID(hostProtocolUiHits, "dialog-login-password")
+	hitDialogLoginPrompt            = tree.ID(hostProtocolUiHits, "dialog-login-prompt")
+	hitDialogOTPSection             = tree.ID(hostProtocolUiHits, "dialog-otp-section")
+	hitDialogOTP                    = tree.ID(hostProtocolUiHits, "dialog-otp")
+	hitDialogAppendTOTP             = tree.ID(hostProtocolUiHits, "dialog-append-totp")
+	hitDialogAppendTOTPHelp         = tree.ID(hostProtocolUiHits, "dialog-append-totp-help")
+	hitDialogOTPRemove              = tree.ID(hostProtocolUiHits, "dialog-otp-remove")
+	hitDialogOTPScan                = tree.ID(hostProtocolUiHits, "dialog-otp-scan")
+	hitDialogOTPPaste               = tree.ID(hostProtocolUiHits, "dialog-otp-paste")
 )
 
 // maxListedPorts bounds the picker: a machine with more serial devices than
@@ -982,11 +984,21 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case id == hitDialogInteractiveOnly:
 		editor.interactiveOnly = !editor.interactiveOnly
 		editor.interactiveSFTP = false
+		editor.interactiveAuxConn = false
 	case id == hitDialogInteractiveSFTP && editor.interactiveOnly && !editor.deviceConsole:
 		editor.interactiveSFTP = !editor.interactiveSFTP
+		if editor.interactiveSFTP {
+			editor.interactiveAuxConn = false
+		}
+	case id == hitDialogInteractiveAuxConn && editor.interactiveOnly && !editor.deviceConsole:
+		editor.interactiveAuxConn = !editor.interactiveAuxConn
+		if editor.interactiveAuxConn {
+			editor.interactiveSFTP = false
+		}
 	case id == hitDialogDeviceConsole:
 		editor.deviceConsole = !editor.deviceConsole
 		editor.interactiveSFTP = false
+		editor.interactiveAuxConn = false
 	case id == hitDialogIdentitiesOnly:
 		editor.identitiesOnly = !editor.identitiesOnly
 	case id == hitDialogNoHistory:
@@ -1156,7 +1168,7 @@ func (state *State) sshSwitchRowsHeight() float32 {
 		height += 12 + 20
 	}
 	if state.editor.interactiveOnly && !state.editor.deviceConsole {
-		height += 12 + dialogCheckHeight
+		height += 2 * (12 + dialogCheckHeight)
 	}
 	if state.editor.auth == authAutomatic {
 		height += 12 + 20
@@ -1415,8 +1427,8 @@ type hostVNCRowsBody struct {
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
-	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace, deleteKey ui.Box
-	identitiesOnlyHelp, agentHelp, shareTabsHelp, interactiveSFTPHelp                  ui.Box
+	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace, deleteKey        ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp, interactiveSFTPHelp, interactiveAuxConnHelp ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1439,6 +1451,9 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 	}
 	if b.interactiveSFTPHelp.Valid() {
 		state.paintHelpIcon(canvas, hitDialogInteractiveSFTPHelp, m.InteractiveSFTPNote, b.interactiveSFTPHelp.Rect())
+	}
+	if b.interactiveAuxConnHelp.Valid() {
+		state.paintHelpIcon(canvas, hitDialogInteractiveAuxConnHelp, m.InteractiveAuxConnNote, b.interactiveAuxConnHelp.Rect())
 	}
 	if form.algoAuthAutomatic {
 		state.paintHelpIcon(canvas, hitDialogIdentitiesOnlyHelp, m.IdentitiesOnlyNote, b.identitiesOnlyHelp.Rect())
@@ -1531,6 +1546,7 @@ func (state *State) declareHostAlgoRows() {
 			if editor.interactiveOnly {
 				ui.Column().FillWidth().PadSides(0, 0, 0, 24).Children(func() {
 					_, b.interactiveSFTPHelp = state.declareDialogCheckHelp(hitDialogInteractiveSFTP, m.InteractiveSFTP, editor.interactiveSFTP, 12, 0)
+					_, b.interactiveAuxConnHelp = state.declareDialogCheckHelp(hitDialogInteractiveAuxConn, m.InteractiveAuxConn, editor.interactiveAuxConn, 12, 0)
 				})
 			}
 		}

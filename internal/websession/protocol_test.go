@@ -63,7 +63,7 @@ func TestConfigRoundTripKeepsEndpointMaps(t *testing.T) {
 			{Host: "jump", Port: 2222, User: "bob"}: {Interval: 15 * time.Second, UseTCP: true},
 		},
 		AcceptNewHostKeys: true,
-		InteractiveOnly:   true, InteractiveSFTP: true,
+		InteractiveOnly:   true, InteractiveSFTP: true, Auxiliary: true,
 		EndpointAcceptNewHostKeys: map[sshconn.Endpoint]bool{
 			{Host: "jump", Port: 2222, User: "bob"}: true,
 		},
@@ -78,8 +78,8 @@ func TestConfigRoundTripKeepsEndpointMaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := wire.SSHConfig()
-	if !got.InteractiveOnly || !got.InteractiveSFTP {
-		t.Fatal("lost interactive-only SFTP policy")
+	if !got.InteractiveOnly || !got.InteractiveSFTP || !got.Auxiliary {
+		t.Fatal("lost interactive-only SFTP or auxiliary policy")
 	}
 	target := sshconn.Endpoint{Host: "target", Port: 22, User: "alice"}
 	jump := sshconn.Endpoint{Host: "jump", Port: 2222, User: "bob"}

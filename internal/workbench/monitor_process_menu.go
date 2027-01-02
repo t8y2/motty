@@ -182,7 +182,7 @@ func (state *State) monitorProcessAction(
 	if !state.monitorOffered(session) || session.stats == nil || session.host.Protocol == protocolADB {
 		return
 	}
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := remotetools.ForSystem(monitorCommandRunnerFor(session), commandSystem(session).String())
 	sessionID := session.ID
 	state.monitorNotice(session, state.messages.Tools.RemoteLoading, false)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)

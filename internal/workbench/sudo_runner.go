@@ -35,21 +35,28 @@ func (runner sudoInputCommandRunner) StreamCommandInput(ctx context.Context, com
 // containers the tools list live there), and the authenticated connection for a
 // server, with the sudo switch applied when it is on.
 func commandRunnerFor(session *Session) sessionRunner {
+	return commandRunnerForConnection(session, session.conn)
+}
+
+// commandRunnerForConnection wraps an explicit SSH connection (such as an
+// independent auxiliary transport) with the session's local/WSL and sudo
+// settings.
+func commandRunnerForConnection(session *Session, conn Connection) sessionRunner {
 	if session.isLocal() {
 		if distro := session.wslDistro(); distro != "" {
-			conn := session.conn.(*localConn) // wslDistro only reports a local connection
-			return remotestats.WSL{Exe: localshell.WSLExecutable(), Distro: distro, User: conn.wslUser}
+			local := session.conn.(*localConn) // wslDistro only reports a local connection
+			return remotestats.WSL{Exe: localshell.WSLExecutable(), Distro: distro, User: local.wslUser}
 		}
 		return remotestats.Local{}
 	}
 	if !session.sudoCommands {
-		return session.conn
+		return conn
 	}
-	base := sudoCommandRunner{connection: session.conn, password: session.sudoPassword}
-	runConn, canRunInput := session.conn.(interface {
+	base := sudoCommandRunner{connection: conn, password: session.sudoPassword}
+	runConn, canRunInput := conn.(interface {
 		RunSudoCommandInput(context.Context, string, []byte, string, int) ([]byte, error)
 	})
-	streamConn, canStreamInput := session.conn.(interface {
+	streamConn, canStreamInput := conn.(interface {
 		StreamSudoCommandInput(context.Context, string, []byte, string, int, func([]byte) bool) error
 	})
 	if canRunInput && canStreamInput {
@@ -60,6 +67,16 @@ func commandRunnerFor(session *Session) sessionRunner {
 		}
 	}
 	return base
+}
+
+// monitorCommandRunnerFor returns the runner used by the resource monitor
+// panel: the panel's independent auxiliary connection when active, otherwise
+// the session's own runner.
+func monitorCommandRunnerFor(session *Session) sessionRunner {
+	if session != nil && session.stats != nil && session.stats.aux != nil && session.stats.aux.ready && session.stats.aux.conn != nil {
+		return commandRunnerForConnection(session, session.stats.aux.conn)
+	}
+	return commandRunnerFor(session)
 }
 
 func (runner sudoCommandRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {

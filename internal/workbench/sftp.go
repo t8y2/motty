@@ -578,6 +578,8 @@ func (state *State) openSFTP(session *Session) {
 	connection := session.conn
 	if view.ownConnection() {
 		connection = view.dedicated.conn
+	} else if session.usesAuxiliaryConnection() {
+		connection = nil
 	}
 	view.attachFilesTransport(connection, session.host.Transfer, state.notifyFor(session))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
@@ -612,13 +614,18 @@ func (state *State) openSFTP(session *Session) {
 	}
 	if view.dedicated != nil && !view.dedicated.ready {
 		view.busy, view.operation = true, sftpclient.OperationList
-		view.status = sftpStatus{text: state.messages.SFTPDedicatedConnecting}
+		connecting := state.messages.SFTPDedicatedConnecting
+		if session.usesAuxiliaryConnection() {
+			connecting = state.messages.AuxConnConnecting
+		}
+		view.status = sftpStatus{text: connecting}
 		return
 	}
-	if session.fileConnectionSeparate && !view.ownConnection() {
-		// This server already refused a channel on the terminal transport:
-		// opening the files the same way would fail the same way, so the panel
-		// connects for itself from the start.
+	if (session.fileConnectionSeparate || session.usesAuxiliaryConnection()) && !view.ownConnection() {
+		// This server either already refused a channel on the terminal
+		// transport, or the host is configured to run auxiliary features on an
+		// independent SSH connection: dial a connection of the panel's own from
+		// the start without touching the terminal transport.
 		path := fallback
 		if useStartup {
 			path = startPath
@@ -897,8 +904,9 @@ func (state *State) clickSFTP(id gfx.ID) {
 	}
 	if id == hitSFTPOpen {
 		// A panel left open by another split or a previous connection must
-		// wait for the user to request this gateway's subsystem.
-		if session != nil && session.interactiveSFTP && session.files == nil && state.filesPanelShown() {
+		// wait for the user to request this gateway's subsystem or auxiliary
+		// connection.
+		if session != nil && (session.interactiveSFTP || session.usesAuxiliaryConnection()) && session.files == nil && state.filesPanelShown() {
 			state.openSFTP(session)
 			return
 		}
@@ -1036,6 +1044,12 @@ func (state *State) clickSFTP(id gfx.ID) {
 	}
 	switch {
 	case id == hitSFTPRefresh && !view.busy:
+		if session.usesAuxiliaryConnection() && !view.ownConnection() {
+			if view.dedicated == nil {
+				state.startFileConnection(session, view, view.path, false, "")
+			}
+			return
+		}
 		view.forgetListings() // refresh means: trust nothing remembered
 		stopSFTPSearch(&view.sftpFolder)
 		target, _ := state.prepareSFTPReverify(view, view.path, true)

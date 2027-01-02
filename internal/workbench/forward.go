@@ -1574,12 +1574,15 @@ func (state *State) forwardHostAvailable(forward forwardRecord) bool {
 }
 
 func (state *State) connectedSessionForHost(host Host, preferred *Session) *Session {
-	if preferred != nil && preferred.conn != nil && preferred.phase == sshconn.PhaseConnected && preferred.host.ID == host.ID {
+	if host.interactiveAuxConn() {
+		return nil
+	}
+	if preferred != nil && preferred.conn != nil && preferred.phase == sshconn.PhaseConnected && preferred.host.ID == host.ID && !preferred.usesAuxiliaryConnection() {
 		return preferred
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.conn != nil && session.phase == sshconn.PhaseConnected && session.host.ID == host.ID {
+		if session.conn != nil && session.phase == sshconn.PhaseConnected && session.host.ID == host.ID && !session.usesAuxiliaryConnection() {
 			return session
 		}
 	}

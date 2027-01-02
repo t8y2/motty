@@ -15,7 +15,7 @@ var hitSFTPDetachPanel = tree.ID(sftpHits, "detach-panel")
 // gateway, only a user action may create its first file view on this dial.
 func (session *Session) needsFilePanelWorker() bool {
 	if session.files == nil {
-		return !session.interactiveSFTP
+		return !session.interactiveSFTP && !session.usesAuxiliaryConnection()
 	}
 	return !session.files.local && session.files.worker == nil
 }

@@ -89,6 +89,23 @@ func (state *State) openSFTPWindow(source *Session) {
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
 	w := state.ensureSFTPWorkspaceOnEntry(false)
 	state.clearBroadcast()
+	if source.usesAuxiliaryConnection() {
+		if existing, side := w.findOpenTabForHost(source.host); existing != nil {
+			w.selectPaneTab(side, existing.id)
+			if existing.pendingConnect {
+				w.connectPendingTab(existing, false)
+			}
+			state.presentSFTPWorkspace(useWindow)
+			state.save()
+			w.invalidate()
+			return
+		}
+		side := w.targetSideForRemoteEntry()
+		w.openRemoteTabFromHost(side, source.host, "", true)
+		state.presentSFTPWorkspace(useWindow)
+		w.invalidate()
+		return
+	}
 	if existing, side := w.findOpenTabForSession(source); existing != nil {
 		w.selectPaneTab(side, existing.id)
 		if existing.pendingConnect {

@@ -280,8 +280,12 @@ func (state *State) disconnect(session *Session) {
 	state.cancelReconnect(session)
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	state.stopSessionForwards(session.ID, true)
+	state.stopSessionOnlyForwards(session, true)
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
+	if state.remote.session == session.ID {
+		state.stopAuxConnection(&state.remote.aux)
+	}
 	if session.conn != nil {
 		session.conn.Cancel()
 	}

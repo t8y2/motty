@@ -629,7 +629,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
-		InteractiveSFTP:         host.InteractiveOnly && !host.DeviceConsole && host.InteractiveSFTP,
+		InteractiveSFTP:         host.InteractiveOnly && !host.DeviceConsole && !host.InteractiveAuxConn && host.InteractiveSFTP,
 		ProbesRefused:           host.ProbesRefused,
 		NoProbes:                host.Protocol == protocolSFTP,
 		DeviceConsole:           host.DeviceConsole,
