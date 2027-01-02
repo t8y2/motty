@@ -112,14 +112,19 @@ func TestWriteSizesColumnsToTheirWidestValue(t *testing.T) {
 	}
 }
 
-func TestWriteDropsCharactersNoSpreadsheetCanHold(t *testing.T) {
-	sheet := Sheet{Header: []string{"名称"}, Rows: [][]Cell{{TextCell("a\x00b\x07c")}}}
-	read, err := Read(writeSheet(t, sheet))
+func TestWriteEscapesCharactersXMLCannotHold(t *testing.T) {
+	const want = "a\x00b\x07c"
+	sheet := Sheet{Header: []string{"名称"}, Rows: [][]Cell{{TextCell(want)}}}
+	data := writeSheet(t, sheet)
+	if shared := writtenPart(t, data, "xl/sharedStrings.xml"); !strings.Contains(shared, "a_x0000_b_x0007_c") {
+		t.Fatalf("shared strings do not encode the control characters: %q", shared)
+	}
+	read, err := Read(data)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if got := read.Rows[1].Cells[0]; got != "abc" {
-		t.Fatalf("cell = %q, want abc", got)
+	if got := read.Rows[1].Cells[0]; got != want {
+		t.Fatalf("cell = %q, want %q", got, want)
 	}
 }
 
