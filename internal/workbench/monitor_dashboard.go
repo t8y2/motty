@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,19 +160,19 @@ func (d *dashboardState) panelDefinitions() []monitoring.Panel {
 	return panels
 }
 
-// dashboardLocalHostID is the reserved panel host id that names this computer.
-// It is not a saved host: no catalog entry has it, and dashboardHost builds the
-// Host from the running program. A panel that lists it monitors the computer
-// Motty runs on, without an SSH server or a host record.
-const dashboardLocalHostID = "local"
+// The space keeps this reference outside the saved catalog ID namespace.
+const dashboardLocalHostID = "local monitor"
 
-// dashboardHostEligible reports whether a host can be a row of a panel: a
-// saved SSH host the probes can reach, or this computer itself.
+// dashboardHostEligible reports whether this platform can sample the target.
 func dashboardHostEligible(h Host) bool {
 	if h.ID == localHostID {
-		return true
+		return runtime.GOOS != "js" && monitorSupported(h.System)
 	}
 	return h.isSSH() && !h.bootTerminal() && !h.probesDisabled()
+}
+
+func dashboardCanOpenTerminal(h Host) bool {
+	return h.ID != 0 && (h.ID != localHostID || dashboardHostEligible(h))
 }
 
 // dashboardLocalHost is the dashboard's stand-in for this computer: the shape a
@@ -871,7 +872,7 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			s.save()
 		}
 	case id.Scope() == hitDashboardTerminalList:
-		if h, ok := s.dashboardHostByItem(item(id)); ok {
+		if h, ok := s.dashboardHostByItem(item(id)); ok && dashboardCanOpenTerminal(h) {
 			if h.ID == localHostID {
 				s.openLocalTerminal()
 			} else {

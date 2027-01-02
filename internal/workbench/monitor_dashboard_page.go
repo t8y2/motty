@@ -424,7 +424,7 @@ func (state *State) declareDashboardRowControlBoxes(p *monitoring.Panel, h Host,
 			ui.Icon(lucideIcons[iconChevronRight]).Size(10, 10).Color(state.pal.muted).Shrink(0)
 		})
 	}
-	if h.ID != 0 {
+	if dashboardCanOpenTerminal(h) {
 		state.declareIconButton(hitDashboardTerminalList.At(dashboardHostItem(h)), iconTerminal, m.Terminal, false, iconButtonQuiet).
 			Absolute().Left(controls.terminal.X).Top(y+controls.terminal.Y).Size(controls.terminal.Width, controls.terminal.Height)
 		if source := state.dashboard.sources[h.CatalogID]; dashboardCanSudo(source) {

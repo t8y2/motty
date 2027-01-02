@@ -4790,7 +4790,7 @@ var traditionalDashboard = DashboardMessages{
 	NameRequired: "請輸入面板名稱（最多 40 字）", DuplicateName: "已存在同名面板", HostsRequired: "請至少選擇一台主機", DeletePrompt: "刪除此監控面板？採集將停止並清除面板歷史。",
 	Sampling: "採集", Retention: "保留", Every: "每 %d 秒", Minutes: "%d 分鐘", Hours: "%d 小時", Count: "共 %d 台主機", Collecting: "%d / %d 主機採集中",
 	Waiting: "未開始", Connecting: "連線中", Live: "監控中", Stopped: "已停止", Failed: "採集失敗", Unsupported: "暫不支援採集", Missing: "主機已移除", Updated: "最近更新",
-	CPU: "CPU", Memory: "記憶體", Disk: "磁碟", Network: "網路收發", Receive: "接收", Send: "傳送", Read: "讀取", Write: "寫入", Terminal: "開啟終端機", Retry: "重試", PickerHint: "可跨群組選擇主機和本機。建立後點選「開始監控」才會連線並採集。", ResizeColumn: "調整欄寬",
+	CPU: "CPU", Memory: "記憶體", Disk: "磁碟", Network: "網路收發", Receive: "接收", Send: "傳送", Read: "讀取", Write: "寫入", Terminal: "開啟終端機", Retry: "重試", PickerHint: "建立面板後，點擊「開始監控」開始收集。", ResizeColumn: "調整欄寬",
 }
 
 var traditionalHostsPanel = HostsPanelMessages{

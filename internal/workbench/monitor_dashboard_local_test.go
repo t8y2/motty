@@ -152,3 +152,24 @@ func TestDashboardPanelKeepsThisComputer(t *testing.T) {
 		t.Fatalf("normalizing a panel dropped this computer: %v", panel.Hosts)
 	}
 }
+
+func TestDashboardLocalReferenceKeepsImportedSSHHost(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	document, err := parsePlainHostCatalog([]byte(`{"format":"motty-host-catalog","version":1,"hosts":[{"id":"local","label":"Existing","address":"ssh.example","port":22}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, _ := state.applyHostCatalog(document); added != 1 {
+		t.Fatalf("added %d hosts, want 1", added)
+	}
+	if host, ok := state.dashboardHost("local"); !ok || host.ID == localHostID || host.Address != "ssh.example" {
+		t.Fatalf("dashboard resolves imported host to %+v, found %v", host, ok)
+	}
+	if validCatalogID(dashboardLocalHostID) {
+		t.Fatalf("local monitoring reference %q can be used as a saved host ID", dashboardLocalHostID)
+	}
+	local, ok := state.dashboardHost(dashboardLocalHostID)
+	if !ok || local.ID != localHostID {
+		t.Fatalf("dashboard resolves the local reference to %+v, found %v", local, ok)
+	}
+}
