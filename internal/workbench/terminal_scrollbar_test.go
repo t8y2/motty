@@ -200,6 +200,17 @@ func TestPaintScrollbarBarTakesEdge(t *testing.T) {
 					t.Fatalf("hidden scrollbar emitted hits: %+v", hidden.Hits())
 				}
 
+				transparent := theme
+				transparent.Border.Alpha = 0
+				transparent.MutedForeground.Alpha = 0
+				var faded gfx.Canvas
+				faded.BeginFrame()
+				paintScrollbarBar(&faded, transparent, geometry, vertical, id, "Scroll", "", true, false)
+				faded.EndFrame()
+				if hits := faded.Hits(); len(hits) != 1 || hits[0].TakesEdge {
+					t.Fatalf("transparent scrollbar must leave the resize edge available: %+v", hits)
+				}
+
 				var shown gfx.Canvas
 				shown.BeginFrame()
 				paintScrollbarBar(&shown, theme, geometry, vertical, id, "Scroll", "10", true, false)
@@ -254,8 +265,10 @@ func TestTerminalScrollbarsClaimWindowEdgeAcrossSizes(t *testing.T) {
 				t.Fatalf("expected scrollback history, got %d", term.presentedScrollback())
 			}
 
-			hits := view.Snapshot().Hits
 			grid := paintedRect(t, view, terminalTestHit(state, session))
+			check(view.Move(grid.X+grid.Width/2, grid.Y+grid.Height/2))
+			check(view.Rest())
+			hits := view.Snapshot().Hits
 			hID := terminalControlParts(session.ID).At(terminalPartHorizontalScrollbar)
 			vID := terminalTestScrollbar(session)
 			hTrack := paintedRect(t, view, hID)
