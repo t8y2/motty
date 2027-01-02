@@ -12,6 +12,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/keymap"
 	"motty/internal/term"
 )
@@ -774,6 +775,7 @@ func TestMiddleClickUsesPlatformPasteSource(t *testing.T) {
 	state.options.ClipboardText = func() (string, error) { return "CLIPBOARD_TEST", nil }
 	primaryRead := false
 	state.options.PrimarySelection = func() (string, error) { primaryRead = true; return "PRIMARY_TEST", nil }
+	state.terminalMenu.open = true
 	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
 
 	result := state.Pointer(gfx.PointerEvent{
@@ -804,7 +806,7 @@ func TestMiddleClickPasteOffDoesNotPaste(t *testing.T) {
 	shell := &fakeShell{done: make(chan struct{})}
 	session.term.shell = shell
 	session.term.screen.Write([]byte("\x1b[?2004h"))
-	state.terminalMiddleClickPasteOff = true
+	state.terminalMiddleClick = terminalMiddleClickOff
 	clipboardRead, primaryRead := false, false
 	state.options.ClipboardText = func() (string, error) { clipboardRead = true; return "CLIPBOARD_TEST", nil }
 	state.options.PrimarySelection = func() (string, error) { primaryRead = true; return "PRIMARY_TEST", nil }
@@ -834,7 +836,7 @@ func TestMiddleClickPasteOffStillReachesMouseReportingProgram(t *testing.T) {
 	shell := &fakeShell{done: make(chan struct{})}
 	session.term.shell = shell
 	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
-	state.terminalMiddleClickPasteOff = true
+	state.terminalMiddleClick = terminalMiddleClickOff
 	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
 	state.options.PrimarySelection = func() (string, error) { return "ls -la", nil }
 	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
@@ -848,6 +850,86 @@ func TestMiddleClickPasteOffStillReachesMouseReportingProgram(t *testing.T) {
 	}
 	if got, want := shell.typed(), "\x1b[<1;4;1M\x1b[<1;4;1m"; got != want {
 		t.Fatalf("middle click sent %q, want %q", got, want)
+	}
+}
+
+func TestMiddleClickMenuOpensTerminalMenuWithoutClipboardOrPointerUpClose(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	state.terminalMiddleClick = terminalMiddleClickMenu
+	clipboardRead, primaryRead := false, false
+	state.options.ClipboardText = func() (string, error) { clipboardRead = true; return "clipboard", nil }
+	state.options.PrimarySelection = func() (string, error) { primaryRead = true; return "primary", nil }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	hit := terminalTestHit(state, session)
+
+	down := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	if !down.Handled || !down.Repaint || !state.terminalMenu.open {
+		t.Fatalf("middle menu down = %+v, menu=%v", down, state.terminalMenu.open)
+	}
+	if clipboardRead || primaryRead || len(shell.input) != 0 {
+		t.Fatalf("middle menu touched paste sources: clipboard=%v primary=%v input=%q", clipboardRead, primaryRead, shell.input)
+	}
+	up := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonMiddle, Target: hit, Captured: true, X: x, Y: y, Viewport: state.viewport})
+	if !up.Handled || !state.terminalMenu.open {
+		t.Fatalf("middle menu up = %+v, menu=%v", up, state.terminalMenu.open)
+	}
+}
+
+func TestMiddleClickTerminalMenuDismissBackdropRealWindow(t *testing.T) {
+	for _, action := range []terminalMiddleClickAction{terminalMiddleClickPaste, terminalMiddleClickMenu, terminalMiddleClickOff} {
+		t.Run(string(action), func(t *testing.T) {
+			state, session, geometry := selectionState()
+			state.terminalMiddleClick = action
+			reads := 0
+			state.options.ClipboardText = func() (string, error) { reads++; return "clipboard", nil }
+			state.options.PrimarySelection = func() (string, error) { reads++; return "primary", nil }
+			x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+			state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport})
+			if !state.terminalMenu.open {
+				t.Fatal("right click did not open the terminal menu")
+			}
+			state.viewport = gfx.Size{Width: 1280, Height: 900}
+			view, err := headless.Open(state.WindowConfig(app.Config{
+				Title: "Motty", Width: 1280, Height: 900, Tree: Tree(), Paint: state.Paint,
+				OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+			}), nil, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			if err := view.Driver().Paint(); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Driver().ClickButton(1200, 850, gfx.PointerButtonMiddle); err != nil {
+				t.Fatal(err)
+			}
+			if state.terminalMenu.open || reads != 0 {
+				t.Fatalf("outside middle click left menu=%v or read clipboard %d times", state.terminalMenu.open, reads)
+			}
+		})
+	}
+}
+
+func TestShiftMiddleClickMenuOverridesMouseReporting(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	state.terminalMiddleClick = terminalMiddleClickMenu
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	hit := terminalTestHit(state, session)
+
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	if state.terminalMenu.open || !strings.Contains(string(shell.input), "\x1b[<1;") {
+		t.Fatalf("ordinary middle click did not report to the program: menu=%v input=%q", state.terminalMenu.open, shell.input)
+	}
+	shell.input = nil
+	state.terminalMenu.open = false
+	result := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Modifiers: gfx.ModifierShift, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	if !result.Handled || !state.terminalMenu.open || len(shell.input) != 0 {
+		t.Fatalf("Shift+middle click did not open menu: result=%+v menu=%v input=%q", result, state.terminalMenu.open, shell.input)
 	}
 }
 

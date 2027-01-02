@@ -61,6 +61,7 @@ const maxSearchQuery = 300
 type terminalMenu struct {
 	open    bool
 	session uint32
+	dismiss gfx.ID    // Viva's full-window backdrop hit for outside presses
 	block   uint64    // completed command under the pointer, independent of later scrolling
 	at      gfx.Point // window coordinates of the press that opened it
 	pointer gfx.Point // window coordinates of the latest pointer event
@@ -461,7 +462,7 @@ func (state *State) declareTerminalMenu() {
 		rows.chord(chord(shortcutAppLock))
 	}
 
-	state.declareRowsMenu(&state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu)
+	state.declareRowsMenuWithDismiss(&state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu, &state.terminalMenu.dismiss)
 }
 
 // actionIcon is the icon of the menu row of a detected action.

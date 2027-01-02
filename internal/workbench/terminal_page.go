@@ -6,6 +6,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/term"
 )
 
 // A terminal pane is declared inside the workbench page: the workspace names a
@@ -146,9 +147,32 @@ func (state *State) terminalControlPointer(session *Session, event gfx.PointerEv
 			}
 		}
 	}
+	if session.term.mouseButton != term.MouseButtonNone && (event.Kind == gfx.PointerMove || event.Kind == gfx.PointerUp || event.Kind == gfx.PointerExit) {
+		position := state.terminalPositionAt(session, event.X, event.Y)
+		linkPosition := terminalLinkPosition(session.term.screen, position)
+		if result, handled := state.terminalMousePointer(session, event, position, linkPosition); handled {
+			return result
+		}
+	}
 	if block := session.term.commandFoldTarget(event.Target); block != 0 {
+		middlePosition := state.terminalPositionAt(session, event.X, event.Y)
+		middleLinkPosition := terminalLinkPosition(session.term.screen, middlePosition)
+		if session.term.mouseButton != term.MouseButtonNone {
+			if result, handled := state.terminalMousePointer(session, event, middlePosition, middleLinkPosition); handled {
+				return result
+			}
+		}
+		if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonMiddle && event.Modifiers&gfx.ModifierShift == 0 && session.term.screen.Modes().Mouse != term.MouseOff {
+			if result, handled := state.terminalMousePointer(session, event, middlePosition, middleLinkPosition); handled {
+				return result
+			}
+		}
 		switch {
 		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary:
+			state.openTerminalMenu(session)
+			state.terminalMenu.block = block
+			return gfx.EventResult{Handled: true, Repaint: true}
+		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonMiddle && state.terminalMiddleClickAction() == terminalMiddleClickMenu:
 			state.openTerminalMenu(session)
 			state.terminalMenu.block = block
 			return gfx.EventResult{Handled: true, Repaint: true}

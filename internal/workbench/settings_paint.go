@@ -964,7 +964,10 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 			page.demoHint = messages.Tools.RightPasteShiftHint
 		}
 		page.demoToggleRow(settingsDemoRightPaste, state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
-		page.demoToggleRow(settingsDemoMiddlePaste, state.messages.Tools.MiddleClickPasteRow, state.messages.Tools.MiddleClickPasteDescription, !state.terminalMiddleClickPasteOff, hitSettingsMiddleClickPaste)
+		page.demo = settingsDemoMiddlePaste
+		middleClick := state.terminalMiddleClickAction()
+		settingsChoiceRow(page, state.messages.Tools.MiddleClickRow, state.messages.Tools.MiddleClickDescription, &middleClick, settingsMiddleClickChoices[:], state.settingsMiddleClickLabel,
+			func() { state.terminalMiddleClick = middleClick; state.save() }, nil)
 		page.toggleRow(messages.Tools.LinkDetectRow, "", !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
 		page.demoToggleRow(settingsDemoLinkClick, state.messages.Tools.LinkPlainClickRow, state.messages.Tools.LinkPlainClickDescription, state.terminalLinkPlainClick, hitSettingsLinkPlainClick)
 		page.demoToggleRow(settingsDemoCopyOnSelect, state.messages.Tools.CopyOnSelectRow, "", state.terminalCopyOnSelect, hitSettingsCopyOnSelect)

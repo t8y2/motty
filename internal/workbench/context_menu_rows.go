@@ -267,9 +267,22 @@ func (rows *menuRows) declare(after func(func()), menu *ui.MenuItems, choose fun
 // dialogs. The menu is named by dismiss: the identity its press-away used to have,
 // kept as the target of the page's menu.
 func (state *State) declareRowsMenu(open *bool, at gfx.Point, target gfx.ID, rows *menuRows, choose func(gfx.ID)) {
+	state.declareRowsMenuWithDismiss(open, at, target, rows, choose, nil)
+}
+
+// declareRowsMenuWithDismiss is declareRowsMenu with an optional place to
+// retain Viva's real full-window backdrop hit. Context menus have a zero-size
+// anchor hit as well as a separate dismiss backdrop, and pointer routing uses
+// the latter for presses outside the menu.
+func (state *State) declareRowsMenuWithDismiss(open *bool, at gfx.Point, target gfx.ID, rows *menuRows, choose func(gfx.ID), dismiss *gfx.ID) {
 	ui.PopupLayer(dialogLayer)
 	anchor := ui.Slot().Absolute().Left(at.X).Top(at.Y).Size(0, 0).HitWith(target, "", gfx.HitOptions{SkipFocus: true, SkipTab: true})
-	ui.ContextMenuAt(anchor, open, at, func(menu *ui.MenuItems) { rows.declare(state.after, menu, choose) })
+	ui.ContextMenuAt(anchor, open, at, func(menu *ui.MenuItems) {
+		if dismiss != nil {
+			*dismiss = menu.GetScope().At(ui.MenuDismiss)
+		}
+		rows.declare(state.after, menu, choose)
+	})
 }
 
 // declareAnchoredMenu declares an open menu over (or under) a rectangle of the window,

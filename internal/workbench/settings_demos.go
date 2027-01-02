@@ -413,7 +413,7 @@ func (state *State) settingsDemoFor(label string) settingsDemo {
 		return settingsDemoClickMove
 	case m.Tools.RightClickPasteRow:
 		return settingsDemoRightPaste
-	case m.Tools.MiddleClickPasteRow:
+	case m.Tools.MiddleClickRow:
 		return settingsDemoMiddlePaste
 	case m.Tools.LinkPlainClickRow:
 		return settingsDemoLinkClick

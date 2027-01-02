@@ -608,7 +608,8 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
-	row(settingsTerminal, tools.MiddleClickPasteRow, tools.MiddleClickPasteDescription)
+	rowSearch(settingsTerminal, tools.MiddleClickRow, tools.MiddleClickDescription,
+		strings.Join([]string{tools.MiddleClickPaste, tools.MiddleClickMenu, tools.MiddleClickOff, "中键粘贴", "鼠标中键", "打开菜单", "右键菜单", "paste", "menu", "off", "middle-click"}, " "))
 	row(settingsTerminal, tools.LinkDetectRow, "")
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")

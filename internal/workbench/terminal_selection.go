@@ -737,11 +737,17 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
-			wasOpen := state.terminalMenu.open
-			state.terminalMenu.open = false
-			if state.terminalMiddleClickPasteOff {
+			switch state.terminalMiddleClickAction() {
+			case terminalMiddleClickMenu:
+				return state.openTerminalMenuAt(session, terminal, position, event.Y)
+			case terminalMiddleClickOff:
+				wasOpen := state.terminalMenu.open
+				state.terminalMenu.open = false
 				return gfx.EventResult{Handled: true, Repaint: wasOpen}
 			}
+			// The paste choice is the historical middle-click behavior. It is the
+			// only choice that reads a platform clipboard source.
+			state.terminalMenu.open = false
 			if runtime.GOOS == "linux" {
 				if state.options.PrimarySelection != nil {
 					if value, err := state.options.PrimarySelection(); err == nil {
@@ -757,12 +763,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			// What reaches here is a Shift+right-click, or the setting off with a
 			// program that leaves the mouse to the terminal: the menu is the
 			// terminal's own.
-			state.openTerminalMenu(session)
-			if terminal.commandBlocksActive() {
-				state.terminalMenu.block = state.finishedCommandAt(terminal, state.terminalWindowLayout(session.ID), event.Y)
-			}
-			state.offerActionsAt(session, position)
-			return gfx.EventResult{Handled: true, Repaint: true}
+			return state.openTerminalMenuAt(session, terminal, position, event.Y)
 		}
 		if event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone {
 			return gfx.EventResult{}
@@ -978,6 +979,17 @@ func (terminal *terminal) pointerCursor() gfx.PointerCursor {
 		return gfx.PointerCursorDefault
 	}
 	return gfx.PointerCursorText
+}
+
+// openTerminalMenuAt opens the terminal context menu at the already-adjusted
+// cell position and records command and link actions for that same cell.
+func (state *State) openTerminalMenuAt(session *Session, terminal *terminal, position term.Position, y float32) gfx.EventResult {
+	state.openTerminalMenu(session)
+	if terminal.commandBlocksActive() {
+		state.terminalMenu.block = state.finishedCommandAt(terminal, state.terminalWindowLayout(session.ID), y)
+	}
+	state.offerActionsAt(session, position)
+	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 func (state *State) terminalMousePointer(session *Session, event gfx.PointerEvent, position term.Position, linkPosition term.BufferPosition) (gfx.EventResult, bool) {

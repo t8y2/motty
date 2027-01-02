@@ -44,6 +44,21 @@ func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
 	}
 }
 
+func TestMiddleClickZeroValueUsesPasteChoiceAndDemo(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.terminalMiddleClick = ""
+	if got, want := state.settingsDemoCaption(settingsDemoMiddlePaste), state.messages.SettingsDemos.MiddlePaste; got != want {
+		t.Fatalf("zero middle-click caption = %q, want %q", got, want)
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	if hit := settingsChoiceHitInRow(t, state, state.messages.Tools.MiddleClickRow, state.messages.Tools.MiddleClickPaste); !hit.Checked {
+		t.Fatal("zero middle-click value did not select Paste")
+	}
+}
+
 func TestSettingsHintsFollowActiveOptions(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.Chinese)
@@ -99,8 +114,8 @@ func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
 		{settingsTerminal, settingsTabTerminalDisplay, map[string]string{m.SettingsTerminalLigatures: m.SettingsTerminalLigaturesDescription}},
 		{settingsTerminal, settingsTabTerminalInput, map[string]string{
 			m.Tools.InputClickRow: m.Tools.InputClickDescription, m.Tools.RightClickPasteRow: m.Tools.RightClickPasteDescription,
-			m.Tools.MiddleClickPasteRow: m.Tools.MiddleClickPasteDescription,
-			m.Tools.LinkPlainClickRow:   m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
+			m.Tools.MiddleClickRow:    m.Tools.MiddleClickDescription,
+			m.Tools.LinkPlainClickRow: m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
 			m.SettingsTerminalClipboard: m.SettingsTerminalClipboardDescription, m.Tools.PasteConfirmRow: m.Tools.PasteConfirmDescription,
 			m.Tools.PasteImageRow: m.Tools.PasteImageDescription,
 		}},
