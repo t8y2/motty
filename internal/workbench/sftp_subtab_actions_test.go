@@ -606,7 +606,7 @@ func TestSFTPSubtabReviewRegressions(t *testing.T) {
 		state.setActiveSection(sectionSFTP)
 
 		liveB, _ := state.sessionByIDPointer(sessionB.ID)
-		tabB := w.openRemoteTabFromSessionAt(1, liveB, "/opt", true, false)
+		tabB := w.openRemoteTabFromSessionAt(1, liveB, "/opt", true, false, false)
 		w.openSubtabInTerminal(tabB)
 		if state.activeSection != sectionTerminal || state.deck.ActivePane(ws) != paneB || state.activeSessionID != sessionB.ID {
 			t.Fatalf("openSubtabInTerminal targeted wrong pane: section=%v activePane=%v want=%v activeSession=%d want=%d",

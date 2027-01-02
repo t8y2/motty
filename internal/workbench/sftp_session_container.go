@@ -211,7 +211,7 @@ func (state *State) prepareContainerFileConnection(session *Session, view *sftpV
 		if path == "" {
 			path = "/"
 		}
-		state.startFileConnection(session, view, path, false, "")
+		state.startFileConnection(session, view, path, false, nil)
 		return false
 	}
 	return true

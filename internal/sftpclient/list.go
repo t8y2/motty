@@ -156,7 +156,7 @@ func (worker *Worker) readDirectory(sub *subsystem, next request, result *Result
 	case next.namesOnly:
 		result.Path, result.Entries, result.Err = worker.listNames(ctx, client, next.remote)
 	case next.startupFolder:
-		result.Path, result.Entries, result.Err = worker.listStartupFolder(ctx, client, next.remote, next.fallback)
+		result.Path, result.Entries, result.Err = worker.listStartupFolder(ctx, client, next.remote, next.fallbacks)
 	default:
 		result.Path, result.Entries, result.Err = worker.list(ctx, client, next.remote)
 	}

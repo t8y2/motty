@@ -384,8 +384,8 @@ type request struct {
 	id            uint64
 	background    bool // a listing nobody is waiting on: its Result says so
 	startupFolder bool
-	fallback      string // the folder a startup folder listing falls back to, empty for the server's working directory
-	namesOnly     bool   // a listing for path completion: names and the directory bit
+	fallbacks     []string // startup folder fallbacks tried in order; empty means the server's working directory
+	namesOnly     bool     // a listing for path completion: names and the directory bit
 	listing       *pendingList
 	operation     Operation
 	remote        string
@@ -684,7 +684,13 @@ func (worker *Worker) ListWithID(remotePath string, id uint64) bool {
 // fallback when that folder cannot be read; an empty fallback is the server's
 // working directory.
 func (worker *Worker) ListStartupFolder(remotePath, fallback string, id uint64) bool {
-	return worker.enqueueList(request{remote: remotePath, listID: id, startupFolder: true, fallback: fallback})
+	return worker.ListStartupFolders(remotePath, []string{fallback}, id)
+}
+
+// ListStartupFolders lists remotePath, trying each fallback in order when a
+// folder cannot be read, and finally the server's working directory.
+func (worker *Worker) ListStartupFolders(remotePath string, fallbacks []string, id uint64) bool {
+	return worker.enqueueList(request{remote: remotePath, listID: id, startupFolder: true, fallbacks: slices.Clone(fallbacks)})
 }
 
 // Prefetch lists a directory ahead of need, for a caller that keeps what it
@@ -2373,7 +2379,7 @@ func isSubsystemLost(err error) bool {
 		err != nil && strings.HasPrefix(err.Error(), "failed to send packet")
 }
 
-func (worker *Worker) listStartupFolder(ctx context.Context, client Remote, directory, fallback string) (string, []Entry, error) {
+func (worker *Worker) listStartupFolder(ctx context.Context, client Remote, directory string, fallbacks []string) (string, []Entry, error) {
 	suffix, fromHome := StartupHomeSuffix(directory)
 	if fromHome || !path.IsAbs(directory) {
 		cwd, err := client.Getwd()
@@ -2389,7 +2395,16 @@ func (worker *Worker) listStartupFolder(ctx context.Context, client Remote, dire
 	if err == nil || ctx.Err() != nil {
 		return resolved, entries, err
 	}
-	return worker.list(ctx, client, fallback)
+	for _, fallback := range fallbacks {
+		if fallback == "" || fallback == directory {
+			continue // an empty fallback means the final Getwd() below
+		}
+		resolved, entries, err = worker.list(ctx, client, fallback)
+		if err == nil || ctx.Err() != nil {
+			return resolved, entries, err
+		}
+	}
+	return worker.list(ctx, client, "")
 }
 
 // Only browsing and path completion can use the safe siblings of an
