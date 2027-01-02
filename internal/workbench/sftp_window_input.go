@@ -1137,7 +1137,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if w.sudoSFTPOpen {
-		if event.Key == gfx.KeyEnter && !event.Repeat && event.Target == hitSudoSFTPPassword {
+		if w.sudoSFTP.confirmKey(event) {
 			if _, composing := w.sudoSFTP.password.Composition(); !composing {
 				w.submitSudoSFTP()
 			}

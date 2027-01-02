@@ -1785,6 +1785,7 @@ var EnglishMessages = Messages{
 	SFTPSudoHint:                       "Runs all remote file operations in this session with sudo privileges.",
 	SFTPSudoPassword:                   "Sudo password",
 	SudoPasswordPlaceholder:            "Enter password, or leave blank for passwordless sudo",
+	SudoPasswordUnavailable:            "Password unavailable",
 	SudoSessionOnlyNote:                "Held in memory for this session only and never saved to disk",
 	SudoConfirmEnable:                  "Enable sudo",
 	SFTPSudoBusy:                       "Finish or cancel active file operations before changing permissions.",

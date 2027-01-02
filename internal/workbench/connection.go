@@ -2373,7 +2373,7 @@ func (state *State) closeModal() {
 		state.sftpColumnEditor = sftpColumnSettingsUI{}
 	}
 	if state.modal == modalSudoSFTP {
-		state.sudoSFTP = sudoSFTPDialog{}
+		state.sudoSFTP.clear()
 	}
 	if state.modal == modalRemoteClipboard {
 		state.clipboardRequest = remoteClipboardRequest{}

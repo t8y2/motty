@@ -61,6 +61,7 @@ type detachedPanelWindow struct {
 	sftpPanel      sftpPanelScratch
 	sftpEmpty      sftpEmptyScratch
 	sftpColumnDrag sftpColumnHeaderDrag
+	sudo           *sudoSFTPDialog
 	closed         bool
 	docking        bool
 	onDockFn       func()
@@ -295,6 +296,7 @@ func (state *State) removeDetachedPanelRecord(w *detachedPanelWindow) {
 		return
 	}
 	if panelIsPerSession(w.panel) {
+		w.cancelSudo()
 		state.moduleWindows.sessionPanels = slices.DeleteFunc(state.moduleWindows.sessionPanels, func(other *detachedPanelWindow) bool {
 			return other == nil || other == w || other.closed
 		})
@@ -729,6 +731,9 @@ func (w *detachedPanelWindow) declareViewBody() {
 	switch w.panel {
 	case sidePanelFiles:
 		state.declareDetachedFilesBody(w.root, body)
+		if w.sudo != nil {
+			state.declareStyledSudoDialogActions(w.sudo, w.submitSudo, w.cancelSudo)
+		}
 	case sidePanelMonitor:
 		state.declareDetachedMonitorBody(body)
 	case sidePanelNotes:
@@ -995,7 +1000,7 @@ func (state *State) declareDetachedAssistantBody(body gfx.Rect) {
 }
 
 func (w *detachedPanelWindow) click(id gfx.ID) {
-	if w == nil || w.closed || w.owner == nil {
+	if w == nil || w.closed || w.owner == nil || w.sudo != nil {
 		return
 	}
 	state := w.owner
@@ -1066,6 +1071,13 @@ func (w *detachedPanelWindow) bodyKey(event gfx.KeyEvent) gfx.EventResult {
 	if w == nil || w.closed || w.owner == nil {
 		return gfx.EventResult{}
 	}
+	if w.sudo != nil {
+		if w.sudo.confirmKey(event) {
+			w.submitSudo()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{}
+	}
 	state := w.owner
 	switch w.panel {
 	case sidePanelFiles:
@@ -1120,7 +1132,7 @@ func (w *detachedPanelWindow) bodyKey(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
-	if w == nil || w.closed || w.owner == nil {
+	if w == nil || w.closed || w.owner == nil || w.sudo != nil {
 		return gfx.EventResult{}
 	}
 	state := w.owner
@@ -1260,6 +1272,12 @@ func (w *detachedPanelWindow) bodyTextInput(context app.TextInputContext) *app.T
 	state := w.owner
 	switch w.panel {
 	case sidePanelFiles:
+		if w.sudo != nil {
+			if context.ID == hitSudoSFTPPassword {
+				return &app.TextInput{Editor: &w.sudo.password}
+			}
+			return nil
+		}
 		var input *app.TextInput
 		w.withDetachedContext(true, func() { input = state.SFTPInput(context) })
 		return input

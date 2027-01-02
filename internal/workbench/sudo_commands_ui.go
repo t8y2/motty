@@ -38,8 +38,21 @@ func (state *State) toggleSudoCommands(session *Session, returnTools bool) {
 	if session.host.System == sshconn.SystemWindows {
 		return
 	}
-	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, commands: true, returnTools: returnTools}
-	for _, source := range state.dashboard.sources {
+	// A tools window presents a copy. Only its source owns the endpoint,
+	// credentials and live sudo state.
+	owner := state
+	if w := state.remoteWindow; w != nil {
+		var ok bool
+		if w.closed || session.conn != w.connection {
+			return
+		}
+		if owner, session, ok = w.source(); !ok {
+			return
+		}
+	}
+	state.sudoSFTP = owner.newSudoDialog(session)
+	state.sudoSFTP.commands, state.sudoSFTP.returnTools = true, returnTools
+	for _, source := range owner.dashboard.sources {
 		if &source.session == session {
 			state.sudoSFTP.dashboard = true
 			break

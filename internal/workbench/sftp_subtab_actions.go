@@ -70,6 +70,7 @@ func (w *sftpWindow) clearTransientUI() {
 	if w == nil {
 		return
 	}
+	w.clearPendingSudoSFTP()
 	w.cancelDrag()
 	w.cancelSubtabDrag()
 	w.cancelSubtabInline()
