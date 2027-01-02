@@ -45,6 +45,7 @@ var (
 	hitSnippets                = tree.ID(shellHits, "snippets")
 	hitPortForwarding          = tree.ID(shellHits, "port-forwarding")
 	hitKnownHosts              = tree.ID(shellHits, "known-hosts")
+	hitNetScan                 = tree.ID(shellHits, "netscan")
 	hitSettings                = tree.ID(shellHits, "settings")
 	hitWindowSettings          = tree.ID(shellHits, "window-settings")
 	hitWindowLocalTerminal     = tree.ID(shellHits, "window-local-terminal")
@@ -528,6 +529,8 @@ const (
 	sectionWorkspaces
 	// sectionDocument is a file or note editor hosted as a tab in the main window.
 	sectionDocument
+	// sectionNetScan is the built-in local network and port scanner page.
+	sectionNetScan
 )
 
 // State owns the complete interactive state of the window.
@@ -902,6 +905,7 @@ type State struct {
 	mobaEncoding       mobaEncodingPrompt
 	fileZillaFTPMode   fileZillaEncryptionPrompt
 	knownHosts         knownHostsView
+	netScan            netScanView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
 	selectedWorkspaceTemplateID   string
@@ -1764,6 +1768,7 @@ func (state *State) Close() {
 	state.closeRemoteContainerDetails()
 	state.remote.serial++
 	state.closeDashboard()
+	state.closeNetScan()
 	state.closeFontPickerPage()
 	state.flushTerminalDirectories()
 	state.closeRemoteToolsWindows()
@@ -1986,6 +1991,7 @@ func New(options Options) *State {
 // loadApplicationProfile runs once per window, after the profile can be read.
 func (state *State) loadApplicationProfile() {
 	state.initKnownHosts()
+	state.initNetScan()
 	if !state.elevated {
 		state.initSecrets()
 	}
@@ -2282,6 +2288,16 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 		if hit == hitSessionLogsSearch && state.activeSection == sectionSessionLogs {
 			return &state.sessionLogs.view.search
+		}
+		if state.activeSection == sectionNetScan {
+			switch hit {
+			case hitNetScanTarget:
+				return &state.netScan.target
+			case hitNetScanPortHost:
+				return &state.netScan.portHost
+			case hitNetScanPortRange:
+				return &state.netScan.portRange
+			}
 		}
 		if state.activeSection == sectionSnippets {
 			switch hit {
@@ -3072,6 +3088,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.save()
 	case id == hitKnownHosts:
 		state.openKnownHosts()
+	case id == hitNetScan:
+		state.openNetScan()
 	case state.devClick(id):
 		// The development-only component gallery handled it; a release build has
 		// no such page, so this is never its click.
@@ -3208,6 +3226,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 	case tree.Within(id.Scope(), knownHostsHits):
 		state.clickKnownHosts(id)
+	case tree.Within(id.Scope(), netScanHits):
+		state.clickNetScan(id)
 	case id.Scope() == hitShortcutRowList:
 		state.openShortcutCapture(shortcutAction(uint32(item(id))) + 1)
 	case tree.Within(id.Scope(), proxiesHits):
@@ -4801,6 +4821,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.sessionLogsKey(event); handled {
+		return result
+	}
+	if result, handled := state.netScanKey(event); handled {
 		return result
 	}
 	if result, handled := state.updateKey(event); handled {
