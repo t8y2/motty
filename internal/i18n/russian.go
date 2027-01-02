@@ -5938,3 +5938,33 @@ var russianMessages = Messages{
 	ConnChangedShort:           "Ключ хоста изменился. Никакие данные не отправлены.",
 	ConnSessionEnded:           "Сервер завершил сеанс (например, кто-то вошёл в систему на удалённом компьютере). Автоматического переподключения не будет.",
 }
+
+var russianKeychain = KeychainMessages{
+	SelectAll:                 "Выбрать все ключи SSH",
+	SelectRow:                 "Выбрать ключ SSH",
+	SelectedFmt:               "Выбрано ключей SSH: %d",
+	CopySelectedPublic:        "Скопировать открытые ключи",
+	ExportSelectedPublic:      "Экспортировать открытые ключи",
+	RemoveSelected:            "Удалить выбранные",
+	BatchDeleteTitle:          "Удалить выбранные ключи SSH?",
+	BatchDeleteDescriptionFmt: "Удалить ключи SSH (%d)? Ключи, используемые хостом или учётными данными, останутся.",
+	BatchDeleteUsedFmt:        "Оставлен: %s",
+	BatchDeleteUnused:         "Хосты и учётные данные не используют этот ключ; он будет удалён.",
+	BatchDeleteIdentitiesFmt:  "Используют учётные данные: %s",
+	DeleteSelectedFmt:         "Удалено ключей SSH: %d",
+	PublicCopiedSelectedFmt:   "Скопировано открытых ключей: %d",
+	ExportedSelectedFmt:       "Экспортировано открытых ключей: %d",
+}
+
+var russianCredentialSelection = CredentialSelectionMessages{
+	SelectAll:           "Выбрать все учётные данные",
+	SelectRowLabel:      "Выбрать учётные данные",
+	SelectedFmt:         "Выбрано учётных данных: %d",
+	CopySelected:        "Копировать имена пользователей",
+	CopiedSelectedFmt:   "Скопировано имён пользователей: %d",
+	ClearSelection:      "Снять выделение",
+	DeleteSelected:      "Удалить выбранные",
+	DeleteSelectedTitle: "Удалить выбранные учётные данные?",
+	DeleteSelectedFmt:   "Удалить выбранные учётные данные (%d)? Их пароли удалятся, хосты сохранят имена пользователей и будут использовать пароли хостов.",
+	DeletedSelectedFmt:  "Удалено учётных данных: %d",
+}

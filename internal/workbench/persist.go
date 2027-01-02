@@ -1377,6 +1377,13 @@ func (state *State) saveWithResultWithoutRefresh() (saveErr error) {
 }
 
 func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool, expected ...configstore.Key) (saveErr error) {
+	return state.saveWithResultModeRecoveryKinds(flushSync, refreshConflict, notify, nil, expected...)
+}
+
+// saveWithResultModeRecoveryKinds saves a snapshot only if every listed record
+// kind still matches the state this window loaded. Batch key and identity
+// removal use it so a host reference another window added cannot race deletion.
+func (state *State) saveWithResultModeRecoveryKinds(flushSync, refreshConflict, notify bool, expectedKinds []string, expected ...configstore.Key) (saveErr error) {
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
@@ -1399,7 +1406,7 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		saveErr = errors.New("configuration store is unavailable")
 	default:
 		snapshot := state.snapshotWithHosts(state.lastSaved().Hosts)
-		result := state.persisted.commit(snapshot, expected...)
+		result := state.persisted.commitGuarded(snapshot, expectedKinds, expected...)
 		state.persist.catalog = savedCatalog{snapshot.Hosts, snapshot.LoginSteps}
 		saveErr = state.finishCommit(result, flushSync, notify)
 		if refreshConflict && len(expected) == 0 {
@@ -1515,17 +1522,23 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 
 // commit has exclusive ownership of p. It never reads the live window.
 func (p *persisted) commit(snapshot savedState, expected ...configstore.Key) saveOutcome {
+	return p.commitGuarded(snapshot, nil, expected...)
+}
+
+// commitGuarded lets deletion transactions compare whole reference collections
+// and their changes in one store commit.
+func (p *persisted) commitGuarded(snapshot savedState, expectedKinds []string, expected ...configstore.Key) saveOutcome {
 	changes := changedSavedFields(p.last, snapshot)
-	if p.has && len(changes) == 0 && len(expected) == 0 {
+	if p.has && len(changes) == 0 && len(expected) == 0 && len(expectedKinds) == 0 {
 		return saveOutcome{}
 	}
 	var shared, handled bool
 	var err error
-	if p.has && len(expected) == 0 {
-		shared, handled, err = writeChangedFields(p.store, p.base, p.defaults, changes)
+	if p.has && len(expected) == 0 && len(expectedKinds) == 0 {
+		shared, handled, err = writeChangedFieldsGuarded(p.store, p.base, p.defaults, changes, expectedKinds)
 	}
 	if !handled {
-		shared, err = writeConfig(p.store, p.base, p.defaults, snapshot, expected...)
+		shared, err = writeConfigGuarded(p.store, p.base, p.defaults, snapshot, expectedKinds, expected...)
 	}
 	if err != nil {
 		return saveOutcome{err: err}

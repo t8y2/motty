@@ -2017,6 +2017,23 @@ var EnglishMessages = Messages{
 	ConnChangedShort:           "The host key has changed. Nothing was sent.",
 	ConnSessionEnded:           "The server ended the session (for example, someone signed in on that computer). It will not reconnect automatically.",
 }
+
+var englishKeychain = KeychainMessages{
+	SelectAll:                 "Select all SSH keys",
+	SelectRow:                 "Select SSH key",
+	SelectedFmt:               "%d SSH keys selected",
+	CopySelectedPublic:        "Copy public keys",
+	ExportSelectedPublic:      "Export public keys",
+	RemoveSelected:            "Remove selected",
+	BatchDeleteTitle:          "Remove selected SSH keys?",
+	BatchDeleteDescriptionFmt: "Remove %d selected keys? Keys referenced by a host or login identity will be kept.",
+	BatchDeleteUsedFmt:        "Kept: %s",
+	BatchDeleteUnused:         "No host or identity uses this key. It will be removed.",
+	BatchDeleteIdentitiesFmt:  "Used by identities: %s",
+	DeleteSelectedFmt:         "Removed %d SSH keys",
+	PublicCopiedSelectedFmt:   "Copied %d public keys",
+	ExportedSelectedFmt:       "Exported %d public keys",
+}
 var englishAIPanel = AIPanelMessages{
 	Title:     "AI assistant",
 	ToggleTip: "AI assistant",

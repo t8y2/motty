@@ -70,6 +70,10 @@ func changesConfiguration(changes []savedFieldChange) bool {
 // and the collapsed names go into this device's own JSON. handled is false only
 // for a state version field.
 func writeChangedFields(store *configstore.Store, base *configBase, defaults configDefaults, changes []savedFieldChange) (shared, handled bool, err error) {
+	return writeChangedFieldsGuarded(store, base, defaults, changes, nil)
+}
+
+func writeChangedFieldsGuarded(store *configstore.Store, base *configBase, defaults configDefaults, changes []savedFieldChange, expectedKinds []string) (shared, handled bool, err error) {
 	var entries []configstore.Entry
 	records := false
 	for _, c := range changes {
@@ -236,11 +240,11 @@ func writeChangedFields(store *configstore.Store, base *configBase, defaults con
 		}
 	}
 	if !records {
-		shared, err = writeDelta(store, base, nil, nil, nil, local)
+		shared, err = writeDeltaGuarded(store, base, nil, nil, nil, local, expectedKinds)
 		return shared, true, err
 	}
 	sortEntries(entries)
-	shared, err = writeEntries(store, base, entries, local)
+	shared, err = writeEntriesGuarded(store, base, entries, local, expectedKinds)
 	if err == nil {
 		base.maxOrd = nextOrd
 	}

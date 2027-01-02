@@ -2398,6 +2398,7 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalDeleteRule {
 		state.ruleDelete = ruleDelete{}
+		state.keychainDeleteReview = keychainDeleteReview{}
 	}
 	if state.modal == modalCredential {
 		state.credentialForm = credentialUI{} // the password does not stay in the form

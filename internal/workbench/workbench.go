@@ -206,22 +206,30 @@ var (
 
 // Key management: its page and the rows of its table.
 var (
-	hitKeysAdd         = tree.ID(keysHits, "keys-add")
-	hitKeysImport      = tree.ID(keysHits, "keys-import")
-	hitKeysPaste       = tree.ID(keysHits, "keys-paste")
-	hitKeysGenerate    = tree.ID(keysHits, "keys-generate")
-	hitKeysCopyPublic  = tree.ID(keysHits, "keys-copy-public")
-	hitKeysCopyPrivate = tree.ID(keysHits, "keys-copy-private")
-	hitKeysExport      = tree.ID(keysHits, "keys-export")
-	hitKeysMore        = tree.ID(keysHits, "keys-more")
-	hitKeysDeploy      = tree.ID(keysHits, "keys-deploy")
-	hitKeysMenuDismiss = tree.ID(keysHits, "keys-menu-dismiss")
-	hitKeysEdit        = tree.ID(keysHits, "keys-edit")
-	hitKeysRemove      = tree.ID(keysHits, "keys-remove")
-	hitKeysPassphrase  = tree.ID(keysHits, "keys-passphrase")
-	hitKeysCertificate = tree.ID(keysHits, "keys-certificate")
-	hitKeysScrollThumb = tree.ID(keysHits, "keys-scroll-thumb")
-	hitKeyRowList      = tree.Sub(keysHits, tree.Name("key-row"))
+	hitKeysAdd                  = tree.ID(keysHits, "keys-add")
+	hitKeysImport               = tree.ID(keysHits, "keys-import")
+	hitKeysPaste                = tree.ID(keysHits, "keys-paste")
+	hitKeysGenerate             = tree.ID(keysHits, "keys-generate")
+	hitKeysCopyPublic           = tree.ID(keysHits, "keys-copy-public")
+	hitKeysCopyPrivate          = tree.ID(keysHits, "keys-copy-private")
+	hitKeysExport               = tree.ID(keysHits, "keys-export")
+	hitKeysMore                 = tree.ID(keysHits, "keys-more")
+	hitKeysDeploy               = tree.ID(keysHits, "keys-deploy")
+	hitKeysMenuDismiss          = tree.ID(keysHits, "keys-menu-dismiss")
+	hitKeysCopySelectedPublic   = tree.ID(keysHits, "keys-copy-selected-public")
+	hitKeysExportSelectedPublic = tree.ID(keysHits, "keys-export-selected-public")
+	hitKeysRemoveSelected       = tree.ID(keysHits, "keys-remove-selected")
+	hitKeysDeleteReviewDismiss  = tree.ID(keysHits, "keys-delete-review-dismiss")
+	hitKeysDeleteReviewClose    = tree.ID(keysHits, "keys-delete-review-close")
+	hitKeysDeleteReviewCancel   = tree.ID(keysHits, "keys-delete-review-cancel")
+	hitKeysDeleteReviewConfirm  = tree.ID(keysHits, "keys-delete-review-confirm")
+	hitKeysEdit                 = tree.ID(keysHits, "keys-edit")
+	hitKeysRemove               = tree.ID(keysHits, "keys-remove")
+	hitKeysClearSelection       = tree.ID(keysHits, "keys-clear-selection")
+	hitKeysPassphrase           = tree.ID(keysHits, "keys-passphrase")
+	hitKeysCertificate          = tree.ID(keysHits, "keys-certificate")
+	hitKeysScrollThumb          = tree.ID(keysHits, "keys-scroll-thumb")
+	hitKeyRowList               = tree.Sub(keysHits, tree.Name("key-row"))
 )
 
 // Local forwarding: its page and dialog.
@@ -724,19 +732,21 @@ type State struct {
 	forwardTunnels []*forwardTunnel
 	// webBrowsers are the SSH browser windows web links opened through a jump
 	// route; they have no terminal or tab and live while their browser does.
-	webBrowsers        []*webRouteBrowser
-	selectedIdentityID uint32
-	selectedForwardID  uint32
-	selectedProxyID    uint32
-	forwardList        ui.ListState
-	forwardRowDecl     func(ui.ListRow)
-	forwardBrowsers    []forwardBrowserRow
-	keysTable          ui.TableState
-	credentialsTable   ui.TableState
-	credentialRows     credentialTableSource
-	credentialColumns  [3]components.TableColumn
-	// keychainTab is the Keychain page's tab; selectedCredentialID is the
-	// identity its table has selected.
+	webBrowsers          []*webRouteBrowser
+	selectedIdentityID   uint32
+	selectedForwardID    uint32
+	selectedProxyID      uint32
+	forwardList          ui.ListState
+	forwardRowDecl       func(ui.ListRow)
+	forwardBrowsers      []forwardBrowserRow
+	keysTable            ui.TableState
+	credentialsTable     ui.TableState
+	keySelection         keychainSelection
+	credentialSelection  keychainSelection
+	keychainDeleteReview keychainDeleteReview
+	credentialRows       credentialTableSource
+	credentialColumns    [3]components.TableColumn
+	// Each Keychain tab keeps its own checked rows and keyboard cursor.
 	keychainTab, keychainChoice uint8
 	keychainTabLabel            func(uint8) string
 	selectedCredentialID        string
@@ -866,14 +876,21 @@ type State struct {
 	// keysRowMenu the one a right click opened on a key's row, at keysRowMenuAt.
 	keysMore, keysRowMenu bool
 	keysRowMenuAt         gfx.Point
-	hostsBounds           gfx.Rect // the hosts page as last painted; the menus anchor to it
-	hostsGridViewport     gfx.Rect // the card grid's absolute viewport as last painted
-	terminalMenu          terminalMenu
-	ghostMenu             ghostMenu
-	hostGroupEditor       text.Editor
-	groupActions          hostGroupActions
-	tabRename             tabRename
-	tabInline             tabInline
+	// keysSelectionMenu and credentialsSelectionMenu are the batch-action menus
+	// of the corresponding table while multiple rows are selected.
+	keysSelectionMenu, credentialsSelectionMenu bool
+	// credentialRowMenu is the context menu opened on an identity row in the
+	// Keychain page, at credentialRowMenuAt.
+	credentialRowMenu   bool
+	credentialRowMenuAt gfx.Point
+	hostsBounds         gfx.Rect // the hosts page as last painted; the menus anchor to it
+	hostsGridViewport   gfx.Rect // the card grid's absolute viewport as last painted
+	terminalMenu        terminalMenu
+	ghostMenu           ghostMenu
+	hostGroupEditor     text.Editor
+	groupActions        hostGroupActions
+	tabRename           tabRename
+	tabInline           tabInline
 	// hostsSearchFocusDone records that the first paint of this window has
 	// decided where the keyboard goes; an empty window hands it to the hosts
 	// search box, where its first connection is named.
@@ -2819,7 +2836,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickAutofillConfirm(id)
 		return
 	case modalDeleteRule:
-		state.clickDeleteRuleDialog(id)
+		if !state.clickKeychainDeleteReview(id) {
+			state.clickDeleteRuleDialog(id)
+		}
 		return
 	case modalSnippetDelete:
 		state.clickSnippetDeleteDialog(id)

@@ -41,24 +41,79 @@ func (source *keyTableSource) Cell(row, column int) string {
 	return records[row].cells[column]
 }
 
-// syncKeyTable makes the table show the key the application selected.
-func (state *State) syncKeyTable() {
-	row := -1
-	for index := range state.identities {
-		if state.identities[index].ID == state.selectedIdentityID {
-			row = index
-			break
-		}
+// syncKeyTable keeps checkbox selection attached to the same key across a
+// refresh or an import while displaying the key the rest of the page uses.
+func (state *State) syncKeyTable() int {
+	seed := ""
+	if identity, ok := state.identityByID(state.selectedIdentityID); ok {
+		seed = identity.Path
 	}
-	state.keysTable.Select(row)
+	row := state.keySelection.sync(&state.keysTable, len(state.identities), seed, func(index int) string {
+		return state.identities[index].Path
+	})
+	return row
 }
 
-// takeKeyTableSelection adopts the row a click or a key chose in the table.
+// takeKeyTableSelection adopts the cursor without changing the table's chosen
+// rows. Ctrl/Command and Shift gestures remain Viva's responsibility.
 func (state *State) takeKeyTableSelection() {
-	row := state.keysTable.Selected()
-	if row >= 0 && row < len(state.identities) {
+	if row := state.keysTable.Selected(); row >= 0 && row < len(state.identities) {
+		state.keySelection.active = state.identities[row].Path
 		state.selectIdentity(state.identities[row].ID)
 	}
+}
+
+func (state *State) selectedKeyRecords() []identityRecord {
+	selected := make([]identityRecord, 0, state.keySelection.checked.Len())
+	for row := range state.identities {
+		if state.keySelection.checked.Has(row) {
+			selected = append(selected, state.identities[row])
+		}
+	}
+	return selected
+}
+
+func (state *State) copySelectedPublicKeys() {
+	var publicKeys []string
+	for _, identity := range state.selectedKeyRecords() {
+		if identity.Error == "" && identity.PublicKey != "" {
+			publicKeys = append(publicKeys, identity.PublicKey)
+		}
+	}
+	if len(publicKeys) == 0 {
+		state.showActionInfo(state.messages.KeyTitle, state.messages.KeyPublicUnavailable)
+		return
+	}
+	state.writeClipboardText(strings.Join(publicKeys, "\n"), func() {
+		state.status = fmt.Sprintf(state.messages.Keychain.PublicCopiedSelectedFmt, len(publicKeys))
+	}, func(err error) {
+		state.showActionFailure(state.messages.KeyCopyPublic, err, state.messages.ActionFeedback.ClipboardFailed)
+	})
+}
+
+func (state *State) exportSelectedPublicKeys() {
+	var publicKeys []string
+	for _, identity := range state.selectedKeyRecords() {
+		if identity.Error == "" && identity.PublicKey != "" {
+			publicKeys = append(publicKeys, identity.PublicKey)
+		}
+	}
+	if len(publicKeys) == 0 {
+		state.showActionInfo(state.messages.KeyTitle, state.messages.KeyPublicUnavailable)
+		return
+	}
+	payload := []byte(strings.Join(publicKeys, "\n") + "\n")
+	count := len(publicKeys)
+	state.saveFileContent(app.SaveFileOptions{
+		Title: state.messages.KeyExportTitle, SuggestedName: "motty-public-keys.pub",
+	}, payload, func(name string, err error) {
+		clear(payload)
+		if err != nil {
+			state.showFileSaveFailure(state.messages.KeyExportTitle, err)
+		} else if name != "" {
+			state.status = fmt.Sprintf(state.messages.Keychain.ExportedSelectedFmt, count)
+		}
+	})
 }
 
 type identityRecord struct {
@@ -225,6 +280,7 @@ func (state *State) clickKeys(id gfx.ID) {
 		return
 	}
 	_ = state.loadVaultIdentities()
+	state.syncKeyTable()
 	switch {
 	case id == hitKeysAdd:
 		state.keysMenu = true
@@ -245,9 +301,23 @@ func (state *State) clickKeys(id gfx.ID) {
 	case id == hitKeysDeploy:
 		state.openHostKeyDeployment()
 	case id == hitKeysEdit:
-		state.editSelectedKey()
+		if state.keySelection.checked.Len() == 1 {
+			state.editSelectedKey()
+		}
 	case id == hitKeysRemove:
-		state.removeSelectedIdentity()
+		if state.keySelection.checked.Len() > 1 {
+			state.askDeleteSelectedKeys()
+		} else {
+			state.removeSelectedIdentity()
+		}
+	case id == hitKeysClearSelection:
+		state.keySelection.clear(&state.keysTable)
+	case id == hitKeysCopySelectedPublic:
+		state.copySelectedPublicKeys()
+	case id == hitKeysExportSelectedPublic:
+		state.exportSelectedPublicKeys()
+	case id == hitKeysRemoveSelected:
+		state.askDeleteSelectedKeys()
 	case id == hitKeysPassphrase:
 		state.openKeyPassphraseForm()
 	case id == hitKeysCertificate:
@@ -261,6 +331,15 @@ func (state *State) selectIdentity(id uint32) {
 	if _, ok := state.identityByID(id); ok {
 		state.selectedIdentityID = id
 		state.status = state.messages.KeySelected + state.identityName(id)
+	}
+}
+
+func (state *State) selectKeyRow(row int) {
+	if row >= 0 && row < len(state.identities) {
+		state.keysTable.Select(row)
+		state.keySelection.rightClick(&state.keysTable, row)
+		state.keySelection.active = state.identities[row].Path
+		state.selectIdentity(state.identities[row].ID)
 	}
 }
 
@@ -706,11 +785,13 @@ func (state *State) removeSelectedIdentity() {
 		if identity.ID != state.selectedIdentityID {
 			continue
 		}
-		for _, host := range state.hosts {
-			if host.Auth == authPrivateKey && identity.Fingerprint != "" && host.Identity == identity.Fingerprint {
-				state.showActionWarning(state.messages.KeyTitle, fmt.Sprintf(state.messages.KeyInUseFmt, host.Label))
-				return
+		if hosts, linked := keyFingerprintUse(identity, state.hosts, state.credentials); len(hosts)+len(linked) > 0 {
+			if len(hosts) > 0 {
+				state.showActionWarning(state.messages.KeyTitle, fmt.Sprintf(state.messages.KeyInUseFmt, hosts[0]))
+			} else {
+				state.showActionWarning(state.messages.KeyTitle, fmt.Sprintf(state.messages.Keychain.BatchDeleteIdentitiesFmt, linked[0]))
 			}
+			return
 		}
 		if identity.Stored {
 			state.confirmDeleteStoredKey(identity)
@@ -719,8 +800,15 @@ func (state *State) removeSelectedIdentity() {
 		state.identities = slices.Delete(state.identities, index, index+1)
 		state.selectedIdentityID = 0
 		if len(state.identities) > 0 {
-			state.selectedIdentityID = state.identities[min(index, len(state.identities)-1)].ID
+			next := min(index, len(state.identities)-1)
+			state.selectedIdentityID = state.identities[next].ID
+			state.keySelection.active = state.identities[next].Path
+		} else {
+			state.keySelection.active = ""
 		}
+		state.keySelection.rows = nil
+		state.keySelection.checked.Clear()
+		state.keySelection.initialized = false
 		state.status = state.messages.KeyRemoved + identity.Name
 		state.refreshIdentityCount()
 		state.save()
@@ -1181,8 +1269,15 @@ func (state *State) deleteStoredKey(identity identityRecord) string {
 		state.identities = slices.Delete(state.identities, index, index+1)
 		state.selectedIdentityID = 0
 		if len(state.identities) > 0 {
-			state.selectedIdentityID = state.identities[min(index, len(state.identities)-1)].ID
+			next := min(index, len(state.identities)-1)
+			state.selectedIdentityID = state.identities[next].ID
+			state.keySelection.active = state.identities[next].Path
+		} else {
+			state.keySelection.active = ""
 		}
+		state.keySelection.rows = nil
+		state.keySelection.checked.Clear()
+		state.keySelection.initialized = false
 	}
 	state.refreshIdentityCount()
 	state.status = fmt.Sprintf(m.KeyDeletedFmt, identity.Name)
