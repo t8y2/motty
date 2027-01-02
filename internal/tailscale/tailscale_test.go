@@ -3,6 +3,7 @@ package tailscale
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -185,8 +186,8 @@ func TestCappedBufferKeepsTheFirstLimitAndFlagsOverflow(t *testing.T) {
 	if n, err := buffer.Write([]byte("abcdef")); n != 6 || err != nil {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if buffer.String() != "abcd" || !buffer.overflow {
-		t.Fatalf("buffer = %q overflow=%v", buffer.String(), buffer.overflow)
+	if buffer.buf.String() != "abcd" || !buffer.overflow {
+		t.Fatalf("buffer = %q overflow=%v", buffer.buf.String(), buffer.overflow)
 	}
 }
 
@@ -195,5 +196,19 @@ func TestRunStatusHonorsCanceledContext(t *testing.T) {
 	cancel()
 	if _, err := runStatus(ctx, "tailscale"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("runStatus(canceled) = %v, want context.Canceled", err)
+	}
+}
+
+func TestCappedBufferLimitsStreamCopies(t *testing.T) {
+	buffer := &cappedBuffer{limit: 4}
+	for _, chunk := range []string{"abcd", "ef"} {
+		// As with a command pipe, let io.Copy choose the destination's fast path.
+		source := io.LimitReader(strings.NewReader(chunk), int64(len(chunk)))
+		if n, err := io.Copy(buffer, source); err != nil || n != int64(len(chunk)) {
+			t.Fatalf("Copy = %d, %v", n, err)
+		}
+		if buffer.buf.String() != "abcd" || buffer.overflow != (chunk == "ef") {
+			t.Fatalf("after %q: buffer = %q overflow=%v", chunk, buffer.buf.String(), buffer.overflow)
+		}
 	}
 }

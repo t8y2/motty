@@ -201,14 +201,14 @@ func runStatus(ctx context.Context, executable string) ([]byte, error) {
 	command.Stderr = stderr
 	if err := command.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, statusRunError(ctxErr, stderr.String())
+			return nil, statusRunError(ctxErr, stderr.buf.String())
 		}
-		return nil, statusRunError(err, stderr.String())
+		return nil, statusRunError(err, stderr.buf.String())
 	}
 	if stdout.overflow {
 		return nil, errors.New("tailscale status output is too large")
 	}
-	return stdout.Bytes(), nil
+	return stdout.buf.Bytes(), nil
 }
 
 // statusRunError explains a status command that failed. The daemon being
@@ -238,23 +238,18 @@ func statusRunError(err error, stderr string) error {
 // cappedBuffer keeps the first limit bytes written to it and records that the
 // rest were dropped, so a chatty command cannot grow without bound.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer // Embedding would let io.Copy bypass Write through ReadFrom.
 	limit    int
 	overflow bool
 }
 
 func (buffer *cappedBuffer) Write(data []byte) (int, error) {
-	room := buffer.limit - buffer.Len()
-	if room <= 0 {
-		buffer.overflow = buffer.overflow || len(data) > 0
-		return len(data), nil
-	}
-	if len(data) > room {
-		buffer.Buffer.Write(data[:room])
+	keep := min(len(data), buffer.limit-buffer.buf.Len())
+	if keep < len(data) {
 		buffer.overflow = true
-		return len(data), nil
 	}
-	return buffer.Buffer.Write(data)
+	buffer.buf.Write(data[:keep])
+	return len(data), nil
 }
 
 // Executable resolves the tailscale command-line client: tailscale on PATH,
