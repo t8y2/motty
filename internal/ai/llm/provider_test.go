@@ -256,6 +256,31 @@ func TestOpenAIToolCallsInterleavedAndEmptyArgs(t *testing.T) {
 	}
 }
 
+func TestOpenAIToolCallsWithoutIndexMatchByID(t *testing.T) {
+	body := oaData(`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","type":"function","function":{"name":"one","arguments":"{\"x\":"}}]}}]}`) +
+		oaData(`{"choices":[{"delta":{"tool_calls":[{"id":"call_b","type":"function","function":{"name":"two","arguments":"{\"y\":"}}]}}]}`) +
+		oaData(`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"arguments":"1}"}}]}}]}`) +
+		oaData(`{"choices":[{"delta":{"tool_calls":[{"id":"call_c","type":"function","function":{"name":"three","arguments":"{\"z\":3}"}}]}}]}`) +
+		oaData(`{"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"arguments":"2}"}}]}}]}`) + oaFinish("tool_calls")
+	srv := sseServer(t, body, false, nil)
+	ch, err := NewOpenAI(Config{BaseURL: srv.URL}).Stream(bg, simpleReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs := collect(t, ch)
+	if done := terminal(t, evs); done.Kind != EventDone {
+		t.Fatalf("done = %+v", done)
+	}
+	want := []ToolCall{
+		{ID: "call_a", Name: "one", Arguments: `{"x":1}`},
+		{ID: "call_b", Name: "two", Arguments: `{"y":2}`},
+		{ID: "call_c", Name: "three", Arguments: `{"z":3}`},
+	}
+	if got := toolCalls(evs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestOpenAINoDoneAfterFinish(t *testing.T) {
 	srv := sseServer(t, oaText("a")+oaData(`{"choices":[{"delta":{},"finish_reason":"stop"}]}`), false, nil)
 	ch, _ := NewOpenAI(Config{BaseURL: srv.URL}).Stream(bg, simpleReq)
