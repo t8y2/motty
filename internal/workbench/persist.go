@@ -44,6 +44,7 @@ type savedState struct {
 	// Local Terminal row once the user has opened it there.
 	LocalShellsExpanded   bool     `json:"local_shells_expanded,omitempty"`
 	ConnectExpandedGroups []string `json:"connect_expanded_groups,omitempty"`
+	NewTabHostID          string   `json:"new_tab_host_id,omitempty"`
 
 	MonitorPanels              []monitoring.Panel      `json:"monitor_panels,omitempty"`
 	MonitorActive              string                  `json:"monitor_active,omitempty"`
@@ -914,6 +915,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		LastLocalDirectory:           state.lastLocalDirectory,
 		RecentConnectSort:            state.recentConnectSort,
 		LocalShellsExpanded:          state.localShellsExpanded,
+		NewTabHostID:                 state.newTabHostID,
 		RecentConnections:            maps.Clone(state.recentConnections),
 		SFTPLastDirectories:          cloneSFTPLastDirectories(state.sftpLastDirs),
 		SSHAgent:                     savedAgent,
@@ -1728,6 +1730,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenShells = cleanShellPaths(saved.HiddenShells)
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
+	state.newTabHostID = saved.NewTabHostID
 	state.commandPalette.connectExpanded = make(map[string]bool, len(saved.ConnectExpandedGroups))
 	for _, name := range saved.ConnectExpandedGroups {
 		state.commandPalette.connectExpanded[connectPickerTreeGroupKey(name)] = true

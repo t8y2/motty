@@ -20,13 +20,14 @@ var commandPaletteHits = tree.Feature("command-palette")
 
 var (
 	// hitCommandPalette is the toolbar action that opens the palette.
-	hitCommandPalette        = tree.ID(commandPaletteHits, "command-palette")
-	hitCommandPaletteDismiss = tree.ID(commandPaletteHits, "command-palette-dismiss")
-	hitCommandPaletteClose   = tree.ID(commandPaletteHits, "command-palette-close")
-	hitCommandPaletteSearch  = tree.ID(commandPaletteHits, "command-palette-search")
-	hitCommandPaletteSFTP    = tree.ID(commandPaletteHits, "command-palette-sftp")
-	hitSnippetPickerAdd      = tree.ID(commandPaletteHits, "snippet-picker-add")
-	hitCommandPaletteItems   = tree.Sub(commandPaletteHits, tree.Name("command-palette-items"))
+	hitCommandPalette          = tree.ID(commandPaletteHits, "command-palette")
+	hitCommandPaletteDismiss   = tree.ID(commandPaletteHits, "command-palette-dismiss")
+	hitCommandPaletteClose     = tree.ID(commandPaletteHits, "command-palette-close")
+	hitCommandPaletteSearch    = tree.ID(commandPaletteHits, "command-palette-search")
+	hitCommandPaletteSFTP      = tree.ID(commandPaletteHits, "command-palette-sftp")
+	hitCommandChooseConnection = tree.ID(commandPaletteHits, "command-choose-connection")
+	hitSnippetPickerAdd        = tree.ID(commandPaletteHits, "snippet-picker-add")
+	hitCommandPaletteItems     = tree.Sub(commandPaletteHits, tree.Name("command-palette-items"))
 	// The group headings of the new-tab picker are places too: the pointer over
 	// one shows no choice lit, and a press on one chooses nothing.
 	hitCommandPaletteHeaders = tree.Sub(commandPaletteHits, tree.Name("command-palette-group"))
@@ -236,6 +237,7 @@ func (state *State) rebuildCommandPalette() {
 		for _, page := range state.navPages() {
 			palette.add(state.navPageLabel(page.page), page.id)
 		}
+		palette.add(messages.CommandChooseConnection, hitCommandChooseConnection)
 	}
 	if !state.elevated {
 		palette.add(messages.NavSettings, hitSettings)

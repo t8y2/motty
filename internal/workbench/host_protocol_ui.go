@@ -87,6 +87,7 @@ var (
 	hitDialogAutoRecord           = tree.ID(hostProtocolUiHits, "dialog-auto-record")
 	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
+	hitDialogNewTabDefault        = tree.ID(hostProtocolUiHits, "dialog-new-tab-default")
 	hitDialogAgentAccess          = tree.ID(hostProtocolUiHits, "dialog-agent-access")
 	hitDialogAgentAccessHelp      = tree.ID(hostProtocolUiHits, "dialog-agent-access-help")
 	hitDialogLoginPassword        = tree.ID(hostProtocolUiHits, "dialog-login-password")
@@ -1003,6 +1004,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		} else {
 			editor.loginFailurePolicy = loginFailureStop
 		}
+	case id == hitDialogNewTabDefault:
+		editor.newTabDefault = !editor.newTabDefault
 	case id == hitDialogAgentAccess:
 		editor.agentAccess = !editor.agentAccess
 		editor.agentAccessChanged = true

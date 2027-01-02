@@ -5153,6 +5153,8 @@ var russianMessages = Messages{
 	LabelThemeToDark:                      "Переключиться на тёмную тему",
 	LabelNewTab:                           "Новая вкладка",
 	LabelCombinedTab:                      "Объединённая вкладка",
+	CommandChooseConnection:               "Новая вкладка: выбрать подключение",
+	NewTabDefault:                         "Хост по умолчанию для новых вкладок",
 	NewTabConnectTo:                       "Подключиться к",
 	NewTabQuickConnectFmt:                 "Подключиться к %q",
 	MenuCloseOtherTabs:                    "Закрыть остальные вкладки",

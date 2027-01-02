@@ -174,6 +174,7 @@ type Messages struct {
 	CommandPaletteTitle       string
 	CommandPalettePlaceholder string
 	CommandPaletteEmpty       string
+	CommandChooseConnection   string
 	CommandSwitchSessionFmt   string
 	NewWindow                 string
 
@@ -1077,6 +1078,7 @@ type Messages struct {
 	LabelThemeToDark      string
 	LabelNewTab           string
 	LabelCombinedTab      string
+	NewTabDefault         string
 	NewTabConnectTo       string
 	NewTabQuickConnectFmt string
 	MenuCloseOtherTabs    string

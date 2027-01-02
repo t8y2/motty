@@ -550,6 +550,7 @@ func (state *State) declareVerticalTabsContent(bounds gfx.Rect, lead, inset floa
 				ui.Button(label).Secondary().Hit(hitVerticalTabsNew, label).FillWidth().Height(30)
 			})
 		}
+		state.newTabSecondaryPress(ui.Canvas(), hitVerticalTabsNew)
 		// Painted after the rows, at the page rectangle they occupy: the row
 		// details the window draws, the hover scrollbar and the rail's line.
 		ui.Slot().Absolute().Left(inset + verticalTabsListLeft).Right(inset + verticalTabsListRight).Top(title).Bottom(verticalTabsFooter).Draw(view.partsDraw)

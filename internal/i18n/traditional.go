@@ -376,6 +376,7 @@ var TraditionalMessages = Messages{
 	CommandPaletteTitle:       "指令面板",
 	CommandPalettePlaceholder: "輸入指令",
 	CommandPaletteEmpty:       "沒有符合的指令",
+	CommandChooseConnection:   "新分頁：選擇連線",
 	CommandSwitchSessionFmt:   "切換到 %s",
 	NewWindow:                 "新增視窗",
 
@@ -1246,6 +1247,7 @@ var TraditionalMessages = Messages{
 	LabelThemeToDark:               "切換到深色主題",
 	LabelNewTab:                    "新分頁",
 	LabelCombinedTab:               "組合分頁",
+	NewTabDefault:                  "設為新分頁的預設主機",
 	NewTabConnectTo:                "連線到",
 	NewTabQuickConnectFmt:          "連線到 %q",
 	MenuCloseOtherTabs:             "關閉其他分頁",

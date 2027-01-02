@@ -376,6 +376,7 @@ var ChineseMessages = Messages{
 	CommandPaletteTitle:       "命令面板",
 	CommandPalettePlaceholder: "输入命令",
 	CommandPaletteEmpty:       "没有匹配的命令",
+	CommandChooseConnection:   "新标签页：选择连接",
 	CommandSwitchSessionFmt:   "切换到 %s",
 	NewWindow:                 "新建窗口",
 
@@ -1246,6 +1247,7 @@ var ChineseMessages = Messages{
 	LabelThemeToDark:               "切换到深色主题",
 	LabelNewTab:                    "新标签页",
 	LabelCombinedTab:               "组合标签",
+	NewTabDefault:                  "设为新标签页的默认主机",
 	NewTabConnectTo:                "连接到",
 	NewTabQuickConnectFmt:          "连接到 %q",
 	MenuCloseOtherTabs:             "关闭其他标签页",

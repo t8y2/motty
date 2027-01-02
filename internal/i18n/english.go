@@ -376,6 +376,7 @@ var EnglishMessages = Messages{
 	CommandPaletteTitle:       "Command Palette",
 	CommandPalettePlaceholder: "Type a command",
 	CommandPaletteEmpty:       "No matching commands",
+	CommandChooseConnection:   "New tab: Choose a connection",
 	CommandSwitchSessionFmt:   "Switch to %s",
 	NewWindow:                 "New Window",
 
@@ -1246,6 +1247,7 @@ var EnglishMessages = Messages{
 	LabelThemeToDark:               "Switch to dark theme",
 	LabelNewTab:                    "New tab",
 	LabelCombinedTab:               "Combined tab",
+	NewTabDefault:                  "Default for new tabs",
 	NewTabConnectTo:                "Connect to",
 	NewTabQuickConnectFmt:          "Connect to %q",
 	MenuCloseOtherTabs:             "Close Other Tabs",
