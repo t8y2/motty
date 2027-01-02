@@ -393,6 +393,29 @@ func TestIdentityFileAuthenticatesWithoutAPasswordPrompt(t *testing.T) {
 	}
 }
 
+func TestUnavailableImportedIdentityFallsBackToDefaultFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	key, signer := writeKey(t, dir)
+	defaultPath := filepath.Join(dir, ".ssh", defaultIdentities[0])
+	if err := os.MkdirAll(filepath.Dir(defaultPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(key, defaultPath); err != nil {
+		t.Fatal(err)
+	}
+	server := startServer(t, func(s *testServer) { s.authorized = []ssh.PublicKey{signer.PublicKey()} })
+	h := dial(t, server, func(c *Config) {
+		c.IdentityFiles = append([]string{filepath.Join(dir, "missing")}, DefaultIdentityFiles()...)
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	if connected := h.phase(PhaseConnected); connected.Method != "publickey" {
+		t.Fatalf("method = %q, want publickey", connected.Method)
+	}
+}
+
 func TestEndpointPasswordPolicyDoesNotOfferAValidIdentity(t *testing.T) {
 	path, signer := writeKey(t, t.TempDir())
 	server := startServer(t, func(server *testServer) {
