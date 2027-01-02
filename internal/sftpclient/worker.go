@@ -4114,12 +4114,15 @@ type uploadStreamOptions struct {
 	// server it reads from, and a paused transfer must not keep holding one of
 	// the few handles that server allows.
 	releaseSourceOnPause bool
-	finalInfo            os.FileInfo
-	finalExists          bool
-	finalKnown           bool
-	partialInfo          os.FileInfo
-	partialExists        bool
-	partialKnown         bool
+	// sourceClient is the remote a relayed copy reads from, checked with
+	// FinishFTPRead before the destination is committed when it is FTP.
+	sourceClient  Remote
+	finalInfo     os.FileInfo
+	finalExists   bool
+	finalKnown    bool
+	partialInfo   os.FileInfo
+	partialExists bool
+	partialKnown  bool
 }
 
 func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
@@ -4442,6 +4445,13 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			return written, resumed, seekErr
 		}
 	}
+	if IsFTP(opts.sourceClient) && source != nil {
+		closeErr := FinishFTPRead(opts.sourceClient, source, sourceIdentity, written, sourceInfo.Size())
+		source = nil
+		if closeErr != nil {
+			return written, resumed, closeErr
+		}
+	}
 	var finalizeTimer *time.Timer
 	defer func() {
 		if finalizeTimer != nil {
@@ -4677,12 +4687,13 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 				uploadPath = candidate
 				uploadPolicy = ExistingFail
 			}
-			written, continued, copyErr := worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, sink)
+			opts := uploadStreamOptions{sourceModeKnown: true, releaseSourceOnPause: true, sourceClient: remoteSource}
+			written, continued, copyErr := worker.uploadStreamWithOptions(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, sink, opts)
 			copyErr = worker.retryOverlapped(generation, next.id, copyErr, func() {
 				worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 			}, func() error {
 				retrySink := newFileSink(worker, next.id, files, bytesBefore)
-				written, continued, copyErr = worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, retrySink)
+				written, continued, copyErr = worker.uploadStreamWithOptions(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, retrySink, opts)
 				return copyErr
 			})
 			bytes += written

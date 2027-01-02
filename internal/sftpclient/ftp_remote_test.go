@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -851,5 +852,257 @@ func TestFTPSaveAndZipDownloadReportACutTransfer(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type ftpRelayDest struct {
+	mu      sync.Mutex
+	files   map[string][]byte
+	dirs    map[string]bool
+	renames int
+}
+
+func (dest *ftpRelayDest) Getwd() (string, error) { return "/", nil }
+
+func (dest *ftpRelayDest) ReadDir(directory string) ([]os.FileInfo, error) {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	var infos []os.FileInfo
+	for name, data := range dest.files {
+		if path.Dir(name) == directory {
+			infos = append(infos, fakeInfo{name: path.Base(name), size: int64(len(data)), mode: 0o644})
+		}
+	}
+	for name := range dest.dirs {
+		if name != "/" && path.Dir(name) == directory {
+			infos = append(infos, fakeInfo{name: path.Base(name), mode: os.ModeDir | 0o755})
+		}
+	}
+	return infos, nil
+}
+
+func (dest *ftpRelayDest) Open(name string) (io.ReadCloser, error) {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	data, ok := dest.files[name]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(bytes.Clone(data))), nil
+}
+
+func (dest *ftpRelayDest) Close() error { return nil }
+
+func (dest *ftpRelayDest) Lstat(name string) (os.FileInfo, error) {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	if data, ok := dest.files[name]; ok {
+		return fakeInfo{name: path.Base(name), size: int64(len(data)), mode: 0o644}, nil
+	}
+	if dest.dirs[name] {
+		return fakeInfo{name: path.Base(name), mode: os.ModeDir | 0o755}, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func (dest *ftpRelayDest) OpenTransferFile(name string, flags int) (TransferFile, error) {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	writing := flags&(os.O_WRONLY|os.O_RDWR) != 0
+	var data []byte
+	if flags&os.O_TRUNC == 0 {
+		if existing, ok := dest.files[name]; ok {
+			data = bytes.Clone(existing)
+		}
+	}
+	return &ftpRelayFile{dest: dest, name: name, data: data, writing: writing}, nil
+}
+
+func (dest *ftpRelayDest) Mkdir(name string) error {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	dest.dirs[name] = true
+	return nil
+}
+
+func (dest *ftpRelayDest) Rename(oldPath, newPath string) error {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	data, ok := dest.files[oldPath]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if _, exists := dest.files[newPath]; exists {
+		return os.ErrExist
+	}
+	delete(dest.files, oldPath)
+	dest.files[newPath] = data
+	dest.renames++
+	return nil
+}
+
+func (dest *ftpRelayDest) PosixRename(oldPath, newPath string) error {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	data, ok := dest.files[oldPath]
+	if !ok {
+		return os.ErrNotExist
+	}
+	delete(dest.files, oldPath)
+	dest.files[newPath] = data
+	dest.renames++
+	return nil
+}
+
+func (dest *ftpRelayDest) Remove(name string) error {
+	dest.mu.Lock()
+	defer dest.mu.Unlock()
+	delete(dest.files, name)
+	return nil
+}
+
+func (dest *ftpRelayDest) Chmod(string, os.FileMode) error { return nil }
+
+type ftpRelayFile struct {
+	dest    *ftpRelayDest
+	name    string
+	writing bool
+	mu      sync.Mutex
+	data    []byte
+	offset  int64
+}
+
+func (file *ftpRelayFile) Read(buffer []byte) (int, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if file.offset >= int64(len(file.data)) {
+		return 0, io.EOF
+	}
+	n := copy(buffer, file.data[file.offset:])
+	file.offset += int64(n)
+	return n, nil
+}
+
+func (file *ftpRelayFile) Write(buffer []byte) (int, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	end := int(file.offset) + len(buffer)
+	if end > len(file.data) {
+		grown := make([]byte, end)
+		copy(grown, file.data)
+		file.data = grown
+	}
+	copy(file.data[file.offset:], buffer)
+	file.offset = int64(end)
+	return len(buffer), nil
+}
+
+func (file *ftpRelayFile) Seek(offset int64, whence int) (int64, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	target := offset
+	switch whence {
+	case io.SeekCurrent:
+		target = file.offset + offset
+	case io.SeekEnd:
+		target = int64(len(file.data)) + offset
+	}
+	if target < 0 {
+		return 0, os.ErrInvalid
+	}
+	file.offset = target
+	return target, nil
+}
+
+func (file *ftpRelayFile) Truncate(size int64) error {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if size < 0 {
+		return os.ErrInvalid
+	}
+	if size < int64(len(file.data)) {
+		file.data = file.data[:size]
+	} else if size > int64(len(file.data)) {
+		grown := make([]byte, size)
+		copy(grown, file.data)
+		file.data = grown
+	}
+	return nil
+}
+
+func (file *ftpRelayFile) Stat() (os.FileInfo, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	return fakeInfo{name: path.Base(file.name), size: int64(len(file.data)), mode: 0o644}, nil
+}
+
+func (file *ftpRelayFile) Sync() error { return nil }
+
+func (file *ftpRelayFile) Close() error {
+	if !file.writing {
+		return nil
+	}
+	file.mu.Lock()
+	snapshot := bytes.Clone(file.data)
+	file.mu.Unlock()
+	file.dest.mu.Lock()
+	file.dest.files[file.name] = snapshot
+	file.dest.mu.Unlock()
+	return nil
+}
+
+func TestFTPRemoteCopyFailurePreservesDestination(t *testing.T) {
+	aborted := errors.New("ftp: 426 Transfer aborted")
+	for _, tc := range []struct {
+		name     string
+		body     string
+		closeErr error
+		wantErr  error
+	}{
+		{name: "ShortBody", body: "abc", wantErr: io.ErrUnexpectedEOF},
+		{name: "AbortedAfterFullBody", body: "0123456789", closeErr: aborted, wantErr: aborted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &ftpDownloadReply{fakeFTP: newFakeFTP(), body: tc.body, closeErr: tc.closeErr}
+			account.files["/notes.txt"] = "0123456789"
+			dest := &ftpRelayDest{
+				files: map[string][]byte{"/dst/notes.txt": []byte("original")},
+				dirs:  map[string]bool{"/": true, "/dst": true},
+			}
+			worker := NewWorker(func() (Remote, error) { return dest, nil }, nil)
+			defer worker.Close()
+
+			if _, ok := worker.QueueRemoteCopy(RemoteCopyRequest{
+				Source: func() (Remote, error) {
+					return OpenFTP(func() (FTPAccount, error) { return account, nil }, ""), nil
+				},
+				SourceRoot:  "/",
+				Sources:     []string{"/notes.txt"},
+				Destination: "/dst",
+				Policy:      ExistingReplace,
+			}); !ok {
+				t.Fatal("remote copy was not queued")
+			}
+			result := waitResult(t, worker)
+			if result.Err == nil || result.Files != 0 {
+				t.Fatalf("remote copy = %+v, want a failed transfer", result)
+			}
+			if !errors.Is(result.Err, tc.wantErr) {
+				t.Fatalf("remote copy error = %v, want %v", result.Err, tc.wantErr)
+			}
+			if snaps := worker.Transfers(nil); len(snaps) != 1 || snaps[0].State != TransferFailed {
+				t.Fatalf("transfer snapshot = %+v, want TransferFailed", snaps)
+			}
+			dest.mu.Lock()
+			got := string(dest.files["/dst/notes.txt"])
+			renames := dest.renames
+			dest.mu.Unlock()
+			if renames != 0 {
+				t.Fatalf("remote copy performed %d renames, want 0", renames)
+			}
+			if got != "original" {
+				t.Fatalf("destination = %q, want original", got)
+			}
+		})
 	}
 }
