@@ -58,15 +58,16 @@ func (t *Terminal) DecorateLogical(logical uint64, expected string, from, to int
 		if decoration.WholeLine {
 			columns = t.cols
 			if len(line.cells) < columns {
+				stored := len(line.cells)
 				if cap(line.cells) >= columns {
-					old := len(line.cells)
 					line.cells = line.cells[:columns]
-					clear(line.cells[old:])
+					clear(line.cells[stored:])
 				} else {
 					cells := make([]Cell, columns)
 					copy(cells, line.cells)
 					line.cells = cells
 				}
+				line.restoreSpaces(stored)
 				line.fitHyperlinks(columns)
 			}
 			line.span(0, columns)

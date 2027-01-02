@@ -26,6 +26,7 @@ type reflow struct {
 	styles    []reflowStyle
 	rowStyles []styleRun
 	styleAt   int
+	spaces    int // written suffix of the last row, excluded from wrap decisions
 	links     []uint32
 	kitty     []kittyCell
 	marks     []reflowMark
@@ -607,6 +608,7 @@ func (t *Terminal) packedRun(first, last int, anchors *reflowAnchors) bool {
 		n := l.contentWidth()
 		if i == last {
 			n = l.endWidth()
+			r.spaces = max(0, int(l.writtenSpaceEnd(n))-n)
 		}
 		if n == 0 {
 			continue
@@ -721,6 +723,9 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 				a.offset, a.inRun = base+min(a.col, max(width-1, 0)), true
 			}
 		}
+		if index == last {
+			r.spaces = max(0, int(l.writtenSpaceEnd(width))-width)
+		}
 		r.cells = l.appendCells(r.cells, width)
 		if l.kitty != nil {
 			r.kitty = append(r.kitty, make([]kittyCell, base-len(r.kitty))...)
@@ -820,6 +825,12 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 		}
 		l.wrapped = k < len(r.ends)-1
 		l.reflowed = l.wrapped
+		// Do not create extra rows for right padding. Only the final
+		// fragment owns the suffix, even when old rows are reused.
+		l.spaceEnd = 0
+		if !l.wrapped && r.spaces > 0 {
+			l.spaceEnd = uint16(to - from + r.spaces)
+		}
 		for i := range anchors {
 			if a := &anchors[i]; a.inRun && !a.moved && (a.offset < to || k == len(r.ends)-1) {
 				a.index, a.col, a.moved = len(r.lines), min(max(a.offset-from, 0), t.cols-1), true
@@ -881,6 +892,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 // trimForHistory drops l's trailing empty cells, as history stores them.
 func (l *line) trimForHistory() {
 	used := l.historyUsed(l.cellCount())
+	l.spaceEnd = l.writtenSpaceEnd(used)
 	if l.packed != nil {
 		if used == l.cellCount() {
 			return
