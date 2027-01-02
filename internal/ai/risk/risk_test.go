@@ -452,3 +452,14 @@ func BenchmarkClassify(b *testing.B) {
 		})
 	}
 }
+
+func TestTargetOperands(t *testing.T) {
+	input := []word{
+		{text: "--strip-program"}, {text: "strip"},
+		{text: "-s"}, {text: "source"},
+		{text: "-gstaff"}, {text: "-toutput"},
+	}
+	if got := joinText(targetOperands(input, "tSmog", installValueOptions)); got != "source output" {
+		t.Fatalf("install operands = %q, want source output", got)
+	}
+}

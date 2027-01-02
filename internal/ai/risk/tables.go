@@ -533,10 +533,7 @@ func shredCheck(c *call, a *acc) {
 }
 
 func mvCheck(c *call, a *acc) {
-	pos := positional(c.args, set("-t -S --target-directory --suffix"))
-	if dir, ok := targetDirectory(c.args, "tS"); ok {
-		pos = append(pos, dir) // the destination goes last, as without -t
-	}
+	pos := targetOperands(c.args, "tS", copyValueOptions)
 	for i, w := range pos {
 		last := i == len(pos)-1
 		p, glob := normPath(w.text)
@@ -561,56 +558,70 @@ func mvCheck(c *call, a *acc) {
 	}
 }
 
-// targetDirectory is the directory that -t or --target-directory names. valued
-// lists the short options of the command that take a value.
-func targetDirectory(args []word, valued string) (word, bool) {
-	for i := 0; i < len(args) && args[i].text != "--"; i++ {
-		t := args[i].text
-		if t == "--suffix" {
-			i++ // its value is not an option, whatever it looks like
+var copyValueOptions = set("--target-directory --suffix")
+var installValueOptions = set("--target-directory --suffix --mode --owner --group --strip-program")
+
+// targetOperands returns the operands in source-then-destination order.
+func targetOperands(args []word, shortValues string, longValues map[string]bool) []word {
+	var operands []word
+	var target word
+	hasTarget := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		text := arg.text
+		if text == "--" {
+			operands = append(operands, args[i+1:]...)
+			break
+		}
+		if len(text) < 2 || text[0] != '-' {
+			operands = append(operands, arg)
 			continue
 		}
-		value, attached := strings.CutPrefix(t, "--target-directory=")
-		next := t == "--target-directory"
-		if len(t) > 1 && t[0] == '-' && t[1] != '-' {
-			// A cluster such as -ft or -tDIR. An option that takes a value takes
-			// the rest of the cluster, or else the next word.
-			if k := strings.IndexAny(t, valued); k > 0 {
-				switch {
-				case t[k] == 't':
-					value, attached = t[k+1:], k+1 < len(t)
-					next = !attached
-				case k+1 == len(t):
-					i++
-					continue
-				}
+
+		var name, value string
+		var attached bool
+		if strings.HasPrefix(text, "--") {
+			name, value, attached = strings.Cut(text, "=")
+			if !longValues[name] {
+				continue
 			}
+		} else {
+			index := strings.IndexAny(text[1:], shortValues)
+			if index < 0 {
+				continue
+			}
+			index++
+			name, value = "-"+text[index:index+1], text[index+1:]
+			attached = value != ""
 		}
 		if attached {
-			w := args[i]
-			w.text = value
-			return w, true
+			arg.text = value
+		} else if i+1 < len(args) {
+			i++
+			arg = args[i]
+		} else {
+			break
 		}
-		if next && i+1 < len(args) {
-			return args[i+1], true
+		if name == "-t" || name == "--target-directory" {
+			target, hasTarget = arg, true
 		}
 	}
-	return word{}, false
+	if hasTarget {
+		operands = append(operands, target)
+	}
+	return operands
 }
 
 func writerCheck(c *call, a *acc) {
 	args := c.args
-	files := positional(args, set("-m -o -g -t -S -s -r -d -c -n --mode --owner --group --size --reference"))
-	if c.name == "tee" && len(files) == 0 {
-		return
+	var files []word
+	if c.name == "install" {
+		files = targetOperands(args, "tSmog", installValueOptions)
+	} else {
+		files = positional(args, set("-m -o -g -t -S -s -r -d -c -n --mode --owner --group --size --reference"))
 	}
 	if c.name == "tee" {
 		a.add(Medium, "tee writes to files", "")
-	}
-	if c.name == "install" {
-		if dir, ok := targetDirectory(args, "tSmog"); ok {
-			files = append(files, dir)
-		}
 	}
 	for _, w := range files {
 		if c.name == "ddrescue" || c.name == "ln" {
