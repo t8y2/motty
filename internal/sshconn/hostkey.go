@@ -64,7 +64,9 @@ func removeHostFromRecord(line, host, keyType string) string {
 		return ""
 	}
 	asGiven, lower = matches(hosts)
-	if lower {
+	// asGiven covers a negation written in another case, which the matcher that
+	// reads this file does not apply to host.
+	if lower || asGiven && host == lowerHost {
 		hosts = append(hosts, "!"+lowerHost)
 	}
 	if asGiven && host != lowerHost {
