@@ -4399,6 +4399,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return result
 		}
 	}
+	if result, handled := state.hostDialogDragPointer(event); handled {
+		return result
+	}
 	if result, handled := state.terminalFindPointer(event); handled {
 		return result
 	}
