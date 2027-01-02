@@ -57,6 +57,7 @@ type hostFormScroll struct {
 	// fieldIdleCustomInput are the probe's custom values.
 	fieldLabel, fieldAddress, fieldUser, fieldPassphrase, fieldPort  dialogField
 	fieldETPort                                                      dialogField
+	fieldTsshdPort                                                   dialogField
 	fieldIdleInterval, fieldIdleCustomInput                          dialogField
 	fieldSetEnv                                                      dialogField
 	fieldAlgoCustom, fieldLoginCommand, fieldLoginPassword, fieldOTP dialogField
@@ -225,7 +226,7 @@ func (b *hostFormBody) addField(id gfx.ID, field *dialogField) {
 // slot that exists, so the event pass of a protocol change can still paint the
 // protocol now in effect without a box of its own.
 type hostEndpointSlots struct {
-	address, picker, second, password, third, authentication, identity, passphrase, etPort ui.Box
+	address, picker, second, password, third, authentication, identity, passphrase, etPort, tsshdPort ui.Box
 }
 
 type hostFormStopArea uint8

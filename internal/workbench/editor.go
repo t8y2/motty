@@ -23,6 +23,7 @@ import (
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	"motty/internal/tsshd"
 )
 
 // hostEditor holds the New Host dialog state: one text editor per field.
@@ -95,6 +96,8 @@ type hostEditor struct {
 	// etPort is etserver's port of an Eternal Terminal host, beside the SSH
 	// port the bootstrap uses.
 	etPort text.Editor
+	// tsshdPort is an optional UDP port range for a tsshd host.
+	tsshdPort text.Editor
 
 	// algoMode is the SSH algorithm choice; algorithms holds the custom list.
 	algoMode     algoMode
@@ -264,6 +267,7 @@ const (
 	fieldGroup
 	fieldPort
 	fieldETPort
+	fieldTsshdPort
 	fieldTags
 	fieldColor
 	fieldAlgorithms
@@ -318,6 +322,8 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 		return &editor.notes
 	case fieldETPort:
 		return &editor.etPort
+	case fieldTsshdPort:
+		return &editor.tsshdPort
 	default:
 		return &editor.port
 	}
@@ -346,6 +352,11 @@ func (editor *hostEditor) moshTerminal() bool {
 // etTerminal reports whether the form describes an Eternal Terminal session.
 func (editor *hostEditor) etTerminal() bool {
 	return editor.protocol == protocolSSH && editor.terminal == terminalET
+}
+
+// tsshdTerminal reports whether the form describes a tsshd session.
+func (editor *hostEditor) tsshdTerminal() bool {
+	return editor.protocol == protocolSSH && editor.terminal == terminalTsshd
 }
 
 // bootTerminal reports whether the form describes a terminal carried by a
@@ -515,6 +526,19 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 			return messages.Tools.ErrETInteractive
 		}
 	}
+	if editor.tsshdTerminal() {
+		if !tsshd.ValidatePortRange(editor.value(fieldTsshdPort)) {
+			return messages.Tools.ErrTsshdPort
+		}
+		if editor.forwardX11 || editor.agentForward {
+			editor.advancedOpen = true
+			return messages.Tools.ErrTsshdForwarding
+		}
+		if editor.interactiveOnly || editor.deviceConsole {
+			editor.advancedOpen = true
+			return messages.Tools.ErrTsshdInteractive
+		}
+	}
 	if idleKeepAliveProtocol(editor.protocol) {
 		if _, ok := editor.idleKeepAliveDuration(); !ok {
 			editor.advancedOpen = true
@@ -598,6 +622,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.port = text.Editor{}
 	editor.portDrafts = nil
 	editor.etPort = text.Editor{}
+	editor.tsshdPort = text.Editor{}
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
 	editor.loginCommand.Insert(host.LoginCommand)
@@ -726,6 +751,7 @@ func (editor *hostEditor) load(host Host) {
 		etPort = defaultETPort
 	}
 	editor.etPort.Insert(strconv.Itoa(int(etPort)))
+	editor.tsshdPort.Insert(host.TsshdPort)
 }
 
 func (editor *hostEditor) loadWSL(host Host) {
@@ -799,6 +825,9 @@ func (editor *hostEditor) host(id uint32) Host {
 	}
 	if editor.etTerminal() {
 		host.ETPort, _ = editor.etPortNumber()
+	}
+	if editor.tsshdTerminal() {
+		host.TsshdPort, _ = tsshd.NormalizePortRanges(editor.value(fieldTsshdPort))
 	}
 	if hostHasDeleteKeys(editor.protocol, editor.terminal) {
 		host.DeleteKeys = editor.deleteKeys
@@ -999,6 +1028,7 @@ func (editor *hostEditor) reset() {
 	editor.port.Insert(editor.defaultPortText(protocolSSH))
 	editor.etPort = text.Editor{}
 	editor.etPort.Insert(strconv.Itoa(defaultETPort))
+	editor.tsshdPort = text.Editor{}
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.deleteKeys = term.DeleteKeys{}
 	editor.enterCRLF = false
@@ -1087,8 +1117,8 @@ func (editor *hostEditor) applyConnection(previous hostConnectionType) {
 		editor.forwardX11, editor.agentForward = false, false
 		editor.encoding = ""
 	}
-	if terminal == terminalET {
-		// An Eternal Terminal session carries no X11 or agent forwarding.
+	if terminal == terminalET || terminal == terminalTsshd {
+		// Eternal Terminal and tsshd do not carry X11 or agent forwarding here.
 		editor.forwardX11, editor.agentForward = false, false
 	}
 	if protocol == protocolSSH && terminal == terminalSSH && previous.protocol() == protocolSSH && previous.terminal() != terminalSSH {

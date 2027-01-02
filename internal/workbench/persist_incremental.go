@@ -394,7 +394,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Protocol == right.Protocol && left.FTPMode == right.FTPMode && left.Encoding == right.Encoding && left.AutoMirror == right.AutoMirror &&
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
 		left.LocalDirectory == right.LocalDirectory &&
-		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
+		left.Terminal == right.Terminal && left.ETPort == right.ETPort && left.TsshdPort == right.TsshdPort &&
 		left.Line == right.Line && left.Flow == right.Flow && left.ReceiveCRLF == right.ReceiveCRLF &&
 		left.Backspace == right.Backspace && left.DeleteKey == right.DeleteKey && left.EnterCRLF == right.EnterCRLF &&
 		sameSavedValue(left.Proxy, right.Proxy) &&

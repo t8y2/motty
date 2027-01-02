@@ -1110,6 +1110,15 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		state.finishStartingConnection(session, automatic)
 		return
 	}
+	if host.tsshd() {
+		// An SSH host whose session runs over tsshd: the SSH connection
+		// bootstraps tsshd, and the roaming QUIC connection carries shells,
+		// SFTP, remote commands and TCP port forwards.
+		config, _ := state.sshConfigFor(session, host)
+		session.conn = state.newTsshdConn(session, host, config, session.jumpPath != "")
+		state.finishStartingConnection(session, automatic)
+		return
+	}
 	if host.Protocol == protocolADB {
 		// A device tab: adb answers here, the terminal runs `adb shell`, and
 		// the file panel streams through the same adb.

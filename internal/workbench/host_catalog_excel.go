@@ -246,6 +246,8 @@ func hostSheetProtocolOf(host Host) string {
 		return "mosh"
 	case terminalET:
 		return "et"
+	case terminalTsshd:
+		return "tsshd"
 	}
 	switch host.Protocol {
 	case protocolSFTP:
@@ -290,6 +292,8 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Terminal: "mosh"}, true
 	case "et":
 		return savedTransport{Terminal: "et"}, true
+	case "tsshd":
+		return savedTransport{Terminal: "tsshd"}, true
 	case "sftp":
 		return savedTransport{Protocol: "sftp"}, true
 	case "ftp":

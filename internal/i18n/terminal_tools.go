@@ -645,39 +645,52 @@ type ToolsMessages struct {
 	MoshWaiting            string
 	MoshBootstrapFailedFmt string
 	// Eternal Terminal hosts: an SSH host whose terminal runs over etserver.
-	ProtocolET             string
-	ETHint                 string
-	FieldETPort            string
-	ErrETPort              string
-	ErrETForwarding        string
-	ErrETInteractive       string
-	ETServerMissing        string
-	ETBootstrapFailedFmt   string
-	ETUnreachableFmt       string
-	ETJumpUnsupported      string
-	FieldDevice            string
-	FieldDevicePlaceholder string
-	FieldLine              string
-	FieldLinePlaceholder   string
-	FieldBaudRates         string
-	FieldCustomBaudRate    string
-	FieldFlow              string
-	FlowNone               string
-	FlowHardware           string
-	FlowSoftware           string
-	FieldBackspace         string
-	FieldDeleteKey         string
-	DeleteSequenceVT220    string
-	FieldReceiveNewline    string
-	FieldEnterKey          string
-	DeleteSequenceDEL      string
-	DeleteSequenceCtrlH    string
-	PortsPicker            string
-	PortsNone              string
-	ErrSerialLine          string
-	ErrSerialDevice        string
-	TelnetPlaintext        string
-	SerialOpenedFmt        string
+	ProtocolET           string
+	ETHint               string
+	FieldETPort          string
+	ErrETPort            string
+	ErrETForwarding      string
+	ErrETInteractive     string
+	ETServerMissing      string
+	ETBootstrapFailedFmt string
+	ETUnreachableFmt     string
+	ETJumpUnsupported    string
+	// tsshd hosts: an SSH host whose session runs over tsshd (QUIC/UDP roaming).
+	ProtocolTsshd             string
+	TsshdHint                 string
+	FieldTsshdPort            string
+	FieldTsshdPortPlaceholder string
+	ErrTsshdPort              string
+	ErrTsshdForwarding        string
+	ErrTsshdInteractive       string
+	TsshdServerMissing        string
+	TsshdBootstrapFailedFmt   string
+	TsshdUnreachableFmt       string
+	TsshdJumpUnsupported      string
+	TsshdUnsupported          string
+	FieldDevice               string
+	FieldDevicePlaceholder    string
+	FieldLine                 string
+	FieldLinePlaceholder      string
+	FieldBaudRates            string
+	FieldCustomBaudRate       string
+	FieldFlow                 string
+	FlowNone                  string
+	FlowHardware              string
+	FlowSoftware              string
+	FieldBackspace            string
+	FieldDeleteKey            string
+	DeleteSequenceVT220       string
+	FieldReceiveNewline       string
+	FieldEnterKey             string
+	DeleteSequenceDEL         string
+	DeleteSequenceCtrlH       string
+	PortsPicker               string
+	PortsNone                 string
+	ErrSerialLine             string
+	ErrSerialDevice           string
+	TelnetPlaintext           string
+	SerialOpenedFmt           string
 
 	ADBPreparing string
 

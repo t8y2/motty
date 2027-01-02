@@ -16,6 +16,7 @@ type HostTypeMessages struct {
 	DescSPICE         string
 	DescMosh          string
 	DescET            string
+	DescTsshd         string
 	DescTelnet        string
 	DescSerial        string
 	DescSFTP          string

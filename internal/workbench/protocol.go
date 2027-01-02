@@ -24,6 +24,7 @@ import (
 	"motty/internal/sshconn"
 	"motty/internal/telnet"
 	"motty/internal/term"
+	"motty/internal/tsshd"
 )
 
 // A host is reached over SSH unless it says otherwise. Telnet and a serial port
@@ -72,6 +73,7 @@ const (
 	terminalSSH hostTerminal = iota
 	terminalMosh
 	terminalET
+	terminalTsshd
 )
 
 // defaultTelnetPort is the port a Telnet host without an explicit one uses,
@@ -120,6 +122,11 @@ func (host Host) mosh() bool { return host.Protocol == protocolSSH && host.Termi
 // et reports whether this SSH host's interactive terminal runs over Eternal
 // Terminal. The SSH connection is used only for the bootstrap, as with mosh.
 func (host Host) et() bool { return host.Protocol == protocolSSH && host.Terminal == terminalET }
+
+// tsshd reports whether this SSH host runs over tsshd (QUIC/UDP roaming SSH).
+// Unlike mosh and Eternal Terminal, tsshd still serves shells, SFTP, commands
+// and port forwards after the bootstrap SSH connection closes.
+func (host Host) tsshd() bool { return host.Protocol == protocolSSH && host.Terminal == terminalTsshd }
 
 // bootTerminal reports whether the terminal is carried by a transport started
 // over SSH, and so leaves the session with no SSH server.
@@ -280,12 +287,15 @@ type savedTransport struct {
 	// LocalDirectory is the startup folder of a local shell host, on this
 	// computer's own filesystem.
 	LocalDirectory string `json:"local_directory,omitempty"`
-	// Terminal is "mosh" or "et" for an SSH host whose interactive session runs
-	// over mosh or Eternal Terminal. Empty is SSH, and a file without it
+	// Terminal is "mosh", "et" or "tsshd" for an SSH host whose session runs
+	// over mosh, Eternal Terminal or tsshd. Empty is SSH, and a file without it
 	// describes the host as before.
 	Terminal string `json:"terminal,omitempty"`
 	// ETPort is etserver's port for an "et" host; zero is the default.
 	ETPort uint16 `json:"et_port,omitempty"`
+	// TsshdPort is an optional UDP port or port range for a "tsshd" host
+	// (e.g. "61001-61999"); empty uses tsshd's default.
+	TsshdPort string `json:"tsshd_port,omitempty"`
 	// Encoding is the charset of the remote shell's byte stream or an FTP
 	// server's file names. Empty (or "UTF-8") is the default; any other value
 	// names a charset.Encodings entry.
@@ -539,6 +549,9 @@ func (host Host) transport() savedTransport {
 		if host.ETPort != defaultETPort {
 			transport.ETPort = host.ETPort
 		}
+	} else if host.tsshd() {
+		transport.Terminal = "tsshd"
+		transport.TsshdPort = host.TsshdPort
 	}
 	transport.Algorithms, transport.AlgorithmList = mode, list
 	transport.Authentication, transport.Identity = host.Auth.saved(), host.Identity
@@ -662,6 +675,19 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			if host.ETPort == 0 {
 				host.ETPort = defaultETPort
 			}
+			host.ForwardX11, host.AgentForward = false, false
+			host.InteractiveOnly, host.DeviceConsole = false, false
+		case "tsshd":
+			// tsshd bootstraps over SSH and then carries shells, SFTP, commands
+			// and TCP forwarding over a roaming QUIC connection.
+			normalizedPort, ok := tsshd.NormalizePortRanges(transport.TsshdPort)
+			if !ok {
+				return false
+			}
+			host.Terminal = terminalTsshd
+			host.TsshdPort = normalizedPort
+			host.ShareTabs = transport.ShareTabs
+			host.SetEnv = transport.SetEnv
 			host.ForwardX11, host.AgentForward = false, false
 			host.InteractiveOnly, host.DeviceConsole = false, false
 		default:
