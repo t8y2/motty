@@ -980,3 +980,62 @@ func TestAgentClipboardImportStillDropsPlaintextPasswords(t *testing.T) {
 		t.Fatalf("agent clipboard import saved a plaintext password: found=%v err=%v", found, err)
 	}
 }
+
+const catalogWithWindowPassword = `{
+	"format":"motty-host-catalog","version":4,
+	"hosts":[{"id":"host_import_app","label":"App","address":"app.local","user":"root","password":"fake"}]
+}`
+
+func TestHostCatalogPlainImportReloadsOtherWindowAfterVaultCommit(t *testing.T) {
+	_, options := newWorld(t)
+	options.Group = NewGroup()
+	first := newTestState(t, options)
+	other := newTestState(t, options)
+	if first.secrets.vault == nil || first.secrets.vault != other.secrets.vault {
+		t.Fatal("expected a shared vault")
+	}
+	first.importHostCatalogData([]byte(catalogWithWindowPassword))
+	first.clickForm(hitFormSubmit)
+	if first.modal != modalNone {
+		t.Fatalf("import failed: %q", first.form.dialogError)
+	}
+	host, ok := other.hostByCatalogID("host_import_app")
+	if !ok {
+		t.Fatal("other window did not reload the imported host")
+	}
+	name, ok := hostPasswordSecretName(host)
+	if !ok {
+		t.Fatal("imported host has no password key")
+	}
+	if got, found, err := other.secrets.vault.Get(name); err != nil || !found || got != "fake" {
+		t.Fatalf("other window did not receive the password: found=%v err=%v", found, err)
+	}
+}
+
+func TestHostCatalogPlainImportConflictRollsBackBeforeReload(t *testing.T) {
+	options := testOptions(t)
+	first := newTestState(t, options)
+	second := newTestState(t, options)
+	second.importHostCatalogData([]byte(catalogWithWindowPassword))
+	fillNewHost(first, "Concurrent", "concurrent.example.com", "ops", "")
+	first.Click(hitDialogSubmit)
+	if first.modal != modalNone {
+		t.Fatalf("first window did not save its host: %q", first.dialogError)
+	}
+	second.clickForm(hitFormSubmit)
+	if second.modal != modalForm || second.form.dialogError == "" {
+		t.Fatal("expected an import conflict")
+	}
+	if _, ok := second.hostByCatalogID("host_import_app"); ok {
+		t.Fatal("conflicted host was not rolled back")
+	}
+	if _, found, err := second.secrets.vault.Get("host:host_import_app:password"); err != nil || found {
+		t.Fatalf("password rollback: found=%v err=%v", found, err)
+	}
+	for _, h := range second.hosts {
+		if h.Address == "concurrent.example.com" {
+			return
+		}
+	}
+	t.Fatal("second window did not reload the concurrent edit")
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/backup"
+	"motty/internal/configstore"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
@@ -601,6 +602,8 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 		if state.secrets.vault.NeedsConversion() {
 			return 0, 0, vault.ErrNeedsConversion
 		}
+		// Drain pending saves before staging changes: their notifications may read the vault.
+		state.settleSaves()
 	}
 
 	prevHosts := append([]Host(nil), state.hosts...)
@@ -771,27 +774,37 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 		return added, duplicates, nil
 	}
 
-	commit := func(_ int) error {
-		if added > 0 || len(document.Groups) > 0 || extraMetadata || addedProxies > 0 {
-			state.hostDataChanged()
-			if addedProxies > 0 {
-				state.refreshProxies()
-			}
-			return state.saveWithResult()
-		}
-		return nil
+	if added == 0 && len(document.Groups) == 0 && !extraMetadata && addedProxies == 0 {
+		return added, duplicates, nil
 	}
-	if len(vaultChanges) > 0 {
-		if _, err := state.secrets.vault.ApplyMissingWithCommit(vaultChanges, commit); err != nil {
+	state.hostDataChanged()
+	if addedProxies > 0 {
+		state.refreshProxies()
+	}
+	if len(vaultChanges) == 0 {
+		if err := state.saveWithResult(); err != nil {
 			restoreSnapshot()
 			return 0, 0, err
 		}
 		return added, duplicates, nil
 	}
-	if err := commit(0); err != nil {
+
+	// A reload reads the vault. Defer both peer notifications and conflict
+	// recovery until the transaction has committed or rolled back.
+	before := *state.lastSaved()
+	applied, err := state.secrets.vault.ApplyMissingWithCommit(vaultChanges, func(int) error {
+		return state.saveWithResultWithoutRefresh()
+	})
+	if err != nil {
 		restoreSnapshot()
+		if errors.Is(err, configstore.ErrConflict) {
+			err = errors.Join(err, state.refreshShared())
+		}
 		return 0, 0, err
 	}
+	fields := changedSavedFields(before, *state.lastSaved())
+	state.configurationSaved(fields, len(fields) > 0 || applied > 0, true)
+	state.sshSyncFlush()
 	return added, duplicates, nil
 }
 
