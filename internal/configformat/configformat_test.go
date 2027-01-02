@@ -306,6 +306,53 @@ func TestFormatTOMLNeverChangesTheDecodedValue(t *testing.T) {
 	}
 }
 
+// A tag or an anchor can stand between the key and "|". Without them the body was
+// taken for YAML, and a script with indented lines left the whole file as it was.
+func TestFormatYAMLBlockScalarAfterTagOrAnchor(t *testing.T) {
+	src := strings.Join([]string{
+		"UserData: !Sub |",
+		"      if true; then",
+		"          echo ${AWS::Region}",
+		"      fi",
+		"",
+		"      # not a comment",
+		"scripts:",
+		"    - &build |",
+		"            make",
+		"              indented",
+		"    - run: !!str &test >-",
+		"            make test",
+		"      env: !Ref Env",
+		"",
+	}, "\n")
+	want := strings.Join([]string{
+		"UserData: !Sub |",
+		"  if true; then",
+		"      echo ${AWS::Region}",
+		"  fi",
+		"",
+		"  # not a comment",
+		"scripts:",
+		"  - &build |",
+		"    make",
+		"      indented",
+		"  - run: !!str &test >-",
+		"      make test",
+		"    env: !Ref Env",
+		"",
+	}, "\n")
+	got, err := Format(KindYAML, src, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("Format(YAML) =\n%s\nwant\n%s", got, want)
+	}
+	if !sameYAMLValues(src, got) {
+		t.Fatalf("formatting changed the decoded value:\n%s", got)
+	}
+}
+
 // The body of "- run: |" has to be deeper than "run", not just deeper than the
 // dash, and a key in the column of "run" ends the script.
 func TestFormatYAMLBlockScalarOnFirstKeyOfListItem(t *testing.T) {
