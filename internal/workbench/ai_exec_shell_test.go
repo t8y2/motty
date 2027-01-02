@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,85 @@ func (w *integratedExecWorld) finishToPrompt() {
 	w.shell.say("\x1b]133;D;0;motty=" + w.term.folderToken + "\x07" +
 		folderSyncMarker(session, "A") + w.prompt + folderSyncMarker(session, "B"))
 	w.state.Wake()
+}
+
+func TestAssistantExecKeepsOutputAfterAptProgress(t *testing.T) {
+	// The two echoed wrapper lines and six output lines precede apt's
+	// first scroll region. The shell resumes output before clearing it.
+	state, shell := assistantTestSession(t, &scriptedModel{})
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "echo hello"})
+	if err != nil || !exec.sent {
+		t.Fatalf("beginExec: %v", err)
+	}
+	wrapped := shell.typed()
+	_, tail, ok := strings.Cut(wrapped, "GOPAI_ ")
+	nonce, _, found := strings.Cut(tail, " ")
+	if !ok || !found || len(nonce) != 16 {
+		t.Fatalf("unexpected wrapper: %q", wrapped)
+	}
+	lines := strings.Repeat("line\r\n", 6)
+	const bar = "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m\x1b8"
+	shell.say(strings.ReplaceAll(wrapped, "\n", "\r\n") + lines + "configure?" + bar)
+	state.Wake()
+	shell.say("\r\nunpacking\r\nsetting up\r\nGOPAI_" + nonce[:7])
+	state.Wake()
+	if exec.tap.Result().Done {
+		t.Fatal("partial marker completed the command")
+	}
+	if view := screenText(state, 0); !strings.Contains(view, "Progress: [ 72%]") || !strings.Contains(view, "setting up") {
+		t.Fatalf("missing progress or output on screen: %q", view)
+	}
+	shell.say(nonce[7:] + "42\r\n$ ")
+	state.Wake()
+	got, err := awaitAIExec(t, state, exec, 100*time.Millisecond, nil)
+	want := strings.Repeat("line\n", 6) + "configure?\nunpacking\nsetting up"
+	if err != nil || got.TimedOut || got.ExitCode != 42 || got.Output != want || strings.Contains(shell.typed(), "\x03") {
+		t.Fatalf("result=%+v err=%v want=%q input=%q", got, err, want, shell.typed())
+	}
+}
+
+func TestAssistantExecRedrawnMarkerDoesNotInterrupt(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{})
+	// JumpServer Koko writes changed rows at column one, padded to width.
+	pad := func(text string) string {
+		return text + strings.Repeat(" ", max(0, 68-displayCells(text)))
+	}
+	row := func(y int, text string) string {
+		return fmt.Sprintf("\x1b[%d;1H\x1b[0m\x1b[2K%s", y, pad(text))
+	}
+	const start = "\x1b[?25l\x1b[?6l\x1b[r\x1b[0m"
+	footer := "\x1b[0m\x1b[?6l\x1b[1;22r\x1b[23;1H\x1b[2K" + pad("") +
+		"\x1b[24;1H\x1b[2K" + pad("ctrl+b:会话窗口(1/9)") + "\x1b[4;1H\x1b[?25h"
+	for _, cmd := range []string{"echo hello", "uptime"} {
+		before := len(shell.typed())
+		exec, err := state.beginExec(tools.TerminalExecArgs{Command: cmd})
+		if err != nil || !exec.sent {
+			t.Fatalf("beginExec(%q) = %v, %v", cmd, exec, err)
+		}
+		wrapped := shell.typed()[before:]
+		lines := strings.Split(wrapped, "\n")
+		_, tail, ok := strings.Cut(wrapped, "GOPAI_ ")
+		if !ok || len(lines) < 2 {
+			t.Fatalf("unexpected wrapper: %q", wrapped)
+		}
+		nonce, _, _ := strings.Cut(tail, " ")
+		for _, frame := range []string{
+			row(2, lines[0]) + row(3, "> "+lines[1]) + row(4, "进度 10%"),
+			row(4, "进度 100%") + row(5, "out"),
+		} {
+			shell.say(start + frame + footer)
+			state.Wake()
+			if got := exec.tap.Result(); got.Done || strings.Contains(got.Output, "会话窗口") {
+				t.Fatalf("%s before marker: %+v", cmd, got)
+			}
+		}
+		shell.say(start + row(6, "GOPAI_"+nonce+"0") + row(7, "$ ") + footer)
+		state.Wake()
+		result, err := awaitAIExec(t, state, exec, 100*time.Millisecond, nil)
+		if err != nil || result.TimedOut || result.ExitCode != 0 || result.Output != "进度 100%\nout" || strings.Contains(shell.typed(), "\x03") {
+			t.Fatalf("%s: result=%+v err=%v input=%q", cmd, result, err, shell.typed())
+		}
+	}
 }
 
 // A timed-out command on a shell without prompt markers must not let the next

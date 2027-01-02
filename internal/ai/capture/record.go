@@ -3,6 +3,9 @@ package capture
 import (
 	"bytes"
 	"strconv"
+	"unicode/utf8"
+
+	"motty/internal/term"
 )
 
 const maxLineBytes = 64 << 10
@@ -18,11 +21,30 @@ const (
 	stOSCEsc
 )
 
+type cursorPosition struct {
+	row, column int
+	fromLF      bool // row counted by line feeds without a known scroll margin
+}
+
 // recorder turns raw pty bytes into bounded plain text. It is a byte-wise state
 // machine, so the result does not depend on how the input is chunked.
 type recorder struct {
-	state  ansiState
-	params []byte // CSI parameter bytes (bounded)
+	state      ansiState
+	params     []byte // CSI parameter bytes (bounded)
+	markerRows bool   // only wrapped commands use redrawn rows as marker boundaries
+	rowMove    bool   // cursor positioned at a row start, no text written yet
+
+	// Positioning and erasure affect the terminal cursor and the recorded
+	// bytes differently. EL 2, for example, clears the line without moving.
+	cursorPosition    // zero-based cursor for marker detection
+	saved, otherSaved cursorPosition
+	alternate         bool
+	lastWidth         int // cells occupied by the last printable rune (REP)
+	textRow           int // row that owns the pending text in cur
+	resumeRow         int // next output row before a jump over one or more rows
+	bottom            int // exclusive scroll margin, zero when unspecified
+	runeBytes         [utf8.UTFMax]byte
+	runeLen           int
 
 	cur      []byte // current line
 	col      int    // cursor column within cur
@@ -36,6 +58,7 @@ type recorder struct {
 	// is still expected, so the echo can also be recognized after the line
 	// editor wrapped or scrolled it (matchEditedEcho).
 	rawLine []byte
+	rawEsc  int // start of the current escape in the bounded rawLine
 
 	head       []byte
 	headCap    int
@@ -77,6 +100,9 @@ func (r *recorder) setEcho(sent []byte) {
 
 func (r *recorder) write(p []byte) {
 	for _, b := range p {
+		if b == 0x1b {
+			r.rawEsc = len(r.rawLine)
+		}
 		if r.echoIdx < len(r.echo) && len(r.rawLine) < maxEchoRawLine {
 			r.rawLine = append(r.rawLine, b)
 		}
@@ -91,8 +117,17 @@ const maxEchoRawLine = 8 << 10
 func (r *recorder) step(b byte) {
 	switch r.state {
 	case stGround:
+		if b != 0x1b {
+			r.rowMove = false
+		}
 		r.ground(b)
 	case stEsc:
+		if b != '[' {
+			r.rowMove = false
+			if r.markerRows {
+				r.escape(b)
+			}
+		}
 		switch {
 		case b == '[':
 			r.state = stCSI
@@ -141,18 +176,231 @@ func (r *recorder) step(b byte) {
 	}
 }
 
+func (r *recorder) escape(b byte) {
+	switch b {
+	case '7':
+		r.saved = r.cursorPosition
+	case '8':
+		r.restoreCursor()
+	case 'D', 'E':
+		r.fromLF = false
+		r.down(1)
+		if b == 'E' {
+			r.column = 0
+		}
+	case 'M':
+		r.fromLF = false
+		r.row = max(0, r.row-1)
+	case 'c': // RIS
+		r.cursorPosition, r.saved, r.otherSaved = cursorPosition{}, cursorPosition{}, cursorPosition{}
+		r.alternate, r.bottom, r.resumeRow = false, 0, 0
+	}
+}
+
 func (r *recorder) csi(final byte) {
-	if final != 'K' {
+	switch final {
+	case 's', 'u', 'p', 'h', 'l':
+		r.rowMove = false
+		if r.markerRows {
+			r.cursorMode(final)
+		}
+	case 'm': // styling does not move the cursor
+	case 'K':
+		if r.belowMargin() {
+			return
+		}
+		switch string(r.params) {
+		case "", "0":
+			if r.col < len(r.cur) {
+				r.cur = r.cur[:r.col]
+			}
+		case "2":
+			if r.markerRows && r.row != r.textRow {
+				r.finishRedrawnRow()
+			}
+			r.cur = r.cur[:0]
+			r.col = 0
+		}
+	default:
+		if r.markerRows {
+			r.move(final)
+		}
+	}
+}
+
+// The next frame may change an earlier row without touching the pending
+// one. Keep distinct rows in arrival order. Without explicit margins, keep
+// the footer fallback only for a jump away and back to the next output row.
+func (r *recorder) finishRedrawnRow() {
+	resuming := r.resumeRow != 0 && r.row == r.resumeRow
+	r.resumeRow = 0
+	r.cur = bytes.TrimRight(r.cur, " ")
+	if resuming || len(r.cur) == 0 {
 		return
 	}
-	switch string(r.params) {
-	case "", "0":
-		if r.col < len(r.cur) {
-			r.cur = r.cur[:r.col]
+	if r.bottom == 0 && r.row > r.textRow+1 {
+		r.resumeRow = r.textRow + 1
+	}
+	// EL 2 clears the new row. Replaying it on the previous row would
+	// erase the visible suffix used to recognize a scrolled wrapper.
+	r.rawLine = r.rawLine[:r.rawEsc]
+	r.commitLine()
+}
+
+// Before the first margin, a count of line feeds can exceed the screen
+// height. Resume that line inside the new scroll region, keeping any
+// pending text on the same row. An explicitly positioned footer stays put.
+func (r *recorder) restoreCursor() {
+	r.cursorPosition = r.saved
+	if r.fromLF && r.belowMargin() {
+		if r.textRow == r.row {
+			r.textRow = r.bottom - 1
 		}
-	case "2":
-		r.cur = r.cur[:0]
-		r.col = 0
+		r.row = r.bottom - 1
+		r.fromLF = false
+	}
+}
+
+// Progress displays save the cursor, write below the scroll margin, then
+// restore it before normal command output resumes. Each screen has its own
+// saved cursor. Switching screens clears the margins.
+func (r *recorder) cursorMode(final byte) {
+	p := string(r.params)
+	switch {
+	case final == 's' && p == "" || final == 'h' && p == "?1048":
+		r.saved = r.cursorPosition
+	case final == 'u' && p == "" || final == 'l' && p == "?1048":
+		r.restoreCursor()
+	case final == 'p' && p == "!": // DECSTR
+		r.bottom, r.resumeRow, r.saved = 0, 0, cursorPosition{}
+	case (final == 'h' || final == 'l') && (p == "?47" || p == "?1047" || p == "?1049"):
+		enter := final == 'h'
+		if enter == r.alternate {
+			return
+		}
+		if enter && p == "?1049" {
+			r.saved = r.cursorPosition
+		}
+		r.saved, r.otherSaved = r.otherSaved, r.saved
+		r.alternate, r.bottom, r.resumeRow = enter, 0, 0
+		if !enter && p == "?1049" {
+			r.restoreCursor()
+		}
+	}
+}
+
+// Relays can redraw a footer below the session's scroll region after
+// every frame. Leave those bytes on screen but out of the command text.
+func (r *recorder) belowMargin() bool {
+	return r.bottom > 0 && r.row >= r.bottom
+}
+
+func (r *recorder) down(n int) {
+	if r.row < r.bottom {
+		r.row = min(r.row+n, r.bottom-1)
+	} else {
+		r.row += n
+	}
+}
+
+// Omitted and zero cursor parameters both mean one.
+func cursorParam(p []byte) (int, bool) {
+	if len(p) == 0 {
+		return 1, true
+	}
+	n, err := strconv.ParseUint(string(p), 10, 16)
+	return max(1, int(n)), err == nil
+}
+
+// Only relay row positioning (CUP, HVP, VPA, CUU, CUD) can replace the
+// marker's newline. Other moves still affect where that positioning lands.
+func (r *recorder) move(final byte) {
+	r.rowMove = false
+	first, second, _ := bytes.Cut(r.params, []byte{';'})
+	n, ok := cursorParam(first)
+	if !ok {
+		return
+	}
+	switch final {
+	case 'r': // DECSTBM resets the cursor and, without parameters, the margins.
+		bottom, _ := strconv.ParseUint(string(second), 10, 16)
+		r.bottom = int(bottom)
+		r.resumeRow = 0
+		r.cursorPosition = cursorPosition{}
+		return
+	case 'H', 'f':
+		col, ok := cursorParam(second)
+		if !ok {
+			return
+		}
+		r.row, r.column = n-1, col-1
+	case 'd':
+		r.row = n - 1
+	case 'A':
+		r.row = max(0, r.row-n)
+	case 'B':
+		r.down(n)
+	case 'G', '`':
+		r.column = n - 1
+		return
+	case 'C', 'a':
+		r.column += n
+		return
+	case 'D':
+		r.column = max(0, r.column-n)
+		return
+	case 'I':
+		r.column = (r.column/8 + n) * 8
+		return
+	case 'Z':
+		r.column = max(0, ((r.column+7)/8-n)*8)
+		return
+	case 'b':
+		r.column += n * r.lastWidth
+		return
+	case 'E', 'F':
+		r.fromLF = false
+		if final == 'E' {
+			r.down(n)
+		} else {
+			r.row = max(0, r.row-n)
+		}
+		r.column = 0
+		return
+	case 'e':
+		r.fromLF = false
+		r.row += n
+		return
+	default:
+		return
+	}
+	r.fromLF = false
+	r.rowMove = r.column == 0 && !r.belowMargin()
+}
+
+// Count terminal cells independently of cur's byte offsets. A multi-byte
+// character may arrive across several reads, including in a footer.
+func (r *recorder) advance(b byte) {
+	if utf8.RuneStart(b) {
+		r.runeLen = 0
+	}
+	switch {
+	case b == '\t':
+		r.column += 8 - r.column%8
+	case b < utf8.RuneSelf:
+		r.column++
+		r.lastWidth = 1
+	default:
+		r.runeBytes[r.runeLen] = b
+		r.runeLen++
+		if p := r.runeBytes[:r.runeLen]; utf8.FullRune(p) {
+			ch, _ := utf8.DecodeRune(p)
+			if width := term.Width(ch); width > 0 {
+				r.column += width
+				r.lastWidth = width
+			}
+			r.runeLen = 0
+		}
 	}
 }
 
@@ -166,14 +414,33 @@ func (r *recorder) ground(b byte) {
 		r.state = stEsc
 	case b == '\n':
 		r.commitLine()
+		r.resumeRow = 0
+		r.down(1)
+		r.fromLF = r.bottom == 0
 	case b == '\r':
-		r.col = 0
+		r.column = 0
+		// Footer edits move the screen cursor, but the pending text
+		// still belongs to the command's row above the margin.
+		if !r.belowMargin() {
+			r.col = 0
+		}
 	case b == '\b':
+		r.column = max(0, r.column-1)
+		if r.belowMargin() {
+			return
+		}
 		if r.col > 0 {
 			r.col--
 		}
 		r.erased = true
 	case b == '\t' || b >= 0x20 && b != 0x7f:
+		if r.markerRows {
+			r.advance(b)
+			if r.belowMargin() {
+				return
+			}
+			r.textRow = r.row
+		}
 		switch {
 		case r.col < len(r.cur):
 			r.cur[r.col] = b
