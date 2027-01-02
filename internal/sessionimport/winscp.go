@@ -197,6 +197,9 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 		// An FTP host has no jump host and can't log in through an FTP proxy, so
 		// a site that needs either is not read.
 		site.KeyPath = ""
+		if _, hasPort := fields["portnumber"]; !hasPort {
+			site.Port = 0
+		}
 		site.FTPMode, ok = winSCPFTPMode(fields["ftps"])
 		logon := fields["ftpproxylogontype"]
 		ok = ok && jump == nil && (logon == "" || logon == "0")
