@@ -482,3 +482,55 @@ func TestFoldRangesTOMLArrayClosedAfterMultilineString(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatYAMLKeepsExplicitBlockIndentation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "scalar under NaN key",
+			src:  "parent:\n      .nan: |1\n       abc\n      sibling: 1\n",
+			want: "parent:\n  .nan: |1\n   abc\n  sibling: 1\n",
+		},
+		{
+			name: "first mapping key in sequence item",
+			src:  "jobs:\n    - run: |+3\n         build:\n         \tmake\n      name: build\n",
+			want: "jobs:\n  - run: |+3\n       build:\n       \tmake\n    name: build\n",
+		},
+		{
+			name: "plain sequence item",
+			src:  "jobs:\n    - >1-\n     first\n     second\n",
+			want: "jobs:\n  - >1-\n   first\n   second\n",
+		},
+		{
+			name: "non-breaking space is scalar content",
+			src:  "parent:\n    script: |\n      \u00a0\n        extra indent\n",
+			want: "parent:\n  script: |\n    \u00a0\n      extra indent\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Format(KindYAML, tc.src, 2)
+			if err != nil || got != tc.want {
+				t.Fatalf("Format() = %q, %v, want %q", got, err, tc.want)
+			}
+			again, err := Format(KindYAML, got, 2)
+			if err != nil || again != got {
+				t.Fatalf("second Format() = %q, %v, want %q", again, err, got)
+			}
+		})
+	}
+}
+
+func TestSameYAMLValuesPreservesNaNMappingValues(t *testing.T) {
+	original := "parent:\n      .nan: |1\n       abc\n      sibling: .nan\n"
+	same := "parent:\n  .nan: |1\n   abc\n  sibling: .nan\n"
+	changed := "parent:\n  .nan: |1\n    abc\n  sibling: .nan\n"
+	if !sameYAMLValues(original, same) {
+		t.Fatal("indentation-only changes should preserve NaN keys and values")
+	}
+	if sameYAMLValues(original, changed) {
+		t.Fatal("changed scalar under a NaN key passed the equivalence check")
+	}
+}

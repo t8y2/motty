@@ -1,11 +1,9 @@
 package configformat
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"math"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,40 +33,42 @@ func formatYAML(src string, indentWidth int) (string, error) {
 	return formatted, nil
 }
 
-// sameYAMLValues reports whether both sources are valid YAML that decode to the
-// same documents.
+// sameYAMLValues compares the parsed representation before resolving keys into
+// a Go map, where a NaN key cannot be looked up again.
 func sameYAMLValues(a, b string) bool {
-	va, err := decodeYAMLDocuments(a)
-	if err != nil {
-		return false
+	left := yaml.NewDecoder(strings.NewReader(a))
+	right := yaml.NewDecoder(strings.NewReader(b))
+	for {
+		var before, after yaml.Node
+		leftErr, rightErr := left.Decode(&before), right.Decode(&after)
+		if errors.Is(leftErr, io.EOF) && errors.Is(rightErr, io.EOF) {
+			return true
+		}
+		if leftErr != nil || rightErr != nil || !sameYAMLNode(&before, &after) {
+			return false
+		}
+		// Keep the existing rejection of invalid decoded mappings, such as
+		// duplicate keys, which decoding to a node alone does not catch.
+		var valid any
+		if err := before.Decode(&valid); err != nil {
+			return false
+		}
 	}
-	vb, err := decodeYAMLDocuments(b)
-	if err != nil {
-		return false
-	}
-	if reflect.DeepEqual(va, vb) {
-		return true
-	}
-	// reflect.DeepEqual never finds .nan equal to .nan; encoded, they are.
-	ea, errA := yaml.Marshal(va)
-	eb, errB := yaml.Marshal(vb)
-	return errA == nil && errB == nil && bytes.Equal(ea, eb)
 }
 
-func decodeYAMLDocuments(src string) ([]any, error) {
-	dec := yaml.NewDecoder(strings.NewReader(src))
-	var docs []any
-	for {
-		var doc any
-		err := dec.Decode(&doc)
-		if errors.Is(err, io.EOF) {
-			return docs, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		docs = append(docs, doc)
+func sameYAMLNode(a, b *yaml.Node) bool {
+	if a.Kind != b.Kind || a.Tag != b.Tag || a.Value != b.Value ||
+		a.Anchor != b.Anchor || len(a.Content) != len(b.Content) {
+		return false
 	}
+	// Alias nodes name their anchors in Value. Compare the anchored nodes
+	// through Content, without following aliases that may form cycles.
+	for i, child := range a.Content {
+		if !sameYAMLNode(child, b.Content[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateYAMLSyntax(src string) error {
@@ -116,10 +116,9 @@ func normalizeYAMLIndentation(src string, indentWidth int) string {
 
 	out := make([]string, len(lines))
 	var (
-		inBlock        bool
-		blockHeaderRaw int
-		blockBodyRaw   int
-		blockTarget    int
+		inBlock      bool
+		blockBodyRaw int
+		blockTarget  int
 	)
 
 	for i, line := range lines {
@@ -138,8 +137,8 @@ func normalizeYAMLIndentation(src string, indentWidth int) string {
 				}
 				continue
 			}
-			if spaces > blockHeaderRaw {
-				out[i] = strings.Repeat(" ", blockTarget) + line[min(spaces, blockBodyRaw):]
+			if spaces >= blockBodyRaw {
+				out[i] = strings.Repeat(" ", blockTarget) + line[blockBodyRaw:]
 				continue
 			}
 			inBlock = false
@@ -169,16 +168,16 @@ func normalizeYAMLIndentation(src string, indentWidth int) string {
 					norm: targetIndent + seqPrefix,
 				})
 			}
-			if isYAMLBlockScalarHeader(trimmed) {
+			if keyOffset, explicit, ok := yamlBlockScalarHeader(trimmed); ok {
 				inBlock = true
-				blockHeaderRaw = rawIndent
-				blockTarget = targetIndent + indentWidth
-				// "- run: |" 的正文归属于 run 键，须相对键所在列（而非 "-"）缩进；"- |" 仍相对 "-"。
-				if seqPrefix > 0 && !isYAMLBlockIndicator(stripYAMLInlineComment(trimmed[seqPrefix:])) {
-					blockHeaderRaw += seqPrefix
-					blockTarget += seqPrefix
+				blockHeaderRaw := rawIndent + keyOffset
+				if explicit > 0 {
+					blockBodyRaw = blockHeaderRaw + explicit
+					blockTarget = targetIndent + keyOffset + explicit
+				} else {
+					blockBodyRaw = minYAMLBlockBodyIndent(lines, i+1, blockHeaderRaw)
+					blockTarget = targetIndent + keyOffset + indentWidth
 				}
-				blockBodyRaw = minYAMLBlockBodyIndent(lines, i+1, blockHeaderRaw)
 			}
 		}
 		out[i] = strings.Repeat(" ", targetIndent) + trimmed
@@ -195,7 +194,7 @@ func normalizeYAMLIndentation(src string, indentWidth int) string {
 func minYAMLBlockBodyIndent(lines []string, start, headerRaw int) int {
 	minIndent := -1
 	for j := start; j < len(lines); j++ {
-		if strings.TrimSpace(lines[j]) == "" {
+		if countYAMLBlockSpaces(lines[j]) == len(lines[j]) {
 			continue
 		}
 		ind := countYAMLBlockSpaces(lines[j])
@@ -336,45 +335,50 @@ func countYAMLIndent(line string) int {
 }
 
 func isYAMLBlockScalarHeader(trimmed string) bool {
-	// 去掉未加引号的行内注释
-	s := stripYAMLInlineComment(trimmed)
-	if s == "" {
-		return false
-	}
-	// 支持纯序列项块标量，例如 "- |"、"- >-"
-	if seqPrefix := yamlSeqInlinePrefixLen(s); seqPrefix > 0 {
-		if isYAMLBlockIndicator(strings.TrimSpace(s[seqPrefix:])) {
-			return true
-		}
-	}
-	// 查找未加引号的键值冒号（':' 后接空白或行尾）
-	colon := findYAMLKeyColon(s)
-	if colon < 0 {
-		return false
-	}
-	return isYAMLBlockIndicator(strings.TrimSpace(s[colon+1:]))
+	_, _, ok := yamlBlockScalarHeader(trimmed)
+	return ok
 }
 
-func isYAMLBlockIndicator(s string) bool {
-	// 指示符前可以带标签和锚点，例如 "!Sub |"、"&script |"、"!!str &a >-"。
+// yamlBlockScalarHeader finds the indentation base and any explicit indentation
+// indicator. A mapping key after a sequence dash starts at the key's column.
+func yamlBlockScalarHeader(trimmed string) (keyOffset, explicit int, ok bool) {
+	s := stripYAMLInlineComment(trimmed)
+	prefix := yamlSeqInlinePrefixLen(s)
+	if prefix > 0 {
+		if explicit, ok := yamlBlockIndent(strings.TrimSpace(s[prefix:])); ok {
+			return 0, explicit, true
+		}
+	}
+	colon := findYAMLKeyColon(s)
+	if colon < 0 {
+		return 0, 0, false
+	}
+	explicit, ok = yamlBlockIndent(strings.TrimSpace(s[colon+1:]))
+	return prefix, explicit, ok
+}
+
+func yamlBlockIndent(s string) (explicit int, ok bool) {
 	for s != "" && (s[0] == '!' || s[0] == '&') {
 		end := strings.IndexAny(s, " \t")
 		if end < 0 {
-			return false
+			return 0, false
 		}
 		s = strings.TrimLeft(s[end:], " \t")
 	}
 	if s == "" || (s[0] != '|' && s[0] != '>') {
-		return false
+		return 0, false
 	}
-	// YAML 块标量指示符后只允许可选的 chomping (+ / -) 与缩进数字 (1-9)
 	for i := 1; i < len(s); i++ {
 		c := s[i]
-		if c != '+' && c != '-' && (c < '1' || c > '9') {
-			return false
+		switch {
+		case c == '+' || c == '-':
+		case c >= '1' && c <= '9':
+			explicit = int(c - '0')
+		default:
+			return 0, false
 		}
 	}
-	return true
+	return explicit, true
 }
 
 func stripYAMLInlineComment(s string) string {
