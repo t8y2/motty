@@ -113,6 +113,47 @@ ProxyPort=2121
 	}
 }
 
+func TestWinSCPFTPDefaultPorts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "WinSCP.ini")
+	data := `[Sessions\Plain]
+HostName=ftp.example
+FSProtocol=5
+[Sessions\PlainZero]
+HostName=ftp0.example
+FSProtocol=5
+Ftps=0
+[Sessions\Implicit]
+HostName=ftps.example
+FSProtocol=5
+Ftps=1
+[Sessions\Explicit]
+HostName=ftpes.example
+FSProtocol=5
+Ftps=3
+[Sessions\ExplicitPort22]
+HostName=ftp22.example
+FSProtocol=5
+PortNumber=22
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ParseWinSCP(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Entry{
+		{Protocol: FTP, FTPMode: ftpclient.TLSOff, Name: "Plain", Host: "ftp.example", Port: 21, Source: "WinSCP.ini"},
+		{Protocol: FTP, FTPMode: ftpclient.TLSOff, Name: "PlainZero", Host: "ftp0.example", Port: 21, Source: "WinSCP.ini"},
+		{Protocol: FTP, FTPMode: ftpclient.TLSImplicit, Name: "Implicit", Host: "ftps.example", Port: 990, Source: "WinSCP.ini"},
+		{Protocol: FTP, FTPMode: ftpclient.TLSRequired, Name: "Explicit", Host: "ftpes.example", Port: 21, Source: "WinSCP.ini"},
+		{Protocol: FTP, FTPMode: ftpclient.TLSOff, Name: "ExplicitPort22", Host: "ftp22.example", Port: 22, Source: "WinSCP.ini"},
+	}
+	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 0 {
+		t.Fatalf("entries = (%+v, %d skipped), want (%+v, 0 skipped)", result.Entries, result.Skipped, want)
+	}
+}
+
 func TestParseWinSCPRequiresExistingRegularFile(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := ParseWinSCP(filepath.Join(dir, "missing.ini")); !errors.Is(err, os.ErrNotExist) {

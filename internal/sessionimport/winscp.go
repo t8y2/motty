@@ -17,10 +17,12 @@ import (
 var errWinSCPNotRegular = errors.New("not a regular file")
 
 const (
-	bom           = "\xef\xbb\xbf"
-	sessionPrefix = `Sessions\`
-	defaultName   = "Default Settings"
-	defaultPort   = 22
+	bom                     = "\xef\xbb\xbf"
+	sessionPrefix           = `Sessions\`
+	defaultName             = "Default Settings"
+	defaultPort             = 22
+	defaultFTPPort          = 21
+	defaultFTPSImplicitPort = 990
 )
 
 type winSCPSite struct {
@@ -198,6 +200,12 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 		// a site that needs either is not read.
 		site.KeyPath = ""
 		site.FTPMode, ok = winSCPFTPMode(fields["ftps"])
+		if _, hasPort := fields["portnumber"]; ok && !hasPort {
+			site.Port = defaultFTPPort
+			if site.FTPMode == ftpclient.TLSImplicit {
+				site.Port = defaultFTPSImplicitPort
+			}
+		}
 		logon := fields["ftpproxylogontype"]
 		ok = ok && jump == nil && (logon == "" || logon == "0")
 	}
