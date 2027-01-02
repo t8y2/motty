@@ -1,6 +1,9 @@
 package workbench
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -15,24 +18,26 @@ import (
 type syncCategory string
 
 const (
-	syncCategoryHosts       syncCategory = "hosts"
-	syncCategorySettings    syncCategory = "settings"
-	syncCategoryNotes       syncCategory = "notes"
-	syncCategorySnippets    syncCategory = "snippets"
-	syncCategoryRoutes      syncCategory = "routes"
-	syncCategoryForwards    syncCategory = "forwards"
-	syncCategoryWorkspaces  syncCategory = "workspaces"
-	syncCategoryCredentials syncCategory = "credentials"
-	syncCategoryKeys        syncCategory = "keys"
-	syncCategoryAI          syncCategory = "ai"
-	syncCategoryRules       syncCategory = "rules"
-	syncCategoryKnownHosts  syncCategory = "known-hosts"
+	syncCategoryHosts         syncCategory = "hosts"
+	syncCategorySettings      syncCategory = "settings"
+	syncCategoryOutboundProxy syncCategory = "outbound-proxy"
+	syncCategoryNotes         syncCategory = "notes"
+	syncCategorySnippets      syncCategory = "snippets"
+	syncCategoryRoutes        syncCategory = "routes"
+	syncCategoryForwards      syncCategory = "forwards"
+	syncCategoryWorkspaces    syncCategory = "workspaces"
+	syncCategoryCredentials   syncCategory = "credentials"
+	syncCategoryKeys          syncCategory = "keys"
+	syncCategoryAI            syncCategory = "ai"
+	syncCategoryRules         syncCategory = "rules"
+	syncCategoryKnownHosts    syncCategory = "known-hosts"
 )
 
 // syncCategories is the selection in the order the settings page offers it.
 var syncCategories = [...]syncCategory{
 	syncCategoryHosts,
 	syncCategorySettings,
+	syncCategoryOutboundProxy,
 	syncCategoryNotes,
 	syncCategorySnippets,
 	syncCategoryRoutes,
@@ -52,8 +57,10 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 	switch kind {
 	case "host", "group":
 		return syncCategoryHosts, true
-	case kindSetting, "outbound-proxy":
+	case kindSetting:
 		return syncCategorySettings, true
+	case "outbound-proxy":
+		return syncCategoryOutboundProxy, true
 	case "note", "note-folder":
 		return syncCategoryNotes, true
 	case kindSnippet, kindSnippetGroup:
@@ -85,7 +92,7 @@ func secretSyncCategory(name string) (syncCategory, bool) {
 	case strings.HasPrefix(name, "host:"), strings.HasPrefix(name, "host-proxy:"), strings.HasPrefix(name, "quick-connect:"):
 		return syncCategoryHosts, true
 	case name == proxyPasswordSecret:
-		return syncCategorySettings, true
+		return syncCategoryOutboundProxy, true
 	case strings.HasPrefix(name, "credential:"):
 		return syncCategoryCredentials, true
 	case strings.HasPrefix(name, "proxy-profile:"):
@@ -106,6 +113,21 @@ func secretSyncCategory(name string) (syncCategory, bool) {
 // allows everything.
 type syncScope struct {
 	excluded []syncCategory // sorted; unknown words kept as they came
+}
+
+// syncScopeGeneration tracks one-time migrations of saved sync_excluded lists
+// when a previously bundled category is split out on its own.
+const syncScopeGeneration = 1
+
+// migrateSyncScope preserves prior exclusions when upgrading from a build
+// before a category was split out. Devices that previously excluded Settings
+// also excluded the global outbound proxy; carry that exclusion over once so
+// upgrading never starts syncing the global proxy or waking an all-off scope.
+func migrateSyncScope(scope syncScope, generation int) syncScope {
+	if generation < 1 && !scope.allows(syncCategorySettings) && scope.allows(syncCategoryOutboundProxy) {
+		scope = scope.toggled(syncCategoryOutboundProxy)
+	}
+	return scope
 }
 
 // newSyncScope builds a scope from saved exclusions. Unknown words are kept so
@@ -219,4 +241,257 @@ func (scope syncScope) filterSecrets(secrets []vault.Secret) []vault.Secret {
 		}
 	}
 	return kept
+}
+
+// restoreSyncScope applies the device-local sync category selection and its
+// migration generation without disturbing the active cloud sync target.
+func (state *State) restoreSyncScope(saved savedState) {
+	state.syncScopeGen = saved.SyncScopeGeneration
+	scope := newSyncScope(saved.SyncExcluded)
+	opaqueGen := false
+	if state.persisted.base != nil {
+		_, opaqueGen = state.persisted.base.opaque[syncScopeGenerationKey]
+	}
+	if !opaqueGen {
+		scope = migrateSyncScope(scope, saved.SyncScopeGeneration)
+	}
+	state.syncScope = scope
+}
+
+// restoreDeviceSettings applies installation records kept alongside shared
+// records in the configuration store (sync account, category selection, and
+// backup version retention).
+func (state *State) restoreDeviceSettings(saved savedState) {
+	state.restoreSync(saved.Sync)
+	state.restoreSyncScope(saved)
+	state.syncKeepVersions = saved.SyncKeepVersions
+}
+
+var (
+	syncExcludedKey        = configstore.Key{Kind: kindDeviceSetting, ID: "sync_excluded"}
+	syncScopeGenerationKey = configstore.Key{Kind: kindDeviceSetting, ID: "sync_scope_generation"}
+)
+
+// parseSyncExcludedData decodes the JSON array inside device-setting/sync_excluded.
+// Every element must be a non-empty JSON string so null or malformed elements
+// cannot silently turn a damaged or future-schema record into "sync everything".
+func parseSyncExcludedData(data json.RawMessage) ([]syncCategory, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, errors.New("missing sync_excluded data")
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawItems); err != nil {
+		return nil, err
+	}
+	excluded := make([]syncCategory, 0, len(rawItems))
+	for _, rawItem := range rawItems {
+		itemTrimmed := bytes.TrimSpace(rawItem)
+		if len(itemTrimmed) == 0 || itemTrimmed[0] != '"' {
+			return nil, errors.New("invalid sync_excluded element")
+		}
+		var category syncCategory
+		if err := json.Unmarshal(itemTrimmed, &category); err != nil {
+			return nil, err
+		}
+		if category == "" {
+			return nil, errors.New("empty sync_excluded element")
+		}
+		excluded = append(excluded, category)
+	}
+	return newSyncScope(excluded).excludedCopy(), nil
+}
+
+// decodeSyncAccountPayload reads the sync service record from
+// device-setting/sync. An absent record represents an unconfigured account.
+func decodeSyncAccountPayload(payload []byte, present bool) (*savedSync, error) {
+	if !present {
+		return nil, nil
+	}
+	if len(payload) == 0 {
+		return nil, errors.New("empty sync payload")
+	}
+	var envelope recordPayload
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(envelope.Data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, errors.New("missing sync data")
+	}
+	var saved savedSync
+	if err := json.Unmarshal(trimmed, &saved); err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}
+
+// decodeSyncExcludedPayload reads the excluded categories from a
+// device-setting/sync_excluded record payload. Only an absent record
+// (present == false) represents no exclusions; a present record with missing,
+// null, or non-string-array data is treated as malformed so sync never silently
+// opens every category.
+func decodeSyncExcludedPayload(payload []byte, present bool) ([]syncCategory, error) {
+	if !present {
+		return nil, nil
+	}
+	if len(payload) == 0 {
+		return nil, errors.New("empty sync_excluded payload")
+	}
+	var envelope recordPayload
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return nil, err
+	}
+	return parseSyncExcludedData(envelope.Data)
+}
+
+// decodeSyncScopeGenerationPayload reads the sync-scope migration generation
+// from a device-setting/sync_scope_generation record payload. Only an absent
+// record (present == false) represents generation 0 (pre-split); a present
+// record with missing, null, or non-integer data is treated as malformed.
+func decodeSyncScopeGenerationPayload(payload []byte, present bool) (int, error) {
+	if !present {
+		return 0, nil
+	}
+	if len(payload) == 0 {
+		return 0, errors.New("empty sync_scope_generation payload")
+	}
+	var envelope recordPayload
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return 0, err
+	}
+	trimmed := bytes.TrimSpace(envelope.Data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, errors.New("missing sync_scope_generation data")
+	}
+	var generation int
+	if err := json.Unmarshal(trimmed, &generation); err != nil {
+		return 0, err
+	}
+	return generation, nil
+}
+
+// syncScopeOpaque reports whether the store base holds an unreadable
+// sync_excluded or sync_scope_generation record.
+func (state *State) syncScopeOpaque() bool {
+	if state.persisted.base == nil {
+		return false
+	}
+	_, opaqueExcluded := state.persisted.base.opaque[syncExcludedKey]
+	_, opaqueGen := state.persisted.base.opaque[syncScopeGenerationKey]
+	return opaqueExcluded || opaqueGen
+}
+
+func (state *State) applyRefreshedSyncAccount(base *configBase, entries []configstore.Entry) error {
+	var syncPayload []byte
+	var hasSync bool
+	for _, entry := range entries {
+		if entry.Kind == syncConfigKey.Kind && entry.ID == syncConfigKey.ID {
+			syncPayload, hasSync = entry.Payload, true
+			break
+		}
+	}
+	baseSync, hadSync := base.payloads[syncConfigKey]
+	_, hadOpaqueSync := base.opaque[syncConfigKey]
+	if !hadOpaqueSync && hasSync == hadSync && bytes.Equal(syncPayload, baseSync) {
+		return nil
+	}
+	savedSyncVal, err := decodeSyncAccountPayload(syncPayload, hasSync)
+	if err != nil {
+		return err
+	}
+	state.restoreSync(savedSyncVal)
+	if hasSync {
+		base.payloads[syncConfigKey] = append([]byte(nil), syncPayload...)
+	} else {
+		delete(base.payloads, syncConfigKey)
+	}
+	delete(base.opaque, syncConfigKey)
+	if state.hasSaved() {
+		state.lastSaved().Sync = savedSyncVal
+	}
+	return nil
+}
+
+// refreshSyncAccountFromStore picks up sync account changes written to the
+// shared store by another session without failing on an unrelated unreadable
+// sync_excluded record. Used after a completed upload so persisting the new
+// progress or created Gist ID is never blocked by scope-record errors.
+func (state *State) refreshSyncAccountFromStore() error {
+	if !state.hasStore() {
+		return nil
+	}
+	base := state.base()
+	entries, _, err := state.store().Load()
+	if err != nil {
+		return err
+	}
+	return state.applyRefreshedSyncAccount(base, entries)
+}
+
+// refreshSyncScopeFromStore picks up sync account, sync_excluded, or
+// sync_scope_generation changes written to the shared store by another session
+// (such as another browser tab connected to the same relay) since this window
+// last read or wrote them. Unsaved in-memory edits stay untouched when the
+// store still matches base.
+func (state *State) refreshSyncScopeFromStore() error {
+	if !state.hasStore() {
+		return nil
+	}
+	base := state.base()
+	entries, _, err := state.store().Load()
+	if err != nil {
+		return err
+	}
+	if err := state.applyRefreshedSyncAccount(base, entries); err != nil {
+		return err
+	}
+	var excludedPayload, genPayload []byte
+	var hasExcluded, hasGen bool
+	for _, entry := range entries {
+		switch (configstore.Key{Kind: entry.Kind, ID: entry.ID}) {
+		case syncExcludedKey:
+			excludedPayload, hasExcluded = entry.Payload, true
+		case syncScopeGenerationKey:
+			genPayload, hasGen = entry.Payload, true
+		}
+	}
+	baseExcluded, hadExcluded := base.payloads[syncExcludedKey]
+	baseGen, hadGen := base.payloads[syncScopeGenerationKey]
+	_, hadOpaqueExcluded := base.opaque[syncExcludedKey]
+	_, hadOpaqueGen := base.opaque[syncScopeGenerationKey]
+	if !hadOpaqueExcluded && !hadOpaqueGen &&
+		hasExcluded == hadExcluded && bytes.Equal(excludedPayload, baseExcluded) &&
+		hasGen == hadGen && bytes.Equal(genPayload, baseGen) {
+		return nil
+	}
+	excluded, err := decodeSyncExcludedPayload(excludedPayload, hasExcluded)
+	if err != nil {
+		return err
+	}
+	generation, err := decodeSyncScopeGenerationPayload(genPayload, hasGen)
+	if err != nil {
+		return err
+	}
+	rawScope := newSyncScope(excluded)
+	state.syncScopeGen = generation
+	state.syncScope = migrateSyncScope(rawScope, generation)
+	if hasExcluded {
+		base.payloads[syncExcludedKey] = append([]byte(nil), excludedPayload...)
+	} else {
+		delete(base.payloads, syncExcludedKey)
+	}
+	delete(base.opaque, syncExcludedKey)
+	if hasGen {
+		base.payloads[syncScopeGenerationKey] = append([]byte(nil), genPayload...)
+	} else {
+		delete(base.payloads, syncScopeGenerationKey)
+	}
+	delete(base.opaque, syncScopeGenerationKey)
+	if state.hasSaved() {
+		last := state.lastSaved()
+		last.SyncExcluded = rawScope.excludedCopy()
+		last.SyncScopeGeneration = generation
+	}
+	return nil
 }

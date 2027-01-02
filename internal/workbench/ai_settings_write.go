@@ -37,10 +37,6 @@ func sameSettingValue(current, value any) bool {
 // preferenceUnavailable reports settings that cannot currently be changed in this window.
 func preferenceUnavailable(s *State, row aiPreference) string {
 	switch row.id {
-	case "d3d11_low_memory_uploads":
-		if !s.options.D3D11Renderer {
-			return "requires the Direct3D 11 renderer"
-		}
 	case "terminal_only":
 		if s.elevated {
 			return "unavailable in an elevated window"
@@ -83,6 +79,11 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 
 // checkedPreference resolves only public IDs and rejects stale proposals before and after approval.
 func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
+	if strings.HasPrefix(a.ID, "sync_scope_") {
+		if err := s.refreshSyncScopeFromStore(); err != nil {
+			return aiPreference{}, fmt.Errorf("sync settings unavailable")
+		}
+	}
 	live := s.ai.settings
 	if strings.HasPrefix(a.ID, "ai_") || strings.HasPrefix(a.ID, "mcp_") || a.ID == "agent_mode" {
 		var err error
@@ -444,25 +445,13 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return nil, fmt.Errorf("configure sync first")
 		}
 		return func() bool {
-			before := s.sync.manual
-			s.sync.manual = !on
-			if !s.saveResult() {
-				s.sync.manual = before
-				return false
-			}
-			s.sync.err, s.sync.retries, s.sync.runText = "", 0, ""
-			if on {
-				s.scheduleSync()
-			} else {
-				s.stopSyncTimer()
-			}
-			return true
+			return s.setSyncAuto(on)
 		}, nil
 	}
 	if strings.HasPrefix(row.id, "sync_scope_") {
 		for _, key := range syncCategories {
 			if row.id == "sync_scope_"+strings.ReplaceAll(string(key), "-", "_") {
-				return func() bool { return s.toggleSyncCategory(key) }, nil
+				return func() bool { return s.setSyncCategory(key, on) }, nil
 			}
 		}
 		return nil, invalid

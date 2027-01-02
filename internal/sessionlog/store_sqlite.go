@@ -474,54 +474,11 @@ func (s *Store) List(query Query) (Page, error) {
 	if err := s.pruneExpired(s.now().UTC()); err != nil {
 		return Page{}, err
 	}
-	if query.Status != nil && !query.Status.valid() {
-		return Page{}, fmt.Errorf("%w: status filter %d", ErrInvalidRecord, *query.Status)
-	}
-	if query.Protocol != nil && !query.Protocol.valid() {
-		return Page{}, fmt.Errorf("%w: protocol filter %d", ErrInvalidRecord, *query.Protocol)
+	where, args, err := queryFilter(query)
+	if err != nil {
+		return Page{}, err
 	}
 	limit := clampLimit(query.Limit)
-	where := make([]string, 0, 8)
-	args := make([]any, 0, 12)
-	switch query.Outcome {
-	case OutcomeAll:
-	case OutcomeNormal:
-		where = append(where, `status = ?`)
-		args = append(args, StatusEnded)
-	case OutcomeAbnormal:
-		where = append(where, `status IN (?, ?)`)
-		args = append(args, StatusFailed, StatusInterrupted)
-	case OutcomeTrackingStopped:
-		where = append(where, `status = ?`)
-		args = append(args, StatusTrackingStopped)
-	default:
-		return Page{}, ErrInvalidRecord
-	}
-	if query.Search != "" {
-		pattern := "%" + escapeLike(query.Search) + "%"
-		where = append(where, `(host LIKE ? ESCAPE '\' OR address LIKE ? ESCAPE '\' OR account LIKE ? ESCAPE '\')`)
-		args = append(args, pattern, pattern, pattern)
-	}
-	if query.Status != nil {
-		where = append(where, `status = ?`)
-		args = append(args, int(*query.Status))
-	}
-	if query.Protocol != nil {
-		where = append(where, `protocol = ?`)
-		args = append(args, int(*query.Protocol))
-	}
-	if query.Favorite != nil {
-		where = append(where, `favorite = ?`)
-		args = append(args, boolInt(*query.Favorite))
-	}
-	if !query.Since.IsZero() {
-		where = append(where, `started_at >= ?`)
-		args = append(args, query.Since.UnixMilli())
-	}
-	if !query.Until.IsZero() {
-		where = append(where, `started_at < ?`)
-		args = append(args, query.Until.UnixMilli())
-	}
 	filter := ""
 	if len(where) > 0 {
 		filter = ` WHERE ` + strings.Join(where, ` AND `)
@@ -594,6 +551,120 @@ func (s *Store) List(query Query) (Page, error) {
 	return page, nil
 }
 
+func queryFilter(query Query) ([]string, []any, error) {
+	if query.Status != nil && !query.Status.valid() {
+		return nil, nil, fmt.Errorf("%w: status filter %d", ErrInvalidRecord, *query.Status)
+	}
+	if query.Protocol != nil && !query.Protocol.valid() {
+		return nil, nil, fmt.Errorf("%w: protocol filter %d", ErrInvalidRecord, *query.Protocol)
+	}
+	where := make([]string, 0, 8)
+	args := make([]any, 0, 12)
+	switch query.Outcome {
+	case OutcomeAll:
+	case OutcomeNormal:
+		where = append(where, `status = ?`)
+		args = append(args, StatusEnded)
+	case OutcomeAbnormal:
+		where = append(where, `status IN (?, ?)`)
+		args = append(args, StatusFailed, StatusInterrupted)
+	case OutcomeTrackingStopped:
+		where = append(where, `status = ?`)
+		args = append(args, StatusTrackingStopped)
+	default:
+		return nil, nil, ErrInvalidRecord
+	}
+	if query.Search != "" {
+		pattern := "%" + escapeLike(query.Search) + "%"
+		where = append(where, `(host LIKE ? ESCAPE '\' OR address LIKE ? ESCAPE '\' OR account LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern, pattern)
+	}
+	if query.Status != nil {
+		where = append(where, `status = ?`)
+		args = append(args, int(*query.Status))
+	}
+	if query.Protocol != nil {
+		where = append(where, `protocol = ?`)
+		args = append(args, int(*query.Protocol))
+	}
+	if query.Favorite != nil {
+		where = append(where, `favorite = ?`)
+		args = append(args, boolInt(*query.Favorite))
+	}
+	if !query.Since.IsZero() {
+		where = append(where, `started_at >= ?`)
+		args = append(args, query.Since.UnixMilli())
+	}
+	if !query.Until.IsZero() {
+		where = append(where, `started_at < ?`)
+		args = append(args, query.Until.UnixMilli())
+	}
+	return where, args, nil
+}
+
+// Reconcile reads the committed favorite flags and query counts for ids in one
+// transaction so callers can reconcile in-place updates without dropping loaded
+// pages or trusting stale write acknowledgements.
+func (s *Store) Reconcile(query Query, ids []string) (ReconcileResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.usable(); err != nil {
+		return ReconcileResult{}, err
+	}
+	where, args, err := queryFilter(query)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	filter := ""
+	if len(where) > 0 {
+		filter = ` WHERE ` + strings.Join(where, ` AND `)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	defer tx.Rollback()
+	result := ReconcileResult{States: make(map[string]bool, len(ids))}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM session_logs`).Scan(&result.Total); err != nil {
+		return ReconcileResult{}, err
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM session_logs`+filter, args...).Scan(&result.Matched); err != nil {
+		return ReconcileResult{}, err
+	}
+	for start := 0; start < len(ids); start += 200 {
+		batch := ids[start:min(start+200, len(ids))]
+		statement := `SELECT id, favorite FROM session_logs WHERE id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",") + `)`
+		qargs := make([]any, len(batch))
+		for i, id := range batch {
+			qargs[i] = id
+		}
+		rows, err := tx.Query(statement, qargs...)
+		if err != nil {
+			return ReconcileResult{}, fmt.Errorf("sessionlog: reconcile: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			var favorite int
+			if err := rows.Scan(&id, &favorite); err != nil {
+				rows.Close()
+				return ReconcileResult{}, fmt.Errorf("sessionlog: reconcile: %w", err)
+			}
+			result.States[id] = favorite != 0
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return ReconcileResult{}, fmt.Errorf("sessionlog: reconcile: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return ReconcileResult{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ReconcileResult{}, err
+	}
+	return result, nil
+}
+
 func (s *Store) pruneExpired(at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -646,8 +717,8 @@ func (s *Store) Events(id string) ([]Event, error) {
 }
 
 // SetFavorite marks or unmarks a record. A record that is already missing is
-// ErrNotFound. Un-favoriting does not prune immediately; the next Start applies
-// retention and removes it if it is out of the window.
+// ErrNotFound. Un-favoriting applies retention in the same transaction so an
+// expired or over-cap record is removed immediately.
 func (s *Store) SetFavorite(id string, on bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -657,7 +728,12 @@ func (s *Store) SetFavorite(id string, on bool) error {
 	if err := validateKey("record id", id); err != nil {
 		return err
 	}
-	result, err := s.db.Exec(`UPDATE session_logs SET favorite = ? WHERE id = ?`, boolInt(on), id)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("sessionlog: set favorite: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`UPDATE session_logs SET favorite = ? WHERE id = ?`, boolInt(on), id)
 	if err != nil {
 		return fmt.Errorf("sessionlog: set favorite: %w", err)
 	}
@@ -667,6 +743,14 @@ func (s *Store) SetFavorite(id string, on bool) error {
 	}
 	if affected == 0 {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if !on {
+		if err := prune(tx, s.now().UTC()); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sessionlog: set favorite: %w", err)
 	}
 	return nil
 }

@@ -32,25 +32,29 @@ import (
 var desktopHits = tree.Feature("desktop")
 
 var (
-	hitDesktopFit        = tree.ID(desktopHits, "fit")
-	hitDesktopActual     = tree.ID(desktopHits, "actual")
-	hitDesktopCapture    = tree.ID(desktopHits, "capture")
-	hitDesktopCtrlAltDel = tree.ID(desktopHits, "ctrl-alt-del")
-	hitDesktopLogin      = tree.ID(desktopHits, "type-login-password")
-	hitDesktopReconnect  = tree.ID(desktopHits, "reconnect")
-	hitDesktopFullscreen = tree.ID(desktopHits, "fullscreen")
-	hitDesktopBarPin     = tree.ID(desktopHits, "bar-pin")
-	hitDesktopBarDock    = tree.ID(desktopHits, "bar-dock")
-	hitDesktopBarDrag    = tree.ID(desktopHits, "bar-drag")
-	hitDesktopLatency    = tree.ID(desktopHits, "latency")
-	hitDesktopClipboard  = tree.ID(desktopHits, "clipboard")
-	hitDesktopRefresh    = tree.ID(desktopHits, "refresh")
-	hitDesktopQuality    = tree.ID(desktopHits, "quality")
-	hitDesktopDisplay    = tree.ID(desktopHits, "display")
-	hitDesktopResolution = tree.ID(desktopHits, "resolution")
-	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
-	hitDesktopReadOnly   = tree.ID(desktopHits, "read-only")
-	hitDesktopHideBars   = tree.ID(desktopHits, "hide-bars")
+	hitDesktopFit         = tree.ID(desktopHits, "fit")
+	hitDesktopActual      = tree.ID(desktopHits, "actual")
+	hitDesktopCapture     = tree.ID(desktopHits, "capture")
+	hitDesktopCtrlAltDel  = tree.ID(desktopHits, "ctrl-alt-del")
+	hitDesktopLogin       = tree.ID(desktopHits, "type-login-password")
+	hitDesktopReconnect   = tree.ID(desktopHits, "reconnect")
+	hitDesktopFullscreen  = tree.ID(desktopHits, "fullscreen")
+	hitDesktopBarPin      = tree.ID(desktopHits, "bar-pin")
+	hitDesktopBarMinimize = tree.ID(desktopHits, "bar-minimize")
+	hitDesktopBarDock     = tree.ID(desktopHits, "bar-dock")
+	hitDesktopBarDrag     = tree.ID(desktopHits, "bar-drag")
+	hitDesktopLatency     = tree.ID(desktopHits, "latency")
+	hitDesktopClipboard   = tree.ID(desktopHits, "clipboard")
+	hitDesktopRefresh     = tree.ID(desktopHits, "refresh")
+	hitDesktopQuality     = tree.ID(desktopHits, "quality")
+	hitDesktopDisplay     = tree.ID(desktopHits, "display")
+	hitDesktopResolution  = tree.ID(desktopHits, "resolution")
+	hitDesktopAIStop      = tree.ID(desktopHits, "ai-stop")
+	hitDesktopReadOnly    = tree.ID(desktopHits, "read-only")
+	hitDesktopHideBars    = tree.ID(desktopHits, "hide-bars")
+
+	hitDesktopSecurity       = tree.ID(desktopHits, "security")
+	hitDesktopSecurityStatus = tree.ID(desktopHits, "security-status")
 )
 
 const (
@@ -208,6 +212,10 @@ type desktopView struct {
 	resolutionMenu bool
 	// dockMenu is whether the fullscreen bar's dock menu is open.
 	dockMenu bool
+
+	securityInfo   desktop.Info
+	securityLocale string
+	securityStatus string
 }
 
 // imageDigest identifies the picture a desktop's clipboard was last given, so the
@@ -1821,6 +1829,8 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		state.toggleDesktopFullscreen(session)
 	case hitDesktopBarPin:
 		state.setDesktopFullscreenBarAutoHide(!state.desktopBar.autoHide)
+	case hitDesktopBarMinimize:
+		state.minimizeDesktopWindow(session)
 	case hitDesktopBarDock:
 		view.dockMenu = !view.dockMenu
 	case hitDesktopRefresh:
@@ -1859,6 +1869,8 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 				state.aiStop()
 			}
 		}
+	case hitDesktopSecurity, hitDesktopSecurityStatus:
+		state.openDesktopSecurity(session)
 	case hitDesktopCtrlAltDel:
 		if !view.ended && !view.readOnly {
 			view.desktopUserInput()
@@ -2233,6 +2245,9 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 				readOnly = readOnly.Disabled(true)
 			}
 		}
+		if session.host.Protocol == protocolVNC && bounds.Width >= 640 {
+			ui.Button(m.SecurityDetails).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopSecurity), m.SecurityDetails)
+		}
 		if rdpBar {
 			state.declareDesktopResolutionMenu(session, view, resolution)
 		}
@@ -2359,8 +2374,10 @@ func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *
 			// shows the copy this opens.
 			ui.Row().Grow(1).Shrink(1).Items(ui.Center).Gap(10).Children(func() {
 				if facts := state.desktopStripFacts(view, session); facts != "" {
-					ui.Text(facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
-
+					status := ui.Text(facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
+					if session.host.Protocol == protocolVNC && !view.chromeless && !view.fullscreen {
+						status.HitWith(state.paneIdentity(session, hitDesktopSecurityStatus), m.Desktop.SecurityDetails, gfx.HitOptions{Role: gfx.RoleButton})
+					}
 				}
 				if !view.readOnly {
 					state.declareDesktopClipboardSwitch(session, view)
@@ -2739,6 +2756,11 @@ func (state *State) desktopStripFacts(view *desktopView, session *Session) strin
 		parts = append(parts, size)
 	}
 	switch {
+	case session.host.Protocol == protocolVNC && view.session.Info().Security != "":
+		parts = append(parts, state.vncSecurityStatus(view))
+		if session.host.tunneled() || session.desktopTunnel {
+			parts = append(parts, m.StripEncrypted)
+		}
 	case session.host.tunneled() || session.desktopTunnel:
 		parts = append(parts, m.StripEncrypted)
 	case view.session.Info().Encrypted:
@@ -2822,4 +2844,12 @@ func (state *State) vncKeyDescription(key sshconn.HostKeyInfo) string {
 		return fmt.Sprintf(m.VNCKeyChangedFmt, key.Address, key.Known[0])
 	}
 	return fmt.Sprintf(m.VNCKeyNewFmt, key.Address)
+}
+
+func (state *State) vncCertificateDescription(key sshconn.HostKeyInfo) string {
+	m := state.messages.Desktop
+	if len(key.Known) > 0 {
+		return fmt.Sprintf(m.VNCCertChangedFmt, key.Address, key.Known[0])
+	}
+	return fmt.Sprintf(m.VNCCertNewFmt, key.Address)
 }

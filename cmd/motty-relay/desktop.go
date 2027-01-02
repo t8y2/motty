@@ -126,6 +126,8 @@ func openRelayDesktop(ctx context.Context, request desktopremote.Request, ask de
 	case "spice":
 		return spice.Open(ctx, dial, address, options)
 	default:
+		options.AllowUnencrypted = request.VNCAuthOnly
+		options.ServerName = request.VNCServerName
 		return vnc.Open(ctx, dial, address, options)
 	}
 }
@@ -312,7 +314,7 @@ func (state *desktopConnState) startOpen(request desktopremote.Request) {
 		session, err := state.open(openCtx, request, ask, state.wake)
 		if err != nil {
 			if openCtx.Err() == nil {
-				state.send(desktopremote.Message{Op: desktopremote.OpFailed, Error: err.Error()})
+				state.send(desktopremote.OpenFailure(err))
 			}
 			_ = state.conn.Close()
 			return

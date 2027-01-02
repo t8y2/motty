@@ -114,6 +114,9 @@ func TestTightWithoutClipboardCapabilityUsesLatin1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if client.SecurityMode != "Tight" || client.Authentication != "none" {
+		t.Fatalf("mode = %q, authentication = %q", client.SecurityMode, client.Authentication)
+	}
 	if err := client.SendClipboard("é中文"); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +156,9 @@ func TestTightUsesExistingPasswordAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if client.SecurityMode != "Tight" || client.Authentication != "vnc-password" {
+		t.Fatalf("mode = %q, authentication = %q", client.SecurityMode, client.Authentication)
+	}
 	if asked != 1 || client.Security != 2 {
 		t.Fatalf("password prompted %d times, security = %d", asked, client.Security)
 	}
@@ -165,6 +171,16 @@ func TestTightDoesNotReplacePasswordAuthenticationWithNone(t *testing.T) {
 	})
 	if client != nil || !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("expected unsupported Tight authentication, got %v", err)
+	}
+}
+
+func TestTightRequiresAuthOnlyConsent(t *testing.T) {
+	for _, mode := range []byte{6, 130} {
+		_, err := Connect(discardConn{reader: bytes.NewReader(append([]byte("RFB 003.008\n"), 4, 16, 1, 2, mode))}, Config{})
+		var unsupported *UnsupportedSecurityError
+		if !errors.As(err, &unsupported) || !unsupported.AuthenticationOnly {
+			t.Fatalf("type %d with Tight: %v", mode, err)
+		}
 	}
 }
 

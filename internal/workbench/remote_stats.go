@@ -150,7 +150,7 @@ func (state *State) startRemoteStatsWorker(session *Session, view *remoteStatsVi
 		return view.worker != nil
 	}
 	runner := commandRunnerFor(session)
-	view.worker = startMonitorWorker(runner, state.notifyFor(session), commandSystem(session), view.panel.interval)
+	view.worker = startSessionMonitorWorker(session, runner, state.notifyFor(session), view.panel.interval)
 	return true
 }
 

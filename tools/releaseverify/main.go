@@ -181,7 +181,7 @@ func verify(o options, d deps, out io.Writer) error {
 	}
 
 	version := strings.TrimPrefix(o.tag, "v")
-	expected := expectedAssets(version)
+	expected := expectedAssets(version, release.Body)
 
 	dir, err := d.tempDir()
 	if err != nil {
@@ -313,7 +313,7 @@ func checkRelease(o options, release githubRelease) []string {
 
 // expectedAssets is the release matrix; it must match release_assets in
 // tools/release.sh.
-func expectedAssets(version string) []string {
+func expectedAssets(version, notes string) []string {
 	assets := []string{
 		"motty-" + version + "-darwin-arm64.dmg",
 		"motty-" + version + "-darwin-amd64.dmg",
@@ -335,6 +335,10 @@ func expectedAssets(version string) []string {
 		"motty-" + version + "-linux-amd64.PKGBUILD",
 		"motty-" + version + "-linux-arm64.SRCINFO",
 		"motty-" + version + "-linux-amd64.SRCINFO",
+	}
+	win7 := "motty-" + version + "-windows-amd64-win7.zip"
+	if strings.Contains(notes, "`"+win7+"`") {
+		assets = append(assets, win7)
 	}
 	return append(assets, "SHA256SUMS", "SIGNATURES")
 }

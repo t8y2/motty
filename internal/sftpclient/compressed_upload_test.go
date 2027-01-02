@@ -1,6 +1,9 @@
 package sftpclient
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +16,107 @@ import (
 	"testing"
 	"time"
 )
+
+func TestCompressedUploadArchivePermissions(t *testing.T) {
+	src := t.TempDir()
+	dir := filepath.Join(src, "assets")
+	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "app.js")
+	if err := os.WriteFile(file, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// Override the test process's umask so Unix modes also exercise group write.
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_, plan, err := planLocal(src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	root := &tar.Header{Name: "payload", Typeflag: tar.TypeDir, Mode: 0o777}
+	if err := new(Worker).packUpload(&buf, root, plan, func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	want := []int64{0o777, 0o777, 0o666}
+	for _, mode := range want {
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Mode != mode {
+			t.Errorf("%s: mode %#o, want %#o", h.Name, h.Mode, mode)
+		}
+	}
+}
+
+func TestCompressedUploadWithoutLocalModesUsesRemoteUmask(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX server filesystem and shell")
+	}
+	for _, tool := range []string{"tar", "gzip", "sh"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("server fixture requires %s", tool)
+		}
+	}
+	source := t.TempDir()
+	file := filepath.Join(source, "app.js")
+	if err := os.WriteFile(file, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_, plan, err := planLocal(source, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	root := &tar.Header{Name: "payload", Typeflag: tar.TypeDir, Mode: 0o777}
+	if err := new(Worker).packUpload(&archive, root, plan, func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, mask := range []struct {
+		name string
+		dir  os.FileMode
+		file os.FileMode
+	}{
+		{"0002", 0o775, 0o664},
+		{"0077", 0o700, 0o600},
+	} {
+		t.Run(mask.name, func(t *testing.T) {
+			stage := t.TempDir()
+			if err := os.WriteFile(filepath.Join(stage, "upload.tar.gz"), archive.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			command := exec.Command("sh", "-c", "umask "+mask.name+" && "+archiveExtractCommand(".", false, true))
+			command.Dir = stage
+			if out, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("extract: %v: %s", err, out)
+			}
+			for path, want := range map[string]os.FileMode{"payload": mask.dir, "payload/app.js": mask.file} {
+				info, err := os.Stat(filepath.Join(stage, path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Mode().Perm(); got != want {
+					t.Errorf("%s: mode %#o, want %#o", path, got, want)
+				}
+			}
+		})
+	}
+}
 
 // The SFTP protocol server and the shell share just the test's directory.
 // Run the actual tar command, including argument quoting and cleanup.

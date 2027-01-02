@@ -457,10 +457,10 @@ func (s *Sender) nextFile() {
 	s.state = sWaitRPOS
 }
 
-// fill sends data while the window has room. A header starts every couple of
-// blocks. lrz gives up after 20 headers that are not at the byte it has, so a
-// header on every block makes one window fatal; a header only at the start of
-// the window is too far apart for it to find.
+// fill sends data while the window has room. Start at most one ZDATA header
+// per quarter window (and at least 2 KiB apart for tiny windows) so a full
+// window in flight cannot present more than a handful of out-of-sync headers
+// to lrz, which aborts after 20.
 func (s *Sender) fill() {
 	file := s.files[s.index]
 	credit := s.window - int(s.position-s.acked)
@@ -468,7 +468,7 @@ func (s *Sender) fill() {
 	// or lost reply need not stall the sender at a single fixed offset.
 	spacing := max(s.window/4, s.options.BlockSize)
 	sinceRequest := 0
-	span := max(2048/s.options.BlockSize, 1)
+	span := max(spacing/s.options.BlockSize, 2048/s.options.BlockSize, 1)
 	for s.state == sData && !s.waitAck {
 		s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
 		s.trace.tx(zDATA, s.position)

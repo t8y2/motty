@@ -89,6 +89,7 @@ type Details struct {
 	Load             [3]float64
 	Uptime           float64
 	Kernel           string
+	OSVersion        string
 	Disks            []Disk
 	Networks         []Network
 	Listens          []Listen
@@ -449,11 +450,40 @@ fi
 // memory down. ps orders by CPU, and a name is the rest of the row after the RSS:
 // `comm` may contain spaces, and the last column runs to the end of the line.
 const processesCommand = `# motty-monitor-processes-v1
-ps -eo pid,pcpu,pmem,rss,comm --sort=-pcpu 2>/dev/null | awk 'NR>1 && NR<=1025 {
+# Check only the header: a process argument may itself contain %CPU.
+if ! ps -eo pid,pcpu,pmem,rss,comm --sort=-pcpu 2>/dev/null | awk '
+NR == 1 {
+	if ($1 != "PID" || $2 != "%CPU" || $3 != "%MEM" || $4 != "RSS") exit 1
+	next
+}
+NR <= 1025 {
 	name = $5
 	for (i = 6; i <= NF; i++) name = name " " $i
 	printf "proc\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, name
-}'
+}
+END { if (NR == 0) exit 1 }'
+then
+	# The ps of BusyBox (Alpine, OpenWrt) has neither these columns nor --sort,
+	# so the same figures come from /proc: CPU time over the life of the process
+	# and resident memory. Ticks are 1/100 s on every platform Linux reports to
+	# user space; the page size is 4 KiB unless smaps says otherwise.
+	cat /proc/[0-9]*/stat 2>/dev/null | awk '
+	BEGIN {
+		page = 4
+		while ((getline line < "/proc/self/smaps") > 0) if (line ~ /^KernelPageSize:/) { split(line, f, " "); page = f[2]; break }
+		while ((getline line < "/proc/meminfo") > 0) if (line ~ /^MemTotal:/) { split(line, f, " "); total = f[2]; break }
+		getline line < "/proc/uptime"; split(line, f, " "); uptime = f[1]
+	}
+	# The name stands in parentheses and may hold spaces and parentheses itself.
+	match($0, /^[0-9]+ \(.*\) /) {
+		name = substr($0, index($0, "(") + 1, RLENGTH - index($0, "(") - 2)
+		if (split(substr($0, RLENGTH + 1), f, " ") < 22) next
+		elapsed = uptime - f[20] / 100; rss = f[22] * page; cpu = 0; mem = 0
+		if (elapsed >= 1) cpu = (f[12] + f[13]) / elapsed
+		if (total > 0) mem = rss * 100 / total
+		printf "proc\t%s\t%.1f\t%.1f\t%.0f\t%s\n", $1, cpu, mem, rss, name
+	}' | sort -k3,3 -rn | head -n 1024
+fi
 awk '
 /MemTotal:/ { total = $2 }
 /MemAvailable:/ { available = $2 }

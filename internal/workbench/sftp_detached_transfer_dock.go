@@ -973,13 +973,20 @@ func (w *sftpWindow) declareTransferDockRow(row ui.ListRow, cols dockColumns, ef
 	snapshot := entry.snapshot
 	rowHit := hitSFTPTransferDockRow.At(entry.id)
 	selected := effectiveSelectedID == entry.id
-	hovered := ui.Canvas().Hovered() == rowHit
+	hovered := ui.Canvas().Hovered()
+	// A disabled control is not a hover target. Without this the pointer over
+	// the disabled Show in folder button falls through to the row and opens its
+	// details preview while the file manager is still starting.
+	if disabled := ui.Canvas().HoveredDisabled(); !disabled.IsZero() {
+		hovered = disabled
+	}
+	rowHovered := hovered == rowHit
 	details := &dock.details
 
 	bg := gfx.Color{}
 	if selected || details.pinned == entry.id {
 		bg = withAlpha(state.transferBlue(), 0.15)
-	} else if hovered || details.showing == entry.id {
+	} else if rowHovered || details.showing == entry.id {
 		bg = withAlpha(state.transferBlue(), 0.09)
 	}
 
@@ -993,7 +1000,7 @@ func (w *sftpWindow) declareTransferDockRow(row ui.ListRow, cols dockColumns, ef
 		HitWith(rowHit, rowAccessibleName, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected, Description: m.Details})
 
 	detailRef := transferDetailRow{entry: row.Index, id: entry.id}
-	if hovered {
+	if rowHovered {
 		details.hover, details.hoverBox = detailRef, rowBox
 	}
 	if entry.id == details.pinned || (details.pinned == 0 && entry.id == details.showing) {

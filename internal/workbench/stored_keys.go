@@ -177,6 +177,21 @@ func (state *State) addStoredKeyWithPassphrase(name string, data []byte, passphr
 	if err != nil {
 		return fmt.Sprintf(m.KeyInvalidTextFmt, err)
 	}
+	if passphrase != "" {
+		if !info.Encrypted || info.SecurityKey {
+			return m.KeyPassphraseNotNeeded
+		}
+		secret := []byte(passphrase)
+		signer, err := keyidentity.Parse(data, secret)
+		clear(secret)
+		if err != nil {
+			return m.KeyPassphraseWrong
+		}
+		// Encrypted PEM and PKCS#8 only reveal the public key after decryption.
+		if info.Fingerprint == "" {
+			info.Algorithm, info.Fingerprint, info.PublicKey = keyidentity.DescribePublic(signer.PublicKey())
+		}
+	}
 	if info.Fingerprint != "" {
 		for _, identity := range state.identities {
 			if identity.Error == "" && identity.Fingerprint == info.Fingerprint {

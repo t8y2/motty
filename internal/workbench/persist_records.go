@@ -329,6 +329,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_trail_threshold": true,
 	"terminal_cursor_trail_fast_ms":   true,
 	"terminal_cursor_trail_slow_ms":   true,
+	"terminal_backspace_selection":    true,
 	"terminal_copy_on_select":         true,
 	"terminal_shortcut_priority":      true,
 	"terminal_ctrl_c_mode":            true,
@@ -422,8 +423,10 @@ var syncedSettings = map[string]bool{
 // account names the service this installation syncs with; its passwords stay
 // in the vault and are already excluded from backups.
 var deviceSettings = map[string]bool{
-	"sync":          true,
-	"sync_excluded": true,
+	"sync":                  true,
+	"sync_excluded":         true,
+	"sync_scope_generation": true,
+	"sync_keep_versions":    true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
@@ -503,6 +506,15 @@ func boundKey(key string) string {
 // known setting or list item of the right shape. A record of a kind or setting
 // this build does not know is left alone, neither read nor deleted.
 func recordParses(kind, id string, data json.RawMessage) (known, ok bool) {
+	if kind == kindSetting && (id == "host_column_widths" || id == "host_column_fits") {
+		var widths []float32
+		if err := json.Unmarshal(data, &widths); err != nil {
+			return true, false
+		}
+		// Leave a newer layout in storage and sync until a build that can
+		// use every column reads it. An unrelated save must not replace it.
+		return len(widths) <= hostColCount, true
+	}
 	if kind == kindAIProvider || kind == kindAICLIProvider {
 		var provider savedAIProvider
 		if json.Unmarshal(data, &provider) != nil {
@@ -524,6 +536,14 @@ func recordParses(kind, id string, data json.RawMessage) (known, ok bool) {
 		}
 		if !known {
 			return false, true
+		}
+		if kind == kindDeviceSetting && id == "sync_excluded" {
+			_, err := parseSyncExcludedData(data)
+			return true, err == nil
+		}
+		if kind == kindDeviceSetting && id == "sync_scope_generation" &&
+			bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+			return true, false
 		}
 		name, _ := json.Marshal(id)
 		body = append(append(append([]byte{'{'}, name...), ':'), data...)
@@ -629,6 +649,9 @@ type configDefaults map[configstore.Key]string
 
 // defaultsOf is the defaults a pristine state's records stand for.
 func defaultsOf(pristine savedState) configDefaults {
+	// The generation must be written even when it matches a fresh snapshot.
+	// Its absence means the exclusions still need migration.
+	pristine.SyncScopeGeneration = 0
 	entries, _, _, err := splitState(pristine, newConfigBase(), nil)
 	if err != nil {
 		return nil
@@ -691,6 +714,24 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 			entries = append(entries, configstore.Entry{Kind: kindSetting, ID: name, Payload: payload})
 		case deviceSettings[name]:
 			key := configstore.Key{Kind: kindDeviceSetting, ID: name}
+			if name == "sync_excluded" {
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					continue
+				}
+			}
+			if name == "sync_scope_generation" {
+				if _, opaque := base.opaque[syncScopeGenerationKey]; opaque {
+					continue
+				}
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					// Preserve any existing valid generation record verbatim,
+					// but never stamp a new one while sync_excluded is unreadable.
+					if existing, held := base.payloads[key]; held {
+						entries = append(entries, configstore.Entry{Kind: key.Kind, ID: key.ID, Payload: existing})
+					}
+					continue
+				}
+			}
 			if _, held := base.payloads[key]; !held && defaults[key] == string(value) {
 				continue
 			}
@@ -1627,8 +1668,15 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		change.Expected[key] = base.payloads[key]
 	}
 	patchedPayloads := make(map[configstore.Key][]byte, len(puts))
+	writesSyncScopeGen, writesSyncExcluded := false, false
 	for _, entry := range puts {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
+		if key == syncScopeGenerationKey {
+			writesSyncScopeGen = true
+		}
+		if key == syncExcludedKey {
+			writesSyncExcluded = true
+		}
 		previous, held := base.payloads[key]
 		if !held {
 			if opaque, occupied := base.opaque[key]; occupied {
@@ -1653,6 +1701,18 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		if err != nil {
 			return false, err
 		}
+		if key.Kind == kindSetting && key.ID == "host_column_widths" && !bytes.Equal(before, after) {
+			// Projection pads a legacy width array with zeros. For an
+			// actual edit, compare the atomic list against its stored shape.
+			var stored recordPayload
+			if err := json.Unmarshal(previous, &stored); err != nil {
+				return false, err
+			}
+			before, err = json.Marshal(stored)
+			if err != nil {
+				return false, err
+			}
+		}
 		patch := configstore.JSONChange{Before: before, After: after}
 		kept, err := patch.Apply(previous)
 		if err != nil {
@@ -1662,7 +1722,23 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		change.Patch = append(change.Patch, configstore.PatchEntry{Key: key, JSONChange: patch})
 	}
 	for _, key := range deletes {
+		if key == syncExcludedKey {
+			writesSyncExcluded = true
+		}
 		change.Expected[key] = base.payloads[key]
+	}
+	if writesSyncScopeGen && !writesSyncExcluded {
+		// Stamping sync_scope_generation without rewriting sync_excluded is only
+		// valid while sync_excluded still matches base; otherwise an older build
+		// could have written sync_excluded=["settings"] concurrently and this
+		// commit would mark migration complete without excluding outbound-proxy.
+		if _, already := change.Expected[syncExcludedKey]; !already {
+			if opaque, occupied := base.opaque[syncExcludedKey]; occupied {
+				change.Expected[syncExcludedKey] = opaque
+			} else {
+				change.Expected[syncExcludedKey] = base.payloads[syncExcludedKey]
+			}
+		}
 	}
 	if !bytes.Equal(local.state, base.local) || local.includeDevelopment && !bytes.Equal(local.development, base.development) {
 		change.LocalPatch = map[string]configstore.JSONChange{}
@@ -1797,6 +1873,10 @@ func migrateLocalDeviceSettings(store *configstore.Store, base *configBase, loca
 	cleaned := make(map[string]json.RawMessage, len(fields))
 	change := configstore.Change{Writer: configWriter(), Expected: map[configstore.Key][]byte{}}
 	changed := false
+	localSyncGen := 0
+	if raw, ok := fields["sync_scope_generation"]; ok {
+		_ = json.Unmarshal(raw, &localSyncGen)
+	}
 	for name, value := range fields {
 		if !deviceSettings[name] {
 			cleaned[name] = value
@@ -1810,6 +1890,15 @@ func migrateLocalDeviceSettings(store *configstore.Store, base *configBase, loca
 		if trimmed := bytes.TrimSpace(value); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) ||
 			bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}")) {
 			continue
+		}
+		if name == "sync_excluded" && localSyncGen < syncScopeGeneration {
+			var excluded []syncCategory
+			if err := json.Unmarshal(value, &excluded); err == nil {
+				migrated := migrateSyncScope(newSyncScope(excluded), localSyncGen).excludedCopy()
+				if encoded, err := json.Marshal(migrated); err == nil {
+					value = encoded
+				}
+			}
 		}
 		payload, err := json.Marshal(recordPayload{Data: value})
 		if err != nil {

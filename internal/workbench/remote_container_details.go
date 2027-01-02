@@ -1638,7 +1638,7 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 	if token == 0 {
 		return
 	}
-	sourceID, dockerContext := session.ID, view.dockerContext
+	scope := view.actionScope()
 	detailsSerial := details.serial
 	details.networksNotice = ""
 	view.failed, view.status = false, state.messages.Tools.RemoteLoading
@@ -1650,7 +1650,7 @@ func (state *State) runContainerNetworkAction(done string, action func(context.C
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
 			state.endRemoteAction(keys, token)
-			if view.session != sourceID || view.dockerContext != dockerContext {
+			if view.actionScope() != scope {
 				return
 			}
 			if !state.remoteToolsVisible() {

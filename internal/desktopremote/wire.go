@@ -5,9 +5,11 @@ package desktopremote
 
 import (
 	"encoding/binary"
+	"errors"
 	"time"
 
 	"motty/internal/desktop"
+	"motty/internal/rfb"
 )
 
 // Request opens one remote desktop on the relay. It carries the same choices
@@ -39,6 +41,8 @@ type Request struct {
 	LegacyTLS             bool             `json:"legacy_tls,omitempty"`
 	RawNTLM               bool             `json:"raw_ntlm,omitempty"`
 	NoH264                bool             `json:"no_h264,omitempty"`
+	VNCAuthOnly           bool             `json:"vnc_auth_only,omitempty"`
+	VNCServerName         string           `json:"vnc_server_name,omitempty"`
 	SpiceTLS              bool             `json:"spice_tls,omitempty"`
 	Effects               *desktop.Effects `json:"effects,omitempty"`
 	LockKeys              desktop.LockKeys `json:"lock_keys,omitempty"`
@@ -106,7 +110,42 @@ type Message struct {
 	LockKeys   desktop.LockKeys  `json:"lock_keys,omitempty"`
 	Bells      int               `json:"bells,omitempty"`
 
-	CanRefreshFrame bool `json:"can_refresh_frame,omitempty"`
+	CanRefreshFrame bool                          `json:"can_refresh_frame,omitempty"`
+	VNCUnsupported  bool                          `json:"vnc_unsupported,omitempty"`
+	VNCSecurity     *rfb.UnsupportedSecurityError `json:"vnc_security,omitempty"`
+}
+
+// OpenFailure keeps the original text for older browsers while allowing the
+// workbench to distinguish unsupported VNC modes from transient failures.
+func OpenFailure(err error) Message {
+	m := Message{Op: OpFailed, Error: err.Error()}
+	if errors.Is(err, rfb.ErrUnsupported) {
+		m.VNCUnsupported = true
+		errors.As(err, &m.VNCSecurity)
+	}
+	return m
+}
+
+type unsupportedVNC struct {
+	error
+	cause error
+}
+
+func (e unsupportedVNC) Unwrap() error { return e.cause }
+
+func (m Message) OpenError() error {
+	if m.Error == "" {
+		return errors.New("web desktop: failed to open")
+	}
+	err := errors.New(m.Error)
+	if !m.VNCUnsupported {
+		return err
+	}
+	cause := rfb.ErrUnsupported
+	if m.VNCSecurity != nil {
+		cause = m.VNCSecurity
+	}
+	return unsupportedVNC{err, cause}
 }
 
 // Control operations.

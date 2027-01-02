@@ -56,9 +56,11 @@ func Install() {
 			return nil
 		},
 	)
-	vault.SetWebFiles(
+	vault.SetWebFilesConditional(
 		func(path string) ([]byte, error) { return loadVaultFile(path, token) },
-		func(path string, data []byte) error { return saveVaultFile(path, data, token) },
+		func(path string, opts vault.WebWriteOptions, data []byte) error {
+			return saveVaultFile(path, opts, data, token)
+		},
 	)
 	// These three independent reads run before the first frame, while Go can
 	// yield to the browser. Finish seeding every cache before the workbench
@@ -381,24 +383,50 @@ func loadVaultFile(filePath, token string) ([]byte, error) {
 	return result.body, nil
 }
 
-func saveVaultFile(filePath string, data []byte, token string) error {
+func saveVaultFile(filePath string, opts vault.WebWriteOptions, data []byte, token string) error {
 	address := vaultEndpoint(filePath)
 	if address == "" {
 		return nil
 	}
+	var headers map[string]string
+	setHeader := func(name, value string) {
+		if headers == nil {
+			headers = make(map[string]string)
+		}
+		headers[name] = value
+	}
+	if opts.Conditional {
+		if opts.ExpectedDigest == "" {
+			setHeader("If-None-Match", "*")
+		} else {
+			setHeader("If-Match", `"`+opts.ExpectedDigest+`"`)
+		}
+	}
+	if opts.ExpectedKeyDigest != "" {
+		setHeader("X-Motty-Key-Match", `"`+opts.ExpectedKeyDigest+`"`)
+	}
+	if opts.ClearKey {
+		setHeader("X-Motty-Clear-Key", "1")
+	}
 	if data == nil {
-		result := fetchSync("DELETE", endpoint(address, token), "application/octet-stream", nil)
+		result := fetchSyncWithHeaders("DELETE", endpoint(address, token), "application/octet-stream", headers, nil)
 		if result.err != nil {
 			return fmt.Errorf("forgetting a saved password: %w", result.err)
+		}
+		if result.status == 412 {
+			return vault.ErrConflict
 		}
 		if result.status != 200 && result.status != 204 {
 			return fmt.Errorf("forgetting a saved password: HTTP %d", result.status)
 		}
 		return nil
 	}
-	result := fetchSync("PUT", endpoint(address, token), "application/octet-stream", data)
+	result := fetchSyncWithHeaders("PUT", endpoint(address, token), "application/octet-stream", headers, data)
 	if result.err != nil {
 		return fmt.Errorf("saving the passwords: %w", result.err)
+	}
+	if result.status == 412 {
+		return vault.ErrConflict
 	}
 	if result.status != 200 && result.status != 204 {
 		return fmt.Errorf("saving the passwords: HTTP %d", result.status)
@@ -568,12 +596,20 @@ func callAISQL(request store.SQLRequest, token string) (store.SQLResult, error) 
 // browser primitive a synchronous API can use without needing the event loop.
 // It returns status 0 when the request never reached the relay.
 func fetchSync(method, address, contentType string, body []byte) fetchResult {
-	return fetch(method, address, contentType, body, false)
+	return fetchWithHeaders(method, address, contentType, nil, body, false)
+}
+
+func fetchSyncWithHeaders(method, address, contentType string, headers map[string]string, body []byte) fetchResult {
+	return fetchWithHeaders(method, address, contentType, headers, body, false)
 }
 
 // Only startup reads may wait for loadend. A store called from a browser
 // event handler must return before the browser can dispatch another event.
-func fetch(method, address, contentType string, body []byte, async bool) (result fetchResult) {
+func fetch(method, address, contentType string, body []byte, async bool) fetchResult {
+	return fetchWithHeaders(method, address, contentType, nil, body, async)
+}
+
+func fetchWithHeaders(method, address, contentType string, headers map[string]string, body []byte, async bool) (result fetchResult) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			result = fetchResult{err: fmt.Errorf("request failed: %v", recovered)}
@@ -583,6 +619,9 @@ func fetch(method, address, contentType string, body []byte, async bool) (result
 	xhr.Call("open", method, address, async)
 	if contentType != "" {
 		xhr.Call("setRequestHeader", "Content-Type", contentType)
+	}
+	for name, value := range headers {
+		xhr.Call("setRequestHeader", name, value)
 	}
 	if async {
 		done := make(chan struct{})

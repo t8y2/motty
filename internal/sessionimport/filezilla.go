@@ -113,6 +113,8 @@ type fileZillaDocument struct {
 	Servers []fileZillaSite `xml:"Servers>Server"`
 	Recents []fileZillaSite `xml:"Servers>RecentServer"`
 	Folders []fileZillaTree `xml:"Servers>Folder"`
+	// recentservers.xml as FileZilla writes it.
+	RecentServers []fileZillaSite `xml:"RecentServers>Server"`
 }
 
 var errFileZillaNotRegular = errors.New("not a regular file")
@@ -134,7 +136,7 @@ func ParseFileZilla(path string) (Result, error) {
 	if err := xml.Unmarshal([]byte(text), &document); err != nil {
 		return Result{}, fmt.Errorf("%s is not a FileZilla export: %v", filepath.Base(path), err)
 	}
-	if document.Servers == nil && document.Recents == nil && document.Folders == nil {
+	if document.Servers == nil && document.Recents == nil && document.RecentServers == nil && document.Folders == nil {
 		return Result{}, fmt.Errorf("%s holds no FileZilla servers", filepath.Base(path))
 	}
 	source := filepath.Base(path)
@@ -142,7 +144,7 @@ func ParseFileZilla(path string) (Result, error) {
 	for _, site := range document.Servers {
 		addFileZillaSite(&result, site, "", source)
 	}
-	for _, site := range document.Recents {
+	for _, site := range append(document.Recents, document.RecentServers...) {
 		addFileZillaSite(&result, site, "", source)
 	}
 	for _, folder := range document.Folders {

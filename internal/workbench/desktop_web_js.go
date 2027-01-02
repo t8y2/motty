@@ -32,8 +32,8 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	var username, domain string
 	if host.Protocol == protocolRDP {
 		username, domain = rdpAccount(host.User)
-	} else if !request.ViaSSH {
-		username = host.User
+	} else {
+		username = request.desktopUsername()
 	}
 	effects := host.desktopEffects()
 	address := host.Address
@@ -77,6 +77,10 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		Effects:               &effects,
 		LockKeys:              request.LockKeys,
 		TimeZone:              browserTimeZone(),
+	}
+	if host.Protocol == protocolVNC {
+		wire.VNCAuthOnly = host.VNCAuthOnly
+		wire.VNCServerName = host.Address
 	}
 	base := js.Global().Get("mottyDesktopURL").String()
 	token := js.Global().Get("mottyRelayToken").String()
@@ -242,10 +246,7 @@ func (session *webDesktopSession) handle(message desktopremote.Message) {
 		session.mu.Unlock()
 		session.signalReady(nil)
 	case desktopremote.OpFailed:
-		err := errors.New(message.Error)
-		if message.Error == "" {
-			err = errors.New("web desktop: failed to open")
-		}
+		err := message.OpenError()
 		session.signalReady(err)
 		session.finish(err)
 	case desktopremote.OpAsk:

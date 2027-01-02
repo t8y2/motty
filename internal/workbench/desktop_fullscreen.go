@@ -142,6 +142,31 @@ func (state *State) SetFullscreenControl(set func(bool) error) {
 	state.winChrome.setFullscreen = set
 }
 
+// SetMinimizeControl connects the fullscreen bar to a window that can minimize.
+func (state *State) SetMinimizeControl(minimize func() error) {
+	state.winChrome.minimize = minimize
+}
+
+func (state *State) minimizeDesktopWindow(session *Session) {
+	if state.winChrome.minimize == nil {
+		return
+	}
+	if session != nil && session.desk != nil {
+		session.desk.dockMenu = false
+		state.desktopBar.drag = desktopBarDrag{}
+		session.desk.releaseInput()
+	}
+	err := state.winChrome.minimize()
+	if err != nil {
+		state.showActionFailure(state.messages.LabelWindowMinimize, err, err.Error())
+		return
+	}
+	state.desktopBar.over = false
+	if session != nil && session.desk != nil && !session.desk.released && !session.desk.readOnly {
+		session.desk.focusPending = true
+	}
+}
+
 // SetMonitorControl connects the desktop action to the window's monitor list
 // and its fullscreen over all of them, which a host that uses all monitors asks
 // for.
@@ -184,12 +209,21 @@ func (state *State) SetWindowFullscreen(fullscreen bool) {
 }
 
 func (state *State) fullscreenDesktop() *Session {
-	if !state.winChrome.fullscreen || state.modal != modalNone || state.activeSection != sectionTerminal {
+	if !state.winChrome.fullscreen || state.activeSection != sectionTerminal {
 		return nil
 	}
 	session, ok := state.sessionByIDPointer(state.winChrome.fullscreenSession)
 	if !ok || session.ID != state.activeSessionID || session.desk == nil || session.desk.ended {
 		return nil
+	}
+	// The VNC security dialog and the command palette used to reach it
+	// are overlays on the fullscreen desktop. Other dialogs need the shell.
+	if state.modal != modalNone {
+		palette := &state.commandPalette
+		commands := state.modal == modalCommandPalette && !palette.connect && !palette.snippets && !palette.workspaces
+		if session.host.Protocol != protocolVNC || (!commands && state.modal != modalDesktopSecurity) {
+			return nil
+		}
 	}
 	return session
 }

@@ -367,8 +367,19 @@ func normalizeStepPrompt(line string) string {
 	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(line), "：", ":"))
 }
 
+// plainPasswordPrompt reports whether the line asks for a static password and
+// not for a one-time code, a second factor or a combined answer. A text step
+// may answer it only when the user configured that exact prompt for the step.
+func plainPasswordPrompt(line string) bool {
+	return looksLikePasswordPrompt(line) && !codePrompt.MatchString(line) &&
+		classifyOTPPrompt(line) == noOTPPrompt && !secondPassword.MatchString(line) && !qualifiedCodePassword(line)
+}
+
 // A literal prompt replaces detection for one step, never the checks for
-// answering the wrong kind of question.
+// answering the wrong kind of question. The one exception is a text step whose
+// configured prompt is a plain password prompt: a bastion can ask for the
+// target server's static password after the menu, and the person named that
+// prompt for the step.
 func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
 	step := e.plan.Steps[e.step]
 	custom := step.Prompt != ""
@@ -380,6 +391,7 @@ func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
 		}
 		ready = got == want
 	}
+	prompt := line
 	if menuOption.MatchString(line) {
 		label := promptLabel.FindStringSubmatch(line)
 		if !ready || label == nil {
@@ -393,7 +405,11 @@ func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
 	code := codePrompt.MatchString(line)
 	if !step.TOTP {
 		if code || cmdhistory.PasswordPrompt(line) || classifyOTPPrompt(line) != noOTPPrompt {
-			return false, true
+			// The prompt body can name a second password, and the service
+			// label can carry an MFA qualifier. Check both before replying.
+			if !custom || !ready || !plainPasswordPrompt(line) || prompt != line && !plainPasswordPrompt(prompt) {
+				return false, true
+			}
 		}
 		if !custom {
 			ready = e.menuReady(line)

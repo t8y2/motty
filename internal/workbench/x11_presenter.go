@@ -1,12 +1,16 @@
 package workbench
 
 import (
+	"fmt"
 	"io"
 	"strconv"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/x11"
 	"motty/internal/x11fwd"
 )
@@ -42,12 +46,20 @@ type x11WindowView struct {
 	// undecorated is true when the X client draws its own title bar and asked
 	// for no window frame (_MOTIF_WM_HINTS); the content window then opens
 	// frameless so only the client's own chrome shows.
-	undecorated bool
-	sentClip    string
-	closed      bool
+	undecorated   bool
+	sentClip      string
+	deletePending bool
+	allowClose    func()
+	confirmWindow *app.ContentWindow
+	confirmPage   *ui.Page
+	confirmRoot   string
+	closed        bool
 }
 
-var x11WindowHits = tree.Feature("x11-window")
+var (
+	x11WindowHits     = tree.Feature("x11-window")
+	x11ConfirmPageSeq atomic.Uint32
+)
 
 // x11Builtin returns the workbench's built-in X11 display server, creating it
 // lazily. It satisfies x11fwd.Builtin.
@@ -85,6 +97,7 @@ func (d *x11Windows) closeAll() {
 		delete(d.open, id)
 		if !view.closed {
 			view.closed = true
+			view.closeForceCloseConfirm()
 			if view.window != nil {
 				view.window.Close()
 			}
@@ -259,8 +272,9 @@ func (view *x11WindowView) config() app.Config {
 		OnScroll:          view.scroll,
 		TextInput:         view.textInput,
 		OnCloseRequest: func(allow func()) {
-			view.closeRequested()
-			allow()
+			if view.closeRequested(allow) {
+				allow()
+			}
 		},
 		OnResize: func(size gfx.Size) {
 			w, h := int(size.Width), int(size.Height)
@@ -513,13 +527,131 @@ func (view *x11WindowView) syncClipboard() {
 	view.server.SetClipboard(text)
 }
 
-func (view *x11WindowView) closeRequested() {
+func (view *x11WindowView) closeRequested(allow func()) bool {
+	if view.closed {
+		return true
+	}
+	if view.server.CloseWindow(view.id) {
+		second := view.deletePending
+		view.deletePending = true
+		view.allowClose = allow
+		if second {
+			view.openForceCloseConfirm()
+		}
+		return false
+	}
+	view.closed = true
+	view.closeForceCloseConfirm()
+	delete(view.display.open, view.id)
+	return true
+}
+
+func (view *x11WindowView) ensureForceClosePage() *ui.Page {
+	if view.confirmPage == nil {
+		view.confirmRoot = fmt.Sprintf("x11-force-close-%d", x11ConfirmPageSeq.Add(1))
+		view.confirmPage = ui.NewPage(ui.PageConfig{
+			Tree:  &tree,
+			Root:  view.confirmRoot,
+			Theme: &view.display.owner.theme,
+			View:  view.declareForceCloseConfirm,
+		})
+	}
+	return view.confirmPage
+}
+
+func (view *x11WindowView) declareForceCloseConfirm() {
+	if view == nil || view.closed || view.display == nil || view.display.owner == nil {
+		return
+	}
+	owner := view.display.owner
+	pal := owner.pal
+	m := owner.messages
+	metrics := owner.Theme().Metrics
+	ui.Column().Fill().PadSides(16, 16, 16, 16).Gap(12).Background(pal.workspace).Children(func() {
+		ui.Paragraph(m.X11ForceClosePrompt, 0).FontSize(metrics.FontSizeM).Color(pal.text)
+		ui.Spacer()
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Spacer()
+			if ui.Button(m.X11ForceCloseWait).Secondary().Small().Shrink(0).AutoFocus().Clicked() {
+				ui.After(view.closeForceCloseConfirm)
+			}
+			if ui.Button(m.X11ForceCloseAction).Danger().Small().Shrink(0).Clicked() {
+				ui.After(view.forceClose)
+			}
+		})
+	})
+}
+
+func (view *x11WindowView) openForceCloseConfirm() {
+	if view.closed || view.display == nil || view.display.owner == nil {
+		return
+	}
+	if view.confirmWindow != nil && !view.confirmWindow.Closed() {
+		view.confirmWindow.Show()
+		view.confirmWindow.Invalidate()
+		return
+	}
+	owner := view.display.owner
+	if owner.options.OpenContentWindow == nil {
+		return
+	}
+	base := app.Config{
+		Title:             view.titleText(),
+		Icon:              owner.WindowIcon(),
+		Width:             380,
+		Height:            148,
+		MinWidth:          320,
+		MinHeight:         128,
+		Tree:              &tree,
+		WindowMode:        app.WindowTitled,
+		ClearColor:        windowClearColor(owner.pal.workspace),
+		WindowBorderColor: owner.WindowBorderColor,
+		OnClosed: func() {
+			view.confirmWindow = nil
+		},
+	}
+	cfg := desktop.Configure(view.ensureForceClosePage(), base)
+	pageKey := cfg.OnKey
+	cfg.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		if !event.Release && event.Key == gfx.KeyEscape {
+			view.closeForceCloseConfirm()
+			return gfx.EventResult{Handled: true}
+		}
+		if pageKey != nil {
+			return pageKey(event)
+		}
+		return gfx.EventResult{}
+	}
+	win, err := owner.options.OpenContentWindow(cfg, nil)
+	if err != nil {
+		return
+	}
+	view.confirmWindow = win
+	win.Show()
+}
+
+func (view *x11WindowView) closeForceCloseConfirm() {
+	win := view.confirmWindow
+	view.confirmWindow = nil
+	if win != nil && !win.Closed() {
+		win.Close()
+	}
+}
+
+func (view *x11WindowView) forceClose() {
 	if view.closed {
 		return
 	}
-	view.server.CloseWindow(view.id)
+	allow := view.allowClose
+	view.allowClose = nil
+	view.deletePending = false
 	view.closed = true
+	view.closeForceCloseConfirm()
 	delete(view.display.open, view.id)
+	view.server.DestroyWindow(view.id)
+	if allow != nil {
+		allow()
+	}
 }
 
 func (view *x11WindowView) closeFromServer() {
@@ -527,6 +659,9 @@ func (view *x11WindowView) closeFromServer() {
 		return
 	}
 	view.closed = true
+	view.deletePending = false
+	view.allowClose = nil
+	view.closeForceCloseConfirm()
 	delete(view.display.open, view.id)
 	if view.window != nil {
 		view.window.Close()
@@ -534,8 +669,15 @@ func (view *x11WindowView) closeFromServer() {
 }
 
 func (view *x11WindowView) closedByWindow() {
+	if view.closed {
+		return
+	}
 	view.closed = true
+	view.deletePending = false
+	view.allowClose = nil
+	view.closeForceCloseConfirm()
 	if view.display.open[view.id] == view {
 		delete(view.display.open, view.id)
 	}
+	view.server.CloseWindow(view.id)
 }

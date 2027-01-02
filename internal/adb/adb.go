@@ -5,6 +5,7 @@
 package adb
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -437,22 +438,46 @@ func (runner Runner) Run(command string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// Output runs one command in the device shell and returns at most limit bytes
-// of its standard output.
-func (client Client) Output(ctx context.Context, executable, serial, command string, limit int) ([]byte, error) {
+func startShellCommand(ctx context.Context, executable, serial, command string) (*exec.Cmd, io.ReadCloser, *limitedBuffer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
 	cmd := exec.CommandContext(ctx, executable, "-s", serial, "shell", command)
 	configureCommand(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	// A wrapper may leave descendants holding either pipe after adb exits.
+	// WaitDelay bounds stderr copying, but stdout is read before Wait.
+	cmd.WaitDelay = time.Second
+	cmd.Cancel = func() error {
+		stdout.Close()
+		return cmd.Process.Kill()
+	}
+	stderr := &limitedBuffer{limit: 4096}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, nil, nil, fmt.Errorf("adb shell: %w", err)
+	}
+	return cmd, stdout, stderr, nil
+}
+
+// Output runs one command in the device shell and returns at most limit bytes
+// of its standard output.
+func (client Client) Output(ctx context.Context, executable, serial, command string, limit int) ([]byte, error) {
+	cmd, stdout, stderr, err := startShellCommand(ctx, executable, serial, command)
+	if err != nil {
 		return nil, err
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("adb shell: %w", err)
-	}
 	data, readErr := io.ReadAll(io.LimitReader(stdout, int64(limit)+1))
+	if readErr != nil || len(data) > limit {
+		cmd.Cancel()
+	}
 	waitErr := cmd.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -463,6 +488,53 @@ func (client Client) Output(ctx context.Context, executable, serial, command str
 		return nil, fmt.Errorf("adb shell: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
 	}
 	return data, nil
+}
+
+// StreamShell runs a long-lived command in the device shell and hands each
+// complete line of stdout to onLine until EOF, cancellation, or onLine
+// returning false.
+func (client Client) StreamShell(ctx context.Context, executable, serial, command string, maxLineBytes int, onLine func([]byte) bool) error {
+	if maxLineBytes <= 0 {
+		maxLineBytes = 16384
+	}
+	cmd, stdout, stderr, err := startShellCommand(ctx, executable, serial, command)
+	if err != nil {
+		return err
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	buf := make([]byte, min(4096, maxLineBytes))
+	scanner.Buffer(buf, maxLineBytes)
+	stopped := false
+	for scanner.Scan() {
+		line := bytes.TrimSuffix(scanner.Bytes(), []byte{'\r'})
+		if !onLine(line) {
+			stopped = true
+			break
+		}
+	}
+	scanErr := scanner.Err()
+	if stopped || scanErr != nil {
+		cmd.Cancel()
+	}
+	waitErr := cmd.Wait()
+	if stopped || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	if scanErr != nil {
+		return scanErr
+	}
+	if waitErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("adb shell: %w: %s", waitErr, msg)
+		}
+		return fmt.Errorf("adb shell: %w", waitErr)
+	}
+	return nil
 }
 
 // OpenRead streams one file from the device. The final read waits for adb to

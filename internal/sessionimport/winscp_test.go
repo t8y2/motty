@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"motty/internal/ftpclient"
 )
 
 func TestWinSCPClientParsesSites(t *testing.T) {
@@ -17,7 +19,7 @@ func TestWinSCPClientParsesSites(t *testing.T) {
 		"HostName=example.com", "UserName=ops%2Bteam", "PublicKeyFile=C:%5CKeys%5Cmy%20key.ppk", "Password=encoded",
 		`[sessions\生]`, "hostname=scp.example", "FSProtocol=0", "PortNumber=2222",
 		`[Sessions\SFTP]`, "HostName=login@secure.example", "FSProtocol=2",
-		`[Sessions\FTP]`, "HostName=ftp.example", "FSProtocol=5",
+		`[Sessions\WebDAV]`, "HostName=dav.example", "FSProtocol=6",
 		`[Sessions\Broken]`, "PortNumber=65536", "HostName=broken.example",
 		`[Sessions\Ambiguous]`, "HostName=a.example", "HOSTNAME=b.example",
 		`[Sessions\DUP]`, "HostName=a.example",
@@ -41,6 +43,73 @@ func TestWinSCPClientParsesSites(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 7 {
 		t.Fatalf("entries = (%+v, %d skipped), want (%+v, 7 skipped)", result.Entries, result.Skipped, want)
+	}
+}
+
+func TestWinSCPImportsFTPSites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "WinSCP.ini")
+	data := `[Sessions\web/Plain]
+HostName=ftp.example
+UserName=ops
+PortNumber=21
+FSProtocol=5
+PasswordPlain=fake-credential
+[Sessions\Implicit]
+HostName=ftps.example
+PortNumber=990
+FSProtocol=5
+Ftps=1
+[Sessions\SSL]
+HostName=ssl.example
+PortNumber=21
+FSProtocol=5
+Ftps=2
+[Sessions\TLS]
+Ftps=3
+FSProtocol=5
+HostName=login@tls.example
+PortNumber=2121
+ProxyMethod=2
+ProxyHost=proxy.example
+ProxyPort=1080
+[Sessions\SFTP]
+HostName=ssh.example
+Ftps=3
+[Sessions\Unknown]
+HostName=ftp.example
+PortNumber=21
+FSProtocol=5
+Ftps=4
+[Sessions\Tunnel]
+HostName=ftp.example
+PortNumber=21
+FSProtocol=5
+Tunnel=1
+TunnelHostName=jump.example
+[Sessions\FTPProxy]
+HostName=ftp.example
+PortNumber=21
+FSProtocol=5
+FtpProxyLogonType=2
+ProxyHost=proxy.example
+ProxyPort=2121
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ParseWinSCP(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Entry{
+		{Protocol: FTP, FTPMode: ftpclient.TLSOff, Name: "Plain", Group: "web", Host: "ftp.example", User: "ops", Port: 21, Source: "WinSCP.ini"},
+		{Protocol: FTP, FTPMode: ftpclient.TLSImplicit, Name: "Implicit", Host: "ftps.example", Port: 990, Source: "WinSCP.ini"},
+		{Protocol: FTP, FTPMode: ftpclient.TLSRequired, Name: "TLS", Host: "tls.example", User: "login", Port: 2121, Source: "WinSCP.ini",
+			SSHSettings: &SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example:1080"}}},
+		{Protocol: SSH, Name: "SFTP", Host: "ssh.example", Port: 22, Source: "WinSCP.ini"},
+	}
+	if !reflect.DeepEqual(result.Entries, want) || result.Skipped != 4 {
+		t.Fatalf("entries = (%+v, %d skipped), want (%+v, 4 skipped)", result.Entries, result.Skipped, want)
 	}
 }
 

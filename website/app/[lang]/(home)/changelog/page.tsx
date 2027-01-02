@@ -26,26 +26,22 @@ export async function generateMetadata({ params }: PageProps<'/[lang]/changelog'
   };
 }
 
-/**
- * The release notes are Markdown; the changelog shows the inline parts they
- * use — bold leads in the older notes and `code` in the newer ones — rather
- * than printing the punctuation.
- */
+/** Renders the inline Markdown used in release notes. */
 function renderInline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
-  const tokens = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const tokens = /(?:\*\*[^*]+\*\*|`[^`]+`|\[([^\]\r\n]+)\]\((https:\/\/[^\s)]+)\))/g;
   let last = 0;
   let key = 0;
   for (let match = tokens.exec(text); match; match = tokens.exec(text)) {
     if (match.index > last) parts.push(text.slice(last, match.index));
-    const token = match[1];
-    parts.push(
-      token.startsWith('**') ? (
-        <strong key={key++}>{token.slice(2, -2)}</strong>
-      ) : (
-        <code key={key++}>{token.slice(1, -1)}</code>
-      ),
-    );
+    const [token, label, href] = match;
+    if (href) {
+      parts.push(<a key={key++} href={href}>{label}</a>);
+    } else if (token.startsWith('**')) {
+      parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else {
+      parts.push(<code key={key++}>{token.slice(1, -1)}</code>);
+    }
     last = match.index + token.length;
   }
   if (last < text.length) parts.push(text.slice(last));

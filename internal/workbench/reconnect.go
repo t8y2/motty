@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop/rdp"
+	"motty/internal/rfb"
 	"motty/internal/sshconn"
 )
 
@@ -56,7 +57,8 @@ func reconnectDelay(attempt int) time.Duration {
 }
 
 func reconnectTerminalError(err error) bool {
-	return errors.Is(err, sshconn.ErrCanceled) ||
+	_, needsRelayApproval := errors.AsType[relayApprovalError](err)
+	return needsRelayApproval || errors.Is(err, sshconn.ErrCanceled) ||
 		errors.Is(err, sshconn.ErrAuthFailed) ||
 		errors.Is(err, sshconn.ErrHostKeyChanged) ||
 		errors.Is(err, sshconn.ErrHostKeyRejected) ||
@@ -68,7 +70,8 @@ func reconnectTerminalError(err error) bool {
 		// password the user gave the account it named: redialing repeats the
 		// refusal, each one counting toward locking the account out. A move to
 		// an account with no password sent is redialed: the redial asks for it.
-		errors.Is(err, rdp.ErrAuthFailed)
+		errors.Is(err, rdp.ErrAuthFailed) ||
+		errors.Is(err, rfb.ErrUnsupported)
 }
 
 // Count brief connections as part of the same retry sequence. Otherwise a

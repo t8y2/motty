@@ -97,6 +97,19 @@ func TestACommandAtAPromptIsRecorded(t *testing.T) {
 	s.wantRecorded("ls -la /var/log")
 }
 
+func TestInteractiveProgramInputStaysOutOfShellHistory(t *testing.T) {
+	for _, prompt := range []string{"127.0.0.1:6379> ", "redis /run/redis.sock> ", "MySQL [shop]> ", "(gdb) "} {
+		s := newShell(t, 80)
+		s.prompt(prompt)
+		s.typeEchoed("help")
+		s.wantNothing()
+
+		s.prompt("root# ")
+		s.typeEchoed("pwd")
+		s.wantRecorded("pwd")
+	}
+}
+
 func TestAPasswordTypedWithoutEchoIsNeverRecorded(t *testing.T) {
 	s := newShell(t, 80)
 	// A prompt whose wording gives nothing away: only the missing echo does.
@@ -403,6 +416,65 @@ func TestARightHandPromptAndGreySuggestionsAreNotPartOfTheCommand(t *testing.T) 
 	s.send("\x1b[A")
 	s.out("ls\x1b7\x1b[90m -la\x1b[0m\x1b8")
 	s.wantRecorded("ls")
+
+	// Right-hand prompt with a grey suggestion after the cursor.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	s.out("ls\x1b7\x1b[90m -la\x1b[0m\x1b8")
+	s.wantRecorded("ls")
+
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.typeEchoed("git ch")
+	s.out("\x1b7\x1b[90meckout\x1b[0m\x1b8")
+	s.wantRecorded("git ch")
+
+	// A grey argument before the cursor is part of the command even when
+	// the same style is used for a suggestion after it.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	s.out("echo \x1b[90mhello\x1b[0m\x1b7\x1b[90m world\x1b[0m\x1b8")
+	s.wantRecorded("echo hello")
+
+	// A regular argument after the cursor is also part of the command.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	s.out("echo hello\x1b[5D")
+	s.wantRecorded("echo hello")
+
+	// Right-hand prompt cleared on redraw must not strip matching command text.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	s.out("\x1b[2K\r$ echo 12:00:00")
+	s.wantRecorded("echo 12:00:00")
+
+	// A wrapped continuation row ending at the old right-prompt column keeps its text.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	wrapped := strings.Repeat("a", 38) + strings.Repeat("b", 29) + "12:00:00"
+	s.out("\x1b[2K\r$ " + wrapped)
+	s.wantRecorded(wrapped)
+
+	// A command that reaches the old right prompt's column and spells the same
+	// text there is the command's own.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	same := strings.Repeat("a", 27) + "12:00:00"
+	s.out("\x1b[2K\r$ " + same)
+	s.wantRecorded(same)
+
+	// A wrapped row keeps matching text even when the cursor is back on it.
+	s = newShell(t, 40)
+	s.prompt("$ \x1b7\x1b[30G12:00:00\x1b8")
+	s.send("\x1b[A")
+	s.out("\x1b[2K\r$ " + strings.Repeat("a", 27) + "12:00:00   more\x1b[A\x1b[5G")
+	s.wantRecorded(strings.Repeat("a", 27) + "12:00:00")
 }
 
 func TestAPromptOfSeveralLinesIsRead(t *testing.T) {

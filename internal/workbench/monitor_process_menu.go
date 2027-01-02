@@ -68,9 +68,10 @@ func (state *State) declareMonitorProcessRowMenu(p *monitorView) {
 	// read-only, as the tools tab did: better a grey row than a signal that is
 	// refused after the question was asked.
 	system := commandSystem(session)
-	blocked := !state.monitorOffered(session) || system == sshconn.SystemDarwin || system == sshconn.SystemWindows
+	blocked := !state.monitorOffered(session) || session.host.Protocol == protocolADB || system == sshconn.SystemDarwin || system == sshconn.SystemWindows
+	detailsBlocked := session.host.Protocol == protocolADB
 	var rows menuRows
-	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuDetails, Label: m.RemoteProcessDetails, Icon: icon(iconInfo)})
+	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuDetails, Label: m.RemoteProcessDetails, Icon: icon(iconInfo), Disabled: detailsBlocked})
 	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuCopyPID, Label: m.RemoteProcessCopyPID, Icon: icon(iconCopy)})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuTerminate, Label: m.RemoteTerminate, Icon: icon(iconStop), Disabled: blocked})
@@ -178,7 +179,7 @@ func (state *State) monitorProcessAction(
 	work func(context.Context, remotetools.Runner) error,
 	done func(*State, *Session, error),
 ) {
-	if !state.monitorOffered(session) || session.stats == nil {
+	if !state.monitorOffered(session) || session.stats == nil || session.host.Protocol == protocolADB {
 		return
 	}
 	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
@@ -312,7 +313,7 @@ func (state *State) declareMonitorProcessDetails() {
 // priority changes the dialog has always carried.
 func (state *State) monitorProcessDetailAction(sessionID uint32, process remotetools.Process, id gfx.ID) {
 	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok || !state.monitorOffered(session) {
+	if !ok || !state.monitorOffered(session) || session.host.Protocol == protocolADB {
 		return
 	}
 	name := shortCommand(process.Command)

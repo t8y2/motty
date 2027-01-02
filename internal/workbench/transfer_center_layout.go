@@ -18,6 +18,9 @@ const (
 	compactSpacing      = float32(8)
 	// Two gaps around the list and two insets inside it.
 	compactFrameHeight = compactHeaderHeight + compactFooterHeight + 4*compactSpacing
+	// The list container draws a 1px border on each side inside its box, so a
+	// card that leaves it out overflows by two pixels and a click scrolls it.
+	compactListBorder = float32(2)
 )
 
 // Only the expanded center requests focus. The compact notice can be
@@ -108,9 +111,9 @@ func (center *transferCenter) preferredHeight() float32 {
 func (center *transferCenter) compactPreferredHeight() float32 {
 	visible := min(len(center.compactRows), compactTransferVisibleRows)
 	if visible == 0 {
-		return 108
+		return 110
 	}
-	return compactFrameHeight + float32(visible)*compactTransferRowHeight
+	return compactFrameHeight + compactListBorder + float32(visible)*compactTransferRowHeight
 }
 
 // transferCenterArea bounds the progress notice's width, right edge and bottom.
@@ -216,10 +219,10 @@ func (state *State) declareTransferCompact(width, height float32) {
 	center.list = gfx.Rect{}
 	// Bottom panels can leave room for just one task. Move Details into the
 	// header and share the space left by that task among the gap and insets.
-	short := len(center.compactRows) > 0 && height < compactFrameHeight+compactTransferRowHeight
+	short := len(center.compactRows) > 0 && height < compactFrameHeight+compactListBorder+compactTransferRowHeight
 	spacing := compactSpacing
 	if short {
-		spacing = min(spacing, max(0, (height-compactHeaderHeight-compactTransferRowHeight)/3))
+		spacing = min(spacing, max(0, (height-compactHeaderHeight-compactTransferRowHeight-compactListBorder)/3))
 	}
 	ui.Column().FillWidth().Height(height).Gap(spacing).Children(func() {
 		ui.Row().Height(compactHeaderHeight).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
@@ -272,8 +275,8 @@ func (state *State) declareTransferBody(height float32) {
 	width := center.listWidth
 	ui.Column().FillWidth().Height(height).Gap(10).Children(func() {
 		ui.Row().Height(30).Shrink(0).Gap(10).Items(ui.Center).Children(func() {
-			ui.Icon(lucideIcons[iconTransfer]).Size(18, 18).Color(state.transferBlue()).Shrink(0)
-			ui.Text(m.Title).FontSize(metrics.FontSizeM + 4).Weight(gfx.WeightBold).Color(pal.text).Shrink(0)
+			ui.Icon(lucideIcons[iconTransfer]).Size(16, 16).Color(state.transferBlue()).Shrink(0)
+			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Shrink(0)
 			if width >= 530 {
 				ui.Text(m.Description).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1)
 			} else {
@@ -308,6 +311,8 @@ func (state *State) declareTransferBody(height float32) {
 		})
 		state.declareTransferFilters(width)
 		state.declareTransferRecovery()
+		center.directionWidth = state.transferDirectionColumnWidth()
+		center.actionsWidth = state.transferActionsColumnWidth(max(center.listWidth-10, 0))
 
 		center.listBox = ui.List(&center.listState, len(center.rows)+center.fileRows, center.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			Label(m.Title).AlwaysScrollbars().ScrollbarSize(10).HitWith(hitTransfersList, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
@@ -325,6 +330,10 @@ func (state *State) declareTransferBody(height float32) {
 func (state *State) declareTransferOverview(width float32) {
 	center, pal := &state.transfers, state.pal
 	overview := center.overview
+	ink, progress := pal.text, state.transferBlue()
+	if overview.paused {
+		ink, progress = pal.warning, pal.warning
+	}
 	ui.Row().Height(58).Shrink(0).FillWidth().PadX(12).Gap(12).Items(ui.Center).
 		Radius(radius.surface).Border(1, pal.line).Background(withAlpha(pal.surfaceHot, 0.28)).Children(func() {
 		label := ui.Column().MinWidth(0).Gap(1)
@@ -340,12 +349,12 @@ func (state *State) declareTransferOverview(width float32) {
 			}
 		})
 		if overview.amount != "" {
-			state.declareTransferProgress(center.progressMotion.value(ui.Canvas(), hitTransfersScope, overview.fraction, center.active > 0), 8, 22)
-			ui.Text(overview.percent).FontSize(metrics.FontSizeM).Color(pal.text).Weight(gfx.WeightBold).Width(36).TextEnd().Shrink(0)
+			state.declareTransferProgressTint(center.progressMotion.value(ui.Canvas(), hitTransfersScope, overview.fraction, center.active > 0 && !overview.paused), 8, 22, progress)
+			ui.Text(overview.percent).FontSize(metrics.FontSizeM).Color(ink).Weight(gfx.WeightBold).Width(36).TextEnd().Shrink(0)
 		}
 		if width >= 725 && overview.rate != "" {
 			ui.Slot().Size(1, 26).Background(pal.line).Shrink(0)
-			ui.Text(overview.rate).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).
+			ui.Text(overview.rate).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(ink).
 				Width(98).Shrink(0).Ellipsis()
 		}
 		pause := uint8(iconPause)
@@ -395,9 +404,13 @@ func (state *State) transferBlue() gfx.Color {
 }
 
 func (state *State) declareTransferProgress(fraction, height, minWidth float32) {
+	state.declareTransferProgressTint(fraction, height, minWidth, state.transferBlue())
+}
+
+func (state *State) declareTransferProgressTint(fraction, height, minWidth float32, fill gfx.Color) {
 	ui.Row().Height(height).MinWidth(minWidth).Grow(1).Basis(0).Radius(height / 2).Background(state.pal.line).Children(func() {
 		if fraction > 0 {
-			ui.Slot().WidthPercent(100 * fraction).Height(height).Radius(height / 2).Background(state.transferBlue())
+			ui.Slot().WidthPercent(100 * fraction).Height(height).Radius(height / 2).Background(fill)
 		}
 	})
 }
@@ -412,7 +425,7 @@ func (state *State) declareTransferFilters(width float32) {
 					return m.AllHosts
 				}
 				return host.label
-			}).Small().Width(min(172, width*0.23)).Height(30).Label(m.Hosts).Hint(center.hostLabel).
+			}).Small().FontSize(metrics.FontSizeS).Width(min(172, width*0.23)).Height(30).Label(m.Hosts).Hint(center.hostLabel).
 				Placeholder(center.hostLabel)
 			if host.Changed() {
 				center.scroll = 0
@@ -420,7 +433,7 @@ func (state *State) declareTransferFilters(width float32) {
 				state.describeTransferScope()
 			}
 			direction := ui.Select(&center.direction, transferDirections[:], state.transferDirectionLabel).
-				Small().Width(min(134, width*0.23)).Height(30).Label(m.Direction).
+				Small().FontSize(metrics.FontSizeS).Width(min(134, width*0.23)).Height(30).Label(m.Direction).
 				Hint(state.transferDirectionLabel(center.direction))
 			if direction.Changed() {
 				center.scroll = 0

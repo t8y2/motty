@@ -201,6 +201,12 @@ func (view *syncState) configured() bool {
 	return view.url != ""
 }
 
+// keepsVersions says whether the service keeps replaced backups as version
+// copies that Motty prunes. Gist and git repositories keep their own history.
+func (view syncState) keepsVersions() bool {
+	return view.kind == syncWebDAV || view.kind == syncS3
+}
+
 // secretName is the vault entry that holds the service's password, key or
 // token; empty when the service needs none (the GitHub CLI login).
 func (view syncState) secretName() string {
@@ -301,7 +307,7 @@ func (settings s3Settings) config(secret string) s3.Config {
 
 // hasSyncSecret says whether the vault already holds the entry.
 func (state *State) hasSyncSecret(name string) bool {
-	if state.secrets.vault == nil {
+	if state.secrets.vault == nil || name == "" {
 		return false
 	}
 	_, found, err := state.secrets.vault.Get(name)

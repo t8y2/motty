@@ -510,6 +510,18 @@ func placementWindowID(place placement) int {
 	return nextWindowID()
 }
 
+// windowAttention marks window in the taskbar. A notification can arrive
+// before the window opened, and then there is nothing to mark.
+func windowAttention(window *app.Window) error {
+	if window == nil {
+		return nil
+	}
+	return window.RequestAttention()
+}
+
+// macOS cannot minimize a fullscreen Space or a borderless window spanning displays.
+func supportsFullscreenMinimize(goos string) bool { return goos != "darwin" }
+
 func openWorkbenchWindow(application *app.Application, status *tray, hub *workbench.AIHub, hotkeys *globalToggle, newWindow func() error, background bool, place placement) error {
 	importSource, sourceErr := developmentImportSource(datadir.Current().Dir)
 	if sourceErr != nil {
@@ -604,7 +616,6 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		WindowBlur:                app.Supports(app.CapabilityWindowBlur),
 		WindowBlurRadius:          app.Supports(app.CapabilityWindowBlurRadius),
 		WindowControls:            app.Supports(app.CapabilityWindowControls),
-		D3D11Renderer:             runtime.GOOS == "windows",
 		Invalidate:                invalidate, Invalidator: &invalidator, NewWindow: newWindow,
 		Post:              deliver(application),
 		PostAfter:         application.PostAfter,
@@ -637,6 +648,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		PreferredLanguages: preferredLanguages,
 		TerminalSymbolFont: terminalSymbolFontFamily,
 		Raise:              func() { mainWindow.Show() },
+		RequestAttention:   func() error { return windowAttention(mainWindow) },
 		StartAtLogin:       loginStart(),
 		StartElevated:      elevatedStarter(),
 		Elevated:           elevatedRun,
@@ -813,6 +825,9 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		state.SetWindow(mainWindow.Frame, func() bool { return !mainWindow.Hidden() && !mainWindow.Closed() })
 		state.SetShortcutCapture(mainWindow.CaptureSystemShortcuts)
 		state.SetFullscreenControl(mainWindow.SetFullscreen)
+		if supportsFullscreenMinimize(runtime.GOOS) {
+			state.SetMinimizeControl(mainWindow.Minimize)
+		}
 		state.SetMonitorControl(mainWindow.Monitors, mainWindow.SetFullscreenAllMonitors)
 		state.SetFullscreenMonitorControl(mainWindow.SetFullscreenOnMonitor)
 		if !elevatedRun {
@@ -879,6 +894,9 @@ func wrapContentWindowIcon(
 // updater replaces the program with a newer release, or is nil when there is
 // nowhere to keep downloads.
 func updater() workbench.Updater {
+	if buildinfo.Windows7Portable {
+		return nil // The ordinary update feed can offer a ZIP that cannot start on Windows 7.
+	}
 	if elevatedRun {
 		return nil // a program that replaces itself does so from the user's copy
 	}

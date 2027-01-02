@@ -548,29 +548,48 @@ func blendOver(src, dst uint32) uint32 {
 	return 0xff000000 | channel(16)<<16 | channel(8)<<8 | channel(0)
 }
 
-// CloseWindow asks the client to close a top-level window, using
-// WM_DELETE_WINDOW when supported, and otherwise destroys it.
-func (s *Server) CloseWindow(id uint32) {
+// CloseWindow asks the client to close a top-level window using
+// WM_DELETE_WINDOW when supported, returning true while waiting for the client
+// to unmap or destroy the window. Otherwise it destroys the window immediately
+// and returns false.
+func (s *Server) CloseWindow(id uint32) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, ok := s.windows[id]
 	if !ok || s.topLevelLocked(w) != w {
-		return
+		return false
 	}
 	s.updateWindowTitleLocked(w)
-	if w.deleteProtocol {
+	if w.deleteProtocol && w.client != nil && !w.client.closed && !w.client.isClosed() {
 		protocols := s.atomNames["WM_PROTOCOLS"]
 		deleteAtom := s.atomNames["WM_DELETE_WINDOW"]
-		cl := w.client
-		if cl != nil {
+		if protocols != 0 && deleteAtom != 0 {
+			ts := s.nowLocked()
+			if ts == 0 {
+				ts = 1
+			}
+			cl := w.client
 			ev := eventPacket(cl.order, evClientMessage, cl.seq)
 			ev[1] = 32
 			cl.order.PutUint32(ev[4:], w.id)
 			cl.order.PutUint32(ev[8:], protocols)
 			cl.order.PutUint32(ev[12:], deleteAtom)
-			cl.order.PutUint32(ev[16:], 0)
+			cl.order.PutUint32(ev[16:], ts)
 			cl.send(ev)
+			return true
 		}
+	}
+	s.destroyWindowLocked(w.client, w, true)
+	return false
+}
+
+// DestroyWindow forcefully destroys a top-level window without waiting for
+// WM_DELETE_WINDOW.
+func (s *Server) DestroyWindow(id uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.windows[id]
+	if !ok || s.topLevelLocked(w) != w {
 		return
 	}
 	s.destroyWindowLocked(w.client, w, true)

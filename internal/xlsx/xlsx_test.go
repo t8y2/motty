@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -110,14 +112,19 @@ func TestWriteSizesColumnsToTheirWidestValue(t *testing.T) {
 	}
 }
 
-func TestWriteDropsCharactersNoSpreadsheetCanHold(t *testing.T) {
-	sheet := Sheet{Header: []string{"名称"}, Rows: [][]Cell{{TextCell("a\x00b\x07c")}}}
-	read, err := Read(writeSheet(t, sheet))
+func TestWriteEscapesCharactersXMLCannotHold(t *testing.T) {
+	const want = "a\x00b\x07c"
+	sheet := Sheet{Header: []string{"名称"}, Rows: [][]Cell{{TextCell(want)}}}
+	data := writeSheet(t, sheet)
+	if shared := writtenPart(t, data, "xl/sharedStrings.xml"); !strings.Contains(shared, "a_x0000_b_x0007_c") {
+		t.Fatalf("shared strings do not encode the control characters: %q", shared)
+	}
+	read, err := Read(data)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if got := read.Rows[1].Cells[0]; got != "abc" {
-		t.Fatalf("cell = %q, want abc", got)
+	if got := read.Rows[1].Cells[0]; got != want {
+		t.Fatalf("cell = %q, want %q", got, want)
 	}
 }
 
@@ -159,6 +166,42 @@ func TestReadTakesWhatSpreadsheetProgramsWrite(t *testing.T) {
 		if got.Number != row.Number || strings.Join(got.Cells, "|") != strings.Join(row.Cells, "|") {
 			t.Fatalf("row %d = %+v, want %+v", index, got, row)
 		}
+	}
+}
+
+func TestReadDecodesSpreadsheetEscapesOnce(t *testing.T) {
+	for _, test := range []struct {
+		text string
+		want string
+	}{
+		{"before_x000D_after", "before\rafter"},
+		{"_x005F_x0041_", "_x0041_"},
+		{"_x005f_x000D_", "_x000D_"},
+		{"_x0041__x0042_", "AB"},
+		{"_xD83D__xDE00_", "😀"},
+		{"_x00&#52;1_", "A"},
+		{"_xZZZZ_ _x123_ _x12345_", "_xZZZZ_ _x123_ _x12345_"},
+	} {
+		t.Run(test.text, func(t *testing.T) {
+			sheet := `<worksheet><sheetData><row>
+<c t="s"><v>0</v></c>
+<c t="inlineStr"><is><t>` + test.text + `</t></is></c>
+<c t="str"><f>"cached"</f><v>` + test.text + `</v></c>
+</row></sheetData></worksheet>`
+			shared := `<sst><si><t>` + test.text + `</t></si></sst>`
+			read, err := Read(workbookFixture(t, sheet, shared))
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if len(read.Rows) != 1 || len(read.Rows[0].Cells) != 3 {
+				t.Fatalf("read rows = %+v, want one row with three cells", read.Rows)
+			}
+			for column, got := range read.Rows[0].Cells {
+				if got != test.want {
+					t.Errorf("column %d = %q, want %q", column, got, test.want)
+				}
+			}
+		})
 	}
 }
 
@@ -264,4 +307,72 @@ func workbookFixture(t *testing.T, sheet, shared string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestWrittenTextThatLooksEscapedReadsBackUnchanged(t *testing.T) {
+	want := []string{"_x0041_", "_x0041_x0042_", "a_x000D_b", "_x005F_", "_xyz_", "ab\x08cd", "ab\uffffcd", "_x0008_"}
+	row := make([]Cell, len(want))
+	for index, text := range want {
+		row[index] = TextCell(text)
+	}
+	data, err := Write(Sheet{Name: "Sheet", Header: want, Rows: [][]Cell{row}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shared := writtenPart(t, data, "xl/sharedStrings.xml"); !strings.Contains(shared, ">_x005F_x0041_<") {
+		t.Fatalf("shared strings do not escape the underscore: %s", shared)
+	}
+	sheet, err := Read(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range sheet.Rows {
+		if !slices.Equal(got.Cells, want) {
+			t.Fatalf("row %d = %q, want %q", got.Number, got.Cells, want)
+		}
+	}
+}
+
+func TestLegacyMottyWorkbookPreservesLiteralSharedStrings(t *testing.T) {
+	const literal = "_x0041_"
+	current := writeSheet(t, Sheet{Name: "Sheet", Header: []string{literal}})
+	shared := strings.ReplaceAll(writtenPart(t, current, "xl/sharedStrings.xml"), "_x005F_"+literal[1:], literal)
+	parts := []zipPart{
+		{"[Content_Types].xml", contentTypesXML},
+		{"_rels/.rels", rootRelsXML},
+		{"xl/workbook.xml", strings.Replace(workbookXML("Sheet"), workbookFileVersionXML, "", 1)},
+		{"xl/_rels/workbook.xml.rels", workbookRelsXML},
+		{"xl/styles.xml", stylesXML},
+		{"xl/sharedStrings.xml", shared},
+		{"xl/worksheets/sheet1.xml", writtenPart(t, current, "xl/worksheets/sheet1.xml")},
+	}
+	data, err := zipParts(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet, err := Read(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sheet.Rows) != 1 || !slices.Equal(sheet.Rows[0].Cells, []string{literal}) {
+		t.Fatalf("legacy cells = %v, want %q", sheet.Rows, literal)
+	}
+}
+
+func writtenPart(t *testing.T, data []byte, name string) string {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := archive.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer part.Close()
+	content, err := io.ReadAll(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
 }

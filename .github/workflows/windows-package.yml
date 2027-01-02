@@ -15,6 +15,10 @@ on:
         description: Upload the packages to the release draft of this tag
         required: true
         type: boolean
+      win7:
+        description: Include the Win7 portable ZIP in a trial build
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -76,12 +80,15 @@ jobs:
           VSIGN_KEY_PIN: ${{ secrets.VSIGN_KEY_PIN }}
           MOTTY_UPDATE_SIGNING_KEY: ${{ secrets.MOTTY_UPDATE_SIGNING_KEY }}
           UPLOAD: ${{ inputs.upload }}
+          WIN7: ${{ inputs.win7 }}
         working-directory: motty
         run: |
           if [ "$UPLOAD" = true ]; then
             tools/release.sh --platforms windows --viva-ref "${{ inputs.viva }}" --ref "$GITHUB_SHA" --upload "$GITHUB_REF_NAME"
           else
-            tools/release.sh --platforms windows --viva-ref "${{ inputs.viva }}" --ref "$GITHUB_SHA" --out "$RUNNER_TEMP/packages"
+            options=()
+            if [ "$WIN7" = true ]; then options+=(--win7); fi
+            tools/release.sh --platforms windows --viva-ref "${{ inputs.viva }}" --ref "$GITHUB_SHA" --out "$RUNNER_TEMP/packages" "${options[@]}"
           fi
 
       # The same check runs on a release: a signature that did not take stops the

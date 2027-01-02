@@ -279,7 +279,7 @@ func (state *State) rebuildCommandPalette() {
 	if state.deck.ActiveWorkspace() != 0 && !state.elevated {
 		palette.add(messages.AIPanel.Toggle, hitAIToggle)
 	}
-	if _, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 		palette.add(messages.PanePrevious, hitPanePrevious)
 		palette.add(messages.PaneNext, hitPaneNext)
 		palette.add(messages.PaneSplitHorizontal, hitPaneSplitHorizontal)
@@ -294,9 +294,16 @@ func (state *State) rebuildCommandPalette() {
 		if full {
 			palette.add(messages.SFTPOpen, hitSFTPOpen)
 		}
-		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full {
+		if session.desk != nil && session.host.Protocol == protocolVNC {
+			palette.add(messages.Desktop.SecurityDetails, hitDesktopSecurity)
+		}
+		if full {
 			if session.canViewRemoteLogs() {
-				palette.add(messages.RemoteLogs.Title, hitServerLogs)
+				title := messages.RemoteLogs.Title
+				if session.isADBLogcatHost() {
+					title = messages.RemoteLogs.LogcatTitle
+				}
+				palette.add(title, hitServerLogs)
 			}
 			if muxHost(session) {
 				palette.add(messages.Mux.Title, hitMuxToggle)
@@ -305,7 +312,7 @@ func (state *State) rebuildCommandPalette() {
 				palette.addDetailed(messages.LocalProxy.Title, state.sessionAddress(session.host), hitLocalProxyOpen)
 			}
 		}
-		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full && state.remoteToolsOffered(session) {
+		if full && state.remoteToolsOffered(session) {
 			palette.add(messages.Tools.RemoteContainersMenu, hitContainerToolsOpenOnly)
 			palette.add(messages.Tools.RemoteProcessesMenu, hitProcessToolsOpenOnly)
 		}
@@ -840,6 +847,11 @@ func (state *State) executeCommandPalette(visible int) {
 			state.fillSnippetSend(index)
 			return
 		}
+	}
+	// Only security details are drawn over the fullscreen VNC desktop.
+	// Restore the workspace before dispatching commands such as opening a sidebar.
+	if target != hitDesktopSecurity && state.fullscreenDesktop() != nil {
+		state.toggleDesktopFullscreen(nil)
 	}
 	switching, switchSession := palette.switching(), palette.switchSession
 	state.closeCommandPalette()

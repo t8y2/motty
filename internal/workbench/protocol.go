@@ -295,6 +295,8 @@ type savedTransport struct {
 	Backspace term.DeleteSequence `json:"backspace,omitempty"`  // Default: DEL
 	DeleteKey term.DeleteSequence `json:"delete_key,omitempty"` // Default: VT220 Delete
 	EnterCRLF bool                `json:"enter_crlf,omitempty"`
+	// ReceiveCRLF is opt-in for serial hosts. Older records keep VT behavior.
+	ReceiveCRLF bool `json:"receive_crlf,omitempty"`
 	// Proxy is nil when this host inherits the global outbound proxy. An entry
 	// whose kind is "direct" explicitly bypasses it.
 	Proxy *savedOutboundProxy `json:"proxy,omitempty"`
@@ -409,6 +411,7 @@ type savedTransport struct {
 	AutoFullscreen    bool   `json:"auto_fullscreen,omitempty"`
 	ReconnectOnResize bool   `json:"reconnect_on_resize,omitempty"`
 	Chromeless        bool   `json:"chromeless,omitempty"`
+	VNCAuthOnly       bool   `json:"vnc_auth_only,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
 	// choices. They are written only when they differ from what a host that never
 	// chose has, so an older record stays byte-for-byte what it was.
@@ -476,6 +479,7 @@ func (host Host) transport() savedTransport {
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.ReadOnly = "vnc", host.ViaSSH, host.Clipboard, host.Chromeless, host.ReadOnly
 		transport.ShowLocalPointer = host.ShowLocalPointer
 		transport.ColorDepth, transport.DesktopEncoding = host.ColorDepth, host.PreferredEncoding
+		transport.VNCAuthOnly = host.VNCAuthOnly
 		transport.DesktopScreen = host.DesktopScreen
 		if region := host.DesktopRegion; !region.Empty() {
 			transport.DesktopRegion = &savedDesktopRegion{X: region.X, Y: region.Y, Width: region.Width, Height: region.Height}
@@ -518,6 +522,7 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "web"}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
+		transport.ReceiveCRLF = host.ReceiveCRLF
 		switch host.Line.Flow {
 		case serial.FlowHardware:
 			transport.Flow = "rtscts"
@@ -589,6 +594,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.applyIdleKeepAlive(transport)
 	host.ContainerTool = ""
 	host.EnterCRLF = false
+	host.ReceiveCRLF = false
 	host.DeleteKeys = term.DeleteKeys{}
 	switch transport.Protocol {
 	case "", "ssh", "sftp":
@@ -683,6 +689,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		if !host.PreferredEncoding.ValidVNC() {
 			host.PreferredEncoding = desktop.EncodingAuto
 		}
+		host.VNCAuthOnly = transport.VNCAuthOnly
 		host.DesktopScreen = transport.DesktopScreen
 		if region := transport.DesktopRegion; region != nil && host.DesktopScreen == 0 && region.Width > 0 && region.Height > 0 {
 			host.DesktopRegion = desktop.Rect{X: region.X, Y: region.Y, Width: region.Width, Height: region.Height}
@@ -744,6 +751,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			return false
 		}
 		host.Protocol, host.Line = protocolSerial, line
+		host.ReceiveCRLF = transport.ReceiveCRLF
 		host.EnterCRLF = transport.EnterCRLF
 		host.DeleteKeys = transport.deleteKeys()
 	default:
@@ -1178,7 +1186,8 @@ func (host *Host) normalizeEndpoint() {
 // behind it is its own host. This is only the test for an accidental repeat, such
 // as adding or importing the same entry twice.
 func sameHost(a Host, b Host) bool {
-	return sameEndpoint(a, b) && strings.EqualFold(strings.TrimSpace(a.Label), strings.TrimSpace(b.Label))
+	return sameEndpoint(a, b) && strings.EqualFold(strings.TrimSpace(a.Label), strings.TrimSpace(b.Label)) &&
+		(a.Protocol != protocolVNC || a.VNCAuthOnly == b.VNCAuthOnly)
 }
 
 // sameHostGroup reports whether two hosts are filed under one group. A host may

@@ -585,7 +585,7 @@ func TestGCClipStateAndCopyAreaAfterReset(t *testing.T) {
 	put16(&p, 20)
 	put16(&p, 20)
 	c.send(opCopyArea, 0, p)
-	c.sync()
+	c.syncSkippingEvents()
 	for _, pt := range [][2]int{{0, 0}, {19, 19}, {10, 10}} {
 		b, g, r := testSnapshotPixel(t, server, id, pt[0], pt[1])
 		if r != 0xff || g != 0xff || b != 0xff {
@@ -1271,7 +1271,7 @@ func TestCopyPlaneConvertsBitmapAndCopyAreaRequiresMatchingDepth(t *testing.T) {
 	put16(&payload, 1)
 	put32(&payload, 1) // plane
 	c.send(opCopyPlane, 0, payload)
-	c.sync()
+	c.syncSkippingEvents()
 
 	want := [][3]byte{
 		{0, 0, 0xff}, // pixel 0: background blue
@@ -1788,5 +1788,584 @@ func TestRenderARGB32GlyphsAndComponentAlpha(t *testing.T) {
 	}
 	if glyphPix == 0 || (glyphPix>>24)&0xff != 0xff {
 		t.Fatalf("LCD glyph pixel missing on transparent pixmap: got %#08x", glyphPix)
+	}
+}
+
+func TestClearAreaHonorsExposuresFlag(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	gc := c.base | 2
+	c.createTestWindow(win, 0, 0, 16, 16, maskExposure, 0xff0000)
+	c.createGC(gc, win)
+	c.mapTestWindow(win)
+	c.syncSkippingEvents()
+
+	fillGreen := func() {
+		c.changeGC(gc, gcForeground, 0x00ff00)
+		var p []byte
+		put32(&p, win)
+		put32(&p, gc)
+		put16(&p, 0)
+		put16(&p, 0)
+		put16(&p, 16)
+		put16(&p, 16)
+		c.send(opPolyFillRectangle, 0, p)
+		c.syncSkippingEvents()
+	}
+	clearWin := func(exposures byte) [][]byte {
+		var p []byte
+		put32(&p, win)
+		put16(&p, 2)
+		put16(&p, 3)
+		put16(&p, 6)
+		put16(&p, 5)
+		c.send(opClearArea, exposures, p)
+		return c.syncSkippingEvents()
+	}
+
+	fillGreen()
+	events := filterEvents(clearWin(0), evExpose)
+	if len(events) != 0 {
+		t.Fatalf("ClearArea(exposures=0) emitted %d Expose events, want 0", len(events))
+	}
+	if _, g, r := testSnapshotPixel(t, server, win, 2, 3); r != 0xff || g != 0 {
+		t.Fatalf("ClearArea(exposures=0) cleared pixel = rgb(%d,%d,_), want red", r, g)
+	}
+
+	fillGreen()
+	events = filterEvents(clearWin(1), evExpose)
+	if len(events) != 1 {
+		t.Fatalf("ClearArea(exposures=1) emitted %d Expose events, want 1", len(events))
+	}
+	ev := events[0]
+	gotX := int(binary.LittleEndian.Uint16(ev[8:]))
+	gotY := int(binary.LittleEndian.Uint16(ev[10:]))
+	gotW := int(binary.LittleEndian.Uint16(ev[12:]))
+	gotH := int(binary.LittleEndian.Uint16(ev[14:]))
+	if gotX != 2 || gotY != 3 || gotW != 6 || gotH != 5 {
+		t.Fatalf("ClearArea(exposures=1) Expose rect = (%d,%d %dx%d), want (2,3 6x5)", gotX, gotY, gotW, gotH)
+	}
+}
+
+func TestRenderPictureClipMaskUsesPixmapAndPreservesDepth1Semantics(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	dstPic := c.base | 2
+	maskPix := c.base | 3
+	maskGC := c.base | 4
+	c.createTestWindow(win, 0, 0, 8, 4, 0, 0)
+	c.mapTestWindow(win)
+
+	var p []byte
+	put32(&p, dstPic)
+	put32(&p, win)
+	put32(&p, formatRGB24)
+	put32(&p, 0)
+	c.send(renderMajor, 4, p) // CreatePicture
+
+	fillPic := func(r, g, b uint16) {
+		var payload []byte
+		payload = append(payload, pictOpSrc, 0, 0, 0)
+		put32(&payload, dstPic)
+		put16(&payload, r)
+		put16(&payload, g)
+		put16(&payload, b)
+		put16(&payload, 0xffff)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 8)
+		put16(&payload, 4)
+		c.send(renderMajor, 26, payload) // FillRectangles
+	}
+	fillPic(0xffff, 0, 0)
+
+	// Depth-1 clip mask (4x4): pixels 1 1 0 0 on every row, written via PutImage(Bitmap)
+	// so gcColor stores 0xff000001 for set bits and 0xff000000 for unset bits.
+	p = nil
+	put32(&p, maskPix)
+	put32(&p, win)
+	put16(&p, 4)
+	put16(&p, 4)
+	c.send(opCreatePixmap, 1, p)
+	c.createGC(maskGC, maskPix)
+	c.changeGC(maskGC, gcForeground|gcBackground, 1, 0)
+	p = nil
+	put32(&p, maskPix)
+	put32(&p, maskGC)
+	put16(&p, 4)
+	put16(&p, 4)
+	put16(&p, 0)
+	put16(&p, 0)
+	p = append(p, 0, 1, 0, 0)
+	p = append(p,
+		0b00000011, 0, 0, 0,
+		0b00000011, 0, 0, 0,
+		0b00000011, 0, 0, 0,
+		0b00000011, 0, 0, 0,
+	)
+	c.send(opPutImage, 0, p)
+
+	// Set CPClipXOrigin=1, CPClipYOrigin=0, CPClipMask=maskPix, then free
+	// the temporary pixmap immediately (as Cairo/XRender clients do).
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, (1<<4)|(1<<5)|(1<<6))
+	put32(&p, 1)
+	put32(&p, 0)
+	put32(&p, maskPix)
+	c.send(renderMajor, 5, p) // ChangePicture
+	p = nil
+	put32(&p, maskPix)
+	c.send(opFreePixmap, 0, p)
+	fillPic(0, 0, 0xffff)
+	c.sync()
+
+	for _, x := range []int{1, 2} {
+		if b, _, r := testSnapshotPixel(t, server, win, x, 1); b != 0xff || r != 0 {
+			t.Fatalf("pixel (%d,1) inside depth-1 CPClipMask = b%d r%d, want blue", x, b, r)
+		}
+	}
+	for _, x := range []int{0, 3, 4} {
+		if b, _, r := testSnapshotPixel(t, server, win, x, 1); r != 0xff || b != 0 {
+			t.Fatalf("pixel (%d,1) outside depth-1 CPClipMask = b%d r%d, want red", x, b, r)
+		}
+	}
+
+	// Moving CPClipXOrigin after FreePixmap translates the retained clip.
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<4)
+	put32(&p, 4)
+	c.send(renderMajor, 5, p)
+	fillPic(0, 0xffff, 0)
+	c.sync()
+	for _, x := range []int{4, 5} {
+		if _, g, r := testSnapshotPixel(t, server, win, x, 1); g != 0xff || r != 0 {
+			t.Fatalf("pixel (%d,1) inside shifted retained clip = g%d r%d, want green", x, g, r)
+		}
+	}
+	if _, g, r := testSnapshotPixel(t, server, win, 3, 1); r != 0xff || g != 0 {
+		t.Fatalf("pixel (3,1) outside shifted retained clip = g%d r%d, want red", g, r)
+	}
+
+	// An all-zero depth-1 pixmap clips everything out even after FreePixmap.
+	emptyMask := c.base | 5
+	p = nil
+	put32(&p, emptyMask)
+	put32(&p, win)
+	put16(&p, 4)
+	put16(&p, 4)
+	c.send(opCreatePixmap, 1, p)
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, emptyMask)
+	c.send(renderMajor, 5, p)
+	p = nil
+	put32(&p, emptyMask)
+	c.send(opFreePixmap, 0, p)
+	fillPic(0xffff, 0xffff, 0)
+	c.sync()
+	if _, g, r := testSnapshotPixel(t, server, win, 4, 1); g != 0xff || r != 0 {
+		t.Fatalf("empty retained clip overwrote pixel (4,1): g%d r%d, want green", g, r)
+	}
+
+	// Invalid CPClipMask IDs are rejected with BadPixmap / BadMatch.
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, c.base|99)
+	c.send(renderMajor, 5, p)
+	if head := c.read(32); head[0] != 0 || head[1] != errBadPixmap {
+		t.Fatalf("missing CPClipMask = type %d code %d, want BadPixmap", head[0], head[1])
+	}
+	colorPix := c.base | 6
+	p = nil
+	put32(&p, colorPix)
+	put32(&p, win)
+	put16(&p, 4)
+	put16(&p, 4)
+	c.send(opCreatePixmap, 24, p)
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, colorPix)
+	c.send(renderMajor, 5, p)
+	if head := c.read(32); head[0] != 0 || head[1] != errBadMatch {
+		t.Fatalf("depth-24 CPClipMask = type %d code %d, want BadMatch", head[0], head[1])
+	}
+
+	// An erroring ChangePicture (e.g. valid CPRepeat/CPClipXOrigin combined with
+	// an invalid CPClipMask) must not partially mutate the picture.
+	server.mu.Lock()
+	beforePic := *server.pictures[dstPic]
+	beforeClips := append([]rect(nil), beforePic.clipRects...)
+	server.mu.Unlock()
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, (1<<0)|(1<<4)|(1<<6))
+	put32(&p, 1) // CPRepeat = Normal
+	put32(&p, 9) // CPClipXOrigin = 9
+	put32(&p, c.base|99)
+	c.send(renderMajor, 5, p)
+	if head := c.read(32); head[0] != 0 || head[1] != errBadPixmap {
+		t.Fatalf("missing CPClipMask with other values = type %d code %d, want BadPixmap", head[0], head[1])
+	}
+	server.mu.Lock()
+	afterPic := *server.pictures[dstPic]
+	server.mu.Unlock()
+	if afterPic.repeat != beforePic.repeat || afterPic.clipX != beforePic.clipX || afterPic.useClipRects != beforePic.useClipRects || len(afterPic.clipRects) != len(beforeClips) {
+		t.Fatalf("failing ChangePicture partially mutated picture: got repeat=%d clipX=%d useClip=%v len=%d; want repeat=%d clipX=%d useClip=%v len=%d",
+			afterPic.repeat, afterPic.clipX, afterPic.useClipRects, len(afterPic.clipRects),
+			beforePic.repeat, beforePic.clipX, beforePic.useClipRects, len(beforeClips))
+	}
+
+	// Clearing CPClipMask=None restores unclipped drawing.
+	p = nil
+	put32(&p, dstPic)
+	put32(&p, 1<<6)
+	put32(&p, 0)
+	c.send(renderMajor, 5, p)
+	fillPic(0, 0xffff, 0)
+	c.sync()
+	for _, x := range []int{0, 3, 7} {
+		if _, g, r := testSnapshotPixel(t, server, win, x, 1); g != 0xff || r != 0 {
+			t.Fatalf("pixel (%d,1) after CPClipMask=None = g%d r%d, want green", x, g, r)
+		}
+	}
+}
+
+func TestCopyAreaAndCopyPlaneSendNoExposeWhenEnabled(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	srcPix := c.base | 2
+	bmPix := c.base | 3
+	gc := c.base | 4
+	c.createTestWindow(win, 0, 0, 16, 16, 0, 0)
+	c.mapTestWindow(win)
+	var p []byte
+	put32(&p, srcPix)
+	put32(&p, win)
+	put16(&p, 8)
+	put16(&p, 8)
+	c.send(opCreatePixmap, 24, p)
+	p = nil
+	put32(&p, bmPix)
+	put32(&p, win)
+	put16(&p, 8)
+	put16(&p, 8)
+	c.send(opCreatePixmap, 1, p)
+	c.createGC(gc, win)
+
+	copyArea := func(src, dst uint32, w, h uint16) [][]byte {
+		var payload []byte
+		put32(&payload, src)
+		put32(&payload, dst)
+		put32(&payload, gc)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, w)
+		put16(&payload, h)
+		c.send(opCopyArea, 0, payload)
+		return c.syncSkippingEvents()
+	}
+	copyPlane := func(src, dst uint32) [][]byte {
+		var payload []byte
+		put32(&payload, src)
+		put32(&payload, dst)
+		put32(&payload, gc)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 4)
+		put16(&payload, 4)
+		put32(&payload, 1)
+		c.send(opCopyPlane, 0, payload)
+		return c.syncSkippingEvents()
+	}
+
+	// X11 CreateGC defaults graphics-exposures to True (libX11 elides
+	// GCGraphicsExposures=True on the wire), so a fresh GC emits NoExpose.
+	checkNoExpose := func(name string, evs [][]byte, wantDst uint32, wantMajor byte) {
+		t.Helper()
+		if len(evs) != 1 {
+			t.Fatalf("%s emitted %d NoExpose events, want 1", name, len(evs))
+		}
+		ev := evs[0]
+		if gotDst := binary.LittleEndian.Uint32(ev[4:]); gotDst != wantDst {
+			t.Fatalf("%s NoExpose drawable = %#x, want %#x", name, gotDst, wantDst)
+		}
+		if gotMinor := binary.LittleEndian.Uint16(ev[8:]); gotMinor != 0 {
+			t.Fatalf("%s NoExpose minor = %d, want 0", name, gotMinor)
+		}
+		if ev[10] != wantMajor {
+			t.Fatalf("%s NoExpose major = %d, want %d", name, ev[10], wantMajor)
+		}
+	}
+	checkNoExpose("default GC CopyArea", filterEvents(copyArea(srcPix, win, 4, 4), evNoExpose), win, opCopyArea)
+
+	// graphicsExposures=false sends no NoExpose events.
+	c.changeGC(gc, gcGraphicsExposures, 0)
+	if evs := filterEvents(copyArea(srcPix, win, 4, 4), evNoExpose); len(evs) != 0 {
+		t.Fatalf("CopyArea with graphicsExposures=false emitted %d NoExpose events, want 0", len(evs))
+	}
+	if evs := filterEvents(copyPlane(bmPix, win), evNoExpose); len(evs) != 0 {
+		t.Fatalf("CopyPlane with graphicsExposures=false emitted %d NoExpose events, want 0", len(evs))
+	}
+
+	c.changeGC(gc, gcGraphicsExposures, 1)
+	checkNoExpose("CopyArea(pixmap->window)", filterEvents(copyArea(srcPix, win, 4, 4), evNoExpose), win, opCopyArea)
+	checkNoExpose("CopyArea(window->pixmap)", filterEvents(copyArea(win, srcPix, 4, 4), evNoExpose), srcPix, opCopyArea)
+	checkNoExpose("CopyArea(zero-size)", filterEvents(copyArea(srcPix, win, 0, 0), evNoExpose), win, opCopyArea)
+	checkNoExpose("CopyPlane(bitmap->window)", filterEvents(copyPlane(bmPix, win), evNoExpose), win, opCopyPlane)
+
+	// Cross-client CopyArea delivers NoExpose to the requesting client, not the source window owner.
+	c2 := connectTestClient(t, server)
+	win2 := c2.base | 1
+	gc2 := c2.base | 2
+	c2.createTestWindow(win2, 0, 0, 8, 8, 0, 0)
+	c2.mapTestWindow(win2)
+	c2.createGC(gc2, win2)
+	c2.changeGC(gc2, gcGraphicsExposures, 1)
+	p = nil
+	put32(&p, win)
+	put32(&p, win2)
+	put32(&p, gc2)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 4)
+	put16(&p, 4)
+	c2.send(opCopyArea, 0, p)
+	checkNoExpose("cross-client CopyArea", filterEvents(c2.syncSkippingEvents(), evNoExpose), win2, opCopyArea)
+	if evs := filterEvents(c.syncSkippingEvents(), evNoExpose); len(evs) != 0 {
+		t.Fatalf("source owner received %d NoExpose events for another client's CopyArea, want 0", len(evs))
+	}
+
+	// Source extending past the 8x8 pixmap emits GraphicsExposure for the
+	// missing destination regions and no NoExpose.
+	copyAreaRect := func(src, dst uint32, sx, sy, dx, dy int16, w, h uint16) [][]byte {
+		var payload []byte
+		put32(&payload, src)
+		put32(&payload, dst)
+		put32(&payload, gc)
+		put16(&payload, uint16(sx))
+		put16(&payload, uint16(sy))
+		put16(&payload, uint16(dx))
+		put16(&payload, uint16(dy))
+		put16(&payload, w)
+		put16(&payload, h)
+		c.send(opCopyArea, 0, payload)
+		return c.syncSkippingEvents()
+	}
+	evs := copyAreaRect(srcPix, win, 0, 0, 2, 3, 10, 10)
+	if noExp := filterEvents(evs, evNoExpose); len(noExp) != 0 {
+		t.Fatalf("out-of-bounds CopyArea emitted %d NoExpose events, want 0", len(noExp))
+	}
+	gExp := filterEvents(evs, evGraphicsExpose)
+	if len(gExp) != 2 {
+		t.Fatalf("out-of-bounds CopyArea emitted %d GraphicsExposure events, want 2", len(gExp))
+	}
+	wantRects := [][4]int{{2, 11, 10, 2}, {10, 3, 2, 8}}
+	for i, ev := range gExp {
+		if gotDst := binary.LittleEndian.Uint32(ev[4:]); gotDst != win {
+			t.Fatalf("GraphicsExposure[%d] drawable = %#x, want %#x", i, gotDst, win)
+		}
+		got := [4]int{
+			int(binary.LittleEndian.Uint16(ev[8:])),
+			int(binary.LittleEndian.Uint16(ev[10:])),
+			int(binary.LittleEndian.Uint16(ev[12:])),
+			int(binary.LittleEndian.Uint16(ev[14:])),
+		}
+		if got != wantRects[i] {
+			t.Fatalf("GraphicsExposure[%d] rect = %v, want %v", i, got, wantRects[i])
+		}
+		if minor := binary.LittleEndian.Uint16(ev[16:]); minor != 0 {
+			t.Fatalf("GraphicsExposure[%d] minor = %d, want 0", i, minor)
+		}
+		if count := int(binary.LittleEndian.Uint16(ev[18:])); count != len(gExp)-1-i {
+			t.Fatalf("GraphicsExposure[%d] count = %d, want %d", i, count, len(gExp)-1-i)
+		}
+		if ev[20] != opCopyArea {
+			t.Fatalf("GraphicsExposure[%d] major = %d, want %d", i, ev[20], opCopyArea)
+		}
+	}
+
+	// Negative source origin also emits GraphicsExposure for the missing top/left strips.
+	evs = copyAreaRect(srcPix, win, -2, -1, 0, 0, 4, 4)
+	if noExp := filterEvents(evs, evNoExpose); len(noExp) != 0 {
+		t.Fatalf("negative-origin CopyArea emitted %d NoExpose events, want 0", len(noExp))
+	}
+	if gExp = filterEvents(evs, evGraphicsExpose); len(gExp) == 0 {
+		t.Fatal("negative-origin CopyArea emitted 0 GraphicsExposure events, want >0")
+	}
+
+	// Out-of-bounds CopyArea clipped to an in-bounds GC region emits NoExpose
+	// instead of GraphicsExposure for pixels the client clipped out.
+	p = nil
+	put32(&p, gc)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 2)
+	put16(&p, 3)
+	put16(&p, 8)
+	put16(&p, 8)
+	c.send(opSetClipRectangles, 0, p)
+	evs = copyAreaRect(srcPix, win, 0, 0, 2, 3, 10, 10)
+	if gExp = filterEvents(evs, evGraphicsExpose); len(gExp) != 0 {
+		t.Fatalf("clipped out-of-bounds CopyArea emitted %d GraphicsExposure events, want 0", len(gExp))
+	}
+	checkNoExpose("clipped out-of-bounds CopyArea", filterEvents(evs, evNoExpose), win, opCopyArea)
+	c.changeGC(gc, gcClipMask, 0)
+
+	// With graphicsExposures=false, out-of-bounds CopyArea emits neither event.
+	c.changeGC(gc, gcGraphicsExposures, 0)
+	evs = copyAreaRect(srcPix, win, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose, evNoExpose)) != 0 {
+		t.Fatalf("out-of-bounds CopyArea with graphicsExposures=false emitted events: %v", evs)
+	}
+
+	// Out-of-bounds source pixels must never copy synthetic zero into dst:
+	// - Window WITH a background (red) fills missing destination regions with its background.
+	// - Window WITHOUT a background preserves existing destination pixels (blue).
+	// - Pixmap destination preserves existing destination pixels (blue).
+	c.changeGC(gc, gcGraphicsExposures, 1)
+	fillRect := func(drawable uint32, color uint32, x, y, w, h uint16) {
+		c.changeGC(gc, gcForeground, color)
+		var rp []byte
+		put32(&rp, drawable)
+		put32(&rp, gc)
+		put16(&rp, x)
+		put16(&rp, y)
+		put16(&rp, w)
+		put16(&rp, h)
+		c.send(opPolyFillRectangle, 0, rp)
+	}
+	fillRect(srcPix, 0x00ff00, 0, 0, 8, 8) // green source
+
+	bgWin := c.base | 10
+	c.createTestWindow(bgWin, 0, 0, 16, 16, 0, 0xff0000) // red background
+	c.mapTestWindow(bgWin)
+	fillRect(bgWin, 0x0000ff, 0, 0, 16, 16) // paint blue over background
+	evs = copyAreaRect(srcPix, bgWin, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to window with background emitted no GraphicsExposure")
+	}
+	if b, g, r := testSnapshotPixel(t, server, bgWin, 4, 5); g != 0xff || r != 0 || b != 0 {
+		t.Fatalf("copied pixel in bgWin = rgb(%d,%d,%d), want green", r, g, b)
+	}
+	if b, g, r := testSnapshotPixel(t, server, bgWin, 11, 5); r != 0xff || g != 0 || b != 0 {
+		t.Fatalf("missing strip pixel in bgWin = rgb(%d,%d,%d), want red window background", r, g, b)
+	}
+
+	noBgWin := c.base | 11
+	var cp []byte
+	put32(&cp, noBgWin)
+	put32(&cp, rootWindowID)
+	put16(&cp, 0)
+	put16(&cp, 0)
+	put16(&cp, 16)
+	put16(&cp, 16)
+	put16(&cp, 0)
+	put16(&cp, 1)
+	put32(&cp, 0)
+	put32(&cp, 0) // no cwBackPixel, no cwBackPixmap -> None
+	c.send(opCreateWindow, 0, cp)
+	c.mapTestWindow(noBgWin)
+	fillRect(noBgWin, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, noBgWin, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to window without background emitted no GraphicsExposure")
+	}
+	if b, g, r := testSnapshotPixel(t, server, noBgWin, 11, 5); b != 0xff || r != 0 || g != 0 {
+		t.Fatalf("missing strip pixel in noBgWin = rgb(%d,%d,%d), want preserved blue", r, g, b)
+	}
+
+	dstPix := c.base | 12
+	p = nil
+	put32(&p, dstPix)
+	put32(&p, win)
+	put16(&p, 16)
+	put16(&p, 16)
+	c.send(opCreatePixmap, 24, p)
+	fillRect(dstPix, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, dstPix, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to pixmap emitted no GraphicsExposure")
+	}
+	server.mu.Lock()
+	pixVal := server.pixmaps[dstPix].surf.at(11, 5)
+	copiedVal := server.pixmaps[dstPix].surf.at(4, 5)
+	server.mu.Unlock()
+	if pixVal&0xffffff != 0x0000ff {
+		t.Fatalf("missing strip pixel in dstPix = %#08x, want preserved blue", pixVal)
+	}
+	if copiedVal&0xffffff != 0x00ff00 {
+		t.Fatalf("copied pixel in dstPix = %#08x, want green", copiedVal)
+	}
+
+	// ParentRelative child whose parent has NO defined background (even with red
+	// drawn onto the parent's surface) resolves to None and preserves blue.
+	createChild := func(id, parent uint32, mask, value uint32) {
+		var p []byte
+		put32(&p, id)
+		put32(&p, parent)
+		put16(&p, 0)
+		put16(&p, 0)
+		put16(&p, 16)
+		put16(&p, 16)
+		put16(&p, 0)
+		put16(&p, 1)
+		put32(&p, 0)
+		put32(&p, mask)
+		if mask != 0 {
+			put32(&p, value)
+		}
+		c.send(opCreateWindow, 0, p)
+	}
+	noBgParent := c.base | 13
+	createChild(noBgParent, rootWindowID, 0, 0)
+	c.mapTestWindow(noBgParent)
+	fillRect(noBgParent, 0xff0000, 0, 0, 16, 16) // red drawn content, NOT background
+	prNoBgChild := c.base | 14
+	createChild(prNoBgChild, noBgParent, cwBackPixmap, 1) // ParentRelative
+	c.mapTestWindow(prNoBgChild)
+	fillRect(prNoBgChild, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, prNoBgChild, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to ParentRelative(None) child emitted no GraphicsExposure")
+	}
+	server.mu.Lock()
+	prNoBgPix := server.windows[prNoBgChild].surf.at(11, 5)
+	server.mu.Unlock()
+	if prNoBgPix&0xffffff != 0x0000ff {
+		t.Fatalf("missing strip pixel in ParentRelative(None) child = %#08x, want preserved blue", prNoBgPix)
+	}
+
+	// Multi-level ParentRelative resolves up the ancestor chain to the nearest
+	// defined background (yellow on grandparent).
+	gp := c.base | 15
+	createChild(gp, rootWindowID, cwBackPixel, 0xffff00)
+	c.mapTestWindow(gp)
+	prParent := c.base | 16
+	createChild(prParent, gp, cwBackPixmap, 1)
+	c.mapTestWindow(prParent)
+	prChild := c.base | 17
+	createChild(prChild, prParent, cwBackPixmap, 1)
+	c.mapTestWindow(prChild)
+	fillRect(prChild, 0x0000ff, 0, 0, 16, 16)
+	evs = copyAreaRect(srcPix, prChild, 0, 0, 2, 3, 10, 10)
+	if len(filterEvents(evs, evGraphicsExpose)) == 0 {
+		t.Fatal("out-of-bounds CopyArea to multi-level ParentRelative child emitted no GraphicsExposure")
+	}
+	server.mu.Lock()
+	prChildPix := server.windows[prChild].surf.at(11, 5)
+	server.mu.Unlock()
+	if prChildPix&0xffffff != 0xffff00 {
+		t.Fatalf("missing strip pixel in multi-level ParentRelative child = %#08x, want yellow ancestor background", prChildPix)
 	}
 }

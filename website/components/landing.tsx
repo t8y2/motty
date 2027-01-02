@@ -7,7 +7,6 @@ import { LandingTestimonials } from '@/components/landing-testimonials';
 import { ContributorsWall } from '@/components/contributors/ContributorsWall';
 import contributorSnapshot from '@/data/contributors.json';
 import type { ContributorActivityData } from '@/lib/contributorActivity';
-import { contributorsFromActivity } from '@/lib/contributors';
 
 const icons: Record<(typeof landing.en.features)[number]['icon'], LucideIcon> = {
   terminal: Terminal,
@@ -21,9 +20,7 @@ const icons: Record<(typeof landing.en.features)[number]['icon'], LucideIcon> = 
 export function Landing({ lang }: { lang: string }) {
   const l = resolveLang(lang);
   const c = landing[l];
-  const contributors = contributorsFromActivity(
-    (contributorSnapshot as ContributorActivityData).contributors,
-  );
+  const { contributors } = contributorSnapshot as ContributorActivityData;
 
   return (
     <main className="flex-1">

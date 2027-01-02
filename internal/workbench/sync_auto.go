@@ -42,7 +42,7 @@ func (state *State) scheduleSync() {
 		return
 	}
 	switch {
-	case state.closed || !state.sync.configured() || state.sync.manual:
+	case state.closed || !state.sync.configured() || state.sync.manual || state.sync.staleCredentials:
 	case state.sync.working:
 		state.sync.again = true
 	case state.sync.timer == nil:
@@ -69,16 +69,18 @@ func (state *State) requestSync() {
 // armSyncTimer starts the one pending sync.
 func (state *State) armSyncTimer(delay time.Duration) {
 	state.stopSyncTimer()
+	var timer *time.Timer
 	epoch := state.syncEpoch
-	state.sync.timer = time.AfterFunc(delay, func() {
+	timer = time.AfterFunc(delay, func() {
 		state.aiPost(func(state *State) {
-			if state.syncEpoch != epoch {
+			if state.sync.timer != timer || state.syncEpoch != epoch {
 				return
 			}
 			state.sync.timer = nil
-			state.autoSync()
+			state.runAutoSync(epoch)
 		})
 	})
+	state.sync.timer = timer
 }
 
 func (state *State) stopSyncTimer() {
@@ -90,7 +92,11 @@ func (state *State) stopSyncTimer() {
 
 // autoSync is a sync nobody asked for.
 func (state *State) autoSync() {
-	if state.closed || !state.sync.configured() || state.sync.manual {
+	state.runAutoSync(state.syncEpoch)
+}
+
+func (state *State) runAutoSync(epoch uint32) {
+	if state.closed || !state.sync.configured() || state.sync.manual || state.sync.staleCredentials || state.syncEpoch != epoch {
 		return
 	}
 	if state.sync.working {
@@ -99,7 +105,7 @@ func (state *State) autoSync() {
 		state.sync.again = true
 		return
 	}
-	state.runSync(true)
+	state.runSyncForEpoch(true, true, epoch)
 }
 
 // syncLeader is the window that syncs for the process.
@@ -131,7 +137,8 @@ func syncRetryable(err error) bool {
 	switch {
 	case errors.Is(err, cloudsync.ErrUnauthorized), errors.Is(err, cloudsync.ErrInsecure), errors.Is(err, cloudsync.ErrTooLarge),
 		errors.Is(err, backup.ErrWrongPassword), errors.Is(err, backup.ErrNotBackup), errors.Is(err, backup.ErrTooNew),
-		errors.Is(err, backup.ErrWeakPassword), errors.Is(err, vault.ErrNeedsConversion), errors.Is(err, vault.ErrTooLarge):
+		errors.Is(err, backup.ErrWeakPassword), errors.Is(err, vault.ErrNeedsConversion), errors.Is(err, vault.ErrTooLarge),
+		errors.Is(err, vault.ErrConflict):
 		return false
 	}
 	return true

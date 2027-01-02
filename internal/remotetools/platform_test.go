@@ -286,6 +286,38 @@ func TestContainerCommandPrefersDockerWhenBothExist(t *testing.T) {
 	}
 }
 
+func TestAutoUsesNativePodmanBehindDockerWrapper(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	dir := t.TempDir()
+	writeFakeEngine(t, dir, "docker", `#!/bin/sh
+echo 'Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.' >&2
+exec podman "$@"
+`)
+	writeFakeEngine(t, dir, "podman", `#!/bin/sh
+case "$1" in
+version) echo 'Client:       Podman Engine' ;;
+ps) echo '2452aaf857d3|motty4767|localhost/motty4767:latest|created|Created|||""' ;;
+esac
+`)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		tool string
+		want Runtime
+	}{{"", RuntimePodman}, {"docker", RuntimeDocker}, {"podman", RuntimePodman}} {
+		runner := ForContainerTool(localShellRunner{path: dir}, "linux", tc.tool)
+		resolved, got, err := ResolveEngine(ctx, runner)
+		if err != nil || got != tc.want {
+			t.Errorf("tool %q: runtime=%v err=%v, want %v", tc.tool, got, err, tc.want)
+		}
+		if tc.tool == "" {
+			rows, err := Containers(ctx, resolved)
+			if err != nil || len(rows) != 1 || rows[0].Name != "motty4767" {
+				t.Errorf("automatic listing=%+v err=%v", rows, err)
+			}
+		}
+	}
+}
+
 // The Docker a WSL distribution inherits from Docker Desktop on Windows is on
 // PATH but reaches no engine there, while Podman runs inside the distribution
 // (#2006). Being installed is not enough: the engine that answers is used.
@@ -357,7 +389,7 @@ func TestWindowsProbeAndCommandShareTheEngineSearch(t *testing.T) {
 		t.Fatalf("runtime=%v err=%v", got, err)
 	}
 	script := decodePowerShell(t, r.command)
-	if !strings.Contains(script, "podman") || !strings.Contains(script, "WriteLine($engine)") {
+	if !strings.Contains(script, "podman") || !strings.Contains(script, "WriteLine($docker)") {
 		t.Fatal("the probe does not search for Podman")
 	}
 }
@@ -368,7 +400,7 @@ func TestWindowsProbeFindsAndRunsNerdctl(t *testing.T) {
 		t.Fatalf("runtime=%v err=%v", got, err)
 	}
 	script := decodePowerShell(t, r.command)
-	if !strings.Contains(script, "'docker','podman','nerdctl'") || !strings.Contains(script, "WriteLine($engine)") {
+	if !strings.Contains(script, "'docker','podman','nerdctl'") || !strings.Contains(script, "WriteLine($docker)") {
 		t.Fatal("the probe does not search for nerdctl")
 	}
 	bound, runtime, err := ResolveEngine(context.Background(), ForSystem(r, "windows"))
@@ -382,6 +414,30 @@ func TestWindowsProbeFindsAndRunsNerdctl(t *testing.T) {
 	script = decodePowerShell(t, r.command)
 	if !strings.Contains(script, "$mottyEngine='nerdctl'") || !strings.Contains(script, "& $docker ps -a") {
 		t.Fatalf("the bound engine does not run nerdctl directly:\n%s", script)
+	}
+}
+
+func TestWindowsResolvedEngineKeepsSelectedPath(t *testing.T) {
+	// Simulate version rejecting the first Docker on PATH and selecting the
+	// working copy in another location. Later commands must not search PATH.
+	const working = `C:\Program Files\Owner's Docker\docker.exe`
+	raw := &captureRunner{output: []byte(working + "\r\n")}
+	runner, runtime, err := ResolveEngine(context.Background(), ForSystem(raw, "windows"))
+	if err != nil || runtime != RuntimeDocker {
+		t.Fatalf("ResolveEngine = %v, %v", runtime, err)
+	}
+	raw.output = nil
+	if _, err := runner.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatal(err)
+	}
+	script := decodePowerShell(t, raw.command)
+	pathData := base64.StdEncoding.EncodeToString([]byte(working))
+	if strings.Contains(script, "Get-Command") ||
+		!strings.Contains(script, "FromBase64String('"+pathData+"')") ||
+		!strings.Contains(script, "Test-Path -LiteralPath $docker -PathType Leaf") ||
+		!strings.Contains(script, "[Console]::WriteLine('motty-docker-missing'); exit 127") ||
+		!strings.Contains(script, "& $docker ps -a") {
+		t.Fatalf("resolved Windows command did not use only the selected executable:\n%s", script)
 	}
 }
 

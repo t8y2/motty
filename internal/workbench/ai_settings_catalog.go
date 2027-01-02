@@ -139,7 +139,6 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecWorkspace
 	add("workspace_max_panes", m.SettingsWorkspaceMaxPanes, s.workspaceMaxPanes, normalizeWorkspacePanes(p.WorkspaceMaxPanes))
 	add("exact_search", m.SettingsSearchMode, s.settingsSearchModeLabel(s.exactSearch), s.settingsSearchModeLabel(p.ExactSearch), aiChoiceLabels(settingsSearchModeChoices[:], s.settingsSearchModeLabel))
-	addBool("d3d11_low_memory_uploads", m.SettingsD3D11Memory, &s.d3d11LowMemoryUploads, p.D3D11LowMemoryUploads, false)
 	section = m.SettingsSecToolbars
 	var bars toolbarPreferences
 	bars.restore(p.Toolbars)
@@ -283,6 +282,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	addBool("terminal_middle_click_paste", t.MiddleClickPasteRow, &s.terminalMiddleClickPasteOff, !p.TerminalMiddleClickPasteOff, true)
 	add("terminal_link_detect", t.LinkDetectRow, !s.terminalLinkDetectionOff, !p.TerminalLinkDetectionOff)
 	addBool("terminal_link_plain_click", t.LinkPlainClickRow, &s.terminalLinkPlainClick, p.TerminalLinkPlainClick, false)
+	addBool("terminal_backspace_selection", t.BackspaceSelectionRow, &s.terminalBackspaceSelection, p.TerminalBackspaceSelection, false)
 	addBool("terminal_copy_on_select", t.CopyOnSelectRow, &s.terminalCopyOnSelect, p.TerminalCopyOnSelect, false)
 	add("terminal_word_separators", t.WordSeparatorsRow, s.terminalWordSeparators, p.TerminalWordSeparators)
 	section = m.SettingsSecClipboard
@@ -500,7 +500,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecSyncStatus
 	add("sync_auto", t.SyncAuto, !s.sync.manual, p.Sync == nil || !p.Sync.Manual)
 	tab, section = settingsTabBackupScope, t.SyncScopeGroup
-	scope := newSyncScope(p.SyncExcluded)
+	scope := migrateSyncScope(newSyncScope(p.SyncExcluded), p.SyncScopeGeneration)
 	for _, key := range syncCategories {
 		title, _ := s.syncCategoryText(key)
 		add("sync_scope_"+strings.ReplaceAll(string(key), "-", "_"), title, s.syncScope.allows(key), scope.allows(key))

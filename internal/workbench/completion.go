@@ -241,6 +241,11 @@ type completionPopup struct {
 	// cycle is the Tab cycle the list is in, if any: the candidates stay those
 	// of the line the list opened on, while the prompt follows the row.
 	cycle completionCycle
+	// chain marks a list following the directory the previous Tab completed
+	// uniquely. While that directory's rows are being read, chainTabs counts
+	// Tab presses waiting for them; each press advances one level once ready.
+	chain     bool
+	chainTabs int
 	// The page Popover that carries the list: open is its visibility, kept
 	// between paints so its scope and presence stay stable. body/draw are
 	// stored so an open list allocates no closures.
@@ -281,6 +286,30 @@ func completionCycleLine(base string, candidate completion.Candidate) string {
 // typed line and pastes the command on Enter.
 func completionCycleRow(candidate completion.Candidate) bool {
 	return candidate.Insert != "" || candidate.SnippetSend
+}
+
+// completionCycleUniqueDir reports whether the cycle's current row is the only
+// path candidate and completed a directory. Such a row finishes the word it
+// matched: the next Tab belongs to the completed directory's contents instead
+// of cycling the finished single row.
+func completionCycleUniqueDir(list *completionPopup) bool {
+	if !list.cycle.active {
+		return false
+	}
+	index := list.cycle.index
+	if index < 0 || index >= len(list.candidates) {
+		return false
+	}
+	candidate := list.candidates[index]
+	if candidate.Kind != completion.KindPath || !strings.HasSuffix(candidate.Insert, "/") {
+		return false
+	}
+	for i := range list.candidates {
+		if i != index && list.candidates[i].Kind == completion.KindPath {
+			return false
+		}
+	}
+	return true
 }
 
 // completionCycleRowNear finds the first cyclable row at or after index in the
@@ -614,6 +643,7 @@ func (state *State) attachCompletion(session *Session) {
 		if !list.active || list.sessionID != sessionID {
 			return
 		}
+		list.chain, list.chainTabs = false, 0
 		// Typing over a row ends the Tab cycle: the echo rebuilds the list for
 		// what the user is typing now.
 		if list.cycle.active {
@@ -817,6 +847,15 @@ func (state *State) completionRefresh(session *Session) {
 		// The row the cycle typed is on the line: if rapid presses moved the
 		// highlight ahead while it echoed, send the one coalesced edit now.
 		if line == list.cycle.line {
+			if !state.completion.accepting && completionCycleUniqueDir(list) {
+				// A unique directory row moved the word into that directory;
+				// rebuild for the new line so the next Tab completes inside it.
+				state.completionRebuild(session)
+				if state.completion.list.active && state.completion.list.sessionID == session.ID {
+					state.completion.list.chain = true
+				}
+				return
+			}
 			if !state.completion.accepting && !state.completionSyncCycle(session, line) {
 				state.closeCompletionList()
 			}
@@ -1175,7 +1214,17 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			session.term.noteAcceptedKey(event)
 			state.dismissCompletion(session)
 			return handled, true
-		case gfx.KeyEnter, gfx.KeyTab:
+		case gfx.KeyEnter:
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		case gfx.KeyTab:
+			if state.history.tabCycle && list.chain && event.Modifiers == 0 && !event.Repeat {
+				// The rows of the directory the previous Tab completed are
+				// still loading; keep this press for them instead of handing
+				// it to the shell.
+				list.chainTabs++
+				return handled, true
+			}
 			state.closeCompletionList()
 			return gfx.EventResult{}, false
 		}
@@ -1245,6 +1294,11 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		step := 1
 		if event.Modifiers&gfx.ModifierShift != 0 {
 			step = -1
+		}
+		if step > 0 && list.chain && !list.cycle.active && (list.loading || len(list.candidates) == 0) {
+			// The directory's rows are not in yet; hold the key for them.
+			list.chainTabs++
+			return handled, true
 		}
 		if !state.completionStep(session, step) {
 			state.closeCompletionList()
@@ -1461,6 +1515,13 @@ func (state *State) completionStep(session *Session, delta int) bool {
 	}
 	list.cycle.historySelection = false
 	if state.completionCycleEchoing(session) {
+		if delta > 0 && completionCycleUniqueDir(list) {
+			// The row already completed a directory on its own; this press
+			// belongs to that directory's rows, once the edit echoes.
+			list.chain = true
+			list.chainTabs++
+			return true
+		}
 		index, ok := completionCycleRowNear(list.candidates, list.cycle.index+delta, delta)
 		if !ok {
 			return false
@@ -1479,6 +1540,17 @@ func (state *State) completionStep(session *Session, delta int) bool {
 	line, ok := t.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: t.screen})
 	if !ok || cmdhistory.Secret(line) {
 		return false
+	}
+	if list.chain && !list.cycle.active {
+		if delta > 0 && (list.loading || len(list.candidates) == 0) {
+			return true
+		}
+		list.chain = false
+		if delta > 0 && list.chainTabs > 0 {
+			list.chainTabs--
+		} else if delta < 0 {
+			list.chainTabs = 0
+		}
 	}
 	base, start := line, 0
 	switch {

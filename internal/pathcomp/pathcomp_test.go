@@ -277,3 +277,26 @@ func TestCandidatesEscapeNamesAndBoundTheAnswer(t *testing.T) {
 		t.Fatalf("candidates = %d", len(got))
 	}
 }
+
+func TestCandidatesInsertSlashAfterBareTilde(t *testing.T) {
+	ctx, ok := Parse("cd ~")
+	if !ok || !ctx.Path || !ctx.Home || ctx.Word != "~" || ctx.Dir != "~/" {
+		t.Fatalf("bare tilde parsed as %+v ok=%v", ctx, ok)
+	}
+	got := Candidates(ctx, []Entry{{Name: "docs", Dir: true}, {Name: "my docs", Dir: true}})
+	want := []Candidate{
+		{Text: "~/docs/", Insert: "/docs/", Dir: true},
+		{Text: "~/my docs/", Insert: `/my\ docs/`, Dir: true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("candidates = %+v", got)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("candidate %d = %+v, want %+v", index, got[index], want[index])
+		}
+		if !SafeInsert(got[index].Insert) {
+			t.Fatalf("SafeInsert(%q) = false, want true", got[index].Insert)
+		}
+	}
+}

@@ -39,7 +39,15 @@ type gc struct {
 }
 
 func newGC(c *client, id uint32) *gc {
-	return &gc{id: id, client: c, function: 3, planeMask: 0xffffffff, background: 1, lineWidth: 1, tileX: 0, tileY: 0}
+	return &gc{
+		id:                id,
+		client:            c,
+		function:          3,
+		planeMask:         0xffffffff,
+		background:        1,
+		lineWidth:         1,
+		graphicsExposures: true,
+	}
 }
 
 func (s *Server) createGC(c *client, seq uint16, r *requestReader) {
@@ -574,7 +582,9 @@ func (s *Server) clearArea(c *client, seq uint16, r *requestReader) {
 	}
 	s.fillWindowBackgroundLocked(wnd, rr)
 	s.markWindowDirtyLocked(wnd, rr)
-	s.sendExposeLocked(wnd, rr)
+	if c.dataByte != 0 {
+		s.sendExposeLocked(wnd, rr)
+	}
 }
 
 func (s *Server) polyFillRectangle(c *client, seq uint16, r *requestReader) {
@@ -951,22 +961,58 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 		s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
 		return
 	}
+	majorOpcode := byte(opCopyArea)
+	if planeCopy {
+		majorOpcode = opCopyPlane
+	}
 	if width <= 0 || height <= 0 {
+		if g.graphicsExposures {
+			s.sendNoExposeLocked(c, seq, dstID, majorOpcode)
+		}
 		return
 	}
 	if !surfaceSizeOK(width, height) {
 		return
 	}
+	hasDstBg := false
+	if dstT.window != nil {
+		_, _, _, _, hasDstBg = s.resolveWindowBackgroundLocked(dstT.window)
+	}
+	srcBounds := rect{0, 0, srcT.surf.w, srcT.surf.h}
+	var missingDst []rect
+	if g.graphicsExposures || hasDstBg {
+		srcReq := rect{srcX, srcY, width, height}
+		for _, m := range subtractRect([]rect{srcReq}, srcBounds) {
+			dr := rect{dstX + (m.X - srcX), dstY + (m.Y - srcY), m.W, m.H}
+			missingDst = append(missingDst, intersectRectLists(dstT.clips, []rect{dr})...)
+		}
+	}
 	// Take a copy of the source rectangle so overlapping copies are correct.
 	tmp := newSurface(width, height, 0)
 	for y := 0; y < height; y++ {
+		sy := srcY + y
+		if sy < 0 || sy >= srcT.surf.h {
+			continue
+		}
 		for x := 0; x < width; x++ {
-			tmp.pix[y*width+x] = srcT.surf.at(srcX+x, srcY+y)
+			sx := srcX + x
+			if sx < 0 || sx >= srcT.surf.w {
+				continue
+			}
+			tmp.pix[y*width+x] = srcT.surf.at(sx, sy)
 		}
 	}
 	opaque := dstT.depth != 32
 	for y := 0; y < height; y++ {
+		srcPY := srcY + y
+		if srcPY < 0 || srcPY >= srcT.surf.h {
+			continue
+		}
 		for x := 0; x < width; x++ {
+			srcPX := srcX + x
+			if srcPX < 0 || srcPX >= srcT.surf.w {
+				continue
+			}
 			sx, sy := dstX+x, dstY+y
 			var srcPixel uint32
 			if !planeCopy {
@@ -992,14 +1038,50 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 			dstT.surf.set(sx, sy, applyPixel(g, srcPixel, dstT.surf.at(sx, sy), opaque, g.planeMask))
 		}
 	}
+	if hasDstBg {
+		for _, dr := range missingDst {
+			s.fillWindowBackgroundLocked(dstT.window, dr)
+		}
+	}
 	dstT.markRect(rect{dstX, dstY, width, height})
-	if srcT.window != nil && g.graphicsExposures {
-		s.sendNoExposeLocked(srcT.window.client)
+	if g.graphicsExposures {
+		if len(missingDst) > 0 {
+			s.sendGraphicsExposeLocked(c, seq, dstID, majorOpcode, missingDst)
+		} else {
+			s.sendNoExposeLocked(c, seq, dstID, majorOpcode)
+		}
 	}
 	s.endDrawLocked(dstT)
 }
 
-func (s *Server) sendNoExposeLocked(c *client) {}
+func (s *Server) sendGraphicsExposeLocked(c *client, seq uint16, drawable uint32, majorOpcode byte, rects []rect) {
+	if c == nil {
+		return
+	}
+	for i, r := range rects {
+		ev := eventPacket(c.order, evGraphicsExpose, seq)
+		c.order.PutUint32(ev[4:], drawable)
+		c.order.PutUint16(ev[8:], uint16(r.X))
+		c.order.PutUint16(ev[10:], uint16(r.Y))
+		c.order.PutUint16(ev[12:], uint16(r.W))
+		c.order.PutUint16(ev[14:], uint16(r.H))
+		c.order.PutUint16(ev[16:], 0)
+		c.order.PutUint16(ev[18:], uint16(len(rects)-1-i))
+		ev[20] = majorOpcode
+		c.send(ev)
+	}
+}
+
+func (s *Server) sendNoExposeLocked(c *client, seq uint16, drawable uint32, majorOpcode byte) {
+	if c == nil {
+		return
+	}
+	ev := eventPacket(c.order, evNoExpose, seq)
+	c.order.PutUint32(ev[4:], drawable)
+	c.order.PutUint16(ev[8:], 0)
+	ev[10] = majorOpcode
+	c.send(ev)
+}
 
 func (s *Server) putImage(c *client, seq uint16, r *requestReader) {
 	format := c.dataByte

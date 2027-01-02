@@ -47,6 +47,10 @@ func preferencePath(s *State, row aiPreference) []string {
 
 // readAISettings joins the public values to the settings page's localized search index.
 func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable bool, saved *savedState, live *aiSettings, external bool) gate.Result {
+	return readAISettingsWithSyncScope(s, source, a, writable, saved, live, external, !s.syncScopeOpaque())
+}
+
+func readAISettingsWithSyncScope(s *State, source *aiBackend, a tools.SettingsArgs, writable bool, saved *savedState, live *aiSettings, external, syncScopeAvailable bool) gate.Result {
 	type key struct {
 		category settingsCategory
 		tab      settingsTab
@@ -101,7 +105,9 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 		}
 		total++
 		reason := ""
-		if external && slices.Contains(mcpSettingIDs[:], row.id) {
+		if !syncScopeAvailable && strings.HasPrefix(row.id, "sync_scope_") {
+			reason = "sync settings unavailable"
+		} else if external && slices.Contains(mcpSettingIDs[:], row.id) {
 			reason = externalMCPSettingsReason
 		} else if writable {
 			reason = preferenceUnavailable(s, row)
@@ -117,7 +123,10 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 		if reason != "" {
 			item["unavailable_reason"] = reason
 		}
-		item["current"], item["default"] = row.current, row.stored
+		if syncScopeAvailable || !strings.HasPrefix(row.id, "sync_scope_") {
+			item["current"] = row.current
+		}
+		item["default"] = row.stored
 		if options, ok := row.choices.([]aiPreferenceChoice); ok {
 			labels := make(map[string]string, len(options))
 			for _, option := range options {
@@ -250,11 +259,13 @@ func desktopSettingsWithApprover(s *State, source *aiBackend, writable, external
 		}
 		if name != tools.NameSettingsSet {
 			result, err := aiCall(s, ctx, func() (gate.Result, error) {
+				syncScopeErr := s.refreshSyncScopeFromStore()
 				live, err := preferenceAIValues(s)
-				if err != nil {
-					return readAISettings(s, source, a, writable, nil, nil, external), nil
+				var livePtr *aiSettings
+				if err == nil {
+					livePtr = &live
 				}
-				return readAISettings(s, source, a, writable, nil, &live, external), nil
+				return readAISettingsWithSyncScope(s, source, a, writable, nil, livePtr, external, syncScopeErr == nil && !s.syncScopeOpaque()), nil
 			})
 			if err != nil {
 				return gate.Result{Text: err.Error(), IsError: true}
@@ -357,12 +368,13 @@ func savedSettings(hosts *headlessHosts) func(context.Context, string, []byte) g
 		if err != nil {
 			return gate.Result{Text: err.Error(), IsError: true}
 		}
-		saved, _, err := hosts.load(false)
+		saved, base, err := hosts.load(false)
 		if err != nil {
 			return gate.Result{Text: "settings unavailable", IsError: true}
 		}
 		language, _ := languageChoice(saved.Language)
 		s := &State{language: language, messages: i18n.For(language), shareConnections: shareConnectionsPolicyFromString(saved.ShareConnections)}
+		s.persisted.base = base
 		return readAISettings(s, nil, a, false, &saved, nil, true)
 	}
 }

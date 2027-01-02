@@ -335,6 +335,14 @@ func isYAMLBlockScalarHeader(trimmed string) bool {
 }
 
 func isYAMLBlockIndicator(s string) bool {
+	// 指示符前可以带标签和锚点，例如 "!Sub |"、"&script |"、"!!str &a >-"。
+	for s != "" && (s[0] == '!' || s[0] == '&') {
+		end := strings.IndexAny(s, " \t")
+		if end < 0 {
+			return false
+		}
+		s = strings.TrimLeft(s[end:], " \t")
+	}
 	if s == "" || (s[0] != '|' && s[0] != '>') {
 		return false
 	}

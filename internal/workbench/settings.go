@@ -894,12 +894,6 @@ func (state *State) clickSettings(id gfx.ID) bool {
 			state.terminalBlur.Value = defaultTerminalBlur
 		}
 		changed = true
-	case hitD3D11LowMemoryUploads:
-		if !state.options.D3D11Renderer {
-			return false
-		}
-		state.d3d11LowMemoryUploads = !state.d3d11LowMemoryUploads
-		changed = true
 	case hitSettingsTextSizeDown:
 		changed = state.setInterfaceTextSize(state.interfaceTextSize - interfaceTextSizeStep)
 	case hitSettingsTextSizeUp:
@@ -1386,6 +1380,11 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 		if result, handled := state.stepperKey(event, &state.autoLogKeepEdit, hitAutoLogKeepValue, state.commitAutoLogKeepEdit); handled {
+			return result, true
+		}
+	}
+	if state.settingsCategory == settingsBackup {
+		if result, handled := state.stepperKey(event, &state.syncKeepEdit, hitSyncKeepValue, state.commitSyncKeepEdit); handled {
 			return result, true
 		}
 	}

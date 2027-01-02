@@ -17,7 +17,6 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
-	"motty/internal/term"
 	"motty/internal/update"
 	layoutcore "motty/internal/workspace"
 )
@@ -442,11 +441,8 @@ func (state *State) toggleSFTPFollow(session *Session) bool {
 		session, _ = state.sessionByIDPointer(state.activeSessionID)
 	}
 	if session != nil && session.term != nil {
-		if cwd, ok := session.term.screen.WorkingDirectory(); ok {
+		if cwd, ok := session.terminalFileDirectory(); ok {
 			state.terminalDirectory(session.ID, cwd)
-			state.followTerminalDirectory(session)
-		} else if session.term.reportedDirectory != (term.Cwd{}) {
-			state.terminalDirectory(session.ID, session.term.reportedDirectory)
 			state.followTerminalDirectory(session)
 		}
 	}

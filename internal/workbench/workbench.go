@@ -255,7 +255,6 @@ var (
 var (
 	hitTerminalTransparency             = tree.ID(settingsHits, "terminal-transparency")
 	hitTerminalBlur                     = tree.ID(settingsHits, "terminal-blur")
-	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
 	hitCursorTrailDwell                 = tree.ID(settingsHits, "cursor-trail-dwell")
 	hitCursorTrailThreshold             = tree.ID(settingsHits, "cursor-trail-threshold")
@@ -285,6 +284,7 @@ var (
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
+	hitSettingsBackspaceSelection       = tree.ID(settingsHits, "settings-backspace-selection")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
@@ -980,6 +980,7 @@ type State struct {
 	menuBarTerminalInput bool
 	menuBarInactive      bool
 	windowInactive       bool
+	keyboardFocus        gfx.ID // the focused control reported by Viva during paint
 	appearance           appearance
 	appearanceMode       appearanceMode
 	applicationTheme     applicationTheme
@@ -990,8 +991,6 @@ type State struct {
 	// terminalBlur is the radius in points where the platform honors one, and
 	// an on/off value elsewhere: zero leaves the window unblurred.
 	terminalBlur ui.SliderState
-	// Viva reads the upload preference when it creates each window's renderer.
-	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.
 	playback *recordingPlayback
 	// windowComposited is whether the desktop really shows through the window,
@@ -1066,6 +1065,7 @@ type State struct {
 	scrollbackEdit              numberStepperEdit
 	autoLogFileSizeEdit         numberStepperEdit
 	autoLogKeepEdit             numberStepperEdit
+	syncKeepEdit                numberStepperEdit
 	workspacePanesEdit          numberStepperEdit
 	workspaceMaxPanes           int
 	terminalFindPrefs           terminalFindPreferences
@@ -1285,6 +1285,7 @@ type State struct {
 	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
 	// Control+V to the foreground program instead of pasting there, for
 	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
+	terminalBackspaceSelection                    bool
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
@@ -1492,6 +1493,8 @@ type State struct {
 	form         formDialog
 	hostBatch    hostBatchEditState
 	formSerial   uint32
+
+	desktopSecurity desktopSecurityDialog
 	// syncEpoch changes whenever the cloud service is replaced or cleared, so work
 	// that started against the old one can tell its result no longer belongs here.
 	syncEpoch     uint32
@@ -1525,8 +1528,14 @@ type State struct {
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
-	sshSync   sshSyncState
-	remote    remoteToolsView
+	// syncScopeGen records the sync_scope_generation last loaded from the
+	// store so saves never downgrade a generation written by a newer build.
+	syncScopeGen int
+	// syncKeepVersions is how many replaced backups WebDAV and S3 keep; unset
+	// means versionKeep. It is this installation's preference, like syncScope.
+	syncKeepVersions int
+	sshSync          sshSyncState
+	remote           remoteToolsView
 	// remoteColumnWidths are the widths the user dragged each tools tab's
 	// columns to. The dialog and every content window share them, so reopening
 	// a surface keeps the sizes for the session.
@@ -1657,6 +1666,7 @@ type State struct {
 	// the tools window the next command tab is a shell for.
 	pendingContainer      *sftpContainerTarget
 	pendingContainerTools *remoteToolsWindow
+	pendingContainerArgv  []string
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
 	// pendingMux is the multiplexer session the next command tab attaches to,
@@ -1988,8 +1998,6 @@ func (state *State) loadApplicationProfile() {
 	state.initProxyList()
 	state.initModuleWindows()
 	state.pristine = state.snapshot()
-	// A locked startup may already have loaded the saved D3D11 preference.
-	state.pristine.D3D11LowMemoryUploads = false
 	// The detailed SSH log is a process-wide runtime switch: a second window
 	// opened while it is on must still restore its own page to the default off
 	// state, not capture the shared value as that window's default.
@@ -2611,6 +2619,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.autoLogKeepEdit.editing && id != hitAutoLogKeepValue && id != hitAutoLogKeepMinus && id != hitAutoLogKeepPlus {
 		state.commitAutoLogKeepEdit()
 	}
+	if state.syncKeepEdit.editing && id != hitSyncKeepValue && id != hitSyncKeepMinus && id != hitSyncKeepPlus {
+		state.commitSyncKeepEdit()
+	}
 	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
 		state.commitWorkspacePanesEdit()
 	}
@@ -2694,6 +2705,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalNewHost:
 		state.clickHostDialog(id)
+		return
+	case modalDesktopSecurity:
+		state.clickDesktopSecurity(id)
 		return
 	case modalDeleteHost:
 		state.clickDeleteHostDialog(id)
@@ -4221,6 +4235,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogKeepValue, state.beginAutoLogKeepEdit); handled {
 		return result
 	}
+	if result, handled := state.stepperPointer(event, settingsBackup, hitSyncKeepValue, state.beginSyncKeepEdit); handled {
+		return result
+	}
 	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
 		return result
 	}
@@ -4525,8 +4542,10 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 					return result
 				}
 			}
-			if result := view.pathSplit.Key(event); result.Handled {
-				return result
+			if view.logcat == nil {
+				if result := view.pathSplit.Key(event); result.Handled {
+					return result
+				}
 			}
 		}
 	}
@@ -4775,6 +4794,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if result, handled := state.updateKey(event); handled {
 		return result
+	}
+	if state.modal == modalDesktopSecurity && event.Target == hitDesktopSecurityText && state.desktopSecurity.scroll.Valid() {
+		return state.desktopSecurity.scroll.ScrollState().Key(event, 0)
 	}
 	if result, handled := state.launchKey(event); handled {
 		return result
@@ -5136,7 +5158,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	container, containerTools := state.pendingContainer, state.pendingContainerTools
-	state.pendingContainer, state.pendingContainerTools = nil, nil
+	containerArgv := state.pendingContainerArgv
+	state.pendingContainer, state.pendingContainerTools, state.pendingContainerArgv = nil, nil, nil
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
 	mux := state.pendingMux
@@ -5173,9 +5196,10 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	if command != "" {
 		session.containerTools = containerTools
+		session.containerArgv = containerArgv
 		if container != nil {
 			session.containerName = container.name
-			if !sudo && !session.isLocal() {
+			if !sudo {
 				session.initialContainer = container
 			}
 		}

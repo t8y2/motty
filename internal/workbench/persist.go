@@ -56,7 +56,6 @@ type savedState struct {
 	LogoSize                   string                  `json:"logo_size,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
-	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	WindowButtons              string                  `json:"window_buttons,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
@@ -179,6 +178,7 @@ type savedState struct {
 	TerminalCursorTrailThreshold int          `json:"terminal_cursor_trail_threshold,omitempty"`
 	TerminalCursorTrailFastMS    int          `json:"terminal_cursor_trail_fast_ms,omitempty"`
 	TerminalCursorTrailSlowMS    int          `json:"terminal_cursor_trail_slow_ms,omitempty"`
+	TerminalBackspaceSelection   bool         `json:"terminal_backspace_selection,omitempty"`
 	TerminalCopyOnSelect         bool         `json:"terminal_copy_on_select,omitempty"`
 	TerminalShortcutPriority     bool         `json:"terminal_shortcut_priority,omitempty"`
 	TerminalCtrlWCloseTab        bool         `json:"terminal_ctrl_w_close_tab,omitempty"`
@@ -375,12 +375,20 @@ type savedState struct {
 	// SyncExcluded is this installation's selection of what cloud sync exchanges,
 	// stored as the closed categories. It is device-local: it never becomes a
 	// shared record, and a computer without it syncs everything.
-	SyncExcluded       []syncCategory   `json:"sync_excluded,omitempty"`
+	SyncExcluded []syncCategory `json:"sync_excluded,omitempty"`
+	// SyncScopeGeneration is the sync-category split generation this
+	// installation last reconciled SyncExcluded against. Device-local like
+	// SyncExcluded.
+	SyncScopeGeneration int `json:"sync_scope_generation,omitempty"`
+	// SyncKeepVersions is how many replaced backups WebDAV and S3 keep on the
+	// service. Like the sync account it belongs to this installation; unset
+	// means versionKeep.
+	SyncKeepVersions   int              `json:"sync_keep_versions,omitempty"`
 	HostView           string           `json:"host_view,omitempty"`
 	HostOrder          string           `json:"host_order,omitempty"`
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
 	HostColumnWidths   hostColumnWidths `json:"host_column_widths,omitzero"`
-	HostColumnFits     hostColumnWidths `json:"host_column_fits,omitzero"`
+	HostColumnFits     hostColumnFits   `json:"host_column_fits,omitzero"`
 	HostSideWidth      float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen       bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen     bool             `json:"hosts_panel_open,omitempty"`
@@ -564,17 +572,18 @@ type savedProxy struct {
 	// TargetID and JumpID are the catalog IDs of the two hosts. The addresses
 	// are written too, for a build that predates them and for a route saved
 	// without them; they cannot tell apart hosts that share a destination.
-	TargetID      string `json:"target_id,omitempty"`
-	JumpID        string `json:"jump_id,omitempty"`
-	TargetAddress string `json:"target_address"`
-	TargetUser    string `json:"target_user,omitempty"`
-	TargetPort    uint16 `json:"target_port"`
-	JumpAddress   string `json:"jump_address"`
-	JumpUser      string `json:"jump_user,omitempty"`
-	JumpPort      uint16 `json:"jump_port"`
-	Stopped       bool   `json:"stopped,omitempty"`
-	ViaShell      bool   `json:"via_shell,omitempty"`
-	RelayCommand  string `json:"relay_command,omitempty"`
+	TargetID         string `json:"target_id,omitempty"`
+	JumpID           string `json:"jump_id,omitempty"`
+	TargetAddress    string `json:"target_address"`
+	TargetUser       string `json:"target_user,omitempty"`
+	TargetPort       uint16 `json:"target_port"`
+	JumpAddress      string `json:"jump_address"`
+	JumpUser         string `json:"jump_user,omitempty"`
+	JumpPort         uint16 `json:"jump_port"`
+	Stopped          bool   `json:"stopped,omitempty"`
+	ViaShell         bool   `json:"via_shell,omitempty"`
+	RelayCommand     string `json:"relay_command,omitempty"`
+	RelayUnconfirmed bool   `json:"relay_unconfirmed,omitempty"`
 }
 
 type savedSession struct {
@@ -868,7 +877,6 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		WindowButtons:                state.windowButtons.saved(),
 		TerminalTransparency:         int(state.terminalTransparency.Value),
 		TerminalBlur:                 int(state.terminalBlur.Value),
-		D3D11LowMemoryUploads:        state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:       state.backgroundOutputAlerts,
 		TabOrientation:               state.tabOrientation.String(),
 		HorizontalTabWidth:           state.horizontalTabWidth,
@@ -966,6 +974,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalCursorTrailThreshold: normalizeCursorTrailThreshold(int(state.terminalCursorTrailThreshold.Value)),
 		TerminalCursorTrailFastMS:    normalizeCursorTrailFastMS(int(state.terminalCursorTrailFast.Value)),
 		TerminalCursorTrailSlowMS:    normalizeCursorTrailSlowMS(int(state.terminalCursorTrailSlow.Value), normalizeCursorTrailFastMS(int(state.terminalCursorTrailFast.Value))),
+		TerminalBackspaceSelection:   state.terminalBackspaceSelection,
 		TerminalCopyOnSelect:         state.terminalCopyOnSelect,
 		TerminalShortcutPriority:     state.terminalShortcutPriority,
 		TerminalCtrlWCloseTab:        state.terminalCtrlWCloseTab,
@@ -1237,6 +1246,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 			ID: route.ID, TargetID: target.CatalogID, JumpID: jump.CatalogID, TargetAddress: target.Address, TargetUser: target.User, TargetPort: target.Port,
 			JumpAddress: jump.Address, JumpUser: jump.User, JumpPort: jump.Port, Stopped: route.Stopped,
 			ViaShell: route.ViaShell, RelayCommand: route.Relay,
+			RelayUnconfirmed: route.ViaShell && route.RelayUnconfirmed,
 		})
 	}
 	// The position each saved tab gets, so a multiplexer tab can name the tab
@@ -1285,11 +1295,13 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.AICLIProviders = state.savedAICLIProviders()
 	saved.Sync = state.savedSyncValue()
 	saved.SyncExcluded = state.syncScope.excludedCopy()
+	saved.SyncScopeGeneration = max(state.syncScopeGen, syncScopeGeneration)
+	saved.SyncKeepVersions = state.syncKeepVersions
 	saved.HostView = state.hostView.saved()
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
 	saved.HostColumnWidths = state.hostList.columns.chosen
-	saved.HostColumnFits = state.hostList.columns.fitted
+	saved.HostColumnFits = hostColumnFits(state.hostList.columns.fitted)
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1434,6 +1446,7 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	// so a window that read the store a moment ago is not refused until it
 	// restarts.
 	previousBase := state.base()
+	beforeSync := state.sync
 	desired := state.snapshot()
 	desiredEntries, _, _, splitErr := splitState(desired, previousBase, state.persisted.defaults)
 	if splitErr != nil {
@@ -1453,7 +1466,7 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	if err != nil {
 		return err
 	}
-	entries, err = rebaseEntries(entries, previousBase, desiredEntries)
+	entries, err = rebaseEntriesWithOpaque(entries, previousBase, desiredEntries, state.base().opaque)
 	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
@@ -1470,9 +1483,23 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	}
 	// Read the merged records back so this window shows both its own change and
 	// the other window's.
+	keepCredentialsFresh := func() bool {
+		return !beforeSync.staleCredentials && state.sync.sameRevision(beforeSync)
+	}
 	if reloadErr := state.refreshShared(); reloadErr != nil {
+		// writeEntries already committed entries and advanced state.base() to
+		// match them; apply those committed records in memory so syncScope and
+		// shared state cannot stay behind state.base() if the post-commit read
+		// fails (for example, ErrBusy on a shared store).
+		_ = state.applySharedEntries(entries, false)
+		if keepCredentialsFresh() {
+			state.sync.staleCredentials = false
+		}
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, reloadErr)
 		return reloadErr
+	}
+	if keepCredentialsFresh() {
+		state.sync.staleCredentials = false
 	}
 	snapshot = state.snapshot()
 	// This save replaced the store the other windows were built on, so the ones
@@ -1551,6 +1578,13 @@ func (state *State) restore(saved savedState) {
 	// table with nothing saved has no stale default to migrate — its defaults are
 	// this build's already, so a first run writes nothing.
 	staleDefaults := saved.ShortcutDefaultsGeneration < shortcutDefaultsGeneration && len(saved.Shortcuts) > 0
+	opaqueSyncScope := false
+	if state.persisted.base != nil {
+		_, opaqueGen := state.persisted.base.opaque[syncScopeGenerationKey]
+		_, opaqueExcluded := state.persisted.base.opaque[syncExcludedKey]
+		opaqueSyncScope = opaqueGen || opaqueExcluded
+	}
+	staleSyncScope := !opaqueSyncScope && saved.SyncScopeGeneration < syncScopeGeneration && len(saved.SyncExcluded) > 0
 	if staleDefaults {
 		state.shortcuts.migrateChangedDefaults(func(chord keymap.Chord) bool {
 			return state.snippetNamed(chord) != ""
@@ -1569,10 +1603,8 @@ func (state *State) restore(saved savedState) {
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
 	state.restoreAssistantPanel(saved.AssistantPanel)
 	migratedPanels := state.migratePanelDocks(saved)
-	if state.mergedHosts || staleDefaults || migratedPanels || saved.Theme == "terminal" {
-		// What was folded into another host is still in the store, and so is the
-		// generation this table was reconciled against: record both so the next
-		// start, and every other device, need not do it again.
+	if state.mergedHosts || staleDefaults || staleSyncScope || migratedPanels || saved.Theme == "terminal" {
+		// Persist startup migrations so the next start need not repeat them.
 		state.save()
 	}
 }
@@ -1627,8 +1659,8 @@ func (state *State) reloadSettings() error {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
 	language := state.language
-	state.restoreSettings(saved)
 	state.setBase(base)
+	state.restoreSettings(saved)
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.forgetSaved()
@@ -1761,8 +1793,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restoreIdentities(saved.IdentityFiles)
 	state.agentHosts = saved.agentPermissions()
 	state.agentHostMode = agentHostModeFromSaved(saved.AgentHostMode)
-	state.restoreSync(saved.Sync)
-	state.syncScope = newSyncScope(saved.SyncExcluded)
+	state.restoreDeviceSettings(saved)
 	state.hostView = hostViewFromString(saved.HostView)
 	if saved.HostSideWidth >= hostSideMinWidth && saved.HostSideWidth <= hostSideMaxWidth {
 		state.hostSide.width = saved.HostSideWidth
@@ -1849,7 +1880,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
 	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
 	state.hostList.columns.chosen = saved.HostColumnWidths
-	state.hostList.columns.fitted = saved.HostColumnFits
+	state.hostList.columns.fitted = hostColumnWidths(saved.HostColumnFits)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.reloadSettingsTabs(saved.SettingsTabs)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
@@ -1909,6 +1940,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalCursorTrailThreshold.Value = float32(normalizeCursorTrailThreshold(saved.TerminalCursorTrailThreshold))
 	state.terminalCursorTrailFast.Value = float32(trailFast)
 	state.terminalCursorTrailSlow.Value = float32(trailSlow)
+	state.terminalBackspaceSelection = saved.TerminalBackspaceSelection
 	state.terminalCopyOnSelect = saved.TerminalCopyOnSelect
 	state.terminalShortcutPriority = saved.TerminalShortcutPriority
 	state.terminalCtrlWCloseTab = saved.TerminalCtrlWCloseTab
@@ -2453,7 +2485,6 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		}
 	}
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
-	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
 	state.logoSize = logoSizeFromString(saved.LogoSize)
 	state.syncNativeAppearance()

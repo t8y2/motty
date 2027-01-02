@@ -3,6 +3,7 @@ package term
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const inputMarkA, inputMarkB, inputMarkC = "\x1b]133;A;motty=t\a", "\x1b]133;B;motty=t\a", "\x1b]133;C;motty=t\a"
@@ -535,5 +536,83 @@ func TestInputMoveRefusesRowsTheShellDeleted(t *testing.T) {
 	screen.Write([]byte("\r\r\nz"))
 	if got, ok := screen.InputMove(Position{Row: 2, Column: 0}); !ok || got != -1 {
 		t.Errorf("click on the re-created row = %d, %v; want -1, true", got, ok)
+	}
+}
+
+func TestInputSelectionDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name, text  string
+		cols        int
+		start, end  Point
+		move, count int
+		ok          bool
+	}{
+		{"middle", "abcdef", 20, Point{1, 3}, Point{1, 5}, -2, 3, true},
+		{"reversed", "abcdef", 20, Point{1, 5}, Point{1, 3}, -2, 3, true},
+		{"wide", "a你好b", 20, Point{1, 3}, Point{1, 6}, -1, 2, true},
+		{"wide tail", "a你好b", 20, Point{1, 4}, Point{1, 7}, 0, 0, false},
+		{"wrap", "abcdefghijklmno", 10, Point{1, 8}, Point{2, 3}, -3, 6, true},
+		{"prompt", "abcdef", 20, Point{1, 1}, Point{1, 5}, 0, 0, false},
+		{"padding", "abcdef", 20, Point{1, 3}, Point{1, 10}, 0, 0, false},
+		{"single cell", "abcdef", 20, Point{1, 3}, Point{1, 3}, -4, 1, true},
+		{"four cells", "abcdef", 20, Point{1, 3}, Point{1, 6}, -1, 4, true},
+		{"wide head end", "a你好b", 20, Point{1, 3}, Point{1, 5}, -1, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := promptTerminal(tc.cols, tc.text)
+			move, count, ok := screen.InputSelectionDelete(tc.start, tc.end)
+			if ok {
+				selected := screen.SelectedRange(tc.start, tc.end)
+				if got := utf8.RuneCountInString(selected); got != count {
+					t.Fatalf("selection %q contains %d characters, deletion removes %d", selected, got, count)
+				}
+			}
+			if move != tc.move || count != tc.count || ok != tc.ok {
+				t.Fatalf("got (%d, %d, %v), want (%d, %d, %v)", move, count, ok, tc.move, tc.count, tc.ok)
+			}
+		})
+	}
+}
+
+func TestInputSelectionDeleteWithCursorBeforeSelection(t *testing.T) {
+	screen := promptTerminal(40, "abcdef")
+	screen.Write([]byte("\x1b[5D"))
+	move, count, ok := screen.InputSelectionDelete(Point{1, 4}, Point{1, 6})
+	if !ok || move != 4 || count != 3 {
+		t.Fatalf("got (%d, %d, %v)", move, count, ok)
+	}
+	screen.Write([]byte(inputMarkC))
+	if _, _, ok := screen.InputSelectionDelete(Point{1, 4}, Point{1, 6}); ok {
+		t.Fatal("submitted input remained editable")
+	}
+}
+
+func TestInputSelectionDeleteRejectsWideWrapPadding(t *testing.T) {
+	screen := promptTerminal(7, "abcd你z")
+	screen.Write([]byte("\x1b[A\x1b[3G"))
+	start := Point{Line: 1, Column: 5}
+	if move, count, ok := screen.InputSelectionDelete(start, Point{Line: 1, Column: 6}); ok {
+		t.Fatalf("selection ending in the wrap's spare cell moved %d and erased %d", move, count)
+	}
+	if move, count, ok := screen.InputSelectionDelete(start, Point{Line: 2, Column: 0}); !ok || move != 5 || count != 2 {
+		t.Fatalf("selection from d through 你 = (%d, %d, %v), want (5, 2, true)", move, count, ok)
+	}
+}
+
+func TestInputSelectionDeleteCountsLiteralTabOnce(t *testing.T) {
+	screen := promptTerminal(40, "a\tbc")
+	start, end := Point{1, 3}, Point{1, 9}
+	move, count, ok := screen.InputSelectionDelete(start, end)
+	if !ok || move != 0 || count != 3 {
+		t.Fatalf("selected %q: got (%d, %d, %v), want (0, 3, true)", screen.SelectedRange(start, end), move, count, ok)
+	}
+	if moves, ok := screen.InputMove(Position{Row: 0, Column: 3}); !ok || moves != -3 {
+		t.Fatalf("cursor movement across tab = %d, %v", moves, ok)
+	}
+	if _, _, ok := screen.InputSelectionDelete(Point{1, 4}, end); ok {
+		t.Fatal("partial tab selection was editable")
+	}
+	if _, _, ok := screen.InputSelectionDelete(start, Point{1, 5}); ok {
+		t.Fatal("selection ending inside tab was editable")
 	}
 }

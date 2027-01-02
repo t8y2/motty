@@ -63,6 +63,7 @@ const (
 	kindPOSIX commandKind = iota
 	kindWindows
 	kindDarwin
+	kindAndroid
 	// kindDevice samples a network device's console through a command line of
 	// its own: no shell command and no streamed line protocol.
 	kindDevice
@@ -202,6 +203,17 @@ func (worker *Worker) run(first, next time.Duration) {
 		darwinAt             time.Time
 		darwinHave           bool
 		darwinGPUs           []GPU
+		androidPrevious      androidReading
+		androidAt            time.Time
+		androidHave          bool
+		androidCPUAvailable  bool
+		androidCPUBusy       uint64
+		androidCPUTotal      uint64
+		androidNetAvailable  bool
+		androidNetReceive    uint64
+		androidNetSend       uint64
+		androidNetPrimary    string
+		androidNetBest       uint64
 	)
 	limit := maxLineBytes
 	if worker.kind == kindWindows {
@@ -233,6 +245,86 @@ func (worker *Worker) run(first, next time.Duration) {
 				worker.publish(Result{Sample: sample})
 			}
 			darwinPrevious, darwinAt, darwinHave = reading, at, true
+			return true
+		}
+		if strings.HasPrefix(string(line), androidCPURawPrefix) {
+			busy, total, err := parseAndroidCPURaw(line)
+			if err != nil {
+				fault = err
+				return false
+			}
+			androidCPUAvailable = true
+			androidCPUBusy, androidCPUTotal = busy, total
+			return true
+		}
+		if strings.HasPrefix(string(line), androidCoreRawPrefix) {
+			core, err := parseAndroidCoreRaw(line)
+			if err != nil || len(cores) >= 256 {
+				fault = ErrMalformed
+				return false
+			}
+			cores = append(cores, core)
+			return true
+		}
+		if strings.HasPrefix(string(line), androidNetRawPrefix) {
+			name, receive, send, err := parseAndroidNetRaw(line)
+			if err != nil {
+				fault = err
+				return false
+			}
+			androidNetAvailable = true
+			var ok bool
+			if androidNetReceive, ok = addUint64(androidNetReceive, receive); !ok {
+				fault = ErrMalformed
+				return false
+			}
+			if androidNetSend, ok = addUint64(androidNetSend, send); !ok {
+				fault = ErrMalformed
+				return false
+			}
+			total, ok := addUint64(receive, send)
+			if !ok {
+				fault = ErrMalformed
+				return false
+			}
+			if androidNetPrimary == "" || total > androidNetBest {
+				androidNetPrimary = name
+				androidNetBest = total
+			}
+			return true
+		}
+		if strings.HasPrefix(string(line), androidPrefix) {
+			reading, err := parseAndroid(line)
+			if err != nil {
+				fault = err
+				return false
+			}
+			if androidCPUAvailable {
+				reading.cpuAvailable = true
+				reading.cpuBusy, reading.cpuTotal = androidCPUBusy, androidCPUTotal
+			}
+			if androidNetAvailable {
+				reading.netAvailable = true
+				reading.receive, reading.send = androidNetReceive, androidNetSend
+				reading.primary = androidNetPrimary
+			}
+			androidCPUAvailable = false
+			androidCPUBusy, androidCPUTotal = 0, 0
+			androidNetAvailable = false
+			androidNetReceive, androidNetSend = 0, 0
+			androidNetPrimary, androidNetBest = "", 0
+			at := worker.now()
+			watchdog.Reset(next)
+			if androidHave {
+				sample := androidSample(androidPrevious, reading, at.Sub(androidAt))
+				if reading.cpuAvailable {
+					sample.Cores = coreUsage(previousCores, cores)
+				}
+				worker.publish(Result{Sample: sample})
+			}
+			androidPrevious, androidAt, androidHave = reading, at, true
+			previousCores = cores
+			cores = nil
 			return true
 		}
 		if worker.kind == kindWindows && !strings.HasPrefix(string(line), "gop-stats-unsupported") {

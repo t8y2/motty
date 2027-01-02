@@ -168,7 +168,21 @@ func writeChangedFields(store *configstore.Store, base *configBase, defaults con
 				return false, true, err
 			}
 		case deviceSettings[change.name]:
-			entries = withoutEntry(entries, configstore.Key{Kind: kindDeviceSetting, ID: change.name})
+			key := configstore.Key{Kind: kindDeviceSetting, ID: change.name}
+			if change.name == "sync_excluded" {
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					return false, true, fmt.Errorf("%s %s: %w", key.Kind, key.ID, configstore.ErrConflict)
+				}
+			}
+			if change.name == "sync_scope_generation" {
+				if _, opaque := base.opaque[syncScopeGenerationKey]; opaque {
+					continue
+				}
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					continue
+				}
+			}
+			entries = withoutEntry(entries, key)
 			entries, err = appendSettingEntry(entries, base, defaults, kindDeviceSetting, change.name, change.value)
 			if err != nil {
 				return false, true, err
@@ -381,7 +395,8 @@ func sameSavedHost(left, right savedHost) bool {
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
 		left.LocalDirectory == right.LocalDirectory &&
 		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
-		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace && left.DeleteKey == right.DeleteKey && left.EnterCRLF == right.EnterCRLF &&
+		left.Line == right.Line && left.Flow == right.Flow && left.ReceiveCRLF == right.ReceiveCRLF &&
+		left.Backspace == right.Backspace && left.DeleteKey == right.DeleteKey && left.EnterCRLF == right.EnterCRLF &&
 		sameSavedValue(left.Proxy, right.Proxy) &&
 		left.ProxyProfile == right.ProxyProfile && left.ProxyBypass == right.ProxyBypass &&
 		left.Algorithms == right.Algorithms && left.AlgorithmList == right.AlgorithmList &&
@@ -405,6 +420,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.AutoFullscreen == right.AutoFullscreen && left.FullscreenMonitor == right.FullscreenMonitor &&
 		left.ReconnectOnResize == right.ReconnectOnResize &&
 		left.Chromeless == right.Chromeless && left.TLS == right.TLS &&
+		left.VNCAuthOnly == right.VNCAuthOnly &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&
 		left.DesktopScale == right.DesktopScale &&

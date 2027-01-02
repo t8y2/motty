@@ -61,7 +61,7 @@ func TestDeviceMonitorOverviewEndsAfterNetworkTile(t *testing.T) {
 	// paints only the CPU/memory row and the network tile.
 	p := &monitorView{device: true, hardwareOpen: true, loginsUnsupported: true}
 	want := 8 + monitorTileHeight + monitorGap + 142 + monitorBottomPadding
-	if got := monitorContentHeight(p, ""); got != want {
+	if got := monitorContentHeight(p, "", false); got != want {
 		t.Fatalf("device overview height = %v, want %v", got, want)
 	}
 }

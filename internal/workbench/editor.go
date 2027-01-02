@@ -207,6 +207,7 @@ type hostEditor struct {
 	flow         serial.Flow
 	deleteKeys   term.DeleteKeys
 	enterCRLF    bool
+	receiveCRLF  bool
 	// viaSSH, clipboard, readOnly, showLocalPointer and chromeless are the
 	// switches of a VNC or RDP host; readOnly and showLocalPointer are VNC's own;
 	// console, noAudio, microphone, allMonitors, autoFullscreen and the security
@@ -226,6 +227,8 @@ type hostEditor struct {
 	// (State.retryWithStandardSecurity). Standard security alone and TLS only
 	// make it moot, so it is not saved with either.
 	standardFallback bool
+
+	vncAuthOnly bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
 	// and the visual effects an RDP server may render.
@@ -671,6 +674,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.deleteKeys = host.DeleteKeys
 	}
 	editor.enterCRLF = host.EnterCRLF
+	editor.receiveCRLF = host.ReceiveCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
 	editor.readOnly = host.Protocol == protocolVNC && host.ReadOnly
@@ -685,6 +689,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.fullscreenMonitor = host.FullscreenMonitor
 	}
 	editor.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen
+	editor.vncAuthOnly = host.Protocol == protocolVNC && host.VNCAuthOnly
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
 	editor.spiceTLS = host.Protocol == protocolSPICE && host.SpiceTLS
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
@@ -799,6 +804,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.DeleteKeys = editor.deleteKeys
 	}
 	host.EnterCRLF = editor.protocol.hasEnterKeyChoice() && editor.enterCRLF
+	host.ReceiveCRLF = editor.protocol == protocolSerial && editor.receiveCRLF
 	if editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
 	}
@@ -842,6 +848,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		if editor.desktopEncoding.ValidVNC() {
 			host.PreferredEncoding = editor.desktopEncoding
 		}
+		host.VNCAuthOnly = editor.vncAuthOnly
 	}
 	if editor.protocol.usesSSH() {
 		host.SSHOptions = editor.sshOptions.Clone()
@@ -995,6 +1002,7 @@ func (editor *hostEditor) reset() {
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.deleteKeys = term.DeleteKeys{}
 	editor.enterCRLF = false
+	editor.receiveCRLF = false
 	editor.viaSSH, editor.readOnly, editor.showLocalPointer, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false, false
 	// A remote desktop shares its clipboard until the user unchecks the box, as
 	// the Windows remote desktop client's local clipboard redirect does. The
@@ -1006,6 +1014,7 @@ func (editor *hostEditor) reset() {
 	editor.spiceTLS = false
 	editor.standardFallback = false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
+	editor.vncAuthOnly = false
 }
 
 // defaultPortText is what the port field holds for a protocol until the user

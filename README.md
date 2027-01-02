@@ -1,5 +1,5 @@
 <div align="center">
-  <p>English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a></p>
+  <p>English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ru.md">Русский</a></p>
 
   <p>
     <a href="https://qm.qq.com/cgi-bin/qm/qr?k=&group_code=1131573299"><img src="assets/badge-qq.svg" alt="QQ 群 1131573299" /></a>
@@ -11,7 +11,7 @@
 
   <p>
     <a href="https://hellogithub.com/repository/t8y2/motty" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=fbc1633f6fa949a5bd4e360f16e2bb68&amp;claim_uid=p0UjnC1TLtyvWSx&amp;theme=neutral" alt="Featured｜HelloGitHub" width="250" height="54" /></a>
-    <a href="https://trendshift.io/repositories/324140?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-324140" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/324140/daily?language=Go" alt="t8y2%2Fmotty | Trendshift" width="250" height="55" /></a>
+    <a href="https://trendshift.io/repositories/324140?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-324140" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/324140" alt="t8y2/motty | Trendshift" width="250" height="55"/></a>
     <a href="https://atomgit.com/t8y2/motty" target="_blank" rel="noopener noreferrer"><img src="https://atomgit.com/t8y2/motty/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54" /></a>
   </p>
 
@@ -137,7 +137,10 @@ Download the package for your platform from the
 | Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
 | Docker (amd64, arm64) | Browser build: `t8y2/motty-web`, `ghcr.io/t8y2/motty` (see [Docker](#docker)) |
 
-Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
+Standard Windows packages require Windows 8 or Windows Server 2012 or later.
+The local terminal needs Windows 10 version 1809 or later. When a release
+includes an `amd64-win7.zip`, it supports remote SSH on Windows 7 SP1 x64
+with Platform Update KB2670838. Update that portable build from the release page.
 
 macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
@@ -401,7 +404,7 @@ Xauthority cookie.
 ### Remote desktops
 
 VNC supports RFB 3.3/3.7/3.8 (including RealVNC's 5.0 banner), None, VNC
-Authentication and RealVNC RA2 system-account login, Raw/CopyRect/RRE/
+Authentication and RealVNC RSA-AES system-account login, Raw/CopyRect/RRE/
 Hextile/ZRLE, desktop resize, pointer, keyboard and text clipboard. RDP uses TLS
 with NLA preferred and pins the server certificate after an explicit trust
 decision; it also copies files to the server (paste them in the remote or drop

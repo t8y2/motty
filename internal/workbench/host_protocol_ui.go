@@ -36,6 +36,7 @@ var (
 	hitDialogFullscreenDisplay    = tree.ID(hostProtocolUiHits, "dialog-fullscreen-display")
 	hitDialogAllMonitorsHelp      = tree.ID(hostProtocolUiHits, "dialog-all-monitors-help")
 	hitDialogAutoFullscreen       = tree.ID(hostProtocolUiHits, "dialog-auto-fullscreen")
+	hitDialogVNCAuthOnly          = tree.ID(hostProtocolUiHits, "dialog-vnc-auth-only")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogSpiceTLS             = tree.ID(hostProtocolUiHits, "dialog-spice-tls")
@@ -488,7 +489,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.second = ui.Slot().Grow(1)
 				label := state.messages.Desktop.FieldVNCUser
 				hint := state.hostUserHint(state.messages.Desktop.VNCUserHint)
-				if editor.viaSSH {
+				if editor.viaSSH && !state.desktopRouteConfigured() {
 					label = state.messages.Desktop.FieldSSHUser
 					hint = state.hostUserHint(state.hostSystemUserHint())
 				}
@@ -926,6 +927,10 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case id == hitSharedFolderBrowse && editor.protocol == protocolRDP:
 		state.chooseSharedFolder()
 		return true
+	case id == hitDialogVNCAuthOnly:
+		if editor.protocol == protocolVNC {
+			editor.vncAuthOnly = !editor.vncAuthOnly
+		}
 	case id == hitDialogStandardSecurity:
 		editor.standardSecurity = !editor.standardSecurity
 		if editor.standardSecurity {
@@ -1241,7 +1246,11 @@ func (state *State) advancedSectionHeight(progress float32) float32 {
 	if state.editor.protocol == protocolLocal {
 		return advancedHeaderHeight + progress*(2*hostFormRowHeight+2*(dialogCheckHeight+12))
 	}
-	return advancedHeaderHeight + progress*(hostFormRowHeight+state.sshAdvancedRowsHeight()+state.idleAdvancedRowsHeight())
+	keyRows := float32(hostFormRowHeight)
+	if state.editor.protocol == protocolSerial {
+		keyRows += hostFormRowHeight
+	}
+	return advancedHeaderHeight + progress*(keyRows+state.sshAdvancedRowsHeight()+state.idleAdvancedRowsHeight())
 }
 
 func (p hostProtocol) hasAdvancedSection() bool {
@@ -1499,15 +1508,7 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareHostEnterKey()
 		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
-			switch tool {
-			case "":
-				return state.messages.IconAuto
-			case "docker":
-				return "Docker"
-			case "podman":
-				return "Podman"
-			}
-			return tool
+			return containerToolLabel(tool, state.messages.IconAuto)
 		})
 		choice := hostFormChoice(state.messages.HostSixel, rowHeight, &editor.sixelMode, hostSixelChoices[:], state.hostSixelChoiceLabel)
 		if choice.Changed() {
@@ -1587,9 +1588,19 @@ func enterKeyLabel(crlf bool) string {
 	return "CR"
 }
 
+func receiveNewlineLabel(convert bool) string {
+	if convert {
+		return "LF → CRLF"
+	}
+	return "VT"
+}
+
 func (state *State) declareHostEnterKey() {
 	editor := &state.editor
 	editor.form.body.enterKey = hostFormChoice(state.messages.Tools.FieldEnterKey, hostFormRowHeight, &editor.enterCRLF, hostEnterChoices[:], enterKeyLabel)
+	if editor.protocol == protocolSerial {
+		editor.form.body.receiveNewline = hostFormChoice(state.messages.Tools.FieldReceiveNewline, hostFormRowHeight, &editor.receiveCRLF, hostEnterChoices[:], receiveNewlineLabel)
+	}
 }
 
 // vncRowsHeight is the room of the three switches every remote desktop host has.
@@ -1657,7 +1668,11 @@ func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
 	}
-	return vncFormRowsHeight + desktopQualityRowsHeight(protocolVNC)
+	height := vncFormRowsHeight + desktopQualityRowsHeight(protocolVNC) + (12 + 20) + 12 + 54
+	if state.editor.viaSSH && !state.desktopRouteConfigured() {
+		height += 8 + 36
+	}
+	return height
 }
 
 // paintVNCRows paints the switches of a VNC or RDP host in the slots the host
@@ -1755,6 +1770,12 @@ func (state *State) declareHostVNCRows() {
 				_, box := state.declareDialogCheckHelp(row.id, label, row.checked(editor), 12, 0)
 				*row.help(b) = box
 			}
+		} else if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogVNCAuthOnly, m.AllowVNCAuthOnly, editor.vncAuthOnly, 12, 0)
+			ui.Paragraph(m.VNCNegotiationHint, 3).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted).MarginSides(12, 0, 0, 0)
+			if editor.viaSSH && !routed {
+				ui.Paragraph(m.VNCTunnelCredentialsHint, 2).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted).MarginSides(8, 0, 0, 0)
+			}
 		}
 		ui.Slot().Height(16)
 		if editor.protocol == protocolVNC || editor.protocol == protocolRDP {
@@ -1763,12 +1784,26 @@ func (state *State) declareHostVNCRows() {
 	})
 }
 
+var containerTools = [...]string{"", "docker", "podman", "nerdctl", "crictl"}
+
 func hostContainerTools(system sshconn.RemoteSystem) []string {
-	tools := []string{"", "docker", "podman", "nerdctl", "crictl"}
 	if system == sshconn.SystemWindows {
-		return tools[:len(tools)-1]
+		return containerTools[:len(containerTools)-1]
 	}
-	return tools
+	return containerTools[:]
+}
+
+func containerToolLabel(tool, automatic string) string {
+	switch tool {
+	case "":
+		return automatic
+	case "docker":
+		return "Docker"
+	case "podman":
+		return "Podman"
+	default:
+		return tool
+	}
 }
 
 func (state *State) ftpEncryptionChoice(rowHeight float32, value *ftpclient.TLSMode) ui.Box {
