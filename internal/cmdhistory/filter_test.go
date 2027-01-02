@@ -15,6 +15,7 @@ func TestAProgramsOwnPromptIsNotAShellPrompt(t *testing.T) {
 		"node> ", "irb(main):001:0> ", "[1] pry(main)> ", "postgres=# ", "postgres-# ",
 		"MySQL [(none)]> ", "MySQL [shop]> ",
 		"127.0.0.1:6379> ", "127.0.0.1:6379[2]> ", "127.0.0.1:6379(TX)> ", "cache.internal:6380> ", "[::1]:6379> ",
+		"redis /run/redis.sock> ", "127.0.0.1:6379(subscribed mode)> ",
 		"(gdb) ", "(lldb) ", "(Pdb) ", "(dlv) ", "(byebug) ",
 	} {
 		if !ProgramPrompt(prompt) {
