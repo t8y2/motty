@@ -149,6 +149,46 @@ Host other
 	}
 }
 
+func TestApplyClearsEveryOccurrenceOfDirective(t *testing.T) {
+	config, path := loadText(t, `Host web
+    HostName 10.0.0.1
+    User alice
+    Port 2200
+    user bob
+    IdentityFile ~/.ssh/id_web
+
+Host other
+    User keep
+
+Host web
+    User carol
+    Port 2222
+`)
+	if err := config.Apply(Edit{Alias: "web", User: str(""), Port: port(0)}); err != nil {
+		t.Fatal(err)
+	}
+	want := `Host web
+    HostName 10.0.0.1
+    IdentityFile ~/.ssh/id_web
+
+Host other
+    User keep
+
+Host web
+`
+	if got := saved(t, config, path); got != want {
+		t.Fatalf("file =\n%s\nwant\n%s", got, want)
+	}
+	host, ok := config.Host("web")
+	if !ok || host.User != "" || host.Port != 0 {
+		t.Fatalf("host = %+v, %v; want empty User and Port 0", host, ok)
+	}
+	other, ok := config.Host("other")
+	if !ok || other.User != "keep" {
+		t.Fatalf("other = %+v, %v; want User keep", other, ok)
+	}
+}
+
 func TestSharedBlocksAreNeverEdited(t *testing.T) {
 	config, path := loadText(t, "Host a b\n    HostName shared.example\n")
 	if got := config.Ownership("a"); got != Shared {
@@ -502,4 +542,60 @@ func FuzzApplyLeavesOtherHostsAlone(f *testing.F) {
 			t.Fatalf("the new host is missing\nfile:\n%s", content)
 		}
 	})
+}
+
+func TestSaveStagesEveryIncludeBeforeReplacingConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("this test requires Unix directory permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config")
+	includeDir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(includeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	includePath := filepath.Join(includeDir, "included")
+	main := "Host same\n    User first\nHost *\n    Include subdir/included\n"
+	included := "Host same\n    User second\n"
+	writeTestConfig(t, path, main)
+	writeTestConfig(t, includePath, included)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Apply(Edit{Alias: "same", User: str("")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(includeDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(includeDir, 0o700) })
+	if probe, err := os.CreateTemp(includeDir, ".probe-"); err == nil {
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+		t.Skip("the test user can write to a read-only directory")
+	}
+	if err := cfg.Save(); err == nil {
+		t.Fatal("Save succeeded with an unwritable Include directory")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != main {
+		t.Fatalf("main config changed on failure: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(includePath); err != nil || string(got) != included {
+		t.Fatalf("Include changed on failure: %q, %v", got, err)
+	}
+	if !cfg.Changed() {
+		t.Fatal("Save lost pending edits after failure")
+	}
+	if err := os.Chmod(includeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{path, includePath} {
+		if got, err := os.ReadFile(name); err != nil || strings.Contains(string(got), "User ") {
+			t.Fatalf("%s kept its User directive after retry: %q, %v", name, got, err)
+		}
+	}
 }

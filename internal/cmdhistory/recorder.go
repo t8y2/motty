@@ -193,7 +193,7 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 	// a secret, and must be a prompt at all: a line that starts in column zero
 	// (cat > file, a program reading lines) is not a command line.
 	prompt := screen.Span(promptRow, 0, r.promptX, true)
-	if strings.TrimSpace(prompt) == "" {
+	if prompt = strings.TrimSpace(prompt); prompt == "" || namedInteractivePrompt.MatchString(prompt) {
 		return "", false
 	}
 	var full strings.Builder

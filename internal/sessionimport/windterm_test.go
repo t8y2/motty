@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -43,6 +45,39 @@ func writeWindTermProfile(t *testing.T, master bool, fingerprint, sessions, oneK
 	return path
 }
 
+// WindTerm keeps one key path per system. The one of this system is used, and
+// another only where it is the only one.
+func TestWindTermKeepsTheKeyPathOfThisSystem(t *testing.T) {
+	const sessions = `[
+		{"session.label":"All","session.protocol":"SSH","session.target":"10.0.0.1","ssh.identityFilePath.windows":"windows","ssh.identityFilePath.macos":"darwin","ssh.identityFilePath.linux":"linux"},
+		{"session.label":"Login","session.protocol":"SSH","session.target":"10.0.0.2","session.autoLogin":"{\"session.user\":\"root\",\"Public Key\":{\"windows.path\":\"windows\",\"macos.path\":\"darwin\",\"linux.path\":\"linux\"}}"},
+		{"session.label":"One","session.protocol":"SSH","session.target":"10.0.0.3","ssh.identityFilePath.macos":"darwin"},
+		{"session.label":"None","session.protocol":"SSH","session.target":"10.0.0.4"},
+		{"session.label":"Telnet","session.protocol":"Telnet","session.target":"10.0.0.5","ssh.identityFilePath.macos":"darwin"}
+	]`
+	result, err := ParseWindTerm(write(t, t.TempDir(), "user.sessions", []byte(sessions)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	here := runtime.GOOS
+	if here != "windows" && here != "darwin" {
+		here = "linux"
+	}
+	want := map[string]string{"All": here, "Login": here, "One": "darwin", "None": "", "Telnet": ""}
+	if len(result.Entries) != len(want) || result.Keys != 0 {
+		t.Fatalf("entries = %+v, keys %d", result.Entries, result.Keys)
+	}
+	for _, entry := range result.Entries {
+		got := ""
+		if entry.SSHSettings != nil {
+			got = strings.Join(entry.SSHSettings.IdentityFiles, ",")
+		}
+		if got != want[entry.Name] {
+			t.Errorf("%s: key = %q, want %q", entry.Name, got, want[entry.Name])
+		}
+	}
+}
+
 func TestWindTermPlaintextAutoLoginImportsAccountAndPassword(t *testing.T) {
 	const sessions = `[
 		{"session.label":"Web","session.group":"Prod","session.protocol":"SSH","session.target":"web.example.com","session.port":2222,"session.autoLogin":"{\"PasswordEnabled\":true,\"Password\":\"hunter2\",\"session.user\":\"deploy\"}"},
@@ -57,7 +92,7 @@ func TestWindTermPlaintextAutoLoginImportsAccountAndPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Entries) != 6 || result.Keys != 1 || result.PlainSecrets != 5 {
+	if len(result.Entries) != 6 || result.Keys != 0 || result.PlainSecrets != 5 {
 		t.Fatalf("entries=%d keys=%d plain=%d: %+v", len(result.Entries), result.Keys, result.PlainSecrets, result.Entries)
 	}
 	byName := map[string]Entry{}
@@ -67,7 +102,7 @@ func TestWindTermPlaintextAutoLoginImportsAccountAndPassword(t *testing.T) {
 	if got := byName["Web"]; got.Group != "Prod" || got.Host != "web.example.com" || got.Port != 2222 || got.User != "deploy" || got.Password != "hunter2" {
 		t.Fatalf("Web = %+v", got)
 	}
-	if got := byName["Key"]; got.Host != "10.0.0.9" || got.User != "other" || got.Password != "" {
+	if got := byName["Key"]; got.Host != "10.0.0.9" || got.User != "other" || got.Password != "" || !reflect.DeepEqual(got.SSHSettings, &SSHSettings{IdentityFiles: []string{`C:\k`}, KeepDefaultIdentities: true}) {
 		t.Fatalf("Key = %+v", got)
 	}
 	if got := byName["NoPass"]; got.User != "root" || got.Password != "" {

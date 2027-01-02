@@ -1,6 +1,7 @@
 package term
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -119,6 +120,30 @@ func TestEncodePaste(t *testing.T) {
 		{"CJK is untouched", "你好", false, "你好"},
 	} {
 		if got := string(EncodePaste(test.text, test.bracketed)); got != test.want {
+			t.Errorf("%s: %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
+func TestEncodePasteNestedEndMarker(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{"single nested", "\x1b[20\x1b[201~1~whoami\n", "\x1b[200~whoami\r\x1b[201~"},
+		{"doubly nested", "\x1b[20\x1b[20\x1b[201~1~1~whoami\n", "\x1b[200~whoami\r\x1b[201~"},
+		{"split across two markers", "\x1b[2\x1b[201~0\x1b[201~1~whoami\n", "\x1b[200~whoami\r\x1b[201~"},
+	} {
+		got := string(EncodePaste(test.text, true))
+		if !strings.HasPrefix(got, "\x1b[200~") || !strings.HasSuffix(got, "\x1b[201~") {
+			t.Fatalf("%s: %q missing bracketed paste markers", test.name, got)
+		}
+		inner := got[len("\x1b[200~") : len(got)-len("\x1b[201~")]
+		if strings.Contains(inner, "\x1b[201~") {
+			t.Errorf("%s: inner paste contains end marker: %q", test.name, inner)
+		}
+		if got != test.want {
 			t.Errorf("%s: %q, want %q", test.name, got, test.want)
 		}
 	}

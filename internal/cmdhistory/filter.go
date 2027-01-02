@@ -40,16 +40,25 @@ var programPrompt = regexp.MustCompile(`(?i)` + strings.Join([]string{
 	`^\s*\.{3}>(?:\s|$)`,                // continuation prompts
 	`^\s*in \[\d+\]:(?:\s|$)`,           // IPython
 	`^\s*(?:mysql|mariadb|sqlite3?|psql|redis-cli|redis|mongo|mongosh|node|deno|irb|pry|julia|scala|ghci|gdb|lldb|cqlsh|hive|spark-sql|jshell|trino|presto|duckdb|lftp|ftp|sftp)\s*>(?:\s|$)`,
-	`^\s*irb\([^)]*\)[^>]*>(?:\s|$)`,                        // irb
-	`^\s*(?:\[\d+\]\s+)?pry\([^)]*\)[^>]*>(?:\s|$)`,         // pry
-	`^\s*mariadb\s*\[[^\]]*\]>(?:\s|$)`,                     // mariadb
-	`^\s*sql>(?:\s|$)`,                                      // sqlplus
+	// Ruby
+	`^\s*irb\([^)]*\)[^>]*>(?:\s|$)`,
+	`^\s*(?:\[\d+\]\s+)?pry\([^)]*\)[^>]*>(?:\s|$)`,
+	// SQL*Plus
+	`^\s*sql>(?:\s|$)`,
 	`^\s*[a-z_][\w.-]*(?:\([^)]*\))?[=*!^#]?['"-]?[#>]\s*$`, // postgres=# ...
 }, "|"))
 
+// namedInteractivePrompt recognizes program-specific forms that should also be
+// excluded from recorded history. Broader shapes such as a bare > can belong
+// to a shell and are only used for completion and secret prompt detection.
+var namedInteractivePrompt = regexp.MustCompile(`(?i)^(?:(?:mariadb|mysql)\s*\[[^\]]*\]|(?:(?:\[[\da-f:.]+\]|[\w.-]+):\d{4,5}|redis /[^>\r\n]+?)(?:\[\d+\])?(?:\(tx\))?(?:\(subscribed mode\))?)>$|^\((?:gdb|lldb|pdb|dlv|byebug|rdbg)\)$`)
+
 // ProgramPrompt reports whether text reads like a line-editing program's own
 // prompt rather than a shell prompt.
-func ProgramPrompt(text string) bool { return programPrompt.MatchString(strings.TrimSpace(text)) }
+func ProgramPrompt(text string) bool {
+	text = strings.TrimSpace(text)
+	return namedInteractivePrompt.MatchString(text) || programPrompt.MatchString(text)
+}
 
 // secretText matches commands that carry a secret in their own text. Only
 // shapes that are unambiguous are listed: a filter that guessed at every "-p"

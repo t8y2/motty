@@ -189,7 +189,8 @@ app, so Motty reads them back the same way.
 Choosing to save passwords encrypts eligible login passwords in Motty's vault,
 but does not erase the export. Protect or delete the file when you are done.
 Xterminal and XPipe encrypt their saved passwords and keys, so importing their
-data folders takes the connections but never a secret.
+data folders takes the connections but never a secret. An XPipe connection that
+uses a key file on this computer keeps its path.
 MobaXterm imports support UTF-8, UTF-16 with a byte-order mark, and
 GB18030 text; unsupported or damaged encodings are rejected rather than
 silently dropping characters. If a BOM-less file can be read as both UTF-8 and
@@ -203,7 +204,7 @@ in saved login names and passwords. A profile without a master password is read
 directly. When a master password is set, choose `user.sessions` in the `terminal`
 folder: Motty reads the decryption parameters from `user.config` one level up
 and asks for the master password, or lets you skip unlocking and import connections
-only. Private key files are not imported.
+only. A session keeps the path of its private key file; the key itself is not copied.
 
 Remote Desktop Manager import reads SSH Shell and RDP entries and keeps their
 names, folders, addresses, ports and logins; an RDP entry's Windows domain is
@@ -212,9 +213,11 @@ Shell entry that uses a private key is imported without a password. A password
 that Remote Desktop Manager stores in any other protected form cannot be read
 and is left out.
 
-WinSCP import reads SFTP and SCP sites from the INI file and keeps their names,
+WinSCP import reads SFTP, SCP and FTP sites from the INI file and keeps their names,
 folders, addresses, users, ports, and local key paths. A site that uses a SOCKS5 or HTTP proxy keeps it as an outbound proxy, and a
-tunnel becomes an extra jump host named `<site> → <jump host>`. Saved WinSCP
+tunnel becomes an extra jump host named `<site> → <jump host>`. An FTP site keeps
+its encryption (none, explicit or implicit TLS). FTP sites using SSH tunnels,
+FTP-specific proxy logins, or legacy explicit SSL are skipped. Saved WinSCP
 passwords, including the proxy's and the tunnel's, stay in the original file.
 
 UniTerm import reads a `.utm` export. SSH (including SFTP and SCP), RDP, VNC,

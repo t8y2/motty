@@ -3,7 +3,10 @@ package workbench
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"motty/internal/sshconn"
 
 	"github.com/vivaui/viva/app"
 )
@@ -56,6 +59,28 @@ func TestImportingWindTermAutoLoginAddsAccountAndSavesPassword(t *testing.T) {
 	value, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart))
 	if err != nil || !found || value != "hunter2" {
 		t.Fatalf("saved password = %q found=%v err=%v, want hunter2", value, found, err)
+	}
+}
+
+func TestImportedWindTermKeyKeepsDefaultIdentityFallback(t *testing.T) {
+	path := writeWindTermImportFile(t, false, `[{
+		"session.label":"Web","session.protocol":"SSH","session.target":"web.example.com",
+		"ssh.identityFilePath.windows":"C:\\other-machine\\key"
+	}]`)
+	options := freshOptions(t)
+	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
+	state := newTestState(t, options)
+	state.Click(hitImportSessions)
+	state.Click(hitImportWindTerm)
+	state.Click(hitImportConnectionsOnly)
+	if len(state.hosts) != 1 {
+		t.Fatalf("hosts = %v", state.hosts)
+	}
+	var catalog hostCatalog
+	got := catalog.authenticationFor(state.hosts[0]).IdentityFiles
+	want := append([]string{`C:\other-machine\key`}, sshconn.DefaultIdentityFiles()...)
+	if !slices.Equal(got, want) || len(want) < 2 {
+		t.Fatalf("identity order = %q, want %q", got, want)
 	}
 }
 

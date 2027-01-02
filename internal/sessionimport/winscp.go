@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"motty/internal/ftpclient"
 )
 
 var errWinSCPNotRegular = errors.New("not a regular file")
@@ -29,6 +31,9 @@ type winSCPSite struct {
 	KeyPath string
 	Proxy   *OutboundProxy
 	Jump    *SSHJump
+	// FTP is set for an FTP site, whose encryption FTPMode is.
+	FTP     bool
+	FTPMode ftpclient.TLSMode
 }
 
 type winSCPConfig []string
@@ -66,7 +71,7 @@ func (c winSCPConfig) sections() []winSCPSection {
 	return sites
 }
 
-// ParseWinSCP reads SFTP and SCP sites from a WinSCP INI file.
+// ParseWinSCP reads SFTP, SCP and FTP sites from a WinSCP INI file.
 func ParseWinSCP(path string) (Result, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -103,6 +108,9 @@ func ParseWinSCP(path string) (Result, error) {
 		entry := Entry{
 			Protocol: SSH, Name: name, Group: group, Host: site.Host,
 			User: site.User, Port: int(site.Port), Source: source,
+		}
+		if site.FTP {
+			entry.Protocol, entry.FTPMode = FTP, site.FTPMode
 		}
 		if site.KeyPath != "" || site.Proxy != nil || site.Jump != nil {
 			entry.SSHSettings = &SSHSettings{Proxy: site.Proxy, Jump: site.Jump}
@@ -144,8 +152,8 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 		}
 		key, value = strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value)
 		switch key {
-		case "hostname", "username", "portnumber", "fsprotocol", "publickeyfile", "isworkspace",
-			"proxymethod", "proxyhost", "proxyport", "proxyusername",
+		case "hostname", "username", "portnumber", "fsprotocol", "ftps", "publickeyfile", "isworkspace",
+			"proxymethod", "proxyhost", "proxyport", "proxyusername", "ftpproxylogontype",
 			"tunnel", "tunnelhostname", "tunnelportnumber", "tunnelusername", "tunnelpublickeyfile":
 			if _, duplicate := fields[key]; duplicate {
 				return winSCPSite{}, false
@@ -167,8 +175,9 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 		case "fsprotocol":
 			protocol, err := strconv.Atoi(value)
 			// WinSCP's factory default is 1 (SFTP with SCP fallback).
-			// It also supports 0 (SCP) and 2 (SFTP only).
-			ok = err == nil && protocol >= 0 && protocol <= 2
+			// It also supports 0 (SCP), 2 (SFTP only) and 5 (FTP).
+			site.FTP = protocol == 5
+			ok = err == nil && (protocol >= 0 && protocol <= 2 || site.FTP)
 		case "isworkspace":
 			ok = value == "0" || strings.EqualFold(value, "false")
 		}
@@ -184,7 +193,30 @@ func (c winSCPConfig) parse(s winSCPSection) (winSCPSite, bool) {
 	}
 	proxy, jump, ok := parseWinSCPRoute(fields)
 	site.Proxy, site.Jump = proxy, jump
+	if ok && site.FTP {
+		// An FTP host has no jump host and can't log in through an FTP proxy, so
+		// a site that needs either is not read.
+		site.KeyPath = ""
+		site.FTPMode, ok = winSCPFTPMode(fields["ftps"])
+		logon := fields["ftpproxylogontype"]
+		ok = ok && jump == nil && (logon == "" || logon == "0")
+	}
 	return site, ok
+}
+
+// winSCPFTPMode reads the encryption of an FTP site. WinSCP leaves the key out
+// of a site without any. Motty supports explicit TLS (3), while WinSCP
+// explicit SSL (2) requires a different authentication command.
+func winSCPFTPMode(value string) (ftpclient.TLSMode, bool) {
+	switch value {
+	case "", "0":
+		return ftpclient.TLSOff, true
+	case "1":
+		return ftpclient.TLSImplicit, true
+	case "3":
+		return ftpclient.TLSRequired, true
+	}
+	return ftpclient.TLSOff, false
 }
 
 func parseWinSCPRoute(fields map[string]string) (*OutboundProxy, *SSHJump, bool) {

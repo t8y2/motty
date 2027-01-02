@@ -745,7 +745,7 @@ func (w *detachedPanelWindow) declareViewBody() {
 		state.declareDetachedAssistantBody(body)
 	}
 	if w.formOpen {
-		state.declareFormDialogFor(&w.form)
+		state.declareFormDialogFor(&w.form, w.formSerial)
 	}
 }
 
@@ -1059,6 +1059,7 @@ func (w *detachedPanelWindow) submitForm() {
 	}
 	if message != "" {
 		form.dialogError = message
+		form.revealProblem = true
 		return
 	}
 	w.closeForm()

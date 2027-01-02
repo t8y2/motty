@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,10 +23,16 @@ func ParseCCSwitchSQLite(path string) ([]Candidate, error) {
 	if info.Size() > MaxSQLiteBytes {
 		return nil, fmt.Errorf("%w: %d bytes", ErrTooLarge, info.Size())
 	}
-	if strings.ContainsAny(path, "?#") {
-		return nil, fmt.Errorf("%w: unsupported database path", ErrMalformed)
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
-	db, err := sql.Open("sqlite", "file:"+strings.ReplaceAll(path, "\\", "/")+"?mode=ro&_pragma=busy_timeout(3000)")
+	slashed := filepath.ToSlash(absolute)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed // C:/dir becomes /C:/dir.
+	}
+	uri := url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=ro&_pragma=busy_timeout(3000)"}
+	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}

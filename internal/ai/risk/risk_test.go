@@ -49,7 +49,7 @@ var exact = []tc{
 	{"{ ls; pwd; }", Low}, {"echo a\\\nb", Low}, {"f() { ls; }; f", Low}, {"awk 'BEGIN{print 1}'", Low}, {"journalctl --disk-usage", Low},
 
 	// --- Medium
-	{"mkdir -p a/b", Medium}, {"touch x", Medium}, {"cp a b", Medium}, {"mv a b", Medium}, {"tee out.txt", Medium}, {"ln -s a b", Medium},
+	{"mkdir -p a/b", Medium}, {"touch x", Medium}, {"cp a b", Medium}, {"mv a b", Medium}, {"tee out.txt", Medium}, {"ln -s a b", Medium}, {"ln a.conf /etc/a.conf", Medium}, {"ln -t /etc a.conf", Medium}, {"install -gstaff a b", Medium},
 	{"echo hi > f", Medium}, {"echo hi >> f", Medium}, {"echo hi | tee -a f", Medium}, {"ls > files.txt", Medium}, {"cat a b > c", Medium},
 	{"sed -i 's/a/b/' f", Medium}, {"sed -i.bak s/a/b/ f", Medium}, {"git commit -m 'x'", Medium}, {"git add .", Medium}, {"git checkout -b feature", Medium},
 	{"git checkout main", Medium}, {"git pull", Medium}, {"git push", Medium}, {"git push origin main", Medium}, {"git merge dev", Medium}, {"git fetch --all", Medium},
@@ -97,7 +97,7 @@ var exact = []tc{
 	{"/bin/rm x", High}, {"r\\m x", High}, {"'rm' x", High}, {"\"r\"\"m\" x", High}, {"\\rm x", High},
 	{"mount /dev/sdb1 /mnt", High}, {"umount /mnt", High}, {"sysctl -w net.ipv4.ip_forward=1", High}, {"modprobe x", High}, {"swapoff -a", High},
 	{"echo x > /etc/hosts", High}, {"echo x >> /etc/ssh/ssh_config", High}, {"tee /etc/foo", High}, {"cp a /etc/foo", High}, {"mv a /usr/local/bin/a", High}, {"sed -i s/a/b/ /etc/hosts", High},
-	{"curl -o /usr/local/bin/x https://example.com", High}, {"echo x > ~/.ssh/authorized_keys", High}, {"cat a > /etc/passwd", High}, {"mv a /dev/null", High}, {"tar xf a.tgz -C /", High},
+	{"curl -o /usr/local/bin/x https://example.com", High}, {"echo x > ~/.ssh/authorized_keys", High}, {"cat a > /etc/passwd", High}, {"mv a /dev/null", High}, {"install a.conf /etc/a.conf", High}, {"install -t /etc a.conf", High}, {"install -m0644 -oroot -groot -t /etc a.conf", High}, {"mv -S -timestamp a.conf /etc", High}, {"mv --suffix -timestamp a.conf /etc", High}, {"mv -t /dev/null a", High}, {"cp -t /etc a.conf", High}, {"cp --target-directory=/etc a.conf", High}, {"tar xf a.tgz -C /", High},
 	{"npm uninstall x", High}, {"pip uninstall x", High}, {"apt remove nginx", High}, {"apt-get purge x", High}, {"yum remove x", High}, {"brew uninstall x", High}, {"pacman -Rns x", High},
 	{"dpkg -r x", High}, {"rpm -e x", High}, {"npx something", High}, {"npm run build", High}, {"make", High}, {"make install", High}, {"tmux send-keys ls Enter", High},
 	{"sudo rm -rf /tmp/x", High}, {"cd /tmp; rm -rf a", High}, {"ls && rm a", High}, {"ls | rm", High}, {"LD_PRELOAD=/x ls", High},
@@ -133,6 +133,7 @@ var exact = []tc{
 	{"shutdown -h now", Critical}, {"shutdown now", Critical}, {"reboot", Critical}, {"halt", Critical}, {"poweroff", Critical}, {"init 0", Critical}, {"init 6", Critical},
 	{"telinit 0", Critical}, {"systemctl poweroff", Critical}, {"systemctl reboot", Critical}, {"sudo reboot", Critical}, {"sudo shutdown -r now", Critical}, {"kexec -e", Critical},
 	{"mv / /tmp", Critical}, {"mv /etc /etc.bak", Critical}, {"mv /usr/* /tmp", Critical}, {"mv /bin /bin2", Critical}, {"mv ~/.ssh/authorized_keys /tmp", Critical},
+	{"mv -t /tmp /etc", Critical}, {"mv --target-directory=/tmp /etc", Critical}, {"mv --target-directory /tmp /etc", Critical}, {"mv -ft /tmp ~/.ssh/authorized_keys", Critical}, {"mv -t/tmp /etc", Critical}, {"cp -t /dev/sdb img", Critical},
 	{"iptables -F", Critical}, {"iptables -X", Critical}, {"iptables --flush", Critical}, {"iptables -P INPUT DROP", Critical}, {"ip6tables -F", Critical},
 	{"nft flush ruleset", Critical}, {"ufw reset", Critical}, {"ufw disable", Critical},
 	{"rm ~/.ssh/authorized_keys", Critical}, {"rm -f ~/.ssh/authorized_keys", Critical}, {"rm /etc/ssh/sshd_config", Critical}, {"rm ~/.ssh/id_rsa", Critical},
@@ -449,5 +450,16 @@ func BenchmarkClassify(b *testing.B) {
 				Classify(cmd)
 			}
 		})
+	}
+}
+
+func TestTargetOperands(t *testing.T) {
+	input := []word{
+		{text: "--strip-program"}, {text: "strip"},
+		{text: "-s"}, {text: "source"},
+		{text: "-gstaff"}, {text: "-toutput"},
+	}
+	if got := joinText(targetOperands(input, "tSmog", installValueOptions)); got != "source output" {
+		t.Fatalf("install operands = %q, want source output", got)
 	}
 }

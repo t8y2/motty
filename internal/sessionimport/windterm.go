@@ -13,6 +13,7 @@ import (
 	"hash"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golang.org/x/crypto/pbkdf2"
@@ -154,13 +155,7 @@ func (login windTermLogin) publicKey() (string, string) {
 	if json.Unmarshal(raw, &key) != nil {
 		return "", ""
 	}
-	path := ""
-	for _, candidate := range []string{key.WindowsPath, key.MacOSPath, key.LinuxPath} {
-		if value := strings.TrimSpace(candidate); value != "" {
-			path = value
-			break
-		}
-	}
+	path := windTermPlatformPath(key.WindowsPath, key.MacOSPath, key.LinuxPath)
 	passphrase := ""
 	for _, candidate := range []string{key.WindowsPass, key.MacOSPass, key.LinuxPass} {
 		if candidate != "" {
@@ -394,9 +389,27 @@ func windTermFieldEncrypted(field windTermJSONString) bool {
 }
 
 func windTermIdentityPath(session windTermSession) string {
-	for _, candidate := range []string{session.Identity, session.IdentityWin, session.IdentityMac, session.IdentityLinux, session.IdentityPlain} {
+	for _, candidate := range []string{session.Identity, windTermPlatformPath(session.IdentityWin, session.IdentityMac, session.IdentityLinux), session.IdentityPlain} {
 		if value := strings.TrimSpace(candidate); value != "" {
 			return value
+		}
+	}
+	return ""
+}
+
+// windTermPlatformPath picks the key path of this system from the three
+// WindTerm keeps, or the first one there is.
+func windTermPlatformPath(windows, macOS, linux string) string {
+	paths := []string{windows, macOS, linux}
+	switch runtime.GOOS {
+	case "darwin":
+		paths = []string{macOS, windows, linux}
+	case "linux":
+		paths = []string{linux, windows, macOS}
+	}
+	for _, path := range paths {
+		if path = strings.TrimSpace(path); path != "" {
+			return path
 		}
 	}
 	return ""
@@ -479,8 +492,13 @@ func (source *WindTermSessions) build(cipher *windTermCipher) (Result, int) {
 		if user == "" {
 			user = targetUser
 		}
-		if keyPath != "" {
-			result.Keys++
+		var settings *SSHSettings
+		if kind == SSH && keyPath != "" {
+			if key, ok := localKeyPath(keyPath); ok {
+				settings = &SSHSettings{IdentityFiles: []string{key}, KeepDefaultIdentities: true}
+			} else {
+				result.Keys++
+			}
 		}
 		group, cut := windTermGroup(session.Group)
 		shortened = shortened || cut
@@ -488,7 +506,7 @@ func (source *WindTermSessions) build(cipher *windTermCipher) (Result, int) {
 		result.add(Entry{
 			Name: session.Label, Group: group,
 			Protocol: kind, Host: host, Port: int(session.Port), User: user, Password: password,
-			Command: session.AutoExecution, Source: source.name,
+			SSHSettings: settings, Command: session.AutoExecution, Source: source.name,
 		})
 		if len(result.Entries) > before && plainSecret {
 			result.PlainSecrets++

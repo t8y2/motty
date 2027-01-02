@@ -5,7 +5,7 @@
 [app]
 name = "Motty"
 id = "dev.motty.app"
-version = "0.5.24"
+version = "0.5.25"
 executable = "motty"
 package = "./cmd/motty"
 icon = "assets/icon.png"
@@ -17,6 +17,9 @@ name = "Markdown document"
 extensions = ["md", "markdown"]
 mime = "text/markdown"
 uti = "net.daringfireball.markdown"
+# Linux packages must not register text/markdown: a shared registered type
+# takes over the desktop's xdg-open choice for every .md file (#4122).
+platforms = ["darwin", "windows"]
 
 [[app.file_types]]
 name = "Folder"

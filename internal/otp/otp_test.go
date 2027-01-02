@@ -120,6 +120,21 @@ func TestParseDecodesTheLabelOnce(t *testing.T) {
 	}
 }
 
+func TestStringRoundTripsIssuerWithColon(t *testing.T) {
+	original, err := Parse("otpauth://totp/alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=example.com%3A8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := original.String()
+	again, err := Parse(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Issuer != "example.com:8443" || again.Account != "alice@example.com" {
+		t.Fatalf("round trip %q: issuer %q account %q", encoded, again.Issuer, again.Account)
+	}
+}
+
 func TestRemainingCountsDownWithinThePeriod(t *testing.T) {
 	secret := Secret{Kind: TOTP, Period: 30}
 	if got := secret.Remaining(time.Unix(59, 0)); got != time.Second {
