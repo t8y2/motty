@@ -614,8 +614,16 @@ func (cache *rowCache) markCells(line term.Row, count int, rules *highlight.Set)
 		return nil
 	}
 	text, owner := cache.hlText[:0], cache.hlCell[:0]
+	end := count
+	marked := 0
+	if len(line.Marks) > 0 {
+		marked = int(line.Marks[len(line.Marks)-1].Col) + 1
+	}
+	for end > marked && line.Cells[end-1].R == 0 && line.Cells[end-1].Attr&term.WideTail == 0 {
+		end--
+	}
 	markIndex := 0
-	for x := 0; x < count; x++ {
+	for x := 0; x < end; x++ {
 		cell := line.Cells[x]
 		if cell.Attr&term.WideTail != 0 {
 			continue
@@ -643,13 +651,17 @@ func (cache *rowCache) markCells(line term.Row, count int, rules *highlight.Set)
 			markIndex++
 		}
 	}
+	// Compacted spaces participate in matching but own no drawable cells.
+	for range line.OmittedSpaces {
+		text = append(text, ' ')
+	}
 	cache.hlText, cache.hlCell = text, owner
 	marks := markBuffer(&cache.hlMarks, len(text))
 	if !rules.Mark(text, marks) {
 		return nil
 	}
 	cells := markBuffer(&cache.hlCells, count)
-	for index, color := range marks {
+	for index, color := range marks[:len(owner)] {
 		if color != highlight.None {
 			cells[owner[index]] = color
 		}
@@ -719,13 +731,13 @@ func (cache *rowCache) markLogicalCells(group *logicalHighlight, logical []term.
 		rowCount := min(len(rowCells), cols)
 		if rowIndex < len(logical)-1 {
 			rowCount = min(rowCount, row.Used)
-			marked := 0
-			if len(row.Marks) > 0 {
-				marked = int(row.Marks[len(row.Marks)-1].Col) + 1
-			}
-			for rowCount > marked && rowCells[rowCount-1].R == 0 && rowCells[rowCount-1].Attr&term.WideTail == 0 {
-				rowCount--
-			}
+		}
+		marked := 0
+		if len(row.Marks) > 0 {
+			marked = int(row.Marks[len(row.Marks)-1].Col) + 1
+		}
+		for rowCount > marked && rowCells[rowCount-1].R == 0 && rowCells[rowCount-1].Attr&term.WideTail == 0 {
+			rowCount--
 		}
 		markIndex := 0
 		for x := 0; x < rowCount; x++ {
@@ -760,6 +772,12 @@ func (cache *rowCache) markLogicalCells(group *logicalHighlight, logical []term.
 		}
 	}
 
+	// Only a hard-ended row can have a compacted suffix.
+	if len(logical) > 0 {
+		for range logical[len(logical)-1].OmittedSpaces {
+			text = append(text, ' ')
+		}
+	}
 	cache.hlLogicalText = text
 	cache.hlOwnerRow = ownerRow
 	cache.hlOwnerCol = ownerCol
@@ -770,7 +788,7 @@ func (cache *rowCache) markLogicalCells(group *logicalHighlight, logical []term.
 	}
 
 	cells := markBuffer(&group.cells, len(logical)*cols)
-	for index, color := range marks {
+	for index, color := range marks[:len(ownerRow)] {
 		if color != highlight.None {
 			cells[int(ownerRow[index])*cols+int(ownerCol[index])] = color
 		}

@@ -89,8 +89,11 @@ type line struct {
 	logical    uint64 // the logical line this row belongs to; see line_identity.go
 	at         int64  // unix seconds of the first write; 0 when unrecorded
 	version    uint32
-	used       int // one past the last column written since the line was recycled
-	wrapped    bool
+	// spaceEnd is one past the last written space omitted from a compact
+	// row. Unwritten padding beyond it is not part of the line's text.
+	spaceEnd uint16
+	used     int // one past the last column written since the line was recycled
+	wrapped  bool
 	// reflowed marks a wrapped row whose link to the row below was rebuilt by a
 	// reflow rather than observed as live output. Its program may still be about
 	// to redraw from that link's continuation row; see startHardLine.
@@ -111,8 +114,12 @@ type Row struct {
 	Marks   []Mark
 	ID      uint64
 	Version uint32
-	Used    int
-	Wrapped bool
+	// OmittedSpaces counts trailing spaces written by the program but
+	// omitted from Cells by scrollback compaction. They still belong to
+	// the text, even if a resize places them beyond the right margin.
+	OmittedSpaces uint16
+	Used          int
+	Wrapped       bool
 	// WrittenMillis is when the line was last written, in unix milliseconds,
 	// or 0 when stamping is off (see SetClockMillis) or nothing was written to
 	// it. Rewriting or erasing the line moves it forward.
