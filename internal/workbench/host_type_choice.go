@@ -125,6 +125,11 @@ var hostTypeCatalog = [...]hostTypeSpec{
 		desc: func(m i18n.HostTypeMessages) string { return m.DescET },
 	},
 	{
+		kind: connectionTsshd, group: hostTypeGroupTerminal, tone: hostTypeToneTerminal,
+		icon: icons.RadioTower, port: "", aliases: "tsshd tssh trzsz udp quic roaming ssh",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescTsshd },
+	},
+	{
 		kind: connectionTelnet, group: hostTypeGroupTerminal, tone: hostTypeToneTerminal,
 		icon: icons.SquareTerminal, port: "23", aliases: "telnet switch router legacy",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescTelnet },

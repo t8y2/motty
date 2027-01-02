@@ -4548,10 +4548,12 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 				if !split {
 					b.protocol = ui.Slot().Height(34).MarginSides(0, 0, 10, 0)
 				}
-				if editor.bootTerminal() {
+				if editor.bootTerminal() || editor.tsshdTerminal() {
 					hint := state.messages.Tools.MoshHint
 					if editor.etTerminal() {
 						hint = state.messages.Tools.ETHint
+					} else if editor.tsshdTerminal() {
+						hint = state.messages.Tools.TsshdHint
 					}
 					ui.Paragraph(hint, 2).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(16)
 				}

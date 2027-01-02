@@ -56,7 +56,10 @@ func sshDefaultIdleKeepAlive(seconds int) idleKeepAlivePreset {
 // and shares no connection between tabs.
 func (defaults newSSHHostDefaults) applyTo(host *Host) {
 	if !host.bootTerminal() {
-		host.ForwardX11, host.AgentForward, host.ShareTabs = defaults.forwardX11, defaults.agentForward, defaults.shareTabs
+		if !host.tsshd() {
+			host.ForwardX11, host.AgentForward = defaults.forwardX11, defaults.agentForward
+		}
+		host.ShareTabs = defaults.shareTabs
 	}
 	host.NoHistory, host.AutoRecord = defaults.noHistory, defaults.autoRecord
 	host.IdleKeepAlive = defaults.idleKeepAlive.duration()

@@ -44,7 +44,10 @@ type Host struct {
 	// ETPort is etserver's port for an Eternal Terminal host: it differs from
 	// the SSH port, which the bootstrap uses.
 	ETPort uint16
-	Line   serial.Settings
+	// TsshdPort is an optional UDP port or port range (e.g. "61001-61999")
+	// passed to tsshd --port; empty uses tsshd's default range.
+	TsshdPort string
+	Line      serial.Settings
 	// DeleteKeys specifies the legacy Backspace and Delete sequences for the host.
 	DeleteKeys term.DeleteKeys
 	// EnterCRLF sends CR LF for a plain Enter. The default sends CR.

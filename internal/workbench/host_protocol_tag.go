@@ -17,6 +17,9 @@ func (state *State) hostProtocolTagLabel(host Host) string {
 	if host.et() {
 		return state.messages.Tools.ProtocolET
 	}
+	if host.tsshd() {
+		return state.messages.Tools.ProtocolTsshd
+	}
 	return state.hostProtocolChoiceLabel(host.Protocol)
 }
 

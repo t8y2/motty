@@ -149,6 +149,7 @@ type remoteLiveness struct {
 	dead     atomic.Bool
 	alive    atomic.Pointer[func() bool]
 	endpoint atomic.Pointer[EndpointVerifier]
+	abort    func()
 }
 
 // WithNumericOwners keeps an SFTP listing from reading account databases
@@ -260,6 +261,8 @@ func (client remote) Close() error {
 		// pkg/sftp's Close waits for the lock a blocked write holds, so on a
 		// stalled connection it would never get to end the reads.
 		client.stream.Abort()
+	} else if client.liveness != nil && client.liveness.abort != nil {
+		client.liveness.abort()
 	}
 	err := client.Client.Close()
 	if errors.Is(err, io.EOF) {
@@ -288,6 +291,55 @@ func IsChannelNoise(err error) bool {
 // Open starts one SFTP subsystem over an authenticated SSH connection.
 func Open(client *ssh.Client) (Remote, error) {
 	return OpenWithin(context.Background(), client)
+}
+
+// OpenPipe starts an SFTP client over an already-opened subsystem stream (such
+// as a tsshd sftp subsystem session). When abort is non-nil it is called on
+// context cancellation during startup and before closing the SFTP client so a
+// stalled transport cannot block Close.
+func OpenPipe(ctx context.Context, r io.Reader, w io.WriteCloser, abort func()) (Remote, error) {
+	if r == nil || w == nil {
+		return nil, errors.New("sftp: missing subsystem pipe")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		if abort != nil {
+			abort()
+		}
+		return nil, fmt.Errorf("sftp: start subsystem: %w", err)
+	}
+	stop := context.AfterFunc(ctx, func() {
+		if abort != nil {
+			abort()
+		}
+	})
+	opened, err := sftp.NewClientPipe(r, w)
+	stopped := stop()
+	if err != nil {
+		if abort != nil {
+			abort()
+		}
+		return openedRemote(ctx, nil, nil, err)
+	}
+	if !stopped {
+		if abort != nil {
+			abort()
+		}
+		_ = opened.Close()
+		canceled := ctx.Err()
+		if canceled == nil {
+			canceled = context.Canceled
+		}
+		return openedRemote(ctx, nil, nil, canceled)
+	}
+	liveness := &remoteLiveness{abort: abort}
+	go func() {
+		_ = opened.Wait()
+		liveness.dead.Store(true)
+	}()
+	return remote{Client: opened, liveness: liveness}, nil
 }
 
 // subsystemStallTimeout bounds how long one step of starting a subsystem waits

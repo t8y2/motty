@@ -100,6 +100,7 @@ var (
 	hitDialogEncoding          = tree.ID(shellHits, "dialog-encoding")
 	hitDialogPort              = tree.ID(shellHits, "dialog-port")
 	hitDialogETPort            = tree.ID(shellHits, "dialog-et-port")
+	hitDialogTsshdPort         = tree.ID(shellHits, "dialog-tsshd-port")
 	hitDialogTags              = tree.ID(shellHits, "dialog-tags")
 	hitDialogIcon              = tree.ID(shellHits, "dialog-icon")
 	hitHostKeyTrust            = tree.ID(shellHits, "host-key-trust")
@@ -4452,7 +4453,7 @@ func isHostTagsTarget(id gfx.ID) bool {
 // isDialogField reports whether a hit is one of the New Host dialog's text fields.
 func isDialogField(id gfx.ID) bool {
 	switch id {
-	case hitDialogLabel, hitDialogAddress, hitDialogUser, hitDialogPassword, hitDialogPassphrase, hitDialogGroup, hitDialogPort, hitDialogETPort, hitDialogTags,
+	case hitDialogLabel, hitDialogAddress, hitDialogUser, hitDialogPassword, hitDialogPassphrase, hitDialogGroup, hitDialogPort, hitDialogETPort, hitDialogTsshdPort, hitDialogTags,
 		hitDialogIdleInterval, hitDialogIdleCustomInput, hitDialogResolution, hitDialogNotes:
 		return true
 	}
@@ -4486,6 +4487,8 @@ func fieldForDialogHit(id gfx.ID) hostField {
 		return fieldNotes
 	case hitDialogETPort:
 		return fieldETPort
+	case hitDialogTsshdPort:
+		return fieldTsshdPort
 	default:
 		return fieldPort
 	}

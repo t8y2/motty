@@ -114,6 +114,7 @@ const (
 	connectionSSH
 	connectionMosh
 	connectionET
+	connectionTsshd
 	connectionTelnet
 	connectionSerial
 	connectionVNC
@@ -129,7 +130,7 @@ const (
 
 func (kind hostConnectionType) protocol() hostProtocol {
 	switch kind {
-	case connectionMosh, connectionET, connectionSSH:
+	case connectionMosh, connectionET, connectionTsshd, connectionSSH:
 		return protocolSSH
 	case connectionSFTP:
 		return protocolSFTP
@@ -163,6 +164,8 @@ func (kind hostConnectionType) terminal() hostTerminal {
 		return terminalMosh
 	case connectionET:
 		return terminalET
+	case connectionTsshd:
+		return terminalTsshd
 	}
 	return terminalSSH
 }
@@ -172,7 +175,7 @@ func (kind hostConnectionType) terminal() hostTerminal {
 // cannot be reached from an address alone report false.
 func (kind hostConnectionType) quickConnectTarget() (hostProtocol, hostTerminal, bool) {
 	switch kind {
-	case connectionSSH, connectionMosh, connectionET:
+	case connectionSSH, connectionMosh, connectionET, connectionTsshd:
 		return protocolSSH, kind.terminal(), true
 	case connectionFTP, connectionSFTP:
 		return kind.protocol(), terminalSSH, true
@@ -196,6 +199,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 			return connectionMosh
 		case terminalET:
 			return connectionET
+		case terminalTsshd:
+			return connectionTsshd
 		}
 		return connectionSSH
 	}
@@ -228,7 +233,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 
 // hostConnectionChoices are the connection types the host dialog offers, in
 // the order its chooser lists them.
-var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionSFTP, connectionLocal, connectionWSL}
+var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionTsshd, connectionWeb, connectionFTP, connectionSFTP, connectionLocal, connectionWSL}
 
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
@@ -252,6 +257,8 @@ func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 		return state.messages.Tools.ProtocolMosh
 	case connectionET:
 		return state.messages.Tools.ProtocolET
+	case connectionTsshd:
+		return state.messages.Tools.ProtocolTsshd
 	case connectionWeb:
 		return state.messages.Tools.ProtocolWeb
 	}
@@ -530,6 +537,10 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 			if editor.etTerminal() {
 				slots.etPort = ui.Slot().Height(rowHeight)
 				state.declareHostTextField(slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
+			}
+			if editor.tsshdTerminal() {
+				slots.tsshdPort = ui.Slot().Height(rowHeight)
+				state.declareHostTextField(slots.tsshdPort, &form.fieldTsshdPort, hitDialogTsshdPort, &editor.tsshdPort, tools.FieldTsshdPort, tools.FieldTsshdPortPlaceholder, false, rowHeight)
 			}
 		case protocolSPICE:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
@@ -1056,7 +1067,7 @@ func (state *State) hostEndpointRows() int {
 		if state.hostAsksKeyPassphrase() {
 			rows++
 		}
-		if state.editor.etTerminal() {
+		if state.editor.etTerminal() || state.editor.tsshdTerminal() {
 			rows++
 		}
 		return rows
@@ -1110,7 +1121,7 @@ func (state *State) hostFormHeight(sections hostSections, split bool, availWidth
 				height += sections.otp * passwordTOTPRowHeight
 			}
 		}
-		if editor.bootTerminal() {
+		if editor.bootTerminal() || editor.tsshdTerminal() {
 			height += 36
 		}
 		// Folder fields have their own disclosure inside Advanced.

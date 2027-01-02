@@ -111,3 +111,13 @@ USE OR PERFORMANCE OF THIS SOFTWARE.
 Except as contained in this notice, the name of a copyright holder shall not be
 used in advertising or otherwise to promote the sale, use or other dealings in
 this Software without prior written authorization of the copyright holder.
+
+## tsshd protocol client and github.com/trzsz/quic-go
+
+`internal/tsshd` implements the client half of the
+[trzsz/tsshd](https://github.com/trzsz/tsshd) protocol (v0.1.12), Copyright
+(c) 2024-2026 The Trzsz SSH Authors, licensed under the MIT License. The full
+license text is in `internal/tsshd/LICENSE` and notes on the client-only
+implementation are in `internal/tsshd/NOTICE.md`. It uses
+[github.com/trzsz/quic-go](https://github.com/trzsz/quic-go), licensed under the
+MIT License.

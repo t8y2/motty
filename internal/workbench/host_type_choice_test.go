@@ -93,7 +93,7 @@ func TestHostTypeSidebarFocusAndKeyboardNavigation(t *testing.T) {
 	// Move through the terminal group and across the divider to RDP.
 	first := hitHostTypeChoice.At(int(connectionSSH))
 	current := first
-	for _, kind := range []hostConnectionType{connectionMosh, connectionET, connectionTelnet, connectionRDP} {
+	for _, kind := range []hostConnectionType{connectionMosh, connectionET, connectionTsshd, connectionTelnet, connectionRDP} {
 		result := state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: current})
 		want := hitHostTypeChoice.At(int(kind))
 		if !result.Handled || result.Focus != want {
