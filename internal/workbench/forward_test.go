@@ -353,6 +353,12 @@ func TestForwardBindAddressesSurviveRestart(t *testing.T) {
 	addForwardRuleWithBind(t, state, "IPv4", "127.0.0.1", 8080, "example.test", 80)
 	addForwardRuleWithBind(t, state, "IPv6", "::1", 8080, "example.test", 80)
 	saved := state.snapshot()
+	if _, shared := saved.ForwardBindAddresses[forwardBindKey(state.forwards[1])]; shared {
+		t.Fatalf("duplicate-endpoint forwards used the endpoint-only key: %v", saved.ForwardBindAddresses)
+	}
+	if got := saved.ForwardBindAddresses[labeledForwardBindKey(state.forwards[1])]; got != "::1" {
+		t.Fatalf("labeled bind address = %q, want %q", got, "::1")
+	}
 
 	restarted := newTestState(t, testOptions(t))
 	restarted.restoreForwardsWithBindAddresses(saved.Forwards, saved.ForwardBindAddresses)
@@ -367,7 +373,8 @@ func TestForwardBindAddressesSurviveRestart(t *testing.T) {
 }
 
 func TestForwardBindAddressesDoNotFollowReassignedIDs(t *testing.T) {
-	state := newTestState(t, testOptions(t))
+	_, options := newWorld(t)
+	state := newTestState(t, options)
 	addForwardRuleWithBind(t, state, "Local", "0.0.0.0", 8080, "example.test", 80)
 	saved := state.snapshot()
 	synced := saved.Forwards[0]
@@ -382,28 +389,52 @@ func TestForwardBindAddressesDoNotFollowReassignedIDs(t *testing.T) {
 	if got := state.forwards[0].listenHost(); got != defaultForwardBindAddress {
 		t.Fatalf("synced forward inherited local bind address %q", got)
 	}
+	if got := state.forwards[1].listenHost(); got != "0.0.0.0" {
+		t.Fatalf("renumbered local forward bind address = %q, want %q", got, "0.0.0.0")
+	}
+
+	if err := state.saveWithResult(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newTestState(t, options)
+	if len(reloaded.forwards) != 2 || reloaded.forwards[0].ID != synced.ID || reloaded.forwards[1].ID == synced.ID {
+		t.Fatalf("reloaded forwards = %+v", reloaded.forwards)
+	}
+	if got := reloaded.forwards[0].listenHost(); got != defaultForwardBindAddress {
+		t.Fatalf("reloaded synced forward bind address = %q, want %q", got, defaultForwardBindAddress)
+	}
+	if got := reloaded.forwards[1].listenHost(); got != "0.0.0.0" {
+		t.Fatalf("reloaded local forward bind address = %q, want %q", got, "0.0.0.0")
+	}
 }
 
-func TestForwardBindAddressesMigrateLegacyKeys(t *testing.T) {
+func TestForwardBindAddressesSurviveRename(t *testing.T) {
 	for _, id := range []uint32{0, 7} {
 		t.Run(fmt.Sprint(id), func(t *testing.T) {
 			state := newTestState(t, testOptions(t))
 			entry := savedForward{
-				ID: id, Label: "Legacy", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22,
+				ID: id, Label: "Original", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22,
 				LocalPort: 8080, DestinationHost: "example.test", DestinationPort: 80,
 			}
 			key := joinKey("", "prod.example.com", "deploy", "22", "8080", "example.test", "80")
-			state.restoreForwardsWithBindAddresses([]savedForward{entry}, map[string]string{key: "::1"})
+			record, ok := forwardRecordFromSaved(entry, id)
+			if !ok {
+				t.Fatalf("invalid forward fixture: %+v", entry)
+			}
+			labeledKey := labeledForwardBindKey(record)
+			state.restoreForwardsWithBindAddresses([]savedForward{entry}, map[string]string{labeledKey: "::1"})
 			if len(state.forwards) != 1 || state.forwards[0].listenHost() != "::1" {
-				t.Fatalf("restored legacy forward = %+v", state.forwards)
+				t.Fatalf("restored labeled forward = %+v", state.forwards)
 			}
 			saved := state.snapshot()
-			if _, legacy := saved.ForwardBindAddresses[key]; legacy {
-				t.Fatal("snapshot kept the legacy bind key")
+			if len(saved.ForwardBindAddresses) != 1 || saved.ForwardBindAddresses[key] != "::1" {
+				t.Fatalf("snapshot bind addresses = %v, want only %q: %q", saved.ForwardBindAddresses, key, "::1")
 			}
-			state.restoreForwardsWithBindAddresses(saved.Forwards, saved.ForwardBindAddresses)
+			renamed := saved.Forwards[0]
+			renamed.Label = "Renamed"
+			state.restoreForwardsWithBindAddresses([]savedForward{renamed}, saved.ForwardBindAddresses)
 			if len(state.forwards) != 1 || state.forwards[0].listenHost() != "::1" {
-				t.Fatalf("restored migrated forward = %+v", state.forwards)
+				t.Fatalf("renamed forward = %+v", state.forwards)
 			}
 		})
 	}

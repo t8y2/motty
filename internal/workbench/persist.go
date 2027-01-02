@@ -1229,13 +1229,8 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	}
 	for _, forward := range state.forwards {
 		saved.Forwards = append(saved.Forwards, savedForwardOf(forward))
-		if address := bindAddressForSave(strings.TrimSpace(forward.BindAddress)); address != "" {
-			if saved.ForwardBindAddresses == nil {
-				saved.ForwardBindAddresses = make(map[string]string)
-			}
-			saved.ForwardBindAddresses[forwardBindKey(forward)] = address
-		}
 	}
+	saved.ForwardBindAddresses = forwardBindAddresses(state.forwards)
 	for _, route := range state.proxies {
 		target, targetOK := state.hostByID(route.TargetID)
 		jump, jumpOK := state.hostByID(route.JumpID)

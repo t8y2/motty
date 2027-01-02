@@ -149,7 +149,7 @@ func savedForwardRecordID(entry savedForward) string {
 
 // savedForwardBindKey names the device-local listener address entry uses.
 func savedForwardBindKey(entry savedForward) string {
-	forward, ok := forwardRecordFromSaved(entry, entry.ID)
+	forward, ok := forwardRecordFromSaved(entry, 0)
 	if !ok {
 		return ""
 	}

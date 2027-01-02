@@ -257,16 +257,50 @@ func (forward *forwardRecord) listenerURL() string {
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(int(forward.LocalPort)))
 }
 
-// forwardBindKey includes both endpoints and the rule number: synced rules can
-// reuse numbers, and rules with the same endpoints need separate addresses.
+// forwardBindKey names a forward in the device-local listener map. It is the
+// identity the shared records carry (see the "forwards" record key), so renaming a
+// forward on another device does not detach this device's address from it. When
+// two or more rules share endpoints, they are written under labeledForwardBindKey
+// instead so each keeps its own address.
 func forwardBindKey(forward forwardRecord) string {
-	return joinKey(legacyForwardBindKey(forward), strconv.Itoa(int(forward.ID)))
-}
-
-func legacyForwardBindKey(forward forwardRecord) string {
 	return joinKey(forward.savedMode(), forward.HostAddress, forward.HostUser,
 		strconv.Itoa(int(forward.HostPort)), strconv.Itoa(int(forward.LocalPort)),
 		forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
+}
+
+// labeledForwardBindKey includes the case-folded label so rules that share
+// endpoints keep separate device-local addresses.
+func labeledForwardBindKey(forward forwardRecord) string {
+	return joinKey(forward.savedMode(), forward.HostAddress, forward.HostUser,
+		strconv.Itoa(int(forward.HostPort)), strconv.Itoa(int(forward.LocalPort)),
+		forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)),
+		strings.ToLower(strings.TrimSpace(forward.Label)))
+}
+
+// forwardBindAddresses builds the device-local listener map for forwards,
+// using forwardBindKey for unique endpoints and labeledForwardBindKey only
+// when two or more rules share endpoints.
+func forwardBindAddresses(forwards []forwardRecord) map[string]string {
+	counts := make(map[string]int, len(forwards))
+	for _, forward := range forwards {
+		counts[forwardBindKey(forward)]++
+	}
+	var addresses map[string]string
+	for _, forward := range forwards {
+		address := bindAddressForSave(strings.TrimSpace(forward.BindAddress))
+		if address == "" {
+			continue
+		}
+		key := forwardBindKey(forward)
+		if counts[key] > 1 {
+			key = labeledForwardBindKey(forward)
+		}
+		if addresses == nil {
+			addresses = make(map[string]string)
+		}
+		addresses[key] = address
+	}
+	return addresses
 }
 
 // bindAddressForSave keeps the default out of the device document, so a forward
@@ -1411,9 +1445,9 @@ func forwardBindAddressFrom(forward forwardRecord, addresses map[string]string) 
 	if len(addresses) == 0 {
 		return ""
 	}
-	address, present := addresses[forwardBindKey(forward)]
+	address, present := addresses[labeledForwardBindKey(forward)]
 	if !present {
-		address = addresses[legacyForwardBindKey(forward)]
+		address = addresses[forwardBindKey(forward)]
 	}
 	address = strings.TrimSpace(address)
 	if !validForwardBindAddress(address) || address == "" || address == defaultForwardBindAddress {
