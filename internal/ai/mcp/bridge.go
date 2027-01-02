@@ -382,7 +382,7 @@ func readSSE(r io.Reader, emit func([]byte) error) error {
 		return emit(payload)
 	}
 	for {
-		line, err := br.ReadSlice('\n')
+		line, err := readSSELine(br)
 		if len(line) > 0 {
 			line = bytes.TrimRight(line, "\r\n")
 			switch {
@@ -405,10 +405,23 @@ func readSSE(r io.Reader, emit func([]byte) error) error {
 			if errors.Is(err, io.EOF) {
 				return flush()
 			}
-			if errors.Is(err, bufio.ErrBufferFull) {
-				return errors.New("reply too large")
-			}
 			return err
+		}
+	}
+}
+
+// readSSELine reads one line, which may be longer than br's buffer, up to a
+// reply of maxBridgeReply.
+func readSSELine(br *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := br.ReadSlice('\n')
+		if len(line)+len(part) > maxBridgeReply+len("data: \r\n") {
+			return nil, errors.New("reply too large")
+		}
+		line = append(line, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, err
 		}
 	}
 }
