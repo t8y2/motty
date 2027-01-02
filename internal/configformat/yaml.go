@@ -266,6 +266,8 @@ func foldYAML(src string) []FoldRange {
 		comment bool
 		block   bool
 		item    bool
+		// "---" or "...": the lines below it aren't part of it.
+		separator bool
 	}
 
 	infos := make([]lineInfo, len(lines))
@@ -282,14 +284,15 @@ func foldYAML(src string) []FoldRange {
 				indent: indent,
 				block:  isYAMLBlockScalarHeader(trimmed),
 				// "---" separates documents and "-1" is a scalar: neither is a list item.
-				item: trimmed == "-" || strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "-\t"),
+				item:      trimmed == "-" || strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "-\t"),
+				separator: isYAMLDocumentSeparator(line),
 			}
 		}
 	}
 
 	var ranges []FoldRange
 	for i := 0; i < len(lines); i++ {
-		if infos[i].blank || infos[i].comment {
+		if infos[i].blank || infos[i].comment || infos[i].separator {
 			continue
 		}
 		baseIndent := infos[i].indent
@@ -440,4 +443,12 @@ func findYAMLKeyColon(s string) int {
 		}
 	}
 	return -1
+}
+
+// isYAMLDocumentSeparator reports whether line only starts or ends a document. "--- |" and the
+// like hold a value too.
+func isYAMLDocumentSeparator(line string) bool {
+	rest := stripYAMLInlineComment(strings.TrimRight(line, " \t\r"))
+	rest = strings.TrimSpace(rest)
+	return countYAMLIndent(line) == 0 && (rest == "---" || rest == "...")
 }

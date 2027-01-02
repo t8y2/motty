@@ -244,6 +244,12 @@ func TestFoldRangesYAMLStopAtDocumentSeparator(t *testing.T) {
 	if got := FoldRanges(KindYAML, src); !reflect.DeepEqual(got, want) {
 		t.Fatalf("FoldRanges(YAML documents) = %+v, want %+v", got, want)
 	}
+	// A separator isn't a header either, whatever starts below it.
+	for _, src := range []string{"---\n- a\n- b", "---\n  - a", "--- # first\n- a", "a: 1\n...\n---\n- item"} {
+		if got := FoldRanges(KindYAML, src); len(got) != 0 {
+			t.Errorf("FoldRanges(%q) = %+v, want none", src, got)
+		}
+	}
 }
 
 func TestFoldRangesTOMLNestedDottedHeadersAndMultiline(t *testing.T) {
