@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -87,10 +88,12 @@ func hasPrivilegeCommand(commands string) bool {
 	return false
 }
 
+var menuToken = regexp.MustCompile(`^[\pL\pN_.@:-]+$`)
+
 // Move only on an explicit click. Preserve spaces and leading # in the
 // password, and discard the command editor's undo history with the old text.
 func (editor *hostEditor) splitLoginPassword() (string, string, bool) {
-	if editor.protocol != protocolSSH || editor.loginPassword.String() != "" {
+	if editor.protocol != protocolSSH || editor.bootTerminal() || !editor.loginCommand.AtSavePoint() || editor.loginPassword.String() != "" {
 		return "", "", false
 	}
 	raw := strings.TrimRight(editor.loginCommand.String(), "\r\n")
@@ -98,7 +101,17 @@ func (editor *hostEditor) splitLoginPassword() (string, string, bool) {
 	if i < 0 || !hasLoginCommand(raw[:i]) || !validSingleLineCommand(raw[i+1:]) || strings.TrimSpace(raw[i+1:]) == "" {
 		return "", "", false
 	}
-	if editor.bootTerminal() && !hasPrivilegeCommand(raw[:i]) {
+	// Limit the shortcut to an existing menu-like list. This is only a
+	// visibility hint, never a rule for running a sequence or saving a secret.
+	menu := false
+	for _, line := range parseLoginCommands(raw[:i]) {
+		if asksLoginPassword(line) || !menuToken.MatchString(line) {
+			return "", "", false
+		}
+		_, err := netip.ParseAddr(line)
+		menu = menu || err == nil || strings.Trim(line, "0123456789") == ""
+	}
+	if !menu {
 		return "", "", false
 	}
 	return strings.TrimRight(raw[:i], "\r\n"), raw[i+1:], true
@@ -202,6 +215,16 @@ func (state *State) loginPasswordOpen() bool {
 	return false
 }
 
+// A paused menu still owns the command list. Clearing the key outright
+// would run menu replies as shell commands, or repurpose the vault password.
+const pausedMenu = "paused"
+
+func (state *State) pauseChangedMenu(h *Host) {
+	if key := h.loginSteps.Command; key != "" && key != state.menuApproval(*h) {
+		h.loginSteps.Command = pausedMenu
+	}
+}
+
 // Commands paired with a separate password describe a menu conversation,
 // unless the password already belongs to a privilege command such as su.
 func (state *State) menuApproval(h Host) string {
@@ -233,21 +256,43 @@ func (state *State) armMenuCommands(h Host) *expectRun {
 
 // Numbered options followed by a vendor-specific prompt, e.g. user@host:>.
 // A trailing '>' alone is also common in ordinary shells.
-var numberedMenuOption = regexp.MustCompile(`^[0-9]+[:：]\s*\S`)
+var numberedMenuOption = regexp.MustCompile(`^(?:[0-9]+[.:：)、]|[A-Za-z]\)|\[(?:[0-9]+|[A-Za-z])\])\s*[^\s>]`)
+
+var russianAccount = regexp.MustCompile(`(?i)^(?:логин|имя пользователя|пользователь)\s*[:：>]$`)
+
+func loginAccountPrompt(line string) bool {
+	return telnetLoginIsUsername(line) || russianAccount.MatchString(line)
+}
+
+// Device and account prompts can end in '>' just like a gateway menu.
+// Only treat them as completion after the last public reply.
+var devicePrompt = regexp.MustCompile(`^[\pL\pN_.-]+(?:@[\pL\pN_.-]+(?::[~./\pL\pN_-]*)?)?>$`)
+
+func (e *expectRun) atTargetShell(line string) bool {
+	return expectShellPrompt(line) || e.commands && e.step == len(e.plan.Steps)-1 &&
+		!e.menu.numbered && devicePrompt.MatchString(line) && !e.menuReady(line) &&
+		!loginAccountPrompt(line) && !cmdhistory.PasswordPrompt(line)
+}
 
 func (e *expectRun) commandPrompt(line string) (ready, cancel bool) {
-	if e.step == len(e.plan.Steps)-1 && loginPasswordPrompt.MatchString(line) {
+	final := e.step == len(e.plan.Steps)-1
+	if final && loginPasswordPrompt.MatchString(line) {
+		return true, false
+	}
+	// Use the same narrow exception as literal menu steps. A real OTP
+	// prompt cannot match customMenu, even with a permissive host pattern.
+	if !final && e.prompt != nil && e.prompt.MatchString(line) && customMenu.MatchString(line) {
 		return true, false
 	}
 	if codePrompt.MatchString(line) || classifyOTPPrompt(line) != noOTPPrompt || cmdhistory.PasswordPrompt(line) || awaitsConfirmationPrompt(line) {
 		return false, true
 	}
-	account := telnetLoginIsUsername(line)
+	account := loginAccountPrompt(line)
 	menu := e.menuReady(line) || e.menu.numbered && strings.HasSuffix(line, ">")
 	if e.prompt != nil {
 		menu = e.prompt.MatchString(line)
 	}
-	if e.step == len(e.plan.Steps)-1 {
+	if final {
 		return false, account || menu
 	}
 	return account || menu, false

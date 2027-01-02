@@ -347,6 +347,11 @@ func (state *State) submitCredential() {
 	}
 	if index := slices.IndexFunc(state.credentials, func(entry credential) bool { return entry.ID == id }); index >= 0 {
 		state.credentials[index] = identity
+		for i := range state.hosts {
+			if state.hosts[i].Credential == id {
+				state.pauseChangedMenu(&state.hosts[i])
+			}
+		}
 	} else {
 		state.credentials = append(state.credentials, identity)
 	}

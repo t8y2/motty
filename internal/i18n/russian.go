@@ -3216,6 +3216,7 @@ var russianMessages = Messages{
 		LoginPasswordPlaceholder:                      "Для входа через бастион или команд su и enable",
 		MoveLoginPassword:                             "Перенести пароль из последней строки",
 		LoginPasswordPurpose:                          "Пароль сохранён для входа через бастион. Перед изменением назначения пароля удалите его или введите заново.",
+		MenuLoginPaused:                               "Проверьте и сохраните настройки входа через бастион в редакторе хоста.",
 		LoginCommandStopOnError:                       "Остановить при ошибке",
 		LoginCommandContinueOnError:                   "Игнорировать ошибку и продолжить",
 		LoginCommandStepSuccessFmt:                    "Команда после входа [%d/%d] выполнена успешно (код завершения %d): %s",

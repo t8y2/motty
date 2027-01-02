@@ -4363,6 +4363,7 @@ var chineseTools = ToolsMessages{
 	LoginPasswordPlaceholder:          "用于堡垒机登录或 su、enable 等命令",
 	MoveLoginPassword:                 "将末行移入密码框",
 	LoginPasswordPurpose:              "已保存的是堡垒机目标密码。更改用途前，请清空或重新输入登录后命令密码。",
+	MenuLoginPaused:                   "请在主机编辑器中核对并保存堡垒机登录设置。",
 	LoginCommandStopOnError:           "失败即停止",
 	LoginCommandContinueOnError:       "忽略失败继续执行",
 	LoginCommandStepSuccessFmt:        "登录后命令 [%d/%d] 执行成功 (退出状态 %d): %s",

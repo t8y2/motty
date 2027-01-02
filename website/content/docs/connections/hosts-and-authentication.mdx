@@ -108,15 +108,18 @@ out of it.
 For an SSH bastion, enter menu replies and the target username in **Command
 after login**, one per line. Enter the target's static password separately in
 **Password for login command**. If the last line of an existing sequence is
-the password, click **Move last line to password**, check the fields and save.
-Motty stores the password in the vault. Keep passwords out of ordinary commands.
+the password, move it into the password field, check the fields and save.
+For some saved menus with an IP address or numeric choices, the editor offers
+**Move last line to password** as a shortcut. Motty stores the password in
+the vault. Keep passwords out of ordinary commands.
 
 Motty waits for a menu or username prompt before sending each line. After the
 last reply, it answers a bare `Password:` prompt once. If the shell opens
 directly, Motty skips the password. For an unrecognized menu, set **Login
 command prompt** to match it. An authentication error, a verification code
 prompt or a timeout stops automatic input so you can take over. Only use
-this feature with trusted bastions.
+this feature with trusted bastions. If a sync or batch edit changes the
+destination or login account, review and save the host before reconnecting.
 
 To switch to root with `su`, put one command per line (for example `su - root`
 and then the command to run as root) and save root's password in **Password for

@@ -1567,9 +1567,10 @@ func (state *State) sendInitializationCommand(session *Session) {
 	if !login.local && !login.isWorkspaceStep {
 		// An older list may still contain a password after the account.
 		// Never resume its tail at the shell, even on passwordless login.
-		if !singleLine && login.next >= login.globalCount && telnetLoginIsUsername(t.login.beforePrompt) {
-			t.login.finish()
-			return
+		if login.next >= login.globalCount && login.next+1 < len(login.lines) && loginAccountPrompt(t.login.beforePrompt) {
+			// Only discard the untrusted host lines. A workspace command or
+			// bound snippet has its own readiness checks after login.
+			t.login.lines = t.login.lines[:login.next+1]
 		}
 		if sw, ok := parseInteractiveShellSwitch(login.line); ok {
 			t.login.subshellQuiet = true

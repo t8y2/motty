@@ -1736,6 +1736,7 @@ type ToolsMessages struct {
 	LoginPasswordPlaceholder          string
 	MoveLoginPassword                 string
 	LoginPasswordPurpose              string
+	MenuLoginPaused                   string
 	LoginCommandStopOnError           string
 	LoginCommandContinueOnError       string
 	LoginCommandStepSuccessFmt        string

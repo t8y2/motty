@@ -229,6 +229,10 @@ func (state *State) armExpect(s *Session) {
 	}
 	if h.loginSteps.Command != "" {
 		t.expect = state.armMenuCommands(h)
+		if t.expect == nil {
+			state.status = state.messages.Tools.MenuLoginPaused
+			return
+		}
 	} else if p, ok := state.readExpect(h, s.dialedStepApproval); ok {
 		t.expect = &expectRun{plan: p}
 	}
@@ -323,7 +327,7 @@ var (
 )
 
 func (e *expectRun) observeLine(line string) {
-	if expectFailure.MatchString(line) || e.commands && expectShellPrompt(strings.TrimSpace(line)) {
+	if expectFailure.MatchString(line) || e.commands && e.atTargetShell(strings.TrimSpace(line)) {
 		e.rejected = true
 		return
 	}
@@ -336,7 +340,7 @@ func (e *expectRun) observeLine(line string) {
 		return
 	}
 	option := menuOption.FindStringSubmatch(line)
-	if e.commands && (option != nil || numberedMenuOption.MatchString(strings.TrimSpace(line))) {
+	if e.commands && numberedMenuOption.MatchString(strings.TrimSpace(line)) {
 		e.menu.numbered = true
 	}
 	if methodMenu.MatchString(line) || option != nil && classifyOTPPrompt(line) != noOTPPrompt {
@@ -502,7 +506,7 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		return ""
 	}
 	step := e.plan.Steps[e.step]
-	if expectShellPrompt(line) {
+	if e.atTargetShell(line) {
 		if e.commands && e.step == len(e.plan.Steps)-1 {
 			return m.done
 		}

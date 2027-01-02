@@ -456,7 +456,13 @@ func (state *State) submitHostDialog() {
 			candidate.loginSteps.Command = state.menuApproval(candidate)
 		}
 	} else if previous != nil && len(loginPasswordChanges) == 0 {
-		// An unavailable vault cannot authorize a new sequence.
+		// With the vault unavailable, never transfer a menu password to
+		// edited replies or a different destination.
+		if previous.loginSteps.Command != "" && state.menuApproval(candidate) != state.menuApproval(*previous) {
+			state.editor.advancedOpen = true
+			state.dialogError = state.expectText().unreadable
+			return
+		}
 		candidate.loginSteps.Command = previous.loginSteps.Command
 	}
 	changes := append(passwordChanges, proxyChanges...)
@@ -728,6 +734,7 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 		(!sameEndpoint(previous, updated) || previous.Credential != updated.Credential || previous.Identity != updated.Identity) {
 		updated.loginSteps = savedLoginSteps{Draft: key}
 	}
+	state.pauseChangedMenu(&updated)
 	state.hosts[index] = updated
 	for index := range state.sessions {
 		session := &state.sessions[index]
