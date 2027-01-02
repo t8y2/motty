@@ -508,8 +508,8 @@ func terminalSelectionMatches(t *terminal) []term.SearchMatch {
 	return t.selectionMatches
 }
 
-func (t *terminal) selectedRowBounds(geometry terminalGeometry, row, cols int, cellWidth, cellHeight float32) gfx.Rect {
-	from, to, ok := t.selection.span(t.presentedLineNumber(row), t.presentedRow(row), cols)
+func (t *terminal) selectedRowBounds(geometry terminalGeometry, line term.Row, row, cols int, cellWidth, cellHeight float32) gfx.Rect {
+	from, to, ok := t.selection.span(t.presentedLineNumber(row), line, cols)
 	if !ok {
 		return gfx.Rect{}
 	}
@@ -580,7 +580,7 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 	for i := range rows {
 		f := t.fragment(i)
 		g := t.fragmentGeometry(geometry, f, cellWidth, cellHeight)
-		if bounds := t.selectedRowBounds(g, f.source, cols, cellWidth, cellHeight); bounds.Width > 0 {
+		if bounds := t.selectedRowBounds(g, t.presentedRow(f.source), f.source, cols, cellWidth, cellHeight); bounds.Width > 0 {
 			selection.Bounds = append(selection.Bounds, bounds)
 		}
 	}
