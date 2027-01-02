@@ -147,6 +147,29 @@ func TestOneKeptFileIsTheCurrentPart(t *testing.T) {
 	}
 }
 
+// A character that does not fit what the budget has left rotates the current
+// part, as plain text does.
+func TestMultibyteRuneRotatesTheOnlyPart(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 1})
+	if _, err := w.Write([]byte("0123456")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.Write([]byte("中")); err != nil || n != len("中") {
+		t.Fatalf("wrote %d: %v, want %d, nil", n, err, len("中"))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 1 {
+		t.Fatalf("parts = %v, want 1", parts)
+	}
+	if data, err := os.ReadFile(parts[0]); err != nil || string(data) != "中" {
+		t.Fatalf("kept %q, %v", data, err)
+	}
+}
+
 func TestMultibyteRuneEvictsOldestClosedPart(t *testing.T) {
 	dir := t.TempDir()
 	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
@@ -192,8 +215,9 @@ func TestMultibyteRuneEvictsOldestClosedPart(t *testing.T) {
 		if _, err := w.Write([]byte("89abcd")); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := w.Write([]byte("中")); n != 0 || !errors.Is(err, ErrFull) {
-			t.Fatalf("wrote %d: %v, want 0, ErrFull", n, err)
+		// The edited part stays; the current one rotates out instead.
+		if n, err := w.Write([]byte("中")); err != nil || n != len("中") {
+			t.Fatalf("wrote %d: %v, want %d, nil", n, err, len("中"))
 		}
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
@@ -201,7 +225,7 @@ func TestMultibyteRuneEvictsOldestClosedPart(t *testing.T) {
 		if data, err := os.ReadFile(edited); err != nil || string(data) != "replaced" {
 			t.Fatalf("edited log changed: %q, %v", data, err)
 		}
-		if data, err := os.ReadFile(filepath.Join(dir, w.name)); err != nil || string(data) != "89abcd" {
+		if data, err := os.ReadFile(filepath.Join(dir, w.name)); err != nil || string(data) != "中" {
 			t.Fatalf("current part = %q, %v", data, err)
 		}
 		if parts := logParts(t, dir); len(parts) != 2 {

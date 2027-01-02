@@ -306,10 +306,13 @@ func (w *Writer) Write(p []byte) (int, error) {
 				if err != nil {
 					return written, err
 				}
-				if !removed {
+				if removed {
+					continue
+				}
+				// Only the current part is left to remove: rotate it.
+				if w.size == 0 {
 					return written, ErrFull
 				}
-				continue
 			}
 			if err := w.finishPart(); err != nil {
 				return written, err
