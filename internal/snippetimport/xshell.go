@@ -425,6 +425,20 @@ func parseXshellVersionBefore60(section map[string]string, group string) Result 
 	return result
 }
 
+var (
+	xshellCommandReplacer = strings.NewReplacer(
+		`\\r`, `\r`,
+		`\\n`, `\n`,
+		`\r\n`, "\r\n",
+	)
+	xshellBefore75CommandReplacer = strings.NewReplacer(
+		`\\r`, `\r`,
+		`\\n`, `\n`,
+		`\r\n`, "\r\n",
+		`\n`, "\r\n",
+	)
+)
+
 // decodeXshellCommand undoes Xshell's escaping of a Send String action. Before
 // 7.5 a lone \n stood for a line break; newer files write actual line breaks
 // as \r\n, and a literal backslash before r or n is doubled.
@@ -433,12 +447,9 @@ func decodeXshellCommand(value string, before75 bool) string {
 		return value
 	}
 	if before75 {
-		value = strings.ReplaceAll(value, `\n`, `\r\n`)
+		return xshellBefore75CommandReplacer.Replace(value)
 	}
-	value = strings.ReplaceAll(value, `\r\n`, "\r\n")
-	value = strings.ReplaceAll(value, `\\r`, `\r`)
-	value = strings.ReplaceAll(value, `\\n`, `\n`)
-	return value
+	return xshellCommandReplacer.Replace(value)
 }
 
 // xshellSendString turns a Send String action into a Motty entry. Xshell sends
