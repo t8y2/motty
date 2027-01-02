@@ -814,7 +814,11 @@ func (t *Terminal) rowOf(l *line) Row {
 	for len(marks) > 0 && int(marks[len(marks)-1].Col) >= markColumns {
 		marks = marks[:len(marks)-1]
 	}
-	return Row{Cells: cells, Marks: marks, kitty: l.kitty, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at}
+	return Row{
+		Cells: cells, Marks: marks, kitty: l.kitty, ID: l.id, Version: l.version,
+		OmittedSpaces: uint16(max(0, int(l.spaceEnd)-l.cellCount())),
+		Used:          min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at,
+	}
 }
 
 func (t *Terminal) lineAt(i int) *line {
@@ -1101,6 +1105,7 @@ func (t *Terminal) recycleWithBlank(l *line, blank Cell) *line {
 	t.nextLogical++
 	l.logical = t.nextLogical
 	l.version = 0
+	l.spaceEnd = 0
 	return l
 }
 
@@ -1176,6 +1181,21 @@ func (t *Terminal) lineHasContent(l *line) bool {
 		return true
 	}
 	return t.images != nil && t.images.hasLine(l.id)
+}
+
+// writtenSpaceEnd keeps the text boundary when storage or reflow omits
+// trailing cells. Erased cells may still be inside used, so used alone
+// cannot distinguish a written space from an untouched column.
+func (l *line) writtenSpaceEnd(kept int) uint16 {
+	if l.spaceEnd != 0 {
+		return l.spaceEnd
+	}
+	for i := min(l.used, l.cellCount()); i > kept; i-- {
+		if l.cellAt(i-1).R == ' ' {
+			return uint16(i)
+		}
+	}
+	return 0
 }
 
 // historyUsed returns how many leading cells of l carry content worth storing
@@ -1266,6 +1286,7 @@ func (h *historyRing) pushHistory(t *Terminal, l *line) {
 		copy(dst.cells, l.cells)
 	}
 	dst.used = used
+	dst.spaceEnd = l.writtenSpaceEnd(used)
 	if len(l.marks) == 0 {
 		dst.marks = nil
 	} else {
@@ -1303,7 +1324,7 @@ func (t *Terminal) popHistory() *line {
 		t.histHead = 0
 	}
 	l := &line{cells: h.appendCells(make([]Cell, 0, max(t.cols, h.cellCount())), h.cellCount()), marks: append([]Mark(nil), h.marks...),
-		wrapped: h.wrapped, reflowed: h.reflowed, id: h.id, logical: h.logical, version: h.version, at: h.at}
+		spaceEnd: h.spaceEnd, wrapped: h.wrapped, reflowed: h.reflowed, id: h.id, logical: h.logical, version: h.version, at: h.at}
 	l.kitty = copyKittyCells(h.kitty, t.cols)
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
@@ -1567,6 +1588,14 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, is
 	}
 }
 
+// restoreSpaces materializes the compact suffix when a row becomes writable.
+func (l *line) restoreSpaces(start int) {
+	if l.spaceEnd != 0 {
+		l.fill(start, min(len(l.cells), int(l.spaceEnd)), Cell{R: ' '})
+		l.spaceEnd = 0
+	}
+}
+
 // fitCols makes l exactly as wide as the terminal.
 func (t *Terminal) fitCols(l *line) {
 	l.unpack()
@@ -1574,6 +1603,7 @@ func (t *Terminal) fitCols(l *line) {
 		l.kitty = copyKittyCells(l.kitty, t.cols)
 	}
 	changed := false
+	oldWidth := len(l.cells)
 	switch {
 	case len(l.cells) > t.cols:
 		if l.used > t.cols {
@@ -1590,18 +1620,15 @@ func (t *Terminal) fitCols(l *line) {
 		}
 	case len(l.cells) < t.cols:
 		if cap(l.cells) >= t.cols {
-			old := len(l.cells)
 			l.cells = l.cells[:t.cols]
-			clear(l.cells[old:])
+			clear(l.cells[oldWidth:])
 		} else {
 			grown := make([]Cell, t.cols)
 			copy(grown, l.cells)
 			l.cells = grown
 		}
-	default:
-		l.fitHyperlinks(t.cols)
-		return
 	}
+	l.restoreSpaces(min(oldWidth, t.cols))
 	l.used = min(l.used, len(l.cells))
 	l.fitHyperlinks(t.cols)
 	if changed {
