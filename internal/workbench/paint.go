@@ -1095,6 +1095,7 @@ func (state *State) declareShell() {
 		state.declareAIApprovalPopup()
 		state.declareDashboardDialog()
 		state.declareAgentHostsDialog()
+		state.declareStartupHostsDialog()
 		state.declareDashboardAddMenu()
 		return
 	}
@@ -1226,6 +1227,7 @@ func (state *State) declareShell() {
 	// too: they are open over whatever section asked for them.
 	state.declareDashboardDialog()
 	state.declareAgentHostsDialog()
+	state.declareStartupHostsDialog()
 	state.declareDashboardAddMenu()
 	// The drag overlay is hitless and paints over the page on the drag layer.
 	state.declareTabDragOverlays()

@@ -898,6 +898,7 @@ const (
 	modalPasteReview
 	modalThemeEditor
 	modalAgentHosts
+	modalStartupHosts
 	modalHostKeyDeploy
 	modalAppLock
 	modalRecordingPlayback
@@ -1602,6 +1603,7 @@ func (state *State) Wake() {
 	state.pumpTransfer()
 	defer state.syncShortcutCapture()
 	state.offerClipboard()
+	state.reconcileStartupHostsDialog()
 	state.runLaunches()
 	if state.updateAtStart && !state.updateStarted && !updatesManagedByServer() {
 		state.updateStarted = true
@@ -2362,6 +2364,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalAgentHosts {
 		state.ai.cfg.agentHostsView = agentHostsViewUI{}
+	}
+	if state.modal == modalStartupHosts {
+		state.startupHostsDialog = startupHostsDialogUI{}
 	}
 	if state.modal == modalDashboardAdd {
 		state.dashboard.addHosts = nil

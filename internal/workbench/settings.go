@@ -953,8 +953,6 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsSSHAcceptNewHostKeys:
 		state.acceptNewHostKeys = !state.acceptNewHostKeys
 		changed = true
-	case hitSettingsStartupHosts:
-		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
 		state.clickSSHSync(id)
 	case hitSessionLogsSettingsToggle:
