@@ -126,7 +126,7 @@ func (worker *Worker) uploadCompressed(remote Remote, next request, generation u
 			if info.IsDir() && existing != nil {
 				return worker.mergeArchive(client, next, generation, payload, info, plan, skipped)
 			}
-			return worker.publishArchive(client, next.remote, payload, info, next.policy, generation, next.id, skipped)
+			return worker.publishArchive(newFileOwners(client), next.remote, payload, info, next.policy, generation, next.id, skipped)
 		})
 	if !published {
 		if err == nil {
@@ -177,6 +177,7 @@ func (worker *Worker) uploadCompressedBundle(remote Remote, next request, genera
 	uploaded, published, err := worker.transferArchive(client, next, generation, active, total,
 		func(out io.Writer) error { return worker.packUpload(out, payloadDir, plan, active) },
 		func(payload string, _ int64) error {
+			owners := newFileOwners(client)
 			for index := range roots {
 				root := &roots[index]
 				if !root.merge {
@@ -184,7 +185,7 @@ func (worker *Worker) uploadCompressedBundle(remote Remote, next request, genera
 					if policy == ExistingKeepBoth {
 						policy = ExistingFail
 					}
-					if err := worker.publishArchive(client, path.Join(next.remote, root.name), path.Join(payload, root.name), root.info, policy, generation, next.id, skipped); err != nil {
+					if err := worker.publishArchive(owners, path.Join(next.remote, root.name), path.Join(payload, root.name), root.info, policy, generation, next.id, skipped); err != nil {
 						return err
 					}
 					continue
@@ -193,7 +194,7 @@ func (worker *Worker) uploadCompressedBundle(remote Remote, next request, genera
 				if policy == ExistingKeepBoth {
 					policy = ExistingSkip
 				}
-				if err := worker.publishArchiveTree(client, next, generation, payload, next.remote, nil, plan[root.start:root.end], skipped, policy); err != nil {
+				if err := worker.publishArchiveTree(owners, next, generation, payload, next.remote, nil, plan[root.start:root.end], skipped, policy); err != nil {
 					return err
 				}
 			}
@@ -625,7 +626,8 @@ func archiveDestination(client transferRemote, name string, source os.FileInfo, 
 	return info, nil
 }
 
-func (worker *Worker) publishArchive(client transferRemote, dest, payload string, info os.FileInfo, policy ExistingPolicy, generation, id uint64, skipped *UploadSkips) error {
+func (worker *Worker) publishArchive(owners *fileOwners, dest, payload string, info os.FileInfo, policy ExistingPolicy, generation, id uint64, skipped *UploadSkips) error {
+	client := owners.client
 	existing, err := archiveDestination(client, dest, info, policy)
 	if err != nil {
 		return err
@@ -641,6 +643,16 @@ func (worker *Worker) publishArchive(client transferRemote, dest, payload string
 		skipped.Files++
 		skipped.Bytes += info.Size()
 		return nil
+	}
+	if err := worker.finalizeUpload(generation, id, "chown", func() error {
+		owner, err := owners.original(dest, existing)
+		if err != nil {
+			return err
+		}
+		// Everything was unpacked before the first listing, so one will do for all.
+		return owners.carry(payload, owner, 0)
+	}); err != nil {
+		return err
 	}
 	if err := client.Chmod(payload, existing.Mode().Perm()); err != nil {
 		return err
@@ -661,42 +673,27 @@ func (worker *Worker) publishArchive(client transferRemote, dest, payload string
 // confirmed merge needs the same per-entry checks as an ordinary upload.
 // WalkDir ordered parents first. Restore their modes last, even on failure.
 func (worker *Worker) mergeArchive(client transferRemote, next request, generation uint64, payload string, root os.FileInfo, plan []localPlanItem, skipped *UploadSkips) error {
-	return worker.publishArchiveTree(client, next, generation, payload, next.remote, root, plan, skipped, next.policy)
+	return worker.publishArchiveTree(newFileOwners(client), next, generation, payload, next.remote, root, plan, skipped, next.policy)
 }
 
 // publishArchiveTree merges each planned entry beneath rootDest. A non-nil
 // root describes the single source whose contents fill payload, while an
 // existing bundled directory lists its own root and entries in plan.
-func (worker *Worker) publishArchiveTree(client transferRemote, next request, generation uint64, payload, rootDest string, root os.FileInfo, plan []localPlanItem, skipped *UploadSkips, policy ExistingPolicy) (err error) {
-	var modes []directoryMode
-	defer func() {
-		for i := len(modes) - 1; i >= 0; i-- {
-			dir := modes[i]
-			if modeErr := client.Chmod(dir.path, dir.mode.Perm()); modeErr != nil {
-				err = errors.Join(err, modeErr)
-			}
-		}
-	}()
+func (worker *Worker) publishArchiveTree(owners *fileOwners, next request, generation uint64, payload, rootDest string, root os.FileInfo, plan []localPlanItem, skipped *UploadSkips, policy ExistingPolicy) (err error) {
+	client := owners.client
+	folders := &remoteFolders{worker: worker, client: client, generation: generation, transferID: next.id, strict: true}
+	defer func() { err = folders.finish(err) }()
 	prepare := func(dest, staged string, source os.FileInfo) error {
 		if source.Mode().Perm()&0o700 != 0o700 {
 			if err := client.Chmod(staged, 0o700); err != nil {
 				return err
 			}
 		}
-		exists, original, err := ensureRemoteDirectory(client, dest)
+		_, original, err := ensureRemoteRootState(client, dest, source, ExistingReplace)
 		if err != nil {
 			return err
 		}
-		if exists {
-			if original.Mode().Perm()&0o300 == 0o300 {
-				return nil
-			}
-			source = original
-		} else if !localPermissionBits() {
-			return nil
-		}
-		modes = append(modes, directoryMode{path: dest, mode: source.Mode()})
-		return nil
+		return folders.add(directoryMode{path: dest, mode: source.Mode(), skip: !localPermissionBits()}, original)
 	}
 	if root != nil {
 		if err := prepare(rootDest, payload, root); err != nil {
@@ -715,7 +712,7 @@ func (worker *Worker) publishArchiveTree(client transferRemote, next request, ge
 		case item.link != "":
 			err = putRemoteLink(client, dest, item.link, policy)
 		default:
-			err = worker.publishArchive(client, dest, staged, item.info, policy, generation, next.id, skipped)
+			err = worker.publishArchive(owners, dest, staged, item.info, policy, generation, next.id, skipped)
 		}
 		if err != nil {
 			return err

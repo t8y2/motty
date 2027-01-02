@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 func TestCompressedUploadArchivePermissions(t *testing.T) {
@@ -629,4 +631,171 @@ func TestCompressedUploadBundleKeepBoth(t *testing.T) {
 		t.Fatalf("fresh file: %q, %v", data, err)
 	}
 	checkArchiveCleanup(t, parent)
+}
+
+// An unpacked file is renamed over the one already there, so it needs that file's
+// owner as a staged upload does.
+func TestCompressedUploadKeepsTheOwnerOfAReplacedFile(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		server := newAttrServer(1000, 1000)
+		server.folder("/etc", 0o755)
+		server.file("/etc/app.conf", "before", 0o640, 4242, 4343)
+		server.file("/etc/payload", "after", 0o600, 1000, 1000)
+		server.before = func(method, _ string) error {
+			if method == "Chown" && refused {
+				return sftp.ErrSSHFxPermissionDenied
+			}
+			return nil
+		}
+		worker := server.worker(t)
+		generation := worker.snapshot()
+		remote, err := server.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = remote.Close() })
+		client := remote.(transferRemote)
+		payload, err := client.Lstat("/etc/payload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = worker.publishArchive(newFileOwners(client), "/etc/app.conf", "/etc/payload", payload, ExistingReplace, generation, 0, new(UploadSkips))
+		want := attrNode{0o640, 4242, 4343, "after"}
+		if refused {
+			want.data = "before"
+		}
+		if errors.Is(err, errOwnerUnpreserved) != refused || err != nil && !refused {
+			t.Errorf("publish error = %v, refused = %v", err, refused)
+		}
+		if got := server.node("/etc/app.conf"); got != want {
+			t.Errorf("refused = %v: file = %+v, want %+v", refused, got, want)
+		}
+	}
+}
+
+// One listing of the folder they were unpacked into covers all files of an archive,
+// but each has to be in it with its own owner.
+func TestCompressedMergeLooksAtEveryFile(t *testing.T) {
+	for _, untold := range []bool{false, true} {
+		server := newAttrServer(1000, 1000)
+		server.folder("/etc", 0o755)
+		server.folder("/payload", 0o700)
+		server.ownerless = func(name string, listing bool) bool {
+			return !listing || untold && name == "/payload/b"
+		}
+		var plan []localPlanItem
+		for _, name := range []string{"a", "b"} {
+			server.file("/etc/"+name, "before", 0o640, 1000, 1000)
+			server.file("/payload/"+name, "after", 0o600, 1000, 1000)
+			plan = append(plan, localPlanItem{relative: name, info: attrInfo{name, server.node("/payload/" + name)}})
+		}
+		worker := server.worker(t)
+		client, err := server.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		err = worker.mergeArchive(client.(transferRemote), request{remote: "/etc", policy: ExistingReplace}, worker.snapshot(),
+			"/payload", attrInfo{"payload", server.node("/payload")}, plan, new(UploadSkips))
+		if errors.Is(err, errOwnerUnpreserved) != untold || err != nil && !untold {
+			t.Errorf("merge error = %v, second file untold = %v", err, untold)
+		}
+		want := attrNode{0o640, 1000, 1000, "after"}
+		if got := server.node("/etc/a"); got != want {
+			t.Errorf("untold = %v: first file = %+v, want %+v", untold, got, want)
+		}
+		if untold {
+			want.data = "before"
+		} else if server.listings != 2 {
+			t.Errorf("the files took %d listings, want one of each folder", server.listings)
+		}
+		if got := server.node("/etc/b"); got != want {
+			t.Errorf("untold = %v: second file = %+v, want %+v", untold, got, want)
+		}
+	}
+}
+
+// Several selected items go up in one archive, and every file in it still needs the owner
+// of the one it replaces. The server tells an owner in listings only. The first file that
+// cannot be seen to have the right one ends the upload: those before it are published by
+// then, and nothing after it is.
+func TestCompressedUploadBundleKeepsOwners(t *testing.T) {
+	files := []struct {
+		name     string
+		uid, gid uint32
+	}{{"a", 1001, 2001}, {"b", 1002, 2002}, {"c", 0, 0}, {"site/d", 1003, 2003}, {"site/e", 0, 0}}
+	for name, test := range map[string]struct {
+		policy   ExistingPolicy
+		untold   string // the unpacked file whose owner the server does not tell
+		answer   error  // what it says to a change of owner
+		replaced int    // how many of the files, in their order
+		changes  string
+		listings int
+	}{
+		"every owner told":                 {ExistingReplace, "", nil, 5, "1001:2001 1002:2002 1003:2003", 7},
+		"selected file not told":           {ExistingReplace, "c", nil, 2, "1001:2001 1002:2002 0:0", 5},
+		"file in a merged folder not told": {ExistingReplace, "site/e", nil, 4, "1001:2001 1002:2002 1003:2003 0:0", 8},
+		"changes ignored":                  {ExistingReplace, "", errIgnored, 0, "1001:2001", 3},
+		"files skipped":                    {ExistingSkip, "", nil, 0, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source, server := t.TempDir(), newAttrServer(0, 0)
+			server.folder("/etc", 0o755)
+			server.folder("/etc/site", 0o500)
+			if err := os.Mkdir(filepath.Join(source, "site"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				server.file("/etc/"+file.name, "before", 0o640, file.uid, file.gid)
+				if err := os.WriteFile(filepath.Join(source, file.name), []byte("after"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server.ownerless = func(name string, listing bool) bool {
+				return !listing || strings.HasSuffix(name, "/payload/"+test.untold)
+			}
+			server.before = func(method, _ string) error {
+				if method == "Chown" {
+					return test.answer
+				}
+				return nil
+			}
+			worker := server.worker(t)
+			var selected []string
+			for _, root := range []string{"a", "b", "c", "site"} {
+				selected = append(selected, filepath.Join(source, root))
+			}
+			id, ok := worker.queueCompressedUploads(selected, "/etc", true, test.policy, server.shell)
+			if !ok {
+				t.Fatal("bundle not queued")
+			}
+			result := archiveResult(t, worker, id)
+
+			failed := test.untold != "" || test.answer != nil
+			if errors.Is(result.Err, errOwnerUnpreserved) != failed || result.Err != nil && !failed {
+				t.Errorf("upload error = %v, want an unknown owner = %v", result.Err, failed)
+			}
+			for index, file := range files {
+				want := attrNode{0o640, file.uid, file.gid, "before"}
+				if index < test.replaced {
+					want.data = "after"
+				}
+				if got := server.node("/etc/" + file.name); got != want {
+					t.Errorf("%s = %+v, want %+v", file.name, got, want)
+				}
+			}
+			if got := strings.Join(server.chowns, " "); got != test.changes {
+				t.Errorf("owner changes = %q, want %q", got, test.changes)
+			}
+			if server.listings != test.listings {
+				t.Errorf("the files took %d listings, want %d", server.listings, test.listings)
+			}
+			if got := server.node("/etc/site").mode; got != os.ModeDir|0o500 {
+				t.Errorf("merged folder is left with %v", got)
+			}
+			if left := server.children("/"); len(left) != 1 {
+				t.Errorf("the staging folder was left behind: %v", left)
+			}
+		})
+	}
 }
