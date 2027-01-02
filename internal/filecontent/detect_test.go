@@ -36,6 +36,65 @@ func TestDecodeDocumentDetectsLegacyTextAndPreservesItsBytes(t *testing.T) {
 	}
 }
 
+// The detector scores short samples far below the confidence bar (several
+// charsets often tie at its minimum score), but exactly one supported charset
+// still decodes the whole file and round-trips its bytes. Those files must
+// open automatically instead of asking for a manual choice (#4747).
+func TestDecodeDocumentOpensShortLegacyTextWithoutManualChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{"GBK", "中文\n"},
+		{"GBK CRLF", "echo 部署\n"},
+		{"KOI8-R", "Сервер запущен успешно.\n"},
+		{"KOI8-R short", "Привет мир\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoding := strings.Fields(tc.name)[0]
+			format := Format{Encoding: encoding, LineEnding: "\n", Breaks: []string{"\r\n", "\n"}}
+			data, err := Encode(tc.text, format, testTextLimit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := DecodeDocument(data, "", testTextLimit)
+			if err != nil || doc.Format.Encoding != encoding || doc.Value != tc.text {
+				t.Fatalf("automatic decode = %+v, %v", doc, err)
+			}
+			saved, err := Encode(doc.Value, doc.Format, testTextLimit)
+			if err != nil || !bytes.Equal(saved, data) {
+				t.Fatalf("save after automatic decode changed the original bytes: %x, %v", saved, err)
+			}
+		})
+	}
+}
+
+// When the detector's top choice is a charset this package cannot decode, the
+// ranked fallback must still consider the candidates below it instead of
+// refusing the file.
+func TestDecodeDocumentSkipsUnsupportedTopCandidateForARankedFallback(t *testing.T) {
+	const text = "Сервер за\n"
+	data, err := Encode(text, Format{Encoding: "KOI8-R"}, testTextLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On this sample the detector ranks ISO-8859-7 first, which is not
+	// supported, with KOI8-R a few points behind.
+	doc, err := DecodeDocument(data, "", testTextLimit)
+	if err != nil || doc.Format.Encoding != "KOI8-R" || doc.Value != text {
+		t.Fatalf("automatic decode = %+v, %v", doc, err)
+	}
+}
+
+// A confident win for a charset this package cannot decode still goes to the
+// chooser: guessing a related charset would show different bytes as text.
+func TestDecodeDocumentLeavesUnsupportedWinnersToTheChooser(t *testing.T) {
+	data := []byte{0xd1, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2, 0x20, 0xef, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2} // "привет" in Windows-1251
+	if _, err := DecodeDocument(data, "", testTextLimit); !errors.Is(err, ErrChooseEncoding) {
+		t.Fatalf("unsupported confident winner: got %v, want manual choice", err)
+	}
+}
+
 func TestDecodeDocumentLeavesUncertainAndInvalidGuessesToTheChooser(t *testing.T) {
 	// Even a strong match in the sample cannot excuse malformed bytes after it.
 	value := strings.Repeat("配置文件：请检查服务器地址和端口设置。\n", 2000)
@@ -44,7 +103,6 @@ func TestDecodeDocumentLeavesUncertainAndInvalidGuessesToTheChooser(t *testing.T
 		t.Fatal(err)
 	}
 	for _, input := range [][]byte{
-		{0xd6, 0xd0, 0xce, 0xc4},        // Short, matches several encodings.
 		append(bytes.Clone(data), 0x81), // Dangling multibyte lead.
 		append(bytes.Clone(data), 0x07), // Disallowed text control.
 		append(bytes.Clone(data), 0, 0), // Embedded NUL, never legacy text.

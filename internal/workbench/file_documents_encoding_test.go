@@ -1,8 +1,7 @@
 package workbench
 
 import (
-	"errors"
-	"strings"
+	"bytes"
 	"testing"
 	"time"
 
@@ -74,11 +73,15 @@ func TestDecodeFileEventUsesHostEncoding(t *testing.T) {
 		t.Errorf("line ending %q, want CRLF", event.decoded.Format.LineEnding)
 	}
 
-	// Without a host encoding the same file still asks for a manual choice.
+	// Without a host encoding the same file still opens: the ranked fallback
+	// decodes the short sample as GBK and keeps its original bytes.
 	d = &fileDocument{name: "deploy.sh", previewMB: 10}
 	event = decodeFileEvent(d, data, nil)
-	if !errors.Is(event.err, filecontent.ErrChooseEncoding) {
-		t.Fatalf("decodeFileEvent without host encoding returned %v, want ErrChooseEncoding", event.err)
+	if event.err != nil {
+		t.Fatalf("decodeFileEvent without host encoding returned %v, want automatic GBK", event.err)
+	}
+	if event.decoded.Value != "echo 部署\n" || event.decoded.Format.Encoding != "GBK" {
+		t.Errorf("automatic decode = %+v, want GBK text", event.decoded)
 	}
 
 	// A UTF-8 file on a GBK host stays UTF-8: automatic detection wins.
@@ -154,8 +157,9 @@ func TestDocumentReopensOriginalBytesWithSelectedEncoding(t *testing.T) {
 }
 
 // The web client has no content windows, so a remote file opens in a main-window
-// document tab. A non-UTF-8 file there asks for its encoding instead of failing
-// with the UTF-8-only inline editor's unsupported-encoding error (#4235).
+// document tab. A non-UTF-8 file there opens instead of failing with the
+// UTF-8-only inline editor's unsupported-encoding error (#4235); short legacy
+// text decodes automatically, so no manual encoding choice is needed here.
 func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	view := session.files
@@ -188,30 +192,6 @@ func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 	if doc.name != "ansi.txt" || !doc.inMainTab {
 		t.Fatalf("opened document = %+v, want ansi.txt hosted in a main-window tab", doc)
 	}
-	if status := doc.footerStatus(); doc.ready || status != state.messages.FileWindow.ChooseEncoding {
-		t.Fatalf("opened ANSI file: ready=%v status=%q problem=%q, want the encoding choice", doc.ready, status, doc.problem)
-	}
-	if strings.Contains(strings.ToLower(doc.problem), "utf-8") || strings.Contains(strings.ToLower(view.errorText), "utf-8") {
-		t.Fatalf("ANSI file was rejected as non-UTF-8: problem=%q error=%q", doc.problem, view.errorText)
-	}
-
-	editor := openWorkbenchHeadless(t, state)
-	if !editor.HasText("GBK") {
-		t.Fatal("opening an undecoded file did not show the encoding choices")
-	}
-	if err := editor.Keys("Escape"); err != nil {
-		t.Fatal(err)
-	}
-	if err := editor.Rest(); err != nil {
-		t.Fatal(err)
-	}
-	if editor.HasText("GBK") || doc.ready || doc.canEditCode() {
-		t.Fatal("dismissing the picker must leave the undecoded file read-only")
-	}
-	clickRectCenter(t, editor, findPaintedText(t, editor, state.messages.FileWindow.Encoding+":"))
-	if err := editor.ClickLabel("GBK"); err != nil {
-		t.Fatal(err)
-	}
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		state.pumpFileWindows()
@@ -221,13 +201,17 @@ func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if !doc.ready || doc.problem != "" {
-		t.Fatalf("choosing GBK: ready=%v problem=%q", doc.ready, doc.problem)
+		t.Fatalf("opened ANSI file: ready=%v problem=%q, want an automatic decode", doc.ready, doc.problem)
 	}
 	if got := doc.editor.String(); got != want {
 		t.Errorf("decoded text = %q, want %q", got, want)
 	}
 	if doc.format.Encoding != "GBK" {
 		t.Errorf("format encoding = %q, want GBK", doc.format.Encoding)
+	}
+	saved, err := filecontent.Encode(doc.editor.String(), doc.format, doc.previewLimitBytes())
+	if err != nil || !bytes.Equal(saved, gbkBytes(t, want)) {
+		t.Fatalf("save after automatic decode = %x, %v", saved, err)
 	}
 }
 
