@@ -333,11 +333,9 @@ type Client struct {
 	// clipWantNotify is set when the server's capabilities say it accepts a
 	// Notify and answers it with a Request, so text follows the request. A
 	// server that does not (libvncserver advertises text|request|peek|provide
-	// without notify) is handed the text as an unsolicited Provide instead.
+	// without notify) drops the Provide its caps advertise: the plain cut text
+	// is the only share that reaches its X selections (see sendExtendedClipboard).
 	clipWantNotify bool
-	// clipMax is the largest unsolicited text the server said it takes; zero
-	// means every change it wants announced with a Notify.
-	clipMax int
 
 	// appleStarted, appleMonitoring and the fetch state belong to macOS
 	// Screen Sharing's pasteboard protocol (see apple_clipboard.go).
@@ -859,6 +857,14 @@ func (client *Client) SendClipboard(text string) error {
 	if client.tightClipboardSend {
 		return client.sendTightClipboard(text)
 	}
+	return client.sendPlainClipboard(text)
+}
+
+// sendPlainClipboard shares text in the plain cut text of RFC 6143: Latin-1,
+// so a character outside it leaves as '?', and text beyond MaxClipboard bytes
+// is cut. It is the vehicle of the non-extended servers, and of the extended
+// ones that advertise a Provide they never deliver (see sendExtendedClipboard).
+func (client *Client) sendPlainClipboard(text string) error {
 	data := make([]byte, 0, min(len(text), MaxClipboard))
 	for _, r := range text {
 		if len(data) >= MaxClipboard {
