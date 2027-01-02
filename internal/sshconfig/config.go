@@ -114,37 +114,84 @@ func (c *Config) Changed() bool {
 // loaded; a file that changed meanwhile is ErrChanged and nothing is written.
 // The first time a file is rewritten, its previous content is kept beside it
 // under the same name with ".motty-backup" added.
+// All files are staged before any are replaced; a failed replacement rolls back
+// the files already replaced.
 func (c *Config) Save() error {
-	var edited []*doc
+	return c.save(os.Rename)
+}
+
+func (c *Config) save(rename func(string, string) error) error {
+	var edited []stagedDoc
 	for _, path := range c.order {
 		d := c.docs[path]
-		if d.dirty && !bytes.Equal(d.bytes(), d.raw) {
-			edited = append(edited, d)
+		if !d.dirty {
+			continue
+		}
+		if data := d.bytes(); !bytes.Equal(data, d.raw) {
+			edited = append(edited, stagedDoc{doc: d, data: data})
 		}
 	}
-	for _, d := range edited {
-		current, err := os.ReadFile(d.path)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			if d.exists {
-				return fmt.Errorf("%w: %s was removed", ErrChanged, d.path)
+	for _, edit := range edited {
+		if err := edit.checkOriginal(); err != nil {
+			return err
+		}
+	}
+	for i := range edited {
+		edit := &edited[i]
+		if err := edit.stage(len(edited) > 1); err != nil {
+			edit.cleanup()
+			return fmt.Errorf("prepare SSH config %s: %w", edit.doc.path, err)
+		}
+		defer edit.cleanup()
+	}
+	for _, edit := range edited {
+		if err := edit.checkOriginal(); err != nil {
+			return err
+		}
+		if err := edit.keepBackup(); err != nil {
+			return fmt.Errorf("keep a copy of %s: %w", edit.doc.path, err)
+		}
+	}
+	for i, edit := range edited {
+		if err := rename(edit.next, edit.doc.path); err != nil {
+			saveErr := fmt.Errorf("replace SSH config %s: %w", edit.doc.path, err)
+			for j := i - 1; j >= 0; j-- {
+				saveErr = errors.Join(saveErr, edited[j].restore())
 			}
-		case err != nil:
-			return err
-		case !d.exists || !bytes.Equal(current, d.raw):
-			return fmt.Errorf("%w: %s", ErrChanged, d.path)
+			return saveErr
 		}
 	}
-	for _, d := range edited {
-		if err := writeDoc(d); err != nil {
-			return err
-		}
-		d.raw, d.exists, d.dirty = d.bytes(), true, false
+	for _, edit := range edited {
+		d := edit.doc
+		d.raw, d.exists, d.dirty = edit.data, true, false
 	}
 	return nil
 }
 
-func writeDoc(d *doc) error {
+type stagedDoc struct {
+	doc        *doc
+	data       []byte
+	next, undo string
+}
+
+func (edit stagedDoc) checkOriginal() error {
+	d := edit.doc
+	current, err := os.ReadFile(d.path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if d.exists {
+			return fmt.Errorf("%w: %s was removed", ErrChanged, d.path)
+		}
+	case err != nil:
+		return err
+	case !d.exists || !bytes.Equal(current, d.raw):
+		return fmt.Errorf("%w: %s", ErrChanged, d.path)
+	}
+	return nil
+}
+
+func (edit *stagedDoc) stage(keepUndo bool) error {
+	d := edit.doc
 	directory := filepath.Dir(d.path)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
@@ -153,33 +200,73 @@ func writeDoc(d *doc) error {
 	if !d.exists {
 		mode = 0o600
 	}
-	if d.exists {
-		backup := d.path + backupSuffix
-		if _, err := os.Lstat(backup); errors.Is(err, fs.ErrNotExist) {
-			if err := os.WriteFile(backup, d.raw, 0o600); err != nil {
-				return fmt.Errorf("keep a copy of %s: %w", d.path, err)
-			}
-		}
-	}
-	temporary, err := os.CreateTemp(directory, ".ssh-config-*.tmp")
+	var err error
+	edit.next, err = stageContents(directory, edit.data, mode)
 	if err != nil {
 		return err
 	}
+	if keepUndo && d.exists {
+		edit.undo, err = stageContents(directory, d.raw, mode)
+		return err
+	}
+	return nil
+}
+
+func (edit stagedDoc) cleanup() {
+	_ = os.Remove(edit.next)
+	if edit.undo != "" {
+		_ = os.Remove(edit.undo)
+	}
+}
+
+func (edit stagedDoc) keepBackup() error {
+	d := edit.doc
+	if !d.exists {
+		return nil
+	}
+	backup := d.path + backupSuffix
+	if _, err := os.Lstat(backup); errors.Is(err, fs.ErrNotExist) {
+		return os.WriteFile(backup, d.raw, 0o600)
+	}
+	return nil
+}
+
+func (edit stagedDoc) restore() error {
+	path := edit.doc.path
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("restore SSH config %s: %w", path, err)
+	}
+	if !bytes.Equal(current, edit.data) {
+		return fmt.Errorf("restore SSH config %s: file was modified after the replacement", path)
+	}
+	if edit.doc.exists {
+		err = os.Rename(edit.undo, path)
+	} else {
+		err = os.Remove(path)
+	}
+	if err != nil {
+		return fmt.Errorf("restore SSH config %s: %w", path, err)
+	}
+	return nil
+}
+
+func stageContents(directory string, data []byte, mode fs.FileMode) (string, error) {
+	temporary, err := os.CreateTemp(directory, ".ssh-config-*.tmp")
+	if err != nil {
+		return "", err
+	}
 	name := temporary.Name()
-	_, writeErr := temporary.Write(d.bytes())
+	_, writeErr := temporary.Write(data)
 	syncErr := temporary.Sync()
 	closeErr := temporary.Close()
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
 		os.Remove(name)
-		return err
+		return "", err
 	}
 	if err := os.Chmod(name, mode); err != nil {
 		os.Remove(name)
-		return err
+		return "", err
 	}
-	if err := os.Rename(name, d.path); err != nil {
-		os.Remove(name)
-		return err
-	}
-	return nil
+	return name, nil
 }
