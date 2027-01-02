@@ -12,6 +12,23 @@ const (
 	pasteLineGap            = defaultPasteLineDelayMS * time.Millisecond
 )
 
+type pasteQueueOutcome uint8
+
+const (
+	pasteQueueCompleted pasteQueueOutcome = iota + 1
+	pasteQueueFailed
+	pasteQueueCancelled
+	pasteQueueUserTakeover
+	pasteQueueDisconnected
+)
+
+type pasteQueueResult struct {
+	outcome     pasteQueueOutcome
+	inputSeq    uint64
+	pendingText bool
+	autofill    bool
+}
+
 type pasteOptions struct {
 	// submitLast says whether the last line is submitted too; a paste always
 	// submits it, a snippet leaves that to its Run setting.
@@ -19,7 +36,8 @@ type pasteOptions struct {
 	draft         string // original draft, cleared only after the last accepted line
 	submitLast    bool
 	waitForPrompt bool
-	gap           time.Duration // only used for timed pastes
+	gap           time.Duration         // only used for timed pastes
+	done          chan pasteQueueResult // optional buffered(1) completion signal
 }
 
 type terminalPasteQueue struct {
@@ -32,6 +50,7 @@ type terminalPasteQueue struct {
 	next     int
 	due      time.Duration
 	inputSeq uint64 // other input, including assistant input, invalidates a prompt wait
+	timer    *time.Timer
 }
 
 // Only the owning shell can report that it is ready. Its prompt says nothing
@@ -56,6 +75,9 @@ func (state *State) startPasteQueue(session *Session, lines []string, options pa
 		return false
 	}
 	t := session.term
+	if t.pasteQueue.active {
+		t.endPasteQueue(pasteQueueCancelled)
+	}
 	t.pasteQueue = terminalPasteQueue{pasteOptions: options, active: true, token: t.folderToken, lines: lines}
 	return state.sendPasteLine(session, 0)
 }
@@ -77,8 +99,16 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 	if t == nil || !t.pasteQueue.active {
 		return
 	}
-	if t.shell == nil || t.ended || t.folderToken != t.pasteQueue.token || t.pasteQueue.next >= len(t.pasteQueue.lines) {
-		state.cancelPasteQueue(t)
+	if t.shell == nil || t.ended {
+		t.endPasteQueue(pasteQueueDisconnected)
+		return
+	}
+	if t.folderToken != t.pasteQueue.token {
+		t.endPasteQueue(pasteQueueCancelled)
+		return
+	}
+	if t.pasteQueue.next >= len(t.pasteQueue.lines) {
+		t.endPasteQueue(pasteQueueCompleted)
 		return
 	}
 	q := &t.pasteQueue
@@ -90,8 +120,14 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 		if !t.promptReady || t.promptDirty || !t.pasteInputEmpty() {
 			return
 		}
-	} else if now < q.due {
-		return
+	} else {
+		if q.done != nil && (t.execInputSeq != q.inputSeq || t.preedit.Composing || state.inputConfirmation.owner == t) {
+			t.endPasteQueue(pasteQueueUserTakeover)
+			return
+		}
+		if now < q.due {
+			return
+		}
 	}
 	state.sendPasteLine(session, now)
 }
@@ -111,15 +147,20 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	}
 	q.writing = false
 	if !accepted {
-		state.failPasteQueue(t)
+		if q.active {
+			state.failPasteQueue(t)
+		}
 		return false
+	}
+	if !q.active {
+		return true
 	}
 	q.next++
 	if q.next >= len(q.lines) {
 		if q.draft != "" && t.commandDraft != nil && !t.commandDraft.GetEditor().CompositionActive() && t.commandDraft.Text() == q.draft {
 			t.wipeDraft()
 		}
-		state.cancelPasteQueue(t)
+		t.endPasteQueue(pasteQueueCompleted)
 	} else if q.waitForPrompt {
 		q.inputSeq = t.execInputSeq
 	} else {
@@ -129,8 +170,50 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 			now = state.now()
 		}
 		q.due = now + q.gap
+		q.inputSeq = t.execInputSeq
+		state.schedulePasteQueueWake(session.ID, t, now)
 	}
 	return true
+}
+
+// schedulePasteQueueWake arms one timer for the next line of an observed timed
+// queue so headless callers and minimized windows do not stall waiting for a
+// paint frame.
+func (state *State) schedulePasteQueueWake(sessionID uint32, t *terminal, now time.Duration) {
+	q := &t.pasteQueue
+	if q.timer != nil {
+		q.timer.Stop()
+		q.timer = nil
+	}
+	if !q.active || q.waitForPrompt || q.done == nil {
+		return
+	}
+	done := q.done
+	delay := q.due - now
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	invalidate := state.options.Invalidate
+	q.timer = time.AfterFunc(delay, func() {
+		state.aiPostWithInvalidator(func(st *State) {
+			session, ok := st.sessionByIDPointer(sessionID)
+			if !ok || session.term != t || !t.pasteQueue.active || t.pasteQueue.done != done {
+				return
+			}
+			if st.appAccessBlocked() {
+				t.endPasteQueue(pasteQueueCancelled)
+				return
+			}
+			now := st.now()
+			if now < t.pasteQueue.due {
+				if st.options.Now == nil {
+					st.schedulePasteQueueWake(sessionID, t, now)
+				}
+				return
+			}
+			st.advancePasteQueue(session, now)
+		}, invalidate)
+	})
 }
 
 func (state *State) sendPasteInput(s *Session, input []byte, isolated bool) bool {
@@ -153,19 +236,44 @@ func (t *terminal) sendAtPastePrompt(input []byte, draft bool) bool {
 	return false
 }
 
+func (t *terminal) endPasteQueue(outcome pasteQueueOutcome) {
+	if t == nil {
+		return
+	}
+	q := t.pasteQueue
+	t.pasteQueue = terminalPasteQueue{}
+	if q.timer != nil {
+		q.timer.Stop()
+	}
+	if q.active && q.done != nil {
+		select {
+		case q.done <- pasteQueueResult{
+			outcome:     outcome,
+			inputSeq:    t.execInputSeq,
+			pendingText: t.execPendingText,
+			autofill:    t.autofill.HasInput(),
+		}:
+		default:
+		}
+	}
+}
+
 func (state *State) failPasteQueue(t *terminal) {
+	if t == nil {
+		return
+	}
 	m := state.messages.PasteReview
 	if t.pasteQueue.waitForPrompt {
 		state.showActionWarning(m.Title, m.Stopped)
 	} else {
 		state.status = m.Stopped
 	}
-	state.cancelPasteQueue(t)
+	t.endPasteQueue(pasteQueueFailed)
 }
 
 func (state *State) cancelPasteQueue(t *terminal) {
 	if t != nil {
-		t.pasteQueue = terminalPasteQueue{}
+		t.endPasteQueue(pasteQueueCancelled)
 	}
 }
 

@@ -46,7 +46,23 @@ func (state *State) desktopLiveSSH(s *Session, host Host) error {
 	}
 }
 
+var (
+	errDesktopUserTakeover    = errors.New("the user took over the terminal")
+	errDesktopTerminalChanged = errors.New("the terminal changed during this request")
+)
+
+type desktopSendPendingOwner struct {
+	term        *terminal
+	inputSeq    uint64
+	pendingText bool
+	autofill    bool
+}
+
 func (state *State) desktopSendTarget(local string) (desktopSendTarget, error) {
+	return state.desktopSendTargetFor(local, nil)
+}
+
+func (state *State) desktopSendTargetFor(local string, own *desktopSendPendingOwner) (desktopSendTarget, error) {
 	var target desktopSendTarget
 	s, err := state.aiSession(local)
 	if err != nil {
@@ -67,6 +83,14 @@ func (state *State) desktopSendTarget(local string) (desktopSendTarget, error) {
 		if t.shellKind() != shellkind.Console {
 			return target, errTerminalSendShell
 		}
+		if own != nil {
+			if t != own.term {
+				return target, errDesktopTerminalChanged
+			}
+			if t.execInputSeq != own.inputSeq || t.preedit.Composing || state.inputConfirmation.owner == t || t.pasteQueue.active {
+				return target, errDesktopUserTakeover
+			}
+		}
 		return target, nil
 	}
 	if local == "" {
@@ -79,14 +103,24 @@ func (state *State) desktopSendTarget(local string) (desktopSendTarget, error) {
 	if err := state.desktopLiveSSH(s, host); err != nil {
 		return target, err
 	}
-	if t.preedit.Composing || state.inputConfirmation.owner == t || t.pasteQueue.active {
-		return target, errors.New("the user is editing input in this terminal")
-	}
-	// An unmarked prompt can look empty while keys are still in flight.
-	// Even Ctrl-U can leave text to the right of the cursor. Only a
-	// terminal_send line can be continued without settling that input.
-	if t.autofill.HasInput() || (t.execPendingText && !t.lastInputRaw) {
-		return target, errors.New("the terminal input state is unknown. Ask the user to check the terminal and finish or cancel any pending input before retrying")
+	if own != nil {
+		if t != own.term {
+			return target, errDesktopTerminalChanged
+		}
+		if t.execInputSeq != own.inputSeq || t.preedit.Composing || state.inputConfirmation.owner == t || t.pasteQueue.active ||
+			(t.autofill.HasInput() && !own.autofill) || (t.execPendingText && !t.lastInputRaw && !own.pendingText) {
+			return target, errDesktopUserTakeover
+		}
+	} else {
+		if t.preedit.Composing || state.inputConfirmation.owner == t || t.pasteQueue.active {
+			return target, errors.New("the user is editing input in this terminal")
+		}
+		// An unmarked prompt can look empty while keys are still in flight.
+		// Even Ctrl-U can leave text to the right of the cursor. Only a
+		// terminal_send line can be continued without settling that input.
+		if t.autofill.HasInput() || (t.execPendingText && !t.lastInputRaw) {
+			return target, errors.New("the terminal input state is unknown. Ask the user to check the terminal and finish or cancel any pending input before retrying")
+		}
 	}
 	if t.screen == nil || t.sync != nil || len(t.rx) != 0 || t.scrolledBack() {
 		return target, errors.New("read the live terminal screen before sending input")

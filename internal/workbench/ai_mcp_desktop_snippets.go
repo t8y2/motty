@@ -464,7 +464,7 @@ func (hub *AIHub) runDesktopSnippetBatch(ctx context.Context, library *State, pl
 			defer wg.Done()
 			defer func() { <-workers }()
 			stopReason := ""
-			sent := false
+			var own desktopSendPendingOwner
 			for pi, entry := range plan.snippets {
 				idx := si*nSnip + pi
 				if ctx.Err() != nil {
@@ -480,14 +480,14 @@ func (hub *AIHub) runDesktopSnippetBatch(ctx context.Context, library *State, pl
 					results[idx] = hub.skipUnapprovedDesktopSnippet(ctx, library, session, entry, args.Variables)
 					continue
 				}
-				outcome, stop := hub.sendDesktopSnippet(ctx, library, pair, args.Variables, sent)
+				outcome, stop, nextOwn := hub.sendDesktopSnippet(ctx, library, pair, args.Variables, own)
 				results[idx] = outcome
 				if stop != "" {
 					stopReason = stop
 					continue
 				}
 				if outcome.Status == "sent" {
-					sent = true
+					own = nextOwn
 					if pi+1 < nSnip && args.Interval > 0 {
 						if err := waitDesktopSnippetInterval(ctx, args.Interval); err != nil {
 							stopReason = err.Error()
@@ -527,8 +527,12 @@ func (hub *AIHub) skipUnapprovedDesktopSnippet(ctx context.Context, library *Sta
 }
 
 type desktopSnippetSent struct {
-	outcome desktopSnippetOutcome
-	stop    string
+	outcome       desktopSnippetOutcome
+	stop          string
+	own           desktopSendPendingOwner
+	wait          chan pasteQueueResult
+	waitSessionID uint32
+	waitTerm      *terminal
 }
 
 type desktopSnippetPrepared struct {
@@ -536,7 +540,7 @@ type desktopSnippetPrepared struct {
 	reason  string
 }
 
-func desktopSnippetCallError(session desktopSnippetSessionPlan, snippetID string, err error) (desktopSnippetOutcome, string) {
+func desktopSnippetCallError(session desktopSnippetSessionPlan, snippetID string, err error) (desktopSnippetOutcome, string, desktopSendPendingOwner) {
 	status := "failed"
 	stop := ""
 	if errors.Is(err, errNoShell) || errors.Is(err, errAppLocked) {
@@ -545,10 +549,44 @@ func desktopSnippetCallError(session desktopSnippetSessionPlan, snippetID string
 			stop = "session disconnected"
 		}
 	}
-	return desktopSnippetOutcomeAt(session.handle, snippetID, status, err.Error()), stop
+	return desktopSnippetOutcomeAt(session.handle, snippetID, status, err.Error()), stop, desktopSendPendingOwner{}
 }
 
-func (hub *AIHub) sendDesktopSnippet(ctx context.Context, library *State, pair desktopSnippetPair, variables map[string]string, afterOwnSend bool) (desktopSnippetOutcome, string) {
+func desktopSnippetPasteOutcome(sessionHandle, snippetID string, term *terminal, res pasteQueueResult) (desktopSnippetOutcome, string, desktopSendPendingOwner) {
+	switch res.outcome {
+	case pasteQueueCompleted:
+		return desktopSnippetOutcomeAt(sessionHandle, snippetID, "sent", ""), "", desktopSendPendingOwner{
+			term:        term,
+			inputSeq:    res.inputSeq,
+			pendingText: res.pendingText,
+			autofill:    res.autofill,
+		}
+	case pasteQueueUserTakeover:
+		reason := errDesktopUserTakeover.Error()
+		return desktopSnippetOutcomeAt(sessionHandle, snippetID, "failed", reason), reason, desktopSendPendingOwner{}
+	case pasteQueueDisconnected:
+		const reason = "session disconnected"
+		return desktopSnippetOutcomeAt(sessionHandle, snippetID, "failed", reason), reason, desktopSendPendingOwner{}
+	case pasteQueueCancelled:
+		const reason = "snippet paste was cancelled"
+		return desktopSnippetOutcomeAt(sessionHandle, snippetID, "failed", reason), reason, desktopSendPendingOwner{}
+	default:
+		const reason = "could not send snippet"
+		return desktopSnippetOutcomeAt(sessionHandle, snippetID, "failed", reason), reason, desktopSendPendingOwner{}
+	}
+}
+
+func (state *State) cancelDesktopSnippetPasteQueue(sessionID uint32, term *terminal, done chan pasteQueueResult) {
+	state.aiPost(func(st *State) {
+		session, ok := st.sessionByIDPointer(sessionID)
+		if !ok || session.term != term || !term.pasteQueue.active || term.pasteQueue.done != done {
+			return
+		}
+		term.endPasteQueue(pasteQueueCancelled)
+	})
+}
+
+func (hub *AIHub) sendDesktopSnippet(ctx context.Context, library *State, pair desktopSnippetPair, variables map[string]string, own desktopSendPendingOwner) (desktopSnippetOutcome, string, desktopSendPendingOwner) {
 	session := pair.session
 	state := session.window.state
 	write := func(command string, check bool) (desktopSnippetSent, error) {
@@ -560,49 +598,60 @@ func (hub *AIHub) sendDesktopSnippet(ctx context.Context, library *State, pair d
 					return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, pair.entry.recordID, "skipped", reason)}, nil
 				}
 			}
-			return hub.finishDesktopSnippet(state, pair, command, afterOwnSend), nil
+			return hub.finishDesktopSnippet(state, pair, command, own), nil
 		})
 	}
+	var (
+		result desktopSnippetSent
+		err    error
+	)
 	if library != state {
-		prep, err := aiCall(library, ctx, func() (desktopSnippetPrepared, error) {
+		prep, prepErr := aiCall(library, ctx, func() (desktopSnippetPrepared, error) {
 			command, reason := desktopSnippetApprovedCommand(library, pair, variables)
 			return desktopSnippetPrepared{command: command, reason: reason}, nil
 		})
-		if err != nil {
-			return desktopSnippetCallError(session, pair.entry.recordID, err)
+		if prepErr != nil {
+			return desktopSnippetCallError(session, pair.entry.recordID, prepErr)
 		}
 		if prep.reason != "" {
-			return desktopSnippetOutcomeAt(session.handle, pair.entry.recordID, "skipped", prep.reason), ""
+			return desktopSnippetOutcomeAt(session.handle, pair.entry.recordID, "skipped", prep.reason), "", desktopSendPendingOwner{}
 		}
-		result, err := write(prep.command, false)
-		if err != nil {
-			return desktopSnippetCallError(session, pair.entry.recordID, err)
-		}
-		return result.outcome, result.stop
+		result, err = write(prep.command, false)
+	} else {
+		result, err = write("", true)
 	}
-	result, err := write("", true)
 	if err != nil {
 		return desktopSnippetCallError(session, pair.entry.recordID, err)
 	}
-	return result.outcome, result.stop
-}
-
-func (hub *AIHub) finishDesktopSnippet(state *State, pair desktopSnippetPair, command string, afterOwnSend bool) desktopSnippetSent {
-	session := pair.session
-	entry := pair.entry
-	var restoreRaw func()
-	if afterOwnSend {
-		if sess, err := state.aiSession(session.local); err == nil && sess.term != nil {
-			prev := sess.term.lastInputRaw
-			sess.term.lastInputRaw = true
-			restoreRaw = func() { sess.term.lastInputRaw = prev }
+	if result.wait != nil {
+		select {
+		case res := <-result.wait:
+			return desktopSnippetPasteOutcome(session.handle, pair.entry.recordID, result.waitTerm, res)
+		case <-ctx.Done():
+			state.cancelDesktopSnippetPasteQueue(result.waitSessionID, result.waitTerm, result.wait)
+			errText := ctx.Err().Error()
+			return desktopSnippetOutcomeAt(session.handle, pair.entry.recordID, "failed", errText), errText, desktopSendPendingOwner{}
 		}
 	}
-	target, err := state.desktopSendTarget(session.local)
-	if restoreRaw != nil {
-		restoreRaw()
+	return result.outcome, result.stop, result.own
+}
+
+func (hub *AIHub) finishDesktopSnippet(state *State, pair desktopSnippetPair, command string, own desktopSendPendingOwner) desktopSnippetSent {
+	session := pair.session
+	entry := pair.entry
+	var ownPtr *desktopSendPendingOwner
+	if own.term != nil {
+		ownPtr = &own
 	}
+	target, err := state.desktopSendTargetFor(session.local, ownPtr)
 	if err != nil {
+		if errors.Is(err, errDesktopUserTakeover) {
+			reason := err.Error()
+			return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", reason), stop: reason}
+		}
+		if errors.Is(err, errDesktopTerminalChanged) {
+			return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", err.Error()), stop: "session disconnected"}
+		}
 		status := "skipped"
 		stop := ""
 		if errors.Is(err, errNoShell) {
@@ -621,10 +670,31 @@ func (hub *AIHub) finishDesktopSnippet(state *State, pair desktopSnippetPair, co
 		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", err.Error()), stop: "session disconnected"}
 	}
 	if sess.ID != session.id {
-		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", "the terminal changed during this request"), stop: "session disconnected"}
+		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", errDesktopTerminalChanged.Error()), stop: "session disconnected"}
 	}
-	if !state.deliverSnippetInput(entry, command, sess, true) {
+	var pasteDone chan pasteQueueResult
+	if entry.Lines && strings.Contains(command, "\n") {
+		pasteDone = make(chan pasteQueueResult, 1)
+	}
+	if !state.deliverSnippetInputWithDone(entry, command, sess, true, pasteDone) {
 		return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "failed", "could not send snippet"), stop: "session disconnected"}
 	}
-	return desktopSnippetSent{outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "sent", "")}
+	if pasteDone != nil {
+		select {
+		case res := <-pasteDone:
+			outcome, stop, nextOwn := desktopSnippetPasteOutcome(session.handle, entry.recordID, sess.term, res)
+			return desktopSnippetSent{outcome: outcome, stop: stop, own: nextOwn}
+		default:
+			return desktopSnippetSent{wait: pasteDone, waitSessionID: sess.ID, waitTerm: sess.term}
+		}
+	}
+	return desktopSnippetSent{
+		outcome: desktopSnippetOutcomeAt(session.handle, entry.recordID, "sent", ""),
+		own: desktopSendPendingOwner{
+			term:        sess.term,
+			inputSeq:    sess.term.execInputSeq,
+			pendingText: sess.term.execPendingText,
+			autofill:    sess.term.autofill.HasInput(),
+		},
+	}
 }

@@ -516,6 +516,10 @@ func (state *State) deliverSnippet(entry snippet, command string, session *Sessi
 // deliverSnippetInput types command into session. Isolated sends skip tab and
 // window broadcast so the bytes reach only that session.
 func (state *State) deliverSnippetInput(entry snippet, command string, session *Session, isolated bool) bool {
+	return state.deliverSnippetInputWithDone(entry, command, session, isolated, nil)
+}
+
+func (state *State) deliverSnippetInputWithDone(entry snippet, command string, session *Session, isolated bool, pasteDone chan pasteQueueResult) bool {
 	m := state.messages.Tools
 	if entry.Background {
 		if session == nil || session.conn == nil {
@@ -526,7 +530,7 @@ func (state *State) deliverSnippetInput(entry snippet, command string, session *
 		return true
 	}
 	if entry.Lines && strings.Contains(command, "\n") {
-		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap, isolated: isolated}) {
+		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap, isolated: isolated, done: pasteDone}) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}

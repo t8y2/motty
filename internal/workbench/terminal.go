@@ -1103,7 +1103,7 @@ func (t *terminal) resetFolderSync() {
 	t.recorder.Reset()
 	t.inputGuard = terminalInputGuard{}
 	t.suggestionPending = nil
-	t.pasteQueue = terminalPasteQueue{}
+	t.endPasteQueue(pasteQueueDisconnected)
 	t.commandView.prompt = promptCommand{}
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
@@ -1455,7 +1455,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	// remaining lines would otherwise be interleaved with what the user is
 	// typing. The queue's own writes pass through writing.
 	if t.pasteQueue.active && !t.pasteQueue.writing {
-		t.pasteQueue = terminalPasteQueue{}
+		t.endPasteQueue(pasteQueueUserTakeover)
 	}
 	if t.shell == nil || len(p) == 0 {
 		return false
@@ -1723,6 +1723,9 @@ func (t *terminal) allowScrollbackOnClear() {
 
 func (t *terminal) noteShellInput(p []byte) {
 	t.lastInputRaw = false
+	if t.pasteQueue.active && !t.pasteQueue.writing && t.pasteQueue.done != nil {
+		t.endPasteQueue(pasteQueueUserTakeover)
+	}
 	t.cancelTOTPWait()
 	t.lastShellInput = t.recordingNow()
 	// Debt the shell has proved stale must not outlive the prompt it was
@@ -2834,7 +2837,7 @@ func (state *State) shellEnded(session *Session) {
 	t.recording.stop()
 	state.stopTerminalOutputLog(t)
 	t.ended = true
-	t.pasteQueue = terminalPasteQueue{}
+	t.endPasteQueue(pasteQueueDisconnected)
 	t.prediction.reset()
 	t.preedit = app.TextState{}
 	if state.modal == modalPasteReview && state.modalSession == session.ID {
@@ -3519,6 +3522,8 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		t.takeOverInitialization()
 		if waitingPaste {
 			state.cancelPasteQueue(t)
+		} else if t.pasteQueue.active && t.pasteQueue.done != nil && event.Kind != app.TextPaste {
+			t.endPasteQueue(pasteQueueUserTakeover)
 		}
 	}
 	redraw := false

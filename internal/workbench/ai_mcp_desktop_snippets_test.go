@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -694,5 +695,324 @@ func TestDesktopMCPSnippetCatalog(t *testing.T) {
 	})
 	if snippetMCPHasTool(headless, mcpSnippetList) || snippetMCPHasTool(headless, mcpSnippetExecute) {
 		t.Fatal("window-free catalog includes desktop snippet tools")
+	}
+}
+
+func (f *desktopSnippetMCP) callWithWake(ctx context.Context, name, args string, onWake func()) (mcpHTTPTestResult, error) {
+	f.t.Helper()
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+	type reply struct {
+		result mcpHTTPTestResult
+		err    error
+	}
+	done := make(chan reply, 1)
+	go func() {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, f.hub.Address(), strings.NewReader(body))
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+f.state.ai.mcpToken)
+		client := http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		response, err := client.Do(request)
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		var out struct {
+			Result mcpHTTPTestResult `json:"result"`
+			Error  json.RawMessage   `json:"error"`
+		}
+		err = json.Unmarshal(data, &out)
+		if err == nil && (response.StatusCode != http.StatusOK || len(out.Error) != 0) {
+			err = fmt.Errorf("HTTP %d: %s", response.StatusCode, data)
+		}
+		done <- reply{result: out.Result, err: err}
+	}()
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case response := <-done:
+			return response.result, response.err
+		case <-ticker.C:
+			f.state.Wake()
+			if onWake != nil {
+				onWake()
+			}
+		case <-deadline.C:
+			f.t.Fatal("HTTP MCP call did not finish")
+		}
+	}
+}
+
+func decodeDesktopSnippetOutcomes(t *testing.T, body string) []desktopSnippetOutcome {
+	t.Helper()
+	var out struct {
+		Status  string                  `json:"status"`
+		Results []desktopSnippetOutcome `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatalf("unmarshal %s: %v", body, err)
+	}
+	if out.Status != "ok" {
+		t.Fatalf("status = %q in %s", out.Status, body)
+	}
+	return out.Results
+}
+
+func TestDesktopMCPSnippetStopsWhenUserTypesAfterFirstItem(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{"partial input", "user"},
+		{"submitted command", "ls\r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDesktopSnippetMCP(t, "allow-all")
+			f.setSnippets(
+				snippet{recordID: "snip-a", Name: "Alpha", Command: "echo A", Run: true},
+				snippet{recordID: "snip-b", Name: "Bravo", Command: "echo B", Run: true},
+				snippet{recordID: "snip-c", Name: "Charlie", Command: "echo C", Run: true},
+			)
+			var typedUser bool
+			args := fmt.Sprintf(
+				`{"session_ids":[%q,%q],"snippet_ids":["snip-a","snip-b","snip-c"],"interval_ms":60}`,
+				f.handle(0), f.handle(1),
+			)
+			result, err := f.callWithWake(t.Context(), mcpSnippetExecute, args, func() {
+				if !typedUser && f.typed(0) == "echo A\r" {
+					typedUser = true
+					if !f.state.typed(&f.state.sessions[0], []byte(tc.input)) {
+						t.Error("failed to simulate user typing")
+					}
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.IsError {
+				t.Fatal(f.text(result))
+			}
+			if !typedUser {
+				t.Fatal("user typing was never injected")
+			}
+			want0 := "echo A\r" + tc.input
+			if got := f.typed(0); got != want0 {
+				t.Fatalf("session 0 typed %q, want %q", got, want0)
+			}
+			if got := f.typed(1); got != "echo A\recho B\recho C\r" {
+				t.Fatalf("session 1 typed %q, want full batch", got)
+			}
+			outcomes := decodeDesktopSnippetOutcomes(t, f.text(result))
+			if len(outcomes) != 6 {
+				t.Fatalf("outcomes = %+v", outcomes)
+			}
+			if outcomes[0].Status != "sent" {
+				t.Fatalf("session 0 item 0 = %+v, want sent", outcomes[0])
+			}
+			for _, row := range outcomes[1:3] {
+				if row.Status != "failed" || row.Reason != errDesktopUserTakeover.Error() {
+					t.Fatalf("session 0 remaining item = %+v, want failed takeover", row)
+				}
+			}
+			for _, row := range outcomes[3:6] {
+				if row.Status != "sent" {
+					t.Fatalf("session 1 item = %+v, want sent", row)
+				}
+			}
+		})
+	}
+}
+
+func TestDesktopMCPSnippetAllowsOwnLeftoverPendingText(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "allow-all")
+	f.setSnippets(
+		snippet{recordID: "part-1", Name: "Part 1", Command: "echo part1", Run: false},
+		snippet{recordID: "part-2", Name: "Part 2", Command: " part2", Run: true},
+	)
+	result := f.call(mcpSnippetExecute, fmt.Sprintf(
+		`{"session_ids":[%q],"snippet_ids":["part-1","part-2"]}`, f.handle(0)))
+	if result.IsError {
+		t.Fatal(f.text(result))
+	}
+	outcomes := decodeDesktopSnippetOutcomes(t, f.text(result))
+	if len(outcomes) != 2 || outcomes[0].Status != "sent" || outcomes[1].Status != "sent" {
+		t.Fatalf("outcomes = %+v", outcomes)
+	}
+	if got := f.typed(0); got != "echo part1 part2\r" {
+		t.Fatalf("typed = %q, want %q", got, "echo part1 part2\r")
+	}
+}
+
+func TestDesktopMCPSnippetMultiLineThenNextItemInOrder(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "allow-all")
+	f.setSnippets(
+		snippet{recordID: "multi", Name: "Multi", Command: "echo L1\necho L2\necho L3", Run: true, Lines: true},
+		snippet{recordID: "after", Name: "After", Command: "echo AFTER", Run: true},
+	)
+	var mu sync.Mutex
+	var writes []string
+	f.shells[0].onWrite = func(p []byte) {
+		mu.Lock()
+		writes = append(writes, string(p))
+		mu.Unlock()
+	}
+	// Default interval (interval_ms omitted / 0).
+	result := f.call(mcpSnippetExecute, fmt.Sprintf(
+		`{"session_ids":[%q],"snippet_ids":["multi","after"]}`, f.handle(0)))
+	if result.IsError {
+		t.Fatal(f.text(result))
+	}
+	outcomes := decodeDesktopSnippetOutcomes(t, f.text(result))
+	if len(outcomes) != 2 || outcomes[0].Status != "sent" || outcomes[1].Status != "sent" {
+		t.Fatalf("outcomes = %+v", outcomes)
+	}
+	want := "echo L1\recho L2\recho L3\recho AFTER\r"
+	if got := f.typed(0); got != want {
+		t.Fatalf("typed = %q, want %q", got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(writes, "|"); got != "echo L1\r|echo L2\r|echo L3\r|echo AFTER\r" {
+		t.Fatalf("write order = %q", got)
+	}
+}
+
+func TestDesktopMCPSnippetMultiLineQueueFailureOrCancelReportsFailed(t *testing.T) {
+	cases := []struct {
+		name      string
+		wantTyped string
+		setup     func(t *testing.T, f *desktopSnippetMCP) func()
+	}{
+		{
+			name:      "fails after first line",
+			wantTyped: "echo L1\r",
+			setup: func(_ *testing.T, f *desktopSnippetMCP) func() {
+				f.shells[0].onWrite = func(p []byte) {
+					if strings.Contains(string(p), "echo L1") {
+						f.shells[0].refuse = true
+					}
+				}
+				return nil
+			},
+		},
+		{
+			name:      "cancelled after first line",
+			wantTyped: "echo L1\r",
+			setup: func(_ *testing.T, f *desktopSnippetMCP) func() {
+				cancelled := false
+				return func() {
+					if !cancelled && f.state.sessions[0].term.pasteQueue.active {
+						cancelled = true
+						f.state.cancelPasteQueue(f.state.sessions[0].term)
+					}
+				}
+			},
+		},
+		{
+			name:      "user takes over midway",
+			wantTyped: "echo L1\ru",
+			setup: func(t *testing.T, f *desktopSnippetMCP) func() {
+				typed := false
+				return func() {
+					if !typed && f.state.sessions[0].term.pasteQueue.active {
+						typed = true
+						if !f.state.typed(&f.state.sessions[0], []byte("u")) {
+							t.Error("failed to inject user key")
+						}
+					}
+				}
+			},
+		},
+		{
+			name:      "session closes midway",
+			wantTyped: "echo L1\r",
+			setup: func(_ *testing.T, f *desktopSnippetMCP) func() {
+				closed := false
+				return func() {
+					if !closed && len(f.state.sessions) > 0 && f.state.sessions[0].term.pasteQueue.active {
+						closed = true
+						f.state.closeSession(f.state.sessions[0].ID)
+					}
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDesktopSnippetMCP(t, "allow-all")
+			f.setSnippets(
+				snippet{recordID: "multi", Name: "Multi", Command: "echo L1\necho L2\necho L3", Run: true, Lines: true},
+				snippet{recordID: "after", Name: "After", Command: "echo AFTER", Run: true},
+			)
+			onWake := tc.setup(t, f)
+			args := fmt.Sprintf(`{"session_ids":[%q],"snippet_ids":["multi","after"]}`, f.handle(0))
+			result, err := f.callWithWake(t.Context(), mcpSnippetExecute, args, onWake)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.IsError {
+				t.Fatal(f.text(result))
+			}
+			outcomes := decodeDesktopSnippetOutcomes(t, f.text(result))
+			if len(outcomes) != 2 {
+				t.Fatalf("outcomes = %+v", outcomes)
+			}
+			for i, row := range outcomes {
+				if row.Status != "failed" || row.Reason == "" {
+					t.Fatalf("item %d = %+v, want failed with reason", i, row)
+				}
+			}
+			if got := f.typed(0); got != tc.wantTyped {
+				t.Fatalf("typed = %q, want %q", got, tc.wantTyped)
+			}
+		})
+	}
+}
+
+func TestDesktopMCPSnippetMultiLineContextCancelStopsPasteQueue(t *testing.T) {
+	f := newDesktopSnippetMCP(t, "allow-all")
+	f.setSnippets(
+		snippet{recordID: "multi", Name: "Multi", Command: "echo L1\necho L2", Run: true, Lines: true},
+		snippet{recordID: "after", Name: "After", Command: "echo AFTER", Run: true},
+	)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	args := fmt.Sprintf(`{"session_ids":[%q],"snippet_ids":["multi","after"]}`, f.handle(0))
+	cancelled := false
+	_, err := f.callWithWake(ctx, mcpSnippetExecute, args, func() {
+		if !cancelled && f.state.sessions[0].term.pasteQueue.active {
+			cancelled = true
+			cancel()
+		}
+	})
+	if err == nil {
+		t.Fatal("expected HTTP call to stop on context cancellation")
+	}
+	if !cancelled {
+		t.Fatal("paste queue never became active before cancel")
+	}
+	deadline := time.Now().Add(time.Second)
+	for f.state.sessions[0].term.pasteQueue.active && time.Now().Before(deadline) {
+		f.state.Wake()
+		time.Sleep(time.Millisecond)
+	}
+	if f.state.sessions[0].term.pasteQueue.active {
+		t.Fatal("paste queue remained active after context cancellation")
+	}
+	if got := f.typed(0); got != "echo L1\r" {
+		t.Fatalf("typed after cancel = %q, want %q", got, "echo L1\r")
 	}
 }

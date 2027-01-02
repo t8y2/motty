@@ -1817,6 +1817,7 @@ func (state *State) Close() {
 		state.closeSFTP(session)
 		state.stopRemoteStats(session)
 		if session.term != nil {
+			session.term.endPasteQueue(pasteQueueDisconnected)
 			// The window is going away without another pump pass: hand the
 			// output log its buffered tail and close the file here, or the
 			// shell's release below would drop the last chunks unwritten.
@@ -3343,6 +3344,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	if session.term != nil {
 		// Closing removes the session before the next pump can report shell
 		// termination. Complete any waiter and start background result expiry.
+		session.term.endPasteQueue(pasteQueueDisconnected)
 		session.term.finishExec(endShell)
 		if session.term.screen != nil {
 			session.term.screen.DiscardPendingImages()
