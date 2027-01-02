@@ -130,15 +130,13 @@ func Write(sheet Sheet) ([]byte, error) {
 // cellText is the text a cell can hold: the characters Excel accepts, cut of
 // nothing, and an error when the text is longer than a cell allows.
 func cellText(text string) (string, error) {
-	text = sanitize(text)
 	if utf8.RuneCountInString(text) > MaxCellRunes {
 		return "", fmt.Errorf("xlsx: a cell holds at most %d characters", MaxCellRunes)
 	}
 	return text, nil
 }
 
-// sanitize drops the characters XML 1.0 cannot carry. A control character in a
-// password or a pasted note must not make the whole workbook unreadable.
+// sanitize drops characters XML 1.0 cannot carry in metadata such as sheet names.
 func sanitize(text string) string {
 	clean := true
 	for _, r := range text {
@@ -419,27 +417,35 @@ func columnName(column int) string {
 	return string(letters[position:])
 }
 
-// escapeXML writes text as element content or an attribute value. Line breaks
-// are written as character references so a parser keeps them exactly.
-// escapeSpreadsheetText keeps text that looks like an _xHHHH_ escape literal by
-// escaping the underscore that starts it.
+// escapeSpreadsheetText writes ST_Xstring escapes for characters XML cannot
+// carry, and protects underscores that start literal escape-like sequences.
 func escapeSpreadsheetText(text string) string {
-	if !strings.Contains(text, "_x") {
+	if !strings.Contains(text, "_x") && strings.IndexFunc(text, func(r rune) bool { return !validXMLRune(r) }) < 0 {
 		return text
 	}
 	var escaped strings.Builder
-	for index := 0; index < len(text); index++ {
-		if index+7 <= len(text) && text[index+1] == 'x' && text[index] == '_' && text[index+6] == '_' {
+	escaped.Grow(len(text))
+	for index := 0; index < len(text); {
+		if index+7 <= len(text) && text[index] == '_' && text[index+1] == 'x' && text[index+6] == '_' {
 			if _, err := strconv.ParseUint(text[index+2:index+6], 16, 16); err == nil {
 				escaped.WriteString("_x005F_")
+				index++
 				continue
 			}
 		}
-		escaped.WriteByte(text[index])
+		r, size := utf8.DecodeRuneInString(text[index:])
+		if validXMLRune(r) {
+			escaped.WriteRune(r)
+		} else {
+			fmt.Fprintf(&escaped, "_x%04X_", r)
+		}
+		index += size
 	}
 	return escaped.String()
 }
 
+// escapeXML writes text as element content or an attribute value. Line breaks
+// are written as character references so a parser keeps them exactly.
 func escapeXML(builder *strings.Builder, text string) {
 	for _, r := range text {
 		switch r {
@@ -478,10 +484,13 @@ const rootRelsXML = xmlHeader + `<Relationships xmlns="http://schemas.openxmlfor
 	`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
 	`</Relationships>`
 
+const workbookFileVersionXML = `<fileVersion appName="Motty"/>`
+
 func workbookXML(name string) string {
 	var builder strings.Builder
 	builder.WriteString(xmlHeader)
 	builder.WriteString(`<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`)
+	builder.WriteString(workbookFileVersionXML)
 	builder.WriteString(`<sheets><sheet name="`)
 	escapeXML(&builder, name)
 	builder.WriteString(`" sheetId="1" r:id="rId1"/></sheets></workbook>`)

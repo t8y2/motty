@@ -305,7 +305,7 @@ func workbookFixture(t *testing.T, sheet, shared string) []byte {
 }
 
 func TestWrittenTextThatLooksEscapedReadsBackUnchanged(t *testing.T) {
-	want := []string{"_x0041_", "_x0041_x0042_", "a_x000D_b", "_x005F_", "_xyz_"}
+	want := []string{"_x0041_", "_x0041_x0042_", "a_x000D_b", "_x005F_", "_xyz_", "ab\x08cd", "ab\uffffcd", "_x0008_"}
 	row := make([]Cell, len(want))
 	for index, text := range want {
 		row[index] = TextCell(text)
@@ -325,6 +325,32 @@ func TestWrittenTextThatLooksEscapedReadsBackUnchanged(t *testing.T) {
 		if !slices.Equal(got.Cells, want) {
 			t.Fatalf("row %d = %q, want %q", got.Number, got.Cells, want)
 		}
+	}
+}
+
+func TestLegacyMottyWorkbookPreservesLiteralSharedStrings(t *testing.T) {
+	const literal = "_x0041_"
+	current := writeSheet(t, Sheet{Name: "Sheet", Header: []string{literal}})
+	shared := strings.ReplaceAll(writtenPart(t, current, "xl/sharedStrings.xml"), "_x005F_"+literal[1:], literal)
+	parts := []zipPart{
+		{"[Content_Types].xml", contentTypesXML},
+		{"_rels/.rels", rootRelsXML},
+		{"xl/workbook.xml", strings.Replace(workbookXML("Sheet"), workbookFileVersionXML, "", 1)},
+		{"xl/_rels/workbook.xml.rels", workbookRelsXML},
+		{"xl/styles.xml", stylesXML},
+		{"xl/sharedStrings.xml", shared},
+		{"xl/worksheets/sheet1.xml", writtenPart(t, current, "xl/worksheets/sheet1.xml")},
+	}
+	data, err := zipParts(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet, err := Read(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sheet.Rows) != 1 || !slices.Equal(sheet.Rows[0].Cells, []string{literal}) {
+		t.Fatalf("legacy cells = %v, want %q", sheet.Rows, literal)
 	}
 }
 

@@ -91,7 +91,7 @@ func Read(data []byte) (ReadResult, error) {
 		if err != nil {
 			return ReadResult{}, err
 		}
-		if shared, err = readSharedStrings(data); err != nil {
+		if shared, err = readSharedStrings(data, !legacyMottyWorkbook(files, workbook, name)); err != nil {
 			return ReadResult{}, err
 		}
 	}
@@ -104,6 +104,27 @@ func Read(data []byte) (ReadResult, error) {
 		return ReadResult{}, err
 	}
 	return ReadResult{Name: name, Rows: rows}, nil
+}
+
+// legacyMottyWorkbook recognizes the exact metadata envelope emitted by the
+// pre-ST_Xstring writer. It wrote literal shared strings without a producer
+// marker. Workbooks saved by another application use standard XLSX decoding.
+func legacyMottyWorkbook(files map[string]*zip.File, workbook []byte, name string) bool {
+	if len(files) != 7 || string(workbook) != strings.Replace(workbookXML(name), workbookFileVersionXML, "", 1) {
+		return false
+	}
+	for _, part := range []zipPart{
+		{"[Content_Types].xml", contentTypesXML},
+		{"_rels/.rels", rootRelsXML},
+		{"xl/_rels/workbook.xml.rels", workbookRelsXML},
+		{"xl/styles.xml", stylesXML},
+	} {
+		data, err := readPart(files, part.name)
+		if err != nil || string(data) != part.data {
+			return false
+		}
+	}
+	return files["xl/worksheets/sheet1.xml"] != nil
 }
 
 // readPart returns one part of the package, refusing one larger than a part may
@@ -203,7 +224,7 @@ func sheetPart(target string) (string, error) {
 
 // sharedStrings reads the shared string table: one entry per distinct text,
 // rich runs joined and phonetic hints left out.
-func readSharedStrings(data []byte) ([]string, error) {
+func readSharedStrings(data []byte, escaped bool) ([]string, error) {
 	var table []string
 	var text, run strings.Builder
 	inText, inPhonetic := false, false
@@ -232,7 +253,11 @@ func readSharedStrings(data []byte) ([]string, error) {
 			switch t.Name.Local {
 			case "t":
 				if inText {
-					text.WriteString(DecodeSpreadsheetText(run.String()))
+					value := run.String()
+					if escaped {
+						value = DecodeSpreadsheetText(value)
+					}
+					text.WriteString(value)
 				}
 				inText = false
 			case "rPh":
