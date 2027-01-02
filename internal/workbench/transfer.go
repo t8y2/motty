@@ -504,6 +504,13 @@ func (state *State) abandonTransfer(session *Session) {
 	if session == nil {
 		return
 	}
+	// The loop goroutine drives the engine until it stops; Abort and discard
+	// below must not run beside it.
+	if loop := session.transfer.loop; loop != nil {
+		session.transfer.loop = nil
+		session.transfer.ownsRead = false
+		loop.stop()
+	}
 	if session.transfer.target != nil {
 		session.transfer.target.discard()
 	}
@@ -555,6 +562,11 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	transfer.engine, transfer.phase = engine, transferRunning
 	transfer.sessionID = session.ID
 	transfer.lastActive = state.now()
+	if trzszTransfer, ok := engine.(trzszEngine); ok && session.term != nil {
+		if limited, ok := session.term.shell.(interface{ LargestWrite() int }); ok {
+			trzszTransfer.SetLargestWrite(limited.LargestWrite())
+		}
+	}
 	log.Printf("motty: zmodem: session %d started, sending=%v", session.ID, transfer.sending)
 	state.attachZmodemDetail(session, engine)
 	if session.term != nil {

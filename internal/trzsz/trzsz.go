@@ -10,12 +10,12 @@
 // transport modes are deliberately left out: they need a port forward or a tmux
 // control client, neither of which is part of the stream.
 //
-// The protocol negotiates its version: a client that offers 1 keeps every server
-// that ever implemented it, and the version 1 data path is the one Motty needs.
-// Motty never overwrites a file it did not create, so the later versions' resume
-// support would have nothing to resume, and the directory tree is carried by the
-// name and size messages either way. Version 1 therefore loses no behaviour the
-// transfer UI has.
+// The protocol negotiates its version: the client offers one and the server
+// answers with the lower of the two. Motty offers 2, which streams a file
+// instead of waiting for each chunk (see stream.go), and keeps the version 1
+// data path for servers that answer 1. Motty never pauses a transfer and never
+// overwrites a file it did not create, so the pause (3) and resume (4) support
+// of the later versions would have nothing to do.
 package trzsz
 
 import (
@@ -207,13 +207,13 @@ type declaration struct {
 // not offered: the stream version of the protocol carries data as base64 lines,
 // which keeps every byte off the terminal's escape handling. Directory support
 // is always offered because the file chooser can supply either shape.
-func declarationFor(confirm bool) declaration {
+func declarationFor(confirm bool, protocol int) declaration {
 	return declaration{
 		Lang:       "go",
 		Version:    "1.0.0",
 		Confirm:    confirm,
 		Newline:    "\n",
-		Protocol:   1,
+		Protocol:   protocol,
 		Binary:     false,
 		SupportDir: true,
 	}
@@ -228,8 +228,10 @@ type config struct {
 	// Dir says the names carry a directory entry (a JSON path) rather than a
 	// plain file name.
 	Dir bool `json:"directory"`
-	// Protocol is the negotiated version; this client speaks 1.
+	// Protocol is the negotiated version; this client speaks 1 and 2.
 	Protocol int `json:"protocol"`
+	// BufSize is the longest data line the remote wants under protocol 2.
+	BufSize int64 `json:"bufsize"`
 }
 
 func parseConfig(payload string) (config, error) {
@@ -237,7 +239,7 @@ func parseConfig(payload string) (config, error) {
 	if err := json.Unmarshal([]byte(payload), &cfg); err != nil {
 		return config{}, fmt.Errorf("trzsz: bad configuration: %w", err)
 	}
-	if cfg.Protocol > 1 {
+	if cfg.Protocol > streamProtocol {
 		// The remote is honouring our lower offer; a higher number means it
 		// misread the declaration, so do not guess at its message shapes.
 		return config{}, fmt.Errorf("trzsz: unsupported protocol version %d", cfg.Protocol)

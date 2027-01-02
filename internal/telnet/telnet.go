@@ -255,6 +255,10 @@ func (session *Session) Write(p []byte) bool {
 	return session.queue(encoded, false)
 }
 
+// LargestWrite is the most one Write takes while nothing else is queued. A
+// transfer that writes in bursts keeps each one under it.
+func (session *Session) LargestWrite() int { return maxPendingInput }
+
 // Resize tells the server the new window size, if it asked for it. NAWS
 // carries the grid in cells and nothing about pixels, so the size's pixel
 // fields have no one to go to.
