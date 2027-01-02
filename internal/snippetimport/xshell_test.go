@@ -182,3 +182,67 @@ func TestParseXshellRejectsUnrelatedData(t *testing.T) {
 		t.Fatalf("nil: err = %v, want ErrUnrecognized", err)
 	}
 }
+
+func TestParseXshellPre75LiteralBackslashEscapes(t *testing.T) {
+	oldButton := xshellUTF16LE("[Info]\r\n" +
+		"Version=6.0\r\n" +
+		"Count=6\r\n" +
+		"[QuickButton]\r\n" +
+		"Button_0=Lit\\n[1]echo \\\\n\r\n" +
+		"Button_1=Lit then run\\n[1]echo \\\\n\\n\r\n" +
+		"Button_2=Lit r then run\\n[1]echo \\\\r\\n\r\n" +
+		"Button_3=Both lit\\n[1]echo \\\\r \\\\n\r\n" +
+		"Button_4=Adjacent lit\\n[1]echo \\\\r\\\\n\r\n" +
+		"Button_5=Lit r then crlf\\n[1]echo \\\\r\\r\\n\r\n")
+	result, err := ParseXshell(oldButton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Skipped != 0 || len(result.Entries) != 6 {
+		t.Fatalf("old Button format: %d entries, %d skipped", len(result.Entries), result.Skipped)
+	}
+	want := []Entry{
+		{Name: "Lit", Command: `echo \n`, Run: false},
+		{Name: "Lit then run", Command: `echo \n`, Run: true},
+		{Name: "Lit r then run", Command: `echo \r`, Run: true},
+		{Name: "Both lit", Command: `echo \r \n`, Run: false},
+		{Name: "Adjacent lit", Command: `echo \r\n`, Run: false},
+		{Name: "Lit r then crlf", Command: `echo \r`, Run: true},
+	}
+	for i, w := range want {
+		if got := result.Entries[i]; got != w {
+			t.Fatalf("entry %d = %+v, want %+v", i, got, w)
+		}
+	}
+
+	legacy := xshellUTF16LE("[Info]\r\n" +
+		"Version=5.0\r\n" +
+		"Count=1\r\n" +
+		"[QuickButton]\r\n" +
+		"Type_0=0\r\n" +
+		"Label_0=Lit5\r\n" +
+		"Text_0=echo \\\\n\r\n" +
+		"CR_0=0\r\n")
+	result, err = ParseXshell(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 1 || result.Entries[0] != (Entry{Name: "Lit5", Command: `echo \n`, Run: false}) {
+		t.Fatalf("Xshell 5 literal = %+v", result.Entries)
+	}
+
+	modern := xshellUTF16LE("[Info]\r\n" +
+		"Version=8.2\r\n" +
+		"Count=1\r\n" +
+		"[QuickButton]\r\n" +
+		"Button_0_Name=LitR\r\n" +
+		"Button_0_Type=1\r\n" +
+		"Button_0_Action=echo \\\\r\\n\r\n")
+	result, err = ParseXshell(modern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 1 || result.Entries[0] != (Entry{Name: "LitR", Command: `echo \r\n`, Run: false}) {
+		t.Fatalf("Xshell 8.2 literal r + backslash-n = %+v", result.Entries)
+	}
+}
