@@ -96,6 +96,12 @@ func (state *State) hostDialogDragPointer(event gfx.PointerEvent) (gfx.EventResu
 			drag.dragging = false
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.PointerExit:
+		if !drag.dragging {
+			return gfx.EventResult{}, false
+		}
+		drag.dragging = false
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	default:
 		return gfx.EventResult{}, false
 	}
@@ -161,17 +167,20 @@ func (state *State) declareDraggableHostDialog(title string, width, height float
 		canvas.PushLayer(dialogLayer)
 		canvas.PushFocusScope(dialogScope)
 
-		backdrop := gfx.Color{Alpha: 0.40}
-		if theme.Background.Red < 0.5 {
-			backdrop = gfx.Color{Alpha: 0.50}
-		}
-		canvas.Fill(viewport, backdrop)
-		canvas.Block(viewport)
-
 		var presence gfx.Presence
 		if theme.Transition.Duration > 0 {
 			presence = gfx.Presence{Motion: gfx.Motion{Duration: 100 * time.Millisecond, Easing: gfx.EaseCSS}, Fade: true}
 		}
+		backdrop := gfx.Color{Alpha: 0.40}
+		if theme.Background.Red < 0.5 {
+			backdrop = gfx.Color{Alpha: 0.50}
+		}
+		scrimPivot := gfx.Point{X: viewport.X + viewport.Width/2, Y: viewport.Y + viewport.Height/2}
+		canvas.BeginPresence(hitDialogClose, 0, presence, scrimPivot)
+		canvas.Fill(viewport, backdrop)
+		canvas.EndPresence()
+		canvas.Block(viewport)
+
 		pivot := gfx.Point{X: content.X + content.Width/2, Y: content.Y + content.Height/2}
 		canvas.BeginPresence(hitDialogClose, 1, presence, pivot)
 

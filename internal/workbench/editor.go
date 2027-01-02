@@ -576,6 +576,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.choosingType = false
 	editor.typeSearch.SetText("")
 	editor.pendingFocus = gfx.ID{}
+	editor.drag.reset()
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)

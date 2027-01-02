@@ -127,3 +127,120 @@ func TestHostDialogDragIgnoresNonTitlePressAndShrinksWithinViewport(t *testing.T
 		t.Fatalf("dialog overflowed shrunk viewport: submit=%v", submit)
 	}
 }
+
+func TestHostDialogDragResetsOnEditAndCopyReopen(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := testWorkspaceHost("web", "web.example.org")
+	host.ID = uint32(len(state.hosts) + 1)
+	state.hosts = append(state.hosts, host)
+
+	state.openHostDialog()
+	driver := modalEventDriverSize(t, state, 1100, 900)
+	if err := driver.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	drag := func() {
+		t.Helper()
+		b := paintedHit(t, driver, hitHostDialogDrag).Bounds
+		px, py := b.X+b.Width/2, b.Y+b.Height/2
+		if err := driver.Press(px, py, gfx.PointerButtonPrimary); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Move(px+60, py+40); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Release(px+60, py+40, gfx.PointerButtonPrimary); err != nil {
+			t.Fatal(err)
+		}
+		if state.editor.drag.offsetX == 0 && state.editor.drag.offsetY == 0 {
+			t.Fatal("expected non-zero drag offset after drag")
+		}
+	}
+
+	drag()
+	state.openEditHostID(host.ID)
+	if state.editor.drag.offsetX != 0 || state.editor.drag.offsetY != 0 || state.editor.drag.dragging {
+		t.Fatalf("openEditHostID kept drag state: %+v", state.editor.drag)
+	}
+	if err := driver.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	drag()
+	state.openCopyHostID(host.ID)
+	if state.editor.drag.offsetX != 0 || state.editor.drag.offsetY != 0 || state.editor.drag.dragging {
+		t.Fatalf("openCopyHostID kept drag state: %+v", state.editor.drag)
+	}
+}
+
+func TestHostDialogDragClearsOnPointerExit(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	driver := modalEventDriverSize(t, state, 1100, 900)
+	if err := driver.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	dragStart := paintedHit(t, driver, hitHostDialogDrag).Bounds
+	submitStart := paintedHit(t, driver, hitDialogSubmit).Bounds
+	px, py := dragStart.X+dragStart.Width/2, dragStart.Y+dragStart.Height/2
+	if err := driver.Press(px, py, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if !state.editor.drag.dragging {
+		t.Fatal("expected dragging=true after title bar press")
+	}
+
+	res, handled := state.hostDialogDragPointer(gfx.PointerEvent{Kind: gfx.PointerExit})
+	if !handled || !res.Handled || !res.Repaint {
+		t.Fatalf("PointerExit result = (%+v, %v), want handled+repaint", res, handled)
+	}
+	if state.editor.drag.dragging {
+		t.Fatal("expected dragging=false after PointerExit")
+	}
+	if got := paintedHit(t, driver, hitDialogSubmit).Bounds; got != submitStart {
+		t.Fatalf("dialog moved after PointerExit: got %v, want %v", got, submitStart)
+	}
+}
+
+func TestHostDialogDragTitlePressClosesOpenPickerFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		open  func(*State)
+		check func(*State) bool
+	}{
+		{
+			name:  "group",
+			open:  func(s *State) { s.editor.groupPicker.control.Open = true },
+			check: func(s *State) bool { return s.editor.groupPicker.control.Open },
+		},
+		{
+			name:  "tag",
+			open:  func(s *State) { s.editor.tagPicker.control.Open = true },
+			check: func(s *State) bool { return s.editor.tagPicker.control.Open },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.openHostDialog()
+			tc.open(state)
+			res := state.pointer(gfx.PointerEvent{
+				Kind:   gfx.PointerDown,
+				Button: gfx.PointerButtonPrimary,
+				Target: hitHostDialogDrag,
+				X:      100,
+				Y:      100,
+			})
+			if !res.Handled || !res.Repaint {
+				t.Fatalf("expected title press to dismiss %s picker, got %+v", tc.name, res)
+			}
+			if tc.check(state) {
+				t.Fatalf("%s picker stayed open", tc.name)
+			}
+			if state.editor.drag.dragging {
+				t.Fatalf("dialog started dragging while %s picker was open", tc.name)
+			}
+		})
+	}
+}

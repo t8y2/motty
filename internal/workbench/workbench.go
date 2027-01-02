@@ -4353,9 +4353,6 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if result, handled := state.updateDialogPointer(event); handled {
 		return result
 	}
-	if result, handled := state.hostDialogDragPointer(event); handled {
-		return result
-	}
 	if result, handled := state.remoteProcessDetailsTextPointer(event); handled {
 		return result
 	}
@@ -4401,6 +4398,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 		if result := state.editor.tagPicker.control.Pointer(event); result.Handled {
 			return result
 		}
+	}
+	if result, handled := state.hostDialogDragPointer(event); handled {
+		return result
 	}
 	if result, handled := state.terminalFindPointer(event); handled {
 		return result
