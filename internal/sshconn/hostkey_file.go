@@ -226,8 +226,16 @@ func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) erro
 			continue
 		}
 		body := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-		if plainRecordFor(body, host, key.Type()) {
-			continue
+		marker, hosts, known, _, _, err := ssh.ParseKnownHosts([]byte(body))
+		if err == nil && marker == "" && known.Type() == key.Type() {
+			patterns := strings.Join(hosts, ",")
+			hosts = slices.DeleteFunc(hosts, func(pattern string) bool {
+				return pattern == host || hashedHostMatches(pattern, host)
+			})
+			if len(hosts) == 0 {
+				continue
+			}
+			line = strings.Replace(line, patterns, strings.Join(hosts, ","), 1)
 		}
 		kept = append(kept, line...)
 	}

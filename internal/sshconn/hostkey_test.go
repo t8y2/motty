@@ -152,3 +152,37 @@ func TestTrustTunnelHostKeyReplacesAChangedKey(t *testing.T) {
 		t.Fatal("the old key is still trusted after a replacement")
 	}
 }
+
+// Replacing one host's key in a shared record keeps the other host's trust.
+func TestRememberReplacingKeepsOtherHostsInTheSameRecord(t *testing.T) {
+	oldKey, newKey := newTestHostKey(t), newTestHostKey(t)
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	line := knownhosts.Line([]string{"a.example", "b.example"}, oldKey) + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := newHostKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.rememberReplacing("a.example:22", newKey); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newHostKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := &net.TCPAddr{IP: net.ParseIP("192.0.2.7"), Port: 22}
+	if err := reloaded.callback("b.example:22", remote, oldKey); err != nil {
+		t.Fatalf("the other host's key is no longer trusted: %v", err)
+	}
+	if err := reloaded.callback("a.example:22", remote, newKey); err != nil {
+		t.Fatalf("the replacement key is not trusted: %v", err)
+	}
+	if err := reloaded.callback("a.example:22", remote, oldKey); err == nil {
+		t.Fatal("the old key is still trusted after a replacement")
+	}
+	if err := reloaded.callback("b.example:22", remote, newKey); err == nil {
+		t.Fatal("the replacement key is trusted for the other host")
+	}
+}
