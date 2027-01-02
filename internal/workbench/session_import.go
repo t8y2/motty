@@ -883,18 +883,7 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 		}
 		host.CatalogID = freshCatalogID(builder.usedIDs)
 		builder.plan.nextHostID++
-		if settings := entry.SSHSettings; settings != nil {
-			if proxy := settings.Proxy; proxy != nil {
-				kind := sshconn.ProxySOCKS5
-				switch proxy.Kind {
-				case sessionimport.ProxyHTTPConnect:
-					kind = sshconn.ProxyHTTPConnect
-				case sessionimport.ProxyDirect:
-					kind = sshconn.ProxyNone
-				}
-				host.Proxy = &outboundProxy{kind: kind, address: proxy.Address, user: proxy.User, bypass: strings.Join(proxy.Bypass, ", ")}
-			}
-		}
+		host.Proxy = importedProxy(entry)
 		builder.plan.hosts = append(builder.plan.hosts, host)
 		if settings := entry.SSHSettings; settings != nil {
 			if jump := settings.Jump; jump != nil {
@@ -903,6 +892,23 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 		}
 	}
 	return builder.plan
+}
+
+// importedProxy is the outbound proxy a session goes through, nil when the
+// source client named none.
+func importedProxy(entry sessionimport.Entry) *outboundProxy {
+	if entry.SSHSettings == nil || entry.SSHSettings.Proxy == nil {
+		return nil
+	}
+	proxy := entry.SSHSettings.Proxy
+	kind := sshconn.ProxySOCKS5
+	switch proxy.Kind {
+	case sessionimport.ProxyHTTPConnect:
+		kind = sshconn.ProxyHTTPConnect
+	case sessionimport.ProxyDirect:
+		kind = sshconn.ProxyNone
+	}
+	return &outboundProxy{kind: kind, address: proxy.Address, user: proxy.User, bypass: strings.Join(proxy.Bypass, ", ")}
 }
 
 func (builder *hostImportBuilder) addSessionImportJump(target Host, jump sessionimport.SSHJump) {
@@ -950,6 +956,7 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 		host.Protocol = protocolVNC
 	case sessionimport.FTP:
 		host.Protocol, host.FTPMode = protocolFTP, entry.FTPMode
+		host.Proxy = importedProxy(entry)
 	case sessionimport.RDP:
 		host.Protocol = protocolRDP
 	default:
