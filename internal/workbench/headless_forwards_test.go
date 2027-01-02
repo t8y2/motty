@@ -153,10 +153,11 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 	first := savedForward{ID: 1, Label: "First", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 8080, DestinationHost: "10.0.0.1", DestinationPort: 80}
 	second := first
 	second.Label, second.LocalPort = "Second", 8081
+	firstKey := savedForwardBindKey(first)
 	legacyKey := joinKey("", "prod.example.com", "deploy", "22", "8081", "10.0.0.1", "80")
 	if err := saveState(path, savedState{
 		Forwards:             []savedForward{first, second},
-		ForwardBindAddresses: map[string]string{"1": "0.0.0.0", legacyKey: "::1"},
+		ForwardBindAddresses: map[string]string{firstKey: "0.0.0.0", legacyKey: "::1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +173,8 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 		t.Fatalf("updated duplicate-ID forward = %+v", reply)
 	}
 	reloaded, _ := loadSavedForwards(t, path)
-	if len(reloaded.ForwardBindAddresses) != 2 || reloaded.ForwardBindAddresses["1"] != "0.0.0.0" || reloaded.ForwardBindAddresses["2"] != "::1" {
+	second.ID, second.DestinationHost = 2, newHost
+	if len(reloaded.ForwardBindAddresses) != 2 || reloaded.ForwardBindAddresses[firstKey] != "0.0.0.0" || reloaded.ForwardBindAddresses[savedForwardBindKey(second)] != "::1" {
 		t.Fatalf("bind addresses after update = %v", reloaded.ForwardBindAddresses)
 	}
 
@@ -187,7 +189,7 @@ func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
 	if len(reloaded.Forwards) != 1 || reloaded.Forwards[0].Label != "First" {
 		t.Fatalf("forwards after remove = %+v", reloaded.Forwards)
 	}
-	if len(reloaded.ForwardBindAddresses) != 1 || reloaded.ForwardBindAddresses["1"] != "0.0.0.0" {
+	if len(reloaded.ForwardBindAddresses) != 1 || reloaded.ForwardBindAddresses[firstKey] != "0.0.0.0" {
 		t.Fatalf("bind addresses after remove = %v", reloaded.ForwardBindAddresses)
 	}
 }

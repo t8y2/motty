@@ -366,6 +366,24 @@ func TestForwardBindAddressesSurviveRestart(t *testing.T) {
 	}
 }
 
+func TestForwardBindAddressesDoNotFollowReassignedIDs(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	addForwardRuleWithBind(t, state, "Local", "0.0.0.0", 8080, "example.test", 80)
+	saved := state.snapshot()
+	synced := saved.Forwards[0]
+	synced.Label, synced.LocalPort = "Synced", 8081
+
+	// Sync can insert a different rule with the same device-assigned ID first,
+	// causing the local rule to be renumbered.
+	state.restoreForwardsWithBindAddresses([]savedForward{synced, saved.Forwards[0]}, saved.ForwardBindAddresses)
+	if len(state.forwards) != 2 || state.forwards[0].ID != synced.ID || state.forwards[1].ID == synced.ID {
+		t.Fatalf("restored forwards = %+v", state.forwards)
+	}
+	if got := state.forwards[0].listenHost(); got != defaultForwardBindAddress {
+		t.Fatalf("synced forward inherited local bind address %q", got)
+	}
+}
+
 func TestForwardBindAddressesMigrateLegacyKeys(t *testing.T) {
 	for _, id := range []uint32{0, 7} {
 		t.Run(fmt.Sprint(id), func(t *testing.T) {

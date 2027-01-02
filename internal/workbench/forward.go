@@ -257,13 +257,10 @@ func (forward *forwardRecord) listenerURL() string {
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(int(forward.LocalPort)))
 }
 
-// forwardBindKey names a forward in the device-local listener map by its saved
-// number, so rules with the same endpoints keep separate addresses.
+// forwardBindKey includes both endpoints and the rule number: synced rules can
+// reuse numbers, and rules with the same endpoints need separate addresses.
 func forwardBindKey(forward forwardRecord) string {
-	if forward.ID == 0 {
-		return legacyForwardBindKey(forward)
-	}
-	return strconv.Itoa(int(forward.ID))
+	return joinKey(legacyForwardBindKey(forward), strconv.Itoa(int(forward.ID)))
 }
 
 func legacyForwardBindKey(forward forwardRecord) string {
