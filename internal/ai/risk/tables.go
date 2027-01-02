@@ -534,6 +534,9 @@ func shredCheck(c *call, a *acc) {
 
 func mvCheck(c *call, a *acc) {
 	pos := positional(c.args, set("-t -S --target-directory --suffix"))
+	if dir, ok := targetDirectory(c.args); ok {
+		pos = append(pos, dir) // the destination goes last, as without -t
+	}
 	for i, w := range pos {
 		last := i == len(pos)-1
 		p, glob := normPath(w.text)
@@ -556,6 +559,31 @@ func mvCheck(c *call, a *acc) {
 			c.s.writeTarget(w, c.name, a)
 		}
 	}
+}
+
+// targetDirectory is the directory that -t or --target-directory names for mv and cp.
+func targetDirectory(args []word) (word, bool) {
+	for i := 0; i < len(args) && args[i].text != "--"; i++ {
+		t := args[i].text
+		value, attached := strings.CutPrefix(t, "--target-directory=")
+		next := t == "--target-directory"
+		if len(t) > 1 && t[0] == '-' && t[1] != '-' {
+			// A cluster such as -ft or -tDIR. -S takes the rest of it as a suffix.
+			if k := strings.IndexAny(t, "tS"); k > 0 && t[k] == 't' {
+				value, attached = t[k+1:], k+1 < len(t)
+				next = !attached
+			}
+		}
+		if attached {
+			w := args[i]
+			w.text = value
+			return w, true
+		}
+		if next && i+1 < len(args) {
+			return args[i+1], true
+		}
+	}
+	return word{}, false
 }
 
 func writerCheck(c *call, a *acc) {
