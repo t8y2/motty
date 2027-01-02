@@ -402,3 +402,26 @@ func TestNoSymlinkOrMissingFolderFallback(t *testing.T) {
 		t.Fatalf("outside: %v %v", entries, err)
 	}
 }
+
+func TestSplitUTF8CharacterKeepsOldestPartWhenItFits(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+	for _, chunk := range []string{"0123456789abcd", "\xc3", "\xa9"} {
+		if n, err := w.Write([]byte(chunk)); err != nil || n != len(chunk) {
+			t.Fatalf("write %q = %d, %v", chunk, n, err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 2 {
+		t.Fatalf("parts = %v, want 2", parts)
+	}
+	for i, want := range []string{"01234567", "89abcd\u00e9"} {
+		data, err := os.ReadFile(parts[i])
+		if err != nil || string(data) != want {
+			t.Fatalf("part %d = %q, %v, want %q", i, data, err, want)
+		}
+	}
+}
