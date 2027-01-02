@@ -266,8 +266,9 @@ func (state *State) returnKeyboardToTerminal() {
 func (state *State) submitSnippetVariables() {
 	prompt := &state.snippetPrompt
 	m := state.messages.Tools
-	if prompt.snippetIndex < 0 || prompt.snippetIndex >= len(state.snippets.list) {
-		state.closeModal()
+	index := state.snippetIndexByRecordID(prompt.original.recordID)
+	if index < 0 {
+		prompt.dialogError = m.SnippetCancelled
 		return
 	}
 
@@ -290,7 +291,7 @@ func (state *State) submitSnippetVariables() {
 		}
 	}
 
-	entry := state.snippets.list[prompt.snippetIndex]
+	entry := state.snippets.list[index]
 	if entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original) {
 		prompt.dialogError = m.SnippetCancelled
 		return
@@ -307,7 +308,6 @@ func (state *State) submitSnippetVariables() {
 	state.snippetVarValues[entry.Name] = values
 
 	if prompt.fillSend {
-		index := prompt.snippetIndex
 		state.closeModal()
 		state.applySendSnippet(index, resolved)
 		return
