@@ -338,7 +338,7 @@ func (state *State) declareShortcutCaptureDialog() {
 		ui.Column().Fill().PadX(4).Children(func() {
 			ui.Text(actionLabel).FontSize(metrics.FontSizeM).Bold().Color(state.pal.text).LineHeight(24).MarginSides(8, 0, 0, 0)
 			if state.shortcutError != "" {
-				ui.Text(state.shortcutError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(40).MarginSides(14, 0, 0, 0)
+				ui.Wrap(state.shortcutError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(20).MarginSides(14, 0, 0, 0)
 			}
 		})
 	})

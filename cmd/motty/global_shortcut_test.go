@@ -18,6 +18,25 @@ func TestGlobalToggleGNOMEBinding(t *testing.T) {
 	if chord := gnomeToggleChord(settings); chord.Char != 'm' || chord.Modifiers != gfx.ModifierControl|gfx.ModifierAlt {
 		t.Fatalf("wrong binding: %+v", chord)
 	}
+	// GNOME spells punctuation by its X key name.
+	for name, char := range map[string]byte{
+		"grave":        '`',
+		"minus":        '-',
+		"equal":        '=',
+		"bracketleft":  '[',
+		"bracketright": ']',
+		"backslash":    '\\',
+		"semicolon":    ';',
+		"apostrophe":   '\'',
+		"comma":        ',',
+		"period":       '.',
+		"slash":        '/',
+	} {
+		settings := "[('global-shortcut', {'shortcuts': <['<Super>" + name + "']>})]"
+		if chord := gnomeToggleChord(settings); chord.Char != char || chord.Modifiers != gfx.ModifierMeta {
+			t.Errorf("%s: wrong binding: %+v", name, chord)
+		}
+	}
 	empty := "[('global-shortcut', {'shortcuts': <@as []>}), ('other', {'shortcuts': <['<ctrl><alt>y']>})]"
 	if gnomeToggleChord(empty).Valid() {
 		t.Fatal("picked up another shortcut's accelerator")

@@ -954,7 +954,7 @@ var ChineseMessages = Messages{
 	ShortcutGlobalToggle:                    "呼出或隐藏窗口",
 	ShortcutsGlobalRemappedFmt:              "桌面实际绑定了 %s。如需更改，请前往系统键盘设置。",
 	ShortcutsGlobalUnverified:               "无法确认可用的全局快捷键，请检查系统键盘设置。",
-	ShortcutsGlobalInvalid:                  "请使用 Control、Command 或 Alt 搭配字母、数字、空格、回车、Tab、Esc 或 F1–F12。",
+	ShortcutsGlobalInvalid:                  "请使用 Control、Command 或 Alt 搭配字母、数字、标点、空格、回车、Tab、Esc 或 F1–F12。",
 	ShortcutsGlobalUnsupported:              "当前桌面环境不支持全局快捷键；Wayland 用户可尝试切换到 X11 会话。",
 	ShortcutsGlobalRegisterFailedFmt:        "无法注册该全局快捷键（%s），可能已被系统或其他应用占用。",
 	ShortcutCommandPalette:                  "打开命令面板",
