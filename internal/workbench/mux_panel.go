@@ -170,13 +170,20 @@ func (state *State) muxPanelWidth(frameWidth float32) float32 {
 }
 
 func (state *State) muxPanelVisible() bool {
-	return state.terminalPage() && state.windowDockPlan(state.viewport).docked(sidePanelMux)
+	if !state.terminalPage() {
+		return false
+	}
+	plan, _ := state.panelPlan(sidePanelMux, state.viewport)
+	return plan.docked(sidePanelMux)
 }
 
 func (state *State) toggleMuxPanel() {
 	panel := &state.mux
 	panel.open = !panel.open
 	panel.resizing = false
+	if panel.open && state.panelInWorkspaceDock(sidePanelMux) {
+		state.reconcileWorkspacePanels(state.viewport, sidePanelMux)
+	}
 	state.refitForPanelEdge()
 	if panel.open {
 		// A list read before the panel was closed may be old: every one is read

@@ -151,7 +151,11 @@ func (state *State) hostsPanelWidth(frameWidth float32) float32 {
 
 // hostsPanelVisible reports whether the window shows the panel now.
 func (state *State) hostsPanelVisible() bool {
-	return state.terminalPage() && state.windowDockPlan(state.viewport).docked(sidePanelHosts)
+	if !state.terminalPage() {
+		return false
+	}
+	plan, _ := state.panelPlan(sidePanelHosts, state.viewport)
+	return plan.docked(sidePanelHosts)
 }
 
 func (state *State) toggleHostsPanel() {
@@ -159,6 +163,9 @@ func (state *State) toggleHostsPanel() {
 	panel.open = !panel.open
 	panel.resizing = false
 	panel.stale = true
+	if panel.open && state.panelInWorkspaceDock(sidePanelHosts) {
+		state.reconcileWorkspacePanels(state.viewport, sidePanelHosts)
+	}
 	state.refitForHostsPanel()
 	state.save()
 }
@@ -615,7 +622,8 @@ var hitFloatingHostsSurface = tree.ID(hostsPanelHits, "floating-surface")
 
 func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 	panel := state.hostsPanelFns()
-	placement := state.windowDockPlan(state.viewport).at[sidePanelHosts]
+	plan, _ := state.panelPlan(sidePanelHosts, state.viewport)
+	placement := plan.at[sidePanelHosts]
 	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
 		state.hostDetail.dismiss()
 		panel.bounds, panel.body = gfx.Rect{}, gfx.Rect{}

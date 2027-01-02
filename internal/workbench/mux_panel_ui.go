@@ -23,7 +23,8 @@ var (
 // muxPanelPlacement is where the panel stands: on the edge it is docked to,
 // inside the session manager when both are on that edge.
 func (state *State) muxPanelPlacement() (components.DockPlacement, bool) {
-	placement := state.windowDockPlan(state.viewport).at[sidePanelMux]
+	plan, _ := state.panelPlan(sidePanelMux, state.viewport)
+	placement := plan.at[sidePanelMux]
 	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
 		return components.DockPlacement{}, false
 	}
