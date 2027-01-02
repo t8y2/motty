@@ -27,7 +27,9 @@ type CompletionMessages struct {
 	AcceptHintTurnOff   string
 	Group               string
 	// PrefixRow names the shared-prefix row of the history matches.
-	PrefixRow string
+	PrefixRow         string
+	RemoveHistoryHost string
+	RemoveHistoryAll  string
 	// Loading is the one row of a list whose directory is still being read.
 	Loading string
 	// The relative age of a history match, as its row shows it. TimeJustNow

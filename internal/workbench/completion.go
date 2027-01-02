@@ -38,6 +38,7 @@ var (
 	hitCompletionOpen    = tree.ID(completionHits, "completion-open")
 	hitCompletionDismiss = tree.ID(completionHits, "completion-dismiss")
 	hitCompletionList    = tree.Sub(completionHits, tree.Name("completion-list"))
+	hitCompletionRemove  = tree.Sub(completionHits, tree.Name("completion-remove"))
 
 	hitSettingsCompletionOff  = tree.ID(settingsHits, "settings-completion-off")
 	hitSettingsCompletionList = tree.ID(settingsHits, "settings-completion-list")
@@ -138,6 +139,7 @@ const (
 	completionIconGap       = float32(7)
 	completionTextEnd       = float32(8)
 	completionTextInset     = float32(8)
+	completionRemoveSize    = float32(22)
 	// completionTextStart is where a row's text begins when the list has path
 	// rows and therefore a glyph column.
 	completionTextStart = completionIconInset + completionIconSize + completionIconGap
@@ -157,6 +159,9 @@ type completionUI struct {
 	// The catalog never waits for these background requests.
 	historyPending map[string]bool
 	historyReady   chan completionHistoryLoad
+	// Failed reads leave the cache unknown. Retry on a later wake without
+	// turning a persistent database error into a continuous read/wake loop.
+	historyRetryAt map[string]time.Duration
 	// generation invalidates loads started before the history changed under
 	// them: a cleared or newly disabled history must not be refilled by an
 	// answer to an old question.
@@ -179,7 +184,8 @@ type completionUI struct {
 	// dismissed remembers the path context the user closed with Escape.
 	dismissed completionDismiss
 
-	list completionPopup
+	list                completionPopup
+	nextHistoryRemoveID int
 }
 
 // completionAutoHold is the session whose accepted path keeps the automatic
@@ -216,6 +222,7 @@ type completionCatalogLoad struct {
 type completionHistoryLoad struct {
 	key        string
 	entries    []cmdhistory.Entry
+	err        error
 	generation uint64
 }
 
@@ -254,6 +261,8 @@ type completionPopup struct {
 	draw        func(*ui.DrawContext)
 	slotHeight  float32
 	visibleRows int
+
+	historyRemoves [completionRows]completionHistoryRemove
 }
 
 // completionCycle keeps the candidates matched against base while selection
@@ -402,6 +411,16 @@ func (state *State) adoptCompletionHistory() {
 			if load.generation != c.generation {
 				continue
 			}
+			if load.err != nil {
+				if c.historyRetryAt == nil {
+					c.historyRetryAt = make(map[string]time.Duration)
+				}
+				c.historyRetryAt[load.key] = state.now() + time.Second
+				continue
+			}
+			delete(c.historyRetryAt, load.key)
+			// Only a successful read, including an empty one, establishes
+			// whether a merged row can safely offer global deletion.
 			if state.history.ghost == nil {
 				state.history.ghost = make(map[string][]cmdhistory.Entry)
 			}
@@ -442,6 +461,9 @@ func (state *State) suggestionHistory(key string) []cmdhistory.Entry {
 		return entries
 	}
 	c := &state.completion
+	if retryAt, failed := c.historyRetryAt[key]; failed && state.now() < retryAt {
+		return nil
+	}
 	if c.historyPending == nil {
 		c.historyPending = make(map[string]bool)
 	}
@@ -458,11 +480,11 @@ func (state *State) suggestionHistory(key string) []cmdhistory.Entry {
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
-		entries := readSuggestionHistory(store, path, key)
+		entries, err := readSuggestionHistory(store, path, key)
 		// Keep one outstanding read per host even after invalidation. The
 		// bounded inbox uses backpressure; cancellation releases closing windows.
 		select {
-		case ready <- completionHistoryLoad{key: key, entries: entries, generation: generation}:
+		case ready <- completionHistoryLoad{key: key, entries: entries, err: err, generation: generation}:
 		case <-ctx.Done():
 			return
 		}
@@ -491,6 +513,7 @@ func (state *State) requestCompletionHistory(session *Session) {
 
 func (state *State) forgetCompletionHistory() {
 	state.completion.generation++
+	state.completion.historyRetryAt = nil
 	state.history.ghost = nil
 	for i := range state.sessions {
 		if t := state.sessions[i].term; t != nil {
@@ -981,6 +1004,12 @@ func (state *State) completionCandidates(session *Session, line string, historyF
 		if _, ok := seen[key]; ok {
 			return
 		}
+		// Keep the match with the candidate: arrow and Tab previews update the
+		// prompt snapshot while these rows still belong to the original filter.
+		// Catalog and path rows already carry a match in their displayed token.
+		if !candidate.FromCatalog && candidate.Kind != completion.KindPath && strings.HasPrefix(candidate.Text, line) {
+			candidate.MatchBytes = len(line)
+		}
 		seen[key] = struct{}{}
 		candidates = append(candidates, candidate)
 	}
@@ -1032,6 +1061,14 @@ func (state *State) completionHistoryCandidates(session *Session, line string) [
 		// the host already matched is skipped, leaving a full cap for the other
 		// hosts' commands.
 		fullEntries := cmdhistory.SuggestAllFull(state.completionHistory(session), line, completionHistoryRows)
+		// A host command outside the five displayed host rows can still enter
+		// via the merged list. Resolve scope from the full cache, not its rank.
+		host := historyKey(session)
+		hostEntries, hostLoaded := state.history.ghost[host]
+		hostCommands := make(map[string]struct{}, len(hostEntries))
+		for _, entry := range hostEntries {
+			hostCommands[entry.Command] = struct{}{}
+		}
 		seenCommand := make(map[string]struct{}, len(fullEntries)+completionHistoryRows)
 		for _, entry := range fullEntries {
 			seenCommand[entry.Command] = struct{}{}
@@ -1069,7 +1106,11 @@ func (state *State) completionHistoryCandidates(session *Session, line string) [
 		now := time.Now()
 		for _, entry := range fullEntries {
 			insertText := entry.Command[len(line):]
-			rows = append(rows, completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand, FromHistory: true})
+			candidate := completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand, FromHistory: true, HistoryScopeKnown: hostLoaded}
+			if _, onHost := hostCommands[entry.Command]; onHost {
+				candidate.HistoryHost = host
+			}
+			rows = append(rows, candidate)
 		}
 	}
 	return rows
@@ -1889,6 +1930,10 @@ func (state *State) clickCompletion(id gfx.ID) bool {
 		}
 		return true
 	}
+	if id.Scope() == hitCompletionRemove {
+		state.clickCompletionHistoryRemove(id)
+		return true
+	}
 	list := &state.completion.list
 	if !list.active {
 		return false
@@ -2004,6 +2049,7 @@ func (state *State) paintCompletionNote(canvas *gfx.Canvas, body gfx.Rect) {
 
 func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visible int) {
 	list := &state.completion.list
+	clear(list.historyRemoves[visible:])
 	mainStyle := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.text}
 	descStyle := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.faint}
 	selectedText := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.onAccent}
@@ -2016,13 +2062,15 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 	for row := 0; row < visible; row++ {
 		index := list.top + row
 		if index >= len(list.candidates) {
+			clear(list.historyRemoves[row:])
 			return
 		}
 		candidate := &list.candidates[index]
 		bounds := gfx.Rect{X: body.X, Y: body.Y + float32(row)*completionRowHeight, Width: body.Width, Height: completionRowHeight}
 		id := hitCompletionList.At(index)
+		remove := state.completionHistoryRemoveAt(row, index, candidate)
 		selected := index == list.selected
-		hovered := canvas.Hovered() == id
+		hovered := canvas.Hovered() == id || !remove.IsZero() && canvas.Hovered() == remove
 		switch {
 		case selected:
 			canvas.Rounded(bounds, radius.item, state.pal.accent)
@@ -2066,16 +2114,21 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 			}
 			canvas.DrawIcon(icon, iconRect, iconColor)
 		}
-		text := gfx.Rect{X: bounds.X + textStart, Y: bounds.Y + 3, Width: bounds.Width - textStart - completionTextEnd, Height: bounds.Height - 6}
+		textEnd := completionTextEnd
+		if !remove.IsZero() {
+			state.paintCompletionHistoryRemove(canvas, remove, bounds, candidate.HistoryHost, selected)
+			textEnd += completionRemoveSize
+		}
+		text := gfx.Rect{X: bounds.X + textStart, Y: bounds.Y + 3, Width: bounds.Width - textStart - textEnd, Height: bounds.Height - 6}
 		textStyle, detailStyle := mainStyle, descStyle
 		if selected {
 			textStyle, detailStyle = selectedText, selectedDesc
 		}
 		if candidate.Desc != "" {
 			detailWidth := canvas.TextWidth(candidate.Desc, metrics.FontSizeS)
-			if detailWidth < bounds.Width*0.55 {
-				text.Width = max(text.Width-detailWidth-10, 10)
-				detail := gfx.Rect{X: bounds.X + bounds.Width - detailWidth - completionTextEnd, Y: bounds.Y + 3, Width: detailWidth, Height: bounds.Height - 6}
+			if detailWidth < min(bounds.Width*0.55, text.Width-20) {
+				text.Width -= detailWidth + 10
+				detail := gfx.Rect{X: bounds.X + bounds.Width - detailWidth - textEnd, Y: bounds.Y + 3, Width: detailWidth, Height: bounds.Height - 6}
 				canvas.Label(candidate.Desc, detail, detailStyle)
 			}
 		}
@@ -2083,7 +2136,9 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		// wider than the list is allowed to be. Cut its middle rather than its
 		// end: what tells one candidate from its neighbours is the last name,
 		// not the parent they share.
-		canvas.Label(canvas.FitLineMiddle(candidate.Text, textStyle.Size, textStyle.Weight, text.Width), text, textStyle)
+		label := canvas.FitLineMiddle(candidate.Text, textStyle.Size, textStyle.Weight, text.Width)
+		paintCompletionMatch(canvas, candidate.Text, label, candidate.MatchBytes, text, textStyle)
+		canvas.Label(label, text, textStyle)
 	}
 }
 

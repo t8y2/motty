@@ -740,17 +740,32 @@ func (state *State) copyHistoryExecutionToTerminal(execution cmdhistory.Executio
 // deleteHistoryExecution forgets the command on the host of the run and
 // refreshes the panels showing it.
 func (state *State) deleteHistoryExecution(execution cmdhistory.Execution) {
+	state.deleteHistoryCommand(execution.Host, execution.Command)
+}
+
+func (state *State) deleteHistoryCommand(host, command string) {
 	m := state.messages.History
 	store := state.historyStore()
 	if store == nil {
 		return
 	}
-	if err := store.Delete(execution.Host, execution.Command); err != nil {
+	peers := state.historyPeers()
+	// A pending write in another window must land before the delete, or it
+	// can restore the command after the suggestion caches have been reset.
+	for _, peer := range peers {
+		if queue := peer.history.store; queue != nil && queue != store {
+			if err := queue.Flush(); err != nil {
+				state.status = fmt.Sprintf(m.StatusRemoveFailedFmt, err)
+				return
+			}
+		}
+	}
+	if err := store.Delete(host, command); err != nil {
 		state.status = fmt.Sprintf(m.StatusRemoveFailedFmt, err)
 		return
 	}
-	state.historyChanged(execution.Host, "", time.Time{})
-	for _, peer := range state.historyPeers() {
+	state.historyChanged(host, "", time.Time{})
+	for _, peer := range peers {
 		if peer.history.panel.open {
 			peer.loadHistoryPanel()
 			if invalidate := peer.options.Invalidate; invalidate != nil {
@@ -758,7 +773,7 @@ func (state *State) deleteHistoryExecution(execution cmdhistory.Execution) {
 			}
 		}
 	}
-	state.status = fmt.Sprintf(m.StatusRemovedFmt, execution.Command)
+	state.status = fmt.Sprintf(m.StatusRemovedFmt, command)
 }
 
 // focusHistoryResult puts the keyboard on the terminal after an action on a

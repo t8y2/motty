@@ -37,12 +37,21 @@ type Candidate struct {
 	Insert string
 	Desc   string
 	Kind   Kind
+	// MatchBytes is the length of the matched prefix in Text when this
+	// candidate was generated. Previewing a row does not change its match.
+	MatchBytes int
 	// FromCatalog marks text built from the command catalog. The workbench
 	// revalidates exactly those insertions before typing them; suggestions
 	// learned from the user's own history are not restricted this way.
 	FromCatalog bool
 	// FromHistory marks a complete command recalled from history.
 	FromHistory bool
+	// HistoryHost is its host key, or empty for a merged cross-host history row.
+	// It is a deletion scope only when HistoryScopeKnown is true.
+	HistoryHost string
+	// HistoryScopeKnown is false while the host's history cache is loading:
+	// a merged result may still belong to that host and must not be deleted.
+	HistoryScopeKnown bool
 	// Dir marks a KindPath candidate that names a folder. It has no meaning for
 	// the other kinds and is used only to choose the row's glyph.
 	Dir bool
@@ -561,6 +570,7 @@ func addCandidate(result *Result, text, prefix, desc string, kind Kind) {
 		Insert:      text[len(prefix):],
 		Desc:        desc,
 		Kind:        kind,
+		MatchBytes:  len(prefix),
 		FromCatalog: true,
 	})
 }

@@ -4735,15 +4735,17 @@ var chineseToolbars = ToolbarMessages{
 }
 
 var chineseCompletion = CompletionMessages{
-	Group:          "学习与补全",
-	PrefixRow:      "公共前缀",
-	Loading:        "正在读取路径",
-	TimeJustNow:    "刚刚",
-	TimeMinutesFmt: "%d 分钟前",
-	TimeHoursFmt:   "%d 小时前",
-	TimeDaysFmt:    "%d 天前",
-	TimeMonthsFmt:  "%d 个月前",
-	TimeYearsFmt:   "%d 年前",
+	Group:             "学习与补全",
+	PrefixRow:         "公共前缀",
+	RemoveHistoryHost: "从此主机的历史中删除这条命令",
+	RemoveHistoryAll:  "从所有主机的历史中删除这条命令",
+	Loading:           "正在读取路径",
+	TimeJustNow:       "刚刚",
+	TimeMinutesFmt:    "%d 分钟前",
+	TimeHoursFmt:      "%d 小时前",
+	TimeDaysFmt:       "%d 天前",
+	TimeMonthsFmt:     "%d 个月前",
+	TimeYearsFmt:      "%d 年前",
 
 	Title:          "补全候选",
 	Open:           "打开命令补全",

@@ -4735,15 +4735,17 @@ var englishToolbars = ToolbarMessages{
 }
 
 var englishCompletion = CompletionMessages{
-	Group:          "Learning and completion",
-	PrefixRow:      "common prefix",
-	Loading:        "Loading paths",
-	TimeJustNow:    "just now",
-	TimeMinutesFmt: "%dm ago",
-	TimeHoursFmt:   "%dh ago",
-	TimeDaysFmt:    "%dd ago",
-	TimeMonthsFmt:  "%dmo ago",
-	TimeYearsFmt:   "%dy ago",
+	Group:             "Learning and completion",
+	PrefixRow:         "common prefix",
+	RemoveHistoryHost: "Remove this command from this host’s history",
+	RemoveHistoryAll:  "Remove this command from all hosts’ history",
+	Loading:           "Loading paths",
+	TimeJustNow:       "just now",
+	TimeMinutesFmt:    "%dm ago",
+	TimeHoursFmt:      "%dh ago",
+	TimeDaysFmt:       "%dd ago",
+	TimeMonthsFmt:     "%dmo ago",
+	TimeYearsFmt:      "%dy ago",
 
 	Title:          "Completions",
 	Open:           "Open command completions",
