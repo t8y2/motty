@@ -74,11 +74,21 @@ func (state *State) chooseTrzszFilesToSend(session *Session) {
 		transfer.dialogError = err.Error()
 		return
 	}
-	engine, err := trzsz.NewSend(files, transfer.trigger)
+	tunnel := state.openTrzszTunnel(session, transfer.trigger)
+	var engine *trzsz.Transfer
+	if tunnel != nil {
+		engine, err = trzsz.NewSendOverTunnel(files, transfer.trigger)
+	} else {
+		engine, err = trzsz.NewSend(files, transfer.trigger)
+	}
 	if err != nil {
+		if tunnel != nil {
+			tunnel.Close()
+		}
 		transfer.dialogError = err.Error()
 		return
 	}
+	transfer.tunnel = tunnel
 	state.closeModal()
 	state.startTransfer(session, trzszEngine{engine})
 	state.showNextPrompt()

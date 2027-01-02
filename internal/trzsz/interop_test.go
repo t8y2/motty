@@ -18,7 +18,7 @@ import (
 // installed. MOTTY_TRZSZ_TSZ and MOTTY_TRZSZ_TRZ name a build that is not on
 // PATH, so a local check can use one without changing the environment.
 
-func referenceProgram(t *testing.T, name string) string {
+func referenceProgram(t testing.TB, name string) string {
 	t.Helper()
 	env := map[string]string{"tsz": "MOTTY_TRZSZ_TSZ", "trz": "MOTTY_TRZSZ_TRZ"}[name]
 	if path := os.Getenv(env); path != "" {
@@ -37,9 +37,28 @@ type peer struct {
 	chunks chan []byte
 	done   chan struct{}
 	stderr bytes.Buffer
+	// delay is a one-way latency put on both directions, the way a long link
+	// holds bytes up without limiting how many are on their way.
+	delay time.Duration
+	sent  chan timedChunk
+	// largestWrite, when set, is the most one write may carry, as a shell
+	// that refuses a larger one; the transfer fails the way it would there.
+	largestWrite int
 }
 
-func startPeer(t *testing.T, dir, name string, args ...string) *peer {
+type timedChunk struct {
+	at   time.Time
+	data []byte
+}
+
+func startPeer(t testing.TB, dir, name string, args ...string) *peer {
+	t.Helper()
+	return startSlowPeer(t, 0, dir, name, args...)
+}
+
+// startSlowPeer starts the peer behind a link that holds every write up for
+// delay in each direction.
+func startSlowPeer(t testing.TB, delay time.Duration, dir, name string, args ...string) *peer {
 	t.Helper()
 	cmd := exec.Command(referenceProgram(t, name), args...)
 	cmd.Dir = dir
@@ -51,26 +70,42 @@ func startPeer(t *testing.T, dir, name string, args ...string) *peer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &peer{cmd: cmd, in: in, chunks: make(chan []byte, 64), done: make(chan struct{})}
+	p := &peer{cmd: cmd, in: in, chunks: make(chan []byte, 64), done: make(chan struct{}), delay: delay}
 	cmd.Stderr = &p.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	arrived := make(chan timedChunk, 4096)
 	go func() {
-		defer close(p.chunks)
-		buffer := make([]byte, 4096)
+		defer close(arrived)
+		buffer := make([]byte, 64<<10)
 		for {
 			n, err := out.Read(buffer)
 			if n > 0 {
-				p.chunks <- append([]byte(nil), buffer[:n]...)
+				arrived <- timedChunk{time.Now(), append([]byte(nil), buffer[:n]...)}
 			}
 			if err != nil {
 				return
 			}
 		}
 	}()
+	go func() {
+		defer close(p.chunks)
+		for chunk := range arrived {
+			time.Sleep(time.Until(chunk.at.Add(p.delay)))
+			p.chunks <- chunk.data
+		}
+	}()
+	p.sent = make(chan timedChunk, 4096)
+	go func() {
+		for chunk := range p.sent {
+			time.Sleep(time.Until(chunk.at.Add(p.delay)))
+			_, _ = in.Write(chunk.data)
+		}
+	}()
 	go func() { cmd.Wait(); close(p.done) }()
 	t.Cleanup(func() {
+		close(p.sent)
 		_ = cmd.Process.Kill()
 	})
 	return p
@@ -78,7 +113,7 @@ func startPeer(t *testing.T, dir, name string, args ...string) *peer {
 
 // trigger waits for the announcement and returns it with the bytes that
 // followed it.
-func (p *peer) trigger(t *testing.T) (Trigger, []byte) {
+func (p *peer) trigger(t testing.TB) (Trigger, []byte) {
 	t.Helper()
 	var buf []byte
 	deadline := time.After(20 * time.Second)
@@ -105,13 +140,14 @@ func (p *peer) trigger(t *testing.T) (Trigger, []byte) {
 }
 
 // pump moves bytes between the engine and the peer until the engine settles.
-func (p *peer) pump(t *testing.T, engine *Transfer, initial []byte) {
+func (p *peer) pump(t testing.TB, engine *Transfer, initial []byte) {
 	t.Helper()
 	flush := func() {
 		if out := engine.TakeOutput(nil); len(out) > 0 {
-			if _, err := p.in.Write(out); err != nil {
-				t.Logf("write to peer: %v", err)
+			if p.largestWrite > 0 && len(out) > p.largestWrite {
+				t.Fatalf("one write of %d bytes, over the %d the shell takes", len(out), p.largestWrite)
 			}
+			p.sent <- timedChunk{time.Now(), out}
 		}
 	}
 	engine.Feed(initial)
@@ -145,7 +181,7 @@ func (p *peer) pump(t *testing.T, engine *Transfer, initial []byte) {
 	}
 }
 
-func writeFile(t *testing.T, path string, data []byte) {
+func writeFile(t testing.TB, path string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)

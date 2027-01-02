@@ -110,7 +110,10 @@ type fileTransfer struct {
 	// ownsRead is set while that goroutine is the only reader of the shell.
 	ownsRead bool
 	// loop is the goroutine's mailbox. The window sends it clocks, cancel and stop.
-	loop                 *transferLoop
+	loop *transferLoop
+	// tunnel carries a trzsz transfer beside the shell (see transfer_tunnel.go).
+	// While it does, the terminal's output is the screen's, not the transfer's.
+	tunnel               *tunnelShell
 	dialogError          string
 	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// sizeText and doneText are built when the numbers change, not per paint.
@@ -280,6 +283,9 @@ func (state *State) scanTransfer(session *Session, rx []byte) []byte {
 // feedTransfer routes output to the transfer of its session.
 func (state *State) feedTransfer(session *Session, rx []byte) []byte {
 	transfer := &session.transfer
+	if transfer.tunnel != nil {
+		return rx
+	}
 	switch transfer.phase {
 	case transferOffered:
 		if len(transfer.held)+len(rx) > maxHeldTransferBytes {
@@ -314,7 +320,11 @@ func (state *State) afterTransferFeed(session *Session) {
 		if zmodemDetailEnabled() {
 			log.Printf("motty: zmodem: session %d %s write %d bytes %s", session.ID, time.Now().Format("15:04:05.000"), len(out), zmodemHexPrefix(out))
 		}
-		if session.term.shell == nil || !session.term.shell.Write(out) {
+		var shell Shell = session.term.shell
+		if transfer.tunnel != nil {
+			shell = transfer.tunnel
+		}
+		if shell == nil || !shell.Write(out) {
 			// The engine has already counted these bytes as sent. Going on would
 			// only drift away from a peer that never receives them, until it
 			// gives up: the transfer fails here instead.
@@ -420,6 +430,11 @@ func (state *State) endTransfer(session *Session) {
 		return
 	}
 	session.transfer.ownsRead = false
+	// The tunnel goes first: a write to it can be waiting on a remote that
+	// stopped reading, and closing it frees the loop so stop returns.
+	if tunnel := session.transfer.tunnel; tunnel != nil {
+		tunnel.Close()
+	}
 	if loop := session.transfer.loop; loop != nil {
 		session.transfer.loop = nil
 		loop.stop()
@@ -463,7 +478,7 @@ func (state *State) pumpTransfer() {
 
 func (state *State) pumpSessionTransfer(session *Session) {
 	transfer := &session.transfer
-	if transfer.ownsRead {
+	if transfer.ownsRead || transfer.loop != nil {
 		state.publishTransferProgress(session)
 		state.noteRZSZ(session)
 		if transfer.loop != nil && (transfer.phase == transferRunning || transfer.phase == transferClosing) {
@@ -503,6 +518,17 @@ func (state *State) pumpSessionTransfer(session *Session) {
 func (state *State) abandonTransfer(session *Session) {
 	if session == nil {
 		return
+	}
+	// The loop goroutine drives the engine until it stops; Abort and discard
+	// below must not run beside it. A tunnel is closed first so a write that
+	// waits on it cannot keep the loop from stopping.
+	if tunnel := session.transfer.tunnel; tunnel != nil {
+		tunnel.Close()
+	}
+	if loop := session.transfer.loop; loop != nil {
+		session.transfer.loop = nil
+		session.transfer.ownsRead = false
+		loop.stop()
 	}
 	if session.transfer.target != nil {
 		session.transfer.target.discard()
@@ -555,6 +581,15 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	transfer.engine, transfer.phase = engine, transferRunning
 	transfer.sessionID = session.ID
 	transfer.lastActive = state.now()
+	if transfer.tunnel != nil {
+		state.startTunnelTransfer(session)
+		return
+	}
+	if trzszTransfer, ok := engine.(trzszEngine); ok && session.term != nil {
+		if limited, ok := session.term.shell.(interface{ LargestWrite() int }); ok {
+			trzszTransfer.SetLargestWrite(limited.LargestWrite())
+		}
+	}
 	log.Printf("motty: zmodem: session %d started, sending=%v", session.ID, transfer.sending)
 	state.attachZmodemDetail(session, engine)
 	if session.term != nil {
@@ -587,12 +622,41 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	}
 	transfer.progressSlot = &progressSlot{}
 	transfer.ownsRead = true
-	transfer.loop = newTransferLoop(state, session, fed)
+	state.runTransferLoop(session, session.term.shell, fed)
+}
+
+// runTransferLoop starts the goroutine that drives the transfer over shell.
+func (state *State) runTransferLoop(session *Session, shell Shell, initial []byte) {
+	transfer := &session.transfer
+	transfer.loop = newTransferLoop(state, session, shell, initial)
 	go transfer.loop.run()
 	select {
 	case <-transfer.loop.started:
 	case <-transfer.loop.released:
 	}
+}
+
+// startTunnelTransfer runs a transfer over its tunnel. The terminal keeps its
+// output: the remote program writes none there while the tunnel is up, and
+// the prompt that follows the transfer belongs on the screen. Its input stays
+// held, so a key cannot reach a shell that is not reading.
+func (state *State) startTunnelTransfer(session *Session) {
+	transfer := &session.transfer
+	log.Printf("motty: zmodem: session %d started over a tunnel, sending=%v", session.ID, transfer.sending)
+	if session.term != nil {
+		session.term.transferHoldsInput = true
+	}
+	state.releaseTransferModal(session)
+	// What followed the announcement on the terminal is not the transfer's.
+	if session.term != nil && len(transfer.held) > 0 {
+		state.applyOutput(session, transfer.held)
+	}
+	transfer.held = nil
+	transfer.progressSlot = &progressSlot{}
+	// ownsRead stays false: the loop reads the tunnel, not the terminal, so the
+	// window keeps reading and drawing the terminal (feedTransfer hands its
+	// bytes back to the screen).
+	state.runTransferLoop(session, transfer.tunnel, nil)
 }
 
 // attachZmodemDetail gives a ZMODEM engine a place to write one line per frame
@@ -657,6 +721,18 @@ func (state *State) clickRunningTransfer(id gfx.ID) bool {
 func (state *State) cancelTransfer(session *Session) {
 	if loop := session.transfer.loop; loop != nil {
 		loop.cancel()
+		if tunnel := session.transfer.tunnel; tunnel != nil {
+			// The cancel waits for the loop's current write, and a write to a
+			// tunnel the remote stopped reading never returns. Give the loop
+			// the time to tell the remote, then close the tunnel under it.
+			time.AfterFunc(tunnelCancelGrace, func() {
+				select {
+				case <-loop.released:
+				default:
+					tunnel.Close()
+				}
+			})
+		}
 		return
 	}
 	session.transfer.engine.Cancel()
@@ -804,11 +880,22 @@ func (state *State) startQuietReceive(session *Session) {
 func (state *State) receiveEngine(session *Session, dir string) zmodem.Engine {
 	transfer := &session.transfer
 	if transfer.protocol == transferTrzsz {
-		engine, err := trzsz.NewReceive(dir, transfer.trigger)
+		tunnel := state.openTrzszTunnel(session, transfer.trigger)
+		var engine *trzsz.Transfer
+		var err error
+		if tunnel != nil {
+			engine, err = trzsz.NewReceiveOverTunnel(dir, transfer.trigger)
+		} else {
+			engine, err = trzsz.NewReceive(dir, transfer.trigger)
+		}
 		if err != nil {
+			if tunnel != nil {
+				tunnel.Close()
+			}
 			transfer.dialogError = err.Error()
 			return nil
 		}
+		transfer.tunnel = tunnel
 		transfer.saveDir = dir
 		return trzszEngine{engine}
 	}

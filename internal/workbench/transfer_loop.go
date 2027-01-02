@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"motty/internal/trzsz"
 	"motty/internal/zmodem"
 )
 
@@ -48,11 +49,11 @@ type transferLoop struct {
 	closingArmed bool
 }
 
-func newTransferLoop(state *State, session *Session, initial []byte) *transferLoop {
+func newTransferLoop(state *State, session *Session, shell Shell, initial []byte) *transferLoop {
 	return &transferLoop{
 		state:      state,
 		id:         session.ID,
-		shell:      session.term.shell,
+		shell:      shell,
 		engine:     session.transfer.engine,
 		slot:       session.transfer.progressSlot,
 		trace:      zmodemDetailEnabled(),
@@ -73,11 +74,26 @@ func (loop *transferLoop) stop() {
 	if loop == nil {
 		return
 	}
+	loop.interrupt(errTransferStopped)
 	loop.stopOnce.Do(func() { close(loop.stopCh) })
 	<-loop.released
 }
 
+// interrupt frees the loop when it is blocked inside the engine, waiting for a
+// slow disk to take a download, so a cancel or a stop reaches it at once.
+func (loop *transferLoop) interrupt(err error) {
+	if interrupter, ok := loop.engine.(interface{ Interrupt(error) }); ok {
+		interrupter.Interrupt(err)
+	}
+}
+
+// errTransferStopped is why a download that stop freed from the disk failed.
+// stop runs when the tab closes or the shell goes away, never on a user's
+// cancel, so it says what the window says for those.
+var errTransferStopped = errors.New("the shell ended")
+
 func (loop *transferLoop) cancel() {
+	loop.interrupt(trzsz.ErrCancelled)
 	select {
 	case loop.cancelCh <- struct{}{}:
 	default:
@@ -98,6 +114,11 @@ func (loop *transferLoop) run() {
 	defer loop.markStarted()
 
 	loop.shell.WatchOutput(loop.wake)
+	if _, tunnel := loop.shell.(*tunnelShell); tunnel {
+		// The terminal holds nothing for a tunnel transfer, so the window need
+		// not wait for the first write, which can wait on the remote.
+		loop.markStarted()
+	}
 	loop.feed(loop.initial)
 	loop.markStarted()
 

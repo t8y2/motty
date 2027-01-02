@@ -5,17 +5,17 @@
 // ("::TRZSZ:TRANSFER:...") and then speaks a line protocol of its own: a
 // capability exchange, one request and one acknowledgement per step, and a
 // base64/zlib payload for every string and chunk. This package implements the
-// terminal side of that protocol for the path the transfer takes through the
-// terminal stream, which is the path every SSH client has. The tunnel and tmux
-// transport modes are deliberately left out: they need a port forward or a tmux
-// control client, neither of which is part of the stream.
+// terminal side of that protocol. It runs over the terminal stream, which every
+// shell has, or over a tunnel: a TCP stream to the port the remote program
+// listens on, which an SSH session can open beside the shell (see tunnel.go).
+// The tmux control mode is left out: it needs a tmux control client.
 //
-// The protocol negotiates its version: a client that offers 1 keeps every server
-// that ever implemented it, and the version 1 data path is the one Motty needs.
-// Motty never overwrites a file it did not create, so the later versions' resume
-// support would have nothing to resume, and the directory tree is carried by the
-// name and size messages either way. Version 1 therefore loses no behaviour the
-// transfer UI has.
+// The protocol negotiates its version: the client offers one and the server
+// answers with the lower of the two. Motty offers 2, which streams a file
+// instead of waiting for each chunk (see stream.go), and keeps the version 1
+// data path for servers that answer 1. Motty never pauses a transfer and never
+// overwrites a file it did not create, so the pause (3) and resume (4) support
+// of the later versions would have nothing to do.
 package trzsz
 
 import (
@@ -45,6 +45,11 @@ type Trigger struct {
 	Mode byte
 	// Version is the remote program's version.
 	Version [3]int
+	// ID and Port name the remote program's tunnel: it listens on Port on the
+	// remote host's loopback and answers a hello that carries ID. Port is 0
+	// when the announcement names none.
+	ID   string
+	Port int
 }
 
 // Sending reports whether the terminal sends the files.
@@ -138,9 +143,11 @@ func parseTriggerLine(line string) (Trigger, bool) {
 		}
 		trigger.Version[i] = value
 	}
-	// The unique id and tunnel port follow; the stream path ignores both. They
-	// still have to be decimal, so a line that merely starts like an
-	// announcement does not swallow what follows it.
+	// The unique id and tunnel port follow. They have to be decimal, so a line
+	// that merely starts like an announcement does not swallow what follows it.
+	if len(fields) > 4 {
+		return Trigger{}, false
+	}
 	for _, field := range fields[2:] {
 		if field == "" {
 			return Trigger{}, false
@@ -149,8 +156,15 @@ func parseTriggerLine(line string) (Trigger, bool) {
 			return Trigger{}, false
 		}
 	}
-	if len(fields) > 4 {
-		return Trigger{}, false
+	if len(fields) > 2 {
+		trigger.ID = fields[2]
+	}
+	if len(fields) > 3 {
+		port, _ := strconv.ParseUint(fields[3], 10, 64)
+		if port > 65535 {
+			return Trigger{}, false
+		}
+		trigger.Port = int(port)
 	}
 	return trigger, true
 }
@@ -207,13 +221,13 @@ type declaration struct {
 // not offered: the stream version of the protocol carries data as base64 lines,
 // which keeps every byte off the terminal's escape handling. Directory support
 // is always offered because the file chooser can supply either shape.
-func declarationFor(confirm bool) declaration {
+func declarationFor(confirm bool, protocol int) declaration {
 	return declaration{
 		Lang:       "go",
 		Version:    "1.0.0",
 		Confirm:    confirm,
 		Newline:    "\n",
-		Protocol:   1,
+		Protocol:   protocol,
 		Binary:     false,
 		SupportDir: true,
 	}
@@ -222,14 +236,19 @@ func declarationFor(confirm bool) declaration {
 // config is what the remote program says about the transfer it is about to
 // start.
 type config struct {
-	// Binary says the remote will send raw bytes instead of base64 lines. The
-	// declaration refuses it, so a remote that sets it did not read the offer.
+	// Binary says the remote will send raw bytes instead of base64 lines. It
+	// does that over a tunnel, never over the terminal.
 	Binary bool `json:"binary"`
 	// Dir says the names carry a directory entry (a JSON path) rather than a
 	// plain file name.
 	Dir bool `json:"directory"`
-	// Protocol is the negotiated version; this client speaks 1.
+	// Protocol is the negotiated version; this client speaks 1 and 2.
 	Protocol int `json:"protocol"`
+	// BufSize is the longest data line the remote wants under protocol 2.
+	BufSize int64 `json:"bufsize"`
+	// EscapeChars is the table a binary stream over the terminal escapes
+	// with. Over a tunnel there is none.
+	EscapeChars json.RawMessage `json:"escape_chars"`
 }
 
 func parseConfig(payload string) (config, error) {
@@ -237,7 +256,7 @@ func parseConfig(payload string) (config, error) {
 	if err := json.Unmarshal([]byte(payload), &cfg); err != nil {
 		return config{}, fmt.Errorf("trzsz: bad configuration: %w", err)
 	}
-	if cfg.Protocol > 1 {
+	if cfg.Protocol > streamProtocol {
 		// The remote is honouring our lower offer; a higher number means it
 		// misread the declaration, so do not guess at its message shapes.
 		return config{}, fmt.Errorf("trzsz: unsupported protocol version %d", cfg.Protocol)

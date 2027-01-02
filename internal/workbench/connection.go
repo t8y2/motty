@@ -1845,7 +1845,13 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	// The transfer goroutine owns these bytes until it stops. Waiting here keeps
 	// a binary file off the screen; drawing it would ring the bell for every 0x07.
 	if session.transfer.loop != nil {
+		// A tunnel write can be waiting on a remote that stopped reading;
+		// closing it first frees the loop so stop returns.
+		if tunnel := session.transfer.tunnel; tunnel != nil {
+			tunnel.Close()
+		}
 		session.transfer.loop.stop()
+		session.transfer.loop = nil
 		session.transfer.ownsRead = false
 	}
 	pending := terminal.shell.Drain(terminal.rx[:0])
