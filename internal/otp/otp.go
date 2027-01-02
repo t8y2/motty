@@ -230,7 +230,9 @@ func (secret Secret) String() string {
 		query.Set("counter", strconv.FormatUint(secret.Counter, 10))
 	}
 	label := url.PathEscape(secret.Account)
-	if secret.Issuer != "" {
+	// An issuer prefix cannot contain a colon in the otpauth label format;
+	// keep it only in the issuer query parameter so Parse recovers both fields.
+	if secret.Issuer != "" && !strings.Contains(secret.Issuer, ":") {
 		label = url.PathEscape(secret.Issuer) + ":" + label
 	}
 	return "otpauth://" + kind + "/" + label + "?" + query.Encode()
