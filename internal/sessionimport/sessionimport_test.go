@@ -176,6 +176,9 @@ func TestPuTTYProxyExclusions(t *testing.T) {
 			append(slices.Clone(local), "192.168.88.0/24", "10.0.0.0/8", "*.example.org", "intranet"), 0},
 		{"db.example.com", "ProxyExcludeList=web*,*prod,192.168.1*,10.*", false, append(slices.Clone(local), "10.0.0.0/8"), 1},
 		{"db.example.com", "ProxyExcludeList=.example.com", false, local, 1},
+		// A rule truncated to empty must not bypass every host or enter the bypass list.
+		{"db.example.com", "ProxyExcludeList=::1", false, local, 1},
+		{"db.example.com", "ProxyExcludeList=[::1]", false, local, 1},
 		// In Motty *.example.com would be example.com as well.
 		{"example.com", "ProxyExcludeList=*.example.com", false, local, 1},
 		{"db.example.com", "ProxyDNS=0", false, local, 1},
