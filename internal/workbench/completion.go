@@ -159,6 +159,9 @@ type completionUI struct {
 	// The catalog never waits for these background requests.
 	historyPending map[string]bool
 	historyReady   chan completionHistoryLoad
+	// Failed reads leave the cache unknown. Retry on a later wake without
+	// turning a persistent database error into a continuous read/wake loop.
+	historyRetryAt map[string]time.Duration
 	// generation invalidates loads started before the history changed under
 	// them: a cleared or newly disabled history must not be refilled by an
 	// answer to an old question.
@@ -219,6 +222,7 @@ type completionCatalogLoad struct {
 type completionHistoryLoad struct {
 	key        string
 	entries    []cmdhistory.Entry
+	err        error
 	generation uint64
 }
 
@@ -378,6 +382,16 @@ func (state *State) adoptCompletionHistory() {
 			if load.generation != c.generation {
 				continue
 			}
+			if load.err != nil {
+				if c.historyRetryAt == nil {
+					c.historyRetryAt = make(map[string]time.Duration)
+				}
+				c.historyRetryAt[load.key] = state.now() + time.Second
+				continue
+			}
+			delete(c.historyRetryAt, load.key)
+			// Only a successful read, including an empty one, establishes
+			// whether a merged row can safely offer global deletion.
 			if state.history.ghost == nil {
 				state.history.ghost = make(map[string][]cmdhistory.Entry)
 			}
@@ -418,6 +432,9 @@ func (state *State) suggestionHistory(key string) []cmdhistory.Entry {
 		return entries
 	}
 	c := &state.completion
+	if retryAt, failed := c.historyRetryAt[key]; failed && state.now() < retryAt {
+		return nil
+	}
 	if c.historyPending == nil {
 		c.historyPending = make(map[string]bool)
 	}
@@ -434,11 +451,11 @@ func (state *State) suggestionHistory(key string) []cmdhistory.Entry {
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
-		entries := readSuggestionHistory(store, path, key)
+		entries, err := readSuggestionHistory(store, path, key)
 		// Keep one outstanding read per host even after invalidation. The
 		// bounded inbox uses backpressure; cancellation releases closing windows.
 		select {
-		case ready <- completionHistoryLoad{key: key, entries: entries, generation: generation}:
+		case ready <- completionHistoryLoad{key: key, entries: entries, err: err, generation: generation}:
 		case <-ctx.Done():
 			return
 		}
@@ -467,6 +484,7 @@ func (state *State) requestCompletionHistory(session *Session) {
 
 func (state *State) forgetCompletionHistory() {
 	state.completion.generation++
+	state.completion.historyRetryAt = nil
 	state.history.ghost = nil
 	for i := range state.sessions {
 		if t := state.sessions[i].term; t != nil {

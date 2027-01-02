@@ -224,6 +224,157 @@ func TestCompletionHistoryRemoveWaitsForHostCache(t *testing.T) {
 	}
 }
 
+func TestCompletionHistoryRemoveWaitsForSuccessfulHostRead(t *testing.T) {
+	for _, failure := range []string{"queue read", "open store"} {
+		t.Run(failure, func(t *testing.T) {
+			state, shell, advance := shellSuggestionSession(t)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			host := historyKey(session)
+			const (
+				prefix = "motty-query-recovery"
+				shared = prefix + " shared"
+				remote = prefix + " remote"
+				peer   = "another-host"
+			)
+			state.history.on = true
+			store := state.historyStore()
+			for index, execution := range []cmdhistory.Execution{
+				{Host: host, Command: shared},
+				{Host: peer, Command: shared},
+				{Host: peer, Command: remote},
+			} {
+				execution.ID, execution.At = strconv.Itoa(index), time.Now()
+				if err := store.RecordExecution(execution); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entries, err := store.List("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.history.ghost = map[string][]cmdhistory.Entry{"": entries}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			path := state.historyPath()
+			if failure == "open store" {
+				state.history.store = nil
+				state.options.HistoryPath = "invalid?history.db"
+			}
+			echoCompletionLine(shell)
+			advance(100 * time.Millisecond)
+			typeTerminalText(state, prefix)
+			state.requestCompletionHistory(session)
+			state.completion.workers.Wait()
+			state.Wake()
+			var canvas gfx.Canvas
+			size := gfx.Size{Width: 900, Height: 700}
+			state.Paint(&canvas, size)
+			list := &state.completion.list
+			if _, loaded := state.history.ghost[host]; loaded {
+				t.Fatal("failed host read was cached as a successful empty result")
+			}
+			if !list.active {
+				t.Fatal("failed host read hid the merged history suggestions")
+			}
+			sharedIndex := -1
+			for index, candidate := range list.candidates {
+				if candidate.Text == shared {
+					sharedIndex = index
+				}
+				if candidate.FromHistory && candidate.HistoryScopeKnown {
+					t.Fatalf("failed host read established deletion scope: %+v", candidate)
+				}
+			}
+			if sharedIndex < 0 {
+				t.Fatal("missing shared command from the loaded merged history")
+			}
+			for _, remove := range list.historyRemoves {
+				if !remove.id.IsZero() {
+					t.Fatal("offered deletion after a failed host read")
+				}
+			}
+			for range 3 {
+				state.Wake()
+				if state.completion.historyPending[host] {
+					t.Fatal("failed read retried on every wake without a delay")
+				}
+			}
+
+			// Restore the database before delivering a stale global-delete hit:
+			// the unknown scope must block it even when writes work again.
+			state.options.HistoryPath = path
+			recovered, err := cmdhistory.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store = cmdhistory.NewQueue(recovered)
+			state.history.store = store
+			before := shell.typed()
+			stale := hitCompletionRemove.At(999)
+			list.historyRemoves[sharedIndex] = completionHistoryRemove{id: stale, index: sharedIndex, command: shared}
+			state.Click(stale)
+			for _, key := range []string{host, peer} {
+				executions, err := store.Executions(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(executions, func(e cmdhistory.Execution) bool { return e.Command == shared }) {
+					t.Fatalf("stale hit deleted the shared execution on %q", key)
+				}
+			}
+
+			advance(time.Second)
+			state.Wake()
+			state.completion.workers.Wait()
+			state.Wake()
+			state.Paint(&canvas, size)
+			if _, failed := state.completion.historyRetryAt[host]; failed {
+				t.Fatal("successful retry retained the failure delay")
+			}
+			var removeShared, removeRemote gfx.ID
+			for _, remove := range list.historyRemoves {
+				switch remove.command {
+				case shared:
+					if remove.host != host {
+						t.Fatalf("shared command scope after recovery = %q, want %q", remove.host, host)
+					}
+					removeShared = remove.id
+				case remote:
+					if remove.host != "" {
+						t.Fatalf("remote command scope after recovery = %q, want global", remove.host)
+					}
+					removeRemote = remove.id
+				}
+			}
+			if removeShared.IsZero() || removeRemote.IsZero() {
+				t.Fatal("missing scoped delete buttons after a successful retry")
+			}
+			state.Click(removeShared)
+			for _, key := range []string{host, peer} {
+				entries, err := store.List(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				executions, err := store.Executions(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantShared := key == peer
+				if got := slices.ContainsFunc(entries, func(e cmdhistory.Entry) bool { return e.Command == shared }); got != wantShared {
+					t.Errorf("shared command retained on %q = %v, want %v", key, got, wantShared)
+				}
+				if got := slices.ContainsFunc(executions, func(e cmdhistory.Execution) bool { return e.Command == shared }); got != wantShared {
+					t.Errorf("shared execution retained on %q = %v, want %v", key, got, wantShared)
+				}
+			}
+			if got := shell.typed(); got != before {
+				t.Fatalf("history deletion sent %q to the shell", got[len(before):])
+			}
+		})
+	}
+}
+
 func TestCompletionHistoryHighlightsStayOnOriginalPrefixDuringPreview(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -20,18 +20,16 @@ func (state *State) closeCompletionWorkers() {
 	state.completion.workers.Wait()
 }
 
-func readSuggestionHistory(queue *cmdhistory.Queue, path, key string) []cmdhistory.Entry {
+func readSuggestionHistory(queue *cmdhistory.Queue, path, key string) ([]cmdhistory.Entry, error) {
 	if queue != nil {
-		entries, _ := queue.List(key)
-		return entries
+		return queue.List(key)
 	}
 	// Opening the existing history for suggestions is background work. The
 	// recording path retains ownership of its long-lived write queue.
 	store, err := cmdhistory.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer store.Close()
-	entries, _ := store.List(key)
-	return entries
+	return store.List(key)
 }
