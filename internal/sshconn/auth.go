@@ -781,18 +781,14 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 		if !securityKey || conn.config.SecurityKeyAgent == nil {
 			for index, signer := range agents {
 				if public != nil && bytes.Equal(public.Marshal(), signer.PublicKey().Marshal()) {
-					if usedAgents[index] || usedKeys[string(public.Marshal())] {
-						matched = true
-						continue
-					}
 					certified, certErr := conn.certifiedSigner(path, signer)
 					if certErr != nil {
 						skipped = append(skipped, certErr.Error())
-					} else if !usedAgents[index] {
+					} else if key := string(certified.PublicKey().Marshal()); !usedKeys[key] {
 						preferred = append(preferred, certified)
+						usedKeys[key] = true
 					}
 					usedAgents[index], matched = true, true
-					usedKeys[string(public.Marshal())] = true
 				}
 			}
 		}
