@@ -1466,6 +1466,9 @@ func (state *State) pasteIntoTerminal(session *Session) {
 		}
 		return
 	}
+	if state.pasteClipboardFiles(session) {
+		return
+	}
 	value, err := state.options.ClipboardText()
 	if err == nil && value != "" {
 		state.pasteTerminalText(session, value)
@@ -1506,6 +1509,7 @@ func (state *State) pasteTerminalText(session *Session, value string) {
 	if value == "" || session.term == nil || session.term.shell == nil || state.modal != modalNone {
 		return
 	}
+	session.term.pasteFileSeq++
 	state.cancelPasteQueue(session.term)
 	if state.reviewTerminalPaste(session, value) {
 		return

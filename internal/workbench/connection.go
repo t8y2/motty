@@ -904,6 +904,7 @@ const (
 	modalCredential
 	modalProxyProfile
 	modalPasteReview
+	modalPasteFiles
 	modalThemeEditor
 	modalAgentHosts
 	modalHostKeyDeploy
@@ -1908,8 +1909,9 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	state.stopTerminalOutputLog(terminal)
 	terminal.ended = true
 	terminal.pasteQueue = terminalPasteQueue{}
+	terminal.pasteFileSeq++
 	terminal.preedit = app.TextState{}
-	if state.modal == modalPasteReview && state.modalSession == session.ID {
+	if (state.modal == modalPasteReview || state.modal == modalPasteFiles) && state.modalSession == session.ID {
 		state.closeModal()
 	}
 }
@@ -2371,6 +2373,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalPasteReview {
 		state.pasteReview = pasteReviewUI{}
+	}
+	if state.modal == modalPasteFiles {
+		state.pasteFilesDialog = pasteFilesUI{}
 	}
 	if state.modal == modalAgentHosts {
 		state.ai.cfg.agentHostsView = agentHostsViewUI{}

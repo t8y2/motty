@@ -157,6 +157,8 @@ type terminal struct {
 	// pasteQueue is the remaining lines of a line-by-line paste; see
 	// paste_queue.go.
 	pasteQueue terminalPasteQueue
+	// pasteFileSeq invalidates superseded async clipboard-file content reads.
+	pasteFileSeq uint64
 
 	told announcement
 	// probeRefusalTold records that the user was told this host was confined
@@ -2835,9 +2837,10 @@ func (state *State) shellEnded(session *Session) {
 	state.stopTerminalOutputLog(t)
 	t.ended = true
 	t.pasteQueue = terminalPasteQueue{}
+	t.pasteFileSeq++
 	t.prediction.reset()
 	t.preedit = app.TextState{}
-	if state.modal == modalPasteReview && state.modalSession == session.ID {
+	if (state.modal == modalPasteReview || state.modal == modalPasteFiles) && state.modalSession == session.ID {
 		state.closeModal()
 	}
 	if t.told < toldEnded {
@@ -3524,6 +3527,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 	redraw := false
 	switch event.Kind {
 	case app.TextInsert:
+		t.pasteFileSeq++
 		t.preedit = app.TextState{}
 		if local, ok := session.conn.(*localConn); ok && local.backgroundShell && t.shell == nil &&
 			(local.prepareOnWake || t.opening != nil) && state.acceptsStartupText(session) {
@@ -3553,6 +3557,9 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		if state.modal != modalNone {
 			return app.TextState{Redraw: true}
 		}
+		if state.pasteClipboardFiles(session) {
+			return app.TextState{Redraw: true}
+		}
 		state.cancelPasteQueue(t)
 		if state.reviewTerminalPaste(session, event.Text) {
 			return app.TextState{Redraw: true}
@@ -3562,6 +3569,9 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		}
 		_, redraw = state.pasteTerminal(session, event.Text)
 	case app.TextPasteNoText:
+		if state.modal == modalNone && state.pasteClipboardFiles(session) {
+			return app.TextState{Redraw: true}
+		}
 		if state.modal != modalTerminalInput && state.pasteClipboardImage(session) {
 			return app.TextState{}
 		}
@@ -4003,6 +4013,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.modal == modalPasteReview {
 		return state.scrollPasteReview(event)
+	}
+	if state.modal == modalPasteFiles {
+		return gfx.EventResult{Handled: true}
 	}
 	if state.activeDocumentTabWindow() == nil {
 		if result := state.notesScroll(event); result.Handled {

@@ -981,6 +981,8 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 			page.demoHint = messages.Tools.PasteImageHint
 		}
 		page.demoToggleRow(settingsDemoPasteImage, state.messages.Tools.PasteImageRow, state.messages.Tools.PasteImageDescription, !state.pasteImageOff, hitSettingsPasteImageToggle)
+		settingsSelectRow(page, messages.PasteFiles.SettingRow, messages.PasteFiles.SettingDescription, &state.terminalPasteFiles, settingsPasteFilesChoices[:], state.settingsPasteFilesLabel, nil,
+			func() { state.save() })
 	})
 }
 
