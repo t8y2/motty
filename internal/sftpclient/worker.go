@@ -4114,12 +4114,15 @@ type uploadStreamOptions struct {
 	// server it reads from, and a paused transfer must not keep holding one of
 	// the few handles that server allows.
 	releaseSourceOnPause bool
-	finalInfo            os.FileInfo
-	finalExists          bool
-	finalKnown           bool
-	partialInfo          os.FileInfo
-	partialExists        bool
-	partialKnown         bool
+	// sourceClient is the remote a relayed copy reads from, checked with
+	// FinishFTPRead before the destination is committed when it is FTP.
+	sourceClient  Remote
+	finalInfo     os.FileInfo
+	finalExists   bool
+	finalKnown    bool
+	partialInfo   os.FileInfo
+	partialExists bool
+	partialKnown  bool
 }
 
 func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
@@ -4442,6 +4445,13 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			return written, resumed, seekErr
 		}
 	}
+	if IsFTP(opts.sourceClient) && source != nil {
+		closeErr := FinishFTPRead(opts.sourceClient, source, sourceIdentity, written, sourceInfo.Size())
+		source = nil
+		if closeErr != nil {
+			return written, resumed, closeErr
+		}
+	}
 	var finalizeTimer *time.Timer
 	defer func() {
 		if finalizeTimer != nil {
@@ -4677,12 +4687,13 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 				uploadPath = candidate
 				uploadPolicy = ExistingFail
 			}
-			written, continued, copyErr := worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, sink)
+			opts := uploadStreamOptions{sourceModeKnown: true, releaseSourceOnPause: true, sourceClient: remoteSource}
+			written, continued, copyErr := worker.uploadStreamWithOptions(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, sink, opts)
 			copyErr = worker.retryOverlapped(generation, next.id, copyErr, func() {
 				worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 			}, func() error {
 				retrySink := newFileSink(worker, next.id, files, bytesBefore)
-				written, continued, copyErr = worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, retrySink)
+				written, continued, copyErr = worker.uploadStreamWithOptions(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, retrySink, opts)
 				return copyErr
 			})
 			bytes += written
@@ -4996,6 +5007,9 @@ func (worker *Worker) download(held *hold, next request, generation uint64) (fil
 		}
 		defer source.Close()
 		written, copyErr := worker.copy(next.sink, source, generation, next.id, 0, 0, 0)
+		if copyErr == nil {
+			copyErr = FinishFTPRead(client, source, next.remote, written, info.Size())
+		}
 		if copyErr != nil {
 			return 0, written, 0, copyErr
 		}
@@ -5637,6 +5651,15 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 				seekErr = fmt.Errorf("sftp: failed to seek local partial to %d", offset)
 			}
 			return written, resumed, seekErr
+		}
+	}
+	if IsFTP(client) && source != nil {
+		closeErr := FinishFTPRead(client, source, remotePath, written, size)
+		source = nil
+		releaseHandle(closeErr == nil)
+		releaseHandle = nil
+		if closeErr != nil {
+			return written, resumed, closeErr
 		}
 	}
 	if err := destination.Sync(); err != nil {
@@ -7692,6 +7715,9 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 			return files, bytes, 0, openErr
 		}
 		written, copyErr := copyStoppable(worker, generation, next.id, writer, source)
+		if copyErr == nil {
+			copyErr = FinishFTPRead(client, source, entry.path, written, entry.info.Size())
+		}
 		source.Close()
 		bytes += written
 		if copyErr != nil {
@@ -7704,6 +7730,31 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 		return files, bytes, 0, err
 	}
 	return files, bytes, 0, nil
+}
+
+// FinishFTPRead checks an FTP download that read to the end. The server says
+// whether the transfer completed only when the stream is closed. Fewer bytes
+// than listed means it was cut, unless the file has since shrunk or the listed
+// size was a link's own. A negative size means there was no listing, so the
+// bytes are compared with the current size. Other backends are left alone.
+func FinishFTPRead(client Remote, source io.Closer, remotePath string, read, size int64) error {
+	if !IsFTP(client) {
+		return nil
+	}
+	closeErr := source.Close()
+	if size < 0 || read < size {
+		if closeErr != nil {
+			return errors.Join(io.ErrUnexpectedEOF, closeErr)
+		}
+		info, err := statRemote(client, remotePath)
+		if err != nil {
+			return errors.Join(io.ErrUnexpectedEOF, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 && info.Size() != read {
+			return io.ErrUnexpectedEOF
+		}
+	}
+	return closeErr
 }
 
 // copyStoppable copies a remote file into the archive until EOF, a read or
