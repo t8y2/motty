@@ -289,6 +289,30 @@ var nonLoginPasswordPhrases = []string{
 	"새 비밀번호", "현재 비밀번호", "이전 비밀번호", "비밀번호 확인", "비밀번호 다시",
 }
 
+var passwordPromptModifiers = []string{
+	"unix", "linux", "ssh", "pam", "ldap", "domain", "kerberos", "system", "login", "account", "your", "the",
+}
+
+var passwordChangeContextPhrases = []string{
+	"required to change your password",
+	"must change your password",
+	"password change required",
+	"changing password for",
+	"password has expired",
+	"password expired",
+	"choose a new password",
+	"enter a new password",
+	"select a new password",
+	"retype new password",
+	"repeat new password",
+	"confirm new password",
+	"密码已过期", "密碼已過期",
+	"需要更改密码", "需要更改密碼",
+	"必须更改密码", "必須更改密碼",
+	"修改密码", "修改密碼",
+	"更改密码", "更改密碼",
+}
+
 func looksLikePasswordChangePrompt(wording string) bool {
 	lower := strings.ToLower(wording)
 	for _, phrase := range nonLoginPasswordPhrases {
@@ -296,10 +320,43 @@ func looksLikePasswordChangePrompt(wording string) bool {
 			return true
 		}
 	}
-	for _, word := range strings.FieldsFunc(lower, func(r rune) bool {
+	words := strings.FieldsFunc(lower, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		if slices.Contains(nonLoginPasswordWords, word) {
+	})
+	for i, word := range words {
+		if word != "password" && word != "passwd" {
+			continue
+		}
+		for j, skipped := i-1, 0; j >= 0 && skipped <= 2; j-- {
+			prev := words[j]
+			if slices.Contains(nonLoginPasswordWords, prev) {
+				return true
+			}
+			if !slices.Contains(passwordPromptModifiers, prev) {
+				break
+			}
+			skipped++
+		}
+		if i+1 < len(words) {
+			next := words[i+1]
+			if slices.Contains(nonLoginPasswordWords, next) {
+				return true
+			}
+			if next == "to" && i+2 < len(words) && slices.Contains(nonLoginPasswordWords, words[i+2]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func looksLikePasswordChangeContext(context string) bool {
+	if strings.TrimSpace(context) == "" {
+		return false
+	}
+	lower := strings.ToLower(context)
+	for _, phrase := range passwordChangeContextPhrases {
+		if strings.Contains(lower, phrase) {
 			return true
 		}
 	}
@@ -314,7 +371,9 @@ func isLaterPasswordQuestion(questions []sshconn.Question) bool {
 		return false
 	}
 	wording := questions[0].Text
-	return strings.TrimSpace(wording) != "" && !looksLikePasswordChangePrompt(wording)
+	return strings.TrimSpace(wording) != "" &&
+		!looksLikePasswordChangePrompt(wording) &&
+		!looksLikePasswordChangeContext(questions[0].Context)
 }
 
 // otpOnlyRounds tracks consecutive standalone OTP prompts answered in one

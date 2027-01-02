@@ -262,10 +262,17 @@ func TestLaterRoundPasswordRejectsAmbiguousAndPasswordChangePrompts(t *testing.T
 		{"Confirm password: ", true, false}, {"Verify password: ", true, false},
 		{"Re-enter password: ", true, false}, {"2nd password: ", true, false},
 		{"Second password: ", true, false}, {"Password again: ", true, false},
+		{"Old password for new-prod: ", true, false},
+		{"New UNIX password: ", true, false},
+		{"Password (new): ", true, false},
+		{"Password to verify: ", true, false},
 		{"新密码：", true, false}, {"当前密码：", true, false}, {"确认密码：", true, false},
 		{"Password: ", true, true}, {"deploy@prod.example.com's password: ", true, true},
 		{"(deploy@prod.example.com) Password: ", true, true},
 		{"Password for news@prod: ", true, true}, {"Password for renew-bot: ", true, true},
+		{"Password for new-prod: ", true, true},
+		{"old-bastion's password: ", true, true},
+		{"new-user@host's password: ", true, true},
 		{"密码：", true, true}, {"请输入密码：", true, true},
 	} {
 		t.Run(tc.wording, func(t *testing.T) {
@@ -278,6 +285,30 @@ func TestLaterRoundPasswordRejectsAmbiguousAndPasswordChangePrompts(t *testing.T
 			}
 			if state.modal != wantModal || len(fake.passwords) != wantLen || (tc.wantFill && fake.passwords[1] != "hunter2") {
 				t.Fatalf("wording=%q secret=%v: modal=%d sent=%q", tc.wording, tc.secret, state.modal, fake.passwords)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		context  string
+		wantFill bool
+	}{
+		{"required to change context", "You are required to change your password immediately.", false},
+		{"changing password context", "Changing password for ops.", false},
+		{"expired password context", "Your password has expired.", false},
+		{"chinese expired password context", "密码已过期，请修改密码。", false},
+		{"ordinary banner with new and current", "Welcome to the new bastion. Current cluster: prod.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, fake := newSavedMFAConnect(t, "hunter2", testOTPSeed)
+			setKBIPrompt(state, fake, 1, 1, 1, kbiTestEndpoint, sshconn.EndpointTarget, kbiQ("Verification code: ", true))
+			setKBIPrompt(state, fake, 1, 2, 1, kbiTestEndpoint, sshconn.EndpointTarget, []sshconn.Question{{Text: "Password: ", Context: tc.context, Secret: true}})
+			wantModal, wantLen := modalPassword, 1
+			if tc.wantFill {
+				wantModal, wantLen = modalNone, 2
+			}
+			if state.modal != wantModal || len(fake.passwords) != wantLen || (tc.wantFill && fake.passwords[1] != "hunter2") {
+				t.Fatalf("context=%q: modal=%d sent=%q", tc.context, state.modal, fake.passwords)
 			}
 		})
 	}
