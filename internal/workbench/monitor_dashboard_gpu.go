@@ -289,7 +289,7 @@ func (s *State) declareDashboardDisplay(p *monitoring.Panel, h Host, r *dashboar
 	}
 	m := s.messages.Dashboard
 	accessible := m.Display + " (" + h.Label + ")"
-	anchor := s.declareIconButton(hitDashboardDisplay.At(int(h.ID)), iconSettings, accessible, false, iconButtonQuiet)
+	anchor := s.declareIconButton(hitDashboardDisplay.At(dashboardHostItem(h)), iconSettings, accessible, false, iconButtonQuiet)
 	anchor.Absolute().Left(rect.X).Top(y+rect.Y).Size(rect.Width, rect.Height)
 	if anchor.Clicked() {
 		r.infoOpen = !r.infoOpen
@@ -363,7 +363,7 @@ func (s *State) declareDashboardGPUControls(p *monitoring.Panel, h Host, r *dash
 			if dashboardGPUAllActive(r) {
 				icon, hint = iconColumns2, s.messages.Dashboard.GPUSingle
 			}
-			s.declareIconButton(hitDashboardGPULayoutList.At(int(h.ID)), icon, hint, false, iconButtonQuiet).
+			s.declareIconButton(hitDashboardGPULayoutList.At(dashboardHostItem(h)), icon, hint, false, iconButtonQuiet).
 				Absolute().Left(row.Width-dashboardGPUToggleWidth).Top(y+header).Size(dashboardGPUToggleWidth, 32)
 		}
 		if dashboardGPUAllActive(r) {
@@ -379,9 +379,9 @@ func (s *State) declareDashboardGPUControls(p *monitoring.Panel, h Host, r *dash
 			if i == r.gpuChoice {
 				// The selected card keeps the quiet outline; the others stay plain
 				// until clicked.
-				b = ui.Button(label).Outline().Small().Hit(hitDashboardGPUSelect.At(int(h.ID)*remotestats.MaxGPUs+i), label)
+				b = ui.Button(label).Outline().Small().Hit(hitDashboardGPUSelect.At(dashboardHostItem(h)*remotestats.MaxGPUs+i), label)
 			} else {
-				b = ui.Button(label).Ghost().Small().Hit(hitDashboardGPUSelect.At(int(h.ID)*remotestats.MaxGPUs+i), label)
+				b = ui.Button(label).Ghost().Small().Hit(hitDashboardGPUSelect.At(dashboardHostItem(h)*remotestats.MaxGPUs+i), label)
 			}
 			b.Absolute().Left(float32(i%cols)*(width+8)).Top(y+header+float32(i/cols)*40).Size(width, 32).
 				Tooltip(label).Children(func() {

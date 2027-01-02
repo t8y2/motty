@@ -120,8 +120,8 @@ func (s *State) dashboardKey(e gfx.KeyEvent) gfx.EventResult {
 	}
 	if e.Target.Scope() == hitDashboardViewList || e.Target.Scope() == hitDashboardSimpleViewList {
 		simple := e.Target.Scope() == hitDashboardSimpleViewList
-		host := uint32(item(e.Target) / 3)
-		options := s.dashboardViewOptions(host, simple)
+		hostItem := item(e.Target) / 3
+		options := s.dashboardViewOptions(hostItem, simple)
 		orientation := components.TabsHorizontal
 		if simple {
 			orientation = components.TabsVertical
