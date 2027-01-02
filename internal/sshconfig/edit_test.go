@@ -149,6 +149,46 @@ Host other
 	}
 }
 
+func TestApplyClearsEveryOccurrenceOfDirective(t *testing.T) {
+	config, path := loadText(t, `Host web
+    HostName 10.0.0.1
+    User alice
+    Port 2200
+    user bob
+    IdentityFile ~/.ssh/id_web
+
+Host other
+    User keep
+
+Host web
+    User carol
+    Port 2222
+`)
+	if err := config.Apply(Edit{Alias: "web", User: str(""), Port: port(0)}); err != nil {
+		t.Fatal(err)
+	}
+	want := `Host web
+    HostName 10.0.0.1
+    IdentityFile ~/.ssh/id_web
+
+Host other
+    User keep
+
+Host web
+`
+	if got := saved(t, config, path); got != want {
+		t.Fatalf("file =\n%s\nwant\n%s", got, want)
+	}
+	host, ok := config.Host("web")
+	if !ok || host.User != "" || host.Port != 0 {
+		t.Fatalf("host = %+v, %v; want empty User and Port 0", host, ok)
+	}
+	other, ok := config.Host("other")
+	if !ok || other.User != "keep" {
+		t.Fatalf("other = %+v, %v; want User keep", other, ok)
+	}
+}
+
 func TestSharedBlocksAreNeverEdited(t *testing.T) {
 	config, path := loadText(t, "Host a b\n    HostName shared.example\n")
 	if got := config.Ownership("a"); got != Shared {

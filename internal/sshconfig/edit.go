@@ -215,23 +215,32 @@ func (c *Config) setDirective(alias, key, value string) error {
 		return ErrShared
 	}
 	want := strings.ToLower(key)
+	if value == "" {
+		// Walk blocks and directives backwards so removals do not shift
+		// earlier indices in the same file.
+		for i := len(blocks) - 1; i >= 0; i-- {
+			own := blocks[i]
+			found := own.d.directives(own.header, own.end)
+			for j := len(found) - 1; j >= 0; j-- {
+				if found[j].name == want {
+					own.d.remove(found[j].index, found[j].index+1)
+				}
+			}
+		}
+		return nil
+	}
 	for _, own := range blocks {
 		for _, found := range own.d.directives(own.header, own.end) {
 			if found.name != want {
 				continue
 			}
 			switch {
-			case value == "":
-				own.d.remove(found.index, found.index+1)
 			case len(found.args) == 1 && found.args[0] == value:
 			default:
 				own.d.setText(found.index, replaceValue(own.d.lines[found.index].text, value))
 			}
 			return nil
 		}
-	}
-	if value == "" {
-		return nil
 	}
 	own := blocks[0]
 	found := own.d.directives(own.header, own.end)
