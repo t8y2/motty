@@ -334,26 +334,59 @@ func TestOutputLogExcludesLocalOnlyScreenWrites(t *testing.T) {
 }
 
 func TestOutputLogManualStartSkipsExistingPromptPrefix(t *testing.T) {
-	file, err := os.CreateTemp(t.TempDir(), "manual-prefix")
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := newTestState(t, testOptions(t))
-	term := newTerminal(80, 24)
-	term.write([]byte("old line\r\nuser@host:~$ "))
-	term.outputLog = terminalOutputLog{file: file, path: file.Name(), active: true}
-	term.outputLog.markLiveLinePrefix(term)
-	state.withTerminalOutputLog(term, func() {
-		term.write([]byte("whoami\r\nroot\r\n\x1b[1A"))
+	t.Run("exact prefix match skipped", func(t *testing.T) {
+		file, err := os.CreateTemp(t.TempDir(), "manual-prefix")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := newTestState(t, testOptions(t))
+		term := newTerminal(80, 24)
+		term.write([]byte("old line\r\nuser@host:~$ "))
+		term.outputLog = terminalOutputLog{file: file, path: file.Name(), active: true}
+		term.outputLog.markLiveLinePrefix(term)
+		state.withTerminalOutputLog(term, func() {
+			term.write([]byte("whoami\r\nroot\r\n\x1b[1A"))
+		})
+		state.stopTerminalOutputLog(term)
+		got, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "whoami\r\nroot\r\n" {
+			t.Fatalf("got %q, want %q", got, "whoami\r\nroot\r\n")
+		}
 	})
-	state.stopTerminalOutputLog(term)
-	got, err := os.ReadFile(file.Name())
-	if err != nil {
-		t.Fatal(err)
+	t.Run("partial prefix mismatch keeps whole rewritten line", func(t *testing.T) {
+		file, err := os.CreateTemp(t.TempDir(), "manual-prefix-mismatch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := newTestState(t, testOptions(t))
+		term := newTerminal(80, 24)
+		term.write([]byte("user@host:~$ "))
+		term.outputLog = terminalOutputLog{file: file, path: file.Name(), active: true}
+		term.outputLog.markLiveLinePrefix(term)
+		state.withTerminalOutputLog(term, func() {
+			term.write([]byte("\ruser@other:~$ cmd\r\n"))
+		})
+		state.stopTerminalOutputLog(term)
+		got, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "user@other:~$ cmd\r\n" {
+			t.Fatalf("got %q, want %q", got, "user@other:~$ cmd\r\n")
+		}
+	})
+}
+
+func TestOutputLogMultiplePendingLiveLinesPreservedOnStop(t *testing.T) {
+	// CUU (CSI 1 A) preserves column 3 after "two", so "three" appends to "one".
+	got := runOutputLogStream(t, []string{"one\r\ntwo\x1b[1Athree\x1b[1B"}, "", "")
+	if got != "one\r\ntwo\nonethree" {
+		t.Fatalf("got %q, want %q", got, "one\r\ntwo\nonethree")
 	}
-	if string(got) != "whoami\r\nroot\r\n" {
-		t.Fatalf("got %q, want %q", got, "whoami\r\nroot\r\n")
-	}
+	assertNoBareCR(t, got)
 }
 
 func TestOutputLogCursorUpBeforeStopDoesNotLeakPriorLine(t *testing.T) {
@@ -417,10 +450,12 @@ func runOutputLogBytes(data []byte, step int) []byte {
 	}
 	screen.screen.SnapshotLogLine()
 	screen.screen.SetLogLine(nil)
-	if logger.livePending {
-		logger.appendChunk(logger.liveText, logger.liveID, false, false, nil)
-		logger.livePending = false
-		logger.liveText = logger.liveText[:0]
+	for i := range logger.liveLines {
+		line := logger.liveLines[i]
+		ended := i+1 < len(logger.liveLines)
+		logger.appendChunk(line.text, line.id, ended, false, nil)
 	}
+	logger.liveLines = nil
+	logger.liveBytes = 0
 	return logger.pending
 }
