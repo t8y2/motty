@@ -223,6 +223,20 @@ func TestLoadReadsPPK(t *testing.T) {
 	}
 }
 
+func TestInspectDataRejectsPPKWithMalformedPublicBlob(t *testing.T) {
+	pubBlob := []byte{0, 0, 0}
+	privBlob := []byte{0, 0, 0}
+	data := "PuTTY-User-Key-File-2: ssh-ed25519\n" +
+		"Encryption: none\n" +
+		"Comment: ppk\n" +
+		"Public-Lines: 1\n" + base64.StdEncoding.EncodeToString(pubBlob) + "\n" +
+		"Private-Lines: 1\n" + base64.StdEncoding.EncodeToString(privBlob) + "\n" +
+		"Private-MAC: " + ppkMAC(pubBlob, privBlob) + "\n"
+	if _, err := InspectData("bad.ppk", []byte(data)); err == nil {
+		t.Fatal("InspectData accepted a PPK with a malformed public blob")
+	}
+}
+
 // TestLoadNamesSecurityKeys proves an sk- identity fails with the limit named.
 func TestLoadNamesSecurityKeys(t *testing.T) {
 	dir := t.TempDir()
