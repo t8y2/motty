@@ -562,6 +562,9 @@ func (state *State) paintConnectionDetails(canvas *gfx.Canvas, session *Session)
 	if step == stepActive && !canvas.ReduceMotion() {
 		paintBouncingDots(canvas, s.dots.Rect(), pal.muted)
 		canvas.RequestFrame()
+		// The wall clock decides the phase; the beat decides there is a next
+		// paint for it to be seen in, even when the dial says nothing.
+		state.requestConnectAnimation()
 	}
 	// A shell that stays silent hands the window over to the terminal.
 	if t := session.term; t != nil && t.shell != nil {
