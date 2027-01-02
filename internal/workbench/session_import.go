@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -261,14 +262,15 @@ func (state *State) readSessionImport(client sessionimport.Client, paths []strin
 		gb, gbErr := sessionimport.ParseWithOptions(client, paths, sessionimport.ParseOptions{MobaEncoding: sessionimport.MobaGB18030})
 		// Bytes that read as both encodings are only a question for the person
 		// when the imported sessions differ; a bookmark named "Café" is not.
-		if utf8Err == nil && gbErr == nil && slices.Equal(utf8.Entries, gb.Entries) {
+		// Entries hold pointers, so == would call two equal routes different.
+		if utf8Err == nil && gbErr == nil && reflect.DeepEqual(utf8.Entries, gb.Entries) {
 			state.readSessionImport(client, paths, sessionimport.ParseOptions{MobaEncoding: sessionimport.MobaUTF8}, false)
 			return
 		}
 		prompt := mobaEncodingPrompt{paths: append([]string(nil), paths...)}
 		for index := 0; index < len(utf8.Entries) && index < len(gb.Entries); index++ {
-			if utf8.Entries[index] != gb.Entries[index] {
-				prompt.utf8, prompt.gb = mobaEncodingSample(utf8.Entries[index]), mobaEncodingSample(gb.Entries[index])
+			if !reflect.DeepEqual(utf8.Entries[index], gb.Entries[index]) {
+				prompt.utf8, prompt.gb = mobaEncodingSamples(utf8.Entries[index], gb.Entries[index])
 				break
 			}
 		}
@@ -355,6 +357,38 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 		return
 	}
 	state.completeSessionImport(plan, summary, 0)
+}
+
+// mobaEncodingSamples labels one session as each encoding reads it. When only its
+// key file or route differs, the first differing value follows the label.
+func mobaEncodingSamples(utf8, gb sessionimport.Entry) (string, string) {
+	first, second := mobaEncodingSample(utf8), mobaEncodingSample(gb)
+	if first != second {
+		return first, second
+	}
+	other := mobaRouteText(gb.SSHSettings)
+	for index, value := range mobaRouteText(utf8.SSHSettings) {
+		if value != other[index] {
+			return first + ": " + value, second + ": " + other[index]
+		}
+	}
+	return first, second
+}
+
+// mobaRouteText returns the text values an SSH session of MobaXterm can have
+// beside its address, each at a fixed place.
+func mobaRouteText(settings *sessionimport.SSHSettings) (values [4]string) {
+	if settings == nil {
+		return values
+	}
+	values[0] = strings.Join(settings.IdentityFiles, ", ")
+	if jump := settings.Jump; jump != nil {
+		values[1], values[2] = jump.User+"@"+jump.Host, jump.KeyPath
+	}
+	if proxy := settings.Proxy; proxy != nil {
+		values[3] = proxy.User + "@" + proxy.Address
+	}
+	return values
 }
 
 func mobaEncodingSample(entry sessionimport.Entry) string {
