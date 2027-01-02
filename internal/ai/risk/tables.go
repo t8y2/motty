@@ -534,7 +534,7 @@ func shredCheck(c *call, a *acc) {
 
 func mvCheck(c *call, a *acc) {
 	pos := positional(c.args, set("-t -S --target-directory --suffix"))
-	if dir, ok := targetDirectory(c.args); ok {
+	if dir, ok := targetDirectory(c.args, "tS"); ok {
 		pos = append(pos, dir) // the destination goes last, as without -t
 	}
 	for i, w := range pos {
@@ -561,17 +561,29 @@ func mvCheck(c *call, a *acc) {
 	}
 }
 
-// targetDirectory is the directory that -t or --target-directory names for mv and cp.
-func targetDirectory(args []word) (word, bool) {
+// targetDirectory is the directory that -t or --target-directory names. valued
+// lists the short options of the command that take a value.
+func targetDirectory(args []word, valued string) (word, bool) {
 	for i := 0; i < len(args) && args[i].text != "--"; i++ {
 		t := args[i].text
+		if t == "--suffix" {
+			i++ // its value is not an option, whatever it looks like
+			continue
+		}
 		value, attached := strings.CutPrefix(t, "--target-directory=")
 		next := t == "--target-directory"
 		if len(t) > 1 && t[0] == '-' && t[1] != '-' {
-			// A cluster such as -ft or -tDIR. -S takes the rest of it as a suffix.
-			if k := strings.IndexAny(t, "tS"); k > 0 && t[k] == 't' {
-				value, attached = t[k+1:], k+1 < len(t)
-				next = !attached
+			// A cluster such as -ft or -tDIR. An option that takes a value takes
+			// the rest of the cluster, or else the next word.
+			if k := strings.IndexAny(t, valued); k > 0 {
+				switch {
+				case t[k] == 't':
+					value, attached = t[k+1:], k+1 < len(t)
+					next = !attached
+				case k+1 == len(t):
+					i++
+					continue
+				}
 			}
 		}
 		if attached {
@@ -594,6 +606,11 @@ func writerCheck(c *call, a *acc) {
 	}
 	if c.name == "tee" {
 		a.add(Medium, "tee writes to files", "")
+	}
+	if c.name == "install" {
+		if dir, ok := targetDirectory(args, "tSmog"); ok {
+			files = append(files, dir)
+		}
 	}
 	for _, w := range files {
 		if c.name == "ddrescue" || c.name == "ln" {
