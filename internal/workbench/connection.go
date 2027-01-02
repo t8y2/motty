@@ -1899,7 +1899,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	terminal.recording.stop()
 	state.stopTerminalOutputLog(terminal)
 	terminal.ended = true
-	terminal.pasteQueue = terminalPasteQueue{}
+	terminal.endPasteQueue(pasteQueueDisconnected)
 	terminal.preedit = app.TextState{}
 	if state.modal == modalPasteReview && state.modalSession == session.ID {
 		state.closeModal()
