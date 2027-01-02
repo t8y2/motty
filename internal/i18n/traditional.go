@@ -1618,7 +1618,7 @@ var TraditionalMessages = Messages{
 	ForwardStarting:               "正在啟動遠端監聽",
 	ForwardRunning:                "執行中",
 	ForwardRunningError:           "執行中（上次連線失敗）",
-	ForwardTrafficFmt:             "%d 個活動連線，已接受 %d 個，上傳 %d B，下載 %d B",
+	ForwardTrafficFmt:             "%d 個活動連線，已接受 %d 個，上傳 %s，下載 %s",
 	ForwardHostUnavailable:        "SSH 主機不可用",
 	ForwardConnectionClosed:       "SSH 連線已關閉",
 	ForwardSelected:               "已選擇轉發：",

@@ -1618,7 +1618,7 @@ var ChineseMessages = Messages{
 	ForwardStarting:               "正在启动远程监听",
 	ForwardRunning:                "运行中",
 	ForwardRunningError:           "运行中（上次连接失败）",
-	ForwardTrafficFmt:             "%d 个活动连接，已接受 %d 个，上传 %d B，下载 %d B",
+	ForwardTrafficFmt:             "%d 个活动连接，已接受 %d 个，上传 %s，下载 %s",
 	ForwardHostUnavailable:        "SSH 主机不可用",
 	ForwardConnectionClosed:       "SSH 连接已关闭",
 	ForwardSelected:               "已选择转发：",

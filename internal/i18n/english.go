@@ -1618,7 +1618,7 @@ var EnglishMessages = Messages{
 	ForwardStarting:               "Starting remote listener",
 	ForwardRunning:                "Running",
 	ForwardRunningError:           "Running (last connection failed)",
-	ForwardTrafficFmt:             "%d active · %d accepted · %d B up · %d B down",
+	ForwardTrafficFmt:             "%d active · %d accepted · %s up · %s down",
 	ForwardHostUnavailable:        "SSH host unavailable",
 	ForwardConnectionClosed:       "The SSH connection closed",
 	ForwardSelected:               "Selected forward ",

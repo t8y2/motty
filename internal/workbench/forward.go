@@ -357,7 +357,7 @@ func (forward *forwardRecord) refresh(messages i18n.Messages, hostAvailable bool
 		} else {
 			forward.lastError = ""
 			forward.refusedNotified = false
-			forward.detail = fmt.Sprintf(messages.ForwardTrafficFmt, runtime.Active, runtime.Accepted, runtime.Uploaded, runtime.Downloaded)
+			forward.detail = fmt.Sprintf(messages.ForwardTrafficFmt, runtime.Active, runtime.Accepted, formatBytes(int64(runtime.Uploaded)), formatBytes(int64(runtime.Downloaded)))
 			forward.status = forwardRunning
 		}
 	case forward.lastError != "":
