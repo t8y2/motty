@@ -1425,6 +1425,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.answered, session.prompt, session.otpSent, session.round = 0, 0, nil, 0
 	session.passwordSaveChoice = passwordSaveChoice{}
 	session.exchange, session.seenExchange, session.factorAccepted = 0, 0, false
+	session.otpRounds.reset()
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
@@ -2172,10 +2173,12 @@ func (state *State) adoptAuthPrompt(session *Session, status sshconn.Status) {
 	switch status.Phase {
 	case sshconn.PhaseConnected, sshconn.PhaseClosed, sshconn.PhaseFailed:
 		session.redialPassword = sshRedialPassword{}
+		session.otpRounds.reset()
 	}
 	if status.Endpoint.Host != "" && (status.Endpoint != session.endpoint || status.EndpointRole != session.role) {
 		session.factorAccepted = false
 		session.seenExchange = 0
+		session.otpRounds.reset()
 		session.passwordSaveChoice = passwordSaveChoice{}
 	}
 	session.attempt = status.Attempt

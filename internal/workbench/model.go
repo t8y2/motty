@@ -645,6 +645,7 @@ type Session struct {
 	exchange                int
 	seenExchange            int
 	factorAccepted          bool
+	otpRounds               otpOnlyRounds
 	pendingSecretName       string
 	pendingSecretValue      string
 	pendingCredentialHostID uint32

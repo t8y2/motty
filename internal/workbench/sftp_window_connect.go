@@ -95,6 +95,7 @@ func (tab *sftpPaneTab) dialResolved(automatic bool) {
 	s.phase, s.version, s.answered, s.prompt, s.otpSent = sshconn.PhaseConnecting, 0, 0, 0, nil
 	s.passwordSaveChoice = passwordSaveChoice{}
 	s.attempt, s.round, s.exchange, s.seenExchange, s.factorAccepted = 0, 0, 0, 0, false
+	s.otpRounds.reset()
 	s.questions, s.role = nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""

@@ -1248,7 +1248,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 	limit := time.NewTimer(agentDialLimit)
 	defer limit.Stop()
 	var answered uint64
-	var otpSent bool
+	var promptState agentPromptState
 	for {
 		status := conn.Status()
 		switch status.Phase {
@@ -1263,7 +1263,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 		}
 		if status.Version != answered {
 			answered = status.Version
-			if err := b.answerAgentPrompt(conn, host, status, credentials, &otpSent); err != nil {
+			if err := b.answerAgentPrompt(conn, host, status, credentials, &promptState); err != nil {
 				conn.Cancel()
 				return nil, fmt.Errorf("%s: %w", host.Label, err)
 			}
@@ -1281,10 +1281,15 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 	}
 }
 
+type agentPromptState struct {
+	auth    authExchangeState
+	otpSent bool
+}
+
 // answerAgentPrompt answers what the connection waits on, from the vault, or
 // returns why it cannot. otpSent marks whether a one-time code has already been
 // submitted for this connection, so a refused code is never tried again.
-func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *agentSecrets, otpSent *bool) error {
+func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *agentSecrets, promptState *agentPromptState) error {
 	switch status.Phase {
 	case sshconn.PhaseHostKeyPrompt:
 		conn.RejectHostKey()
@@ -1297,8 +1302,9 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 	case sshconn.PhasePasswordPrompt:
 		who := formatEndpoint(status.Endpoint)
 		catalog := b.snapshot()
+		promptState.auth.noteExchange(status)
 		if isOTPQuestion(status.Questions) {
-			if *otpSent {
+			if promptState.otpSent {
 				return fmt.Errorf("the one-time code for %s was refused; check its saved secret in Motty", who)
 			}
 			name := hostSecretName(catalog.secretOwner(host, status.Endpoint, status.EndpointRole), hostOTPPart)
@@ -1314,7 +1320,8 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 				return fmt.Errorf("the saved one-time code secret for %s is unusable; replace it in Motty", who)
 			}
 			conn.SubmitPassword(parsed.Code(time.Now()))
-			*otpSent = true
+			promptState.otpSent = true
+			promptState.auth.otpRounds.recordOTP(status.Endpoint, status.EndpointRole, status.Exchange, status.Attempt, status.Round)
 			if parsed.Kind == otp.HOTP {
 				_ = secrets.vault.Set(name, parsed.Next().String())
 			}
@@ -1323,7 +1330,8 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if status.Attempt > 1 {
 			return fmt.Errorf("the saved password for %s was refused; update it in Motty", who)
 		}
-		if status.Round > 1 || !isPasswordQuestion(status.Questions, false) || catalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole) != "" {
+		if !promptState.auth.otpRounds.passwordPromptAllowed(status.Endpoint, status.EndpointRole, status.Exchange, status.Attempt, status.Round, promptState.auth.factorAccepted, status.Questions, false) ||
+			(status.Round <= 1 && catalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole) != "") {
 			return fmt.Errorf("%s asks for more than a password (a one-time code?), which an agent cannot answer", who)
 		}
 		password, _, err := secrets.Get(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))
@@ -1333,6 +1341,7 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if password == "" {
 			return fmt.Errorf("no password is saved for %s; save one in Motty, or sign in with a key", who)
 		}
+		promptState.auth.otpRounds.reset()
 		conn.SubmitPassword(password)
 	case sshconn.PhaseKeyPassphrasePrompt:
 		passphrase := ""
