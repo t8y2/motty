@@ -1213,6 +1213,7 @@ var ChineseMessages = Messages{
 	HostCatalogImportPasswordTitle:       "输入导出密码",
 	HostCatalogImportPasswordDescription: "该主机目录已加密，请输入导出时设置的密码以导入主机和已保存的密码。",
 	HostCatalogImportUnlock:              "导入",
+	HostCatalogPasswordsFmt:              "目录中有 %d 个密码可以存入保险库；已有密码不会被覆盖。",
 	HostCatalogExcel: HostCatalogExcelMessages{
 		Sheet: "主机", Group: "分组", Name: "名称", Address: "地址", Port: "端口",
 		User: "用户", Password: "密码", Protocol: "协议", ViaSSH: "通过 SSH", Tags: "标签", Notes: "备注",
