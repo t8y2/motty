@@ -173,6 +173,7 @@ func (w *sftpWindow) newContainerView(tab *sftpPaneTab, location *sftpContainerL
 func (w *sftpWindow) startContainerWorker(tab *sftpPaneTab, location *sftpContainerLocation) {
 	state := w.owner
 	view := location.view
+	state.discardSFTPEditCopyTemp(view)
 	connection := tab.session.conn
 	if connection == nil {
 		view.worker = nil
@@ -295,6 +296,7 @@ func (w *sftpWindow) suspendTabView(tab *sftpPaneTab, view *sftpView) {
 	}
 	state := w.owner
 	state.abandonSFTPDelete(view, false)
+	state.discardSFTPEditCopyTemp(view)
 	if view.worker != nil {
 		view.worker.Interrupt()
 		view.worker.Close()
@@ -459,6 +461,7 @@ func (tab *sftpPaneTab) reconnectContainerBrowser(source *Session) {
 	endpointChanged := source.Address != "" && prevAddress != "" && source.Address != prevAddress
 
 	state.abandonSFTPDelete(view, true)
+	state.discardSFTPEditCopyTemp(view)
 	if view.worker != nil {
 		view.worker.Interrupt()
 		view.worker.Close()

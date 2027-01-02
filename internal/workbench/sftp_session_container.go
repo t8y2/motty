@@ -125,6 +125,7 @@ func (state *State) startSessionContainerWorker(session *Session, location *sftp
 		return
 	}
 	view := location.view
+	state.discardSFTPEditCopyTemp(view)
 	var runner *sftpContainerRunner
 	if session.isLocal() {
 		runner = newLocalSFTPContainerRunner(location.engine, location.id, nil)
@@ -192,6 +193,7 @@ func (state *State) prepareContainerFileConnection(session *Session, view *sftpV
 			return true
 		}
 		if !view.dedicated.ready {
+			state.discardSFTPEditCopyTemp(view)
 			if view.worker != nil {
 				view.worker.Interrupt()
 				view.worker.Close()
@@ -238,6 +240,7 @@ func (state *State) suspendSessionView(view *sftpView) {
 		return
 	}
 	state.abandonSFTPDelete(view, false)
+	state.discardSFTPEditCopyTemp(view)
 	if view.worker != nil {
 		view.worker.Interrupt()
 		view.worker.Close()

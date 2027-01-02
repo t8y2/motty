@@ -1584,6 +1584,7 @@ type ToolsMessages struct {
 	ExtEditCopySavedFmt               string
 	ExtEditCopyFailedFmt              string
 	ExtEditCopyNewFile                string
+	ExtEditCopyTooLargeFmt            string
 	ExtEditOpenedFmt                  string
 	ExtEditSentFmt                    string
 	ExtEditUnsentFmt                  string

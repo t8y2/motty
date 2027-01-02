@@ -4210,6 +4210,7 @@ var englishTools = ToolsMessages{
 	ExtEditCopySavedFmt:               "Local copy saved to %s. Edits stay on this computer. The remote file can keep updating.",
 	ExtEditCopyFailedFmt:              "Could not save a local copy of %s. %s",
 	ExtEditCopyNewFile:                "Choose a new file outside Motty’s temporary editing folders.",
+	ExtEditCopyTooLargeFmt:            "%s is over the 1 GiB limit for opening a local copy.",
 	ExtEditOpenedFmt:                  "Opened %s in the system editor. Save it there and it is sent back.",
 	ExtEditSentFmt:                    "Sent %s back to the server.",
 	ExtEditUnsentFmt:                  "%s still has changes that did not reach the server.",

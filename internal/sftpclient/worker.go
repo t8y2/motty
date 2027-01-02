@@ -135,6 +135,11 @@ const (
 	OperationSaveText
 	OperationSymlink
 	OperationOpenDocument
+	// OperationOpenCopy streams a file to a temporary local file for "open a
+	// local copy", which never sends the bytes back: it uses
+	// MaxOpenDocumentBytes and reports its own over-limit error instead of the
+	// preview document's.
+	OperationOpenCopy
 	OperationSaveDocument
 	OperationReadDocument
 	OperationMoveSelection
@@ -1048,6 +1053,14 @@ func (worker *Worker) OpenText(remotePath string) bool {
 // limit is the caller's bound on the document.
 func (worker *Worker) OpenDocument(remotePath string, limit int) bool {
 	return worker.enqueue(request{operation: OperationOpenDocument, remote: remotePath, limit: limit})
+}
+
+// OpenCopy streams a remote file to localPath for "open a local copy", which
+// is never sent back. It uses the copy bound and reports
+// ErrOpenDocumentTooLarge past it. The caller owns localPath on success; on
+// failure the worker removes it.
+func (worker *Worker) OpenCopy(remotePath, localPath string) bool {
+	return worker.enqueue(request{operation: OperationOpenCopy, remote: remotePath, local: localPath})
 }
 
 // ReadDocument reads the current bounded text bytes for comparison without
@@ -2320,15 +2333,25 @@ func (worker *Worker) execute(next request) Result {
 	case OperationOpenDocument:
 		result.EndpointIdentity = endpointIdentity(client)
 		result.ClientEpoch = worker.currentClientEpoch()
-		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, next.limit)
+		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, documentRead{
+			limit: next.limit, tooLarge: ErrPreviewFileTooLarge, notRegular: ErrNotRegularFile,
+		})
+	case OperationOpenCopy:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
+		result.Bytes, result.Err = worker.writeCopyFile(client, next.remote, next.local, generation)
 	case OperationReadDocument:
 		result.EndpointIdentity = endpointIdentity(client)
 		result.ClientEpoch = worker.currentClientEpoch()
-		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, MaxEditFileBytes)
+		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, documentRead{
+			limit: MaxEditFileBytes, tooLarge: ErrEditFileTooLarge, notRegular: ErrNotRegularFile,
+		})
 	case OperationOpenBinary:
 		result.EndpointIdentity = endpointIdentity(client)
 		result.ClientEpoch = worker.currentClientEpoch()
-		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, MaxExternalEditBytes)
+		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, documentRead{
+			limit: MaxExternalEditBytes, tooLarge: ErrExternalEditTooLarge, notRegular: ErrNotRegularFile,
+		})
 	case OperationSaveBinary:
 		result.EndpointIdentity = endpointIdentity(client)
 		result.ClientEpoch = worker.currentClientEpoch()

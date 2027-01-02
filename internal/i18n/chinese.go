@@ -4210,6 +4210,7 @@ var chineseTools = ToolsMessages{
 	ExtEditCopySavedFmt:               "副本已保存到 %s。修改只保存在本机，远程文件可继续更新。",
 	ExtEditCopyFailedFmt:              "无法保存 %s 的本地副本。%s",
 	ExtEditCopyNewFile:                "请在 Motty 的临时编辑目录以外选择一个新文件名。",
+	ExtEditCopyTooLargeFmt:            "%s 超过 1 GiB，无法作为副本打开。",
 	ExtEditOpenedFmt:                  "已用系统编辑器打开 %s。在那里保存后会自动传回服务器。",
 	ExtEditSentFmt:                    "已把 %s 传回服务器。",
 	ExtEditUnsentFmt:                  "%s 还有尚未传回服务器的修改。",
