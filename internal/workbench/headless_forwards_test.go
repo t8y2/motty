@@ -52,7 +52,8 @@ func TestHeadlessForwardsListUpdateAndBindMigration(t *testing.T) {
 	proxy := savedForward{ID: 2, Label: "Proxy", Mode: "socks5", HostLabel: "Production", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 1080}
 	legacy := savedForward{Label: "Legacy", HostLabel: "Staging", HostAddress: "staging.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 8080, DestinationHost: "10.0.1.5", DestinationPort: 80}
 	state := savedState{Forwards: []savedForward{database, proxy, legacy}}
-	state.ForwardBindAddresses = map[string]string{savedForwardBindKey(database): "0.0.0.0"}
+	legacyKey := joinKey("", "prod.example.com", "deploy", "22", "15432", "10.0.0.5", "5432")
+	state.ForwardBindAddresses = map[string]string{legacyKey: "0.0.0.0"}
 	if err := saveState(path, state); err != nil {
 		t.Fatal(err)
 	}
@@ -115,11 +116,10 @@ func TestHeadlessForwardsListUpdateAndBindMigration(t *testing.T) {
 	if stored.DestinationHost != "10.0.0.9" || stored.DestinationPort != 5432 {
 		t.Fatalf("stored forward = %+v", stored)
 	}
-	oldKey, newKey := savedForwardBindKey(database), savedForwardBindKey(stored)
-	if _, stale := reloaded.ForwardBindAddresses[oldKey]; stale {
+	if _, stale := reloaded.ForwardBindAddresses[legacyKey]; stale {
 		t.Fatal("the old listener address entry survived the destination change")
 	}
-	if reloaded.ForwardBindAddresses[newKey] != "0.0.0.0" {
+	if reloaded.ForwardBindAddresses[savedForwardBindKey(stored)] != "0.0.0.0" {
 		t.Fatalf("bind addresses after update = %v", reloaded.ForwardBindAddresses)
 	}
 
@@ -145,6 +145,50 @@ func TestHeadlessForwardsListUpdateAndBindMigration(t *testing.T) {
 	reply = update(tools.ForwardUpdateArgs{ForwardID: 99, DestinationHost: &newHost})
 	if reply.Status != "not_found" {
 		t.Fatalf("unknown forward reply = %+v", reply)
+	}
+}
+
+func TestHeadlessForwardsDuplicateIDsKeepSeparateBindAddresses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	first := savedForward{ID: 1, Label: "First", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 8080, DestinationHost: "10.0.0.1", DestinationPort: 80}
+	second := first
+	second.Label, second.LocalPort = "Second", 8081
+	legacyKey := joinKey("", "prod.example.com", "deploy", "22", "8081", "10.0.0.1", "80")
+	if err := saveState(path, savedState{
+		Forwards:             []savedForward{first, second},
+		ForwardBindAddresses: map[string]string{"1": "0.0.0.0", legacyKey: "::1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forwards := newHeadlessForwards(path)
+	t.Cleanup(forwards.Close)
+
+	newHost := "10.0.0.2"
+	out, err := forwards.Update(tools.ForwardUpdateArgs{ForwardID: 2, DestinationHost: &newHost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := parseForwardReply(t, out); reply.Status != "saved" || reply.Forward.ID != 2 || reply.Forward.Label != "Second" || reply.Forward.BindAddress != "::1" {
+		t.Fatalf("updated duplicate-ID forward = %+v", reply)
+	}
+	reloaded, _ := loadSavedForwards(t, path)
+	if len(reloaded.ForwardBindAddresses) != 2 || reloaded.ForwardBindAddresses["1"] != "0.0.0.0" || reloaded.ForwardBindAddresses["2"] != "::1" {
+		t.Fatalf("bind addresses after update = %v", reloaded.ForwardBindAddresses)
+	}
+
+	out, err = forwards.Remove(tools.ForwardRemoveArgs{ForwardID: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := parseForwardReply(t, out); reply.Status != "saved" || reply.Forward.ID != 2 || reply.Forward.Label != "Second" || reply.Forward.BindAddress != "::1" {
+		t.Fatalf("removed duplicate-ID forward = %+v", reply)
+	}
+	reloaded, _ = loadSavedForwards(t, path)
+	if len(reloaded.Forwards) != 1 || reloaded.Forwards[0].Label != "First" {
+		t.Fatalf("forwards after remove = %+v", reloaded.Forwards)
+	}
+	if len(reloaded.ForwardBindAddresses) != 1 || reloaded.ForwardBindAddresses["1"] != "0.0.0.0" {
+		t.Fatalf("bind addresses after remove = %v", reloaded.ForwardBindAddresses)
 	}
 }
 

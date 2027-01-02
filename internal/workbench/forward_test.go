@@ -348,6 +348,49 @@ func addViaShellForwardRule(t testing.TB, state *State, label string, localPort 
 	}
 }
 
+func TestForwardBindAddressesSurviveRestart(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	addForwardRuleWithBind(t, state, "IPv4", "127.0.0.1", 8080, "example.test", 80)
+	addForwardRuleWithBind(t, state, "IPv6", "::1", 8080, "example.test", 80)
+	saved := state.snapshot()
+
+	restarted := newTestState(t, testOptions(t))
+	restarted.restoreForwardsWithBindAddresses(saved.Forwards, saved.ForwardBindAddresses)
+	if len(restarted.forwards) != 2 {
+		t.Fatalf("restored forwards = %+v", restarted.forwards)
+	}
+	for index, want := range []string{"127.0.0.1", "::1"} {
+		if got := restarted.forwards[index].listenHost(); got != want {
+			t.Errorf("forward %q bind address = %q, want %q", restarted.forwards[index].Label, got, want)
+		}
+	}
+}
+
+func TestForwardBindAddressesMigrateLegacyKeys(t *testing.T) {
+	for _, id := range []uint32{0, 7} {
+		t.Run(fmt.Sprint(id), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			entry := savedForward{
+				ID: id, Label: "Legacy", HostAddress: "prod.example.com", HostUser: "deploy", HostPort: 22,
+				LocalPort: 8080, DestinationHost: "example.test", DestinationPort: 80,
+			}
+			key := joinKey("", "prod.example.com", "deploy", "22", "8080", "example.test", "80")
+			state.restoreForwardsWithBindAddresses([]savedForward{entry}, map[string]string{key: "::1"})
+			if len(state.forwards) != 1 || state.forwards[0].listenHost() != "::1" {
+				t.Fatalf("restored legacy forward = %+v", state.forwards)
+			}
+			saved := state.snapshot()
+			if _, legacy := saved.ForwardBindAddresses[key]; legacy {
+				t.Fatal("snapshot kept the legacy bind key")
+			}
+			state.restoreForwardsWithBindAddresses(saved.Forwards, saved.ForwardBindAddresses)
+			if len(state.forwards) != 1 || state.forwards[0].listenHost() != "::1" {
+				t.Fatalf("restored migrated forward = %+v", state.forwards)
+			}
+		})
+	}
+}
+
 func TestForwardWithAutoStartStartsWhenATabConnectsToItsHost(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)

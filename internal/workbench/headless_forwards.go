@@ -157,6 +157,10 @@ func applySavedForwardUpdate(saved *savedState, a tools.ForwardUpdateArgs) forwa
 		if !ok || forward.ID != a.ForwardID {
 			continue
 		}
+		oldKey := forwardBindKey(forward)
+		if _, present := saved.ForwardBindAddresses[oldKey]; !present {
+			oldKey = legacyForwardBindKey(forward)
+		}
 		changed, err := applyForwardDestination(&forward, a)
 		if err != nil {
 			return forwardEditFailure("validation_error", "%s", err)
@@ -170,7 +174,7 @@ func applySavedForwardUpdate(saved *savedState, a tools.ForwardUpdateArgs) forwa
 		if updated.ID == 0 {
 			updated.ID = forward.ID
 		}
-		oldKey, newKey := savedForwardBindKey(entry), savedForwardBindKey(updated)
+		newKey := forwardBindKey(forward)
 		if oldKey != newKey && saved.ForwardBindAddresses != nil {
 			if address, present := saved.ForwardBindAddresses[oldKey]; present {
 				delete(saved.ForwardBindAddresses, oldKey)
@@ -265,7 +269,8 @@ func (h *headlessForwards) Remove(a tools.ForwardRemoveArgs) (string, error) {
 		view := forwardViewOf(forward, false)
 		saved.Forwards = slices.Delete(saved.Forwards, index, index+1)
 		if saved.ForwardBindAddresses != nil {
-			delete(saved.ForwardBindAddresses, savedForwardBindKey(entry))
+			delete(saved.ForwardBindAddresses, forwardBindKey(forward))
+			delete(saved.ForwardBindAddresses, legacyForwardBindKey(forward))
 			if len(saved.ForwardBindAddresses) == 0 {
 				saved.ForwardBindAddresses = nil
 			}

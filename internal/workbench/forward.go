@@ -257,10 +257,16 @@ func (forward *forwardRecord) listenerURL() string {
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(int(forward.LocalPort)))
 }
 
-// forwardBindKey names a forward in the device-local listener map. It is the
-// identity the shared records carry (see the "forwards" record key), so renaming a
-// forward on another device does not detach this device's address from it.
+// forwardBindKey names a forward in the device-local listener map by its saved
+// number, so rules with the same endpoints keep separate addresses.
 func forwardBindKey(forward forwardRecord) string {
+	if forward.ID == 0 {
+		return legacyForwardBindKey(forward)
+	}
+	return strconv.Itoa(int(forward.ID))
+}
+
+func legacyForwardBindKey(forward forwardRecord) string {
 	return joinKey(forward.savedMode(), forward.HostAddress, forward.HostUser,
 		strconv.Itoa(int(forward.HostPort)), strconv.Itoa(int(forward.LocalPort)),
 		forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
@@ -1408,7 +1414,11 @@ func forwardBindAddressFrom(forward forwardRecord, addresses map[string]string) 
 	if len(addresses) == 0 {
 		return ""
 	}
-	address := strings.TrimSpace(addresses[forwardBindKey(forward)])
+	address, present := addresses[forwardBindKey(forward)]
+	if !present {
+		address = addresses[legacyForwardBindKey(forward)]
+	}
+	address = strings.TrimSpace(address)
 	if !validForwardBindAddress(address) || address == "" || address == defaultForwardBindAddress {
 		return ""
 	}
