@@ -5520,7 +5520,7 @@ var russianMessages = Messages{
 	ForwardStarting:                       "Запуск прослушивания на удалённом хосте",
 	ForwardRunning:                        "Работает",
 	ForwardRunningError:                   "Работает · Последнее подключение не удалось",
-	ForwardTrafficFmt:                     "Активных подключений: %d · Принято: %d · Отправлено: %d Б · Получено: %d Б",
+	ForwardTrafficFmt:                     "Активных подключений: %d · Принято: %d · Отправлено: %s · Получено: %s",
 	ForwardHostUnavailable:                "SSH-хост недоступен",
 	ForwardConnectionClosed:               "SSH-соединение закрыто",
 	ForwardSelected:                       "Выбрано правило проброса · ",
