@@ -7,26 +7,29 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// plainRecordFor is whether line is a trusted record, with no marker, for host
-// and a key of keyType. A hashed host pattern is matched the way OpenSSH
-// matches it, so an imported hashed record is replaced instead of duplicated.
-func plainRecordFor(line, host, keyType string) bool {
+// removeHostFromRecord removes host from a plain record of keyType, keeping
+// other hosts and the line's formatting. An empty result drops the record.
+// Hashed host patterns are matched the way OpenSSH matches them.
+func removeHostFromRecord(line, host, keyType string) string {
 	marker, hosts, known, _, _, err := ssh.ParseKnownHosts([]byte(line))
 	if err != nil || marker != "" || known.Type() != keyType {
-		return false
+		return line
 	}
-	for _, pattern := range hosts {
-		if pattern == host || hashedHostMatches(pattern, host) {
-			return true
-		}
+	patterns := strings.Join(hosts, ",")
+	hosts = slices.DeleteFunc(hosts, func(pattern string) bool {
+		return pattern == host || hashedHostMatches(pattern, host)
+	})
+	if len(hosts) == 0 {
+		return ""
 	}
-	return false
+	return strings.Replace(line, patterns, strings.Join(hosts, ","), 1)
 }
 
 // hashedHostMatches is whether pattern is |1|salt|hash of host.

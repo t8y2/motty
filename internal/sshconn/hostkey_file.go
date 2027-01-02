@@ -222,20 +222,9 @@ func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) erro
 	host := knownhosts.Normalize(hostname)
 	kept := make([]byte, 0, len(data)+128)
 	for _, line := range strings.SplitAfter(string(data), "\n") {
+		line = removeHostFromRecord(line, host, key.Type())
 		if line == "" {
 			continue
-		}
-		body := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-		marker, hosts, known, _, _, err := ssh.ParseKnownHosts([]byte(body))
-		if err == nil && marker == "" && known.Type() == key.Type() {
-			patterns := strings.Join(hosts, ",")
-			hosts = slices.DeleteFunc(hosts, func(pattern string) bool {
-				return pattern == host || hashedHostMatches(pattern, host)
-			})
-			if len(hosts) == 0 {
-				continue
-			}
-			line = strings.Replace(line, patterns, strings.Join(hosts, ","), 1)
 		}
 		kept = append(kept, line...)
 	}
