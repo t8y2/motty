@@ -170,15 +170,6 @@ func hostPatternsWild(patterns []string) bool {
 	return false
 }
 
-func hostPatternMatches(patterns []string, host string) bool {
-	for _, pattern := range patterns {
-		if pattern == host || hashedHostMatches(pattern, host) {
-			return true
-		}
-	}
-	return false
-}
-
 // remember appends key as trusted for hostname.
 func (keys *hostKeys) remember(hostname string, key ssh.PublicKey) error {
 	keys.mu.Lock()
@@ -245,7 +236,8 @@ func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) erro
 	host := knownhosts.Normalize(hostname)
 	kept := keys.lines[:0]
 	for _, line := range keys.lines {
-		if plainRecordFor(line, host, key.Type()) {
+		line = removeHostFromRecord(line, host, key.Type())
+		if line == "" {
 			continue
 		}
 		kept = append(kept, line)

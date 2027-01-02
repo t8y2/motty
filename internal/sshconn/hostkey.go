@@ -7,26 +7,158 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// plainRecordFor is whether line is a trusted record, with no marker, for host
-// and a key of keyType. A hashed host pattern is matched the way OpenSSH
-// matches it, so an imported hashed record is replaced instead of duplicated.
-func plainRecordFor(line, host, keyType string) bool {
+// removeHostFromRecord removes host from a plain record of keyType, keeping
+// other hosts and the line's formatting. If a remaining pattern still matches
+// host, host is negated so the old key is no longer trusted for it. An empty
+// result drops the record. Hashed host patterns are matched the way OpenSSH
+// matches them.
+func removeHostFromRecord(line, host, keyType string) string {
 	marker, hosts, known, _, _, err := ssh.ParseKnownHosts([]byte(line))
 	if err != nil || marker != "" || known.Type() != keyType {
+		return line
+	}
+	lowerHost := strings.ToLower(host)
+	matches := func(patterns []string) (asGiven, lower bool) {
+		asGiven = hostPatternMatches(patterns, host)
+		if len(patterns) > 0 && strings.HasPrefix(patterns[0], "|") {
+			if lowerHost != host {
+				lower = hostPatternMatches(patterns, lowerHost)
+			}
+			return asGiven, lower
+		}
+		lowerPatterns := make([]string, len(patterns))
+		for i, pattern := range patterns {
+			lowerPatterns[i] = strings.ToLower(pattern)
+		}
+		lower = hostPatternMatches(lowerPatterns, lowerHost)
+		return asGiven, lower
+	}
+	asGiven, lower := matches(hosts)
+	if !asGiven && !lower {
+		return line
+	}
+	if len(hosts) == 1 && strings.HasPrefix(hosts[0], "|") {
+		return ""
+	}
+	wantHost, wantPort, ok := parseTargetHost(host)
+	if !ok {
+		return line
+	}
+	patterns := strings.Join(hosts, ",")
+	hosts = slices.DeleteFunc(hosts, func(pattern string) bool {
+		patHost, patPort, negate, ok := parseHostPattern(pattern)
+		return ok && !negate && patPort == wantPort && strings.EqualFold(patHost, wantHost)
+	})
+	hasPositive := slices.ContainsFunc(hosts, func(pattern string) bool {
+		_, _, negate, ok := parseHostPattern(pattern)
+		return ok && !negate
+	})
+	if !hasPositive {
+		return ""
+	}
+	asGiven, lower = matches(hosts)
+	// asGiven covers a negation written in another case, which the matcher that
+	// reads this file does not apply to host.
+	if lower || asGiven && host == lowerHost {
+		hosts = append(hosts, "!"+lowerHost)
+	}
+	if asGiven && host != lowerHost {
+		hosts = append(hosts, "!"+host)
+	}
+	return strings.Replace(line, patterns, strings.Join(hosts, ","), 1)
+}
+
+// hostPatternMatches reports whether a known_hosts host list matches host
+// using OpenSSH's hashed, wildcard, negation and [host]:port rules.
+func hostPatternMatches(patterns []string, host string) bool {
+	if len(patterns) == 0 {
 		return false
 	}
-	for _, pattern := range hosts {
-		if pattern == host || hashedHostMatches(pattern, host) {
-			return true
+	if strings.HasPrefix(patterns[0], "|") {
+		return len(patterns) == 1 && hashedHostMatches(patterns[0], host)
+	}
+	wantHost, wantPort, ok := parseTargetHost(host)
+	if !ok {
+		return false
+	}
+	matched := false
+	for _, raw := range patterns {
+		if raw == "" {
+			continue
+		}
+		patHost, patPort, negate, ok := parseHostPattern(raw)
+		if !ok {
+			return false
+		}
+		if patPort == wantPort && matchWildcard(patHost, wantHost) {
+			if negate {
+				return false
+			}
+			matched = true
 		}
 	}
-	return false
+	return matched
+}
+
+func parseHostPattern(pattern string) (host, port string, negate, ok bool) {
+	if strings.HasPrefix(pattern, "!") {
+		negate = true
+		pattern = pattern[1:]
+	}
+	host, port, ok = parseTargetHost(pattern)
+	return host, port, negate, ok
+}
+
+func parseTargetHost(host string) (name, port string, ok bool) {
+	if host == "" {
+		return "", "", false
+	}
+	if host[0] == '[' {
+		h, p, err := net.SplitHostPort(host)
+		if err != nil {
+			return "", "", false
+		}
+		return h, p, true
+	}
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		return h, p, true
+	}
+	return host, "22", true
+}
+
+// matchWildcard reports whether pattern matches s using OpenSSH's * and ?
+// wildcards, which match across dots.
+func matchWildcard(pattern, s string) bool {
+	pi, si := 0, 0
+	star, retry := -1, 0
+	for si < len(s) {
+		switch {
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == s[si]):
+			pi++
+			si++
+		case pi < len(pattern) && pattern[pi] == '*':
+			star = pi
+			retry = si
+			pi++
+		case star >= 0:
+			pi = star + 1
+			retry++
+			si = retry
+		default:
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
 }
 
 // hashedHostMatches is whether pattern is |1|salt|hash of host.

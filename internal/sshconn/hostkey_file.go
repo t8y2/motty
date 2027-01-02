@@ -222,11 +222,8 @@ func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) erro
 	host := knownhosts.Normalize(hostname)
 	kept := make([]byte, 0, len(data)+128)
 	for _, line := range strings.SplitAfter(string(data), "\n") {
+		line = removeHostFromRecord(line, host, key.Type())
 		if line == "" {
-			continue
-		}
-		body := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-		if plainRecordFor(body, host, key.Type()) {
 			continue
 		}
 		kept = append(kept, line...)
