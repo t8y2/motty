@@ -978,6 +978,9 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.muxBorrow = 0
 	session.muxRestoreAttach, session.muxRestoring = session.muxRestoring && borrow != 0, false
 	session.resetLatency()
+	session.barAddress = ""
+	session.barCopiedAddress = ""
+	session.barCopiedUntil = 0
 	avoidShare := session.avoidShare || loopbackTunnel(host)
 	session.freshOTP = session.avoidShare && session.tabShare != nil
 	session.avoidShare = false

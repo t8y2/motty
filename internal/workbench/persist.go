@@ -191,6 +191,7 @@ type savedState struct {
 	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle             bool         `json:"terminal_tab_title,omitempty"`
 	TerminalShowLatency          bool         `json:"terminal_show_latency,omitempty"`
+	ConnectionStats              bool         `json:"connection_stats,omitempty"`
 	TerminalToolbarPosition      string       `json:"terminal_toolbar_position,omitempty"`
 	ToastPlacement               string       `json:"toast_position,omitempty"`
 	TerminalToolbarSize          string       `json:"terminal_toolbar_size,omitempty"`
@@ -986,6 +987,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalCtrlCMode:            string(state.terminalCtrlCMode),
 		TabTitleMode:                 state.tabTitleMode,
 		TerminalShowLatency:          state.terminalShowLatency,
+		ConnectionStats:              state.connectionStats,
 		TerminalToolbarPosition:      state.terminalToolbarPosition.String(),
 		TerminalToolbarSize:          state.terminalToolbarSize.String(),
 		ToastPlacement:               state.toastPlacement.String(),
@@ -1964,6 +1966,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.tabTitleMode = tabTitleConnection
 	}
 	state.terminalShowLatency = saved.TerminalShowLatency
+	state.connectionStats = saved.ConnectionStats
 	state.desktopBar.autoHide = saved.FullscreenBarAutoHide
 	state.desktopBar.dock = desktopBarDockFromString(saved.FullscreenBarDock)
 	// The spot along an edge the bar was placed at; a file from before the bar

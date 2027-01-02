@@ -460,7 +460,11 @@ type Session struct {
 	tabLockedHintText string
 	tabLockedHint     string
 	Address           string // dialed address; changes to a saved host take effect on reconnect
-	paneSlot          uint8
+	// barAddress caches the copyable connection bar address until the next dial.
+	barAddress       string
+	barCopiedAddress string
+	barCopiedUntil   time.Duration
+	paneSlot         uint8
 	// localDirectory is this shell's last reported directory, independent of
 	// the files panel and of other sessions on the same machine.
 	localDirectory string

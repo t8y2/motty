@@ -1017,6 +1017,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 			page.toggleRow(messages.Tools.NotifyRow, state.terminalNotificationDescription(), state.notificationMode != terminalNotifyOff, hitSettingsNotifyToggle)
 		}
 		page.toggleRow(state.messages.Tools.LatencyRow, "", state.terminalShowLatency, hitSettingsLatencyToggle)
+		page.toggleRow(messages.SettingsConnectionStats, messages.SettingsConnectionStatsDescription, state.connectionStats, hitSettingsConnectionStatsToggle)
 	})
 	page.group(messages.SettingsSecConfirm, func() {
 		page.toggleRow(state.messages.Tools.CloseConfirmRow, "", !state.closeConfirmOff, hitSettingsCloseConfirmToggle)

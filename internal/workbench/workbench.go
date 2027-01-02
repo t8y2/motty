@@ -301,6 +301,7 @@ var (
 	hitSettingsAlternateScrollback      = tree.ID(settingsHits, "settings-alternate-scrollback")
 	hitSettingsKeepMargins              = tree.ID(settingsHits, "settings-keep-margins")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
+	hitSettingsConnectionStatsToggle    = tree.ID(settingsHits, "settings-connection-stats")
 	hitSettingsLinkDetect               = tree.ID(settingsHits, "settings-link-detect")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
 	hitSettingsShareToggle              = tree.ID(settingsHits, "settings-share")
@@ -1313,7 +1314,11 @@ type State struct {
 	// and latencyProbe names the sessions Paint saw that need a sample; Wake
 	// starts their requests so a repaint never sends network work.
 	terminalShowLatency bool
-	latencyProbe        []uint32
+	// connectionStats shows resource metrics in each single terminal's
+	// connection bar and owns the shared monitor workers when no side panel
+	// needs them.
+	connectionStats bool
+	latencyProbe    []uint32
 	// The shared terminal tool rail is a device-local presentation choice.
 	// Its zero value keeps the historical right-edge placement.
 	terminalToolbarPosition terminalToolbarPosition
@@ -3188,6 +3193,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.refreshWorkspaceViews()
 		if index < len(state.panes) && state.activatePane(state.deck.ActiveWorkspace(), state.panes[index].ID) {
 			state.save()
+		}
+	case id.Scope() == hitConnectionStatsAddress, id.Scope() == hitConnectionStatsCopy:
+		if session, ok := state.sessionByIDPointer(uint32(item(id))); ok {
+			state.copyConnectionStatsAddress(session)
 		}
 	case id.Scope() == hitHostList:
 		if state.hostSort.enabled {

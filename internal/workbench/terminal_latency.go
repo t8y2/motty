@@ -45,7 +45,7 @@ type sessionLatency struct {
 // wantLatencyProbe records a session Paint saw that may need a sample and
 // keeps the refresh frame coming; the request itself is sent from Wake.
 func (state *State) wantLatencyProbe(session *Session, canvas *gfx.Canvas) {
-	if !state.terminalShowLatency || session == nil || session.isLocal() || session.phase != sshconn.PhaseConnected {
+	if !state.latencyWanted(session) || session == nil || session.isLocal() || session.phase != sshconn.PhaseConnected {
 		return
 	}
 	if _, ok := session.conn.(pinger); !ok {
@@ -86,7 +86,7 @@ func (state *State) probeLatency() {
 // enabled and the previous sample is old enough. The ping runs on its own
 // goroutine and publishes through the session's atomics.
 func (state *State) maybeProbeLatency(session *Session) {
-	if !state.terminalShowLatency || session == nil || session.isLocal() || session.phase != sshconn.PhaseConnected {
+	if !state.latencyWanted(session) || session == nil || session.isLocal() || session.phase != sshconn.PhaseConnected {
 		return
 	}
 	pinger, ok := session.conn.(pinger)
@@ -169,23 +169,41 @@ func (session *Session) resetLatency() {
 	session.rttLastPing = time.Time{}
 }
 
+// latencyWanted reports whether RTT is sampled: the latency readout's own
+// switch or the single-terminal PING metric.
+func (state *State) latencyWanted(session *Session) bool {
+	return state.terminalShowLatency || state.connectionStatsBarShown(session)
+}
+
 // latencyInfo returns the latency text and status color (<100ms green, <200ms yellow, >=200ms red).
 func (state *State) latencyInfo(session *Session) (text string, color gfx.Color, ok bool) {
-	if !state.latencyAvailable(session) {
+	if !state.terminalShowLatency {
 		return "", gfx.Color{}, false
 	}
-	ms := atomic.LoadInt64(&session.rttMs)
+	ms, ok := state.latencySampleAvailable(session)
+	if !ok {
+		return "", gfx.Color{}, false
+	}
 	text = fmt.Sprintf("RTT %dms", ms)
 	return text, state.latencyColor(ms), true
+}
+
+// latencySampleAvailable reports a fresh reading without tying it to the
+// latency badge's preference. The connection bar uses it for its PING figure
+// when only resource metrics are enabled.
+func (state *State) latencySampleAvailable(session *Session) (int64, bool) {
+	if session == nil || session.isLocal() || session.phase != sshconn.PhaseConnected || session.sessionLatency == nil {
+		return 0, false
+	}
+	ms := atomic.LoadInt64(&session.sessionLatency.rttMs)
+	return ms, atomic.LoadInt32(&session.sessionLatency.rttAvailable) == 1 && ms >= 0
 }
 
 // latencyAvailable is the allocation-free presence check used while deciding
 // whether the shared side rail needs to reserve space.
 func (state *State) latencyAvailable(session *Session) bool {
-	return state.terminalShowLatency && session != nil && !session.isLocal() &&
-		session.phase == sshconn.PhaseConnected && session.sessionLatency != nil &&
-		atomic.LoadInt32(&session.rttAvailable) == 1 &&
-		atomic.LoadInt64(&session.rttMs) >= 0
+	_, ok := state.latencySampleAvailable(session)
+	return state.terminalShowLatency && ok
 }
 
 func (state *State) latencyColor(ms int64) gfx.Color {

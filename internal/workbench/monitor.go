@@ -276,7 +276,7 @@ func (state *State) ensureMonitor(session *Session) {
 		v.state = remoteStatsCommandRefused
 		return
 	}
-	if v.panel.paused {
+	if v.panel.paused && !state.connectionStatsBarShown(session) {
 		return
 	}
 	if v.panel.device {
@@ -370,7 +370,9 @@ func (state *State) closeMonitor() {
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false
 	_ = state.deck.SetContext(id, c)
-	state.stopRemoteStats(state.contextSession())
+	// A terminal bar may still own its sampler. Release every session that no
+	// remaining surface needs, while keeping an open paused monitor's view.
+	state.applyConnectionStats()
 	if state.monitorMenuSession == targetSessionID {
 		state.monitorMenu = false
 	}
@@ -404,14 +406,9 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		v.panel.refreshReset = true
 		v.panel.paused = !v.panel.paused
 		if v.panel.paused {
-			state.cancelRemoteStatsRetry(v)
-			if v.worker != nil {
-				v.worker.Close()
-				v.worker = nil
-			}
-			if v.panel.worker != nil {
-				v.panel.worker.Close()
-				v.panel.worker = nil
+			// Pausing the side panel does not pause a visible terminal bar.
+			if !state.connectionStatsBarShown(s) {
+				state.closeRemoteStatsWorkers(s)
 			}
 		} else {
 			v.state = remoteStatsMeasuring
@@ -443,7 +440,7 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 			v.worker.Close()
 			v.worker = nil
 		}
-		if !v.panel.paused {
+		if !v.panel.paused || state.connectionStatsBarShown(s) {
 			v.state = remoteStatsMeasuring
 			state.ensureMonitor(s)
 		}
