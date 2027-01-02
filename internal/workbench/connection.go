@@ -26,6 +26,7 @@ import (
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	"motty/internal/sshfiles"
+	"motty/internal/tailscale"
 	"motty/internal/update"
 	"motty/internal/vault"
 	layoutcore "motty/internal/workspace"
@@ -325,6 +326,9 @@ type Options struct {
 	ADBConn func(Host, func()) Connection
 	// LaunchADBMirror opens scrcpy for a device. Nil uses the installed scrcpy.
 	LaunchADBMirror func(string) error
+	// TailscalePeers lists the other devices on the local Tailscale network.
+	// Nil runs the installed tailscale command.
+	TailscalePeers func(context.Context) ([]tailscale.Peer, error)
 	// Log holds the program's recent log lines, for the diagnostics report. Nil
 	// leaves the report without any.
 	Log *diag.Log
@@ -659,6 +663,9 @@ func (options Options) withDefaults() Options {
 		client := adb.Client{}
 		options.LaunchADBMirror = client.Launch
 	}
+	if options.TailscalePeers == nil {
+		options.TailscalePeers = tailscale.Discover
+	}
 	if options.SaveFile == nil {
 		options.SaveFile = app.SaveFile
 	}
@@ -860,6 +867,7 @@ const (
 	modalSnippetVariables
 	modalImportSessions
 	modalImportAgent
+	modalTailscale
 	modalFontPicker
 	modalOutboundProxy
 	modalForm
@@ -2334,6 +2342,10 @@ func (state *State) closeModal() {
 		(state.modal == modalProxyProfile || state.modal == modalForm || state.modal == modalDeleteRule)
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone
 	returnToHostFromVault := state.modal == modalVaultForget && state.secrets.forgetReturn != modalNone
+	returnToHostFromTailscale := state.modal == modalTailscale && state.tailscale.forHost
+	if state.modal == modalTailscale {
+		state.cancelTailscaleScan()
+	}
 	if state.modal == modalRuleManager {
 		state.ruleManager = ruleManagerUI{}
 	}
@@ -2444,6 +2456,9 @@ func (state *State) closeModal() {
 	if returnToHostFromVault {
 		state.modal = state.secrets.forgetReturn
 		state.secrets.forgetReturn = modalNone
+	}
+	if returnToHostFromTailscale {
+		state.modal = modalNewHost
 	}
 	state.modalSession = 0
 	state.reveal.reset()

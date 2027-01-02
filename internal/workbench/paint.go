@@ -1207,6 +1207,7 @@ func (state *State) declareShell() {
 	state.declareCredentialDialog()
 	state.declareImportSessions()
 	state.declareImportAgent()
+	state.declareTailscaleDialog()
 	state.declareMobaEncoding()
 	state.declareFileZillaEncryption()
 	state.declareSessionImportPreview()
@@ -3001,7 +3002,10 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 			sources = append([]struct {
 				id    gfx.ID
 				label string
-			}{{hitImportSessions, m.Tools.ImportSessions}}, sources...)
+			}{
+				{hitImportSessions, m.Tools.ImportSessions},
+				{hitImportTailscale, m.Tools.ImportTailscale},
+			}, sources...)
 		}
 		for _, source := range sources {
 			if menu.Item(source.label).Clicked() {

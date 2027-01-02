@@ -265,6 +265,7 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
 		if !browserPlatform() {
 			palette.add(messages.Tools.ImportSessions, hitImportSessions)
+			palette.add(messages.Tools.ImportTailscale, hitImportTailscale)
 		}
 		for _, host := range state.hosts {
 			palette.addDetailed(messages.Connect+" "+host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
