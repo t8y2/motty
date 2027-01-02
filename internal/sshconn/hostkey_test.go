@@ -186,3 +186,95 @@ func TestRememberReplacingKeepsOtherHostsInTheSameRecord(t *testing.T) {
 		t.Fatal("the replacement key is trusted for the other host")
 	}
 }
+
+// Rotating a host also excludes it from matching wildcard patterns while
+// preserving trust for siblings.
+func TestRememberReplacingExcludesHostFromMatchingPatterns(t *testing.T) {
+	oldKey, newKey := newTestHostKey(t), newTestHostKey(t)
+	cases := []struct {
+		name      string
+		records   string
+		target    string
+		sibling   string
+		unchanged bool
+	}{
+		{
+			name:    "same line wildcard",
+			records: knownhosts.Line([]string{"a.example", "*.example"}, oldKey) + "\n",
+			target:  "a.example:22",
+			sibling: "b.example:22",
+		},
+		{
+			name:    "separate line wildcard",
+			records: knownhosts.Line([]string{"a.example"}, oldKey) + "\n" + knownhosts.Line([]string{"*.example"}, oldKey) + "\n",
+			target:  "a.example:22",
+			sibling: "b.example:22",
+		},
+		{
+			name:      "already negated",
+			records:   knownhosts.Line([]string{"*.example", "!a.example"}, oldKey) + "\n",
+			target:    "a.example:22",
+			sibling:   "b.example:22",
+			unchanged: true,
+		},
+		{
+			name:    "bracketed port",
+			records: knownhosts.Line([]string{"[a.example]:2222", "[*.example]:2222"}, oldKey) + "\n",
+			target:  "a.example:2222",
+			sibling: "b.example:2222",
+		},
+		{
+			name:    "explicit default port",
+			records: "[a.example]:22,[*.example]:22 " + strings.TrimPrefix(knownhosts.Line([]string{"x"}, oldKey), "x ") + "\n",
+			target:  "a.example:22",
+			sibling: "b.example:22",
+		},
+		{
+			name:    "hashed host",
+			records: knownhosts.Line([]string{knownhosts.HashHostname("a.example")}, oldKey) + "\n" + knownhosts.Line([]string{knownhosts.HashHostname("b.example")}, oldKey) + "\n",
+			target:  "a.example:22",
+			sibling: "b.example:22",
+		},
+	}
+	remote := &net.TCPAddr{IP: net.ParseIP("192.0.2.7"), Port: 22}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "known_hosts")
+			if err := os.WriteFile(path, []byte(tc.records), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			keys, err := newHostKeys(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := keys.rememberReplacing(tc.target, newKey); err != nil {
+				t.Fatal(err)
+			}
+			if tc.unchanged {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasPrefix(string(data), tc.records) {
+					t.Fatalf("already-negated record was rewritten:\n%s", data)
+				}
+			}
+			reloaded, err := newHostKeys(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := reloaded.callback(tc.target, remote, newKey); err != nil {
+				t.Fatalf("the replacement key is not trusted: %v", err)
+			}
+			if err := reloaded.callback(tc.target, remote, oldKey); err == nil {
+				t.Fatal("the old key is still trusted after a replacement")
+			}
+			if err := reloaded.callback(tc.sibling, remote, oldKey); err != nil {
+				t.Fatalf("the sibling host's key is no longer trusted: %v", err)
+			}
+			if err := reloaded.callback(tc.sibling, remote, newKey); err == nil {
+				t.Fatal("the replacement key is trusted for the sibling host")
+			}
+		})
+	}
+}
