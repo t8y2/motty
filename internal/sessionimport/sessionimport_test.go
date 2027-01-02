@@ -177,8 +177,8 @@ func TestPuTTYProxyExclusions(t *testing.T) {
 		{"db.example.com", "ProxyExcludeList=web*,*prod,192.168.1*,10.*", false, append(slices.Clone(local), "10.0.0.0/8"), 1},
 		{"db.example.com", "ProxyExcludeList=.example.com", false, local, 1},
 		// A rule truncated to empty must not bypass every host or enter the bypass list.
-		{"db.example.com", "ProxyExcludeList=::1", false, local, 1},
-		{"db.example.com", "ProxyExcludeList=[::1]", false, local, 1},
+		{"db.example.com", "ProxyExcludeList=::1", false, local, 0},
+		{"db.example.com", "ProxyExcludeList=[::1]", false, local, 0},
 		// In Motty *.example.com would be example.com as well.
 		{"example.com", "ProxyExcludeList=*.example.com", false, local, 1},
 		{"db.example.com", "ProxyDNS=0", false, local, 1},
@@ -205,6 +205,19 @@ func TestPuTTYProxyExclusions(t *testing.T) {
 		if len(result.Warnings) != test.warnings {
 			t.Errorf("%s %s: warnings = %q, want %d", test.host, test.settings, result.Warnings, test.warnings)
 		}
+	}
+}
+
+func TestPuTTYProxyExclusionWarningSkipsEmptyRules(t *testing.T) {
+	const session = "HostName=db.example.com\nProtocol=ssh\nProxyMethod=2\nProxyHost=proxy.example.com\n" +
+		"ProxyExcludeList=::1,web*,[::1],*prod,::1\n"
+	result, err := ParsePuTTY(write(t, t.TempDir(), "session", []byte(session)))
+	if err != nil || len(result.Entries) != 1 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	want := []string{"session: session: proxy exclusions not imported: web*, *prod"}
+	if !reflect.DeepEqual(result.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", result.Warnings, want)
 	}
 }
 

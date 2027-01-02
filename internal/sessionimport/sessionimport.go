@@ -738,6 +738,9 @@ func puttyBypass(host string, values map[string]string) (bypass, lost []string) 
 		bypass = []string{"localhost", "127.0.0.0/8", "::1"}
 	}
 	for _, rule := range puttyExclusions(values) {
+		if rule == "" {
+			continue
+		}
 		entry, ok := puttyBypassEntry(rule)
 		// Motty's *.example.com is also example.com itself, PuTTY's is not.
 		if !ok || strings.EqualFold(entry, "*."+host) || len(entry) > maxBypassEntryLength || len(bypass) >= maxBypassEntries {
