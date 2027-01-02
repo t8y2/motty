@@ -803,6 +803,8 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.modal = modalImportSessions
 	case id == hitImportAgent:
 		state.modal = modalImportAgent
+	case id == hitImportTailscale:
+		state.openTailscaleImport()
 	case id == hitSettingsProxyProfilesManage:
 		state.openSettingsManage(settingsManageProxyProfiles)
 	case id == hitSettingsHostTagsManage:

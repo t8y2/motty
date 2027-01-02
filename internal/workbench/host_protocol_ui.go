@@ -432,7 +432,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		case protocolTelnet, protocolFTP:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
-				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				state.declareHostAddressField(slots.address, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
@@ -481,7 +481,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		case protocolVNC:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
-				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				state.declareHostAddressField(slots.address, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
@@ -500,7 +500,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		case protocolSSH, protocolSFTP:
 			ui.Row().Height(addressRowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
-				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
+				state.declareHostAddressField(slots.address, addressRowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
 			})
@@ -534,7 +534,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		case protocolSPICE:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
-				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				state.declareHostAddressField(slots.address, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
@@ -546,7 +546,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		case protocolRDP:
 			ui.Row().Height(addressRowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
-				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
+				state.declareHostAddressField(slots.address, addressRowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
 			})
@@ -560,7 +560,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		default:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
-				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				state.declareHostAddressField(slots.address, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
@@ -883,6 +883,9 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	switch {
 	case id == hitDialogADBDetect:
 		state.scanADBDevices()
+		return true
+	case id == hitDialogTailscalePick:
+		state.openTailscalePicker()
 		return true
 	case id == hitDialogPromptUsername && editor.protocol.usesSSH():
 		editor.promptUsername = !editor.promptUsername

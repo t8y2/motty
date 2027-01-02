@@ -896,6 +896,7 @@ type State struct {
 	forwardStarts      chan forwardStartResult
 	proxyCountText     string
 	hostImportResult   hostImportResult
+	tailscale          tailscaleUI
 	sessionImport      sessionImportPreview
 	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
@@ -1741,6 +1742,7 @@ func (state *State) Close() {
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
+	state.cancelTailscaleScan()
 	state.abandonProfileRetry()
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
@@ -2237,6 +2239,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		return editor
 	}
 	if editor := state.agentHostsEditor(hit); editor != nil {
+		return editor
+	}
+	if editor := state.tailscaleEditor(hit); editor != nil {
 		return editor
 	}
 	if _, local, ok := state.decodePaneHit(hit); ok {
@@ -2839,6 +2844,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalImportAgent:
 		state.clickImportAgent(id)
+		return
+	case modalTailscale:
+		state.clickTailscale(id)
 		return
 	case modalFontPicker:
 		state.clickFontPicker(id)
@@ -4672,6 +4680,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.agentHostsKey(event); result.Handled {
+		return result
+	}
+	if result := state.tailscaleKey(event); result.Handled {
 		return result
 	}
 	if result, handled := state.remoteProcessDetailsKey(event); handled {

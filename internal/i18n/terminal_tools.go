@@ -518,6 +518,27 @@ type ToolsMessages struct {
 
 	// Importing sessions from other clients.
 	ImportSessions string
+	// Importing and picking the other devices of the local Tailscale network.
+	ImportTailscale          string
+	TailscalePick            string
+	TailscaleLoading         string
+	TailscaleNotFound        string
+	TailscaleNotConnected    string
+	TailscaleDiscoveryFailed string
+	TailscaleNoPeers         string
+	TailscaleSearch          string
+	TailscaleSearchEmpty     string
+	TailscaleAddressIP       string
+	TailscaleAddressMagicDNS string
+	TailscaleOnline          string
+	TailscaleOffline         string
+	TailscaleAdded           string
+	TailscaleSelectedFmt     string
+	TailscaleSelectAll       string
+	TailscaleClearSelection  string
+	TailscaleRefresh         string
+	TailscaleImportAction    string
+	TailscaleImportedFmt     string
 	// Importing hosts through an AI agent: the menu row and dialog title, the
 	// one explanation, the three actions and the two ways the clipboard can fail.
 	ImportAgent                  string
