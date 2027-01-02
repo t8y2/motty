@@ -602,6 +602,9 @@ func TestFTPBackendGBKChinesePermissionAndAmbiguousBlockUpload(t *testing.T) {
 		{`550 拒绝访问 "new".`, true},
 		{`550 没有权限 "new".`, true},
 		{`550 无法打开 "不存在说明.txt".`, false},
+		{`550 无法打开 '未找到文件说明.txt'.`, false},
+		{`550 无法打开 '未找到说明.txt'.`, false},
+		{`550 无法打开 "未找到文件说明.txt`, false},
 		{`550 无法打开 "nothing to.txt".`, false},
 		{`550 无法打开 "already exists.txt".`, false},
 	} {

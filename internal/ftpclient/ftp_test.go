@@ -2825,6 +2825,38 @@ func TestFTPErrorQuotedAndUnquotedFilenameDoesNotSpoofClassification(t *testing.
 			text:   `550 无法打开 "不存在说明.txt".`,
 		},
 		{
+			name:   "single-quoted missing phrase in ambiguous reply",
+			code:   550,
+			target: "/未找到文件说明.txt",
+			text:   `550 无法打开 '未找到文件说明.txt'.`,
+		},
+		{
+			name:   "unclosed single-quoted filename in ambiguous reply",
+			code:   550,
+			target: "/not found.txt",
+			text:   `550 Failed to open 'not found.txt`,
+		},
+		{
+			name:   "unclosed double-quoted filename in ambiguous reply",
+			code:   550,
+			target: "/not found.txt",
+			text:   `550 Failed to open "not found.txt`,
+		},
+		{
+			name:         "contraction and single-quoted permission word",
+			code:         550,
+			target:       "/read only.txt",
+			text:         `550 Can't find 'read only.txt'.`,
+			wantNotFound: true,
+		},
+		{
+			name:         "Chinese missing reason with a single-quoted filename",
+			code:         550,
+			target:       "/只读说明.txt",
+			text:         `550 未找到文件 '只读说明.txt'.`,
+			wantNotFound: true,
+		},
+		{
 			name:   "quoted nothing to in ambiguous reply",
 			code:   550,
 			target: "/nothing to.txt",
@@ -2955,14 +2987,15 @@ func TestFTPErrorQuotedAndUnquotedFilenameDoesNotSpoofClassification(t *testing.
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fe := &ftpError{code: tc.code, target: tc.target, text: tc.text}
+			reason, _ := ftpErrorReason(fe)
 			if got := IsPermissionError(fe); got != tc.wantPermission {
-				t.Errorf("IsPermissionError = %v, want %v (reason=%q)", got, tc.wantPermission, ftpErrorReason(fe))
+				t.Errorf("IsPermissionError = %v, want %v (reason=%q)", got, tc.wantPermission, reason)
 			}
 			if got := IsNotFoundError(fe); got != tc.wantNotFound {
-				t.Errorf("IsNotFoundError = %v, want %v (reason=%q)", got, tc.wantNotFound, ftpErrorReason(fe))
+				t.Errorf("IsNotFoundError = %v, want %v (reason=%q)", got, tc.wantNotFound, reason)
 			}
 			if got := IsExistError(fe); got != tc.wantExist {
-				t.Errorf("IsExistError = %v, want %v (reason=%q)", got, tc.wantExist, ftpErrorReason(fe))
+				t.Errorf("IsExistError = %v, want %v (reason=%q)", got, tc.wantExist, reason)
 			}
 		})
 	}

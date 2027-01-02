@@ -1489,10 +1489,7 @@ func (e *ftpError) Error() string {
 // ftpErrorReason extracts the lowercase server reply reason from err,
 // excluding display prefixes, leading 3-digit reply codes, quoted filenames,
 // and unquoted echoed target prefixes such as ProFTPD's "<target>: <reason>".
-func ftpErrorReason(err error) string {
-	if err == nil {
-		return ""
-	}
+func ftpErrorReason(err error) (string, bool) {
 	var fe *ftpError
 	if errors.As(err, &fe) {
 		return replyReason(fe.text, fe.target)
@@ -1500,11 +1497,11 @@ func ftpErrorReason(err error) string {
 	return replyReason(strings.TrimPrefix(err.Error(), "ftp: "), "")
 }
 
-func replyReason(text, target string) string {
+func replyReason(text, target string) (string, bool) {
 	reason := strings.TrimSpace(text)
 	if len(reason) >= 3 && reason[0] >= '1' && reason[0] <= '5' && reason[1] >= '0' && reason[1] <= '9' && reason[2] >= '0' && reason[2] <= '9' {
 		if len(reason) == 3 {
-			return ""
+			return "", true
 		}
 		if reason[3] == ' ' || reason[3] == '-' {
 			reason = strings.TrimSpace(reason[4:])
@@ -1513,7 +1510,8 @@ func replyReason(text, target string) string {
 	if target != "" {
 		reason = stripEchoedTargetPrefix(reason, target)
 	}
-	return strings.ToLower(stripQuotedReplyText(reason))
+	reason, complete := stripQuotedReplyText(reason)
+	return strings.ToLower(reason), complete
 }
 
 func stripEchoedTargetPrefix(reason, target string) string {
@@ -1534,42 +1532,46 @@ func stripEchoedTargetPrefix(reason, target string) string {
 	return reason
 }
 
-// stripQuotedReplyText removes double-quoted segments (treating doubled quotes
-// as escaped, matching getwdLocked) and replaces each removed span with a space
-// so adjacent characters cannot merge into a keyword. Unclosed quotes are left
-// intact so malformed replies fail closed.
-func stripQuotedReplyText(text string) string {
-	if !strings.ContainsRune(text, '"') {
-		return text
+// stripQuotedReplyText removes quoted segments, replacing each with a space
+// so adjacent characters cannot form a keyword. Repeated quotes inside a span
+// escape the quote. An unterminated span leaves only the reason before it.
+func stripQuotedReplyText(text string) (string, bool) {
+	if !strings.ContainsAny(text, "\"'") {
+		return text, true
 	}
 	var b strings.Builder
 	b.Grow(len(text))
 	for i := 0; i < len(text); {
-		if text[i] != '"' {
+		quote := text[i]
+		// An apostrophe inside an English word belongs to the reason.
+		singleQuote := quote == '\'' && (i == 0 || !asciiLetter(text[i-1]))
+		if quote != '"' && !singleQuote {
 			b.WriteByte(text[i])
 			i++
 			continue
 		}
-		end := -1
-		for j := i + 1; j < len(text); j++ {
-			if text[j] != '"' {
+		end := i + 1
+		for end < len(text) {
+			if text[end] != quote {
+				end++
 				continue
 			}
-			if j+1 < len(text) && text[j+1] == '"' {
-				j++
-				continue
+			if end+1 == len(text) || text[end+1] != quote {
+				break
 			}
-			end = j
-			break
+			end += 2
 		}
-		if end < 0 {
-			b.WriteString(text[i:])
-			break
+		if end == len(text) {
+			return b.String(), false
 		}
 		b.WriteByte(' ')
 		i = end + 1
 	}
-	return b.String()
+	return b.String(), true
+}
+
+func asciiLetter(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
 // isFTPReplyError reports whether err carries an FTP server reply rather than
@@ -1588,7 +1590,11 @@ func IsPermissionError(err error) bool {
 	if !isFTPReplyError(err) {
 		return false
 	}
-	text := ftpErrorReason(err)
+	reason, _ := ftpErrorReason(err)
+	return isPermissionReason(reason)
+}
+
+func isPermissionReason(text string) bool {
 	return strings.Contains(text, "permission") || strings.Contains(text, "denied") ||
 		strings.Contains(text, "not allowed") || strings.Contains(text, "read-only") ||
 		strings.Contains(text, "read only") || strings.Contains(text, "forbidden") ||
@@ -1600,7 +1606,7 @@ func IsPermissionError(err error) bool {
 // IsNotFoundError reports whether err is a server reply explicitly indicating
 // a missing file or directory (never a permission refusal or transport error).
 func IsNotFoundError(err error) bool {
-	if !isFTPReplyError(err) || IsPermissionError(err) {
+	if !isFTPReplyError(err) {
 		return false
 	}
 	var fe *ftpError
@@ -1611,7 +1617,8 @@ func IsNotFoundError(err error) bool {
 			return false
 		}
 	}
-	return isNotFoundReason(ftpErrorReason(err))
+	reason, complete := ftpErrorReason(err)
+	return complete && !isPermissionReason(reason) && isNotFoundReason(reason)
 }
 
 func isNotFoundReason(reason string) bool {
@@ -1621,7 +1628,8 @@ func isNotFoundReason(reason string) bool {
 		"can't check for file existence", "cannot check for file existence",
 		"no file", "not exist",
 		"找不到文件", "找不到指定的文件", "找不到路径", "找不到目录",
-		"文件不存在", "目录不存在", "路径不存在", "没有那个文件", "没有此文件", "未找到",
+		"文件不存在", "目录不存在", "路径不存在", "没有那个文件", "没有此文件",
+		"未找到文件", "未找到目录", "未找到路径", "文件未找到", "目录未找到", "路径未找到",
 	} {
 		if strings.Contains(reason, p) {
 			return true
@@ -1634,7 +1642,7 @@ func isNotFoundReason(reason string) bool {
 // that the target already exists (never a permission refusal, quota error, or
 // transport error).
 func IsExistError(err error) bool {
-	if !isFTPReplyError(err) || IsPermissionError(err) {
+	if !isFTPReplyError(err) {
 		return false
 	}
 	var fe *ftpError
@@ -1645,8 +1653,8 @@ func IsExistError(err error) bool {
 			return false
 		}
 	}
-	reason := ftpErrorReason(err)
-	return strings.Contains(reason, "exists") || strings.Contains(reason, "already")
+	reason, complete := ftpErrorReason(err)
+	return complete && !isPermissionReason(reason) && (strings.Contains(reason, "exists") || strings.Contains(reason, "already"))
 }
 
 func isNotFoundFTP(err error) bool {
