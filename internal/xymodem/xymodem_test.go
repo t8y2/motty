@@ -139,6 +139,49 @@ func TestYmodemBatchRoundTripsWithExactSizes(t *testing.T) {
 	}
 }
 
+func TestYmodemRecoversWhenDataStartIsLost(t *testing.T) {
+	for _, duplicate := range []bool{false, true} {
+		name := "timeout"
+		if duplicate {
+			name = "duplicate metadata"
+		}
+		t.Run(name, func(t *testing.T) {
+			random := rand.New(rand.NewSource(6))
+			list := files(random, 300, 127)
+			target := &collect{}
+			sender, receiver := NewSender(YMODEM, list), NewReceiver(YMODEM, "", target)
+			sender.Feed(receiver.TakeOutput(nil))
+			info := sender.TakeOutput(nil)
+			receiver.Feed(info)
+			reply := receiver.TakeOutput(nil)
+			if !bytes.Equal(reply, []byte{ack, crc}) {
+				t.Fatalf("metadata reply = %v", reply)
+			}
+			sender.Feed(reply[:1]) // keep the ACK, drop exactly the data-start 'C'
+			if duplicate {
+				receiver.Feed(info)
+				reply = receiver.TakeOutput(nil)
+				if !bytes.Equal(reply, []byte{ack, crc}) {
+					t.Fatalf("duplicate metadata reply = %v", reply)
+				}
+				sender.Feed(reply)
+			}
+			run(t, sender, receiver, random, 0)
+			if sender.Err() != nil || receiver.Err() != nil {
+				t.Fatalf("sender %v receiver %v", sender.Err(), receiver.Err())
+			}
+			if len(target.order) != len(list) {
+				t.Fatalf("received %v", target.order)
+			}
+			for _, file := range list {
+				if got := target.files[file.Name]; got == nil || !bytes.Equal(got.Bytes(), content(file)) {
+					t.Errorf("%s differs", file.Name)
+				}
+			}
+		})
+	}
+}
+
 func TestXmodemSendsOneFileAndTheReceiverTrimsThePadding(t *testing.T) {
 	for _, mode := range []Mode{XMODEM, XMODEM1K} {
 		random := rand.New(rand.NewSource(2))
